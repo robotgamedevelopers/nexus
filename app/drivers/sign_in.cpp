@@ -57,7 +57,8 @@ bool DriverSessionManager::person_first_while_signed_out(Runtime& rt) {
 Status DriverSessionManager::go_on_if_due(Runtime& rt, std::uint64_t now_ms) {
     if (!rt.go_on_owed || now_ms < rt.go_on_due_ms || held_for_sign_in(rt)) return Status::ok();
     if (rt.snap.open_turn != 0 || !rt.snap.queue.empty() || rt.snap.driver_down || rt.closing_since_ms ||
-        rt.restart_pending || !stop_rule::opensByItself(rt.snap.stopped_by_person)) {
+        rt.restart_pending || !stop_rule::opensByItself(rt.snap.stopped_by_person) ||
+        !rt.snap.credits.can_auto_send(now_ms, rt.snap.config.harness, rt.snap.config.account_has_fallback)) {
         return Status::ok();
     }
     return open_turn_internal(rt, std::string(kSignInGoOn), true, now_ms, nullptr);

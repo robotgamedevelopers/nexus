@@ -107,6 +107,7 @@ if(APP_DRIVERS_TESTS)
         waiting_prompt_settles_the_go_on
         output_never_lifts_the_account_hold
         restart_forgets_the_hold
+        sign_in_while_out_of_credits_is_not_down
         admin_start_never_passes_a_sign_in_hold
         signin_command_does_not_lift_the_hold
         unreachable_is_not_a_hold

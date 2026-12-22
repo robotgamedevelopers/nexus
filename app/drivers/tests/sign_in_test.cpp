@@ -543,6 +543,26 @@ void restart_forgets_the_hold() {
     CHECK(r.host.wrote("q-waits") + r.host.wrote("after-restart") >= 1);
 }
 
+// v1's sign-in lifts the supervisor's whole hold, the credits hold with it (Supervisor::signedIn clears held_,
+// creditsHold_ and signInHeld_, supervisor.cpp:961-971): a session that ran out of credits and then lost its login
+// is not left down by the sign-in, and the person's next prompt goes (a person's prompt is never refused for credits,
+// supervisor.cpp:927-932). v1 test: supervisor_test.cpp:649-659 (signedIn lifts held_ and starts).
+void sign_in_while_out_of_credits_is_not_down() {
+    Rig r;
+    r.add("s1", "ada", "acct-a");
+    REQUIRE(r.person("s1", "q-first", 1000) == 1);
+    r.error("s1", proto::ErrorCode::UsageLimit, 1, 1100);
+    REQUIRE(r.s("s1").credits.out());
+    r.error("s1", proto::ErrorCode::NoCredential, std::nullopt, 1200);
+    REQUIRE(r.s("s1").sign_in_held);
+    (void)r.mgr->clear_account_sign_in_hold("acct-a", 1300);
+    CHECK(!r.s("s1").sign_in_held);
+    CHECK(!r.s("s1").driver_down);
+    std::uint64_t turn = 0;
+    CHECK(r.mgr->submit_prompt("s1", "q-after", &turn, false, 1400).is_ok());
+    CHECK(r.host.wrote("q-after") == 1);
+}
+
 // supervisor.cpp:999-1003 (adminStartable never past a sign-in hold), drivers.cpp:2984-2995 (refused: "needs a
 // sign-in, which only the person can give"). v1 tests: supervisor_test.cpp:543-647 (adminStart does nothing),
 // Supervisor.tla AdminNeverPastSignIn.
@@ -988,6 +1008,7 @@ const Case kCases[] = {
     {"waiting_prompt_settles_the_go_on", waiting_prompt_settles_the_go_on},
     {"output_never_lifts_the_account_hold", output_never_lifts_the_account_hold},
     {"restart_forgets_the_hold", restart_forgets_the_hold},
+    {"sign_in_while_out_of_credits_is_not_down", sign_in_while_out_of_credits_is_not_down},
     {"admin_start_never_passes_a_sign_in_hold", admin_start_never_passes_a_sign_in_hold},
     {"signin_command_does_not_lift_the_hold", signin_command_does_not_lift_the_hold},
     {"unreachable_is_not_a_hold", unreachable_is_not_a_hold},

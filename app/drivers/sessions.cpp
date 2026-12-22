@@ -2124,13 +2124,15 @@ Status DriverSessionManager::resume_after_sign_in(const std::string& session_id,
         rt.snap.credits.holds(now_ms, account_has_fallback_credits(rt.snap.config.harness,
                                                                    rt.snap.config.account_has_fallback)) ||
         rt.snap.credits.out();
-    if (!credit_held) {
-        rt.snap.driver_down = false;
-    }
+    // v1's sign-in lifts the supervisor's whole hold, the credits hold with it (Supervisor::signedIn clears held_,
+    // creditsHold_ and signInHeld_, supervisor.cpp:961-971): the driver is no longer down. Out of credits, what may
+    // go is then the credits gates' to say (drain_queue_internal: the person's prompt goes, others wait).
+    rt.snap.driver_down = false;
     Status ps = persist_session(rt.snap);
     if (!ps.is_ok()) return ps;
 
-    if (!rt.snap.driver_down && rt.snap.open_turn == 0 && stop_rule::opensByItself(rt.snap.stopped_by_person)) {
+    if (credit_held && rt.snap.open_turn == 0) return drain_queue_internal(rt, now_ms);
+    if (rt.snap.open_turn == 0 && stop_rule::opensByItself(rt.snap.stopped_by_person)) {
         if (!rt.snap.queue.empty()) {
             SessionSnapshot::QueuedPrompt next_p = std::move(rt.snap.queue.front());
             rt.snap.queue.pop_front();
