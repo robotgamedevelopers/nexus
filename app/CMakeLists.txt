@@ -768,26 +768,31 @@ if(NEXUS_UNIFIED_ENGINE)
         # model follows the code's known defects (AppRestartTrace.cfg, Defects), so a seed fails when the code does
         # anything else the model does not allow, and each faulty walk must be rejected.
         if(NEXUS_ENGINE_MODELS)
-            function(restart_trace_tlc name expect seed)
+            function(restart_trace_tlc name expect seed steps)
                 set(defs -DWORK=${CMAKE_CURRENT_BINARY_DIR}/models/work/${name}
                          -DMODELS=${CMAKE_CURRENT_SOURCE_DIR}/bus/models
                          -DMODULE=AppRestartTrace -DCFG=AppRestartTrace.cfg -DEXPECT=${expect}
                          -DWALK=$<TARGET_FILE:app_engine_restart_walk> -DDATA=AppRestartTraceData
-                         -DSEED=${seed} -DSTEPS=300)
-                if(ARGC GREATER 3)
-                    list(APPEND defs -DPROPERTY=Matches -DFAULTY=${ARGV3})
+                         -DSEED=${seed} -DSTEPS=${steps})
+                if(ARGC GREATER 4)
+                    list(APPEND defs -DPROPERTY=Matches -DFAULTY=${ARGV4})
                 endif()
                 add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} ${defs} -P ${CMAKE_CURRENT_SOURCE_DIR}/bus/cmake/tlc.cmake)
                 set_tests_properties(${name} PROPERTIES LABELS model TIMEOUT 120)
             endfunction()
             # An odd seed gives the AI with two tabs the Codex harness, an even one the AI with one tab; seeds 2, 3,
-            # 6 and 7 give the other AI Claude, the rest Mock.
+            # 6 and 7 give the other AI Claude, the rest Mock. The engine's store syncs every write to disk, so a step
+            # of the walk costs what the disk's syncs cost: 100 steps a seed fit the 2-minute cap of a pull request's
+            # check on a loaded bench; the nightly, uncapped, walks 300.
             foreach(seed 1 2 3 4 5 6 7 8)
-                restart_trace_tlc(app_engine_tlc_restart_trace_${seed} pass ${seed})
+                restart_trace_tlc(app_engine_tlc_restart_trace_${seed} pass ${seed} 100)
+                if(NEXUS_TLC_UNCAPPED)
+                    restart_trace_tlc(app_engine_tlc_restart_trace_long_${seed} pass ${seed} 300)
+                endif()
             endforeach()
-            restart_trace_tlc(app_engine_tlc_restart_trace_faulty_earlymail invariant 2 earlymail)
-            restart_trace_tlc(app_engine_tlc_restart_trace_faulty_deadready invariant 2 deadready)
-            restart_trace_tlc(app_engine_tlc_restart_trace_faulty_oldalive invariant 1 oldalive)
+            restart_trace_tlc(app_engine_tlc_restart_trace_faulty_earlymail invariant 2 100 earlymail)
+            restart_trace_tlc(app_engine_tlc_restart_trace_faulty_deadready invariant 2 100 deadready)
+            restart_trace_tlc(app_engine_tlc_restart_trace_faulty_oldalive invariant 1 100 oldalive)
         endif()
 
         # app_engine_tests: every engine test executable defined above, found by name (engine_* or app_engine_*),
