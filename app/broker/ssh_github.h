@@ -86,11 +86,12 @@ BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_vi
                                      const std::vector<std::string>& inherited_env,
                                      SecretRedactor* redactor = nullptr);
 
-// `text` with each value of `values` (name, value) replaced by <name>, the longest value first (v1's maskRun).
+// `text` with each value of `values` (name, value) replaced by <name>; overlapping occurrences are merged into one
+// mark, <SECRETS> when they are of several values (replace_values_one_pass). v1's maskRun, with no fragment left.
 std::string mask_handed_secrets(std::string text, const std::vector<std::pair<std::string, std::string>>& values);
 
-// For a stream cut at kHostRunnerMaxCapture: drops the longest tail of `text` that is the start of one of the
-// values (name, value), so the cut never leaves half a value to be shown unmasked.
+// For a stream cut at kHostRunnerMaxCapture, once masked: drops (and wipes) the longest tail of `text` that is the
+// start of one of the values (name, value), so the cut never leaves half a value to be shown unmasked.
 void drop_cut_value_tail(std::string& text, const std::vector<std::pair<std::string, std::string>>& values);
 
 }  // namespace nexus::app::broker

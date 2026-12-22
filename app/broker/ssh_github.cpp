@@ -1285,14 +1285,15 @@ bool read_handed_secrets(const BrokerDirectory& dir, const std::vector<std::stri
 
 std::string mask_handed_secrets(std::string text, const std::vector<std::pair<std::string, std::string>>& values) {
     // v1's maskRun (tools/nova/record.go): each value as <NAME>, the longest first, since one value can hold another.
-    // Built in one pass (replace_values_one_pass): where two values start at one place, the longer wins.
+    // Built in one pass (replace_values_one_pass): every occurrence covered, overlapping ones merged into one mark,
+    // <SECRETS> when a run spans several values.
     std::vector<std::string> marks;
     marks.reserve(values.size());
     for (const auto& kv : values) marks.push_back("<" + kv.first + ">");
     std::vector<std::pair<std::string_view, std::string_view>> pairs;
     pairs.reserve(values.size());
     for (std::size_t i = 0; i < values.size(); ++i) pairs.emplace_back(values[i].second, marks[i]);
-    std::string masked = replace_values_one_pass(text, pairs);
+    std::string masked = replace_values_one_pass(text, pairs, "<SECRETS>");
     wipe_secret(text);
     return masked;
 }
@@ -1311,7 +1312,9 @@ void drop_cut_value_tail(std::string& text, const std::vector<std::pair<std::str
         }
     }
     if (drop == 0) return;
-    std::fill(text.end() - static_cast<std::ptrdiff_t>(drop), text.end(), '\0');
+    // The dropped bytes are the start of a value: wiped before the string lets them go.
+    volatile char* p = &text[text.size() - drop];
+    for (std::size_t i = 0; i < drop; ++i) p[i] = '\0';
     text.resize(text.size() - drop);
 }
 
@@ -1567,11 +1570,14 @@ BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_vi
     CommandOutput out = runner.run(spec, timeout_s, {});
     if (!handed.empty()) {
         for (std::string& e : spec.env) wipe_secret(e);
-        // A stream cut at the runner's cap may end in the first bytes of a value, which masking cannot recognise.
-        for (std::string* stream : {&out.stdout_text, &out.stderr_text}) {
-            if (stream->size() >= kHostRunnerMaxCapture) drop_cut_value_tail(*stream, handed);
-        }
     }
+    // A stream cut at the runner's cap may end in the first bytes of a value, which masking cannot recognise: once
+    // masked (so a whole value at the end is already its mark), that tail is dropped.
+    const auto mask_stream = [&handed](const std::string& raw) {
+        std::string masked = mask_handed_secrets(raw, handed);
+        if (!handed.empty() && raw.size() >= kHostRunnerMaxCapture) drop_cut_value_tail(masked, handed);
+        return masked;
+    };
     // Masked, then the unmasked captures are wiped: they can hold the values.
     const auto wipe_captures = [&out, &handed] {
         if (handed.empty()) return;
@@ -1586,10 +1592,10 @@ BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_vi
         return BrokerInfraResult{false, false, "NOVA BRIDGE ERROR (" + bin_name + "): " + err,
                                  dec.capability, bin_name, action, dec.domain, dec.key_names};
     }
-    std::string text = mask_handed_secrets(out.stdout_text, handed);
+    std::string text = mask_stream(out.stdout_text);
     if (!out.stderr_text.empty()) {
         if (!text.empty() && text.back() != '\n') text.push_back('\n');
-        text += mask_handed_secrets(out.stderr_text, handed);
+        text += mask_stream(out.stderr_text);
     }
     wipe_captures();
     return BrokerInfraResult{!out.timed_out && out.exit_code == 0, false,

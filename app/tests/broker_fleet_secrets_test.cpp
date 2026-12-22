@@ -72,6 +72,10 @@ bool contains(const std::string& text, const std::string& part) { return text.fi
 constexpr const char* kPush = "qzxvjw79wjvxzq97zqxjvw97";
 constexpr const char* kOther = "mfbngt35tgnbfm53";
 constexpr const char* kPem = "-----BEGIN DKLR HDR-----\nkdlr02khdlr20dkhlr02rk\nhrdk20lkdrh02lkr\n-----END DKLR HDR-----\n";
+// Two that start and end with the same bytes: a PEM with no last newline (a c e i o p s u y 1 4 6 8 and its upper-case
+// header), and a token of W Q Y Z X F V J M, first and last W.
+constexpr const char* kPemNoNewline = "-----OPEN CAPS-----\nacio14pseyua\nuoi86ca8yespa4\n-----SHUT CAPS-----";
+constexpr const char* kToken = "WQYZXFVJMQZW";
 
 BrokerDirectory fixture_directory(const std::string& bin_dir) {
     BrokerDirectory d;
@@ -80,6 +84,8 @@ BrokerDirectory fixture_directory(const std::string& bin_dir) {
     d.raw_secrets_for_tests["PUSH_KEY"] = kPush;
     d.raw_secrets_for_tests["OTHER"] = kOther;
     d.raw_secrets_for_tests["PEM_KEY"] = kPem;
+    d.raw_secrets_for_tests["PEM_BARE"] = kPemNoNewline;
+    d.raw_secrets_for_tests["TOKEN"] = kToken;
     return d;
 }
 
@@ -247,10 +253,26 @@ void test_mask_longest_first() {
     // A value that reads like its own mark is still masked once, not forever.
     CHECK(mask_handed_secrets("<V>", {{"V", "<V>"}}) == "<V>");
 
-    // Built in one pass, the result is the same: where values overlap, the one starting first wins, and at one
-    // start the longest.
-    CHECK(mask_handed_secrets("xabcd", {{"A", "xab"}, {"B", "abcd"}}) == "<A>cd");
+    // Overlapping occurrences are merged into one mark: no part of either value shows. A run of two values reads
+    // <SECRETS>; one value overlapping itself keeps its name; values that only touch keep a mark each.
+    CHECK(mask_handed_secrets("xabcd", {{"A", "xab"}, {"B", "abcd"}}) == "<SECRETS>");
+    CHECK(mask_handed_secrets("1 xabcd 2", {{"A", "xab"}, {"B", "abcd"}}) == "1 <SECRETS> 2");
+    CHECK(mask_handed_secrets("aaa", {{"V", "aa"}}) == "<V>");
+    CHECK(mask_handed_secrets("baaaab", {{"V", "aa"}}) == "b<V>b");
     CHECK(mask_handed_secrets("abcdxab", {{"A", "xab"}, {"B", "abcd"}}) == "<B><A>");
+    // A short value overlapping the start of a long one leaves none of the long one (longest-first used to leave 1
+    // byte, first-start 28).
+    const std::string longv = "abcdefghijklmnopqrstuvwxyz0123";  // 30 bytes
+    // 3 bytes over its first byte, then over its last two.
+    CHECK(mask_handed_secrets("<<Z" + longv + ">>", {{"S", "Zab"}, {"L", longv}}) == "<<<SECRETS>>>");
+    CHECK(mask_handed_secrets("<<" + longv + "Z>>", {{"S", "23Z"}, {"L", longv}}) == "<<<SECRETS>>>");
+    // The redactor merges overlaps the same way.
+    DefaultSecretRedactor red;
+    red.register_secret("xab");
+    red.register_secret("abcd");
+    CHECK(red.redact("[xabcd]") == "[<REDACTED>]");
+    red.register_secret("abcd");  // already held: the copy is wiped, nothing doubled
+    CHECK(red.redact("abcd abcd") == "<REDACTED> <REDACTED>");
     // Many matches stay cheap: a 1 MiB run of one value's matches is masked whole.
     std::string many;
     for (int i = 0; i < 1 << 17; ++i) many += "s3cret!!";
@@ -289,6 +311,19 @@ void test_a_value_cut_at_the_cap_is_not_shown() {
         // The first byte of the value (q) is in no other text here: none of it is left.
         CHECK(out.find('q') == std::string::npos);
         CHECK(out.size() == 2 * (kHostRunnerMaxCapture - kept) + 1);
+    }
+    // A value that starts and ends with the same bytes, ending exactly at the cap: it is masked whole first, so the
+    // rule for a cut tail (which would match its last bytes against its own start) finds only its mark there.
+    for (const char* value : {kPemNoNewline, kToken}) {
+        const std::string v(value);
+        const char* name = value == kToken ? "TOKEN" : "PEM_BARE";
+        Bridge b;
+        b.runner.next.stdout_text = std::string(kHostRunnerMaxCapture - v.size(), '.') + v;
+        bool err = true;
+        const std::string out = b.call(admin_ai(), "nexus_fleet",
+                                       std::string(R"({"action":"security-check","secrets":[")") + name + ""]}", err);
+        CHECK(!err && !leaks(out, value));
+        CHECK(out == std::string(kHostRunnerMaxCapture - v.size(), '.') + "<" + name + ">");
     }
     // A multi-line value cut on its second line.
     const std::string pem(kPem);

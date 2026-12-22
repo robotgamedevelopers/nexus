@@ -182,10 +182,14 @@ private:
 
 void strip_control_and_bidi(std::string& text);
 
-// `text` with every occurrence of each `values[i].first` replaced by `values[i].second`, built in one pass: at each
-// place the occurrence that starts first wins, the longest when several start there. Empty values match nothing.
+// `text` with every occurrence of each value `values[i].first` covered, overlapping occurrences included (of one
+// value, as "aa" twice in "aaa", or of several): each run of overlapping occurrences is merged and replaced by one
+// mark, so no byte of any occurrence survives. The mark is `values[i].second` of the occurrence the run starts with
+// (the longest when several start there) when no other value's occurrence reaches past it, else `spanning_mark`.
+// Built in one pass over the text. Empty values match nothing.
 std::string replace_values_one_pass(std::string_view text,
-                                    const std::vector<std::pair<std::string_view, std::string_view>>& values);
+                                    const std::vector<std::pair<std::string_view, std::string_view>>& values,
+                                    std::string_view spanning_mark);
 
 class DefaultSecretRedactor final : public SecretRedactor {
 public:

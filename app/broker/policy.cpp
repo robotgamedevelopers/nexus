@@ -1709,9 +1709,10 @@ void DefaultSecretRedactor::register_secret(std::string value) {
 }
 
 std::string replace_values_one_pass(std::string_view text,
-                                    const std::vector<std::pair<std::string_view, std::string_view>>& values) {
-    // next[i]: where values[i] next occurs at or after `at` (npos: no more). Each value is searched for again only
-    // after the place it was found has been passed, so the text is read once for each value, not once per match.
+                                    const std::vector<std::pair<std::string_view, std::string_view>>& values,
+                                    std::string_view spanning_mark) {
+    // next[i]: values[i]'s next occurrence not yet covered (npos: none). Every occurrence is visited, overlapping ones
+    // too (the next search starts one byte after the last occurrence), and each joins the run it overlaps.
     constexpr std::size_t npos = std::string_view::npos;
     std::vector<std::size_t> next(values.size(), npos);
     for (std::size_t i = 0; i < values.size(); ++i) {
@@ -1721,22 +1722,38 @@ std::string replace_values_one_pass(std::string_view text,
     out.reserve(text.size());
     std::size_t at = 0;
     while (true) {
-        std::size_t best = npos;
+        std::size_t first = npos;
         for (std::size_t i = 0; i < values.size(); ++i) {
             if (next[i] == npos) continue;
-            if (best == npos || next[i] < next[best] ||
-                (next[i] == next[best] && values[i].first.size() > values[best].first.size())) {
-                best = i;
+            if (first == npos || next[i] < next[first] ||
+                (next[i] == next[first] && values[i].first.size() > values[first].first.size())) {
+                first = i;
             }
         }
-        if (best == npos) break;
-        const std::size_t start = next[best];
-        out.append(text.substr(at, start - at));
-        out.append(values[best].second);
-        at = start + values[best].first.size();
-        for (std::size_t i = 0; i < values.size(); ++i) {
-            if (next[i] != npos && next[i] < at) next[i] = text.find(values[i].first, at);
+        if (first == npos) break;
+        // The run [start, end): grown by every occurrence that starts inside it, of any value.
+        const std::size_t start = next[first];
+        std::size_t end = start + values[first].first.size();
+        bool spans = false;
+        for (bool grew = true; grew;) {
+            grew = false;
+            for (std::size_t i = 0; i < values.size(); ++i) {
+                while (next[i] != npos && next[i] < end) {
+                    const std::size_t occ_end = next[i] + values[i].first.size();
+                    if (occ_end > end) {
+                        // Another value reaching past the run makes it span values; the same value (self-overlap)
+                        // keeps its name.
+                        if (i != first) spans = true;
+                        end = occ_end;
+                        grew = true;
+                    }
+                    next[i] = text.find(values[i].first, next[i] + 1);
+                }
+            }
         }
+        out.append(text.substr(at, start - at));
+        out.append(spans ? spanning_mark : values[first].second);
+        at = end;
     }
     out.append(text.substr(at));
     return out;
@@ -1759,7 +1776,7 @@ std::string DefaultSecretRedactor::redact(std::string_view input) const {
             std::vector<std::pair<std::string_view, std::string_view>> marks;
             marks.reserve(secrets_.size());
             for (const std::string& sec : secrets_) marks.emplace_back(sec, "<REDACTED>");
-            std::string masked = replace_values_one_pass(out, marks);
+            std::string masked = replace_values_one_pass(out, marks, "<REDACTED>");
             wipe_str(out);
             out = std::move(masked);
         }
