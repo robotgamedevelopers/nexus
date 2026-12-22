@@ -1231,9 +1231,25 @@ bus::Status A2StoreBusBackend::commit_keyed(std::uint64_t expected_meta_version,
     return commit_keyed(expected_meta_version, delta, {});
 }
 
+bool A2StoreBusBackend::peek_keyed_version(std::uint64_t& out_version) const {
+    store::Record meta;
+    if (!store_.get_into("bus.meta", "state", meta)) return false;
+    out_version = meta.version;
+    return true;
+}
+
+// A record's version is the sequence of the batch that wrote it (store.cpp apply_batch_bytes), so the batch's
+// committed sequence is the meta record's new version.
+bus::Status A2StoreBusBackend::commit_keyed_versioned(std::uint64_t expected_meta_version,
+                                                      const bus::KeyedDelta& delta, std::uint64_t& new_meta_version) {
+    new_meta_version = 0;
+    return commit_keyed(expected_meta_version, delta, {}, &new_meta_version);
+}
+
 bus::Status A2StoreBusBackend::commit_keyed(
     std::uint64_t expected_meta_version, const bus::KeyedDelta& delta,
-    const std::function<store::Status(store::Transaction&)>& stage) {
+    const std::function<store::Status(store::Transaction&)>& stage, std::uint64_t* committed_version) {
+    std::uint64_t committed_seq = 0;
     const store::Status st = store_.transact([&](store::Transaction& tx) {
         if (const auto s = tx.put_if_version(
                 "bus.meta", "state", str_to_bytes(delta.meta_bytes), expected_meta_version);
@@ -1262,13 +1278,14 @@ bus::Status A2StoreBusBackend::commit_keyed(
             if (const auto s = tx.erase("bus_state", "primary"); !s.is_ok()) return s;
         }
         return stage ? stage(tx) : store::Status::ok();
-    });
+    }, &committed_seq);
     if (!st.is_ok()) {
         if (st.code() == store::Status::Code::Conflict) {
             return bus::Status::Refused("cas_conflict", st.message(), "reload and retry");
         }
         return bus::Status::Refused("store_io", st.message(), "verify A2 store disk health");
     }
+    if (committed_version != nullptr) *committed_version = committed_seq;
     return bus::Status::Ok();
 }
 

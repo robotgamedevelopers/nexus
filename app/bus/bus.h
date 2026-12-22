@@ -158,6 +158,18 @@ private:
     void notify_sent_and_bridge_withdraw(BusState& st, std::string_view reserved_lower);
     ScanResult scan_text(std::string_view text, SecretPolicy policy, const RedactorFn& redactor) const;
 
+    // Swap row 3.1: the bus as the store last held it, decoded, kept while the store's meta version says nothing
+    // else wrote since; an operation then decodes no record and encodes only the records it changed.
+    struct DecodedCache {
+        bool valid = false;
+        std::uint64_t version = 0;
+        std::string meta_bytes;
+        BusState st;
+    };
+    bool cache_current_unlocked() const;
+    void cache_set_unlocked(std::uint64_t version, const std::string& meta_bytes, const BusState& st) const;
+    void cache_after_commit_unlocked(std::uint64_t version, const std::string& meta_bytes, BusState&& st) const;
+
     StoreBackend& store_;
     Clock& clock_;
     SecretScanner& scanner_;
@@ -181,6 +193,7 @@ private:
     OutsideRelayFn outside_relay_fn_;
     RedactorFn redactor_;
     BusFault fault_ = BusFault::None;
+    mutable DecodedCache cache_;
 };
 
 } // namespace nexus::app::bus

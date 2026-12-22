@@ -1,0 +1,271 @@
+// Swap row 3.1 (t-sp-bus-idle), part 4: an operation decodes no record it does not need and encodes only the
+// records it changes. The bus keeps the state it last read or wrote, decoded, while the store's meta version says
+// nothing else wrote since (BusEngine::DecodedCache); a store that cannot say so is read whole, as before.
+//
+// - One post with 10,000 notes present: no record read or decoded, one note and the meta written; a bus without the
+//   kept state (a second engine on the same store) reads all 10,001.
+// - A write from outside the bus (a new meta version) is seen at once: the next operation reads the store again.
+// - The kept state is exactly what a fresh load decodes, after every step of a seeded run of mixed operations.
+// - same_message, same_wake and same_board_note agree with the encoders on every byte of every field.
+#include "bus.h"
+
+#include <cstdio>
+#include <random>
+#include <string>
+#include <vector>
+
+namespace {
+
+using namespace nexus::app::bus;
+
+int g_checks = 0;
+int g_failed = 0;
+
+void check(bool cond, const char* msg) {
+    ++g_checks;
+    if (!cond) {
+        ++g_failed;
+        std::fprintf(stderr, "CHECK FAILED: %s\n", msg);
+    }
+}
+
+// Counts the records the bus reads (each one it then decodes) and the records it writes.
+class CountingStore final : public StoreBackend {
+public:
+    MemoryStoreBackend inner;
+    bool versioned = true;
+    std::size_t records_read = 0;
+    std::size_t records_written = 0;
+
+    void reset() {
+        records_read = 0;
+        records_written = 0;
+    }
+    Status load(StoredState& out) override { return inner.load(out); }
+    Status commit(std::uint64_t v, const StoredState& next) override { return inner.commit(v, next); }
+    bool supports_keyed() const override { return true; }
+    bool peek_keyed_version(std::uint64_t& out) const override { return versioned && inner.peek_keyed_version(out); }
+    Status load_keyed(KeyedSnapshot& out) override {
+        const Status s = inner.load_keyed(out);
+        records_read += out.messages.size() + out.wakes.size() + out.board.size();
+        return s;
+    }
+    Status commit_keyed(std::uint64_t v, const KeyedDelta& d) override {
+        records_written += d.msg_puts.size() + d.wake_puts.size() + d.board_puts.size();
+        return inner.commit_keyed(v, d);
+    }
+    Status commit_keyed_versioned(std::uint64_t v, const KeyedDelta& d, std::uint64_t& out) override {
+        records_written += d.msg_puts.size() + d.wake_puts.size() + d.board_puts.size();
+        return inner.commit_keyed_versioned(v, d, out);
+    }
+};
+
+class Sink final : public WakeSink {
+public:
+    std::vector<WakeDeliveryRequest> taken;
+    WakeDeliveryOutcome deliver(const WakeDeliveryRequest& req) override {
+        taken.push_back(req);
+        return WakeDeliveryOutcome{WakeDeliveryOutcome::Kind::DispatchedPendingConfirm, {}, {}};
+    }
+    ReconcileProbe probe_attempt(std::uint64_t, std::uint64_t, const std::string&) override {
+        return ReconcileProbe::StillPending;
+    }
+};
+
+constexpr std::size_t kNotes = 10000;
+
+void seed_notes(MemoryStoreBackend& store) {
+    KeyedSnapshot snap;
+    check(store.load_keyed(snap).ok && snap.has_meta, "seed: snapshot");
+    KeyedDelta d;
+    d.meta_bytes = snap.meta_bytes;
+    for (std::size_t i = 0; i < kNotes; ++i) {
+        BoardNote n;
+        n.id = "nb-0000000000000009-" + std::to_string(i + 1);
+        n.author_ai = "seed";
+        n.posted_at_ms = 1'796'000'000'000ull + i;
+        n.text = "note " + std::to_string(i);
+        d.board_puts[n.id] = encode_board_note(n);
+    }
+    check(store.commit_keyed(snap.meta_version, d).ok, "seed: 10,000 notes written");
+}
+
+void test_one_post_with_10000_notes() {
+    CountingStore store;
+    ManualClock clock;
+    BuiltinSecretScanner scanner;
+    Sink sink;
+    BusEngine bus(store, clock, scanner, sink);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok && bus.add_ai("a").ok, "post: home");
+    seed_notes(store.inner);
+
+    store.reset();
+    check(bus.board("a").find("more open notes not shown") != std::string::npos, "post: the board reads");
+    std::printf("first read after an outside write: %zu records read\n", store.records_read);
+    check(store.records_read == kNotes, "post: an outside write is read in full once");
+
+    store.reset();
+    BoardPostRequest req;
+    req.author_ai = "a";
+    req.text = "one more";
+    const BoardPostReceipt rc = bus.board_post(req);
+    check(rc.status.ok, "post: posted");
+    std::printf("one post with %zu notes present: %zu records read, %zu written\n", kNotes, store.records_read,
+                store.records_written);
+    check(store.records_read == 0, "post: one post decodes no note");
+    check(store.records_written == 1, "post: one post writes one note (and the meta)");
+
+    store.reset();
+    const std::string all = bus.board("a", true);
+    check(store.records_read == 0, "post: board all decodes nothing again");
+    check(all.find(rc.id) != std::string::npos && all.find("note 0") != std::string::npos &&
+              all.find("note 9999") != std::string::npos,
+          "post: board all lists every note, as v1's does");
+
+    // A bus without the kept state pays the old price: every record, for one post.
+    BusEngine cold(store, clock, scanner, sink);
+    store.versioned = false;
+    store.reset();
+    req.text = "from a cold bus";
+    check(cold.board_post(req).status.ok, "post: cold post");
+    std::printf("one post from a bus that keeps nothing: %zu records read\n", store.records_read);
+    check(store.records_read == kNotes + 1, "post: without the kept state, every note is read");
+    store.versioned = true;
+
+    // The warm bus sees the cold one's write (a new meta version) at once.
+    store.reset();
+    check(bus.board("a", true).find("from a cold bus") != std::string::npos, "post: an outside write is seen");
+    check(store.records_read == kNotes + 2, "post: and read in full once");
+}
+
+bool same_state(const BusState& a, const BusState& b) {
+    if (encode_meta(a) != encode_meta(b)) return false;
+    if (a.messages.size() != b.messages.size() || a.wakes.size() != b.wakes.size() || a.board.size() != b.board.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < a.messages.size(); ++i) {
+        if (!same_message(a.messages[i], b.messages[i])) return false;
+    }
+    for (std::size_t i = 0; i < a.wakes.size(); ++i) {
+        if (!same_wake(a.wakes[i], b.wakes[i])) return false;
+    }
+    for (std::size_t i = 0; i < a.board.size(); ++i) {
+        if (!same_board_note(a.board[i], b.board[i])) return false;
+    }
+    return true;
+}
+
+// After every step of a seeded run, the state the bus keeps equals what a fresh bus decodes from the store.
+void test_kept_state_is_a_fresh_load() {
+    CountingStore store;
+    ManualClock clock;
+    BuiltinSecretScanner scanner;
+    Sink sink;
+    BusEngine bus(store, clock, scanner, sink);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "kept: home");
+    check(bus.add_ai("a").ok && bus.add_ai("b").ok, "kept: AIs");
+    std::vector<std::uint64_t> sessions(4, 0);
+    for (std::size_t i = 0; i < sessions.size(); ++i) {
+        check(bus.open_session(i < 2 ? "a" : "b", sessions[i], {}, "local", true).ok, "kept: session");
+    }
+    std::mt19937 rng(7);
+    std::vector<std::string> notes;
+    std::size_t mismatches = 0;
+    for (int step = 0; step < 400; ++step) {
+        const unsigned op = rng() % 10;
+        const std::uint64_t s = sessions[rng() % sessions.size()];
+        const std::string ai = s <= sessions[1] ? "a" : "b";
+        if (op < 3) {
+            SendRequest req;
+            req.from_session = s;
+            req.to = ai == "a" ? "b" : "a";
+            req.subject = "s" + std::to_string(step);
+            req.body = "b";
+            (void)bus.send(req);
+        } else if (op == 3) {
+            (void)bus.dispatch_all();
+        } else if (op == 4 && !sink.taken.empty()) {
+            const auto t = sink.taken[rng() % sink.taken.size()];
+            (void)bus.confirm_vendor_turn(t.session_id, t.expected_attempt, "vt");
+        } else if (op == 5) {
+            BoardPostRequest req;
+            req.author_ai = ai;
+            req.text = "n" + std::to_string(step);
+            const BoardPostReceipt rc = bus.board_post(req);
+            if (rc.status.ok) notes.push_back(rc.id);
+        } else if (op == 6 && !notes.empty()) {
+            (void)bus.board_take(ai, notes[rng() % notes.size()]);
+        } else if (op == 7) {
+            ScheduleRequest req;
+            req.from_session = s;
+            req.author_ai = ai;
+            req.to = ai;
+            req.subject = "w";
+            req.body = "w";
+            req.in = "5m";
+            if (rng() % 2) {
+                req.in.clear();
+                req.every = "5m";
+                req.key = "k" + std::to_string(rng() % 3);
+            }
+            (void)bus.schedule(req);
+        } else if (op == 8) {
+            clock.advance(5 * 60000);
+            (void)bus.tick();
+        } else {
+            (void)bus.set_duty(ai, rng() % 3 == 0 ? Duty::Off : Duty::On, {}, {}, s);
+        }
+        BusEngine fresh(store.inner, clock, scanner, sink);
+        if (!same_state(bus.snapshot(), fresh.snapshot())) ++mismatches;
+    }
+    check(mismatches == 0, "kept: the kept state is a fresh load after every step");
+}
+
+// Flipping any byte of a record's encoding that still decodes to a different encoding must make the record differ.
+template <typename Rec, typename Encode, typename Decode, typename Same>
+std::size_t flip_disagreements(const Rec& rec, Encode encode, Decode decode, Same same) {
+    const std::string bytes = encode(rec);
+    Rec back;
+    std::size_t bad = (decode(bytes, back).ok && same(rec, back)) ? 0 : 1;
+    for (std::size_t i = 0; i < bytes.size(); ++i) {
+        std::string flipped = bytes;
+        flipped[i] = static_cast<char>(flipped[i] ^ 0x01);
+        Rec other;
+        if (!decode(flipped, other).ok) continue;
+        if (encode(other) != bytes && same(rec, other)) ++bad;
+    }
+    return bad;
+}
+
+void test_same_record_matches_the_encoders() {
+    BusMessage m;
+    m.seq = 11; m.id = "nx-1-ab"; m.upstream_id = "up"; m.sent_at_ms = 12; m.given_at_ms = 13;
+    m.delivered_at_ms = 14; m.moved_at_ms = 15; m.from_server = "srv"; m.from_ai = "fa"; m.from_address = "fad";
+    m.from_session = 16; m.to_address = "tad"; m.to_ai = "ta"; m.to_session = 17; m.origin_session = 18;
+    m.moved_to = 19; m.reply_to = "rt"; m.subject = "su"; m.body = "bo"; m.prompt = "pr"; m.attempt = 20;
+    m.turn = 21; m.vendor_turn = "vt"; m.stage = MessageStage::Unknown; m.hold_reason = "hr"; m.wake_error = "we";
+    m.from_timer = true; m.own_moved = true; m.stuck_told = true; m.unknown_told_to_ai = true;
+    check(flip_disagreements(m, encode_message, decode_message, same_message) == 0,
+          "same_message: every encoded field is compared");
+    ScheduledWake w;
+    w.id = "nw-1-2"; w.author_ai = "au"; w.to_raw = "tr"; w.target_identity = "ti"; w.target_ai = "tai";
+    w.target_is_bare_ai = true; w.author_session = 3; w.posted_at_ms = 4; w.due_at_ms = 5; w.start_at_ms = 6;
+    w.every_ms = 7; w.subject = "su"; w.body = "bo"; w.key = "ke";
+    check(flip_disagreements(w, encode_wake, decode_wake, same_wake) == 0, "same_wake: every encoded field is compared");
+    BoardNote n;
+    n.id = "nb-1-2"; n.author_ai = "au"; n.to_ai = "to"; n.posted_at_ms = 3; n.text = "tx"; n.taken_by = "tb";
+    n.taken_at_ms = 4;
+    n.files.push_back(NoteAttachment{"na", "ci", 5, "sh"});
+    check(flip_disagreements(n, encode_board_note, decode_board_note, same_board_note) == 0,
+          "same_board_note: every encoded field is compared");
+}
+
+} // namespace
+
+int main() {
+    test_same_record_matches_the_encoders();
+    test_one_post_with_10000_notes();
+    test_kept_state_is_a_fresh_load();
+    std::printf("%d checks, %d failed\n", g_checks, g_failed);
+    return g_failed == 0 ? 0 : 1;
+}

@@ -11,6 +11,13 @@ target_compile_options(app_bus_idle_writes_test PRIVATE ${app_bus_warnings})
 add_test(NAME app_bus_idle_writes_test COMMAND app_bus_idle_writes_test)
 set_tests_properties(app_bus_idle_writes_test PROPERTIES LABELS unit TIMEOUT 60)
 
+# Swap row 3.1: an operation decodes only what it needs and encodes only what it changes (10,000 notes present).
+add_executable(app_bus_touch_test touch_test.cpp)
+target_link_libraries(app_bus_touch_test PRIVATE nexus_app_bus)
+target_compile_options(app_bus_touch_test PRIVATE ${app_bus_warnings})
+add_test(NAME app_bus_touch_test COMMAND app_bus_touch_test)
+set_tests_properties(app_bus_touch_test PROPERTIES LABELS unit TIMEOUT 120)
+
 add_executable(app_bus_walk bus_walk.cpp walk.h)
 target_link_libraries(app_bus_walk PRIVATE nexus_app_bus)
 target_compile_options(app_bus_walk PRIVATE ${app_bus_warnings})

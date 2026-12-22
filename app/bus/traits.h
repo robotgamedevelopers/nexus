@@ -127,6 +127,13 @@ public:
     virtual Status commit_keyed(std::uint64_t /*expected_meta_version*/, const KeyedDelta& /*delta*/) {
         return Status::Refused("unsupported", "keyed store backend not supported", "use legacy blob backend");
     }
+    // commit_keyed that also says the meta version the commit made, so the bus can keep what it wrote decoded
+    // (swap row 3.1). 0 means not known: the bus then reads the store again next time.
+    virtual Status commit_keyed_versioned(std::uint64_t expected_meta_version, const KeyedDelta& delta,
+                                          std::uint64_t& new_meta_version) {
+        new_meta_version = 0;
+        return commit_keyed(expected_meta_version, delta);
+    }
 };
 
 class MemoryStoreBackend final : public StoreBackend {
@@ -186,6 +193,24 @@ public:
 
     Status commit_keyed(std::uint64_t expected_meta_version, const KeyedDelta& delta) override {
         std::lock_guard<std::mutex> lock(mu_);
+        return commit_keyed_locked(expected_meta_version, delta);
+    }
+
+    Status commit_keyed_versioned(std::uint64_t expected_meta_version, const KeyedDelta& delta,
+                                  std::uint64_t& new_meta_version) override {
+        std::lock_guard<std::mutex> lock(mu_);
+        const Status s = commit_keyed_locked(expected_meta_version, delta);
+        new_meta_version = s.ok ? meta_version_ : 0;
+        return s;
+    }
+
+    void inject_conflict_once() {
+        std::lock_guard<std::mutex> lock(mu_);
+        conflict_once_ = true;
+    }
+
+private:
+    Status commit_keyed_locked(std::uint64_t expected_meta_version, const KeyedDelta& delta) {
         if (conflict_once_) {
             conflict_once_ = false;
             return Status::Refused("cas_conflict", "store version conflicted during commit", "reload and retry");
@@ -213,11 +238,7 @@ public:
         return Status::Ok();
     }
 
-    void inject_conflict_once() {
-        std::lock_guard<std::mutex> lock(mu_);
-        conflict_once_ = true;
-    }
-
+public:
     void set_legacy_mode(bool on) {
         std::lock_guard<std::mutex> lock(mu_);
         legacy_mode_ = on;

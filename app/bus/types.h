@@ -419,5 +419,9 @@ std::string encode_wake(const ScheduledWake& wake);
 Status decode_wake(std::string_view bytes, ScheduledWake& out);
 std::string encode_board_note(const BoardNote& note);
 Status decode_board_note(std::string_view bytes, BoardNote& out);
+// Whether two records encode to the same bytes, without encoding either (codec.cpp, beside the writers).
+bool same_message(const BusMessage& a, const BusMessage& b);
+bool same_wake(const ScheduledWake& a, const ScheduledWake& b);
+bool same_board_note(const BoardNote& a, const BoardNote& b);
 
 } // namespace nexus::app::bus

@@ -163,7 +163,13 @@ public:
     [[nodiscard]] bus::Status load_keyed(bus::KeyedSnapshot& out) override;
     [[nodiscard]] bus::Status commit_keyed(std::uint64_t expected_meta_version, const bus::KeyedDelta& delta) override;
     [[nodiscard]] bus::Status commit_keyed(std::uint64_t expected_meta_version, const bus::KeyedDelta& delta,
-                                          const std::function<store::Status(store::Transaction&)>& stage);
+                                          const std::function<store::Status(store::Transaction&)>& stage,
+                                          std::uint64_t* committed_version = nullptr);
+    // Swap row 3.1: the meta record's version alone, and a commit that says the version it made, so the bus
+    // keeps what it wrote decoded instead of reading every record again.
+    [[nodiscard]] bool peek_keyed_version(std::uint64_t& out_version) const override;
+    [[nodiscard]] bus::Status commit_keyed_versioned(std::uint64_t expected_meta_version, const bus::KeyedDelta& delta,
+                                                     std::uint64_t& new_meta_version) override;
 
 private:
     store::Store& store_;

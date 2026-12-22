@@ -7,6 +7,9 @@
 #include <optional>
 #include <random>
 #include <set>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
 #include <charconv>
 
 namespace nexus::app::bus {
@@ -307,14 +310,114 @@ bool keyed_delta_unchanged(const KeyedSnapshot& before, const KeyedDelta& d) {
            d.meta_bytes == before.meta_bytes;
 }
 
+// The order a load gives (decode_keyed_snapshot): messages by seq, wakes by posting, board notes by posting. A state
+// an operation built is put in this order before it is kept, so a kept state reads exactly as a fresh load would.
+void order_like_load(BusState& st) {
+    std::sort(st.messages.begin(), st.messages.end(), [](const BusMessage& a, const BusMessage& b) {
+        return a.seq != b.seq ? a.seq < b.seq : a.id < b.id;
+    });
+    std::sort(st.wakes.begin(), st.wakes.end(), [](const ScheduledWake& a, const ScheduledWake& b) {
+        if (a.posted_at_ms != b.posted_at_ms) return a.posted_at_ms < b.posted_at_ms;
+        const auto suffix = [](std::string_view id) { return id.substr(id.rfind('-') + 1); };
+        const auto x = suffix(a.id);
+        const auto y = suffix(b.id);
+        if (x.size() != y.size()) return x.size() < y.size();
+        return x != y ? x < y : a.id < b.id;
+    });
+    std::sort(st.board.begin(), st.board.end(), [](const BoardNote& a, const BoardNote& b) {
+        if (a.posted_at_ms != b.posted_at_ms) return a.posted_at_ms < b.posted_at_ms;
+        if (a.id.size() != b.id.size()) return a.id.size() < b.id.size();
+        return a.id < b.id;
+    });
+}
+
+// One kind's part of a delta between two decoded states: a record is encoded only where it is new or differs.
+// A repeated id in `after` (only a fault walk makes one) sets `repeated`: the store then keeps one of them.
+template <typename Rec, typename Same, typename Encode>
+void delta_records(const std::vector<Rec>& before, const std::vector<Rec>& after, Same same, Encode encode,
+                   std::map<std::string, std::string>& puts, std::vector<std::string>& dels, bool& repeated) {
+    std::unordered_map<std::string_view, const Rec*> prev;
+    prev.reserve(before.size());
+    for (const auto& r : before) prev.emplace(r.id, &r);
+    std::unordered_set<std::string_view> seen;
+    seen.reserve(after.size());
+    for (const auto& r : after) {
+        if (!seen.insert(r.id).second) repeated = true;
+        const auto it = prev.find(r.id);
+        if (it == prev.end() || !same(*it->second, r)) puts[r.id] = encode(r);
+    }
+    for (const auto& r : before) {
+        if (seen.count(r.id) == 0) dels.push_back(r.id);
+    }
+}
+
+KeyedDelta build_delta_from_decoded(const BusState& before, const BusState& after, bool& repeated) {
+    KeyedDelta d;
+    d.meta_bytes = encode_meta(after);
+    delta_records(before.messages, after.messages, same_message, encode_message, d.msg_puts, d.msg_dels, repeated);
+    delta_records(before.wakes, after.wakes, same_wake, encode_wake, d.wake_puts, d.wake_dels, repeated);
+    delta_records(before.board, after.board, same_board_note, encode_board_note, d.board_puts, d.board_dels, repeated);
+    return d;
+}
+
+bool delta_has_records(const KeyedDelta& d) {
+    return d.delete_legacy || !d.msg_puts.empty() || !d.msg_dels.empty() || !d.wake_puts.empty() ||
+           !d.wake_dels.empty() || !d.board_puts.empty() || !d.board_dels.empty();
+}
+
 } // namespace
+
+bool BusEngine::cache_current_unlocked() const {
+    if (!cache_.valid) return false;
+    std::uint64_t version = 0;
+    if (store_.peek_keyed_version(version) && version == cache_.version) return true;
+    cache_ = DecodedCache{};
+    return false;
+}
+
+void BusEngine::cache_set_unlocked(std::uint64_t version, const std::string& meta_bytes, const BusState& st) const {
+    std::uint64_t peeked = 0;
+    // Only a store that names its version can say later whether the kept state is still the store's.
+    if (!store_.peek_keyed_version(peeked) || peeked != version) {
+        cache_ = DecodedCache{};
+        return;
+    }
+    cache_.valid = true;
+    cache_.version = version;
+    cache_.meta_bytes = meta_bytes;
+    cache_.st = st;
+}
+
+void BusEngine::cache_after_commit_unlocked(std::uint64_t version, const std::string& meta_bytes,
+                                            BusState&& st) const {
+    // The meta as a load decodes it (what encode_meta keeps, and no more), with the records the operation built.
+    BusState kept;
+    if (version == 0 || !decode_meta(meta_bytes, kept).ok) {
+        cache_ = DecodedCache{};
+        return;
+    }
+    kept.messages = std::move(st.messages);
+    kept.wakes = std::move(st.wakes);
+    kept.board = std::move(st.board);
+    order_like_load(kept);
+    cache_.valid = true;
+    cache_.version = version;
+    cache_.meta_bytes = meta_bytes;
+    cache_.st = std::move(kept);
+}
 
 Status BusEngine::load_checked_unlocked(BusState& out) const {
     out = BusState{};
     if (store_.supports_keyed()) {
+        if (cache_current_unlocked()) {
+            out = cache_.st;
+            return Status::Ok();
+        }
         KeyedSnapshot snap;
         if (const Status ls = store_.load_keyed(snap); !ls.ok) return ls;
-        return decode_keyed_snapshot(snap, out);
+        const Status ds = decode_keyed_snapshot(snap, out);
+        if (ds.ok && snap.has_meta) cache_set_unlocked(snap.meta_version, snap.meta_bytes, out);
+        return ds;
     }
     StoredState raw;
     if (const Status ls = store_.load(raw); !ls.ok) return ls;
@@ -352,23 +455,50 @@ Status BusEngine::migrate_legacy() {
 Status BusEngine::mutate(const std::function<Status(BusState&)>& fn, const KeyedCommit& commit) {
     if (store_.supports_keyed()) {
         for (int attempt = 0; attempt < kMaxCasRetries; ++attempt) {
-            KeyedSnapshot snap;
-            if (const Status ls = store_.load_keyed(snap); !ls.ok) return ls;
-            const bool migrating = !snap.has_meta && snap.has_legacy;
             BusState st;
-            if (const Status ds = decode_keyed_snapshot(snap, st); !ds.ok) return ds;
-            if (const Status fs = fn(st); !fs.ok) return fs;
-            KeyedDelta delta = build_keyed_delta(migrating ? KeyedSnapshot{} : snap, st, migrating);
-            if (migrating && fault_ == BusFault::MigrateDrop && !st.messages.empty()) {
-                delta.msg_puts.erase(st.messages.back().id);
+            KeyedDelta delta;
+            std::uint64_t base_version = 0;
+            bool migrating = false;
+            bool repeated = false;
+            bool unchanged = false;
+            if (cache_current_unlocked()) {
+                // Nothing wrote since the bus last read or wrote the store: start from what it holds decoded, and
+                // encode only the records this operation changes.
+                st = cache_.st;
+                base_version = cache_.version;
+                if (const Status fs = fn(st); !fs.ok) return fs;
+                delta = build_delta_from_decoded(cache_.st, st, repeated);
+                unchanged = !delta_has_records(delta) && delta.meta_bytes == cache_.meta_bytes;
+            } else {
+                KeyedSnapshot snap;
+                if (const Status ls = store_.load_keyed(snap); !ls.ok) return ls;
+                migrating = !snap.has_meta && snap.has_legacy;
+                if (const Status ds = decode_keyed_snapshot(snap, st); !ds.ok) return ds;
+                if (snap.has_meta) cache_set_unlocked(snap.meta_version, snap.meta_bytes, st);
+                base_version = snap.meta_version;
+                if (const Status fs = fn(st); !fs.ok) return fs;
+                delta = build_keyed_delta(migrating ? KeyedSnapshot{} : snap, st, migrating);
+                if (migrating && fault_ == BusFault::MigrateDrop && !st.messages.empty()) {
+                    delta.msg_puts.erase(st.messages.back().id);
+                }
+                unchanged = snap.has_meta && keyed_delta_unchanged(snap, delta);
             }
             // Write only what changed: a mutation that left every record as the store holds it commits
             // nothing (an idle tick, a poll of a driver that is still down). A caller's own commit still
             // runs: it may stage a record of its own beside the bus's.
-            if (!commit && snap.has_meta && keyed_delta_unchanged(snap, delta)) return Status::Ok();
-            const Status cs = commit ? commit(snap.meta_version, delta) :
-                                       store_.commit_keyed(snap.meta_version, delta);
-            if (cs.ok) return Status::Ok();
+            if (!commit && unchanged) return Status::Ok();
+            std::uint64_t new_version = 0;
+            const Status cs = commit ? commit(base_version, delta) :
+                                       store_.commit_keyed_versioned(base_version, delta, new_version);
+            if (cs.ok) {
+                if (commit || migrating || repeated) {
+                    cache_ = DecodedCache{};
+                } else {
+                    cache_after_commit_unlocked(new_version, delta.meta_bytes, std::move(st));
+                }
+                return Status::Ok();
+            }
+            cache_ = DecodedCache{};
             if (cs.code != "cas_conflict") return cs;
         }
         return Status::Refused("cas_exhausted", "store commit conflicted across retries", "retry operation");
