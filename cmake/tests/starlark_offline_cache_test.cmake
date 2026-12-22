@@ -55,7 +55,7 @@ execute_process(
     OUTPUT_STRIP_TRAILING_WHITESPACE
     ERROR_STRIP_TRAILING_WHITESPACE)
 set(probe_text "${probe_out}\n${probe_err}")
-string(REGEX REPLACE "[\n\r]+" "" probe_text "${probe_text}")
+string(REGEX REPLACE "[ \t\r\n]+" " " probe_text "${probe_text}")
 set(want_fetch "cargo fetch --locked --target")
 set(want_manifest "--manifest-path ${manifest_abs}")
 if(probe_rc EQUAL 0)
