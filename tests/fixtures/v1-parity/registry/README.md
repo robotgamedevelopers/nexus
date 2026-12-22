@@ -1,6 +1,6 @@
 # v1 parity fixture: registry (nexus_registry, nexus_config)
 
-v1's behaviour (main `01058c7a`, release 1.0.73) for the two registry tools, as data: inputs and the exact answer an AI
+v1's behaviour (release v1.0.80, `6f6b54693`) for the two registry tools, as data: inputs and the exact answer an AI
 gets back. The behaviour test that drives v2 with it is `tests/behaviour/v1-parity/registry/`.
 
 | File | What |
@@ -8,7 +8,7 @@ gets back. The behaviour test that drives v2 with it is `tests/behaviour/v1-pari
 | `cases.json` | 79 cases (65 nexus_registry, 14 nexus_config) and the v1 `tools/list` entries of both tools |
 | `overrides.json` | deliberate v2 differences: one JSON merge patch per case, applied by the shared loader |
 | `nova-config` | the stub nova-config every case runs against: POSIX sh builtins, synthetic records, no store, no network |
-| `gen_cases.py` | writes both files above (`python3 -I gen_cases.py <main's drivers/rpc/nexus_rpc/tools.json>`) |
+| `gen_cases.py` | writes both files above (`python3 -I gen_cases.py <v1.0.80's drivers/rpc/nexus_rpc/tools.json>`) |
 | `v1-verify/` | Go tests that run every case through v1's own code, to prove the fixture is v1's |
 
 All data is invented: AIs `quill` (the admin) and `wren` (any other AI), hosts `alder`, `birch`, `cedar`, `p01`..`p42`,
@@ -77,7 +77,7 @@ empty-store inventory answer (`noInventory`).
 ## Proof the fixture is v1's
 
 `v1-verify/` runs every case through v1's own code: `registry_v1_parity_test.go` (copy into `tools/secrets` at
-`01058c7a`) calls `mcpVaultOn` as the driver does, with the stub really run by v1's `/bin/sh` password script;
+`01058c7a`; again at v1.0.80, see below) calls `mcpVaultOn` as the driver does, with the stub really run by v1's `/bin/sh` password script;
 `config_v1_parity_test.go` (copy into `tools/config`) calls `call`. With `NEXUS_PARITY_FIXTURE=<this directory>`:
 2026-12-15 on amd-2, go 1.26.8: 65/65 and 14/14 passed.
 
