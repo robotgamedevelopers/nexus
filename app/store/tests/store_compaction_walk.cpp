@@ -194,6 +194,8 @@ int main(int argc, char** argv) {
     std::uint64_t next_job = 1;
     std::uint64_t acked = 0;
     int crashes = 0;
+    // Inside finish the store holds its lock: a record made there reads the files only (and is never observed).
+    bool in_finish = false;
 
     OpenOptions opts;
     opts.auto_compact_bytes = 0;
@@ -207,7 +209,7 @@ int main(int argc, char** argv) {
         r.job = job;
         r.ok = ok;
         r.acked = acked;
-        observe(mem, wfs.dead ? nullptr : store.get(), r);
+        observe(mem, wfs.dead || in_finish ? nullptr : store.get(), r);
         records.push_back(std::move(r));
     };
     // Observe the last record again, now that the call it was made in has returned.
@@ -386,7 +388,9 @@ int main(int argc, char** argv) {
                     if (syncs == 2 && fail_at == 3) wfs.fail_syncdir_in = 1;
                 }
             };
+            in_finish = true;
             const Status fs = store->finish_compaction(cur);
+            in_finish = false;
             wfs.hook = nullptr;
             wfs.fail_syncdir_in = 0;
             if (crashed) {
