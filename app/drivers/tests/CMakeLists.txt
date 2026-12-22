@@ -73,6 +73,20 @@ if(APP_DRIVERS_TESTS)
     add_test(NAME app_drivers_cases COMMAND app_drivers_cases_test)
     set_tests_properties(app_drivers_cases PROPERTIES LABELS unit TIMEOUT 60)
 
+    # The drivers' signing calls: published vectors, ML-DSA-65 answers pinned from before they called core/crypto.
+    add_executable(app_drivers_pq_sign_test pq_sign_test.cpp)
+    target_link_libraries(app_drivers_pq_sign_test PRIVATE nexus_app_drivers_base)
+    target_compile_options(app_drivers_pq_sign_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_pq_sign COMMAND app_drivers_pq_sign_test)
+    set_tests_properties(app_drivers_pq_sign PROPERTIES LABELS unit TIMEOUT 60)
+
+    # app/drivers keeps no hash or signature code of its own: core/crypto is the one copy (audit drivers L6,
+    # fable-whole M16). Reads the library's sources only.
+    add_test(NAME app_drivers_no_own_crypto
+             COMMAND ${CMAKE_COMMAND} -DDRIVERS_DIR=${CMAKE_CURRENT_SOURCE_DIR}/..
+                     -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/check_no_own_crypto.cmake)
+    set_tests_properties(app_drivers_no_own_crypto PROPERTIES LABELS unit TIMEOUT 60)
+
     # /restart of one AI (restart.cpp): the stop path, then a fresh driver; never refused; a sign-in hold stands.
     add_executable(app_drivers_restart_test restart_test.cpp)
     target_link_libraries(app_drivers_restart_test PRIVATE nexus_app_drivers)
