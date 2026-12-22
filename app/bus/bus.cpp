@@ -1524,10 +1524,9 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
                     break;
                 }
                 if (m.to_session == session_id &&
-                    (m.stage == MessageStage::Queued || m.stage == MessageStage::WakeFailed ||
-                     (m.stage == MessageStage::Unknown && !m.unknown_told_to_ai)) &&
+                    (m.stage == MessageStage::Queued || m.stage == MessageStage::WakeFailed) &&
                     !(fast_turn_open && m.from_timer)) {
-                    any_for_sess = true;  // row 2.10: an untold unknown is told without new mail
+                    any_for_sess = true;
                 }
             }
             if (!any_held) {
@@ -1622,15 +1621,7 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
                 }
                 batch.push_back(&m);
             }
-            if (batch.empty()) {
-                // Row 2.10: a message whose stage is unknown is told to its recipient at once, not only beside the
-                // next new message (the notice is built below, as for a batch).
-                const bool untold = std::any_of(st.messages.begin(), st.messages.end(), [&](const BusMessage& um) {
-                    return um.to_session == session_id && um.stage == MessageStage::Unknown && !um.unknown_told_to_ai &&
-                           !(drv.turn_open && um.from_timer);
-                });
-                if (!untold) return Status::Ok();
-            }
+            if (batch.empty()) return Status::Ok();
             std::sort(batch.begin(), batch.end(), [](const BusMessage* a, const BusMessage* b) {
                 return a->sent_at_ms != b->sent_at_ms ? (a->sent_at_ms < b->sent_at_ms) : (a->seq < b->seq);
             });
@@ -1752,7 +1743,7 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
         rep.status = std::move(take_st);
         return rep;
     }
-    if (scratch.req.message_ids.empty() && !(included_unknown && !included_unknown->empty())) {
+    if (scratch.req.message_ids.empty()) {
         rep.status = Status::Ok();
         return rep;
     }
@@ -1855,8 +1846,7 @@ std::size_t BusEngine::dispatch_all() {
         // session. Preserve the normal path for retries and timed transitions.
         if (fault_ == BusFault::None && std::none_of(st.messages.begin(), st.messages.end(), [](const BusMessage& m) {
                 return m.stage == MessageStage::Queued || m.stage == MessageStage::WakeFailed ||
-                       m.stage == MessageStage::Held || m.stage == MessageStage::TakenPending ||
-                       (m.stage == MessageStage::Unknown && !m.unknown_told_to_ai);
+                       m.stage == MessageStage::Held || m.stage == MessageStage::TakenPending;
             })) {
             return 0;
         }
