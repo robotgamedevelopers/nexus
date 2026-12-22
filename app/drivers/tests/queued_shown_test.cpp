@@ -9,7 +9,8 @@
 //   shown      the first queued prompt (shown, another AI's) opens its turn and adds no UserPrompt item
 //   not_shown  after its Done, the next (the person's, not shown) opens its turn and adds its one UserPrompt item
 //
-// Mock processes only (nexus_app_drivers_mock_on): no real time, sockets or network; the store is in memory.
+// Linked against nexus_app_drivers as shipped: the session is the admin seat's (the authority below says so), which
+// may run a Mock driver. Mock processes only: no real time, sockets or network; the store is in memory.
 #include "sessions.h"
 
 #include <algorithm>
@@ -98,6 +99,7 @@ void test_release_drains() {
     std::unique_ptr<DriverSessionManager> mgr;
     CHECK(DriverSessionManager::open(*store, host, "guid-g", "/srv", mgr, {}, 1000).is_ok());
     mgr->set_wall_wrapper(pass_through_wall);
+    mgr->set_admin_authority([](const std::string& ai) { return ai == "alder"; });
     const SessionSnapshot* s = mgr->session("7");
     CHECK(s != nullptr);
 
