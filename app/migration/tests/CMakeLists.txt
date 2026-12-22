@@ -98,6 +98,13 @@ add_test(NAME app_migration_importer_test COMMAND app_migration_importer_test
          WORKING_DIRECTORY ${run_dir}/app_migration_importer_test)
 set_tests_properties(app_migration_importer_test PROPERTIES LABELS unit TIMEOUT 60)
 
+# v1's server config as v1.0.80 reads it (the dashboard line's id=<id> prefix).
+add_executable(app_migration_v1_config_test v1_config_test.cpp)
+target_link_libraries(app_migration_v1_config_test PRIVATE nexus_app_migration_v1)
+target_compile_options(app_migration_v1_config_test PRIVATE ${app_migration_warnings})
+add_test(NAME app_migration_v1_config_test COMMAND app_migration_v1_config_test)
+set_tests_properties(app_migration_v1_config_test PROPERTIES LABELS unit TIMEOUT 30)
+
 # Row 5.3: the sessions kind, its records read back with v2's own readers.
 add_executable(app_migration_importer_sessions_test importer_sessions_test.cpp)
 target_link_libraries(app_migration_importer_sessions_test PRIVATE nexus_app_importer)

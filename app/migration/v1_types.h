@@ -141,6 +141,7 @@ struct V1Registry {
 struct V1Dashboard {
     std::string url;
     std::string name;
+    std::string id;  // v1.0.80's explicit profile key (`dashboard id=<id> <url> <name>`); empty: the name is the key
 };
 
 struct V1ServerSettings {
