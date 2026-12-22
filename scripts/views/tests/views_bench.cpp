@@ -31,8 +31,8 @@ namespace fs = std::filesystem;
 // The most Starlark steps one save may cost, per leg: the reload's own (CompileReport::steps) plus the surface builds
 // after it. Set at about one and a half times the count measured on 2026-12-22 (printed by every run, both modes).
 // Raise it only with the nightly's game_views_reload_bench still inside its time budget at the new count.
-constexpr uint64_t kS3StepBound = 1;
-constexpr uint64_t kS3S9StepBound = 1;
+constexpr uint64_t kS3StepBound = 145000;     // measured 96,976 (reload 94,412 + builds 2,564)
+constexpr uint64_t kS3S9StepBound = 225000;   // measured 148,806 (reload 144,170 + builds 4,636)
 
 bool copy_star_file(const fs::path& src, const fs::path& dst) {
     std::error_code ec;
@@ -93,11 +93,12 @@ int main(int argc, char** argv) {
         base_fleet = ss.str();
     }
 
-    auto save = [&](const std::string& tag) {
+    auto write_fleet = [&](const std::string& text) {
         std::ofstream out(scratch / "scripts/views/fleet_app.star", std::ios::out | std::ios::binary | std::ios::trunc);
-        out << base_fleet << "\n# bench_iter=" << tag << "\n";
+        out << text;
         out.flush();
     };
+    auto save = [&](const std::string& tag) { write_fleet(base_fleet + "\n# bench_iter=" + tag + "\n"); };
 
     // The surface builds after a reload, as the window does: their steps in `steps`; false, said on stderr, on a failure.
     auto build_surfaces = [&](const ViewsHost& host, bool include_sprint, const char* label, uint64_t& steps) -> bool {
@@ -198,8 +199,22 @@ int main(int argc, char** argv) {
     if (work) {
         bool ok_s3 = work_leg(false, "game_views_s3", kS3StepBound);
         bool ok_all = work_leg(true, "game_views_s3_s9", kS3S9StepBound);
+        // The bound bites: one more self-test in fleet_app.star that counts to 100,000 (about 100,000 steps, a reload
+        // made about twice as slow) must put the S3 leg's reload over its bound, so the count sees the work a slow
+        // script adds. If this fails, the count no longer covers the self-tests, and the bound holds nothing.
+        write_fleet(base_fleet + "\n\ndef test_planted_work():\n    n = 0\n    for _ in range(100000):\n        n += 1\n"
+                                 "    if n != 100000:\n        fail(\"planted\")\n");
+        ViewsHost planted;
+        CompileReport p = planted.load_from_directory(scratch.string(), false);
+        bool ok_planted = p.ok && p.steps > kS3StepBound;
+        std::cout << "game_views_s3 planted slow self-test: " << (p.ok ? "loaded" : p.error) << ", reload_steps=" << p.steps
+                  << " (must be over the bound " << kS3StepBound << ")\n";
+        if (!ok_planted) {
+            std::cerr << "game_views_s3: FAILED: a planted self-test of about 100,000 steps did not put the reload over its "
+                         "bound: the count misses the work it is meant to hold\n";
+        }
         fs::remove_all(scratch, ec);
-        return ok_s3 && ok_all ? 0 : 1;
+        return ok_s3 && ok_all && ok_planted ? 0 : 1;
     }
 
     auto run_leg = [&](bool include_sprint, const char* label) -> bool {
