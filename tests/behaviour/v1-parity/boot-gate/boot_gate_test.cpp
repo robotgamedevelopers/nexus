@@ -25,13 +25,14 @@
 //
 // Expected on v2 today (a172a85b1): Codex passes all but its 45 s deadline and excludeTurns; Claude's contrast passes;
 // Grok, Antigravity and Muse fail most checks (sessions.cpp start_driver writes the prompt right after the open, and
-// a load's replay lands in the open turn). The process prints one PASS or FAIL line per check, never stops at the
-// first, ends with the PARITY line, and exits 1 on any failure.
+// a load's replay lands in the open turn). The card uses common/v1_check.h: each scenario x harness is one case, every
+// check is a CHECK_V1 (a FAIL line when it fails, never stopping at the first), a rig that will not open is a SETUP
+// (exit 2, no PARITY line), and v1p::finish() prints the case lines and the PARITY line and exits 1 on any failure.
 
 #include "sessions.h"
 #include "json.h"
 
-#include "../common/parity_line.h"
+#include "../common/v1_check.h"
 #include "../common/work_dir.h"
 
 #include <cstdio>
@@ -39,7 +40,6 @@
 #include <functional>
 #include <memory>
 #include <optional>
-#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -49,31 +49,16 @@ using namespace nexus::app::drivers;
 namespace st = nexus::app::store;
 namespace fs = std::filesystem;
 
-int g_passed = 0;
-int g_failed = 0;
-
 // Every check this suite makes; a run that made fewer or more is not a count to compare.
 constexpr int kChecks = 81;
 
-// The rig could not be set up: no check was made, so nothing is counted. Thrown (not exit) so each Rig's destructor
-// removes its working directory; main says SETUP and returns 2 with no PARITY line.
-struct SetupError : std::runtime_error {
-    using std::runtime_error::runtime_error;
-};
-
+// The rig could not be set up: no check was made, so nothing is counted (a SETUP: exit 2, no PARITY line).
 [[noreturn]] void setup_failed(const std::string& label, const std::string& why) {
-    throw SetupError(label + ": " + why);
+    v1p::setup_failed(label + ": " + why, "rig", __FILE__, __LINE__);
 }
 
-void check(bool ok, const std::string& name, const std::string& why) {
-    if (ok) {
-        ++g_passed;
-        std::printf("PASS %s\n", name.c_str());
-    } else {
-        ++g_failed;
-        std::printf("FAIL %s: %s\n", name.c_str(), why.c_str());
-    }
-}
+// One v1 behaviour, counted.
+void check(bool ok, const std::string& name, const std::string& why) { CHECK_V1(ok, name + ": " + why); }
 
 const char* name_of(Harness h) {
     switch (h) {
@@ -427,6 +412,9 @@ struct Rig {
     }
 };
 
+// The case one scenario x harness is: no spaces, as v1_check.h requires.
+std::string case_name(const char* scenario, Harness h) { return std::string(scenario) + "/" + name_of(h); }
+
 std::string label(const char* scenario, Harness h, const char* check) {
     return std::string(scenario) + " [" + name_of(h) + "] " + check;
 }
@@ -441,6 +429,7 @@ bool prompt_kept(const Rig& r) {
 // v1: backends.py acp() 2218-2225 then acp_prompt 2299; muse() 2880-2913; codex() 1763-1792.
 void prompt_waits_for_id(Harness h) {
     const char* sc = "prompt-waits-for-id";
+    v1p::Case scope(case_name(sc, h));
     Rig r;
     if (!r.open(h, sc)) {
         setup_failed(label(sc, h, "rig"), "could not open the manager or create the session");
@@ -479,6 +468,7 @@ void prompt_waits_for_id(Harness h) {
 // (drivers/claude/src/main.ts:184-196). Nothing may make it wait.
 void claude_does_not_wait() {
     const char* sc = "prompt-waits-for-id";
+    v1p::Case scope(case_name(sc, Harness::Claude));
     Rig r;
     if (!r.open(Harness::Claude, sc)) {
         setup_failed(label(sc, Harness::Claude, "rig"), "could not open the manager or create the session");
@@ -492,6 +482,7 @@ void claude_does_not_wait() {
 // v1: driver.py:518 (timeout=45 per call), 1888-1899 (the harness error naming the call).
 void boot_never_completes(Harness h) {
     const char* sc = "boot-never-completes";
+    v1p::Case scope(case_name(sc, h));
     Rig r;
     if (!r.open(h, sc)) {
         setup_failed(label(sc, h, "rig"), "could not open the manager or create the session");
@@ -518,6 +509,7 @@ void boot_never_completes(Harness h) {
 // v1: driver.py:386 (closed stream), 1860-1863 and harness_ended 2017 (how it ended).
 void dies_during_boot(Harness h) {
     const char* sc = "dies-during-boot";
+    v1p::Case scope(case_name(sc, h));
     Rig r;
     if (!r.open(h, sc)) {
         setup_failed(label(sc, h, "rig"), "could not open the manager or create the session");
@@ -540,6 +532,7 @@ void dies_during_boot(Harness h) {
 // load's answer. v1: backends.py:2195-2202 and 2240 (ACP drop), 2883 (Muse excludeItems), 1769 (Codex excludeTurns).
 void load_replay_dropped(Harness h) {
     const char* sc = "load-replay-dropped";
+    v1p::Case scope(case_name(sc, h));
     Rig r;
     if (!r.open(h, sc)) {
         setup_failed(label(sc, h, "rig"), "could not open the manager or create the session");
@@ -612,22 +605,16 @@ void load_replay_dropped(Harness h) {
 } // namespace
 
 int main() {
+    v1p::card("v1_parity_boot_gate");
     const Harness gated[] = {Harness::Grok, Harness::Antigravity, Harness::Muse, Harness::Codex};
-    try {
-        for (Harness h : gated) prompt_waits_for_id(h);
-        claude_does_not_wait();
-        for (Harness h : gated) boot_never_completes(h);
-        for (Harness h : gated) dies_during_boot(h);
-        for (Harness h : gated) load_replay_dropped(h);
-    } catch (const SetupError& e) {
-        std::printf("SETUP %s\n", e.what());
-        return 2;
-    }
-    std::printf("boot-gate: %d passed, %d failed\n", g_passed, g_failed);
-    if (g_passed + g_failed != kChecks) {
-        std::printf("SETUP boot-gate: %d checks made, want %d\n", g_passed + g_failed, kChecks);
-        return 2;
-    }
-    parity_line("v1_parity_boot_gate", g_passed, g_failed);
-    return g_failed == 0 ? 0 : 1;
+    for (Harness h : gated) prompt_waits_for_id(h);
+    claude_does_not_wait();
+    for (Harness h : gated) boot_never_completes(h);
+    for (Harness h : gated) dies_during_boot(h);
+    for (Harness h : gated) load_replay_dropped(h);
+    // Every Rig is torn down by now (each lives in its scenario). A run that made fewer or more checks is the card's
+    // own fault, not a count to compare.
+    SETUP(v1p::state().checks == kChecks,
+          "boot-gate: " + std::to_string(v1p::state().checks) + " checks made, want " + std::to_string(kChecks));
+    return v1p::finish();
 }
