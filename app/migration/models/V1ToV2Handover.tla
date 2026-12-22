@@ -296,9 +296,11 @@ RollbackActivated ==
     /\ UNCHANGED <<v1DiskHash, v1BaselineHash, v1Bootable, v1ConcurrentDirty,
                    imported, a2Committed, v1EpochWrites, v2LiveWrites, attempts>>
 
+\* Activation, the final v1 check or the L3 commit itself failed: before the L3 commit (l3Probation still v2).
 FailActivationAndRollback ==
     /\ phase = "CutoverProbation"
     /\ serviceOwner = "v2_staged"
+    /\ l3Probation = "v2"
     /\ RollbackActivated
 
 AfterL3Commit ==
@@ -340,9 +342,11 @@ CommitMarker ==
                    v1ConcurrentDirty, imported, a2Committed, l3LastGood, l3Probation, l3Shun,
                    v2Health, v2Fenced, v1EpochWrites, v2LiveWrites, attempts>>
 
-\* CommitMarker's twin: the "committed" marker write failed, so the marker on disk still says probation.
-\* Bug "ignore_marker_fail" is v2 at a172a85b1: the failure is ignored and the cutover reported committed.
-MarkerWriteFails ==
+\* CommitMarker's twins: the "committed" marker write failed. Either it failed before its rename, so the
+\* marker still says probation (MarkerWriteLost), or after it, at the final directory sync, so the marker says
+\* committed but is not known durable (MarkerWriteUncertain, reported "uncertain"). Both fail stop.
+\* Bug "ignore_marker_fail" is v2 at a172a85b1: the lost write is ignored and the cutover reported committed.
+MarkerWriteLost ==
     /\ AfterL3Commit
     /\ ~v2Fenced
     /\ cutoverMarker = "probation"
@@ -355,6 +359,18 @@ MarkerWriteFails ==
                            cutoverMarker, v2Health, v2Fenced, v1EpochWrites, v2LiveWrites, attempts,
                            stopped>>
        ELSE FailStop
+
+MarkerWriteUncertain ==
+    /\ AfterL3Commit
+    /\ ~v2Fenced
+    /\ cutoverMarker = "probation"
+    /\ cutoverMarker' = "committed"
+    /\ stopped' = TRUE
+    /\ UNCHANGED <<phase, activeEngine, serviceOwner, v1DiskHash, v1BaselineHash, v1Quiesced,
+                   v1Bootable, v1ConcurrentDirty, imported, a2Committed, l3LastGood,
+                   l3Probation, l3Shun, v2Health, v2Fenced, v1EpochWrites, v2LiveWrites, attempts>>
+
+MarkerWriteFails == MarkerWriteLost \/ MarkerWriteUncertain
 
 FaultyPromoteUnhealthy ==
     /\ Bug = "promote_unhealthy"
@@ -449,6 +465,8 @@ RecoverCommitted ==
                    imported, a2Committed, l3Shun, cutoverMarker, v2Health, v2Fenced,
                    v1EpochWrites, v2LiveWrites, attempts>>
 
+\* On disk L3 says v1 after it: rollback_probation leaves last_good at v1, and a committed v2 is stepped back
+\* (step_back_good_ring), never left as a shunned last_good.
 RecoverRollback ==
     /\ cutoverMarker # "committed"
     /\ stopped' = FALSE
@@ -572,7 +590,8 @@ CommittedOnlyWithMarker ==
     phase = "V2Committed" => cutoverMarker = "committed"
 
 \* Once v2 has taken a live write nothing, a boot's recovery included, hands the host back to v1: that
-\* would drop every v2 write since the cutover.
+\* would drop every v2 write since the cutover. The model leaves out HandoverEngine::rollback_to_v1 from a
+\* committed marker (handover.cpp, rollback_to_v1): the person's own rollback, which does drop v2's writes.
 NoRollbackAfterV2Writes ==
     v2LiveWrites > 0 => (phase = "V2Committed" /\ activeEngine = "v2")
 

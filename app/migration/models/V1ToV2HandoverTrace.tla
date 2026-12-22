@@ -34,7 +34,8 @@ RunStep(r) ==
 \* and the boot's recovery set it.
 Step(r) ==
     CASE r.op = "fence_remove_failed" -> ~stopped /\ FenceRemovalFails
-      [] r.op = "marker_write_failed" -> ~stopped /\ MarkerWriteFails
+      [] r.op = "marker_write_failed" -> ~stopped /\ MarkerWriteLost
+      [] r.op = "marker_write_uncertain" -> ~stopped /\ MarkerWriteUncertain
       [] r.op = "recover_committed"   -> RecoverCommitted
       [] r.op = "recover_rollback"    -> RecoverRollback
       [] OTHER                        -> ~stopped /\ RunStep(r) /\ UNCHANGED stopped
