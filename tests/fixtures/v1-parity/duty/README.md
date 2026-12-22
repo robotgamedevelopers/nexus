@@ -1,9 +1,12 @@
 # v1 parity fixture: nexus_duty
 
-What v1 (main at `01058c7a`) answers for `nexus_duty` and the behaviour around it (on / available / off, `until` and
+What v1 (release v1.0.80, `6f6b54693`) answers for `nexus_duty` and the behaviour around it (on / available / off, `until` and
 `note`, the return summary on coming back from off, messages held while off and their senders told), as data a v2
 test can drive. Written offline from v1's source and tests (`git show 01058c7a:<path>`); every name, time and text in
 it is invented. The behaviour test that drives v2 with it is `tests/behaviour/v1-parity/duty/`.
+
+Line numbers cited here are main `01058c7a`'s (v1.0.73), where the cases were first written; the cited code gives the
+same answers at release v1.0.80 (`6f6b54693`), against which the fixture was checked again on 2026-12-22.
 
 ## Files
 
@@ -22,7 +25,7 @@ it is invented. The behaviour test that drives v2 with it is `tests/behaviour/v1
 - The world (`world`): AIs `ada` and `bo` on one server, both online, idle, signed in, with credits, neither relying on
   the other, one conversation each. Owner `operator`.
 
-## What each case comes from (paths at 01058c7a)
+## What each case comes from (paths at 01058c7a, the same at v1.0.80)
 
 | Cases | v1 source |
 |---|---|
