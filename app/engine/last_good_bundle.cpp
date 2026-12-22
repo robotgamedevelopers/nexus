@@ -3,6 +3,7 @@
 #include "app/starlark/json_lite.h"
 #include "core/crypto/pq_sign.h"
 
+#include <filesystem>
 #include <utility>
 
 namespace nexus::app::engine {
@@ -37,8 +38,15 @@ std::string modules_sha256(const std::vector<starlark::ModuleSource>& modules) {
     return core::crypto::sha256_hex(b.data(), b.size());
 }
 
-store::Bytes encode_kept_bundle(const std::vector<starlark::ModuleSource>& modules) {
+std::string canonical_game_root(const std::string& root) {
+    std::error_code ec;
+    const std::filesystem::path canonical = std::filesystem::weakly_canonical(std::filesystem::path(root), ec);
+    return (ec ? std::filesystem::path(root) : canonical).lexically_normal().generic_string();
+}
+
+store::Bytes encode_kept_bundle(const std::string& root, const std::vector<starlark::ModuleSource>& modules) {
     store::Writer body;
+    body.str(root);
     write_modules(body, modules);
     const store::Bytes sum = core::crypto::sha256(body.out().data(), body.out().size());
     store::Writer w;
@@ -71,12 +79,12 @@ bool decode_kept_bundle(const store::Bytes& value, KeptBundle& out, std::string&
     const std::uint8_t* stored_sum = value.data() + sizeof(kMagic) + 4;
     const std::uint8_t* body = stored_sum + kShaBytes;
     const std::size_t body_len = value.size() - head;
-    const std::string body_sha = core::crypto::sha256_hex(body, body_len);
-    if (core::crypto::bytes_to_hex(stored_sum, kShaBytes) != body_sha) {
+    if (core::crypto::bytes_to_hex(stored_sum, kShaBytes) != core::crypto::sha256_hex(body, body_len)) {
         why = "the kept bundle record's hash is not its content's: the record is damaged";
         return false;
     }
     store::Reader br(store::ByteSpan(body, body_len));
+    out.root = br.str();
     const std::uint32_t count = br.u32();
     // Each module takes at least its two length words: a count the body cannot hold is refused before reserving.
     if (!br.ok() || count > br.remaining() / 8u) {
@@ -100,7 +108,7 @@ bool decode_kept_bundle(const store::Bytes& value, KeptBundle& out, std::string&
         out.modules.clear();
         return false;
     }
-    out.sha256 = body_sha;
+    out.sha256 = modules_sha256(out.modules);
     return true;
 }
 
@@ -149,6 +157,7 @@ void LastGoodBundle::forget_locked() {
     disk_error_.clear();
     kept_error_.clear();
     notice_.clear();
+    root_.clear();
 }
 
 void LastGoodBundle::forget() {
@@ -161,10 +170,16 @@ starlark::ReloadResult LastGoodBundle::boot(starlark::StarlarkHost& host, const 
     std::lock_guard<std::mutex> lock(mu_);
     forget_locked();
     booted_ = true;
+    root_ = canonical_game_root(root);
 
     KeptBundle kept;
     std::string kept_why;
-    const bool have_kept = read_kept(store, kept, kept_why);
+    bool have_kept = read_kept(store, kept, kept_why);
+    // A state directory pointed at another scripts tree never starts on that tree's bundle.
+    if (have_kept && kept.root != root_) {
+        have_kept = false;
+        kept_why = "the kept bundle is of another scripts tree (" + kept.root + "), not " + root_;
+    }
     if (have_kept) kept_sha_ = kept.sha256;
 
     std::vector<starlark::ModuleSource> disk_modules;
@@ -172,7 +187,8 @@ starlark::ReloadResult LastGoodBundle::boot(starlark::StarlarkHost& host, const 
     if (disk.ok) {
         source_ = BundleSource::Disk;
         live_sha_ = modules_sha256(disk_modules);
-        if (!have_kept || live_sha_ != kept_sha_) {
+        // A tree with no modules (an empty or half-made scripts/) goes live but is never kept over the last good.
+        if (!disk_modules.empty() && (!have_kept || live_sha_ != kept_sha_)) {
             pending_sha_ = live_sha_;
             pending_ = std::move(disk_modules);
         }
@@ -221,7 +237,7 @@ bool LastGoodBundle::reloaded(std::vector<starlark::ModuleSource> modules) {
     kept_error_.clear();
     notice_.clear();
     live_sha_ = modules_sha256(modules);
-    if (live_sha_ != kept_sha_) {
+    if (!modules.empty() && live_sha_ != kept_sha_) {
         pending_sha_ = live_sha_;
         pending_ = std::move(modules);
     } else {
@@ -237,7 +253,7 @@ store::Status LastGoodBundle::keep(store::Store& store) {
     if (!opened_ && !faults_.keep_before_open) {
         return store::Status::refused("the candidate bundle is kept only after the open that put it live succeeded");
     }
-    store::Bytes value = encode_kept_bundle(*pending_);
+    store::Bytes value = encode_kept_bundle(root_, *pending_);
     const store::Status written = store.transact([&](store::Transaction& tx) {
         return tx.put(kLastGoodKind, kLastGoodKey, std::move(value));
     });
@@ -306,7 +322,8 @@ std::string LastGoodBundle::notice() const {
 std::string LastGoodBundle::status_json() const {
     std::lock_guard<std::mutex> lock(mu_);
     return std::string("{\"source\":\"") + bundle_source_name(source_) + "\",\"told\":\"" + boot_told_name(told_) +
-           "\",\"pending\":" + (pending_ ? "true" : "false") + ",\"live_sha256\":" + jl::json_escape(live_sha_) +
+           "\",\"pending\":" + (pending_ ? "true" : "false") + ",\"root\":" + jl::json_escape(root_) +
+           ",\"live_sha256\":" + jl::json_escape(live_sha_) +
            ",\"kept_sha256\":" + jl::json_escape(kept_sha_) + ",\"disk_error\":" + jl::json_escape(disk_error_) +
            ",\"kept_error\":" + jl::json_escape(kept_error_) + ",\"notice\":" + jl::json_escape(notice_) + "}";
 }

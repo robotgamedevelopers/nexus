@@ -5,7 +5,7 @@
 // keep()), or after a live reload put it live on an open server (reloaded(), then keep()): never before.
 //
 // The kept bundle is one A2 store record (kind kLastGoodKind, key kLastGoodKey), written in one transaction: a magic,
-// its format version, the SHA-256 of its modules, and the modules. A crash during the write leaves the record that was
+// its format version, the SHA-256 of its body, and the body: the scripts tree's root and the modules. A crash during the write leaves the record that was
 // there before, whole (the store commits a transaction as one journal batch); a record whose hash is not its own
 // modules' is refused by name and never goes live.
 //
@@ -26,7 +26,8 @@ namespace nexus::app::engine {
 
 inline constexpr const char* kLastGoodKind = "starlark.last_good";
 inline constexpr const char* kLastGoodKey = "bundle";
-inline constexpr std::uint32_t kLastGoodFormat = 1;
+// Format 2 records the scripts tree's root (format 1 had none and is refused, by name).
+inline constexpr std::uint32_t kLastGoodFormat = 2;
 
 // What the person is told when the server starts on the kept bundle is the kept bundle's own words: this function of
 // it, called with the facts (a JSON object: disk_error, kept_sha256, modules). A bundle that went live has compiled and
@@ -37,15 +38,20 @@ inline constexpr const char* kLastGoodNoticeFn = "kept_bundle_notice";
 
 struct KeptBundle {
     std::uint32_t format = 0;
+    std::string root;    // the scripts tree it was kept from (canonical_game_root)
     std::string sha256;  // lower-case hex, of the modules (modules_sha256)
     std::vector<starlark::ModuleSource> modules;
 };
 
 // The SHA-256 of a module list, in order, each name and source length-prefixed: equal lists, equal hashes.
 [[nodiscard]] std::string modules_sha256(const std::vector<starlark::ModuleSource>& modules);
-[[nodiscard]] store::Bytes encode_kept_bundle(const std::vector<starlark::ModuleSource>& modules);
+// The root as it is recorded and compared: made absolute and canonical where it exists, so one tree has one name.
+[[nodiscard]] std::string canonical_game_root(const std::string& root);
+// The record: a mark, the format, the SHA-256 of the body, and the body (the root, then the modules).
+[[nodiscard]] store::Bytes encode_kept_bundle(const std::string& root,
+                                              const std::vector<starlark::ModuleSource>& modules);
 // Refuses, saying why: a record that is not one (magic), a format this build does not read, a short or long record, or
-// a hash that is not its modules'.
+// a hash that is not its body's.
 [[nodiscard]] bool decode_kept_bundle(const store::Bytes& value, KeptBundle& out, std::string& why);
 
 enum class BundleSource { None, Disk, Kept };
@@ -67,8 +73,9 @@ public:
     LastGoodBundle(const LastGoodBundle&) = delete;
     LastGoodBundle& operator=(const LastGoodBundle&) = delete;
 
-    // Opens the game tree at root on host. The tree on disk goes live when it is good, and is the candidate (unless it
-    // is the kept bundle already). When the tree on disk is refused, the kept bundle goes live, compiled and checked
+    // Opens the game tree at root on host. The tree on disk goes live when it is good, and is the candidate unless it
+    // is the kept bundle already or has no modules (an empty or half-made scripts/ never replaces the last good). A
+    // kept bundle recorded for another root is refused, by name, as if there were none. When the tree on disk is refused, the kept bundle goes live, compiled and checked
     // under the game tree's limits: the answer is ok, its error is the refusal of the tree on disk, and told() is Kept.
     // With no usable kept bundle nothing is live: the answer is not ok, its error is the refusal of the tree on disk,
     // told() is NoKept, and kept_error() names why there is no kept bundle ("no_kept_bundle", or its refusal).
@@ -78,7 +85,8 @@ public:
     void opened();
     // Back to before boot(): a new open starts here, so no earlier open's candidate is kept by it.
     void forget();
-    // A live reload on an open server put this tree live from disk: it is the candidate (unless it is kept already),
+    // A live reload on an open server put this tree live from disk: it is the candidate (unless it is kept already or
+    // has no modules),
     // and the tree on disk is no longer refused. False, and nothing changes, before opened().
     bool reloaded(std::vector<starlark::ModuleSource> modules);
     // Writes the candidate to the store as the kept bundle, in one transaction, and forgets it. Refused before opened().
@@ -97,7 +105,7 @@ public:
     [[nodiscard]] std::string kept_error() const;
     // The kept bundle's own words for the person when the server started on it; empty otherwise.
     [[nodiscard]] std::string notice() const;
-    // {"source":...,"told":...,"pending":bool,"live_sha256":...,"kept_sha256":...,"disk_error":...,"kept_error":...,
+    // {"source":...,"told":...,"pending":bool,"root":...,"live_sha256":...,"kept_sha256":...,"disk_error":...,"kept_error":...,
     //  "notice":...}: the facts for starlark.status.
     [[nodiscard]] std::string status_json() const;
 
@@ -120,6 +128,7 @@ private:
     std::string disk_error_;
     std::string kept_error_;
     std::string notice_;
+    std::string root_;
 };
 
 }  // namespace nexus::app::engine

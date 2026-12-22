@@ -18,6 +18,7 @@
 #include <fstream>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -87,7 +88,8 @@ public:
 
     bool step() {
         // A fixed start that reaches every fault, then seeded choices.
-        static const char* const kPrefix[] = {"boot", "open_ok", "keep", "crash", "edit:b", "boot", "open_ok"};
+        static const char* const kPrefix[] = {"boot",  "open_ok", "keep",    "crash", "edit:b",
+                                              "boot",  "open_ok", "crash",   "upgrade", "boot"};
         if (prefix_ < sizeof(kPrefix) / sizeof(kPrefix[0])) {
             std::string op = kPrefix[prefix_++];
             if (faults_.keep_before_open && op == "open_ok" && srv_ && srv_->last_good.has_pending()) {
@@ -103,6 +105,7 @@ public:
         const bool booted = srv_ != nullptr;
         const bool opened = booted && srv_->last_good.is_opened();
         if (!booted) enabled.push_back("boot");
+        if (!booted && kept_compiles_now()) enabled.push_back("upgrade");
         if (booted && !opened) enabled.push_back("open_ok");
         if (opened && srv_->last_good.has_pending() && !store_failed_) {
             enabled.push_back("keep");
@@ -128,6 +131,9 @@ private:
             (void)srv_->last_good.boot(srv_->host, *store_, root_.string());
             note_live_from_disk();
             emit("boot");
+        } else if (op == "upgrade") {
+            if (!upgrade()) return false;
+            emit("upgrade");
         } else if (op == "open_ok") {
             srv_->last_good.opened();
             emit("open_ok");
@@ -184,6 +190,41 @@ private:
         return true;
     }
 
+    // Whether the kept record is whole and this build compiles it (not one an upgrade made it refuse).
+    bool kept_compiles_now() const {
+        const auto record = store_->get(engine::kLastGoodKind, engine::kLastGoodKey);
+        if (!record) return false;
+        engine::KeptBundle kept;
+        std::string why;
+        return engine::decode_kept_bundle(record->value, kept, why) && refused_.count(kept.sha256) == 0;
+    }
+
+    // An upgrade while the server is down: the kept record stays whole (same root, a hash of its own body), but this
+    // build no longer compiles it. Made real by rewriting its modules into ones the compiler refuses; the new hash is
+    // named by the tree the record was kept from.
+    bool upgrade() {
+        const auto record = store_->get(engine::kLastGoodKind, engine::kLastGoodKey);
+        engine::KeptBundle kept;
+        std::string why;
+        if (!record || !engine::decode_kept_bundle(record->value, kept, why)) {
+            std::fprintf(stderr, "engine_last_good_walk: no whole kept record to upgrade past\n");
+            return false;
+        }
+        const std::string name = name_of(kept.sha256);
+        for (auto& m : kept.modules) m.source += "\ndef refused_by_this_build(:\n";
+        const std::string sha = engine::modules_sha256(kept.modules);
+        names_[sha] = name;
+        refused_.insert(sha);
+        const store::Bytes value = engine::encode_kept_bundle(kept.root, kept.modules);
+        if (!store_->transact([&](store::Transaction& tx) {
+                return tx.put(engine::kLastGoodKind, engine::kLastGoodKey, value);
+            }).is_ok()) {
+            std::fprintf(stderr, "engine_last_good_walk: the upgrade's store write failed\n");
+            return false;
+        }
+        return true;
+    }
+
     // Name every bundle that goes live from disk by the tree it is, so the kept record can be named by its hash.
     void note_live_from_disk() {
         if (srv_->last_good.source() == engine::BundleSource::Disk) names_[srv_->last_good.live_sha256()] = disk_;
@@ -206,12 +247,14 @@ private:
     void emit(const char* op) {
         std::string kept_src = kNone;
         std::string kept_sum = kNone;
+        bool kept_compiles = true;
         if (const auto record = store_->get(engine::kLastGoodKind, engine::kLastGoodKey)) {
             engine::KeptBundle kept;
             std::string why;
             if (engine::decode_kept_bundle(record->value, kept, why)) {
                 // A whole record: its sources are the tree its hash names.
                 kept_src = kept_sum = name_of(kept.sha256);
+                kept_compiles = refused_.count(kept.sha256) == 0;
             } else {
                 // A torn or damaged record: not a state of the model, so TLC refuses the trace.
                 kept_src = "torn";
@@ -232,7 +275,8 @@ private:
         records_.push_back(std::string("[op |-> \"") + op + "\", disk |-> \"" + disk_ + "\", keptSrc |-> \"" +
                            kept_src + "\", keptSum |-> \"" + kept_sum + "\", booted |-> " + walk::boolean(booted) +
                            ", opened |-> " + walk::boolean(opened) + ", source |-> \"" + source + "\", live |-> \"" +
-                           live() + "\", pending |-> \"" + pending + "\", told |-> \"" + told + "\"]");
+                           live() + "\", pending |-> \"" + pending + "\", told |-> \"" + told +
+                           "\", keptCompiles |-> " + walk::boolean(kept_compiles) + "]");
     }
 
     walk::Random rng_;
@@ -242,6 +286,7 @@ private:
     std::unique_ptr<store::Store> store_;
     std::unique_ptr<Server> srv_;
     std::map<std::string, std::string> names_;
+    std::set<std::string> refused_;
     std::string disk_ = "g1";
     std::vector<std::string> records_;
     std::size_t prefix_ = 0;

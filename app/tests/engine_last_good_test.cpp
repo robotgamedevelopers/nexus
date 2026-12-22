@@ -58,7 +58,8 @@ void write_file(const fs::path& p, const std::string& text) {
 }
 
 // A game tree whose bundle_id() answers id. Syntax: does not compile. FailingCheck: compiles, fails its self-check.
-void write_tree(const fs::path& root, int id, Tree kind, bool with_notice = true) {
+// notice_text, when given, is boot_notice.star's text in place of the shipped one.
+void write_tree(const fs::path& root, int id, Tree kind, bool with_notice = true, const char* notice_text = nullptr) {
     std::string ping;
     switch (kind) {
     case Tree::Good:
@@ -78,7 +79,7 @@ void write_tree(const fs::path& root, int id, Tree kind, bool with_notice = true
     const fs::path notice = root / "scripts" / "views" / "boot_notice.star";
     std::error_code ec;
     if (with_notice) {
-        write_file(notice, shipped_notice());
+        write_file(notice, notice_text ? std::string(notice_text) : shipped_notice());
     } else {
         fs::remove(notice, ec);
     }
@@ -130,11 +131,12 @@ fs::path fresh(const std::string& name) {
 
 void test_record_round_trip_and_refusals() {
     const std::vector<starlark::ModuleSource> mods = {{"scripts/a.star", "x = 1\n"}, {"scripts/b.star", ""}};
-    const store::Bytes value = engine::encode_kept_bundle(mods);
+    const store::Bytes value = engine::encode_kept_bundle("/trees/one", mods);
     engine::KeptBundle k;
     std::string why;
     CHECK(engine::decode_kept_bundle(value, k, why));
-    CHECK(k.format == engine::kLastGoodFormat);
+    CHECK(k.format == engine::kLastGoodFormat && k.format == 2u);
+    CHECK(k.root == "/trees/one");
     CHECK(k.sha256 == engine::modules_sha256(mods) && k.sha256.size() == 64);
     CHECK(k.modules.size() == 2 && k.modules[0].name == "scripts/a.star" && k.modules[0].source == "x = 1\n" &&
           k.modules[1].name == "scripts/b.star" && k.modules[1].source.empty());
@@ -159,8 +161,11 @@ void test_record_round_trip_and_refusals() {
           why.find("too short") != std::string::npos);
     // A format this build does not read.
     store::Bytes future = value;
-    future[4] = 2;
-    CHECK(!engine::decode_kept_bundle(future, k, why) && why.find("format 2") != std::string::npos);
+    future[4] = 3;
+    CHECK(!engine::decode_kept_bundle(future, k, why) && why.find("format 3") != std::string::npos);
+    // Format 1 (no root) is refused by name too.
+    future[4] = 1;
+    CHECK(!engine::decode_kept_bundle(future, k, why) && why.find("format 1") != std::string::npos);
     // Truncated or padded content: the hash no longer matches, so it is refused before parsing.
     CHECK(!engine::decode_kept_bundle(store::Bytes(value.begin(), value.end() - 1), k, why));
     store::Bytes padded = value;
@@ -246,7 +251,8 @@ void test_broken_boot_without_kept_refuses() {
 
     // A damaged kept record is refused by name and never goes live.
     CHECK(s->transact([](store::Transaction& tx) {
-        store::Bytes v = engine::encode_kept_bundle({{"scripts/tools/ping.star", "def bundle_id():\n    return 9\n"}});
+        store::Bytes v = engine::encode_kept_bundle(engine::canonical_game_root(root.string()),
+                                                    {{"scripts/tools/ping.star", "def bundle_id():\n    return 9\n"}});
         v.back() ^= 0x40;
         return tx.put(engine::kLastGoodKind, engine::kLastGoodKey, std::move(v));
     }).is_ok());
@@ -261,7 +267,8 @@ void test_broken_boot_without_kept_refuses() {
     // A whole kept record that no longer compiles (kept by a build whose Starlark read it differently) is refused too.
     CHECK(s->transact([](store::Transaction& tx) {
         return tx.put(engine::kLastGoodKind, engine::kLastGoodKey,
-                      engine::encode_kept_bundle({{"scripts/tools/ping.star", "def bundle_id(:\n"}}));
+                      engine::encode_kept_bundle(engine::canonical_game_root(root.string()),
+                                                 {{"scripts/tools/ping.star", "def bundle_id(:\n"}}));
     }).is_ok());
     {
         Server srv;
@@ -443,6 +450,123 @@ void test_reload_keeps_what_went_live() {
     CHECK(s->get(engine::kLastGoodKind, engine::kLastGoodKey)->version == version_before);
 }
 
+// An empty or half-made scripts/ (no modules) never replaces the last good, at boot or on reload. The compiler refuses a
+// bundle with no module, so such a tree is a refused tree; LastGoodBundle also never takes one as its candidate.
+void test_no_modules_never_kept() {
+    const fs::path root = fresh("no-modules");
+    store::MemFs mem;
+    std::unique_ptr<store::Store> s;
+    CHECK(store::Store::open(mem, "store", store::OpenOptions{}, s).is_ok());
+    write_tree(root, 1, Tree::Good);
+    CHECK(boot_and_open(*s, root));
+    CHECK(kept_id(*s) == 1);
+    const auto version_before = s->get(engine::kLastGoodKind, engine::kLastGoodKey)->version;
+
+    // scripts/ is there, with its directories, and holds no module: the boot starts on the kept bundle.
+    std::error_code ec;
+    fs::remove(root / "scripts" / "tools" / "ping.star", ec);
+    fs::remove(root / "scripts" / "views" / "boot_notice.star", ec);
+    {
+        Server srv;
+        const auto rep = srv.last_good.boot(srv.host, *s, root.string());
+        CHECK(rep.ok && srv.last_good.source() == engine::BundleSource::Kept && live_id(srv.host) == 1);
+        CHECK(!srv.last_good.has_pending());
+        srv.last_good.opened();
+        CHECK(srv.last_good.keep(*s).is_ok());
+        CHECK(kept_id(*s) == 1);
+        CHECK(s->get(engine::kLastGoodKind, engine::kLastGoodKey)->version == version_before);
+    }
+
+    // On reload: a good tree goes live and is pending; the tree is emptied: the reload is refused and what is live and
+    // pending stays.
+    write_tree(root, 2, Tree::Good);
+    Server srv;
+    CHECK(srv.last_good.boot(srv.host, *s, root.string()).ok && srv.last_good.has_pending());
+    srv.last_good.opened();
+    const std::string pending = srv.last_good.pending_sha256();
+    fs::remove(root / "scripts" / "tools" / "ping.star", ec);
+    fs::remove(root / "scripts" / "views" / "boot_notice.star", ec);
+    bool changed = true;
+    std::vector<starlark::ModuleSource> went_live;
+    const auto rep = srv.host.reload_game_tree_if_changed(root.string(), &changed, std::nullopt, &went_live);
+    CHECK(!rep.ok && !changed && went_live.empty() && live_id(srv.host) == 2);
+    CHECK(srv.last_good.has_pending() && srv.last_good.pending_sha256() == pending);
+
+    // The guard itself: a tree with no modules handed to reloaded() is never the candidate.
+    CHECK(srv.last_good.reloaded({}));
+    CHECK(!srv.last_good.has_pending());
+    CHECK(srv.last_good.keep(*s).is_ok());
+    CHECK(kept_id(*s) == 1);
+    CHECK(s->get(engine::kLastGoodKind, engine::kLastGoodKey)->version == version_before);
+}
+
+// A state directory pointed at another scripts tree never starts on the first tree's bundle.
+void test_other_root_refused() {
+    const fs::path one = fresh("root-one");
+    const fs::path two = fresh("root-two");
+    store::MemFs mem;
+    std::unique_ptr<store::Store> s;
+    CHECK(store::Store::open(mem, "store", store::OpenOptions{}, s).is_ok());
+    write_tree(one, 1, Tree::Good);
+    CHECK(boot_and_open(*s, one));
+    engine::KeptBundle k;
+    std::string why;
+    CHECK(engine::LastGoodBundle::read_kept(*s, k, why) && k.root == engine::canonical_game_root(one.string()));
+
+    write_tree(two, 2, Tree::Syntax);
+    {
+        Server srv;
+        const auto rep = srv.last_good.boot(srv.host, *s, two.string());
+        CHECK(!rep.ok && !srv.host.has_live());
+        CHECK(srv.last_good.told() == engine::BootTold::NoKept);
+        CHECK(srv.last_good.kept_error().find("another scripts tree") != std::string::npos);
+        CHECK(srv.last_good.kept_error().find(engine::canonical_game_root(one.string())) != std::string::npos);
+        CHECK(srv.last_good.status_json().find("\"root\":\"" + engine::canonical_game_root(two.string()) + "\"") !=
+              std::string::npos);
+    }
+    // The same root, named another way (a trailing ".."), is the same tree.
+    write_tree(one, 3, Tree::Syntax);
+    {
+        Server srv;
+        CHECK(srv.last_good.boot(srv.host, *s, (one / "scripts" / "..").string()).ok);
+        CHECK(srv.last_good.source() == engine::BundleSource::Kept && live_id(srv.host) == 1);
+    }
+    // A good boot of the second tree keeps its own bundle, under its own root.
+    write_tree(two, 4, Tree::Good);
+    CHECK(boot_and_open(*s, two));
+    CHECK(engine::LastGoodBundle::read_kept(*s, k, why) && k.root == engine::canonical_game_root(two.string()));
+    CHECK(kept_id(*s) == 4);
+}
+
+// The kept bundle's own wording fails at run time, or answers no string: the server still starts on the kept bundle,
+// the notice is empty, and the facts are in the status.
+void test_notice_failure_still_starts() {
+    const char* const kNotices[] = {
+        "def kept_bundle_notice(fact):\n    fail(\"the wording fails at run time\")\n",
+        "def kept_bundle_notice(fact):\n    return 42\n",
+        "def kept_bundle_notice(fact):\n    return None\n",
+    };
+    for (const char* notice : kNotices) {
+        const fs::path root = fresh("notice-fails");
+        store::MemFs mem;
+        std::unique_ptr<store::Store> s;
+        CHECK(store::Store::open(mem, "store", store::OpenOptions{}, s).is_ok());
+        write_tree(root, 1, Tree::Good, true, notice);
+        CHECK(boot_and_open(*s, root));
+        write_tree(root, 2, Tree::Syntax, true, notice);
+        Server srv;
+        const auto rep = srv.last_good.boot(srv.host, *s, root.string());
+        CHECK(rep.ok);
+        CHECK(srv.last_good.source() == engine::BundleSource::Kept && live_id(srv.host) == 1);
+        CHECK(srv.last_good.told() == engine::BootTold::Kept);
+        CHECK(srv.last_good.notice().empty());
+        const std::string status = srv.last_good.status_json();
+        CHECK(status.find("\"source\":\"kept\"") != std::string::npos &&
+              status.find("\"notice\":\"\"") != std::string::npos &&
+              status.find("ping.star") != std::string::npos);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -452,5 +576,8 @@ int main() {
     test_kept_only_after_open();
     test_crash_while_keeping_leaves_usable_kept();
     test_reload_keeps_what_went_live();
+    test_no_modules_never_kept();
+    test_other_root_refused();
+    test_notice_failure_still_starts();
     return check::finish("app_engine_last_good_test");
 }

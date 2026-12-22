@@ -13,6 +13,7 @@ allVars == <<cursor, vars>>
 
 Step(r) ==
     CASE r.op = "edit"           -> Edit(r.disk)
+      [] r.op = "upgrade"        -> Upgrade
       [] r.op = "boot"           -> Boot
       [] r.op = "open_ok"        -> OpenOk
       [] r.op = "keep"           -> Keep
@@ -43,4 +44,5 @@ Matches == LET r == Trace[cursor] IN
     /\ live = r.live
     /\ pending = r.pending
     /\ told = r.told
+    /\ keptCompiles = r.keptCompiles
 =============================================================================

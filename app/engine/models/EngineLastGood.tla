@@ -12,7 +12,12 @@
 (* open server keeps it too. A crash may come between any two steps: it    *)
 (* loses memory, never a committed store record. The kept record is one    *)
 (* store record holding the sources and their hash, written in one         *)
-(* transaction (keptSrc and keptSum change together).                      *)
+(* transaction (keptSrc and keptSum change together). An upgrade may come  *)
+(* while the server is down: this build then refuses the kept bundle       *)
+(* (keptCompiles is FALSE), and a boot that needs it is refused by name.   *)
+(* An empty scripts tree is a bad tree here: the compiler refuses a bundle *)
+(* with no module. A record kept for another scripts root is read as no    *)
+(* record (unit-tested; the walk keeps one root).                          *)
 (*                                                                         *)
 (* Mode "code" is the code. Reversed witnesses:                            *)
 (*   "no_fallback"     a bad tree at boot leaves nothing live although a   *)
@@ -43,12 +48,15 @@ VARIABLES
     live,       \* the live bundle
     pending,    \* the candidate: live from disk, not yet kept
     told,       \* what boot told: "nothing", "kept" (started on the kept bundle) or "no_kept" (refused, by name)
+    keptCompiles, \* this build compiles the kept record (FALSE after an upgrade that refuses it)
     keptEarly   \* ghost: a keep happened before its open succeeded
 
-vars == <<disk, keptSrc, keptSum, booted, opened, source, live, pending, told, keptEarly>>
+vars == <<disk, keptSrc, keptSum, booted, opened, source, live, pending, told, keptCompiles, keptEarly>>
 
-\* The kept bundle boot can use: a record whose hash is of its own sources.
+\* The kept record boot reads: one whose hash is of its own sources.
 Kept == IF keptSrc # None /\ keptSrc = keptSum THEN keptSrc ELSE None
+\* The kept bundle boot can start on: a whole record this build compiles.
+Usable == IF Kept # None /\ keptCompiles THEN Kept ELSE None
 
 TypeOK ==
     /\ disk \in Trees
@@ -60,6 +68,7 @@ TypeOK ==
     /\ live \in Trees \cup {None}
     /\ pending \in Trees \cup {None}
     /\ told \in {"nothing", "kept", "no_kept"}
+    /\ keptCompiles \in BOOLEAN
     /\ keptEarly \in BOOLEAN
 
 Init ==
@@ -72,16 +81,25 @@ Init ==
     /\ live = None
     /\ pending = None
     /\ told = "nothing"
+    /\ keptCompiles = TRUE
     /\ keptEarly = FALSE
 
 \* The person (or an AI) edits the tree on disk, at any time.
 Edit(t) ==
     /\ t # disk
     /\ disk' = t
-    /\ UNCHANGED <<keptSrc, keptSum, booted, opened, source, live, pending, told, keptEarly>>
+    /\ UNCHANGED <<keptSrc, keptSum, booted, opened, source, live, pending, told, keptCompiles, keptEarly>>
 
-\* A candidate is only worth keeping when the store does not hold it already.
-Candidate(t) == IF t = Kept THEN None ELSE t
+\* A candidate is only worth keeping when the store does not hold it already, as a bundle this build compiles.
+Candidate(t) == IF t = Usable THEN None ELSE t
+
+\* An upgrade while the server is down: this build no longer compiles the kept record.
+Upgrade ==
+    /\ ~booted
+    /\ Kept # None
+    /\ keptCompiles
+    /\ keptCompiles' = FALSE
+    /\ UNCHANGED <<disk, keptSrc, keptSum, booted, opened, source, live, pending, told, keptEarly>>
 
 Boot ==
     /\ ~booted
@@ -91,27 +109,28 @@ Boot ==
               /\ source' = "disk"
               /\ pending' = Candidate(disk)
               /\ told' = "nothing"
-       ELSE IF Kept = None \/ Mode = "no_fallback"
+       ELSE IF Usable = None \/ Mode = "no_fallback"
          THEN /\ live' = None
               /\ source' = "none"
               /\ pending' = IF Mode = "keep_unchecked" THEN Candidate(disk) ELSE None
               /\ told' = "no_kept"
-         ELSE /\ live' = Kept
+         ELSE /\ live' = Usable
               /\ source' = "kept"
               /\ pending' = IF Mode = "keep_unchecked" THEN Candidate(disk) ELSE None
               /\ told' = "kept"
-    /\ UNCHANGED <<disk, keptSrc, keptSum, opened, keptEarly>>
+    /\ UNCHANGED <<disk, keptSrc, keptSum, opened, keptCompiles, keptEarly>>
 
 OpenOk ==
     /\ booted /\ ~opened
     /\ opened' = TRUE
-    /\ UNCHANGED <<disk, keptSrc, keptSum, booted, source, live, pending, told, keptEarly>>
+    /\ UNCHANGED <<disk, keptSrc, keptSum, booted, source, live, pending, told, keptCompiles, keptEarly>>
 
 \* The candidate is written to the store: one transaction holds the sources and their hash.
 Keep ==
     /\ pending # None
     /\ IF Mode = "early_keep" THEN booted ELSE opened
     /\ keptEarly' = (keptEarly \/ ~opened)
+    /\ keptCompiles' = TRUE
     /\ IF Mode = "two_writes"
          THEN /\ keptSrc' = pending
               /\ UNCHANGED <<keptSum, pending>>
@@ -133,7 +152,7 @@ KeepSum ==
     /\ keptSrc = pending
     /\ keptSum' = pending
     /\ pending' = None
-    /\ UNCHANGED <<disk, keptSrc, booted, opened, source, live, told, keptEarly>>
+    /\ UNCHANGED <<disk, keptSrc, booted, opened, source, live, told, keptCompiles, keptEarly>>
 
 \* A live reload on an open server puts a good tree on disk live, and it becomes the candidate.
 Reload ==
@@ -144,7 +163,7 @@ Reload ==
     /\ source' = "disk"
     /\ pending' = Candidate(disk)
     /\ told' = "nothing"
-    /\ UNCHANGED <<disk, keptSrc, keptSum, booted, opened, keptEarly>>
+    /\ UNCHANGED <<disk, keptSrc, keptSum, booted, opened, keptCompiles, keptEarly>>
 
 \* A reload of a bad tree changes nothing: the live bundle stays, the error is said.
 ReloadRefused ==
@@ -161,10 +180,11 @@ Crash ==
     /\ live' = None
     /\ pending' = None
     /\ told' = "nothing"
-    /\ UNCHANGED <<disk, keptSrc, keptSum, keptEarly>>
+    /\ UNCHANGED <<disk, keptSrc, keptSum, keptCompiles, keptEarly>>
 
 Next ==
     \/ \E t \in Trees : Edit(t)
+    \/ Upgrade
     \/ Boot
     \/ OpenOk
     \/ Keep
@@ -188,13 +208,15 @@ LiveIsGood == live \in Good \cup {None}
 \* A candidate is kept only after the open that put it live succeeded.
 NoKeepBeforeOpen == ~keptEarly
 
-\* A booted server has a live bundle unless there is no usable kept one.
-StartsOnKept == (booted /\ live = None) => Kept = None
+\* A booted server has a live bundle unless there is no kept one this build can use: none, torn, or refused by this
+\* build after an upgrade.
+StartsOnKept == (booted /\ live = None) => Usable = None
 
-\* What boot did is said: started on the kept bundle, or refused for want of one.
+\* What boot did is said: started on the kept bundle, or refused for want of a usable one (none, or one this build
+\* refuses: the refusal is named).
 ToldTruly ==
-    /\ (source = "kept") => (told = "kept")
-    /\ (booted /\ live = None) => (told = "no_kept")
+    /\ (source = "kept") => (told = "kept" /\ live = Usable)
+    /\ (booted /\ live = None) => (told = "no_kept" /\ Usable = None)
 
 \* The candidate is the bundle live from disk.
 PendingIsLive == (pending # None) => (pending = live /\ source = "disk")
