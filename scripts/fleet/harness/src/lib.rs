@@ -39,6 +39,10 @@ struct PlayRun {
     started_at_ms: u64,
 }
 
+thread_local! {
+    static TL_FLEET_SIM_CALLER: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
 #[derive(Default)]
 struct HostState {
     now_ms: u64,
@@ -241,6 +245,15 @@ fn fleet_builtins(builder: &mut GlobalsBuilder) {
         Ok(eval.heap().alloc(out))
     }
 
+    fn host_caller_set(actor: &str) -> starlark::Result<NoneType> {
+        TL_FLEET_SIM_CALLER.with(|c| *c.borrow_mut() = actor.to_owned());
+        Ok(NoneType)
+    }
+
+    fn host_caller() -> starlark::Result<String> {
+        Ok(TL_FLEET_SIM_CALLER.with(|c| c.borrow().clone()))
+    }
+
     fn host_grants_set(actor: &str, grants: Value<'_>, eval: &mut Evaluator<'_, '_, '_>) -> starlark::Result<NoneType> {
         let jv = to_json_val(grants)?;
         with_host(eval, |st| {
@@ -252,8 +265,13 @@ fn fleet_builtins(builder: &mut GlobalsBuilder) {
     }
 
     fn host_has_grant(actor: &str, grant: &str, eval: &mut Evaluator<'_, '_, '_>) -> starlark::Result<bool> {
+        let tc = TL_FLEET_SIM_CALLER.with(|c| c.borrow().clone());
+        if !tc.is_empty() && !actor.is_empty() && actor != tc {
+            return Ok(false);
+        }
+        let who = if !tc.is_empty() { tc } else { actor.to_owned() };
         with_host(eval, |st| {
-            Ok(st.grants.get(actor).is_some_and(|g| g.contains("admin") || g.contains(grant)))
+            Ok(st.grants.get(&who).is_some_and(|g| g.contains("admin") || g.contains(grant)))
         })
     }
 
@@ -401,6 +419,11 @@ fn compile_all(dir: &Path, host: &HostHandle) -> Result<(Globals, BTreeMap<Strin
 }
 
 fn call_star(module: &FrozenModule, func_name: &str, args: &[JsonValue], host: &HostHandle) -> Result<JsonValue> {
+    if func_name.starts_with("test_") {
+        TL_FLEET_SIM_CALLER.with(|c| c.borrow_mut().clear());
+    } else if let Some(act) = args.first().and_then(|v| v.get("actor")).and_then(|v| v.as_str()) {
+        TL_FLEET_SIM_CALLER.with(|c| *c.borrow_mut() = act.to_owned());
+    }
     Module::with_temp_heap(|heap_mod| {
         let fn_val = heap_mod.heap().access_owned_frozen_value(&module.get(func_name)?);
         let allocs: Vec<Value<'_>> = args.iter().map(|a| heap_mod.heap().alloc(a.clone())).collect();
@@ -926,6 +949,12 @@ pub unsafe extern "C" fn nexus_fleet_call_slice(
             JsonValue::Array(arr) => arr,
             other => vec![other],
         };
+        let sim_actor = args
+            .first()
+            .and_then(|v| v.get("actor"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        TL_FLEET_SIM_CALLER.with(|c| *c.borrow_mut() = sim_actor.to_owned());
         let ticks = if max_ticks == 0 { 200_000 } else { max_ticks };
         let heap_cap = if max_heap_bytes == 0 {
             8 * 1024 * 1024

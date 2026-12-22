@@ -32,6 +32,8 @@ load(
 )
 load("scripts/sprint/playbook.star", "render_playbook")
 
+__exports__ = ("dispatch", "verb_next", "verb_show", "verb_queue", "verb_check")
+
 SUMMARY_CAP_BYTES = 16 * 1024
 
 def _cap_lines(lines, full = False):
@@ -48,7 +50,15 @@ def _cap_lines(lines, full = False):
     kept.append("nexus: summary capped at 16 KB (" + str(len(text)) + " bytes total); pass full=True")
     return "\n".join(kept)
 
-def verb_next(caller):
+def verb_next(caller = ""):
+    if type(caller) != "string":
+        return {"ok": False, "code": "bad_request", "why": "caller must be string"}
+    tc = host_caller()
+    if not tc or not tc.strip():
+        return {"ok": False, "code": "refused", "why": "missing authenticated transport caller"}
+    if caller != "" and caller != tc:
+        return {"ok": False, "code": "refused", "why": "caller argument does not match transport caller"}
+    caller = tc
     r_rec = store_get(KEY_ROW + caller)
     if not r_rec["exists"] or r_rec["value"]["role"] == "none" or r_rec["value"]["session"] == "":
         return {"ok": True, "action": "hook", "command": "nexus_sprint hook --as " + caller + " --role worker|coordinator"}
@@ -131,39 +141,56 @@ def verb_queue(state_filter = "", full = False):
 def dispatch(action, params = {}, caller = "", now_ms = 0):
     if type(action) != "string" or type(params) != "dict" or type(caller) != "string" or type(now_ms) != "int":
         return {"ok": False, "code": "bad_request", "why": "invalid sprint MCP argument types"}
+    tc = host_caller()
+    if not tc or not tc.strip():
+        return {"ok": False, "code": "refused", "why": "missing authenticated transport caller"}
+    if caller != "" and caller != tc:
+        return {"ok": False, "code": "refused", "why": "caller argument does not match transport caller"}
+    for who_key in ["caller", "actor"]:
+        if who_key in params:
+            wv = params[who_key]
+            if type(wv) != "string" or (wv != "" and wv != tc):
+                return {"ok": False, "code": "refused", "why": "payload " + who_key + " does not match transport caller"}
+    if "seat" in params:
+        sv = params["seat"]
+        if type(sv) != "string":
+            return {"ok": False, "code": "bad_request", "why": "seat parameter must be string"}
+        if action != "unhook" and sv != "" and sv != tc:
+            return {"ok": False, "code": "refused", "why": "payload seat does not match transport caller"}
+
     if action == "identity":
         if "name" not in params and "email" not in params:
             _, meta = store_get(KEY_META)["version"], store_get(KEY_META)["value"] if store_get(KEY_META)["exists"] else {"identity": {"name": "", "email": ""}}
             return {"ok": True, "identity": meta["identity"]}
         return set_identity(params.get("name", ""), params.get("email", ""), params.get("reason", "set identity"))
     if action == "hook":
-        return hook_seat(caller, params.get("role", ""), params.get("session", ""), params.get("kind", "ai"), params.get("tiers", ["pro"]), params.get("held", None), params.get("take_over", False))
+        return hook_seat(tc, params.get("role", ""), params.get("session", ""), params.get("kind", "ai"), params.get("tiers", ["pro"]), params.get("take_over", False))
     if action == "rehook":
-        return rehook_seat(params.get("seat", caller), params.get("session", ""), now_ms)
+        return rehook_seat(tc, params.get("session", ""), now_ms)
     if action == "unhook":
-        return unhook_seat(caller, params.get("seat", ""))
+        return unhook_seat(tc, params.get("seat", ""))
     if action == "hold":
-        return hold_target(caller, params.get("kind", "row"), params.get("target", ""), params.get("reason", ""))
+        return hold_target(tc, params.get("kind", "row"), params.get("target", ""), params.get("reason", ""))
     if action == "unhold":
-        return unhold_target(caller, params.get("kind", "row"), params.get("target", ""), params.get("reason", ""))
+        return unhold_target(tc, params.get("kind", "row"), params.get("target", ""), params.get("reason", ""))
     if action == "next":
-        return verb_next(caller)
+        return verb_next(tc)
     if action == "take":
-        return take_consumer(params.get("consumer", ""), params.get("gen", 0), caller, now_ms)
+        return take_consumer(params.get("consumer", ""), params.get("gen", 0), tc, now_ms)
     if action == "finish":
-        return finish_work(params.get("consumer", ""), params.get("gen", 0), caller, params.get("head", ""), params.get("report", ""), params.get("usage", ""), params.get("cost_usd", 0.0), params.get("failed", False), params.get("reason", ""), now_ms)
+        return finish_work(params.get("consumer", ""), params.get("gen", 0), tc, params.get("head", ""), params.get("report", ""), params.get("usage", ""), params.get("cost_usd", 0.0), params.get("failed", False), params.get("reason", ""), now_ms)
     if action == "read":
-        return submit_read(params.get("consumer", ""), params.get("gen", 0), caller, params.get("answer", ""), params.get("finding", ""), params.get("usage", ""), params.get("cost_usd", 0.0), now_ms)
+        return submit_read(params.get("consumer", ""), params.get("gen", 0), tc, params.get("answer", ""), params.get("finding", ""), params.get("usage", ""), params.get("cost_usd", 0.0), now_ms)
     if action == "land":
-        return land_card(params.get("card", ""), caller, True, params.get("head", ""), params.get("reason", ""), now_ms)
+        return land_card(params.get("card", ""), tc, True, params.get("head", ""), params.get("reason", ""), now_ms)
     if action == "release":
-        return release_consumer(caller, params.get("consumer", ""), params.get("gen", 0), params.get("reason", ""), params.get("head", ""))
+        return release_consumer(tc, params.get("consumer", ""), params.get("gen", 0), params.get("reason", ""), params.get("head", ""))
     if action == "replace":
-        return replace_card(caller, params.get("old", ""), params.get("by", ""), params.get("reason", ""), params.get("waived", []), params.get("relinked", {}))
+        return replace_card(tc, params.get("old", ""), params.get("by", ""), params.get("reason", ""), params.get("waived", []), params.get("relinked", {}))
     if action == "judge":
-        return judge_decision(caller, params.get("judge", ""), params.get("choice", ""), params.get("reason", ""))
+        return judge_decision(tc, params.get("judge", ""), params.get("choice", ""), params.get("reason", ""))
     if action == "retry":
-        return retry_judgement(caller, params.get("judge", ""), params.get("reason", "retry"))
+        return retry_judgement(tc, params.get("judge", ""), params.get("reason", "retry"))
     if action == "show":
         return verb_show(params.get("target", ""), params.get("full", False))
     if action == "queue":
@@ -180,24 +207,49 @@ def dispatch(action, params = {}, caller = "", now_ms = 0):
 
 def test_mcp_verbs_end_to_end():
     store_reset()
+    host_grants_set("emma", ["admin"])
     b0 = "1111111111111111111111111111111111111111"
-    h1 = "aaaa111111111111111111111111111111111111"
     edges_setup_stream("s1", b0)
     bus_set_session("emma", "bus-0")
     bus_set_session("w1", "bus-1")
     bus_set_session("w2", "bus-2")
 
-    assert_eq(dispatch("next", {}, "w1")["action"], "hook", "unhooked next -> hook")
-    assert_true(dispatch("hook", {"role": "coordinator"}, "emma")["ok"], "hook coord")
-    assert_true(dispatch("identity", {"name": "Emma", "email": "emma@example.com", "reason": "init"}, "emma")["ok"], "identity")
-    assert_true(dispatch("hook", {"role": "worker"}, "w1")["ok"], "hook w1")
-    assert_true(dispatch("hook", {"role": "worker"}, "w2")["ok"], "hook w2")
-    assert_true(dispatch("stream add", {"stream": "s1", "repo": "mas-bandwidth/nexus", "base_sha": b0}, "emma")["ok"], "stream add")
-    assert_true(dispatch("add", {"stream": "s1", "card": "c1", "paths": ["scripts/sprint/a.star"], "done_when": ["ok"]}, "emma")["ok"], "add c1")
-    assert_true(dispatch("check", {}, "emma")["ok"], "check green")
-    assert_eq(dispatch("queue", {}, "emma")["count"], 1, "queue count == 1")
-    assert_eq(dispatch("next", {}, "emma")["action"], "idle", "coord idle held=True")
+    # Empty transport caller must fail closed even if positional caller is given
+    host_caller_set("")
+    assert_eq(dispatch("next", {}, "w1")["code"], "refused", "unbound dispatch refused")
+    assert_eq(verb_next("w1")["code"], "refused", "unbound verb_next refused")
+
+    host_caller_set("w1")
+    assert_eq(dispatch("next")["action"], "hook", "unhooked next -> hook")
+    assert_eq(dispatch("next", {}, "emma")["code"], "refused", "spoofed positional caller refused")
+    assert_eq(dispatch("next", {"caller": "emma"})["code"], "refused", "spoofed params.caller refused")
+    assert_eq(dispatch("next", {"actor": "emma"})["code"], "refused", "spoofed params.actor refused")
+    assert_eq(dispatch("rehook", {"seat": "emma", "session": "s2"})["code"], "refused", "spoofed params.seat refused")
+    assert_true(not dispatch("identity", {"name": "Evil", "email": "e@example.com", "reason": "x"})["ok"], "worker identity write refused")
+
+    host_caller_set("emma")
+    assert_true(dispatch("hook", {"role": "coordinator"})["ok"], "hook coord")
+    assert_true(dispatch("identity", {"name": "Emma", "email": "emma@example.com", "reason": "init"})["ok"], "identity")
+    host_caller_set("w1")
+    assert_true(dispatch("hook", {"role": "worker", "held": True})["ok"], "hook w1")
+    assert_true(not dispatch("show", {"target": "w1"})["record"]["held"], "new worker ignores request held=True")
+    host_caller_set("w2")
+    assert_true(dispatch("hook", {"role": "worker"})["ok"], "hook w2")
+
+    host_caller_set("emma")
+    assert_true(dispatch("stream add", {"stream": "s1", "repo": "mas-bandwidth/nexus", "base_sha": b0})["ok"], "stream add")
+    assert_true(dispatch("add", {"stream": "s1", "card": "c1", "paths": ["scripts/sprint/a.star"], "done_when": ["ok"]})["ok"], "add c1")
+    assert_true(dispatch("check")["ok"], "check green")
+    assert_eq(dispatch("queue")["count"], 1, "queue count == 1")
+    assert_eq(dispatch("next")["action"], "idle", "coord idle held=True")
     assert_true(dispatch("show", {"target": "c1"})["ok"], "show c1")
-    assert_true(dispatch("hold", {"kind": "row", "target": "w1", "reason": "pause"}, "emma")["ok"], "hold w1")
-    assert_true(dispatch("unhold", {"kind": "row", "target": "w1", "reason": "resume"}, "emma")["ok"], "unhold w1")
-    assert_eq(dispatch("unknown-cmd", {}, "emma")["code"], "unknown_verb", "unknown verb refused")
+    assert_true(dispatch("hold", {"kind": "row", "target": "w1", "reason": "pause"})["ok"], "hold w1")
+    # Held w1 unhooks and hooks again with held=False -> stays held (HeldServerOwned)
+    host_caller_set("w1")
+    assert_true(dispatch("unhook")["ok"], "w1 unhooks")
+    assert_true(dispatch("hook", {"role": "worker", "session": "bus-1b", "held": False})["ok"], "w1 re-hooks")
+    assert_true(dispatch("show", {"target": "w1"})["record"]["held"], "w1 stays held despite held=False")
+    assert_true(not dispatch("unhold", {"kind": "row", "target": "w1", "reason": "self"})["ok"], "w1 cannot unhold self")
+    host_caller_set("emma")
+    assert_true(dispatch("unhold", {"kind": "row", "target": "w1", "reason": "resume"})["ok"], "unhold w1")
+    assert_eq(dispatch("unknown-cmd")["code"], "unknown_verb", "unknown verb refused")

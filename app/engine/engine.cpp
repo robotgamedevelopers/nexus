@@ -3118,12 +3118,40 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
         const auto* ops = (oit != obj.end()) ? oit->second.as_array() : nullptr;
         const bool dry_run = (dit != obj.end() && jv_bool(dit->second).value_or(false));
         if (!ops) { out_json = "ops must be list"; return false; }
+        const std::string payload_actor =
+            (obj.count("actor") && obj.at("actor").as_string()) ? *obj.at("actor").as_string() : "";
+        if (rpc_caller_.empty() || (!payload_actor.empty() && payload_actor != rpc_caller_)) {
+            if (jobs_audit_ != nullptr) {
+                (void)jobs_audit_->record(jobs::AuditKind::capability_refused,
+                                          rpc_caller_.empty() ? "-" : rpc_caller_,
+                                          cap, "refused",
+                                          rpc_caller_.empty() ? "no bound caller" : "actor '" + payload_actor + "' != caller");
+            }
+            out_json = "REFUSED: forbidden: fleet store commit actor is not the transport caller";
+            return false;
+        }
+        if (cfg_.fault_mode != "unauthwrite") {
+            for (const auto& item : *ops) {
+                const auto* io = item.as_object();
+                if (!io) continue;
+                const std::string* op = io->count("op") ? io->at("op").as_string() : nullptr;
+                const std::string* kind = io->count("kind") ? io->at("kind").as_string() : nullptr;
+                if (op && kind && !has_grant(rpc_caller_, "registry." + *kind + "." + *op)) {
+                    if (jobs_audit_ != nullptr) {
+                        (void)jobs_audit_->record(jobs::AuditKind::capability_refused, rpc_caller_, cap, "refused",
+                                                  "registry." + *kind + "." + *op);
+                    }
+                    out_json = "REFUSED: forbidden: " + rpc_caller_ + " lacks registry." + *kind + "." + *op;
+                    return false;
+                }
+            }
+        }
         if (dry_run) {
             out_json = "{\"ok\":true,\"dry_run\":true,\"rev\":" + std::to_string(store_->seq()) +
                        ",\"planned\":" + std::to_string(ops->size()) + "}";
             return true;
         }
-        const std::string actor = (obj.count("actor") && obj.at("actor").as_string()) ? *obj.at("actor").as_string() : "";
+        const std::string& actor = rpc_caller_;
         const std::string reason = (obj.count("reason") && obj.at("reason").as_string()) ? *obj.at("reason").as_string() : "";
         const std::uint64_t at_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
         const std::uint64_t next_rev = store_->seq() + 1ULL;

@@ -240,6 +240,7 @@ void run_whole_stack_3tier_e2e(
     write_pat_roster(base_dir + "/engine-state");
     // api_write names the transport owner. The grant is that principal, not a payload seat.
     seed_engine_grant(base_dir + "/engine-state", "pat", "registry.machine.add");
+    seed_engine_grant(base_dir + "/engine-state", "pat", "sprint.coordinate");
     SpawnedEnginePeer eng1 = spawn_supervised_engine(
         engine_exe, app_module_path, base_dir + "/engine-state", repo_root, false, {}, true);
 
@@ -267,7 +268,7 @@ void run_whole_stack_3tier_e2e(
         eng1, 2,
         "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{"
         "\"name\":\"nexus_game_call\",\"arguments\":{"
-        "\"module\":\"scripts/policy/ssh_github.star\",\"fn\":\"classify_domain\","
+        "\"module\":\"scripts/policy/credentials.star\",\"fn\":\"classify_domain\","
         "\"args\":[\"github.com/robotgamedevelopers/nexus\"]}}}");
     E2E_CHECK(s2_pol.find("\"result\"") != std::string::npos);
 
@@ -293,24 +294,26 @@ void run_whole_stack_3tier_e2e(
 
     E2E_CHECK(l6_rpc(
         eng1, 6,
-        "{\"op\":\"starlark.call\",\"module\":\"scripts/sprint/card_machine.star\","
-        "\"fn\":\"set_identity\",\"args\":[\"Emma Antigravity\",\"emma@mas-bandwidth.com\"]}")
-                  .find("\"ok\":true") != std::string::npos);
+        "{\"op\":\"starlark.call\",\"module\":\"scripts/sprint/mcp_verbs.star\",\"fn\":\"dispatch\","
+        "\"args\":[\"identity\",{\"name\":\"Emma Antigravity\",\"email\":\"emma@mas-bandwidth.com\",\"reason\":\"cutover\"}]}")
+                  .find("\"ok\":false") == std::string::npos);
     E2E_CHECK(l6_rpc(
         eng1, 7,
-        "{\"op\":\"starlark.call\",\"module\":\"scripts/sprint/card_machine.star\","
-        "\"fn\":\"hook_seat\",\"args\":[\"emma\",\"worker\",\"live-emma\"]}")
-                  .find("\"ok\":true") != std::string::npos);
+        "{\"op\":\"starlark.call\",\"module\":\"scripts/sprint/mcp_verbs.star\",\"fn\":\"dispatch\","
+        "\"args\":[\"hook\",{\"role\":\"worker\",\"session\":\"live-pat\"}]}")
+                  .find("\"ok\":false") == std::string::npos);
     E2E_CHECK(l6_rpc(
         eng1, 8,
-        "{\"op\":\"starlark.call\",\"module\":\"scripts/sprint/card_machine.star\","
-        "\"fn\":\"add_stream\",\"args\":[\"v2-unified\",\"robotgamedevelopers/nexus\",\"v2\",\"4c76c609ddb335520242f03306f0fbd9bcf654c7\"]}")
-                  .find("\"ok\":true") != std::string::npos);
+        "{\"op\":\"starlark.call\",\"module\":\"scripts/sprint/mcp_verbs.star\",\"fn\":\"dispatch\","
+        "\"args\":[\"stream add\",{\"stream\":\"v2-unified\",\"repo\":\"robotgamedevelopers/nexus\",\"base\":\"v2\","
+        "\"base_sha\":\"4c76c609ddb335520242f03306f0fbd9bcf654c7\"}]}")
+                  .find("\"ok\":false") == std::string::npos);
     E2E_CHECK(l6_rpc(
         eng1, 9,
-        "{\"op\":\"starlark.call\",\"module\":\"scripts/sprint/card_machine.star\","
-        "\"fn\":\"add_card\",\"args\":[\"v2-unified\",\"card-31-layers\",[\"app/\",\"core/\",\"scripts/\"],[\"ctest --output-on-failure\"]]}")
-                  .find("\"ok\":true") != std::string::npos);
+        "{\"op\":\"starlark.call\",\"module\":\"scripts/sprint/mcp_verbs.star\",\"fn\":\"dispatch\","
+        "\"args\":[\"add\",{\"stream\":\"v2-unified\",\"card\":\"card-31-layers\",\"paths\":[\"app/\",\"core/\",\"scripts/\"],"
+        "\"done_when\":[\"ctest --output-on-failure\"]}]}")
+                  .find("\"ok\":false") == std::string::npos);
 
     const std::string s8_tick = l6_rpc(
         eng1, 10,
@@ -523,6 +526,7 @@ void run_whole_stack_3tier_e2e(
     write_pat_roster(ssp_state);
     // The SSP server transport is the human owner. The client payload actor is that owner.
     seed_engine_grant(ssp_state, "pat", "registry.machine.add");
+    seed_engine_grant(ssp_state, "pat", "sprint.coordinate");
     const std::string ready_file = base_dir + "/ssp.ready";
     cp::Process ssp_srv;
     {

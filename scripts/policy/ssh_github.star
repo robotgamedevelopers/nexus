@@ -1,5 +1,7 @@
 """Scripting Layer S2: fleet SSH host/login policy + GitHub verb, org, SEC-02, and protected-branch guards."""
 
+__exports__ = ("decide_ssh_call", "decide_github_call", "decide_git_push")
+
 load("policy/credentials.star", "classify_domain")
 
 GH_ALLOWED = {

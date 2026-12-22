@@ -163,6 +163,7 @@ void test_all_seats_and_live_observer() {
 
     engine::EngineConfig cfg;
     cfg.state_dir = base.string();
+    cfg.starlark_rpc_exports_extra.emplace_back("echo_mod", "echo");
     engine::UnifiedServerEngine eng(cfg);
     auto open_st = eng.open();
     CHECK(open_st.ok());

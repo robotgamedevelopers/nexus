@@ -4,6 +4,8 @@ All 7 record kinds (machine, service, friend, harness, provider, model, rented)
 stored via A2 multi-record transactions with immutable actor+reason history.
 """
 
+__exports__ = ("api_list", "api_show", "api_history", "api_write")
+
 KIND_ORDER = ["machine", "service", "friend", "harness", "provider", "model", "rented"]
 ROLES_VALID = {"bench": True, "runner": True, "services": True}
 TIERS_VALID = {"flash": True, "pro": True, "heavy": True, "frontier": True}
@@ -412,10 +414,20 @@ def api_history(kind = "", name = "", since_ms = 0, max_count = 20, after_rev = 
     return ok_res(data)
 
 def api_write(req):
+    if type(req) != "dict":
+        return err("bad_request", "write request must be dict", "pass dict")
+    tc = host_caller()
+    if not tc or not tc.strip():
+        return err("forbidden", "missing authenticated transport caller", "call over authenticated RPC")
+    given_actor = req.get("actor", "")
+    if type(given_actor) != "string":
+        return err("bad_request", "actor must be string", "omit actor or match transport caller")
+    if given_actor != "" and given_actor != tc:
+        return err("forbidden", "payload actor '" + given_actor + "' does not match transport caller '" + tc + "'", "omit actor or match transport caller")
     kind = req.get("kind", "")
     op = req.get("op", "")
     name = req.get("name", "")
-    actor = req.get("actor", "")
+    actor = tc
     reason = req.get("reason", "")
     given = req.get("fields", {})
     dry_run = bool(req.get("dry_run", False))
@@ -516,11 +528,22 @@ def test_records():
     host_grants_set("emma", ["registry.machine.set", "registry.friend.set"])
     host_grants_set("reader", [])
 
+    # Empty transport caller refused even when payload names admin
+    host_caller_set("")
+    unbound = api_write({"actor": "admin", "kind": "machine", "op": "add", "name": "b1", "reason": "test", "fields": {"user": "glenn"}})
+    _assert(not unbound["ok"] and unbound["code"] == "forbidden", "unbound add must be refused")
+
+    # Spoofed payload actor refused
+    host_caller_set("reader")
+    spoof = api_write({"actor": "admin", "kind": "machine", "op": "add", "name": "b1", "reason": "test", "fields": {"user": "glenn"}})
+    _assert(not spoof["ok"] and spoof["code"] == "forbidden", "spoofed actor must be refused")
+
     # Unauth write refused
     unauth = api_write({"actor": "reader", "kind": "machine", "op": "add", "name": "b1", "reason": "test", "fields": {"user": "glenn"}})
     _assert(not unauth["ok"] and unauth["code"] == "forbidden", "unauth add must be refused")
 
     # Add machine, service, provider, model, friend, harness, rented
+    host_caller_set("admin")
     _assert(api_write({"actor": "admin", "kind": "machine", "op": "add", "name": "b1", "reason": "init", "fields": {"user": "glenn", "address": "10.0.0.10", "os": "linux", "arch": "amd64", "cores": 32}}), "add machine")
     _assert(api_write({"actor": "admin", "kind": "service", "op": "add", "name": "worker", "reason": "init", "fields": {"machine": "b1", "argv": ["/bin/worker"], "keepalive": True}})["ok"], "add service")
     _assert(not api_write({"actor": "admin", "kind": "service", "op": "add", "name": "bad-svc", "reason": "bad", "fields": {"machine": "b1", "argv": ["/bin/x"], "every": 10, "keepalive": True}})["ok"], "every + keepalive refused")
@@ -536,6 +559,7 @@ def test_records():
     _assert(api_write({"actor": "admin", "kind": "machine", "op": "remove", "name": "b1", "reason": "rm"})["code"] == "in_use", "cannot remove machine with service")
 
     # Granted write + dry_run + unchanged no-op + history pagination
+    host_caller_set("emma")
     dry = api_write({"actor": "emma", "kind": "machine", "op": "set", "name": "b1", "reason": "plan", "dry_run": True, "fields": {"note": "test-note"}})
     _assert(dry["ok"] and dry["dry_run"], "dry_run succeeds")
     _assert(api_show("machine", "b1")["row"]["note"] == "", "dry_run leaves store unchanged")
