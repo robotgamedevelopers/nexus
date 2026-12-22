@@ -7072,6 +7072,57 @@ void test_no_keychain_git_env_rules() {
     std::printf("  PASS test_no_keychain_git_env_rules\n");
 }
 
+// Row 1.19 (v1 a6a3c4b83, drivers/rpc/test_no_keychain_cases.py and test_codex_account.py): Codex's shell drops an
+// inherited GIT_CONFIG_KEY_0 and keeps the count, so its git would stop on every command; the no-keychain names go
+// again, whole, through shell_environment_policy.set, walled and admin. The setting is exact, given once, and names
+// the same pairs and count as the harness's own environment, so the harness and its shell agree.
+void test_codex_shell_gets_no_keychain_names() {
+    std::printf("  [drivers] test_codex_shell_gets_no_keychain_names\n");
+    const std::string want =
+        "shell_environment_policy.set={GIT_ASKPASS=\"/usr/bin/false\", GIT_CONFIG_COUNT=\"1\", "
+        "GIT_CONFIG_KEY_0=\"credential.helper\", GIT_CONFIG_VALUE_0=\"\", GIT_TERMINAL_PROMPT=\"0\", "
+        "SSH_ASKPASS=\"/usr/bin/false\"}";
+    CHECK(codex_shell_no_keychain_setting() == want);
+    auto given_once = [&](const std::vector<std::string>& argv) {
+        std::size_t n = 0;
+        for (std::size_t i = 0; i < argv.size(); ++i) {
+            if (argv[i].rfind("shell_environment_policy", 0) != 0) continue;
+            ++n;
+            CHECK(i > 0 && argv[i - 1] == "-c");
+            CHECK(argv[i] == want);
+        }
+        return n == 1;
+    };
+    WallOptions admin;
+    admin.admin = true;
+    CHECK(given_once(codex_config_overrides(admin, "", "", true)));
+    WallOptions walled;
+    walled.limited = true;
+    walled.cwd = "/srv/work/ai";
+    CHECK(given_once(codex_config_overrides(walled, "", "", false)));
+    WallOptions plain;  // neither admin nor limited
+    plain.limited = false;
+    CHECK(given_once(codex_config_overrides(plain, "", "", false)));
+
+    HarnessLaunchOptions opts;
+    opts.harness = Harness::Codex;
+    opts.binary = "/usr/bin/codex";
+    opts.account_home = "/srv/codex";
+    opts.wall.admin = true;
+    HarnessLaunchSpec spec;
+    CHECK(build_launch_spec(opts, spec).is_ok());
+    CHECK(given_once(spec.argv));
+    // The harness's own environment, as build_process_env gives Codex, carries the same pairs and count.
+    const auto env = build_process_env(Harness::Codex, "/srv/codex", {}, true);
+    CHECK(env.at("GIT_CONFIG_COUNT") == "1");
+    CHECK(env.at("GIT_CONFIG_KEY_0") == "credential.helper" && env.at("GIT_CONFIG_VALUE_0").empty());
+    // Signing in runs no shell: the login command line is left as it was.
+    opts.login = true;
+    CHECK(build_launch_spec(opts, spec).is_ok());
+    for (const auto& a : spec.argv) CHECK(a.rfind("shell_environment_policy", 0) != 0);
+    std::printf("  PASS test_codex_shell_gets_no_keychain_names\n");
+}
+
 // Row 1.13: Claude's permission bypass is given only behind the guard. claude_turn_flags' two lists exactly; the
 // launch spec of an admin seat and of a seat the engine's wall wraps carries the bypass, one with neither does not;
 // through start_driver, the admin seat starts with it and no wall, a walled seat starts with it only through the
@@ -8439,6 +8490,7 @@ int main(int argc, char** argv) {
         test_driver_base_env_rules();
         test_driver_env_allow_list_per_harness_and_seat();
         test_no_keychain_git_env_rules();
+        test_codex_shell_gets_no_keychain_names();
         test_claude_bypass_only_behind_the_wall();
         test_claude_partial_messages_stream_through_session();
         test_h5_claude_background_agents_shells_and_monitors();

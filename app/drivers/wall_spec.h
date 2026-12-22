@@ -164,6 +164,14 @@ std::string render_grok_agent_md(bool with_tools_and_bus);
 std::string render_grok_worker_md();
 bool grok_version_audited(std::string_view version_output);
 
+// Row 1.19 (v1 a6a3c4b83): Codex's shell drops every variable it inherits whose name holds KEY, SECRET or TOKEN, so
+// it drops GIT_CONFIG_KEY_0 and keeps GIT_CONFIG_COUNT, and git then stops on every command with "missing config key
+// GIT_CONFIG_KEY_0". v1 names the no-keychain settings again, whole, for that shell, walled and admin alike
+// (drivers/rpc/nexus_rpc/codex_account.py:302-304 and :333-344): Codex's `shell_environment_policy.set`, applied
+// after its excludes. This is that setting: add_no_keychain_git_env's names on an empty environment, each value a
+// quoted string, as v1's json.dumps writes them.
+std::string codex_shell_no_keychain_setting();
+
 // Renders Codex config `-c` arguments (`project_doc_max_bytes=0`, `APPROVED_TOOLS`, `TOOL_TIMEOUT_SECONDS`, etc.).
 std::vector<std::string> codex_config_overrides(const WallOptions& wall, std::string_view model,
                                                 std::string_view effort, bool with_project_tools,

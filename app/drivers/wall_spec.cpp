@@ -1024,6 +1024,20 @@ unsigned muse_execution_capacity(unsigned max_subagents) {
     return cap > kMuseMostCapacity ? kMuseMostCapacity : cap;
 }
 
+std::string codex_shell_no_keychain_setting() {
+    std::map<std::string, std::string> env;
+    add_no_keychain_git_env(env);
+    std::string out = "shell_environment_policy.set={";
+    bool first = true;
+    for (const auto& [name, value] : env) {
+        if (!first) out += ", ";
+        first = false;
+        out += name + "=" + JsonValue(value).dump();
+    }
+    out += "}";
+    return out;
+}
+
 std::vector<std::string> codex_config_overrides(const WallOptions& wall, std::string_view model,
                                                 std::string_view effort, bool with_project_tools,
                                                 unsigned max_subagents) {
@@ -1049,6 +1063,9 @@ std::vector<std::string> codex_config_overrides(const WallOptions& wall, std::st
                           JsonValue(JsonValue::Array{JsonValue(wall.cwd)}).dump());
         }
     }
+    // Walled and admin alike, as v1: the no-keychain names again for Codex's shell (codex_shell_no_keychain_setting).
+    out.push_back("-c");
+    out.push_back(codex_shell_no_keychain_setting());
     if (with_project_tools) {
         out.push_back("-c");
         out.push_back("features.multi_agent=true");
