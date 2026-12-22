@@ -601,8 +601,6 @@ void test_theme_star_is_the_validator() {
     CHECK(!err && has(t, "Undid change 0: sounds.tab is the shipped default again."));
     CHECK(mem.layer == "{\n  \"settings\": {},\n  \"version\": 1\n}\n");
     CHECK(has(mem.history, "\"verb\":\"undo\"") && has(mem.history, "\"key\":\"sounds.tab\""));
-}
-
     // Undo on a root the frame does not apply restores the earlier value.
     mem.layer = "{\n  \"settings\": {\n    \"sounds\": {\n      \"tab\": \"ding\"\n    }\n  },\n  \"version\": 1\n}\n";
     mem.layer_exists = true;
@@ -611,6 +609,7 @@ void test_theme_star_is_the_validator() {
     t = text_of(call_tool(srv, emma(), 313, "{\"action\":\"undo\",\"who\":\"Glenn\"}"), err);
     CHECK(!err && has(t, "Undid change 0: sounds.tab is \"beep\" again."));
     CHECK(mem.layer == "{\n  \"settings\": {\n    \"sounds\": {\n      \"tab\": \"beep\"\n    }\n  },\n  \"version\": 1\n}\n");
+}
 
 void test_large_history_is_returned_without_saving() {
     nexus::starlark::CapabilityHost caps;
