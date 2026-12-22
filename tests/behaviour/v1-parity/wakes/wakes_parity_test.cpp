@@ -37,6 +37,7 @@
 #include "../common/work_dir.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <deque>
 #include <filesystem>
 #include <map>
@@ -79,6 +80,20 @@ void begin(const std::string& name, const std::string& source) {
     g_cases[name].source = source;
 }
 
+// The rig's own steps (the engine opens, an AI and its session are made, a prompt is taken, a wake is set): not v1's
+// behaviour, so not counted. One that fails means the rig is broken, not that v2 differs: exit 2 at once, with no
+// PARITY line, so a broken rig can never be offset by a behaviour check that newly passes.
+[[noreturn]] void rig_broken(const std::string& what) {
+    std::fprintf(stderr, "RIG BROKEN [%s] %s\n", g_case.c_str(), what.c_str());
+    std::fflush(stderr);
+    std::exit(2);
+}
+
+void require(bool ok, const std::string& what) {
+    if (!ok) rig_broken(what);
+}
+
+// One of v1's behaviours, counted.
 void check(bool ok, const std::string& what) {
     ++g_checks;
     ++g_cases[g_case].checks;
@@ -172,7 +187,7 @@ struct Rig {
         cfg.driver_process_host_override = &host;
         cfg.day1_bridge_nova_clis = false;  // never a host nova-* binary
         eng = std::make_unique<engine::UnifiedServerEngine>(cfg);
-        check(eng->open(false).ok(), "engine opens");
+        require(eng->open(false).ok(), "engine opens");
     }
     ~Rig() {
         if (eng) eng->close();
@@ -185,9 +200,9 @@ struct Rig {
     void add(const std::string& ai, bool start = true) {
         vault::PqIdentity id;
         (void)eng->vault().create_seat_identity(ai, ai, vault::Owner::glenn, id, /*is_admin=*/true, /*is_server=*/false);
-        check(eng->bus().add_ai(ai).ok, "add_ai " + ai);
+        require(eng->bus().add_ai(ai).ok, "add_ai " + ai);
         std::uint64_t s = 0;
-        check(eng->bus().open_session(ai, s, "main", "local", true).ok, "open_session " + ai);
+        require(eng->bus().open_session(ai, s, "main", "local", true).ok, "open_session " + ai);
         sid[ai] = s;
         drivers::SessionConfig c;
         c.session_id = std::to_string(s);
@@ -196,8 +211,8 @@ struct Rig {
         c.binary = "/bin/mock";
         c.project_dir = (dir / ai).string();
         fs::create_directories(c.project_dir);
-        check(eng->drivers().create_or_update_session(c).is_ok(), "create session " + ai);
-        if (start) check(eng->drivers().start_driver(c.session_id).is_ok(), "start driver " + ai);
+        require(eng->drivers().create_or_update_session(c).is_ok(), "create session " + ai);
+        if (start) require(eng->drivers().start_driver(c.session_id).is_ok(), "start driver " + ai);
     }
     const drivers::SessionSnapshot* snap(const std::string& ai) { return eng->drivers().session(ssid(ai)); }
     std::uint64_t open_turn(const std::string& ai) {
@@ -236,6 +251,14 @@ struct Rig {
         for (const auto& [ai, s] : sid) (void)eng->drivers().poll_session(std::to_string(s), 0, clock.now_ms());
         eng->pump_sync();
         (void)eng->tick_bus();
+        // The bus learns a driver's turn state only from the engine's driver polling, which visits at most
+        // kSessionsPerTick sessions and stops at a 2 ms budget of real time (app/engine/driver_polling.h). On a loaded
+        // runner one tick may not reach every AI: tick again until a slice visits the rest within its budget.
+        for (std::size_t k = 0; k < sid.size(); ++k) {
+            const engine::DriverPollSlice slice = eng->last_driver_poll_slice();
+            if (!slice.time_budget_reached && slice.visited < engine::DriverPolling::kSessionsPerTick) break;
+            (void)eng->tick_bus();
+        }
         eng->pump_sync();
     }
     // One pump reads what every driver said, then the bus fires what is due and gives what it can: enough for one
@@ -271,7 +294,7 @@ struct Rig {
     }
     void wake(const std::string& ai, const std::string& prompt) { says(ai, proto::Wake{prompt}); }
     void person(const std::string& ai, const std::string& text) {
-        check(parity::submit_window_prompt(*eng, command_seq, ssid(ai), text), "window prompt accepted: " + text);
+        require(parity::submit_window_prompt(*eng, command_seq, ssid(ai), text), "window prompt accepted: " + text);
         settle();
     }
     std::string schedule(const std::string& author, const std::string& to, const std::string& in,
@@ -286,7 +309,7 @@ struct Rig {
         r.every = every;
         r.key = key;
         const auto rc = eng->bus().schedule(r);
-        check(rc.status.ok, "scheduled " + body + ": " + rc.status.message);
+        require(rc.status.ok, "scheduled " + body + ": " + rc.status.message);
         settle();
         return rc.id;
     }
@@ -311,9 +334,9 @@ std::string named(const char* ai) { return std::string(ai) + std::to_string(g_ta
 // One AI with its first turn done and nothing open: the state every driver-wake case starts from.
 void first_turn_done(Rig& g, const std::string& ai) {
     g.person(ai, "first");
-    check(g.open_turn(ai) != 0, ai + "'s first turn opens");
+    require(g.open_turn(ai) != 0, ai + "'s first turn opens");
     g.done(ai);
-    check(g.open_turn(ai) == 0, ai + "'s first turn ends");
+    require(g.open_turn(ai) == 0, ai + "'s first turn ends");
 }
 
 // ---- Driver wakes ----------------------------------------------------------------------------------------------------
@@ -354,7 +377,7 @@ void wake_in_open_turn_dropped() {
     const std::string ada = named("ada");
     g.add(ada);
     g.person(ada, "work");
-    check(g.open_turn(ada) != 0, "the person's turn opens");
+    require(g.open_turn(ada) != 0, "the person's turn opens");
     g.children(ada, 1);
     const std::size_t before = g.sends(ada).size();
     g.wake(ada, "Sub-agents finished.");
@@ -375,7 +398,7 @@ void child_end_wakes_idle_ai() {
     g.person(ada, "start a background agent");
     g.children(ada, 1);
     g.done(ada);
-    check(g.open_turn(ada) == 0, "the turn ends with the agent still running");
+    require(g.open_turn(ada) == 0, "the turn ends with the agent still running");
     const std::size_t before = g.sends(ada).size();
     g.children(ada, 0, /*wake_required=*/true);
     const auto s = g.sends(ada);
@@ -409,7 +432,8 @@ void stopped_wake_opens_nothing() {
     check(!has(g.to_driver(ada), "Sub-agents finished."), "the wake's words never reach the driver");
 }
 
-// The same with the wake said as v2's adapters say it (ChildAgents{0, wakeRequired}).
+// The same with the wake said as v2's adapters say it (ChildAgents{0, wakeRequired}). It passes today only because v2
+// sends no children's wake at all (F-H9): the fix for child-end-wakes-idle-ai must keep it passing.
 void stopped_child_end_opens_nothing() {
     begin("stopped-child-end-opens-nothing", "src/server/supervisor.cpp:1933-1936; tests/server/supervisor_test.cpp:3715-3760");
     Rig& g = rig();
@@ -441,7 +465,7 @@ void throttled_wake_kept_then_sent() {
     g.person(ada, "go");
     const std::uint64_t until = g.now_s() + 300;
     g.error(ada, proto::ErrorCode::RateLimit, until);
-    check(g.open_turn(ada) == 0, "the turn ends with the stated wait");
+    require(g.open_turn(ada) == 0, "the turn ends with the stated wait");
     const std::size_t before = g.sends(ada).size();
     g.wake(ada, "Sub-agents finished.");
     check(g.sends(ada).size() == before, "the wake is kept, nothing sent");
@@ -699,8 +723,8 @@ void timer_held_while_signed_out() {
 int main(int argc, char** argv) {
     const bool timers = argc > 1 && std::string(argv[1]) == "--timers";
     const char* suite = timers ? "v1_parity_wakes_timers" : "v1_parity_wakes";
-    Rig shared(timers ? "timers" : "drivers");
-    g_rig = &shared;
+    auto shared = std::make_unique<Rig>(timers ? "timers" : "drivers");
+    g_rig = shared.get();
     if (timers) {
         timer_waits_for_turn_end();
         timer_missed_times_one_delivery();
@@ -742,6 +766,16 @@ int main(int argc, char** argv) {
         }
     std::printf("%s: %zu cases, %d checks, %d failed, %d failing cases not listed\n", suite, g_order.size(), g_checks,
                 g_failed, unexpected);
+    // The engine closes before the PARITY line: a teardown that fails ends the run without one.
+    g_rig = nullptr;
+    shared.reset();
+    if (unexpected > 0) {
+        // A case that fails and is not listed, or a listed name with no case: no PARITY line, exit 2, so the inverse
+        // step names this test instead of counting it.
+        std::fprintf(stderr, "%s: %d failing case(s) not in kExpectedFail, or names in it with no case\n", suite,
+                     unexpected);
+        return 2;
+    }
     parity_line(suite, g_checks - g_failed, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

@@ -1524,8 +1524,10 @@ void test_harness_updater_pq_verify_canary_and_rollback() {
     CHECK(mldsa65_keypair_from_seed(pq_seed, pq_pk, pq_sk).is_ok());
     HybridTrustedKeys keys{Bytes(ed_pk.begin(), ed_pk.end()), pq_pk};
 
+    // The updater's own steps, on codex: a Claude update needs its sign-in renewal check besides (claude_renewal.h),
+    // and claude_renewal_test.cpp drives this same cycle for Claude with that check.
     HarnessUpdaterEngine eng;
-    eng.use("claude", "/srv/bin/claude", "2.1.320");
+    eng.use("codex", "/srv/bin/codex", "2.1.320");
     // Unused harness ("muse") is never fetched or updated.
     CHECK(!eng.is_used("muse"));
     CHECK(eng.plan_next("muse", kUpdateDayMs, UpdatePolicy{}, true).kind == UpdateStep::Kind::None);
@@ -1535,8 +1537,8 @@ void test_harness_updater_pq_verify_canary_and_rollback() {
     const Bytes v321{'c', 'l', 'i', '-', '3', '2', '1'};
     const Bytes v322{'c', 'l', 'i', '-', '3', '2', '2'};
     SignedReleaseManifest m321, m322;
-    CHECK(sign_release_manifest("claude", "2.1.321", "linux-x64", ByteSpan(v321), ed_sk, ByteSpan(pq_sk), m321).is_ok());
-    CHECK(sign_release_manifest("claude", "2.1.322", "linux-x64", ByteSpan(v322), ed_sk, ByteSpan(pq_sk), m322).is_ok());
+    CHECK(sign_release_manifest("codex", "2.1.321", "linux-x64", ByteSpan(v321), ed_sk, ByteSpan(pq_sk), m321).is_ok());
+    CHECK(sign_release_manifest("codex", "2.1.322", "linux-x64", ByteSpan(v322), ed_sk, ByteSpan(pq_sk), m322).is_ok());
 
     UpdatePorts ports;
     bool inject_classic_only = true;
@@ -1554,7 +1556,7 @@ void test_harness_updater_pq_verify_canary_and_rollback() {
                                         const std::string& to, ByteSpan, std::string& kept) {
         backup_binary = from;
         active_binary = to;
-        kept = "harness-keep/claude/" + from;
+        kept = "harness-keep/codex/" + from;
         return Status::ok();
     };
     ports.restore_backup = [&](const std::string&, const std::string&) {
@@ -1567,35 +1569,35 @@ void test_harness_updater_pq_verify_canary_and_rollback() {
     };
 
     // 1. Refuse classic-only (no PQ signature) cleanly before touching active binary!
-    auto r1 = eng.apply_verified_update("claude", 1000, "2.1.321", keys, UpdatePolicy{}, true, ports);
+    auto r1 = eng.apply_verified_update("codex", 1000, "2.1.321", keys, UpdatePolicy{}, true, ports);
     CHECK(r1.end == UpdateResult::End::RefusedSignature && active_binary == "2.1.320");
 
     // 2. Refuse swap when turn is active (`quiet == false`).
     inject_classic_only = false;
-    auto r_busy = eng.apply_verified_update("claude", 1000, "2.1.321", keys, UpdatePolicy{}, false, ports);
+    auto r_busy = eng.apply_verified_update("codex", 1000, "2.1.321", keys, UpdatePolicy{}, false, ports);
     CHECK(r_busy.end == UpdateResult::End::Nothing && active_binary == "2.1.320");
 
     // 3. Broken canary on 2.1.321 triggers automatic rollback & BrokenOnce refusal.
     canary_breaks = true;
-    auto r_fail = eng.apply_verified_update("claude", 2000, "2.1.321", keys, UpdatePolicy{}, true, ports);
+    auto r_fail = eng.apply_verified_update("codex", 2000, "2.1.321", keys, UpdatePolicy{}, true, ports);
     CHECK(r_fail.end == UpdateResult::End::RolledBack);
     CHECK(active_binary == "2.1.320");
-    CHECK(eng.book("claude")->refused_versions.count("2.1.321") == 1);
+    CHECK(eng.book("codex")->refused_versions.count("2.1.321") == 1);
 
     // Retrying 2.1.321 is skipped (`BrokenOnce`).
-    CHECK(eng.apply_verified_update("claude", 3000, "2.1.321", keys, UpdatePolicy{}, true, ports).end ==
+    CHECK(eng.apply_verified_update("codex", 3000, "2.1.321", keys, UpdatePolicy{}, true, ports).end ==
           UpdateResult::End::Kept);
 
     // 4. Valid hybrid signature + passing canary promotes 2.1.322 and persists to app/store.
     canary_breaks = false;
-    auto r_ok = eng.apply_verified_update("claude", 4000, "2.1.322", keys, UpdatePolicy{}, true, ports);
+    auto r_ok = eng.apply_verified_update("codex", 4000, "2.1.322", keys, UpdatePolicy{}, true, ports);
     CHECK(r_ok.end == UpdateResult::End::Updated && active_binary == "2.1.322");
     CHECK(eng.save_to_store(*store).is_ok());
 
     HarnessUpdaterEngine eng2;
     CHECK(eng2.load_from_store(*store).is_ok());
-    CHECK(eng2.book("claude")->installed_version == "2.1.322");
-    CHECK(eng2.book("claude")->refused_versions.count("2.1.321") == 1);
+    CHECK(eng2.book("codex")->installed_version == "2.1.322");
+    CHECK(eng2.book("codex")->refused_versions.count("2.1.321") == 1);
 
     std::printf("  PASS test_harness_updater_pq_verify_canary_and_rollback\n");
 }
