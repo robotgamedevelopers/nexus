@@ -31,6 +31,29 @@ struct SessionInfoRecord {
     }
 };
 
+// Whether the session's AI is out of credits (swap row t-sp-window-data, part 5): v1.0.80's Credits
+// (src/sync/sessions.h): `out`, the harness reported its account's usage limit and no other account took the
+// work; `reset_at`, when the harness said the credits come back, Unix seconds (0: it did not say); `account`,
+// the account that ran out, by its name (the window resolves how to show it). The window shows one bubble
+// while out, never a transcript entry, and none once it is not. Written by the server from the driver's
+// session when it changes; erased when the session closes.
+inline constexpr const char* kKindSessionCredits = "session_credits";
+
+struct SessionCreditsRecord {
+    std::uint64_t session_id = 0;
+    bool out = false;
+    std::uint64_t reset_at = 0;
+    std::string account;
+    bool operator==(const SessionCreditsRecord& o) const noexcept {
+        return session_id == o.session_id && out == o.out && reset_at == o.reset_at && account == o.account;
+    }
+};
+
+[[nodiscard]] store::Bytes encode_session_credits_record(const SessionCreditsRecord& rec);
+[[nodiscard]] bool decode_session_credits_record(store::ByteSpan data, SessionCreditsRecord& out);
+[[nodiscard]] std::optional<SessionCreditsRecord> read_replicated_session_credits(const WindowSync& win,
+                                                                                  std::uint64_t session_id);
+
 [[nodiscard]] store::Bytes encode_session_info_record(const SessionInfoRecord& rec);
 [[nodiscard]] bool decode_session_info_record(store::ByteSpan data, SessionInfoRecord& out);
 [[nodiscard]] std::optional<SessionInfoRecord> read_replicated_session_info(const WindowSync& win,

@@ -39,4 +39,37 @@ std::optional<SessionInfoRecord> read_replicated_session_info(const WindowSync& 
     return out;
 }
 
+store::Bytes encode_session_credits_record(const SessionCreditsRecord& rec) {
+    store::Writer w;
+    w.u8(1u);
+    w.u64(rec.session_id);
+    w.u8(rec.out ? 1u : 0u);
+    w.u64(rec.reset_at);
+    w.str(rec.account);
+    return w.take();
+}
+
+bool decode_session_credits_record(store::ByteSpan data, SessionCreditsRecord& out) {
+    store::Reader r(data);
+    if (r.u8() != 1u) return false;
+    SessionCreditsRecord rec;
+    rec.session_id = r.u64();
+    const std::uint8_t is_out = r.u8();
+    rec.reset_at = r.u64();
+    rec.account = r.str();
+    if (!r.ok() || !r.done() || rec.session_id == 0 || is_out > 1u) return false;
+    rec.out = is_out == 1u;
+    out = std::move(rec);
+    return true;
+}
+
+std::optional<SessionCreditsRecord> read_replicated_session_credits(const WindowSync& win,
+                                                                    std::uint64_t session_id) {
+    auto rec = win.get(kKindSessionCredits, std::to_string(session_id));
+    if (!rec.has_value()) return std::nullopt;
+    SessionCreditsRecord out;
+    if (!decode_session_credits_record(rec->value, out) || out.session_id != session_id) return std::nullopt;
+    return out;
+}
+
 }  // namespace nexus::app::sync

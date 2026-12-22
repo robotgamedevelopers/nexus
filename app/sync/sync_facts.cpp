@@ -173,6 +173,17 @@ std::optional<std::string> info_facts(const store::Record& r) {
         .done();
 }
 
+std::optional<std::string> credits_facts(const store::Record& r) {
+    SessionCreditsRecord c;
+    if (!decode_session_credits_record(r.value, c)) return std::nullopt;
+    return Obj()
+        .num("session_id", c.session_id)
+        .flag("out", c.out)
+        .num("reset_at", c.reset_at)
+        .str("account", c.account)
+        .done();
+}
+
 std::string text_of(const store::Record& r) {
     return std::string(r.value.begin(), r.value.end());
 }
@@ -182,7 +193,7 @@ std::string text_of(const store::Record& r) {
 bool sync_facts_kind(std::string_view kind) noexcept {
     return kind == "roster" || kind == kKindSessionName || kind == kKindSessionCursor || kind == kKindSessionMeter ||
            kind == kKindSessionAgents || kind == kKindSessionStatus || kind == kKindSessionPromptQueue ||
-           kind == kKindSessionInfo;
+           kind == kKindSessionInfo || kind == kKindSessionCredits;
 }
 
 std::optional<std::string> record_facts_json(std::string_view kind, const store::Record& record) {
@@ -194,6 +205,7 @@ std::optional<std::string> record_facts_json(std::string_view kind, const store:
     if (kind == kKindSessionStatus) return status_facts(record);
     if (kind == kKindSessionPromptQueue) return queue_facts(record);
     if (kind == kKindSessionInfo) return info_facts(record);
+    if (kind == kKindSessionCredits) return credits_facts(record);
     return std::nullopt;
 }
 

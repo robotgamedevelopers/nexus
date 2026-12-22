@@ -280,6 +280,25 @@ void test_session_cursor_decoders_adversarial() {
         CHECK(!sync_ns::decode_session_info_record(later, out));
     }
 
+    // --- decode_session_credits_record ---
+    {
+        const sync_ns::SessionCreditsRecord credits{9u, true, 1800000000u, "main"};
+        const store_ns::Bytes valid = sync_ns::encode_session_credits_record(credits);
+        sync_ns::SessionCreditsRecord out{};
+        CHECK(sync_ns::decode_session_credits_record(valid, out) && out == credits);
+        for (std::size_t cut = 0; cut < valid.size(); ++cut) {
+            CHECK(!sync_ns::decode_session_credits_record(store_ns::ByteSpan(valid.data(), cut), out));
+        }
+        store_ns::Bytes trail = valid;
+        trail.push_back(static_cast<std::uint8_t>(0u));
+        CHECK(!sync_ns::decode_session_credits_record(trail, out));
+        store_ns::Bytes bad_flag = valid;
+        bad_flag[9] = 2u;  // format (1) + session id (8), then the out flag: 0 or 1
+        CHECK(!sync_ns::decode_session_credits_record(bad_flag, out));
+        CHECK(!sync_ns::decode_session_credits_record(
+            sync_ns::encode_session_credits_record({0u, false, 0u, ""}), out));
+    }
+
     // --- decode_session_agents_record ---
     {
         sync_ns::SessionAgentsRecord ag{};

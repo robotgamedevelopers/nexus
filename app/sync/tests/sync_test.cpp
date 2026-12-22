@@ -1132,12 +1132,16 @@ void test_session_meter_replication() {
         info.ai = "emma";
         info.harness = "antigravity";
         CHECK(store->transact([&](store_ns::Transaction& tx) {
-            return tx.put(sync_ns::kKindSessionInfo, "77", sync_ns::encode_session_info_record(info));
+            const auto put = tx.put(sync_ns::kKindSessionInfo, "77", sync_ns::encode_session_info_record(info));
+            if (!put.is_ok()) return put;
+            return tx.put(sync_ns::kKindSessionCredits, "77",
+                          sync_ns::encode_session_credits_record({77, true, 1800000000u, "main"}));
         }).is_ok());
     }
     CHECK(store->get(sync_ns::kKindSessionMeter, "77").has_value());
     CHECK(engine.close_session(77).is_ok());
     CHECK(!store->get(sync_ns::kKindSessionInfo, "77").has_value());
+    CHECK(!store->get(sync_ns::kKindSessionCredits, "77").has_value());
     CHECK(!engine.meter_for(77).has_value());
     CHECK(!store->get(sync_ns::kKindSessionMeter, "77").has_value());
     pump(srv, win);

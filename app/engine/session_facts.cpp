@@ -4,6 +4,7 @@
 #include <cmath>
 #include <limits>
 #include <string>
+#include <utility>
 
 namespace nexus::app::engine {
 
@@ -70,15 +71,31 @@ sync::SessionInfoRecord session_info_facts(const drivers::SessionSnapshot& snap,
     return rec;
 }
 
+sync::SessionCreditsRecord session_credits_facts(const drivers::SessionSnapshot& snap, std::uint64_t sid) {
+    sync::SessionCreditsRecord rec;
+    rec.session_id = sid;
+    rec.out = snap.credits.out();
+    // v1 shows none of it once credits are back: when, and which account, are facts of being out.
+    if (rec.out) {
+        rec.reset_at = snap.credits.reset_at();
+        rec.account = snap.credits.out_account();
+    }
+    return rec;
+}
+
 store::Status publish_session_facts(store::Store& store, sync::SessionCursorEngine& cursor,
                                     const drivers::SessionSnapshot& snap, std::uint64_t sid) {
     // A session the cursor has closed keeps no info (close_session erases it): write only for an open one.
     if (cursor.is_open(sid)) {
-        const auto info = sync::encode_session_info_record(session_info_facts(snap, sid));
         const auto key = std::to_string(sid);
-        const auto held = store.get(sync::kKindSessionInfo, key);
-        if (!held || held->value != info) {
-            const auto put = store.transact([&](store::Transaction& tx) { return tx.put(sync::kKindSessionInfo, key, info); });
+        const std::pair<const char*, store::Bytes> records[] = {
+            {sync::kKindSessionInfo, sync::encode_session_info_record(session_info_facts(snap, sid))},
+            {sync::kKindSessionCredits, sync::encode_session_credits_record(session_credits_facts(snap, sid))},
+        };
+        for (const auto& [kind, value] : records) {
+            const auto held = store.get(kind, key);
+            if (held && held->value == value) continue;
+            const auto put = store.transact([&](store::Transaction& tx) { return tx.put(kind, key, value); });
             if (!put.is_ok()) return put;
         }
     }
