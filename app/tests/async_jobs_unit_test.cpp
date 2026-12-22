@@ -366,7 +366,10 @@ void test_queued_cancel_stop_close_and_deadline_from_start() {
     const auto c = submit(3, "emma", c1, 1000, 6000);      // queued: 5 s from its start
     const auto d = submit(4, "emma", c2, 1000, 0);         // queued: its connection closes
     const auto e = submit(5, "rowan", c1, 1000, 0);        // queued: its AI is stopped
-    CHECK(coord.queued_job_ids() == (std::vector<std::uint64_t>{b, c, d, e}));
+    // Start order: emma's oldest, then rowan's turn, then emma's others (round-robin across AIs).
+    CHECK(coord.queued_job_ids() == (std::vector<std::uint64_t>{b, e, c, d}));
+    CHECK(coord.queued_job_ids_of("emma") == (std::vector<std::uint64_t>{b, c, d}));
+    CHECK(coord.queue_turn() == (std::vector<std::string>{"emma", "rowan"}));
     CHECK(coord.format_drain_refusal(3000) ==
           "async jobs in flight: emma project_shell 2s, emma project_shell 2s (queued), "
           "emma project_shell 2s (queued), emma project_shell 2s (queued), rowan project_shell 2s (queued)");
@@ -381,7 +384,7 @@ void test_queued_cancel_stop_close_and_deadline_from_start() {
     CHECK(coord.cancel_job(b));
     CHECK(!coord.cancel_job(b));
     CHECK(coord.snapshot_job(b)->state == engine::AsyncJobState::cancelled);
-    CHECK(coord.queued_job_ids() == (std::vector<std::uint64_t>{c, d, e}));
+    CHECK(coord.queued_job_ids() == (std::vector<std::uint64_t>{c, e, d}));
     CHECK(coord.drain_completions() == 1);
     CHECK(seen[2].replies == std::vector<std::string>{"cancel"});
     CHECK(seen[2].cancels == 1);
@@ -467,6 +470,62 @@ void test_queued_jobs_start_in_submission_order() {
     CHECK(coord.queued_job_count() == 0);
 }
 
+// One AI fills the only worker and queues three more; another AI queues one after them. Round-robin: the other AI's
+// job starts second, not last; each AI's own start in its submission order.
+void test_round_robin_across_ais() {
+    engine::AsyncJobCoordinator coord(/*manual_executor=*/true);
+    coord.set_max_workers_for_test(1);
+    const auto conn = coord.open_connection(1);
+    std::vector<std::string> ran;
+    auto submit = [&](const char* ai, const std::string& name) {
+        engine::AsyncJobSpec s;
+        s.ai_name = ai;
+        s.conn = conn;
+        s.tool_name = "project_shell";
+        s.work = [&ran, name](const std::atomic<bool>&) {
+            ran.push_back(name);
+            return name;
+        };
+        s.on_reply = [](std::string) {};
+        std::uint64_t jid = 0;
+        CHECK_OK(coord.submit(std::move(s), &jid));
+        return jid;
+    };
+    const auto e1 = submit("emma", "e1");
+    const auto e2 = submit("emma", "e2");
+    const auto e3 = submit("Emma", "e3");  // the same AI, however its name is cased
+    const auto e4 = submit("emma", "e4");
+    const auto r1 = submit("rowan", "r1");
+    CHECK(coord.snapshot_job(e1)->state == engine::AsyncJobState::running);
+    CHECK(coord.queued_job_ids() == (std::vector<std::uint64_t>{e2, r1, e3, e4}));
+    CHECK(coord.queued_job_ids_of("emma") == (std::vector<std::uint64_t>{e2, e3, e4}));
+    CHECK(coord.queued_job_ids_of("rowan") == (std::vector<std::uint64_t>{r1}));
+    CHECK(coord.queue_turn() == (std::vector<std::string>{"emma", "rowan"}));
+    while (coord.run_next_manual_work()) {
+    }
+    CHECK(ran == (std::vector<std::string>{"e1", "e2", "r1", "e3", "e4"}));
+    CHECK(coord.queued_job_count() == 0);
+    CHECK(coord.queue_turn().empty());
+    CHECK(coord.running_job_count() == 0);
+
+    // An AI whose queued jobs all end leaves the turn; the others keep theirs.
+    const auto f1 = submit("emma", "f1");
+    const auto f2 = submit("emma", "f2");
+    const auto g1 = submit("rowan", "g1");
+    const auto g2 = submit("rowan", "g2");
+    CHECK(coord.snapshot_job(f1)->state == engine::AsyncJobState::running);
+    CHECK(coord.queue_turn() == (std::vector<std::string>{"emma", "rowan"}));
+    coord.on_ai_stopped("emma");
+    CHECK(coord.snapshot_job(f2)->state == engine::AsyncJobState::ai_stopped);
+    CHECK(coord.queue_turn() == (std::vector<std::string>{"rowan"}));
+    CHECK(coord.queued_job_ids() == (std::vector<std::uint64_t>{g1, g2}));
+    ran.clear();
+    while (coord.run_next_manual_work()) {
+    }
+    CHECK(ran == (std::vector<std::string>{"g1", "g2"}));
+    CHECK(coord.running_job_count() == 0);
+}
+
 }  // namespace
 
 int main() {
@@ -476,5 +535,6 @@ int main() {
     test_1025_and_2048_jobs_all_complete();
     test_queued_cancel_stop_close_and_deadline_from_start();
     test_queued_jobs_start_in_submission_order();
+    test_round_robin_across_ais();
     return check::finish("app_async_jobs_unit_test");
 }

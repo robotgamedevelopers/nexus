@@ -715,6 +715,10 @@ if(NEXUS_UNIFIED_ENGINE)
                        witnesses/WEngineAsyncStartCancelledQueued.cfg invariant PROPERTY NoGroupAliveWhenTerminal NODEADLOCK)
             engine_tlc(app_engine_tlc_async_no_start_on_free EngineAsyncJobs witnesses/WEngineAsyncNoStartOnFree.cfg
                        temporal PROPERTY QueuedEventuallyLeaves NODEADLOCK)
+            # Round-robin across AIs: two AIs at 1 worker, and a witness that starts the oldest of any AI.
+            engine_tlc(app_engine_tlc_async_fair EngineAsyncJobs EngineAsyncJobsFair.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_async_global_fifo EngineAsyncJobs witnesses/WEngineAsyncGlobalFifo.cfg
+                       invariant PROPERTY RoundRobin NODEADLOCK)
             # The liveness of a queued job at 2 workers and 3 jobs (about 45 s of TLC): its name is outside the per-PR
             # async-jobs job's ^app_engine_tlc_async_ (a 2-minute limit), so the nightly v2-models job runs it.
             engine_tlc(app_engine_tlc_queue_live_async_jobs EngineAsyncJobs EngineAsyncJobsQueueLive.cfg pass NODEADLOCK)

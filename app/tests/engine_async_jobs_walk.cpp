@@ -1,7 +1,8 @@
 // Deterministic C++ trace walk binding app/engine/models/EngineAsyncJobs.tla
 // directly to nexus::app::engine::AsyncJobCoordinator (zero real time, threads, or sockets).
 // The coordinator runs with 2 workers (the model's Workers): jobs past them are queued, and the
-// coordinator's own queue (queued_job_ids) is recorded as the model's `waiting` after every step.
+// coordinator's own queues (queued_job_ids_of each AI, queue_turn) are recorded as the model's
+// `waiting` and `turn` after every step.
 #include "app/engine/async_jobs.h"
 #include "walk.h"
 
@@ -16,7 +17,7 @@
 namespace engine = nexus::app::engine;
 
 namespace {
-constexpr int kMaxJobs = 24;
+constexpr int kMaxJobs = 30;
 constexpr std::size_t kWorkers = 2;
 }  // namespace
 
@@ -84,17 +85,27 @@ int main(int argc, char** argv) {
             deliv_count += 1;  // Corrupted duplicate reply count for negative invariant witness.
         }
 
-        auto waiting_ids = coord.queued_job_ids();
-        if (args.faulty == "queue-order" && waiting_ids.size() >= 2) {
-            std::reverse(waiting_ids.begin(), waiting_ids.end());  // A misrecorded queue order for the negative check.
-            queue_fault_reached = true;
+        auto seq_of = [&](const std::string& ai) {
+            auto ids = coord.queued_job_ids_of(ai);
+            if (args.faulty == "queue-order" && ids.size() >= 2) {
+                std::reverse(ids.begin(), ids.end());  // A misrecorded queue order for the negative check.
+                queue_fault_reached = true;
+            }
+            std::string out = "<<";
+            for (std::size_t i = 0; i < ids.size(); ++i) {
+                if (i > 0) out += ", ";
+                out += std::to_string(ids[i]);
+            }
+            return out + ">>";
+        };
+        const std::string wt = "[emma |-> " + seq_of("emma") + ", rowan |-> " + seq_of("rowan") + "]";
+        std::string tn = "<<";
+        const auto turn = coord.queue_turn();
+        for (std::size_t i = 0; i < turn.size(); ++i) {
+            if (i > 0) tn += ", ";
+            tn += "\"" + turn[i] + "\"";
         }
-        std::string wt = "<<";
-        for (std::size_t i = 0; i < waiting_ids.size(); ++i) {
-            if (i > 0) wt += ", ";
-            wt += std::to_string(waiting_ids[i]);
-        }
-        wt += ">>";
+        tn += ">>";
 
         const std::string co = "<<" + walk::boolean(conn_open[1]) + ", " + walk::boolean(conn_open[2]) + ">>";
         const std::string cg = "<<" + std::to_string(conn_gen[1]) + ", " + std::to_string(conn_gen[2]) + ">>";
@@ -117,7 +128,8 @@ int main(int argc, char** argv) {
             ", jobState |-> " + js +
             ", groupAlive |-> " + ga +
             ", workerActive |-> " + wa +
-            ", waiting |-> " + wt + "]");
+            ", waiting |-> " + wt +
+            ", turn |-> " + tn + "]");
     };
 
     auto do_open_conn = [&](std::uint64_t c) {
@@ -465,7 +477,9 @@ int main(int argc, char** argv) {
     const auto jc = do_submit("emma", 1, "nexus_fleet", 100000, 110000);  // 10 s, counted from its start
     const auto jd = do_submit("emma", 1, "nexus_ssh", 100000, 0);
     const auto je = do_submit("rowan", 2, "nexus_ssh", 100000, 0);
-    expect(coord.queued_job_ids() == std::vector<std::uint64_t>{jc, jd, je}, "queue is not jc, jd, je");
+    expect(coord.queued_job_ids_of("emma") == std::vector<std::uint64_t>{jc, jd} &&
+               coord.queued_job_ids_of("rowan") == std::vector<std::uint64_t>{je},
+           "queues are not emma jc, jd and rowan je");
     expect(!coord.finish_manual_worker(jc), "a queued job had a worker to finish");
     // A queued job's deadline does not run while it waits.
     expect(coord.check_deadlines(500000) == 0 && state_of(jc) == engine::AsyncJobState::queued,
@@ -513,6 +527,31 @@ int main(int argc, char** argv) {
     do_worker_finish(ji);
     do_deliver();
     do_drain_check(900000, /*expect_allowed=*/true);
+
+    // 12. Round-robin across AIs: emma fills both workers and queues three more; rowan queues one after
+    //     them. The first worker to free takes emma's oldest, the next takes rowan's, not emma's second.
+    const auto k1 = do_submit("emma", 1, "project_shell", 900000, 0);
+    const auto k2 = do_submit("emma", 1, "project_shell", 900000, 0);
+    const auto k3 = do_submit("emma", 1, "project_shell", 900000, 0);
+    const auto k4 = do_submit("emma", 1, "project_shell", 900000, 0);
+    const auto k5 = do_submit("emma", 1, "project_shell", 900000, 0);
+    const auto r1 = do_submit("rowan", 1, "project_shell", 900000, 0);
+    expect(coord.queue_turn() == std::vector<std::string>{"emma", "rowan"}, "turn is not emma, rowan");
+    do_worker_finish(k1);  // k3 starts
+    do_deliver();
+    do_worker_finish(k2);  // r1 starts, ahead of k4 and k5
+    expect(state_of(r1) == engine::AsyncJobState::running && state_of(k4) == engine::AsyncJobState::queued,
+           "round-robin: rowan's job did not start before emma's second queued one");
+    do_deliver();
+    do_worker_finish(k3);  // k4 starts
+    do_deliver();
+    do_worker_finish(r1);  // k5 starts
+    do_deliver();
+    do_worker_finish(k4);
+    do_deliver();
+    do_worker_finish(k5);
+    do_deliver();
+    do_drain_check(910000, /*expect_allowed=*/true);
 
     // Additional seeded steps up to args.steps - 2 if requested.
     walk::Random rnd(args.seed);

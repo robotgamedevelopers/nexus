@@ -25,8 +25,8 @@
 namespace nexus::app::engine {
 
 // At most this many worker threads run jobs' work (a bound on threads, not a refusal). A job submitted while every
-// worker is busy is queued, in submission order, and starts when a worker frees: the only limit in nexus is 1,024
-// children, and jobs are not children, so no job is refused for capacity (row 3.9).
+// worker is busy is queued and starts when a worker frees (round-robin across AIs, each AI's in submission order):
+// the only limit in nexus is 1,024 children, and jobs are not children, so no job is refused for capacity (row 3.9).
 inline constexpr std::size_t kMaxAsyncWorkers = 1024;
 
 struct AsyncConnectionTag {
@@ -48,7 +48,8 @@ enum class AsyncJobState : std::uint8_t {
     conn_closed = 5,
     ai_stopped = 6,
     engine_closed = 7,
-    // Submitted with work while every worker was busy: waits, in submission order, for a worker. It has no thread and
+    // Submitted with work while every worker was busy: waits for a worker (round-robin across AIs, each AI's own in
+    // submission order). It has no thread and
     // no process group yet; cancel, AI stop, connection close and shutdown end it as they end a running job.
     queued = 8,
 };
@@ -134,8 +135,9 @@ public:
 
     // Submits a new async job. Fails immediately (affecting only this submission) if `conn` is closed/stale,
     // `ai_name` is stopped, or the job could start now but its worker thread cannot be created. A job with work
-    // submitted while all max_workers_ (1024) workers are busy is never refused: it is queued and starts, in
-    // submission order, when a worker frees. A workerless wait (no `work`) never waits for a worker.
+    // submitted while all max_workers_ (1024) workers are busy is never refused: it is queued and starts, in its
+    // AI's submission order and round-robin across AIs, when a worker frees. A workerless wait (no `work`) never
+    // waits for a worker.
     [[nodiscard]] core::platform::Status submit(AsyncJobSpec spec, std::uint64_t* out_job_id = nullptr);
 
     // Completes a running job with `reply_payload` (thread-safe; returns false if already terminal).
@@ -161,14 +163,19 @@ public:
 
     // Deterministic manual executor hooks for unit tests and trace walks (zero real threads or sleeps). The manual
     // executor has max_workers_ simulated workers: a started job waits for one of these calls; finishing it frees its
-    // worker for the oldest queued job. finish_manual_worker refuses a queued job (it has no worker).
+    // worker for the next queued job (round-robin across AIs). finish_manual_worker refuses a queued job (it has no
+    // worker).
     bool run_next_manual_work();
     bool finish_manual_worker(std::uint64_t job_id);
 
     [[nodiscard]] std::size_t running_job_count() const;
     [[nodiscard]] std::size_t queued_job_count() const;
-    // The queued jobs' ids, oldest first (the order they start in).
+    // The queued jobs' ids in the order they start, if nothing else ends: round-robin across AIs (the AI whose
+    // turn it is starts its oldest, then waits behind the others), each AI's own in submission order.
     [[nodiscard]] std::vector<std::uint64_t> queued_job_ids() const;
+    // One AI's queued jobs, oldest first, and the AIs with jobs queued in the order their turns come.
+    [[nodiscard]] std::vector<std::uint64_t> queued_job_ids_of(std::string_view ai_name) const;
+    [[nodiscard]] std::vector<std::string> queue_turn() const;
     [[nodiscard]] std::size_t active_worker_count() const;
     [[nodiscard]] std::size_t worker_thread_count() const;
     [[nodiscard]] bool has_active_work() const;
@@ -232,6 +239,7 @@ private:
     static std::string canonical_ai(std::string_view ai_name);
     [[nodiscard]] bool is_connection_active_locked(AsyncConnectionTag conn) const;
     [[nodiscard]] std::size_t running_count_locked() const;
+    void set_state_locked(JobRecord& rec, AsyncJobState state);
     void prune_retired_jobs_locked();
     [[nodiscard]] core::platform::Status ensure_thread_for_start_locked();
     void start_queued_locked(bool caller_takes_one);
@@ -262,8 +270,14 @@ private:
     std::uint64_t next_job_id_ = 0;
     std::map<std::uint64_t, std::shared_ptr<JobRecord>> jobs_;
     std::deque<std::uint64_t> retired_order_;
-    // Queued jobs, oldest first: each is AsyncJobState::queued (every way a job ends takes it out).
-    std::deque<WorkItem> work_queue_;
+    // Queued jobs, per AI (canonical key), each AI's oldest first: each is AsyncJobState::queued (every way a job
+    // ends takes it out). turn_ holds each AI with a job queued once, in the order its turn comes (round-robin:
+    // one AI filling every worker cannot hold another back).
+    std::map<std::string, std::deque<WorkItem>> queued_by_ai_;
+    std::deque<std::string> turn_;
+    std::size_t queued_count_ = 0;
+    // The running jobs' ids (check_deadlines and running_job_count walk this, never all jobs).
+    std::set<std::uint64_t> running_ids_;
     // Started jobs waiting for a thread (or, with the manual executor, for run_next_manual_work/finish_manual_worker).
     std::deque<WorkItem> ready_;
     std::deque<PendingCompletion> completions_;
