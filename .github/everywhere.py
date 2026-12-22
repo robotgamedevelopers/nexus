@@ -88,7 +88,7 @@ Environment:
   DRAFT     ${{ github.event.pull_request.draft }}: "true" on a draft pull request's run; READY_ONLY acts only then
   GITHUB_EVENT_NAME  the run's event (set by Actions): PUSH_ONLY and READY_ONLY act only on pull_request; on
             workflow_dispatch the legs' own limit is LIMIT and the fleet's watchdog is off
-  GITHUB_TOKEN (actions: read), GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_API_URL: the run's jobs,
+  GITHUB_TOKEN (actions: read; checks: read for a cut job's annotations), GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_API_URL: the run's jobs,
             for each leg's name and cause
   GITHUB_OUTPUT, GITHUB_STEP_SUMMARY: where the outputs and the per-leg table go
 The self-test (.github/everywhere_test.py) runs the verdict over planted leg results, without the network.
@@ -135,6 +135,14 @@ JOB_LIMIT_MINUTES = 6
 UNTIMED_BY_FLEET = ("workflow_dispatch",)
 # A timestamp is to the second, and the watchdog acts each second: this much before a limit counts as at it.
 SLACK_S = 5
+# The step the watchdog killed ends at the 2 minutes from the hook's end, to the second (job 157566947503: 120 s).
+# A step that ended red on its own earlier, even 115 s in, is the code's red: the kill is matched this closely.
+KILL_SLACK_S = 2
+# What the fleet's job-completed hook says, as an error annotation, only when its watchdog fired: the watchdog writes
+# its state file "fired" only once the job is past its deadline, as it stops and kills the job's processes, and the
+# hook prints this and fails the job only when that file is there (nova-ci-rules.sh, watchdog() and completed(), as
+# installed on the runners on 2026-12-22). A chained hook's failure fails "Complete runner" without it.
+FLEET_CUT_MESSAGE = "CI rule: per-commit jobs finish in "
 # The marker's groups, in the order the marker names them, and the words the marker says for each.
 SLOT = "slot"
 GROUPS = ("timed out", SLOT, "did not run", "cancelled", "did not finish", "missing")
@@ -177,15 +185,20 @@ def fleet_times(job):
 
 
 def fleet_cut(job, hook_end, limit_s):
-    """True when the fleet's watchdog stopped the job: its job-completed hook failed it ("Complete runner" red) and the
-    job ran to the 2 minutes counted from the end of the job-started hook."""
+    """True when the fleet's watchdog stopped the job: its job-completed hook failed it ("Complete runner" red), the
+    job ran to the 2 minutes counted from the end of the job-started hook, and, when the job's annotations were read
+    ("annotations", a list of messages; legs_from_api reads them for such a job), the hook said so
+    (FLEET_CUT_MESSAGE). Annotations that could not be read leave the timing alone to decide."""
     if hook_end is None:
         return False
     completed = _step(job, FLEET_HOOK_STEP)
     if not completed or completed.get("conclusion") != "failure":
         return False
     ran = _seconds(hook_end, job.get("completed_at"))
-    return ran is not None and ran >= limit_s - SLACK_S
+    if ran is None or ran < limit_s - KILL_SLACK_S:
+        return False
+    notes = job.get("annotations")
+    return notes is None or any(FLEET_CUT_MESSAGE in (m or "") for m in notes)
 
 
 def red_step(job, hook_end=None, limit_s=None):
@@ -208,7 +221,7 @@ def red_step(job, hook_end=None, limit_s=None):
         if conclusion == "failure" and step.get("name") != FLEET_HOOK_STEP:
             if cut:
                 ran = _seconds(hook_end, step.get("completed_at"))
-                if ran is not None and ran >= limit_s - SLACK_S:
+                if ran is not None and ran >= limit_s - KILL_SLACK_S:
                     return None
             return step.get("name") or f"step {step.get('number', '?')}"
     return None
@@ -265,8 +278,19 @@ def classify_leg(job, limit, limit_s, event=None):
     if worked is not None and worked >= limit_s - SLACK_S:
         return f"timed out (limit {limit})", UNVERIFIED, "timed out"
     if conclusion == "timed_out" or (took is not None and took >= job_limit_s - SLACK_S):
-        return (f"timed out waiting for a build slot ({waited}s in the job-started hook; job limit "
-                f"{_minutes(job_limit_s)})"), UNVERIFIED, SLOT
+        # The job's own limit, before the 2 minutes from the hook's end. It is a slot wait only when the wait took
+        # what the 2 minutes needed: on push and pull request a wait past job limit - 2 minutes; on a manual dispatch,
+        # whose 2 minutes count from the job's start by design, a limit that passed while the job was still in the hook.
+        if fleet_timed:
+            slot = waited >= job_limit_s - limit_s - SLACK_S
+        else:
+            in_hook = _seconds(job.get("started_at"), hook[1])
+            slot = in_hook is not None and in_hook >= limit_s - SLACK_S
+        if slot:
+            return (f"timed out waiting for a build slot ({waited}s in the job-started hook; job limit "
+                    f"{_minutes(job_limit_s)})"), UNVERIFIED, SLOT
+        wait = f", {waited}s of it waiting for a build slot" if waited >= SLACK_S else ""
+        return f"timed out (job limit {_minutes(job_limit_s)}{wait})", UNVERIFIED, "timed out"
     if took is None:
         return "cancelled", UNVERIFIED, "cancelled"
     wait = f", {waited}s of it waiting for a build slot" if waited >= SLACK_S else ""
@@ -495,7 +519,10 @@ def judge(own, limit, needs, legs, optional, push_only_patterns=(), event=None, 
             row(nid, classify_need((need or {}).get("result")), is_optional(nid, optional))
     else:
         for job in legs:
-            row(job["name"], classify_leg(job, limit, limit_s, event), is_optional(job["name"], optional))
+            cls = classify_leg(job, limit, limit_s, event)
+            row(job["name"], cls, is_optional(job["name"], optional))
+            # A leg the fleet's watchdog cut concluded failure, so its needed job's result is failure too.
+            rows[-1]["fleet_cut"] = job.get("conclusion") == "failure" and cls[2] == "timed out"
         # A needed job that did not pass must show as a leg that did not pass; a leg the list missed is named by its
         # job id, so it still counts.
         # A needed job whose result is not verified (cancelled, skipped) is already shown by a leg that did not pass,
@@ -514,6 +541,11 @@ def judge(own, limit, needs, legs, optional, push_only_patterns=(), event=None, 
             if cls[1] == PASSED or cls[1] in kinds:
                 continue
             if cls[1] == UNVERIFIED and RED in kinds:
+                continue
+            # A failed needed job is already shown when the fleet's watchdog cut a leg (that leg concluded failure,
+            # and is timed out) and no leg is red: the cut is a timeout, never red (job 157566947503).
+            if cls[1] == RED and RED not in kinds and any(r.get("fleet_cut") and (opt or not r["optional"])
+                                                          for r in rows):
                 continue
             row(f"{nid} (needed job; no leg of it listed)", cls, opt)
     if not needs:
@@ -536,6 +568,21 @@ def judge(own, limit, needs, legs, optional, push_only_patterns=(), event=None, 
     return v
 
 
+def annotations(api, repo, job):
+    """The messages of a job's annotations (the checks API: checks: read), or None when they cannot be read; the
+    fleet's job-completed hook writes FLEET_CUT_MESSAGE there when its watchdog cut the job."""
+    url = job.get("check_run_url") or f"{api}/repos/{repo}/check-runs/{job['id']}"
+    try:
+        req = urllib.request.Request(f"{url}/annotations?per_page=100", headers={
+            "Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}",
+            "Accept": "application/vnd.github+json",
+        })
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return [a.get("message") or "" for a in json.load(r)]
+    except Exception:  # without them the timing alone decides (fleet_cut)
+        return None
+
+
 def legs_from_api(own, not_legs):
     api = os.environ.get("GITHUB_API_URL", "https://api.github.com")
     repo, run, attempt = os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_RUN_ID"], os.environ.get("GITHUB_RUN_ATTEMPT", "1")
@@ -552,6 +599,9 @@ def legs_from_api(own, not_legs):
         for job in jobs:
             if job["name"].startswith(own) or job["name"] in not_legs:  # the verdict's own jobs, and non-checks
                 continue
+            hook = _step(job, FLEET_HOOK_STEP)
+            if job.get("conclusion") == "failure" and hook and hook.get("conclusion") == "failure":
+                job["annotations"] = annotations(api, repo, job)
             legs.append(job)
         if len(jobs) < 100:
             return legs

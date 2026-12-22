@@ -207,6 +207,7 @@ jobs:
     timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     permissions:
       actions: read
+      checks: read
       contents: read
     outputs:
       state: ${{ steps.verdict.outputs.state }}
