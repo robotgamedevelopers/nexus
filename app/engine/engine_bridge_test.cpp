@@ -197,8 +197,11 @@ done
     session.harness = drivers::Harness::Mock;
     session.binary = child.string();
     session.project_dir = config.state_dir;
-    if (!before.drivers().create_or_update_session(session).is_ok() ||
-        !before.drivers().start_driver(session.session_id).is_ok()) {
+    const auto created = before.drivers().create_or_update_session(session);
+    const auto started = created.is_ok() ? before.drivers().start_driver(session.session_id) : created;
+    if (!created.is_ok() || !started.is_ok()) {
+        std::fprintf(stderr, "engine_bridge_test.cpp: %s refused: %s\n",
+                     created.is_ok() ? "start_driver" : "create_or_update_session", started.message().c_str());
         CHECK(false && "start real driver as the configured admin");
         return;
     }
