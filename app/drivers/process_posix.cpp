@@ -172,6 +172,33 @@ int group_ready_byte(int fd) {
     }
 }
 
+
+// pipe2 sets cloexec before any other fork can inherit the write end. macOS marks pipe2 as
+// 27.0 and this binary targets 13, so that path sets the same flags with fcntl. The deadline
+// still bounds a write end that a fork inherited.
+int open_group_ready_pipe(int fds[2]) {
+#if defined(__APPLE__)
+    if (::pipe(fds) != 0) return -1;
+    for (int i = 0; i < 2; ++i) {
+        const int fd_flags = ::fcntl(fds[i], F_GETFD);
+        const int fl = ::fcntl(fds[i], F_GETFL);
+        if (fd_flags < 0 || fl < 0
+            || ::fcntl(fds[i], F_SETFD, fd_flags | FD_CLOEXEC) != 0
+            || ::fcntl(fds[i], F_SETFL, fl | O_NONBLOCK) != 0) {
+            const int saved = errno;
+            ::close(fds[0]);
+            ::close(fds[1]);
+            fds[0] = fds[1] = -1;
+            errno = saved;
+            return -1;
+        }
+    }
+    return 0;
+#else
+    return ::pipe2(fds, O_CLOEXEC | O_NONBLOCK);
+#endif
+}
+
 class PosixHandle final : public ProcessHandle {
 public:
     PosixHandle(pid_t pid, int in_fd, int out_fd)
@@ -440,7 +467,7 @@ public:
             return nonblocking;
         }
         int group_ready[2]{-1, -1};
-        if (::pipe2(group_ready, O_CLOEXEC | O_NONBLOCK) != 0) {
+        if (open_group_ready_pipe(group_ready) != 0) {
             ::close(in_pipe[0]); ::close(in_pipe[1]);
             ::close(out_pipe[0]); ::close(out_pipe[1]);
             return Status::failed("process group readiness pipe failed");
