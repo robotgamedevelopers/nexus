@@ -781,14 +781,15 @@ pub fn register_game_builtins(globals: &mut GlobalsBuilder) {
         json_to_starlark(&v, eval.heap(), 0).map_err(starlark::Error::new_other)
     }
 
-    fn jobs_now_ms<'v>(eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<i32> {
+    // The whole Unix time in ms (audit 06 L1): never wrapped and never cut to 32 bits.
+    fn jobs_now_ms<'v>(eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<i64> {
         let v = try_live_or_local(eval, "jobs_now_ms", json!({}), |st| Ok(json!(st.jobs_now_ms)))?;
-        Ok(v.as_i64().unwrap_or(0) as i32)
+        Ok(v.as_i64().unwrap_or(0))
     }
 
-    fn jobs_set_now_ms<'v>(ms: i32, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<bool> {
+    fn jobs_set_now_ms<'v>(ms: i64, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<bool> {
         let _ = try_live_or_local(eval, "jobs_set_now_ms", json!({"ms": ms}), |st| {
-            st.jobs_now_ms = i64::from(ms);
+            st.jobs_now_ms = ms;
             Ok(json!(true))
         })?;
         Ok(true)
