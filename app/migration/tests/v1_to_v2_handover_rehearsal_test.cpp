@@ -415,7 +415,7 @@ SyntheticFixture build_realistic_v1039_tree(const std::string& root, HostKind ho
     // 8. macOS Client (~/.nexus/client: config, kept-drafts.txt + lock, composers.txt + lock, ui-layer.json, prefs)
     write_file_mode(cli + "/config",
                     "server studio.local\n"
-                    "nova-config /Users/glenn/.local/bin/nova-config\n", 0600);
+                    "nova-config /Users/person/.local/bin/nova-config\n", 0600);
     write_file_mode(cli + "/kept-drafts.lock", "", 0600);
     write_file_mode(cli + "/kept-drafts.txt", encode_v1_kept_drafts({
         {"studio.local", "retired-ai", "Unsent draft kept for an AI without an active tab\nLine 2"}

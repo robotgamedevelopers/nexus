@@ -266,9 +266,9 @@ void test_slug_and_uid_matrix() {
 void test_roster_and_shared_machine_isolation() {
     std::printf("-- admin-first-AI roster & shared-machine owner separation\n");
     std::vector<SeatSpec> specs{
-        {"rowan", "", "glenn", 501, "staff", "/Users/glenn", "/Users/Shared/rowan", "/tmp/rowan", {}, 0, {}, true, wall::TargetOS::macos},
-        {"emma", "emma", "glenn", 501, "staff", "/Users/glenn", "/Users/Shared/emma", "/tmp/emma", {}, 0, {}, false, wall::TargetOS::macos},
-        {"stella", "stella", "glenn", 501, "staff", "/Users/glenn", "/Users/Shared/stella", "/tmp/stella", {}, 0, {}, false, wall::TargetOS::macos},
+        {"rowan", "", "glenn", 501, "staff", "/Users/person", "/Users/Shared/rowan", "/tmp/rowan", {}, 0, {}, true, wall::TargetOS::macos},
+        {"emma", "emma", "glenn", 501, "staff", "/Users/person", "/Users/Shared/emma", "/tmp/emma", {}, 0, {}, false, wall::TargetOS::macos},
+        {"stella", "stella", "glenn", 501, "staff", "/Users/person", "/Users/Shared/stella", "/tmp/stella", {}, 0, {}, false, wall::TargetOS::macos},
         {"pat-worker", "patbot", "patrick", 502, "staff", "/home/patrick", "/srv/nexus/patbot", "/tmp/patbot", {}, 0, {}, false, wall::TargetOS::linux_os},
     };
     RosterPlan rp = plan_roster(specs);
@@ -301,9 +301,9 @@ void test_roster_and_shared_machine_isolation() {
     // A seat name that folds onto an earlier seat's (case, or a trailing dot) is that seat: it alone is left out,
     // named; the roster stays ok and every other seat, the admin first, is planned.
     auto folded = specs;
-    folded.push_back({"Emma", "emma2", "glenn", 501, "staff", "/Users/glenn", "/Users/Shared/emma2", "/tmp/emma2", {}, 0, {}, false, wall::TargetOS::macos});
-    folded.push_back({"stella.", "stella2", "glenn", 501, "staff", "/Users/glenn", "/Users/Shared/stella2", "/tmp/stella2", {}, 0, {}, false, wall::TargetOS::macos});
-    folded.push_back({"ROWAN", "rowan2", "glenn", 501, "staff", "/Users/glenn", "/Users/Shared/rowan2", "/tmp/rowan2", {}, 0, {}, false, wall::TargetOS::macos});
+    folded.push_back({"Emma", "emma2", "glenn", 501, "staff", "/Users/person", "/Users/Shared/emma2", "/tmp/emma2", {}, 0, {}, false, wall::TargetOS::macos});
+    folded.push_back({"stella.", "stella2", "glenn", 501, "staff", "/Users/person", "/Users/Shared/stella2", "/tmp/stella2", {}, 0, {}, false, wall::TargetOS::macos});
+    folded.push_back({"ROWAN", "rowan2", "glenn", 501, "staff", "/Users/person", "/Users/Shared/rowan2", "/tmp/rowan2", {}, 0, {}, false, wall::TargetOS::macos});
     const RosterPlan fp = plan_roster(folded);
     CHECK(fp.ok());
     CHECK(fp.seats.size() == 4 && fp.seats[0].role == wall::SeatRole::admin);
@@ -363,7 +363,7 @@ void test_ensure_user_plans_and_execution() {
     mac_spec.gid = 453;
     mac_spec.owner_user = "glenn";
     mac_spec.owner_uid = 501;
-    mac_spec.owner_home = "/Users/glenn";
+    mac_spec.owner_home = "/Users/person";
     mac_spec.owner_names = {"glenn", "patrick"};
     mac_spec.home_dir = "/Users/Shared/nexus-ais/emma";
     mac_spec.tmp_dir = "/tmp/nexus-ais/emma";
@@ -605,7 +605,7 @@ int main() {
         s0.ai_name = "rowan";
         s0.owner_user = "glenn";
         s0.owner_uid = 501;
-        s0.owner_home = "/Users/glenn";
+        s0.owner_home = "/Users/person";
         s0.home_dir = "/Volumes/nova/ai/rowan";
         s0.tmp_dir = "/Volumes/nova/tmp/rowan";
 
@@ -614,7 +614,7 @@ int main() {
         s1.unix_slug = "emma";
         s1.owner_user = "glenn";
         s1.owner_uid = 501;
-        s1.owner_home = "/Users/glenn";
+        s1.owner_home = "/Users/person";
         s1.home_dir = "/Volumes/nova/ai/emma";
         s1.tmp_dir = "/Volumes/nova/tmp/emma";
 
@@ -642,7 +642,7 @@ int main() {
     // - PosixFsOps::path_reachable_by enforces real POSIX mode/ACL bits (0700 owned by current user blocks stranger)
     {
         RecordingBackend os_chk;
-        os_chk.users["glenn"] = {true, "glenn", 501, 20, "/Users/glenn", "/bin/zsh", {"staff"}};
+        os_chk.users["glenn"] = {true, "glenn", 501, 20, "/Users/person", "/bin/zsh", {"staff"}};
         MockFsOps fs_chk;
         EnsureUserSpec sp;
         sp.slug = "emma";

@@ -130,14 +130,14 @@ uint64_t run_mcp_and_json_fuzz(const GameHostBridge& bridge) {
                     CHECK(res.find("\"outcome\":\"allowed\"") != std::string::npos);
                 }
             } else if (kind == 4u) {
-                // S2 child wall narrowing: forbidden /Users/glenn/Music or /.ssh widening ALWAYS refused
+                // S2 child wall narrowing: forbidden /Users/person/Music or /.ssh widening ALWAYS refused
                 const bool widen = (rng.below(2u) == 1u);
                 std::string call_args =
-                    "[{\"read\":[\"/usr\",\"/Users/glenn/NexusWorkspaces/emma\"],"
-                    "\"write\":[\"/Users/glenn/NexusWorkspaces/emma\",\"/tmp/emma\"],"
+                    "[{\"read\":[\"/usr\",\"/Users/person/NexusWorkspaces/emma\"],"
+                    "\"write\":[\"/Users/person/NexusWorkspaces/emma\",\"/tmp/emma\"],"
                     "\"egress\":[\"api.anthropic.com:443\"]},"
-                    "{\"read\":[\"" + std::string(widen ? "/Users/glenn/.ssh" : "/usr/bin") + "\"],"
-                    "\"write\":[\"" + std::string(widen ? "/Users/glenn/Music" : "/tmp/emma/sub") + "\"],"
+                    "{\"read\":[\"" + std::string(widen ? "/Users/person/.ssh" : "/usr/bin") + "\"],"
+                    "\"write\":[\"" + std::string(widen ? "/Users/person/Music" : "/tmp/emma/sub") + "\"],"
                     "\"egress\":[]}]";
                 CHECK(bridge.call_into("policy/wall.star", "narrow_child_wall", call_args, res, err));
                 if (widen) {

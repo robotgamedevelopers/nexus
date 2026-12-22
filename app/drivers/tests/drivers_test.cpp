@@ -893,7 +893,7 @@ void test_antigravity_settings_and_worker_eager_fix() {
 
     AntigravityRoomConfig room;
     room.home_dir = home.string();
-    room.project_dir = "/Users/glenn/NexusWorkspaces/emma";
+    room.project_dir = "/Users/person/NexusWorkspaces/emma";
     room.instructions = "Standing rule: choose kindness.";
     room.dial_fd = 7;
     room.include_project_tools = true;

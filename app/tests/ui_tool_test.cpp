@@ -75,7 +75,7 @@ class FakeLayer final : public UiLayerHost {
 public:
     std::vector<std::string> requests;
     std::string answer = R"({"ok":true,"change":"x"})";
-    UiPlace place() const override { return {"studio", "/home/glenn/.nexus/client"}; }
+    UiPlace place() const override { return {"studio", "/home/person/.nexus/client"}; }
     std::string call(const std::string& request_json) override {
         requests.push_back(request_json);
         return answer;
@@ -192,7 +192,7 @@ void test_request_carries_caller_time_and_value() {
     const std::string t = text_of(
         call_tool(srv, emma(), 50, R"({"action":"set","key":"ui_flags.mac_mode","value":"false","who":"Glenn"})"), err);
     CHECK(!err);
-    CHECK(has(t, "The window on studio (/home/glenn/.nexus/client): {\"ok\":true"));
+    CHECK(has(t, "The window on studio (/home/person/.nexus/client): {\"ok\":true"));
     CHECK(layer.requests.size() == 1);
     JsonValue req;
     std::string why;

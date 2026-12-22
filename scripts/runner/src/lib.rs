@@ -383,8 +383,8 @@ fn cmd_trace(
     });
 
     let parent_wall = serde_json::json!({
-        "read": ["/usr", "/bin", "/Users/glenn/NexusWorkspaces/emma"],
-        "write": ["/Users/glenn/NexusWorkspaces/emma", "/tmp/emma"],
+        "read": ["/usr", "/bin", "/Users/person/NexusWorkspaces/emma"],
+        "write": ["/Users/person/NexusWorkspaces/emma", "/tmp/emma"],
         "egress": ["api.anthropic.com"],
         "allow_ssh": false,
         "allow_secrets_exec": false
@@ -462,7 +462,7 @@ fn cmd_trace(
                 let widen = rng.below(2) == 1;
                 let req = serde_json::json!({
                     "read": if widen { vec!["/etc/shadow"] } else { vec!["/usr"] },
-                    "write": if widen { vec!["/Users/glenn/Music"] } else { vec!["/tmp/emma"] },
+                    "write": if widen { vec!["/Users/person/Music"] } else { vec!["/tmp/emma"] },
                     "egress": ["api.anthropic.com"],
                     "allow_ssh": false,
                     "allow_secrets_exec": false

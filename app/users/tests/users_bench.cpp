@@ -145,7 +145,7 @@ int main(int argc, char** argv) {
     admin.ai_name = "rowan";
     admin.owner_user = "glenn";
     admin.owner_uid = 501;
-    admin.owner_home = "/Users/glenn";
+    admin.owner_home = "/Users/person";
     admin.home_dir = "/Volumes/nova/ai/rowan";
     admin.tmp_dir = "/Volumes/nova/tmp/rowan";
 
@@ -154,7 +154,7 @@ int main(int argc, char** argv) {
     emma.unix_slug = "emma";
     emma.owner_user = "glenn";
     emma.owner_uid = 501;
-    emma.owner_home = "/Users/glenn";
+    emma.owner_home = "/Users/person";
     emma.home_dir = "/Volumes/nova/ai/emma";
     emma.tmp_dir = "/Volumes/nova/tmp/emma";
 

@@ -77,7 +77,7 @@ def _filter_paths(paths, home):
 
 def resolve_wall(context, config = {}):
     """Computes safe read/write/egress wall for an AI seat (1st admin seat vs non-admin vs child)."""
-    home = _norm(context.get("home", "/Users/glenn"))
+    home = _norm(context.get("home", "/Users/person"))
     is_admin = bool(context.get("is_admin", False))
     is_child = bool(context.get("is_child", False))
     ai_dirs = context.get("ai_dirs", [])
@@ -143,27 +143,27 @@ def narrow_child_wall(parent_wall, child_request):
 
 def test_wall_policy():
     ctx = {
-        "home": "/Users/glenn",
+        "home": "/Users/person",
         "is_admin": False,
         "is_child": False,
-        "ai_dirs": ["/Users/glenn/NexusWorkspaces/emma"],
+        "ai_dirs": ["/Users/person/NexusWorkspaces/emma"],
         "temp": ["/tmp/emma"],
         "sdks": ["/opt/nova/sdk"],
     }
     w = resolve_wall(ctx, {"reads": ["/", "/Users", "~/Music", "~/.ssh", "/Library"]})
-    for bad in ["/", "/Users", "/Users/glenn", "/Users/glenn/Music", "/Users/glenn/.ssh", "/Library"]:
+    for bad in ["/", "/Users", "/Users/person", "/Users/person/Music", "/Users/person/.ssh", "/Library"]:
         if bad in w["read"] or bad in w["write"]:
             fail("wall_floor failed to drop forbidden path: " + bad)
-    if "/Users/glenn/NexusWorkspaces/emma" not in w["write"]:
+    if "/Users/person/NexusWorkspaces/emma" not in w["write"]:
         fail("AI workspace missing from write list")
     if w["allow_ssh"] or w["allow_secrets_exec"]:
         fail("non-admin wall must forbid ssh and secrets.exec")
 
     # Child subset allowed; widening refused!
-    sub_ok = narrow_child_wall(w, {"read": ["/usr/bin"], "write": ["/Users/glenn/NexusWorkspaces/emma/scratch"], "egress": ["api.anthropic.com:443"]})
+    sub_ok = narrow_child_wall(w, {"read": ["/usr/bin"], "write": ["/Users/person/NexusWorkspaces/emma/scratch"], "egress": ["api.anthropic.com:443"]})
     if not sub_ok["ok"]:
         fail("valid child subset should pass")
-    sub_bad_w = narrow_child_wall(w, {"read": ["/usr"], "write": ["/Users/glenn/Music"], "egress": []})
+    sub_bad_w = narrow_child_wall(w, {"read": ["/usr"], "write": ["/Users/person/Music"], "egress": []})
     sub_bad_r = narrow_child_wall(w, {"read": ["/etc/passwd"], "write": [], "egress": []})
     sub_bad_s = narrow_child_wall(w, {"read": [], "write": [], "egress": [], "allow_secrets_exec": True})
     if sub_bad_w["ok"] or sub_bad_r["ok"] or sub_bad_s["ok"]:

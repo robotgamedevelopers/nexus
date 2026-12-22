@@ -24,7 +24,7 @@ def _safe_root(path, home):
     return True
 
 def plan_housekeeping(context, config = {}):
-    home = context.get("home", "/Users/glenn").rstrip("/")
+    home = context.get("home", "/Users/person").rstrip("/")
     free_pct = context.get("free_percent", 100)
     free_gib = context.get("free_gib", 1000)
     keep_pins = list(context.get("keep_pins", [])) + list(config.get("keep", []))
@@ -70,24 +70,24 @@ def plan_housekeeping(context, config = {}):
 
 def test_housekeeping_policy():
     plan = plan_housekeeping({
-        "home": "/Users/glenn",
+        "home": "/Users/person",
         "free_percent": 8,
         "free_gib": 80,
-        "keep_pins": ["/Users/glenn/NexusWorkspaces/emma/cairns"],
-        "work_roots": ["/Users/glenn/NexusWorkspaces/emma", "/Users/glenn/.ssh", "/"],
+        "keep_pins": ["/Users/person/NexusWorkspaces/emma/cairns"],
+        "work_roots": ["/Users/person/NexusWorkspaces/emma", "/Users/person/.ssh", "/"],
         "candidates": [
-            {"path": "/Users/glenn/NexusWorkspaces/emma/build", "kind": "build", "idle_hours": 1},
-            {"path": "/Users/glenn/NexusWorkspaces/emma/cairns/s1", "kind": "spill", "idle_hours": 100},
-            {"path": "/Users/glenn/NexusWorkspaces/emma/scratch/pinned", "kind": "temp", "idle_hours": 100, "has_nexus_keep": True},
+            {"path": "/Users/person/NexusWorkspaces/emma/build", "kind": "build", "idle_hours": 1},
+            {"path": "/Users/person/NexusWorkspaces/emma/cairns/s1", "kind": "spill", "idle_hours": 100},
+            {"path": "/Users/person/NexusWorkspaces/emma/scratch/pinned", "kind": "temp", "idle_hours": 100, "has_nexus_keep": True},
         ],
     })
     if not plan["under_pressure"]:
         fail("8% free should trigger pressure")
-    if "/Users/glenn/.ssh" in plan["roots"] or "/" in plan["roots"]:
+    if "/Users/person/.ssh" in plan["roots"] or "/" in plan["roots"]:
         fail("forbidden root escaped housekeeping floor")
-    if "/Users/glenn/NexusWorkspaces/emma/build" not in plan["prune"]:
+    if "/Users/person/NexusWorkspaces/emma/build" not in plan["prune"]:
         fail("build dir under disk pressure should prune")
-    if "/Users/glenn/NexusWorkspaces/emma/cairns/s1" in plan["prune"] or "/Users/glenn/NexusWorkspaces/emma/scratch/pinned" in plan["prune"]:
+    if "/Users/person/NexusWorkspaces/emma/cairns/s1" in plan["prune"] or "/Users/person/NexusWorkspaces/emma/scratch/pinned" in plan["prune"]:
         fail("pinned/nexus-keep paths must never be pruned")
-    if "/Users/glenn/NexusWorkspaces/emma/.metadata_never_index" not in plan["mdworker_markers"]:
+    if "/Users/person/NexusWorkspaces/emma/.metadata_never_index" not in plan["mdworker_markers"]:
         fail("mdworker marker missing")

@@ -343,7 +343,7 @@ void test_ssh_owner_domains_pq_flags_and_auto_ledger() {
     cfg.directory = sample_directory();
     cfg.audit_sink = &audit;
     cfg.process_runner = &runner;
-    cfg.inherited_env = {"PATH=/usr/bin", "SSH_AUTH_SOCK=/Users/glenn/.ssh/evil.sock", "SSH_AGENT_PID=123"};
+    cfg.inherited_env = {"PATH=/usr/bin", "SSH_AUTH_SOCK=/Users/person/.ssh/evil.sock", "SSH_AGENT_PID=123"};
     McpServer srv(std::move(cfg));
 
     // 1. glenn + unknown/mixed org falls back to robotgamedevelopers: ONLY ID_EMMA, no ID_EMMA_MAS, refuses mas host.
@@ -372,7 +372,7 @@ void test_ssh_owner_domains_pq_flags_and_auto_ledger() {
         bool saw_mas_key = false, saw_bad_agent = false, saw_good_agent = false;
         for (const auto& e : runner.specs[0].env) {
             if (e.find("ID_EMMA_MAS") != std::string::npos) saw_mas_key = true;
-            if (e.find("/Users/glenn/.ssh") != std::string::npos) saw_bad_agent = true;
+            if (e.find("/Users/person/.ssh") != std::string::npos) saw_bad_agent = true;
             if (e == "SSH_AUTH_SOCK=/var/nexus/agent.sock") saw_good_agent = true;
         }
         CHECK(!saw_mas_key && !saw_bad_agent && saw_good_agent);
@@ -1062,7 +1062,7 @@ void test_f9_secrets_exec_env_scrub_cwd_floor_and_privesc_block() {
         "PATH=/usr/bin:/bin",
         "HOME=/tmp",
         "GH_TOKEN=LEAKED_HOST_GH_TOKEN",
-        "SSH_AUTH_SOCK=/Users/glenn/.ssh/agent.sock",
+        "SSH_AUTH_SOCK=/Users/person/.ssh/agent.sock",
         "LD_PRELOAD=/tmp/evil.so",
         "DYLD_INSERT_LIBRARIES=/tmp/evil.dylib",
         "AWS_SECRET_ACCESS_KEY=LEAKED_AWS_KEY",

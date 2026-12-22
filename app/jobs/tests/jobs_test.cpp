@@ -972,12 +972,12 @@ void reserve_pool_capacity_exclusive_cap() {
 
 void housekeeping_safe_posix_and_bug10() {
     phase("housekeeping_safe_posix_and_bug10");
-    CHECK(is_protected_root("/", "/Users/glenn"));
-    CHECK(is_protected_root("/Users/glenn", "/Users/glenn"));
-    CHECK(is_protected_root("/Users", "/Users/glenn"));
-    CHECK(is_protected_root("/Users/glenn/.nexus/server", "/Users/glenn"));
-    CHECK(is_protected_root("/Users/glenn/Documents/work", "/Users/glenn"));
-    CHECK(!is_protected_root("/Users/glenn/NexusWorkspaces/emma", "/Users/glenn"));
+    CHECK(is_protected_root("/", "/Users/person"));
+    CHECK(is_protected_root("/Users/person", "/Users/person"));
+    CHECK(is_protected_root("/Users", "/Users/person"));
+    CHECK(is_protected_root("/Users/person/.nexus/server", "/Users/person"));
+    CHECK(is_protected_root("/Users/person/Documents/work", "/Users/person"));
+    CHECK(!is_protected_root("/Users/person/NexusWorkspaces/emma", "/Users/person"));
     CHECK(is_mdworker_program_path("/System/Library/Frameworks/CoreServices.framework/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared"));
     CHECK(!is_mdworker_program_path("/usr/bin/clang++"));
 
