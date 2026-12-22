@@ -314,7 +314,7 @@ unset(crate_toml_extra)
 file(SHA256 "${gpl_crate}" gpl_sum)
 make_outer("${scratch}/u-gpl" "${gpl_crate}")
 expect_unpack_refused(licence-differs "${scratch}/u-gpl"
-    "fictional-dep 1.2.3: its Cargo.toml declares licence \"GPL-3.0-only\"; the manifest says \"MIT\""
+    "fictional-dep 1.2.3: its Cargo.toml declares licence \"GPL-3.0-only\", and the manifest says \"MIT\""
     "fictional-dep\t1.2.3\t${gpl_sum}\tMIT")
 
 # A .crate whose Cargo.toml names a license-file, on no allow list.
