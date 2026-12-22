@@ -157,6 +157,17 @@ if(NEXUS_UNIFIED_ENGINE)
     target_link_libraries(nexus_app_board_host PUBLIC nexus_app_broker nexus_app_bus nexus_app_store nexus_core_crypto)
     target_compile_options(nexus_app_board_host PRIVATE ${app_warnings})
 
+    # The game tree's live reload with its compile off the loop (engine/script_reload.h): its own library so its
+    # walk and test link no more than the async job coordinator and the Starlark host.
+    add_library(nexus_app_script_reload STATIC
+        engine/script_reload.h
+        engine/script_reload.cpp)
+    target_include_directories(nexus_app_script_reload PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/..
+        ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+    target_link_libraries(nexus_app_script_reload PUBLIC nexus_app_async_jobs nexus_app_starlark)
+    target_compile_options(nexus_app_script_reload PRIVATE ${app_warnings})
+
     add_library(nexus_app_engine STATIC
         engine/engine.h
         engine/engine.cpp
@@ -185,6 +196,7 @@ if(NEXUS_UNIFIED_ENGINE)
         ${CMAKE_CURRENT_SOURCE_DIR}/migration)
     target_link_libraries(nexus_app_engine PUBLIC
         nexus_app_async_jobs
+        nexus_app_script_reload
         nexus_app_bridge
         nexus_app_runtime
         nexus_app_broker
@@ -528,6 +540,33 @@ if(NEXUS_UNIFIED_ENGINE)
             target_compile_definitions(app_engine_async_jobs_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
         endif()
 
+        add_executable(app_engine_script_reload_walk tests/engine_script_reload_walk.cpp)
+        target_link_libraries(app_engine_script_reload_walk PRIVATE nexus_app_script_reload)
+        target_include_directories(app_engine_script_reload_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
+        target_compile_options(app_engine_script_reload_walk PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_engine_script_reload_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+        # The walk is also a unit test: its own checks fail it, whether or not TLC runs.
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_script_reload_walk)
+        add_test(NAME app_engine_script_reload_walk_test
+                 COMMAND app_engine_script_reload_walk 1 40
+                         ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_script_reload_walk/EngineScriptReloadTraceData.tla
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_script_reload_walk)
+        set_tests_properties(app_engine_script_reload_walk_test PROPERTIES LABELS unit TIMEOUT 60)
+
+        add_executable(app_engine_script_reload_test tests/engine_script_reload_test.cpp)
+        target_link_libraries(app_engine_script_reload_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_script_reload_test PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_engine_script_reload_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_script_reload_test)
+        add_test(NAME app_engine_script_reload_test COMMAND app_engine_script_reload_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_script_reload_test)
+        set_tests_properties(app_engine_script_reload_test PROPERTIES LABELS unit TIMEOUT 60)
+
         add_executable(app_engine_async_jobs_test tests/engine_async_jobs_test.cpp)
         target_link_libraries(app_engine_async_jobs_test PRIVATE nexus_app_engine)
         target_include_directories(app_engine_async_jobs_test PRIVATE
@@ -638,6 +677,28 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_async_trace_deadlock EngineAsyncJobsTrace EngineAsyncJobsTrace.cfg
                        deadlock
                        WALK app_engine_async_jobs_walk DATA EngineAsyncJobsTraceData SEED 1 STEPS 48 FAULTY disabled-step)
+
+            engine_tlc(app_engine_tlc_script_reload EngineScriptReload EngineScriptReload.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_script_reload_join_running EngineScriptReload
+                       witnesses/WEngineScriptReloadJoinRunning.cfg invariant PROPERTY AnswerSawItsTree NODEADLOCK)
+            engine_tlc(app_engine_tlc_script_reload_two_compiles EngineScriptReload
+                       witnesses/WEngineScriptReloadTwoCompiles.cfg invariant PROPERTY OneCompileAtATime NODEADLOCK)
+            engine_tlc(app_engine_tlc_script_reload_install_failed EngineScriptReload
+                       witnesses/WEngineScriptReloadInstallFailed.cfg invariant PROPERTY InForceCompiled NODEADLOCK)
+            engine_tlc(app_engine_tlc_script_reload_install_stale EngineScriptReload
+                       witnesses/WEngineScriptReloadInstallStale.cfg invariant PROPERTY InstallOnItsBase NODEADLOCK)
+            engine_tlc(app_engine_tlc_script_reload_recompile_refused EngineScriptReload
+                       witnesses/WEngineScriptReloadRecompileRefused.cfg invariant PROPERTY RefusedTreeSaidOnce NODEADLOCK)
+            engine_tlc(app_engine_tlc_script_reload_trace EngineScriptReloadTrace EngineScriptReloadTrace.cfg pass
+                       WALK app_engine_script_reload_walk DATA EngineScriptReloadTraceData SEED 1 STEPS 40)
+            engine_tlc(app_engine_tlc_script_reload_trace_bad EngineScriptReloadTrace EngineScriptReloadTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_script_reload_walk DATA EngineScriptReloadTraceData SEED 1 STEPS 40
+                       FAULTY wrong-generation)
+            engine_tlc(app_engine_tlc_script_reload_trace_deadlock EngineScriptReloadTrace EngineScriptReloadTrace.cfg
+                       deadlock
+                       WALK app_engine_script_reload_walk DATA EngineScriptReloadTraceData SEED 1 STEPS 40
+                       FAULTY install-while-compiling)
         endif()
 
         add_executable(app_engine_wall_test tests/engine_wall_test.cpp)

@@ -1,0 +1,232 @@
+// The game tree's compile runs off the engine's loop (roadmap row 3.6), with the engine's manual job executor: no
+// real time, no thread of the test's own, no socket. The test's tree is written under its working directory.
+//   1. StarlarkHost's two halves: preparing changes nothing a reader sees; publishing installs in one step; a
+//      prepared reload another load overtook is refused as stale and changes nothing.
+//   2. While a compile is in flight the loop answers other requests and serves the bundle in force; the call
+//      that asked for it is answered once the compile is installed, by the new bundle.
+//   3. A request arriving during a compile waits for the next look; a failed compile keeps the bundle in force,
+//      records its error once and is not compiled again; a closed connection's answer is dropped.
+#include "app/engine/engine.h"
+#include "app/engine/script_reload.h"
+#include "tests/check.h"
+
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+namespace engine = nexus::app::engine;
+namespace sl = nexus::starlark;
+namespace fs = std::filesystem;
+
+namespace {
+
+int g_mtime_step = 0;
+
+void write_script(const fs::path& p, const std::string& text) {
+    {
+        std::ofstream out(p, std::ios::binary | std::ios::trunc);
+        out << text;
+        out.close();
+        CHECK(static_cast<bool>(out));
+    }
+    // A new mtime with no sleep, so coarse filesystem clocks still see the edit.
+    std::error_code ec;
+    const auto t = fs::last_write_time(p, ec);
+    CHECK(!ec);
+    fs::last_write_time(p, t + std::chrono::seconds(++g_mtime_step * 2), ec);
+    CHECK(!ec);
+}
+
+std::string ping_source(const std::string& word) {
+    return "def ping():\n    return \"" + word + "\"\n";
+}
+
+fs::path fresh_tree(const std::string& name) {
+    std::error_code ec;
+    const fs::path root = fs::current_path() / name;
+    fs::remove_all(root, ec);
+    fs::create_directories(root / "game" / "scripts" / "tools", ec);
+    fs::create_directories(root / "state", ec);
+    CHECK(!ec);
+    return root;
+}
+
+bool has(const std::string& hay, const std::string& needle) { return hay.find(needle) != std::string::npos; }
+
+void test_host_halves() {
+    const fs::path root = fresh_tree("halves");
+    const fs::path game = root / "game";
+    const fs::path file = game / "scripts" / "tools" / "ping.star";
+    write_script(file, ping_source("one"));
+    sl::CapabilityHost caps;
+    sl::StarlarkHost host(caps);
+    CHECK(host.load_game_tree(game.string()).ok);
+    CHECK(host.live_generation() == 1);
+
+    // Preparing compiles and changes nothing a reader sees.
+    write_script(file, ping_source("two"));
+    CHECK(host.game_tree_needs_reload(game.string()));
+    sl::PreparedReload prepared = host.prepare_game_tree_reload(game.string());
+    CHECK(prepared.outcome() == sl::PreparedReload::Outcome::compiled);
+    CHECK(prepared.base_generation() == 1);
+    CHECK(host.live_generation() == 1);
+    CHECK(has(host.call("scripts/tools/ping.star", "ping").result_json, "one"));
+
+    // Publishing installs it in one step.
+    bool changed = false;
+    bool stale = true;
+    const auto rep = host.publish_prepared(std::move(prepared), &changed, &stale);
+    CHECK(rep.ok && changed && !stale && rep.generation == 2);
+    CHECK(has(host.call("scripts/tools/ping.star", "ping").result_json, "two"));
+    CHECK(!host.game_tree_needs_reload(game.string()));
+
+    // A prepared reload overtaken by another load is refused and changes nothing, the error recorded included.
+    write_script(file, ping_source("three"));
+    sl::PreparedReload overtaken = host.prepare_game_tree_reload(game.string());
+    CHECK(overtaken.outcome() == sl::PreparedReload::Outcome::compiled);
+    write_script(file, "def ping(: broken\n");
+    CHECK(!host.reload_game_tree_if_changed(game.string()).ok);
+    const std::string recorded = host.last_error();
+    CHECK(!recorded.empty());
+    const auto stale_rep = host.publish_prepared(std::move(overtaken), &changed, &stale);
+    CHECK(!stale_rep.ok && stale && !changed);
+    CHECK(host.live_generation() == 2 && host.last_error() == recorded);
+    CHECK(has(host.call("scripts/tools/ping.star", "ping").result_json, "two"));
+
+    // A refused tree needs no look until it changes.
+    CHECK(!host.game_tree_needs_reload(game.string()));
+    const sl::PreparedReload again = host.prepare_game_tree_reload(game.string());
+    CHECK(again.outcome() == sl::PreparedReload::Outcome::rejected);
+}
+
+struct Server {
+    explicit Server(const fs::path& root) : eng(config(root)) { CHECK(eng.open().ok()); }
+    static engine::EngineConfig config(const fs::path& root) {
+        engine::EngineConfig cfg;
+        cfg.state_dir = (root / "state").string();
+        cfg.game_dir = (root / "game").string();
+        cfg.repo_root = (root / "no-repo").string();
+        cfg.server_guid = "00000000-0000-4000-8000-0000000003a6";
+        cfg.async_jobs_manual_executor = true;
+        cfg.starlark_rpc_exports_extra.emplace_back("scripts/tools/ping.star", "ping");
+        return cfg;
+    }
+    engine::UnifiedServerEngine eng;
+};
+
+constexpr char kCall[] = R"({"op":"starlark.call","module":"scripts/tools/ping.star","fn":"ping","args":[]})";
+constexpr char kReload[] = R"({"op":"starlark.reload"})";
+constexpr char kStatus[] = R"({"op":"starlark.status"})";
+
+void test_loop_answers_while_compiling() {
+    const fs::path root = fresh_tree("loop");
+    const fs::path file = root / "game" / "scripts" / "tools" / "ping.star";
+    write_script(file, ping_source("pong-v1"));
+    Server s(root);
+    engine::ScriptReloader* rl = s.eng.script_reloader();
+    CHECK(rl != nullptr);
+    if (rl == nullptr) return;
+    const auto conn = s.eng.open_async_connection(31);
+    std::vector<std::string> replies;
+    auto keep = [&replies](std::string r) { replies.push_back(std::move(r)); };
+
+    // Unchanged tree: the call is answered at once, with no compile.
+    CHECK(has(s.eng.handle_rpc_async("emma", kCall, conn, keep), "pong-v1"));
+    CHECK(rl->compiles_started() == 0);
+
+    // An edit: the call waits for its compile, which runs off the loop.
+    write_script(file, ping_source("pong-v2"));
+    CHECK(s.eng.handle_rpc_async("emma", kCall, conn, keep).empty());
+    CHECK(rl->phase() == engine::ScriptReloader::Phase::compiling);
+    CHECK(rl->compiles_started() == 1);
+
+    // Meanwhile the loop answers, and the bundle in force serves.
+    const std::string status = s.eng.handle_rpc_async("emma", kStatus, conn, keep);
+    CHECK(!status.empty() && has(status, "\"ok\":true"));
+    CHECK(s.eng.starlark().live_generation() == 1);
+    CHECK(has(s.eng.starlark().call("scripts/tools/ping.star", "ping").result_json, "pong-v1"));
+    CHECK(has(s.eng.async_drain_refusal(), "script compile"));
+
+    // A reload asked for during the compile waits for the next look; no second compile starts.
+    CHECK(s.eng.handle_rpc_async("emma", kReload, conn, keep).empty());
+    CHECK(rl->compiles_started() == 1 && rl->waiting_on_next() == 1);
+    CHECK(replies.empty());
+
+    // The compile runs; the loop installs it when it drains, then answers both.
+    CHECK(s.eng.async_jobs().run_next_manual_work());
+    CHECK(s.eng.starlark().live_generation() == 1);
+    CHECK(replies.empty());
+    CHECK(s.eng.drain_async_completions() == 1);
+    CHECK(s.eng.starlark().live_generation() == 2);
+    CHECK(replies.size() == 2);
+    if (replies.size() == 2) {
+        CHECK(has(replies[0], "pong-v2") && !has(replies[0], "starlark_error"));
+        CHECK(has(replies[1], "\"ok\":true") && has(replies[1], "\"generation\":2"));
+    }
+    CHECK(rl->phase() == engine::ScriptReloader::Phase::idle);
+    CHECK(rl->compiles_started() == 1);
+    CHECK(s.eng.async_drain_refusal().empty());
+
+    // A broken edit: the call waits, then is served by the bundle in force with the error; the error is
+    // recorded and the same tree is not compiled again.
+    replies.clear();
+    write_script(file, "def ping(: broken\n");
+    CHECK(s.eng.handle_rpc_async("emma", kCall, conn, keep).empty());
+    CHECK(s.eng.async_jobs().run_next_manual_work());
+    CHECK(s.eng.drain_async_completions() == 1);
+    CHECK(replies.size() == 1);
+    if (replies.size() == 1) CHECK(has(replies[0], "pong-v2") && has(replies[0], "starlark_error"));
+    CHECK(!s.eng.starlark_last_error().empty());
+    CHECK(s.eng.starlark().live_generation() == 2);
+    const std::string later = s.eng.handle_rpc_async("emma", kCall, conn, keep);
+    CHECK(has(later, "pong-v2") && has(later, "starlark_error"));
+    CHECK(rl->compiles_started() == 2);
+    const std::string reload_now = s.eng.handle_rpc_async("emma", kReload, conn, keep);
+    CHECK(has(reload_now, "\"ok\":false") && has(reload_now, "\"changed\":false"));
+    CHECK(rl->compiles_started() == 2);
+
+    // A fix asked for by a connection that then closes: the compile is installed, the answer dropped.
+    replies.clear();
+    const auto gone = s.eng.open_async_connection(32);
+    write_script(file, ping_source("pong-v3"));
+    CHECK(s.eng.handle_rpc_async("emma", kCall, gone, keep).empty());
+    s.eng.on_async_connection_closed(32);
+    CHECK(s.eng.async_jobs().run_next_manual_work());
+    CHECK(s.eng.drain_async_completions() == 1);
+    CHECK(replies.empty());
+    CHECK(s.eng.starlark().live_generation() == 3 && s.eng.starlark_last_error().empty());
+    CHECK(has(s.eng.handle_rpc_async("emma", kCall, conn, keep), "pong-v3"));
+}
+
+void test_window_frame_never_compiles() {
+    const fs::path root = fresh_tree("window");
+    const fs::path file = root / "game" / "scripts" / "tools" / "ping.star";
+    write_script(file, ping_source("w1"));
+    engine::UnifiedWindowEngine win(Server::config(root));
+    CHECK(win.open(nullptr).ok());
+    engine::ScriptReloader* rl = win.script_reloader();
+    CHECK(rl != nullptr && win.script_jobs() != nullptr);
+    if (rl == nullptr || win.script_jobs() == nullptr) return;
+    write_script(file, ping_source("w2"));
+    // What a frame does: drain, then ask. The compile is a job; nothing is installed until it is drained.
+    (void)win.script_jobs()->drain_completions();
+    (void)rl->request();
+    CHECK(rl->phase() == engine::ScriptReloader::Phase::compiling);
+    CHECK(!rl->take_installed_new());
+    CHECK(win.script_jobs()->run_next_manual_work());
+    CHECK(win.script_jobs()->drain_completions() == 1);
+    CHECK(rl->take_installed_new());
+    CHECK(!rl->take_installed_new());
+    CHECK(win.starlark_last_error().empty());
+}
+
+}  // namespace
+
+int main() {
+    test_host_halves();
+    test_loop_answers_while_compiling();
+    test_window_frame_never_compiles();
+    return check::finish("app_engine_script_reload_test");
+}

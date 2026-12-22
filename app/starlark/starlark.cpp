@@ -1016,11 +1016,26 @@ StarlarkHost::StarlarkHost(CapabilityHost& host, EvalLimits default_limits)
 ReloadResult StarlarkHost::load_modules(
     const std::vector<ModuleSource>& modules, std::optional<EvalLimits> compile_limits) {
     std::lock_guard<std::mutex> lock(reload_mu_);
+    ++reload_seq_;
     return load_modules_locked(modules, compile_limits);
 }
 
 ReloadResult StarlarkHost::load_modules_locked(
     const std::vector<ModuleSource>& modules, std::optional<EvalLimits> compile_limits) {
+    return install_candidate_locked(compile_candidate_locked(modules, compile_limits));
+}
+
+PreparedReload::PreparedReload() = default;
+PreparedReload::PreparedReload(PreparedReload&&) noexcept = default;
+PreparedReload& PreparedReload::operator=(PreparedReload&&) noexcept = default;
+PreparedReload::~PreparedReload() = default;
+
+void PreparedReload::BundleFree::operator()(NexusA13Bundle* raw) const {
+    if (raw) nexus_a13_bundle_free(raw);
+}
+
+PreparedReload StarlarkHost::compile_candidate_locked(
+    const std::vector<ModuleSource>& modules, std::optional<EvalLimits> compile_limits) const {
     auto start = std::chrono::steady_clock::now();
 
     std::shared_ptr<const CompiledBundle> prev = live_bundle();
@@ -1028,8 +1043,14 @@ ReloadResult StarlarkHost::load_modules_locked(
         (prev && !prev->schemas_json().empty()) ? prev->schemas_json().c_str() : nullptr;
     const char* prev_pins =
         (prev && !prev->pins_json().empty()) ? prev->pins_json().c_str() : nullptr;
-    uint64_t prev_gen = prev ? prev->generation() : 0;
 
+    PreparedReload out;
+    out.outcome_ = PreparedReload::Outcome::failed;
+    out.base_generation_ = prev ? prev->generation() : 0;
+    out.base_seq_ = reload_seq_;
+
+    // The compile runs its module bodies and test_* against a dry-run copy: nothing it does reaches the
+    // real host, so it may run on any thread.
     std::unique_ptr<CapabilityHost> sandbox = host_.make_dry_run_sandbox();
     HostCallScope compile_scope{sandbox.get(), {}};
     NexusA13HostCallbacks callbacks{};
@@ -1041,15 +1062,7 @@ ReloadResult StarlarkHost::load_modules_locked(
     inputs.reserve(modules.size());
     for (const auto& m : modules) {
         if (m.name.empty() || m.name.find('\0') != std::string::npos) {
-            const std::string err = "invalid module name (empty or embedded NUL)";
-            {
-                std::lock_guard<std::mutex> live_lock(live_mu_);
-                last_error_ = err;
-            }
-            ReloadResult out{};
-            out.ok = false;
-            out.generation = prev_gen;
-            out.error = err;
+            out.error_ = "invalid module name (empty or embedded NUL)";
             return out;
         }
         NexusA13ModuleInput item{};
@@ -1067,33 +1080,47 @@ ReloadResult StarlarkHost::load_modules_locked(
         callbacks,
         prev_schemas,
         prev_pins);
+    out.raw_.reset(res.bundle);
 
-    uint64_t elapsed_us = static_cast<uint64_t>(
+    out.compile_duration_us_ = static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::steady_clock::now() - start)
             .count());
 
-    std::string schemas_str = take_owned_str(res.schemas_json);
-    std::string pins_str = take_owned_str(res.pins_json);
-    std::string err_str = take_owned_str(res.error);
+    out.schemas_json_ = take_owned_str(res.schemas_json);
+    out.pins_json_ = take_owned_str(res.pins_json);
+    out.error_ = take_owned_str(res.error);
 
-    if (!res.bundle) {
+    if (!out.raw_) {
+        return out;
+    }
+    out.outcome_ = PreparedReload::Outcome::compiled;
+    out.module_count_ = nexus_a13_bundle_module_count(out.raw_.get());
+    out.test_count_ = res.test_count;
+    return out;
+}
+
+ReloadResult StarlarkHost::install_candidate_locked(PreparedReload&& candidate) {
+    const uint64_t prev_gen = live_generation();
+    if (candidate.outcome_ != PreparedReload::Outcome::compiled || !candidate.raw_) {
         {
             std::lock_guard<std::mutex> live_lock(live_mu_);
-            last_error_ = err_str;
+            last_error_ = candidate.error_;
         }
         ReloadResult out{};
         out.ok = false;
         out.generation = prev_gen;
-        out.compile_duration_us = elapsed_us;
-        out.error = std::move(err_str);
+        out.compile_duration_us = candidate.compile_duration_us_;
+        out.error = candidate.error_;
         return out;
     }
 
-    size_t mod_count = nexus_a13_bundle_module_count(res.bundle);
+    const size_t mod_count = candidate.module_count_;
+    const size_t test_count = candidate.test_count_;
     uint64_t new_gen = next_generation_++;
     auto next_bundle = std::make_shared<const CompiledBundle>(
-        res.bundle, new_gen, mod_count, res.test_count, std::move(schemas_str), std::move(pins_str));
+        candidate.raw_.release(), new_gen, mod_count, test_count,
+        std::move(candidate.schemas_json_), std::move(candidate.pins_json_));
 
     {
         std::lock_guard<std::mutex> live_lock(live_mu_);
@@ -1105,8 +1132,8 @@ ReloadResult StarlarkHost::load_modules_locked(
     out.ok = true;
     out.generation = new_gen;
     out.module_count = mod_count;
-    out.test_count = res.test_count;
-    out.compile_duration_us = elapsed_us;
+    out.test_count = test_count;
+    out.compile_duration_us = candidate.compile_duration_us_;
     // The previous filesystem fingerprints described the bundle just replaced.
     last_loaded_stat_stamp_.reset();
     last_loaded_digest_.reset();
@@ -1230,6 +1257,7 @@ ReloadResult StarlarkHost::load_game_tree(
     const std::string& repo_root,
     std::optional<EvalLimits> compile_limits) {
     std::lock_guard<std::mutex> lock(reload_mu_);
+    ++reload_seq_;
     std::vector<std::filesystem::path> star_files;
     std::string stamp;
     std::string err;
@@ -1285,77 +1313,170 @@ ReloadResult StarlarkHost::reload_game_tree_if_changed(
     const std::string& repo_root,
     bool* out_changed,
     std::optional<EvalLimits> compile_limits) {
+    // Both halves under one lock: what was prepared is always against the bundle in force.
     std::lock_guard<std::mutex> lock(reload_mu_);
+    return publish_prepared_locked(prepare_game_tree_locked(repo_root, compile_limits), out_changed, nullptr);
+}
+
+PreparedReload StarlarkHost::prepare_game_tree_reload(
+    const std::string& repo_root,
+    std::optional<EvalLimits> compile_limits) {
+    std::lock_guard<std::mutex> lock(reload_mu_);
+    return prepare_game_tree_locked(repo_root, compile_limits);
+}
+
+ReloadResult StarlarkHost::publish_prepared(
+    PreparedReload&& prepared,
+    bool* out_changed,
+    bool* out_stale) {
+    std::lock_guard<std::mutex> lock(reload_mu_);
+    return publish_prepared_locked(std::move(prepared), out_changed, out_stale);
+}
+
+PreparedReload StarlarkHost::prepare_game_tree_locked(
+    const std::string& repo_root,
+    std::optional<EvalLimits> compile_limits) const {
+    auto cur = live_bundle();
+    PreparedReload out;
+    out.outcome_ = PreparedReload::Outcome::failed;
+    out.base_generation_ = cur ? cur->generation() : 0;
+    out.base_seq_ = reload_seq_;
+
     std::vector<std::filesystem::path> star_files;
     std::string stamp;
-    std::string err;
-    if (!collect_game_tree_stat_stamp(repo_root, star_files, stamp, err)) {
-        if (out_changed) *out_changed = false;
-        {
-            std::lock_guard<std::mutex> live_lock(live_mu_);
-            last_error_ = err;
-        }
-        ReloadResult rep{};
-        rep.ok = false;
-        rep.generation = live_generation();
-        rep.error = err;
-        return rep;
+    if (!collect_game_tree_stat_stamp(repo_root, star_files, stamp, out.error_)) {
+        return out;
     }
 
-    auto cur = live_bundle();
     if (cur && last_loaded_stat_stamp_.has_value() && stamp == *last_loaded_stat_stamp_) {
-        return unchanged_reload(out_changed);
+        out.outcome_ = PreparedReload::Outcome::unchanged;
+        return out;
     }
     const EvalLimits eff =
         compile_limits.value_or(EvalLimits{2000000, 0, 5000, 32u * 1024u * 1024u, 96});
     const bool same_limits = rejected_game_tree_ && same_compile_limits(rejected_game_tree_->limits, eff);
-    const auto report_rejection = [&]() {
-        if (out_changed) *out_changed = false;
-        std::lock_guard<std::mutex> live_lock(live_mu_);
-        last_error_ = rejected_game_tree_->error;
-        ReloadResult out{};
-        out.generation = cur ? cur->generation() : 0;
-        out.error = last_error_;
-        return out;
-    };
     if (same_limits && stamp == rejected_game_tree_->stat_stamp) {
-        return report_rejection();
+        out.outcome_ = PreparedReload::Outcome::rejected;
+        out.error_ = rejected_game_tree_->error;
+        return out;
     }
 
     // Metadata changed (or first load): read file contents and check content digest before compiling.
     std::vector<ModuleSource> modules;
     std::string digest;
-    if (!read_game_tree_modules(repo_root, star_files, modules, digest, err)) {
-        if (out_changed) *out_changed = false;
-        {
-            std::lock_guard<std::mutex> live_lock(live_mu_);
-            last_error_ = err;
-        }
-        ReloadResult rep{};
-        rep.ok = false;
-        rep.generation = cur ? cur->generation() : 0;
-        rep.error = err;
-        return rep;
+    if (!read_game_tree_modules(repo_root, star_files, modules, digest, out.error_)) {
+        return out;
     }
 
     if (cur && last_loaded_digest_.has_value() && digest == *last_loaded_digest_) {
-        last_loaded_stat_stamp_ = std::move(stamp);
-        return unchanged_reload(out_changed);
+        out.outcome_ = PreparedReload::Outcome::unchanged;
+        out.has_stat_stamp_ = true;
+        out.stat_stamp_ = std::move(stamp);
+        return out;
     }
     if (same_limits && digest == rejected_game_tree_->digest) {
-        rejected_game_tree_->stat_stamp = std::move(stamp);
-        return report_rejection();
+        out.outcome_ = PreparedReload::Outcome::rejected;
+        out.error_ = rejected_game_tree_->error;
+        out.has_stat_stamp_ = true;
+        out.stat_stamp_ = std::move(stamp);
+        return out;
     }
 
-    ReloadResult res = load_modules_locked(modules, eff);
-    if (res.ok) {
-        last_loaded_stat_stamp_ = std::move(stamp);
-        last_loaded_digest_ = std::move(digest);
-    } else {
-        rejected_game_tree_ = RejectedGameTree{std::move(stamp), std::move(digest), eff, res.error};
+    out = compile_candidate_locked(modules, eff);
+    out.has_stat_stamp_ = true;
+    out.stat_stamp_ = std::move(stamp);
+    out.has_digest_ = true;
+    out.digest_ = std::move(digest);
+    out.limits_ = eff;
+    return out;
+}
+
+ReloadResult StarlarkHost::publish_prepared_locked(
+    PreparedReload&& prepared,
+    bool* out_changed,
+    bool* out_stale) {
+    if (out_changed) *out_changed = false;
+    if (out_stale) *out_stale = false;
+    const uint64_t live_gen = live_generation();
+    if (prepared.outcome_ == PreparedReload::Outcome::none) {
+        ReloadResult out{};
+        out.generation = live_gen;
+        out.error = "no reload was prepared";
+        return out;
+    }
+    if (prepared.base_seq_ != reload_seq_ || prepared.base_generation_ != live_gen) {
+        // Another load or reload ran while this one was prepared: the bundle in force, or what the host
+        // remembers of the tree, may not be what it was checked against (schemas and pins included).
+        // Nothing changes, the recorded error included; the caller looks again.
+        if (out_stale) *out_stale = true;
+        ReloadResult out{};
+        out.generation = live_gen;
+        out.error = "the bundle in force changed while this reload was prepared";
+        return out;
+    }
+    ++reload_seq_;
+
+    switch (prepared.outcome_) {
+    case PreparedReload::Outcome::unchanged:
+        if (prepared.has_stat_stamp_) last_loaded_stat_stamp_ = std::move(prepared.stat_stamp_);
+        return unchanged_reload(out_changed);
+    case PreparedReload::Outcome::rejected: {
+        if (prepared.has_stat_stamp_ && rejected_game_tree_) {
+            rejected_game_tree_->stat_stamp = std::move(prepared.stat_stamp_);
+        }
+        std::lock_guard<std::mutex> live_lock(live_mu_);
+        last_error_ = prepared.error_;
+        ReloadResult out{};
+        out.generation = live_gen;
+        out.error = last_error_;
+        return out;
+    }
+    case PreparedReload::Outcome::compiled:
+    case PreparedReload::Outcome::failed:
+    case PreparedReload::Outcome::none:
+        break;
+    }
+
+    const bool tree_read = prepared.has_digest_;
+    std::string stamp = std::move(prepared.stat_stamp_);
+    std::string digest = std::move(prepared.digest_);
+    const EvalLimits limits = prepared.limits_;
+    ReloadResult res = install_candidate_locked(std::move(prepared));
+    if (tree_read) {
+        if (res.ok) {
+            last_loaded_stat_stamp_ = std::move(stamp);
+            last_loaded_digest_ = std::move(digest);
+        } else {
+            rejected_game_tree_ = RejectedGameTree{std::move(stamp), std::move(digest), limits, res.error};
+        }
     }
     if (out_changed) *out_changed = res.ok;
     return res;
+}
+
+bool StarlarkHost::game_tree_needs_reload(
+    const std::string& repo_root,
+    std::optional<EvalLimits> compile_limits) const {
+    std::unique_lock<std::mutex> lock(reload_mu_, std::try_to_lock);
+    if (!lock.owns_lock()) return false;
+
+    std::vector<std::filesystem::path> star_files;
+    std::string stamp;
+    std::string err;
+    if (!collect_game_tree_stat_stamp(repo_root, star_files, stamp, err)) {
+        return err != last_error();
+    }
+    if (live_bundle() && last_loaded_stat_stamp_.has_value() && stamp == *last_loaded_stat_stamp_) {
+        // A reload would only clear an error left by a tree that could not be read.
+        return !last_error().empty();
+    }
+    const EvalLimits eff =
+        compile_limits.value_or(EvalLimits{2000000, 0, 5000, 32u * 1024u * 1024u, 96});
+    if (rejected_game_tree_ && same_compile_limits(rejected_game_tree_->limits, eff) &&
+        stamp == rejected_game_tree_->stat_stamp) {
+        return last_error() != rejected_game_tree_->error;
+    }
+    return true;
 }
 
 ReloadResult StarlarkHost::load_from_directory(
@@ -1363,6 +1484,7 @@ ReloadResult StarlarkHost::load_from_directory(
     const std::vector<std::string>& prelude_dirs,
     std::optional<EvalLimits> compile_limits) {
     std::lock_guard<std::mutex> lock(reload_mu_);
+    ++reload_seq_;
     std::vector<ModuleSource> modules;
     std::string digest;
     std::string err;
@@ -1390,6 +1512,7 @@ ReloadResult StarlarkHost::reload_if_changed(
     bool* out_changed,
     std::optional<EvalLimits> compile_limits) {
     std::lock_guard<std::mutex> lock(reload_mu_);
+    ++reload_seq_;
     std::vector<ModuleSource> modules;
     std::string digest;
     std::string err;

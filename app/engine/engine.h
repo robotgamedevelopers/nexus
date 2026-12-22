@@ -14,6 +14,7 @@
 #include "app/engine/async_jobs.h"
 #include "app/engine/driver_polling.h"
 #include "app/engine/jobs_store.h"
+#include "app/engine/script_reload.h"
 #include "app/jobs/jobs.h"
 #include "app/migration/handover.h"
 #include "app/runtime/abi.h"
@@ -212,7 +213,11 @@ public:
     [[nodiscard]] std::size_t loaded_starlark_modules() const;
     [[nodiscard]] std::size_t passed_starlark_tests() const;
     [[nodiscard]] std::string starlark_last_error() const;
+    // Compiles an edited game tree on the calling thread and waits for it. The loop never calls it: the
+    // loop's requests go through script_reloader(), whose compile runs off the loop.
     starlark::ReloadResult reload_starlark_if_changed(bool* out_changed = nullptr);
+    // The game tree's reload off the loop (null when the engine has no game tree or is closed).
+    ScriptReloader* script_reloader() noexcept { return script_reloader_.get(); }
 
     store::Store& store() noexcept { return *store_; }
     vault::VaultStore& vault() noexcept { return *vault_; }
@@ -351,6 +356,13 @@ private:
     std::size_t starlark_modules_ = 0;
     std::size_t starlark_tests_ = 0;
     std::string starlark_last_error_;
+    void note_starlark_reload(const starlark::ReloadResult& rep, bool changed);
+    // Runs serve now when the game tree needs no compile. Else, when the reply can come later (on_reply),
+    // asks for the compile and returns "": serve runs on the loop once the compile is installed, and its
+    // answer goes to on_reply. The synchronous entry (no on_reply) compiles in place, as before.
+    [[nodiscard]] std::string serve_after_script_reload(AsyncConnectionTag conn,
+                                                        const broker::McpServer::Reply& on_reply,
+                                                        std::function<std::string()> serve);
 
     std::unique_ptr<store::Fs> fs_;
     std::unique_ptr<store::Store> store_;
@@ -406,6 +418,7 @@ private:
     std::unique_ptr<broker::McpServer> broker_;
     mutable std::mutex async_jobs_ptr_mu_;
     std::shared_ptr<AsyncJobCoordinator> async_jobs_;
+    std::unique_ptr<ScriptReloader> script_reloader_;
     AsyncConnectionTag default_async_conn_;
     AsyncConnectionTag active_async_conn_;
     AsyncMcpToolPlanner async_mcp_planner_;
@@ -445,7 +458,11 @@ public:
     [[nodiscard]] core::platform::Status open(sync::ChannelTransport* sync_transport = nullptr,
                                              bool await_handover = false);
     [[nodiscard]] std::string starlark_last_error() const;
+    // Compiles an edited game tree on the calling thread and waits for it. A frame never calls it: a frame
+    // asks script_reloader(), whose compile runs off the window's loop on script_jobs().
     starlark::ReloadResult reload_starlark_if_changed(bool* out_changed = nullptr);
+    ScriptReloader* script_reloader() noexcept { return script_reloader_.get(); }
+    AsyncJobCoordinator* script_jobs() noexcept { return script_jobs_.get(); }
 
     window::WindowShell& shell() noexcept { return shell_; }
     const window::WindowShell& shell() const noexcept { return shell_; }
@@ -516,6 +533,9 @@ private:
     std::unique_ptr<starlark::StarlarkHost> starlark_;
     mutable std::mutex starlark_state_mu_;
     std::string starlark_last_error_;
+    void note_starlark_reload(const starlark::ReloadResult& rep);
+    std::shared_ptr<AsyncJobCoordinator> script_jobs_;
+    std::unique_ptr<ScriptReloader> script_reloader_;
     std::unique_ptr<ui_kit::UiPanelRuntime> panel_rt_;
     std::string unnamed_session_;
     std::optional<std::uint64_t> ui_layer_version_;

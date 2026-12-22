@@ -2077,7 +2077,8 @@ Status UnifiedServerEngine::open_components(
         ui_layer_host_ = std::make_unique<broker::ThemeStarUiLayer>(
             broker::UiPlace{std::move(host), cfg_.state_dir + "/store (client.ui_layer)"},
             [this](const std::string& fn, const std::string& args, std::string& out, std::string& error) {
-                (void)reload_starlark_if_changed();
+                // An edited tree compiles off the loop; this call is served by the bundle in force.
+                if (script_reloader_) (void)script_reloader_->request();
                 return starlark_->call_into("scripts/views/theme.star", fn, args, out, error);
             },
             [this](std::string& doc, bool& exists, std::string& history, bool& has_history, std::string& error) {
@@ -2106,6 +2107,11 @@ Status UnifiedServerEngine::open_components(
     }
     default_async_conn_ = created_jobs->open_connection(0);
     active_async_conn_ = default_async_conn_;
+    if (!s_root.empty()) {
+        script_reloader_ = std::make_unique<ScriptReloader>(
+            *starlark_, s_root, created_jobs,
+            [this](const ScriptReloadAnswer& a) { note_starlark_reload(a.result, a.changed); });
+    }
 
     bcfg.child_batch_visible = [this](const broker::CallerContext& caller) {
         return child_batch_hooks_.visible && child_batch_hooks_.visible(caller);
@@ -2358,6 +2364,7 @@ void UnifiedServerEngine::close() {
     server_guid_.clear();
     open_ = false;
     if (const auto jobs = shared_async_jobs()) jobs->shutdown();
+    script_reloader_.reset();
     {
         std::lock_guard<std::mutex> lock(pending_batch_mu_);
         pending_batch_results_.clear();
@@ -4000,20 +4007,36 @@ starlark::ReloadResult UnifiedServerEngine::reload_starlark_if_changed(bool* out
     }
     bool changed = false;
     const auto rep = starlark_->reload_game_tree_if_changed(s_root, &changed);
-    {
-        std::lock_guard<std::mutex> sl(starlark_state_mu_);
-        if (rep.ok) {
-            starlark_last_error_.clear();
-            if (changed) {
-                starlark_modules_ = rep.module_count;
-                starlark_tests_ = rep.test_count;
-            }
-        } else if (!rep.error.empty()) {
-            starlark_last_error_ = rep.error;
-        }
-    }
+    note_starlark_reload(rep, changed);
     if (out_changed) *out_changed = changed;
     return rep;
+}
+
+void UnifiedServerEngine::note_starlark_reload(const starlark::ReloadResult& rep, bool changed) {
+    std::lock_guard<std::mutex> sl(starlark_state_mu_);
+    if (rep.ok) {
+        starlark_last_error_.clear();
+        if (changed) {
+            starlark_modules_ = rep.module_count;
+            starlark_tests_ = rep.test_count;
+        }
+    } else if (!rep.error.empty()) {
+        starlark_last_error_ = rep.error;
+    }
+}
+
+std::string UnifiedServerEngine::serve_after_script_reload(AsyncConnectionTag conn,
+                                                           const broker::McpServer::Reply& on_reply,
+                                                           std::function<std::string()> serve) {
+    if (!on_reply || !script_reloader_) {
+        // handle_rpc, the synchronous entry, has no later reply to send. The loop calls handle_rpc_async.
+        (void)reload_starlark_if_changed();
+        return serve();
+    }
+    if (script_reloader_->request(conn, [serve, on_reply](const ScriptReloadAnswer&) { on_reply(serve()); })) {
+        return serve();
+    }
+    return std::string();
 }
 
 namespace {
@@ -4155,16 +4178,19 @@ std::string UnifiedServerEngine::handle_rpc_inner(
                     return "{\"jsonrpc\":\"2.0\",\"id\":" + rpc_id +
                            ",\"error\":{\"code\":-32000,\"message\":" + scrub_escape(auth_why) + "}}";
                 }
-                (void)reload_starlark_if_changed();
-                const starlark::CapabilityHost::CallContext sctx{caller_ai, is_sprint_verb_export(mod, fn)};
-                const auto call_res = is_extra ? starlark_->call(mod, fn, fargs, std::nullopt, sctx)
-                                               : starlark_->call_exported(mod, fn, fargs, std::nullopt, sctx);
-                pump_sync();
-                if (!call_res.ok) {
-                    return "{\"jsonrpc\":\"2.0\",\"id\":" + rpc_id +
-                           ",\"error\":{\"code\":-32000,\"message\":" + scrub_escape(call_res.error) + "}}";
-                }
-                return "{\"jsonrpc\":\"2.0\",\"id\":" + rpc_id + ",\"result\":" + call_res.result_json + "}";
+                // An edited tree compiles off the loop; the call runs once the compile is installed.
+                return serve_after_script_reload(conn, on_reply, [this, caller_ai, mod, fn, fargs, is_extra, rpc_id]() {
+                    const starlark::CapabilityHost::CallContext sctx{caller_ai, is_sprint_verb_export(mod, fn)};
+                    const auto call_res = is_extra ? starlark_->call(mod, fn, fargs, std::nullopt, sctx)
+                                                   : starlark_->call_exported(mod, fn, fargs, std::nullopt, sctx);
+                    pump_sync();
+                    if (!call_res.ok) {
+                        const std::string msg = shared_redactor_ ? shared_redactor_->scrub(call_res.error) : call_res.error;
+                        return "{\"jsonrpc\":\"2.0\",\"id\":" + rpc_id +
+                               ",\"error\":{\"code\":-32000,\"message\":" + jl::json_escape(msg) + "}}";
+                    }
+                    return "{\"jsonrpc\":\"2.0\",\"id\":" + rpc_id + ",\"result\":" + call_res.result_json + "}";
+                });
             }
             (void)args_str;
         }
@@ -4221,27 +4247,43 @@ std::string UnifiedServerEngine::handle_rpc_inner(
         if (!authorize_starlark_rpc(caller_ai, mod, fn, fargs, is_extra, auth_why)) {
             return "{\"ok\":false,\"error\":" + scrub_escape(auth_why) + "}";
         }
-        (void)reload_starlark_if_changed();
-        const starlark::CapabilityHost::CallContext sctx{caller_ai, is_sprint_verb_export(mod, fn)};
-        const auto res = is_extra ? starlark_->call(mod, fn, fargs, std::nullopt, sctx)
-                                  : starlark_->call_exported(mod, fn, fargs, std::nullopt, sctx);
-        pump_sync();
-        if (!res.ok) {
-            return "{\"ok\":false,\"error\":" + scrub_escape(res.error) + "}";
-        }
-        return "{\"ok\":true,\"result\":" + res.result_json + "}";
+        // An edited tree compiles off the loop; the call runs once the compile is installed.
+        return serve_after_script_reload(conn, on_reply, [this, caller_ai, mod, fn, fargs, is_extra]() {
+            const starlark::CapabilityHost::CallContext sctx{caller_ai, is_sprint_verb_export(mod, fn)};
+            const auto res = is_extra ? starlark_->call(mod, fn, fargs, std::nullopt, sctx)
+                                      : starlark_->call_exported(mod, fn, fargs, std::nullopt, sctx);
+            pump_sync();
+            if (!res.ok) {
+                const std::string msg = shared_redactor_ ? shared_redactor_->scrub(res.error) : res.error;
+                return "{\"ok\":false,\"error\":" + jl::json_escape(msg) + "}";
+            }
+            return "{\"ok\":true,\"result\":" + res.result_json + "}";
+        });
     }
     if (op == "starlark.reload") {
-        bool changed = false;
-        const auto rep = reload_starlark_if_changed(&changed);
-        const std::uint64_t gen = starlark_ ? starlark_->live_generation() : 0;
-        const bool has_live = starlark_ && (starlark_->live_bundle() != nullptr);
-        return std::string("{\"ok\":") + (rep.ok ? "true" : "false") +
-               ",\"changed\":" + (changed ? "true" : "false") +
-               ",\"has_live\":" + (has_live ? "true" : "false") +
-               ",\"generation\":" + std::to_string(gen) +
-               ",\"modules\":" + std::to_string(loaded_starlark_modules()) +
-               ",\"tests\":" + std::to_string(passed_starlark_tests()) + "}";
+        const auto report = [this](const starlark::ReloadResult& rep, bool changed) {
+            const std::uint64_t gen = starlark_ ? starlark_->live_generation() : 0;
+            const bool has_live = starlark_ && (starlark_->live_bundle() != nullptr);
+            return std::string("{\"ok\":") + (rep.ok ? "true" : "false") +
+                   ",\"changed\":" + (changed ? "true" : "false") +
+                   ",\"has_live\":" + (has_live ? "true" : "false") +
+                   ",\"generation\":" + std::to_string(gen) +
+                   ",\"modules\":" + std::to_string(loaded_starlark_modules()) +
+                   ",\"tests\":" + std::to_string(passed_starlark_tests()) + "}";
+        };
+        if (!on_reply || !script_reloader_) {
+            // handle_rpc, the synchronous entry, has no later reply to send. The loop calls handle_rpc_async.
+            bool changed = false;
+            const auto rep = reload_starlark_if_changed(&changed);
+            return report(rep, changed);
+        }
+        // The compile runs off the loop; the answer goes out when it is installed.
+        if (script_reloader_->request(conn, [report, on_reply](const ScriptReloadAnswer& a) {
+                on_reply(report(a.result, a.changed));
+            })) {
+            return report(script_reloader_->settled().result, false);
+        }
+        return std::string();
     }
 
     if (op == "bus.send") {
@@ -4507,7 +4549,11 @@ UnifiedWindowEngine::UnifiedWindowEngine(EngineConfig cfg)
         static_cast<float>(cfg_.viewport_h) / cfg_.scale);
 }
 
-UnifiedWindowEngine::~UnifiedWindowEngine() = default;
+UnifiedWindowEngine::~UnifiedWindowEngine() {
+    // The reload's worker reads the Starlark host: it is joined before the host goes.
+    if (script_jobs_) script_jobs_->shutdown();
+    script_reloader_.reset();
+}
 
 Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool await_handover) {
     if (open_) return Status{};
@@ -4572,6 +4618,9 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
         }
     }
 
+    // A reload's worker reads the host this replaces: it is joined first.
+    if (script_jobs_) script_jobs_->shutdown();
+    script_reloader_.reset();
     starlark_caps_ = std::make_unique<starlark::CapabilityHost>();
     starlark_caps_->set_custom_dispatcher(
         [this](const std::string& cap, const std::string& args, std::string& out, bool& handled) {
@@ -4592,6 +4641,10 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
             std::lock_guard<std::mutex> sl(starlark_state_mu_);
             starlark_last_error_.clear();
         }
+        script_jobs_ = std::make_shared<AsyncJobCoordinator>(cfg_.async_jobs_manual_executor);
+        script_reloader_ = std::make_unique<ScriptReloader>(
+            *starlark_, w_root, script_jobs_,
+            [this](const ScriptReloadAnswer& a) { note_starlark_reload(a.result); });
     }
     win_sync_ = std::move(pending);
     open_ = true;
@@ -4681,16 +4734,18 @@ starlark::ReloadResult UnifiedWindowEngine::reload_starlark_if_changed(bool* out
     }
     bool changed = false;
     const auto rep = starlark_->reload_game_tree_if_changed(w_root, &changed);
-    {
-        std::lock_guard<std::mutex> sl(starlark_state_mu_);
-        if (rep.ok) {
-            starlark_last_error_.clear();
-        } else if (!rep.error.empty()) {
-            starlark_last_error_ = rep.error;
-        }
-    }
+    note_starlark_reload(rep);
     if (out_changed) *out_changed = changed;
     return rep;
+}
+
+void UnifiedWindowEngine::note_starlark_reload(const starlark::ReloadResult& rep) {
+    std::lock_guard<std::mutex> sl(starlark_state_mu_);
+    if (rep.ok) {
+        starlark_last_error_.clear();
+    } else if (!rep.error.empty()) {
+        starlark_last_error_ = rep.error;
+    }
 }
 
 void UnifiedWindowEngine::sync_roster_tabs() {
@@ -4825,7 +4880,13 @@ Status UnifiedWindowEngine::render_surface_rgba(
             panel_rt_->reserve_steady_state();
         }
 
-        (void)reload_starlark_if_changed(&rules_reloaded);
+        // An edited tree compiles off this loop: a finished compile is installed here, and until then the frame
+        // is drawn with the bundle in force.
+        if (script_jobs_) (void)script_jobs_->drain_completions();
+        if (script_reloader_) {
+            (void)script_reloader_->request();
+            rules_reloaded = script_reloader_->take_installed_new();
+        }
         const std::string reload_err = starlark_last_error();
         ui_kit::LockedUiPolicy ui_pol{};
         const auto eval_out = panel_rt_->evaluate(*starlark_, ctx_json, ui_pol, height_points);
