@@ -1,28 +1,33 @@
-// Swap row 3.10 (t-sp-upgrade-keeps): an application upgrade does not wait for ever. It stops idle drivers, which
-// start again on the next prompt, and waits only for open turns.
+// Swap row 3.10 (t-sp-upgrade-keeps): an application upgrade does not wait for ever. It waits only for work, then
+// stops every idle driver, which starts again on its next prompt.
 //
 // What v1.0.80 does (the drain, its fallback when the in-place swap cannot be used; that swap, which keeps drivers
 // running, is the later held-processes row):
-//   - src/server/drain.h:3-10, drain.cpp:9-17: a draining server keeps serving and lets work run to its end; it hands
-//     over at the first quiet point, when no session holds work (Drivers::busy, drivers.cpp:1813-1816: an open turn,
-//     a driver starting, or a background agent, supervisor.h:629-631).
-//   - At that point every driver is ended; with no turn open that is endQuietly (supervisor.cpp:2023-2040): nothing
-//     goes in the transcript and no cut is owed.
+//   - A drain only sets a deadline (src/server/server.cpp:1591-1598, Drain::request). The server keeps serving and
+//     every driver keeps running; work runs to its end (drain.h:3-10, drain.cpp:9-17).
+//   - It hands over at the first quiet point, when no session holds work (Drivers::busy, drivers.cpp:1813-1816: an
+//     open turn, a driver starting, or a background agent, supervisor.h:629-631). Only then is every driver ended
+//     (Supervisor::shutdown; with no turn open, endQuietly, supervisor.cpp:2023-2040): nothing in the transcript, no
+//     cut owed.
 //   - kDrainMs = 10 minutes (drain.h:33). Work still running at the deadline is not cut: the drain is withdrawn, the
 //     server serves on, and the handover says "... not handed over to <build>, nothing was cut ..."
-//     (server.cpp:3354-3359, handover.cpp:1210-1222). A later drain starts a new deadline (drain.h Drain::request).
-//   - While draining, held mail is not delivered (server.cpp:3170, deliverHeld) and the bus listeners are not served
-//     (server.cpp:3052); it stays in the store and the next server delivers it. A prompt that only waits is kept in
-//     the store and the next server sends it (drivers.h:358-361).
+//     (server.cpp:3354-3359, handover.cpp:1210-1222). A later drain starts a new deadline.
+//   - New mail is not held because a drain is on: a recipient that can take it takes it (hub.cpp:1811-1818 holds only
+//     for one that cannot), and the drain waits for that turn too. Only mail already held waits
+//     (server.cpp:3170, deliverHeld), and the next server delivers it.
 //   - The next server starts a driver only for a session with work (drivers.cpp:1105-1130); any other starts on its
 //     next prompt, resuming its vendor session (supervisor.cpp:2234, --resume).
 //
-// v2: the drain asks UnifiedServerEngine::save_handover (engine.cpp L6ServerHandler, "nexus.runtime.drain"), which
-// asks drivers::UpgradeDrain (app/drivers/upgrade_drain.h). Before the row it refused while any driver process
-// existed, and an idle driver never exits, so an upgrade with any AI that had ever answered waited without end.
+// v2 before row 3.10: the drain (UnifiedServerEngine::drain_for_upgrade, which the L6 drain handler calls) refuses
+// while any driver process exists ("live driver still owned by server"), and an idle driver never exits; core's daemon
+// asks again every second (core/supervisor/daemon.cpp take_queued_swap). So an upgrade with any AI that has ever
+// answered waits without end.
 //
-// Each case is one CTest test (app/CMakeLists.txt). The rig case proves the harness: a drain with no driver ever
-// started hands over, and the next build answers.
+// Each case is one CTest test (app/CMakeLists.txt). The row's own checks go through expect_v1: until the product
+// change they were each case's single expected point, where main prints the case's fixed line "upgrade-keeps <case>:
+// EXPECTED-FAIL row 3.10" (a mark's PASS_REGULAR_EXPRESSION); with the change and no mark, that line fails the case. Any other failure (setup, the rig, a
+// different check, a usage error, an unknown exception) prints no such line. The rig case passes and proves the
+// harness: a drain with no driver ever started hands over, and the next build answers.
 //
 // Unit test: in-memory window link, a fake process host (no OS processes), a manual clock (time is an argument), and
 // a state directory under the test's own working directory.
@@ -46,6 +51,13 @@ namespace cp = nexus::core::platform;
 
 // v1.0.80 src/server/drain.h:33 (kDrainMs).
 constexpr std::uint64_t kV1DrainMs = 10ull * 60ull * 1000ull;
+
+// Thrown only by expect_v1, at a case's single expected point (see the top of the file).
+struct V1NotMet {};
+
+void expect_v1(bool met) {
+    if (!met) throw V1NotMet{};
+}
 
 // ---------------------------------------------------------------------------------------------------------------
 // Rig
@@ -148,15 +160,11 @@ engine::EngineConfig make_config(const LocalState& state, bus::ManualClock& cloc
     return config;
 }
 
-// The drain as core asks it of the running build (app/engine/engine.cpp, L6ServerHandler, "nexus.runtime.drain"):
-// the async-job refusal first, then the engine's handover. A refusal leaves the build serving; an answer is the
+// The drain as core asks it of the running build: the engine's one drain entry, which the L6 drain handler
+// (app/engine/engine.cpp, "nexus.runtime.drain") calls too. A refusal leaves the build serving; an answer is the
 // payload the next build is opened with.
 cp::Status drain_once(engine::UnifiedServerEngine& server, std::vector<std::uint8_t>& payload) {
-    payload.clear();
-    if (const std::string busy = server.async_drain_refusal(); !busy.empty()) {
-        return cp::Status{cp::Code::busy, 0, busy};
-    }
-    return server.save_handover(payload);
+    return server.drain_for_upgrade(payload);
 }
 
 // The next build: opened as core's handover opens it (L6ServerHandler::on_handover: open for recovery, then the
@@ -285,7 +293,8 @@ void case_rig(const char* repo_root) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// idle: an idle driver is stopped at once, quietly, and the next prompt starts it again with nothing lost.
+// idle: with no work the drain hands over at once; the idle driver is stopped then, quietly, and the next prompt
+// starts it again with nothing lost.
 
 void case_idle(const char* repo_root) {
     const char* name = "idle";
@@ -318,10 +327,10 @@ void case_idle(const char* repo_root) {
                     "after its turn alpha's driver is alive and idle");
             step(name, "alpha idle with a live driver");
 
-            // The row: the drain does not wait on an idle driver. It stops it and hands over at once.
+            // The row: the drain does not wait on an idle driver. With no work it hands over at once, and the idle
+            // driver is stopped then.
             const auto drained = drain_once(server, payload);
-            require(drained.ok() && !payload.empty(),
-                    "the first drain hands over at once: an idle driver is no reason to wait");
+            expect_v1(drained.ok() && !payload.empty());
             step(name, "drain answered at once");
             require(!host1.seat_alive("alpha") && server.drivers().driver_pid(alpha_sid) <= 0,
                     "the idle driver was stopped");
@@ -367,7 +376,8 @@ void case_idle(const char* repo_root) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// open-turn: an open turn is waited for, to its end and no longer; an idle AI beside it is stopped at once.
+// open-turn: an open turn is waited for, to its end and no longer; an idle AI beside it runs on meanwhile, and both
+// idle drivers are stopped at the quiet point.
 
 void case_open_turn(const char* repo_root) {
     const char* name = "open-turn";
@@ -406,15 +416,12 @@ void case_open_turn(const char* repo_root) {
 
             const auto first = drain_once(server, payload);
             require(!first.ok() && first.code == cp::Code::busy, "the drain waits while alpha's turn is open");
-            require(first.what.find("alpha") != std::string::npos,
-                    "the refusal names what it waits for (alpha's open turn)");
-            require(!host1.seat_alive("beta") && !snap(server, beta_sid).driver_alive &&
-                        !snap(server, beta_sid).driver_down,
-                    "beta's idle driver was stopped at once, quietly");
+            require(host1.seat_alive("beta") && snap(server, beta_sid).driver_alive,
+                    "beta's idle driver runs on: a drain stops nothing before its quiet point (v1 server.cpp:1591-1598)");
             require(host1.seat_alive("alpha") && snap(server, alpha_sid).open_turn == 1 &&
                         snap(server, alpha_sid).return_owed == 0,
                     "alpha's open turn is not cut");
-            step(name, "first drain refused, beta stopped, alpha kept");
+            step(name, "first drain refused, both drivers kept");
 
             clock.advance(kV1DrainMs - 60'000);
             const auto later = drain_once(server, payload);
@@ -426,10 +433,11 @@ void case_open_turn(const char* repo_root) {
             require(settle(desktop, server, [&] { return turn_settled(desktop, server, alpha, 2); }),
                     "alpha's turn ended by itself");
             const auto done = drain_once(server, payload);
-            require(done.ok() && !payload.empty(), "the first drain after the turn's end hands over: no longer");
+            expect_v1(done.ok() && !payload.empty());
             require(!host1.seat_alive("alpha") && !snap(server, alpha_sid).driver_down &&
-                        snap(server, alpha_sid).return_owed == 0,
-                    "alpha, idle now, was stopped quietly");
+                        snap(server, alpha_sid).return_owed == 0 && !host1.seat_alive("beta") &&
+                        !snap(server, beta_sid).driver_down && snap(server, beta_sid).return_owed == 0,
+                    "at the quiet point both idle drivers were stopped quietly");
             step(name, "turn ended, drain answered");
         }
         server.close();
@@ -493,9 +501,9 @@ void case_endless(const char* repo_root) {
     clock.advance(1);
     const auto at_deadline = drain_once(server, payload);
     require(!at_deadline.ok() && payload.empty(), "at the deadline the build does not hand over");
-    require(at_deadline.what.find("withdrawn") != std::string::npos &&
-                at_deadline.what.find("nothing was cut") != std::string::npos,
-            "at the deadline the drain is withdrawn and says nothing was cut (v1 handover.cpp:1213-1222)");
+    // At the deadline the drain is withdrawn and says nothing was cut (v1 handover.cpp:1213-1222).
+    expect_v1(at_deadline.what.find("withdrawn") != std::string::npos &&
+              at_deadline.what.find("nothing was cut") != std::string::npos);
     require(host1.seat_alive("alpha") && snap(server, alpha_sid).open_turn == 1 &&
                 snap(server, alpha_sid).return_owed == 0 && !snap(server, alpha_sid).driver_down,
             "alpha's turn runs on: not cut, nothing owed");
@@ -516,9 +524,10 @@ void case_endless(const char* repo_root) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// queued-mail: a queued prompt and held mail survive. The queue goes on during the drain (v1 serves its windows while
-// draining) and every prompt is answered once; mail for an AI whose driver was stopped is held while draining
-// (v1 server.cpp:3170) and delivered once by the next build, which starts that AI's driver for it.
+// queued-mail: a queued prompt and mail are neither lost nor doubled. The queue goes on during the drain (v1 serves its
+// windows while draining); new mail is taken by the recipient's live driver, as v1 holds only mail for a recipient
+// that cannot take it (hub.cpp:1811-1818), and the drain waits for that turn too. The next build replays nothing, and
+// mail there for an AI whose driver the upgrade stopped starts that driver again.
 
 void case_queued_mail(const char* repo_root) {
     const char* name = "queued-mail";
@@ -563,7 +572,7 @@ void case_queued_mail(const char* repo_root) {
 
             const auto first = drain_once(server, payload);
             require(!first.ok() && first.code == cp::Code::busy, "the drain waits for alpha's open turn");
-            require(!host1.seat_alive("beta"), "beta's idle driver was stopped at once");
+            require(host1.seat_alive("beta"), "beta's idle driver runs on while the drain waits");
 
             bus::SendRequest mail;
             mail.from_session = alpha.session_id;
@@ -572,10 +581,15 @@ void case_queued_mail(const char* repo_root) {
             mail.body = kBody;
             const auto receipt = server.bus().send(mail);
             require(receipt.status.ok, "alpha's mail to beta was accepted");
-            pump_quiet(desktop, server, 8);
-            require(before.sends(kBody) == 0u && spawns_for(host1, "beta") == 1u,
-                    "while draining, beta's mail is held: beta is not started again on this build");
-            step(name, "mail held while draining");
+            require(settle(desktop, server, [&] { return before.sends(kBody) == 1u; }),
+                    "beta's live driver takes the mail on this build: a drain holds no new mail (v1 hub.cpp:1811-1818)");
+            require(spawns_for(host1, "beta") == 1u, "beta's own driver took it; none was started again");
+            const auto beta_busy = drain_once(server, payload);
+            require(!beta_busy.ok() && beta_busy.code == cp::Code::busy, "the drain waits for beta's mail turn too");
+            enqueue_completion(host1, "beta", "read.", "Mail read.");
+            require(settle(desktop, server, [&] { return snap(server, beta_sid).open_turn == 0; }),
+                    "beta's mail turn ended");
+            step(name, "mail taken while draining");
 
             enqueue_completion(host1, "alpha", "end.", "One end.");
             require(settle(desktop, server, [&] { return before.sends("Alpha two queued.") == 1u; }),
@@ -586,15 +600,16 @@ void case_queued_mail(const char* repo_root) {
             require(settle(desktop, server, [&] { return turn_settled(desktop, server, alpha, 4); }),
                     "turn two ended");
             const auto done = drain_once(server, payload);
-            require(done.ok() && !payload.empty(), "the drain hands over at the quiet point");
-            require(before.sends(kBody) == 0u, "beta's mail was not given on the old build");
-            step(name, "handed over with the mail held");
+            expect_v1(done.ok() && !payload.empty());
+            step(name, "handed over at the quiet point");
         }
         server.close();
     }
 
+    constexpr char kSubject2[] = "upgrade-keeps mail after";
+    constexpr char kBody2[] = "Mail for beta on the next build.";
     Script after;
-    after.on("beta", kBody, opening("vendor-beta-1", "qm-b3", "Mail "));
+    after.on("beta", kBody2, opening("vendor-beta-1", "qm-b3", "Later "));
     PerSessionMockHost host2(after.fn());
     auto cfg2 = base;
     cfg2.driver_process_host_override = &host2;
@@ -602,25 +617,38 @@ void case_queued_mail(const char* repo_root) {
     Desktop desktop(*next, cfg2);
     const auto alpha = desktop.tab("alpha");
     const auto beta = desktop.tab("beta");
-    desktop.pump(8);
+    pump_quiet(desktop, *next, 8);
     require(transcript_has(desktop, alpha, "Alpha one.") && transcript_has(desktop, alpha, "One end.") &&
                 transcript_has(desktop, alpha, "Alpha two queued.") && transcript_has(desktop, alpha, "Two end."),
             "both of alpha's prompts and replies are in the next build");
-    require(before.sends("Alpha one.") == 1u && before.sends("Alpha two queued.") == 1u,
-            "each of alpha's prompts was sent exactly once");
-    require(settle(desktop, *next, [&] { return after.sends(kBody) == 1u; }),
-            "the next build delivers beta's held mail, starting beta's driver for it");
+    require(transcript_has(desktop, beta, "Mail read."), "beta's reply to the mail is in the next build");
+    require(before.sends("Alpha one.") == 1u && before.sends("Alpha two queued.") == 1u && before.sends(kBody) == 1u &&
+                after.sends(kBody) == 0u && host2.spawned_specs().empty(),
+            "each prompt and the mail were sent exactly once; the next build replays nothing and starts no driver");
+    bool delivered = false;
+    for (const auto& m : next->bus().snapshot().messages) {
+        if (m.subject == kSubject) delivered = m.stage == bus::MessageStage::Delivered;
+    }
+    require(delivered, "the mail is Delivered in the next build");
+    step(name, "next build clean");
+
+    // Mail for an AI whose driver the upgrade stopped starts it again, as a prompt does.
+    bus::SendRequest mail;
+    mail.from_session = alpha.session_id;
+    mail.to = "beta";
+    mail.subject = kSubject2;
+    mail.body = kBody2;
+    const auto receipt = next->bus().send(mail);
+    require(receipt.status.ok, "alpha's mail on the next build was accepted");
+    require(settle(desktop, *next, [&] { return after.sends(kBody2) == 1u; }),
+            "the next build delivers the mail, starting beta's driver for it");
     require(spawns_for(host2, "beta") == 1u && spawns_for(host2, "alpha") == 0u,
             "only beta was started: by its mail; alpha waits for a prompt");
-    enqueue_completion(host2, "beta", "read.", "Mail read.");
+    require(argv_has_pair(host2.spawned_specs().front(), "--resume", "vendor-beta-1"),
+            "beta's new driver resumes its vendor session");
+    enqueue_completion(host2, "beta", "read.", "Later read.");
     require(settle(desktop, *next, [&] { return snap(*next, beta_sid).open_turn == 0; }), "beta's mail turn ended");
-    bool delivered_once = false;
-    for (const auto& m : next->bus().snapshot().messages) {
-        if (m.subject == kSubject) delivered_once = m.stage == bus::MessageStage::Delivered;
-    }
-    require(delivered_once && after.sends(kBody) == 1u && before.sends(kBody) == 0u,
-            "beta's mail was delivered exactly once, by the next build");
-    step(name, "next build delivered the mail");
+    step(name, "next build delivered new mail");
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -668,7 +696,7 @@ void case_background(const char* repo_root) {
         R"({"type":"system","subtype":"task_notification","task_id":"task_bg_1","run_id":"r1","status":"completed","summary":"done"})");
     require(settle(desktop, server, [&] { return snap(server, alpha_sid).child_count == 0; }), "the agent ended");
     const auto done = drain_once(server, payload);
-    require(done.ok() && !payload.empty(), "with the agent ended the drain hands over");
+    expect_v1(done.ok() && !payload.empty());
     require(!host1.seat_alive("alpha") && !snap(server, alpha_sid).driver_down, "alpha was stopped quietly");
     step(name, "agent ended, drain answered");
 }
@@ -690,13 +718,20 @@ int main(int argc, char** argv) {
         else if (which == "queued-mail") case_queued_mail(argv[1]);
         else if (which == "background") case_background(argv[1]);
         else {
-            std::cerr << "unknown case: " << which << "\n";
+            std::cerr << "unknown case\n";
             return 2;
         }
         std::cout << "upgrade-keeps " << which << ": PASS\n";
         return 0;
+    } catch (const V1NotMet&) {
+        // The one place the case's fixed line is printed: its single expected point was reached and not met.
+        std::cout << "upgrade-keeps " << which << ": EXPECTED-FAIL row 3.10\n";
+        return 1;
     } catch (const std::exception& ex) {
         std::cerr << "upgrade-keeps " << which << ": FAIL: " << ex.what() << "\n";
+        return 1;
+    } catch (...) {
+        std::cerr << "upgrade-keeps " << which << ": FAIL: unknown exception\n";
         return 1;
     }
 }

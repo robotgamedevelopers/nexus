@@ -5,7 +5,7 @@
 // models/AppUpgradeDrain.tla through models/AppUpgradeDrainTrace.tla.
 //
 // Usage: app_drivers_upgrade_drain_walk SEED STEPS OUT.tla [--faulty-KIND]
-//   KIND: waitsonidle, nodeadline, stopsbusy, marksdown (UpgradeDrainFaults); the un-faulted model must refuse each.
+//   KIND: waitsonidle, nodeadline, stopsbusy, marksdown, stopsearly (UpgradeDrainFaults); the un-faulted model must refuse each.
 //
 // The seam: the fake host (which driver a line goes to, a stop's exit) and the clock are the walk's.
 #include "upgrade_drain.h"
@@ -155,6 +155,7 @@ int main(int argc, char** argv) {
         else if (faulty == "nodeadline") faults.no_deadline = true;
         else if (faulty == "stopsbusy") faults.stops_busy = true;
         else if (faulty == "marksdown") faults.marks_down = true;
+        else if (faulty == "stopsearly") faults.stops_early = true;
         else {
             std::fprintf(stderr, "upgrade_drain_walk: unknown fault %s\n", faulty.c_str());
             return 2;
@@ -227,7 +228,7 @@ int main(int argc, char** argv) {
     };
 
     // The body: until STEPS records, a drain is asked (after the first third) only while some session holds work, so it
-    // waits or is withdrawn and the walk goes on (an idle driver beside the work is stopped in each ask).
+    // waits or is withdrawn and the walk goes on; idle drivers beside the work run on and take prompts.
     bool handed = false;
     for (std::uint64_t n = 0; n < steps * 8 && trace.size() < steps && !handed; ++n) {
         const std::uint32_t roll = next_rand() % 100;

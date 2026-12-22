@@ -14,7 +14,7 @@
 (***************************************************************************)
 EXTENDS Naturals, Sequences, TLC, AppUpgradeDrainTraceData
 
-VARIABLES clock, alive, work, live, down, owed, deadline, verdict, cut, idleWait, lateWait, i
+VARIABLES clock, alive, work, live, down, owed, deadline, verdict, cut, idleWait, lateWait, earlyStop, i
 
 M == INSTANCE AppUpgradeDrain WITH Sessions <- TraceSessions, MaxTime <- TraceMaxTime, Limit <- TraceLimit,
                                    Fault <- "none"
@@ -36,7 +36,7 @@ TraceMatches ==
              /\ alive = r.alive /\ work = r.work /\ live = r.live /\ down = r.down /\ owed = r.owed
              /\ deadline = r.deadline /\ verdict = r.verdict
 
-traceVars == <<clock, alive, work, live, down, owed, deadline, verdict, cut, idleWait, lateWait, i>>
+traceVars == <<clock, alive, work, live, down, owed, deadline, verdict, cut, idleWait, lateWait, earlyStop, i>>
 
 TraceInit == M!Init /\ i = 1
 
@@ -51,6 +51,7 @@ TypeOK == M!TypeOK
 NeverCutsWork == M!NeverCutsWork
 WaitsOnlyForWork == M!WaitsOnlyForWork
 WithdrawnAtDeadline == M!WithdrawnAtDeadline
+StopsOnlyAtQuietPoint == M!StopsOnlyAtQuietPoint
 QuietStop == M!QuietStop
 HandoverClean == M!HandoverClean
 WorkHasDriver == M!WorkHasDriver

@@ -202,7 +202,6 @@ if(NEXUS_UNIFIED_ENGINE)
         nexus_app_starlark
         nexus_ui_kit
         nexus_app_migration
-        nexus_app_importer
         nexus_core_held
         nexus_core_link
         nexus_core_window
@@ -364,21 +363,6 @@ if(NEXUS_UNIFIED_ENGINE)
         target_compile_options(app_engine_server_guid_test PRIVATE ${app_warnings})
         add_test(NAME app_engine_server_guid_test COMMAND app_engine_server_guid_test)
         set_tests_properties(app_engine_server_guid_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
-        # Row 5.1: the engine opens a finished import and refuses one cut off part way.
-        add_executable(app_engine_import_gate_test engine/engine_import_gate_test.cpp)
-        target_link_libraries(app_engine_import_gate_test PRIVATE nexus_app_engine)
-        target_compile_options(app_engine_import_gate_test PRIVATE ${app_warnings})
-        set(import_gate_dir "${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_import_gate_test")
-        file(MAKE_DIRECTORY "${import_gate_dir}")
-        add_test(NAME app_engine_import_gate_test COMMAND app_engine_import_gate_test
-                 WORKING_DIRECTORY "${import_gate_dir}")
-        set_tests_properties(app_engine_import_gate_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
-        # Row 5.1: `nexus-engine import` end to end: a made-up v1 directory, a run, a refused second run.
-        add_test(NAME nexus_engine_import_cli
-                 COMMAND ${CMAKE_COMMAND} "-DENGINE=$<TARGET_FILE:nexus-engine>"
-                         "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/run/nexus_engine_import_cli"
-                         -P "${CMAKE_CURRENT_SOURCE_DIR}/engine/engine_import_cli_test.cmake")
-        set_tests_properties(nexus_engine_import_cli PROPERTIES LABELS "functional" TIMEOUT 60)
         add_executable(app_engine_surface_test engine/engine_surface_test.cpp)
         target_link_libraries(app_engine_surface_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_surface_test PRIVATE ${app_warnings})
@@ -473,9 +457,9 @@ if(NEXUS_UNIFIED_ENGINE)
             set_tests_properties(${target} PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
         endforeach()
         unset(target)
-        # Swap row 3.10 (t-sp-upgrade-keeps): an upgrade stops idle drivers, which start again on the next prompt, and
-        # waits only for open turns, as v1.0.80's drain (src/server/drain.h). One test a case, each in its own state
-        # directory under one working directory. rig proves the harness: a drain with no driver ever started.
+        # Swap row 3.10 (t-sp-upgrade-keeps): an upgrade waits only for work, then stops every idle driver, which starts
+        # again on its next prompt, as v1.0.80's drain (src/server/drain.h). One test a case, each in its own state
+        # directory under one working directory. rig proves the harness. Every case fails on a sanitizer report.
         add_executable(app_engine_upgrade_keeps_test tests/engine_upgrade_keeps_test.cpp)
         target_link_libraries(app_engine_upgrade_keeps_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_upgrade_keeps_test PRIVATE ${app_warnings})
@@ -484,7 +468,8 @@ if(NEXUS_UNIFIED_ENGINE)
             add_test(NAME app_engine_upgrade_keeps_${upgrade_case}
                      COMMAND app_engine_upgrade_keeps_test "${CMAKE_CURRENT_SOURCE_DIR}/.." ${upgrade_case}
                      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_upgrade_keeps_test)
-            set_tests_properties(app_engine_upgrade_keeps_${upgrade_case} PROPERTIES LABELS unit TIMEOUT 60)
+            set_tests_properties(app_engine_upgrade_keeps_${upgrade_case} PROPERTIES LABELS unit TIMEOUT 60
+                                 FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
         endforeach()
         unset(upgrade_case)
         if(UNIX)

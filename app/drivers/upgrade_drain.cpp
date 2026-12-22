@@ -1,11 +1,14 @@
 // Swap row 3.10 (t-sp-upgrade-keeps): the drivers' half of an upgrade's drain, as v1.0.80's drain
 // (src/server/drain.h:3-10). A draining build waits only for work: an open turn, a background agent its driver
 // reports, or a driver starting, ending or restarting (v1 Supervisor::holdsWork, supervisor.h:629-631, and
-// Drivers::busy, drivers.cpp:1813-1816). Every other live driver is stopped at once and quietly, as v1 ends a driver
-// with no turn open (Supervisor::endQuietly through shutdown, supervisor.cpp:2023-2040): nothing in the transcript,
-// no RETURNED owed, not down. Its next prompt starts it again (open_turn_internal starts a driver that is not
-// alive), on the same vendor session (the launch's --resume, as v1 supervisor.cpp:2234).
+// Drivers::busy, drivers.cpp:1813-1816). A drain only sets a deadline (v1 server.cpp:1591-1598): every driver runs on
+// until the quiet point, when every one is stopped quietly, as v1 ends a driver with no turn open
+// (Supervisor::endQuietly through shutdown, supervisor.cpp:2023-2040): nothing in the transcript, no RETURNED owed,
+// not down. Its next prompt starts it again (open_turn_internal starts a driver that is not alive), on the same
+// vendor session (the launch's --resume, as v1 supervisor.cpp:2234).
 #include "upgrade_drain.h"
+
+#include <vector>
 
 namespace nexus::app::drivers {
 
@@ -45,34 +48,36 @@ Status DriverSessionManager::stop_idle_for_upgrade(const std::string& session_id
 UpgradeDrain::Answer UpgradeDrain::ask(DriverSessionManager& drivers, std::uint64_t now_ms) {
     Answer a;
     if (deadline_ms_ == 0) deadline_ms_ = now_ms + limit_ms_;
-    const auto add = [&a](const std::string& who, const std::string& work) {
-        if (!a.waiting.empty()) a.waiting += ", ";
-        a.waiting += who + " (" + work + ")";
-    };
-    for (const auto& id : drivers.session_ids()) {
+    const auto who_of = [&drivers](const std::string& id) {
         const SessionSnapshot* snap = drivers.session(id);
-        const std::string who = snap != nullptr ? snap->config.ai_name : id;
+        return snap != nullptr ? snap->config.ai_name : id;
+    };
+    std::vector<std::string> idle;
+    for (const auto& id : drivers.session_ids()) {
         std::string work = drivers.upgrade_work(id);
-        if (faults_.waits_on_idle) {
-            if (work.empty() && drivers.driver_pid(id) > 0) work = "a live driver";
-            if (!work.empty()) add(who, work);
+        if (faults_.waits_on_idle && work.empty() && drivers.driver_pid(id) > 0) work = "a live driver";
+        if (work.empty()) {
+            idle.push_back(id);
             continue;
         }
-        if (!work.empty()) {
-            if (faults_.stops_busy) {
-                (void)drivers.handle_driver_crash(id, "the upgrade stopped it");
-                continue;
+        if (faults_.stops_busy && !faults_.waits_on_idle) {
+            (void)drivers.handle_driver_crash(id, "the upgrade stopped it");
+            continue;
+        }
+        if (!a.waiting.empty()) a.waiting += ", ";
+        a.waiting += who_of(id) + " (" + work + ")";
+    }
+    // Before the quiet point nothing is stopped; at it, every idle driver is.
+    if (a.waiting.empty() || faults_.stops_early) {
+        for (const auto& id : idle) {
+            const Status st = faults_.marks_down
+                                  ? (drivers.driver_pid(id) > 0 ? drivers.handle_driver_crash(id, "the upgrade stopped it")
+                                                                : Status::ok())
+                                  : drivers.stop_idle_for_upgrade(id);
+            if (!st.is_ok()) {
+                if (!a.stop_failed.empty()) a.stop_failed += "; ";
+                a.stop_failed += who_of(id) + ": " + st.message();
             }
-            add(who, work);
-            continue;
-        }
-        const Status st = faults_.marks_down
-                              ? (drivers.driver_pid(id) > 0 ? drivers.handle_driver_crash(id, "the upgrade stopped it")
-                                                            : Status::ok())
-                              : drivers.stop_idle_for_upgrade(id);
-        if (!st.is_ok()) {
-            if (!a.stop_failed.empty()) a.stop_failed += "; ";
-            a.stop_failed += who + ": " + st.message();
         }
     }
     if (a.waiting.empty() && a.stop_failed.empty()) {

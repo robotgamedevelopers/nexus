@@ -314,13 +314,17 @@ public:
                                                       AsyncConnectionTag conn, broker::McpServer::Reply on_reply);
 
     // Saves/restores A10 cursor & engine handover across live L7 swaps.
-    // save_handover is the drain's one decision (swap row 3.10, as v1.0.80's drain, src/server/drain.h): each call
-    // stops every idle driver quietly (DriverSessionManager::stop_idle_for_upgrade), and refuses with Code::busy,
-    // naming each AI's work, while any session holds work. The first refusal starts the drain; while it runs, mail
-    // waits (the bus's wake sink answers busy), as v1 holds it. Work still held at drivers::kUpgradeDrainMs from the drain's start is
-    // not cut: the drain is withdrawn, the refusal begins with core::interface::kDrainWithdrawn, and this build serves
-    // on; a later call starts a new drain. With no work held it answers the handover (drivers::UpgradeDrain).
+    // save_handover is the drain's one decision (swap row 3.10, as v1.0.80's drain, src/server/drain.h; it asks
+    // drivers::UpgradeDrain). The first call starts the drain; nothing is stopped while any session holds work, and the
+    // call refuses with Code::busy, naming each AI's work. With no work held, every idle driver is stopped quietly
+    // (DriverSessionManager::stop_idle_for_upgrade) and the handover is answered. Work still held at
+    // drivers::kUpgradeDrainMs from the drain's start is not cut: the drain is withdrawn, the refusal begins with
+    // core::interface::kDrainWithdrawn, and this build serves on; a later call starts a new drain.
     [[nodiscard]] core::platform::Status save_handover(std::vector<std::uint8_t>& out);
+    // The drain core asks for (swap row 3.10): the one entry the L6 drain handler ("nexus.runtime.drain") and the tests
+    // call. Async jobs in flight refuse it first (async_drain_refusal), then save_handover decides. A refusal is
+    // Code::busy and the build serves on; an answer is the handover payload.
+    [[nodiscard]] core::platform::Status drain_for_upgrade(std::vector<std::uint8_t>& out);
     [[nodiscard]] core::platform::Status restore_handover(const std::vector<std::uint8_t>& data);
 
 private:
@@ -390,7 +394,7 @@ private:
     drivers::ProcessHost* driver_proc_host_ = nullptr;
     std::unique_ptr<drivers::DriverSessionManager> drivers_;
     DriverPolling driver_polling_;
-    // Swap row 3.10: the upgrade's drain (app/drivers/upgrade_drain.h), asked by save_handover; mail waits while it runs.
+    // Swap row 3.10: the upgrade's drain (app/drivers/upgrade_drain.h), asked by save_handover.
     drivers::UpgradeDrain upgrade_drain_;
 
     std::unique_ptr<A2StoreBusBackend> bus_backend_;

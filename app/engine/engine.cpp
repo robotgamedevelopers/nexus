@@ -66,20 +66,11 @@ public:
 
 class EngineBusWakeSink final : public bus::WakeSink {
 public:
-    EngineBusWakeSink(drivers::DriverSessionManager& drivers, bus::Clock& clock,
-                      const drivers::UpgradeDrain& upgrade_drain)
-        : drivers_(drivers), clock_(clock), upgrade_drain_(upgrade_drain) {}
+    EngineBusWakeSink(drivers::DriverSessionManager& drivers, bus::Clock& clock)
+        : drivers_(drivers), clock_(clock) {}
 
     bus::WakeDeliveryOutcome deliver(const bus::WakeDeliveryRequest& req) override {
         bus::WakeDeliveryOutcome out;
-        // Swap row 3.10: mail waits while an upgrade drains, and the next build delivers it (v1.0.80
-        // src/server/server.cpp:3170, deliverHeld only when not draining). The bus sends at once (auto_dispatch), so
-        // the hold is here, where every delivery passes.
-        if (upgrade_drain_.draining(clock_.now_ms())) {
-            out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
-            out.detail = "held while an upgrade drains";
-            return out;
-        }
         const std::string sid = resolve_session_id(req.session_id, req.recipient_ai);
         if (sid.empty()) {
             out.kind = bus::WakeDeliveryOutcome::Kind::FailedStart;
@@ -172,7 +163,6 @@ private:
 
     drivers::DriverSessionManager& drivers_;
     bus::Clock& clock_;
-    const drivers::UpgradeDrain& upgrade_drain_;
 };
 
 store::Bytes str_to_bytes(std::string_view sv) {
@@ -1965,7 +1955,7 @@ Status UnifiedServerEngine::open_components(
     // A9: Durable Bus backed by A2 Store
     bus_backend_ = std::make_unique<A2StoreBusBackend>(*store_);
     bus_scanner_ = std::make_unique<bus::BuiltinSecretScanner>();
-    bus_wake_sink_ = std::make_unique<EngineBusWakeSink>(*drivers_, *bus_clock_, upgrade_drain_);
+    bus_wake_sink_ = std::make_unique<EngineBusWakeSink>(*drivers_, *bus_clock_);
     bus::BusOptions bus_opts;
     bus_opts.auto_dispatch = true;
     bus_ = std::make_unique<bus::BusEngine>(*bus_backend_, *bus_clock_, *bus_scanner_, *bus_wake_sink_, bus_opts);
@@ -4509,6 +4499,12 @@ Status UnifiedServerEngine::save_handover(std::vector<std::uint8_t>& out) {
     return Status{};
 }
 
+Status UnifiedServerEngine::drain_for_upgrade(std::vector<std::uint8_t>& out) {
+    out.clear();
+    if (const std::string busy = async_drain_refusal(); !busy.empty()) return Status{Code::busy, 0, busy};
+    return save_handover(out);
+}
+
 Status UnifiedServerEngine::restore_handover(const std::vector<std::uint8_t>& data) {
     if (!cursor_ || data.empty()) return Status{};
     const auto st = cursor_->restore_handover(store::ByteSpan(data.data(), data.size()));
@@ -5507,9 +5503,6 @@ public:
             const auto refuse = [&](const std::string& reason) {
                 return host_.send_channel(conn_, {core::interface::ChannelOp::close, ch.id, ch.name, reason, {}});
             };
-            if (const std::string busy = eng_.async_drain_refusal(); !busy.empty()) {
-                return refuse(busy);
-            }
             if (has_deferred_replies()) {
                 return refuse("async deferred replies pending channel send");
             }
@@ -5518,7 +5511,8 @@ public:
             frame.handover.side = core::interface::Side::server;
             frame.handover.generation = last_gen_ + 1;
             auto& ho = frame.handover.payload;
-            if (Status st = eng_.save_handover(ho); !st.ok()) return refuse(st.what);
+            // The async jobs' refusal, then the engine's decision (UnifiedServerEngine::drain_for_upgrade).
+            if (Status st = eng_.drain_for_upgrade(ho); !st.ok()) return refuse(st.what);
             if (!ch.payload.empty() && ch.payload != ho) return refuse("drain payload differs from current server state");
             // Check the encoded size while a refusal can still leave the writer running.
             std::vector<std::uint8_t> encoded;

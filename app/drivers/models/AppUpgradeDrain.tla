@@ -6,25 +6,27 @@
 (* v1.0.80's drain (src/server/drain.h).                                   *)
 (*                                                                         *)
 (* A session holds work while a turn is open or a background agent runs    *)
-(* (DriverSessionManager::upgrade_work). An ask stops every driver whose   *)
-(* session holds none, quietly (stop_idle_for_upgrade: not down, nothing   *)
-(* owed, no live mark), and answers: handover when no work is held; wait   *)
-(* while work is held before the deadline; withdrawn at or past it, which  *)
-(* ends the drain (a later ask starts a new one). A prompt starts a        *)
-(* stopped driver again. Nothing at work is ever stopped.                  *)
+(* (DriverSessionManager::upgrade_work). A drain only sets a deadline (v1  *)
+(* server.cpp:1591-1598): while work is held an ask stops nothing and      *)
+(* answers wait, or withdrawn at or past the deadline, which ends the      *)
+(* drain (a later ask starts a new one). With no work held, the quiet      *)
+(* point, it stops every driver quietly (stop_idle_for_upgrade: not down,  *)
+(* nothing owed, no live mark) and answers handover. Drivers run on, and   *)
+(* take prompts, until then. Nothing at work is ever stopped.              *)
 (*                                                                         *)
 (* Fault names a reversed witness: "waitsonidle" (v2 before the row: an    *)
 (* idle live driver is a reason to wait and is never stopped),             *)
 (* "nodeadline" (never withdrawn), "stopsbusy" (a working driver stopped   *)
 (* too, its turn cut), "marksdown" (an idle driver stopped as a crash),    *)
 (* "keepslive" (stopped, but its live mark left for the next build to     *)
-(* read as a crash).                                                       *)
+(* read as a crash), "stopsearly" (idle drivers stopped at every ask,     *)
+(* before the quiet point).                                                *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS Sessions, MaxTime, Limit, Fault
 
-ASSUME Fault \in {"none", "waitsonidle", "nodeadline", "stopsbusy", "marksdown", "keepslive"}
+ASSUME Fault \in {"none", "waitsonidle", "nodeadline", "stopsbusy", "marksdown", "keepslive", "stopsearly"}
 ASSUME MaxTime \in Nat /\ Limit \in Nat /\ Limit >= 1
 
 VARIABLES
@@ -38,9 +40,10 @@ VARIABLES
     verdict,    \* the last ask's answer: "none", "wait", "withdrawn", "handover"
     cut,        \* history: work was stopped by an ask
     idleWait,   \* history: an ask answered wait or withdrawn with no work held
-    lateWait    \* history: an ask answered wait at or past its deadline
+    lateWait,   \* history: an ask answered wait at or past its deadline
+    earlyStop   \* history: an ask stopped a driver before the quiet point
 
-vars == <<clock, alive, work, live, down, owed, deadline, verdict, cut, idleWait, lateWait>>
+vars == <<clock, alive, work, live, down, owed, deadline, verdict, cut, idleWait, lateWait, earlyStop>>
 
 Handed == verdict = "handover"
 Idle(s) == work[s] = "none"
@@ -54,7 +57,7 @@ TypeOK ==
     /\ owed \in [Sessions -> 0..1]
     /\ deadline \in 0..(MaxTime + Limit)
     /\ verdict \in {"none", "wait", "withdrawn", "handover"}
-    /\ cut \in BOOLEAN /\ idleWait \in BOOLEAN /\ lateWait \in BOOLEAN
+    /\ cut \in BOOLEAN /\ idleWait \in BOOLEAN /\ lateWait \in BOOLEAN /\ earlyStop \in BOOLEAN
 
 Init ==
     /\ clock = 0
@@ -65,7 +68,7 @@ Init ==
     /\ owed = [s \in Sessions |-> 0]
     /\ deadline = 0
     /\ verdict = "none"
-    /\ cut = FALSE /\ idleWait = FALSE /\ lateWait = FALSE
+    /\ cut = FALSE /\ idleWait = FALSE /\ lateWait = FALSE /\ earlyStop = FALSE
 
 \* A prompt: it starts the session's driver if none runs (open_turn_internal) and opens a turn.
 Prompt(s) ==
@@ -73,37 +76,38 @@ Prompt(s) ==
     /\ alive' = [alive EXCEPT ![s] = TRUE]
     /\ live' = [live EXCEPT ![s] = TRUE]
     /\ work' = [work EXCEPT ![s] = "turn"]
-    /\ UNCHANGED <<clock, down, owed, deadline, verdict, cut, idleWait, lateWait>>
+    /\ UNCHANGED <<clock, down, owed, deadline, verdict, cut, idleWait, lateWait, earlyStop>>
 
 \* The turn ends; with agentLeft a background agent it started runs on.
 EndTurn(s, agentLeft) ==
     /\ ~Handed /\ work[s] = "turn"
     /\ work' = [work EXCEPT ![s] = IF agentLeft THEN "agent" ELSE "none"]
-    /\ UNCHANGED <<clock, alive, live, down, owed, deadline, verdict, cut, idleWait, lateWait>>
+    /\ UNCHANGED <<clock, alive, live, down, owed, deadline, verdict, cut, idleWait, lateWait, earlyStop>>
 
 AgentEnds(s) ==
     /\ ~Handed /\ work[s] = "agent"
     /\ work' = [work EXCEPT ![s] = "none"]
-    /\ UNCHANGED <<clock, alive, live, down, owed, deadline, verdict, cut, idleWait, lateWait>>
+    /\ UNCHANGED <<clock, alive, live, down, owed, deadline, verdict, cut, idleWait, lateWait, earlyStop>>
 
 Tick ==
     /\ ~Handed /\ clock < MaxTime
     /\ clock' = clock + 1
-    /\ UNCHANGED <<alive, work, live, down, owed, deadline, verdict, cut, idleWait, lateWait>>
+    /\ UNCHANGED <<alive, work, live, down, owed, deadline, verdict, cut, idleWait, lateWait, earlyStop>>
 
 \* One ask of the drain (UpgradeDrain::ask).
 Ask ==
     LET d == IF deadline = 0 THEN clock + Limit ELSE deadline
-        stopped == IF Fault = "waitsonidle" THEN {}
-                   ELSE IF Fault = "stopsbusy" THEN {s \in Sessions : alive[s]}
-                   ELSE {s \in Sessions : alive[s] /\ Idle(s)}
         waitingOn == IF Fault = "waitsonidle" THEN {s \in Sessions : alive[s] \/ ~Idle(s)}
                      ELSE IF Fault = "stopsbusy" THEN {}
                      ELSE {s \in Sessions : ~Idle(s)}
+        quiet == waitingOn = {}
+        stopped == IF Fault = "stopsbusy" THEN {s \in Sessions : alive[s]}
+                   ELSE IF quiet \/ Fault = "stopsearly" THEN {s \in Sessions : alive[s] /\ Idle(s)}
+                   ELSE {}
         crashed == IF Fault = "marksdown" THEN stopped
                    ELSE IF Fault = "stopsbusy" THEN {s \in stopped : ~Idle(s)}
                    ELSE {}
-        v == IF waitingOn = {} THEN "handover"
+        v == IF quiet THEN "handover"
              ELSE IF Fault # "nodeadline" /\ clock >= d THEN "withdrawn"
              ELSE "wait"
     IN
@@ -118,6 +122,7 @@ Ask ==
     /\ cut' = (cut \/ \E s \in stopped : ~Idle(s))
     /\ idleWait' = (idleWait \/ (v \in {"wait", "withdrawn"} /\ \A s \in Sessions : Idle(s)))
     /\ lateWait' = (lateWait \/ (v = "wait" /\ clock >= d))
+    /\ earlyStop' = (earlyStop \/ (~quiet /\ stopped # {}))
     /\ UNCHANGED clock
 
 Next ==
@@ -131,6 +136,8 @@ Spec == Init /\ [][Next]_vars
 NeverCutsWork == ~cut /\ (Handed => \A s \in Sessions : Idle(s))
 \* A drain waits only for work: never on an idle driver (the row).
 WaitsOnlyForWork == ~idleWait
+\* A drain stops nothing before its quiet point: it only sets a deadline (v1 server.cpp:1591-1598).
+StopsOnlyAtQuietPoint == ~earlyStop
 \* A drain never waits past its deadline: it is withdrawn there (v1 drain.h Withdraw).
 WithdrawnAtDeadline == ~lateWait
 \* A stop for the upgrade is quiet: not down, nothing owed (v1 endQuietly).
