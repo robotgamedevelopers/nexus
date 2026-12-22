@@ -17,6 +17,8 @@
 //   bad_v1_writes_nothing       an unparsable roster, or one file without the other, refuses before --to exists
 //   pinned_store_against_swap   (row 5.3) --to swapped for a link before a kind writes its store: the store's lock,
 //                               gate and records stay in the directory the run opened
+//   root_listed_twice           (row 5.3) --to listed twice in one run reads whole both times (its descriptor's read
+//                               position is shared with the run's)
 //   hard_link_never_written_through  (row 5.3) a hard link planted as the store's log is refused, its target unchanged
 //   no_roster                   a v1 with no roster imports as complete with a count of 0
 //   overlap_by_identity         a --to inside v1, or holding it, under another spelling (a link; on macOS the
@@ -463,6 +465,38 @@ private:
     Mode mode_;
 };
 
+// Row 5.3: --to listed twice in one run (each kind that opens the store looks for it first) reads whole both times.
+class ListTwiceKind final : public ImportKind {
+public:
+    std::string_view name() const noexcept override { return "list_twice"; }
+    Status read(V1Source&) override { return Status::Ok(); }
+    Status write(V1Source&, ImportSink& v2) override {
+        for (int i = 0; i < 2; ++i) {
+            std::vector<std::string> names;
+            if (!v2.fs().list(v2.root(), names).is_ok()) return Status::IoError("list failed");
+            seen.push_back(names);
+        }
+        return Status::Ok();
+    }
+    KindTally tally() const override { return {}; }
+    std::vector<std::vector<std::string>> seen;
+};
+
+void root_listed_twice() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1";
+    make_v1(v1);
+    std::vector<std::unique_ptr<ImportKind>> kinds;
+    kinds.push_back(make_roster_kind());
+    kinds.push_back(std::make_unique<ListTwiceKind>());
+    auto* probe = static_cast<ListTwiceKind*>(kinds.back().get());
+    ImportReport rep;
+    check(import(v1, t.path + "/v2", rep, {}, &kinds).ok(), "the run with a kind that lists --to succeeds");
+    const std::vector<std::string> want{kImportMarkerName, "nexus-config"};
+    check(probe->seen.size() == 2 && probe->seen[0] == want && probe->seen[1] == want,
+          "--to lists the marker and the roster's directory, both times");
+}
+
 void overlap_by_identity() {
     TempDir t;
     const std::string v1 = t.path + "/v1";
@@ -647,6 +681,7 @@ int main() {
     overlap_by_identity();
     pinned_against_swap();
     pinned_store_against_swap();
+    root_listed_twice();
     hard_link_never_written_through();
     existing_below_root_refused();
     marker_race();
