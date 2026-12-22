@@ -494,6 +494,8 @@ void DriverSessionManager::shutdown() {
     set_admin_authority(nullptr);
     set_turn_redactor_factory(nullptr);
     sessions_.clear();
+    // Handles SIGKILL and remember. This drain is the close path; poll_exit is not running.
+    host_.reap_at_close();
 }
 
 void DriverSessionManager::set_turn_redactor_factory(TurnRedactorFactory factory) {
@@ -837,7 +839,9 @@ Status DriverSessionManager::recover_from_store(
     }
     for (auto& [id, proc] : rejected) {
         (void)id;
+        if (!proc) continue;
         (void)proc->terminate(true);
+        proc.reset();
     }
     // A successful swap owns the whole handover. Stop any drivers left in the
     // map because their session was missing, quarantined, or could not adopt.
@@ -850,6 +854,7 @@ Status DriverSessionManager::recover_from_store(
             }
         }
     }
+    // No drain here. poll_exit sweeps a child this swap SIGKILLed; close is what drains.
     return Status::ok();
 }
 
@@ -1232,7 +1237,7 @@ bool DriverSessionManager::reap_failed_codex_boot(Runtime& rt) {
 Status DriverSessionManager::fail_codex_boot(Runtime& rt, std::string reason) {
     if (rt.proc) (void)rt.proc->terminate(true);
     reset_dead_driver(rt);
-    // The POSIX handle destructor waits if a child has not been reaped. Keep that wait off the poll path.
+    // The POSIX handle destructor does not wait. Close drains a child it SIGKILLed and left unreaped.
     rt.codex_boot_reaping = rt.proc != nullptr;
     (void)reap_failed_codex_boot(rt);
     rt.snap.driver_down = true;

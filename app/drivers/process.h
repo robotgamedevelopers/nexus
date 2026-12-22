@@ -74,6 +74,11 @@ public:
 
     virtual Status spawn(const HarnessLaunchSpec& spec, const std::vector<int>& preserve_fds,
                          std::unique_ptr<ProcessHandle>& out) = 0;
+
+    // Reap children a handle destructor SIGKILLed but did not collect. Bounded. Close calls this
+    // after the sessions are gone. A child still unreaped is logged once; nothing waits for it after that.
+    // The poll path does not call this.
+    virtual void reap_at_close() {}
     virtual Status adopt(const HandoverProcessState& state, std::unique_ptr<ProcessHandle>& out) {
         (void)state;
         out.reset();
