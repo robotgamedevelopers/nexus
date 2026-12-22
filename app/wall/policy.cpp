@@ -745,7 +745,7 @@ RefusalStatus check_commands_impl(const std::vector<std::vector<std::string>>& c
             here = at;
             continue;
         }
-        std::vector<std::string> args = without_scripts(name, {words.begin() + 1, words.end()});
+        std::vector<std::string> args = without_scripts(name, std::vector<std::string>(words.begin() + 1, words.end()));
         if (is_search_tool(name)) {
             bool skipped_pattern = false;
             for (std::size_t k = 0; k < args.size(); ++k) {
