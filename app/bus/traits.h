@@ -282,8 +282,8 @@ struct WakeDeliveryRequest {
     bool peer_talk = true;
     bool is_turn_open_steer = false;
     std::uint64_t expected_attempt = 0;
-    // The batch holds a message not given before (Queued, not a WakeFailed retry): a new prompt, which may try a
-    // driver whose starts are held again (v1 supervisor.cpp:927-932).
+    // The batch holds a message never given to the sink before (BusMessage::turn == 0): a new prompt, which may try a
+    // driver whose starts are held again (v1 supervisor.cpp:927-932). A retry of one tried before is not.
     bool new_mail = false;
 };
 

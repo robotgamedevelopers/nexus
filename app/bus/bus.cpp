@@ -1750,7 +1750,7 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
                     if (m->own_moved) scratch.combined += "[nexus: your own message, moved]\n";
                     append_delivery_prompt(scratch.combined, *m, now_ms, batch.size() == 1);
                 }
-                if (m->stage == MessageStage::Queued) scratch.req.new_mail = true;
+                if (m->turn == 0) scratch.req.new_mail = true;  // never given to the sink before
                 m->stage = MessageStage::TakenPending;
                 m->origin_session = session_id;
                 m->attempt = attempt_id;
