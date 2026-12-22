@@ -332,10 +332,16 @@ Status launch(const std::string& root, Clock& clock, const LaunchOptions& option
     if (g_stop) { Status r = reap_child(ended, true); return !r.ok() ? r : (report(Step::termstop, current) ? stopped(Step::termstop) : Status{}); }
     if (!seen) {
         (void)reap_child(ended);
+        // A held judge.lock is waited on for 50 ms of the clock: a 1 ms sleep lasts a whole timer tick on Windows
+        // (about 12 to 16 ms), so 50 counted sleeps alone waited about 0.75 s there. The 50 tries stay as the bound
+        // for a clock that does not move.
         Lock jlock; Status js;
+        const std::int64_t judge_start_ms = clock.now_ms();
         for (int tries = 0; tries < 50; ++tries) {
             js = Lock::try_acquire(build(root, current) + "/judge.lock", jlock);
             if (js.code != Code::busy) break;
+            const std::int64_t judge_now_ms = clock.now_ms();
+            if (judge_now_ms >= judge_start_ms && static_cast<std::uint64_t>(judge_now_ms) - static_cast<std::uint64_t>(judge_start_ms) >= 50u) break;
             clock.sleep_ms(1);
         }
         if (!js.ok()) return js;
