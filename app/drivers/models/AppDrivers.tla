@@ -61,6 +61,7 @@ VARIABLES
     cliUpdating,        \* BOOLEAN: canary in progress (prev slot kept until canary passes)
     mcpWait,            \* [s -> BOOLEAN]: turn blocked inside MCP tool call (SessionSnapshot::mcp_wait_active)
     inFlightSteers,     \* [s -> 0..2]: in-flight steers on open turn (SessionSnapshot::in_flight_steers.size())
+    openWake,           \* [s -> BOOLEAN]: the turn last opened is a wake (SessionSnapshot::open_turn_is_wake; read while open)
     queuedTotal,        \* [s -> Nat]: history: prompts ever queued
     fromQueue,          \* [s -> Nat]: history: queued prompts a turn opened with
     steerKept,          \* [s -> BOOLEAN]: the last turn's steer records (SessionSnapshot::delivered_steers / refused_steers non-empty)
@@ -78,7 +79,7 @@ vars == <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnS
           children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
           signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified, cliCanaryOk,
           cliUpdating, mcpWait, inFlightSteers, queuedTotal, fromQueue, steerKept, steerKeptHist,
-          ackAwait, steerLive, q, nextId, openedId, tooLargeKept, noticed>>
+          ackAwait, steerLive, q, nextId, openedId, tooLargeKept, noticed, openWake>>
 
 qVars == <<q, nextId, openedId, tooLargeKept, noticed>>
 steerVars == <<queuedTotal, fromQueue, steerKept, steerKeptHist, ackAwait, steerLive, q, nextId, openedId,
@@ -113,6 +114,7 @@ TypeOK ==
     /\ cliUpdating \in BOOLEAN
     /\ mcpWait \in [Sessions -> BOOLEAN]
     /\ inFlightSteers \in [Sessions -> 0..2]
+    /\ openWake \in [Sessions -> BOOLEAN]
     /\ queuedTotal \in [Sessions -> Nat]
     /\ fromQueue \in [Sessions -> Nat]
     /\ steerKept \in [Sessions -> BOOLEAN]
@@ -152,6 +154,7 @@ Init ==
     /\ cliUpdating = FALSE
     /\ mcpWait = FalseMap
     /\ inFlightSteers = ZeroMap
+    /\ openWake = FalseMap
     /\ queuedTotal = ZeroMap
     /\ fromQueue = ZeroMap
     /\ steerKept = FalseMap
@@ -187,7 +190,7 @@ TurnEndsSteers(s) ==
 Tick ==
     /\ clock < MaxTime
     /\ clock' = clock + 1
-    /\ UNCHANGED <<turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
+    /\ UNCHANGED <<openWake, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
                  children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
                  signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
                  cliCanaryOk, cliUpdating, mcpWait, inFlightSteers>>
@@ -198,7 +201,7 @@ SetFallback(s, val) ==
     /\ hasFallback' = [hasFallback EXCEPT ![s] = val]
     /\ quotaZero' = [quotaZero EXCEPT ![s] = IF val THEN FALSE ELSE @]
     /\ driverDown' = [driverDown EXCEPT ![s] = IF (~val /\ (quotaZero[s] \/ creditsOut[s]) /\ ~driverAlive[s]) THEN TRUE ELSE @]
-    /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
+    /\ UNCHANGED <<openWake, clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
                  children, creditsOut, resetAt, wakePending,
                  signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
                  cliCanaryOk, cliUpdating, mcpWait, inFlightSteers>>
@@ -206,7 +209,10 @@ SetFallback(s, val) ==
 
 \* The person's own prompt: never held or refused for credits or a 0% window, held or not, fallback or not; it is
 \* the check, and it lifts nothing (v1 supervisor.cpp:867 and 927-932). Only a sign-in hold refuses it.
+\* It takes the owed wake with it: the limit's "go on" goes no more (v1 supervisor.cpp:933-938, 2441-2444).
 OpenHumanTurn(s) ==
+    /\ openWake' = [openWake EXCEPT ![s] = FALSE]
+    /\ wakePending' = [wakePending EXCEPT ![s] = FALSE]
     /\ turnsTotal < MaxTurns
     /\ OpenFailures => (queueLen[s] = 0 \/ Fault = "submitskips")
     /\ ~signInHeld[s]
@@ -220,7 +226,7 @@ OpenHumanTurn(s) ==
     /\ returnCarried' = [returnCarried EXCEPT ![s] = (returnOwed[s] > 0)]
     /\ inFlightSteers' = [inFlightSteers EXCEPT ![s] = 0]
     /\ UNCHANGED <<clock, crashes, queueLen, children, creditsOut, quotaZero, hasFallback, resetAt,
-                 wakePending, signInHeld, returnOwed, cliActive, cliPrev, cliVerified,
+                 signInHeld, returnOwed, cliActive, cliPrev, cliVerified,
                  cliCanaryOk, cliUpdating, mcpWait>>
     /\ OpenClearsSteers(s)
     /\ UNCHANGED <<queuedTotal, fromQueue>>
@@ -243,7 +249,7 @@ QueuePrompt(s, big) ==
                     THEN [q EXCEPT ![s] = Append(@, [id |-> nextId[s], big |-> big, grown |-> FALSE])]
                     ELSE q
             /\ nextId' = IF OpenFailures THEN [nextId EXCEPT ![s] = @ + 1] ELSE nextId
-            /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq,
+            /\ UNCHANGED <<openWake, clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq,
                          children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
                          signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
                          cliCanaryOk, cliUpdating, mcpWait, inFlightSteers, fromQueue, steerKept,
@@ -260,7 +266,7 @@ SpawnChild(s) ==
     /\ children[s] < 2
     /\ children' = [children EXCEPT ![s] = @ + 1]
     /\ AnsweredIf(s, openTurns[s] = 1)
-    /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
+    /\ UNCHANGED <<openWake, clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
                  quotaZero, hasFallback, wakePending, driverDown,
                  signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
                  cliCanaryOk, cliUpdating, mcpWait, inFlightSteers>>
@@ -272,7 +278,7 @@ FinishChild(s) ==
     /\ children' = [children EXCEPT ![s] = @ - 1]
     /\ wakePending' = [wakePending EXCEPT ![s] = IF children'[s] = 0 /\ openTurns[s] = 0 THEN TRUE ELSE @]
     /\ AnsweredIf(s, openTurns[s] = 1 /\ children'[s] > 0)
-    /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
+    /\ UNCHANGED <<openWake, clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
                  quotaZero, hasFallback, driverDown,
                  signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
                  cliCanaryOk, cliUpdating, mcpWait, inFlightSteers>>
@@ -288,7 +294,7 @@ CompleteTurnOk(s) ==
     /\ inFlightSteers' = [inFlightSteers EXCEPT ![s] = 0]
     /\ returnOwed' = [returnOwed EXCEPT ![s] = IF returnCarried[s] THEN 0 ELSE @]
     /\ returnCarried' = [returnCarried EXCEPT ![s] = FALSE]
-    /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, turnSeq, queueLen,
+    /\ UNCHANGED <<openWake, clock, turnsTotal, crashes, driverAlive, durableLive, turnSeq, queueLen,
                  children, hasFallback, wakePending, driverDown, signInHeld, cliActive, cliPrev,
                  cliVerified, cliCanaryOk, cliUpdating>>
     /\ TurnEndsSteers(s)
@@ -309,12 +315,13 @@ HitQuotaLimit(s, timed) ==
     /\ returnCarried' = [returnCarried EXCEPT ![s] = FALSE]
     /\ mcpWait' = [mcpWait EXCEPT ![s] = FALSE]
     /\ inFlightSteers' = [inFlightSteers EXCEPT ![s] = 0]
-    /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, turnSeq, queueLen,
+    /\ UNCHANGED <<openWake, clock, turnsTotal, crashes, driverAlive, durableLive, turnSeq, queueLen,
                  children, hasFallback, signInHeld, returnOwed, cliActive, cliPrev,
                  cliVerified, cliCanaryOk, cliUpdating>>
     /\ TurnEndsSteers(s)
 
 LiftCreditHoldWake(s) ==
+    /\ openWake' = [openWake EXCEPT ![s] = TRUE]
     /\ wakePending[s]
     /\ openTurns[s] = 0
     /\ turnsTotal < MaxTurns
@@ -355,7 +362,7 @@ MeterUpdate(s, isZero) ==
     /\ driverAlive[s]
     /\ openTurns[s] = 0
     /\ quotaZero' = [quotaZero EXCEPT ![s] = isZero /\ ~hasFallback[s]]
-    /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq,
+    /\ UNCHANGED <<openWake, clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq,
                  queueLen, children, creditsOut, hasFallback, resetAt, wakePending, driverDown,
                  signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
                  cliCanaryOk, cliUpdating, mcpWait, inFlightSteers>>
@@ -370,7 +377,7 @@ AdminStart(s) ==
             THEN driverDown' = [driverDown EXCEPT ![s] = FALSE]
             ELSE UNCHANGED driverDown
        ELSE driverDown' = [driverDown EXCEPT ![s] = FALSE]
-    /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
+    /\ UNCHANGED <<openWake, clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
                  children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, signInHeld,
                  returnOwed, returnCarried, cliActive, cliPrev, cliVerified, cliCanaryOk,
                  cliUpdating, mcpWait, inFlightSteers>>
@@ -390,11 +397,11 @@ CrashOrCutDriver(s) ==
     /\ LET hadWork == (openTurns[s] > 0 \/ children[s] > 0 \/ durableLive[s] \/ returnCarried[s]) IN
        /\ returnOwed' = [returnOwed EXCEPT ![s] = IF hadWork /\ (openTurns[s] > 0 \/ @ = 0) THEN @ + 1 ELSE @]
        /\ returnCarried' = [returnCarried EXCEPT ![s] = FALSE]
-    /\ UNCHANGED <<clock, turnsTotal, turnSeq, queueLen, creditsOut, quotaZero, hasFallback,
+    /\ UNCHANGED <<openWake, clock, turnsTotal, turnSeq, queueLen, creditsOut, quotaZero, hasFallback,
                  resetAt, wakePending, signInHeld, cliActive, cliPrev, cliVerified,
                  cliCanaryOk, cliUpdating>>
     /\ OpenClearsSteers(s)  \* a new adapter: its lists, which the session copies, start empty
-    /\ UNCHANGED <<queuedTotal, fromQueue>>
+    /\ UNCHANGED <<openWake, queuedTotal, fromQueue>>
     /\ UNCHANGED qVars
 
 TryUpdateCli(ver, canary) ==
@@ -409,9 +416,9 @@ TryUpdateCli(ver, canary) ==
           ELSE IF Fault = "unverifiedcli"
           THEN /\ cliPrev' = cliActive
                /\ cliActive' = cand
-          ELSE /\ UNCHANGED <<cliPrev, cliActive>>
+          ELSE /\ UNCHANGED <<openWake, cliPrev, cliActive>>
        /\ cliUpdating' = FALSE
-    /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
+    /\ UNCHANGED <<openWake, clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
                  children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
                  signInHeld, returnOwed, returnCarried, mcpWait, inFlightSteers>>
     /\ UNCHANGED steerVars
@@ -421,7 +428,7 @@ BeginMcpWait(s) ==
     /\ ~mcpWait[s]
     /\ mcpWait' = [mcpWait EXCEPT ![s] = TRUE]
     /\ AnsweredIf(s, TRUE)
-    /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
+    /\ UNCHANGED <<openWake, clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
                  children, quotaZero, hasFallback, wakePending, driverDown,
                  signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
                  cliCanaryOk, cliUpdating, inFlightSteers>>
@@ -432,7 +439,7 @@ PersonSteerPreemptMcp(s) ==
     /\ mcpWait[s]
     /\ mcpWait' = [mcpWait EXCEPT ![s] = FALSE]
     /\ inFlightSteers' = [inFlightSteers EXCEPT ![s] = IF @ = 0 THEN 1 ELSE @]
-    /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
+    /\ UNCHANGED <<openWake, clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
                  children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
                  signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
                  cliCanaryOk, cliUpdating>>
@@ -443,7 +450,7 @@ KillChild(s) ==
     /\ children[s] > 0
     /\ children' = [children EXCEPT ![s] = @ - 1]
     /\ AnsweredIf(s, openTurns[s] = 1 /\ children'[s] > 0)
-    /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
+    /\ UNCHANGED <<openWake, clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
                  quotaZero, hasFallback, wakePending, driverDown,
                  signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
                  cliCanaryOk, cliUpdating, mcpWait, inFlightSteers>>
@@ -454,7 +461,7 @@ BackToBackSteer(s) ==
     /\ IF Fault = "concurrentsteer"
        THEN inFlightSteers' = [inFlightSteers EXCEPT ![s] = 2]
        ELSE UNCHANGED inFlightSteers
-    /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
+    /\ UNCHANGED <<openWake, clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
                  children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
                  signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
                  cliCanaryOk, cliUpdating, mcpWait>>
@@ -463,6 +470,8 @@ BackToBackSteer(s) ==
 \* Done, or an admin start, opens a turn with the queue's oldest prompt (drain_queue_internal). The queue here is the
 \* person's: credits never hold it, only a held start does (driverDown after a timed limit, v1 held_).
 TakeQueued(s) ==
+    /\ openWake' = [openWake EXCEPT ![s] = FALSE]
+    /\ wakePending' = [wakePending EXCEPT ![s] = FALSE]
     /\ openTurns[s] = 0
     /\ queueLen[s] > 0
     /\ turnsTotal < MaxTurns
@@ -483,7 +492,7 @@ TakeQueued(s) ==
     /\ fromQueue' = [fromQueue EXCEPT ![s] = @ + 1]
     /\ OpenClearsSteers(s)
     /\ UNCHANGED <<clock, crashes, children, creditsOut, quotaZero, hasFallback, resetAt,
-                 wakePending, driverDown, signInHeld, returnOwed, cliActive, cliPrev, cliVerified,
+                 driverDown, signInHeld, returnOwed, cliActive, cliPrev, cliVerified,
                  cliCanaryOk, cliUpdating, mcpWait, queuedTotal>>
 
 \* A turn that fails to open: its line is over the harness's cap, or its write fails. The open rolls back,
@@ -493,12 +502,12 @@ OpenFails(s) ==
     /\ IF Fault = "losequeued" /\ queueLen[s] > 0
        THEN /\ queueLen' = [queueLen EXCEPT ![s] = @ - 1]
             /\ q' = [q EXCEPT ![s] = Tail(@)]
-       ELSE UNCHANGED <<queueLen, q>>
-    /\ UNCHANGED <<nextId, openedId, tooLargeKept, noticed>>
+       ELSE UNCHANGED <<openWake, queueLen, q>>
+    /\ UNCHANGED <<openWake, nextId, openedId, tooLargeKept, noticed>>
     /\ IF Fault = "openwipessteers"
        THEN steerKept' = [steerKept EXCEPT ![s] = FALSE]
        ELSE UNCHANGED steerKept
-    /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq,
+    /\ UNCHANGED <<openWake, clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq,
                  children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
                  signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
                  cliCanaryOk, cliUpdating, mcpWait, inFlightSteers, queuedTotal, fromQueue,
@@ -514,7 +523,7 @@ SteerWrite(s, ok) ==
             /\ steerLive' = [steerLive EXCEPT ![s] = TRUE]
        ELSE /\ ackAwait' = [ackAwait EXCEPT ![s] = (Fault = "phantomsteer")]
             /\ UNCHANGED steerLive
-    /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
+    /\ UNCHANGED <<openWake, clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
                  children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
                  signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
                  cliCanaryOk, cliUpdating, mcpWait, inFlightSteers, queuedTotal, fromQueue,
@@ -528,7 +537,7 @@ SteerSettled(s) ==
     /\ steerLive' = [steerLive EXCEPT ![s] = FALSE]
     /\ steerKept' = [steerKept EXCEPT ![s] = TRUE]
     /\ steerKeptHist' = [steerKeptHist EXCEPT ![s] = TRUE]
-    /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
+    /\ UNCHANGED <<openWake, clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
                  children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
                  signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
                  cliCanaryOk, cliUpdating, mcpWait, inFlightSteers, queuedTotal, fromQueue>>
@@ -539,7 +548,7 @@ HeadGrows(s) ==
     /\ queueLen[s] > 0
     /\ ~Head(q[s]).big
     /\ q' = [q EXCEPT ![s][1].big = TRUE, ![s][1].grown = TRUE]
-    /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
+    /\ UNCHANGED <<openWake, clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
                  children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
                  signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
                  cliCanaryOk, cliUpdating, mcpWait, inFlightSteers, queuedTotal, fromQueue, steerKept,
@@ -553,12 +562,12 @@ OpenTooLarge(s) ==
     /\ Head(q[s]).big
     /\ IF Fault = "retrytoolarge"
        THEN /\ tooLargeKept' = [tooLargeKept EXCEPT ![s] = TRUE]
-            /\ UNCHANGED <<queueLen, q, noticed>>
+            /\ UNCHANGED <<openWake, queueLen, q, noticed>>
        ELSE /\ queueLen' = [queueLen EXCEPT ![s] = @ - 1]
             /\ q' = [q EXCEPT ![s] = Tail(@)]
             /\ noticed' = [noticed EXCEPT ![s] = @ + 1]
             /\ UNCHANGED tooLargeKept
-    /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq,
+    /\ UNCHANGED <<openWake, clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq,
                  children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
                  signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
                  cliCanaryOk, cliUpdating, mcpWait, inFlightSteers, queuedTotal, fromQueue, steerKept,
@@ -599,8 +608,8 @@ Spec == Init /\ [][Next]_vars
 
 \* Pure real-state safety invariants (zero shadow fields, zero fault flags):
 OneTurn == \A s \in Sessions: openTurns[s] <= 1
-\* While held nothing but the person's own prompt goes: the wake the limit owes is not spent before the reset.
-NothingSentWhileHeld == \A s \in Sessions: IsHeld(s) => wakePending[s]
+\* While held nothing but the person's own prompt goes: no wake turn is open while the account is held.
+NothingSentWhileHeld == \A s \in Sessions: (IsHeld(s) /\ openTurns[s] = 1) => ~openWake[s]
 AdminStartRespectsZeroQuota == \A s \in Sessions:
     ((creditsOut[s] \/ (quotaZero[s] /\ ~hasFallback[s])) /\ ~driverAlive[s]) => driverDown[s]
 VerifiedCliOnly == cliVerified[cliActive] /\ cliCanaryOk[cliActive]

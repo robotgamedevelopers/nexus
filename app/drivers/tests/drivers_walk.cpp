@@ -42,6 +42,7 @@ struct TraceStep {
     std::uint64_t cli_active = 1;
     bool mcp_wait = false;
     std::uint64_t in_flight_steers = 0;
+    bool open_wake = false;
     // Which code path made the step, where one model action has more than one: "reader" for the crash step reached
     // through a stdout line over the reader's limit (row 1.15), "" otherwise. Written to the trace and read by
     // nothing in the model; it lets a checked trace be searched for the step.
@@ -213,6 +214,7 @@ int main(int argc, char** argv) {
         ts.return_carried = snap->return_carried;
         ts.cli_active = (ub != nullptr && ub->installed_version != "1.0.0") ? 2 : 1;
         ts.in_flight_steers = static_cast<std::uint64_t>(snap->in_flight_steers.size());
+        ts.open_wake = snap->open_turn_is_wake;
         return ts;
     };
 
@@ -597,6 +599,7 @@ int main(int argc, char** argv) {
             << ", cliActive |-> " << r.cli_active
             << ", mcpWait |-> " << tbool(r.mcp_wait)
             << ", inFlightSteers |-> " << r.in_flight_steers
+            << ", openWake |-> " << tbool(r.open_wake)
             << ", via |-> \"" << r.via << "\"]";
         if (i + 1 < trace.size()) out << ",";
         out << "\n";

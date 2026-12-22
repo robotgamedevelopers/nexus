@@ -21,6 +21,7 @@ set(app_drivers_limits_credits_cases
     held_peer_goes_after_reset
     person_prompt_goes_past_held_wake
     limit_wake_owed_only_with_a_reset
+    person_prompt_drops_the_limit_go_on
     no_reset_peer_is_the_check
     no_reset_wake_is_the_check
     no_reset_person_prompt_goes

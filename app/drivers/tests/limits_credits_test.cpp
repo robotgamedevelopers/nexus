@@ -383,6 +383,32 @@ void limit_wake_owed_only_with_a_reset() {
     V1(!r.snap("ada").wake_pending);
 }
 
+// v1: supervisor.cpp:933-938 (the person's prompt takes the limit's wake's place: limitWake_ goes) and 2441-2444
+// (any turn written settles the wakes owed).
+// v1 test: supervisor_test.cpp testCreditsResetAutoWake part 1 (the go-on is the limit's own, sent at the reset only
+// while armed), testCreditsAtStart ("The person's own prompt goes ... !held()").
+void person_prompt_drops_the_limit_go_on() {
+    Rig r;
+    r.add("ada");
+    r.limit("ada", r.first_turn("ada", kT0), kReset, kT0 + 1);
+    SETUP(r.snap("ada").wake_pending);
+    const auto turn = r.person("ada", "mine", kT0 + 2);
+    V1(turn.has_value() && *turn != 0);
+    V1(!r.snap("ada").wake_pending);
+    // The person's turn ends in an error that is no limit: still out and held, and nothing is owed for the reset.
+    proto::Done failed;
+    failed.turn = *turn;
+    failed.outcome = proto::Outcome::Error;
+    r.say(failed);
+    r.poll("ada", kT0 + 3);
+    SETUP(r.snap("ada").open_turn == 0 && r.snap("ada").credits.out());
+    const std::size_t written = r.written.size();
+    (void)r.mgr->check_reset_auto_wakes(ms(kReset));
+    r.poll("ada", kReset);
+    V1(r.snap("ada").open_turn == 0);
+    V1(r.written.size() == written);
+}
+
 // ---- No reset time: nothing is held, each prompt or wake is the check. ----
 
 // v1: credits.h:15-18 and 88-90 (heldOut needs a reset time), supervisor.cpp:867 and 545-548.
@@ -689,6 +715,7 @@ const Case kCases[] = {
     {"held_peer_goes_after_reset", held_peer_goes_after_reset},
     {"person_prompt_goes_past_held_wake", person_prompt_goes_past_held_wake},
     {"limit_wake_owed_only_with_a_reset", limit_wake_owed_only_with_a_reset},
+    {"person_prompt_drops_the_limit_go_on", person_prompt_drops_the_limit_go_on},
     {"no_reset_peer_is_the_check", no_reset_peer_is_the_check},
     {"no_reset_wake_is_the_check", no_reset_wake_is_the_check},
     {"no_reset_person_prompt_goes", no_reset_person_prompt_goes},

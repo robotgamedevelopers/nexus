@@ -2131,15 +2131,20 @@ std::vector<std::string> DriverSessionManager::clear_account_sign_in_hold(std::s
     return resumed;
 }
 
-// A turn of the person's that opens while the credits hold takes the wakes kept in the queue with it: they do not go
-// after it (v1 writeNext settles a held wake when any turn is written, supervisor.cpp:2441-2444).
+// A turn of the person's that opens takes the owed wakes with it. The limit's own wake and a driver's wake owed while
+// the AI was at rest go no more (v1 Supervisor::prompt drops the limit's "go on" when the person prompts,
+// supervisor.cpp:933-938; writeNext settles a held wake when any turn is written, :2441-2444); while the credits hold,
+// so do the wakes kept in the queue for the reset.
 void DriverSessionManager::settle_held_wakes(Runtime& rt, std::uint64_t now_ms) {
-    if (!rt.snap.credits.holds(now_ms)) return;
-    const std::size_t before = rt.snap.queue.size();
-    rt.snap.queue.erase(std::remove_if(rt.snap.queue.begin(), rt.snap.queue.end(),
-                                       [](const SessionSnapshot::QueuedPrompt& q) { return q.is_wake; }),
-                        rt.snap.queue.end());
-    if (before != rt.snap.queue.size()) (void)persist_session(rt.snap);
+    bool changed = std::exchange(rt.snap.wake_pending, false);
+    if (rt.snap.credits.holds(now_ms)) {
+        const std::size_t before = rt.snap.queue.size();
+        rt.snap.queue.erase(std::remove_if(rt.snap.queue.begin(), rt.snap.queue.end(),
+                                           [](const SessionSnapshot::QueuedPrompt& q) { return q.is_wake; }),
+                            rt.snap.queue.end());
+        changed = changed || before != rt.snap.queue.size();
+    }
+    if (changed) (void)persist_session(rt.snap);
 }
 
 void DriverSessionManager::mark_turn_answered(Runtime& rt, std::uint64_t now_ms, bool force) {

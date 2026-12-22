@@ -11,7 +11,7 @@ VARIABLES clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnS
           children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
           signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified, cliCanaryOk,
           cliUpdating, mcpWait, inFlightSteers, queuedTotal, fromQueue, steerKept, steerKeptHist,
-          ackAwait, steerLive, q, nextId, openedId, tooLargeKept, noticed, cursor
+          ackAwait, steerLive, q, nextId, openedId, tooLargeKept, noticed, openWake, cursor
 
 M == INSTANCE AppDrivers WITH Fault <- "none", OpenFailures <- FALSE
 
@@ -19,7 +19,8 @@ allTraceVars == <<cursor, clock, turnsTotal, crashes, driverAlive, durableLive, 
                   queueLen, children, creditsOut, quotaZero, hasFallback, resetAt, wakePending,
                   driverDown, signInHeld, returnOwed, returnCarried, cliActive, cliPrev,
                   cliVerified, cliCanaryOk, cliUpdating, mcpWait, inFlightSteers, queuedTotal, fromQueue,
-                  steerKept, steerKeptHist, ackAwait, steerLive, q, nextId, openedId, tooLargeKept, noticed>>
+                  steerKept, steerKeptHist, ackAwait, steerLive, q, nextId, openedId, tooLargeKept, noticed,
+                  openWake>>
 
 TraceStep(r) ==
     CASE r.op = "tick"         -> M!Tick
@@ -65,6 +66,7 @@ Matches == LET r == Trace[cursor] IN
         /\ r.cliActive = cliActive
         /\ r.mcpWait = mcpWait["s1"]
         /\ r.inFlightSteers = inFlightSteers["s1"]
+        /\ (r.openTurns = 1 => r.openWake = openWake["s1"])
 
 TraceTypeOK == M!TypeOK
 TraceOneTurn == M!OneTurn
