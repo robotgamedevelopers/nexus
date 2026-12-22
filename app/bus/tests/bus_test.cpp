@@ -95,7 +95,12 @@ void test_bus_quarantine() {
     plant_record(store, "wake", "badwake", "bad");
     plant_record(store, "board", "badnote", "bad");
 
-    BusEngine bus2(store, clock, scanner, sink);
+    // Production's setting (the engine sets it): a record at this build's own
+    // version that fails to decode is set aside, not refused. The strict default
+    // is tested below.
+    BusOptions lax_opts;
+    lax_opts.strict_quarantine = false;
+    BusEngine bus2(store, clock, scanner, sink, lax_opts);
     const auto loaded = bus2.snapshot();
     check(std::any_of(loaded.messages.begin(), loaded.messages.end(),
                       [&](const BusMessage& m) { return m.id == valid.message_id; }),
@@ -105,8 +110,23 @@ void test_bus_quarantine() {
                       [](const QuarantinedRecord& q) { return !q.error.empty(); }),
           "quarantine: each set-aside record carries its decode error");
 
+    check(bus2.take_set_aside_moves().empty(), "quarantine: a load alone moves nothing and tells no one");
     const auto second = bus2.send(SendRequest{emma, {}, "aurora", "Second", "move them", {}, {}});
     check(second.status.ok, "quarantine: send after load commits");
+    {
+        // The commit that moves them reports each once: the engine tells the person.
+        const auto moved = bus2.take_set_aside_moves();
+        check(moved.size() == 4, "quarantine: the moving commit reports the four records it moved");
+        const auto has = [&](const char* kind, const char* key, bool newer) {
+            return std::any_of(moved.begin(), moved.end(), [&](const SetAsideMove& mv) {
+                return mv.kind == kind && mv.key == key && mv.newer == newer;
+            });
+        };
+        check(has("msg", "corrupt1", false) && has("msg", "newer1", true) && has("wake", "badwake", false) &&
+                  has("board", "badnote", false),
+              "quarantine: each move names its kind, key and whether a newer build wrote it");
+        check(bus2.take_set_aside_moves().empty(), "quarantine: a move is reported once");
+    }
     KeyedSnapshot snap1;
     check(store.load_keyed(snap1).ok, "quarantine: snapshot after commit");
     check(snap1.quarantine.at("msg/corrupt1") == "bad", "quarantine: corrupt bytes kept untouched");
@@ -117,8 +137,10 @@ void test_bus_quarantine() {
     check(snap1.messages.count("corrupt1") == 0 && snap1.messages.count("newer1") == 0,
           "quarantine: originals moved out of the message kind");
 
-    BusEngine bus3(store, clock, scanner, sink);
+    BusEngine bus3(store, clock, scanner, sink, lax_opts);
     check(bus3.snapshot().quarantined.size() == 4, "quarantine: later loads still count them");
+    check(bus3.settle_set_aside().ok && bus3.take_set_aside_moves().empty(),
+          "quarantine: records already moved are not moved or told again");
 
     BusMessage revived;
     revived.seq = 50;
@@ -128,7 +150,7 @@ void test_bus_quarantine() {
     revived.subject = "back";
     revived.body = "revived";
     plant_record(store, "quarantine", "msg/revived1", encode_message(revived));
-    BusEngine bus4(store, clock, scanner, sink);
+    BusEngine bus4(store, clock, scanner, sink, lax_opts);
     const auto revived_loaded = bus4.snapshot();
     check(std::any_of(revived_loaded.messages.begin(), revived_loaded.messages.end(),
                       [&](const BusMessage& m) { return m.id == "revived1"; }),
@@ -140,13 +162,7 @@ void test_bus_quarantine() {
     check(snap2.messages.count("revived1") == 1, "quarantine: revived record is home again");
     check(snap2.quarantine.count("msg/revived1") == 0, "quarantine: revived copy removed");
 
-    const auto noted = bus3.snapshot();
-    check(std::any_of(noted.session_notices.begin(), noted.session_notices.end(),
-                      [](const std::string& n) { return n.find("msg/corrupt1") != std::string::npos; }),
-          "quarantine: moving a corrupt record says so once, as a session notice");
-    check(std::none_of(noted.session_notices.begin(), noted.session_notices.end(),
-                       [](const std::string& n) { return n.find("newer1") != std::string::npos; }),
-          "quarantine: newer-build records move quietly");
+    check(bus3.snapshot().session_notices.empty(), "quarantine: nothing is written into the meta record");
 
     // A set-aside copy of an already-live id never duplicates or replaces it.
     BusMessage stale;
@@ -156,7 +172,7 @@ void test_bus_quarantine() {
     stale.to_ai = "aurora";
     stale.subject = "stale copy";
     plant_record(store, "quarantine", "msg/" + second.message_id, encode_message(stale));
-    BusEngine bus_dup(store, clock, scanner, sink);
+    BusEngine bus_dup(store, clock, scanner, sink, lax_opts);
     const auto dup = bus_dup.snapshot();
     check(std::count_if(dup.messages.begin(), dup.messages.end(),
                         [&](const BusMessage& m) { return m.id == second.message_id; }) == 1,
@@ -184,7 +200,7 @@ void test_bus_quarantine() {
     strict_opts.strict_quarantine = true;
     BusEngine strict_bus(store4, clock, scanner, sink, strict_opts);
     check(!strict_bus.add_ai("mallory").ok, "strict: corrupt own-version record refuses the load");
-    BusEngine lax(store4, clock, scanner, sink);
+    BusEngine lax(store4, clock, scanner, sink, lax_opts);
     check(lax.snapshot().quarantined.size() == 1,
           "strict: default load sets the corrupt record aside");
     MemoryStoreBackend store5;
@@ -208,6 +224,51 @@ void test_bus_quarantine() {
     BusEngine strict2(store5, clock, scanner, sink, strict_opts);
     check(strict2.snapshot().quarantined.size() == 1,
           "strict: newer-build record still sets aside, never refuses");
+    check(BusOptions{}.strict_quarantine, "strict: a BusEngine is strict unless told otherwise");
+
+    // A header whose version is a digit run longer than any build's is damage, never
+    // a newer build: it is not counted (no overflow) and strict loads refuse it.
+    plant_record(store5, "msg", "longhdr", "NXBUS\t" + std::string(40, '9') + "\nMSG\n");
+    BusEngine strict3(store5, clock, scanner, sink, strict_opts);
+    check(!strict3.add_ai("mallory").ok, "version cap: an over-long version refuses a strict load");
+    BusEngine lax3(store5, clock, scanner, sink, lax_opts);
+    {
+        const auto aside = lax3.snapshot().quarantined;
+        check(std::any_of(aside.begin(), aside.end(),
+                          [](const QuarantinedRecord& q) { return q.key == "longhdr" && !q.newer; }),
+              "version cap: an over-long version is set aside as damaged, not as a newer build's");
+    }
+
+    // settle_set_aside: the one commit that moves what a load set aside, reported once;
+    // nothing to move commits nothing; a read-only home keeps the record in its own kind.
+    KeyedSnapshot before_settle;
+    check(store5.load_keyed(before_settle).ok, "settle: snapshot before");
+    check(lax3.settle_set_aside().ok, "settle: moves the set-aside records");
+    KeyedSnapshot after_settle;
+    check(store5.load_keyed(after_settle).ok, "settle: snapshot after");
+    check(after_settle.meta_version != before_settle.meta_version && after_settle.messages.count("longhdr") == 0 &&
+              after_settle.quarantine.count("msg/longhdr") == 1 && after_settle.quarantine.count("msg/newer9") == 1,
+          "settle: one commit moved both records into bus.quarantine");
+    {
+        const auto moved = lax3.take_set_aside_moves();
+        check(moved.size() == 2, "settle: the move is reported for both records");
+        check(std::count_if(moved.begin(), moved.end(), [](const SetAsideMove& mv) { return mv.newer; }) == 1,
+              "settle: the newer build's record is reported as such");
+    }
+    check(lax3.settle_set_aside().ok, "settle: again with nothing to move");
+    KeyedSnapshot idle_settle;
+    check(store5.load_keyed(idle_settle).ok && idle_settle.meta_version == after_settle.meta_version,
+          "settle: nothing to move commits nothing");
+    check(lax3.take_set_aside_moves().empty(), "settle: nothing moved is nothing told");
+    check(lax3.set_read_only(true).ok, "settle: home made read-only");
+    plant_record(store5, "msg", "rodamage", "bad");
+    check(lax3.settle_set_aside().ok, "settle: read-only home");
+    KeyedSnapshot ro_after;
+    check(store5.load_keyed(ro_after).ok && ro_after.messages.count("rodamage") == 1 &&
+              ro_after.quarantine.count("msg/rodamage") == 0,
+          "settle: a read-only home keeps the record where it is");
+    check(lax3.snapshot().quarantined.size() == 3 && lax3.take_set_aside_moves().empty(),
+          "settle: it is still set aside at every load, and nothing was told of a move that did not happen");
 
     // The meta record itself still refuses: everything else hangs off it.
     MemoryStoreBackend store2;

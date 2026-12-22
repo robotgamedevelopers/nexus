@@ -204,18 +204,21 @@ BusEngine::BusEngine(StoreBackend& store, Clock& clock, SecretScanner& scanner, 
 namespace {
 
 // The record format version in a record's header ("NXBUS\t<N>\n"), or -1 when the
-// header is absent or unreadable (disk damage, not a newer build).
+// header is absent or unreadable (disk damage, not a newer build). A version is at
+// most kMaxVersionDigits digits: a longer run is damage, never a build's version,
+// and is never accumulated, so no header can overflow the count.
+constexpr std::size_t kMaxVersionDigits = 6;
 int record_version(std::string_view bytes) {
     if (bytes.rfind("NXBUS\t", 0) != 0) return -1;
     std::size_t i = 6;
     int v = 0;
-    bool digits = false;
+    std::size_t digits = 0;
     while (i < bytes.size() && bytes[i] >= '0' && bytes[i] <= '9') {
+        if (++digits > kMaxVersionDigits) return -1;
         v = v * 10 + (bytes[i] - '0');
-        digits = true;
         ++i;
     }
-    return digits ? v : -1;
+    return digits > 0 ? v : -1;
 }
 
 Status decode_keyed_snapshot(const KeyedSnapshot& snap, BusState& out, bool strict_quarantine) {
@@ -245,12 +248,11 @@ Status decode_keyed_snapshot(const KeyedSnapshot& snap, BusState& out, bool stri
     // A record that does not decode is set aside, never delivered and never
     // erased: it keeps its bytes under bus.quarantine until a build that can
     // decode it restores it. A record from a newer build (header version above
-    // this build's) is set aside quietly; a record at this build's own version
+    // this build's) is set aside even by a strict load; a record at this build's own version
     // that fails to decode is disk damage or a bug here, so strict loads
-    // refuse it instead. Such a record never entered the model's state (AppBus
-    // actions only ever write well-formed records), so setting it aside cannot
-    // lose anything the model's invariants speak about. The meta and legacy
-    // records still refuse: everything else hangs off them.
+    // refuse it instead. AppBus SetAside is this step with the commit that moves
+    // it (SetAsideKept, SetAsideNoticed); Revive is the revival below. The meta and
+    // legacy records still refuse: everything else hangs off them.
     const auto set_aside = [&](const char* kind, const std::string& key,
                                const std::string& bytes, const Status& failure) -> Status {
         const bool newer = record_version(bytes) > 2;
@@ -488,19 +490,14 @@ Status BusEngine::mutate(const std::function<Status(BusState&)>& fn, const Keyed
             BusState st;
             if (const Status ds = decode_keyed_snapshot(snap, st, opts_.strict_quarantine); !ds.ok) return ds;
             if (const Status fs = fn(st); !fs.ok) return fs;
-            // A record at this build's own version that failed to decode and is
-            // about to move is said out loud once, on that commit, as a session
-            // notice: it may be our own encoder or decoder bug, and the sender's
-            // queued receipt must not be the only place it shows. Newer-build
-            // records move quietly; they are a downgrade working as intended.
+            // The records this commit moves into bus.quarantine (set aside by this
+            // load, not there yet). Once the commit lands they are reported, once, to
+            // take_set_aside_moves: the engine tells the person (AppBus NoticeAside).
+            // Nothing is written into the meta record for them.
+            std::vector<SetAsideMove> moving;
             for (const auto& q : st.quarantined) {
-                if (q.newer) continue;
-                const std::string qkey = q.kind + "/" + q.key;
-                if (snap.quarantine.count(qkey)) continue;
-                st.session_notices.push_back(
-                    "bus: set aside an unreadable record " + qkey +
-                    "; it is kept under bus.quarantine, not delivered, until it is "
-                    "repaired or a build that can read it runs");
+                if (snap.quarantine.count(q.kind + "/" + q.key)) continue;
+                moving.push_back(SetAsideMove{q.kind, q.key, q.newer});
             }
             KeyedDelta delta = build_keyed_delta(migrating ? KeyedSnapshot{} : snap, st, migrating);
             if (migrating && fault_ == BusFault::MigrateDrop && !st.messages.empty()) {
@@ -508,7 +505,12 @@ Status BusEngine::mutate(const std::function<Status(BusState&)>& fn, const Keyed
             }
             const Status cs = commit ? commit(snap.meta_version, delta) :
                                        store_.commit_keyed(snap.meta_version, delta);
-            if (cs.ok) return Status::Ok();
+            if (cs.ok) {
+                if (fault_ != BusFault::SkipAsideNotice) {
+                    for (auto& mv : moving) aside_moves_.push_back(std::move(mv));
+                }
+                return Status::Ok();
+            }
             if (cs.code != "cas_conflict") return cs;
         }
         return Status::Refused("cas_exhausted", "store commit conflicted across retries", "retry operation");
@@ -531,6 +533,37 @@ Status BusEngine::mutate(const std::function<Status(BusState&)>& fn, const Keyed
         if (cs.code != "cas_conflict") return cs;
     }
     return Status::Refused("cas_exhausted", "store commit conflicted across retries", "retry operation");
+}
+
+Status BusEngine::settle_set_aside() {
+    std::lock_guard<std::mutex> lock(mu_);
+    if (!store_.supports_keyed()) return Status::Ok();
+    KeyedSnapshot snap;
+    if (const Status ls = store_.load_keyed(snap); !ls.ok) return ls;
+    if (!snap.has_meta) return Status::Ok();
+    BusState st;
+    if (const Status ds = decode_keyed_snapshot(snap, st, opts_.strict_quarantine); !ds.ok) return ds;
+    if (st.read_only) return Status::Ok();
+    std::set<std::string> aside;
+    bool owed = false;
+    for (const auto& q : st.quarantined) {
+        const std::string qkey = q.kind + "/" + q.key;
+        aside.insert(qkey);
+        if (!snap.quarantine.count(qkey)) owed = true;  // set aside by this load: to move
+    }
+    for (const auto& kv : snap.quarantine) {
+        // A copy this load revived (it is no longer aside): its quarantine copy goes.
+        if (kv.first.find('/') != std::string::npos && !aside.count(kv.first)) owed = true;
+    }
+    if (!owed) return Status::Ok();
+    return mutate([](BusState&) { return Status::Ok(); });
+}
+
+std::vector<SetAsideMove> BusEngine::take_set_aside_moves() {
+    std::lock_guard<std::mutex> lock(mu_);
+    std::vector<SetAsideMove> out;
+    out.swap(aside_moves_);
+    return out;
 }
 
 Status BusEngine::mutate_writable(const std::function<Status(BusState&)>& fn, const KeyedCommit& commit) {

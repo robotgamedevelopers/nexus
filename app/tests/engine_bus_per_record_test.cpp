@@ -3,7 +3,9 @@
 //     with O(1) writes per op (seeding 200 messages then 1 send writes ONLY 1 bus.msg + bus.meta).
 //  2. One-time atomic legacy single-blob ("bus_state"/"primary") migration deleting legacy blob with zero message loss.
 #include "app/engine/engine.h"
+#include "app/engine/bus_set_aside_notice.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <string>
@@ -426,11 +428,110 @@ void test_quarantine_survives_engine_reopen() {
     }
 }
 
+// Row 3.5: records a commit moves into bus.quarantine are told to the person once, in the conversation they
+// read (a notice in the driver session's transcript), with the words from scripts/views/bus_notices.star.
+void test_set_aside_notice_reaches_the_conversation() {
+    namespace drivers = nexus::app::drivers;
+    const ScopedUniqueTempDir dir_guard("nexus_bus_set_aside_notice");
+    engine::EngineConfig cfg;
+    cfg.state_dir = dir_guard.path.string();
+    cfg.repo_root = NEXUS_REPO_ROOT;
+    engine::UnifiedServerEngine eng(cfg);
+    CHECK(eng.open(false).ok());
+    CHECK(eng.starlark_last_error().empty());
+
+    drivers::SessionConfig told;
+    told.session_id = "41";
+    told.ai_name = "emma";
+    CHECK(eng.drivers().create_or_update_session(told).is_ok());
+    // A session the bus has archived (a closed tab) is not told.
+    std::uint64_t closed_sid = 0;
+    CHECK(eng.bus().add_ai("zoe").ok && eng.bus().open_session("zoe", closed_sid).ok);
+    CHECK(eng.bus().archive_session(closed_sid).ok);
+    drivers::SessionConfig closed;
+    closed.session_id = std::to_string(closed_sid);
+    closed.ai_name = "zoe";
+    CHECK(eng.drivers().create_or_update_session(closed).is_ok());
+
+    const auto notices = [&](const std::string& sid) {
+        const auto* snap = eng.drivers().session(sid);
+        std::vector<std::string> out;
+        if (snap == nullptr) return out;
+        for (const auto& item : snap->transcript) {
+            if (item.kind == drivers::SessionSnapshot::TranscriptItem::Kind::Notice) out.push_back(item.text);
+        }
+        return out;
+    };
+    CHECK(eng.announce_bus_set_aside() == 0);
+    CHECK(notices("41").empty());
+
+    // One damaged message and one written by a newer build, moved by one commit.
+    bus::BusMessage m;
+    m.seq = 90;
+    m.id = "newer1";
+    m.from_ai = "emma";
+    m.to_ai = "zoe";
+    m.subject = "from a newer build";
+    std::string newer = bus::encode_message(m);
+    CHECK(newer.rfind("NXBUS\t2\n", 0) == 0);
+    newer.replace(6, 1, "3");
+    CHECK(eng.store().transact([&](store::Transaction& tx) {
+        if (const auto s = tx.put("bus.msg", "bad1", to_bytes("bad")); !s.is_ok()) return s;
+        return tx.put("bus.msg", "newer1", to_bytes(newer));
+    }).is_ok());
+    CHECK(eng.bus().settle_set_aside().ok);
+    CHECK(eng.announce_bus_set_aside() == 1);
+    const auto said = notices("41");
+    CHECK(said.size() == 1);
+    if (!said.empty()) {
+        CHECK(said[0].find("1 message written by a newer build of nexus") != std::string::npos);
+        CHECK(said[0].find("1 message that could not be read") != std::string::npos);
+        CHECK(said[0].find("bad1") == std::string::npos && said[0].find("newer1") == std::string::npos);
+    }
+    CHECK(notices(std::to_string(closed_sid)).empty());
+
+    // Told once: later commits and ticks say nothing more, and nothing grows in the meta record.
+    CHECK(eng.bus().add_ai("mallory").ok);
+    CHECK(eng.announce_bus_set_aside() == 0);
+    (void)eng.tick_bus();
+    CHECK(notices("41").size() == 1);
+    CHECK(eng.bus().snapshot().session_notices.empty());
+    eng.close();
+}
+
+// Who is told: an admin AI's sessions when it has any, else every session; never an archived one.
+void test_set_aside_notice_recipients() {
+    namespace drivers = nexus::app::drivers;
+    const ScopedUniqueTempDir dir_guard("nexus_bus_set_aside_recipients");
+    engine::EngineConfig cfg;
+    cfg.state_dir = dir_guard.path.string();
+    engine::UnifiedServerEngine eng(cfg);
+    CHECK(eng.open(false).ok());
+    for (const auto& [sid, ai] : std::vector<std::pair<std::string, std::string>>{{"51", "emma"}, {"52", "zoe"}}) {
+        drivers::SessionConfig c;
+        c.session_id = sid;
+        c.ai_name = ai;
+        CHECK(eng.drivers().create_or_update_session(c).is_ok());
+    }
+    const auto st = eng.bus().snapshot();
+    const auto admin_zoe = engine::set_aside_notice_sessions(eng.drivers(), st,
+                                                             [](const std::string& ai) { return ai == "zoe"; });
+    CHECK(admin_zoe == std::vector<std::string>{"52"});
+    const auto nobody = engine::set_aside_notice_sessions(eng.drivers(), st, [](const std::string&) { return false; });
+    CHECK(nobody.size() == 2);
+    CHECK(engine::set_aside_notice_args({{"msg", "a", true}, {"wake", "b", false}, {"msg", "c", false},
+                                         {"other", "d", false}}) ==
+          "[{\"corrupt\":{\"msg\":1,\"wake\":1},\"newer\":{\"msg\":1}}]");
+    eng.close();
+}
+
 int main() {
     test_o1_per_record_writes_in_a2_store();
     test_legacy_single_blob_atomic_migration();
     test_unified_engine_open_migrates_writable_and_readonly_legacy_stores();
     test_quarantine_survives_engine_reopen();
+    test_set_aside_notice_reaches_the_conversation();
+    test_set_aside_notice_recipients();
     std::printf("app_engine_bus_per_record_test: %d checks, %d failed\n", g_checks, g_fails);
     return g_fails == 0 ? 0 : 1;
 }

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -84,6 +85,7 @@ int main(int argc, char** argv) {
         if (!reset_fault && args.faulty == "deliverwhileoff") eng->set_fault_for_test(BusFault::DeliverWhileOff);
         if (!reset_fault && args.faulty == "stackscheduled") eng->set_fault_for_test(BusFault::StackScheduled);
         if (!reset_fault && args.faulty == "migratedrop") eng->set_fault_for_test(BusFault::MigrateDrop);
+        if (!reset_fault && args.faulty == "skipnotice") eng->set_fault_for_test(BusFault::SkipAsideNotice);
         return eng;
     };
 
@@ -105,6 +107,15 @@ int main(int argc, char** argv) {
     std::vector<std::string> note_names = {"n1", "n2", "n3", "n4", "n5", "n6", "n7", "n8"};
     std::map<std::string, std::string> real_note_id;
 
+    // Set aside (AppBus SetAside, NoticeAside, Revive): the message whose record is set aside now, its own bytes
+    // (what a build that can read it restores), and the ids whose move the engine's notice step was told of.
+    std::string aside_id;
+    std::string aside_bytes;
+    int aside_index = 0;
+    int asides_done = 0;
+    int revives_done = 0;
+    std::set<std::string> told_ids;
+
     std::vector<std::string> records;
     auto snapshot_rec = [&](std::string op, bool obs, int sess = 0, std::vector<int> msgs = {},
                             std::string ai = "a", std::string duty_val = "on",
@@ -118,8 +129,18 @@ int main(int argc, char** argv) {
             for (const auto& m : st.messages) {
                 if (m.id == mid) return stage_str(m.stage);
             }
+            for (const auto& q : st.quarantined) {
+                if (q.kind == "msg" && q.key == mid) return "set_aside";
+            }
             return "lost";
         };
+        // Set-aside messages are still sent messages (AppBus msgCount counts them), kept under bus.quarantine.
+        std::size_t aside = 0, told = 0;
+        for (const auto& q : st.quarantined) {
+            if (q.kind != "msg") continue;
+            ++aside;
+            if (told_ids.count(q.key) != 0) ++told;
+        }
         const Duty da = st.presences.count("a") ? st.presences.at("a").duty : Duty::On;
         const Duty db = st.presences.count("b") ? st.presences.at("b").duty : Duty::On;
         std::size_t sa = 0, sb = 0;
@@ -140,20 +161,20 @@ int main(int argc, char** argv) {
             }
         }
         const std::string rep_stage = msgs.empty() ? "unused" : find_msg_stage(msgs.front());
-        char buf[768];
+        char buf[2048];
         std::snprintf(buf, sizeof(buf),
                       "[op |-> \"%s\", observed |-> %s, sess |-> %d, msgs |-> %s, ai |-> \"%s\", "
                       "duty |-> \"%s\", key |-> \"%s\", note |-> \"%s\", "
                       "msg_count |-> %zu, msg_stage |-> \"%s\", duty_a |-> \"%s\", duty_b |-> \"%s\", "
                       "turn_1 |-> %s, turn_2 |-> %s, sched_a |-> %zu, sched_b |-> %zu, takers |-> %zu, "
-                      "tab |-> %d, arch_3 |-> %s, arch_4 |-> %s, legacy_blob |-> %s]",
+                      "tab |-> %d, arch_3 |-> %s, arch_4 |-> %s, legacy_blob |-> %s, aside |-> %zu, told |-> %zu]",
                       op.c_str(), walk::boolean(obs).c_str(), sess, set_literal(msgs).c_str(), ai.c_str(),
                       duty_val.c_str(), key_val.c_str(), note_val.c_str(),
-                      st.messages.size(), rep_stage.c_str(),
+                      st.messages.size() + aside, rep_stage.c_str(),
                       duty_str(da), duty_str(db),
                       walk::boolean(turn_open[1]).c_str(), walk::boolean(turn_open[2]).c_str(),
                       sa, sb, takers, tab, walk::boolean(arch3).c_str(), walk::boolean(arch4).c_str(),
-                      walk::boolean(store.has_legacy_blob()).c_str());
+                      walk::boolean(store.has_legacy_blob()).c_str(), aside, told);
         records.emplace_back(buf);
     };
 
@@ -244,6 +265,68 @@ int main(int argc, char** argv) {
             const std::uint64_t tab = step == args.steps / 2 ? t4 : t3;
             if (!engine->archive_session(tab).ok) return 1;
             snapshot_rec("close_tab", true, 0, {}, "a", "on", "k1", "none", {}, static_cast<int>(tab));
+            continue;
+        }
+
+        // Set aside, off the random stream as the closes are: at steps/8 and 5*steps/8 (or the first step after
+        // with a message to pick, once the store is per record) one message's record is rewritten as a newer
+        // build's (its bytes with the header's version raised), settle_set_aside makes the commit that moves it
+        // into bus.quarantine, and the engine's notice step takes the move (announce_bus_set_aside). At
+        // 3*steps/8 and 7*steps/8 a build that can read it puts its own bytes back as the quarantine copy and
+        // settle_set_aside revives it, in the stage its record holds. Held and pending messages are not picked:
+        // their stage moves on by other paths (a release, a confirmed turn) the model does not take for one set aside.
+        if (aside_id.empty() && asides_done < 2 && !store.has_legacy_blob() &&
+            step >= (asides_done == 0 ? args.steps / 8 : (5 * args.steps) / 8)) {
+            const BusMessage* pick = nullptr;
+            for (const MessageStage want : {MessageStage::Queued, MessageStage::WakeFailed, MessageStage::Unknown,
+                                            MessageStage::Delivered}) {
+                for (const auto& m : st.messages) {
+                    if (m.stage == want) {
+                        pick = &m;
+                        break;
+                    }
+                }
+                if (pick != nullptr) break;
+            }
+            if (pick != nullptr) {
+                KeyedSnapshot snap;
+                if (!store.load_keyed(snap).ok) return 1;
+                const auto it = snap.messages.find(pick->id);
+                if (it == snap.messages.end() || it->second.rfind("NXBUS\t2\n", 0) != 0) return 1;
+                aside_bytes = it->second;
+                std::string newer = aside_bytes;
+                newer.replace(6, 1, "3");
+                KeyedDelta plant;
+                plant.meta_bytes = snap.meta_bytes;
+                plant.msg_puts[pick->id] = newer;
+                if (!store.commit_keyed(snap.meta_version, plant).ok) return 1;
+                aside_id = pick->id;
+                aside_index = static_cast<int>(pick->seq);
+                if (!engine->settle_set_aside().ok) return 1;
+                snapshot_rec("set_aside", true, 0, {aside_index});
+                const std::vector<SetAsideMove> moved = engine->take_set_aside_moves();
+                for (const auto& mv : moved) {
+                    if (mv.kind == "msg") told_ids.insert(mv.key);
+                }
+                // skipnotice's fault is a move no one is told of.
+                if (args.faulty == "skipnotice" && moved.empty()) fault_reached = true;
+                snapshot_rec("notice_aside", true);
+                ++asides_done;
+                continue;
+            }
+        }
+        if (!aside_id.empty() && step >= (revives_done == 0 ? (3 * args.steps) / 8 : (7 * args.steps) / 8)) {
+            KeyedSnapshot snap;
+            if (!store.load_keyed(snap).ok || snap.quarantine.count("msg/" + aside_id) == 0) return 1;
+            KeyedDelta readable;
+            readable.meta_bytes = snap.meta_bytes;
+            readable.quarantine_puts["msg/" + aside_id] = aside_bytes;
+            if (!store.commit_keyed(snap.meta_version, readable).ok) return 1;
+            if (!engine->settle_set_aside().ok) return 1;
+            told_ids.erase(aside_id);
+            snapshot_rec("revive", true, 0, {aside_index});
+            aside_id.clear();
+            ++revives_done;
             continue;
         }
 
@@ -461,6 +544,12 @@ int main(int argc, char** argv) {
     // A faulty walk that never reached its fault proves nothing, whatever TLC then says of its trace. The walk
     // never dispatches to an AI off duty, or available with its turn open, so --faulty-deliverwhileoff and
     // --faulty-midturnavailable (no check runs them) always end here.
+    // A walk that never set a record aside and revived it has not bound those steps to the model.
+    if (args.faulty.empty() && (asides_done == 0 || revives_done == 0)) {
+        std::fprintf(stderr, "app_bus_walk: seed %u: %d set-asides and %d revivals in %zu records; each needs one\n",
+                     static_cast<unsigned>(args.seed), asides_done, revives_done, records.size());
+        return 1;
+    }
     if (!args.faulty.empty() && !fault_reached) {
         std::fprintf(stderr, "app_bus_walk: --faulty-%s: the fault was never reached in %zu records\n",
                      args.faulty.c_str(), records.size());

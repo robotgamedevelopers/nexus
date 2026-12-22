@@ -1,6 +1,7 @@
 #include "app/engine/engine.h"
 #include "app/broker/bus_timer_port.h"
 #include "app/broker/bus_duty_host.h"
+#include "app/engine/bus_set_aside_notice.h"
 #include "app/engine/composer_caret_channel.h"
 #include "app/engine/composer_checkpoint.h"
 #include "app/engine/roster_selection.h"
@@ -1952,6 +1953,8 @@ Status UnifiedServerEngine::open_components(
     bus_wake_sink_ = std::make_unique<EngineBusWakeSink>(*drivers_, *bus_clock_);
     bus::BusOptions bus_opts;
     bus_opts.auto_dispatch = true;
+    // One damaged record must not stop nexus opening: it is set aside (and the person told), not refused.
+    bus_opts.strict_quarantine = false;
     bus_ = std::make_unique<bus::BusEngine>(*bus_backend_, *bus_clock_, *bus_scanner_, *bus_wake_sink_, bus_opts);
     bus_->set_redactor([r = shared_redactor_.get()](std::string_view text) { return r->scrub(text); });
     {
@@ -1969,6 +1972,10 @@ Status UnifiedServerEngine::open_components(
                                           safe_err);
             }
         }
+    }
+    // The commit that moves them: the person is told once Starlark is up (announce_bus_set_aside).
+    if (const auto ss = bus_->settle_set_aside(); !ss.ok) {
+        std::fprintf(stderr, "nexus engine: set-aside bus records not moved yet: %s\n", ss.message.c_str());
     }
     if (const auto ms = bus_->migrate_legacy(); !ms.ok) {
         return Status{Code::os, 0, "A9 BusEngine::migrate_legacy failed: " + ms.message};
@@ -2062,6 +2069,8 @@ Status UnifiedServerEngine::open_components(
             starlark_tests_ = rep.test_count;
         }
     }
+
+    (void)announce_bus_set_aside();
 
     // A7: PQ MCP Broker wired to the engine's shared vault::Redactor (retires DefaultSecretRedactor duplicate rules)
     broker_redactor_ = std::make_unique<VaultBrokerRedactorAdapter>(*shared_redactor_);
@@ -2379,6 +2388,35 @@ std::size_t UnifiedServerEngine::deliver_pending_ended_work_notices() {
         }
     }
     return delivered;
+}
+
+std::size_t UnifiedServerEngine::announce_bus_set_aside() {
+    if (!bus_) return 0;
+    for (auto& mv : bus_->take_set_aside_moves()) pending_set_aside_.push_back(std::move(mv));
+    if (pending_set_aside_.empty() || !starlark_ || !drivers_) return 0;
+    const auto targets = set_aside_notice_sessions(
+        *drivers_, bus_->snapshot(), [this](const std::string& ai) { return seat_is_admin(ai); });
+    if (targets.empty()) return 0;  // no conversation yet: told when one opens
+    const auto words = starlark_->call("scripts/views/bus_notices.star", "set_aside_notice",
+                                       set_aside_notice_args(pending_set_aside_));
+    std::string text;
+    starlark::detail::JsonValue value;
+    std::string why;
+    if (words.ok && starlark::detail::parse_json(words.result_json, value, why)) {
+        if (const auto* t = value.as_string()) text = *t;
+    }
+    if (text.empty()) {
+        if (!set_aside_words_missing_) std::fprintf(stderr, "nexus engine: missing set-aside notice words\n");
+        set_aside_words_missing_ = true;
+        return 0;
+    }
+    set_aside_words_missing_ = false;
+    std::size_t told = 0;
+    for (const auto& sid : targets) {
+        if (drivers_->append_mid_turn_notice(sid, text).is_ok()) ++told;
+    }
+    if (told > 0) pending_set_aside_.clear();
+    return told;
 }
 
 void UnifiedServerEngine::close() {
@@ -3165,6 +3203,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
             },
             [] { return std::chrono::steady_clock::now(); });
     }
+    (void)announce_bus_set_aside();
     std::size_t progressed = bus_->tick();
     progressed += bus_->dispatch_all();
     return progressed;

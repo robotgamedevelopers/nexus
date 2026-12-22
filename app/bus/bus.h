@@ -23,10 +23,12 @@ struct BusOptions {
     bool auto_commit_sink = false;
     // Retained for source compatibility. Elapsed time cannot establish non-acceptance.
     std::uint64_t pending_lease_ms = 600000;
-    // Tests run strict: a record at this build's own format version that fails to
+    // Strict by default: a record at this build's own format version that fails to
     // decode refuses the load instead of being set aside, so an encoder/decoder bug
-    // here fails loudly instead of quietly dropping mail from delivery.
-    bool strict_quarantine = false;
+    // fails loudly instead of quietly dropping mail from delivery. The engine turns
+    // it off explicitly (a damaged record must not stop nexus opening). A newer
+    // build's record is set aside either way.
+    bool strict_quarantine = true;
 };
 
 struct [[nodiscard]] DispatchReport {
@@ -150,6 +152,14 @@ public:
     // Test-only fault injection (for TLA+ trace walk rejection witnesses).
     void set_fault_for_test(BusFault fault);
 
+    // Set-aside records (AppBus.tla SetAside, Revive, NoticeAside). settle_set_aside makes the one commit that
+    // moves every record this load sets aside into bus.quarantine and drops the quarantine copy of every record
+    // it revives; with nothing to move, or a read-only home, it commits nothing. Any other commit moves them too.
+    Status settle_set_aside();
+    // The records moved into bus.quarantine by commits since the last call, in commit order, then forgotten:
+    // what the person is told, once (the engine takes them on its bus tick).
+    std::vector<SetAsideMove> take_set_aside_moves();
+
 private:
     using KeyedCommit = std::function<Status(std::uint64_t, const KeyedDelta&)>;
     Status mutate(const std::function<Status(BusState&)>& fn, const KeyedCommit& commit = {});
@@ -169,6 +179,7 @@ private:
     BusOptions opts_;
 
     mutable std::mutex mu_;
+    std::vector<SetAsideMove> aside_moves_;  // moved by a commit, not yet taken (take_set_aside_moves)
     std::map<std::string, RuntimeAvailability> avail_;
     std::map<std::uint64_t, DriverSessionState> drivers_;
     // #1919: per-session pip (colour, since it last changed, why), observed in who().

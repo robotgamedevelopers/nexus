@@ -333,6 +333,13 @@ struct QuarantinedRecord {
     bool newer = false;  // header version above this build's: a newer build wrote it
 };
 
+// One record a commit moved into bus.quarantine: what the person is told of it (never its bytes).
+struct SetAsideMove {
+    std::string kind;  // "msg" | "wake" | "board"
+    std::string key;
+    bool newer = false;
+};
+
 struct BusState {
     std::string server_guid;
     std::string epoch = "0000000000000001";
@@ -394,7 +401,10 @@ enum class BusFault : std::uint8_t {
     MigrateDrop = 7,
     // The person's stop is not recorded: its negative control (bus_test stop_and_stay_stopped, AppStopHold.tla).
     StopNotRecorded = 8,
-    TimerBurst = 9 // a timer fires again while its last occurrence still waits (RepeatWakes.tla Bug "burst")
+    TimerBurst = 9, // a timer fires again while its last occurrence still waits (RepeatWakes.tla Bug "burst")
+    // A commit moves set-aside records into bus.quarantine and reports none of them, so no one is told
+    // (AppBus.tla Mode "skipnotice"; the trace walk's --faulty-skipnotice).
+    SkipAsideNotice = 10
 };
 
 // Codec & pure string/time helpers (codec.cpp).

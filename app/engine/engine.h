@@ -237,6 +237,10 @@ public:
     jobs::ReservePool& reserve_pool() noexcept { return *reserve_pool_; }
     jobs::AuditLog& jobs_audit() noexcept { return *jobs_audit_; }
     std::size_t deliver_pending_ended_work_notices();
+    // Row 3.5: tells the person, once, of bus records a commit moved into bus.quarantine (AppBus NoticeAside):
+    // one notice in each admin AI session's transcript, words from scripts/views/bus_notices.star. Runs at open
+    // and on every bus tick; what it cannot tell yet (no session, no words) waits. Returns the sessions told.
+    std::size_t announce_bus_set_aside();
     drivers::DriverSessionManager& drivers() noexcept { return *drivers_; }
     drivers::ProcessHost& driver_proc_host() noexcept { return *driver_proc_host_; }
 
@@ -390,6 +394,8 @@ private:
     std::unique_ptr<bus::BuiltinSecretScanner> bus_scanner_;
     std::unique_ptr<bus::WakeSink> bus_wake_sink_;
     std::unique_ptr<bus::BusEngine> bus_;
+    std::vector<bus::SetAsideMove> pending_set_aside_;  // moved, not yet told (announce_bus_set_aside)
+    bool set_aside_words_missing_ = false;
 
     std::unique_ptr<sync::SessionCursorEngine> cursor_;
     std::unique_ptr<sync::ServerSync> server_sync_;
