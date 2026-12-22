@@ -112,7 +112,7 @@ void check_bus_send(engine::UnifiedServerEngine& eng) {
 
 void check_reserve_claim(engine::UnifiedServerEngine& eng) {
     std::string out;
-    // One entry per seat however many claims: the ledger (32 entries per AI) never fills with stale claims.
+    // One entry per seat however many claims: the ledger never fills with stale claims.
     for (int i = 0; i < 40; ++i) {
         const std::string args = R"({"seat":"emma","card_id":"c)" + std::to_string(i) + R"("})";
         const bool ok = call(eng, "emma", false, "jobs_reserve_claim", args, out);
@@ -133,22 +133,21 @@ void check_reserve_claim(engine::UnifiedServerEngine& eng) {
 
     // A ledger that refuses the declaration is the claim's answer: no claim is recorded, and the AI's own
     // declarations (one spelled like a claim, but not one) are never taken by a sprint release.
+    // The ledger refuses an entry whose words are over its 200 bytes; a card id that long makes one.
     nexus::app::jobs::OwnedEntry mine;
     CHECK_OK(eng.owned_ledger().declare("emma", "sprint card by hand", "", "by hand", mine));
-    for (int i = 1; i < 32; ++i) {
-        nexus::app::jobs::OwnedEntry e;
-        CHECK_OK(eng.owned_ledger().declare("emma", "build " + std::to_string(i), "", "kill it", e));
-    }
-    const bool claimed = call(eng, "emma", false, "jobs_reserve_claim", R"({"seat":"emma","card_id":"c-full"})", out);
-    if (claimed) std::fprintf(stderr, "claim reported with a full ledger: %s\n", out.c_str());
+    const std::string long_card(200, 'x');
+    const bool claimed = call(eng, "emma", false, "jobs_reserve_claim",
+                              R"({"seat":"emma","card_id":")" + long_card + R"("})", out);
+    if (claimed) std::fprintf(stderr, "claim reported when the ledger refused it: %s\n", out.c_str());
     CHECK(!claimed);
     CHECK(out.rfind("reservation claim failed: ", 0) == 0);
-    CHECK(out.find("maximum 32") != std::string::npos);
+    CHECK(out.find("invalid what") != std::string::npos);
     CHECK(call(eng, "emma", false, "jobs_active_reserves", "{}", out));
-    CHECK(out.find("c-full") == std::string::npos);
-    CHECK(eng.owned_ledger().list("emma").size() == 32u);
+    CHECK(out.find(long_card) == std::string::npos);
+    CHECK(eng.owned_ledger().list("emma").size() == 1u);
     CHECK(call(eng, "emma", false, "jobs_reserve_release", R"({"seat":"emma"})", out));
-    CHECK(eng.owned_ledger().list("emma").size() == 32u);
+    CHECK(eng.owned_ledger().list("emma").size() == 1u);
 }
 
 void check_dry_run_commit(engine::UnifiedServerEngine& eng) {
