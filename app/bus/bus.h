@@ -152,6 +152,8 @@ private:
     Status mutate_writable(const std::function<Status(BusState&)>& fn, const KeyedCommit& commit = {});
     BusState load_unlocked() const;
     Status load_checked_unlocked(BusState& out) const;
+    // The bus as far as one message needs it: the meta and that message alone where the store reads one record.
+    Status load_for_message_unlocked(const std::string& message_id, BusState& out) const;
     void refresh_held_locked(BusState& st, std::uint64_t now_ms) const;
     void release_held_if_ready_locked(BusState& st, std::uint64_t now_ms) const;
     Status reconcile_state_locked(BusState& st, std::uint64_t session_id, bool driver_exited, std::uint64_t now_ms);

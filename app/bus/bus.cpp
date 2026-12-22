@@ -315,6 +315,17 @@ Status BusEngine::load_checked_unlocked(BusState& out) const {
     return decode_state(raw.encoded_bytes, out);
 }
 
+Status BusEngine::load_for_message_unlocked(const std::string& message_id, BusState& out) const {
+    if (store_.supports_keyed()) {
+        KeyedSnapshot snap;
+        const Status ps = store_.load_keyed_message(message_id, snap);
+        // A store without point reads, or a bus not yet moved to per-record keys, is read whole.
+        if (ps.ok && (snap.has_meta || !snap.has_legacy)) return decode_keyed_snapshot(snap, out);
+        if (!ps.ok && ps.code != "unsupported") return ps;
+    }
+    return load_checked_unlocked(out);
+}
+
 BusState BusEngine::load_unlocked() const {
     BusState st;
     if (!load_checked_unlocked(st).ok) return BusState{};
@@ -1014,7 +1025,9 @@ SendReceipt BusEngine::receive_bridge(const BridgeReceiveRequest& req) {
 std::string BusEngine::delivery_status(std::string_view caller_ai, std::string_view message_id) const {
     std::lock_guard<std::mutex> lock(mu_);
     BusState st;
-    if (const Status ls = load_checked_unlocked(st); !ls.ok) return "ERROR [" + ls.code + "]: " + ls.message;
+    if (const Status ls = load_for_message_unlocked(std::string(message_id), st); !ls.ok) {
+        return "ERROR [" + ls.code + "]: " + ls.message;
+    }
     const std::string low = ascii_lower(caller_ai);
     for (const auto& m : st.messages) {
         if (m.id != message_id) continue;
