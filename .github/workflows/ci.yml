@@ -152,6 +152,10 @@ jobs:
       # (NOVA_JOB_CORES, no argument) unchanged, as planted (tests/ci/job-cores).
       - name: The job-cores shares, as planted
         run: bash .github/job-cores-selftest.sh
+      # The nightly's v2-carries-main check (every v1 release tag on main is merged into v2) on made-up repositories:
+      # a release merged, one not merged, no tags, tags that are not releases, a shallow clone, no main.
+      - name: The v1 releases merged into v2, as planted
+        run: bash .github/v1-releases-merged.sh --selftest
 
   # macOS Debug with the link (no LTO: Prax turns ThinLTO on for Release only; asserts on), built in the runner's own
   # build directory on the fleet Mac (Xcode, with its Metal toolchain for Prax's shaders), then the tier_pr tests. The

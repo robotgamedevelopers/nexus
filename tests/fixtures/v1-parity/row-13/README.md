@@ -5,8 +5,8 @@ real restart, on every harness"). Behaviour: the restart notice is given only af
 v2 home: `app/drivers/sessions.cpp` (the RETURNED/restart text `turn_prompt` puts before a prompt). Done check: two
 turns without a restart carry no notice; a turn after a forced restart carries exactly one.
 
-All data is synthetic (invented prompts, session ids and AI names). Every source line below is on main `01058c7a`
-(`git show 01058c7a:<path>`).
+All data is synthetic (invented prompts, session ids and AI names). The answers are release v1.0.80's (`6f6b54693`). Every
+source line below is on main `01058c7a` (`git show 01058c7a:<path>`), where the cited code is the same.
 
 ## cases.json
 
