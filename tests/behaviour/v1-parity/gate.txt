@@ -1,11 +1,13 @@
 # One test name per line. The inverse step requires this set to equal
 # ctest -N -L '^v1-parity$' -LE '^(v1-parity-expected-fail|v1-parity-not-run)$'.
+# Every gate test is a card (common/v1_check.h) and must print one V1-CARD line and one PARITY line, both with
+# failed=0 (inverse_step.py --gate), unless a second, tab-separated field says why it is not a card.
 behaviour_v1_parity_usage
 v1_parity_answer_keys
 v1_parity_board
 v1_parity_duty_test
 v1_parity_health_test
-v1_parity_inverse_selftest
+v1_parity_inverse_selftest	not a card: the inverse step's self-test (inverse_step_selftest.py)
 v1_parity_registry
 v1_parity_row51_v1
 v1_parity_row65_v1
@@ -13,4 +15,4 @@ v1_parity_row_47
 v1_parity_row_53
 v1_parity_timers
 v1_parity_ui
-v1parity_row41_fixture_self_check
+v1parity_row41_fixture_self_check	not a card: checks only row-41's fixture

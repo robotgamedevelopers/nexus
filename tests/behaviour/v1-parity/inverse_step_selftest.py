@@ -7,6 +7,11 @@ a sanitizer's exit after the PARITY line, a broken rig, a crash, a timeout, one 
 expected_fail list are each red, named by their cause. Then one whole run of inverse_step.main() over a planted
 Test.xml and JUnit file checks the files are read as the job writes them.
 
+The gate (inverse_step.py --gate) is planted too: a card that passes with its lines is green; one that returns 0 before
+finish() (no V1-CARD, no PARITY line), a failing or broken one, a sanitizer report, a V1-CARD line with failures, a
+PARITY line for another suite and a test gate.txt calls "not a card" that prints a V1-CARD line are each red; and one
+whole inverse_step.main() --gate over planted files is green for the passing card and red for the do-nothing one.
+
     python3 -I inverse_step_selftest.py --planted <build>/.../v1_parity_planted_card
 
 Exit 0 every planted case got its verdict; 1 one did not (each named); 2 could not run (no planted card).
@@ -80,7 +85,7 @@ def main():
 
     with tempfile.TemporaryDirectory() as tmp:
         outs = {}
-        for mode in ('exact', 'setup', 'unlisted', 'unmatched', 'passes', 'all-pass', 'leak', 'ubsan', 'abort'):
+        for mode in ('exact', 'setup', 'unlisted', 'unmatched', 'passes', 'all-pass', 'leak', 'ubsan', 'abort', 'early-zero'):
             pdir = os.path.join(tmp, mode)
             os.makedirs(pdir)
             outs[mode] = (*run_planted(a.planted, mode, pdir), pdir)
@@ -141,6 +146,89 @@ def main():
         # Output cut before its PARITY line, while the sidecar has it.
         head = out.split('PARITY ')[0]
         expect('output cut before PARITY', record(1, head), 3, False, ['output was cut'], pdir)
+
+        # The gate: every gate card must pass and show it ran its checks.
+        def expect_gate(label, rec, want_ok, want_words=(), not_a_card=None, parity_dir=''):
+            nonlocal ran
+            ran += 1
+            problems, ok = inv.judge_gate(SUITE, rec, not_a_card, parity_dir)
+            text = '\n'.join(problems)
+            if want_ok:
+                if problems or not ok:
+                    failures.append(f'gate {label}: want green, got: {text or "no verdict"}')
+                return
+            if not problems:
+                failures.append(f'gate {label}: want red, got green ({ok})')
+                return
+            missing = [w for w in want_words if w not in text]
+            if missing:
+                failures.append(f'gate {label}: red, but the cause does not say {missing}: {text}')
+
+        rcp, outp, pdirp = outs['all-pass']
+        if rcp != 0 or 'PARITY v1_parity_planted passed=4 failed=0' not in outp:
+            failures.append(f'planted all-pass: want exit 0 and passed=4 failed=0, got exit {rcp}:\n{outp}')
+        expect_gate('card that passes', record(rcp, outp), True, parity_dir=pdirp)
+        rcz, outz, pdirz = outs['early-zero']
+        if rcz != 0 or 'PARITY' in outz or 'V1-CARD' in outz:
+            failures.append(f'planted early-zero: want exit 0 and no lines, got exit {rcz}:\n{outz}')
+        expect_gate('return 0 before finish()', record(rcz, outz), False, ['0 V1-CARD lines', 'no PARITY line'],
+                    parity_dir=pdirz)
+        expect_gate('return 0, no output at all', record(0, ''), False, ['V1-CARD', 'PARITY'])
+        rc, out, pdir = outs['exact']
+        expect_gate('card that fails (exit 1)', record(rc, out), False, ['exit 1', 'must pass'], parity_dir=pdir)
+        rc2, out2, pdir2 = outs['setup']
+        expect_gate('broken rig (exit 2)', record(rc2, out2), False, ['broken rig'], parity_dir=pdir2)
+        expect_gate('sanitizer report at exit 0', record(0, outp + '\n==1==ERROR: LeakSanitizer: detected memory leaks'),
+                    False, ['LeakSanitizer'], parity_dir=pdirp)
+        expect_gate('timeout', record(1, outp, 'Timeout'), False, ['timed out'], parity_dir=pdirp)
+        expect_gate('V1-CARD with failures at exit 0',
+                    record(0, outp.replace('checks=4 failed=0', 'checks=4 failed=1')), False, ['V1-CARD line'],
+                    parity_dir=pdirp)
+        expect_gate('PARITY names another suite',
+                    record(0, outp.replace('PARITY v1_parity_planted', 'PARITY other')), False,
+                    ['PARITY line names other'])
+        expect_gate('no PARITY line', record(0, '\n'.join(ln for ln in outp.splitlines() if not ln.startswith('PARITY'))),
+                    False, ['no PARITY line'])
+        expect_gate('output cut before PARITY', record(0, outp.split('PARITY ')[0]), False, ['output was cut'],
+                    parity_dir=pdirp)
+        expect_gate('not a card, passes', record(0, 'fixture ok\n'), True, not_a_card='a fixture check')
+        expect_gate('"not a card" that prints V1-CARD', record(rcp, outp), False, ['not a card'],
+                    not_a_card='a fixture check', parity_dir=pdirp)
+        expect_gate('not a card, fails', record(1, 'fixture bad\n'), False, ['must pass'], not_a_card='a fixture check')
+
+        # One whole run of main() --gate over planted files: the passing card is green, the do-nothing one red.
+        for label, body, want_rc in (('gate main, card passes', outp, 0), ('gate main, return 0 early', outz, 1)):
+            ran += 1
+            work = Path(tmp) / label.replace(' ', '').replace(',', '-')
+            (work / 'Testing' / '20261222-0000').mkdir(parents=True)
+            (work / 'Testing' / '20261222-0000' / 'Test.xml').write_text(
+                '<?xml version="1.0" encoding="UTF-8"?>\n<Site><Testing>\n'
+                f'<Test Status="passed"><Name>{SUITE}</Name><Results>\n'
+                '<NamedMeasurement type="text/string" name="Completion Status"><Value>Completed</Value>'
+                '</NamedMeasurement>\n'
+                f'<Measurement><Value>{escape(body)}</Value></Measurement>\n'
+                '</Results></Test>\n</Testing></Site>\n')
+            (work / 'junit.xml').write_text(
+                '<?xml version="1.0" encoding="UTF-8"?>\n<testsuite>\n'
+                f'<testcase name="{SUITE}" classname="{SUITE}" status="run">'
+                f'<system-out>{escape(body)}</system-out></testcase>\n</testsuite>\n')
+            (work / 'gate-names.txt').write_text(SUITE + '\n')
+            (work / 'gate.txt').write_text(SUITE + '\n')
+            argv = ['inverse_step.py', '--gate', '--junit', str(work / 'junit.xml'), '--build', str(work),
+                    '--parity-dir', pdirp if want_rc == 0 else pdirz,
+                    '--gate-names', str(work / 'gate-names.txt'), '--gate-list', str(work / 'gate.txt')]
+            saved = sys.argv
+            err = io.StringIO()
+            try:
+                sys.argv = argv
+                with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                    got = inv.main()
+            finally:
+                sys.argv = saved
+            if got != want_rc:
+                failures.append(f'{label}: inverse_step.main() returned {got}, want {want_rc}: {err.getvalue()}')
+            elif want_rc and 'V1-CARD' not in err.getvalue():
+                failures.append(f'{label}: red, but not named by its missing V1-CARD line: {err.getvalue()}')
 
         # One whole run of main() over planted files: Test.xml (exit 1) and JUnit, then the same with exit 23.
         for label, exit_value, want_rc in (('main, exact', 1, 0), ('main, exit 23', 23, 1)):

@@ -10,6 +10,7 @@
 //   leak       exact, then a LeakSanitizer-style report after the PARITY line and exit 23
 //   ubsan      exact, with a "runtime error:" line after the PARITY line (exit 1)
 //   abort      exact, then abort() after the PARITY line
+//   early-zero returns 0 right after card(): no check, no V1-CARD or PARITY line (a gate card that does nothing)
 #include "v1_check.h"
 
 #include <cstdio>
@@ -19,6 +20,7 @@
 int main(int argc, char** argv) {
     const std::string mode = argc > 1 ? argv[1] : "";
     v1p::card("v1_parity_planted");
+    if (mode == "early-zero") return 0;
     if (mode == "setup") SETUP(false, "the planted rig does not open");
     if (mode == "unmatched") {
         v1p::expected_fail({{"b", "b fails today"}, {"never-ran", "a case this card does not have"}});

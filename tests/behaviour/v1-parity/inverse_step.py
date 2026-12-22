@@ -9,6 +9,12 @@ A marked test is its expected failure only when all of these hold (anything else
   - it used tests/behaviour/v1-parity/common/v1_check.h: one V1-CARD line, agreeing with the PARITY line after it;
   - the card's own expected_fail list is exact: no V1-UNLISTED, V1-LIST-UNMATCHED or V1-LIST-PASSES line;
   - its PARITY line names it and its passed count equals the floor in expected-fail.tsv.
+
+With --gate it judges the gate instead (the tests labelled v1-parity and not marked): each must pass, and a gate card
+must also show it ran its checks: exactly one V1-CARD line naming it with failed=0, then one PARITY line naming it with
+failed=0 and passed equal to the card's checks, and no sanitizer text. A card that returns 0 before finish() prints
+neither line and is red. The few gate tests that are not cards (a self-test, a fixture check) are named in gate.txt
+with a second, tab-separated field saying why; such a test must pass and must print no V1-CARD line.
 """
 
 import argparse
@@ -164,21 +170,6 @@ def sidecar(directory, name):
     return last_parity(path.read_text(errors='replace'))
 
 
-def parse_name_list(path):
-    names = []
-    seen = set()
-    for lineno, raw in enumerate(Path(path).read_text().splitlines(), 1):
-        if not raw.strip() or raw.startswith('#'):
-            continue
-        name = raw.split('	', 1)[0].strip()
-        if not name or any(ch.isspace() for ch in name):
-            raise SystemExit(f'{path}:{lineno}: bad test name')
-        if name in seen:
-            raise SystemExit(f'{path}:{lineno}: duplicate {name}')
-        seen.add(name)
-        names.append(name)
-    return names
-
 def parse_not_run(path):
     names = []
     seen = set()
@@ -196,6 +187,24 @@ def parse_not_run(path):
         seen.add(name)
         names.append(name)
     return names
+
+def parse_gate_list(path):
+    """gate.txt: name, or name<TAB>why it is not a card. Returns {name: why or None}."""
+    rows = {}
+    for lineno, raw in enumerate(Path(path).read_text().splitlines(), 1):
+        if not raw.strip() or raw.startswith('#'):
+            continue
+        parts = raw.split('\t')
+        name = parts[0].strip()
+        if not name or any(ch.isspace() for ch in name) or len(parts) > 2:
+            raise SystemExit(f'{path}:{lineno}: want a test name, or a test name and why it is not a card')
+        if name in rows:
+            raise SystemExit(f'{path}:{lineno}: duplicate {name}')
+        why = parts[1].strip() if len(parts) == 2 else None
+        if len(parts) == 2 and not why:
+            raise SystemExit(f'{path}:{lineno}: {name}: the not-a-card field is empty')
+        rows[name] = why
+    return rows
 
 def require_same(kind, selected, listed, errors):
     sel, exp = set(selected), set(listed)
@@ -289,18 +298,108 @@ def judge(name, rec, want, parity_dir):
     return [], f'{name}: passed {passed} failed {failed} (floor {want})'
 
 
+def judge_gate(name, rec, not_a_card, parity_dir):
+    """(errors, ok line) for one gate test. not_a_card is gate.txt's reason, or None for a card."""
+    if rec is None:
+        return [f'{name}: Not Run (no ctest result)'], None
+    status = (rec.get('status') or '').lower()
+    completion = rec.get('completion') or ''
+    reason = (rec.get('reason') or '').strip()
+    if rec.get('skipped') or status in ('notrun', 'not run', 'disabled', 'skipped') or 'not run' in completion.lower():
+        return [f'{name}: Not Run (a gate test that did not run is not a pass)'], None
+    output = rec.get('output') or ''
+    everything = rec.get('all_output') or output
+    exit_code = rec.get('exit')
+    if reason.lower() == 'timeout' or 'timeout' in completion.lower():
+        return [f'{name}: timed out'], None
+    sanitizer = SANITIZER_RE.search(everything)
+    if sanitizer:
+        return [f'{name}: a sanitizer report ({sanitizer.group(1)})'], None
+    if status not in ('passed', 'pass') or (exit_code not in (None, 0)):
+        if exit_code == 2:
+            setup = SETUP_RE.search(everything)
+            return [f'{name}: broken rig (exit 2' + (': ' + setup.group(0) if setup else '') + ')'], None
+        cause = f'exit {exit_code}' if exit_code is not None else (reason or status or 'no exit status')
+        return [f'{name}: failed ({cause}); a gate test must pass'], None
+    cards = lines_of(output, CARD_RE)
+    if not_a_card is not None:
+        if cards:
+            return [f'{name}: gate.txt says it is not a card ({not_a_card}), but it prints a V1-CARD line: '
+                    f'drop its second field'], None
+        return [], f'{name}: passed (not a card: {not_a_card})'
+    problems = []
+    if len(cards) != 1:
+        problems.append(f'{name}: {len(cards)} V1-CARD lines, want 1 (a gate card ends main with '
+                        f'return v1p::finish(); one that returns before it ran no checks)')
+    else:
+        c = cards[0]
+        if c.group(1) != name:
+            problems.append(f'{name}: V1-CARD line names {c.group(1)}')
+        if int(c.group(3)) != 0 or int(c.group(2)) == 0:
+            problems.append(f'{name}: V1-CARD line "{c.group(0)}" at exit 0: want checks > 0 and failed=0')
+    parities = lines_of(output, PARITY_RE)
+    from_file = sidecar(parity_dir, name)
+    if not parities:
+        if from_file:
+            problems.append(f'{name}: its output has no PARITY line but the sidecar has one: the output was cut')
+        else:
+            problems.append(f'{name}: no PARITY line')
+    elif len(parities) != 1:
+        problems.append(f'{name}: {len(parities)} PARITY lines, want 1')
+    else:
+        p = parities[0]
+        suite, passed, failed = p.group(1), int(p.group(2)), int(p.group(3))
+        if suite != name:
+            problems.append(f'{name}: PARITY line names {suite}')
+        if failed != 0 or passed <= 0:
+            problems.append(f'{name}: PARITY line "{p.group(0)}" at exit 0: want passed > 0 and failed=0')
+        if len(cards) == 1 and int(cards[0].group(2)) != passed + failed:
+            problems.append(f'{name}: V1-CARD line "{cards[0].group(0)}" does not agree with its PARITY line')
+        if from_file and from_file != (suite, passed, failed):
+            problems.append(f'{name}: PARITY sidecar {from_file} disagrees with ctest output')
+    for m in lines_of(output, LIST_RE):
+        problems.append(f'{name}: {LIST_WHY[m.group(1)].format(case=m.group(3))}')
+    if problems:
+        return problems, None
+    return [], f'{name}: passed {passed} of {passed} checks'
+
+
+def main_gate(args):
+    gate = parse_gate_list(args.gate_list)
+    selected = [ln.strip() for ln in Path(args.gate_names).read_text().splitlines() if ln.strip()]
+    errors = []
+    if not selected:
+        errors.append('gate: selected no tests')
+    require_same('gate', selected, list(gate), errors)
+    results = merge(load_test_xml(args.build), load_junit(args.junit))
+    for name in selected:
+        problems, ok = judge_gate(name, results.get(name), gate.get(name), args.parity_dir)
+        errors.extend(problems)
+        if ok:
+            print(ok)
+    for msg in errors:
+        print('::error::' + msg, file=sys.stderr)
+    return 1 if errors else 0
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--names', required=True)
-    ap.add_argument('--tsv', required=True)
+    ap.add_argument('--gate', action='store_true', help='judge the gate tests (--gate-names, --gate-list) instead')
+    ap.add_argument('--names')
+    ap.add_argument('--tsv')
     ap.add_argument('--junit', default='')
     ap.add_argument('--build', default='')
     ap.add_argument('--parity-dir', default='')
     ap.add_argument('--gate-names', required=True)
     ap.add_argument('--gate-list', required=True)
-    ap.add_argument('--not-run-names', required=True)
-    ap.add_argument('--not-run-tsv', required=True)
+    ap.add_argument('--not-run-names')
+    ap.add_argument('--not-run-tsv')
     args = ap.parse_args()
+    if args.gate:
+        return main_gate(args)
+    for need in ('names', 'tsv', 'not_run_names', 'not_run_tsv'):
+        if not getattr(args, need):
+            ap.error('--' + need.replace('_', '-') + ' is required without --gate')
     names = [ln.strip() for ln in Path(args.names).read_text().splitlines() if ln.strip()]
     if not names:
         print('::error::inverse step selected no tests', file=sys.stderr)
@@ -310,7 +409,7 @@ def main():
     errors = []
     gate_selected = [ln.strip() for ln in Path(args.gate_names).read_text().splitlines() if ln.strip()]
     notrun_selected = [ln.strip() for ln in Path(args.not_run_names).read_text().splitlines() if ln.strip()]
-    require_same('gate', gate_selected, parse_name_list(args.gate_list), errors)
+    require_same('gate', gate_selected, list(parse_gate_list(args.gate_list)), errors)
     require_same('not-run', notrun_selected, parse_not_run(args.not_run_tsv), errors)
     selected = set(names)
     if selected != set(inventory):
