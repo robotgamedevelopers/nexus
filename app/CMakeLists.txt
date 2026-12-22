@@ -160,6 +160,7 @@ if(NEXUS_UNIFIED_ENGINE)
     add_library(nexus_app_engine STATIC
         engine/engine.h
         engine/engine.cpp
+        engine/channel_lines.h
         engine/composer_checkpoint.h
         engine/roster_selection.h
         engine/ui_layer_store.h
@@ -518,6 +519,16 @@ if(NEXUS_UNIFIED_ENGINE)
         if(MSVC)
             target_compile_definitions(app_engine_grant_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
         endif()
+
+        # The link's line channels: the limit a line may reach, and the channel closed past it. A link::Session pair
+        # joined in memory with a clock the test advances: no socket, no real time.
+        add_executable(app_engine_channel_lines_test tests/engine_channel_lines_test.cpp)
+        target_link_libraries(app_engine_channel_lines_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_channel_lines_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
+        target_compile_options(app_engine_channel_lines_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_channel_lines_test COMMAND app_engine_channel_lines_test)
+        set_tests_properties(app_engine_channel_lines_test PROPERTIES LABELS unit TIMEOUT 60)
 
         add_executable(app_engine_async_jobs_walk tests/engine_async_jobs_walk.cpp)
         target_link_libraries(app_engine_async_jobs_walk PRIVATE nexus_app_async_jobs)

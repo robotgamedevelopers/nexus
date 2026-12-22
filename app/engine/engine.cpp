@@ -1,6 +1,7 @@
 #include "app/engine/engine.h"
 #include "app/broker/bus_timer_port.h"
 #include "app/broker/bus_duty_host.h"
+#include "app/engine/channel_lines.h"
 #include "app/engine/composer_caret_channel.h"
 #include "app/engine/composer_checkpoint.h"
 #include "app/engine/roster_selection.h"
@@ -6049,7 +6050,8 @@ int run_ssp_server_loop(
     bool sync_started = false;
     std::uint64_t restarts = 0;
 
-    std::map<core::link::ChannelId, std::string> rx_accum;
+    // A channel's line so far, never more than kMaxChannelLineBytes of it (channel_lines.h).
+    ChannelLines rx_lines;
     std::set<core::link::ChannelId> live_mcp_cids;
     auto ssp_deferred_outbox =
         std::make_shared<std::deque<std::pair<core::link::ChannelId, std::string>>>();
@@ -6065,7 +6067,7 @@ int run_ssp_server_loop(
             ssp_deferred_outbox->clear();
             engine.stop_sync_channel();
             sync_started = false;
-            rx_accum.clear();
+            rx_lines.clear();
             sync_bridge.reset();
         }
         if (session.connected() && !sync_started) {
@@ -6103,33 +6105,26 @@ int run_ssp_server_loop(
             core::link::ChannelStatus st;
             if (!session.channel_status(cid, st) || !st.open) continue;
             if (st.name == "nexus.mcp") {
+                // Closed here for a line past the limit: nothing more is read from it, and the sweep below ends
+                // its connection.
+                if (st.local_closed) continue;
                 seen_open_mcp.insert(cid);
                 live_mcp_cids.insert(cid);
                 if (st.readable_bytes > 0) {
-                    std::string chunk;
-                    if (session.read_channel_string(cid, 262144, chunk).ok() && !chunk.empty()) {
-                        std::string& buf = rx_accum[cid];
-                        buf.append(chunk);
-                        std::size_t nl = 0;
-                        while ((nl = buf.find('\n')) != std::string::npos) {
-                            const std::string line = buf.substr(0, nl);
-                            buf.erase(0, nl + 1);
-                            if (!line.empty()) {
-                                const auto tag = engine.ensure_async_connection(cid);
-                                std::string resp = engine.handle_rpc_async(
-                                    engine.transport_caller(), line, tag,
-                                    [ssp_deferred_outbox, cid](std::string late_resp) {
-                                        if (late_resp.empty() || !ssp_deferred_outbox) return;
-                                        late_resp.push_back('\n');
-                                        ssp_deferred_outbox->emplace_back(cid, std::move(late_resp));
-                                    });
-                                if (!resp.empty()) {
-                                    resp.push_back('\n');
-                                    (void)session.write_channel(cid, resp.data(), resp.size());
-                                }
-                            }
+                    (void)read_line_channel(session, cid, rx_lines, [&](std::string_view line) {
+                        const auto tag = engine.ensure_async_connection(cid);
+                        std::string resp = engine.handle_rpc_async(
+                            engine.transport_caller(), line, tag,
+                            [ssp_deferred_outbox, cid](std::string late_resp) {
+                                if (late_resp.empty() || !ssp_deferred_outbox) return;
+                                late_resp.push_back('\n');
+                                ssp_deferred_outbox->emplace_back(cid, std::move(late_resp));
+                            });
+                        if (!resp.empty()) {
+                            resp.push_back('\n');
+                            (void)session.write_channel(cid, resp.data(), resp.size());
                         }
-                    }
+                    });
                 }
             } else if (st.name == "nexus.control" && st.readable_bytes > 0) {
                 std::string cmd;
@@ -6143,7 +6138,7 @@ int run_ssp_server_loop(
         for (auto it = live_mcp_cids.begin(); it != live_mcp_cids.end();) {
             if (seen_open_mcp.count(*it) == 0) {
                 engine.on_async_connection_closed(*it);
-                rx_accum.erase(*it);
+                rx_lines.erase(*it);
                 it = live_mcp_cids.erase(it);
             } else {
                 ++it;
