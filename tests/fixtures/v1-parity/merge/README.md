@@ -1,10 +1,11 @@
 # v1 parity fixture: /merge (card merge)
 
-v1's behaviour for `/merge` and `/close all` as data, from main `01058c7a` (v1.0.73), for the v2 acceptance test in
-`tests/behaviour/v1-parity/merge/`. Every expected value is v1's: copied from v1's own unit-test assertions or composed
-from v1's source text, and each case lists the lines it comes from (`source`, as `01058c7a:<path>:<lines>`). Example
-data only: invented AI names (`ada`, `bea`, `rowan` as a label), ids and times (`time_zero_ms` 1796762460000 is
-2026-12-08 20:41:00Z, `tests/sync/merge_test.cpp:39`).
+v1's behaviour for `/merge` and `/close all` as data, from release v1.0.80 (`6f6b54693`), for the v2 acceptance test
+in `tests/behaviour/v1-parity/merge/`. Every expected value is v1's: copied from v1's own unit-test assertions or
+composed from v1's source text, and each case lists the lines it comes from (`source`, as `<revision>:<path>:<lines>`):
+`01058c7a` (v1.0.73) where the case was first written and v1.0.80 says the same, `6f6b54693` (v1.0.80) where its
+answer changed. Example data only: invented AI names (`ada`, `bea`, `rowan` as a label), ids and times
+(`time_zero_ms` 1796762460000 is 2026-12-08 20:41:00Z, `tests/sync/merge_test.cpp:39`).
 
 - `cases.json`: 74 cases (format 29, choice 18, run 7, hub 9, mcp 11).
 - `gen_cases.py`: writes `cases.json` (`python3 -I gen_cases.py > cases.json`); v1's words are spelled out in it, each
@@ -115,7 +116,7 @@ the count bound by `as` earlier.
 first content text (a JSON-RPC error counts as is_error with its message); `session_name`, the session's name after.
 For tools/list: the tool, the action values its schema must offer, its properties, and words its description must
 hold (v1's `tools.json:210`). An argument refused before it reaches the server is v1's `STATUS_REFUSAL`
-(`bus_tool.py:86-91`, isError true, `driver.py:1014-1021`); the server's own answers are not errors.
+(v1.0.80 `bus_tool.py:77-78,86-91`, isError true, `driver.py:1166-1173`; v1.0.80 added `restart` to its list of actions); the server's own answers are not errors.
 
 ## Checking the fixture against v1
 
@@ -126,6 +127,8 @@ c++ -std=c++20 -O1 -I. -Isrc tests/fixtures/v1-parity/merge/verify_v1_pure.cpp s
     src/sync/bus_envelope.cpp app/broker/json.cpp -o /tmp/verify_v1_pure && \
   /tmp/verify_v1_pure tests/fixtures/v1-parity/merge/cases.json
 ```
+
+At v1.0.80 (2026-12-22, hulk): `v1 pure cases: 54 checked, 0 mismatched`.
 
 The hub and mcp cases are not run against v1 here (that needs v1's whole hub); their values are v1's unit-test
 assertions (`tests/sync/merge_test.cpp`) and source words, cited per case.
