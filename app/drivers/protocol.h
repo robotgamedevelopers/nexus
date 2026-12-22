@@ -147,7 +147,7 @@ struct Quota {
     bool has_fallback_credits = false;
     // Set on the last row of a whole usage snapshot (Codex's rate limits): v1's verdict on all its windows together
     // (src/sync/hub.cpp:4044-4060). true: the account's credits are available; false: out. Unset on a lone row.
-    std::optional<bool> account_available;
+    std::optional<bool> account_available = std::nullopt;
 };
 
 struct ChildAgents {
