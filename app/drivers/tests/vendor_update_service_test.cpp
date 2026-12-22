@@ -220,6 +220,17 @@ bool tick_to(Rig& r, std::uint64_t now, const std::vector<InUse>& u, const Polic
     return false;
 }
 
+// Ticks (and runs each job) until the book waits to install; the update's tick is the caller's.
+bool to_waiting(Rig& r, const std::vector<InUse>& u, const Policy& p) {
+    for (int i = 0; i < 8; ++i) {
+        const Book* b = r.svc->engine().book(u.front().harness);
+        if (b != nullptr && b->phase == Phase::Waiting) return true;
+        r.svc->tick(0, u, p);
+        (void)r.run();
+    }
+    return false;
+}
+
 // ---- the cycle -----------------------------------------------------------------------------------------------------
 
 void testCycle() {
@@ -257,11 +268,8 @@ void testCycle() {
         r.m.files["/h/bin/claude"] = "2.1.289";
         r.make();
         CHECK(r.svc->open(nullptr));
-        for (int i = 0; i < 6; ++i) {
-            r.svc->tick(0, claude(false), daily);
-            if (!r.run()) break;
-        }
-        CHECK(r.svc->engine().book("claude")->phase == Phase::Waiting);
+        CHECK(to_waiting(r, claude(false), daily));
+        r.svc->tick(0, claude(false), daily);
         CHECK(r.jobs.empty());
         r.svc->tick(1, claude(true), daily);
         CHECK(r.jobs.size() == 1 && r.svc->engine().book("claude")->phase == Phase::Updating);
@@ -274,11 +282,7 @@ void testCycle() {
         Rig r;
         r.make();
         CHECK(r.svc->open(nullptr));
-        for (int i = 0; i < 4; ++i) {
-            r.svc->tick(0, agy(false), daily);
-            if (!r.run()) break;
-        }
-        CHECK(r.svc->engine().book("antigravity")->phase == Phase::Waiting);
+        CHECK(to_waiting(r, agy(false), daily));
         r.svc->tick(1, agy(false), daily);
         CHECK(r.jobs.empty());                           // an AI works: wait (NeverCut)
         r.svc->tick(2, agy(true), daily);
@@ -294,14 +298,7 @@ void testCycle() {
         Rig r;
         r.make();
         CHECK(r.svc->open(nullptr));
-        for (int i = 0; i < 4; ++i) {
-            r.svc->tick(0, claude(true), daily);
-            if (r.svc->engine().book("claude") != nullptr &&
-                r.svc->engine().book("claude")->phase == Phase::Waiting)
-                break;
-            r.run();
-        }
-        CHECK(r.svc->engine().book("claude")->phase == Phase::Waiting);
+        CHECK(to_waiting(r, claude(true), daily));
         r.save_fails = true;
         r.svc->tick(1, claude(true), daily);
         CHECK(r.jobs.empty());
@@ -314,11 +311,7 @@ void testCycle() {
         Rig r;
         r.make();
         CHECK(r.svc->open(nullptr));
-        for (int i = 0; i < 4; ++i) {
-            r.svc->tick(0, claude(true), daily);
-            if (r.svc->engine().book("claude")->phase == Phase::Waiting) break;
-            r.run();
-        }
+        CHECK(to_waiting(r, claude(true), daily));
         r.submit_fails = true;
         r.svc->tick(1, claude(true), daily);
         CHECK(r.said_kind("job-not-submitted"));
