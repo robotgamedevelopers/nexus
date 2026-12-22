@@ -74,7 +74,6 @@ struct EngineConfig {
     const std::map<std::string, std::string>* driver_env_override = nullptr;
     // Optional CapabilityChecker for JobManager (jobs.unwalled / jobs.network); nullptr denies privileged jobs.
     jobs::CapabilityChecker* jobs_caps = nullptr;
-    std::string fault_mode;
     jobs::CapabilityChecker* bridge_caps = nullptr;
     jobs::WallEnforcer* jobs_wall = nullptr;
     std::int64_t bridge_deadline_ms = 5000;
@@ -104,6 +103,14 @@ struct EngineConfig {
     // The local L6 host enables roster-backed prompt routing for its paired window.
     bool local_roster_window = false;
     std::string roster_selection_path;
+#if defined(NEXUS_APP_ENGINE_TESTS)
+    // Starlark functions callable over RPC besides the engine's own exported list, as (module, fn) pairs:
+    // compiled only into test builds (NEXUS_APP_TESTS=ON); non-test builds have no extra-export surface.
+    // test_*, _private and walk_* names are never callable even in test builds.
+    std::vector<std::pair<std::string, std::string>> starlark_rpc_exports_extra;
+    // Of those extra exports, the ones treated as sprint verbs for test fixtures exercising sprint_store_cas_tx.
+    std::vector<std::pair<std::string, std::string>> starlark_sprint_verbs_extra;
+#endif
 };
 
 // AI roster and owner loaded from <state_dir>/nexus-config/{accounts,ais}.json.
@@ -241,6 +248,8 @@ public:
 
     // Credential issued for one seat at driver spawn. Presenting it authenticates that
     // seat. An unknown credential is nobody: it does not fall back to the owner or to admin.
+    [[nodiscard]] static std::vector<std::pair<std::string, std::string>> rpc_exported_functions();
+
     [[nodiscard]] core::platform::Status issue_driver_credential(const std::string& seat, std::string& out_credential);
     [[nodiscard]] std::string principal_for_driver_credential(std::string_view credential) const;
     [[nodiscard]] std::string handle_driver_rpc(std::string_view credential, std::string_view request_json);
@@ -267,6 +276,7 @@ private:
     bool dispatch_starlark_capability(
         const std::string& cap,
         const std::string& args_json,
+        const starlark::CapabilityHost::CallContext& call_ctx,
         std::string& out_json,
         bool& handled);
 
@@ -346,7 +356,10 @@ private:
     std::vector<std::string> roster_ais_;
     std::vector<bool> roster_is_admin_;
     std::vector<std::string> roster_accounts_;
-    std::string rpc_caller_;
+    [[nodiscard]] bool is_sprint_verb_export(const std::string& mod, const std::string& fn) const;
+    [[nodiscard]] bool authorize_starlark_rpc(const std::string& caller_ai, const std::string& mod,
+                                              const std::string& fn, std::string& args_json,
+                                              bool& out_is_extra, std::string& why) const;
 };
 
 class ComposerCheckpoint;

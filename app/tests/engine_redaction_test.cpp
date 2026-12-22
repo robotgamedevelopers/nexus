@@ -388,6 +388,7 @@ void test_rpc_and_mcp_exit_redaction() {
 
     engine::EngineConfig cfg;
     cfg.state_dir = base.string();
+    cfg.starlark_rpc_exports_extra.emplace_back("echo_mod", "echo");
     engine::UnifiedServerEngine eng(cfg);
     CHECK(eng.open().ok());
 
