@@ -73,6 +73,13 @@ if(APP_DRIVERS_TESTS)
     add_test(NAME app_drivers_cases COMMAND app_drivers_cases_test)
     set_tests_properties(app_drivers_cases PROPERTIES LABELS unit TIMEOUT 60)
 
+    # Each child agent's label, model and effort, per harness, and the rows `who` reads (child_rows.h).
+    add_executable(app_drivers_child_agents_test child_agents_test.cpp)
+    target_link_libraries(app_drivers_child_agents_test PRIVATE nexus_app_drivers_mock_on)
+    target_compile_options(app_drivers_child_agents_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_child_agents COMMAND app_drivers_child_agents_test)
+    set_tests_properties(app_drivers_child_agents PROPERTIES LABELS unit TIMEOUT 60)
+
     # /restart of one AI (restart.cpp): the stop path, then a fresh driver; never refused; a sign-in hold stands.
     add_executable(app_drivers_restart_test restart_test.cpp)
     target_link_libraries(app_drivers_restart_test PRIVATE nexus_app_drivers)

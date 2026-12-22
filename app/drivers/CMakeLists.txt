@@ -56,6 +56,10 @@ add_library(nexus_app_drivers_base STATIC
     memory_loader.cpp
     codex_images.h
     codex_images.cpp
+    claude_child_runs.h
+    claude_child_runs.cpp
+    child_rows.h
+    child_rows.cpp
     adapters.h
     adapters.cpp
     credits.h

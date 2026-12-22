@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../store/store.h"
+#include "claude_child_runs.h"
 #include "json.h"
 #include "meter.h"
 #include "protocol.h"
@@ -195,6 +196,8 @@ private:
     void record_child_start(const std::string& id, std::string_view label,
                             std::string_view model = {}, std::string_view effort = {});
     bool record_child_end(const std::string& id);
+    // Each active Claude child's {model, effort} again from claude_runs_; true when one changed.
+    bool refresh_claude_child_runs();
     void clear_antigravity_turn_children(std::vector<proto::DriverMessage>* events_out);
     void emit_codex_item(const JsonValue& item, std::uint64_t active_turn,
                          std::vector<proto::DriverMessage>& events_out);
@@ -225,6 +228,7 @@ private:
     std::set<std::string> claude_commands_;                  // shell/Monitor Claude task_ids
     std::set<std::string> claude_bg_tool_uses_;              // pending background launch tool_use_ids
     std::map<std::string, std::string> claude_fg_tool_to_task_; // foreground Agent tool_use_id -> task_id
+    ClaudeChildRuns claude_runs_;                            // each Claude child's model, effort and label
     std::map<std::string, AgyInvokeMeta> agy_invoked_;   // invoke_subagent toolCallId -> {Role, Model, TypeName}
     std::map<std::string, std::string> agy_roles_;       // subagent cid -> Role (running or idle)
     std::map<std::string, std::pair<std::string, std::string>> agy_models_; // subagent cid -> {model, effort}

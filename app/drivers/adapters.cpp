@@ -36,6 +36,22 @@ std::string safe_label_trunc(std::string_view s) {
     return proto::sanitize_child_label(s);
 }
 
+// v1 grok_account.worker_effort: the effort a Grok worker type runs at (nexus-worker: medium, nexus-worker-<effort>:
+// that one), "" for any other type; Grok reports no child's effort of its own.
+std::string grok_worker_effort(std::string_view type) {
+    constexpr std::string_view kWorker = "nexus-worker";
+    if (type.substr(0, kWorker.size()) != kWorker) return {};
+    std::string_view rest = type.substr(kWorker.size());
+    if (rest.empty()) return "medium";
+    if (rest.front() != '-') return {};
+    rest.remove_prefix(1);
+    if (rest.empty() || rest.size() > 16) return {};
+    for (char c : rest) {
+        if (c < 'a' || c > 'z') return {};
+    }
+    return std::string(rest);
+}
+
 void collect_acp_option_values(const JsonValue& options_val, std::vector<std::string>& out) {
     const auto* arr = options_val.as_array();
     if (!arr) return;
@@ -1431,6 +1447,17 @@ std::string HarnessAdapter::effective_parent_effort() const {
 }
 
 std::string HarnessAdapter::agy_tier_model(std::string_view spec) const {
+    // v1 backends.py _tier_model (72e298024): a guess until the child's transcript names its model; on 2026-12-18
+    // pro ran gemini-helium-tiered-xhigh.
+    if (spec == "pro") {
+        if (offered_models_.empty() ||
+            std::find(offered_models_.begin(), offered_models_.end(), "gemini-helium") != offered_models_.end()) {
+            return "gemini-helium";
+        }
+        for (const auto& c : offered_models_) {
+            if (c.find("helium") != std::string::npos) return c;
+        }
+    }
     if (offered_models_.empty() ||
         std::find(offered_models_.begin(), offered_models_.end(), "gemini-4-hydrogen") != offered_models_.end()) {
         return "gemini-4-hydrogen";
@@ -1462,7 +1489,8 @@ std::string HarnessAdapter::agy_tier_effort(std::string_view model, std::string_
     std::string preferred = "high";
     if (spec == "flash_lite") {
         preferred = "low";
-    } else if (spec == "pro" && model.find("hydrogen") != std::string_view::npos &&
+    } else if (spec == "pro" &&
+               (model.find("helium") != std::string_view::npos || model.find("hydrogen") != std::string_view::npos) &&
                (!has_levels || has_level("xhigh"))) {
         preferred = "xhigh";
     }
@@ -1624,6 +1652,21 @@ bool HarnessAdapter::record_child_end(const std::string& id) {
     child_runs_.erase(id);
     child_order_.erase(std::remove(child_order_.begin(), child_order_.end(), id), child_order_.end());
     return true;
+}
+
+bool HarnessAdapter::refresh_claude_child_runs() {
+    bool changed = false;
+    for (const auto& kv : active_children_) {
+        const auto run = claude_runs_.run(kv.first);
+        std::pair<std::string, std::string> next{proto::sanitize_child_model(run.first),
+                                                 proto::sanitize_child_model(run.second)};
+        auto& cur = child_runs_[kv.first];
+        if (cur != next) {
+            cur = std::move(next);
+            changed = true;
+        }
+    }
+    return changed;
 }
 
 void HarnessAdapter::clear_antigravity_turn_children(std::vector<proto::DriverMessage>* events_out) {
@@ -2253,6 +2296,12 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                 claude_foreground_.erase(task_id);
                 claude_background_.erase(task_id);
                 claude_commands_.erase(task_id);
+                // v1 driver.ts:2150-2156: an agent's description is its label; a shell's only where its call named one.
+                if (tuid && !tuid->empty()) claude_runs_.task_started(task_id, *tuid);
+                const std::string label = (is_agent || (tuid && claude_runs_.explicit_call(*tuid)))
+                                              ? doc.get_str("description").value_or("")
+                                              : std::string();
+                claude_runs_.keep_label(task_id, label);
                 if (counted) {
                     claude_task_run_id_[task_id] = run_id;
                     if (!is_agent) claude_commands_.insert(task_id);
@@ -2261,7 +2310,8 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                     } else if (is_agent && !is_bg_task && tuid && !tuid->empty()) {
                         claude_fg_tool_to_task_[*tuid] = task_id;
                     }
-                    record_child_start(task_id, doc.get_str("description").value_or(""));
+                    const auto run = claude_runs_.run(task_id);
+                    record_child_start(task_id, label, run.first, run.second);
                 } else {
                     (void)record_child_end(task_id);
                     claude_task_run_id_.erase(task_id);
@@ -2285,7 +2335,8 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                             claude_task_run_id_[task_id] = it->second;
                             claude_foreground_.erase(it);
                             claude_commands_.insert(task_id);
-                            record_child_start(task_id, task_id);
+                            const auto run = claude_runs_.run(task_id);
+                            record_child_start(task_id, claude_runs_.kept_label(task_id), run.first, run.second);
                         }
                         if (active_children_.count(task_id) > 0 &&
                             (run_id.empty() || claude_task_run_id_[task_id] == run_id) && !has_parent) {
@@ -2317,6 +2368,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                         else ++fit;
                     }
                     if (record_child_end(task_id)) {
+                        claude_runs_.task_ended(task_id);
                         const bool wake = was_bg && status != "stopped" && active_children_.empty() && active_turn == 0;
                         events_out.push_back(make_child_agents_msg(wake));
                     }
@@ -2344,6 +2396,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                         claude_commands_.erase(id);
                         claude_task_run_id_.erase(id);
                         if (record_child_end(id)) changed = true;
+                        claude_runs_.task_ended(id);
                     }
                     for (const auto& t : *tasks->as_array()) {
                         if (t.get_bool("ambient").value_or(false)) continue;
@@ -2355,7 +2408,13 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                                               !t.get_str("subagent_type").value_or("").empty();
                         if (!is_agent) claude_commands_.insert(tid);
                         if (t.get_str("parent_task_id").value_or("").empty()) claude_background_.insert(tid);
-                        record_child_start(tid, t.get_str("description").value_or(""));
+                        // v1 driver.ts:2236-2244: an agent's words, or words a call named; else the start's label.
+                        const auto words = t.get_str("description").value_or("");
+                        const std::string label = (is_agent || claude_runs_.explicit_words(words))
+                                                      ? words
+                                                      : claude_runs_.kept_label(tid);
+                        const auto run = claude_runs_.run(tid);
+                        record_child_start(tid, label, run.first, run.second);
                         changed = true;
                     }
                     if (changed) {
@@ -2393,6 +2452,14 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             return Status::ok();
         }
         if (type == "assistant") {
+            // A sub-agent's own message: the model it runs (v1 driver.ts:2295-2302).
+            if (const auto parent = doc.get_str("parent_tool_use_id"); parent && !parent->empty()) {
+                const JsonValue* sub = doc.get("message");
+                const auto model = sub ? sub->get_str("model").value_or("") : std::string();
+                if (claude_runs_.subagent_model(*parent, model) && refresh_claude_child_runs()) {
+                    events_out.push_back(make_child_agents_msg());
+                }
+            }
             if (const JsonValue* msg = doc.get("message")) {
                 if (const JsonValue* content = msg->get("content"); content && content->as_array()) {
                     const auto mid = msg->get_str("id").value_or("");
@@ -2419,10 +2486,17 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                                 run_in_bg = inp->get_bool("run_in_background").value_or(false);
                             }
                             events_out.push_back(proto::Tool{active_turn, name, safe_label_trunc(summary)});
+                            if (doc.get_str("parent_tool_use_id").value_or("").empty()) {
+                                claude_runs_.tool_call(id, name, blk.get("input"));
+                            }
                             if (!id.empty() &&
                                 ((name == "Task" || name == "Agent") || (name == "Bash" && run_in_bg) || name == "Monitor")) {
                                 if (run_in_bg || name == "Monitor") claude_bg_tool_uses_.insert(id);
-                                record_child_start(id, summary);
+                                // Its own description only: never a shell's command (it can hold a secret).
+                                const JsonValue* inp = blk.get("input");
+                                const auto run = claude_runs_.run(id);
+                                record_child_start(id, inp ? inp->get_str("description").value_or("") : std::string(),
+                                                   run.first, run.second);
                                 events_out.push_back(make_child_agents_msg());
                             }
                         }
@@ -3320,7 +3394,8 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                 if (parent != vendor_sid_ && !active_children_.count(parent)) return Status::ok();
                 if (!grok_child_parents_.emplace(id, parent).second) return Status::ok();
                 record_child_start(id, u->get_str("description").value_or(""),
-                                   u->get_str("model").value_or(""), "");
+                                   u->get_str("model").value_or(""),
+                                   grok_worker_effort(u->get_str("subagent_type").value_or("")));
             } else {
                 // A parent can finish before its child. Keep only the active child's binding.
                 const auto binding = grok_child_parents_.find(id);
