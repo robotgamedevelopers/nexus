@@ -161,7 +161,13 @@ struct WalledPreparedSpawn {
     std::vector<int> preserve_fds;
     // BrokerOwned: the run's scratch directory, made by the plan and removed once the program has ended.
     std::string scratch_dir;
+    // BrokerOwned: the name of the one injected secret that goes to the program's standard input (through a pipe the
+    // backend fills right after spawn and closes), never into its environment. Empty: standard input is /dev/null.
+    std::string stdin_secret_name;
 };
+
+// The reserved name a BrokerOwned run's standard-input secret travels under (WalledRunRequest::broker_stdin_secret).
+inline constexpr const char* kBrokerStdinSecretName = "NEXUS_BROKER_STDIN";
 
 struct WalledBackendCallbacks {
     // Invoked immediately after Process::spawn returns so parent-held wall-plan fds and
@@ -258,6 +264,11 @@ struct WalledRunRequest {
     std::function<core::platform::Status(const std::string& scratch_dir)> broker_before;
     std::function<core::platform::Status(const std::string& scratch_dir, const WalledBackendOutcome& outcome)>
         broker_after;
+    // BrokerOwned only (refused in every other mode), run on the worker thread first, before broker_before: gives the
+    // bytes the program reads on its standard input (row 1.12 part 5: an AI's login key, for the run's own ssh-agent).
+    // They reach the program only through a pipe, never a file or its environment, are wiped once written, and are
+    // redacted from what it prints. Not ok: nothing is spawned and the run fails with its words.
+    std::function<core::platform::Status(vault::SecretBytes& out)> broker_stdin_secret;
 
     // Optional streaming callback delivered strictly on the engine loop thread while `conn` stays open.
     std::function<void(WalledStreamKind stream, std::string_view redacted_chunk)> on_output;

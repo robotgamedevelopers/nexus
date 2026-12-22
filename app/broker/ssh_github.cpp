@@ -710,6 +710,30 @@ std::string resolve_github_program(const BrokerDirectory& dir) {
     return "/usr/bin/gh";
 }
 
+bool valid_ai_login_name(std::string_view ai) {
+    // v1 policy/ai_login.py AI_LOGIN_NAME: [a-z][a-z0-9-]{0,62}. The broker puts it in a key's file name.
+    if (ai.empty() || ai.size() > 63 || ai.front() < 'a' || ai.front() > 'z') return false;
+    for (const char c : ai) {
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-')) return false;
+    }
+    return true;
+}
+
+CommandSpec ssh_agent_run(CommandSpec inner) {
+    CommandSpec out;
+    out.program = "/bin/sh";
+    out.env = std::move(inner.env);
+    out.cwd = inner.cwd;
+    // The outer shell starts ssh-agent on a socket in the run's working directory (its scratch directory) with the
+    // inner shell as its command; the agent puts SSH_AUTH_SOCK and SSH_AGENT_PID in that command's environment.
+    // The inner shell loads the key from its standard input (the runner's pipe; no file holds it), runs ssh or scp
+    // with standard input at end of file, then stops the agent. Should the run be killed, the agent sees its command
+    // gone and exits within its own check, and the runner removes the scratch directory and the socket with it.
+    out.argv = {out.program, "-c", kRunAgentOuterScript, "nexus-ssh-agent", kRunAgentInnerScript};
+    out.argv.insert(out.argv.end(), inner.argv.begin(), inner.argv.end());
+    return out;
+}
+
 BrokerRunPlan plan_ssh(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,
                        const BrokerDirectory& dir, const std::vector<std::string>& inherited_env,
                        const std::set<std::string>& supported_key_types, bool copy_in_scratch) {
@@ -779,6 +803,11 @@ BrokerRunPlan plan_ssh(const CallerContext& caller, const JsonValue& args, const
     }
     const std::string& known_hosts = dir.known_hosts_path;
     const std::string& agent_sock = dir.broker_agent_socket;
+    // Part 5: the broker's run gets an ssh-agent of its own holding only the caller's v1 login key (ssh_agent_run).
+    const bool run_agent = copy_in_scratch && !dir.ai_login_key_dir.empty();
+    if (run_agent && !valid_ai_login_name(caller.ai_name)) {
+        return refused_plan(make_refusal(action, host, dec.capability, dec.domain, dec.key_names, "The AI name is not a login name."));
+    }
 
     BrokerRunPlan plan;
     plan.tool = "nexus_ssh";
@@ -788,7 +817,10 @@ BrokerRunPlan plan_ssh(const CallerContext& caller, const JsonValue& args, const
     if (is_scp) spec.argv.emplace_back("-q");
     const std::string host_keys = select_ssh_key_algorithms(kPqSshHostKeys, supported_key_types);
     const std::vector<std::pair<const char*, std::string>> opts = {
-        {"IdentitiesOnly=", "yes"}, {"IdentityFile=", "none"}, {"IdentityAgent=", agent_sock}, {"BatchMode=", "yes"},
+        // With the run's own agent, its one key is the only identity: no file, no config, and the agent ssh-agent
+        // names in SSH_AUTH_SOCK (IdentitiesOnly=yes would refuse an agent key that matches no IdentityFile).
+        {"IdentitiesOnly=", run_agent ? "no" : "yes"}, {"IdentityFile=", "none"},
+        {"IdentityAgent=", run_agent ? std::string(kRunAgentEnv) : agent_sock}, {"BatchMode=", "yes"},
         {"StrictHostKeyChecking=", "yes"}, {"UserKnownHostsFile=", known_hosts}, {"GlobalKnownHostsFile=", "/dev/null"},
         {"UpdateHostKeys=", "no"}, {"ClearAllForwardings=", "yes"}, {"ForwardAgent=", "no"},
         {"ForwardX11=", "no"}, {"PermitLocalCommand=", "no"}, {"ControlMaster=", "no"},
@@ -833,6 +865,11 @@ BrokerRunPlan plan_ssh(const CallerContext& caller, const JsonValue& args, const
 
     if (!verify_pq_ssh_argv(spec.argv, why)) return refused_plan(make_refusal(action, host, dec.capability, dec.domain, dec.key_names, why));
     spec.env = clean_ssh_env(inherited_env, agent_sock, dec.key_names);
+    if (run_agent) {
+        spec = ssh_agent_run(std::move(spec));
+        plan.login_key_root = dir.ai_login_key_dir;
+        plan.login_key_name = caller.ai_name + "-pq";
+    }
 
     plan.ready = true;
     plan.timeout_seconds = seconds;

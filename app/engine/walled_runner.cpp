@@ -678,9 +678,29 @@ public:
         core::platform::Handle err_read(err_fds[0]);
         core::platform::Handle err_write(err_fds[1]);
 
+        // A broker run's standard-input secret goes through a pipe of its own, never into the environment.
+        const vault::SecretBytes* stdin_secret = nullptr;
+        int in_fds[2] = {-1, -1};
+        if (!prepared.stdin_secret_name.empty()) {
+            for (const auto& [name, secret] : injected_secrets) {
+                if (name == prepared.stdin_secret_name) stdin_secret = &secret;
+            }
+            if (stdin_secret == nullptr) return Status{Code::invalid, 0, "the run's standard input secret is missing"};
+            if (::pipe(in_fds) != 0) return Status{Code::os, errno, "pipe(stdin) failed"};
+            for (int i = 0; i < 2; ++i) {
+                const int fl = ::fcntl(in_fds[i], F_GETFD);
+                if (fl >= 0) (void)::fcntl(in_fds[i], F_SETFD, fl | FD_CLOEXEC);
+            }
+            const int wfl = ::fcntl(in_fds[1], F_GETFL);
+            if (wfl >= 0) (void)::fcntl(in_fds[1], F_SETFL, wfl | O_NONBLOCK);
+        }
+        core::platform::Handle in_read(in_fds[0]);
+        core::platform::Handle in_write(in_fds[1]);
+
         std::vector<std::string> spawn_env = prepared.base_environment;
         EnvBufferWiper env_wiper{spawn_env};
         for (const auto& [name, secret] : injected_secrets) {
+            if (!prepared.stdin_secret_name.empty() && name == prepared.stdin_secret_name) continue;
             set_or_replace_env(spawn_env, name, secret.view_utf8());
         }
 
@@ -689,7 +709,7 @@ public:
         sopts.inherit_environment = false;
         sopts.environment = spawn_env;
         sopts.directory = prepared.working_directory;
-        sopts.handles.push_back({STDIN_FILENO, null_h.get()});
+        sopts.handles.push_back({STDIN_FILENO, stdin_secret != nullptr ? in_read.get() : null_h.get()});
         sopts.handles.push_back({STDOUT_FILENO, out_write.get()});
         sopts.handles.push_back({STDERR_FILENO, err_write.get()});
         for (int pfd : prepared.preserve_fds) {
@@ -722,12 +742,26 @@ public:
             null_h.reset();
             out_write.reset();
             err_write.reset();
+            in_read.reset();
             if (!sp.ok()) {
                 out.os_error = sp.what;
                 return sp;
             }
             slot->spawned = true;
             out.launched = true;
+            // The whole secret in one non-blocking write into the empty pipe (a login key is a few KiB, far under a
+            // pipe's buffer), then EOF. A short write ends the run: the program would read a part of it.
+            if (stdin_secret != nullptr) {
+                ssize_t n = -1;
+                do {
+                    n = ::write(static_cast<int>(in_write.get()), stdin_secret->data(), stdin_secret->size());
+                } while (n < 0 && errno == EINTR);
+                in_write.reset();
+                if (n < 0 || static_cast<std::size_t>(n) != stdin_secret->size()) {
+                    (void)slot->proc.kill_group();
+                    out.os_error = "the run's standard input could not be written whole";
+                }
+            }
         }
         // Release parent-held wall-plan fds and RunState SecretBytes immediately after Process::spawn.
         notify_spawned_once();
@@ -1177,6 +1211,9 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, WalledP
         if (!is_valid_env_identifier(sec_name)) {
             return Status{Code::invalid, 0, "walled runner refused: invalid injected secret variable name"};
         }
+        if (sec_name == kBrokerStdinSecretName) {
+            return Status{Code::invalid, 0, "walled runner refused: reserved injected secret variable name"};
+        }
         if (is_forbidden_secret_env_name(sec_name)) {
             return Status{Code::invalid, 0, "walled runner refused: forbidden injected secret variable name: " + sec_name};
         }
@@ -1364,7 +1401,7 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, WalledP
 
     if (req.mode != WalledRunMode::BrokerOwned &&
         (!req.broker_grant.read_dirs.empty() || !req.broker_grant.net_tcp.empty() || req.broker_before ||
-         req.broker_after)) {
+         req.broker_after || req.broker_stdin_secret)) {
         return Status{Code::invalid, 0, "walled runner refused: a broker grant is for BrokerOwned runs only"};
     }
 
@@ -1577,7 +1614,7 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
         cfg_.shared_redactor != nullptr ? cfg_.shared_redactor : &kDefaultStructuralRedactor;
 
     std::shared_ptr<vault::Redactor> per_run_redactor;
-    if (!req.injected_secrets.empty()) {
+    if (!req.injected_secrets.empty() || req.broker_stdin_secret) {
         vault::RedactorConfig rcfg;
         rcfg.scrub_structural_keys = false;
         per_run_redactor = std::make_shared<vault::Redactor>(rcfg);
@@ -1624,6 +1661,7 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
         std::shared_ptr<ScratchDirOwner> scratch_owner;
         std::function<Status(const std::string&)> broker_before;
         std::function<Status(const std::string&, const WalledBackendOutcome&)> broker_after;
+        std::function<Status(vault::SecretBytes&)> broker_stdin_secret;
         std::vector<std::pair<std::string, vault::SecretBytes>> injected_secrets;
         std::shared_ptr<vault::Redactor> per_run_redactor;
         const vault::Redactor* shared_redactor = nullptr;
@@ -1660,6 +1698,7 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
     state->scratch_owner = std::move(scratch_owner);
     state->broker_before = std::move(req.broker_before);
     state->broker_after = std::move(req.broker_after);
+    state->broker_stdin_secret = std::move(req.broker_stdin_secret);
     state->injected_secrets = std::move(req.injected_secrets);
     state->per_run_redactor = per_run_redactor;
     state->shared_redactor = effective_shared_redactor;
@@ -1703,6 +1742,19 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
     };
 
     spec.work = [state, cancel_slot](const std::atomic<bool>& cancel_requested) -> std::string {
+        // A broker run's standard-input secret, read here on the worker, before the scrubbers are made so they hide it.
+        Status stdin_st;
+        if (state->broker_stdin_secret) {
+            vault::SecretBytes in;
+            stdin_st = state->broker_stdin_secret(in);
+            if (stdin_st.ok() && in.empty()) stdin_st = Status{Code::invalid, 0, "the run's standard input is empty"};
+            if (stdin_st.ok()) {
+                if (state->per_run_redactor) state->per_run_redactor->add_secret(kBrokerStdinSecretName, in);
+                state->injected_secrets.emplace_back(kBrokerStdinSecretName, std::move(in));
+                state->prepared.stdin_secret_name = kBrokerStdinSecretName;
+            }
+            in.clear();
+        }
         ChainedStreamScrubber out_scrubber(state->per_run_redactor.get(), state->shared_redactor);
         ChainedStreamScrubber err_scrubber(state->per_run_redactor.get(), state->shared_redactor);
 
@@ -1767,7 +1819,8 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
 
         WalledBackendOutcome bout;
         Status exec_st;
-        if (state->broker_before) exec_st = state->broker_before(state->prepared.scratch_dir);
+        exec_st = stdin_st;
+        if (exec_st.ok() && state->broker_before) exec_st = state->broker_before(state->prepared.scratch_dir);
         if (exec_st.ok()) {
             exec_st = state->backend->execute(
                 state->prepared, state->injected_secrets, state->deadline_ms, cancel_requested, bcb, bout);

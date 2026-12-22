@@ -943,6 +943,150 @@ void test_ssh_logins_by_machine_and_registry_failure() {
     CHECK(rig.backend->calls == 2);
 }
 
+// ---- Part 5: each broker nexus_ssh run's own ssh-agent, holding only the caller's v1 login key ----
+
+const char* const kBoKey = "-----BEGIN OPENSSH PRIVATE KEY-----\nfixture-login-key-of-bo-5c1e0a77\n-----END OPENSSH PRIVATE KEY-----\n";
+const char* const kAdaKey = "-----BEGIN OPENSSH PRIVATE KEY-----\nfixture-login-key-of-ada-91d3b2e4\n-----END OPENSSH PRIVATE KEY-----\n";
+
+struct AgentRig {
+    std::string key_dir;
+    std::unique_ptr<Rig> rig;
+    AgentRig() {
+        rig = std::make_unique<Rig>([this](Rig& r, BrokerConfig& cfg) {
+            key_dir = (r.tmp.path / "home" / ".ssh" / "nexus-ai-login").string();
+            std::error_code ec;
+            fs::create_directories(key_dir, ec);
+            std::ofstream(fs::path(key_dir) / "bo-pq") << kBoKey;
+            std::ofstream(fs::path(key_dir) / "ada-pq") << kAdaKey;
+            cfg.directory.ai_login_key_dir = key_dir;
+        });
+    }
+};
+
+void test_ssh_run_agent_holds_callers_key_only() {
+    AgentRig a;
+    Rig& rig = *a.rig;
+    rig.backend->next.chunks = {{WalledStreamKind::Stdout, std::string("echoed ") + kBoKey}};
+    bool deferred = false, is_err = false;
+    const std::string text = reply_text(
+        rig.call(caller_named("bo"), 1, "nexus_ssh", R"({"action":"run","host":"bench1","command":"uptime"})", deferred),
+        is_err);
+    CHECK(deferred);
+    CHECK(rig.backend->calls == 1);
+    const auto& argv = rig.backend->last.argv;
+    // The broker wall wraps /bin/sh, which starts ssh-agent on a socket in the scratch dir, then ssh.
+    CHECK(argv.size() > 6 && argv[0] == "/fake/broker-wall" && argv[1] == "/bin/sh" && argv[2] == "-c");
+    CHECK(argv[3] == kRunAgentOuterScript && argv[5] == kRunAgentInnerScript);
+    CHECK(contains(argv[3], "/usr/bin/ssh-agent -a \"$(pwd)/agent.sock\""));
+    CHECK(argv[6] == "/usr/bin/ssh" && argv.back() == "uptime");
+    CHECK(any_holds(argv, "IdentityAgent=SSH_AUTH_SOCK") && any_holds(argv, "IdentitiesOnly=no") &&
+          any_holds(argv, "IdentityFile=none"));
+    CHECK(!any_holds(argv, "IdentitiesOnly=yes"));
+    const std::vector<std::string> inner(argv.begin() + 6, argv.end());
+    std::string why;
+    CHECK(verify_pq_ssh_argv(inner, why));
+    CHECK(contains(rig.backend->last.working_directory, "/broker/runs/bo-"));
+    // The key goes to standard input only: the caller's own, never another AI's, never in argv or the environment.
+    CHECK(rig.backend->last.stdin_secret_name == engine::kBrokerStdinSecretName);
+    CHECK(rig.backend->last_secrets.size() == 1 && rig.backend->last_secrets[engine::kBrokerStdinSecretName] == kBoKey);
+    CHECK(!any_holds(argv, "fixture-login-key") && !any_holds(rig.backend->last.base_environment, "fixture-login-key"));
+    CHECK(!any_holds(rig.backend->last.base_environment, "SSH_AUTH_SOCK=/x/agent"));
+    // The broker wall grants no key directory: only scratch and known_hosts.
+    CHECK(rig.wall.last_broker.read_dirs.size() == 1 && !contains(rig.wall.last_broker.read_dirs[0], "nexus-ai-login"));
+    // Whatever the run printed of it is redacted.
+    CHECK(!contains(text, "fixture-login-key-of-bo"));
+
+    // The admin gets its own key, from the connection: never one an argument names.
+    (void)rig.call(caller_named("ada"), 2, "nexus_ssh", R"({"action":"run","host":"bench1","command":"true"})", deferred);
+    CHECK(rig.backend->calls == 2 && rig.backend->last_secrets[engine::kBrokerStdinSecretName] == kAdaKey);
+    const std::string spoof = reply_text(
+        rig.call(caller_named("bo"), 3, "nexus_ssh", R"({"action":"run","host":"bench1","command":"true","key":"ada-pq"})",
+                 deferred),
+        is_err);
+    CHECK(!deferred && is_err && !spoof.empty() && rig.backend->calls == 2);
+    // A copy runs under the agent too (scp passes the options to its ssh).
+    (void)rig.call(caller_named("bo"), 4, "nexus_ssh", R"({"action":"copy_from","host":"bench1","path":"got.txt","remote":"r"})",
+                   deferred);
+    CHECK(rig.backend->calls == 3 && rig.backend->last.argv.size() > 6 && rig.backend->last.argv[6] == "/usr/bin/scp");
+    CHECK(rig.backend->last_secrets[engine::kBrokerStdinSecretName] == kBoKey);
+}
+
+void test_ssh_run_agent_key_refusals() {
+    AgentRig a;
+    Rig& rig = *a.rig;
+    bool deferred = false, is_err = false;
+    // No key on disk: refused with its words, nothing spawned.
+    fs::remove(fs::path(a.key_dir) / "bo-pq");
+    std::string text = reply_text(
+        rig.call(caller_named("bo"), 1, "nexus_ssh", R"({"action":"run","host":"bench1","command":"true"})", deferred),
+        is_err);
+    CHECK(deferred && is_err && contains(text, "login key (bo-pq) could not be read"));
+    CHECK(rig.backend->calls == 0);
+#if !defined(_WIN32)
+    // A link in its place (to another AI's key) is never followed.
+    std::error_code ec;
+    fs::create_symlink(fs::path(a.key_dir) / "ada-pq", fs::path(a.key_dir) / "bo-pq", ec);
+    CHECK(!ec);
+    text = reply_text(
+        rig.call(caller_named("bo"), 2, "nexus_ssh", R"({"action":"run","host":"bench1","command":"true"})", deferred),
+        is_err);
+    CHECK(deferred && is_err && contains(text, "login key (bo-pq) could not be read"));
+    CHECK(rig.backend->calls == 0);
+#endif
+    CHECK(valid_ai_login_name("bo") && valid_ai_login_name("a-1"));
+    CHECK(!valid_ai_login_name("Bo") && !valid_ai_login_name("1a") && !valid_ai_login_name("a/b") &&
+          !valid_ai_login_name("a.b") && !valid_ai_login_name("") && !valid_ai_login_name(std::string(64, 'a')));
+    // IdentitiesOnly=no passes the PQ check only together with the run's agent.
+    std::vector<std::string> argv = {"/usr/bin/ssh", "-F", "/dev/null", "-o", "IdentitiesOnly=no", "-o",
+                                     "IdentityFile=none", "-o", "IdentityAgent=/somewhere/else"};
+    std::string why;
+    CHECK(!verify_pq_ssh_argv(argv, why));
+}
+
+void test_runner_stdin_secret_rules() {
+    Rig rig;
+    // Only a BrokerOwned run takes a standard-input secret.
+    engine::WalledRunRequest req;
+    req.caller_ai = "bo";
+    req.conn = rig.conn;
+    req.tool_name = "nexus_ssh";
+    req.mode = engine::WalledRunMode::SeatWorkspace;
+    req.argv = {"/bin/true"};
+    req.broker_stdin_secret = [](vault::SecretBytes& out) {
+        out.assign_utf8("fixture-stdin-secret-0123456789");
+        return Status{};
+    };
+    CHECK(!rig.runner->submit(std::move(req), [](WalledRunResult) {}).ok());
+    // Its reserved name is not an environment secret anyone may give.
+    engine::WalledRunRequest named;
+    named.caller_ai = "bo";
+    named.conn = rig.conn;
+    named.tool_name = "nexus_ssh";
+    named.mode = engine::WalledRunMode::BrokerOwned;
+    named.argv = {"/bin/true"};
+    named.injected_secrets.emplace_back(engine::kBrokerStdinSecretName,
+                                        vault::SecretBytes(std::string_view("fixture-stdin-secret-0123456789")));
+    CHECK(!rig.runner->submit(std::move(named), [](WalledRunResult) {}).ok());
+    // A failing source fails the run with its words, before anything is spawned.
+    engine::WalledRunRequest failing;
+    failing.caller_ai = "bo";
+    failing.conn = rig.conn;
+    failing.tool_name = "nexus_ssh";
+    failing.mode = engine::WalledRunMode::BrokerOwned;
+    failing.argv = {"/bin/true"};
+    failing.broker_stdin_secret = [](vault::SecretBytes&) {
+        return Status{nexus::core::platform::Code::invalid, 0, "fixture key unreadable"};
+    };
+    std::optional<WalledRunResult> got;
+    CHECK(rig.runner->submit(std::move(failing), [&got](WalledRunResult r) { got = std::move(r); }).ok());
+    for (int i = 0; i < 4 && !got.has_value(); ++i) {
+        (void)rig.coord.run_next_manual_work();
+        (void)rig.coord.drain_completions();
+    }
+    CHECK(got.has_value() && !got->launched && contains(got->error, "fixture key unreadable"));
+    CHECK(rig.backend->calls == 0);
+}
+
 }  // namespace
 
 int main() {
@@ -963,6 +1107,9 @@ int main() {
     test_read_fleet_for();
     test_ssh_hosts_from_registry();
     test_ssh_logins_by_machine_and_registry_failure();
+    test_ssh_run_agent_holds_callers_key_only();
+    test_ssh_run_agent_key_refusals();
+    test_runner_stdin_secret_rules();
     if (g_failures != 0) {
         std::fprintf(stderr, "broker_walled_run_test: %d check(s) failed\n", g_failures);
         return 1;

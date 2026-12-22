@@ -102,9 +102,29 @@ struct BrokerRunPlan {
     // A copy planned to stage in the run's scratch directory (its working directory): scp names the relative
     // kScratchCopyFile, filled by stage_copy_into before the run and read by commit_copy_from after it.
     bool copy_in_scratch = false;
+    // Part 5: the caller's login key, <login_key_root>/<login_key_name>, read off the loop by the runner's worker and
+    // given to the run's ssh-agent on its standard input. Empty: no agent.
+    std::string login_key_root;
+    std::string login_key_name;
 };
 
 inline constexpr const char* kScratchCopyFile = "payload";
+
+// Part 5 (row 1.12): v1's own login key for the caller (<ai_login_key_dir>/<ai>-pq, v1 policy/ai_login.py
+// pq_key_path), served by an ssh-agent of the run's own. ssh names the agent through SSH_AUTH_SOCK.
+inline constexpr const char* kRunAgentEnv = "SSH_AUTH_SOCK";
+inline constexpr const char* kRunAgentOuterScript =
+    "inner=$1; shift; exec /usr/bin/ssh-agent -a \"$(pwd)/agent.sock\" /bin/sh -c \"$inner\" nexus-ssh \"$@\"";
+inline constexpr const char* kRunAgentInnerScript =
+    "/usr/bin/ssh-add -q - >/dev/null || { /usr/bin/ssh-agent -k >/dev/null 2>&1; "
+    "echo 'nexus_ssh: the login key could not be loaded into the run agent' >&2; exit 255; }; "
+    "\"$@\" </dev/null; rc=$?; /usr/bin/ssh-agent -k >/dev/null 2>&1; exit $rc";
+
+// v1 AI_LOGIN_NAME ([a-z][a-z0-9-]{0,62}).
+bool valid_ai_login_name(std::string_view ai);
+
+// `inner` (ssh or scp) wrapped to run under the run's own ssh-agent (kRunAgentOuterScript, kRunAgentInnerScript).
+CommandSpec ssh_agent_run(CommandSpec inner);
 
 // copy_to: the checked local file, copied into <scratch_dir>/payload through descriptors (confined_io.h). copy_from:
 // <scratch_dir>/payload written into the checked local place the same way. Run off the loop (the runner's worker),

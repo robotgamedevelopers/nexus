@@ -1023,7 +1023,12 @@ bool valid_key_alg_option(const std::vector<std::string>& argv, std::string_view
 
 bool verify_pq_ssh_argv(const std::vector<std::string>& argv, std::string& why) {
     why.clear();
-    if (!has_option(argv, "/dev/null") || !has_option(argv, "IdentitiesOnly=yes") ||
+    // IdentitiesOnly=no only with the run's own agent (row 1.12 part 5): no identity file, and the agent holds the
+    // caller's one key, so it is the only identity ssh can offer.
+    const bool only_identities = has_option(argv, "IdentitiesOnly=yes") ||
+                                 (has_option(argv, "IdentitiesOnly=no") && has_option(argv, "IdentityAgent=SSH_AUTH_SOCK") &&
+                                  !has_option(argv, "IdentitiesOnly=yes"));
+    if (!has_option(argv, "/dev/null") || !only_identities ||
         !has_option(argv, "IdentityFile=none") || !has_option(argv, "BatchMode=yes") ||
         !has_option(argv, "StrictHostKeyChecking=yes") || !has_option(argv, "ForwardAgent=no") ||
         !has_option(argv, "ClearAllForwardings=yes")) {
