@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "check.h"
+#include "judge.h"
 #include "nexus_kill.h"
 #include "shell_words.h"
 #include "ssh_identity.h"
@@ -406,6 +407,84 @@ void test_very_long_and_very_deep_lines() {
     (void)kill_refusal("echo \"" + subs + "pkill -f nova-bus" + std::string(100000, ')') + "\"");
 }
 
+/** One tool call judged by both guards, in v1's order, every read a fake. */
+void test_judge() {
+    using nexus::guards::Judgement;
+    nexus::guards::JudgeReads reads;
+    reads.home = guards_cases::kHome;
+    reads.fallback_cwd = guards_cases::kCwd;
+    reads.server = guards_cases::kServer;
+    reads.harness = guards_cases::kHarness;
+    int table_reads = 0;
+    bool table_ok = true;
+    std::optional<std::string> allow;
+    bool allow_ok = true;
+    reads.table = [&](std::vector<ProcRow>& rows, std::string& why) {
+        ++table_reads;
+        if (!table_ok) {
+            why = "process_table";
+            return false;
+        }
+        rows = guards_cases::proc_table();
+        return true;
+    };
+    reads.allow_text = [&](std::optional<std::string>& out, std::string& why) {
+        if (!allow_ok) {
+            why = "allow_list_read";
+            return false;
+        }
+        out = allow;
+        return true;
+    };
+    const nexus::guards::GuardRules both{true, true};
+    const auto judge = [&](const std::string& command, const std::string& tool = "Bash", std::string cwd = "") {
+        return nexus::guards::judge_tool_call({tool, command, std::move(cwd)}, both, reads);
+    };
+    CHECK(judge("ls").kind == Judgement::Kind::allow);
+    CHECK(table_reads == 0);
+    CHECK(judge("ssh root@h").kind == Judgement::Kind::ssh_identity);
+    CHECK(judge("pkill -f nova-bus").kind == Judgement::Kind::kill);
+    // v1's order: the kill rule first.
+    CHECK(judge("pkill -f nova-bus; ssh root@h").kind == Judgement::Kind::kill);
+    CHECK(judge("ssh root@h", "Write").kind == Judgement::Kind::allow);
+    CHECK(nexus::guards::judge_tool_call({"Bash", std::nullopt, ""}, both, reads).kind == Judgement::Kind::allow);
+    // The hook's cwd, else the seat's: a key named from ~/.ssh.
+    CHECK(judge("ssh -F /dev/null -i id_ed25519 -o IdentitiesOnly=yes root@h", "Bash", "/Users/p/.ssh").kind ==
+          Judgement::Kind::ssh_identity);
+    // A rule off reads nothing for it.
+    CHECK(nexus::guards::judge_tool_call({"Bash", std::string("ssh root@h"), ""}, {true, false}, reads).kind ==
+          Judgement::Kind::allow);
+    CHECK(nexus::guards::judge_tool_call({"Bash", std::string("pkill -f nova-bus"), ""}, {false, true}, reads).kind ==
+          Judgement::Kind::allow);
+    // What does not read is refused, with its cause.
+    table_ok = false;
+    const auto t = judge("pkill -f x");
+    CHECK(t.kind == Judgement::Kind::unchecked && t.cause == "process_table");
+    table_ok = true;
+    allow = std::string("not json");
+    const auto a = judge("ssh -F /dev/null -i ~/.ssh/rowan -o IdentitiesOnly=yes root@h");
+    CHECK(a.kind == Judgement::Kind::unchecked && a.cause == "allow_list_shape");
+    allow = std::string("{\"allow\": [\"person-pq\"]}");
+    CHECK(judge("ssh -F /dev/null -i ~/.ssh/person-pq -o IdentitiesOnly=yes root@h").kind == Judgement::Kind::allow);
+    CHECK(judge("ssh -F /dev/null -i ~/.ssh/rowan -o IdentitiesOnly=yes root@h").kind == Judgement::Kind::ssh_identity);
+    allow.reset();
+    allow_ok = false;
+    const auto r = judge("ssh root@h");
+    CHECK(r.kind == Judgement::Kind::unchecked && r.cause == "allow_list_read");
+    CHECK(judge("ls").kind == Judgement::Kind::allow);  // read only for a command that could reach ssh
+    allow_ok = true;
+    // The job's payload, both ways; a payload that does not read is unchecked.
+    for (const auto& j : {Judgement{}, Judgement{Judgement::Kind::kill, "{\"shown\":[]}", ""},
+                          Judgement{Judgement::Kind::ssh_identity, "{\"frames\":[]}", ""},
+                          Judgement{Judgement::Kind::unchecked, "", "timeout"}}) {
+        const auto back = nexus::guards::decode_judgement(nexus::guards::encode_judgement(j));
+        CHECK(back.kind == j.kind && back.json == j.json && back.cause == j.cause);
+    }
+    for (const char* bad : {"", "allow\nx", "kill", "kill\n", "maybe\n{}", "unchecked\n"}) {
+        CHECK(nexus::guards::decode_judgement(bad).kind == Judgement::Kind::unchecked);
+    }
+}
+
 void test_json_for_the_words() {
     const auto r = ssh_refusal("ssh -F /dev/null -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes 'root@h\"x\\y'");
     CHECK(r.has_value());
@@ -474,6 +553,7 @@ int main() {
     test_pattern_that_does_not_compile_is_text();
     test_nesting_past_the_bound_is_refused();
     test_cold_reader_cases();
+    test_judge();
     test_very_long_and_very_deep_lines();
     test_json_for_the_words();
     test_arbitrary_text_never_breaks_the_guards();

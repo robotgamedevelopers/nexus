@@ -9,7 +9,11 @@ add_library(nexus_app_guards STATIC
     ssh_identity.h
     ssh_identity.cpp
     nexus_kill.h
-    nexus_kill.cpp)
+    nexus_kill.cpp
+    judge.h
+    judge.cpp
+    proc_table.h
+    proc_table.cpp)
 target_include_directories(nexus_app_guards PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/..)
@@ -26,6 +30,14 @@ if(NEXUS_APP_TESTS)
     file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/guards_test)
     add_test(NAME app_guards_test COMMAND guards_test WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/guards_test)
     set_tests_properties(app_guards_test PROPERTIES TIMEOUT 60)
+
+    # The process table read natively (proc_table.h): functional, it reads this machine's own processes.
+    add_executable(guards_proc_table_test tests/proc_table_test.cpp)
+    target_link_libraries(guards_proc_table_test PRIVATE nexus_app_guards)
+    target_include_directories(guards_proc_table_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    target_compile_options(guards_proc_table_test PRIVATE ${app_warnings})
+    add_test(NAME app_guards_proc_table_test COMMAND guards_proc_table_test)
+    set_tests_properties(app_guards_proc_table_test PROPERTIES LABELS functional TIMEOUT 60)
 
     # The decisions through their Starlark words: v1's own expectations of each sentence, end to end.
     add_executable(guards_words_test tests/guards_words_test.cpp)

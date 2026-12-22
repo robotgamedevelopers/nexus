@@ -82,3 +82,19 @@ foreach(fault no-persist clear-reason no-sweep malformed cancel-unstarted)
                     invariant PROPERTY TraceMatches
                     WALK app_drivers_grok_batch_walk DATA GrokChildBatchTraceData SEED 1 STEPS 300 FAULTY ${fault})
 endforeach()
+
+# The admin AI's shell guards' hook calls (app/drivers/hook_calls.h HookCallLedger): the model, its three reversed
+# witnesses (each one of the ledger's own faults), and the trace walk over the real ledger, faulty walks refused.
+app_drivers_tlc(app_drivers_tlc_hook_calls HookCalls HookCalls.cfg pass)
+app_drivers_tlc(app_drivers_tlc_hook_calls_any_launch HookCalls witnesses/WHookCallsAnyLaunch.cfg invariant PROPERTY OnlyToAsker)
+app_drivers_tlc(app_drivers_tlc_hook_calls_keep_old HookCalls witnesses/WHookCallsKeepOld.cfg invariant PROPERTY PendingHasJudgement)
+app_drivers_tlc(app_drivers_tlc_hook_calls_twice HookCalls witnesses/WHookCallsTwice.cfg invariant PROPERTY AnsweredLeavesPending)
+foreach(seed 1 2 3)
+    app_drivers_tlc(app_drivers_tlc_hook_calls_trace_${seed} HookCallsTrace HookCallsTrace.cfg pass
+                    WALK app_drivers_hook_calls_walk DATA HookCallsTraceData SEED ${seed} STEPS 300)
+endforeach()
+foreach(fault anylaunch keepold twice)
+    app_drivers_tlc(app_drivers_tlc_hook_calls_trace_faulty_${fault} HookCallsTrace HookCallsTrace.cfg
+                    invariant PROPERTY TraceMatches
+                    WALK app_drivers_hook_calls_walk DATA HookCallsTraceData SEED 1 STEPS 300 FAULTY ${fault})
+endforeach()

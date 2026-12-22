@@ -1,0 +1,231 @@
+// The admin AI's shell guards in the drivers (hook_calls.h): Claude's hook registration and hook_callback wire, the
+// ledger of calls a driver asked, and a session on the mock process host: an admin or walled Claude registers the
+// hook, each call goes to the judge once, its answer is written once and only to the launch that asked.
+// Unit: the mock host; no clock, process, socket or file.
+
+#include "sessions.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <memory>
+#include <string>
+#include <vector>
+
+using namespace nexus::app::drivers;
+namespace st = nexus::app::store;
+
+namespace {
+
+int g_checks = 0;
+int g_failed = 0;
+#define CHECK(expr)                                                                       \
+    do {                                                                                  \
+        ++g_checks;                                                                       \
+        if (!(expr)) {                                                                    \
+            ++g_failed;                                                                   \
+            std::fprintf(stderr, "%s:%d: CHECK FAILED: %s\n", __FILE__, __LINE__, #expr); \
+        }                                                                                 \
+    } while (0)
+
+std::string hook_line(const std::string& request_id, const std::string& command,
+                      const std::string& callback = std::string(kGuardHookCallbackId)) {
+    return R"({"type":"control_request","request_id":")" + request_id +
+           R"(","request":{"subtype":"hook_callback","callback_id":")" + callback +
+           R"(","input":{"session_id":"s","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":)" +
+           JsonValue(command).dump() + R"(},"cwd":"/w/rowan"},"tool_use_id":"toolu_1"}})";
+}
+
+void test_wire() {
+    CHECK(claude_guard_hooks().dump() == R"({"PreToolUse":[{"hookCallbackIds":["nexus_admin_guards"]}]})");
+
+    JsonValue doc;
+    CHECK(parse_json(hook_line("req-7", "ssh root@h"), doc).is_ok());
+    HookCall call;
+    CHECK(take_claude_hook_callback(doc, call));
+    CHECK(call.request_id == "req-7" && call.tool_name == "Bash" && call.cwd == "/w/rowan");
+    CHECK(call.command.has_value() && *call.command == "ssh root@h");
+
+    // Another callback, another subtype, another type: not nexus's, read on as before.
+    CHECK(parse_json(hook_line("req-8", "ls", "hook_0"), doc).is_ok());
+    CHECK(!take_claude_hook_callback(doc, call));
+    CHECK(parse_json(R"({"type":"control_request","request_id":"r","request":{"subtype":"can_use_tool","tool_name":"Bash"}})", doc).is_ok());
+    CHECK(!take_claude_hook_callback(doc, call));
+    CHECK(parse_json(R"({"type":"assistant","message":{}})", doc).is_ok());
+    CHECK(!take_claude_hook_callback(doc, call));
+    // A tool whose input has no command (Read, Write): taken, with none.
+    CHECK(parse_json(R"({"type":"control_request","request_id":"r9","request":{"subtype":"hook_callback","callback_id":"nexus_admin_guards","input":{"tool_name":"Read","tool_input":{"file_path":"/x"}}}})", doc).is_ok());
+    CHECK(take_claude_hook_callback(doc, call) && call.request_id == "r9" && !call.command.has_value());
+
+    CHECK(claude_hook_answer_line("req-7", std::nullopt) ==
+          R"({"response":{"request_id":"req-7","response":{},"subtype":"success"},"type":"control_response"})");
+    CHECK(claude_hook_answer_line("req-7", std::string("no \"key\"")) ==
+          R"({"response":{"request_id":"req-7","response":{"hookSpecificOutput":{"hookEventName":"PreToolUse",)"
+          R"("permissionDecision":"deny","permissionDecisionReason":"no \"key\""}},"subtype":"success"},)"
+          R"("type":"control_response"})");
+}
+
+void test_ledger() {
+    HookCallLedger l;
+    CHECK(!l.running() && !l.receive("a"));  // no launch: nothing asked
+    l.begin_launch(1);
+    CHECK(l.receive("a") && l.receive("b"));
+    CHECK(!l.receive("a"));             // asked already
+    CHECK(!l.answer(2, "a"));           // not this launch's
+    CHECK(l.answer(1, "a"));
+    CHECK(!l.answer(1, "a"));           // once
+    CHECK(!l.receive("a"));             // answered already
+    CHECK(!l.answer(1, "zzz"));         // never asked
+    l.begin_launch(2);                  // the next driver
+    CHECK(l.pending().empty() && l.answered().empty());
+    CHECK(!l.answer(1, "b"));           // the old launch's call is never answered to the new one
+    CHECK(l.receive("b"));              // the same id from the new driver is a new call
+    CHECK(!l.answer(1, "b") && l.answer(2, "b"));
+    CHECK(l.receive("c"));
+    l.end_launch();
+    CHECK(!l.running() && l.pending().empty() && !l.answer(2, "c") && !l.receive("d"));
+}
+
+void test_adapter() {
+    HarnessAdapter a(Harness::Claude);
+    CHECK(a.encode_initialize(1).find("hooks") == std::string::npos);
+    a.set_guard_hooks(true);
+    const std::string init = a.encode_initialize(2);
+    CHECK(init.find(R"("hooks":{"PreToolUse":[{"hookCallbackIds":["nexus_admin_guards"]}]})") != std::string::npos);
+    std::vector<proto::DriverMessage> evs;
+    CHECK(a.feed_vendor_line(hook_line("req-1", "pkill -f x"), 1, evs, 0).is_ok());
+    CHECK(evs.empty());
+    auto calls = a.take_hook_calls();
+    CHECK(calls.size() == 1 && calls[0].request_id == "req-1" && calls[0].command == std::optional<std::string>("pkill -f x"));
+    CHECK(a.take_hook_calls().empty());
+    // Taken whatever was registered: a call naming nexus's callback is nexus's to answer.
+    HarnessAdapter b(Harness::Claude);
+    CHECK(b.feed_vendor_line(hook_line("req-2", "ls"), 1, evs, 0).is_ok());
+    CHECK(b.take_hook_calls().size() == 1);
+    // Codex has no such line.
+    HarnessAdapter c(Harness::Codex);
+    CHECK(c.encode_initialize(1).find("hooks") == std::string::npos);
+}
+
+Status pass_through_wall(const SessionConfig&, const HarnessLaunchOptions& lo, std::vector<std::string>& argv,
+                         std::vector<int>&) {
+    if (lo.harness == Harness::Claude) argv.insert(argv.begin(), {"/usr/bin/env", "--"});
+    return Status::ok();
+}
+
+struct Rig {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    std::vector<std::string> written;
+    std::vector<GuardCall> judged;
+
+    explicit Rig(bool judge) {
+        CHECK(st::Store::open(mem, "hook-calls", st::OpenOptions{}, store).is_ok());
+        host.set_reply_handler([this](std::string_view line) {
+            written.emplace_back(line);
+            return std::vector<std::string>{};
+        });
+        CHECK(DriverSessionManager::open(*store, host, "srv1", "/srv", mgr, {}, 0).is_ok());
+        mgr->set_wall_wrapper(pass_through_wall);
+        mgr->set_admin_authority([](const std::string& ai) { return ai == "admin"; });
+        if (judge) mgr->set_guard_judge([this](GuardCall g) { judged.push_back(std::move(g)); });
+    }
+
+    void open(const std::string& id, const std::string& ai, Harness h = Harness::Claude) {
+        SessionConfig cfg;
+        cfg.session_id = id;
+        cfg.ai_name = ai;
+        cfg.harness = h;
+        cfg.binary = h == Harness::Claude ? "/opt/vendor/bin/claude" : "/opt/vendor/bin/codex";
+        cfg.project_dir = "/w/" + ai;
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(mgr->start_driver(id).is_ok());
+    }
+
+    bool registered() const {
+        for (const auto& w : written) {
+            if (w.find("\"subtype\":\"initialize\"") != std::string::npos) return w.find("nexus_admin_guards") != std::string::npos;
+        }
+        return false;
+    }
+};
+
+void test_session_admin() {
+    Rig r(true);
+    r.open("adm", "admin");
+    CHECK(r.registered());
+    const std::int64_t pid = r.mgr->driver_pid("adm");
+
+    std::uint64_t now = 1000;
+    r.host.enqueue_stdout_all(hook_line("req-1", "ssh root@h"));
+    r.host.enqueue_stdout_all(hook_line("req-1", "ssh root@h"));  // asked again: judged once
+    CHECK(r.mgr->poll_session("adm", 0, ++now).is_ok());
+    CHECK(r.judged.size() == 1);
+    if (r.judged.size() != 1) return;
+    const GuardCall g = r.judged[0];
+    CHECK(g.session_id == "adm" && g.ai_name == "admin" && g.admin && g.launch == 1 && g.harness_pid == pid);
+    CHECK(g.fallback_cwd == "/w/admin" && g.call.request_id == "req-1" && g.call.command == std::optional<std::string>("ssh root@h"));
+    CHECK(r.mgr->hook_call_ledger("adm")->pending().count("req-1") == 1);
+
+    r.written.clear();
+    CHECK(r.mgr->answer_hook_call("adm", g.launch, "req-1", std::string("refused")).is_ok());
+    CHECK(r.written.size() == 1 && r.written[0] == claude_hook_answer_line("req-1", std::string("refused")));
+    CHECK(!r.mgr->answer_hook_call("adm", g.launch, "req-1", std::nullopt).is_ok());  // once
+    CHECK(r.written.size() == 1);
+
+    // The driver dies with a call unanswered; the next driver is another launch.
+    r.host.enqueue_stdout_all(hook_line("req-2", "ls"));
+    CHECK(r.mgr->poll_session("adm", 0, ++now).is_ok());
+    CHECK(r.judged.size() == 2);
+    CHECK(r.mgr->handle_driver_crash("adm", "killed").is_ok());
+    CHECK(!r.mgr->hook_call_ledger("adm")->running());
+    r.written.clear();
+    CHECK(!r.mgr->answer_hook_call("adm", 1, "req-2", std::nullopt).is_ok());
+    CHECK(r.mgr->start_driver("adm").is_ok());
+    CHECK(r.registered());
+    CHECK(r.mgr->hook_call_ledger("adm")->launch() == 2);
+    const std::size_t before = r.written.size();
+    CHECK(!r.mgr->answer_hook_call("adm", 1, "req-2", std::nullopt).is_ok());  // never to the new driver
+    CHECK(r.written.size() == before);
+    r.host.enqueue_stdout_all(hook_line("req-2", "ls"));  // the new driver's own req-2
+    CHECK(r.mgr->poll_session("adm", 0, ++now).is_ok());
+    CHECK(r.judged.size() == 3 && r.judged.back().launch == 2);
+    CHECK(r.mgr->answer_hook_call("adm", 2, "req-2", std::nullopt).is_ok());
+    CHECK(r.written.size() == before + 1 && r.written.back() == claude_hook_answer_line("req-2", std::nullopt));
+
+    // A hook_callback naming another callback is not nexus's: never judged.
+    r.host.enqueue_stdout_all(hook_line("req-3", "ls", "hook_0"));
+    CHECK(r.mgr->poll_session("adm", 0, ++now).is_ok());
+    CHECK(r.judged.size() == 3);
+}
+
+void test_session_walled_and_unguarded() {
+    Rig r(true);
+    r.open("w", "walled");
+    CHECK(r.registered());  // a walled Claude is guarded too (v1's wallHooks)
+    r.host.enqueue_stdout_all(hook_line("req-1", "pkill -f x"));
+    CHECK(r.mgr->poll_session("w", 0, 1).is_ok());
+    CHECK(r.judged.size() == 1 && !r.judged[0].admin);
+
+    Rig none(false);
+    none.open("adm", "admin");
+    CHECK(!none.registered());  // no judge: no hook
+    // A call naming nexus's callback anyway is refused, never let through.
+    none.written.clear();
+    none.host.enqueue_stdout_all(hook_line("req-1", "ssh root@h"));
+    CHECK(none.mgr->poll_session("adm", 0, 1).is_ok());
+    CHECK(none.written.size() == 1 && none.written[0] == claude_hook_answer_line("req-1", std::string("unjudged")));
+}
+
+}  // namespace
+
+int main() {
+    test_wire();
+    test_ledger();
+    test_adapter();
+    test_session_admin();
+    test_session_walled_and_unguarded();
+    std::printf("app_drivers_hook_calls_test: %d checks, %d failed\n", g_checks, g_failed);
+    return g_failed == 0 && g_checks > 0 ? 0 : 1;
+}

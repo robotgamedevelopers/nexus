@@ -1,6 +1,6 @@
 // One tool call judged by the guards a seat carries, in v1.0.80's order (drivers/claude/src/wall.ts rootHooks and
-// wallHooks): the kill rule, then the ssh identity rule. The admin seat carries both; a walled Claude seat the kill
-// rule alone, as v1's wallHooks (its shell cannot read ~/.ssh, so the ssh rule is not on it). Only a shell's command is
+// wallHooks): the kill rule, then the ssh identity rule. nexus gives every guarded seat both (v1's wallHooks gave a
+// walled seat the kill rule alone; its shell cannot read ~/.ssh, so the ssh rule there is a second line). Only a shell's command is
 // read (is_shell_tool); any other call goes. A call the guards cannot judge is refused, never let through (v1: "could
 // not check this call").
 //

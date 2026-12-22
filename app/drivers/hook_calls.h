@@ -38,7 +38,7 @@ struct GuardCall {
     std::string ai_name;
     std::uint64_t launch = 0;
     std::int64_t harness_pid = 0;
-    bool admin = false;  // the admin seat: both rules; else the kill rule alone
+    bool admin = false;  // the admin seat (both seats get both rules; this says whose call it is)
     std::string fallback_cwd;
     HookCall call;
 };

@@ -8,6 +8,7 @@
 #include "app/application/surface_bridge.h"
 #include "app/bus/addressing.h"
 #include "app/engine/wall_enforcer.h"
+#include "app/engine/admin_guard_jobs.h"
 #include "app/window/prompt_clipboard.h"
 
 #include "app/migration/v1_json.h"
@@ -1934,6 +1935,20 @@ Status UnifiedServerEngine::open_components(
         [r = shared_redactor_.get()]() -> std::unique_ptr<drivers::TurnStreamRedactor> {
             return std::make_unique<VaultTurnStreamRedactor>(*r);
         });
+    // The admin AI's shell guards (admin_guard_jobs.h, swap row t-sp-admin-guards): each hook call an admin or walled
+    // Claude asks is judged off the loop; its words and its answer are made back on it.
+    drivers_->set_guard_judge(make_admin_guard_judge(server_admin_guard_env(
+        cfg_.state_dir, [this]() { return shared_async_jobs(); },
+        [this]() { return bus_clock_ ? bus_clock_->now_ms() : 0ULL; },
+        [this](const std::string& fn, const std::string& args) -> std::optional<std::string> {
+            if (!starlark_) return std::nullopt;
+            const auto res = starlark_->call(kAdminGuardWordsModule, fn, args);
+            if (!res.ok) return std::nullopt;
+            return res.result_json;
+        },
+        [this](const drivers::GuardCall& c, const std::optional<std::string>& deny) {
+            if (drivers_) (void)drivers_->answer_hook_call(c.session_id, c.launch, c.call.request_id, deny);
+        })));
     if (!drivers_->corrupt_sessions().empty()) {
         auto scrub_str = [&](std::string_view sv) -> std::string {
             return shared_redactor_ ? shared_redactor_->scrub(sv) : std::string(sv);

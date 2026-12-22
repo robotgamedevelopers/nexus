@@ -26,6 +26,8 @@ namespace nexus::app::engine {
 
 // The coordinator's connection the guards' jobs run on: their own, never a client's, so no client's going drops one.
 inline constexpr std::uint64_t kAdminGuardConnection = 0xA6A6'0000'0000'0001ULL;
+// The words' module in the engine's live Starlark tree.
+inline constexpr const char* kAdminGuardWordsModule = "scripts/policy/admin_guards.star";
 // How long a judgement may take before the call is refused as unchecked.
 inline constexpr std::uint64_t kAdminGuardDeadlineMs = 20'000;
 

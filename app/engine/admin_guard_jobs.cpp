@@ -87,7 +87,9 @@ drivers::GuardJudge make_admin_guard_judge(AdminGuardEnv env_in) {
         spec.deadline_ms = env->deadline_ms > 0 ? now + env->deadline_ms : 0;
         spec.work = [env, call](const std::atomic<bool>&) -> std::string {
             guards::ToolCall tc{call->call.tool_name, call->call.command, call->call.cwd};
-            guards::GuardRules rules{true, call->admin};
+            // Both guards on every call (the cold reader of #2262): a walled seat's shell cannot read ~/.ssh, and the
+            // ssh rule on it costs nothing and holds if its wall ever lets it.
+            guards::GuardRules rules{true, true};
             guards::JudgeReads reads;
             reads.home = env->home;
             reads.fallback_cwd = call->fallback_cwd.empty() ? env->home : call->fallback_cwd;
