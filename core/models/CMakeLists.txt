@@ -256,12 +256,14 @@ core_tlc(core_tlc_window_trace_faulty WindowPresenterTrace WindowPresenterTrace.
 core_tlc(core_tlc_window_scratch WindowScratch WindowScratch.cfg pass)
 core_tlc(core_tlc_window_scratch_racy WindowScratch witnesses/WScratchRacy.cfg invariant PROPERTY Exclusive)
 core_tlc(core_tlc_window_scratch_perslot WindowScratch witnesses/WScratchPerSlot.cfg invariant PROPERTY Bounded)
-foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
-    core_tlc(core_tlc_window_scratch_trace_${seed} WindowScratchTrace WindowScratchTrace.cfg pass
-             WALK core_window_scratch_walk DATA WindowScratchTraceData SEED ${seed} STEPS 300)
-endforeach()
-core_tlc(core_tlc_window_scratch_trace_faulty WindowScratchTrace WindowScratchTrace.cfg invariant PROPERTY Matches
-         WALK core_window_scratch_walk DATA WindowScratchTraceData SEED 1 STEPS 300 FAULTY nocas)
+if(TARGET core_window_scratch_walk)  # Linux only (core/tests/CMakeLists.txt)
+    foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
+        core_tlc(core_tlc_window_scratch_trace_${seed} WindowScratchTrace WindowScratchTrace.cfg pass
+                 WALK core_window_scratch_walk DATA WindowScratchTraceData SEED ${seed} STEPS 300)
+    endforeach()
+    core_tlc(core_tlc_window_scratch_trace_faulty WindowScratchTrace WindowScratchTrace.cfg invariant PROPERTY Matches
+             WALK core_window_scratch_walk DATA WindowScratchTraceData SEED 1 STEPS 300 FAULTY nocas)
+endif()
 
 # Rescue view (RescueView.tla, layer 9).
 core_tlc(core_tlc_rescue RescueView RescueView.cfg pass)
