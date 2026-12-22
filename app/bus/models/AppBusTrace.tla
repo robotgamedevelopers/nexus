@@ -8,6 +8,8 @@ Step(r) ==
     CASE r.op = "send_clean"    -> SendClean(r.sess)
       [] r.op = "dispatch"      -> DispatchSet(r.sess, r.msgs)
       [] r.op = "deliver"       -> DeliverSet(r.msgs)
+      [] r.op = "finish_fails"  -> FinishFailsSet(r.msgs)
+      [] r.op = "record_finish" -> RecordFinishSet(r.msgs)
       [] r.op = "wake_fail"     -> WakeFailSet(r.msgs)
       [] r.op = "reconcile_neg" -> ReconcileNegSet(r.msgs)
       [] r.op = "mark_unknown"  -> MarkUnknownSet(r.msgs)

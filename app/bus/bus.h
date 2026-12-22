@@ -11,6 +11,8 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -132,7 +134,10 @@ public:
     std::size_t tick();
 
     // Shared / Directed / Private Board
-    BoardPostReceipt board_post(const BoardPostRequest& req);
+    // A keyed backend may put the note's own records (its files) in the same commit as the note: the committer
+    // receives the CAS version, the bus delta and the new note's id, and must commit the delta itself.
+    using BoardCommit = std::function<Status(std::uint64_t, const KeyedDelta&, const std::string&)>;
+    BoardPostReceipt board_post(const BoardPostRequest& req, const BoardCommit& commit = {});
     std::string board(std::string_view ai_name, bool all = false) const;
     Status board_read(std::string_view ai_name, std::string_view note_id,
                       BoardNote& note_out, std::string& formatted_out) const;
@@ -145,6 +150,9 @@ public:
 
     // Test-only fault injection (for TLA+ trace walk rejection witnesses).
     void set_fault_for_test(BusFault fault);
+    // The backend this bus commits through, for a caller that adds its own records to a bus commit
+    // (app/broker/board_bus_host.cpp: a note and its files in one store transaction).
+    StoreBackend& store_backend() { return store_; }
 
 private:
     using KeyedCommit = std::function<Status(std::uint64_t, const KeyedDelta&)>;
@@ -155,6 +163,17 @@ private:
     void refresh_held_locked(BusState& st, std::uint64_t now_ms) const;
     void release_held_if_ready_locked(BusState& st, std::uint64_t now_ms) const;
     Status reconcile_state_locked(BusState& st, std::uint64_t session_id, bool driver_exited, std::uint64_t now_ms);
+    // Audit 06 M1 (row 3.8 BUS-1): what the driver answered for a delivery whose finish commit was refused. The
+    // take is durable (TakenPending) and the driver has its answer, so the bus keeps the answer and records it with
+    // the next commit for that tab: the take guard then never holds the tab behind it, and no probe requeues it.
+    struct UnrecordedFinish {
+        std::uint64_t attempt_id = 0;
+        WakeDeliveryOutcome outcome;
+        std::uint64_t finish_ms = 0;
+        std::optional<std::set<std::uint64_t>> included_unknown;
+    };
+    Status record_finish_locked(std::uint64_t session_id, const UnrecordedFinish& fin, DispatchReport& rep);
+    Status record_unrecorded_finish_locked(std::uint64_t session_id);
     void notify_sent_and_bridge_withdraw(BusState& st, std::string_view reserved_lower);
     ScanResult scan_text(std::string_view text, SecretPolicy policy, const RedactorFn& redactor) const;
 
@@ -176,6 +195,7 @@ private:
     mutable std::map<std::uint64_t, PipState> pips_;
     std::set<std::uint64_t> woke_from_off_;
     std::set<std::uint64_t> active_deliveries_;
+    std::map<std::uint64_t, UnrecordedFinish> unrecorded_finishes_;  // by session id; one take per tab at a time
     FriendNotes friend_notes_;
     ReliesOnFn relies_on_fn_;
     OutsideRelayFn outside_relay_fn_;

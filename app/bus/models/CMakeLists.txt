@@ -40,6 +40,10 @@ app_bus_tlc(app_bus_tlc_secretmessage AppBus witnesses/WAppBusSecretMessage.cfg 
 app_bus_tlc(app_bus_tlc_stackscheduled AppBus witnesses/WAppBusStackScheduled.cfg invariant PROPERTY NoStackedScheduled)
 app_bus_tlc(app_bus_tlc_closerestores AppBus witnesses/WAppBusCloseRestores.cfg invariant PROPERTY ArchivedStaysArchived)
 app_bus_tlc(app_bus_tlc_migratedrop AppBus witnesses/WAppBusMigrateDrop.cfg invariant PROPERTY NoMessageLostOnMigrate)
+# Row 3.8 (after commit): a refused finish forgotten gives a message twice; a note posted before its files are under
+# its id is open without them.
+app_bus_tlc(app_bus_tlc_finishforget AppBus witnesses/WAppBusFinishForget.cfg invariant PROPERTY OneTurnPerMessage)
+app_bus_tlc(app_bus_tlc_postbeforefiles AppBus witnesses/WAppBusPostBeforeFiles.cfg invariant PROPERTY OpenNoteHasFiles)
 
 foreach(seed 1 2 3)
     app_bus_tlc(app_bus_tlc_trace_${seed} AppBusTrace AppBusTrace.cfg pass
@@ -49,6 +53,8 @@ app_bus_tlc(app_bus_tlc_trace_faulty AppBusTrace AppBusTrace.cfg invariant PROPE
             WALK app_bus_walk DATA AppBusTraceData SEED 1 STEPS 300 FAULTY silentlylost)
 app_bus_tlc(app_bus_tlc_trace_faulty_migratedrop AppBusTrace AppBusTrace.cfg invariant PROPERTY Matches
             WALK app_bus_walk DATA AppBusTraceData SEED 1 STEPS 300 FAULTY migratedrop)
+app_bus_tlc(app_bus_tlc_trace_faulty_finishforget AppBusTrace AppBusTrace.cfg invariant PROPERTY Matches
+            WALK app_bus_walk DATA AppBusTraceData SEED 1 STEPS 300 FAULTY finishforget)
 
 # Stop and stay stopped (app/common/stop_rule.h; v1 #1272, #1295): the model, and its negative control.
 app_bus_tlc(app_bus_tlc_stophold AppStopHold AppStopHold.cfg pass)

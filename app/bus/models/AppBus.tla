@@ -7,12 +7,18 @@
 (* single-winner board take, and one-way archiving: closing a session     *)
 (* archives it, and no close ever brings back an archived session; only   *)
 (* an explicit Restore may (BusEngine has none today).                    *)
+(* Row 3.8 (after commit): a delivery's finish commit can be refused      *)
+(* after the driver took the turn (FinishFailsSet); the bus keeps that    *)
+(* answer and records it later (RecordFinishSet), so the tab is not held  *)
+(* and the message is never given twice. A board note and its files are  *)
+(* one commit (BoardPost), never a note without its files.                *)
 (***************************************************************************)
 EXTENDS Integers, Sequences, FiniteSets
 
 CONSTANTS AIs, Sessions, Owner, Keys, BoardNotes, MaxMsgs, MaxCrashes, Mode, Tabs
 
-Modes == {"ok", "silentlylost", "doubletake", "midturnavailable", "deliverwhileoff", "secretmessage", "stackscheduled", "closerestores", "migratedrop"}
+Modes == {"ok", "silentlylost", "doubletake", "midturnavailable", "deliverwhileoff", "secretmessage", "stackscheduled", "closerestores", "migratedrop",
+          "finishforget", "postbeforefiles"}
 DefaultOwner == [s \in Sessions |-> IF s = 1 THEN "a" ELSE "b"]
 ASSUME Mode \in Modes
 ASSUME \A s \in Sessions : Owner[s] \in AIs
@@ -41,13 +47,17 @@ VARIABLES
     archived,               \* [Tabs -> BOOLEAN], SessionEndpoint.archived
     closed,                 \* ghost SUBSET Tabs: closed and not since explicitly restored
     legacyBlob,             \* BOOLEAN: TRUE while legacy single-blob bus_state has not been migrated
-    lostOnMigrate           \* ghost BOOLEAN: TRUE if MigrateLegacy dropped an existing message
+    lostOnMigrate,          \* ghost BOOLEAN: TRUE if MigrateLegacy dropped an existing message
+    unrecorded,             \* SUBSET 1..MaxMsgs: taken, answered by the driver, finish not committed
+                            \* (BusEngine::unrecorded_finishes_, memory only)
+    noteFiles               \* [BoardNotes -> BOOLEAN]: the note's files are stored under its id
 
 vars == <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns,
           schedCount, boardOpen, boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff,
-          archived, closed, legacyBlob, lostOnMigrate>>
+          archived, closed, legacyBlob, lostOnMigrate, unrecorded, noteFiles>>
 tabVars == <<archived, closed, legacyBlob, lostOnMigrate>>
 migVars == <<legacyBlob, lostOnMigrate>>
+afterVars == <<unrecorded, noteFiles>>
 
 TypeOK ==
     /\ duty \in [AIs -> Duties]
@@ -67,6 +77,8 @@ TypeOK ==
     /\ closed \subseteq Tabs
     /\ legacyBlob \in BOOLEAN
     /\ lostOnMigrate \in BOOLEAN
+    /\ unrecorded \subseteq 1..MaxMsgs
+    /\ noteFiles \in [BoardNotes -> BOOLEAN]
 
 Init ==
     /\ duty = [a \in AIs |-> "on"]
@@ -87,6 +99,8 @@ Init ==
     /\ closed = {}
     /\ legacyBlob = TRUE
     /\ lostOnMigrate = FALSE
+    /\ unrecorded = {}
+    /\ noteFiles = [n \in BoardNotes |-> FALSE]
 
 SendClean(s) ==
     /\ msgCount < MaxMsgs
@@ -97,6 +111,7 @@ SendClean(s) ==
           /\ msgState' = [msgState EXCEPT ![m] = st]
           /\ msgClean' = [msgClean EXCEPT ![m] = TRUE]
     /\ UNCHANGED tabVars
+    /\ UNCHANGED afterVars
     /\ UNCHANGED <<duty, turn, crashes, msgTurns, schedCount, boardOpen, boardChecked, boardTakers,
                  midTurnDeliveredAvail, deliveredWhileOff>>
 
@@ -109,13 +124,17 @@ SendSecret(s) ==
           /\ msgState' = [msgState EXCEPT ![m] = "queued"]
           /\ msgClean' = [msgClean EXCEPT ![m] = FALSE]
     /\ UNCHANGED tabVars
+    /\ UNCHANGED afterVars
     /\ UNCHANGED <<duty, turn, crashes, msgTurns, schedCount, boardOpen, boardChecked, boardTakers,
                  midTurnDeliveredAvail, deliveredWhileOff>>
 
+\* The take commit (dispatch_session's first mutate). The code's take guard: nothing new is taken for a session
+\* while a batch of it is taken and not finished ("Keep each session's next batch behind its unconfirmed batch").
 DispatchSet(s, M) ==
     /\ M # {}
     /\ M \subseteq 1..msgCount
     /\ \A m \in M : msgTo[m] = s /\ msgState[m] \in {"queued", "wake_failed"}
+    /\ \A m \in 1..msgCount : ~(msgTo[m] = s /\ msgState[m] = "pending")
     /\ LET a == Owner[s]
            isOff == duty[a] = "off"
            isMidAvail == (duty[a] = "available" /\ turn[s])
@@ -126,49 +145,95 @@ DispatchSet(s, M) ==
           /\ midTurnDeliveredAvail' = (midTurnDeliveredAvail \/ isMidAvail)
           /\ deliveredWhileOff' = (deliveredWhileOff \/ isOff)
     /\ UNCHANGED tabVars
+    /\ UNCHANGED afterVars
     /\ UNCHANGED <<duty, crashes, msgCount, msgTo, msgClean, msgTurns, schedCount, boardOpen,
                  boardChecked, boardTakers>>
 
+\* msgTurns counts every time a driver is given the message (capped at 2 to stay finite): a duplicate turn of one
+\* message is a give after an earlier one, and OneTurnPerMessage refuses it.
+Given(M) == [m \in 1..MaxMsgs |-> IF m \in M /\ msgTurns[m] < 2 THEN msgTurns[m] + 1 ELSE msgTurns[m]]
+
+\* The driver takes the turn and the finish commit records it (or confirm_vendor_turn does, for a turn dispatched
+\* pending confirmation).
 DeliverSet(M) ==
     /\ M # {}
     /\ M \subseteq 1..msgCount
-    /\ \A m \in M : msgState[m] = "pending" /\ msgTurns[m] = 0
+    /\ M \cap unrecorded = {}
+    /\ \A m \in M : msgState[m] = "pending"
     /\ msgState' = [m \in 1..MaxMsgs |-> IF m \in M THEN "delivered" ELSE msgState[m]]
-    /\ msgTurns' = [m \in 1..MaxMsgs |-> IF m \in M THEN 1 ELSE msgTurns[m]]
+    /\ msgTurns' = Given(M)
     /\ UNCHANGED tabVars
+    /\ UNCHANGED afterVars
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgClean, schedCount, boardOpen,
+                 boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
+
+\* The driver takes the turn and the finish commit is refused: the store still says "pending". The bus keeps the
+\* driver's answer in memory (unrecorded). Mode "finishforget" is the reversed witness, the code before row 3.8: the
+\* answer is forgotten, so a probe may requeue a message the driver already has and it is given twice.
+FinishFailsSet(M) ==
+    /\ M # {}
+    /\ M \subseteq 1..msgCount
+    /\ M \cap unrecorded = {}
+    /\ \A m \in M : msgState[m] = "pending"
+    /\ msgTurns' = Given(M)
+    /\ unrecorded' = IF Mode = "finishforget" THEN unrecorded ELSE unrecorded \cup M
+    /\ UNCHANGED noteFiles
+    /\ UNCHANGED tabVars
+    /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, schedCount, boardOpen,
+                 boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
+
+\* The kept answer is committed (record_unrecorded_finish_locked, before the tab's next take, driver exit or
+\* restart recovery): delivered, and the driver is not given it again.
+RecordFinishSet(M) ==
+    /\ M # {}
+    /\ M \subseteq unrecorded
+    /\ \A m \in M : msgState[m] = "pending"
+    /\ msgState' = [m \in 1..MaxMsgs |-> IF m \in M THEN "delivered" ELSE msgState[m]]
+    /\ unrecorded' = unrecorded \ M
+    /\ UNCHANGED noteFiles
+    /\ UNCHANGED tabVars
+    /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgClean, msgTurns, schedCount, boardOpen,
                  boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
 
 WakeFailSet(M) ==
     /\ M # {}
     /\ M \subseteq 1..msgCount
+    /\ M \cap unrecorded = {}
     /\ \A m \in M : msgState[m] \in {"queued", "pending"}
     /\ LET nxt == IF Mode = "silentlylost" THEN "lost" ELSE "wake_failed"
        IN msgState' = [m \in 1..MaxMsgs |-> IF m \in M THEN nxt ELSE msgState[m]]
     /\ UNCHANGED tabVars
+    /\ UNCHANGED afterVars
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgClean, msgTurns, schedCount, boardOpen,
                  boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
 
+\* A probe never decides an attempt whose answer the bus keeps (reconcile_state_locked skips it).
 ReconcileNegSet(M) ==
     /\ M # {}
     /\ M \subseteq 1..msgCount
+    /\ M \cap unrecorded = {}
     /\ \A m \in M : msgState[m] = "pending"
     /\ msgState' = [m \in 1..MaxMsgs |-> IF m \in M THEN "queued" ELSE msgState[m]]
     /\ UNCHANGED tabVars
+    /\ UNCHANGED afterVars
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgClean, msgTurns, schedCount, boardOpen,
                  boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
 
 MarkUnknownSet(M) ==
     /\ M # {}
     /\ M \subseteq 1..msgCount
+    /\ M \cap unrecorded = {}
     /\ \A m \in M : msgState[m] = "pending"
     /\ msgState' = [m \in 1..MaxMsgs |-> IF m \in M THEN "unknown" ELSE msgState[m]]
     /\ UNCHANGED tabVars
+    /\ UNCHANGED afterVars
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgClean, msgTurns, schedCount, boardOpen,
                  boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
 
 Dispatch(m) == DispatchSet(msgTo[m], {m})
 DeliverPending(m) == DeliverSet({m})
+FinishFails(m) == FinishFailsSet({m})
+RecordFinish(m) == RecordFinishSet({m})
 WakeFail(m) == WakeFailSet({m})
 ReconcileNegative(m) == ReconcileNegSet({m})
 MarkUnknown(m) == MarkUnknownSet({m})
@@ -182,6 +247,7 @@ SetDuty(a, d) ==
                    ELSE [m \in 1..MaxMsgs |-> IF m <= msgCount /\ Owner[msgTo[m]] = a /\ msgState[m] \in {"queued", "wake_failed"}
                                                THEN "held" ELSE msgState[m]]
     /\ UNCHANGED tabVars
+    /\ UNCHANGED afterVars
     /\ UNCHANGED <<turn, crashes, msgCount, msgTo, msgClean, msgTurns, schedCount, boardOpen,
                  boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
 
@@ -189,6 +255,7 @@ HumanPrompt(s) ==
     /\ ~turn[s]
     /\ turn' = [turn EXCEPT ![s] = TRUE]
     /\ UNCHANGED tabVars
+    /\ UNCHANGED afterVars
     /\ UNCHANGED <<duty, crashes, msgCount, msgTo, msgState, msgClean, msgTurns, schedCount, boardOpen,
                  boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
 
@@ -196,6 +263,7 @@ EndTurn(s) ==
     /\ turn[s]
     /\ turn' = [turn EXCEPT ![s] = FALSE]
     /\ UNCHANGED tabVars
+    /\ UNCHANGED afterVars
     /\ UNCHANGED <<duty, crashes, msgCount, msgTo, msgState, msgClean, msgTurns, schedCount, boardOpen,
                  boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
 
@@ -206,6 +274,7 @@ Schedule(a, k) ==
             THEN schedCount' = [schedCount EXCEPT ![a, k] = schedCount[a, k] + 1]
             ELSE schedCount' = schedCount
     /\ UNCHANGED tabVars
+    /\ UNCHANGED afterVars
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns, boardOpen,
                  boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
 
@@ -213,17 +282,33 @@ CancelScheduled(a, k) ==
     /\ schedCount[a, k] > 0
     /\ schedCount' = [schedCount EXCEPT ![a, k] = 0]
     /\ UNCHANGED tabVars
+    /\ UNCHANGED afterVars
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns, boardOpen,
                  boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
 
+\* BusBoardHost::post: the note and its files commit in one store transaction (a refused commit changes nothing).
+\* Mode "postbeforefiles" is the reversed witness, the code before row 3.8: the note commits first and its files
+\* are moved under its id by a later commit (MoveFiles), which may be refused and leave the note without them.
 BoardPost(n) ==
     /\ ~boardOpen[n]
     /\ boardTakers[n] = {}
     /\ boardOpen' = [boardOpen EXCEPT ![n] = TRUE]
     /\ boardChecked' = [boardChecked EXCEPT ![n] = {}]
+    /\ noteFiles' = IF Mode = "postbeforefiles" THEN noteFiles ELSE [noteFiles EXCEPT ![n] = TRUE]
+    /\ UNCHANGED unrecorded
     /\ UNCHANGED tabVars
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns, schedCount,
                  boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
+
+MoveFiles(n) ==
+    /\ Mode = "postbeforefiles"
+    /\ boardOpen[n]
+    /\ ~noteFiles[n]
+    /\ noteFiles' = [noteFiles EXCEPT ![n] = TRUE]
+    /\ UNCHANGED unrecorded
+    /\ UNCHANGED tabVars
+    /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns, schedCount, boardOpen,
+                 boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
 
 BoardCheck(a, n) ==
     /\ Mode = "doubletake"
@@ -231,6 +316,7 @@ BoardCheck(a, n) ==
     /\ a \notin boardChecked[n]
     /\ boardChecked' = [boardChecked EXCEPT ![n] = boardChecked[n] \cup {a}]
     /\ UNCHANGED tabVars
+    /\ UNCHANGED afterVars
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns, schedCount,
                  boardOpen, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
 
@@ -244,17 +330,22 @@ BoardTake(a, n) ==
             /\ boardOpen' = [boardOpen EXCEPT ![n] = FALSE]
             /\ boardTakers' = [boardTakers EXCEPT ![n] = {a}]
     /\ UNCHANGED tabVars
+    /\ UNCHANGED afterVars
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns, schedCount,
                  boardChecked, midTurnDeliveredAvail, deliveredWhileOff>>
 
+\* A restart loses the kept answers (memory); the bus walk restarts only with no taken batch. A restart with one kept
+\* is the restart half of audit 06 M1 (row 3.8 ENG-1), not closed: the engine's probe cannot answer for it.
 Crash ==
     /\ crashes < MaxCrashes
+    /\ unrecorded = {}
     /\ crashes' = crashes + 1
     /\ turn' = [s \in Sessions |-> FALSE]
     /\ IF Mode = "silentlylost"
        THEN msgState' = [m \in 1..MaxMsgs |-> IF msgState[m] \in {"queued", "held"} THEN "lost" ELSE msgState[m]]
        ELSE msgState' = msgState
     /\ UNCHANGED tabVars
+    /\ UNCHANGED afterVars
     /\ UNCHANGED <<duty, msgCount, msgTo, msgClean, msgTurns, schedCount, boardOpen,
                  boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
 
@@ -266,6 +357,7 @@ CloseTab(t) ==
                                     ELSE IF Mode = "closerestores" THEN FALSE ELSE archived[u]]
     /\ closed' = closed \cup {t}
     /\ UNCHANGED migVars
+    /\ UNCHANGED afterVars
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns, schedCount, boardOpen,
                  boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
 
@@ -276,6 +368,7 @@ Restore(t) ==
     /\ archived' = [archived EXCEPT ![t] = FALSE]
     /\ closed' = closed \ {t}
     /\ UNCHANGED migVars
+    /\ UNCHANGED afterVars
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns, schedCount, boardOpen,
                  boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
 
@@ -290,6 +383,7 @@ MigrateLegacy ==
        ELSE /\ msgState' = msgState
             /\ lostOnMigrate' = lostOnMigrate
     /\ UNCHANGED <<archived, closed>>
+    /\ UNCHANGED afterVars
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgClean, msgTurns, schedCount, boardOpen,
                  boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
 
@@ -298,9 +392,10 @@ Stutter == UNCHANGED vars
 Next ==
     \/ \E s \in Sessions : SendClean(s) \/ SendSecret(s) \/ HumanPrompt(s) \/ EndTurn(s)
     \/ \E m \in 1..MaxMsgs : Dispatch(m) \/ DeliverPending(m) \/ WakeFail(m) \/ ReconcileNegative(m) \/ MarkUnknown(m)
+                              \/ FinishFails(m) \/ RecordFinish(m)
     \/ \E a \in AIs, d \in Duties : SetDuty(a, d)
     \/ \E a \in AIs, k \in Keys : Schedule(a, k) \/ CancelScheduled(a, k)
-    \/ \E n \in BoardNotes : BoardPost(n) \/ \E a \in AIs : BoardCheck(a, n) \/ BoardTake(a, n)
+    \/ \E n \in BoardNotes : BoardPost(n) \/ MoveFiles(n) \/ \E a \in AIs : BoardCheck(a, n) \/ BoardTake(a, n)
     \/ \E t \in Tabs : CloseTab(t) \/ Restore(t)
     \/ MigrateLegacy
     \/ Crash
@@ -318,5 +413,7 @@ OneTurnPerMessage == \A m \in 1..MaxMsgs : msgTurns[m] <= 1
 \* A session archived stays archived unless an explicit Restore: no close brings one back.
 ArchivedStaysArchived == \A t \in closed : archived[t]
 NoMessageLostOnMigrate == ~lostOnMigrate
+\* Row 3.8: an open note on the board has its files.
+OpenNoteHasFiles == \A n \in BoardNotes : boardOpen[n] => noteFiles[n]
 
 =============================================================================

@@ -540,6 +540,59 @@ void test_durable_across_reopen() {
     CHECK(read_file(again.work("rowan") / "keep.txt") == "kept bytes");
 }
 
+// Row 3.8 BUS-2: a note and its files are one store commit. When that commit is refused, nothing is posted, the answer
+// says so, and the board and the store hold neither the note nor any file (before, the note committed first and a
+// failed file move left it on the board with files nobody could read). The store is an A2 store on MemFs.
+void test_refused_post_leaves_nothing() {
+    store::MemFs mfs;
+    CHECK(mfs.make_dir("/board-refused").is_ok());
+    std::unique_ptr<store::Store> st;
+    CHECK(store::Store::open(mfs, "/board-refused", store::OpenOptions{}, st).is_ok() && st != nullptr);
+    if (st == nullptr) return;
+    engine::A2StoreBusBackend backend(*st);
+    bus::ManualClock clock{1796000000000ULL};
+    bus::BuiltinSecretScanner scanner;
+    bus::NullWakeSink sink;
+    bus::BusEngine b(backend, clock, scanner, sink);
+    CHECK(b.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok);
+    CHECK(b.add_ai("emma").ok);
+    broker::BusBoardHost host(b, *st);
+    mfs.fail_next_write(1000);
+    std::string id, why;
+    CHECK(!host.post("emma", "", "with a file", {broker::BoardUpload{"a.txt", "bytes"}}, id, why));
+    CHECK(id.empty());
+    CHECK_IN(why, "Nothing was posted");
+    bus::BusState state;
+    CHECK(b.snapshot_checked(state).ok);
+    CHECK(state.board.empty());
+    CHECK(st->list("bus.board_attachment").empty());
+}
+
+// A host whose bus is not kept in its own store cannot put a note's files in the note's commit, so it refuses a post
+// with files rather than commit them apart (a note without files, or files without a note).
+void test_files_need_the_bus_in_the_same_store() {
+    store::MemFs mfs;
+    CHECK(mfs.make_dir("/board-apart").is_ok());
+    std::unique_ptr<store::Store> st;
+    CHECK(store::Store::open(mfs, "/board-apart", store::OpenOptions{}, st).is_ok() && st != nullptr);
+    if (st == nullptr) return;
+    bus::MemoryStoreBackend elsewhere;
+    bus::ManualClock clock{1796000000000ULL};
+    bus::BuiltinSecretScanner scanner;
+    bus::NullWakeSink sink;
+    bus::BusEngine b(elsewhere, clock, scanner, sink);
+    CHECK(b.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok);
+    CHECK(b.add_ai("emma").ok);
+    broker::BusBoardHost host(b, *st);
+    std::string id, why;
+    CHECK(!host.post("emma", "", "with a file", {broker::BoardUpload{"a.txt", "bytes"}}, id, why));
+    CHECK_IN(why, "Nothing was posted");
+    CHECK(b.snapshot().board.empty());
+    CHECK(st->list("bus.board_attachment").empty());
+    CHECK(host.post("emma", "", "no files", {}, id, why));
+    CHECK(b.snapshot().board.size() == 1);
+}
+
 }  // namespace
 
 int main() {
@@ -555,6 +608,8 @@ int main() {
     test_exactly_one_taker();
     test_double_take_fault_is_seen();
     test_durable_across_reopen();
+    test_refused_post_leaves_nothing();
+    test_files_need_the_bus_in_the_same_store();
     std::printf("app_engine_board_mcp_test: %d checks, %d failed\n", g_checks, g_fails);
     return g_fails == 0 ? 0 : 1;
 }

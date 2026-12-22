@@ -153,9 +153,10 @@ struct ConfiguredRoster {
 [[nodiscard]] core::platform::Status load_configured_roster(const std::string& state_dir, ConfiguredRoster& out);
 
 // Durable A9 BusEngine StoreBackend persisted atomically inside A2 Store ("bus_state" kind).
-class A2StoreBusBackend final : public bus::StoreBackend {
+class A2StoreBusBackend final : public bus::StoreBackend, public broker::BusStoreTransaction {
 public:
     explicit A2StoreBusBackend(store::Store& store) : store_(store) {}
+    [[nodiscard]] const store::Store& bus_store() const override { return store_; }
 
     [[nodiscard]] bus::Status load(bus::StoredState& out) override;
     [[nodiscard]] bus::Status commit(std::uint64_t expected_version, const bus::StoredState& next) override;
@@ -163,7 +164,7 @@ public:
     [[nodiscard]] bus::Status load_keyed(bus::KeyedSnapshot& out) override;
     [[nodiscard]] bus::Status commit_keyed(std::uint64_t expected_meta_version, const bus::KeyedDelta& delta) override;
     [[nodiscard]] bus::Status commit_keyed(std::uint64_t expected_meta_version, const bus::KeyedDelta& delta,
-                                          const std::function<store::Status(store::Transaction&)>& stage);
+                                          const std::function<store::Status(store::Transaction&)>& stage) override;
 
 private:
     store::Store& store_;

@@ -93,65 +93,41 @@ bool BusBoardHost::is_ai(const std::string& name, std::string& canonical) {
 
 bool BusBoardHost::post(const std::string& ai, const std::string& to, const std::string& text,
                         const std::vector<BoardUpload>& files, std::string& id, std::string& why) {
-    // The files first, under a staging key no note id can take; then the note; then the files moved to the note's
-    // id in one transaction. A note is never left on the board without its files: a failed move takes it back off.
-    std::string stage;
+    // The note and its files under the note's id commit in one store transaction (row 3.8 BUS-2): a refused commit
+    // leaves neither, so "Nothing was posted" is what the board then says, and a note is never on the board without
+    // its files. Only a bus kept in this same store can carry the files in its commit.
+    bus::BusEngine::BoardCommit with_files;
     if (!files.empty()) {
-        {
-            std::lock_guard<std::mutex> lock(stage_mu_);
-            stage = ".incoming-" + std::to_string(store_.seq()) + "-" + std::to_string(++next_stage_);
-        }
-        const store::Status s = store_.transact([&](store::Transaction& tx) {
-            for (const BoardUpload& f : files)
-                if (auto st = tx.put(kAttachmentKind, stage + "/" + f.name, attachment_record(stage, f.name, f.bytes),
-                                     kAttachmentSchema);
-                    !st.is_ok())
-                    return st;
-            return store::Status::ok();
-        });
-        if (!s.is_ok()) {
-            why = "Nothing was posted: the files could not be kept (" + s.message() + ").";
+        auto* same_store = dynamic_cast<BusStoreTransaction*>(&bus_.store_backend());
+        if (same_store == nullptr || &same_store->bus_store() != &store_) {
+            why = "Nothing was posted: this board cannot keep files.";
             return false;
         }
+        with_files = [&](std::uint64_t version, const bus::KeyedDelta& delta, const std::string& note_id) {
+            return same_store->commit_keyed(version, delta, [&](store::Transaction& tx) {
+                for (const BoardUpload& f : files)
+                    if (auto st = tx.put(kAttachmentKind, note_id + "/" + f.name,
+                                         attachment_record(note_id, f.name, f.bytes), kAttachmentSchema);
+                        !st.is_ok())
+                        return st;
+                return store::Status::ok();
+            });
+        };
     }
-    const auto unstage = [&] {
-        if (stage.empty()) return;
-        (void)store_.transact([&](store::Transaction& tx) {
-            for (const BoardUpload& f : files) (void)tx.erase(kAttachmentKind, stage + "/" + f.name);
-            return store::Status::ok();
-        });
-    };
     bus::BoardPostRequest req;
     req.author_ai = ai;
     req.to_ai = to;
     req.text = text;
     for (const BoardUpload& f : files)
         req.files.push_back(bus::NoteAttachment{f.name, {}, f.bytes.size(), sha256_hex_of(f.bytes)});
-    const bus::BoardPostReceipt rc = bus_.board_post(req);
+    const bus::BoardPostReceipt rc = bus_.board_post(req, with_files);
     if (!rc.status.ok) {
-        unstage();
-        why = refusal_text(rc.status);
+        why = rc.status.code == "store_io" && !files.empty()
+                  ? "Nothing was posted: the files could not be kept (" + rc.status.message + ")."
+                  : refusal_text(rc.status);
         return false;
     }
     id = rc.id;
-    if (files.empty()) return true;
-    const store::Status moved = store_.transact([&](store::Transaction& tx) {
-        for (const BoardUpload& f : files) {
-            if (auto st = tx.put(kAttachmentKind, id + "/" + f.name, attachment_record(id, f.name, f.bytes),
-                                 kAttachmentSchema);
-                !st.is_ok())
-                return st;
-            if (auto st = tx.erase(kAttachmentKind, stage + "/" + f.name); !st.is_ok()) return st;
-        }
-        return store::Status::ok();
-    });
-    if (!moved.is_ok()) {
-        (void)bus_.board_take(ai, id);
-        unstage();
-        why = "Nothing was posted: the files could not be put on the board (" + moved.message() + ").";
-        id.clear();
-        return false;
-    }
     return true;
 }
 

@@ -380,7 +380,10 @@ enum class BusFault : std::uint8_t {
     MigrateDrop = 7,
     // The person's stop is not recorded: its negative control (bus_test stop_and_stay_stopped, AppStopHold.tla).
     StopNotRecorded = 8,
-    TimerBurst = 9 // a timer fires again while its last occurrence still waits (RepeatWakes.tla Bug "burst")
+    TimerBurst = 9, // a timer fires again while its last occurrence still waits (RepeatWakes.tla Bug "burst")
+    // A delivery's refused finish is forgotten, as before row 3.8 (AppBus.tla Mode "finishforget"): the tab is
+    // held behind a take the driver already answered.
+    FinishForget = 10
 };
 
 // Codec & pure string/time helpers (codec.cpp).
