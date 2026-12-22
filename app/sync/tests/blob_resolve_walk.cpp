@@ -57,7 +57,7 @@ bool start(World& w) {
     w.srv->set_blob_resolver([&w](const std::string& id) {
         ++w.calls[id];
         sync_ns::ServerSync::BlobResolution r;
-        const unsigned pick = (*w.rng)() % 3;
+        const auto pick = static_cast<unsigned>((*w.rng)() % 3u);
         if (pick == 0) {
             r.refusal = "not-image";
         } else {
@@ -152,7 +152,7 @@ int main(int argc, char** argv) {
             (void)o;
             can_end.push_back(i);
         }
-        const unsigned roll = rng() % 10;
+        const auto roll = static_cast<unsigned>(rng() % 10u);
         if ((can_ask.empty() && can_end.empty()) || roll == 0) {
             if (!start(w) || !pump(w)) return 1;
             records.push_back(record(w, "start", "a", "", false));
