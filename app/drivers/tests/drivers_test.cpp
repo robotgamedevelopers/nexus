@@ -83,10 +83,14 @@ namespace st = nexus::app::store;
 namespace fs = std::filesystem;
 
 // start_driver fails closed: a non-admin driver with no wall wrapper is refused. Every manager these tests open gets
-// a stand-in wall that leaves the launch spec as built (the tests read the bare argv); the engine sets the real one.
-// test_fail_closed_without_a_wall opens one without it, through DriverSessionManager::open itself.
-Status test_pass_through_wall(const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>&,
+// the stand-in wall below; the engine sets the real one. test_fail_closed_without_a_wall opens one without it,
+// through DriverSessionManager::open itself.
+// A stand-in for the engine's wall. A Claude command is put after "/usr/bin/env --", a real program that runs it as
+// it was, so start_driver sees a wrapped command (Claude's permission bypass is given only then, row 1.13) and the
+// tests that run real processes still can; every other command is left as built (the tests read the bare argv).
+Status test_pass_through_wall(const SessionConfig&, const HarnessLaunchOptions& lo, std::vector<std::string>& argv,
                               std::vector<int>&) {
+    if (lo.harness == Harness::Claude) argv.insert(argv.begin(), {"/usr/bin/env", "--"});
     return Status::ok();
 }
 
@@ -6943,11 +6947,24 @@ void test_claude_bypass_only_behind_the_wall() {
     std::printf("  [drivers] test_claude_bypass_only_behind_the_wall\n");
     const std::vector<std::string> always = {"--include-partial-messages", "--setting-sources=",
                                              "--permission-prompts=none"};
+    std::vector<std::string> unguarded = always;
+    unguarded.push_back("--permission-mode=dontAsk");
     std::vector<std::string> guarded = always;
     guarded.push_back("--permission-mode=bypassPermissions");
     guarded.push_back("--allow-dangerously-skip-permissions");
-    CHECK(claude_turn_flags(false) == always);
-    CHECK(claude_turn_flags(true) == guarded);
+    CHECK(claude_turn_flags(ClaudePermissionGuard::none) == unguarded);
+    CHECK(claude_turn_flags(ClaudePermissionGuard::admin_seat) == guarded);
+    CHECK(claude_turn_flags(ClaudePermissionGuard::engine_wall) == guarded);
+    // wraps_command: a different program first and the command's arguments as the tail; nothing else.
+    const std::vector<std::string> bare = {"/opt/vendor/bin/claude", "--print", "--model", "m"};
+    CHECK(wraps_command(bare, {"/usr/bin/sandbox-exec", "-p", "(profile)", "--", "/opt/vendor/bin/claude", "--print",
+                               "--model", "m"}));
+    CHECK(wraps_command(bare, {"/opt/nexus/nexus-wall-exec", "--plan-fd", "7", "--", "/real/claude", "--print",
+                               "--model", "m"}));
+    CHECK(!wraps_command(bare, bare));
+    CHECK(!wraps_command(bare, {"/opt/vendor/bin/claude", "--print", "--model", "m", "--extra"}));
+    CHECK(!wraps_command(bare, {"/usr/bin/env", "/opt/vendor/bin/claude", "--print", "--model", "other"}));
+    CHECK(!wraps_command(bare, {"/usr/bin/sandbox-exec", "--model", "m"}));
 
     auto has = [](const std::vector<std::string>& argv, const std::string& a) {
         return std::find(argv.begin(), argv.end(), a) != argv.end();
@@ -6969,6 +6986,8 @@ void test_claude_bypass_only_behind_the_wall() {
         CHECK(unbypassed(spec.argv));
         CHECK(has(spec.argv, "--include-partial-messages") && has(spec.argv, "--permission-prompts=none") &&
               has(spec.argv, "--setting-sources="));
+        // The unguarded turn names its mode: never left to the CLI's default, which may be 'auto'.
+        CHECK(has(spec.argv, "--permission-mode=dontAsk"));
         o.wall.admin = true;
         CHECK(build_launch_spec(o, spec).is_ok());
         CHECK(bypassed(spec.argv));
@@ -7034,6 +7053,30 @@ void test_claude_bypass_only_behind_the_wall() {
         const auto& argv = host.spawned_specs()[1].argv;
         CHECK(!argv.empty() && argv[0] == "/test/wall-exec");
         CHECK(bypassed(argv));
+    }
+    // A wrapper that returns ok but leaves the command as it was: the start is refused and nothing is spawned.
+    {
+        int noop_calls = 0;
+        mgr->set_wall_wrapper([&](const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>&,
+                                  std::vector<int>&) {
+            ++noop_calls;
+            return Status::ok();
+        });
+        CHECK(mgr->create_or_update_session(claude_cfg("c-noop", "walled-ai")).is_ok());
+        const Status noop = mgr->start_driver("c-noop");
+        CHECK(noop.code() == st::Status::Code::Refused);
+        CHECK(noop.message().find("returned without wrapping") != std::string::npos);
+        CHECK(noop_calls == 1);
+        CHECK(host.spawned_specs().size() == 2);
+        CHECK(!mgr->session("c-noop")->driver_alive && !mgr->session("c-noop")->durable_live);
+        mgr->set_wall_wrapper([&](const SessionConfig&, const HarnessLaunchOptions& lo, std::vector<std::string>& argv,
+                                  std::vector<int>&) {
+            ++wraps;
+            saw_walled_flag = lo.walled_by_engine && !lo.wall.admin;
+            if (refuse) return Status::refused("wall refused: test");
+            argv.insert(argv.begin(), "/test/wall-exec");
+            return Status::ok();
+        });
     }
     // A wrapper that cannot build the wall: nothing starts.
     refuse = true;
@@ -7202,9 +7245,10 @@ void test_fail_closed_without_a_wall() {
 
     // Reversed witness: with a wall set, the same session starts, and the wall saw it.
     int wall_calls = 0;
-    mgr->set_wall_wrapper([&](const SessionConfig& c, const HarnessLaunchOptions&, std::vector<std::string>&,
+    mgr->set_wall_wrapper([&](const SessionConfig& c, const HarnessLaunchOptions&, std::vector<std::string>& argv,
                               std::vector<int>&) {
         if (c.session_id == "walled-seat") ++wall_calls;
+        argv.insert(argv.begin(), {"/test/wall-exec", "--"});
         return Status::ok();
     });
     CHECK(mgr->start_driver("walled-seat").is_ok());
@@ -7272,10 +7316,11 @@ void test_admin_from_authority_not_record() {
     CHECK(DriverSessionManager::open(*store, host, "g", "/srv", mgr).is_ok());
     mgr->set_admin_authority([](const std::string& ai) { return ai == "admin-ai"; });
     int wall_calls = 0;
-    mgr->set_wall_wrapper([&](const SessionConfig&, const HarnessLaunchOptions& lo, std::vector<std::string>&,
+    mgr->set_wall_wrapper([&](const SessionConfig&, const HarnessLaunchOptions& lo, std::vector<std::string>& argv,
                               std::vector<int>&) {
         ++wall_calls;
         CHECK(!lo.wall.admin);
+        argv.insert(argv.begin(), {"/test/wall-exec", "--"});
         return Status::ok();
     });
     CHECK(!mgr->seat_is_admin("walled-ai"));
@@ -7309,9 +7354,10 @@ void test_live_driver_restarts_when_its_wall_changes() {
     bool is_admin = true;
     mgr->set_admin_authority([&](const std::string& ai) { return ai == "was-admin" && is_admin; });
     int wall_calls = 0;
-    mgr->set_wall_wrapper([&](const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>&,
+    mgr->set_wall_wrapper([&](const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>& argv,
                               std::vector<int>&) {
         ++wall_calls;
+        argv.insert(argv.begin(), {"/test/wall-exec", "--"});
         return Status::ok();
     });
     SessionConfig cfg;
