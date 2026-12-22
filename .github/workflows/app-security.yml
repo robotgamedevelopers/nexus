@@ -41,6 +41,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          # The merge commit and its parents: area-changed.py diffs it against v2's head.
+          fetch-depth: 2
           sparse-checkout: |
             .github
       - name: The area's paths against this pull request's files

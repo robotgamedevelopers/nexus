@@ -15,6 +15,10 @@
 #    each manifest) it is an `absent` line, which the lint does not ask to name a tracked file. A directory only
 #    stat'ed on the way to a file in it (a path walk) does not count; one listed (a glob, a test that walks it) does.
 #    The traces of the full-checkout areas: vision, 2026-12-22 13:10-13:35Z, v2 at f9ce65c3c, fresh build directories.
+#    A trace under ccache misses headers (a hit restores the object without the compiler opening them), so each traced
+#    area's Linux legs check, after their build, that the list covers every tracked file the build itself records as
+#    read (.github/area-inputs.py: ninja's deps and inputs, CMake's inputs, cargo's dep-info). That check found
+#    app/common for app-cutover.
 #  - Every area: the .github files its jobs run (the top-level scripts, the actions) and its own workflow file.
 # When in doubt a path is in. To add a path to an area, add a line; the lint (--selftest) refuses one that names no
 # tracked file, unless it is an `absent` line.
@@ -22,11 +26,264 @@
 area github
 .github/*
 .github/actions/**
+# Line endings and filters of every file every build reads.
+.gitattributes
 
 # Every area with a Rust build: cargo looks for these above its manifest, and none is in the tree.
 area cargo
 absent .cargo/**
 absent Cargo.toml
+
+# The repository's root is an include directory of app/cutover's end-to-end test and of app/application's bridge
+# (app/cutover/CMakeLists.txt, app/application/CMakeLists.txt: "${CMAKE_CURRENT_SOURCE_DIR}/../.."), searched before
+# the system's, and so is app/. A file added there with the name of a system header those builds include would be
+# compiled in its place. The names: every system header their objects include (ninja -t deps of app-cutover's two
+# Linux builds on vision, 2026-12-22), by its first path component. None is in the tree.
+area root-includes
+absent __stdarg___gnuc_va_list.h
+absent __stddef_header_macro.h
+absent __stddef_max_align_t.h
+absent __stddef_null.h
+absent __stddef_nullptr_t.h
+absent __stddef_offsetof.h
+absent __stddef_ptrdiff_t.h
+absent __stddef_size_t.h
+absent __stddef_wchar_t.h
+absent algorithm
+absent alloca.h
+absent arpa/**
+absent array
+absent asm/**
+absent asm-generic/**
+absent assert.h
+absent atomic
+absent backward/**
+absent bit
+absent bits/**
+absent cassert
+absent cctype
+absent cerrno
+absent charconv
+absent chrono
+absent climits
+absent clocale
+absent cmath
+absent codecvt
+absent compare
+absent concepts
+absent csignal
+absent cstddef
+absent cstdint
+absent cstdio
+absent cstdlib
+absent cstring
+absent ctime
+absent ctype.h
+absent cwchar
+absent cwctype
+absent debug/**
+absent deque
+absent dirent.h
+absent dlfcn.h
+absent endian.h
+absent errno.h
+absent exception
+absent ext/**
+absent fcntl.h
+absent features-time64.h
+absent features.h
+absent filesystem
+absent fstream
+absent functional
+absent gnu/**
+absent initializer_list
+absent iomanip
+absent ios
+absent iosfwd
+absent iostream
+absent istream
+absent iterator
+absent libintl.h
+absent limits
+absent limits.h
+absent linux/**
+absent locale
+absent locale.h
+absent map
+absent math.h
+absent memory
+absent mutex
+absent netdb.h
+absent netinet/**
+absent new
+absent numeric
+absent optional
+absent ostream
+absent poll.h
+absent pstl/**
+absent pthread.h
+absent pty.h
+absent random
+absent ratio
+absent rpc/**
+absent sanitizer/**
+absent sched.h
+absent set
+absent signal.h
+absent sstream
+absent stdarg.h
+absent stdc-predef.h
+absent stddef.h
+absent stdexcept
+absent stdint.h
+absent stdio.h
+absent stdlib.h
+absent streambuf
+absent string
+absent string.h
+absent string_view
+absent strings.h
+absent sys/**
+absent syslimits.h
+absent system_error
+absent termios.h
+absent thread
+absent time.h
+absent tr1/**
+absent tuple
+absent type_traits
+absent typeinfo
+absent unistd.h
+absent unordered_map
+absent unordered_set
+absent utility
+absent variant
+absent vector
+absent wchar.h
+absent wctype.h
+
+area app-includes
+absent app/__stdarg___gnuc_va_list.h
+absent app/__stddef_header_macro.h
+absent app/__stddef_max_align_t.h
+absent app/__stddef_null.h
+absent app/__stddef_nullptr_t.h
+absent app/__stddef_offsetof.h
+absent app/__stddef_ptrdiff_t.h
+absent app/__stddef_size_t.h
+absent app/__stddef_wchar_t.h
+absent app/algorithm
+absent app/alloca.h
+absent app/arpa/**
+absent app/array
+absent app/asm/**
+absent app/asm-generic/**
+absent app/assert.h
+absent app/atomic
+absent app/backward/**
+absent app/bit
+absent app/bits/**
+absent app/cassert
+absent app/cctype
+absent app/cerrno
+absent app/charconv
+absent app/chrono
+absent app/climits
+absent app/clocale
+absent app/cmath
+absent app/codecvt
+absent app/compare
+absent app/concepts
+absent app/csignal
+absent app/cstddef
+absent app/cstdint
+absent app/cstdio
+absent app/cstdlib
+absent app/cstring
+absent app/ctime
+absent app/ctype.h
+absent app/cwchar
+absent app/cwctype
+absent app/debug/**
+absent app/deque
+absent app/dirent.h
+absent app/dlfcn.h
+absent app/endian.h
+absent app/errno.h
+absent app/exception
+absent app/ext/**
+absent app/fcntl.h
+absent app/features-time64.h
+absent app/features.h
+absent app/filesystem
+absent app/fstream
+absent app/functional
+absent app/gnu/**
+absent app/initializer_list
+absent app/iomanip
+absent app/ios
+absent app/iosfwd
+absent app/iostream
+absent app/istream
+absent app/iterator
+absent app/libintl.h
+absent app/limits
+absent app/limits.h
+absent app/linux/**
+absent app/locale
+absent app/locale.h
+absent app/map
+absent app/math.h
+absent app/memory
+absent app/mutex
+absent app/netdb.h
+absent app/netinet/**
+absent app/new
+absent app/numeric
+absent app/optional
+absent app/ostream
+absent app/poll.h
+absent app/pstl/**
+absent app/pthread.h
+absent app/pty.h
+absent app/random
+absent app/ratio
+absent app/rpc/**
+absent app/sanitizer/**
+absent app/sched.h
+absent app/set
+absent app/signal.h
+absent app/sstream
+absent app/stdarg.h
+absent app/stdc-predef.h
+absent app/stddef.h
+absent app/stdexcept
+absent app/stdint.h
+absent app/stdio.h
+absent app/stdlib.h
+absent app/streambuf
+absent app/string
+absent app/string.h
+absent app/string_view
+absent app/strings.h
+absent app/sys/**
+absent app/syslimits.h
+absent app/system_error
+absent app/termios.h
+absent app/thread
+absent app/time.h
+absent app/tr1/**
+absent app/tuple
+absent app/type_traits
+absent app/typeinfo
+absent app/unistd.h
+absent app/unordered_map
+absent app/unordered_set
+absent app/utility
+absent app/variant
+absent app/vector
+absent app/wchar.h
+absent app/wctype.h
 
 area core
 use github
@@ -35,6 +292,7 @@ core/**
 
 area app
 use github
+use root-includes
 .github/workflows/app.yml
 core/**
 app/**
@@ -110,12 +368,15 @@ app/window/**
 area app-cutover
 use github
 use cargo
+use root-includes
+use app-includes
 .github/workflows/app-cutover.yml
 app/CMakeLists.txt
 app/application/**
 app/broker/**
 app/bus/**
 app/cmake/**
+app/common/**
 app/cutover/**
 app/drivers/**
 app/engine/**

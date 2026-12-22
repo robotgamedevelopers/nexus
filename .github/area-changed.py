@@ -7,8 +7,11 @@ The paths of each area are in .github/areas.txt, derived from what the area's ow
 of them does not start the area's legs; its verdict jobs still run and say so ("not run: ..."), so the verdict check is
 reported on every pull request (roadmap row 0.3: each verdict a required check).
 
+The changed files: those of the run's merge commit against its first parent (git diff --no-renames, from the paths
+job's checkout with fetch-depth 2), or, when the checkout is not that merge commit with its two parents, the pull
+request's file list from the API (with the old name of each renamed file).
 It fails open: anything but a clean answer runs the area. Not a pull_request event (push, dispatch): run. The file list
-unreadable, or at the API's cap of 3000 files: run. The area missing from areas.txt: run.
+unreadable, or the API's at its cap of 3000 files: run. The area missing from areas.txt: run.
 
   python3 -I .github/area-changed.py AREA            in a workflow: writes run=true|false and why to $GITHUB_OUTPUT
                                                      (env GITHUB_EVENT_NAME, PR_NUMBER, GITHUB_TOKEN, GITHUB_REPOSITORY)
@@ -112,17 +115,39 @@ def pr_files():
     return files
 
 
+def merge_files():
+    """The files the run's merge commit changes against its first parent (v2's head when GitHub made it): what this
+    run builds differs from v2 in exactly these. A rename is a deletion and an addition (--no-renames), so the old name
+    counts. Needs the paths job's checkout of the merge commit with fetch-depth 2; None when that is not what is here."""
+    head = subprocess.run(["git", "-C", os.path.join(HERE, ".."), "rev-parse", "HEAD"], capture_output=True, text=True)
+    sha = os.environ.get("GITHUB_SHA", "")
+    if head.returncode != 0 or not sha or head.stdout.strip() != sha:
+        return None
+    parents = subprocess.run(["git", "-C", os.path.join(HERE, ".."), "rev-list", "--parents", "-n", "1", "HEAD"],
+                             capture_output=True, text=True)
+    if parents.returncode != 0 or len(parents.stdout.split()) != 3:  # a merge commit: itself and two parents
+        return None
+    diff = subprocess.run(["git", "-C", os.path.join(HERE, ".."), "diff", "--no-renames", "--name-only", "HEAD^1",
+                           "HEAD"], capture_output=True, text=True)
+    if diff.returncode != 0:
+        return None
+    return [f for f in diff.stdout.split("\n") if f]
+
+
 def in_workflow(area):
     event = os.environ.get("GITHUB_EVENT_NAME", "")
     if event != "pull_request":
         run, why = True, f"a {event or 'non-pull-request'} run runs every area"
     else:
         try:
-            files = pr_files()
-            if len(files) >= API_CAP:
+            files, source = merge_files(), "the merge commit"
+            if files is None:  # not the merge commit with its parents: the pull request's file list from the API
+                files, source = pr_files(), "the API"
+            if source == "the API" and len(files) >= API_CAP:
                 run, why = True, f"{len(files)} changed files, at the API's cap: every area runs"
             else:
                 run, why = decide(area, files, areas(open(AREAS).read()))
+                why += f" (changed files from {source})"
         except Exception as e:  # fail open: an area runs whenever its answer is in doubt
             run, why = True, f"the changed files could not be read ({e}), so it runs"
     print(f"{area}: run={'true' if run else 'false'}: {why}")

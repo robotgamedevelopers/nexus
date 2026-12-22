@@ -42,6 +42,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          # The merge commit and its parents: area-changed.py diffs it against v2's head.
+          fetch-depth: 2
           sparse-checkout: |
             .github
       - name: The area's paths against this pull request's files
@@ -75,6 +77,11 @@ jobs:
           cmake -S scripts/fleet -B "$NEXUS_BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release
           cmake --build "$NEXUS_BUILD" --parallel "$JOBS"
           bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
+      # This area's list in .github/areas.txt was traced; the build's own inputs say whether it is still whole
+      # (.github/area-inputs.py: ninja's deps and inputs, CMake's inputs, cargo's dep-info): a tracked file the build
+      # read that the list does not cover fails here by name, so it is added before a pull request can miss it.
+      - name: The area's paths cover what the build read
+        run: python3 -I .github/area-inputs.py game-fleet "$NEXUS_BUILD"
 
   macos:
     name: game-fleet (macos)

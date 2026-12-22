@@ -52,3 +52,5 @@ app | core/supervisor/supervisor.cpp | run
 # Fail open: an area not in areas.txt runs; a pull request that lists no file runs.
 not-an-area | docs/a.md | run
 app-store |  | run
+# .gitattributes sets the line endings and filters of every file every build reads.
+core | .gitattributes | run
