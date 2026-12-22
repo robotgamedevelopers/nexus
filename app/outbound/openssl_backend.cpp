@@ -216,6 +216,7 @@ public:
         const Budget b{end_, &cancel};
         for (;;) {
             std::size_t done = 0;
+            ERR_clear_error();  // SSL_get_error reads this thread's queue: only this call's errors may be on it
             if (SSL_write_ex(ssl_, data, size, &done) == 1) return IoResult{Io::ok, done, {}};
             IoResult r;
             if (!step(SSL_get_error(ssl_, 0), b, r)) return r;
@@ -226,6 +227,7 @@ public:
         const Budget b{end_, &cancel};
         for (;;) {
             std::size_t got = 0;
+            ERR_clear_error();
             if (SSL_read_ex(ssl_, out, capacity, &got) == 1) return IoResult{Io::ok, got, {}};
             const int e = SSL_get_error(ssl_, 0);
             if (e == SSL_ERROR_ZERO_RETURN) return IoResult{Io::closed, 0, {}};  // the peer's close_notify
@@ -258,6 +260,7 @@ public:
     }
 
     bool init(std::string& why) {
+        ERR_clear_error();
         ctx_ = SSL_CTX_new(TLS_client_method());
         if (ctx_ == nullptr) {
             why = last_ssl_error();
@@ -315,6 +318,7 @@ public:
             return nullptr;
         }
         for (;;) {
+            ERR_clear_error();
             if (SSL_connect(ssl) == 1) break;
             const int e = SSL_get_error(ssl, 0);
             const short ev = e == SSL_ERROR_WANT_READ ? POLLIN : e == SSL_ERROR_WANT_WRITE ? POLLOUT : 0;
