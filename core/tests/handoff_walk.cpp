@@ -3,7 +3,8 @@
 // sender's handle table (three slots, a closed one reused by the next staging, as Windows reuses handle values), the
 // named objects (a name lookup, a one-shot claim, an ACK), and the receiving process's life. A seeded walk stages
 // handles, has the receiver take frames (the newest, or any written before: replays and stale frames), settles the
-// sender's entries (its wait saw the ACK, or its deadline passed), and, at its end, may kill the receiver mid-take.
+// sender's entries (its wait saw the ACK, or its deadline passed), and, at its end on odd seeds, kills the receiver
+// after it took a claim and before its duplicate.
 // Between the receiver's calls it lets the sender settle, so the take and the sender's withdrawal interleave as two
 // processes would. After each step it records what the fake OS holds.
 //
@@ -23,7 +24,7 @@ namespace handoff = nexus::core::platform::handoff;
 namespace {
 
 constexpr int kSlots = 3;
-constexpr int kMaxNonce = 10;  // CoreHandoffTrace.cfg MaxNonce
+constexpr int kMaxNonce = 40;  // CoreHandoffTrace.cfg MaxNonce; the last is kept for the walk's end
 constexpr std::uint32_t kSenderPid = 4242;
 
 struct Died {};
@@ -32,7 +33,7 @@ struct World {
     explicit World(walk::Random& r) : random(r) {}
     walk::Random& random;
     bool closesource = false, nononce = false;
-    int steps = 0;
+    bool die_in_dup = false;  // the walk's end: the receiver dies after taking the claim, before its duplicate
     std::vector<std::string> records;
 
     int table[kSlots + 1] = {};  // table[s]: the handoff staged in slot s, 0 when free
@@ -78,8 +79,8 @@ struct World {
     }
 
     // send_handle: a fresh duplicate in a free slot (handle value 4 * slot), its two objects, the frame written.
-    bool stage() {
-        if (!alive || next > kMaxNonce) return false;
+    bool stage(int last = kMaxNonce - 1) {
+        if (!alive || next > last) return false;
         int free_slots[kSlots], count = 0;
         for (int s = 1; s <= kSlots; ++s) {
             if (table[s] == 0) free_slots[count++] = s;
@@ -140,8 +141,7 @@ struct World {
         return out;
     }
 
-    // What another process may do between two of the receiver's calls: the sender settles an entry; at the walk's end
-    // the receiver may die.
+    // What another process may do between two of the receiver's calls: the sender settles an entry.
     void interleave() {
         while (random.below(3) == 0) {
             const std::vector<int> live = staged();
@@ -149,12 +149,12 @@ struct World {
             const int n = live[random.below(static_cast<unsigned>(live.size()))];
             settle(n, h[n].acked ? random.below(2) == 0 : true);
         }
-        if (static_cast<int>(records.size()) > steps && alive && random.below(4) == 0) {
-            alive = false;
-            rxst = "idle";
-            emit("die", plain());
-            throw Died{};
-        }
+    }
+    void die() {
+        alive = false;
+        rxst = "idle";
+        emit("die", plain());
+        throw Died{};
     }
 
     struct ReceiverOs {
@@ -180,6 +180,7 @@ struct World {
             return won;
         }
         bool duplicate() {
+            if (w.die_in_dup) w.die();
             w.interleave();
             const int s = static_cast<int>(frame.handle / 4);
             const int o = s >= 1 && s <= kSlots ? w.table[s] : 0;
@@ -201,9 +202,9 @@ struct World {
     };
 
     // recv_handle: read a frame (the newest, or any written before) and take it.
-    bool receive() {
+    bool receive(bool newest = false) {
         if (!alive || sent.empty()) return false;
-        const int n = random.below(2) == 0 ? sent.back() : sent[random.below(static_cast<unsigned>(sent.size()))];
+        const int n = newest || random.below(2) == 0 ? sent.back() : sent[random.below(static_cast<unsigned>(sent.size()))];
         unsigned char bytes[handoff::frame_bytes];
         handoff::encode(h[n].frame, bytes);
         handoff::Frame frame;
@@ -227,7 +228,6 @@ int main(int argc, char** argv) {
     World w(random);
     w.closesource = args.faulty == "closesource";
     w.nononce = args.faulty == "nononce";
-    w.steps = args.steps;
     w.emit("start", World::plain());
     // The frame's own checks, as the code reads it: another tag, or no handle, is no frame.
     {
@@ -254,7 +254,12 @@ int main(int argc, char** argv) {
         }
         idle = w.records.size() == before ? idle + 1 : 0;
     }
-    // The end: every entry still staged meets its deadline (the receiver dead or not), as the sender's waits would.
+    // The end, on odd seeds: a last handle staged, and the receiver dies holding its claim, before its duplicate (the
+    // sender settles it as orphaned). Then every entry still staged meets its deadline, as the sender's waits would.
+    if (args.seed % 2 == 1 && w.stage(kMaxNonce)) {
+        w.die_in_dup = true;
+        (void)w.receive(true);
+    }
     for (int round = 0; round < 4; ++round) {
         for (int n : w.staged()) w.settle(n, true);
         if (w.alive) {
