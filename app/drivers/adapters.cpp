@@ -1918,6 +1918,11 @@ std::string HarnessAdapter::encode_initialized() const {
     return R"({"jsonrpc":"2.0","method":"initialized","params":{}})";
 }
 
+bool HarnessAdapter::is_load_replay(Harness h, std::string_view method) {
+    if (method.empty() || (h != Harness::Grok && h != Harness::Antigravity)) return false;
+    return !(h == Harness::Grok && method == "_x.ai/models/update");
+}
+
 std::string HarnessAdapter::encode_session_open(std::uint64_t req_id, std::string_view cwd,
                                                 std::string_view resume_id, bool include_mcp,
                                                 std::string_view model, std::string_view effort,
@@ -1925,6 +1930,7 @@ std::string HarnessAdapter::encode_session_open(std::uint64_t req_id, std::strin
     if (harness_ == Harness::Antigravity || harness_ == Harness::Grok) {
         open_req_id_ = req_id;
         open_loaded_id_ = std::string(resume_id);
+        open_recorded_ = true;
         auto params = grok_batch::acp_session_params(cwd, include_mcp ? project_tools : nullptr);
         if (!resume_id.empty()) {
             (*params.as_object_mut())["sessionId"] = std::string(resume_id);
@@ -1949,6 +1955,7 @@ std::string HarnessAdapter::encode_session_open(std::uint64_t req_id, std::strin
     if (harness_ == Harness::Muse) {
         open_req_id_ = req_id;
         open_loaded_id_ = std::string(resume_id);
+        open_recorded_ = true;
         JsonValue::Object p;
         p["workspaceRoot"] = std::string(cwd);
         p["approvalMode"] = "denyUnmatched";
@@ -2606,9 +2613,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                 open_answered = true;
             }
         }
-    } else if (open_req_id_ != 0 && !open_loaded_id_.empty() && !method.empty() &&
-               (harness_ == Harness::Grok || harness_ == Harness::Antigravity) &&
-               !(harness_ == Harness::Grok && method == "_x.ai/models/update")) {
+    } else if (open_req_id_ != 0 && !open_loaded_id_.empty() && is_load_replay(harness_, method)) {
         return Status::ok();
     }
 
@@ -2714,7 +2719,8 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             if (const auto id = result->get_str("turnId"); id && *id != muse_closed_turn_id_)
                 muse_turn_id_ = *id;
         }
-        if (auto sid = result->get_str("sessionId"); !open_answered && !codex_thread_bound_ && sid && !sid->empty()) {
+        if (auto sid = result->get_str("sessionId");
+            !open_answered && !open_recorded_ && !codex_thread_bound_ && sid && !sid->empty()) {
             vendor_sid_ = *sid;
             events_out.push_back(proto::Session{*sid});
         } else if (const JsonValue* thr = result->get("thread")) {
@@ -2725,7 +2731,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             }
         } else if (harness_ == Harness::Muse) {
             if (const JsonValue* ses = result->get("session"); ses && ses->is_object()) {
-                if (auto msid = ses->get_str("id"); !open_answered && msid && !msid->empty()) {
+                if (auto msid = ses->get_str("id"); !open_answered && !open_recorded_ && msid && !msid->empty()) {
                     vendor_sid_ = *msid;
                     events_out.push_back(proto::Session{*msid});
                 }

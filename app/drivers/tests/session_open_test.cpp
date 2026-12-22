@@ -116,6 +116,69 @@ void codex_resume_excludes_turns() {
     CHECK(open.get_str("method") == "thread/start" && !open.get("params")->get("excludeTurns"));
 }
 
+// Grok's model list is not replay: v1 keeps _x.ai/models/update during a load and drops every other notification.
+void load_keeps_grok_model_list() {
+    CHECK(!HarnessAdapter::is_load_replay(Harness::Grok, "_x.ai/models/update"));
+    CHECK(HarnessAdapter::is_load_replay(Harness::Grok, "session/update"));
+    CHECK(HarnessAdapter::is_load_replay(Harness::Grok, "_x.ai/session_notification"));
+    CHECK(HarnessAdapter::is_load_replay(Harness::Antigravity, "_x.ai/models/update"));
+    CHECK(HarnessAdapter::is_load_replay(Harness::Antigravity, "session/update"));
+    CHECK(!HarnessAdapter::is_load_replay(Harness::Muse, "item/started"));
+    CHECK(!HarnessAdapter::is_load_replay(Harness::Codex, "item/agentMessage/delta"));
+    CHECK(!HarnessAdapter::is_load_replay(Harness::Grok, ""));
+}
+
+// An error answer to the load ends the drop: it closes the turn as any error does, binds no id, and what the harness
+// says after it is read again.
+void load_error_ends_the_drop(Harness h) {
+    HarnessAdapter a(h);
+    std::vector<proto::DriverMessage> ev;
+    (void)a.encode_session_open(7, "/example/room", "stored-1", false);
+    a.begin_turn_context(8, "prompt", false, false, 1000);
+    CHECK(a.feed_vendor_line(update("stored-1", R"({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"old reply"}})"),
+                             1, ev, 1000).is_ok());
+    CHECK(!any_output(ev));
+    CHECK(a.feed_vendor_line(R"({"jsonrpc":"2.0","id":7,"error":{"code":-32602,"message":"Session not found"}})", 1, ev,
+                             1000).is_ok());
+    CHECK(sessions(ev).empty());
+    CHECK(a.vendor_session_id().empty());
+    CHECK(a.feed_vendor_line(update("stored-1", R"({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"after"}})"),
+                             1, ev, 1000).is_ok());
+    bool text = false;
+    for (const auto& e : ev) {
+        if (const auto* t = std::get_if<proto::Text>(&e)) text = text || t->delta == "after";
+    }
+    CHECK(text);
+}
+
+// Once the open is answered, no later reply rebinds the session, whatever id it carries.
+void later_reply_does_not_rebind(Harness h) {
+    HarnessAdapter a(h);
+    std::vector<proto::DriverMessage> ev;
+    (void)a.encode_session_open(3, "/example/room", "", false);
+    const std::string open = h == Harness::Muse
+        ? R"({"jsonrpc":"2.0","id":3,"result":{"session":{"sessionId":"first-1"}}})"
+        : R"({"jsonrpc":"2.0","id":3,"result":{"sessionId":"first-1"}})";
+    CHECK(a.feed_vendor_line(open, 0, ev, 1000).is_ok());
+    CHECK(sessions(ev) == std::vector<std::string>{"first-1"});
+    for (const char* later : {R"({"jsonrpc":"2.0","id":9,"result":{"sessionId":"other-2"}})",
+                              R"({"jsonrpc":"2.0","id":10,"result":{"session":{"id":"other-3","sessionId":"other-3"}}})"}) {
+        CHECK(a.feed_vendor_line(later, 0, ev, 1000).is_ok());
+        CHECK(sessions(ev).empty());
+        CHECK(a.vendor_session_id() == "first-1");
+    }
+}
+
+// The same holds while the open is still unanswered: a reply that is not the open's answer binds nothing.
+void reply_before_open_answer_does_not_bind(Harness h) {
+    HarnessAdapter a(h);
+    std::vector<proto::DriverMessage> ev;
+    (void)a.encode_session_open(3, "/example/room", "", false);
+    CHECK(a.feed_vendor_line(R"({"jsonrpc":"2.0","id":1,"result":{"sessionId":"not-the-open"}})", 0, ev, 1000).is_ok());
+    CHECK(sessions(ev).empty());
+    CHECK(a.vendor_session_id().empty());
+}
+
 } // namespace
 
 int main() {
@@ -126,6 +189,13 @@ int main() {
         acp_new_binds_once(Harness::Antigravity);
         muse_session_id();
         codex_resume_excludes_turns();
+        load_keeps_grok_model_list();
+        load_error_ends_the_drop(Harness::Grok);
+        load_error_ends_the_drop(Harness::Antigravity);
+        for (Harness h : {Harness::Grok, Harness::Antigravity, Harness::Muse}) {
+            later_reply_does_not_rebind(h);
+            reply_before_open_answer_does_not_bind(h);
+        }
     } catch (const std::exception& e) {
         std::fprintf(stderr, "session_open_test: CHECK failed: %s\n", e.what());
         return 1;

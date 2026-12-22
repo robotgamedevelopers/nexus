@@ -39,6 +39,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -50,6 +51,19 @@ namespace fs = std::filesystem;
 
 int g_passed = 0;
 int g_failed = 0;
+
+// Every check this suite makes; a run that made fewer or more is not a count to compare.
+constexpr int kChecks = 81;
+
+// The rig could not be set up: no check was made, so nothing is counted. Thrown (not exit) so each Rig's destructor
+// removes its working directory; main says SETUP and returns 2 with no PARITY line.
+struct SetupError : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
+[[noreturn]] void setup_failed(const std::string& label, const std::string& why) {
+    throw SetupError(label + ": " + why);
+}
 
 void check(bool ok, const std::string& name, const std::string& why) {
     if (ok) {
@@ -429,8 +443,7 @@ void prompt_waits_for_id(Harness h) {
     const char* sc = "prompt-waits-for-id";
     Rig r;
     if (!r.open(h, sc)) {
-        check(false, label(sc, h, "rig"), "could not open the manager or create the session");
-        return;
+        setup_failed(label(sc, h, "rig"), "could not open the manager or create the session");
     }
     r.vendor.hold_open = true;
     const Status s = r.mgr->submit_prompt(r.sid, kPrompt, nullptr, false, r.now += 10);
@@ -468,8 +481,7 @@ void claude_does_not_wait() {
     const char* sc = "prompt-waits-for-id";
     Rig r;
     if (!r.open(Harness::Claude, sc)) {
-        check(false, label(sc, Harness::Claude, "rig"), "could not open the manager or create the session");
-        return;
+        setup_failed(label(sc, Harness::Claude, "rig"), "could not open the manager or create the session");
     }
     const Status s = r.mgr->submit_prompt(r.sid, kPrompt, nullptr, false, r.now += 10);
     check(s.is_ok() && r.prompt_lines() == 1, label(sc, Harness::Claude, "given at once (contrast)"),
@@ -482,8 +494,7 @@ void boot_never_completes(Harness h) {
     const char* sc = "boot-never-completes";
     Rig r;
     if (!r.open(h, sc)) {
-        check(false, label(sc, h, "rig"), "could not open the manager or create the session");
-        return;
+        setup_failed(label(sc, h, "rig"), "could not open the manager or create the session");
     }
     r.vendor.hold_open = true;
     (void)r.mgr->submit_prompt(r.sid, kPrompt, nullptr, false, r.now += 10);
@@ -509,8 +520,7 @@ void dies_during_boot(Harness h) {
     const char* sc = "dies-during-boot";
     Rig r;
     if (!r.open(h, sc)) {
-        check(false, label(sc, h, "rig"), "could not open the manager or create the session");
-        return;
+        setup_failed(label(sc, h, "rig"), "could not open the manager or create the session");
     }
     r.vendor.hold_open = true;
     (void)r.mgr->submit_prompt(r.sid, kPrompt, nullptr, false, r.now += 10);
@@ -532,8 +542,7 @@ void load_replay_dropped(Harness h) {
     const char* sc = "load-replay-dropped";
     Rig r;
     if (!r.open(h, sc)) {
-        check(false, label(sc, h, "rig"), "could not open the manager or create the session");
-        return;
+        setup_failed(label(sc, h, "rig"), "could not open the manager or create the session");
     }
     // Setup: a first driver opens a conversation, then exits between turns.
     const std::string stored = std::string(name_of(h)) + "-session-stored";
@@ -544,11 +553,10 @@ void load_replay_dropped(Harness h) {
     r.host->exit_all(0);
     for (int i = 0; i < 8 && r.snap().driver_alive; ++i) (void)r.poll();
     if (r.snap().vendor_session_id != stored || r.snap().driver_alive || r.snap().driver_down) {
-        check(false, label(sc, h, "setup"),
+        setup_failed(label(sc, h, "setup"),
               "the stored conversation is " + in_quotes(r.snap().vendor_session_id) + ", driver alive " +
                   std::to_string(static_cast<int>(r.snap().driver_alive)) + ", down " +
                   std::to_string(static_cast<int>(r.snap().driver_down)));
-        return;
     }
     r.vendor.muse_top_level_id = false;
     r.vendor.fresh_id = std::string(name_of(h)) + "-session-wrong";
@@ -605,12 +613,21 @@ void load_replay_dropped(Harness h) {
 
 int main() {
     const Harness gated[] = {Harness::Grok, Harness::Antigravity, Harness::Muse, Harness::Codex};
-    for (Harness h : gated) prompt_waits_for_id(h);
-    claude_does_not_wait();
-    for (Harness h : gated) boot_never_completes(h);
-    for (Harness h : gated) dies_during_boot(h);
-    for (Harness h : gated) load_replay_dropped(h);
+    try {
+        for (Harness h : gated) prompt_waits_for_id(h);
+        claude_does_not_wait();
+        for (Harness h : gated) boot_never_completes(h);
+        for (Harness h : gated) dies_during_boot(h);
+        for (Harness h : gated) load_replay_dropped(h);
+    } catch (const SetupError& e) {
+        std::printf("SETUP %s\n", e.what());
+        return 2;
+    }
     std::printf("boot-gate: %d passed, %d failed\n", g_passed, g_failed);
+    if (g_passed + g_failed != kChecks) {
+        std::printf("SETUP boot-gate: %d checks made, want %d\n", g_passed + g_failed, kChecks);
+        return 2;
+    }
     parity_line("v1_parity_boot_gate", g_passed, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

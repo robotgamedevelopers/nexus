@@ -108,6 +108,11 @@ public:
 
     inline static constexpr std::uint64_t kAntigravityIdleSettleMs = 250;
 
+    // Row 2.3: whether a notification read while an ACP load is unanswered is the conversation's replay, and so is
+    // dropped: every one is, on Grok and Antigravity, but Grok's _x.ai/models/update (v1 backends.py capture_replay,
+    // 2197-2202). False for every other harness.
+    static bool is_load_replay(Harness h, std::string_view method);
+
     // Decodes one native line from stdout into zero or more DriverMessages.
     Status feed_vendor_line(std::string_view line, std::uint64_t active_turn,
                             std::vector<proto::DriverMessage>& events_out,
@@ -222,6 +227,9 @@ private:
     // backends.py:2195-2202). Codex's open is answered to the driver manager (advance_codex_boot), so it is not kept.
     mutable std::uint64_t open_req_id_ = 0;
     mutable std::string open_loaded_id_;
+    // Set once an open is recorded: from then on only that open's answer binds the session id (v1 binds it from
+    // the open's answer alone), never a later reply that happens to carry a sessionId.
+    mutable bool open_recorded_ = false;
     std::map<std::string, std::string> active_children_; // call/session id -> sanitized label
     std::map<std::string, std::pair<std::string, std::string>> child_runs_; // id -> {model, effort}
     std::vector<std::string> child_order_;
