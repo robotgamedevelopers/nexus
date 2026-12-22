@@ -92,7 +92,7 @@ std::string transcript_entry_key(std::uint64_t session_id, std::uint64_t entry_s
 
 bool TranscriptHead::operator==(const TranscriptHead& o) const noexcept {
     if (session_id != o.session_id || open_turn_id != o.open_turn_id || sealed_count != o.sealed_count ||
-        entries_rev != o.entries_rev || reply_turn != o.reply_turn || reply_from != o.reply_from ||
+        entries_rev != o.entries_rev || view != o.view || reply_turn != o.reply_turn || reply_from != o.reply_from ||
         reply_to != o.reply_to || tail.size() != o.tail.size()) {
         return false;
     }
@@ -112,6 +112,7 @@ store::Bytes encode_transcript_head(const TranscriptHead& head) {
     w.u64(head.open_turn_id);
     w.u64(head.sealed_count);
     w.u64(head.entries_rev);
+    w.u8(head.view);
     w.u64(head.reply_turn);
     w.u64(head.reply_from);
     w.u64(head.reply_to);
@@ -128,6 +129,7 @@ bool decode_transcript_head(store::ByteSpan data, TranscriptHead& out) {
     head.open_turn_id = r.u64();
     head.sealed_count = r.u64();
     head.entries_rev = r.u64();
+    head.view = r.u8();
     head.reply_turn = r.u64();
     head.reply_from = r.u64();
     head.reply_to = r.u64();
@@ -140,7 +142,10 @@ bool decode_transcript_head(store::ByteSpan data, TranscriptHead& out) {
         if (!read_body(r, e, fold) || fold) return false;
         head.tail.push_back(std::move(e));
     }
-    if (!r.done() || head.reply_from > head.reply_to || head.reply_to > head.sealed_count) return false;
+    if (!r.done() || head.reply_from > head.reply_to || head.reply_to > head.sealed_count ||
+        head.view > static_cast<std::uint8_t>(TranscriptView::FoldPeers)) {
+        return false;
+    }
     out = std::move(head);
     return true;
 }
@@ -215,6 +220,7 @@ bool project_transcript_head(TranscriptView view, bool text_only, store::Bytes& 
         if (visible_in(view, e, fold_shown_for(e, next, head.open_turn_id, e.sealed))) tail.push_back(e);
     }
     head.tail = std::move(tail);
+    head.view = static_cast<std::uint8_t>(view);
     value = encode_transcript_head(head);
     return true;
 }

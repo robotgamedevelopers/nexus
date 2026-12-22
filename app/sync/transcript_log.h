@@ -3,7 +3,8 @@
 // Layout (head format 2):
 //   session_transcript       / "<sid>"                   the head: the open turn, how many sealed entries
 //                                                         there are (N), a revision that moves whenever an
-//                                                         entry record changes, the last finished person
+//                                                         entry record changes, the view it was projected
+//                                                         for, the last finished person
 //                                                         turn's reply range, and the unsealed tail (the
 //                                                         reply still being written).
 //   session_transcript_entry / "<sid>/<16 hex digits>"   one sealed entry each, positions 1..N.
@@ -53,6 +54,9 @@ struct TranscriptHead {
     std::uint64_t open_turn_id = 0;
     std::uint64_t sealed_count = 0;   // entries 1..sealed_count are entry records
     std::uint64_t entries_rev = 0;    // moves in every transaction that changes an entry record
+    // The view the head was projected for (TranscriptView; the store holds Full). A window that
+    // changes view gets other entry records under the same head, so the head says which it is.
+    std::uint8_t view = 0;
     std::uint64_t reply_turn = 0;     // the last finished person turn (0: none)
     std::uint64_t reply_from = 0;     // its first and last non-peer AI entry (0: none)
     std::uint64_t reply_to = 0;

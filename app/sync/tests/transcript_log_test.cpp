@@ -485,6 +485,31 @@ void test_views_match_the_whole_record_projection() {
     }
 }
 
+// A window that changes view gets other entry records under the same transcript: its head says
+// which view it was projected for, so a window that compares heads (WindowShell) sees the change.
+void test_view_change_moves_the_head() {
+    store_ns::MemFs fs;
+    auto store = open_store(fs, "view-change");
+    sync_ns::TranscriptLog log;
+    const auto in = input_of(4, {make(1, Kind::Person, "the person asks"), make(1, Kind::Ai, "an answer"),
+                                 make(2, Kind::Person, "another AI asks", true)});
+    CHECK(sync_ns::publish_session_projection(*store, in, nullptr, &log).is_ok());
+    Window w(*store, View::HideBus);
+    w.pump();
+    std::uint64_t open = 0;
+    std::vector<Entry> got;
+    CHECK(sync_ns::read_replicated_session_transcript(*w.win, 4, open, got));
+    CHECK(got.size() == 2);
+    const auto hidden_head = w.win->get(sync_ns::kKindSessionTranscript, "4");
+    CHECK(hidden_head.has_value());
+    w.win->set_transcript_view(View::Full);
+    w.pump();
+    CHECK(sync_ns::read_replicated_session_transcript(*w.win, 4, open, got));
+    CHECK(same_entries(got, whole_of(in)));
+    const auto full_head = w.win->get(sync_ns::kKindSessionTranscript, "4");
+    CHECK(full_head.has_value() && full_head->value != hidden_head->value);
+}
+
 }  // namespace
 
 int main() {
@@ -496,6 +521,7 @@ int main() {
     test_records_refuse_what_they_do_not_hold();
     test_window_gets_the_change_and_resumes_from_its_position();
     test_views_match_the_whole_record_projection();
+    test_view_change_moves_the_head();
     std::printf("transcript log tests passed (%d checks)\n", g_checks.load());
     return 0;
 }
