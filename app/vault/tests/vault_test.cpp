@@ -928,6 +928,25 @@ void test_stream_redactor_long_tokens_h14() {
     }
 }
 
+// Row 2.12 (review of #2199): holds_input() stays true all through a private key block longer than the 16 KiB hold
+// window, while its body is swallowed line by line with an empty buffer, and is false once the block has ended.
+void test_stream_redactor_holds_input_inside_key() {
+    Redactor red;
+    StreamRedactor sr(red);
+    CHECK(!sr.holds_input());
+    std::string out = sr.feed("before\n-----BEGIN RSA PRIVATE KEY-----\n");
+    bool held_throughout = true;
+    for (int line = 0; line < 400; ++line) {
+        out += sr.feed(std::string(64, 'M') + "\n");
+        if (!sr.holds_input()) held_throughout = false;
+    }
+    CHECK(held_throughout);
+    out += sr.feed("-----END RSA PRIVATE KEY-----\nafter\n");
+    CHECK(!sr.holds_input());
+    CHECK(!contains(out, "MMMMMMMMMMMMMMMMMMMM"));
+    CHECK(contains(out, "before") && contains(out, "after"));
+}
+
 void test_concurrent_redactor_and_lock() {
     phase("concurrent_redactor_and_lock");
     const fs_std::path lock_file = fs_std::current_path() / "concurrent.lock";
@@ -1288,6 +1307,7 @@ int main() {
     test_seats_durability_minting_broker_and_exec();
     test_compat_import_and_redactor();
     test_stream_redactor_long_tokens_h14();
+    test_stream_redactor_holds_input_inside_key();
     test_concurrent_redactor_and_lock();
     test_a3_vault_crash_atomicity_hrp_aad_lease_gen_and_missing_seat();
     test_c13_first_boot_seat_crash_recovery();

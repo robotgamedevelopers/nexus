@@ -303,6 +303,7 @@ public:
 
     bool mark_cut() override { return cuts_.mark(buf_.size()); }
     std::vector<std::size_t> take_cuts() override { return cuts_.take(); }
+    bool holds_input() const override { return !buf_.empty() || pem_.active; }
 
 private:
     static bool is_ws(char c) noexcept {
@@ -915,9 +916,24 @@ Status DriverSessionManager::detach_session_for_handover(const std::string& sess
     // Row 2.12: the stderr read so far goes through this redactor first; one still holding input (a PEM block, a run
     // that may start a secret) would hand the rest of it to a fresh redactor mid-block.
     drain_stderr(rt, session_id);
-    if (rt.stderr_tail && rt.stderr_tail->holding())
-        return Status::refused(
-            "cannot detach while the driver's stderr redactor holds part of a block; retry when it ends");
+    if (rt.stderr_tail && rt.stderr_tail->holding()) {
+        // Held since a poll kStderrHoldHandoverMs or more before the last one (the clock is the polls' now_ms): the
+        // driver is stopped, its redactor finishing what it held, never handed on mid-block. The successor starts a
+        // new driver and is owed the stopped turn's return, as after any driver that dies mid-turn.
+        const bool overdue = rt.stderr_holding_since_ms &&
+                             rt.stderr_seen_ms - *rt.stderr_holding_since_ms >= kStderrHoldHandoverMs;
+        if (!overdue) {
+            return Status::refused(
+                "cannot detach while the driver's stderr redactor holds part of a block; retry when it ends");
+        }
+        if (rt.proc) (void)rt.proc->terminate(true);
+        drain_stderr(rt, session_id, true);
+        Status cs = handle_driver_crash(session_id, "the handover stopped the driver: its stderr held part of a "
+                                                    "block longer than the handover waits");
+        if (!cs.is_ok()) return cs;
+        return Status::refused("the driver's stderr redactor held part of a block past the handover's wait; the "
+                               "driver was stopped, not handed over");
+    }
     Status ps = persist_session(rt.snap);
     if (!ps.is_ok()) return ps;
     Status ds = rt.proc->detach_for_handover(out);
@@ -978,6 +994,7 @@ Status DriverSessionManager::reattach_held_driver(const std::string& session_id,
     rt.proc = std::move(adopted);
     rt.stopped_for_oversized_line = false;  // a new driver: its lines are read
     rt.stderr_tail.reset();
+    rt.stderr_holding_since_ms.reset();
     if (state.continuation) {
         state.continuation->install(rt);
         state.continuation->install_stderr(rt, make_turn_redactor());
@@ -1255,6 +1272,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     rt.proc = std::move(proc);
     rt.stopped_for_oversized_line = false;  // a new driver: its lines are read
     rt.stderr_tail.reset();                 // and its stderr is its own (row 2.12)
+    rt.stderr_holding_since_ms.reset();
     rt.started_key = decision;
     rt.closing_since_ms.reset();
     rt.closing_polls = 0;
@@ -2557,6 +2575,7 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
     Status rs = rt.proc->read_lines(booting || rt.closing_since_ms ? 0 : std::max(0, timeout_ms), lines, eof);
     if (!rs.is_ok()) return rs;
     drain_stderr(rt, session_id);
+    note_stderr_hold(rt, now_ms);
     // Stopped for an over-limit line: nothing it wrote after is applied, as v1 reads nothing after that line.
     if (rt.stopped_for_oversized_line) lines.clear();
 

@@ -6691,6 +6691,7 @@ void test_stderr_tail_bounds_and_quote() {
         std::string finish() override { return {}; }
         bool mark_cut() override { return false; }
         std::vector<std::size_t> take_cuts() override { return {}; }
+        bool holds_input() const override { return false; }
     };
     {
         StderrTail tail(std::make_unique<PassThrough>());
@@ -6756,6 +6757,7 @@ void test_stderr_tail_bounds_and_quote() {
             }
             bool mark_cut() override { return !buf_.empty(); }
             std::vector<std::size_t> take_cuts() override { return {}; }
+            bool holds_input() const override { return !buf_.empty(); }
 
         private:
             std::string buf_;
@@ -6773,6 +6775,31 @@ void test_stderr_tail_bounds_and_quote() {
         CHECK(carried.lines().size() == kStderrTailLines && carried.lines().front() == "kept 6");
         carried.add_line("new", nullptr);
         CHECK(carried.said() == "kept 68 | kept 69 | new");
+    }
+    {
+        // Bytes as v1 reads them, decode("utf-8", "replace"): one U+FFFD per maximal ill-formed subpart, before the
+        // line is logged, kept, counted or quoted.
+        const std::string R = "\xEF\xBF\xBD";
+        auto replaced = [&](const std::string& raw) {
+            StderrTail t(std::make_unique<PassThrough>());
+            t.add_line(raw, nullptr);
+            return t.lines().empty() ? std::string() : t.lines().back();
+        };
+        CHECK(replaced("a\x80" "b") == "a" + R + "b");                       // a stray continuation byte
+        CHECK(replaced("\xC0\xAF") == R + R);                                 // an overlong two-byte form
+        CHECK(replaced("\xE0\x80\xAF") == R + R + R);                          // an overlong three-byte form
+        CHECK(replaced("\xED\xA0\x80") == R + R + R);                          // a surrogate
+        CHECK(replaced("\xF4\x90\x80\x80") == R + R + R + R);                   // past U+10FFFF
+        CHECK(replaced("x\xE2\x82") == "x" + R);                              // cut short at the end: one
+        CHECK(replaced("\xF0\x9F\x98" "A") == R + "A");                        // cut short before ASCII: one
+        CHECK(replaced("\xFF\xFE") == R + R);
+        CHECK(replaced("ok \xE2\x82\xAC \xF0\x9F\x98\x80") == "ok \xE2\x82\xAC \xF0\x9F\x98\x80");  // valid stays
+        // 300 stray continuation bytes are 300 characters, as in v1: the quote is the last 239 of them.
+        StderrTail stray(std::make_unique<PassThrough>());
+        stray.add_line(std::string(300, '\x80'), nullptr);
+        std::string r239;
+        for (std::size_t i = 0; i + 1 < kStderrSaidChars; ++i) r239 += R;
+        CHECK(stray.said() == "\u2026" + r239);
     }
     std::printf("  PASS test_stderr_tail_bounds_and_quote\n");
 }
@@ -6819,6 +6846,81 @@ void test_driver_stderr_handover_waits_for_block_end() {
     for (const auto& l : log) CHECK(l.find(body) == std::string::npos);
     CHECK(cause.find(body) == std::string::npos);
     std::printf("  PASS test_driver_stderr_handover_waits_for_block_end\n");
+}
+
+// Row 2.12 (second review of #2199): a private key block longer than the redactor's hold window is swallowed line by
+// line with an empty buffer; the redactor still holds input (holds_input), so no handover happens inside it and no
+// body line reaches the log. Past kStderrHoldHandoverMs of a hold (a certificate-style block holds all after it, and
+// the vendor may go quiet), the handover stops the driver instead, on the polls' clock: never handed on mid-block.
+void test_driver_stderr_handover_inside_long_key_and_hold_deadline() {
+    std::printf("  [drivers] test_driver_stderr_handover_inside_long_key_and_hold_deadline\n");
+    st::MemFs fs;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(fs, "/mem/stderr-swap-long", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(open_test_mgr(*store, host, "guid-stderr-swap-long", "/mem/home", mgr).is_ok());
+    std::vector<std::string> log;
+    mgr->set_driver_log([&](std::string_view line) { log.emplace_back(line); });
+    auto no_body_logged = [&](const std::string& body_run) {
+        for (const auto& l : log) {
+            if (l.find(body_run) != std::string::npos) return false;
+        }
+        return true;
+    };
+    SessionConfig cfg;
+    cfg.ai_name = "rowan";
+    cfg.harness = Harness::Claude;
+    cfg.binary = "/bin/claude";
+    std::uint64_t now = 1000;
+    {
+        cfg.session_id = "s-long";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(mgr->submit_prompt("s-long", "start", nullptr, false).is_ok());
+        // 1,200 body lines of 65 bytes: 78 KiB, past the structural redactor's 64 KiB window (and the vault's 16 KiB).
+        std::string block = "-----BEGIN RSA PRIVATE KEY-----\n";
+        for (int i = 0; i < 1200; ++i) block += std::string(64, 'M') + "\n";
+        host.enqueue_stderr_bytes_all(block);
+        CHECK(mgr->poll_session("s-long", 0, ++now).is_ok());
+        HandoverProcessState held;
+        CHECK(mgr->detach_session_for_handover("s-long", held).code() == st::Status::Code::Refused);
+        host.enqueue_stderr_bytes_all(std::string(64, 'M') + "\n" + std::string(64, 'M') + "\n");
+        CHECK(mgr->poll_session("s-long", 0, ++now).is_ok());
+        CHECK(mgr->detach_session_for_handover("s-long", held).code() == st::Status::Code::Refused);
+        CHECK(mgr->session("s-long")->driver_alive);
+        CHECK(no_body_logged(std::string(20, 'M')));
+        host.enqueue_stderr_bytes_all("-----END RSA PRIVATE KEY-----\nafter the key\n");
+        CHECK(mgr->poll_session("s-long", 0, ++now).is_ok());
+        CHECK(mgr->detach_session_for_handover("s-long", held).is_ok());
+        CHECK(mgr->reattach_held_driver("s-long", held, ++now).is_ok());
+        host.exit_all(0);
+        CHECK(mgr->poll_session("s-long", 0, ++now).is_ok());
+        CHECK(mgr->poll_session("s-long", 0, ++now).is_ok());
+        CHECK(no_body_logged(std::string(20, 'M')));
+    }
+    {
+        cfg.session_id = "s-cert";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(mgr->submit_prompt("s-cert", "start", nullptr, false).is_ok());
+        host.enqueue_stderr_bytes_all("-----BEGIN CERTIFICATE-----\nMIIBcertificatebodyline\n");
+        const std::uint64_t held_from = ++now;
+        CHECK(mgr->poll_session("s-cert", 0, held_from).is_ok());
+        HandoverProcessState held;
+        CHECK(mgr->detach_session_for_handover("s-cert", held).code() == st::Status::Code::Refused);
+        CHECK(mgr->poll_session("s-cert", 0, held_from + DriverSessionManager::kStderrHoldHandoverMs - 1).is_ok());
+        CHECK(mgr->detach_session_for_handover("s-cert", held).code() == st::Status::Code::Refused);
+        CHECK(mgr->session("s-cert")->driver_alive);  // refused, still running
+        CHECK(mgr->poll_session("s-cert", 0, held_from + DriverSessionManager::kStderrHoldHandoverMs).is_ok());
+        const Status past = mgr->detach_session_for_handover("s-cert", held);
+        CHECK(past.code() == st::Status::Code::Refused);
+        CHECK(past.message().find("was stopped, not handed over") != std::string::npos);
+        const auto* snap = mgr->session("s-cert");
+        CHECK(!snap->driver_alive && snap->driver_down);
+        CHECK(snap->open_turn == 0 && snap->return_owed == 1);
+        CHECK(held.pid <= 0 && !held.continuation);  // nothing was handed over
+        now = held_from + DriverSessionManager::kStderrHoldHandoverMs;
+    }
+    std::printf("  PASS test_driver_stderr_handover_inside_long_key_and_hold_deadline\n");
 }
 
 // Row 2.12 (review of #2199): Codex exiting before its thread is ready says what its stderr ended with, a last line
@@ -8755,6 +8857,7 @@ int main(int argc, char** argv) {
         test_driver_stderr_redacted_log_and_exit_cause();
         test_stderr_tail_bounds_and_quote();
         test_driver_stderr_handover_waits_for_block_end();
+        test_driver_stderr_handover_inside_long_key_and_hold_deadline();
         test_codex_boot_exit_quotes_stderr();
         test_h20_corrupt_session_quarantined_without_bricking_open();
         test_driver_terminal_outcomes_project_matching_turn();

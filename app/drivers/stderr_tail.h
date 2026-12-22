@@ -58,7 +58,7 @@ public:
     std::deque<std::string> take_lines() { return std::move(lines_); }
     // Whether the redactor still holds input it has not given back (a PEM block, a run that may start a registered
     // secret) or a redacted line has not ended yet: the stream cannot then move to another redactor (a handover).
-    bool holding();
+    bool holding() const;
     // What v1's cause quotes: the last kStderrSaidLines lines joined by " | ", runs of white space made one space, and
     // when longer than kStderrSaidChars code points, its end only: the last kStderrSaidChars - 1, cut from the left
     // at a space, after "\u2026". Empty with none.

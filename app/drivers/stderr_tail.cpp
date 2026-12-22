@@ -21,6 +21,65 @@ bool is_blank(std::string_view s) noexcept {
     return true;
 }
 
+// Bytes as v1 reads them, line.decode("utf-8", "replace") (reach.py Tail._drain): each maximal subpart of an
+// ill-formed sequence becomes one U+FFFD, as Python (and Unicode's recommended practice) replaces them: a stray
+// continuation byte, a lead byte that cannot start a sequence (C0, C1, F5-FF), an overlong or surrogate second byte
+// (E0 80-9F, ED A0-BF, F0 80-8F, F4 90-BF), or a sequence cut short. Valid text is unchanged.
+std::string utf8_replaced(std::string_view in) {
+    static constexpr std::string_view kReplacement = "\xEF\xBF\xBD";
+    std::string out;
+    out.reserve(in.size());
+    std::size_t i = 0;
+    while (i < in.size()) {
+        const auto b = static_cast<unsigned char>(in[i]);
+        if (b < 0x80) {
+            out.push_back(static_cast<char>(b));
+            ++i;
+            continue;
+        }
+        std::size_t need = 0;
+        unsigned char lo = 0x80, hi = 0xBF;  // the range of the byte after the lead
+        if (b >= 0xC2 && b <= 0xDF) {
+            need = 1;
+        } else if (b >= 0xE0 && b <= 0xEF) {
+            need = 2;
+            if (b == 0xE0) lo = 0xA0;
+            if (b == 0xED) hi = 0x9F;
+        } else if (b >= 0xF0 && b <= 0xF4) {
+            need = 3;
+            if (b == 0xF0) lo = 0x90;
+            if (b == 0xF4) hi = 0x8F;
+        } else {
+            out.append(kReplacement);
+            ++i;
+            continue;
+        }
+        std::size_t len = 1;
+        bool whole = true;
+        for (std::size_t k = 0; k < need; ++k) {
+            if (i + len >= in.size()) {
+                whole = false;
+                break;
+            }
+            const auto c = static_cast<unsigned char>(in[i + len]);
+            const unsigned char clo = k == 0 ? lo : 0x80;
+            const unsigned char chi = k == 0 ? hi : 0xBF;
+            if (c < clo || c > chi) {
+                whole = false;
+                break;
+            }
+            ++len;
+        }
+        if (whole) {
+            out.append(in.substr(i, len));
+        } else {
+            out.append(kReplacement);
+        }
+        i += len;
+    }
+    return out;
+}
+
 } // namespace
 
 StderrTail::StderrTail(std::unique_ptr<TurnStreamRedactor> redactor, std::deque<std::string> kept)
@@ -48,13 +107,10 @@ void StderrTail::finish(const Emit& emit) {
     }
 }
 
-bool StderrTail::holding() {
+bool StderrTail::holding() const {
     if (finished_) return false;
     if (!pending_.empty()) return true;
-    // mark_cut answers whether input is still buffered; the cut it records is never used here (take drops them).
-    const bool held = redactor_->mark_cut();
-    (void)redactor_->take_cuts();
-    return held;
+    return redactor_->holds_input();
 }
 
 void StderrTail::take(std::string_view redacted, const Emit& emit) {
@@ -73,6 +129,7 @@ void StderrTail::take(std::string_view redacted, const Emit& emit) {
         line.append(redacted.substr(pos, nl - pos));
         pos = nl + 1;
         if (!line.empty() && line.back() == '\r') line.pop_back();
+        line = utf8_replaced(line);
         if (is_blank(line)) continue;
         if (emit) emit(line);
         lines_.push_back(std::move(line));
@@ -136,6 +193,15 @@ void DriverSessionManager::drain_stderr(Runtime& rt, const std::string& session_
                  std::to_string(o.bytes) + " bytes of it read); it is not kept.");
     }
     if (finish) rt.stderr_tail->finish(emit);
+}
+
+void DriverSessionManager::note_stderr_hold(Runtime& rt, std::uint64_t now_ms) {
+    rt.stderr_seen_ms = now_ms;
+    if (!rt.stderr_tail || !rt.stderr_tail->holding()) {
+        rt.stderr_holding_since_ms.reset();
+    } else if (!rt.stderr_holding_since_ms) {
+        rt.stderr_holding_since_ms = now_ms;
+    }
 }
 
 std::string DriverSessionManager::stderr_ends(const Runtime& rt) {
