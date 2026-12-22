@@ -4,8 +4,8 @@
 //   2. The next boot, with the tree on disk broken, starts on the kept bundle: calls answer from it, every reply
 //      carries the refusal of the tree on disk, and starlark.status says it started on the kept bundle, in its words.
 //   3. The fixed tree goes live on reload and replaces the kept bundle.
-//   4. With no kept bundle (a fresh state directory) a broken tree at boot refuses, by name, and the server is up.
-//   5. A damaged kept record is refused by name: nothing is live, and no count of an earlier open survives.
+//   4. With no kept bundle (a fresh state directory) a broken tree at boot starts on the packaged scripts.
+//   5. A damaged kept record is refused by name: the packaged scripts start, and no count of an earlier open survives.
 #include "engine/engine.h"
 #include "app/store/fs.h"
 
@@ -147,8 +147,8 @@ int main() {
         if (srv.loaded_starlark_modules() == 0) return fail(22, "no counts on the kept bundle", "");
         srv.close();
 
-        // 5. The kept record is damaged while the server is down: the next boot refuses it by name, nothing is live,
-        //    and the same engine object holds none of the previous open's counts.
+        // 5. The kept record is damaged while the server is down: the next boot refuses it by name and starts on the
+        //    packaged scripts, and the same engine object holds the floor's counts, none of the previous open's.
         {
             auto disk = store::make_os_fs();
             std::unique_ptr<store::Store> st;
@@ -168,24 +168,33 @@ int main() {
         }
         if (const auto st = srv.open(false); !st.ok()) return fail(26, "open with a damaged kept record", st.what);
         const std::string status = srv.handle_rpc("emma", R"({"op":"starlark.status"})");
-        if (!has(status, "\"has_live\":false") || !has(status, "\"told\":\"no_kept\"") ||
-            !has(status, "hash is not its content") || srv.loaded_starlark_modules() != 0 ||
-            srv.passed_starlark_tests() != 0) {
+        const auto floor_live = srv.starlark().live_bundle();
+        if (!has(status, "\"has_live\":true") || !has(status, "\"told\":\"packaged\"") ||
+            !has(status, "hash is not its content") || !floor_live ||
+            floor_live->module_count() != engine::packaged_scripts::kModuleCount ||
+            srv.loaded_starlark_modules() != floor_live->module_count() ||
+            srv.passed_starlark_tests() != floor_live->test_count()) {
             return fail(27, "status with a damaged kept record", status);
         }
         srv.close();
     }
 
-    // 4. No kept bundle: a fresh state directory with the broken tree refuses, by name, and the server is up.
+    // 4. No kept bundle: a fresh state directory with the broken tree starts on the release's packaged scripts, with a
+    //    working UI (the stock words answer), says so in their words, and keeps nothing.
     {
         const fs::path fresh_state = tmp / "fresh-state";
         fs::create_directories(fresh_state, ec);
         engine::UnifiedServerEngine srv(config_for(fresh_state, game_root));
         if (const auto st = srv.open(false); !st.ok()) return fail(19, "open with nothing kept", st.what);
         const std::string status = srv.handle_rpc("emma", R"({"op":"starlark.status"})");
-        if (!has(status, "\"has_live\":false") || !has(status, "\"told\":\"no_kept\"") ||
-            !has(status, "\"kept_error\":\"no_kept_bundle\"") || !has(status, "\"starlark_error\":")) {
+        if (!has(status, "\"has_live\":true") || !has(status, "\"source\":\"packaged\"") ||
+            !has(status, "\"told\":\"packaged\"") || !has(status, "\"kept_error\":\"no_kept_bundle\"") ||
+            !has(status, "scripts this release ships") || !has(status, "\"starlark_error\":")) {
             return fail(20, "status with nothing kept", status);
+        }
+        const auto label = srv.starlark().call("scripts/views/session_labels.star", "session_unnamed", "[]");
+        if (!label.ok || label.result_json != "\"new session\"") {
+            return fail(28, "the packaged scripts do not answer", label.ok ? label.result_json : label.error);
         }
         engine::KeptBundle kept;
         std::string why;

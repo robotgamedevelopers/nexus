@@ -5,9 +5,9 @@
 // keep()), or after a live reload put it live on an open server (reloaded(), then keep()): never before.
 //
 // The kept bundle is one A2 store record (kind kLastGoodKind, key kLastGoodKey), written in one transaction: a magic,
-// its format version, the SHA-256 of its body, and the body: the scripts tree's root and the modules. A crash during the write leaves the record that was
-// there before, whole (the store commits a transaction as one journal batch); a record whose hash is not its own
-// modules' is refused by name and never goes live.
+// its format version, the SHA-256 of its body, and the body: the scripts tree's root and the modules. A crash during
+// the write leaves the record that was there before, whole (the store commits a transaction as one journal batch); a
+// record whose hash is not its own body's is refused by name and never goes live.
 //
 // The state machine (source: none, disk or kept; the pending candidate; what boot told) is
 // app/engine/models/EngineLastGood.tla, bound to this class by app/tests/engine_last_good_walk.cpp.
@@ -17,6 +17,7 @@
 #include "app/store/store.h"
 
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -54,8 +55,15 @@ struct KeptBundle {
 // a hash that is not its body's.
 [[nodiscard]] bool decode_kept_bundle(const store::Bytes& value, KeptBundle& out, std::string& why);
 
-enum class BundleSource { None, Disk, Kept };
-enum class BootTold { Nothing, Kept, NoKept };
+// Where the live bundle came from: the tree on disk, the kept last good bundle, or the release's own scripts built into
+// the server (app/engine/packaged_scripts.h).
+enum class BundleSource { None, Disk, Kept, Packaged };
+// What boot told: nothing (the tree on disk is live), that it started on the kept bundle, that it started on the
+// packaged scripts, or that nothing could start (each refusal named).
+enum class BootTold { Nothing, Kept, Packaged, NoKept };
+
+// The packaged scripts, when the server carries them; empty when there are none.
+using PackagedScripts = std::function<std::vector<starlark::ModuleSource>()>;
 
 [[nodiscard]] const char* bundle_source_name(BundleSource s) noexcept;
 [[nodiscard]] const char* boot_told_name(BootTold t) noexcept;
@@ -64,21 +72,25 @@ enum class BootTold { Nothing, Kept, NoKept };
 struct LastGoodFaults {
     bool no_fallback = false;      // a refused tree at boot leaves nothing live although a kept bundle exists
     bool keep_before_open = false; // keep() writes the candidate before opened()
+    bool no_packaged = false;      // the packaged scripts are never started on
 };
 
 class LastGoodBundle {
 public:
-    explicit LastGoodBundle(LastGoodFaults faults = {}) : faults_(faults) {}
+    explicit LastGoodBundle(LastGoodFaults faults = {}, PackagedScripts packaged = {})
+        : faults_(faults), packaged_(std::move(packaged)) {}
 
     LastGoodBundle(const LastGoodBundle&) = delete;
     LastGoodBundle& operator=(const LastGoodBundle&) = delete;
 
     // Opens the game tree at root on host. The tree on disk goes live when it is good, and is the candidate unless it
     // is the kept bundle already or has no modules (an empty or half-made scripts/ never replaces the last good). A
-    // kept bundle recorded for another root is refused, by name, as if there were none. When the tree on disk is refused, the kept bundle goes live, compiled and checked
-    // under the game tree's limits: the answer is ok, its error is the refusal of the tree on disk, and told() is Kept.
-    // With no usable kept bundle nothing is live: the answer is not ok, its error is the refusal of the tree on disk,
-    // told() is NoKept, and kept_error() names why there is no kept bundle ("no_kept_bundle", or its refusal).
+    // kept bundle recorded for another root is refused, by name, as if there were none.
+    // When the tree on disk is refused, the kept bundle goes live, compiled and checked under the game tree's limits
+    // (told() Kept); when there is no usable kept bundle, the packaged scripts this server carries do (told()
+    // Packaged). Either way the answer is ok and its error is the refusal of the tree on disk. When all of them are
+    // refused nothing is live: the answer is not ok, its error is the refusal of the tree on disk, told() is NoKept,
+    // and kept_error() and packaged_error() name why.
     [[nodiscard]] starlark::ReloadResult boot(starlark::StarlarkHost& host, const store::Store& store,
                                               const std::string& root);
     // The open that ran boot() succeeded: from now on the candidate may be kept.
@@ -89,7 +101,8 @@ public:
     // has no modules),
     // and the tree on disk is no longer refused. False, and nothing changes, before opened().
     bool reloaded(std::vector<starlark::ModuleSource> modules);
-    // Writes the candidate to the store as the kept bundle, in one transaction, and forgets it. Refused before opened().
+    // Writes the candidate to the store as the kept bundle, in one transaction, and forgets it. Refused before
+    // opened().
     // Ok with nothing to write. A failed write keeps the candidate pending and the kept bundle as it was.
     [[nodiscard]] store::Status keep(store::Store& store);
 
@@ -103,10 +116,12 @@ public:
     [[nodiscard]] std::string kept_sha256() const;
     [[nodiscard]] std::string disk_error() const;
     [[nodiscard]] std::string kept_error() const;
+    // Why the packaged scripts were not started on, when boot needed them and they were refused.
+    [[nodiscard]] std::string packaged_error() const;
     // The kept bundle's own words for the person when the server started on it; empty otherwise.
     [[nodiscard]] std::string notice() const;
-    // {"source":...,"told":...,"pending":bool,"root":...,"live_sha256":...,"kept_sha256":...,"disk_error":...,"kept_error":...,
-    //  "notice":...}: the facts for starlark.status.
+    // {"source":...,"told":...,"pending":bool,"root":...,"live_sha256":...,"kept_sha256":...,"disk_error":...,
+    //  "kept_error":...,"notice":...}: the facts for starlark.status.
     [[nodiscard]] std::string status_json() const;
 
     // Reads the kept record: false with why ("no_kept_bundle", or the record's refusal) when there is none to use.
@@ -116,6 +131,7 @@ private:
     void forget_locked();
 
     const LastGoodFaults faults_;
+    const PackagedScripts packaged_;
     mutable std::mutex mu_;
     bool booted_ = false;
     bool opened_ = false;
@@ -129,6 +145,7 @@ private:
     std::string kept_error_;
     std::string notice_;
     std::string root_;
+    std::string packaged_error_;
 };
 
 }  // namespace nexus::app::engine

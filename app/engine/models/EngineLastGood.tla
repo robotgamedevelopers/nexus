@@ -17,11 +17,15 @@
 (* (keptCompiles is FALSE), and a boot that needs it is refused by name.   *)
 (* An empty scripts tree is a bad tree here: the compiler refuses a bundle *)
 (* with no module. A record kept for another scripts root is read as no    *)
-(* record (unit-tested; the walk keeps one root).                          *)
+(* record (unit-tested; the walk keeps one root). With no usable kept      *)
+(* bundle, boot starts on the packaged scripts built into the server (the  *)
+(* floor "p", compiled and self-checked by CI on every pull request).      *)
 (*                                                                         *)
 (* Mode "code" is the code. Reversed witnesses:                            *)
-(*   "no_fallback"     a bad tree at boot leaves nothing live although a   *)
-(*                     kept bundle exists (v2 before this row)              *)
+(*   "no_fallback"     a bad tree at boot skips the kept bundle (the floor  *)
+(*                     is taken although a usable kept bundle exists)       *)
+(*   "no_packaged"     no floor: a bad tree with no usable kept bundle      *)
+(*                     leaves nothing live (v2 before the floor)            *)
 (*   "keep_unchecked"  the tree on disk is made the candidate before it is *)
 (*                     checked, so a bad tree can be kept                   *)
 (*   "early_keep"      the candidate is kept before the open succeeded      *)
@@ -32,11 +36,12 @@ EXTENDS Naturals
 
 CONSTANTS Good, Bad, Mode
 
-ASSUME Mode \in {"code", "no_fallback", "keep_unchecked", "early_keep", "two_writes"}
+ASSUME Mode \in {"code", "no_fallback", "no_packaged", "keep_unchecked", "early_keep", "two_writes"}
 ASSUME Good \cap Bad = {}
 
 None == "none"
 Trees == Good \cup Bad
+Packaged == "p"   \* the release's scripts built into the server
 
 VARIABLES
     disk,       \* the tree on disk now
@@ -64,10 +69,10 @@ TypeOK ==
     /\ keptSum \in Trees \cup {None}
     /\ booted \in BOOLEAN
     /\ opened \in BOOLEAN
-    /\ source \in {"none", "disk", "kept"}
-    /\ live \in Trees \cup {None}
+    /\ source \in {"none", "disk", "kept", "packaged"}
+    /\ live \in Trees \cup {Packaged, None}
     /\ pending \in Trees \cup {None}
-    /\ told \in {"nothing", "kept", "no_kept"}
+    /\ told \in {"nothing", "kept", "packaged", "no_kept"}
     /\ keptCompiles \in BOOLEAN
     /\ keptEarly \in BOOLEAN
 
@@ -109,11 +114,16 @@ Boot ==
               /\ source' = "disk"
               /\ pending' = Candidate(disk)
               /\ told' = "nothing"
-       ELSE IF Usable = None \/ Mode = "no_fallback"
+       ELSE IF (Usable = None \/ Mode = "no_fallback") /\ Mode = "no_packaged"
          THEN /\ live' = None
               /\ source' = "none"
               /\ pending' = IF Mode = "keep_unchecked" THEN Candidate(disk) ELSE None
               /\ told' = "no_kept"
+       ELSE IF Usable = None \/ Mode = "no_fallback"
+         THEN /\ live' = Packaged
+              /\ source' = "packaged"
+              /\ pending' = IF Mode = "keep_unchecked" THEN Candidate(disk) ELSE None
+              /\ told' = "packaged"
          ELSE /\ live' = Usable
               /\ source' = "kept"
               /\ pending' = IF Mode = "keep_unchecked" THEN Candidate(disk) ELSE None
@@ -202,20 +212,22 @@ KeptIsGood == keptSrc \in Good \cup {None}
 \* Every start finds the kept record whole: its hash is of its own sources.
 KeptUsable == ~booted => keptSrc = keptSum
 
-\* Only a good bundle is ever live.
-LiveIsGood == live \in Good \cup {None}
+\* Only a good bundle, or the packaged floor, is ever live.
+LiveIsGood == live \in Good \cup {Packaged, None}
 
 \* A candidate is kept only after the open that put it live succeeded.
 NoKeepBeforeOpen == ~keptEarly
 
-\* A booted server has a live bundle unless there is no kept one this build can use: none, torn, or refused by this
-\* build after an upgrade.
-StartsOnKept == (booted /\ live = None) => Usable = None
+\* A booted server always has a live bundle: the tree on disk, the kept bundle, or the packaged floor.
+StartsLive == booted => live # None
 
-\* What boot did is said: started on the kept bundle, or refused for want of a usable one (none, or one this build
-\* refuses: the refusal is named).
+\* The floor is taken only when there is no kept bundle this build can use: none, torn, or refused after an upgrade.
+PrefersKept == (source = "packaged") => Usable = None
+
+\* What boot did is said: started on the kept bundle, or on the packaged floor, naming why.
 ToldTruly ==
     /\ (source = "kept") => (told = "kept" /\ live = Usable)
+    /\ (source = "packaged") => (told = "packaged" /\ live = Packaged)
     /\ (booted /\ live = None) => (told = "no_kept" /\ Usable = None)
 
 \* The candidate is the bundle live from disk.

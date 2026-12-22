@@ -112,6 +112,22 @@ struct Server {
     engine::LastGoodBundle last_good;
 };
 
+// The packaged floor of these tests: a tree whose bundle_id() answers 7, with the shipped wording.
+std::vector<starlark::ModuleSource> test_packaged() {
+    return {{"scripts/tools/ping.star", "def bundle_id():\n    return 7\n"},
+            {"scripts/views/boot_notice.star", shipped_notice()}};
+}
+
+// A floor that does not compile.
+std::vector<starlark::ModuleSource> broken_packaged() { return {{"scripts/tools/ping.star", "def bundle_id(:\n"}}; }
+
+struct FloorServer {
+    explicit FloorServer(engine::PackagedScripts packaged = &test_packaged) : last_good({}, std::move(packaged)) {}
+    starlark::CapabilityHost caps;
+    starlark::StarlarkHost host{caps};
+    engine::LastGoodBundle last_good;
+};
+
 // One boot, open and keep, as the engine does them; answers whether the boot put something live.
 bool boot_and_open(store::Store& s, const fs::path& root) {
     Server srv;
@@ -450,8 +466,8 @@ void test_reload_keeps_what_went_live() {
     CHECK(s->get(engine::kLastGoodKind, engine::kLastGoodKey)->version == version_before);
 }
 
-// An empty or half-made scripts/ (no modules) never replaces the last good, at boot or on reload. The compiler refuses a
-// bundle with no module, so such a tree is a refused tree; LastGoodBundle also never takes one as its candidate.
+// An empty or half-made scripts/ (no modules) never replaces the last good, at boot or on reload. The compiler refuses
+// a bundle with no module, so such a tree is a refused tree; LastGoodBundle also never takes one as its candidate.
 void test_no_modules_never_kept() {
     const fs::path root = fresh("no-modules");
     store::MemFs mem;
@@ -567,6 +583,78 @@ void test_notice_failure_still_starts() {
     }
 }
 
+// The load order is the tree on disk, then the kept bundle, then the packaged floor; the floor is never kept.
+void test_packaged_floor() {
+    const fs::path root = fresh("packaged-floor");
+    store::MemFs mem;
+    std::unique_ptr<store::Store> s;
+    CHECK(store::Store::open(mem, "store", store::OpenOptions{}, s).is_ok());
+
+    // Nothing kept, the tree on disk refused: the floor goes live, and says so in its own words.
+    write_tree(root, 1, Tree::Syntax);
+    {
+        FloorServer srv;
+        const auto rep = srv.last_good.boot(srv.host, *s, root.string());
+        CHECK(rep.ok && !rep.error.empty() && rep.error == srv.last_good.disk_error());
+        CHECK(srv.last_good.source() == engine::BundleSource::Packaged && live_id(srv.host) == 7);
+        CHECK(srv.last_good.told() == engine::BootTold::Packaged);
+        CHECK(srv.last_good.kept_error() == "no_kept_bundle");
+        CHECK(srv.last_good.notice().find("scripts this release ships") != std::string::npos);
+        CHECK(srv.last_good.notice().find("ping.star") != std::string::npos);
+        CHECK(srv.last_good.status_json().find("\"source\":\"packaged\"") != std::string::npos);
+        // The floor is never the candidate, and an open writes nothing.
+        CHECK(!srv.last_good.has_pending());
+        srv.last_good.opened();
+        CHECK(srv.last_good.keep(*s).is_ok());
+        CHECK(!s->get(engine::kLastGoodKind, engine::kLastGoodKey));
+
+        // A reload of the fixed tree puts it live from disk and keeps it.
+        write_tree(root, 2, Tree::Good);
+        bool changed = false;
+        std::vector<starlark::ModuleSource> went_live;
+        CHECK(srv.host.reload_game_tree_if_changed(root.string(), &changed, std::nullopt, &went_live).ok && changed);
+        CHECK(srv.last_good.reloaded(std::move(went_live)) && srv.last_good.has_pending());
+        CHECK(srv.last_good.keep(*s).is_ok() && kept_id(*s) == 2);
+    }
+
+    // A usable kept bundle comes before the floor.
+    write_tree(root, 3, Tree::Syntax);
+    {
+        FloorServer srv;
+        CHECK(srv.last_good.boot(srv.host, *s, root.string()).ok);
+        CHECK(srv.last_good.source() == engine::BundleSource::Kept && live_id(srv.host) == 2);
+    }
+
+    // A kept bundle this build refuses (after an upgrade): the floor, and the refusal is named.
+    CHECK(s->transact([&](store::Transaction& tx) {
+        return tx.put(engine::kLastGoodKind, engine::kLastGoodKey,
+                      engine::encode_kept_bundle(engine::canonical_game_root(root.string()),
+                                                 {{"scripts/tools/ping.star", "def bundle_id(:\n"}}));
+    }).is_ok());
+    {
+        FloorServer srv;
+        CHECK(srv.last_good.boot(srv.host, *s, root.string()).ok);
+        CHECK(srv.last_good.source() == engine::BundleSource::Packaged && live_id(srv.host) == 7);
+        CHECK(srv.last_good.kept_error().find("the kept bundle was refused") != std::string::npos);
+    }
+
+    // A floor that does not compile (CI refuses such a build; here made by hand): nothing is live, each refusal named.
+    {
+        FloorServer srv(&broken_packaged);
+        const auto rep = srv.last_good.boot(srv.host, *s, root.string());
+        CHECK(!rep.ok && !srv.host.has_live());
+        CHECK(srv.last_good.told() == engine::BootTold::NoKept);
+        CHECK(srv.last_good.packaged_error().find("the packaged scripts were refused") != std::string::npos);
+        CHECK(srv.host.last_error() == rep.error);
+    }
+    // A build that carries no floor says so.
+    {
+        FloorServer srv([] { return std::vector<starlark::ModuleSource>{}; });
+        CHECK(!srv.last_good.boot(srv.host, *s, root.string()).ok);
+        CHECK(srv.last_good.packaged_error() == "this build carries no packaged scripts");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -579,5 +667,6 @@ int main() {
     test_no_modules_never_kept();
     test_other_root_refused();
     test_notice_failure_still_starts();
+    test_packaged_floor();
     return check::finish("app_engine_last_good_test");
 }

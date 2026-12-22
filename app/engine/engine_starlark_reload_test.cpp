@@ -50,7 +50,8 @@ int main() {
     fs::create_directories(star_file.parent_path(), ec);
     fs::create_directories(state_dir, ec);
 
-    // 1. Broken script at startup: server must NOT brick, and starlark.status surfaces error.
+    // 1. Broken script at startup: server must NOT brick, and starlark.status surfaces error. With nothing kept it
+    //    starts on the release's packaged scripts (roadmap 3.4), and every reply carries the refusal.
     if (!write_file(star_file, "def ping(: broken syntax\n")) {
         std::fprintf(stderr, "failed to write broken startup script\n");
         return 1;
@@ -72,7 +73,8 @@ int main() {
         return 2;
     }
     const std::string st_broken = srv.handle_rpc("emma", "{\"op\":\"starlark.status\"}");
-    if (st_broken.find("\"has_live\":false") == std::string::npos ||
+    if (st_broken.find("\"has_live\":true") == std::string::npos ||
+        st_broken.find("\"source\":\"packaged\"") == std::string::npos ||
         st_broken.find("\"healthy\":false") == std::string::npos ||
         st_broken.find("\"starlark_error\":") == std::string::npos) {
         std::fprintf(stderr, "L3c: broken startup status unexpected: %s\n", st_broken.c_str());

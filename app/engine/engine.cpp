@@ -2043,7 +2043,8 @@ Status UnifiedServerEngine::open_components(
     starlark_ = std::make_unique<starlark::StarlarkHost>(*starlark_caps_);
     const std::string& s_root = cfg_.game_root();
     if (!s_root.empty()) {
-        // The tree on disk, or when it is refused the last good bundle kept in the store (roadmap 3.4).
+        // The tree on disk; when it is refused, the last good bundle kept in the store; with none usable, the release's
+        // own scripts built into the server (roadmap 3.4).
         const auto rep = last_good_.boot(*starlark_, *store_, s_root);
         if (!rep.ok) {
             {
@@ -2057,14 +2058,17 @@ Status UnifiedServerEngine::open_components(
                          rep.error.c_str());
             std::fprintf(stderr, "nexus server: no last good bundle to start on: %s\n",
                          last_good_.kept_error().c_str());
+            std::fprintf(stderr, "nexus server: no packaged scripts to start on: %s\n",
+                         last_good_.packaged_error().c_str());
         } else {
             std::lock_guard<std::mutex> sl(starlark_state_mu_);
-            // On the kept bundle, the refusal of the tree on disk stays the error every reply carries.
+            // On the kept bundle or the packaged scripts, the refusal of the tree on disk stays the error every reply
+            // carries.
             starlark_last_error_ = rep.error;
             starlark_modules_ = rep.module_count;
             starlark_tests_ = rep.test_count;
         }
-        if (last_good_.source() == BundleSource::Kept) {
+        if (last_good_.source() == BundleSource::Kept || last_good_.source() == BundleSource::Packaged) {
             std::fprintf(stderr, "nexus server: A13 load_game_tree failed: %s\n", rep.error.c_str());
             const std::string notice = last_good_.notice();
             std::fprintf(stderr, "nexus server: %s\n",

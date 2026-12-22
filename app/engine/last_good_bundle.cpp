@@ -120,6 +120,8 @@ const char* bundle_source_name(BundleSource s) noexcept {
         return "disk";
     case BundleSource::Kept:
         return "kept";
+    case BundleSource::Packaged:
+        return "packaged";
     }
     return "none";
 }
@@ -130,6 +132,8 @@ const char* boot_told_name(BootTold t) noexcept {
         return "nothing";
     case BootTold::Kept:
         return "kept";
+    case BootTold::Packaged:
+        return "packaged";
     case BootTold::NoKept:
         return "no_kept";
     }
@@ -158,6 +162,7 @@ void LastGoodBundle::forget_locked() {
     kept_error_.clear();
     notice_.clear();
     root_.clear();
+    packaged_error_.clear();
 }
 
 void LastGoodBundle::forget() {
@@ -197,30 +202,52 @@ starlark::ReloadResult LastGoodBundle::boot(starlark::StarlarkHost& host, const 
 
     disk_error_ = disk.error;
     told_ = BootTold::NoKept;
+    // The order: the tree on disk, then the kept bundle, then the release's own scripts built into the server.
+    starlark::ReloadResult fallback;
+    std::string fallback_sha;
     if (!have_kept || faults_.no_fallback) {
         kept_error_ = have_kept ? "no_fallback" : kept_why;
-        return disk;
+    } else {
+        fallback = host.load_kept_game_tree(kept.modules);
+        if (fallback.ok) {
+            source_ = BundleSource::Kept;
+            told_ = BootTold::Kept;
+            fallback_sha = kept.sha256;
+        } else {
+            kept_error_ = "the kept bundle was refused: " + fallback.error;
+        }
     }
-    starlark::ReloadResult from_kept = host.load_kept_game_tree(kept.modules);
-    if (!from_kept.ok) {
-        kept_error_ = "the kept bundle was refused: " + from_kept.error;
-        return disk;
+    if (source_ == BundleSource::None && packaged_ && !faults_.no_packaged) {
+        std::vector<starlark::ModuleSource> floor = packaged_();
+        if (floor.empty()) {
+            packaged_error_ = "this build carries no packaged scripts";
+        } else {
+            fallback = host.load_kept_game_tree(floor);
+            if (fallback.ok) {
+                source_ = BundleSource::Packaged;
+                told_ = BootTold::Packaged;
+                fallback_sha = modules_sha256(floor);
+            } else {
+                packaged_error_ = "the packaged scripts were refused: " + fallback.error;
+            }
+        }
     }
-    source_ = BundleSource::Kept;
-    told_ = BootTold::Kept;
-    live_sha_ = kept.sha256;
-    from_kept.error = disk.error;
+    if (source_ == BundleSource::None) return disk;
+    live_sha_ = fallback_sha;
+    fallback.error = disk.error;
 
-    const std::string fact = std::string("{\"disk_error\":") + jl::json_escape(first_line(disk.error)) +
-                             ",\"kept_sha256\":" + jl::json_escape(kept.sha256) +
-                             ",\"modules\":" + std::to_string(from_kept.module_count) + "}";
+    const std::string fact = std::string("{\"from\":\"") + bundle_source_name(source_) +
+                             "\",\"disk_error\":" + jl::json_escape(first_line(disk.error)) +
+                             ",\"kept_error\":" + jl::json_escape(first_line(kept_error_)) +
+                             ",\"sha256\":" + jl::json_escape(fallback_sha) +
+                             ",\"modules\":" + std::to_string(fallback.module_count) + "}";
     const starlark::CallResult said = host.call(kLastGoodNoticeModule, kLastGoodNoticeFn, "[" + fact + "]");
     jl::JsonValue value;
     std::string parse_why;
     if (said.ok && jl::parse_json(said.result_json, value, parse_why)) {
         if (const auto* text = value.as_string()) notice_ = *text;
     }
-    return from_kept;
+    return fallback;
 }
 
 void LastGoodBundle::opened() {
@@ -235,6 +262,7 @@ bool LastGoodBundle::reloaded(std::vector<starlark::ModuleSource> modules) {
     told_ = BootTold::Nothing;
     disk_error_.clear();
     kept_error_.clear();
+    packaged_error_.clear();
     notice_.clear();
     live_sha_ = modules_sha256(modules);
     if (!modules.empty() && live_sha_ != kept_sha_) {
@@ -314,6 +342,11 @@ std::string LastGoodBundle::kept_error() const {
     return kept_error_;
 }
 
+std::string LastGoodBundle::packaged_error() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return packaged_error_;
+}
+
 std::string LastGoodBundle::notice() const {
     std::lock_guard<std::mutex> lock(mu_);
     return notice_;
@@ -325,7 +358,8 @@ std::string LastGoodBundle::status_json() const {
            "\",\"pending\":" + (pending_ ? "true" : "false") + ",\"root\":" + jl::json_escape(root_) +
            ",\"live_sha256\":" + jl::json_escape(live_sha_) +
            ",\"kept_sha256\":" + jl::json_escape(kept_sha_) + ",\"disk_error\":" + jl::json_escape(disk_error_) +
-           ",\"kept_error\":" + jl::json_escape(kept_error_) + ",\"notice\":" + jl::json_escape(notice_) + "}";
+           ",\"kept_error\":" + jl::json_escape(kept_error_) +
+           ",\"packaged_error\":" + jl::json_escape(packaged_error_) + ",\"notice\":" + jl::json_escape(notice_) + "}";
 }
 
 }  // namespace nexus::app::engine

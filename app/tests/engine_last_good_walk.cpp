@@ -2,9 +2,10 @@
 // StarlarkHost compiling a real game tree in this walk's working directory, and a real A2 store on the crash-simulating
 // MemFs. After every step it records the code's own state: the tree on disk, the kept record read back from the store
 // (its sources and its hash, each named by the tree it is of), what is live (asked of the live bundle itself), where it
-// came from, the pending candidate, and what boot told.
+// came from (the tree on disk, the kept bundle, or the walk's own packaged floor), the pending candidate, and what boot
+// told.
 //
-//   app_engine_last_good_walk SEED STEPS OUT.tla [--faulty-no-fallback | --faulty-early-keep]
+//   app_engine_last_good_walk SEED STEPS OUT.tla [--faulty-no-fallback | --faulty-no-packaged | --faulty-early-keep]
 //
 // The faults are the model's reversed witnesses made real (LastGoodFaults): TLC must refuse their traces.
 #include "app/engine/last_good_bundle.h"
@@ -31,8 +32,15 @@ namespace {
 
 const char* const kNone = "none";
 
+// The packaged floor of this walk: a tree of its own whose bundle_id() answers 9 ("p" in the model).
+std::vector<starlark::ModuleSource> walk_packaged() {
+    return {{"scripts/tools/ping.star",
+             "def bundle_id():\n    return 9\n\ndef test_bundle_id():\n    if bundle_id() != 9:\n"
+             "        fail(\"self-check\")\n"}};
+}
+
 struct Server {
-    explicit Server(engine::LastGoodFaults faults) : last_good(faults) {}
+    explicit Server(engine::LastGoodFaults faults) : last_good(faults, &walk_packaged) {}
     starlark::CapabilityHost caps;
     starlark::StarlarkHost host{caps};
     engine::LastGoodBundle last_good;
@@ -241,6 +249,7 @@ private:
         if (!r.ok) return "unknown";
         if (r.result_json == "1") return "g1";
         if (r.result_json == "2") return "g2";
+        if (r.result_json == "9") return "p";
         return "b";
     }
 
@@ -302,6 +311,8 @@ int main(int argc, char** argv) {
     engine::LastGoodFaults faults;
     if (args.faulty == "no-fallback") {
         faults.no_fallback = true;
+    } else if (args.faulty == "no-packaged") {
+        faults.no_packaged = true;
     } else if (args.faulty == "early-keep") {
         faults.keep_before_open = true;
     } else if (!args.faulty.empty()) {
