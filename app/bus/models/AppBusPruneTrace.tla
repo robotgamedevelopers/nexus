@@ -11,7 +11,7 @@ Step(r) ==
       [] r.op = "take"     -> Take(r.msgs, r.wakes)
       [] r.op = "deliver"  -> Deliver(r.msgs, r.wakes)
       [] r.op = "archive"  -> Archive(r.sess, r.cont)
-      [] r.op = "schedule" -> Schedule(r.wake)
+      [] r.op = "schedule" -> Schedule(r.wnum)
       [] r.op = "tick"     -> Tick
       [] r.op = "none"     -> UNCHANGED vars
       [] OTHER             -> FALSE
