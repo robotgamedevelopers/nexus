@@ -437,12 +437,58 @@ void test_theme_star_is_the_validator() {
     t = text_of(call_tool(srv, emma(), 188, R"({"action":"show","key":"sounds.tab"})"), err);
     CHECK(!err);
     CHECK(t == pre + R"({"ok":true,"show":{"effective":"select","key":"sounds.tab","locked":null,"shipped":"select"}})");
-    t = text_of(call_tool(srv, emma(), 189, R"({"action":"set","key":"sounds.tab","value":"\"ding\"","who":"Glenn"})"), err);
-    CHECK(err && t == refusal + "v2's window does not apply sounds yet.");
-    t = text_of(call_tool(srv, emma(), 190, R"({"action":"set","key":"ui_fonts.body","value":"\"Serif\"","who":"Glenn"})"), err);
-    CHECK(err && t == refusal + "v2's window does not apply ui_fonts yet.");
-    t = text_of(call_tool(srv, emma(), 191, R"({"action":"set","key":"ui_keys.copy","value":"\"Command+C\"","who":"Glenn"})"), err);
-    CHECK(err && t == refusal + "v2's window does not apply ui_keys yet.");
+    // Every root the frame does not apply. The sentence names that root, so dropping one from theme.star fails here.
+    static const char* const kUnappliedRoots[] = {
+        "account_auto_label",
+        "account_menu",
+        "account_picker_keys",
+        "account_picker_shortcuts",
+        "account_shortcuts",
+        "account_switch_keys",
+        "centered_account_menu",
+        "clear_draft_keys",
+        "clock",
+        "close_session",
+        "command_help",
+        "copy_message_keys",
+        "find_bar_keys",
+        "find_keys",
+        "help",
+        "hide_when_apps_open",
+        "limit_choice_keys",
+        "message_card",
+        "modals",
+        "notification_quiet_ais",
+        "output_selection_keys",
+        "phone",
+        "prompt_commands",
+        "prompt_selection_shortcuts",
+        "prompt_style",
+        "quote_style",
+        "reload_dashboard_keys",
+        "repeating_keys",
+        "session_menu_passes",
+        "show_tabs",
+        "sign_in_on_select",
+        "sounds",
+        "tab_navigation",
+        "tab_navigation_wrap",
+        "tab_types",
+        "terminal_undo_close_kept",
+        "terminal_undo_close_seconds",
+        "transcript_scroll_keys",
+        "ui_fonts",
+        "ui_keys",
+        "ui_text",
+    };
+    CHECK(sizeof kUnappliedRoots / sizeof kUnappliedRoots[0] == 41);
+    int unapplied_id = 1000;
+    for (const char* root : kUnappliedRoots) {
+        const std::string args = std::string("{\"action\":\"set\",\"key\":\"") + root +
+                                 "\",\"value\":0,\"who\":\"Glenn\"}";
+        t = text_of(call_tool(srv, emma(), unapplied_id++, args), err);
+        CHECK(err && t == refusal + "v2's window does not apply " + root + " yet.");
+    }
     CHECK(mem.saves == 0 && !mem.layer_exists);
 
     // The validator's refusal, v1's words around it.
@@ -556,6 +602,15 @@ void test_theme_star_is_the_validator() {
     CHECK(mem.layer == "{\n  \"settings\": {},\n  \"version\": 1\n}\n");
     CHECK(has(mem.history, "\"verb\":\"undo\"") && has(mem.history, "\"key\":\"sounds.tab\""));
 }
+
+    // Undo on a root the frame does not apply restores the earlier value.
+    mem.layer = "{\n  \"settings\": {\n    \"sounds\": {\n      \"tab\": \"ding\"\n    }\n  },\n  \"version\": 1\n}\n";
+    mem.layer_exists = true;
+    mem.history = "{\"after\":\"ding\",\"ai\":\"emma\",\"before\":\"beep\",\"key\":\"sounds.tab\",\"n\":0,\"time\":\"2026-12-15T09:30:00Z\",\"verb\":\"set\",\"who\":\"Glenn\"}\n";
+    mem.history_exists = true;
+    t = text_of(call_tool(srv, emma(), 313, "{\"action\":\"undo\",\"who\":\"Glenn\"}"), err);
+    CHECK(!err && has(t, "Undid change 0: sounds.tab is \"beep\" again."));
+    CHECK(mem.layer == "{\n  \"settings\": {\n    \"sounds\": {\n      \"tab\": \"beep\"\n    }\n  },\n  \"version\": 1\n}\n");
 
 void test_large_history_is_returned_without_saving() {
     nexus::starlark::CapabilityHost caps;

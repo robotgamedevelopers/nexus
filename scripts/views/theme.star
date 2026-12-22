@@ -189,6 +189,10 @@ ALLOWED_ROOT_KEYS = [
 # show, unset and undo still read these. Set is refused: the frame does not apply them.
 # The 39 are origin/main's client settings this list added. ui_fonts and ui_keys were already
 # listed; the frame applies the canvas colour and the selected-tab opacity, and nothing from those two.
+# overlay_opacity, ui_flags, ui_style, transcript_style, tab_labels, window_keys,
+# lock_idle_minutes and the other tab_style fields can still be set, though v2's frame
+# applies none of them. Refusing them would break recorded v1 cases C04, C07 and C12.
+# The Prax window (row 4.3) is what makes those settings true.
 UNAPPLIED_ROOTS = [
     "account_auto_label", "account_menu", "account_picker_keys", "account_picker_shortcuts",
     "account_shortcuts", "account_switch_keys", "centered_account_menu", "clear_draft_keys",
