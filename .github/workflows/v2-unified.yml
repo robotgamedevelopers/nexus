@@ -349,6 +349,82 @@ jobs:
           grep -n 'op |-> "cancel_req"' "$trace_data"
           grep -n '"conn_closed"' "$trace_data"
 
+  # Row 1.3: a seat endpoint's connections (app/engine/seat_streams): EngineSeatStreams at the pull-request size with its
+  # deadlock check (about 25 s on two workers), its five reversed witnesses (a few seconds each), and the trace walk over
+  # the real SeatStreams with its reversed walk. The four-byte check (EngineSeatStreamsWide.cfg, about 3 minutes on six
+  # workers) is labelled nightly and runs in nightly.yml's v2-models.
+  seat-streams-models:
+    name: v2-unified (seat-streams models)
+    if: ${{ !inputs.prime }}
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Java and the pinned TLC jar from the runner's machine
+        shell: bash
+        run: |
+          set -euo pipefail
+          java=""
+          for c in "$(command -v java || true)" "$HOME/sdk/bin/java" /opt/nova/sdk/bin/java /opt/nova/sdk/jdk-*/bin/java /usr/bin/java; do
+            if [ -n "$c" ] && [ -x "$c" ] && "$c" -version >/dev/null 2>&1; then java=$c; break; fi
+          done
+          if [ -z "$java" ]; then
+            echo "::error::no working java on $(hostname -s): install JDK 21 on this runner"
+            exit 1
+          fi
+          echo "JAVA=$java" >> "$GITHUB_ENV"
+          jar=""
+          for c in "$HOME/sdk/tla/tla2tools.jar" /opt/tla/tla2tools.jar /opt/nova/sdk/tla/tla2tools.jar; do
+            if [ -f "$c" ]; then jar=$c; break; fi
+          done
+          if [ -z "$jar" ]; then
+            echo "::error::no TLC jar on $(hostname -s): place tla2tools.jar v1.7.4 there"
+            exit 1
+          fi
+          want=$(cut -d' ' -f1 .github/tla2tools.sha256)
+          have=$(sha256sum "$jar" | cut -d' ' -f1)
+          if [ "$want" != "$have" ]; then
+            echo "::error::$jar on $(hostname -s) sha256 $have != pinned $want"
+            exit 1
+          fi
+          echo "TLA2TOOLS_JAR=$jar" >> "$GITHUB_ENV"
+      - name: Build directory and Rust/Cargo cache
+        uses: ./.github/actions/fleet-build
+        with:
+          name: v2-unified-seat-streams-models
+          rust: "true"
+      - name: Build app_engine_seat_streams_walk and run EngineSeatStreams TLC model, 5 witnesses and trace walks
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo_bin=$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)")
+          export PATH="$cargo_bin:$PATH"
+          if [ ! -d "$NEXUS_CARGO_TARGET_DIR/release/deps" ]; then
+            for warm in "$NEXUS_BUILD_ROOT/cargo-target-v2-unified-linux-clang" \
+                        "$NEXUS_BUILD_ROOT/cargo-target-v2-unified-linux-gcc" \
+                        "$NEXUS_BUILD_ROOT/cargo-target-linux-release" \
+                        "$NEXUS_BUILD_ROOT/cargo-target-app-cutover-linux-clang" \
+                        "$NEXUS_BUILD_ROOT/cargo-target-app-starlark-linux"; do
+              if [ -d "$warm/release/deps" ]; then
+                cp -a --reflink=auto "$warm/release" "$NEXUS_CARGO_TARGET_DIR/"
+                break
+              fi
+            done
+          fi
+          cmake -S . -B "$NEXUS_BUILD" -G Ninja -DNEXUS_ENGINE_MODELS=ON \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          cmake --build "$NEXUS_BUILD" --parallel "$JOBS" --target app_engine_seat_streams_walk
+          n=$(ctest --test-dir "$NEXUS_BUILD" -N -R '^app_engine_tlc_seat_' -LE '^nightly$' | sed -n 's/^Total Tests: //p')
+          if [ "$n" != 8 ]; then
+            echo "::error::expected 8 EngineSeatStreams TLC checks out of the nightly tier, ctest lists ${n:-none}"
+            exit 1
+          fi
+          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -R '^app_engine_tlc_seat_' -LE '^nightly$' -j 4 --output-on-failure
+
   # The verdict on every leg of this run (.github/everywhere.py, its cases in .github/everywhere_test.py). A timeout
   # is never a failure: this check is red only when a leg finished on its own and was red (or NEEDS is unreadable). A
   # leg that did not finish (timed out, did not run, cancelled, did not finish, missing) is named by its true cause in
@@ -363,7 +439,7 @@ jobs:
   # check merge tools read takes its title from it, and is not verified when the -legs job gave no verdict.
   v2-unified-everywhere-legs:
     name: v2-unified-everywhere-legs
-    needs: [linux, macos, engine-grant-models, async-jobs-models]
+    needs: [linux, macos, engine-grant-models, async-jobs-models, seat-streams-models]
     if: ${{ !cancelled() && !inputs.prime }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2

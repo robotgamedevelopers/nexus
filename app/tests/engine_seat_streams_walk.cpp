@@ -182,7 +182,7 @@ int main(int argc, char** argv) {
             const std::size_t i = index_of(c);
             const engine::SeatStream& s = streams.at(i);
             if (!p.shut && p.written < kMaxWrites && p.inq.size() < kKernel) choices.push_back({0, c, 8});
-            if (!p.shut && p.written >= 12) choices.push_back({1, c, 1});
+            if (!p.shut && p.written >= 30) choices.push_back({1, c, 1});
             if (p.reads && p.outk > 0) choices.push_back({2, c, 3});
             const bool can_flush = s.err == engine::SeatStream::Closed::no && s.pending_tx() > 0 && p.outk < kKernel;
             if (can_flush) choices.push_back({3, c, 4});

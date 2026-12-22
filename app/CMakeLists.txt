@@ -705,6 +705,8 @@ if(NEXUS_UNIFIED_ENGINE)
             # Row 1.3: a seat endpoint's connections (SeatStreams): the model with its deadlock check, five reversed
             # witnesses, and the trace walk with its reversed (faulty) walk.
             engine_tlc(app_engine_tlc_seat_streams EngineSeatStreams EngineSeatStreams.cfg pass)
+            engine_tlc(app_engine_tlc_seat_streams_wide EngineSeatStreams EngineSeatStreamsWide.cfg pass)
+            set_tests_properties(app_engine_tlc_seat_streams_wide PROPERTIES LABELS "model;nightly")
             engine_tlc(app_engine_tlc_seat_no_skip EngineSeatStreams witnesses/WEngineSeatNoSkip.cfg
                        invariant PROPERTY ConnStaysUp NODEADLOCK)
             engine_tlc(app_engine_tlc_seat_budget_deadlock EngineSeatStreams witnesses/WEngineSeatBudgetDeadlock.cfg
