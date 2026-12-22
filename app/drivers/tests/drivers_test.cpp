@@ -4410,10 +4410,6 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
         CHECK(open_test_mgr(*store2, host2, "g-h2", "/srv", mgr2).is_ok());
         CHECK(mgr2->session("s-restart")->driver_down);
 
-        // Peer prompt MUST still be refused while driver_down is set.
-        CHECK(mgr2->submit_prompt("s-restart", "peer-ping", nullptr, /*is_peer=*/true).code() ==
-              st::Status::Code::Refused);
-
         // Person prompt MUST wake the driver, clear driver_down, and open the turn!
         std::uint64_t turn = 0;
         CHECK(mgr2->submit_prompt("s-restart", "person-after-restart", &turn, /*is_peer=*/false).is_ok());
@@ -4422,6 +4418,47 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
         CHECK(mgr2->session("s-restart")->driver_alive);
         CHECK(mgr2->session("s-restart")->open_turn == turn);
         CHECK(!sent.empty() && sent.back().find("person-after-restart") != std::string::npos);
+    }
+    // 1b. The same restart, then another AI's message first (row 2.6; v1.0.80 Supervisor::startDriver,
+    // src/server/supervisor.cpp:2173): a driver down only because the server restarted under its open turn is merely
+    // not running, so the message starts it and opens its turn. Only a hold (app/drivers/peer_start.h: stopped, signed
+    // out, out of credits until a time ahead) keeps it down.
+    {
+        st::MemFs mem;
+        {
+            std::unique_ptr<st::Store> store;
+            CHECK(st::Store::open(mem, "h2-restart-peer", st::OpenOptions{}, store).is_ok());
+            MockProcessHost host;
+            std::unique_ptr<DriverSessionManager> mgr;
+            CHECK(open_test_mgr(*store, host, "g-h2", "/srv", mgr).is_ok());
+            SessionConfig cfg;
+            cfg.session_id = "s-restart";
+            cfg.ai_name = "emma";
+            cfg.harness = Harness::Mock;
+            cfg.binary = "/bin/mock";
+            CHECK(mgr->create_or_update_session(cfg).is_ok());
+            CHECK(mgr->submit_prompt("s-restart", "before-restart", nullptr, false).is_ok());
+            store->abandon_lock_for_test();
+        }
+        mem.clean_reboot();
+        std::unique_ptr<st::Store> store2;
+        CHECK(st::Store::open(mem, "h2-restart-peer", st::OpenOptions{}, store2).is_ok());
+        MockProcessHost host2;
+        std::vector<std::string> sent;
+        host2.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+            sent.emplace_back(line);
+            return {};
+        });
+        std::unique_ptr<DriverSessionManager> mgr2;
+        CHECK(open_test_mgr(*store2, host2, "g-h2", "/srv", mgr2).is_ok());
+        CHECK(mgr2->session("s-restart")->driver_down);
+        std::uint64_t turn = 0;
+        CHECK(mgr2->submit_prompt("s-restart", "peer-ping", &turn, /*is_peer=*/true).is_ok());
+        CHECK(turn > 0);
+        CHECK(!mgr2->session("s-restart")->driver_down);
+        CHECK(mgr2->session("s-restart")->driver_alive);
+        CHECK(mgr2->session("s-restart")->open_turn == turn && mgr2->session("s-restart")->open_turn_is_peer);
+        CHECK(!sent.empty() && sent.back().find("peer-ping") != std::string::npos);
     }
 
     // 2. UsageLimit with NO resets_at (reset_at == 0) and NO fallback MUST still refuse (matches admin_start & AppDrivers.tla).
