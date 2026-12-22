@@ -344,7 +344,10 @@ public:
     const SeatEndpointManager* seat_endpoints() const noexcept { return seat_endpoints_.get(); }
     std::size_t pump_seat_endpoints();
     [[nodiscard]] bool has_open_seat_endpoints() const noexcept;
-    bool wait_for_seat_or_async_wakeup(int timeout_ms);
+    // The loop's idle wait: with seat endpoints open, one poll over them, `loop_connection` and the async wakeup
+    // handle (SeatEndpointManager::wait_for_io); else the async wakeup alone. True when there is work to do.
+    bool wait_for_seat_or_async_wakeup(int timeout_ms,
+                                       core::platform::native_handle loop_connection = core::platform::invalid_handle);
 
     // Saves/restores A10 cursor & engine handover across live L7 swaps.
     [[nodiscard]] core::platform::Status save_handover(std::vector<std::uint8_t>& out) const;

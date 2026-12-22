@@ -93,8 +93,10 @@ public:
     // Non-blocking single-pass service of all active listening sockets, dial_fd pairs, and open client streams.
     std::size_t pump_nonblocking();
 
-    // Bounded I/O wakeup check across open seat listeners, dial_fd pairs, and client streams.
-    bool wait_for_io(int timeout_ms);
+    // The engine loop's one idle wait while seat endpoints are open: a single bounded poll over the seat listeners,
+    // dial_fd pairs and client streams, and over `loop_fds` (the loop's own sources: its L6 connection and the async
+    // coordinator's wakeup handle), so a message on any of them ends the wait at once. True when one is ready.
+    bool wait_for_io(int timeout_ms, const std::vector<int>& loop_fds = {});
 
     [[nodiscard]] bool has_open_endpoints() const noexcept { return !endpoints_.empty(); }
     [[nodiscard]] std::size_t open_endpoint_count() const noexcept { return endpoints_.size(); }

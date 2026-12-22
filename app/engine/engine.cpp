@@ -3754,21 +3754,24 @@ bool UnifiedServerEngine::has_open_seat_endpoints() const noexcept {
     return seat_endpoints_ != nullptr && seat_endpoints_->has_open_endpoints();
 }
 
-bool UnifiedServerEngine::wait_for_seat_or_async_wakeup(int timeout_ms) {
+bool UnifiedServerEngine::wait_for_seat_or_async_wakeup(int timeout_ms, core::platform::native_handle loop_connection) {
     if (timeout_ms <= 0) return false;
     if (has_pending_async_completions()) return true;
-    const bool has_seats = has_open_seat_endpoints();
     const bool has_async = has_active_async_work();
-    if (has_seats && has_async) {
-        const int slice = timeout_ms < 1 ? 1 : (timeout_ms > 2 ? 2 : timeout_ms);
-        if (seat_endpoints_->wait_for_io(1)) return true;
-        if (has_pending_async_completions()) return true;
-        if (slice > 1) wait_for_async_wakeup(1);
-        return has_pending_async_completions();
-    }
-    if (has_seats) {
-        const int slice = timeout_ms > 5 ? 5 : timeout_ms;
-        return seat_endpoints_->wait_for_io(slice);
+    if (has_open_seat_endpoints()) {
+        // One wait over every source the loop serves, never one source after another: the seat endpoints' sockets,
+        // the loop's own L6 connection, and the async coordinator's wakeup handle while jobs run.
+        std::vector<int> loop_fds;
+        if (loop_connection != core::platform::invalid_handle) loop_fds.push_back(static_cast<int>(loop_connection));
+        if (has_async) {
+            if (const auto jobs = shared_async_jobs()) {
+                const core::platform::native_handle wake = jobs->wakeup_read_handle();
+                if (wake != core::platform::invalid_handle) loop_fds.push_back(static_cast<int>(wake));
+            }
+        }
+        const int slice = timeout_ms > (has_async ? 2 : 5) ? (has_async ? 2 : 5) : timeout_ms;
+        const bool ready = seat_endpoints_->wait_for_io(slice, loop_fds);
+        return ready || has_pending_async_completions();
     }
     if (has_async) {
         const int slice = timeout_ms > 2 ? 2 : timeout_ms;
@@ -6246,7 +6249,7 @@ int run_unified_l6_side(
                 !server_eng.has_pending_async_completions() &&
                 !handler.has_deferred_replies()) {
                 const int slice_ms = server_eng.has_active_async_work() ? 2 : 5;
-                if (server_eng.wait_for_seat_or_async_wakeup(slice_ms)) {
+                if (server_eng.wait_for_seat_or_async_wakeup(slice_ms, borrowed.handle.get())) {
                     if (Status wfs = handler.flush_deferred_replies(); !wfs.ok()) {
                         if (wfs.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
                         write_opt_error(options, wfs.what);

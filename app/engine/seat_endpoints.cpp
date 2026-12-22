@@ -874,7 +874,7 @@ std::string SeatEndpointManager::send_virtual_request(const std::string& session
                                            /*mcp_only=*/true);
 }
 
-bool SeatEndpointManager::wait_for_io(int timeout_ms) {
+bool SeatEndpointManager::wait_for_io(int timeout_ms, const std::vector<int>& loop_fds) {
     if (closed_ || synthetic_only_ || endpoints_.empty() || timeout_ms <= 0) return false;
 #if !defined(_WIN32)
     {
@@ -908,10 +908,14 @@ bool SeatEndpointManager::wait_for_io(int timeout_ms) {
             if (ev != 0) pfds.push_back(pollfd{cl.fd, ev, 0});
         }
     }
+    for (const int fd : loop_fds) {
+        if (fd >= 0) pfds.push_back(pollfd{fd, POLLIN, 0});
+    }
     if (pfds.empty()) return false;
     const int rc = ::poll(pfds.data(), static_cast<nfds_t>(pfds.size()), timeout_ms);
     return rc > 0;
 #else
+    (void)loop_fds;
     return false;
 #endif
 }

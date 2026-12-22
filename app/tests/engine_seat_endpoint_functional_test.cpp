@@ -314,6 +314,24 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
     SEM* seps = eng.seat_endpoints();
     auto clients_a = [&]() { return seps->active_client_count("51", false); };
 
+    // ---- (0) the loop's idle wait is one poll over every source it serves: a message on the loop's own connection
+    //          ends it at once, rather than waiting out the seat endpoints' slice first (rule 3: nothing blocks the
+    //          loop while any of its sources has work) ----
+    {
+        int lp[2] = {-1, -1};
+        CHECK(::socketpair(AF_UNIX, SOCK_STREAM, 0, lp) == 0);
+        for (int p = 0; p < 4; ++p) eng.pump_seat_endpoints();
+        CHECK(!eng.wait_for_seat_or_async_wakeup(5, lp[0]));  // nothing ready anywhere: the slice runs out
+        CHECK(::write(lp[1], "m", 1) == 1);
+        CHECK(eng.wait_for_seat_or_async_wakeup(5, lp[0]));
+        const auto t0 = std::chrono::steady_clock::now();
+        CHECK(seps->wait_for_io(10'000, {lp[0]}));
+        const auto waited = std::chrono::steady_clock::now() - t0;
+        CHECK(waited < std::chrono::seconds(2));
+        ::close(lp[0]);
+        ::close(lp[1]);
+    }
+
     // ---- (a) 200 connections on one endpoint (a harness and its sub-agents each open one; the only count limit is
     //          1,024 children): every one is kept and answered, and Seat B is unaffected ----
     {
