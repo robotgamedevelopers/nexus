@@ -40,10 +40,14 @@ def run_planted(binary, mode, parity_dir):
 
 
 def record(rc, output, reason=None):
-    """What ctest -T Test records: Exit Value (none for a signal), Exit Code text, the output."""
+    """What ctest -T Test records: Exit Value and Exit Code text (neither for a test that passed; no Exit Value for a
+    signal), and the output."""
+    if rc == 0 and reason is None:
+        return {'status': 'passed', 'skipped': False, 'output': output, 'exit': None, 'completion': 'Completed',
+                'reason': ''}
     if reason is None:
-        reason = 'Passed' if rc == 0 else ('Failed' if rc > 0 else 'Subprocess aborted')
-    return {'status': 'passed' if rc == 0 else 'failed', 'skipped': False, 'output': output,
+        reason = 'Failed' if rc > 0 else 'Subprocess aborted'
+    return {'status': 'failed', 'skipped': False, 'output': output,
             'exit': rc if rc >= 0 else None, 'completion': 'Completed', 'reason': reason}
 
 
@@ -119,6 +123,9 @@ def main():
         expect('no exit status', no_exit, 3, False, ['no exit status'], pdir)
         rcp, outp, pdirp = outs['all-pass']
         expect('passes outright', record(rcp, outp), 4, False, ['now passes'], pdirp)
+        # FAIL_REGULAR_EXPRESSION makes ctest record a sanitizer report at exit 0 as failed, Exit Value 0.
+        expect('exit 0 with a sanitizer report', record(0, outp + '\n' + out23.split('PARITY')[-1], 'Failed'), 4,
+               False, ['sanitizer'], pdirp)
         # The card's own expected_fail list must be exact.
         rcl, outl, pdirl = outs['unlisted']
         expect('failing case not listed', record(rcl, outl), 3, False, ['case c fails but is not in'], pdirl)

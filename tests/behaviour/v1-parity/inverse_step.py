@@ -229,6 +229,11 @@ def judge(name, rec, want, parity_dir):
         return [f'{name}: timed out (a time limit, not the expected failure: its count was never reached)'], None
     if reason and reason.lower() not in ('failed', 'passed'):
         return [f'{name}: ended by {reason} (a crash or signal, not the expected failure)'], None
+    if exit_code is None and status in ('passed', 'pass'):
+        # ctest's Test.xml records no Exit Code or Exit Value for a test that passed.
+        if sanitizer:
+            return [f'{name}: passed with a sanitizer report ({sanitizer.group(1)})'], None
+        return [f'{name} now passes: remove v1-parity-expected-fail'], None
     if exit_code is None:
         return [f'{name}: no exit status recorded (the job runs ctest with -T Test; without its Test.xml no '
                 f'failure can be told from a crash or a broken rig)'], None
