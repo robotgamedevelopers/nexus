@@ -85,7 +85,8 @@ endforeach()
 
 # Usage per account in the store (app/drivers/usage_book.h; swap row 2.11).
 app_drivers_tlc(app_drivers_tlc_usage_book UsageBook UsageBook.cfg pass)
-foreach(bug KeepMark:MarkGoesOnRelief NoCap:CapRespected RestartWipe:Durable DoubleCount:NoDoubleCount)
+foreach(bug KeepMark:MarkGoesOnRelief NoCap:CapRespected RestartWipe:Durable DoubleCount:NoDoubleCount
+            WriteTime:CommitOnlyOnChange ApiWindows:NoApiWindows)
     string(REPLACE ":" ";" parts "${bug}")
     list(GET parts 0 name)
     list(GET parts 1 inv)

@@ -1,6 +1,7 @@
 // The usage book's trace walk (models/UsageBookTrace.tla): a seeded walk over the real UsageBook on an in-memory
 // store, closed and opened again at each restart, recording the book's own state after every step for TLC to check
-// against models/UsageBook.tla. The book runs at the model's bound (3 windows) through its max_windows argument.
+// against models/UsageBook.tla. Each step is one driver event: the operation, then one flush, and whether that flush
+// committed. The book runs at the model's bound (3 windows) through its max_windows argument.
 //
 //   usage_book_walk <seed> <steps> <out.tla> [--faulty-restartwipe]
 //
@@ -28,6 +29,7 @@ constexpr unsigned kMaxTok = 2;
 constexpr unsigned kMaxRestarts = 1;
 constexpr int kNone = 1000; // the model's None
 const char* const kAccount = "acct";
+const char* const kAccountApi = "api";
 const char* const kSession = "s.1";
 const int kPcts[] = {0, 50, 100};
 
@@ -42,6 +44,7 @@ struct Record {
     std::string op;
     int w = 0, p = 0, a = kNone, b = kNone, c = kNone, n = 0;
     bool f = false;
+    bool wrote = false;
     int win[5] = {kNone, kNone, kNone, kNone, kNone};
     bool fb = false;
     unsigned tok = 0;
@@ -60,6 +63,7 @@ public:
 
 private:
     void open() {
+        book_.reset();
         store_.reset();
         const std::string dir = restartwipe_ ? "book" + std::to_string(opens_) : "book";
         ++opens_;
@@ -67,6 +71,8 @@ private:
             std::fprintf(stderr, "usage_book_walk: cannot open the store\n");
             std::exit(1);
         }
+        book_ = std::make_unique<UsageBook>(*store_, kCap);
+        must(book_->load());
     }
 
     int pick(int n) { return static_cast<int>(rng_() % static_cast<std::uint64_t>(n)); }
@@ -74,7 +80,7 @@ private:
     int pct_or_none() { return pick(4) == 3 ? kNone : pct(); }
     static int as_arg(int v) { return v == kNone ? -1 : v; }
 
-    void must(const Status& s) {
+    static void must(const Status& s) {
         if (!s.is_ok()) {
             std::fprintf(stderr, "usage_book_walk: a step was refused: %s\n", s.message().c_str());
             std::exit(1);
@@ -85,24 +91,32 @@ private:
         Record r;
         const unsigned tok_now = observed_tok();
         for (;;) {
-            switch (pick(9)) {
+            switch (pick(10)) {
                 case 0:
                 case 1: {
                     r.op = "report";
                     r.w = 1 + pick(4);
                     r.p = pct();
-                    must(UsageBook::report_quota(*store_, kAccount, kWindows[r.w].minutes, static_cast<unsigned>(r.p),
-                                                 kWindows[r.w].model, 1, kCap));
+                    must(book_->report_quota(kAccount, true, kWindows[r.w].minutes, static_cast<unsigned>(r.p),
+                                             kWindows[r.w].model, ++now_));
+                    break;
+                }
+                case 8: {
+                    // The same reading of an API-billed account: nothing is kept.
+                    r.op = "api";
+                    r.w = pick(5);
+                    r.p = pct();
+                    must(book_->report_quota(kAccountApi, false, kWindows[r.w].minutes, static_cast<unsigned>(r.p),
+                                             kWindows[r.w].model, ++now_));
                     break;
                 }
                 case 2:
                     r.op = "limit";
-                    must(UsageBook::limit_reached(*store_, kAccount, 1, kCap));
+                    must(book_->limit_reached(kAccount, true, ++now_));
                     break;
                 case 3:
                     r.op = pick(2) == 0 ? "answered" : "forget";
-                    must(r.op == "answered" ? UsageBook::answered(*store_, kAccount)
-                                            : UsageBook::forget(*store_, kAccount));
+                    must(r.op == "answered" ? book_->answered(kAccount) : book_->forget(kAccount));
                     break;
                 case 4:
                     r.op = "verified";
@@ -110,15 +124,14 @@ private:
                     r.b = pct_or_none();
                     r.c = pct_or_none();
                     r.f = pick(4) == 0;
-                    must(UsageBook::set_verified(*store_, kAccount, as_arg(r.a), as_arg(r.b), as_arg(r.c), r.f, 1,
-                                                 kCap));
+                    must(book_->set_verified(kAccount, true, as_arg(r.a), as_arg(r.b), as_arg(r.c), r.f, ++now_));
                     break;
                 case 5: {
                     r.op = "usage";
                     r.n = 1 + pick(2);
                     proto::Usage u;
                     u.input = static_cast<std::uint64_t>(r.n);
-                    must(UsageBook::session_usage(*store_, kSession, kAccount, u, std::nullopt));
+                    must(book_->session_totals(kSession, kAccount, u, std::nullopt));
                     break;
                 }
                 case 6: {
@@ -127,18 +140,18 @@ private:
                     r.op = "done";
                     proto::Usage u;
                     u.input = static_cast<std::uint64_t>(r.n);
-                    must(UsageBook::turn_done(*store_, kSession, kAccount, u, std::nullopt));
+                    must(book_->turn_done(kSession, kAccount, u, std::nullopt));
                     break;
                 }
                 case 7:
                     r.op = "clear";
-                    must(UsageBook::session_cleared(*store_, kSession));
+                    must(book_->session_cleared(kSession));
                     break;
                 default:
                     // A restart, while the model allows one; a faulty walk restarts only with something kept, so
                     // that what it loses shows.
                     if (restarts_ >= kMaxRestarts) continue;
-                    if (restartwipe_ && !UsageBook::account(*store_, kAccount).has_value()) continue;
+                    if (restartwipe_ && !book_->account(kAccount).has_value()) continue;
                     r.op = "restart";
                     ++restarts_;
                     open();
@@ -146,19 +159,24 @@ private:
             }
             break;
         }
+        if (r.op != "restart") {
+            const std::uint64_t before = book_->commits();
+            must(book_->flush());
+            r.wrote = book_->commits() != before;
+        }
         observe(r);
         recs_.push_back(r);
     }
 
     unsigned observed_tok() const {
-        auto s = UsageBook::session(*store_, kSession);
+        auto s = book_->session(kSession);
         return s ? static_cast<unsigned>(s->input_tokens) : 0u;
     }
 
     static int left(const std::optional<unsigned>& v) { return v ? static_cast<int>(*v) : kNone; }
 
     void observe(Record& r) const {
-        if (auto u = UsageBook::account(*store_, kAccount)) {
+        if (auto u = book_->account(kAccount)) {
             r.fb = u->fallback_credits;
             for (const auto& w : u->windows) {
                 for (int id = 0; id < 5; ++id) {
@@ -170,7 +188,7 @@ private:
             r.lf = left(usage_least_left(*u, "claude-fable-5", Harness::Claude));
             r.lo = left(usage_least_left(*u, "claude-opus-5-5", Harness::Claude));
         }
-        if (auto s = UsageBook::session(*store_, kSession)) {
+        if (auto s = book_->session(kSession)) {
             r.tok = static_cast<unsigned>(s->input_tokens);
             r.saw = s->saw_session_tokens;
         }
@@ -180,6 +198,8 @@ private:
     bool restartwipe_;
     st::MemFs fs_;
     std::unique_ptr<st::Store> store_;
+    std::unique_ptr<UsageBook> book_;
+    std::uint64_t now_ = 0;
     unsigned opens_ = 0;
     unsigned restarts_ = 0;
     std::vector<Record> recs_;
@@ -220,7 +240,7 @@ int main(int argc, char** argv) {
         f << "    [op |-> \"" << r.op << "\", w |-> " << r.w << ", p |-> " << r.p << ", a |-> " << r.a
           << ", b |-> " << r.b << ", c |-> " << r.c << ", f |-> " << tf(r.f) << ", n |-> " << r.n << ", win |-> (";
         for (int id = 0; id < 5; ++id) f << (id ? " @@ " : "") << id << " :> " << r.win[id];
-        f << "), fb |-> " << tf(r.fb) << ", tok |-> " << r.tok << ", saw |-> " << tf(r.saw) << ", lf |-> " << r.lf
+        f << "), wrote |-> " << tf(r.wrote) << ", fb |-> " << tf(r.fb) << ", tok |-> " << r.tok << ", saw |-> " << tf(r.saw) << ", lf |-> " << r.lf
           << ", lo |-> " << r.lo << "]" << (i + 1 < recs.size() ? ",\n" : "\n");
     }
     f << ">>\n=============================================================================\n";

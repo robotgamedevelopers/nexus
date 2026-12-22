@@ -6,6 +6,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdint>
+#include <iterator>
 #include <limits>
 #include <utility>
 #include <variant>
@@ -244,6 +245,17 @@ Status UsageBook::load() {
 }
 
 Status UsageBook::flush() {
+    // Keys whose record would be erased but is not in the store need no write: drop them, so that a flush with
+    // nothing to write makes no commit.
+    for (auto it = dirty_accounts_.begin(); it != dirty_accounts_.end();) {
+        auto a = accounts_.find(*it);
+        const bool empty = a == accounts_.end() || (a->second.windows.empty() && !a->second.fallback_credits);
+        it = (empty && stored_accounts_.count(*it) == 0) ? dirty_accounts_.erase(it) : std::next(it);
+    }
+    for (auto it = dirty_sessions_.begin(); it != dirty_sessions_.end();) {
+        it = (sessions_.count(*it) == 0 && stored_sessions_.count(*it) == 0) ? dirty_sessions_.erase(it)
+                                                                             : std::next(it);
+    }
     if (dirty_accounts_.empty() && dirty_sessions_.empty()) return Status::ok();
     const std::string akind(kAccountKind);
     const std::string skind(kSessionKind);
