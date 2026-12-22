@@ -22,6 +22,9 @@ function(after_commit_suite area src)
     # suites run in parallel.
     set_tests_properties(v1_parity_after_commit_${area} PROPERTIES
         LABELS "v1-parity;unit;v1-parity-expected-fail"
+        # A sanitizer report or runtime error fails the test whatever it exits with; the inverse step
+        # (../inverse_step.py) rejects the same words and requires exit 1 for a marked suite.
+        FAIL_REGULAR_EXPRESSION "Sanitizer;runtime error:"
         TIMEOUT 60
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 endfunction()
