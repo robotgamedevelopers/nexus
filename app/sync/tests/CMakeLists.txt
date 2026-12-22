@@ -82,3 +82,15 @@ target_link_libraries(app_sync_outbox_adversarial_test PRIVATE nexus_app_sync Th
 target_compile_options(app_sync_outbox_adversarial_test PRIVATE ${app_sync_warnings})
 add_test(NAME app_sync_outbox_adversarial_test COMMAND app_sync_outbox_adversarial_test WORKING_DIRECTORY ${run_dir})
 set_tests_properties(app_sync_outbox_adversarial_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+set_tests_properties(app_sync_outbox_adversarial_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+
+# Row 3.7: what one transcript change writes to the store and sends to a window (the 100,000-entry
+# size runs by hand: app_sync_transcript_append_bench with no arguments).
+add_executable(app_sync_transcript_append_bench transcript_append_bench.cpp)
+target_compile_definitions(app_sync_transcript_append_bench PRIVATE ${test_defs})
+target_link_libraries(app_sync_transcript_append_bench PRIVATE nexus_app_sync)
+target_compile_options(app_sync_transcript_append_bench PRIVATE ${app_sync_warnings})
+add_test(NAME app_sync_transcript_append_bench COMMAND app_sync_transcript_append_bench --max 1000
+         WORKING_DIRECTORY ${run_dir})
+set_tests_properties(app_sync_transcript_append_bench PROPERTIES LABELS bench TIMEOUT 60
+                     PASS_REGULAR_EXPRESSION "TRANSCRIPT BENCH OK")
