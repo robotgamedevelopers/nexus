@@ -29,8 +29,6 @@ def decide_reserve_grant(context):
         return {"allowed": False, "reason": "RESERVE REFUSED: lease minutes must be 1..180"}
     if is_child and exclusive:
         return {"allowed": False, "reason": "RESERVE REFUSED: child subagents cannot take exclusive host leases"}
-    if is_child and slots > 2:
-        return {"allowed": False, "reason": "RESERVE REFUSED: child subagents capped at 2 slots"}
     return {"allowed": True, "slots": capacity if exclusive else slots, "exclusive": exclusive, "minutes": minutes}
 
 def test_fleet_hooks_policy():
@@ -44,8 +42,9 @@ def test_fleet_hooks_policy():
         fail("admin deploy should succeed")
     if decide_reserve_grant({"slots": 1, "capacity": 8, "exclusive": True, "is_child": True})["allowed"]:
         fail("child exclusive reserve must refuse")
-    if decide_reserve_grant({"slots": 4, "capacity": 8, "exclusive": False, "is_child": True})["allowed"]:
-        fail("child >2 slots must refuse")
+    c = decide_reserve_grant({"slots": 6, "capacity": 8, "exclusive": False, "is_child": True})
+    if not c["allowed"] or c["slots"] != 6:
+        fail("child takes 6 of 8 slots: no per-child count, row 3.9")
     g = decide_reserve_grant({"slots": 2, "capacity": 8, "exclusive": True, "is_child": False, "minutes": 60})
     if not g["allowed"] or g["slots"] != 8:
         fail("admin exclusive reserve should take full capacity")
