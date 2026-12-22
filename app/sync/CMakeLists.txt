@@ -38,6 +38,8 @@ add_library(nexus_app_sync STATIC
     session_cursor.cpp
     sync_facts.h
     sync_facts.cpp
+    session_info.h
+    session_info.cpp
     wire.h
     wire.cpp
     server_sync.cpp

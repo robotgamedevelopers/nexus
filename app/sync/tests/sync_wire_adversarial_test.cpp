@@ -1,6 +1,7 @@
 // Standalone adversarial decoder & protocol tests for app/sync
 // (wire.cpp, session_cursor.cpp, window_sync.cpp).
 #include "session_cursor.h"
+#include "session_info.h"
 #include "sync.h"
 #include "wire.h"
 
@@ -251,6 +252,32 @@ void test_session_cursor_decoders_adversarial() {
             w.u64(5u);
             CHECK(!sync_ns::decode_session_meter_record(w.out(), out));
         }
+    }
+
+    // --- decode_session_info_record ---
+    {
+        sync_ns::SessionInfoRecord info;
+        info.session_id = 9u;
+        info.ai = "emma";
+        info.harness = "claude";
+        info.account = "main";
+        info.model = "model-a";
+        info.effort = "high";
+        const store_ns::Bytes valid = sync_ns::encode_session_info_record(info);
+        sync_ns::SessionInfoRecord out{};
+        CHECK(sync_ns::decode_session_info_record(valid, out) && out == info);
+        for (std::size_t cut = 0; cut < valid.size(); ++cut) {
+            CHECK(!sync_ns::decode_session_info_record(store_ns::ByteSpan(valid.data(), cut), out));
+        }
+        store_ns::Bytes trail = valid;
+        trail.push_back(static_cast<std::uint8_t>(0u));
+        CHECK(!sync_ns::decode_session_info_record(trail, out));
+        sync_ns::SessionInfoRecord zero = info;
+        zero.session_id = 0u;
+        CHECK(!sync_ns::decode_session_info_record(sync_ns::encode_session_info_record(zero), out));
+        store_ns::Bytes later = valid;
+        later[0] = 2u;
+        CHECK(!sync_ns::decode_session_info_record(later, out));
     }
 
     // --- decode_session_agents_record ---
