@@ -121,7 +121,7 @@ OwnedLedger::OwnedLedger(Clock& clock, AuditLog& audit, OwnedStore* store)
 Status OwnedLedger::load() { return store_->load(next_id_, entries_); }
 
 Status OwnedLedger::declare(const std::string& owner, const std::string& what, const std::string& until_spec,
-                            const std::string& how_to_stop, OwnedEntry& out) {
+                            const std::string& how_to_stop, OwnedEntry& out, const std::string& origin) {
     if (owner.empty() || what.empty() || what.size() > kMaxOwnedWhatBytes || !single_line(what)) {
         return Status{Code::invalid, 0, "nexus_own declare: invalid what (1 line, 1..200 bytes)"};
     }
@@ -152,6 +152,7 @@ Status OwnedLedger::declare(const std::string& owner, const std::string& what, c
     entry.until_unix = until_unix;
     entry.how_to_stop = how_to_stop;
     entry.past_until = (until_unix > 0 && now >= until_unix);
+    entry.origin = origin;
     if (!(ss = store_->upsert(entry)).ok()) return ss;
     entries_.push_back(entry);
     out = entry;

@@ -63,6 +63,9 @@ def run_tick(now_ms, policy_overrides = {}):
         "dealt_reads": [],
         "dealt_work": [],
         "streams_done": [],
+        # A deal whose claim or DEAL the host refused, after deal_card committed: recorded and skipped, so one
+        # refusal (a removed AI's row still online, a full ledger) never stops the rest of the tick.
+        "refused": [],
     }
 
     # 1. Advance any waiting sentinels whose needs all landed cleanly.
@@ -137,7 +140,10 @@ def run_tick(now_ms, policy_overrides = {}):
         if seat != None:
             dr = deal_card(c["id"], seat, "read", now_ms, cfg["read_lease_ms"])
             if dr["ok"]:
-                bus_send(seat, "DEAL", {"consumer": dr["value"]["id"], "gen": dr["value"]["gen"], "kind": "read"})
+                sent = bus_try_send(seat, "DEAL", {"consumer": dr["value"]["id"], "gen": dr["value"]["gen"], "kind": "read"})
+                if not sent["ok"]:
+                    summary["refused"].append({"consumer": dr["value"]["id"], "seat": seat, "step": "deal", "why": sent["why"]})
+                    continue
                 summary["dealt_reads"].append(dr["value"]["id"])
 
     cards = [item["value"] for item in store_prefix(KEY_CARD)]
@@ -151,8 +157,14 @@ def run_tick(now_ms, policy_overrides = {}):
         if seat != None:
             dw = deal_card(c["id"], seat, "work", now_ms, cfg["lease_ms"])
             if dw["ok"]:
-                jobs_reserve_claim(seat, c["id"])
-                bus_send(seat, "DEAL", {"consumer": dw["value"]["id"], "gen": dw["value"]["gen"], "kind": "work"})
+                claimed = jobs_try_reserve_claim(seat, c["id"])
+                if not claimed["ok"]:
+                    summary["refused"].append({"consumer": dw["value"]["id"], "seat": seat, "step": "claim", "why": claimed["why"]})
+                    continue
+                sent = bus_try_send(seat, "DEAL", {"consumer": dw["value"]["id"], "gen": dw["value"]["gen"], "kind": "work"})
+                if not sent["ok"]:
+                    summary["refused"].append({"consumer": dw["value"]["id"], "seat": seat, "step": "deal", "why": sent["why"]})
+                    continue
                 summary["dealt_work"].append(dw["value"]["id"])
 
     # 6. Stream completion check: emit STREAM DONE / STREAM DONE WITH FAILURES when active == 0,
@@ -179,7 +191,9 @@ def run_tick(now_ms, policy_overrides = {}):
                     writes[j_item["key"]] = jc
             if store_cas_tx(expected, writes)["ok"]:
                 if coord:
-                    bus_send(coord, outcome, {"stream": st["name"], "failed": failed_n})
+                    sent = bus_try_send(coord, outcome, {"stream": st["name"], "failed": failed_n})
+                    if not sent["ok"]:
+                        summary["refused"].append({"stream": st["name"], "seat": coord, "step": "stream_done", "why": sent["why"]})
                 summary["streams_done"].append({"stream": st["name"], "outcome": outcome})
 
     return summary

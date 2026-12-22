@@ -32,6 +32,36 @@ public:
 // The journal's own ceiling (app/store/journal.h kMaxPayloadBytes), put back after the refusal case.
 constexpr std::uint64_t kJournalPayloadCeiling = 0x7FFFFFFFu;
 
+// A state directory whose roster names rowan (admin), emma and stella, so the bus knows all three.
+void write_roster(const std::string& dir) {
+    CHECK(platform::durable_make_directory(dir).ok());
+    CHECK(platform::durable_make_directory(dir + "/nexus-config").ok());
+    const std::string accounts =
+        "{\"version\":3,\"owner\":\"person\",\"workspace_org\":\"example-org\","
+        "\"accounts\":[{\"name\":\"acc-main\",\"provider\":\"claude\",\"billing\":\"subscription\"}]}";
+    const std::string ais =
+        "{\"version\":2,\"ais\":["
+        "{\"name\":\"rowan\",\"accounts\":[\"acc-main\"],\"admin\":true},"
+        "{\"name\":\"emma\",\"accounts\":[\"acc-main\"],\"admin\":false},"
+        "{\"name\":\"stella\",\"accounts\":[\"acc-main\"],\"admin\":false}]}";
+    CHECK(platform::durable_replace(dir + "/nexus-config/accounts.json", accounts.data(), accounts.size()).ok());
+    CHECK(platform::durable_replace(dir + "/nexus-config/ais.json", ais.data(), ais.size()).ok());
+}
+
+engine::EngineConfig engine_config(const std::string& dir, FixedClock& clock) {
+    engine::EngineConfig cfg;
+    cfg.state_dir = dir;
+    cfg.repo_root = NEXUS_REPO_ROOT;
+    cfg.clock_override = &clock;
+    return cfg;
+}
+
+std::string rpc_starlark(engine::UnifiedServerEngine& eng, const std::string& caller, const std::string& mod,
+                         const std::string& fn, const std::string& args_json) {
+    return eng.handle_rpc(caller, "{\"op\":\"starlark.call\",\"module\":\"" + mod + "\",\"fn\":\"" + fn +
+                                      "\",\"args\":" + args_json + "}");
+}
+
 bool call(engine::UnifiedServerEngine& eng, const std::string& caller, bool in_verb, const std::string& cap,
           const std::string& args, std::string& out) {
     out.clear();
@@ -41,7 +71,7 @@ bool call(engine::UnifiedServerEngine& eng, const std::string& caller, bool in_v
 std::size_t sprint_claims(engine::UnifiedServerEngine& eng, const std::string& seat) {
     std::size_t n = 0;
     for (const auto& e : eng.owned_ledger().list(seat)) {
-        if (e.how_to_stop == "sprint release" && e.what.rfind("sprint card ", 0) == 0) ++n;
+        if (e.origin == "sprint-claim") ++n;
     }
     return n;
 }
@@ -132,9 +162,10 @@ void check_reserve_claim(engine::UnifiedServerEngine& eng) {
     CHECK(out.find("\"emma\"") == std::string::npos);
 
     // A ledger that refuses the declaration is the claim's answer: no claim is recorded, and the AI's own
-    // declarations (one spelled like a claim, but not one) are never taken by a sprint release.
+    // declarations are never taken by a sprint release, even one worded exactly as a claim is.
     nexus::app::jobs::OwnedEntry mine;
-    CHECK_OK(eng.owned_ledger().declare("emma", "sprint card by hand", "", "by hand", mine));
+    CHECK_OK(eng.owned_ledger().declare("emma", "sprint card c-mine", "", "sprint release", mine));
+    CHECK(mine.origin.empty());
     for (int i = 1; i < 32; ++i) {
         nexus::app::jobs::OwnedEntry e;
         CHECK_OK(eng.owned_ledger().declare("emma", "build " + std::to_string(i), "", "kill it", e));
@@ -149,6 +180,39 @@ void check_reserve_claim(engine::UnifiedServerEngine& eng) {
     CHECK(eng.owned_ledger().list("emma").size() == 32u);
     CHECK(call(eng, "emma", false, "jobs_reserve_release", R"({"seat":"emma"})", out));
     CHECK(eng.owned_ledger().list("emma").size() == 32u);
+    for (const auto& e : eng.owned_ledger().list("emma")) {
+        if (e.id == mine.id) CHECK(e.what == "sprint card c-mine");
+    }
+    for (const auto& e : eng.owned_ledger().list("emma")) CHECK_OK(eng.owned_ledger().release("emma", e.id));
+}
+
+// The claim's origin is kept in the store: after a restart the stale entry is still known as a claim and the next
+// release takes it, while the AI's own entry worded as a claim stays.
+void check_claim_origin_survives_restart(const std::string& dir, FixedClock& clock) {
+    std::string mine_id;
+    {
+        engine::UnifiedServerEngine eng(engine_config(dir, clock));
+        CHECK(eng.open().ok());
+        std::string out;
+        CHECK(call(eng, "stella", false, "jobs_reserve_claim", R"({"seat":"stella","card_id":"c-r"})", out));
+        nexus::app::jobs::OwnedEntry mine;
+        CHECK_OK(eng.owned_ledger().declare("stella", "sprint card c-mine", "", "sprint release", mine));
+        mine_id = mine.id;
+        CHECK(sprint_claims(eng, "stella") == 1u);
+    }
+    {
+        engine::UnifiedServerEngine eng(engine_config(dir, clock));
+        CHECK(eng.open().ok());
+        CHECK(sprint_claims(eng, "stella") == 1u);
+        CHECK(eng.owned_ledger().list("stella").size() == 2u);
+        std::string out;
+        CHECK(call(eng, "stella", false, "jobs_reserve_release", R"({"seat":"stella"})", out));
+        CHECK(out == "true");
+        CHECK(sprint_claims(eng, "stella") == 0u);
+        const auto left = eng.owned_ledger().list("stella");
+        CHECK(left.size() == 1u);
+        CHECK(!left.empty() && left[0].id == mine_id);
+    }
 }
 
 void check_dry_run_commit(engine::UnifiedServerEngine& eng) {
@@ -238,6 +302,59 @@ void check_sprint_cas(engine::UnifiedServerEngine& eng) {
     CHECK(got == R"({"exists":false,"version":0,"value":null})");
 }
 
+// run_tick (scripts/sprint/run.star) meets a refused claim and a refused DEAL after deal_card has committed. Each is
+// recorded in the summary and that deal is skipped; the tick finishes. Before, the refusal stopped the tick, so no
+// later deal or stream completion ran, every tick, for as long as the cause stayed.
+void check_run_tick_goes_on_after_refusals(const std::string& dir, FixedClock& clock) {
+    engine::UnifiedServerEngine eng(engine_config(dir, clock));
+    const auto opened = eng.open();
+    if (!opened.ok()) std::fprintf(stderr, "open: %s\n", opened.what.c_str());
+    CHECK(opened.ok());
+    if (!opened.ok()) return;
+    CHECK(eng.grant_capability("rowan", "sprint.coordinate").ok());
+    const std::string kVerbs = "scripts/sprint/mcp_verbs.star";
+    const std::string kSha(40, 'a');
+    const auto ok = [](const std::string& r) {
+        const bool good = r.rfind("{\"ok\":true,\"result\":{", 0) == 0 && r.find("\"ok\":false") == std::string::npos;
+        if (!good) std::fprintf(stderr, "verb: %s\n", r.c_str());
+        return good;
+    };
+    CHECK(ok(rpc_starlark(eng, "rowan", kVerbs, "dispatch",
+                          R"(["identity",{"name":"Coordinator","email":"coordinator@example.com","reason":"init"}])")));
+    CHECK(ok(rpc_starlark(eng, "rowan", kVerbs, "dispatch", R"(["hook",{"role":"coordinator"}])")));
+    CHECK(ok(rpc_starlark(eng, "emma", kVerbs, "dispatch", R"(["hook",{"role":"worker"}])")));
+    CHECK(ok(rpc_starlark(eng, "stella", kVerbs, "dispatch", R"(["hook",{"role":"worker"}])")));
+    CHECK(ok(rpc_starlark(eng, "rowan", kVerbs, "dispatch",
+                          "[\"stream add\",{\"stream\":\"s1\",\"repo\":\"example-org/example\",\"base_sha\":\"" +
+                              kSha + "\"}]")));
+    CHECK(ok(rpc_starlark(eng, "rowan", kVerbs, "dispatch",
+                          R"(["add",{"stream":"s1","card":"c1","paths":["app/"],"done_when":["ctest"]}])")));
+    CHECK(ok(rpc_starlark(eng, "rowan", kVerbs, "dispatch",
+                          R"(["add",{"stream":"s1","card":"c2","paths":["docs/"],"done_when":["ctest"]}])")));
+
+    // emma's ledger is full, so her claim is refused; stella has left the bus while her sprint row is still
+    // online, so her DEAL is refused.
+    for (int i = 0; i < 32; ++i) {
+        nexus::app::jobs::OwnedEntry e;
+        CHECK_OK(eng.owned_ledger().declare("emma", "build " + std::to_string(i), "", "kill it", e));
+    }
+    CHECK(eng.bus().remove_ai("stella").ok);
+
+    const std::string tick = rpc_starlark(eng, "rowan", "scripts/sprint/run.star", "run_tick", "[1000]");
+    if (tick.rfind("{\"ok\":true", 0) != 0) std::fprintf(stderr, "run_tick: %s\n", tick.c_str());
+    CHECK(tick.rfind("{\"ok\":true", 0) == 0);
+    CHECK(tick.find("\"dealt_work\":[]") != std::string::npos);
+    CHECK(tick.find("\"step\":\"claim\"") != std::string::npos);
+    CHECK(tick.find("reservation claim failed: ") != std::string::npos);
+    CHECK(tick.find("\"step\":\"deal\"") != std::string::npos);
+    CHECK(tick.find("bus send refused: ") != std::string::npos);
+    CHECK(tick.find("\"seat\":\"emma\"") != std::string::npos);
+    CHECK(tick.find("\"seat\":\"stella\"") != std::string::npos);
+    // Nothing reached the bus, and emma holds no claim.
+    CHECK(messages_with_subject(eng, "DEAL") == 0u);
+    CHECK(sprint_claims(eng, "emma") == 0u);
+}
+
 }  // namespace
 
 int main() {
@@ -245,23 +362,12 @@ int main() {
     const std::string dir = "caps-honest-state";
     (void)platform::remove_tree(dir);
     CHECK(platform::durable_make_directory(dir).ok());
-    CHECK(platform::durable_make_directory(dir + "/nexus-config").ok());
-    const std::string accounts =
-        "{\"version\":3,\"owner\":\"person\",\"workspace_org\":\"example-org\","
-        "\"accounts\":[{\"name\":\"acc-main\",\"provider\":\"claude\",\"billing\":\"subscription\"}]}";
-    const std::string ais =
-        "{\"version\":2,\"ais\":["
-        "{\"name\":\"rowan\",\"accounts\":[\"acc-main\"],\"admin\":true},"
-        "{\"name\":\"emma\",\"accounts\":[\"acc-main\"],\"admin\":false},"
-        "{\"name\":\"stella\",\"accounts\":[\"acc-main\"],\"admin\":false}]}";
-    CHECK(platform::durable_replace(dir + "/nexus-config/accounts.json", accounts.data(), accounts.size()).ok());
-    CHECK(platform::durable_replace(dir + "/nexus-config/ais.json", ais.data(), ais.size()).ok());
+    write_roster(dir + "/caps");
+    write_roster(dir + "/restart");
+    write_roster(dir + "/tick");
 
     {
-        engine::EngineConfig cfg;
-        cfg.state_dir = dir;
-        cfg.clock_override = &clock;
-        engine::UnifiedServerEngine eng(cfg);
+        engine::UnifiedServerEngine eng(engine_config(dir + "/caps", clock));
         const auto opened = eng.open();
         if (!opened.ok()) std::fprintf(stderr, "open: %s\n", opened.what.c_str());
         CHECK(opened.ok());
@@ -277,6 +383,8 @@ int main() {
             check_sprint_cas(eng);
         }
     }
+    check_claim_origin_survives_restart(dir + "/restart", clock);
+    check_run_tick_goes_on_after_refusals(dir + "/tick", clock);
 
     (void)platform::remove_tree(dir);
     return check::finish("app_engine_caps_honest_test");

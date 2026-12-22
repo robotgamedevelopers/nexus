@@ -507,6 +507,10 @@ struct OwnedEntry {
     std::string ssh_host;
     std::string ssh_job;
     bool past_until = false;
+    // Who made the entry: empty for the AI's own declaration (nexus_own declare), else the part of nexus that made
+    // it for the AI (a sprint reservation claim). Only that part takes its entries back; what and how_to_stop are
+    // the AI's words and never identify an entry.
+    std::string origin;
 };
 
 class OwnedStore {
@@ -538,7 +542,7 @@ public:
     OwnedLedger(Clock& clock, AuditLog& audit, OwnedStore* store = nullptr);
     Status load();
     [[nodiscard]] Status declare(const std::string& owner, const std::string& what, const std::string& until_spec,
-                   const std::string& how_to_stop, OwnedEntry& out);
+                   const std::string& how_to_stop, OwnedEntry& out, const std::string& origin = {});
     [[nodiscard]] Status release(const std::string& owner, const std::string& id);
     std::vector<OwnedEntry> list(const std::string& owner) const;
     // Automatic hooks for nexus_ssh in-flight jobs (docs/coming-back.md "Jobs on other machines").

@@ -216,16 +216,17 @@ std::optional<bool> jv_bool(const nexus::starlark::detail::JsonValue& v) {
 // taking the coordinator seat, acting on another seat, and running run_tick / dashboard actions. admin implies it.
 constexpr std::string_view kSprintCoordinateGrant = "sprint.coordinate";
 
-// A sprint reservation claim's entry in the seat's owned ledger (nexus_own list shows it), and how it is found
-// again to be released: by both texts, so an entry the AI declared itself is never taken.
+// A sprint reservation claim's entry in the seat's owned ledger (nexus_own list shows it). It is found again by
+// its origin alone, which only this code sets: an entry the AI declared itself, however it is worded, is never taken.
 constexpr std::string_view kSprintClaimWhat = "sprint card ";
 constexpr std::string_view kSprintClaimHowToStop = "sprint release";
+constexpr std::string_view kSprintClaimOrigin = "sprint-claim";
 
 // Releases every sprint claim entry the seat holds in the owned ledger. Empty when all went; otherwise the
 // ledger's own words for the first it refused.
 std::string release_sprint_claims(jobs::OwnedLedger& ledger, const std::string& seat) {
     for (const jobs::OwnedEntry& e : ledger.list(seat)) {
-        if (e.how_to_stop != kSprintClaimHowToStop || e.what.rfind(kSprintClaimWhat, 0) != 0) continue;
+        if (e.origin != kSprintClaimOrigin) continue;
         if (const auto rs = ledger.release(seat, e.id); !rs.ok()) return rs.what;
     }
     return {};
@@ -3783,8 +3784,10 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
         const std::uint64_t next_rev = store_->seq() + 1ULL;
         std::uint64_t committed_seq = 0;
         std::size_t op_idx = 0;
-        // A dry run stages exactly what the commit would, so it is refused for whatever the commit would
-        // be refused for, and then leaves the transaction without writing.
+        // A dry run stages the same ops the commit would, so it is refused for whatever staging refuses (an
+        // unknown op, a refused key or value), and then leaves the transaction without writing. Checks the store
+        // makes only at commit (schema writability, journal limits, a closed or failed store) do not run: a dry
+        // run that passes can still be refused by the commit.
         bool dry_run_staged = false;
         const store::Status st = store_->transact([&](store::Transaction& tx) -> store::Status {
             for (const auto& item : *ops) {
@@ -3983,7 +3986,8 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
         active_reserves_.erase(payload_seat);
         jobs::OwnedEntry oe;
         if (const Status ds = owned_ledger_->declare(payload_seat, std::string(kSprintClaimWhat) + card, "",
-                                                     std::string(kSprintClaimHowToStop), oe);
+                                                     std::string(kSprintClaimHowToStop), oe,
+                                                     std::string(kSprintClaimOrigin));
             !ds.ok()) {
             out_json = "reservation claim failed: " + ds.what;
             return false;

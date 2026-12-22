@@ -217,6 +217,50 @@ where
     local_fn(&mut ctx.game_state).map_err(starlark::Error::new_other)
 }
 
+// What a host's answer to an effectful call means to a script that goes on after a refusal: {"ok": true, "why": ""}
+// when the host did it, {"ok": false, "why": <the host's words>} when it refused or answered false. Only the host's
+// refusal becomes a value. A capability no host has, a call during a module's top-level load, and every limit
+// (steps, deadline, heap) are still errors.
+fn host_answer_of(v: &JsonValue) -> JsonValue {
+    if v.as_bool() == Some(true) {
+        json!({"ok": true, "why": ""})
+    } else {
+        json!({"ok": false, "why": format!("host answered {}", v)})
+    }
+}
+
+fn try_live_or_local_answer<'v, F>(
+    eval: &mut Evaluator<'v, '_, '_>,
+    cap: &str,
+    args: JsonValue,
+    local_fn: F,
+) -> starlark::Result<JsonValue>
+where
+    F: FnOnce(&mut DryRunGameState) -> anyhow::Result<JsonValue>,
+{
+    let ctx = EvalContext::from_eval(eval).map_err(starlark::Error::new_other)?;
+    if ctx.in_toplevel_load {
+        return Err(starlark::Error::new_other(anyhow::anyhow!(
+            "effectful capability '{}' is forbidden during module top-level load",
+            cap
+        )));
+    }
+    if !ctx.is_test_mode {
+        return match ctx.try_invoke_custom_host(cap, &args) {
+            Ok(Some(v)) => Ok(host_answer_of(&v)),
+            Ok(None) => Err(starlark::Error::new_other(anyhow::anyhow!(
+                "unknown host capability '{}' (live host has no silent mock fallback)",
+                cap
+            ))),
+            Err(e) => Ok(json!({"ok": false, "why": format!("{:#}", e)})),
+        };
+    }
+    Ok(match local_fn(&mut ctx.game_state) {
+        Ok(v) => host_answer_of(&v),
+        Err(e) => json!({"ok": false, "why": format!("{:#}", e)}),
+    })
+}
+
 #[starlark_module]
 pub fn register_game_builtins(globals: &mut GlobalsBuilder) {
     fn assert_true(cond: bool, #[starlark(default = "")] msg: &str) -> starlark::Result<bool> {
@@ -815,6 +859,27 @@ pub fn register_game_builtins(globals: &mut GlobalsBuilder) {
         Ok(v.as_bool().unwrap_or(false))
     }
 
+    // jobs_reserve_claim for a caller that goes on after a refusal: the answer as {"ok", "why"}, never an error.
+    fn jobs_try_reserve_claim<'v>(seat: &str, card_id: &str, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<Value<'v>> {
+        let v = try_live_or_local_answer(eval, "jobs_reserve_claim", json!({"seat": seat, "card_id": card_id}), |st| {
+            if st.caller.is_empty() || seat.is_empty() {
+                anyhow::bail!("REFUSED: jobs_reserve_claim requires an authenticated transport caller and seat");
+            }
+            if seat != st.caller {
+                let can_coord = st
+                    .grants
+                    .get(&st.caller)
+                    .is_some_and(|g| g.contains("admin") || g.contains("sprint.coordinate"));
+                if !can_coord {
+                    anyhow::bail!("REFUSED: jobs_reserve_claim seat mismatch");
+                }
+            }
+            st.reserves.insert(seat.to_owned(), card_id.to_owned());
+            Ok(json!(true))
+        })?;
+        json_to_starlark(&v, eval.heap(), 0).map_err(starlark::Error::new_other)
+    }
+
     fn jobs_reserve_release<'v>(seat: &str, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<bool> {
         let v = try_live_or_local(eval, "jobs_reserve_release", json!({"seat": seat}), |st| {
             if st.caller.is_empty() || seat.is_empty() {
@@ -867,6 +932,16 @@ pub fn register_game_builtins(globals: &mut GlobalsBuilder) {
             Ok(json!(true))
         })?;
         Ok(v.as_bool().unwrap_or(false))
+    }
+
+    // bus_send for a caller that goes on after a refusal: the answer as {"ok", "why"}, never an error.
+    fn bus_try_send<'v>(to_seat: &str, kind: &str, body: Value<'v>, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<Value<'v>> {
+        let bj = starlark_to_plain_json(body, 0).map_err(starlark::Error::new_other)?;
+        let v = try_live_or_local_answer(eval, "bus_send", json!({"to_seat": to_seat, "kind": kind, "body": bj}), |st| {
+            st.messages.push(json!({"to": to_seat, "kind": kind, "body": bj}));
+            Ok(json!(true))
+        })?;
+        json_to_starlark(&v, eval.heap(), 0).map_err(starlark::Error::new_other)
     }
 
     fn bus_messages<'v>(eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<Value<'v>> {

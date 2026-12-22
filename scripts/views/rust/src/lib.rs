@@ -383,6 +383,25 @@ fn invoke_cap<'v>(eval: &mut Evaluator<'v, '_, '_>, cap: &str, args: JsonValue) 
     Ok(alloc_json(eval.heap(), &json_resp))
 }
 
+// A host's answer to an effectful call as {"ok", "why"}, for a script that goes on after a refusal (run_tick).
+// Only the host's refusal becomes a value; a call during top-level load is still an error.
+fn invoke_cap_answer<'v>(eval: &mut Evaluator<'v, '_, '_>, cap: &str, args: JsonValue) -> starlark::Result<Value<'v>> {
+    let answer = {
+        let ctx = EvalContext::from_eval(eval).map_err(starlark::Error::new_other)?;
+        if ctx.in_toplevel_load {
+            return Err(starlark::Error::new_other(anyhow::anyhow!(
+                "capability '{cap}' is forbidden during top-level module load"
+            )));
+        }
+        match ctx.invoke_host(cap, &args) {
+            Ok(v) if v.as_bool() == Some(true) => json!({"ok": true, "why": ""}),
+            Ok(v) => json!({"ok": false, "why": format!("host answered {v}")}),
+            Err(e) => json!({"ok": false, "why": format!("{e:#}")}),
+        }
+    };
+    Ok(alloc_json(eval.heap(), &answer))
+}
+
 #[starlark_module]
 fn register_builtins(globals: &mut GlobalsBuilder) {
     fn assert_true(cond: bool, msg: &str) -> anyhow::Result<bool> {
@@ -517,6 +536,10 @@ fn register_builtins(globals: &mut GlobalsBuilder) {
         invoke_cap(eval, "jobs_reserve_claim", json!({"seat": seat, "card_id": card_id}))
     }
 
+    fn jobs_try_reserve_claim<'v>(seat: &str, card_id: &str, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<Value<'v>> {
+        invoke_cap_answer(eval, "jobs_reserve_claim", json!({"seat": seat, "card_id": card_id}))
+    }
+
     fn jobs_reserve_release<'v>(seat: &str, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<Value<'v>> {
         invoke_cap(eval, "jobs_reserve_release", json!({"seat": seat}))
     }
@@ -536,6 +559,11 @@ fn register_builtins(globals: &mut GlobalsBuilder) {
     fn bus_send<'v>(to_seat: &str, kind: &str, body: Value<'v>, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<Value<'v>> {
         let bj = to_json(body).map_err(starlark::Error::new_other)?;
         invoke_cap(eval, "bus_send", json!({"to_seat": to_seat, "kind": kind, "body": bj}))
+    }
+
+    fn bus_try_send<'v>(to_seat: &str, kind: &str, body: Value<'v>, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<Value<'v>> {
+        let bj = to_json(body).map_err(starlark::Error::new_other)?;
+        invoke_cap_answer(eval, "bus_send", json!({"to_seat": to_seat, "kind": kind, "body": bj}))
     }
 
     fn bus_messages<'v>(eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<Value<'v>> {

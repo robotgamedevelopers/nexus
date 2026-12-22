@@ -489,6 +489,12 @@ fn nexus_builtins(builder: &mut GlobalsBuilder) {
         Ok(true)
     }
 
+    // jobs_reserve_claim's answer as {"ok", "why"} for a caller that goes on after a refusal (run_tick).
+    fn jobs_try_reserve_claim<'v>(seat: &str, card_id: &str, eval: &mut Evaluator<'v, '_, '_>) -> anyhow::Result<Value<'v>> {
+        host_of(eval)?.lock_inner().jobs.reserves.insert(seat.to_owned(), card_id.to_owned());
+        Ok(alloc_json(eval.heap(), &json!({"ok": true, "why": ""})))
+    }
+
     fn jobs_reserve_release(seat: &str, eval: &mut Evaluator<'_, '_, '_>) -> anyhow::Result<bool> {
         host_of(eval)?.lock_inner().jobs.reserves.remove(seat);
         Ok(true)
@@ -521,6 +527,15 @@ fn nexus_builtins(builder: &mut GlobalsBuilder) {
             "to": to_seat, "kind": kind, "body": j
         }));
         Ok(true)
+    }
+
+    // bus_send's answer as {"ok", "why"} for a caller that goes on after a refusal (run_tick).
+    fn bus_try_send<'v>(to_seat: &str, kind: &str, body: Value<'v>, eval: &mut Evaluator<'v, '_, '_>) -> anyhow::Result<Value<'v>> {
+        let j = to_json(body)?;
+        host_of(eval)?.lock_inner().bus.messages.push(json!({
+            "to": to_seat, "kind": kind, "body": j
+        }));
+        Ok(alloc_json(eval.heap(), &json!({"ok": true, "why": ""})))
     }
 
     fn bus_messages<'v>(eval: &mut Evaluator<'v, '_, '_>) -> anyhow::Result<Value<'v>> {
