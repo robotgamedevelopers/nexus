@@ -314,7 +314,9 @@ void testCycle() {
         CHECK(to_waiting(r, claude(true), daily));
         r.submit_fails = true;
         r.svc->tick(1, claude(true), daily);
-        CHECK(r.said_kind("job-not-submitted"));
+        CHECK(!r.said.empty() && r.said.back().second.kind == "failed" &&
+              r.said.back().second.get("why") == "job-not-submitted" &&
+              r.said.back().second.get("why.why") == "job-refused");
         CHECK(r.svc->engine().book("claude")->phase == Phase::Idle && !r.svc->running());
         CHECK(r.svc->start("claude", "/h/bin/claude").program == "/h/bin/claude");
     }
