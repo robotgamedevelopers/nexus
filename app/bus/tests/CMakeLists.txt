@@ -67,3 +67,13 @@ target_compile_options(app_bus_repeat_wakes_walk PRIVATE ${app_bus_warnings})
 if(MSVC)
     target_compile_definitions(app_bus_repeat_wakes_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()
+
+# Audit 06 L3: delivery order is the committed sequence, never the wall clock (time an argument).
+add_executable(app_bus_order_test order_test.cpp)
+target_link_libraries(app_bus_order_test PRIVATE nexus_app_bus)
+target_compile_options(app_bus_order_test PRIVATE ${app_bus_warnings})
+if(MSVC)
+    target_compile_definitions(app_bus_order_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+add_test(NAME app_bus_order_test COMMAND app_bus_order_test)
+set_tests_properties(app_bus_order_test PROPERTIES LABELS unit TIMEOUT 60)
