@@ -229,8 +229,18 @@ int main(int argc, char** argv) {
             });
         } else {
             (void)eng.execute_cutover(opts, [](const std::string&, std::string&) { return true; });
+            // A live write v2 refuses records no step: stop by name, never ask again for ever (a cutover that did
+            // not commit left this loop spinning, and the model check with no time limit never ended).
             while (obs.records.size() < target_steps) {
-                (void)eng.accept_v2_live_write(opts.v2_root_dir);
+                const Status wst = eng.accept_v2_live_write(opts.v2_root_dir);
+                if (!wst.ok()) {
+                    std::fprintf(stderr,
+                                 "app_migration_walk: seed %lu: v2 refused a live write after the cutover that was to "
+                                 "commit (phase %s, marker %s, records %zu of %zu): %s\n",
+                                 seed, phase_tla_name(eng.phase()), marker_tla_name(eng.cutover_marker()),
+                                 obs.records.size(), target_steps, wst.message.c_str());
+                    return 1;
+                }
             }
         }
     }
