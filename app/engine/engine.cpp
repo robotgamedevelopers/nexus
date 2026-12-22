@@ -653,9 +653,10 @@ std::string directory_owner_name(const std::string& path) {
 #endif
 }
 
-// Row 1.14: the engine's PATH, USER, SHELL and TERM, read once at open by name (drivers::kDriverEngineEnvNames) and
-// nothing else, for driver_base_env. USER, when the login's environment has none, is the effective user's name from
-// the password database. With `override_env` (EngineConfig::driver_env_override) those names are read from it.
+// Row 1.14: the engine's PATH, USER, LOGNAME, SHELL and TERM, read once at open by name
+// (drivers::kDriverEngineEnvNames) and nothing else, for driver_base_env. USER and LOGNAME, when the login's
+// environment lacks one, are the effective user's name from the password database (launchd and systemd set both, as
+// v1's server had them). With `override_env` (EngineConfig::driver_env_override) the names are read from it alone.
 std::map<std::string, std::string> engine_env_for_drivers(const std::map<std::string, std::string>* override_env) {
     std::map<std::string, std::string> out;
     for (const std::string_view name : drivers::kDriverEngineEnvNames) {
@@ -668,9 +669,12 @@ std::map<std::string, std::string> engine_env_for_drivers(const std::map<std::st
         if (const char* v = std::getenv(key.c_str()); v != nullptr && v[0] != '\0') out[key] = v;
     }
 #if !defined(_WIN32)
-    if (override_env == nullptr && out.find("USER") == out.end()) {
+    if (override_env == nullptr && (out.find("USER") == out.end() || out.find("LOGNAME") == out.end())) {
         const passwd* pw = ::getpwuid(::geteuid());
-        if (pw != nullptr && pw->pw_name != nullptr && pw->pw_name[0] != '\0') out["USER"] = pw->pw_name;
+        if (pw != nullptr && pw->pw_name != nullptr && pw->pw_name[0] != '\0') {
+            out.emplace("USER", pw->pw_name);
+            out.emplace("LOGNAME", pw->pw_name);
+        }
     }
 #endif
     return out;

@@ -184,15 +184,16 @@ public:
     void set_admin_authority(AdminAuthority fn) { admin_authority_ = std::move(fn); }
     bool seat_is_admin(const std::string& ai_name) const { return admin_authority_ && admin_authority_(ai_name); }
 
-    // Row 1.14: where a driver's PATH, USER, SHELL and TERM come from (driver_base_env, wall_spec.h), and the
-    // directories every walled driver's wall reads (the platform's system roots) that a walled PATH or SHELL may
-    // name; a session's own project_dir and read_dirs are added to those at each start. The engine sets both at open;
-    // with no lookup set a driver gets only driver_base_env's fallbacks. The lookup is asked only for the names of
+    // Row 1.14: where a Claude driver's PATH, USER, LOGNAME, SHELL and TERM come from (driver_base_env, wall_spec.h),
+    // and the directories every walled driver's wall reads (the platform's system roots) that a walled PATH or SHELL
+    // may name; a session's own project_dir and read_dirs are added to those at each start. The engine sets both at
+    // open; with no lookup set a Claude driver gets only the PATH fallback. The lookup is asked only for the names of
     // kDriverEngineEnvNames, at each start, on the caller's thread: it must not block.
     void set_engine_env(EngineEnvLookup lookup, std::vector<std::string> walled_system_reach) {
         engine_env_ = std::move(lookup);
         walled_system_reach_ = std::move(walled_system_reach);
     }
+    const std::vector<std::string>& walled_system_reach() const { return walled_system_reach_; }
 
     ~DriverSessionManager();
     // Release owned processes while the redactor and host are still valid.

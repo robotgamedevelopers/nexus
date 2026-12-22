@@ -418,22 +418,35 @@ bool plain_term_name(std::string_view v) {
 
 }  // namespace
 
-std::map<std::string, std::string> driver_base_env(const EngineEnvLookup& engine_env, bool admin,
+std::map<std::string, std::string> driver_base_env(Harness harness, const EngineEnvLookup& engine_env, bool admin,
                                                    const std::vector<std::string>& walled_reach) {
+#if defined(_WIN32)
+    constexpr char kListSeparator = ';';
+    constexpr bool kPosixPaths = false;  // no /bin or /usr/bin to name
+#else
+    constexpr char kListSeparator = ':';
+    constexpr bool kPosixPaths = true;
+#endif
+    std::map<std::string, std::string> env;
+    switch (harness) {
+        case Harness::Codex:
+        case Harness::Grok:
+        case Harness::Antigravity:
+        case Harness::Muse:
+            // v1's process_env: a fixed PATH, none of the engine's names, the same for every seat.
+            if constexpr (kPosixPaths) env["PATH"] = std::string(kRpcHarnessPath);
+            return env;
+        case Harness::Claude:
+        case Harness::Mock:
+            break;
+    }
+
     auto engine_value = [&](std::string_view name) -> std::optional<std::string> {
         if (!engine_env) return std::nullopt;
         std::optional<std::string> v = engine_env(name);
         if (!v.has_value() || v->empty() || has_control_byte(*v)) return std::nullopt;
         return v;
     };
-#if defined(_WIN32)
-    constexpr char kListSeparator = ';';
-    constexpr bool kFallbackPaths = false;  // no /usr/bin or /bin/sh to fall back on
-#else
-    constexpr char kListSeparator = ':';
-    constexpr bool kFallbackPaths = true;
-#endif
-    std::map<std::string, std::string> env;
 
     if (std::optional<std::string> path = engine_value("PATH")) {
         if (admin) {
@@ -458,12 +471,14 @@ std::map<std::string, std::string> driver_base_env(const EngineEnvLookup& engine
             if (!kept.empty()) env["PATH"] = kept;
         }
     }
-    if constexpr (kFallbackPaths) {
+    if constexpr (kPosixPaths) {
         if (env.find("PATH") == env.end()) env["PATH"] = std::string(kDriverFallbackPath);
     }
 
-    if (std::optional<std::string> user = engine_value("USER"); user.has_value() && plain_user_name(*user)) {
-        env["USER"] = *user;
+    for (const std::string_view name : {std::string_view("USER"), std::string_view("LOGNAME")}) {
+        if (std::optional<std::string> v = engine_value(name); v.has_value() && plain_user_name(*v)) {
+            env[std::string(name)] = *v;
+        }
     }
 
     if (std::optional<std::string> shell = engine_value("SHELL")) {
@@ -474,12 +489,10 @@ std::map<std::string, std::string> driver_base_env(const EngineEnvLookup& engine
             env["SHELL"] = clean;
         }
     }
-    if constexpr (kFallbackPaths) {
-        if (env.find("SHELL") == env.end()) env["SHELL"] = std::string(kDriverFallbackShell);
-    }
 
-    std::optional<std::string> term = engine_value("TERM");
-    env["TERM"] = (term.has_value() && plain_term_name(*term)) ? *term : std::string(kDriverFallbackTerm);
+    if (std::optional<std::string> term = engine_value("TERM"); term.has_value() && plain_term_name(*term)) {
+        env["TERM"] = *term;
+    }
     return env;
 }
 
