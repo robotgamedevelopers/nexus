@@ -113,6 +113,9 @@ public:
     // availability, held mail is released or held again, and every session's retry time is cleared. No change, no
     // write. Returns whether it changed.
     bool set_driver_holds(std::string ai_name, const DriverHolds& holds);
+    // The clock millisecond before which dispatch_session does not try the session (kRetryOnNewMail: not before new
+    // mail or a change of holds), or 0 when none is kept. Read only: for the row 2.6 walk (app/tests/peer_start_walk.cpp).
+    std::uint64_t retry_at(std::uint64_t session_id) const;
     // #1919 producer: record that this AI's health check timed out (Unknown — never red in who).
     // Bus-side only; the engine-side checker that calls this is wired separately.
     void set_health_unknown(std::string ai_name, bool unknown);

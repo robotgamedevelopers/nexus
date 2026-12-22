@@ -1661,6 +1661,12 @@ bool BusEngine::set_driver_holds(std::string ai_name, const DriverHolds& holds) 
     return true;
 }
 
+std::uint64_t BusEngine::retry_at(std::uint64_t session_id) const {
+    std::lock_guard<std::mutex> lock(mu_);
+    const auto it = retry_at_.find(session_id);
+    return it == retry_at_.end() ? 0 : it->second;
+}
+
 void BusEngine::on_driver_state(std::uint64_t session_id, DriverSessionState st) {
     std::lock_guard<std::mutex> lock(mu_);
     drivers_[session_id] = st;

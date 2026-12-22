@@ -74,9 +74,11 @@ foreach(fault recordbeforerelay resend nodedupe keywithoutinbox)
 endforeach()
 
 # Another AI's message to an AI whose driver is not running (row 2.6, t-sp-peer-start): the rule, then each reversed
-# case, which must break the invariant named. Its trace binding goes on the engine walk of the session manager and the
-# bus (app/tests/restart_walk.cpp, AppRestart.tla) when that lands.
+# case, which must break the invariant named. Its trace binding is the engine walk app/tests/peer_start_walk.cpp with
+# AppPeerStartTrace.tla, registered in app/CMakeLists.txt under NEXUS_ENGINE_MODELS.
 app_bus_tlc(app_bus_tlc_peer_start AppPeerStart AppPeerStart.cfg pass)
+# The same with the code's known defects (the walk's trace follows them): every invariant still holds.
+app_bus_tlc(app_bus_tlc_peer_start_asis AppPeerStart AppPeerStartAsIs.cfg pass)
 app_bus_tlc(app_bus_tlc_peer_start_stopped AppPeerStart witnesses/WAppPeerStartStartsStopped.cfg invariant
             PROPERTY NoStartWhileHeld)
 app_bus_tlc(app_bus_tlc_peer_start_signedout AppPeerStart witnesses/WAppPeerStartStartsSignedOut.cfg invariant
