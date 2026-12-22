@@ -17,6 +17,7 @@
 #include "adapters.h"
 #include "json.h"
 #include "protocol.h"
+#include "../common/v1_check.h"
 
 #include <cstdio>
 #include <fstream>
@@ -64,21 +65,16 @@ std::string show(const std::optional<std::uint64_t>& v) {
 
 }  // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
+    v1p::card("v1_parity_row11");
     const std::string dir = argc > 1 ? argv[1] : V1_PARITY_ROW11_FIXTURE_DIR;
     std::ifstream in(dir + "/cases.json", std::ios::binary);
-    if (!in) {
-        std::fprintf(stderr, "cannot read %s/cases.json\n", dir.c_str());
-        return 2;
-    }
+    SETUP(static_cast<bool>(in), "cannot read " + dir + "/cases.json");
     std::stringstream ss;
     ss << in.rdbuf();
     drv::JsonValue doc;
-    if (!drv::parse_json(ss.str(), doc).is_ok() || !doc.get("cases") || !doc.get("cases")->as_array()) {
-        std::fprintf(stderr, "cases.json does not parse\n");
-        return 2;
-    }
+    SETUP(drv::parse_json(ss.str(), doc).is_ok() && doc.get("cases") && doc.get("cases")->as_array(),
+          "cases.json does not parse");
 
     int failed = 0, passed = 0;
     for (const drv::JsonValue& c : *doc.get("cases")->as_array()) {
@@ -123,15 +119,14 @@ int main(int argc, char** argv) {
                       show(err->resets_at) + ", want code " + want_code + " resets_at " + show(want_reset);
             }
         }
-        if (ok) {
+        v1p::Case cs(name);
+        if (CHECK_V1(ok, "row-11 " + name + ": " + why)) {
             ++passed;
             std::printf("  PASS row-11 %s\n", name.c_str());
         } else {
             ++failed;
-            std::printf("  FAIL row-11 %s: %s\n", name.c_str(), why.c_str());
         }
     }
     std::printf("row-11: %d passed, %d failed\n", passed, failed);
-    parity_line("v1_parity_row11", passed, failed);
-    return failed == 0 ? 0 : 1;
+    return v1p::finish();
 }

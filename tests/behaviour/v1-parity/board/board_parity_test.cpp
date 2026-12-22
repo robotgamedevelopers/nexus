@@ -32,6 +32,7 @@
 
 #include "app/broker/json.h"
 #include "board_surface.h"
+#include "../common/v1_check.h"
 
 #ifndef NEXUS_BOARD_CASES
 #define NEXUS_BOARD_CASES "tests/fixtures/v1-parity/board/cases.json"
@@ -356,20 +357,16 @@ bool schema_check(Surface& s, const JsonValue& schema, std::string& why) {
 
 }  // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
+    v1p::card("v1_parity_board");
+    {
     const std::string path = argc > 1 ? argv[1] : NEXUS_BOARD_CASES;
     std::string text;
-    if (!read_file(path, text)) {
-        std::fprintf(stderr, "board parity: cannot read %s\n", path.c_str());
-        return 2;
-    }
+    SETUP(read_file(path, text), "board parity: cannot read " + path);
     JsonValue cases;
     std::string why;
-    if (!parse_json(text, cases, why, false, 16u * 1024u * 1024u) || !cases.is_object()) {
-        std::fprintf(stderr, "board parity: %s is not the cases file: %s\n", path.c_str(), why.c_str());
-        return 2;
-    }
+    SETUP(parse_json(text, cases, why, false, 16u * 1024u * 1024u) && cases.is_object(),
+          "board parity: " + path + " is not the cases file: " + why);
     std::vector<std::string> ais;
     for (const JsonValue& a : cases.find("ais")->array_val) ais.push_back(a.string_val);
     std::string bind_prefix = "Posted ";   // cases.json bindPattern: ^Posted (nb-[^ ]+) on
@@ -379,7 +376,6 @@ int main(int argc, char** argv) {
     fs::remove_all(base, ec);
     int run = 0;
     std::map<std::string, Tally> by_scenario;
-    Tally total;
     const auto fresh = [&](const std::string& name) {
         const fs::path root = base / (std::to_string(++run) + "-" + name);
         fs::create_directories(root, ec);
@@ -390,8 +386,9 @@ int main(int argc, char** argv) {
         const fs::path root = fresh("schema");
         auto s = nexus::behaviour::board::make_v2_surface(root.string(), ais);
         Tally& t = by_scenario["tools-list-schema"];
-        if (schema_check(*s, *cases.find("schema"), why)) ++t.pass, ++total.pass;
-        else std::printf("FAIL tools-list-schema:%s\n", why.c_str()), ++t.fail, ++total.fail;
+        v1p::Case c("tools-list-schema");
+        if (CHECK_V1(schema_check(*s, *cases.find("schema"), why), "tools-list-schema:" + why)) ++t.pass;
+        else ++t.fail;
     }
 
     for (const JsonValue& scen : cases.find("scenarios")->array_val) {
@@ -399,6 +396,7 @@ int main(int argc, char** argv) {
         std::int64_t repeat = 1;
         scen.get_int("repeat", repeat);
         Tally& t = by_scenario[name];
+        v1p::Case c(name);
         for (std::int64_t r = 0; r < repeat; ++r) {
             const fs::path root = fresh(name);
             auto surface = nexus::behaviour::board::make_v2_surface(root.string(), ais);
@@ -410,22 +408,17 @@ int main(int argc, char** argv) {
                 why.clear();
                 bool ok;
                 if (st.find("setup")) {
-                    if (!setup(st, sc, why)) {
-                        std::fprintf(stderr, "board parity: %s step %d: setup failed: %s\n", name.c_str(), step, why.c_str());
-                        return 2;   // the test's own fault, never v2's
-                    }
+                    // The test's own fault, never v2's.
+                    SETUP(setup(st, sc, why), "board parity: " + name + " step " + std::to_string(step) + ": setup failed: " + why);
                     continue;
                 }
                 if (st.find("expect")) ok = expect_files(st, sc, why);
                 else if (st.find("race")) ok = race_step(st, sc, why);
                 else ok = call_step(st, sc, bind_prefix, why);
-                if (ok) {
-                    ++t.pass, ++total.pass;
+                if (CHECK_V1(ok, "step " + std::to_string(step) + " (run " + std::to_string(r + 1) + "): " + why)) {
+                    ++t.pass;
                 } else {
-                    ++t.fail, ++total.fail;
-                    // Each failure once per scenario run; repeats report only the first run's.
-                    if (r == 0 || st.find("race")) std::printf("FAIL %s step %d (run %lld): %s\n", name.c_str(), step,
-                                                               static_cast<long long>(r + 1), why.c_str());
+                    ++t.fail;
                 }
             }
         }
@@ -436,8 +429,6 @@ int main(int argc, char** argv) {
     for (const auto& kv : by_scenario)
         std::printf("  %-32s %4d / %-4d %s\n", kv.first.c_str(), kv.second.pass, kv.second.pass + kv.second.fail,
                     kv.second.fail == 0 ? "PASS" : "FAIL");
-    std::printf("board v1 parity: %d of %d checks pass; %s\n", total.pass, total.pass + total.fail,
-                total.fail == 0 && total.pass > 0 ? "PASS" : "FAIL");
-    parity_line("v1_parity_board", total.pass, total.fail);
-    return total.fail == 0 && total.pass > 0 ? 0 : 1;
+    }
+    return v1p::finish();
 }

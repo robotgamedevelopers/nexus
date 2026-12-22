@@ -14,6 +14,7 @@
 //      Without it D reports MISSING and counts as a failure (v2 at 2542e007f has no ACP permission answerer).
 #include "json.h"
 #include "wall_spec.h"
+#include "../common/v1_check.h"
 
 #ifdef ROW02_ACP_PERMISSION_HEADER
 #include ROW02_ACP_PERMISSION_HEADER
@@ -37,13 +38,10 @@ namespace fs = std::filesystem;
 
 namespace {
 
-int g_failures = 0;
-int g_passes = 0;
-
+// Each check's case is its id, the first word of what it says (A0..A5, B0, B1, C, D).
 void report(bool ok, const std::string& what, const std::string& detail = "") {
-    std::printf("  %s %s%s%s\n", ok ? "PASS" : "FAIL", what.c_str(), detail.empty() ? "" : ": ", detail.c_str());
-    if (ok) ++g_passes;
-    else ++g_failures;
+    v1p::Case c(what.substr(0, what.find(' ')));
+    CHECK_V1(ok, what + (detail.empty() ? "" : ": ") + detail);
 }
 
 std::string read_file(const fs::path& p) {
@@ -162,27 +160,23 @@ void check_permission_cases(const JsonValue& cases) {
     const std::size_t n = cases.get("permission_cases")->as_array()->size();
     std::printf("  MISSING D: v2 has no ACP session/request_permission answerer (v1 project_tools.permission); "
                 "%zu cases not run\n", n);
-    ++g_failures;
+    report(false, "D v2 has no ACP permission answerer");
 #endif
 }
 
 } // namespace
 
-#include "../common/parity_line.h"
 int main() {
+    v1p::card("v1_parity_row02");
     const fs::path dir = ROW02_FIXTURE_DIR;
     JsonValue settings_v1, cases;
-    if (!load_json(dir / "settings.v1.json", settings_v1) || !load_json(dir / "cases.json", cases) ||
-        !cases.get("rule_cases") || !cases.get("permission_cases")) {
-        std::printf("FAIL: fixture unreadable under %s\n", dir.string().c_str());
-        return 2;
-    }
+    SETUP(load_json(dir / "settings.v1.json", settings_v1) && load_json(dir / "cases.json", cases) &&
+              cases.get("rule_cases") && cases.get("permission_cases"),
+          "fixture unreadable under " + dir.string());
     std::printf("v1-parity row 2 (PR #1773): Antigravity asks nexus for every MCP call\n");
     check_settings_text(settings_v1);
     check_room_file(settings_v1);
     check_rule_cases(cases);
     check_permission_cases(cases);
-    std::printf("%s: %d failure(s)\n", g_failures ? "FAIL" : "PASS", g_failures);
-    parity_line("v1_parity_row02", g_passes, g_failures);
-    return g_failures ? 1 : 0;
+    return v1p::finish();
 }

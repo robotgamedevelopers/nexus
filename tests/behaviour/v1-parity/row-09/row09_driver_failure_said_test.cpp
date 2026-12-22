@@ -17,9 +17,10 @@
 // otherwise, change has_last_cause below and nothing else.
 //
 // Expected on v2 at 2542e007f: FAIL (see the row-09 report). Exit 0 all pass, 1 a check failed, 2 the fixture
-// could not be read.
+// could not be read or the bench did not open (common/v1_check.h SETUP, never counted).
 
 #include "sessions.h"
+#include "../common/v1_check.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -49,17 +50,9 @@ namespace {
 using namespace nexus::app::drivers;
 namespace st = nexus::app::store;
 
-int g_failed = 0;
-int g_passed = 0;
-
 void check(bool ok, const std::string& kase, const std::string& what, const std::string& detail = {}) {
-    if (ok) {
-        ++g_passed;
-        std::printf("PASS %s: %s\n", kase.c_str(), what.c_str());
-    } else {
-        ++g_failed;
-        std::printf("FAIL %s: %s%s%s\n", kase.c_str(), what.c_str(), detail.empty() ? "" : " -- ", detail.c_str());
-    }
+    v1p::Case c(kase);
+    CHECK_V1(ok, what + (detail.empty() ? "" : " -- " + detail));
 }
 
 // --- the cause, where the port keeps it ---------------------------------------------------------------------------
@@ -318,10 +311,7 @@ struct Bench {
 void driver_failure_case(const TurnCase& tc, const std::string& who_prefix) {
     const std::string kase = "driver-failure/" + tc.id;
     Bench b;
-    if (!b.open(tc.id)) {
-        check(false, kase, "bench opens (Grok session on the mock harness)");
-        return;
-    }
+    SETUP(b.open(tc.id), kase + ": bench opens (Grok session on the mock harness)");
     const std::string expected_message = v1_message(tc.message);
     for (int n = 1; n <= 2; ++n) {
         const std::string turn = "turn " + std::to_string(n) + " ";
@@ -366,10 +356,7 @@ void driver_failure_case(const TurnCase& tc, const std::string& who_prefix) {
 void not_json_case(const Fixture& fx) {
     const std::string kase = "harness/not-json-line";
     Bench b;
-    if (!b.open("not-json")) {
-        check(false, kase, "bench opens (Grok session on the mock harness)");
-        return;
-    }
+    SETUP(b.open("not-json"), kase + ": bench opens (Grok session on the mock harness)");
     Status st = Status::ok();
     const std::optional<std::string> escaped = b.submit("synthetic prompt 1", st);
     check(!escaped && st.is_ok() && b.snap().open_turn != 0, kase, "turn 1 opens");
@@ -390,16 +377,12 @@ void not_json_case(const Fixture& fx) {
 
 } // namespace
 
-#include "../common/parity_line.h"
 int main() {
+    v1p::card("v1_parity_row_09");
     Fixture fx;
-    if (!load_fixture(fx)) {
-        std::printf("ERROR: cannot read %s/cases.json\n", ROW09_FIXTURE_DIR);
-        return 2;
-    }
+    SETUP(load_fixture(fx), std::string("cannot read ") + ROW09_FIXTURE_DIR + "/cases.json");
+    // Each case's Bench ends with its function, before finish().
     for (const auto& tc : fx.turns) driver_failure_case(tc, fx.who_why_prefix);
     not_json_case(fx);
-    std::printf("row-09 v1 parity: %d passed, %d failed\n", g_passed, g_failed);
-    parity_line("v1_parity_row_09", g_passed, g_failed);
-    return g_failed == 0 ? 0 : 1;
+    return v1p::finish();
 }
