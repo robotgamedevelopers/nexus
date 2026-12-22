@@ -312,6 +312,28 @@ if(NEXUS_UNIFIED_ENGINE)
             add_test(NAME app_window_module_load_test COMMAND app_window_module_load_test
                      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_window_module_load_test)
             set_tests_properties(app_window_module_load_test PROPERTIES LABELS "unit" TIMEOUT 30)
+
+            # The module in a real install: core's signed package carries it (core place-app --window-module), core
+            # places it in apps/<build id>/ beside the application, and the window role core starts there loads it.
+            # POSIX only, as engine_state_dir_test: it hands core's child its connection on descriptor 0.
+            if(NOT WIN32)
+                add_executable(app_window_module_install_test tests/window_module_install_test.cpp)
+                add_dependencies(app_window_module_install_test nexus_core application application_window)
+                target_sources(app_window_module_install_test PRIVATE "${window_module_sha_header}")
+                target_include_directories(app_window_module_install_test PRIVATE
+                    ${CMAKE_CURRENT_SOURCE_DIR}/.. ${CMAKE_CURRENT_SOURCE_DIR}/../core "${window_module_sha_dir}")
+                target_link_libraries(app_window_module_install_test PRIVATE
+                    nexus_core_supervisor nexus_core_boot nexus_core_record nexus_core_link nexus_core_crypto nexus_core_platform)
+                target_compile_options(app_window_module_install_test PRIVATE ${app_warnings})
+                target_compile_definitions(app_window_module_install_test PRIVATE
+                    NEXUS_WI_CORE_BIN="$<TARGET_FILE:nexus_core>"
+                    NEXUS_WI_APP_LIB="$<TARGET_FILE:application>"
+                    NEXUS_WI_WINDOW_MODULE="$<TARGET_FILE:application_window>")
+                file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_window_module_install_test)
+                add_test(NAME app_window_module_install_test COMMAND app_window_module_install_test
+                         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_window_module_install_test)
+                set_tests_properties(app_window_module_install_test PROPERTIES LABELS "unit;functional" TIMEOUT 120)
+            endif()
         endif()
     endif()
 

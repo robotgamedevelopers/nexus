@@ -28,8 +28,9 @@ NEXUS_APP_EXPORT int nexus_app_run_window(NexusAppRunOptions* options) {
     nexus::app::engine::EngineConfig cfg;
     if (const char* configured = std::getenv("NEXUS_ENGINE_STATE_DIR")) cfg.state_dir = configured;
 #if defined(NEXUS_WINDOW_MODULE)
-    // The window role draws with the Prax window (roadmap row 4.3), from the window module beside this one: loaded
-    // here, by the window role alone, and only if its bytes are the ones this build made (app/engine/window_module.h).
+    // The window role draws with the Prax window (roadmap row 4.3), from the window module beside this one (in an
+    // install, apps/<build id>/, where core placed both from its signed package): loaded here, by the window role
+    // alone, and only if its bytes are the ones this build made (app/engine/window_module.h).
     Dl_info self{};
     if (dladdr(reinterpret_cast<void*>(&nexus_app_run_window), &self) != 0 && self.dli_fname != nullptr) {
         std::string dir = self.dli_fname;
@@ -40,6 +41,9 @@ NEXUS_APP_EXPORT int nexus_app_run_window(NexusAppRunOptions* options) {
                                                                     NEXUS_WINDOW_MODULE_SHA256, error);
         if (!cfg.window_painter) {
             std::fprintf(stderr, "nexus window: drawing without the Prax window: %s\n", error.c_str());
+        } else {
+            std::fprintf(stderr, "nexus window: the Prax window module loaded from %s/%s\n", dir.c_str(),
+                         NEXUS_WINDOW_MODULE_FILE);
         }
     }
 #endif
