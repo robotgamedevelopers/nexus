@@ -117,6 +117,7 @@ public:
     }
 
     void run() {
+        prelude();
         for (int i = 0; i < steps_; ++i) step();
     }
 
@@ -126,6 +127,53 @@ public:
     int calls() const { return next_call_; }
 
 private:
+    // A step the prelude names: its op and choice, and the picks a random step would make.
+    struct Forced {
+        std::string op, sub, task, target;
+        bool ok = true, conflict = false;
+    };
+
+    // Every walk opens with the cases the passing trace must hold, each once, in a fixed order (so each fault is
+    // met too), before its random steps: a failed spawn that stalls its child, an unchanged report of it, the line
+    // said, a conflict after it was said, a call answered with no item (its name pending), the turn's end, a call of
+    // that name in the next turn (tied by the pending name alone), the late item in it, that call's failure (tied),
+    // and the host's end while stuck. Calls are c1 to c4 and children a1 to a3 here.
+    void prelude() {
+        const std::vector<Forced> script = {
+            {"send", "", "", "", true, false},
+            {"call", "", "t1", "", true, false},
+            {"read", "", "", "", true, false},
+            {"item", "open", "", "c1", true, false},
+            {"read", "", "", "", true, false},
+            {"callend", "made", "", "c1", false, true},
+            {"read", "", "", "", true, false},
+            {"same", "", "", "a1", true, false},
+            {"read", "", "", "", true, false},
+            {"tell", "", "", "", true, false},
+            {"call", "", "t2", "", true, false},
+            {"read", "", "", "", true, false},
+            {"item", "open", "", "c2", true, false},
+            {"read", "", "", "", true, false},
+            {"callend", "made", "", "c2", false, true},
+            {"read", "", "", "", true, false},
+            {"call", "", "t3", "", true, false},
+            {"read", "", "", "", true, false},
+            {"callend", "bare", "", "c3", true, false},
+            {"read", "", "", "", true, false},
+            {"done", "", "", "", true, false},
+            {"read", "", "", "", true, false},
+            {"send", "", "", "", true, false},
+            {"call", "", "t3", "", true, false},
+            {"read", "", "", "", true, false},
+            {"item", "late", "", "c3", true, false},
+            {"read", "", "", "", true, false},
+            {"callend", "bare", "", "c4", false, false},
+            {"read", "", "", "", true, false},
+            {"restart", "", "", "", true, false},
+        };
+        for (const auto& f : script) step(&f);
+    }
+
     MuseSpawns::Faults faults() const {
         MuseSpawns::Faults f;
         if (faulty_ == "untied") f.ties = MuseSpawns::Ties::None;
@@ -184,7 +232,7 @@ private:
                js("call_" + c) + R"(,"status":)" + js(status) + R"(,"args":)" + js(args) + extra + "}";
     }
 
-    void step() {
+    void step(const Forced* forced = nullptr) {
         struct Choice {
             std::string op, sub;
             double weight;
@@ -205,7 +253,7 @@ private:
         if (!open_ && !in_turn_) choices.push_back({"send", "", 3});
         if (in_turn_) choices.push_back({"call", "", 3});
         if (!makers_open.empty()) choices.push_back({"item", "open", 5});
-        if (!makers_late.empty()) choices.push_back({"item", "late", 0.15});  // lingers: often into a later turn
+        if (!makers_late.empty()) choices.push_back({"item", "late", 0.3});
         choices.push_back({"item", "root", 0.3});
         if (!open_made.empty()) choices.push_back({"callend", "made", 4});
         if (!open_bare.empty()) choices.push_back({"callend", "bare", 0.6});
@@ -216,7 +264,7 @@ private:
         if (in_turn_) choices.push_back({"done", "", open_made.empty() && open_bare.empty() ? 1.2 : 0.1});
         if (!hq_.empty()) choices.push_back({"read", "", 6});
         if (open_ && adapter_->muse_stuck_owed()) choices.push_back({"tell", "", 2});
-        choices.push_back({"restart", "", faulty_ == "unseen" ? 0.6 : faulty_ == "twice" ? 0.05 : 0.25});
+        choices.push_back({"restart", "", 0.25});
         double total = 0;
         for (const auto& c : choices) total += c.weight;
         double x = std::uniform_real_distribution<double>(0, total)(rng_);
@@ -226,22 +274,25 @@ private:
             x -= choices[k].weight;
         }
         Record r;
-        r.op = choices[k].op;
+        r.op = forced ? forced->op : choices[k].op;
         const std::string& op = r.op;
-        const std::string& sub = choices[k].sub;
+        const std::string& sub = forced ? forced->sub : choices[k].sub;
         if (op == "send") {
             ++turns_;
             in_turn_ = open_ = true;
         } else if (op == "call") {
             const std::string c = "c" + std::to_string(++next_call_);
-            const std::string t = pick(kTasks);
+            const std::string t = forced ? forced->task : pick(kTasks);
             calls_[c] = Call{"open", t, false, turns_};
             hq_.push_back({"call", c, t, false, notify("item/started", call_item(c, "inProgress", ""))});
             r.c = c;
             r.t = t;
         } else if (op == "item") {
             const std::string a = "a" + std::to_string(++next_agent_);
-            const std::string c = sub == "open" ? pick(makers_open) : sub == "late" ? pick(makers_late) : kNoRoot;
+            const std::string c = forced                ? forced->target
+                                  : sub == "open" ? pick(makers_open)
+                                  : sub == "late" ? pick(makers_late)
+                                                  : kNoRoot;
             std::string task;
             if (c == kNoRoot) {
                 paths_[a] = "main/" + pick(kTasks) + "/" + std::to_string(next_agent_) + "/" + a;  // a child's own
@@ -252,7 +303,7 @@ private:
                 if (call.turn != turns_) ++reached_["late-next-turn"];
                 if (call.state == "late") call.state = "over";
             }
-            const bool w = (c != kNoRoot && calls_[c].failed) || chance(0.7);
+            const bool w = forced != nullptr || (c != kNoRoot && calls_[c].failed) || chance(0.7);
             maker_[a] = c;
             life_[a] = w ? "wait" : "run";
             hq_.push_back({w ? "wait" : "start", a, task, false,
@@ -261,14 +312,14 @@ private:
             r.c = c;
             r.w = w;
         } else if (op == "callend") {
-            const std::string c = pick(sub == "made" ? open_made : open_bare);
+            const std::string c = forced ? forced->target : pick(sub == "made" ? open_made : open_bare);
             Call& call = calls_[c];
             bool may_fail = true;
             for (const auto& [a, m] : maker_) {
                 if (m == c && life_[a] != "wait") may_fail = false;
             }
-            const bool ok = !may_fail || chance(0.4);
-            const bool conflict = !ok && chance(faulty_ == "twice" ? 0.95 : 0.6);
+            const bool ok = forced ? forced->ok : !may_fail || chance(0.4);
+            const bool conflict = forced ? forced->conflict : !ok && chance(0.6);
             call.state = made(c) ? "over" : "late";
             call.failed = !ok;
             std::string extra;
@@ -290,7 +341,7 @@ private:
             hq_.push_back({"start", a, "", false, child_line("item/updated", a, "running")});
             r.a = a;
         } else if (op == "same") {
-            const std::string a = pick(waiting_kids);
+            const std::string a = forced ? forced->target : pick(waiting_kids);
             hq_.push_back({"wait", a, "", false, child_line("item/updated", a, "accepted")});
             r.a = a;
         } else if (op == "end") {
