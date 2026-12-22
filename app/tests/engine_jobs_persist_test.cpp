@@ -6,10 +6,10 @@
 #include "core/platform/platform.h"
 #include "tests/check.h"
 
-#include <chrono>
+#include <cerrno>
+#include <cstdio>
 #include <cstring>
 #include <string>
-#include <thread>
 #include <vector>
 #if !defined(_WIN32)
 #include <signal.h>
@@ -21,9 +21,20 @@ namespace engine = nexus::app::engine;
 namespace jobs = nexus::app::jobs;
 namespace platform = nexus::core::platform;
 
+// A submitted job already has a held stdin. Give the two external children the
+// same lifetime control, so none can exit on its own while the store reopens.
+static platform::Status spawn_waiter(platform::SpawnOptions options, platform::Process& child,
+                                     platform::Handle& gate) {
+    platform::Handle input;
+    auto result = platform::local_pair(gate, input);
+    if (!result.ok()) return result;
+    options.handles.emplace_back(0, input.get());
+    return platform::Process::spawn(options, child);
+}
+
 int main(int argc, char** argv) {
-    if (argc >= 2 && std::strcmp(argv[1], "--child-sleep") == 0) {
-        std::this_thread::sleep_for(std::chrono::seconds(10));
+    if (argc >= 2 && std::strcmp(argv[1], "--child-wait") == 0) {
+        (void)std::getchar();
         return 0;
     }
 
@@ -108,7 +119,7 @@ int main(int argc, char** argv) {
         jspec.principal = "emma";
         jspec.name = "real-submit-job";
         jspec.session_id = "sess-job";
-        jspec.argv = {self, "--child-sleep"};
+        jspec.argv = {self, "--child-wait"};
         jspec.wall.profile_id = "sandbox-default";
         jobs::JobRecord submitted;
         CHECK(eng.job_manager().submit(jspec, submitted).ok());
@@ -143,6 +154,7 @@ int main(int argc, char** argv) {
     std::uint64_t alpha_sid = 0;
     std::uint64_t alpha_job_id = 0;
     std::uint64_t unrelated_job_id = 0;
+    platform::Handle orphan_gate, unrelated_gate;
     platform::Process orphan_proc;
     std::int64_t orphan_pid = 0;
     platform::Process unrelated_proc;
@@ -158,10 +170,10 @@ int main(int argc, char** argv) {
 
         // Spawn a real live child outside held_mgr_ with NEXUS_CORE_HELD=<token> (simulating hard crash!).
         platform::SpawnOptions sp;
-        sp.argv = {self, "--child-sleep"};
+        sp.argv = {self, "--child-wait"};
         sp.inherit_environment = false;
         sp.environment = {"NEXUS_CORE_HELD=tok-orphan"};
-        CHECK(platform::Process::spawn(sp, orphan_proc).ok());
+        CHECK(spawn_waiter(sp, orphan_proc, orphan_gate).ok());
         orphan_pid = orphan_proc.pid();
         CHECK(orphan_pid > 1);
 
@@ -187,8 +199,8 @@ int main(int argc, char** argv) {
         // Also spawn an UNRELATED process (no NEXUS_CORE_HELD token, mismatched proc_start_time)
         // to prove restart recovery NEVER kills a reused/unrelated PID.
         platform::SpawnOptions usp;
-        usp.argv = {self, "--child-sleep"};
-        CHECK(platform::Process::spawn(usp, unrelated_proc).ok());
+        usp.argv = {self, "--child-wait"};
+        CHECK(spawn_waiter(usp, unrelated_proc, unrelated_gate).ok());
         unrelated_pid = unrelated_proc.pid();
         CHECK(unrelated_pid > 1);
         jobs::JobRecord urec;
@@ -277,10 +289,17 @@ int main(int argc, char** argv) {
         CHECK(eng2.job_manager().get(alpha_job_id, got_orphan).ok());
         CHECK(got_orphan.state == jobs::JobState::lost);
         // terminate_orphan_job() kills and reaps the verified orphan inside eng2.open(); verify it is dead.
+        // If recovery missed the orphan, EOF makes it exit normally and fail
+        // the signal check immediately instead of waiting for the test timeout.
+        orphan_gate.reset();
         platform::ExitStatus orphan_ex{};
         const auto wait_st = orphan_proc.wait(orphan_ex);
-        CHECK(!wait_st.ok() || orphan_ex.signaled);
-#if !defined(_WIN32)
+#if defined(_WIN32)
+        CHECK(wait_st.ok() && orphan_ex.code == 1);
+#else
+        const bool reaped_by_engine = !wait_st.ok() && wait_st.os_error == ECHILD;
+        if (reaped_by_engine) orphan_proc.abandon_unreaped();
+        CHECK(reaped_by_engine || (wait_st.ok() && orphan_ex.signaled));
         CHECK(::kill(static_cast<pid_t>(orphan_pid), 0) != 0 && errno == ESRCH);
 #endif
         // Unrelated process with mismatched start time / no token MUST SURVIVE eng2.open() untouched!
@@ -290,6 +309,9 @@ int main(int argc, char** argv) {
 #if !defined(_WIN32)
         CHECK(::kill(static_cast<pid_t>(unrelated_pid), 0) == 0);
 #endif
+        bool exited = false;
+        platform::ExitStatus status{};
+        CHECK(unrelated_proc.poll(exited, status).ok() && !exited);
         (void)unrelated_proc.kill_group();
         platform::ExitStatus uex{};
         (void)unrelated_proc.wait(uex);
