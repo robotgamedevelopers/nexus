@@ -271,9 +271,12 @@ public:
     // compiled and checked under the game tree's limits and goes live. The refusal of the tree on disk stands:
     // its error stays last_error() (also when the kept bundle is refused), and that same tree is not compiled again
     // until it changes.
+    // provisional: the bundle is a floor, not what this tree last ran (the packaged scripts): it is no base for schema
+    // and pin evolution, so the next bundle loaded is judged as a first load.
     [[nodiscard]] ReloadResult load_kept_game_tree(
         const std::vector<ModuleSource>& modules,
-        std::optional<EvalLimits> compile_limits = std::nullopt);
+        std::optional<EvalLimits> compile_limits = std::nullopt,
+        bool provisional = false);
 
     [[nodiscard]] ReloadResult reload_if_changed(
         const std::string& dir_path,
@@ -353,6 +356,7 @@ private:
         std::string error;
     };
     std::optional<RejectedGameTree> rejected_game_tree_;
+    bool live_is_provisional_ = false;
 };
 
 } // namespace nexus::starlark

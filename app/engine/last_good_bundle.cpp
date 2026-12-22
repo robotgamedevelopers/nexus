@@ -222,7 +222,7 @@ starlark::ReloadResult LastGoodBundle::boot(starlark::StarlarkHost& host, const 
         if (floor.empty()) {
             packaged_error_ = "this build carries no packaged scripts";
         } else {
-            fallback = host.load_kept_game_tree(floor);
+            fallback = host.load_kept_game_tree(floor, std::nullopt, /*provisional=*/true);
             if (fallback.ok) {
                 source_ = BundleSource::Packaged;
                 told_ = BootTold::Packaged;

@@ -1028,12 +1028,15 @@ ReloadResult StarlarkHost::load_modules_locked(
     const std::vector<ModuleSource>& modules, std::optional<EvalLimits> compile_limits) {
     auto start = std::chrono::steady_clock::now();
 
-    std::shared_ptr<const CompiledBundle> prev = live_bundle();
+    // A provisional live bundle (the packaged floor) is no base for schema and pin evolution: the next bundle is judged
+    // as a first load.
+    const std::shared_ptr<const CompiledBundle> live = live_bundle();
+    const std::shared_ptr<const CompiledBundle> prev = live_is_provisional_ ? nullptr : live;
     const char* prev_schemas =
         (prev && !prev->schemas_json().empty()) ? prev->schemas_json().c_str() : nullptr;
     const char* prev_pins =
         (prev && !prev->pins_json().empty()) ? prev->pins_json().c_str() : nullptr;
-    uint64_t prev_gen = prev ? prev->generation() : 0;
+    uint64_t prev_gen = live ? live->generation() : 0;
 
     std::unique_ptr<CapabilityHost> sandbox = host_.make_dry_run_sandbox();
     HostCallScope compile_scope{sandbox.get(), {}};
@@ -1105,6 +1108,7 @@ ReloadResult StarlarkHost::load_modules_locked(
         live_ = next_bundle;
         last_error_.clear();
     }
+    live_is_provisional_ = false;
 
     ReloadResult out{};
     out.ok = true;
@@ -1277,13 +1281,15 @@ ReloadResult StarlarkHost::load_game_tree(
 
 ReloadResult StarlarkHost::load_kept_game_tree(
     const std::vector<ModuleSource>& modules,
-    std::optional<EvalLimits> compile_limits) {
+    std::optional<EvalLimits> compile_limits,
+    bool provisional) {
     std::lock_guard<std::mutex> lock(reload_mu_);
     // load_modules_locked forgets the refused tree when a bundle goes live. Here the bundle going live is not the
     // tree on disk, so the refusal of that tree is carried over it.
     std::optional<RejectedGameTree> rejected = std::move(rejected_game_tree_);
     ReloadResult res = load_modules_locked(modules, compile_limits.value_or(game_tree_compile_limits()));
     rejected_game_tree_ = std::move(rejected);
+    if (res.ok) live_is_provisional_ = provisional;
     // Whether the kept bundle went live or was refused too, the error said is the refusal of the tree on disk.
     if (rejected_game_tree_) {
         std::lock_guard<std::mutex> live_lock(live_mu_);
