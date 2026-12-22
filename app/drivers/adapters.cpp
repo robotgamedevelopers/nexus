@@ -2192,6 +2192,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                                         std::vector<proto::DriverMessage>& events_out,
                                         std::uint64_t now_ms) {
     events_out.clear();
+    last_line_fault_ = VendorLineFault::None;
     if (line.empty()) return Status::ok();
     if (harness_ == Harness::Mock) {
         proto::DriverMessage dm;
@@ -2203,8 +2204,15 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
 
     JsonValue doc;
     Status ps = parse_json(line, doc, proto::kMaxVendorLineBytes, kDefaultMaxJsonDepth, proto::kMaxVendorLineValues);
-    if (!ps.is_ok()) return ps;
-    if (!doc.is_object()) return Status::refused("vendor stream line must be a JSON object");
+    if (!ps.is_ok()) {
+        last_line_fault_ = ps.message() == kJsonValueLimitRefusal ? VendorLineFault::TooManyValues
+                                                                  : VendorLineFault::NotJson;
+        return ps;
+    }
+    if (!doc.is_object()) {
+        last_line_fault_ = VendorLineFault::NotObject;
+        return Status::refused("vendor stream line must be a JSON object");
+    }
 
     if ((harness_ == Harness::Claude || harness_ == Harness::Codex) && active_turn != reply_turn_) {
         reply_turn_ = active_turn;

@@ -6079,7 +6079,9 @@ void test_stdout_framing_oversized_and_unparseable_preserves_done() {
     CHECK(mgr->poll_session("s-h6-mock", 0, 1300ULL).is_ok());
     CHECK(mgr->session("s-h6-mock")->open_turn == 0);
 
-    // 2b. Unparseable garbage JSON followed by Claude result (Done) in the same chunk.
+    // 2b. Unparseable garbage followed by Claude result (Done) in the same chunk. Row 2.18, as v1's Rpc.read: the line
+    //     that is not JSON ends the turn with v1's sentence and stops the driver, and the result after it is not
+    //     applied; the poll that reaps the driver closes the turn.
     SessionConfig ccfg;
     ccfg.session_id = "s-h6-claude";
     ccfg.ai_name = "rowan";
@@ -6094,7 +6096,15 @@ void test_stdout_framing_oversized_and_unparseable_preserves_done() {
         "{unparseable vendor garbage\n"
         "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"done\"}\n";
     CHECK(mgr->feed_raw_chunk("s-h6-claude", claude_reader, claude_chunk, 2000ULL).is_ok());
+    {
+        const auto* snap = mgr->session("s-h6-claude");
+        CHECK(snap->open_turn == 1);  // not closed by the result: it came after the line that ended the turn
+        CHECK(snap->last_error_code == "driver_turn_failed");
+        CHECK(snap->last_error_message == "The harness sent an RPC line that is not JSON.");
+    }
+    CHECK(mgr->poll_session("s-h6-claude", 0, 2050ULL).is_ok());
     CHECK(mgr->session("s-h6-claude")->open_turn == 0);
+    CHECK(mgr->session("s-h6-claude")->return_owed == 1);
 
     // 3. Row 1.15: a Claude `result` line over 1 MiB is no longer cut: the vendor reader takes 64 MiB, so the
     //    1.1 MiB result is read whole and ends the turn as any result does, with no error notice.
@@ -6284,7 +6294,7 @@ void test_vendor_line_cap_split_reads_and_skips() {
     std::printf("  PASS test_vendor_line_cap_split_reads_and_skips\n");
 }
 
-// Row 1.15 through the mock process seam (poll_session, the path a real driver takes), as v1 (driver.py:383-384): a
+// Row 1.15 through the mock process seam (poll_session, the path a real driver takes), as v1 (Rpc.read in driver.py): a
 // Claude stdout line that passes 64 MiB, written in 1 MiB pieces with no newline ever, is logged on the poll whose
 // read passes the limit, with the harness, the bytes read of it and its first bytes; the open turn gets v1's
 // sentence and the driver is stopped; the next poll reaps it and closes the turn as for a driver that dies mid-turn
@@ -6743,6 +6753,80 @@ void test_vendor_reader_edges() {
             CHECK(log[0].find("sk-ant") == std::string::npos);
             CHECK(log[0].find("QQQQ") == std::string::npos);
             CHECK(log[0].find(std::string(49, 'x')) != std::string::npos);
+        }
+    }
+    {
+        // Every vendor line that cannot be read takes the same rule (row 2.18, as v1's Rpc.read): through poll_session,
+        // a line that is not JSON, and one that is JSON but not an object, each ends the open turn with its sentence
+        // and stops the driver, and the result after it in the same read is not applied.
+        const std::string result = R"({"type":"result","subtype":"success","is_error":false,"result":"done"})";
+        for (const auto& [bad, sentence] : std::vector<std::pair<std::string, std::string>>{
+                 {"{not json at all", "The harness sent an RPC line that is not JSON."},
+                 {"[1,2,3]", "The harness sent an RPC line that is not a JSON object."}}) {
+            st::MemFs mem;
+            std::unique_ptr<st::Store> store;
+            CHECK(st::Store::open(mem, "reader-edges-unreadable", st::OpenOptions{}, store).is_ok());
+            MockProcessHost host;
+            std::unique_ptr<DriverSessionManager> mgr;
+            CHECK(open_test_mgr(*store, host, "srv1", "/srv", mgr).is_ok());
+            std::vector<std::string> log;
+            mgr->set_driver_log([&](std::string_view line) { log.emplace_back(line); });
+            SessionConfig cfg;
+            cfg.session_id = "c-bad";
+            cfg.ai_name = "rowan";
+            cfg.harness = Harness::Claude;
+            cfg.binary = "/opt/vendor/bin/claude";
+            CHECK(mgr->create_or_update_session(cfg).is_ok());
+            CHECK(mgr->submit_prompt("c-bad", "one line", nullptr, false).is_ok());
+            host.enqueue_stdout_bytes_all(bad + "\n" + result + "\n");
+            CHECK(mgr->poll_session("c-bad", 0, 1000).is_ok());
+            CHECK(log.size() == 1);
+            if (log.size() == 1) CHECK(log[0].find("turn 1 is ended and the driver stopped") != std::string::npos);
+            CHECK(mgr->session("c-bad")->last_error_message == sentence);
+            CHECK(mgr->poll_session("c-bad", 0, 2000).is_ok());
+            CHECK(mgr->session("c-bad")->open_turn == 0);
+            CHECK(mgr->session("c-bad")->return_owed == 1);
+            CHECK(!mgr->session("c-bad")->driver_alive);
+        }
+    }
+    {
+        // feed_raw_chunk takes the rule as poll_session does: an unreadable line in a turn that already ended in the
+        // same read is only logged, and the lines after it are still applied. Turn 1's result closes it and opens
+        // queued turn 2; the bad line, written before turn 2's prompt, is only logged; turn 2's result closes turn 2.
+        const std::string result = R"({"type":"result","subtype":"success","is_error":false,"result":"done"})";
+        for (const bool raw : {false, true}) {
+            st::MemFs mem;
+            std::unique_ptr<st::Store> store;
+            CHECK(st::Store::open(mem, "reader-edges-paths", st::OpenOptions{}, store).is_ok());
+            MockProcessHost host;
+            std::unique_ptr<DriverSessionManager> mgr;
+            CHECK(open_test_mgr(*store, host, "srv1", "/srv", mgr).is_ok());
+            std::vector<std::string> log;
+            mgr->set_driver_log([&](std::string_view line) { log.emplace_back(line); });
+            SessionConfig cfg;
+            cfg.session_id = "c-paths";
+            cfg.ai_name = "rowan";
+            cfg.harness = Harness::Claude;
+            cfg.binary = "/opt/vendor/bin/claude";
+            CHECK(mgr->create_or_update_session(cfg).is_ok());
+            CHECK(mgr->submit_prompt("c-paths", "first", nullptr, false).is_ok());
+            CHECK(mgr->submit_prompt("c-paths", "second", nullptr, false).is_ok());
+            CHECK(mgr->session("c-paths")->open_turn == 1);
+            const std::string chunk = result + "\n{not json\n" + result + "\n";
+            if (raw) {
+                proto::LineReader reader(proto::kMaxVendorLineBytes);
+                CHECK(mgr->feed_raw_chunk("c-paths", reader, chunk, 1000).is_ok());
+            } else {
+                host.enqueue_stdout_bytes_all(chunk);
+                CHECK(mgr->poll_session("c-paths", 0, 1000).is_ok());
+            }
+            CHECK(log.size() == 1);
+            if (log.size() == 1) CHECK(log[0].find("turn 1, open when it was read, has already ended") !=
+                                       std::string::npos);
+            const auto* snap = mgr->session("c-paths");
+            CHECK(snap->open_turn == 0);
+            CHECK(snap->driver_alive);
+            CHECK(!snap->last_turn_errored);
         }
     }
     std::printf("  PASS test_vendor_reader_edges\n");

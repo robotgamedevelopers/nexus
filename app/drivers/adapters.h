@@ -84,6 +84,10 @@ struct AgentParentContext {
 };
 
 // Unified native harness adapter translating outgoing commands and incoming JSON lines for all 5 CLIs + Mock.
+// Why the last vendor line fed could not be read at all (row 2.18). v1's Rpc.read (drivers/rpc/nexus_rpc/driver.py)
+// fails the turn on such a line; DriverSessionManager does the same (handle_oversized_lines).
+enum class VendorLineFault { None, NotJson, NotObject, TooManyValues };
+
 class HarnessAdapter {
 public:
     explicit HarnessAdapter(Harness harness);
@@ -112,6 +116,9 @@ public:
     Status feed_vendor_line(std::string_view line, std::uint64_t active_turn,
                             std::vector<proto::DriverMessage>& events_out,
                             std::uint64_t now_ms = 0);
+    // After feed_vendor_line: None unless that line of a vendor harness (never the mock's nexus protocol) was not
+    // JSON, not a JSON object, or past proto::kMaxVendorLineValues. Any other refusal leaves it None.
+    VendorLineFault last_line_fault() const { return last_line_fault_; }
 
     // R249 / R250: Turn & foreground-generation lifecycle for Antigravity ACP turns and steers.
     // What begin_turn_context changes, so a turn that fails to open can be rolled back (defined below the class).
@@ -181,6 +188,7 @@ public:
     std::vector<std::pair<std::string, std::string>> active_child_runs() const;
 
 private:
+    VendorLineFault last_line_fault_ = VendorLineFault::None;
     struct AgyManageOp {
         std::string action;
         std::vector<std::string> conversation_ids;
