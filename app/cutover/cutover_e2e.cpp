@@ -893,7 +893,11 @@ T1Receipt run_t1_client_against_transport(
             CUTOVER_CHECK_MSG(iterations == 1, "live Starlark edit " + std::to_string(edit) + " took " +
                                                    std::to_string(iterations) +
                                                    " loop iterations, not one: something on the edit's path now "
-                                                   "polls, sleeps, defers or waits for another round trip");
+                                                   "polls, sleeps, defers or waits for another round trip. If the "
+                                                   "extra pass is intended, raise this bound here on purpose, with "
+                                                   "cutover_t1_rtt still under 100 ms. If it ever shows 2 with "
+                                                   "nothing wrong, replace it with a count of protocol work (one "
+                                                   "server tick, one reply) rather than loosening it to 2");
         }
     }
     const auto pol_final = win.get("policy", "banner");
