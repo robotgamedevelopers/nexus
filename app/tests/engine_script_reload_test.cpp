@@ -119,6 +119,10 @@ struct Server {
 constexpr char kCall[] = R"({"op":"starlark.call","module":"scripts/tools/ping.star","fn":"ping","args":[]})";
 constexpr char kReload[] = R"({"op":"starlark.reload"})";
 constexpr char kStatus[] = R"({"op":"starlark.status"})";
+// With request ids: their answers can come after a later request's, so each carries its id.
+constexpr char kCallId[] =
+    R"({"op":"starlark.call","id":41,"module":"scripts/tools/ping.star","fn":"ping","args":[]})";
+constexpr char kReloadId[] = R"({"op":"starlark.reload","id":"r-1"})";
 
 void test_loop_answers_while_compiling() {
     const fs::path root = fresh_tree("loop");
@@ -138,7 +142,7 @@ void test_loop_answers_while_compiling() {
 
     // An edit: the call waits for its compile, which runs off the loop.
     write_script(file, ping_source("pong-v2"));
-    CHECK(s.eng.handle_rpc_async("emma", kCall, conn, keep).empty());
+    CHECK(s.eng.handle_rpc_async("emma", kCallId, conn, keep).empty());
     CHECK(rl->phase() == engine::ScriptReloader::Phase::compiling);
     CHECK(rl->compiles_started() == 1);
 
@@ -150,7 +154,7 @@ void test_loop_answers_while_compiling() {
     CHECK(has(s.eng.async_drain_refusal(), "script compile"));
 
     // A reload asked for during the compile waits for the next look; no second compile starts.
-    CHECK(s.eng.handle_rpc_async("emma", kReload, conn, keep).empty());
+    CHECK(s.eng.handle_rpc_async("emma", kReloadId, conn, keep).empty());
     CHECK(rl->compiles_started() == 1 && rl->waiting_on_next() == 1);
     CHECK(replies.empty());
 
@@ -163,7 +167,9 @@ void test_loop_answers_while_compiling() {
     CHECK(replies.size() == 2);
     if (replies.size() == 2) {
         CHECK(has(replies[0], "pong-v2") && !has(replies[0], "starlark_error"));
+        CHECK(replies[0].rfind("{\"id\":41,\"ok\":true", 0) == 0);
         CHECK(has(replies[1], "\"ok\":true") && has(replies[1], "\"generation\":2"));
+        CHECK(replies[1].rfind("{\"id\":\"r-1\",\"ok\":true", 0) == 0);
     }
     CHECK(rl->phase() == engine::ScriptReloader::Phase::idle);
     CHECK(rl->compiles_started() == 1);
@@ -185,6 +191,8 @@ void test_loop_answers_while_compiling() {
     CHECK(rl->compiles_started() == 2);
     const std::string reload_now = s.eng.handle_rpc_async("emma", kReload, conn, keep);
     CHECK(has(reload_now, "\"ok\":false") && has(reload_now, "\"changed\":false"));
+    CHECK(reload_now.rfind("{\"ok\":", 0) == 0);
+    CHECK(s.eng.handle_rpc_async("emma", kReloadId, conn, keep).rfind("{\"id\":\"r-1\",\"ok\":false", 0) == 0);
     CHECK(rl->compiles_started() == 2);
 
     // A fix asked for by a connection that then closes: the compile is installed, the answer dropped.
@@ -215,8 +223,11 @@ void test_window_frame_never_compiles() {
     (void)rl->request();
     CHECK(rl->phase() == engine::ScriptReloader::Phase::compiling);
     CHECK(!rl->take_installed_new());
+    CHECK(win.script_reload_in_flight() && !win.script_reload_finished());
     CHECK(win.script_jobs()->run_next_manual_work());
-    CHECK(win.script_jobs()->drain_completions() == 1);
+    CHECK(win.script_reload_in_flight() && win.script_reload_finished());
+    CHECK(win.drain_script_reload() == 1);
+    CHECK(!win.script_reload_in_flight());
     CHECK(rl->take_installed_new());
     CHECK(!rl->take_installed_new());
     CHECK(win.starlark_last_error().empty());

@@ -4239,6 +4239,24 @@ std::string UnifiedServerEngine::handle_rpc_inner(
         }
         return run_day1_nova_cli_bridge(cfg_.nova_bin_dir, tool, bargs, cfg_.bridge_deadline_ms);
     }
+    // starlark.call and starlark.reload may answer after the handler has returned (an edited tree compiles first, off
+    // the loop), so a later request's answer on the same channel can come before theirs. Each of their answers
+    // carries the request's "id" when it gave one (a string or a number), first in the object.
+    const std::string op_id = [&]() -> std::string {
+        if (!obj.count("id")) return "";
+        const auto& idv = obj.at("id");
+        if (const std::string* s = idv.as_string()) return scrub_escape(*s);
+        if (std::holds_alternative<int64_t>(idv.data) || std::holds_alternative<double>(idv.data)) return dump_jv(idv);
+        return "";
+    }();
+    const auto with_op_id = [op_id](std::string reply) {
+        if (op_id.empty() || reply.size() < 2 || reply[0] != '{') return reply;
+        return "{\"id\":" + op_id + (reply[1] == '}' ? "" : ",") + reply.substr(1);
+    };
+    broker::McpServer::Reply op_reply;
+    if (on_reply && (op == "starlark.call" || op == "starlark.reload")) {
+        op_reply = [on_reply, with_op_id](std::string late) { on_reply(with_op_id(std::move(late))); };
+    }
     if (op == "starlark.call") {
         const std::string mod = (obj.count("module") && obj.at("module").as_string()) ? *obj.at("module").as_string() : "";
         const std::string fn = (obj.count("fn") && obj.at("fn").as_string()) ? *obj.at("fn").as_string() : "";
@@ -4246,10 +4264,10 @@ std::string UnifiedServerEngine::handle_rpc_inner(
         bool is_extra = false;
         std::string auth_why;
         if (!authorize_starlark_rpc(caller_ai, mod, fn, fargs, is_extra, auth_why)) {
-            return "{\"ok\":false,\"error\":" + scrub_escape(auth_why) + "}";
+            return with_op_id("{\"ok\":false,\"error\":" + scrub_escape(auth_why) + "}");
         }
         // An edited tree compiles off the loop; the call runs once the compile is installed.
-        return serve_after_script_reload(conn, on_reply, [this, caller_ai, mod, fn, fargs, is_extra]() {
+        return with_op_id(serve_after_script_reload(conn, op_reply, [this, caller_ai, mod, fn, fargs, is_extra]() {
             const starlark::CapabilityHost::CallContext sctx{caller_ai, is_sprint_verb_export(mod, fn)};
             const auto res = is_extra ? starlark_->call(mod, fn, fargs, std::nullopt, sctx)
                                       : starlark_->call_exported(mod, fn, fargs, std::nullopt, sctx);
@@ -4259,7 +4277,7 @@ std::string UnifiedServerEngine::handle_rpc_inner(
                 return "{\"ok\":false,\"error\":" + jl::json_escape(msg) + "}";
             }
             return "{\"ok\":true,\"result\":" + res.result_json + "}";
-        });
+        }));
     }
     if (op == "starlark.reload") {
         const auto report = [this](const starlark::ReloadResult& rep, bool changed) {
@@ -4276,13 +4294,13 @@ std::string UnifiedServerEngine::handle_rpc_inner(
             // handle_rpc, the synchronous entry, has no later reply to send. The loop calls handle_rpc_async.
             bool changed = false;
             const auto rep = reload_starlark_if_changed(&changed);
-            return report(rep, changed);
+            return with_op_id(report(rep, changed));
         }
         // The compile runs off the loop; the answer goes out when it is installed.
-        if (script_reloader_->request(conn, [report, on_reply](const ScriptReloadAnswer& a) {
-                on_reply(report(a.result, a.changed));
+        if (script_reloader_->request(conn, [report, op_reply](const ScriptReloadAnswer& a) {
+                op_reply(report(a.result, a.changed));
             })) {
-            return report(script_reloader_->settled().result, false);
+            return with_op_id(report(script_reloader_->settled().result, false));
         }
         return std::string();
     }
@@ -4643,6 +4661,12 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
             starlark_last_error_.clear();
         }
         script_jobs_ = std::make_shared<AsyncJobCoordinator>(cfg_.async_jobs_manual_executor);
+        if (!cfg_.async_jobs_manual_executor) {
+            // The window loop waits on it while a compile runs; without it a frame still installs the compile.
+            if (Status ws = script_jobs_->open_wakeup(); !ws.ok()) {
+                std::fprintf(stderr, "nexus window: script reload wakeup: %s\n", ws.what.c_str());
+            }
+        }
         script_reloader_ = std::make_unique<ScriptReloader>(
             *starlark_, w_root, script_jobs_,
             [this](const ScriptReloadAnswer& a) { note_starlark_reload(a.result); });
@@ -4738,6 +4762,22 @@ starlark::ReloadResult UnifiedWindowEngine::reload_starlark_if_changed(bool* out
     note_starlark_reload(rep);
     if (out_changed) *out_changed = changed;
     return rep;
+}
+
+bool UnifiedWindowEngine::script_reload_in_flight() const {
+    return script_reloader_ && script_reloader_->phase() == ScriptReloader::Phase::compiling;
+}
+
+bool UnifiedWindowEngine::script_reload_finished() const {
+    return script_jobs_ && script_jobs_->has_pending_completions();
+}
+
+std::size_t UnifiedWindowEngine::drain_script_reload() {
+    return script_jobs_ ? script_jobs_->drain_completions() : 0;
+}
+
+void UnifiedWindowEngine::await_script_reload(int timeout_ms) {
+    if (script_jobs_) script_jobs_->wait_for_wakeup(timeout_ms);
 }
 
 void UnifiedWindowEngine::note_starlark_reload(const starlark::ReloadResult& rep) {
@@ -5884,11 +5924,28 @@ int run_unified_l6_side(
         return static_cast<int>(st.code);
     }
     while (host.phase() == runtime::AppPhase::ready || host.phase() == runtime::AppPhase::draining) {
-        Status s = host.recv_once(borrowed.handle, handler);
+        if (!win_eng.script_reload_in_flight()) {
+            Status s = host.recv_once(borrowed.handle, handler);
+            if (!s.ok()) {
+                if (s.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
+                write_opt_error(options, s.what);
+                return static_cast<int>(s.code);
+            }
+            continue;
+        }
+        // A script compile runs off this loop: take messages as they come, and install the compile the moment
+        // its job ends (the job's wakeup ends the wait), so the next frame core ticks draws it, with no input.
+        bool got_msg = false;
+        Status s = host.poll_recv_once(borrowed.handle, handler, got_msg);
         if (!s.ok()) {
             if (s.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
             write_opt_error(options, s.what);
             return static_cast<int>(s.code);
+        }
+        if (win_eng.script_reload_finished()) {
+            (void)win_eng.drain_script_reload();
+        } else if (!got_msg) {
+            win_eng.await_script_reload(2);
         }
     }
     return 0;
@@ -6557,6 +6614,15 @@ Status run_ssp_client(
         if (r1.find("pong-v1") == std::string::npos || r1.find("\"starlark_error\":") != std::string::npos) {
             return Status{Code::invalid, 0, "C3: live fix not picked up cleanly: " + r1};
         }
+        // A frame asks for the compile and draws with the bundle in force; the compile runs off the window's loop.
+        // Wait for it (bounded), then draw again: that frame installs it.
+        const auto c3_settle = [&c3_win]() {
+            for (int i = 0; i < 7500 && c3_win.script_reload_in_flight() && !c3_win.script_reload_finished(); ++i) {
+                c3_win.await_script_reload(2);
+            }
+        };
+        (void)c3_win.render_surface_rgba("scripts/views/c3_panel.star", "surface", "{}", 2, 320, 200, c3_rgba);
+        c3_settle();
         (void)c3_win.render_surface_rgba("scripts/views/c3_panel.star", "surface", "{}", 2, 320, 200, c3_rgba);
         if (!c3_win.shell().diagnostics().empty() && c3_win.shell().diagnostics()[0].active) {
             return Status{Code::invalid, 0, "C3: window banner did not clear after live fix"};
@@ -6584,6 +6650,8 @@ Status run_ssp_client(
             c3_srv.starlark_last_error().empty()) {
             return Status{Code::invalid, 0, "C3: broken live edit did not keep last-good + surface starlark_error: " + r3};
         }
+        (void)c3_win.render_surface_rgba("scripts/views/c3_panel.star", "surface", "{}", 3, 320, 200, c3_rgba);
+        c3_settle();
         (void)c3_win.render_surface_rgba("scripts/views/c3_panel.star", "surface", "{}", 3, 320, 200, c3_rgba);
         {
             const auto& diags = c3_win.shell().diagnostics();

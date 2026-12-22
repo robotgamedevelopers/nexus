@@ -463,6 +463,13 @@ public:
     starlark::ReloadResult reload_starlark_if_changed(bool* out_changed = nullptr);
     ScriptReloader* script_reloader() noexcept { return script_reloader_.get(); }
     AsyncJobCoordinator* script_jobs() noexcept { return script_jobs_.get(); }
+    // The window loop's part in a reload. In flight: a compile job runs, or has ended and waits to be installed.
+    // Finished: it has ended. drain_script_reload installs an ended compile at once (as the next frame would);
+    // await_script_reload is the loop's idle wait, up to timeout_ms, for a compile job to end.
+    [[nodiscard]] bool script_reload_in_flight() const;
+    [[nodiscard]] bool script_reload_finished() const;
+    std::size_t drain_script_reload();
+    void await_script_reload(int timeout_ms);
 
     window::WindowShell& shell() noexcept { return shell_; }
     const window::WindowShell& shell() const noexcept { return shell_; }
