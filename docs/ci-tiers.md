@@ -77,7 +77,7 @@ A runner new to these legs is cold for them: its `v2-unified-<compiler>` build a
 
 After the tests, `.github/unified-tests.py check` reads what the build registers (`ctest --show-only=json-v1`) and what ran (ctest's `--output-junit` file). It fails the leg, by name, for any registered test not labelled `nightly` that did not run (absent, disabled or not run), and when the build registers none. Its planted cases (`tests/ci/unified-tests`) run in `ci.yml`'s `runners` job. A test that belongs in the nightly says so with the label `nightly` in its `CMakeLists.txt`.
 
-MACOS_SENTENCE
+The macOS leg cannot run them all in its 2 minutes: on #2166's run it finished 87 of the Mac's 326 in its first 58 s of tests, each desktop end-to-end test taking 20 to 36 s there. So it runs a named list, stated in the workflow as what the Mac adds over Linux: the whole unified build with AppleClang and the macOS SDK (`all`, and Nexus.app); every macOS-only test, by name prefix (`macos_*`, Nexus.app's client, and core's `core_apple_*` and `core_macos_*`), so a new one runs without an edit; and the engine's desktop-path tests on macOS's own processes, sockets and files. `macos_nexus_app_text_client` ran in no pull-request job before #2166. The guard covers the Linux build; a macOS-only test whose name does not start with one of those prefixes would run in no pull-request job.
 
 To see that your test ran: in a v2-unified leg's log, the build step lists every registered test as `unified-test	pr	<name>	<labels>` (`nightly` in place of `pr` for the nightly's), and ctest's line `Test #N: <name> .....   Passed` is the proof it ran.
 
