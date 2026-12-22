@@ -1032,12 +1032,23 @@ void test_audit_starlark_and_forge_redaction() {
     }
     CHECK(found_job_audit);
 
-    // (b) Starlark CapabilityHost audit + trace_emit
+    // (b) Starlark CapabilityHost audit + trace_emit. The engine has no trace of its own, so trace_emit
+    // is refused there by name until a sink takes the records; with one, what reaches it is scrubbed.
     std::string cap_out;
     const std::string trace_args =
         "{\"action\":\"ev_" + reg_secret + "\",\"fields\":{\"msg\":\"tok=" + reg_secret +
         " Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0." + fake_jwt_sig + "\"}}";
+    CHECK(!eng.starlark_caps().dispatch("trace_emit", trace_args, cap_out));
+    CHECK(cap_out == "host capability 'trace_emit' is not wired in this host");
+    CHECK(eng.starlark_caps().trace_records().empty());
+    std::string sunk;
+    eng.starlark_caps().set_trace_sink(
+        [&sunk](const nexus::starlark::TraceRecord& rec) { sunk += rec.to_ndjson(); });
     CHECK(eng.starlark_caps().dispatch("trace_emit", trace_args, cap_out));
+    CHECK(sunk.find("\"action\":") != std::string::npos);
+    CHECK(sunk.find(reg_secret) == std::string::npos);
+    CHECK(sunk.find(fake_jwt_sig) == std::string::npos);
+    eng.starlark_caps().set_trace_sink(nullptr);
     const std::string ndjson = eng.starlark_caps().trace_ndjson();
     CHECK(ndjson.find(reg_secret) == std::string::npos);
     CHECK(ndjson.find(fake_jwt_sig) == std::string::npos);

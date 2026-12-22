@@ -525,6 +525,15 @@ if(NEXUS_UNIFIED_ENGINE)
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_script_caller_test)
         set_tests_properties(app_engine_script_caller_test PROPERTIES LABELS unit TIMEOUT 60)
 
+        add_executable(app_engine_caps_honest_test tests/engine_caps_honest_test.cpp)
+        target_link_libraries(app_engine_caps_honest_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_caps_honest_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_options(app_engine_caps_honest_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_caps_honest_test)
+        add_test(NAME app_engine_caps_honest_test COMMAND app_engine_caps_honest_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_caps_honest_test)
+        set_tests_properties(app_engine_caps_honest_test PROPERTIES LABELS unit TIMEOUT 60)
+
         add_executable(app_engine_grant_walk tests/engine_grant_walk.cpp)
         target_link_libraries(app_engine_grant_walk PRIVATE nexus_app_engine)
         target_include_directories(app_engine_grant_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core

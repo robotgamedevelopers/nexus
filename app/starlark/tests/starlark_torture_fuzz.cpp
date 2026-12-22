@@ -171,7 +171,7 @@ struct SplitMix64 {
 uint64_t run_json_and_ffi_fuzz() {
     CapabilitySet pol;
     pol.allowed_job_kinds = {"build", "test"};
-    CapabilityHost cap_host(pol);
+    CapabilityHost cap_host(CapabilityHost::InMemory{}, pol);
     const std::string kRawSecret = "TOP_SECRET_A13_NEVER_LEAK_9918273645";
     cap_host.register_secret("vault_k1", "mas-bandwidth", kRawSecret);
 
@@ -307,7 +307,7 @@ def test_dst_module():
         SplitMix64 rng(0xD57000ULL + seed * 977ULL);
         CapabilitySet pol;
         pol.allowed_job_kinds = {"deploy", "check"};
-        CapabilityHost cap_host(pol);
+        CapabilityHost cap_host(CapabilityHost::InMemory{}, pol);
         cap_host.register_secret("prod_key", "mas-bandwidth", kRawSecret);
 
         StarlarkHost host(cap_host);

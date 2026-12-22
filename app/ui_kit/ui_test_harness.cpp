@@ -47,7 +47,7 @@ UiTestHarness::UiTestHarness(
     LockedUiPolicy ui_policy)
     : prelude_dir_(std::move(prelude_dir)),
       ui_policy_(std::move(ui_policy)),
-      cap_host_(std::move(cap_policy), false),
+      cap_host_(nexus::starlark::CapabilityHost::InMemory{}, std::move(cap_policy)),
       starlark_host_(cap_host_) {
     load_prelude();
 }
