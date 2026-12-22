@@ -1,14 +1,15 @@
-# The crates in vendor/crates/crates.tar.xz (Git LFS): cargo vendor of every registry crate these lock files name,
-# for every platform:
+# The crates in vendor/crates/crates.tar (Git LFS): the .crate file, as crates.io serves it, of every registry crate
+# these lock files name, for every platform:
 #  app/starlark/rust/Cargo.lock
 #  scripts/fleet/harness/Cargo.lock
 #  scripts/runner/Cargo.lock
 #  scripts/sprint/runner/Cargo.lock
 #  scripts/views/rust/Cargo.lock
 # Written by cmake -P cmake/cargo_vendor_pack.cmake; never edited by hand. cargo_vendor_manifest_test checks it
-# against the lock files, and configure checks the archive against its SHA-256 (cmake/cargo_vendor.cmake).
+# against the lock files; configure checks the archive against its SHA-256 and each .crate against Cargo.lock
+# (cmake/cargo_vendor.cmake).
 # archive <SHA-256> <bytes>, then crate <name> <version> <Cargo.lock checksum> <licence, from its Cargo.toml>.
-archive	d8280e3dadb44d206fd41edb373d1217b7476c1bba1e0f5d3f55734b9f372ab9	17794360
+archive	65710113cb746f2cb776c89f02d16a53dfa596765e02a2ab5e53873819186a11	29007360
 crate	Inflector	0.11.4	fe438c63458706e03479442743baae6c88256498e6431708f6dfc520a26515d3	BSD-2-Clause
 crate	aho-corasick	1.1.5	c982642fa9e8606056828ee9a8505737230110bb1099153c79efe865c59d12ba	Unlicense OR MIT
 crate	allocative	0.3.7	6fffa22cfabc0cec55c8eef8e950504374bf61872681e8f82fc35227c426605f	MIT OR Apache-2.0

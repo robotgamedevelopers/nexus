@@ -135,7 +135,7 @@ expect_refused(git "fictional-git 0.1.0 comes from git+https://example.invalid/f
 # 2f. A licence that is not on the list.
 write_lock("${scratch}/licence/Cargo.lock" "fictional-dep|1.2.3|${io}|${good_sum}")
 write_manifest("${scratch}/licence/MANIFEST.tsv" "fictional-dep|1.2.3|${good_sum}|Fictional-Proprietary-1.0")
-expect_refused(licence "names Fictional-Proprietary-1.0")
+expect_refused(licence "does not pass: Fictional-Proprietary-1.0")
 
 # 2g. Licence expressions: an OR passes when one alternative is on the list, an AND only when every part is.
 foreach(pass_case "(MIT OR Apache-2.0) AND Unicode-3.0" "MIT/Apache-2.0" "Apache-2.0 / MIT"
