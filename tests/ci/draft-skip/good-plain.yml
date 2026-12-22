@@ -1,0 +1,28 @@
+# ci.yml's shapes: an if: that is the draft rule alone, without ${{ }}; a called workflow; a push-only publication
+# with a second term; a dispatch-only job; no verdict at all (v2-parity.yml).
+name: y
+on:
+  pull_request:
+    branches: [v2]
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - src/**
+jobs:
+  macos:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: [self-hosted, nexus-pr, macOS, ARM64]
+    steps:
+      - run: true
+  tailscale:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
+    uses: ./.github/workflows/tailscale.yml
+  publish:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    steps:
+      - run: true
+  build:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    steps:
+      - run: true
