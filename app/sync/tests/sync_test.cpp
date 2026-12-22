@@ -1417,7 +1417,6 @@ void test_evicted_command_ack_spillover_and_refusal() {
         sync_ns::MemoryChannelPair ch;
         sync_ns::ServerOptions sopts;
         sopts.max_cmd_history_per_client = 1;
-        sopts.max_spillover_acks_per_client = 8;
         auto srv1 = std::make_unique<sync_ns::ServerSync>(*store, ch.server_side(), sopts);
         srv1->set_command_handler([&](const sync_ns::SyncCommand& c, store_ns::Transaction&, sync_ns::CommandResult& r) {
             r.cmd_seq = c.cmd_seq;
@@ -1459,7 +1458,8 @@ void test_evicted_command_ack_spillover_and_refusal() {
         CHECK(store->close().is_ok());
     }
 
-    // Case B: max_cmd_history_per_client = 1, max_spillover_acks_per_client = 0 -> explicit AckEvicted refusal!
+    // Case B (row 3.9): no count drops an ack the window has not had. With a recent list of 1, 5,000 commands
+    // later (past the old 4,096 spillover bound), a retried seq 1 still gets its real outcome, never AckEvicted.
     {
         store_ns::MemFs fs;
         std::unique_ptr<store_ns::Store> store;
@@ -1468,7 +1468,6 @@ void test_evicted_command_ack_spillover_and_refusal() {
         sync_ns::MemoryChannelPair ch;
         sync_ns::ServerOptions sopts;
         sopts.max_cmd_history_per_client = 1;
-        sopts.max_spillover_acks_per_client = 0;
         sync_ns::ServerSync srv(*store, ch.server_side(), sopts);
         srv.set_command_handler([&](const sync_ns::SyncCommand& c, store_ns::Transaction&, sync_ns::CommandResult& r) {
             r.cmd_seq = c.cmd_seq;
@@ -1485,17 +1484,20 @@ void test_evicted_command_ack_spillover_and_refusal() {
         CHECK(srv.tick().is_ok());
         (void)read_ack(ch.window_side());
 
-        ch.inject_window_to_server(sync_ns::kChannelCmd, c2);
-        CHECK(srv.tick().is_ok());
-        (void)read_ack(ch.window_side());
+        (void)c2;
+        for (std::uint64_t seq = 2; seq <= 5001; ++seq) {
+            ch.inject_window_to_server(sync_ns::kChannelCmd, raw_cmd_frame("win-spot4b", seq, "op", "in"));
+            CHECK(srv.tick().is_ok());
+            (void)read_ack(ch.window_side());
+        }
 
         ch.inject_window_to_server(sync_ns::kChannelCmd, c1);
         CHECK(srv.tick().is_ok());
         auto retry1 = read_ack(ch.window_side());
         CHECK(retry1.cmd_seq == 1u);
-        CHECK(!retry1.accepted);
-        CHECK(retry1.code == static_cast<std::uint32_t>(sync_ns::Code::AckEvicted));
-        CHECK(!retry1.payload.empty());
+        CHECK(retry1.accepted);
+        CHECK(retry1.code == 0u);
+        CHECK(retry1.payload == bytes_of("P1"));
         srv.stop();
         CHECK(store->close().is_ok());
     }
@@ -2719,6 +2721,8 @@ struct HeldSetup {
         };
     }
 
+    int held = 4;  // a3 .. a(2 + held) are sent before the hello
+
     void start(const std::string& name) {
         CHECK(store_ns::Store::open(fs, name, store_ns::OpenOptions{}, store).is_ok());
         flaky = std::make_unique<FlakyTransport>(channels.server_side());
@@ -2745,7 +2749,7 @@ struct HeldSetup {
         }
         CHECK(!store->get(sync_ns::kSyncDedupKind, "shared#1001").has_value());
         a->on_link_reconnected();
-        for (int i = 3; i <= 6; ++i) CHECK(a->send_command("op", bytes_of("a" + std::to_string(i)), nullptr).is_ok());
+        for (int i = 3; i < 3 + held; ++i) CHECK(a->send_command("op", bytes_of("a" + std::to_string(i)), nullptr).is_ok());
         channels.hold_window_to_server(sync_ns::kChannelState, true);
         CHECK(a->tick().is_ok());    // the hello (held on sync.state), then a3..a6 on sync.cmd
         CHECK(srv->tick().is_ok());  // reads sync.cmd before the hello
@@ -2757,26 +2761,28 @@ struct HeldSetup {
     void finish(sync_ns::ServerSync& s) {
         channels.hold_window_to_server(sync_ns::kChannelState, false);
         pump(s, *a);
-        CHECK(a->send_command("op", bytes_of("a7"), nullptr).is_ok());
-        pump(s, *a);
+        CHECK(a->send_command("op", bytes_of("a" + std::to_string(3 + held)), nullptr).is_ok());
+        for (int i = 0; i < 64 && a->pending_command_count() != 0; ++i) pump(s, *a);  // bounded: 64 pumps
         auto acks = a->take_command_results();
-        CHECK(acks.size() == 5);
+        CHECK(acks.size() == static_cast<std::size_t>(held + 1));
         for (std::size_t i = 0; i < acks.size(); ++i) {
             CHECK(acks[i].cmd_seq == 3 + i);
             CHECK(acks[i].accepted && acks[i].code == 0u);
         }
         CHECK(a->pending_command_count() == 0);
-        CHECK((ran == std::vector<std::string>{"a1", "a2", "b1", "a3", "a4", "a5", "a6", "a7"}));
+        std::vector<std::string> want{"a1", "a2", "b1"};
+        for (int i = 3; i <= 3 + held; ++i) want.push_back("a" + std::to_string(i));
+        CHECK(ran == want);
     }
 };
 }  // namespace r3
 
-// Round 3 review, finding 2: past max_parked_cmds_per_client a held command was dropped
-// unanswered, wedging the window. With the bound at 2, a3 and a4 are held and a5 is past it;
-// every one of a3..a7 must still run exactly once.
+// Round 3 review, finding 2: past the parked bound a held command was dropped unanswered, wedging
+// the window. With the byte bound below one command, a3 is held and a4 is past it; every one of
+// a3..a7 must still run exactly once.
 void review_r3_held_bound_two_every_cmd_once() {
     r3::HeldSetup h;
-    h.sopt.max_parked_cmds_per_client = 2;
+    h.sopt.max_parked_bytes_per_client = 1;  // one held, the next stalls sync.cmd
     h.start("r3-held-bound");
     h.finish(*h.srv);
     h.srv->stop();
@@ -2785,7 +2791,7 @@ void review_r3_held_bound_two_every_cmd_once() {
 // The same, with an Engine swap while commands are held: the handover carries them.
 void review_r3_held_cmds_survive_server_swap() {
     r3::HeldSetup h;
-    h.sopt.max_parked_cmds_per_client = 2;
+    h.sopt.max_parked_bytes_per_client = 1;  // one held, the next stalls sync.cmd
     h.start("r3-held-swap");
     store_ns::Bytes ho;
     CHECK(h.srv->save_handover(ho).is_ok());
@@ -2803,7 +2809,7 @@ void review_r3_held_cmds_survive_server_swap() {
 // commands. Neither parked commands nor bytes behind a stall may run early.
 void test_reconnect_discards_old_link_held_commands() {
     r3::HeldSetup h;
-    h.sopt.max_parked_cmds_per_client = 2;
+    h.sopt.max_parked_bytes_per_client = 1;  // one held, the next stalls sync.cmd
     h.start("held-link-change");
     CHECK(h.srv->cmd_read_stalls() == 1);
     h.srv->unbind_connection(1);
@@ -2816,6 +2822,17 @@ void test_reconnect_discards_old_link_held_commands() {
     CHECK(h.srv->tick().is_ok());
     CHECK(h.ran.size() == 3);
     h.finish(*h.srv);
+}
+
+// Row 3.9: no count on held commands. 1,100 commands (past the old 1,024) sent before the hello are
+// all held under the byte bound, sync.cmd never stalls, and every one runs exactly once in order.
+void test_held_commands_have_no_count() {
+    r3::HeldSetup h;
+    h.held = 1100;
+    h.start("held-no-count");
+    CHECK(h.srv->cmd_read_stalls() == 0);
+    h.finish(*h.srv);
+    h.srv->stop();
 }
 
 // Round 3 review, lesser 3: held commands are bounded by bytes too. With a byte bound below one
@@ -2902,12 +2919,12 @@ void test_wire1_window_handover_keeps_its_lineage() {
 }
 
 // Round 4 review, finding 2: a send that fails while the server answers the hello (the link's
-// queue full, which the held commands' backpressure makes reachable) must lose nothing. Bound 2,
-// a3 and a4 held, a5 stalls sync.cmd, and the first send of the hello's reply on sync.state is
+// queue full, which the held commands' backpressure makes reachable) must lose nothing. Byte bound
+// below one command, a3 held, a4 stalls sync.cmd, and the first send of the hello's reply on sync.state is
 // refused: every one of a3..a7 still runs exactly once.
 void review_r4_hello_reply_send_fails_once() {
     r3::HeldSetup h;
-    h.sopt.max_parked_cmds_per_client = 2;
+    h.sopt.max_parked_bytes_per_client = 1;  // one held, the next stalls sync.cmd
     h.start("r4-hello-send-fails");
     h.flaky->fail_next[sync_ns::kChannelState] = 1;
     h.finish(*h.srv);
@@ -3344,6 +3361,7 @@ int main(int argc, char** argv) {
         review_r3_held_cmds_survive_server_swap();
         test_reconnect_discards_old_link_held_commands();
         review_r3_held_bound_by_bytes();
+        test_held_commands_have_no_count();
         test_wire1_window_handover_keeps_its_lineage();
         review_r4_hello_reply_send_fails_once();
         review_r4_window_reads_state_while_cmd_send_fails();
