@@ -381,7 +381,7 @@ void test_rpc_and_mcp_exit_redaction() {
     fs::create_directories(base / "nexus-config", ec);
     {
         std::ofstream acc(base / "nexus-config/accounts.json", std::ios::binary | std::ios::trunc);
-        acc << R"({"version":3,"owner":"glenn","workspace_org":"robotgamedevelopers","accounts":[{"name":"glenn-work","provider":"claude","billing":"subscription"}]})";
+        acc << R"({"version":3,"owner":"person","workspace_org":"robotgamedevelopers","accounts":[{"name":"glenn-work","provider":"claude","billing":"subscription"}]})";
         std::ofstream ais(base / "nexus-config/ais.json", std::ios::binary | std::ios::trunc);
         ais << R"({"version":2,"ais":[{"name":"emma","accounts":["glenn-work"],"admin":true}]})";
     }
