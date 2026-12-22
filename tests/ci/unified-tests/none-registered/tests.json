@@ -1,0 +1,22 @@
+{
+ "kind": "ctestInfo",
+ "version": {
+  "major": 1,
+  "minor": 0
+ },
+ "tests": [
+  {
+   "name": "v2_full_stack_e2e_test",
+   "properties": [
+    {
+     "name": "LABELS",
+     "value": [
+      "e2e",
+      "functional",
+      "nightly"
+     ]
+    }
+   ]
+  }
+ ]
+}
