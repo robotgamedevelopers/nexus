@@ -40,7 +40,6 @@ namespace bus = nexus::app::bus;
 
 int g_checks = 0;
 int g_failed = 0;
-bool current_v1 = false;
 
 std::string clip(const std::string& s, std::size_t n = 600) { return s.size() <= n ? s : s.substr(0, n) + "...(cut)"; }
 
@@ -459,9 +458,11 @@ void run_scenario(const JsonValue& sc, const std::vector<std::string>& ais, std:
 
 #include "../common/parity_line.h"
 int main(int argc, char** argv) {
-    current_v1 = argc > 1 && std::string(argv[1]) == "--current-v1";
-    const int file_arg = current_v1 ? 2 : 1;
-    const std::string path = argc > file_arg ? argv[file_arg] : NEXUS_TIMERS_FIXTURE;
+    if (argc > 1 && std::string(argv[1]) == "--current-v1") {
+        std::fprintf(stderr, "timers_current_v1 is not a separate run; v1_parity_timers is the one ctest name\n");
+        return 2;
+    }
+    const std::string path = argc > 1 ? argv[1] : NEXUS_TIMERS_FIXTURE;
     std::ifstream in(path, std::ios::binary);
     std::stringstream ss;
     ss << in.rdbuf();
@@ -496,6 +497,6 @@ int main(int argc, char** argv) {
     for (const auto& sc : scenarios.array_val) run_scenario(sc, ais, *start_ms);
     std::printf("v1 parity, timers: %d of %d checks passed, %d named differences\n", g_checks - g_failed,
                 g_checks, named);
-    parity_line(current_v1 ? "timers_current_v1" : "v1_parity_timers", g_checks - g_failed, g_failed);
+    parity_line("v1_parity_timers", g_checks - g_failed, g_failed);
     return g_failed == 0 ? 0 : 1;
 }
