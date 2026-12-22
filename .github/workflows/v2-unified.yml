@@ -1,9 +1,10 @@
-# Unified 31-Layer Nexus v2 Stack (Kernel L1-L9 + Engine A1-A13 + Game S1-S9 + Cutover Handover):
-# verifies that a plain top-level `cmake -S . -B "$NEXUS_BUILD"` builds the unified Kernel, Engine,
-# and Game stack within all dependency allow-lists and passes the mock-backed whole-stack 3-tier E2E
-# verification harness (`v2_full_stack_e2e_test`, `nexus_engine_self_check`, macOS `Nexus.app`
-# `--verify-client` check, and `v1_to_v2_handover_rehearsal_test`) in < 2 minutes on Linux and macOS
-# fleet runners. Note: this 31-layer E2E is mock-backed, not yet a live real-CLI or interactive-window E2E.
+# Unified 31-Layer Nexus v2 Stack (Kernel L1-L9 + Engine A1-A13 + Game S1-S9 + Cutover Handover): a plain top-level
+# `cmake -S . -B "$NEXUS_BUILD"` builds the unified kernel, engine and game stack within all dependency allow-lists, in
+# under 2 minutes on the fleet's runners. The Linux legs run every test it registers that is not labelled nightly, and
+# .github/unified-tests.py proves each ran (docs/ci-tiers.md, "What v2-unified runs"); the macOS leg builds all of it
+# with AppleClang and runs the macOS-only and desktop-path tests (Nexus.app's client among them). The whole-stack
+# v2_full_stack_e2e_test (mock-backed, not yet a live real-CLI or interactive-window E2E) is labelled nightly and runs in
+# neither leg.
 
 name: v2-unified
 
@@ -92,7 +93,10 @@ jobs:
               fi
             done
           fi
-          cmake -S . -B "$NEXUS_BUILD" -G Ninja -DNEXUS_ENGINE_MODELS=OFF \
+          # -U '*_TESTS': every layer's <LAYER>_TESTS option takes its default at each configure. Some layer files force
+          # theirs OFF into the cache in some configure orders, option() never resets a cached value, and the build
+          # directory persists between jobs, so without it a runner's directory can leave a layer's tests unregistered.
+          cmake -S . -B "$NEXUS_BUILD" -G Ninja -U '*_TESTS' -DNEXUS_ENGINE_MODELS=OFF \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER="$BUILD_CC" \
             -DCMAKE_CXX_COMPILER="$BUILD_CXX" \
@@ -141,7 +145,8 @@ jobs:
           cargo_bin=$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)")
           export PATH="$cargo_bin:$PATH"
           sdk_path=$(xcrun --sdk macosx --show-sdk-path)
-          cmake -S . -B "$NEXUS_BUILD" -G Ninja \
+          # -U '*_TESTS': each layer's tests option takes its default (the Linux legs say why).
+          cmake -S . -B "$NEXUS_BUILD" -G Ninja -U '*_TESTS' \
             -DCMAKE_BUILD_TYPE=Release \
             "-DCMAKE_OSX_SYSROOT=$sdk_path" \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
