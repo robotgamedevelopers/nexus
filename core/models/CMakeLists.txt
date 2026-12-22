@@ -46,6 +46,20 @@ endforeach()
 core_tlc(core_tlc_lock_trace_faulty CoreLockTrace CoreLockTrace.cfg invariant PROPERTY Matches
          WALK core_lock_walk DATA CoreLockTraceData SEED 1 STEPS 400 FAULTY noflock)
 
+# The Windows handle handoff (CoreHandoff.tla, layer 1: platform/handoff.h, win32.cpp send_handle and recv_handle).
+core_tlc(core_tlc_handoff CoreHandoff CoreHandoff.cfg pass NODEADLOCK)
+core_tlc(core_tlc_handoff_closesource CoreHandoff witnesses/WHandoffCloseSource.cfg invariant PROPERTY OwnerCloses NODEADLOCK)
+core_tlc(core_tlc_handoff_nononce CoreHandoff witnesses/WHandoffNoNonce.cfg invariant PROPERTY NoStaleAck NODEADLOCK)
+core_tlc(core_tlc_handoff_noclaim CoreHandoff witnesses/WHandoffNoClaim.cfg invariant PROPERTY TakesItsOwn NODEADLOCK)
+foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
+    core_tlc(core_tlc_handoff_trace_${seed} CoreHandoffTrace CoreHandoffTrace.cfg pass
+             WALK core_handoff_walk DATA CoreHandoffTraceData SEED ${seed} STEPS 300)
+endforeach()
+core_tlc(core_tlc_handoff_trace_closesource CoreHandoffTrace CoreHandoffTrace.cfg invariant PROPERTY Matches
+         WALK core_handoff_walk DATA CoreHandoffTraceData SEED 1 STEPS 300 FAULTY closesource)
+core_tlc(core_tlc_handoff_trace_nononce CoreHandoffTrace CoreHandoffTrace.cfg deadlock
+         WALK core_handoff_walk DATA CoreHandoffTraceData SEED 1 STEPS 300 FAULTY nononce)
+
 # The durable replace (CoreDurable.tla).
 core_tlc(core_tlc_durable CoreDurable CoreDurable.cfg pass NODEADLOCK)
 core_tlc(core_tlc_durable_nosync CoreDurable witnesses/WDurableNosync.cfg invariant PROPERTY WholeOnDisk NODEADLOCK)
