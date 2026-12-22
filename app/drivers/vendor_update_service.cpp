@@ -254,7 +254,7 @@ void Service::submit_step(const InUse& u, const Step& s, std::uint64_t now) {
         }
         pinned_.erase(h);
         held_.erase(h);
-        probes_.erase(h);   // what the step changed is read again before the next
+        if (changes) probes_.erase(h);   // what an update or a way back changed is read again before the next
         (void)save_book(h);
     };
     Note why;
