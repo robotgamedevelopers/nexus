@@ -11,8 +11,6 @@
 #include "app/broker/ssh_github.h"
 #include "tests/check.h"
 
-#include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -82,6 +80,7 @@ struct Bridge {
     std::unique_ptr<McpServer> srv;
     int id = 1;
     explicit Bridge(BrokerDirectory dir = fixture_directory("/opt/nova/bin"), ProcessRunner* real = nullptr) {
+        runner.next.exit_code = 0;
         policy = std::make_unique<WritesPolicy>(dir);
         BrokerConfig cfg;
         cfg.directory = std::move(dir);
@@ -98,7 +97,6 @@ struct Bridge {
         JsonValue doc;
         std::string why;
         is_err = true;
-        if (std::getenv("FLEET_SECRETS_TEST_DEBUG") != nullptr) std::fprintf(stderr, "%s\n", reply.c_str());
         if (!parse_json(reply, doc, why)) return reply;
         const JsonValue* res = doc.find("result");
         if (!res) return reply;
@@ -143,8 +141,10 @@ void test_a_play_is_handed_the_secrets_it_names() {
     CHECK(b.policy->writes.size() == 1 && b.policy->writes.back());
     (void)b.call(admin_ai(), "nexus_fleet", R"({"action":"health","secrets":["PUSH_KEY"]})", err);
     CHECK(!err && b.policy->writes.size() == 2 && b.policy->writes.back());
-    (void)b.call(admin_ai(), "nexus_fleet", R"({"action":"health"})", err);
+    const std::string unnamed = b.call(admin_ai(), "nexus_fleet", R"({"action":"health"})", err);
     CHECK(!err && b.policy->writes.size() == 3 && !b.policy->writes.back());
+    // Not named this time, so not masked by name; the redactor that holds it since still keeps it out of the answer.
+    CHECK(!contains(unnamed, "fixture-push-value-123") && contains(unnamed, "<REDACTED>"));
     if (b.runner.specs.size() == 3) CHECK(count_prefix(b.runner.specs.back().env, "PUSH_KEY=") == 0);
     // An empty list hands nothing and changes nothing.
     (void)b.call(admin_ai(), "nexus_fleet", R"({"action":"health","secrets":[]})", err);
