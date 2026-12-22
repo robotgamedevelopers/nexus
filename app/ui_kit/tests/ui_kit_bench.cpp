@@ -79,9 +79,12 @@ void operator delete[](void* p, std::size_t) noexcept {
 namespace {
 
 // What the machine was doing while the bench timed itself, printed beside the wall-clock figures so a reader can tell
-// the pipeline's cost from time the thread spent not running. On an idle slot pinned to one CPU (hetzner-3,
-// 2026-12-22) the 1,000-run p99 was 0.93 ms against a 0.895 ms median; on loaded CI runners the same build read p99
-// 6.0 to 7.3 ms against 3.0 to 3.5 ms medians. The budget is held on wall-clock time either way; this only reports.
+// the pipeline's cost from time its threads spent not running. Each evaluation hands its Starlark work to the eval
+// worker thread (app/starlark/rust/src/lib.rs, run_on_eval_stack) and waits on a condition variable, so every run
+// includes two thread wake-ups, and a loaded machine delays them. On a bench slot pinned to one CPU (hetzner-3,
+// 2026-12-22) the 1,000-run p99 was 0.93 ms against a 0.895 ms median; unpinned on the same slot, 1.0 to 1.7 ms; on
+// loaded CI runners the same build read p99 6.0 to 7.3 ms against 3.0 to 3.5 ms medians. The budget is held on
+// wall-clock time either way; this only reports.
 struct MachineLoad {
 #if defined(_WIN32)
     ULARGE_INTEGER idle{}, kernel{}, user{};
@@ -106,14 +109,15 @@ MachineLoad read_machine_load() {
     return m;
 }
 
-// This thread's CPU time in milliseconds, or a negative number where the platform has no fine-grained per-thread clock
-// (Windows: GetThreadTimes counts in scheduler ticks of about 15.6 ms, coarser than one evaluation).
-double thread_cpu_ms() {
+// The process's CPU time in milliseconds (every thread, the eval worker's included: the caller only waits), or a
+// negative number where the platform has no fine-grained clock for it (Windows: GetProcessTimes counts in scheduler
+// ticks of about 15.6 ms, coarser than one evaluation).
+double process_cpu_ms() {
 #if defined(_WIN32)
     return -1.0;
 #else
     struct timespec ts {};
-    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0) return -1.0;
+    if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts) != 0) return -1.0;
     return static_cast<double>(ts.tv_sec) * 1000.0 + static_cast<double>(ts.tv_nsec) / 1.0e6;
 #endif
 }
@@ -127,7 +131,7 @@ void print_machine_load(const MachineLoad& before, const MachineLoad& after, std
     const double total = static_cast<double>((after.kernel.QuadPart - before.kernel.QuadPart) +
                                              (after.user.QuadPart - before.user.QuadPart));
     const double busy_pct = total > 0.0 ? 100.0 * (1.0 - idle / total) : -1.0;
-    std::printf("[LOAD] cpus=%u system_busy_during_runs=%.1f%% thread_cpu_per_run=unavailable on Windows\n", cpus,
+    std::printf("[LOAD] cpus=%u system_busy_during_runs=%.1f%% cpu_per_run=unavailable on Windows\n", cpus,
                 busy_pct);
 #else
     double load1 = -1.0;
@@ -139,8 +143,8 @@ void print_machine_load(const MachineLoad& before, const MachineLoad& after, std
         cpu_median = cpu_ms[cpu_ms.size() / 2u];
         cpu_p99 = cpu_ms[(cpu_ms.size() * 99u) / 100u];
     }
-    std::printf("[LOAD] cpus=%u loadavg_1m=%.2f involuntary_switches_during_runs=%ld thread_cpu_median=%.3f ms "
-                "thread_cpu_p99=%.3f ms\n",
+    std::printf("[LOAD] cpus=%u loadavg_1m=%.2f involuntary_switches_during_runs=%ld cpu_median=%.3f ms "
+                "cpu_p99=%.3f ms\n",
                 cpus, load1, after.involuntary_switches - before.involuntary_switches, cpu_median, cpu_p99);
 #endif
 }
@@ -261,11 +265,11 @@ def sprint_dashboard(ctx):
     g_count_cpp_allocs = true;
 
     for (int i = 0; i < kIters; ++i) {
-        const double c0 = thread_cpu_ms();
+        const double c0 = process_cpu_ms();
         const auto t0 = std::chrono::steady_clock::now();
         const PanelEvalOutcome ev = panel.evaluate(host, ctx_json, policy, 900.0f);
         const auto t1 = std::chrono::steady_clock::now();
-        const double c1 = thread_cpu_ms();
+        const double c1 = process_cpu_ms();
         cpu_ms.push_back(c0 >= 0.0 && c1 >= 0.0 ? c1 - c0 : -1.0);
         if (!ev.ok) {
             g_count_cpp_allocs = false;
