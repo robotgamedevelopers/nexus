@@ -13,9 +13,6 @@ using Code = core::platform::Code;
 using Status = core::platform::Status;
 constexpr std::size_t kMaxRetiredHistory = 4096;
 
-std::string limit_reached_message(std::size_t cap) {
-    return "async job limit reached (" + std::to_string(cap) + ")";
-}
 }  // namespace
 
 const char* async_job_state_name(AsyncJobState state) noexcept {
@@ -313,9 +310,6 @@ Status AsyncJobCoordinator::ensure_worker_capacity_locked() {
     }
     const std::size_t needed = work_queue_.size() + 1;
     if (idle_workers_ >= needed) return Status{};
-    if (workers_.size() >= max_running_jobs_) {
-        return {Code::busy, 0, limit_reached_message(max_running_jobs_)};
-    }
     try {
         workers_.emplace_back(&AsyncJobCoordinator::worker_loop, this);
     } catch (const std::system_error& e) {
@@ -341,9 +335,6 @@ Status AsyncJobCoordinator::submit(AsyncJobSpec spec, std::uint64_t* out_job_id)
     }
     if (!is_connection_active_locked(spec.conn)) {
         return {Code::closed, 0, "async job submit: connection is closed or generation expired"};
-    }
-    if (running_count_locked() >= max_running_jobs_) {
-        return {Code::busy, 0, limit_reached_message(max_running_jobs_)};
     }
     if (spec.work) {
         if (Status ws = ensure_worker_capacity_locked(); !ws.ok()) return ws;
@@ -831,11 +822,6 @@ std::optional<AsyncJobSnapshot> AsyncJobCoordinator::snapshot_job(std::uint64_t 
         rec->job_id, rec->ai_name, rec->session_id, rec->conn, rec->tool_name,
         rec->started_at_ms, rec->deadline_ms, rec->state,
         rec->group_alive, rec->worker_active, rec->replies_delivered};
-}
-
-void AsyncJobCoordinator::set_max_running_jobs_for_test(std::size_t cap) {
-    std::lock_guard<std::mutex> lock(mu_);
-    max_running_jobs_ = cap;
 }
 
 void AsyncJobCoordinator::set_thread_spawn_fault_for_test(bool fail) {
