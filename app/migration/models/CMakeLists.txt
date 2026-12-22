@@ -44,8 +44,10 @@ app_migration_tlc(app_migration_tlc_strand_service V1ToV2Handover witnesses/WMig
 app_migration_tlc(app_migration_tlc_early_unit_swap V1ToV2Handover witnesses/WMigEarlyUnitSwap.cfg invariant PROPERTY ServiceUnitConsistent)
 app_migration_tlc(app_migration_tlc_marker_write_ignored V1ToV2Handover witnesses/WMigMarkerWriteIgnored.cfg invariant PROPERTY CommittedOnlyWithMarker)
 app_migration_tlc(app_migration_tlc_marker_lost_on_boot V1ToV2Handover witnesses/WMigMarkerLostOnBoot.cfg invariant PROPERTY NoRollbackAfterV2Writes)
+app_migration_tlc(app_migration_tlc_abort_ignores_unbootable V1ToV2Handover witnesses/WMigAbortIgnoresUnbootable.cfg invariant PROPERTY RollbackNeedsBootableV1)
 
-foreach(seed 1 2 3)
+# Seed 2 makes the committed marker's write uncertain and seed 5 commits cleanly (migration_walk.cpp, attempt 5).
+foreach(seed 1 2 3 5)
     app_migration_tlc(app_migration_tlc_trace_${seed} V1ToV2HandoverTrace V1ToV2HandoverTrace.cfg pass
                       WALK app_migration_walk DATA V1ToV2HandoverTraceData SEED ${seed} STEPS 120)
 endforeach()

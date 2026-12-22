@@ -533,8 +533,10 @@ mig::HandoverOptions build_v1039_tree_linux(const std::string& root) {
     opts.v1.v1_client_dir = cli;
     opts.v1.now_ms = 1'796'600'000'000ull;
     opts.v2_root_dir = root + "/v2-root";
-    opts.allow_dry_run_controller = true;
-    opts.verify_v2_boot_target = false;  // No installed boot tree in a fixture.
+    // The test fault seam (app/migration/handover_test_seam.h, #2254): the double stands in for the live service
+    // controller, and the fixture has no installed v2 boot tree.
+    opts.test_faults.allow_dry_run_controller = true;
+    opts.test_faults.skip_v2_boot_target_check = true;
     return opts;
 }
 

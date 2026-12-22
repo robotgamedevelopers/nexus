@@ -31,6 +31,7 @@ struct TraceRecord {
     std::string service_owner;
     int v1_disk_hash = 1;
     int v1_baseline_hash = 0;
+    bool v1_bootable = true;
     bool v1_concurrent_dirty = false;
     bool a2_committed = false;
     std::string l3_last_good = "v1";
@@ -55,6 +56,7 @@ public:
         r.service_owner = service_owner_tla_name(eng_->service_owner());
         r.v1_disk_hash = eng_->v1_disk_hash();
         r.v1_baseline_hash = eng_->v1_baseline_hash();
+        r.v1_bootable = eng_->v1_bootable();
         r.v1_concurrent_dirty = eng_->v1_concurrent_dirty();
         r.a2_committed = eng_->a2_committed();
         r.l3_last_good = eng_->l3_last_good();
@@ -159,11 +161,37 @@ void seed_minimal_v1(const std::string& root, HandoverOptions& opts) {
     opts.v1.v1_client_dir = cli;
     opts.v1.server_service_unit_path = root + "/svc/nexus-server.service";
     opts.v2_root_dir = root + "/v2";
-    opts.allow_dry_run_controller = true;
-    // The walk's dry-run service controller installs no v2 boot tree (as the rehearsal test's fixture): with the
-    // check on, its default since cutover C1, every cutover here aborts before staging and no walk reaches a
-    // commit, a probe or a fault.
-    opts.verify_v2_boot_target = false;
+    opts.test_faults.allow_dry_run_controller = true;
+
+    // A made-up installed v2 boot tree, as `nexus-core install-boot` and `install` leave it: the boot program, the
+    // current link naming a 16-hex build, and that build's core. The cutover C1 check stays on: every attempt below
+    // passes it for real (and the cutover leaves the tree in place, so every later attempt passes it too).
+    const std::string core_dir = opts.v2_root_dir + "/core";
+    const std::string build_id = "00000000000000a5";
+    fs::create_directories(core_dir + "/cores/" + build_id);
+    {
+        std::ofstream f(core_dir + "/boot");
+        f << "made-up v2 boot\n";
+    }
+    {
+        std::ofstream f(core_dir + "/current");
+        f << build_id << "\n";
+    }
+    {
+#if defined(_WIN32)
+        std::ofstream f(core_dir + "/cores/" + build_id + "/core.exe");
+#else
+        std::ofstream f(core_dir + "/cores/" + build_id + "/core");
+#endif
+        f << "made-up v2 core\n";
+    }
+    opts.v2_boot_executable = core_dir + "/boot";
+}
+
+// The migration's one clock, fixed: the walk takes no real time.
+nexus::app::bus::ManualClock& walk_clock() {
+    static nexus::app::bus::ManualClock clock(1'796'600'000'000ull);
+    return clock;
 }
 
 } // namespace
@@ -206,6 +234,7 @@ int main(int argc, char** argv) {
     fs::remove_all(work, ec);
     HandoverOptions opts;
     seed_minimal_v1(work, opts);
+    opts.v1.clock = &walk_clock();
 
     WalkObserver obs;
     HandoverEngine eng(&obs);
@@ -230,7 +259,7 @@ int main(int argc, char** argv) {
         while (obs.records.size() < target_steps) {
             (void)eng.dry_run(opts);
         }
-        opts.trace_bug = TraceBug::IncompleteImport;
+        opts.test_faults.trace_bug = TraceBug::IncompleteImport;
         fault_from = obs.records.size();
         (void)eng.execute_cutover(opts, [](const std::string&, std::string&) { return true; });
         // Reached: probation entered with the import short of every domain.
@@ -243,7 +272,7 @@ int main(int argc, char** argv) {
         while (obs.records.size() < target_steps) {
             (void)eng.dry_run(opts);
         }
-        opts.trace_bug = TraceBug::PromoteUnhealthy;
+        opts.test_faults.trace_bug = TraceBug::PromoteUnhealthy;
         fault_from = obs.records.size();
         (void)eng.execute_cutover(opts, [](const std::string&, std::string&) { return false; });
         // Reached: v2 committed without its health probe passing.
@@ -252,7 +281,7 @@ int main(int argc, char** argv) {
         while (obs.records.size() < target_steps) {
             (void)eng.dry_run(opts);
         }
-        opts.trace_bug = TraceBug::EarlyUnitSwap;
+        opts.test_faults.trace_bug = TraceBug::EarlyUnitSwap;
         fault_from = obs.records.size();
         (void)eng.execute_cutover(opts, [](const std::string&, std::string& why) {
             why = "probe failed after early unit swap";
@@ -345,30 +374,44 @@ int main(int argc, char** argv) {
         (void)eng.accept_v1_live_write();
         if (!commit_faults_at(3)) return 1;
 
-        // Attempt 4: crash mid-import -> automatic rollback to v1
-        opts.crash_at = CrashPoint::MidImport;
+        // Attempt 4: crash mid-import (after the third domain the staging code staged) -> automatic rollback to v1
+        opts.test_faults.crash_at = CrashPoint::MidImport;
         (void)eng.execute_cutover(opts, [](const std::string&, std::string&) { return true; });
-        opts.crash_at = CrashPoint::None;
+        opts.test_faults.crash_at = CrashPoint::None;
         (void)eng.accept_v1_live_write();
         if (!commit_faults_at(4)) return 1;
 
-        // Attempt 5: either commit v2 + v2 live writes, or enter L9 Rescue on seed % 3 == 0
+        // Attempt 5, by seed: L9 Rescue from a failed probe with v1 unbootable (seed % 3 == 0); L9 Rescue from an
+        // abort BEFORE probation with v1 unbootable (seed % 3 == 1: the model allowed no such step until row 5.5);
+        // or commit v2 and take v2 live writes.
         if (seed % 3 == 0) {
-            opts.v1_bootable_on_rollback = false;
+            opts.test_faults.v1_unbootable = true;
             (void)eng.execute_cutover(opts, [](const std::string&, std::string& why) {
                 why = "probe failed and v1 unbootable";
                 return false;
             });
             // A boot in L9 Rescue: the marker is not "committed", so recovery rolls back again (and stays in rescue).
             (void)eng.recover_interrupted(opts);
+        } else if (seed % 3 == 1) {
+            opts.test_faults.v1_unbootable = true;
+            opts.test_faults.crash_at = CrashPoint::AfterSnapshot;
+            fault_from = obs.records.size();
+            (void)eng.execute_cutover(opts, [](const std::string&, std::string&) { return true; });
+            // Reached: an abort before probation, with v1 unbootable, ending in L9 Rescue.
+            if (!fault_reached("pre-probation-unbootable", [](const TraceRecord& r) {
+                    return r.op == "abort_pre" && !r.v1_bootable && r.phase == "L9Rescue";
+                })) {
+                return 1;
+            }
+            // L9 Rescue is where this walk ends (seed % 3 == 0 walks the boot out of it); the dry runs above padded it.
         } else {
-            // On seed % 3 == 2 the committed marker's write is uncertain (renamed, directory sync failed): the
-            // cutover fails stop, reported uncertain, and the boot reads "committed" and keeps v2 (POSIX only: the
-            // fault is a directory mode).
+            // On seed 2 (seed % 3 == 2 and seed / 3 even) the committed marker's write is uncertain (renamed,
+            // directory sync failed): the cutover fails stop, reported uncertain, and the boot reads "committed" and
+            // keeps v2 (POSIX only: the fault is a directory mode). Seed 5 commits cleanly.
 #if defined(_WIN32)
             const bool uncertain = false;
 #else
-            const bool uncertain = seed % 3 == 2;
+            const bool uncertain = seed % 3 == 2 && (seed / 3) % 2 == 0;
             if (uncertain && ::geteuid() == 0) {
                 std::fprintf(stderr, "app_migration_walk: seed %lu: the uncertain marker fault is a directory mode, "
                                      "which root ignores: run the walk as an unprivileged user\n", seed);
@@ -455,6 +498,7 @@ int main(int argc, char** argv) {
             << ", serviceOwner |-> \"" << r.service_owner << "\""
             << ", v1DiskHash |-> " << r.v1_disk_hash
             << ", v1BaselineHash |-> " << r.v1_baseline_hash
+            << ", v1Bootable |-> " << (r.v1_bootable ? "TRUE" : "FALSE")
             << ", v1ConcurrentDirty |-> " << (r.v1_concurrent_dirty ? "TRUE" : "FALSE")
             << ", a2Committed |-> " << (r.a2_committed ? "TRUE" : "FALSE")
             << ", l3LastGood |-> \"" << r.l3_last_good << "\""
