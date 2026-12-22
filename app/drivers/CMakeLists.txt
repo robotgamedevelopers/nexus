@@ -52,6 +52,8 @@ add_library(nexus_app_drivers_base STATIC
     meter.cpp
     wall_spec.h
     wall_spec.cpp
+    rooms.h
+    rooms.cpp
     memory_loader.h
     memory_loader.cpp
     codex_images.h

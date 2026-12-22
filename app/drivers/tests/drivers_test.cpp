@@ -638,7 +638,9 @@ void test_session_manager_ignores_unowned_text_and_preserves_background_activity
         cfg.ai_name = "test-ai";
         cfg.harness = harness;
         cfg.binary = "/bin/fixture";
-        cfg.account_home = "/srv/fixture-account";
+        // A real directory: a Grok or Antigravity start writes its profiles or room there (row 1.16, rooms.h).
+        TempDir fixture_home("idle-text-home");
+        cfg.account_home = (fixture_home.path / "account").string();
         cfg.include_project_tools = false;
         CHECK(mgr->create_or_update_session(cfg).is_ok());
 
@@ -886,7 +888,7 @@ void test_pq_hybrid_ed25519_and_mldsa65() {
     std::printf("  PASS test_pq_hybrid_ed25519_and_mldsa65\n");
 }
 
-void test_antigravity_settings_and_worker_eager_fix() {
+void test_antigravity_settings_and_worker_agent() {
     TempDir tmp("agy");
     const fs::path home = tmp.path / "agy-acct";
     fs::create_directories(home);
@@ -899,20 +901,21 @@ void test_antigravity_settings_and_worker_eager_fix() {
     room.include_project_tools = true;
     CHECK(write_antigravity_room(room).is_ok());
 
-    // Verify settings.json sets "useG1Credits": true + permission denials.
+    // settings.json is v1.0.80's: useG1Credits, agy's own five tools denied, and every MCP call an ask, never a deny
+    // (v1 #1773; the whole text is checked byte for byte in rooms_test.cpp).
     const std::string settings_txt = read_text_file(home / ".gemini/antigravity-cli/settings.json");
     JsonValue sj;
     CHECK(parse_json(settings_txt, sj).is_ok());
     CHECK(sj.get_bool("useG1Credits") == true);
-    CHECK(sj.get("permissions")->get("deny")->as_array()->size() == 6);
+    CHECK(sj.get("permissions")->get("deny")->as_array()->size() == 5);
+    CHECK(*sj.get("permissions")->get("ask") == JsonValue(JsonValue::Array{JsonValue("mcp(*)")}));
 
-    // Verify re-fc59146b fix: nexus-worker has eagerTools: true, object-typed MCP tool defs, and standing instructions.
+    // nexus-worker is v1.0.80's: the parent's served tools through inheritMcp and send_message, nothing of agy's own,
+    // and the standing instructions and the project in its body.
     const std::string worker_md = read_text_file(home / "room/.agents/agents/nexus-worker/agent.md");
     CHECK(worker_md.find("name: nexus-worker") != std::string::npos);
-    CHECK(worker_md.find("eagerTools: true") != std::string::npos);
-    CHECK(worker_md.find("type: mcp") != std::string::npos);
-    CHECK(worker_md.find("eager: true") != std::string::npos);
-    CHECK(worker_md.find("project_shell") != std::string::npos);
+    CHECK(worker_md.find("inheritMcp: true\n") != std::string::npos);
+    CHECK(worker_md.find("tools:\n  - send_message\n---\n") != std::string::npos);
     CHECK(worker_md.find("Standing rule: choose kindness.") != std::string::npos);
     CHECK(worker_md.find(room.project_dir) != std::string::npos);
 
@@ -963,7 +966,7 @@ void test_antigravity_settings_and_worker_eager_fix() {
     CHECK(mspec.argv.front() == "/usr/bin/sandbox-exec");
     CHECK(has_arg(mspec.argv, "--cli_dir_name=."));
 
-    std::printf("  PASS test_antigravity_settings_and_worker_eager_fix\n");
+    std::printf("  PASS test_antigravity_settings_and_worker_agent\n");
 }
 
 void test_all_five_harness_wall_and_launch_specs() {
@@ -4571,7 +4574,9 @@ void test_adapter_exception_closes_only_its_turn() {
     cfg.ai_name = "fixture";
     cfg.harness = Harness::Grok;
     cfg.binary = "/bin/mock";
-    cfg.account_home = "/srv/fixture-account";
+    // A real directory: a Grok start writes its profiles there (row 1.16, rooms.h).
+    TempDir fixture_home("driver-exception-home");
+    cfg.account_home = (fixture_home.path / "account").string();
     CHECK(mgr->create_or_update_session(cfg).is_ok());
     CHECK(mgr->submit_prompt(cfg.session_id, "first prompt").is_ok());
     const auto after_first_send = sent.size();
@@ -8382,7 +8387,7 @@ int main(int argc, char** argv) {
         test_session_manager_ignores_unowned_text_and_preserves_background_activity();
         test_codex_idless_and_partial();
         test_pq_hybrid_ed25519_and_mldsa65();
-        test_antigravity_settings_and_worker_eager_fix();
+        test_antigravity_settings_and_worker_agent();
         test_all_five_harness_wall_and_launch_specs();
         test_harness_adapters_and_catalog_sweep();
         test_session_meter_and_nexus_health();

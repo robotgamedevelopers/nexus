@@ -14,6 +14,7 @@
 #include "json.h"
 
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <memory>
@@ -283,7 +284,15 @@ Result run_scenario(const JsonValue& sc, const std::string& h, const JsonValue& 
     const auto prompts = strs(sc.get("prompts"));
 
     Rig rig;
-    rig.home = "/srv/row13-" + h;
+    // A real directory of the test's own (in its working directory): a Grok, Antigravity or Muse start writes its
+    // profiles or room in the account home (row 1.16, app/drivers/rooms.h), and a path that cannot be made fails it.
+    {
+        const std::filesystem::path home = std::filesystem::current_path() / (".row13-home-" + h);
+        std::error_code ec;
+        std::filesystem::remove_all(home, ec);
+        std::filesystem::create_directories(home, ec);
+        rig.home = home.string();
+    }
     if (!rig.open().is_ok() || !rig.create(harness_of(h)).is_ok()) {
         r.fail("could not open the manager or create the session");
         return r;
