@@ -173,9 +173,9 @@ int group_ready_byte(int fd) {
 }
 
 
-// pipe2 sets cloexec before any other fork can inherit the write end. macOS marks pipe2 as
-// 27.0 and this binary targets 13, so that path sets the same flags with fcntl. The deadline
-// still bounds a write end that a fork inherited.
+// pipe2 sets O_CLOEXEC and O_NONBLOCK at creation. A fork can still inherit the write end;
+// cloexec drops it when that process execs, and the deadline bounds the wait until then.
+// macOS marks pipe2 as 27.0 and this binary targets 13, so that path sets the same flags with fcntl.
 int open_group_ready_pipe(int fds[2]) {
 #if defined(__APPLE__)
     if (::pipe(fds) != 0) return -1;
