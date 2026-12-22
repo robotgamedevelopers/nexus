@@ -7,10 +7,11 @@
 // Modes (argv[1]):
 //   (none)      every setting for every harness, over the mock host; and a reopen that keeps the session's model and
 //               effort while taking the roster's new settings
-//   acp-model   EXPECTED TO FAIL until Grok, Antigravity and Muse are given the session's model: v1 sets it on the
-//               harness's session (session/set_model, session/set_config_option, session/setModel; drivers/rpc/
-//               nexus_rpc/backends.py:2084, 2342-2365, 2897), which needs the session id these harnesses do not wait
-//               for yet (row 2.3). ctest marks it WILL_FAIL.
+//   acp-model   EXPECTED TO FAIL until Grok and Antigravity are given the session's model: v1 sets it on the
+//               harness's session (session/set_model, session/set_config_option; drivers/rpc/nexus_rpc/
+//               backends.py:2084, 2342-2365), which needs the session id these harnesses do not wait for yet (row
+//               2.3). Muse is told already (the model on its turn/start; v1 used session/setModel, backends.py:2897).
+//               Today 2 of its 16 checks fail, Grok's and Antigravity's. ctest marks it WILL_FAIL.
 //   real-wall   Linux only: the real wall and a real driver process (this binary, started as Grok). It reads a file in
 //               one of its old homes, and is refused a file in a keep-out; an AI with an old home inside a keep-out
 //               does not start (the plan refuses a grant inside a denied directory).
@@ -418,7 +419,7 @@ void every_setting_every_harness() {
     eng.close();
 }
 
-// EXPECTED TO FAIL (ctest WILL_FAIL): Grok, Antigravity and Muse are never told the session's model.
+// EXPECTED TO FAIL (ctest WILL_FAIL): Grok and Antigravity are never told the session's model; Muse is.
 void acp_model() {
     Scratch s;
     write_roster(s, true_binary(), 7);

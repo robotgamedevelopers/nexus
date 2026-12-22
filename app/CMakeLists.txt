@@ -668,7 +668,7 @@ if(NEXUS_UNIFIED_ENGINE)
         target_compile_options(app_engine_roster_settings_test PRIVATE ${app_warnings})
         add_test(NAME app_engine_roster_settings_test COMMAND app_engine_roster_settings_test)
         set_tests_properties(app_engine_roster_settings_test PROPERTIES LABELS functional TIMEOUT 60)
-        # Expected to fail until Grok, Antigravity and Muse are given the session's model (row 1.16, after row 2.3).
+        # Expected to fail until Grok and Antigravity are given the session's model (row 1.16, after row 2.3): 2 of 16 fail.
         add_test(NAME app_engine_roster_acp_model_test COMMAND app_engine_roster_settings_test acp-model)
         set_tests_properties(app_engine_roster_acp_model_test PROPERTIES LABELS functional TIMEOUT 60 WILL_FAIL TRUE)
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
