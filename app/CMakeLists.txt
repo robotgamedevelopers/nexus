@@ -200,6 +200,8 @@ if(NEXUS_UNIFIED_ENGINE)
     add_library(nexus_app_engine STATIC
         engine/engine.h
         engine/engine.cpp
+        engine/channel_lines.h
+        engine/line_buffer.h
         engine/composer_checkpoint.h
         engine/roster_selection.h
         engine/roster_settings.h
@@ -207,10 +209,14 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/session_facts.h
         engine/session_facts.cpp
         engine/ui_layer_store.h
+        engine/window_facts.h
+        engine/window_record_kinds.h
         engine/wall_enforcer.h
         engine/wall_enforcer.cpp
         engine/jobs_store.h
-        engine/jobs_store.cpp)
+        engine/jobs_store.cpp
+        engine/bus_set_aside_notice.h
+        engine/bus_set_aside_notice.cpp)
     target_include_directories(nexus_app_engine PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/..
         ${CMAKE_CURRENT_SOURCE_DIR}/../core
@@ -294,19 +300,15 @@ if(NEXUS_UNIFIED_ENGINE)
         nexus_core_sign_program(nexus-engine)
 
         add_executable(nexus_unified_client_app MACOSX_BUNDLE engine/macos_client_main.mm)
-        set(unified_icon "${CMAKE_CURRENT_SOURCE_DIR}/../core/cmake/nexus.icns")
-        set_source_files_properties("${unified_icon}" PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
-        target_sources(nexus_unified_client_app PRIVATE "${unified_icon}")
+        # The icon and the scripts go in by nexus_core_bundle_resources (core/cmake/macos_signing.cmake), in the link
+        # step before the signing, never as bundle sources: a parallel build copied those beside the signing.
+        nexus_core_bundle_resources(nexus_unified_client_app Resources "${CMAKE_CURRENT_SOURCE_DIR}/../core/cmake/nexus.icns")
 
         # The Starlark loader expects scripts/<area>/<module>.star relative to its root.
         set(unified_game_root "${CMAKE_CURRENT_SOURCE_DIR}/../scripts")
         foreach(game_area IN ITEMS prelude policy tools fleet sprint views)
             file(GLOB game_modules LIST_DIRECTORIES false CONFIGURE_DEPENDS "${unified_game_root}/${game_area}/*.star")
-            foreach(game_module IN LISTS game_modules)
-                set_source_files_properties("${game_module}" PROPERTIES
-                    MACOSX_PACKAGE_LOCATION "Resources/scripts/${game_area}")
-                target_sources(nexus_unified_client_app PRIVATE "${game_module}")
-            endforeach()
+            nexus_core_bundle_resources(nexus_unified_client_app "Resources/scripts/${game_area}" ${game_modules})
         endforeach()
         target_link_libraries(nexus_unified_client_app PRIVATE
             nexus_app_engine
@@ -323,6 +325,8 @@ if(NEXUS_UNIFIED_ENGINE)
             RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
             BUNDLE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
         add_dependencies(nexus_unified_client_app application)
+        # A rebuilt application.dylib relinks Nexus, so the copy below and the signing after it run again over it.
+        set_property(TARGET nexus_unified_client_app APPEND PROPERTY LINK_DEPENDS "$<TARGET_FILE:application>")
         add_custom_command(TARGET nexus_unified_client_app POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 "$<TARGET_FILE:application>"
@@ -331,6 +335,12 @@ if(NEXUS_UNIFIED_ENGINE)
         nexus_core_sign_program(nexus_unified_client_app)
 
         if(NEXUS_APP_TESTS)
+            # The bundle as this build made it, icon, scripts and application.dylib sealed by its signature.
+            add_test(NAME macos_nexus_app_signature
+                COMMAND /usr/bin/codesign --verify --deep --strict --verbose=2
+                    "$<TARGET_BUNDLE_DIR:nexus_unified_client_app>")
+            set_tests_properties(macos_nexus_app_signature PROPERTIES LABELS "functional" TIMEOUT 60)
+
             add_test(NAME macos_nexus_app_text_client
                 COMMAND ${CMAKE_COMMAND}
                     "-DNEXUS_APP=$<TARGET_FILE:nexus_unified_client_app>"
@@ -405,6 +415,11 @@ if(NEXUS_UNIFIED_ENGINE)
         target_compile_options(app_engine_corrupt_session_test PRIVATE ${app_warnings})
         add_test(NAME app_engine_corrupt_session_test COMMAND app_engine_corrupt_session_test)
         set_tests_properties(app_engine_corrupt_session_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+        add_executable(app_engine_window_lock_default_test engine/engine_window_lock_default_test.cpp)
+        target_link_libraries(app_engine_window_lock_default_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_window_lock_default_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_window_lock_default_test COMMAND app_engine_window_lock_default_test)
+        set_tests_properties(app_engine_window_lock_default_test PROPERTIES LABELS unit TIMEOUT 30)
         add_executable(app_engine_server_guid_test engine/engine_server_guid_test.cpp)
         target_link_libraries(app_engine_server_guid_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_server_guid_test PRIVATE ${app_warnings})
@@ -481,7 +496,8 @@ if(NEXUS_UNIFIED_ENGINE)
                 cursor_meter bus_peer_notice secret_redaction
                 model_effort_switch scheduled_wake slash_commands board_roundtrip
                 repeating_wake_cancel turn_interrupt
-                child_agents tool_call_lifecycle starlark_reload image_sync usage_meter session_facts
+                child_agents tool_call_lifecycle starlark_reload image_sync usage_meter session_facts sync_facts
+                session_name
                 three_ai_concurrent window_handover resize_keyboard session_waits
                 secret_dialog multiline_composer transcript_scroll client_lock
                 prompt_validation reconnect_churn outbox_crash_recovery tab_focus_return
@@ -519,6 +535,39 @@ if(NEXUS_UNIFIED_ENGINE)
             set_tests_properties(${target} PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
         endforeach()
         unset(target)
+        # Swap row 3.10 (t-sp-upgrade-keeps): an upgrade waits only for work, then stops every idle driver, which starts
+        # again on its next prompt, as v1.0.80's drain (src/server/drain.h). One test a case, each in its own state
+        # directory under one working directory. rig proves the harness. Every case fails on a sanitizer report.
+        add_executable(app_engine_upgrade_keeps_test tests/engine_upgrade_keeps_test.cpp)
+        target_link_libraries(app_engine_upgrade_keeps_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_upgrade_keeps_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_upgrade_keeps_test)
+        foreach(upgrade_case IN ITEMS rig idle open-turn endless queued-mail background)
+            add_test(NAME app_engine_upgrade_keeps_${upgrade_case}
+                     COMMAND app_engine_upgrade_keeps_test "${CMAKE_CURRENT_SOURCE_DIR}/.." ${upgrade_case}
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_upgrade_keeps_test)
+            set_tests_properties(app_engine_upgrade_keeps_${upgrade_case} PROPERTIES LABELS unit TIMEOUT 60
+                                 FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
+        endforeach()
+        unset(upgrade_case)
+        # Expected to fail until row 3.10's product change. Each case passes only by printing its own line at its single
+        # expected point (engine_upgrade_keeps_test.cpp, expect_v1); any other failure prints no such line.
+        # idle: save_handover refuses while any driver process exists ("live driver still owned by server"), so a
+        # drain with only an idle driver never hands over.
+        set_tests_properties(app_engine_upgrade_keeps_idle PROPERTIES
+                             PASS_REGULAR_EXPRESSION "upgrade-keeps idle: EXPECTED-FAIL row 3\\.10")
+        # open-turn: after the turn's end both drivers are idle, and the drain still refuses because they exist.
+        set_tests_properties(app_engine_upgrade_keeps_open-turn PROPERTIES
+                             PASS_REGULAR_EXPRESSION "upgrade-keeps open-turn: EXPECTED-FAIL row 3\\.10")
+        # endless: the engine keeps no drain deadline, so it never withdraws a drain or says nothing was cut.
+        set_tests_properties(app_engine_upgrade_keeps_endless PROPERTIES
+                             PASS_REGULAR_EXPRESSION "upgrade-keeps endless: EXPECTED-FAIL row 3\\.10")
+        # queued-mail: at the quiet point after the queued turn and the mail turn, the idle drivers still refuse it.
+        set_tests_properties(app_engine_upgrade_keeps_queued-mail PROPERTIES
+                             PASS_REGULAR_EXPRESSION "upgrade-keeps queued-mail: EXPECTED-FAIL row 3\\.10")
+        # background: once the background agent ends, the idle driver still refuses the drain.
+        set_tests_properties(app_engine_upgrade_keeps_background PROPERTIES
+                             PASS_REGULAR_EXPRESSION "upgrade-keeps background: EXPECTED-FAIL row 3\\.10")
         if(UNIX)
             find_program(NEXUS_DESKTOP_FIXTURE_PYTHON NAMES python3 REQUIRED)
             add_executable(app_engine_desktop_dual_provider_test tests/engine_desktop_dual_provider_test.cpp)
@@ -571,6 +620,15 @@ if(NEXUS_UNIFIED_ENGINE)
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_script_caller_test)
         set_tests_properties(app_engine_script_caller_test PROPERTIES LABELS unit TIMEOUT 60)
 
+        add_executable(app_engine_caps_honest_test tests/engine_caps_honest_test.cpp)
+        target_link_libraries(app_engine_caps_honest_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_caps_honest_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_options(app_engine_caps_honest_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_caps_honest_test)
+        add_test(NAME app_engine_caps_honest_test COMMAND app_engine_caps_honest_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_caps_honest_test)
+        set_tests_properties(app_engine_caps_honest_test PROPERTIES LABELS unit TIMEOUT 60)
+
         add_executable(app_engine_grant_walk tests/engine_grant_walk.cpp)
         target_link_libraries(app_engine_grant_walk PRIVATE nexus_app_engine)
         target_include_directories(app_engine_grant_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core
@@ -579,6 +637,34 @@ if(NEXUS_UNIFIED_ENGINE)
         target_compile_options(app_engine_grant_walk PRIVATE ${app_warnings})
         if(MSVC)
             target_compile_definitions(app_engine_grant_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+
+        # The link's line channels: the limit a line may reach, a longer line answered with -32600 and passed over, and
+        # the channel kept open for the next. A link::Session pair joined in memory with a clock the test advances: no
+        # socket, no real time.
+        add_executable(app_engine_channel_lines_test tests/engine_channel_lines_test.cpp)
+        target_link_libraries(app_engine_channel_lines_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_channel_lines_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
+        target_compile_options(app_engine_channel_lines_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_channel_lines_test COMMAND app_engine_channel_lines_test)
+        set_tests_properties(app_engine_channel_lines_test PROPERTIES LABELS unit TIMEOUT 60)
+
+        # The line buffer itself: v1.0.80's 1 MiB line one byte under, at and over, every chunking at a limit of 3, a
+        # peer with no newline, and the -32600 answer with the id v1 reads from the head.
+        add_executable(engine_line_buffer_test engine/line_buffer_test.cpp)
+        target_link_libraries(engine_line_buffer_test PRIVATE nexus_app_engine)
+        target_compile_options(engine_line_buffer_test PRIVATE ${app_warnings})
+        add_test(NAME engine_line_buffer_test COMMAND engine_line_buffer_test)
+        set_tests_properties(engine_line_buffer_test PROPERTIES LABELS "unit" TIMEOUT 60)
+
+        add_executable(app_engine_line_buffer_walk tests/engine_line_buffer_walk.cpp)
+        target_link_libraries(app_engine_line_buffer_walk PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_line_buffer_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
+        target_compile_options(app_engine_line_buffer_walk PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_engine_line_buffer_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
         endif()
 
         add_executable(app_engine_async_jobs_walk tests/engine_async_jobs_walk.cpp)
@@ -685,7 +771,7 @@ if(NEXUS_UNIFIED_ENGINE)
         set_tests_properties(app_engine_no_loop_spawn_or_sleep_stale PROPERTIES LABELS unit TIMEOUT 30
             PASS_REGULAR_EXPRESSION "no_loop_spawn_or_sleep:STALE")
 
-        option(NEXUS_ENGINE_MODELS "Run EngineGrant and EngineAsyncJobs TLC models, witnesses, and trace walks" OFF)
+        option(NEXUS_ENGINE_MODELS "Run EngineGrant, EngineAsyncJobs and EngineLineBuffer TLC models, witnesses, and trace walks" OFF)
         if(NEXUS_ENGINE_MODELS)
             if("$ENV{TLA2TOOLS_JAR}" STREQUAL "" OR NOT EXISTS "$ENV{TLA2TOOLS_JAR}")
                 message(FATAL_ERROR "NEXUS_ENGINE_MODELS is ON but TLA2TOOLS_JAR is not set")
@@ -736,6 +822,20 @@ if(NEXUS_UNIFIED_ENGINE)
                        deadlock
                        WALK app_engine_async_jobs_walk DATA EngineAsyncJobsTraceData SEED 1 STEPS 48 FAULTY disabled-step)
 
+            engine_tlc(app_engine_tlc_line_buffer EngineLineBuffer EngineLineBuffer.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_line_buffer_unbounded EngineLineBuffer witnesses/WEngineLineUnbounded.cfg
+                       invariant PROPERTY BufferBounded NODEADLOCK)
+            engine_tlc(app_engine_tlc_line_buffer_tail EngineLineBuffer witnesses/WEngineLineTail.cfg
+                       invariant PROPERTY EventPerNewline NODEADLOCK)
+            engine_tlc(app_engine_tlc_line_buffer_off_by_one EngineLineBuffer witnesses/WEngineLineOffByOne.cfg
+                       invariant PROPERTY LongLinesRefused NODEADLOCK)
+            engine_tlc(app_engine_tlc_line_buffer_close EngineLineBuffer witnesses/WEngineLineClose.cfg
+                       invariant PROPERTY EventPerNewline NODEADLOCK)
+            engine_tlc(app_engine_tlc_line_buffer_trace EngineLineBufferTrace EngineLineBufferTrace.cfg pass
+                       WALK app_engine_line_buffer_walk DATA EngineLineBufferTraceData SEED 1 STEPS 64)
+            engine_tlc(app_engine_tlc_line_buffer_trace_bad EngineLineBufferTrace EngineLineBufferTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_line_buffer_walk DATA EngineLineBufferTraceData SEED 1 STEPS 64 FAULTY count)
             engine_tlc(app_engine_tlc_walled_runner WalledRunner WalledRunner.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_walled_runner_reap WalledRunner witnesses/WWalledRunnerReapBeforeSweep.cfg
                        invariant PROPERTY NoReapWhileGroupAlive NODEADLOCK)
@@ -837,6 +937,7 @@ if(NEXUS_UNIFIED_ENGINE)
         endif()
         add_executable(app_engine_bus_per_record_test tests/engine_bus_per_record_test.cpp)
         target_link_libraries(app_engine_bus_per_record_test PRIVATE nexus_app_engine)
+        target_compile_definitions(app_engine_bus_per_record_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
         target_include_directories(app_engine_bus_per_record_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)
         target_compile_options(app_engine_bus_per_record_test PRIVATE ${app_warnings})
         if(MSVC)

@@ -226,6 +226,28 @@ private:
     std::string name_;
 };
 
+class PosixReadFile : public ReadFile {
+public:
+    PosixReadFile(Fd fd, std::string path, std::uint64_t size) : fd_(std::move(fd)), path_(std::move(path)), size_(size) {}
+    std::uint64_t size() const override { return size_; }
+    Status read_at(std::uint64_t offset, std::uint8_t* buf, std::size_t cap, std::size_t& got) override {
+        got = 0;
+        if (offset >= size_ || cap == 0) return Status::ok();
+        for (;;) {
+            const ssize_t r = ::pread(fd_.get(), buf, cap, static_cast<off_t>(offset));
+            if (r < 0 && errno == EINTR) continue;
+            if (r < 0) return os_error("pread", path_);
+            got = static_cast<std::size_t>(r);
+            return Status::ok();
+        }
+    }
+
+private:
+    Fd fd_;
+    std::string path_;
+    std::uint64_t size_;
+};
+
 class PosixLock : public FileLock {
 public:
     PosixLock(Fd fd, std::shared_ptr<Roots> roots, std::string dir)
@@ -372,6 +394,35 @@ public:
         const Status opened_file = open_new(path, opened);
         if (!opened_file.is_ok()) return opened_file;
         return write_and_sync(opened.get(), path, data);
+    }
+
+    Status write_new_streamed(const std::string& path, const PieceProducer& produce) override {
+        Fd opened;
+        const Status opened_file = open_new(path, opened);
+        if (!opened_file.is_ok()) return opened_file;
+        const int fd = opened.get();
+        const Status made = produce([fd, &path](ByteSpan piece) { return write_all(fd, piece, path); });
+        if (!made.is_ok()) return made;
+        return full_sync(fd, path);
+    }
+
+    Status open_read(const std::string& path, std::unique_ptr<ReadFile>& out) override {
+        out.reset();
+        Fd opened;
+        Status s = open_pinned(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0, opened);
+        if (!s.is_ok()) {
+            return s;
+        }
+        struct stat st{};
+        if (::fstat(opened.get(), &st) != 0) {
+            return os_error("fstat", path);
+        }
+        if (!S_ISREG(st.st_mode)) {
+            return Status::failed(path + " is not a regular file");
+        }
+        const std::uint64_t size = st.st_size > 0 ? static_cast<std::uint64_t>(st.st_size) : 0;
+        out = std::make_unique<PosixReadFile>(std::move(opened), path, size);
+        return Status::ok();
     }
 
 #ifdef __APPLE__
