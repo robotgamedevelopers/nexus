@@ -1,6 +1,6 @@
 {
   "row": 7,
-  "v1": "main 01058c7a (v1.0.73); feature from #1747 (6fce5a641, v1.0.72)",
+  "v1": "release v1.0.80 (6f6b54693), lines at main 01058c7a (v1.0.73); feature from #1747 (6fce5a641, v1.0.72)",
   "images": {
     "pixel": {"relative": "incoming/0123456789abcdef01234567/pixel.png", "mediaType": "image/png", "width": 1, "height": 1,
               "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQI12P4z8AAAAMBAQAY3Y2wAAAAAElFTkSuQmCC"},

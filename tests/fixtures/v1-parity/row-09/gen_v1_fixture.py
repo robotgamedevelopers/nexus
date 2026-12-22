@@ -1,7 +1,7 @@
-"""Regenerates cases.json's v1 outputs from v1's own code at main 01058c7a (PR #2052), offline.
+"""Regenerates cases.json's v1 outputs from v1's own code at release v1.0.80 (PR #2052), offline.
 
 Run from the repo root:  python3 -I tests/fixtures/v1-parity/row-09/gen_v1_fixture.py > /tmp/v1-said.json
-It extracts driver_failure() from drivers/rpc/nexus_rpc/driver.py at 01058c7a (lines 1783-1795) and calls it on the
+It extracts driver_failure() from drivers/rpc/nexus_rpc/driver.py at v1.0.80 (lines 1992-2004; 1783-1795 at main 01058c7a) and calls it on the
 fixture's raised exceptions, each raised from code compiled under a synthetic file name, so "(at <file>:<line> in
 <function>)" is computed exactly as v1 computes it. Synthetic data only; nothing is started, nothing reaches a network.
 """
@@ -11,7 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-V1 = "01058c7a"
+V1 = "6f6b54693"  # release v1.0.80; first run at main 01058c7a
 src = subprocess.run(["git", "show", f"{V1}:drivers/rpc/nexus_rpc/driver.py"], check=True, capture_output=True,
                      text=True).stdout
 start = src.index("def driver_failure(exc):")

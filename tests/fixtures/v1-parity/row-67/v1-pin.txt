@@ -1,3 +1,3 @@
-# v1's Prax pin at main 01058c7a, CMakeLists.txt:148-149 (one pin; v1 has no fork/main split)
+# v1's Prax pin at main 01058c7a and release v1.0.80 (6f6b54693), CMakeLists.txt:148-149 at both (one pin; v1 has no fork/main split)
 url	https://codeload.github.com/robotgamedevelopers/prax/tar.gz/77764d7c5a0518fb8be3ba05082c0a6d7497cb56
 sha256	ddf02cddf6bec9cb64556058084572d863060b9581d9ad3599a06d4e0ed0bfce

@@ -1,5 +1,5 @@
 {
- "about": "nexus_health's answer in v1 (main 01058c7a): inputs -> exact text. Written by gen_v1_health_fixture.py from main's own driver code; see README.md.",
+ "about": "nexus_health's answer in v1 (release v1.0.80, 6f6b54693): inputs -> exact text. Written by gen_v1_health_fixture.py from main's own driver code; see README.md.",
  "cases": [
   {
    "name": "claude, the bus delivering, nothing waiting",

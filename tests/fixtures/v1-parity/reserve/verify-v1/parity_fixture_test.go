@@ -1,4 +1,4 @@
-// Runs tests/fixtures/v1-parity/reserve/cases.json against v1's own nexus-reserve helper (main 01058c7a,
+// Runs tests/fixtures/v1-parity/reserve/cases.json against v1's own nexus-reserve helper (v1.0.80,
 // tools/reserve) through its call() entry, the one the drivers reach with mcp-call, with only the clock replaced:
 // verify.sh copies tools/reserve to a scratch directory, turns operate's time.Now() into reserveNow(), and adds this
 // file. It proves the fixture is v1's behaviour, byte for byte. Never part of a build.
