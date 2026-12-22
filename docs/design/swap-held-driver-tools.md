@@ -112,4 +112,6 @@ detached, the engine closed, a new engine opened with the held drivers. Then:
 - a tool call from each is answered, and the broker sees the same `ai_name`, `session_id`, `is_child` and `is_admin`
   as before the swap.
 
-It fails today at the second, third and fourth points. The fix removes `WILL_FAIL` in the same pull request.
+On #2185's head (0e7c3bbf0) it fails at the third, fourth and fifth points (39 checks, 9 failed: no endpoint after
+the swap for any of the three, the Claude config file gone, every call refused "unknown or closed seat endpoint");
+the adoption, no-respawn and dead-credential checks pass. The fix removes `WILL_FAIL` in the same pull request.
