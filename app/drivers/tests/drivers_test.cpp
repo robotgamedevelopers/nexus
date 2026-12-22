@@ -8375,6 +8375,127 @@ static void test_h5_claude_background_agents_shells_and_monitors() {
     CHECK(claude.claude_bg_tool_use_count() == 0);
 }
 
+static void test_claude_uncounted_bash_does_not_keep_a_tool_task() {
+    std::printf("  [unit] uncounted Claude bash does not keep a tool to task entry\n");
+    HarnessAdapter claude(Harness::Claude);
+    std::vector<proto::DriverMessage> evs;
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"system","subtype":"task_started","task_id":"task_bash","run_id":"rb","tool_use_id":"tu_bash","task_type":"local_bash","is_backgrounded":false,"description":"echo"})",
+        1, evs).is_ok());
+    CHECK(claude.active_child_count() == 0);
+    CHECK(claude.claude_tool_task_count() == 0);
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"system","subtype":"task_notification","task_id":"task_bash","run_id":"rb","status":"completed","summary":"ok"})",
+        1, evs).is_ok());
+    CHECK(claude.claude_tool_task_count() == 0);
+
+    // zzz-oldest sorts after a-000, so evicting map.begin() would keep it and drop a-000.
+    // v1 drops the oldest insertion. 256 stored models, then one more.
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"assistant","parent_tool_use_id":"zzz-oldest","message":{"id":"m-old","model":"oldest-model","content":[]}})",
+        1, evs).is_ok());
+    for (int i = 0; i < 255; ++i) {
+        char line[192];
+        std::snprintf(line, sizeof(line),
+            "{\"type\":\"assistant\",\"parent_tool_use_id\":\"a-%03d\",\"message\":{\"id\":\"p%d\",\"model\":\"pad\",\"content\":[]}}",
+            i, i);
+        CHECK(claude.feed_vendor_line(line, 1, evs).is_ok());
+    }
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"assistant","parent_tool_use_id":"a-new","message":{"id":"m-new","model":"newest","content":[]}})",
+        1, evs).is_ok());
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"system","subtype":"task_started","task_id":"task_old","run_id":"ro","tool_use_id":"zzz-oldest","task_type":"local_agent","is_backgrounded":true,"description":"old"})",
+        1, evs).is_ok());
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"system","subtype":"task_started","task_id":"task_pad","run_id":"rp","tool_use_id":"a-000","task_type":"local_agent","is_backgrounded":true,"description":"pad"})",
+        1, evs).is_ok());
+    bool saw_old = false;
+    bool saw_pad = false;
+    for (const auto& run : claude.active_child_runs()) {
+        if (run.first == "oldest-model") saw_old = true;
+        if (run.first == "pad") saw_pad = true;
+    }
+    CHECK(!saw_old);
+    CHECK(saw_pad);
+    CHECK(claude.claude_tool_task_count() == 2);
+    std::printf("  PASS test_claude_uncounted_bash_does_not_keep_a_tool_task\n");
+}
+
+static void test_claude_nested_agent_is_not_a_child_of_the_main_ai() {
+    std::printf("  [unit] Claude nested Agent tool_use is not a child of the main AI\n");
+    HarnessAdapter claude(Harness::Claude);
+    std::vector<proto::DriverMessage> evs;
+
+    // Real stream order: Agent tool_use, then task_started moves the key to the task id,
+    // then the sub-agent's own message. Claude sends task_started first (bgwake fixture).
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"assistant","parent_tool_use_id":null,"message":{"id":"m-main","content":[{"type":"tool_use","id":"tu_main","name":"Agent","input":{"description":"main audit"}}]}})",
+        1, evs).is_ok());
+    CHECK(claude.active_child_count() == 1);
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"system","subtype":"task_started","task_id":"task_main","run_id":"r1","tool_use_id":"tu_main","task_type":"local_agent","is_backgrounded":true,"description":"main audit"})",
+        1, evs).is_ok());
+    CHECK(claude.active_child_count() == 1);
+    CHECK(claude.active_child_labels().size() == 1);
+    CHECK(claude.active_child_labels()[0] == "main audit");
+    CHECK(claude.active_child_runs().size() == 1);
+    CHECK(claude.active_child_runs()[0].first.empty());
+
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"assistant","parent_tool_use_id":"tu_main","message":{"id":"m-sub","model":"claude-opus-5-5","content":[{"type":"tool_use","id":"tu_nested_ag","name":"Agent","input":{"description":"nested agent"}},{"type":"tool_use","id":"tu_nested_task","name":"Task","input":{"description":"nested task"}}]}})",
+        1, evs).is_ok());
+    CHECK(claude.active_child_count() == 1);
+    CHECK(claude.active_child_labels().size() == 1);
+    CHECK(claude.active_child_runs().size() == 1);
+    CHECK(claude.active_child_runs()[0].first == "claude-opus-5-5");
+    bool saw_model = false;
+    for (const auto& ev : evs) {
+        if (!std::holds_alternative<proto::ChildAgents>(ev)) continue;
+        const auto& children = std::get<proto::ChildAgents>(ev);
+        CHECK(children.count == 1);
+        if (!children.models.empty()) {
+            CHECK(children.models.size() == 1);
+            CHECK(children.models[0] == "claude-opus-5-5");
+            saw_model = true;
+        }
+    }
+    CHECK(saw_model);
+
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"assistant","parent_tool_use_id":"tu_main","message":{"id":"m-sub-2","model":"claude-opus-5-5","content":[{"type":"tool_use","id":"tu_again","name":"Agent","input":{"description":"again"}}]}})",
+        1, evs).is_ok());
+    CHECK(claude.active_child_count() == 1);
+    CHECK(claude.active_child_runs()[0].first == "claude-opus-5-5");
+    CHECK(evs.empty());
+
+    // A model that arrives before task_started is applied when the key moves.
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"assistant","parent_tool_use_id":null,"message":{"id":"m-early","content":[{"type":"tool_use","id":"tu_early","name":"Agent","input":{"description":"early audit"}}]}})",
+        1, evs).is_ok());
+    CHECK(claude.active_child_count() == 2);
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"assistant","parent_tool_use_id":"tu_early","message":{"id":"m-early-sub","model":"claude-haiku-4-5","content":[]}})",
+        1, evs).is_ok());
+    CHECK(claude.active_child_count() == 2);
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"system","subtype":"task_started","task_id":"task_early","run_id":"r2","tool_use_id":"tu_early","task_type":"local_agent","is_backgrounded":true,"description":"early audit"})",
+        1, evs).is_ok());
+    CHECK(claude.active_child_count() == 2);
+    bool saw_early = false;
+    for (const auto& run : claude.active_child_runs()) {
+        if (run.first == "claude-haiku-4-5") saw_early = true;
+        CHECK(run.first == "claude-opus-5-5" || run.first == "claude-haiku-4-5");
+    }
+    CHECK(saw_early);
+
+    std::printf("  PASS test_claude_nested_agent_is_not_a_child_of_the_main_ai\n");
+}
+
 void test_no_credential_sign_in_hold_clears_and_resumes() {
     std::printf("  [drivers] test_no_credential_sign_in_hold_clears_and_resumes\n");
     st::MemFs fs;
@@ -8925,6 +9046,8 @@ int main(int argc, char** argv) {
         test_claude_bypass_only_behind_the_wall();
         test_claude_partial_messages_stream_through_session();
         test_h5_claude_background_agents_shells_and_monitors();
+        test_claude_uncounted_bash_does_not_keep_a_tool_task();
+        test_claude_nested_agent_is_not_a_child_of_the_main_ai();
         test_no_credential_sign_in_hold_clears_and_resumes();
     }
     if (run_func) {

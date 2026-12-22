@@ -50,6 +50,8 @@ if [ -f "$build/.nexus-ci-runner" ] && [ "$(cat "$build/.nexus-ci-runner")" != "
   exit 1
 fi
 echo "$RUNNER_NAME" > "$build/.nexus-ci-runner"
+# One build directory per job name, kept: the other names' directories unused for NEXUS_BUILD_KEEP_DAYS (2) go.
+bash "$here/build-prune.sh" "$RUNNER_WORKSPACE/v2-build" "$name"
 # A cache configured from another checkout path is not this one's: start that directory again.
 if [ -f "$build/CMakeCache.txt" ]; then
   home=$(sed -n 's/^CMAKE_HOME_DIRECTORY:INTERNAL=//p' "$build/CMakeCache.txt")
