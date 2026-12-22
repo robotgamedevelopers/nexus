@@ -46,8 +46,9 @@ string(REPLACE ";" "|" bus_nd_cmd "${CMAKE_COMMAND};--build;${CMAKE_BINARY_DIR};
 string(REPLACE ";" "|" bus_sw_cmd "${CMAKE_COMMAND};--build;${CMAKE_BINARY_DIR};--target;app_bus_switch_enum_planted_obj;${bus_planted_config_arg}")
 add_test(NAME app_bus_nodiscard_planted COMMAND ${CMAKE_COMMAND} "-DCOMMAND=${bus_nd_cmd}" "-DEXPECT=nodiscard" -P ${bus_expect_script})
 add_test(NAME app_bus_switch_enum_planted COMMAND ${CMAKE_COMMAND} "-DCOMMAND=${bus_sw_cmd}" "-DEXPECT=${bus_expect_switch_msg}" -P ${bus_expect_script})
+# One lock for every test that builds inside the build directory: core/tests/CMakeLists.txt says why.
 set_tests_properties(app_bus_nodiscard_planted app_bus_switch_enum_planted
-    PROPERTIES LABELS check RESOURCE_LOCK app_bus_planted_build)
+    PROPERTIES LABELS check RESOURCE_LOCK nexus_build_dir)
 
 # Timed messages ported from v1 (docs/notes.md, Wakes and Timers): wakes and timers as turns of a mock driver.
 add_executable(app_bus_timers_test timers_test.cpp)

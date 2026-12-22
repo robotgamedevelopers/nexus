@@ -1,3 +1,2 @@
 # test, reason. Tab-separated. The inverse step requires this set to equal ctest -N -L '^v1-parity-not-run$'.
 v1_parity_row67	This job has no Prax clone, so the pin check is a CMake error and can never pass here.
-v1_parity_ui	The binary stays out of v1_parity_tests: a cold starlark staticlib does not finish inside this job's 2 minutes.
