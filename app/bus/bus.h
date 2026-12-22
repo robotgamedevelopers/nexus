@@ -77,6 +77,9 @@ public:
     // Messaging & bridge (#1016 §3, bridge spec, secret scan)
     SendReceipt send(const SendRequest& req);
     SendReceipt receive_bridge(const BridgeReceiveRequest& req);
+    // A notice from nexus to an AI (its continuing session, or held until one opens): the bridge's word that a message
+    // it relayed may or may not have reached its addressee.
+    Status notice(std::string_view to_ai, std::string_view subject, std::string_view body);
     std::string delivery_status(std::string_view caller_ai, std::string_view message_id) const;
     struct TabSettings {
         std::string model;
@@ -148,6 +151,8 @@ public:
 
 private:
     using KeyedCommit = std::function<Status(std::uint64_t, const KeyedDelta&)>;
+    // send, with shown_reply_to in the prompt's "In reply to:" line when the request has no v2 reply_to of its own.
+    SendReceipt send_shown(const SendRequest& req, std::string_view shown_reply_to);
     Status mutate(const std::function<Status(BusState&)>& fn, const KeyedCommit& commit = {});
     Status mutate_writable(const std::function<Status(BusState&)>& fn, const KeyedCommit& commit = {});
     BusState load_unlocked() const;

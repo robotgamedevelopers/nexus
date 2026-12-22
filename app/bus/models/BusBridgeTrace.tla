@@ -6,16 +6,17 @@
 (* memory stores: sends to an outside name go through BusEngine::send and *)
 (* its relay hook into the bridge's outbox; attempts are ended Relayed,  *)
 (* NotSent or Unknown by a fake transport that appends to a fake outside *)
-(* bus (which applies each key once); inbound mail reaches the real       *)
+(* bus (which applies every append); inbound mail reaches the real       *)
 (* BusEngine::receive_bridge through OutsideBridge::receive; a crash      *)
-(* drops both objects and opens them again on the same stores. After each*)
+(* drops both objects and opens them again on the same stores, and the   *)
+(* new bridge recovers (OutsideBridge::recover). After each              *)
 (* step it writes the state it reads back from those objects: the        *)
 (* outbox from the bridge's store, what v2 applied from the bus's store,  *)
 (* the attempts v2 watches from the bridge's memory.                      *)
 (*                                                                         *)
 (* Each record after the first must be one step of BusBridge's Next from  *)
 (* the one before. Deadlock checking stays on: a step the spec cannot     *)
-(* take (a key recorded before its relay, a message applied twice, a     *)
+(* take (a key recorded before its relay, a message appended twice, a    *)
 (* message acknowledged and never applied) is a deadlock.                  *)
 (***************************************************************************)
 EXTENDS Integers, Sequences, TLC, BusBridgeTraceData
@@ -60,9 +61,9 @@ TypeOK == R!TypeOK
 NothingLost == R!NothingLost
 AppliedOnce == R!AppliedOnce
 RecordedAfterRelay == R!RecordedAfterRelay
-\* The walk ends with the bus up and everything drained: every accepted message relayed, every published one
-\* applied and acknowledged.
+\* The walk ends with the bus up and everything drained: every accepted message settled (relayed, or unknown), every
+\* published one applied and acknowledged.
 Drained == l = Len(Trace) =>
-    /\ \A o \in accepted : outbox[o] = "relayed"
+    /\ \A o \in accepted : outbox[o] \in {"relayed", "unknown"}
     /\ published = acked
 =============================================================================

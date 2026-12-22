@@ -5,16 +5,18 @@
 (* the rest still in v1, they message each other through the outside bus  *)
 (* (nova-bus), in both directions.                                        *)
 (*                                                                         *)
-(* Out: v2 to the outside. A send to an outside name is accepted only     *)
-(* once it is durable in the bridge's outbox under a stable key           *)
-(* (OutsideBridge::enqueue, through BusEngine::send's relay hook). The    *)
-(* bridge then relays it (take_due starts attempts; finish ends each with *)
-(* Relayed, NotSent or Unknown). The key is recorded as relayed ONLY      *)
-(* after the transport said it took the message; NotSent and Unknown     *)
-(* leave it pending, to be tried again with the same key. The outside     *)
-(* applies a key once (it dedupes by the key the bridge hands it), so a   *)
-(* resend after a cut is harmless. An attempt that is cut, or orphaned by *)
-(* a crash of v2, may still append later (a stray).                       *)
+(* Out: v2 to the outside, as v1's relay (src/server/bus_relay.h). The   *)
+(* outside bus applies EVERY append: nova-bus send has no idempotency key *)
+(* and never retries. So a message is appended at most once. A send to an *)
+(* outside name is accepted only once it is durable in the bridge's       *)
+(* outbox (OutsideBridge::enqueue, through BusEngine::send's relay hook). *)
+(* take_due marks it sending in the store before the transport has it    *)
+(* (as v1 notes a nonce before its send); finish ends the attempt:        *)
+(* Relayed records it relayed, only now; NotSent (nothing appended) makes *)
+(* it pending again; Unknown (cut, appended or not) settles it unknown,   *)
+(* never sent again, its sender told it may or may not have arrived. A    *)
+(* message still sending when v2 starts again (recover) is unknown too.   *)
+(* An attempt cut, or orphaned by a crash, may still append (a stray).     *)
 (*                                                                         *)
 (* In: the outside to v2. The outside bus delivers a message on one of   *)
 (* v2's inboxes until v2 acknowledges it (nova-bus hook --exec: exit 0    *)
@@ -32,9 +34,9 @@
 (*                                                                         *)
 (* Mode "ok" is the code. The rest are reversed witnesses, each refused: *)
 (*   record_before_relay  the relayed key recorded when the attempt      *)
-(*                        starts: a failed relay loses the message       *)
-(*   fresh_key            a new key per attempt: a resend after a cut    *)
-(*                        is applied twice by the outside                *)
+(*                        starts: a refused relay loses the message      *)
+(*   resend               a message cut before its answer (or by a crash) *)
+(*                        is sent again: the outside applies it twice    *)
 (*   no_dedupe            inbound applied without the dedupe check: a    *)
 (*                        redelivery is applied twice                    *)
 (*   key_without_inbox    the inbound key is the outside id alone: a     *)
@@ -51,7 +53,7 @@ CONSTANTS Out,          \* outbound messages (v2 to the outside), by number
           MaxOutages,
           Mode
 
-Modes == {"ok", "record_before_relay", "fresh_key", "no_dedupe", "key_without_inbox"}
+Modes == {"ok", "record_before_relay", "resend", "no_dedupe", "key_without_inbox"}
 ASSUME Mode \in Modes
 ASSUME MaxCrashes \in Nat /\ MaxOutages \in Nat
 ASSUME \A m1, m2 \in InMsgs : (m1 # m2) => (InboxOf[m1] # InboxOf[m2] \/ IdOf[m1] # IdOf[m2])
@@ -60,7 +62,7 @@ ASSUME \A m1, m2 \in InMsgs : (m1 # m2) => (InboxOf[m1] # InboxOf[m2] \/ IdOf[m1
 DefaultInboxOf == [m \in InMsgs |-> IF m = 1 THEN "a" ELSE "b"]
 DefaultIdOf == [m \in InMsgs |-> 1]
 
-OutboxStates == {"none", "pending", "relayed"}
+OutboxStates == {"none", "pending", "sending", "relayed", "unknown"}
 AttemptStates == {"idle", "started", "appended"}
 
 VARIABLES
@@ -113,9 +115,11 @@ Init ==
 ----------------------------------------------------------------------------
 \* Out: v2 to the outside.
 
-\* The outside applies an append whose key it has not seen. With one key per message it applies a message once;
-\* with a fresh key per attempt (the fresh_key witness) every append is new to it.
-Applied(o) == IF Mode = "fresh_key" \/ outApplied[o] = 0 THEN outApplied[o] + 1 ELSE outApplied[o]
+\* The outside bus applies every append.
+Applied(o) == outApplied[o] + 1
+
+\* What an attempt that ended without an answer leaves: unknown, never sent again (resend: pending, sent again).
+Unclear == IF Mode = "resend" THEN "pending" ELSE "unknown"
 
 \* A send to an outside name: durable in the outbox, then the receipt.
 Accept(o) ==
@@ -129,21 +133,19 @@ AcceptAgain(o) ==
     /\ o \in accepted
     /\ UNCHANGED vars
 
-\* take_due: the pending keys v2 is not already relaying start an attempt each (any non-empty set of them: which are
-\* due is the backoff's choice, not modelled).
+\* take_due: the due pending messages (any non-empty set of them: which are due is the backoff's choice) are marked
+\* sending in the store and each starts an attempt.
 CanStart(o) == outbox[o] = "pending" /\ attempt[o] = "idle"
 StartSet(S) ==
     /\ S # {}
     /\ \A o \in S : CanStart(o)
     /\ attempt' = [o \in Out |-> IF o \in S THEN "started" ELSE attempt[o]]
-    /\ outbox' = IF Mode = "record_before_relay"
-                 THEN [o \in Out |-> IF o \in S THEN "relayed" ELSE outbox[o]]
-                 ELSE outbox
+    /\ outbox' = [o \in Out |-> IF o \in S THEN (IF Mode = "record_before_relay" THEN "relayed" ELSE "sending")
+                                           ELSE outbox[o]]
     /\ UNCHANGED <<accepted, strays, outApplied>> /\ UNCHANGED inVars /\ UNCHANGED envVars
-\* With record_before_relay the outbox already says relayed when the attempt starts.
 Start(o) == StartSet({o})
 
-\* The transport appends the message to the outside bus.
+\* The transport appends the message to the outside bus, which applies it.
 Wire(o) ==
     /\ up
     /\ attempt[o] = "started"
@@ -151,26 +153,31 @@ Wire(o) ==
     /\ outApplied' = [outApplied EXCEPT ![o] = Applied(o)]
     /\ UNCHANGED <<accepted, outbox, strays>> /\ UNCHANGED inVars /\ UNCHANGED envVars
 
+\* finish moves only a message the store says is sending (with record_before_relay it already says relayed).
+Ended(o, to) == [outbox EXCEPT ![o] = IF outbox[o] = "sending" THEN to ELSE outbox[o]]
+
 \* finish(Relayed): the transport said it took the message. Only now is the key recorded as relayed.
 Ack(o) ==
     /\ attempt[o] = "appended"
     /\ attempt' = [attempt EXCEPT ![o] = "idle"]
-    /\ outbox' = [outbox EXCEPT ![o] = "relayed"]
+    /\ outbox' = Ended(o, "relayed")
     /\ UNCHANGED <<accepted, strays, outApplied>> /\ UNCHANGED inVars /\ UNCHANGED envVars
 
-\* finish(NotSent): refused before anything was appended (the outside bus down, nova-bus refused). Stays pending.
+\* finish(NotSent): refused before anything was appended (the outside bus down, nova-bus refused): pending again.
 Fail(o) ==
     /\ attempt[o] = "started"
     /\ attempt' = [attempt EXCEPT ![o] = "idle"]
-    /\ UNCHANGED <<accepted, outbox, strays, outApplied>> /\ UNCHANGED inVars /\ UNCHANGED envVars
+    /\ outbox' = Ended(o, "pending")
+    /\ UNCHANGED <<accepted, strays, outApplied>> /\ UNCHANGED inVars /\ UNCHANGED envVars
 
-\* finish(Unknown): cut before its answer, appended or not. Stays pending; an attempt cut before it appended may
-\* still append (a stray).
+\* finish(Unknown): cut before its answer, appended or not: unknown, never sent again. An attempt cut before it
+\* appended may still append (a stray).
 Cut(o) ==
     /\ attempt[o] \in {"started", "appended"}
     /\ attempt' = [attempt EXCEPT ![o] = "idle"]
+    /\ outbox' = Ended(o, Unclear)
     /\ strays' = IF attempt[o] = "started" THEN strays \cup {o} ELSE strays
-    /\ UNCHANGED <<accepted, outbox, outApplied>> /\ UNCHANGED inVars /\ UNCHANGED envVars
+    /\ UNCHANGED <<accepted, outApplied>> /\ UNCHANGED inVars /\ UNCHANGED envVars
 
 StrayWire(o) ==
     /\ up
@@ -220,14 +227,17 @@ AckIn(m) ==
     /\ UNCHANGED outVars /\ UNCHANGED <<published, inApplied>> /\ UNCHANGED envVars
 
 ----------------------------------------------------------------------------
-\* v2 crashes: its memory goes, its store stays. An attempt it was watching that had not appended may still append.
+\* v2 crashes and starts again: its memory goes, its store stays. An attempt it was watching that had not appended
+\* may still append.
 Crash ==
     /\ crashes < MaxCrashes
     /\ crashes' = crashes + 1
     /\ attempt' = [o \in Out |-> "idle"]
     /\ strays' = strays \cup {o \in Out : attempt[o] = "started"}
     /\ handling' = {}
-    /\ UNCHANGED <<accepted, outbox, outApplied>> /\ UNCHANGED <<published, acked, inApplied>>
+    \* recover: a message the store says is sending had its answer lost with the image that sent it.
+    /\ outbox' = [o \in Out |-> IF outbox[o] = "sending" THEN Unclear ELSE outbox[o]]
+    /\ UNCHANGED <<accepted, outApplied>> /\ UNCHANGED <<published, acked, inApplied>>
     /\ UNCHANGED <<up, outages>>
 
 \* The outside bus goes down (for as long as it likes) and comes back.
@@ -253,7 +263,7 @@ Next ==
 Spec == Init /\ [][Next]_vars
 
 \* Liveness: the bridge keeps trying (Start, Ack, Deliver, AckIn, the bus coming back); a relay that keeps being
-\* refused or cut is answered, in the end, by one that gets through (strong fairness on Wire and Ack).
+\* refused is answered, in the end, by one that gets through (strong fairness on Wire and Ack).
 Fairness ==
     /\ \A o \in Out : WF_vars(Start(o)) /\ SF_vars(Wire(o)) /\ SF_vars(Ack(o)) /\ WF_vars(StrayEnd(o))
     /\ \A m \in InMsgs : SF_vars(Deliver(m)) /\ SF_vars(AckIn(m))
@@ -261,13 +271,13 @@ Fairness ==
 LiveSpec == Spec /\ Fairness
 
 ----------------------------------------------------------------------------
-\* Nothing lost: an accepted outbound message is still pending in the outbox, or the outside applied it; an
-\* acknowledged inbound message was applied by v2.
-OutNothingLost == \A o \in accepted : outbox[o] = "pending" \/ outApplied[o] >= 1
+\* Nothing lost silently: an accepted outbound message is in the outbox until it settles, relayed (and so applied
+\* outside) or unknown (its sender told it may or may not have arrived); an acknowledged inbound message was applied.
+OutNothingLost == \A o \in accepted : outbox[o] # "none" /\ (outbox[o] = "relayed" => outApplied[o] >= 1)
 InNothingLost == \A m \in acked : inApplied[m] >= 1
 NothingLost == OutNothingLost /\ InNothingLost
 
-\* Nothing applied twice, either way.
+\* Nothing applied twice: out, appended at most once (the outside bus applies every append); in, applied once.
 OutAppliedOnce == \A o \in Out : outApplied[o] <= 1
 InAppliedOnce == \A m \in InMsgs : inApplied[m] <= 1
 AppliedOnce == OutAppliedOnce /\ InAppliedOnce
@@ -278,8 +288,8 @@ RecordedAfterRelay == \A o \in Out : outbox[o] = "relayed" => outApplied[o] >= 1
 \* Only an accepted message is ever relayed or applied outside.
 OnlyAccepted == \A o \in Out : (outbox[o] # "none" \/ outApplied[o] > 0) => o \in accepted
 
-\* Every accepted message reaches the outside and is recorded as relayed; every published one is applied by v2
-\* and acknowledged.
-OutArrives == \A o \in Out : (o \in accepted) ~> (outbox[o] = "relayed" /\ outApplied[o] = 1)
+\* Every accepted message settles (relayed, or unknown and told); every published one is applied by v2 and
+\* acknowledged.
+OutSettles == \A o \in Out : (o \in accepted) ~> (outbox[o] \in {"relayed", "unknown"})
 InArrives == \A m \in InMsgs : (m \in published) ~> (m \in acked /\ inApplied[m] = 1)
 =============================================================================

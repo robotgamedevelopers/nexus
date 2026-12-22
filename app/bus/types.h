@@ -240,7 +240,7 @@ struct BridgeReceiveRequest {
     std::string sender_name;   // e.g., "rowan-code"
     std::string subject;
     std::string body;
-    std::string reply_to;
+    std::string reply_to;      // the outside bus's id of the message it answers: shown to the AI, never resolved
 };
 
 struct ScheduleRequest {

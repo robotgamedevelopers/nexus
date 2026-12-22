@@ -56,7 +56,7 @@ app_bus_tlc(app_bus_tlc_bridge BusBridge BusBridge.cfg pass)
 app_bus_tlc(app_bus_tlc_bridge_live BusBridge BusBridgeLive.cfg pass)
 app_bus_tlc(app_bus_tlc_bridge_recordbeforerelay BusBridge witnesses/WBusBridgeRecordBeforeRelay.cfg invariant
             PROPERTY OutNothingLost)
-app_bus_tlc(app_bus_tlc_bridge_freshkey BusBridge witnesses/WBusBridgeFreshKey.cfg invariant PROPERTY OutAppliedOnce)
+app_bus_tlc(app_bus_tlc_bridge_resend BusBridge witnesses/WBusBridgeResend.cfg invariant PROPERTY OutAppliedOnce)
 app_bus_tlc(app_bus_tlc_bridge_nodedupe BusBridge witnesses/WBusBridgeNoDedupe.cfg invariant PROPERTY InAppliedOnce)
 app_bus_tlc(app_bus_tlc_bridge_keywithoutinbox BusBridge witnesses/WBusBridgeKeyWithoutInbox.cfg invariant
             PROPERTY InNothingLost)
@@ -64,7 +64,7 @@ foreach(seed 1 2 3)
     app_bus_tlc(app_bus_tlc_bridge_trace_${seed} BusBridgeTrace BusBridgeTrace.cfg pass
                 WALK app_bus_bridge_walk DATA BusBridgeTraceData SEED ${seed} STEPS 300)
 endforeach()
-foreach(fault recordbeforerelay freshkey nodedupe keywithoutinbox)
+foreach(fault recordbeforerelay resend nodedupe keywithoutinbox)
     app_bus_tlc(app_bus_tlc_bridge_trace_faulty_${fault} BusBridgeTrace BusBridgeTrace.cfg deadlock
                 WALK app_bus_bridge_walk DATA BusBridgeTraceData SEED 1 STEPS 300 FAULTY ${fault})
 endforeach()

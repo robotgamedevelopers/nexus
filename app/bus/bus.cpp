@@ -701,7 +701,9 @@ void BusEngine::refresh_held_locked(BusState& st, std::uint64_t now_ms) const {
     release_held_if_ready_locked(st, now_ms);
 }
 
-SendReceipt BusEngine::send(const SendRequest& req) {
+SendReceipt BusEngine::send(const SendRequest& req) { return send_shown(req, {}); }
+
+SendReceipt BusEngine::send_shown(const SendRequest& req, std::string_view shown_reply_to) {
     SendReceipt rc;
     auto fail = [&](Status st) {
         rc.status = std::move(st);
@@ -883,7 +885,9 @@ SendReceipt BusEngine::send(const SendRequest& req) {
             if (target.via_moved_identity) {
                 extra_note = "Note: forwarded from archived session to " + target.canonical_address;
             }
-            msg.prompt = format_bus_prompt(head, from_ai, req.reply_to, subj, body, extra_note, msg.seq);
+            msg.prompt = format_bus_prompt(head, from_ai,
+                                           req.reply_to.empty() ? shown_reply_to : std::string_view(req.reply_to),
+                                           subj, body, extra_note, msg.seq);
 
             if (target.kind == ResolvedTarget::Kind::ContinuingNoLiveSession) {
                 msg.stage = MessageStage::Held;
@@ -1027,9 +1031,30 @@ SendReceipt BusEngine::receive_bridge(const BridgeReceiveRequest& req) {
     sreq.to = target_addr;
     sreq.subject = req.subject;
     sreq.body = req.body;
-    sreq.reply_to = req.reply_to;
     sreq.upstream_id = req.upstream_id;
-    return send(sreq);
+    // The outside bus's id of the message this one answers is not a v2 message id: resolved as one it was refused
+    // unknown_reply_to, after the outside bus had been told the message was handled. It is shown to the AI instead,
+    // "In reply to: <id>", as v1 shows an outside reply (src/sync/bus_envelope.cpp busPrompt), and only in the shape
+    // of an outside bus id (v1 src/sync/hub.cpp busId: digits, one inner '-'; at most 64 bytes), since it stands
+    // outside the sender's marks.
+    const std::string& re = req.reply_to;
+    const std::size_t dash = re.find('-');
+    const bool bus_id = !re.empty() && re.size() <= 64 && re.find_first_not_of("0123456789-") == std::string::npos &&
+                        dash != std::string::npos && dash == re.rfind('-') && re.front() != '-' && re.back() != '-';
+    return send_shown(sreq, bus_id ? std::string_view(re) : std::string_view{});
+}
+
+Status BusEngine::notice(std::string_view to_ai, std::string_view subject, std::string_view body) {
+    const std::uint64_t now_ms = clock_.now_ms();
+    std::lock_guard<std::mutex> lock(mu_);
+    return mutate_writable([&](BusState& st) {
+        const auto* ai = find_ai(st, to_ai);
+        if (!ai || ai->removed) {
+            return Status::Refused("unknown_ai", "no AI '" + std::string(to_ai) + "' to tell", "name an active AI");
+        }
+        push_nexus_notice(st, ai->name, subject, body, now_ms, false);
+        return Status::Ok();
+    });
 }
 
 std::string BusEngine::delivery_status(std::string_view caller_ai, std::string_view message_id) const {
