@@ -435,8 +435,8 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
         durable_bytes_ = log.size();
     }
 
-    needs_floor_ = !read_only_ && fault_ == Fault::None && !out.batches.empty() &&
-                   last_seq_ > floor_seq;
+    needs_floor_ = !read_only_ && (fault_ == Fault::None || fault_ == Fault::DropCompactionTail) &&
+                   !out.batches.empty() && last_seq_ > floor_seq;
     open_ = true;
     return Status::ok();
 }
