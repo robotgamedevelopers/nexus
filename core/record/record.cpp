@@ -51,19 +51,20 @@ std::uint64_t slot_check(std::uint64_t gen, const std::uint8_t* payload, std::si
 Status refuse(Code c, const std::string& w) { return {c, 0, w}; }
 
 // The record's lock, waited on for a moment when another process holds it (a CLI verb and the daemon each hold it
-// only for one load or save): busy only past that.
+// only for one load or save): busy only past that. The moment is measured on the steady clock, not counted in
+// sleeps: a 1 ms sleep lasts a whole timer tick on Windows (about 12 to 16 ms), so 500 counted sleeps waited 6 to 8 s
+// there for each busy answer.
 constexpr int kLockWaitMs = 500;
 
 Status acquire_record_lock(const std::string& root, Lock& lock) {
-    Status s;
-    for (int waited = 0; waited <= kLockWaitMs; ++waited) {
-        s = Lock::try_acquire(root + "/record.lock", lock);
-        if (s.code != Code::busy) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kLockWaitMs);
+    for (;;) {
+        Status s = Lock::try_acquire(root + "/record.lock", lock);
+        if (s.code != Code::busy || std::chrono::steady_clock::now() >= deadline) {
             return s;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    return s;
 }
 bool bad_str(std::initializer_list<std::string_view> ss, bool req = false) {
     for (auto s : ss) if ((req && s.empty()) || s.find('\0') != std::string_view::npos) return true;
