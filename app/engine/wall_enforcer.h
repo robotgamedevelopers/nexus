@@ -46,6 +46,12 @@ public:
     using SiblingHomesProvider = std::function<std::vector<std::string>(std::string_view seat_name)>;
     void set_sibling_homes_provider(SiblingHomesProvider fn);
 
+    // Decides whether `ai_name` is the single designated v1 login recipient for `account` (F2) and populates
+    // `out_all_ais` with all configured AI names so another AI's harness home is never read as a source (F1).
+    using LoginSeedPolicy =
+        std::function<bool(std::string_view account, std::string_view ai_name, std::vector<std::string>& out_all_ais)>;
+    void set_login_seed_policy(LoginSeedPolicy fn);
+
     // Operator-configured parent directories under which dedicated per-AI external account_home
     // directories may live (default empty: only managed harness/<driver>/<seat> homes are accepted).
     void set_allowed_external_account_roots(std::vector<std::string> roots);
@@ -102,7 +108,9 @@ public:
                                         const std::string& login_home,
                                         drivers::Harness harness,
                                         const std::string& account,
-                                        const std::string& dst_account_home);
+                                        const std::string& target_ai,
+                                        const std::string& dst_account_home,
+                                        const std::vector<std::string>& all_configured_ais = {});
 
 private:
     [[nodiscard]] core::platform::Status check_policy_state_dir_allowlist(const wall::WallPolicySpec& pspec,
@@ -141,6 +149,7 @@ private:
     PlanPostBuildHookForTest post_build_plan_hook_for_test_;
     mutable std::mutex config_mu_;
     SiblingHomesProvider sibling_homes_provider_;
+    LoginSeedPolicy login_seed_policy_;
     std::vector<std::string> allowed_external_account_roots_;
 };
 

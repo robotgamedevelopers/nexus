@@ -1938,6 +1938,11 @@ int main(int argc, char** argv) {
         {
             for (const fs::path& valid_oa : {mroot / ".nexus/server/harness/claude/emma",
                                              mroot / ".nexus/harness/claude/emma"}) {
+                std::error_code ec;
+                fs::create_directories(valid_oa / "Library/Caches", ec);
+                fs::create_directories(valid_oa / "Library/Application Support", ec);
+                fs::create_directories(valid_oa / "Library/Preferences", ec);
+                fs::create_directories(valid_oa / "Library/Logs", ec);
                 WallPolicySpec s = make_base_spec();
                 s.own_harness_home.clear();
                 s.own_account_home = valid_oa.string();
@@ -1953,6 +1958,9 @@ int main(int argc, char** argv) {
                 bool saw_hs_claude = false;
                 bool saw_hs_cfg_claude = false;
                 bool saw_hs_cfg_root = false;
+                bool saw_hs_lib_caches = false;
+                bool saw_hs_lib_appsup = false;
+                bool saw_hs_lib_root = false;
                 for (const std::string& kv : pm.darwin.params) {
                     if (kv.rfind("WRITE", 0) == 0) {
                         const std::size_t eq = kv.find('=');
@@ -1968,6 +1976,9 @@ int main(int argc, char** argv) {
                         if (hval == c_oa + "/.claude") saw_hs_claude = true;
                         if (hval == c_oa + "/.config/claude") saw_hs_cfg_claude = true;
                         if (hval == c_oa + "/.config") saw_hs_cfg_root = true;
+                        if (hval == c_oa + "/Library/Caches") saw_hs_lib_caches = true;
+                        if (hval == c_oa + "/Library/Application Support") saw_hs_lib_appsup = true;
+                        if (hval == c_oa + "/Library") saw_hs_lib_root = true;
                         CHECK(pm.darwin.profile_text.find(
                                   "(allow file-read* file-write* (subpath (param \"" + hname + "\")))") !=
                               std::string::npos);
@@ -1985,7 +1996,7 @@ int main(int argc, char** argv) {
                 CHECK(pm.darwin.profile_text.find(
                           "(allow file-read* file-write* (subpath (param \"" + home_write_param + "\")))") ==
                       std::string::npos);
-                CHECK(saw_hs_tmp && saw_hs_claude && saw_hs_cfg_claude && !saw_hs_cfg_root);
+                CHECK(saw_hs_tmp && saw_hs_claude && saw_hs_cfg_claude && !saw_hs_cfg_root && saw_hs_lib_caches && saw_hs_lib_appsup && !saw_hs_lib_root);
 
                 const std::size_t hs_w =
                     pm.darwin.profile_text.rfind("(allow file-read* file-write* (subpath (param \"HOMESUB");

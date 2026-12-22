@@ -2228,6 +2228,13 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
                 if (is_real_non_symlink_dir(csp)) out.push_back(csp);
             }
         }
+        const std::string lib_root = wd + "/Library";
+        if (is_real_non_symlink_dir(lib_root)) {
+            for (const char* lsub : {"/Caches", "/Application Support", "/Preferences", "/Logs"}) {
+                const std::string lsp = lib_root + lsub;
+                if (is_real_non_symlink_dir(lsp)) out.push_back(lsp);
+            }
+        }
         return out;
     };
 

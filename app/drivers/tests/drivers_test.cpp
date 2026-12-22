@@ -3883,6 +3883,9 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         CHECK(muse_subagent_instructions().find("muse-spark-1.3, medium effort") != std::string::npos);
         // Chat-only mode removes staged agent files:
         CHECK(write_muse_room(mtmp.path.string(), false).is_ok());
+        CHECK(write_grok_room((mtmp.path / "grok_home").string(), true).is_ok());
+        CHECK(std::filesystem::exists(mtmp.path / "grok_home" / "nexus-bus-agent.md"));
+        CHECK(std::filesystem::exists(mtmp.path / "grok_home" / ".grok" / "agents" / "nexus-worker.md"));
         CHECK(!fs::exists(mtmp.path / "room" / ".agents" / "agents" / "general-purpose.md"));
     }
 
@@ -7036,7 +7039,7 @@ void test_driver_env_allow_list_per_harness_and_seat() {
     // What every driver with an account home gets, whatever its harness: PATH, then HOME and XDG under the account
     // home, LANG, BROWSER, the temporary and cache directories, and git's and ssh's no-prompt names (row 1.20).
     const std::set<std::string> common = {
-        "BROWSER", "CARGO_HOME", "GOCACHE", "GOENV", "GOMODCACHE", "GOPATH", "HOME", "LANG", "PATH",
+        "BROWSER", "CARGO_HOME", "GOCACHE", "GOENV", "GOMODCACHE", "GOPATH", "HISTFILE", "HOME", "LANG", "PATH",
         "PIP_CACHE_DIR", "PYTHONPYCACHEPREFIX", "TMPDIR", "TMPPREFIX",
         "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "npm_config_cache",
         "GIT_ASKPASS", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_TERMINAL_PROMPT", "SSH_ASKPASS",
@@ -8569,6 +8572,7 @@ int main(int argc, char** argv) {
                 CHECK(env_acct.at("GOENV") == "/srv/accounts/seat1/.cache/go/env");
                 CHECK(env_acct.at("CARGO_HOME") == "/srv/accounts/seat1/.cache/cargo");
                 CHECK(env_acct.at("PIP_CACHE_DIR") == "/srv/accounts/seat1/.cache/pip");
+                CHECK(env_acct.at("HISTFILE") == "/srv/accounts/seat1/.cache/zsh_history");
                 CHECK(env_acct.at("npm_config_cache") == "/srv/accounts/seat1/.cache/npm");
 
                 const auto env_wall_tmp = build_process_env(h, "", base, false, std::nullopt, "/srv/state/tmp/seat1");

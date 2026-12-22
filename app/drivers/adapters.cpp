@@ -915,7 +915,7 @@ std::optional<std::pair<std::string, std::string>> read_antigravity_transcript_r
     if (::lstat(walk_root.c_str(), &rst) != 0 || S_ISLNK(rst.st_mode) || !S_ISDIR(rst.st_mode)) {
         return std::nullopt;
     }
-    int fd = ::open(walk_root.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    int fd = ::open(walk_root.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) return std::nullopt;
     const auto check_dir = [](int dfd) -> bool {
         struct stat st{};
@@ -926,7 +926,7 @@ std::optional<std::pair<std::string, std::string>> read_antigravity_transcript_r
         return std::nullopt;
     }
     for (const std::string& seg : walk_segs) {
-        const int nxt = ::openat(fd, seg.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        const int nxt = ::openat(fd, seg.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         ::close(fd);
         fd = nxt;
         if (fd < 0 || !check_dir(fd)) {
@@ -934,7 +934,7 @@ std::optional<std::pair<std::string, std::string>> read_antigravity_transcript_r
             return std::nullopt;
         }
     }
-    const int file_fd = ::openat(fd, "transcript.jsonl", O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    const int file_fd = ::openat(fd, "transcript.jsonl", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     ::close(fd);
     if (file_fd < 0) return std::nullopt;
     struct stat fst{};

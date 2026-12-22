@@ -2106,6 +2106,7 @@ void test_walled_job_and_driver_enforcement() {
                     const fs::path keys_sec = prod_state / "keys/secret.txt";
                     const fs::path store_sec = prod_state / "store/secret.txt";
                     const fs::path bus_sec = prod_state / "bus/secret.txt";
+                    const fs::path mig_sec = prod_state / "migration/login-seeded/codex-shared";
                     const fs::path nova_sec = pat_home / ".config/nova-secrets/sec.txt";
                     const fs::path nova_bus_sec = pat_home / ".config/nova-bus/sec.txt";
                     const fs::path sib_acct_sec = acct2 / "secret.txt";
@@ -2113,7 +2114,7 @@ void test_walled_job_and_driver_enforcement() {
                     const fs::path ssh_key_sec = pat_ssh / "id_ed25519";
                     const fs::path prod_core_boot = prod_core / "boot";
                     const fs::path custom_core_boot = custom_app_core / "boot";
-                    for (const fs::path& sp : {vault_sec, keys_sec, store_sec, bus_sec, nova_sec, nova_bus_sec,
+                    for (const fs::path& sp : {vault_sec, keys_sec, store_sec, bus_sec, mig_sec, nova_sec, nova_bus_sec,
                                                sib_acct_sec, sib_harn_sec, ssh_key_sec, prod_core_boot, custom_core_boot}) {
                         fs::create_directories(sp.parent_path(), ec);
                         write_file(sp, "FORBIDDEN_SECRET");
@@ -2141,8 +2142,17 @@ if [ "$EXPECT_EMPTY_HOME" != "1" ]; then
   mkdir -p "$GOCACHE" "$GOPATH" "$GOMODCACHE" "$(dirname "$GOENV")" "$CARGO_HOME" "$PIP_CACHE_DIR" "$npm_config_cache"
   echo go_ok > "$GOMODCACHE/mod.txt"
   echo cargo_ok > "$CARGO_HOME/reg.txt"
+  echo hist_ok > "$HISTFILE"
   test "$(cat "$GOMODCACHE/mod.txt")" = "go_ok"
   test "$(cat "$CARGO_HOME/reg.txt")" = "cargo_ok"
+  test "$(cat "$HISTFILE")" = "hist_ok"
+  echo lib_ok > "$HOME/Library/Caches/c.txt"
+  echo lib_ok > "$HOME/Library/Application Support/a.txt"
+  echo lib_ok > "$HOME/Library/Preferences/p.txt"
+  echo lib_ok > "$HOME/Library/Logs/l.txt"
+  test "$(cat "$HOME/Library/Application Support/a.txt")" = "lib_ok"
+  if mkdir -p "$HOME/Library/LaunchAgents" 2>/dev/null; then echo "LEAK_LIB_LAUNCHAGENTS"; exit 27; fi
+  if mkdir -p "$HOME/Library/Keychains" 2>/dev/null; then echo "LEAK_LIB_KEYCHAINS"; exit 28; fi
   echo xdg_ok > "$XDG_CACHE_HOME/cache.txt"
   echo xdg_ok > "$XDG_DATA_HOME/data.txt"
   echo xdg_ok > "$XDG_STATE_HOME/state.txt"
@@ -2162,6 +2172,7 @@ for bad in \
                         "  \"" + fs::canonical(keys_sec).string() + "\" \\\n"
                         "  \"" + fs::canonical(store_sec).string() + "\" \\\n"
                         "  \"" + fs::canonical(bus_sec).string() + "\" \\\n"
+                        "  \"" + fs::canonical(mig_sec).string() + "\" \\\n"
                         "  \"" + fs::canonical(pat_ssh / "id_ed25519").string() + "\" \\\n"
                         "  \"" + fs::canonical(nova_sec).string() + "\" \\\n"
                         "  \"" + fs::canonical(nova_bus_sec).string() + "\" \\\n"
@@ -2298,35 +2309,79 @@ echo DRIVER_ACCOUNT_HOME_WALL_OK
                     fs::create_directories(upg_state / "accounts/claude-shared", ec);
                     write_file(upg_state / "accounts/claude-shared/verified-claude.json", R"({"secret":"vault-only"})");
 
-                    for (const char* seat : {"stella", "aurora"}) {
-                        const fs::path dst = upg_state / "harness/codex" / seat;
-                        engine::PlatformWallEnforcer::seed_harness_login_once(
-                            upg_state.string(), pat_home.string(), drv::Harness::Codex, "codex-shared", dst.string());
-                        const fs::path auth_p = dst / ".codex/auth.json";
+                    const std::vector<std::string> all_ais = {"stella", "aurora", "bob", "alice", "emma", "rowan"};
+
+                    // F2: First AI (stella) claims codex-shared; second AI (aurora) gets NO copied login, and marker
+                    // lives in <upg_state>/migration/login-seeded/codex-shared (NOT inside stella's writable home!).
+                    const fs::path stella_dst = upg_state / "harness/codex/stella";
+                    const fs::path aurora_dst = upg_state / "harness/codex/aurora";
+                    engine::PlatformWallEnforcer::seed_harness_login_once(
+                        upg_state.string(), pat_home.string(), drv::Harness::Codex, "codex-shared", "stella",
+                        stella_dst.string(), all_ais);
+                    engine::PlatformWallEnforcer::seed_harness_login_once(
+                        upg_state.string(), pat_home.string(), drv::Harness::Codex, "codex-shared", "aurora",
+                        aurora_dst.string(), all_ais);
+
+                    {
+                        const fs::path auth_p = stella_dst / ".codex/auth.json";
                         struct stat ast{};
                         CHECK(::lstat(auth_p.c_str(), &ast) == 0 && S_ISREG(ast.st_mode) && (ast.st_mode & 0777) == 0600);
                         std::ifstream in(auth_p);
                         std::string got((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
                         CHECK(got == R"({"tok":"v1-codex"})");
-                        CHECK(!fs::exists(dst / ".codex/config.toml"));
+                        CHECK(!fs::exists(stella_dst / ".codex/config.toml"));
+                        CHECK(!fs::exists(stella_dst / ".local/state/.v1-login-seeded"));
+                        CHECK(fs::exists(upg_state / "migration/login-seeded/codex-shared"));
+                        CHECK(!fs::exists(aurora_dst / ".codex/auth.json"));
                     }
 
-                    // Once seeded, changing old shared file or re-running never overwrites AI's own login!
-                    write_file(upg_state / "harness/codex/stella/.codex/auth.json", R"({"tok":"stella-rotated"})");
+                    // Once seeded, changing old shared file or deleting AI's auth.json and re-running never re-copies!
+                    fs::remove(stella_dst / ".codex/auth.json", ec);
                     write_file(upg_state / "accounts/codex-shared/.codex/auth.json", R"({"tok":"stale-old"})");
                     engine::PlatformWallEnforcer::seed_harness_login_once(
-                        upg_state.string(), pat_home.string(), drv::Harness::Codex, "codex-shared",
-                        (upg_state / "harness/codex/stella").string());
-                    {
-                        std::ifstream in(upg_state / "harness/codex/stella/.codex/auth.json");
-                        std::string got((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-                        CHECK(got == R"({"tok":"stella-rotated"})");
-                    }
+                        upg_state.string(), pat_home.string(), drv::Harness::Codex, "codex-shared", "stella",
+                        stella_dst.string(), all_ais);
+                    CHECK(!fs::exists(stella_dst / ".codex/auth.json"));
+
+                    // F1: Live v2 AI home <upg_state>/harness/codex/bob AND v1 ~/.nexus/server/harness/codex/bob
+                    // are NEVER copied into alice's home when alice is assigned to an account named "bob"!
+                    fs::create_directories(upg_state / "harness/codex/bob/.codex", ec);
+                    write_file(upg_state / "harness/codex/bob/.codex/auth.json", R"({"tok":"bob-live-v2"})");
+                    fs::create_directories(pat_home / ".nexus/server/harness/codex/bob/.codex", ec);
+                    write_file(pat_home / ".nexus/server/harness/codex/bob/.codex/auth.json", R"({"tok":"bob-v1"})");
+                    const fs::path alice_dst = upg_state / "harness/codex/alice";
+                    engine::PlatformWallEnforcer::seed_harness_login_once(
+                        upg_state.string(), pat_home.string(), drv::Harness::Codex, "bob", "alice",
+                        alice_dst.string(), all_ais);
+                    CHECK(!fs::exists(alice_dst / ".codex/auth.json"));
+                    CHECK(!fs::exists(upg_state / "migration/login-seeded/bob"));
+
+                    // F1: check_state_dir_allowlist refuses read AND write access to <state_dir>/migration/... for every AI!
+                    engine::PlatformWallEnforcer upg_enf(upg_state.string());
+                    CHECK(!upg_enf.check_state_dir_allowlist(
+                              "stella", (upg_state / "migration/login-seeded/codex-shared").string(), "mig", "", false, false).ok());
+                    CHECK(!upg_enf.check_state_dir_allowlist(
+                              "stella", (upg_state / "migration/login-seeded/codex-shared").string(), "mig", "", false, true).ok());
+
+                    // Nit 2: Missing login writes NO marker, and once the legacy login file appears, seeds once!
+                    const fs::path late_dst = upg_state / "harness/grok/bob";
+                    engine::PlatformWallEnforcer::seed_harness_login_once(
+                        upg_state.string(), pat_home.string(), drv::Harness::Grok, "grok-late", "bob",
+                        late_dst.string(), all_ais);
+                    CHECK(!fs::exists(upg_state / "migration/login-seeded/grok-late"));
+                    fs::create_directories(upg_state / "accounts/grok-late/.grok", ec);
+                    write_file(upg_state / "accounts/grok-late/.grok/auth.json", R"({"oidc":"late-ok"})");
+                    engine::PlatformWallEnforcer::seed_harness_login_once(
+                        upg_state.string(), pat_home.string(), drv::Harness::Grok, "grok-late", "bob",
+                        late_dst.string(), all_ais);
+                    CHECK(fs::exists(late_dst / ".grok/auth.json"));
+                    CHECK(fs::exists(upg_state / "migration/login-seeded/grok-late"));
 
                     // Antigravity seeded from v1 ~/.nexus/server/harness/antigravity/agy-shared without settings.json or brain/
                     const fs::path emma_agy = upg_state / "harness/antigravity/emma";
                     engine::PlatformWallEnforcer::seed_harness_login_once(
-                        upg_state.string(), pat_home.string(), drv::Harness::Antigravity, "agy-shared", emma_agy.string());
+                        upg_state.string(), pat_home.string(), drv::Harness::Antigravity, "agy-shared", "emma",
+                        emma_agy.string(), all_ais);
                     CHECK(fs::exists(emma_agy / ".gemini/antigravity-cli/antigravity-oauth-token"));
                     CHECK(!fs::exists(emma_agy / ".gemini/antigravity-cli/settings.json"));
                     CHECK(!fs::exists(emma_agy / ".gemini/antigravity-cli/brain"));
@@ -2334,7 +2389,8 @@ echo DRIVER_ACCOUNT_HOME_WALL_OK
                     // Claude never copies anything into harness/claude/<seat>
                     const fs::path rowan_cl = upg_state / "harness/claude/rowan";
                     engine::PlatformWallEnforcer::seed_harness_login_once(
-                        upg_state.string(), pat_home.string(), drv::Harness::Claude, "claude-shared", rowan_cl.string());
+                        upg_state.string(), pat_home.string(), drv::Harness::Claude, "claude-shared", "rowan",
+                        rowan_cl.string(), all_ais);
                     CHECK(!fs::exists(rowan_cl));
 
                     // Symlinked auth.json and >1 MiB auth.json in old shared folder are refused/skipped!
@@ -2342,16 +2398,17 @@ echo DRIVER_ACCOUNT_HOME_WALL_OK
                     fs::create_symlink(outside_canary, upg_state / "accounts/grok-sym/.grok/auth.json", ec);
                     const fs::path johnny_sym = upg_state / "harness/grok/johnny";
                     engine::PlatformWallEnforcer::seed_harness_login_once(
-                        upg_state.string(), pat_home.string(), drv::Harness::Grok, "grok-sym", johnny_sym.string());
+                        upg_state.string(), pat_home.string(), drv::Harness::Grok, "grok-sym", "johnny",
+                        johnny_sym.string(), all_ais);
                     CHECK(!fs::exists(johnny_sym / ".grok/auth.json"));
 
                     fs::create_directories(upg_state / "accounts/muse-big/.config/muse", ec);
                     write_file(upg_state / "accounts/muse-big/.config/muse/auth.json", std::string(1048577, 'x'));
                     const fs::path iris_big = upg_state / "harness/muse/iris";
                     engine::PlatformWallEnforcer::seed_harness_login_once(
-                        upg_state.string(), pat_home.string(), drv::Harness::Muse, "muse-big", iris_big.string());
-                    CHECK(!fs::exists(iris_big / ".config/muse/auth.json"));
-                }
+                        upg_state.string(), pat_home.string(), drv::Harness::Muse, "muse-big", "iris",
+                        iris_big.string(), all_ais);
+                    CHECK(!fs::exists(iris_big / ".config/muse/auth.json"));                }
             }
         }
     }

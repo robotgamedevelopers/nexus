@@ -1089,6 +1089,9 @@ Status DriverSessionManager::load_instructions_and_room(const std::string& sessi
     } else if (rt.snap.config.harness == Harness::Muse && !rt.snap.config.account_home.empty()) {
         Status ws = write_muse_room(rt.snap.config.account_home, rt.snap.config.include_project_tools);
         if (!ws.is_ok()) return ws;
+    } else if (rt.snap.config.harness == Harness::Grok && !rt.snap.config.account_home.empty()) {
+        Status ws = write_grok_room(rt.snap.config.account_home, rt.snap.config.include_project_tools);
+        if (!ws.is_ok()) return ws;
     }
     return persist_session(rt.snap);
 }

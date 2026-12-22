@@ -763,7 +763,7 @@ void test_driver_env_allow_list_from_engine() {
     CHECK(eng.drivers().walled_system_reach() == nexus::app::wall::linux_system_roots());
 #endif
     const std::set<std::string> common = {
-        "BROWSER", "CARGO_HOME", "GOCACHE", "GOENV", "GOMODCACHE", "GOPATH", "HOME", "LANG", "PATH",
+        "BROWSER", "CARGO_HOME", "GOCACHE", "GOENV", "GOMODCACHE", "GOPATH", "HISTFILE", "HOME", "LANG", "PATH",
         "PIP_CACHE_DIR", "PYTHONPYCACHEPREFIX", "TMPDIR", "TMPPREFIX",
         "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "npm_config_cache",
         // Row 1.20: git's and ssh's no-prompt names, every vendor harness.

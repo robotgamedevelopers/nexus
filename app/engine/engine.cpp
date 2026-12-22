@@ -1021,8 +1021,24 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
             if (completed.project_dir.empty()) completed.project_dir = std::move(config.project_dir);
             config = std::move(completed);
         }
-        PlatformWallEnforcer::seed_harness_login_once(
-            state_dir, {}, config.harness, config.account, config.account_home);
+        auto is_designated_recipient = [&](std::string_view acct, std::string_view candidate_ai) -> bool {
+            if (acct.empty() || candidate_ai.empty()) return false;
+            const std::string acct_low = bus::ascii_lower(acct);
+            std::string winner;
+            for (std::size_t j = 0; j < roster.ais.size() && j < roster.accounts.size(); ++j) {
+                if (roster.accounts[j] != acct) continue;
+                if (winner.empty()) winner = roster.ais[j];
+                if (bus::ascii_lower(roster.ais[j]) == acct_low) {
+                    winner = roster.ais[j];
+                    break;
+                }
+            }
+            return !winner.empty() && winner == candidate_ai;
+        };
+        if (is_designated_recipient(config.account, ai)) {
+            PlatformWallEnforcer::seed_harness_login_once(
+                state_dir, {}, config.harness, config.account, ai, config.account_home, roster.ais);
+        }
         if (const auto created = manager.create_or_update_session(config); !created.is_ok()) {
             return Status{Code::os, 0, "could not provision the primary driver for " + ai + ": " + created.message()};
         }
@@ -1973,6 +1989,23 @@ Status UnifiedServerEngine::open_components(
                 }
             }
             return out;
+        });
+    platform_wall_ptr->set_login_seed_policy(
+        [this](std::string_view acct, std::string_view ai_name, std::vector<std::string>& out_all_ais) -> bool {
+            out_all_ais = roster_ais_;
+            if (acct.empty() || ai_name.empty()) return false;
+            const std::string acct_low = bus::ascii_lower(acct);
+            std::string winner;
+            for (std::size_t j = 0; j < roster_ais_.size() && j < roster_accounts_.size(); ++j) {
+                if (roster_accounts_[j] != acct) continue;
+                if (winner.empty()) winner = roster_ais_[j];
+                if (bus::ascii_lower(roster_ais_[j]) == acct_low) {
+                    winner = roster_ais_[j];
+                    break;
+                }
+            }
+            if (winner.empty()) return true;
+            return winner == ai_name;
         });
     drivers_->set_wall_env_wrapper(
         [platform_wall_ptr](const drivers::SessionConfig& scfg, const drivers::HarnessLaunchOptions& lopts,

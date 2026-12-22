@@ -610,6 +610,7 @@ std::map<std::string, std::string> build_process_env(Harness harness, std::strin
         if (env.find("GOENV") == env.end()) env["GOENV"] = cache_dir + "/go/env";
         if (env.find("CARGO_HOME") == env.end()) env["CARGO_HOME"] = cache_dir + "/cargo";
         if (env.find("PIP_CACHE_DIR") == env.end()) env["PIP_CACHE_DIR"] = cache_dir + "/pip";
+        if (env.find("HISTFILE") == env.end()) env["HISTFILE"] = cache_dir + "/zsh_history";
         if (env.find("npm_config_cache") == env.end() && env.find("NPM_CONFIG_CACHE") == env.end()) {
             env["npm_config_cache"] = cache_dir + "/npm";
         }
@@ -1171,6 +1172,47 @@ std::string muse_subagent_instructions() {
            "A sub-agent does not see these instructions, and Muse tells it its shell is disabled: "
            "begin every subagent_spawn objective with this note, word for word, then the task:\n" +
            std::string(kMuseChildToolsNote);
+}
+
+Status write_grok_room(std::string_view account_home, bool include_project_tools) {
+    if (account_home.empty()) return Status::refused("Grok account_home must not be empty");
+#if !defined(_WIN32)
+    int home_fd = -1;
+    Status st = open_or_mkdir_chain(std::string(account_home), {}, home_fd);
+    if (!st.is_ok()) return st;
+    struct stat hst{};
+    if (::fstat(home_fd, &hst) != 0 || (hst.st_mode & 0022u) != 0) {
+        ::close(home_fd);
+        return Status::refused("Grok account_home has unsafe group/world write bits");
+    }
+    const char* profile_name = include_project_tools ? "nexus-bus-agent.md" : "nexus-agent.md";
+    st = write_private_file_at(home_fd, profile_name, render_grok_agent_md(include_project_tools));
+    ::close(home_fd);
+    if (!st.is_ok()) return st;
+
+    for (const auto& chain : std::vector<std::vector<std::string>>{{"room"}, {".grok", "tmp"}}) {
+        int dfd = -1;
+        st = open_or_mkdir_chain(std::string(account_home), chain, dfd);
+        if (!st.is_ok()) return st;
+        ::close(dfd);
+    }
+    int ag_fd = -1;
+    st = open_or_mkdir_chain(std::string(account_home), {".grok", "agents"}, ag_fd);
+    if (!st.is_ok()) return st;
+    st = write_private_file_at(ag_fd, "nexus-worker.md", render_grok_worker_md());
+    ::close(ag_fd);
+    return st;
+#else
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path home(std::string(account_home));
+    fs::create_directories(home / "room", ec);
+    fs::create_directories(home / ".grok" / "tmp", ec);
+    const char* profile_name = include_project_tools ? "nexus-bus-agent.md" : "nexus-agent.md";
+    Status st = write_win32_file(home, profile_name, render_grok_agent_md(include_project_tools));
+    if (!st.is_ok()) return st;
+    return write_win32_file(home / ".grok" / "agents", "nexus-worker.md", render_grok_worker_md());
+#endif
 }
 
 Status write_muse_room(std::string_view account_home, bool include_project_tools) {

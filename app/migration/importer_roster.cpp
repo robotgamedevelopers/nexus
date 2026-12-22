@@ -1,11 +1,12 @@
 // The roster kind: v1's nexus-config/accounts.json and ais.json into <to>/nexus-config/, plus one-time
 // allow-listed vendor login files from v1's shared harness/<provider>/<account> (or accounts/<account>) into
-// each assigned AI's per-AI <to>/harness/<provider>/<ai>/ home (importer.h).
+// at most one designated AI's per-AI <to>/harness/<provider>/<ai>/ home per account (importer.h).
 #include "importer.h"
 
 #include "v1_json.h"
 #include "v1_parsers.h"
 
+#include <algorithm>
 #include <map>
 #include <set>
 #include <string>
@@ -20,6 +21,14 @@ namespace {
 constexpr const char* kAccountsRel = "nexus-config/accounts.json";
 constexpr const char* kAisRel = "nexus-config/ais.json";
 constexpr std::size_t kMaxVendorLoginBytes = 1024u * 1024u;
+
+std::string ascii_lower_str(std::string_view s) {
+    std::string out(s);
+    for (char& c : out) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    return out;
+}
 
 struct VendorLoginLayout {
     const char* provider;
@@ -42,11 +51,13 @@ const VendorLoginLayout* vendor_login_layout(std::string_view provider) noexcept
 }
 
 struct SeededVendorLogin {
+    std::string account_name;
     std::string ai_name;
     std::string provider;
     std::string dir_rel;
     std::string file_name;
     std::string bytes;
+    std::vector<std::string> unseeded_ais;
 };
 
 class RosterKind final : public ImportKind {
@@ -55,17 +66,24 @@ public:
 
     Status read(V1Source& v1) override {
         seeded_logins_.clear();
+        notes_.clear();
         bool has_accounts = false;
         bool has_ais = false;
         if (const Status st = v1.read_file(kAccountsRel, accounts_, has_accounts); !st.ok()) return st;
         if (const Status st = v1.read_file(kAisRel, ais_, has_ais); !st.ok()) return st;
-        present_ = has_accounts && has_ais;
-        if (!has_accounts && !has_ais) return Status::Ok();
-        if (!present_) {
-            return Status::Refused("import: roster: v1 has " + std::string(has_accounts ? kAccountsRel : kAisRel) +
-                                   " without " + std::string(has_accounts ? kAisRel : kAccountsRel));
+        if (!has_accounts && !has_ais) {
+            present_ = false;
+            ais_count_ = 0;
+            return Status::Ok();
         }
-        // The parser and the check the v2 engine reads these files with (engine.cpp fill_roster_from_config).
+        if (has_accounts != has_ais) {
+            return Status::Refused(
+                std::string("import: roster has ") + (has_accounts ? kAccountsRel : kAisRel) + " without " +
+                    (has_accounts ? kAisRel : kAccountsRel),
+                "both roster files must be there together, or neither");
+        }
+        present_ = true;
+
         V1Registry reg;
         if (const Status st = parse_v1_accounts_json(accounts_, reg); !st.ok()) {
             return Status::Refused("import: roster: " + st.message, st.fix);
@@ -78,61 +96,95 @@ public:
         }
         ais_count_ = reg.ais.size();
 
-        std::map<std::string, std::string> acct_provider;
-        for (const V1Account& acc : reg.accounts) {
-            acct_provider[acc.name] = acc.provider;
+        std::set<std::string> all_ai_lower;
+        for (const V1Ai& ai : reg.ais) {
+            all_ai_lower.insert(ascii_lower_str(ai.name));
         }
 
-        // Read each referenced non-Claude account's allow-listed vendor login file at most once from v1.
-        std::map<std::string, std::string> acct_login_bytes;
-        std::set<std::string> probed_accts;
-        auto probe_account_login = [&](const std::string& acct_name) -> Status {
-            if (!probed_accts.insert(acct_name).second) return Status::Ok();
-            const auto pit = acct_provider.find(acct_name);
-            if (pit == acct_provider.end()) return Status::Ok();
-            const VendorLoginLayout* lay = vendor_login_layout(pit->second);
-            if (lay == nullptr) return Status::Ok();
+        struct AccountCandidate {
+            std::string account_name;
+            std::string provider;
+            std::string designated_ai;
+            std::vector<std::string> unseeded_ais;
+            std::string bytes;
+        };
+        std::map<std::string, AccountCandidate> acct_candidates;
+
+        for (const V1Account& acc : reg.accounts) {
+            const VendorLoginLayout* lay = vendor_login_layout(acc.provider);
+            if (lay == nullptr) continue;
+
+            std::vector<std::string> assigned;
+            for (const V1Ai& ai : reg.ais) {
+                const bool has_acc =
+                    (ai.preferred == acc.name) ||
+                    (std::find(ai.accounts.begin(), ai.accounts.end(), acc.name) != ai.accounts.end());
+                if (has_acc) assigned.push_back(ai.name);
+            }
+            if (assigned.empty()) continue;
+
+            // F2: copy a shared v1 login to at most ONE AI per account:
+            // the AI whose name equals the account (case-insensitively) if one exists, else first in roster order.
+            const std::string acc_low = ascii_lower_str(acc.name);
+            std::string designated = assigned.front();
+            for (const std::string& cand_ai : assigned) {
+                if (ascii_lower_str(cand_ai) == acc_low) {
+                    designated = cand_ai;
+                    break;
+                }
+            }
+            std::vector<std::string> unseeded;
+            for (const std::string& cand_ai : assigned) {
+                if (cand_ai != designated) unseeded.push_back(cand_ai);
+            }
+
+            // F1: never read harness/<provider>/<account> if <account> matches another configured AI's name.
+            const bool collides_other_ai =
+                (all_ai_lower.count(acc_low) > 0) && (ascii_lower_str(designated) != acc_low);
             const std::string rel_tail = std::string(lay->dir_rel) + "/" + lay->file_name;
-            for (const std::string& cand_rel :
-                 {"harness/" + pit->second + "/" + acct_name + "/" + rel_tail,
-                  "accounts/" + acct_name + "/" + rel_tail}) {
+            std::vector<std::string> probe_rels;
+            if (!collides_other_ai) {
+                probe_rels.push_back("harness/" + acc.provider + "/" + acc.name + "/" + rel_tail);
+            }
+            probe_rels.push_back("accounts/" + acc.name + "/" + rel_tail);
+
+            for (const std::string& cand_rel : probe_rels) {
                 std::string bytes;
                 bool exists = false;
-                if (const Status st = v1.read_file(cand_rel, bytes, exists); !st.ok()) return st;
-                if (!exists) continue;
-                if (bytes.empty() || bytes.size() > kMaxVendorLoginBytes) {
-                    return Status::Refused("import: roster: vendor login file " + cand_rel +
-                                           " is empty or exceeds 1 MiB");
+                // Nit 3: stat-bounded 1 MiB check before reading into memory.
+                if (const Status st = v1.read_file_bounded(cand_rel, kMaxVendorLoginBytes, bytes, exists); !st.ok()) {
+                    return st;
                 }
-                acct_login_bytes.emplace(acct_name, std::move(bytes));
+                if (!exists) continue;
+                if (bytes.empty()) {
+                    return Status::Refused("import: roster: vendor login file " + cand_rel + " is empty");
+                }
+                acct_candidates.emplace(
+                    acc.name,
+                    AccountCandidate{acc.name, acc.provider, designated, std::move(unseeded), std::move(bytes)});
                 break;
             }
-            return Status::Ok();
-        };
+        }
 
         for (const V1Ai& ai : reg.ais) {
-            if (!ai.preferred.empty()) {
-                if (const Status st = probe_account_login(ai.preferred); !st.ok()) return st;
-            }
-            for (const std::string& link : ai.accounts) {
-                if (const Status st = probe_account_login(link); !st.ok()) return st;
-            }
             for (const auto& lay : kVendorLoginLayouts) {
-                std::string chosen_acct;
-                if (!ai.preferred.empty() && acct_provider[ai.preferred] == lay.provider &&
-                    acct_login_bytes.count(ai.preferred) > 0) {
-                    chosen_acct = ai.preferred;
-                } else {
+                auto matches_for_ai = [&](const std::string& acct_name) -> const AccountCandidate* {
+                    if (acct_name.empty()) return nullptr;
+                    const auto it = acct_candidates.find(acct_name);
+                    if (it == acct_candidates.end()) return nullptr;
+                    if (it->second.provider != lay.provider || it->second.designated_ai != ai.name) return nullptr;
+                    return &it->second;
+                };
+                const AccountCandidate* chosen = matches_for_ai(ai.preferred);
+                if (chosen == nullptr) {
                     for (const std::string& link : ai.accounts) {
-                        if (acct_provider[link] == lay.provider && acct_login_bytes.count(link) > 0) {
-                            chosen_acct = link;
-                            break;
-                        }
+                        chosen = matches_for_ai(link);
+                        if (chosen != nullptr) break;
                     }
                 }
-                if (!chosen_acct.empty()) {
-                    seeded_logins_.push_back({ai.name, lay.provider, lay.dir_rel, lay.file_name,
-                                              acct_login_bytes.at(chosen_acct)});
+                if (chosen != nullptr) {
+                    seeded_logins_.push_back({chosen->account_name, ai.name, lay.provider, lay.dir_rel, lay.file_name,
+                                              chosen->bytes, chosen->unseeded_ais});
                 }
             }
         }
@@ -140,12 +192,13 @@ public:
     }
 
     Status write(V1Source&, ImportSink& v2) override {
-        // Checksum: SHA-256 over "<rel>\n<length>\n<bytes>" for each file written, in this order.
+        tally_ = KindTally{};
+        notes_.clear();
         std::string summed;
         if (present_) {
             if (const Status st = v2.make_dirs("nexus-config"); !st.ok()) return st;
-            for (const auto& [rel, bytes] : {std::pair<const char*, const std::string*>{kAccountsRel, &accounts_},
-                                             std::pair<const char*, const std::string*>{kAisRel, &ais_}}) {
+            for (const auto& [rel, bytes] :
+                 {std::pair{kAccountsRel, &accounts_}, std::pair{kAisRel, &ais_}}) {
                 if (const Status st = v2.write_file(rel, *bytes); !st.ok()) return st;
                 summed += std::string(rel) + "\n" + std::to_string(bytes->size()) + "\n" + *bytes;
             }
@@ -153,15 +206,28 @@ public:
                 const std::string home_rel = "harness/" + sl.provider + "/" + sl.ai_name;
                 const std::string login_dir_rel = home_rel + "/" + sl.dir_rel;
                 const std::string login_file_rel = login_dir_rel + "/" + sl.file_name;
-                const std::string state_dir_rel = home_rel + "/.local/state";
-                const std::string marker_rel = state_dir_rel + "/.v1-login-seeded";
-                static constexpr std::string_view kMarkerBytes = "1\n";
+                const std::string marker_dir_rel = "migration/login-seeded";
+                const std::string marker_rel = marker_dir_rel + "/" + sl.account_name;
+                const std::string marker_bytes = sl.ai_name + "\n";
+
                 if (const Status st = v2.make_dirs(login_dir_rel); !st.ok()) return st;
                 if (const Status st = v2.write_file(login_file_rel, sl.bytes); !st.ok()) return st;
                 summed += login_file_rel + "\n" + std::to_string(sl.bytes.size()) + "\n" + sl.bytes;
-                if (const Status st = v2.make_dirs(state_dir_rel); !st.ok()) return st;
-                if (const Status st = v2.write_file(marker_rel, kMarkerBytes); !st.ok()) return st;
-                summed += marker_rel + "\n" + std::to_string(kMarkerBytes.size()) + "\n" + std::string(kMarkerBytes);
+
+                // F1 & Nit 2: server-held marker outside every AI's wall, written only when a login was seeded.
+                if (const Status st = v2.make_dirs(marker_dir_rel); !st.ok()) return st;
+                if (const Status st = v2.write_file(marker_rel, marker_bytes); !st.ok()) return st;
+                summed += marker_rel + "\n" + std::to_string(marker_bytes.size()) + "\n" + marker_bytes;
+
+                if (!sl.unseeded_ais.empty()) {
+                    std::string joined;
+                    for (std::size_t i = 0; i < sl.unseeded_ais.size(); ++i) {
+                        if (i > 0) joined += ",";
+                        joined += sl.unseeded_ais[i];
+                    }
+                    notes_.push_back("shared_login\t" + sl.account_name + "\t" + sl.provider + "\tseeded=" +
+                                     sl.ai_name + "\tsign_in_required=" + joined);
+                }
             }
         }
         tally_.count = present_ ? ais_count_ : 0;
@@ -170,6 +236,7 @@ public:
     }
 
     KindTally tally() const override { return tally_; }
+    std::vector<std::string> notes() const override { return notes_; }
 
 private:
     bool present_ = false;
@@ -177,6 +244,7 @@ private:
     std::string ais_;
     std::uint64_t ais_count_ = 0;
     std::vector<SeededVendorLogin> seeded_logins_;
+    std::vector<std::string> notes_;
     KindTally tally_;
 };
 
