@@ -87,3 +87,71 @@ set_tests_properties(app_migration_switch_enum_planted PROPERTIES LABELS check T
 
 # One lock for every test that builds inside the build directory: core/tests/CMakeLists.txt says why.
 set_tests_properties(app_migration_nodiscard_planted app_migration_switch_enum_planted PROPERTIES RESOURCE_LOCK nexus_build_dir)
+
+# ---- The side-by-side importer (row 5.1) ----
+# Links the importer alone (not the cutover): if it needed handover.cpp, this would not link.
+add_executable(app_migration_importer_test importer_test.cpp)
+target_link_libraries(app_migration_importer_test PRIVATE nexus_app_importer)
+target_compile_options(app_migration_importer_test PRIVATE ${app_migration_warnings})
+file(MAKE_DIRECTORY ${run_dir}/app_migration_importer_test)
+add_test(NAME app_migration_importer_test COMMAND app_migration_importer_test
+         WORKING_DIRECTORY ${run_dir}/app_migration_importer_test)
+set_tests_properties(app_migration_importer_test PROPERTIES LABELS unit TIMEOUT 60)
+
+add_executable(app_migration_importer_walk importer_walk.cpp)
+target_link_libraries(app_migration_importer_walk PRIVATE nexus_app_importer)
+target_compile_options(app_migration_importer_walk PRIVATE ${app_migration_warnings})
+# The walk on its own, outside TLC: it must run and write its records (the model checks need java).
+file(MAKE_DIRECTORY ${run_dir}/app_migration_importer_walk)
+add_test(NAME app_migration_importer_walk
+         COMMAND app_migration_importer_walk 7 200 ${run_dir}/app_migration_importer_walk/V1ImportTraceData.tla
+         WORKING_DIRECTORY ${run_dir}/app_migration_importer_walk)
+set_tests_properties(app_migration_importer_walk PROPERTIES LABELS unit TIMEOUT 60)
+
+set(importer_sources
+    ${CMAKE_CURRENT_SOURCE_DIR}/../importer.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/../importer.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_kinds.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_roster.cpp
+    # and the v1 readers it links (nexus_app_migration_v1)
+    ${CMAKE_CURRENT_SOURCE_DIR}/../v1_types.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/../v1_json.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/../v1_json.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../v1_parsers.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/../v1_parsers.cpp)
+string(REPLACE ";" "|" importer_sources_arg "${importer_sources}")
+add_test(NAME app_migration_importer_no_units
+         COMMAND ${CMAKE_COMMAND} "-DSOURCES=${importer_sources_arg}" -P ${CMAKE_CURRENT_SOURCE_DIR}/importer_no_units.cmake)
+set_tests_properties(app_migration_importer_no_units PROPERTIES LABELS check TIMEOUT 30)
+string(REPLACE ";" "|" importer_planted_cmd
+       "${CMAKE_COMMAND};-DSOURCES=${CMAKE_CURRENT_SOURCE_DIR}/importer_no_units_planted.txt;-P;${CMAKE_CURRENT_SOURCE_DIR}/importer_no_units.cmake")
+# expect_refusal.cmake turns "|" back into the argument list, so the planted run names one source.
+add_test(NAME app_migration_importer_no_units_planted
+         COMMAND ${CMAKE_COMMAND} "-DCOMMAND=${importer_planted_cmd}" "-DEXPECT=matches launchctl" -P ${mig_expect_script})
+set_tests_properties(app_migration_importer_no_units_planted PROPERTIES LABELS check TIMEOUT 30)
+# Roadmap row 5.5: the test fault seam is in the test library and never in the shipped one.
+add_test(NAME app_migration_no_test_seam_shipped
+         COMMAND ${CMAKE_COMMAND} -DSHIPPED=$<TARGET_FILE:nexus_app_migration>
+                 -DSEAMED=$<TARGET_FILE:nexus_app_migration_cutover_on>
+                 -P ${CMAKE_CURRENT_SOURCE_DIR}/no_test_seam_shipped.cmake)
+set_tests_properties(app_migration_no_test_seam_shipped PROPERTIES LABELS check TIMEOUT 30)
+
+# Planted: a fault switch named in a target built like the shipped library refuses to compile.
+add_library(app_migration_test_seam_planted_obj OBJECT EXCLUDE_FROM_ALL planted_test_seam.cpp)
+target_link_libraries(app_migration_test_seam_planted_obj PRIVATE nexus_app_migration)
+target_compile_options(app_migration_test_seam_planted_obj PRIVATE ${app_migration_warnings})
+# Planted: the shipped library's own source, given the seam, refuses to compile.
+add_library(app_migration_shipped_seam_planted_obj OBJECT EXCLUDE_FROM_ALL ../handover.cpp)
+target_include_directories(app_migration_shipped_seam_planted_obj PRIVATE ${PROJECT_SOURCE_DIR}/..)
+target_link_libraries(app_migration_shipped_seam_planted_obj PRIVATE nexus_app_migration_cutover_on)
+target_compile_definitions(app_migration_shipped_seam_planted_obj PRIVATE NEXUS_MIGRATION_SHIPPED=1)
+target_compile_options(app_migration_shipped_seam_planted_obj PRIVATE ${app_migration_warnings})
+string(REPLACE ";" "|" mig_seam_cmd "${CMAKE_COMMAND};--build;${CMAKE_BINARY_DIR};--target;app_migration_test_seam_planted_obj;${mig_planted_config_arg}")
+string(REPLACE ";" "|" mig_shipped_seam_cmd "${CMAKE_COMMAND};--build;${CMAKE_BINARY_DIR};--target;app_migration_shipped_seam_planted_obj;${mig_planted_config_arg}")
+add_test(NAME app_migration_test_seam_planted
+         COMMAND ${CMAKE_COMMAND} "-DCOMMAND=${mig_seam_cmd}" "-DEXPECT=is for test targets only" -P ${mig_expect_script})
+add_test(NAME app_migration_shipped_seam_planted
+         COMMAND ${CMAKE_COMMAND} "-DCOMMAND=${mig_shipped_seam_cmd}"
+                 "-DEXPECT=the shipped migration library is built with the test fault seam" -P ${mig_expect_script})
+set_tests_properties(app_migration_test_seam_planted app_migration_shipped_seam_planted PROPERTIES
+                     LABELS check TIMEOUT 120 RESOURCE_LOCK nexus_build_dir)

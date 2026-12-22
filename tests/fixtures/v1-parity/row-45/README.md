@@ -10,7 +10,8 @@ its backoffs (5 s, 30 s, 120 s); after it, a driver that fails or a turn that en
 step and through the backoff, the automatic recovery runs underneath, and what the recovery starts shows busy. A
 recovery still owed once the break is mended (a sign-in, a hello, an admin start) shows busy.
 
-All line numbers are at main `01058c7a` (v1.0.73), read with `git show 01058c7a:<path>`:
+The answers are release v1.0.80 (`6f6b54693`)'s. All line numbers are at main `01058c7a` (v1.0.73), read with
+`git show 01058c7a:<path>`, where the cited code gives the same answers:
 
 - `src/server/supervisor.cpp:693-728` `Supervisor::activity()`: held is Down (694-695); child agents Working (697);
   the broken-session rule (700-703); Busy for a turn open or harness work (710), a deliverable prompt (711), a driver

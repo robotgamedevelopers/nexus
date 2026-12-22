@@ -1,5 +1,5 @@
 # PORTS row 14 (v1.0.21, PR #1005): the server writes nothing of its own into a conversation; a fresh harness for a
-# moved or switched session is logged, not shown. v1 source: main 01058c7a. Synthetic data only (invented AI, dirs,
+# moved or switched session is logged, not shown. v1 source: v1.0.80 (lines at 01058c7a). Synthetic data only (invented AI, dirs,
 # accounts, session ids). Format: one block per case, "key value" lines, "end" closes a block; '#' lines are comments.
 # A key may repeat (expect_log_contains: every one must be in the same log line).
 #

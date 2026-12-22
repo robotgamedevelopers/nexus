@@ -1,6 +1,6 @@
 # v1 parity fixture, PORTS row 69: the macOS sandbox profile's Mach-lookup floor
 
-Row 69 (docs PORTS, v1.0.72, PR #1823, main commit 554923c1d, in main 01058c7a): the walled macOS profile drops
+Row 69 (docs PORTS, v1.0.72, PR #1823, main commit 554923c1d, in main 01058c7a and v1.0.80): the walled macOS profile drops
 the `com.apple.SecurityServer` Mach lookup (securityd, the user Keychain IPC) and keeps `com.apple.trustd.agent`
 for TLS trust evaluation. The row's v2 home is `app/wall/policy.cpp` `build_plan`, which writes
 `WallPlan::darwin.profile_text` (the floor block is near line 1768 at 2542e007f).
@@ -11,7 +11,7 @@ linked `resolv.conf` granting only the resolved file and nothing under net-deny;
 
 All data is synthetic: the test makes its own temporary AI home; no real paths, names or secrets.
 
-| File | What | v1 source (git show 01058c7a:...) |
+| File | What | v1 source (git show 01058c7a:...; the same at v1.0.80) |
 |---|---|---|
 | `floor-mach-lookup.sbpl` | the floor `(allow mach-lookup ...)` block, verbatim; must appear exactly once | `tools/sandbox/darwin.sb.tmpl:48-51` |
 | `forbidden.txt` | text no generated profile holds (case-insensitive): `com.apple.SecurityServer`; an unqualified `(allow mach-lookup)` | `darwin.sb.tmpl:45-47`; `tools/sandbox/profile_test.go:225` |

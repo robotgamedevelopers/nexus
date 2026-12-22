@@ -6,14 +6,14 @@ policy is validated while hidden. v2 home: A10 `app/sync/server_sync.cpp`, `app/
 live reload of `scripts/views`. Done check: a remote window with an old stamp receives the bundle while hidden, and a bad
 bundle is refused with the last good kept.
 
-Source: `main` at 01058c7a (v1.0.73). PR commits: #1701 62b4a1900, #1703 5d1bb768c, #1707 5ce6f4e99. All data here is
+Source: release v1.0.80 (`6f6b54693`), the same as `main` at 01058c7a (v1.0.73), where the lines are cited. PR commits: #1701 62b4a1900, #1703 5d1bb768c, #1707 5ce6f4e99. All data here is
 synthetic: invented stamps (`1111`, `L`, `S`...) and tiny made-up bundles. Nothing secret; only UI policy rides this
 path in v1 (docs/ui-configuration.md:129-130, "no grant, identity, account, credential or client config").
 
 In v2 the bundle is `scripts/views` Starlark rather than v1's JSON policy bundle, so the bundles here are opaque bytes for
 A10 (stamp, carry, decide) and one Starlark module (`scripts/views/fixture_row30.star`) for A13's validator.
 
-## Files and where each case comes from (paths at 01058c7a)
+## Files and where each case comes from (paths at 01058c7a, the same at v1.0.80)
 
 | File | Cases | v1 source |
 |---|---|---|

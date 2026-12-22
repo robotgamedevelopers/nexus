@@ -1,0 +1,12 @@
+// Every kind the importer carries, in the order a run writes them. A new kind is one line here and a file of its own.
+#include "importer.h"
+
+namespace nexus::app::migration {
+
+std::vector<std::unique_ptr<ImportKind>> default_import_kinds() {
+    std::vector<std::unique_ptr<ImportKind>> kinds;
+    kinds.push_back(make_roster_kind());
+    return kinds;
+}
+
+}  // namespace nexus::app::migration
