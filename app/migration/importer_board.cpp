@@ -10,7 +10,8 @@
 // "nb-<epoch>-<n>", and takes v1's epoch and next id, which wakes and notes share, so no id is used twice); a taken
 // note is kept with its taker, as v1 keeps it. A file: its name, its size, its SHA-256 and its bytes, in the layout
 // BusBoardHost reads (id, name, size, SHA-256 hex, bytes; schema 1.0.1); the note names it by "<id>/<name>". A file
-// a note names that is missing, or whose size is not the note's, refuses the import before --to is made.
+// a note names that is missing, whose size is not the note's, or over v1's bounds (10 MB a file, 50 MB a note)
+// refuses the import before --to is made.
 //
 // Files are never all held at once: read() reads each to check it (its SHA-256 kept), and write() reads it again and
 // writes it; a file whose SHA-256 changed in between fails the run (v1 wrote it while it was read: row 5.2).
@@ -43,11 +44,19 @@ public:
     std::string_view name() const noexcept override { return kKind; }
 
     Status read(V1Source& v1) override {
+        sha_.clear();  // a run may read v1 again (a v1 still running): each read starts over
         if (const Status st = read_v1_notes(v1, kKind, notes_); !st.ok()) return st;
         if (!notes_.present) return Status::Ok();
-        v1_id_ = v1_server_id(notes_.epoch);
         for (const V1BoardNote& n : notes_.board) {
+            std::uint64_t note_bytes = 0;
             for (const V1NoteFile& f : n.files) {
+                // v1.0.80's own bounds (src/sync/notes.h kMaxFileBytes, kMaxNoteBytes): a file over them was never
+                // posted by v1, and is never read whole here.
+                note_bytes += f.size;
+                if (f.size > bus::kMaxFileBytes || note_bytes > bus::kMaxNoteBytes) {
+                    return Status::Refused("import: board: note " + n.id + "'s file " + f.name +
+                                           " is over v1's bound for a note's files");
+                }
                 std::string bytes;
                 bool exists = false;
                 if (const Status st = v1.read_file(file_rel(n.id, f.name), bytes, exists); !st.ok()) return st;
@@ -67,12 +76,13 @@ public:
         // epoch and next id (commit_v2_bus). Count: the notes, taken ones too.
         std::string summed;
         tally_ = KindTally{};
+        notices_.clear();
         if (!notes_.present) {
             tally_.sha256 = sha256_hex_str(summed);
             return Status::Ok();
         }
         V2Bus b;
-        if (const Status st = open_v2_bus(v2, kKind, v1_id_, b); !st.ok()) return st;
+        if (const Status st = open_v2_bus(v2, kKind, notes_.epoch, b, notices_); !st.ok()) return st;
         if (!notes_.epoch.empty()) b.meta.epoch = notes_.epoch;
         b.meta.next_note_id = std::max(b.meta.next_note_id, notes_.next_id);
         // One transaction per note, so that no more than one note's files are held at once.
@@ -118,10 +128,11 @@ public:
     }
 
     KindTally tally() const override { return tally_; }
+    std::vector<std::string> notices() const override { return notices_; }
 
 private:
     V1NotesState notes_;
-    std::string v1_id_;
+    std::vector<std::string> notices_;
     std::map<std::string, std::string> sha_;
     KindTally tally_;
 };

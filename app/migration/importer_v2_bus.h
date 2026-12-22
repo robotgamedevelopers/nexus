@@ -21,6 +21,8 @@ struct V2Bus {
     bus::BusState meta;
     bool had_meta = false;
     std::uint64_t meta_version = 0;
+    // v1's server id, as the registry carries it (the predecessor), so that every kind of one import names v1 alike.
+    std::string v1_id;
 };
 
 // One record a kind puts: its store kind, its key and its bytes, and the schema it is put with.
@@ -31,9 +33,12 @@ struct V2Put {
     store::SchemaVersion schema{};
 };
 
-// Opens (makes) the v2 store and reads the registry. No registry yet (a v1 with notes and no session store): a new
-// one, with v1's server id as the predecessor below session 1.
-[[nodiscard]] Status open_v2_bus(ImportSink& v2, std::string_view kind, const std::string& v1_id, V2Bus& out);
+// Opens (makes) the v2 store and reads the registry, and names v1: the registry's predecessor when it has one (the
+// sessions kind, or a kind before this one, wrote it); else made from v1's notes `epoch`; else, for a v1 with no
+// epoch, minted (importer_v1_state.h), and a notice saying so is added to `notices`. No registry yet (a v1 with notes
+// and no session store): a new one, with v1's server id as the predecessor below session 1.
+[[nodiscard]] Status open_v2_bus(ImportSink& v2, std::string_view kind, std::string_view epoch, V2Bus& out,
+                                 std::vector<std::string>& notices);
 
 // Puts every record and the registry as it now is, in one transaction, and adds each to `summed` as
 // "<kind>\n<key>\n<length>\n<bytes>" in that order (the registry last): the kind's checksum is over it.

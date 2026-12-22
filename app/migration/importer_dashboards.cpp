@@ -8,8 +8,11 @@
 // https:// address with a host, at most 2048 bytes, no space, control character or non-ASCII byte; no name or profile
 // id (the id, else the name) given twice; at most 16 (src/server/home.cpp readServerConfig).
 //
-// What is written: each line those rules take, in v1's order, as `dashboard [id=<id>] <url> <name>` in <to>/config,
-// the form v2 reads it in. Each line they refuse is not carried and is a notice ("config line <n>: <why>"), as v1
+// What is written: each line those rules take, in v1's order, as `dashboard [id=<id>] <url> <name>` in <to>/config.
+// That is where v2 reads a server's dashboards (the URL list), in v1's layout and form: the engine reads
+// <state_dir>/config at open (app/engine/server_dashboards.h, row t-sp-window-data part 7, #2319). v2's policy config
+// (policy/rules/config.json "dashboards") holds something else, each dashboard's profile (its style and script, keyed
+// by the profile id: the id=, else the name), which comes with v2's own policy, not from v1's config. Each line they refuse is not carried and is a notice ("config line <n>: <why>"), as v1
 // itself would have said it. The config's other settings are not carried by this kind.
 #include "importer.h"
 
@@ -105,6 +108,8 @@ public:
     std::string_view name() const noexcept override { return kKind; }
 
     Status read(V1Source& v1) override {
+        kept_.clear();  // a run may read v1 again (a v1 still running): each read starts over
+        notices_.clear();
         std::string text;
         bool exists = false;
         if (const Status st = v1.read_file("config", text, exists); !st.ok()) return st;

@@ -184,6 +184,11 @@ enum class MessageStage : std::uint8_t {
     Refused = 7
 };
 
+// The hold of a message imported from a v1 server that may still be running (app/migration, row 5.3): v1 held it and
+// gives it itself. Nothing in the bus releases it, moves it to another hold, or holds newer mail behind it; only the
+// importer's gate, once v1 is confirmed stopped, releases it.
+inline constexpr char kV1HoldReason[] = "v1 holds it until it stops";
+
 struct BusMessage {
     std::uint64_t seq = 0;
     std::string id;

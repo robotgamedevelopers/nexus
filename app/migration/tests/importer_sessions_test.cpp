@@ -3,7 +3,9 @@
 //   entry_time_codec         v1.0.80's entry time (at_ms) is read for every kind that has a tail, written after the
 //                            fields before it, and an entry without one encodes as before (v1_parsers.cpp)
 //   sessions_end_to_end      a made-up v1 (snapshot and log) imports: one driver session record per v1 session, each
-//                            transcript whole with its kinds, turns and times, the queue; the bus registry holds the
+//                            transcript whole with its kinds, turns and times; what v1 still owes (the person's queue,
+//                            the open turn, prompts waiting for the driver) held back for the gate, never in the v2
+//                            driver's queue; the bus registry holds the
 //                            sessions with v1's ids, the archived one archived, each AI's continuing session, v1's next
 //                            id, and v1's server id (made from its notes epoch) as the predecessor; the receipt holds
 //                            the count and a checksum two imports agree on
@@ -24,6 +26,7 @@
 #include "../../bus/types.h"
 #include "../../drivers/sessions.h"
 #include "../../store/fs.h"
+#include "../../store/schema.h"
 #include "../../store/store.h"
 
 #include <cstdio>
@@ -176,8 +179,42 @@ void sessions_end_to_end() {
         check(!a.transcript[0].peer && a.transcript[0].text == "Plan the garden.", "the person's prompt is carried");
     }
     check(a.next_turn == 3, "the next turn follows the last one");
-    check(a.queue.size() == 1 && a.queue[0].text == "And the gate?" && !a.queue[0].is_peer && !a.queue[0].is_wake,
-          "the person's queued prompt is carried");
+    check(a.queue.empty(), "the person's queued prompt is not in the v2 driver's queue (v1 runs it while it runs)");
+    // What v1 still owes, held back for the gate (importer.h kV1PendingKind): alder's queued prompt; birch's open turn
+    // and the prompt waiting for its driver.
+    const auto owed = [&](const std::string& sid, std::uint64_t& open_turn, std::string& cont,
+                          std::vector<std::string>& waiting, std::vector<std::string>& queued) {
+        store::Record r;
+        if (!s2->get_into(kV1PendingKind, sid, r)) return false;
+        store::SchemaVersion v;
+        store::AdditiveRecordView view;
+        if (!store::AdditiveRecordView::parse(store::ByteSpan(r.value.data(), r.value.size()), v, view).is_ok()) {
+            return false;
+        }
+        std::size_t i = 0;
+        open_turn = view.u64(i++).value_or(~0ull);
+        cont = std::string(view.str(i++).value_or("?"));
+        const std::uint64_t n = view.u64(i++).value_or(0);
+        for (std::uint64_t k = 0; k < n; ++k) waiting.emplace_back(view.str(i++).value_or("?"));
+        const std::uint64_t m = view.u64(i++).value_or(0);
+        for (std::uint64_t k = 0; k < m; ++k) queued.emplace_back(view.str(i++).value_or("?"));
+        return true;
+    };
+    {
+        std::uint64_t ot = 0;
+        std::string cont;
+        std::vector<std::string> waiting, queued;
+        check(owed("1", ot, cont, waiting, queued) && ot == 0 && waiting.empty() &&
+                  queued == std::vector<std::string>{"And the gate?"},
+              "alder's queued prompt is held back for the gate");
+        waiting.clear();
+        queued.clear();
+        check(owed("2", ot, cont, waiting, queued) && ot == 2 && cont == "Carry on with the fence." &&
+                  waiting == std::vector<std::string>{"And the shed roof."} && queued.empty(),
+              "birch's open turn and waiting prompt are held back for the gate");
+        store::Record none;
+        check(!s2->get_into(kV1PendingKind, "3", none), "a session that owes nothing has no record");
+    }
     const auto& b = snaps["2"];
     check(b.transcript.size() == 2 && b.transcript[1].text == "The fence is sound." &&
               b.transcript[1].at_ms == kT0 + 6000,

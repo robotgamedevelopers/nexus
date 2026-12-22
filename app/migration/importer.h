@@ -49,6 +49,17 @@ namespace nexus::app::migration {
 inline constexpr const char* kImportMarkerName = "import-incomplete";
 inline constexpr const char* kImportReceiptName = "import-receipt";
 
+// What v1 would still do itself while it runs beside v2, kept out of v2's live records until v1 is confirmed stopped
+// (row 5.3), so that nothing runs in both servers. The importer writes them to the v2 store under these kinds; until a
+// gate releases them, nothing in v2 reads them:
+//   kV1GatedWakeKind     v1's pending wakes and timers, each a bus wake record (bus codec), keyed by its id: v1 sends
+//                        them while it runs.
+//   kV1PendingKind       per session (keyed by its id), what v1's driver had not yet given its harness: the open turn,
+//                        the prompts waiting for a driver, the person's queued prompts (importer_sessions.cpp).
+// And bus mail v1 held is a bus message Held with bus::kV1HoldReason (importer_bus_messages.cpp).
+inline constexpr const char* kV1GatedWakeKind = "import.v1_wake";
+inline constexpr const char* kV1PendingKind = "import.v1_pending";
+
 // ---- The v1 side: read only ----
 
 // One file the importer read from v1, as it was read: the receipt lists these.
@@ -189,8 +200,9 @@ std::unique_ptr<ImportKind> make_bus_messages_kind();
 // note names that is missing or not its size: refused. Count: the notes.
 std::unique_ptr<ImportKind> make_board_kind();
 
-// Timers (row 5.3): v1's pending wakes and timers (notes/notes) into the bus's records (bus.wake), each to the session
-// it was set in under v1's server id, or to the AI. Count: the wakes and timers.
+// Timers (row 5.3): v1's pending wakes and timers (notes/notes) as bus wake records held back from the live bus
+// (kV1GatedWakeKind) until v1 is confirmed stopped, each to the session it was set in under v1's server id, or to the
+// AI. Count: the wakes and timers.
 std::unique_ptr<ImportKind> make_timers_kind();
 
 // Dashboards (row 5.3): the dashboard lines of v1's server config (<v1>/config, `dashboard [id=<id>] <url> <name>`),

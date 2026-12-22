@@ -2,14 +2,16 @@
 //
 //   messages             birch's message to alder is one bus.msg record under v1's id: from birch's session 2 under
 //                        v1's server id, to session 1, its subject, body, prompt and times, delivered; a message v1
-//                        gave back is Returned; the registry's next seq follows the messages
+//                        holds and has not given is Held (bus::kV1HoldReason), one held and given since Delivered; a
+//                        message v1 gave back is Returned; the registry's next seq follows the messages
 //   header               v1's prompt header is read: native and outside senders, the sent time, the reply id; a
 //                        prompt that is not a message's has none
 //   board                both notes are bus.board records with every field, the taken one with its taker; the file is
 //                        a bus.board_attachment record in the board's layout, its bytes and SHA-256 whole; the
 //                        registry takes v1's epoch and next id
 //   board_bad_file       a note whose file is missing, or not the size the note gives, refuses before --to exists
-//   timers               the timer and the wake are bus.wake records: the timer to session 1 under v1's server id,
+//   timers               the timer and the wake are wake records held back from the live bus (kV1GatedWakeKind; none
+//                        in bus.wake): the timer to session 1 under v1's server id,
 //                        with its period, cadence and key; the wake to the AI
 //   notes_without_store  a v1 with notes and no session store still imports its board and timers, under a registry
 //                        made for them with v1's server id as the predecessor
@@ -138,6 +140,31 @@ void messages() {
     check(m.seq == 1 && v2.meta().next_seq == 2, "the registry's next seq follows it");
     v2.st.reset();
 
+    // Held by v1 and not yet given (nexus:held without nexus:mail): Held, by v1, until the gate; held and given since:
+    // Delivered.
+    for (const bool given : {false, true}) {
+        V1StoreState held = fixture_store();
+        held.raw_applied.clear();
+        held.raw_applied[std::string("nexus:held:1:") + kBirchMessageId] = 1;
+        if (given) held.raw_applied[std::string("nexus:mail:1:") + kBirchMessageId] = 1;
+        const auto hs = encode_v1_snapshot_file(1, encode_v1_snapshot_payload(held));
+        fixture_put(v1 + "/store/snapshot", std::string(hs.begin(), hs.end()));
+        fs::remove(v1 + "/store/log");
+        const std::string dir = t.path + (given ? "/v2-held-given" : "/v2-held");
+        ImportReport hrep;
+        check(import(v1, dir, hrep).ok(), "the import with a held message succeeds");
+        V2 h(dir);
+        bus::BusMessage hm;
+        check(bus::decode_message(h.value("bus.msg", kBirchMessageId), hm).ok, "the held message is carried");
+        if (given) {
+            check(hm.stage == bus::MessageStage::Delivered, "held, then given by v1: Delivered");
+        } else {
+            check(hm.stage == bus::MessageStage::Held && hm.hold_reason == bus::kV1HoldReason &&
+                      hm.delivered_at_ms == 0,
+                  "held by v1 and not yet given: Held until v1 stops");
+        }
+    }
+
     // Given back: v1's mail-returned receipt.
     V1StoreState returned = fixture_store();
     returned.raw_applied[std::string("nexus:mail-returned:") + kBirchMessageId + ":1:birch"] = 1;
@@ -258,9 +285,10 @@ void timers() {
     check(import(v1, to, rep).ok(), "the import succeeds");
     V2 v2(to);
     if (!v2.st) return;
-    check(v2.st->list("bus.wake").size() == 2, "two wakes");
+    check(v2.st->list(kV1GatedWakeKind).size() == 2, "two wakes, held back for the gate");
+    check(v2.st->list("bus.wake").empty(), "none in the live bus while v1 may still be running");
     bus::ScheduledWake timer, wake;
-    check(bus::decode_wake(v2.value("bus.wake", kTimerId), timer).ok, "the timer is there under its id");
+    check(bus::decode_wake(v2.value(kV1GatedWakeKind, kTimerId), timer).ok, "the timer is there under its id");
     const std::string v1_id = v1_server_id(kFixtureEpoch);
     check(timer.author_ai == "alder" && timer.target_ai == "alder" && !timer.target_is_bare_ai &&
               timer.target_identity == v1_id + ".1" && timer.author_session == 1,
@@ -268,7 +296,7 @@ void timers() {
     check(timer.every_ms == kHourMs && timer.start_at_ms == kT0 + kHourMs && timer.due_at_ms == kT0 + 2 * kHourMs &&
               timer.key == "water" && timer.subject == "Water the beans" && timer.posted_at_ms == kT0 + 100,
           "the timer keeps its period, cadence, due, key, subject and posting time");
-    check(bus::decode_wake(v2.value("bus.wake", kWakeId), wake).ok && wake.author_ai == "birch" &&
+    check(bus::decode_wake(v2.value(kV1GatedWakeKind, kWakeId), wake).ok && wake.author_ai == "birch" &&
               wake.target_ai == "alder" && wake.target_is_bare_ai && wake.target_identity.empty() &&
               wake.every_ms == 0 && wake.due_at_ms == kT0 + 3 * kHourMs,
           "birch's wake goes to alder, once");
@@ -285,7 +313,7 @@ void notes_without_store() {
     check(st.ok(), "a v1 with notes and no session store imports: " + st.message);
     V2 v2(to);
     if (!v2.st) return;
-    check(v2.st->list("bus.board").size() == 2 && v2.st->list("bus.wake").size() == 2,
+    check(v2.st->list("bus.board").size() == 2 && v2.st->list(kV1GatedWakeKind).size() == 2,
           "its board and timers are carried");
     const bus::BusState meta = v2.meta();
     check(meta.predecessors.size() == 1 && meta.predecessors[0].guid == v1_server_id(kFixtureEpoch),

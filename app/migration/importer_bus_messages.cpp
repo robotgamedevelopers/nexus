@@ -18,9 +18,12 @@
 //                        resolves through the predecessor the sessions kind wrote.
 //   to                   the session that holds the entry, its AI, and its identity under v1's server id.
 //   times                sent: the header's "Sent:" time, else the entry's; given and delivered: the entry's time.
-//   stage                Delivered, or Returned when v1 gave it back. A message v1 still held is Delivered too: its
-//                        entry is in the transcript already (the sessions kind carries it), and the v1 server, which
-//                        keeps running beside v2, gives it itself; v2 releasing it again would show it twice.
+//   stage                Delivered, Returned when v1 gave it back, and Held (bus kV1HoldReason, "v1 holds it until
+//                        it stops") when v1 held it and has not given it (nexus:held:<s>:<id> without
+//                        nexus:mail:<s>:<id>). v1, which keeps running beside v2, gives such a message itself: the bus
+//                        leaves it held, holding no newer mail behind it, until the importer's gate releases it once
+//                        v1 is confirmed stopped (its entry is in the transcript already, so the release gives the
+//                        prompt with no second entry, as v1's Hub::deliverHeld does).
 //   not carried          a bus entry with no prompt (written before v1 kept one) has no id: it stays in its
 //                        transcript only. A message sent to several of an AI's sessions at once has one id: the
 //                        copy in the lowest-numbered session is the message, the others stay in their transcripts.
@@ -140,11 +143,13 @@ public:
     std::string_view name() const noexcept override { return kKind; }
 
     Status read(V1Source& v1) override {
+        found_.clear();  // a run may read v1 again (a v1 still running): each read starts over
+        epoch_.clear();
         if (const Status st = read_v1_session_store(v1, kKind, store_); !st.ok()) return st;
         if (!store_.present) return Status::Ok();
         V1NotesState notes;
         if (const Status st = read_v1_notes(v1, kKind, notes); !st.ok()) return st;
-        v1_id_ = v1_server_id(notes.epoch);
+        epoch_ = notes.epoch;
         std::set<std::string> ids;
         for (const auto& [sid, s] : store_.sessions) {
             for (std::size_t i = 0; i < s.transcript.size(); ++i) {
@@ -170,6 +175,7 @@ public:
     }
 
     Status write(V1Source&, ImportSink& v2) override {
+        notices_.clear();
         // Checksum: SHA-256 over "bus.msg\n<id>\n<length>\n<bytes>" for each message written, in seq order, then the
         // registry rewritten with the next seq (commit_v2_bus). Count: the messages.
         std::string summed;
@@ -179,14 +185,15 @@ public:
             return Status::Ok();
         }
         V2Bus b;
-        if (const Status st = open_v2_bus(v2, kKind, v1_id_, b); !st.ok()) return st;
+        if (const Status st = open_v2_bus(v2, kKind, epoch_, b, notices_); !st.ok()) return st;
+        const std::string& v1_id = b.v1_id;
         std::vector<V2Put> puts;
         for (const Found& f : found_) {
             bus::BusMessage m;
             m.seq = b.meta.next_seq++;
             if (f.header.native) {
                 m.id = f.header.id;
-                m.from_server = v1_id_;
+                m.from_server = v1_id;
                 m.from_session = f.header.from_session;
             } else {
                 m.id = "nx-0-" + std::to_string(m.seq);
@@ -198,14 +205,23 @@ public:
             m.sent_at_ms = f.header.sent_ms != 0 ? f.header.sent_ms : f.at_ms;
             m.given_at_ms = f.at_ms;
             m.delivered_at_ms = f.at_ms;
-            m.to_address = v1_id_ + "." + std::to_string(f.session);
+            m.to_address = v1_id + "." + std::to_string(f.session);
             m.to_ai = f.ai;
             m.to_session = f.session;
             m.origin_session = f.session;
             m.reply_to = f.header.reply_to;
             split_display(f.entry->text, m.subject, m.body);
             m.prompt = f.entry->bus_prompt;
-            m.stage = returned(m.id, f.session) ? bus::MessageStage::Returned : bus::MessageStage::Delivered;
+            if (returned(m.id, f.session)) {
+                m.stage = bus::MessageStage::Returned;
+            } else if (held_only(f.header.id, f.session)) {
+                m.stage = bus::MessageStage::Held;
+                m.hold_reason = bus::kV1HoldReason;
+                m.delivered_at_ms = 0;
+                m.given_at_ms = 0;
+            } else {
+                m.stage = bus::MessageStage::Delivered;
+            }
             puts.push_back(V2Put{"bus.msg", m.id, bus::encode_message(m), {}});
         }
         if (const Status st = commit_v2_bus(b, kKind, puts, summed); !st.ok()) return st;
@@ -215,8 +231,16 @@ public:
     }
 
     KindTally tally() const override { return tally_; }
+    std::vector<std::string> notices() const override { return notices_; }
 
 private:
+    // v1 held it (Hub::deliverBus writes nexus:held:<session>:<id> with the entry) and has not given it since (it
+    // writes nexus:mail:<session>:<id> when it does, deliverHeld).
+    bool held_only(const std::string& id, std::uint64_t session) const {
+        const std::string s = std::to_string(session) + ":" + id;
+        return store_.raw_applied.count("nexus:held:" + s) != 0 && store_.raw_applied.count("nexus:mail:" + s) == 0;
+    }
+
     bool returned(const std::string& id, std::uint64_t session) const {
         const std::string head = "nexus:mail-returned:" + id + ":" + std::to_string(session) + ":";
         const auto it = store_.raw_applied.lower_bound(head);
@@ -224,8 +248,9 @@ private:
     }
 
     V1StoreState store_;
-    std::string v1_id_;
+    std::string epoch_;
     std::vector<Found> found_;
+    std::vector<std::string> notices_;
     KindTally tally_;
 };
 

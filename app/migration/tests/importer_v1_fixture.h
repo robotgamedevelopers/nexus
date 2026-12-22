@@ -4,7 +4,8 @@
 //   the roster     alder (admin) and birch, both on the made-up account acct-north (claude)
 //   session 1      alder's, open: the person's prompt, the AI's answer, a tool line, a notice, birch's bus message
 //                  (id nx-2-<32 hex>), and the AI's reply; one prompt queued. Each entry has its own time.
-//   session 2      birch's, open: a prompt in the snapshot, and the AI's answer appended by a log record after it
+//   session 2      birch's, open: a prompt in the snapshot, and the AI's answer appended by a log record after it;
+//                  v1's driver in a turn, with a prompt waiting for it
 //   session 3      alder's, archived (/name "old-work"), from an earlier day
 //   receipts       birch's message was given to session 1 (nexus:mail:1:<id>)
 //   notes          the epoch v1's server id is made from, and the next id; alder's timer, set in session 1, every
@@ -95,7 +96,10 @@ inline V1StoreState fixture_store() {
     b.info.harness = "claude";
     b.info.account = "acct-north";
     b.transcript.push_back(fixture_entry(0, "Check the fence.", kT0 + 500));
-    b.driver.next_turn = 2;
+    b.driver.next_turn = 3;
+    b.driver.open_turn = 2;  // v1 was in a turn when it was read, with a prompt waiting for its driver
+    b.driver.continuation_prompt = "Carry on with the fence.";
+    b.driver.waiting.push_back("And the shed roof.");
 
     V1Session& c = st.sessions[3];
     c.id = 3;

@@ -6,19 +6,31 @@
 
 namespace nexus::app::migration {
 
-Status open_v2_bus(ImportSink& v2, std::string_view kind, const std::string& v1_id, V2Bus& out) {
+Status open_v2_bus(ImportSink& v2, std::string_view kind, std::string_view epoch, V2Bus& out,
+                   std::vector<std::string>& notices) {
     out = V2Bus{};
     if (const Status os = open_v2_store(v2, kind, out.store); !os.ok()) return os;
     store::Record rec;
-    if (!out.store->get_into("bus.meta", "state", rec)) {
-        out.meta.predecessors.push_back(bus::PredecessorServer{v1_id, out.meta.next_session_id});
+    if (out.store->get_into("bus.meta", "state", rec)) {
+        out.had_meta = true;
+        out.meta_version = rec.version;
+        if (const auto ds = bus::decode_meta(std::string(rec.value.begin(), rec.value.end()), out.meta); !ds.ok) {
+            return Status::IoError("import: " + std::string(kind) + ": the bus registry does not decode: " +
+                                   ds.message);
+        }
+    }
+    if (!out.meta.predecessors.empty()) {
+        out.v1_id = out.meta.predecessors.front().guid;
         return Status::Ok();
     }
-    out.had_meta = true;
-    out.meta_version = rec.version;
-    if (const auto ds = bus::decode_meta(std::string(rec.value.begin(), rec.value.end()), out.meta); !ds.ok) {
-        return Status::IoError("import: " + std::string(kind) + ": the bus registry does not decode: " + ds.message);
+    if (!epoch.empty()) {
+        out.v1_id = v1_server_id(epoch);
+    } else {
+        out.v1_id = mint_v1_server_id();
+        notices.push_back("v1 has no notes epoch (it writes one only with its first note or wake), so its server id "
+                          "was minted for this import: " + out.v1_id);
     }
+    out.meta.predecessors.push_back(bus::PredecessorServer{out.v1_id, out.meta.next_session_id});
     return Status::Ok();
 }
 

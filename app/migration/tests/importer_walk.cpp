@@ -12,6 +12,7 @@
 #include "../importer.h"
 #include "../v1_parsers.h"
 #include "importer_test_fs.h"
+#include "importer_v1_fixture.h"
 
 #include "../../store/fs.h"
 
@@ -80,12 +81,18 @@ std::string tree_hash(const std::string& root) {
     return all;
 }
 
+// The good v1 is the made-up one with everything the kinds carry (importer_v1_fixture.h: the roster, sessions with
+// their transcripts and bus mail, notes with the board, a file and timers), and a config with a dashboard, so that
+// every kind writes in the walk and a cut can fall inside any of them. The bad one's roster refuses.
 void make_v1(const std::string& v1, bool good) {
+    if (good) {
+        nexus::app::migration::testing::make_v1_with_sessions(v1);
+        put(v1 + "/config", "dashboard http://board.example:8080/ Sprint board\n");
+        return;
+    }
     put(v1 + "/nexus-config/accounts.json",
         "{\"version\":3,\"owner\":\"casey\",\"accounts\":[{\"name\":\"acct-north\",\"provider\":\"claude\"}]}\n");
-    put(v1 + "/nexus-config/ais.json",
-        good ? "{\"version\":2,\"ais\":[{\"name\":\"alder\",\"accounts\":[\"acct-north\"],\"admin\":true}]}\n"
-             : "{\"version\":2,\"ais\":[{\"name\":\"../up\"}]}\n");
+    put(v1 + "/nexus-config/ais.json", "{\"version\":2,\"ais\":[{\"name\":\"../up\"}]}\n");
     put(v1 + "/house/rough-edges", "edge\n");
     std::error_code ec;
     fs::create_directories(v1 + "/builds/active/current", ec);
@@ -152,6 +159,28 @@ public:
             run_ = "failed";
             record("crash");
         }
+    }
+
+    // The writes a whole good run makes (a run never cut off, into a directory of its own): a cut is drawn from 1 to
+    // past this, so it can fall at any write of any kind.
+    std::uint64_t good_run_writes(const std::string& scratch) {
+        std::optional<nexus::app::migration::testing::FaultFs> fault;
+        ImportOptions o;
+        o.from = good_;
+        o.to = scratch;
+        o.wrap_v2_fs = [&fault](nexus::app::store::Fs& pinned) -> nexus::app::store::Fs* {
+            fault.emplace(pinned, 0);
+            return &*fault;
+        };
+        ImportReport rep;
+        const Status st = run_import(o, rep);
+        if (!st.ok() || !fault) {
+            std::fprintf(stderr, "importer_walk: the counting run failed: %s\n", st.message.c_str());
+            std::exit(3);
+        }
+        std::error_code ec;
+        fs::remove_all(scratch, ec);
+        return fault->mutating_seen;
     }
 
     void engine_open(bool faulty) {
@@ -221,6 +250,7 @@ int main(int argc, char** argv) {
     make_v1(root + "/v1-bad", false);
 
     Walk walk(root + "/v2", root + "/v1-good", root + "/v1-bad");
+    const std::uint64_t writes = walk.good_run_writes(root + "/count");
     walk.record("init");
     nexus::app::store::Rng rng(seed);
     bool forced_open = false;
@@ -235,7 +265,7 @@ int main(int argc, char** argv) {
             forced_open = true;
         } else if (pick < 45) {
             const bool good = rng.below(10) < 7;
-            const std::uint64_t fail_at = rng.below(2) == 0 ? 0 : 1 + rng.below(8);
+            const std::uint64_t fail_at = rng.below(2) == 0 ? 0 : 1 + rng.below(writes + 2);
             walk.import(good, fail_at);
         } else if (pick < 65) {
             walk.engine_open(false);

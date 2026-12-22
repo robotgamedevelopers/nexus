@@ -8,8 +8,9 @@
 // - a message to <v1 server id>.1 reaches session 1: v1's identities resolve through the predecessor
 // - a reply to the message v1 gave alder (reply_to its v1 id) reaches birch's session
 // - the board lists the imported notes and reads the imported file whole
-// - alder's timer, set in session 1, fires at its time (the clock is an argument) back to session 1; birch's later
-//   wake does not fire early
+// - while v1 may still be running, what v1 itself still does stays out of v2: alder's timer does not fire at its time
+//   (the clock is an argument), the person's queued prompt is not in the driver's queue, and nothing is given to a
+//   driver from v1's held mail (the gate that releases them, once v1 is confirmed stopped, is the next part)
 // - a second open keeps the same server id
 #include "app/engine/engine.h"
 #include "app/broker/board_bus_host.h"
@@ -126,18 +127,15 @@ int main() {
             std::vector<nexus::app::broker::BoardNoteInfo> notes;
             check(board.visible("alder", notes, why) && !notes.empty(), "alder's board lists the imported notes");
 
-            // alder's timer fires at its time, back to session 1; birch's wake waits for its own.
+            // alder's timer comes due; v1, which may still be running, sends it: v2 does not.
             clock.set(mig::testing::kT0 + 2 * mig::testing::kHourMs);
             (void)eng.tick_bus();
-            const std::string occurrence =
-                std::string(mig::testing::kTimerId) + "@" + std::to_string(mig::testing::kT0 + 2 * mig::testing::kHourMs);
-            bool fired = false, early = false;
-            for (const auto& m : eng.bus().snapshot().messages) {
-                if (m.id == occurrence && m.from_timer && m.to_session == 1) fired = true;
-                if (m.from_timer && m.id.rfind(mig::testing::kWakeId, 0) == 0) early = true;
-            }
-            check(fired, "the timer fired at its time to session 1");
-            check(!early, "the one-shot wake has not fired before its time");
+            bool any_timer = false;
+            for (const auto& m : eng.bus().snapshot().messages) any_timer = any_timer || m.from_timer;
+            check(!any_timer, "no imported timer fires in v2 while v1 may still run it");
+            check(eng.bus().snapshot().wakes.empty(), "no imported wake is in the live bus");
+            const auto* alder = eng.drivers().session("1");
+            check(alder != nullptr && alder->queue.empty(), "v1's queued prompt is not in the v2 driver's queue");
 
             nexus::app::store::Record rec;
             check(eng.store().get_into(std::string(nexus::app::drivers::DriverSessionManager::kSessionKind), "1", rec),
