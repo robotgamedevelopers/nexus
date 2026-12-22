@@ -102,7 +102,7 @@ bool make_private_copy(const std::vector<std::uint8_t>& bytes, PrivateCopy& copy
         return false;
     }
     copy.file = copy.dir + "/application_window";
-    copy.fd = ::open(copy.file.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    copy.fd = ::open(copy.file.c_str(), O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (copy.fd < 0) {
         copy.file.clear();
         error = "cannot make a private copy of the window module";
