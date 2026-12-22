@@ -3,6 +3,7 @@
 // hook, each call goes to the judge once, its answer is written once and only to the launch that asked.
 // Unit: the mock host; no clock, process, socket or file.
 
+#include "agent_requests.h"
 #include "sessions.h"
 
 #include <cstdio>
@@ -164,6 +165,43 @@ struct Rig {
         return false;
     }
 };
+
+/**
+ * #2291's agent requests and the guards' hook calls, both handlers present in feed_vendor_line: every Claude
+ * hook_callback, nexus's callback or another, is the guards' (take_claude_hook_callback runs first and takes it),
+ * and #2291's handler answers none of them; a can_use_tool is #2291's, never a hook call.
+ */
+void test_hook_callback_beside_agent_requests() {
+    HarnessAdapter a(Harness::Claude);
+    a.set_guard_hooks(true);
+    a.set_claude_permission_bypass(true);  // #2291's handler answers Claude's control requests for this launch
+    a.set_served_tools({"nexus_project"});
+    std::vector<proto::DriverMessage> evs;
+    for (const std::string& callback : {std::string(kGuardHookCallbackId), std::string("hook_0")}) {
+        const std::string line = hook_line("req-" + callback, "ssh root@h", callback);
+        CHECK(a.feed_vendor_line(line, 1, evs, 0).is_ok());
+        CHECK(evs.empty());
+        CHECK(!a.has_agent_replies());  // #2291's handler wrote no answer and logged nothing
+        const auto calls = a.take_hook_calls();
+        CHECK(calls.size() == 1 && calls[0].request_id == "req-" + callback &&
+              calls[0].foreign == (callback != kGuardHookCallbackId));
+        // #2291's own reader of Claude's control requests leaves a hook_callback to the guards, whoever is first.
+        JsonValue doc;
+        CHECK(parse_json(line, doc, proto::kMaxVendorLineBytes).is_ok());
+        agent_requests::Context ctx;
+        ctx.harness = Harness::Claude;
+        ctx.claude_bypass = true;
+        agent_requests::Answer ans;
+        CHECK(!agent_requests::answer_claude_control_request(doc, ctx, ans));
+        CHECK(ans.replies.empty() && ans.log.empty());
+    }
+    // A can_use_tool is #2291's to answer: no hook call.
+    CHECK(a.feed_vendor_line(R"({"type":"control_request","request_id":"perm-1","request":{"subtype":"can_use_tool",)"
+                             R"("tool_name":"Bash","input":{"command":"ls"}}})",
+                             1, evs, 0).is_ok());
+    CHECK(a.take_hook_calls().empty());
+    CHECK(a.has_agent_replies());
+}
 
 void test_session_admin() {
     Rig r(true);
@@ -340,6 +378,7 @@ int main() {
     test_wire();
     test_ledger();
     test_adapter();
+    test_hook_callback_beside_agent_requests();
     test_session_admin();
     test_session_walled_and_unguarded();
     test_version_gate();

@@ -60,6 +60,8 @@ add_library(nexus_app_drivers_base STATIC
     adapters.cpp
     hook_calls.h
     hook_calls.cpp
+    agent_requests.h
+    agent_requests.cpp
     credits.h
     credits.cpp
     harness_update.h

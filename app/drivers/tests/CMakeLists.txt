@@ -85,6 +85,14 @@ if(APP_DRIVERS_TESTS)
     add_test(NAME app_drivers_cases COMMAND app_drivers_cases_test)
     set_tests_properties(app_drivers_cases PROPERTIES LABELS unit TIMEOUT 60)
 
+    # Requests from the agent are answered (swap row 2.4): permission and approval by v1.0.80's policy, anything else
+    # refused at once, for each of the five harnesses, through the adapter and through the session manager.
+    add_executable(app_drivers_agent_requests_test agent_requests_test.cpp)
+    target_link_libraries(app_drivers_agent_requests_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_agent_requests_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_agent_requests COMMAND app_drivers_agent_requests_test)
+    set_tests_properties(app_drivers_agent_requests PROPERTIES LABELS unit TIMEOUT 60)
+
     # Renewing a Claude sign-in, part one (claude_renewal.cpp): the CLI's OAuth settings read as v1 #2140 reads them
     # (Claude Code 2.1.353), when a renewal is due, the endpoint's answer classified, and the harness update's check.
     # Files only in a directory of its own in the working directory; no network, no real time, no process.
