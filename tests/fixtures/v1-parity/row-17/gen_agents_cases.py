@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Regenerates agents-cases.json from v1's own /agents code: it runs main 01058c7a's
+# Regenerates agents-cases.json from v1's own /agents code: it runs release v1.0.80's (6f6b54693; the same file as main 01058c7a)
 # policy/rules/server/conversation.star `_text` (lines 5-8) and `_AGENTS_WORDS`.. `_agents_table` (lines 78-146)
 # as Python (that Starlark is Python-compatible), on synthetic inputs, so each expected table is v1's exact output.
 # Usage (from the repository root, with main's history present):
@@ -9,7 +9,7 @@ import json
 import subprocess
 import sys
 
-V1 = "01058c7a"
+V1 = "6f6b54693"  # release v1.0.80; first run at main 01058c7a, where conversation.star is the same file
 
 
 def v1_lines(first, last):

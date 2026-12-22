@@ -532,7 +532,9 @@ public:
             ::execve(argv[0], argv.data(), envp.data());
             ::_exit(127);
         }
-        // No ready pipe and no deadline. EACCES means the child already exec'd after its own setpgid.
+        // No ready pipe and no deadline. EACCES means the child already exec'd after its own
+        // setpgid. ESRCH (macOS and FreeBSD) means that child has also exited. Either way it set
+        // its own group before exec; poll_exit reports the exit. Do not abandon it.
         int grouped;
         do {
             grouped = ::setpgid(pid, pid);
@@ -541,7 +543,7 @@ public:
         ::close(in_pipe[0]);
         ::close(out_pipe[1]);
         ::close(err_pipe[1]);
-        if (grouped != 0 && group_errno != EACCES) {
+        if (grouped != 0 && group_errno != EACCES && group_errno != ESRCH) {
             ::close(in_pipe[1]);
             ::close(out_pipe[0]);
             ::close(err_pipe[0]);
