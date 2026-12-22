@@ -201,6 +201,8 @@ public:
     ChromeConfig& chrome_config() noexcept { return chrome_; }
     const ChromeConfig& chrome_config() const noexcept { return chrome_; }
     TabStrip& tab_strip() noexcept { return tabs_; }
+    // The tab strip as the last frame laid it out (its header band, for the window's painter).
+    const StripLayout& rendered_tab_strip() const noexcept { return rendered_tab_strip_; }
     const TabStrip& tab_strip() const noexcept { return tabs_; }
     ClientLock& client_lock() noexcept { return lock_; }
     const ClientLock& client_lock() const noexcept { return lock_; }

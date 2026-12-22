@@ -57,8 +57,20 @@ public:
     // seconds of the window's clock. A tree that does not parse draws nothing new and says why.
     bool frame(std::string_view view_json, double time_s, float width, float height, std::string& error);
 
-    // The last frame's pixels, at its size times the pixel ratio.
-    bool render(Pixels& out, std::string& error);
+    // The last frame's pixels, at its size times the pixel ratio; with `max_rows`, only the top that many rows of
+    // device pixels (a band of the window, drawn without paying for the rest).
+    bool render(Pixels& out, std::string& error, std::uint32_t max_rows = 0);
+
+    // A pointer event, in logical px from the window's top left, for the kit to take on the next frame.
+    enum class Pointer : std::uint8_t { Move, Down, Up, Cancel };
+    void pointer(Pointer kind, float x, float y);
+
+    // The last tree's frame again, at `time_s`, so the kit takes the events pushed since.
+    bool refresh(double time_s, std::string& error);
+
+    // The game's id of the tab the person chose in the strip keyed `strip_key` (a click the kit took), if it is not
+    // the one the game's tree selects. A new tree (frame) clears it: the game has the choice from then on.
+    std::optional<std::string> chosen_tab(std::string_view strip_key) const;
 
     // The box of the node keyed `key` in the last frame, if it drew one.
     std::optional<NodeBox> box(std::string_view key) const;

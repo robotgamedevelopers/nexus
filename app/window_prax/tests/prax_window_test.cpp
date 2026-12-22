@@ -1,11 +1,12 @@
-// The Prax window draws the tab strip the game describes from v2 sync, headless, and a change to the game's Starlark or
-// to the settings layer is drawn on the next frame with no restart; a script that fails to compile leaves the last
-// good view drawn, with the error shown (roadmap row 4.3; docs/ui-customization.md).
+// The Prax window draws the tab strip the game describes from the window's state, headless, and a change to the game's
+// Starlark or to the settings layer is drawn on the next frame with no restart; a script that fails to compile leaves
+// the last good view drawn, with the error shown. As the window engine's painter it draws the header band over a frame
+// and takes a click on a tab (roadmap row 4.3, parts 1 and 2; docs/ui-customization.md).
 //
 // Unit test: no clock, no socket, no network; it works in its own directory (a copy of the two scripts it drives).
+#include "prax_painter.h"
 #include "prax_window.h"
 #include "starlark.h"
-#include "sync_state.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -13,6 +14,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -25,7 +27,6 @@ namespace fs = std::filesystem;
 using nexus::app::window_prax::NodeBox;
 using nexus::app::window_prax::Pixels;
 using nexus::app::window_prax::PraxWindow;
-using nexus::app::window_prax::tab_state_json;
 
 namespace {
 
@@ -47,14 +48,6 @@ std::string read_file(const fs::path& path) {
 void write_file(const fs::path& path, const std::string& text) {
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
     out << text;
-}
-
-nexus::app::store::Record roster(const std::string& key, const std::string& value) {
-    nexus::app::store::Record record;
-    record.kind = "roster";
-    record.key = key;
-    record.value.assign(value.begin(), value.end());
-    return record;
 }
 
 struct Rgb {
@@ -134,14 +127,10 @@ std::string json_string(const std::string& s) {
 int main() {
     constexpr float kRatio = 2.0f;
 
-    // The sync state: what the roster carries, in its order; the session records and a bad id are not tabs.
-    const std::vector<nexus::app::store::Record> records = {
-        roster("primary:ada", "5"), roster("primary:bo", "7"), roster("session:5", "ada"),
-        roster("primary:bad", "x"), roster("primary:", "9"),
-    };
-    const std::string state = tab_state_json(records, "bo");
-    check(state == R"({"ais":[{"name":"ada","session":5},{"name":"bo","session":7}],"selected":"bo"})",
-          "tab_state_json reads the roster's primaries in order: " + state);
+    // The window's own state, as the engine gives it (app/engine/window_band.cpp): its tabs in the strip's order.
+    const std::string state =
+        R"({"tabs":[{"id":"2","kind":"ai","ai":"ada","title":"ada"},{"id":"3","kind":"ai","ai":"bo","title":"bo"}],)"
+        R"("selected":"3"})";
 
     // The game, copied into this test's own directory so that it can be edited as a person would edit it.
     const fs::path game_dir = fs::current_path() / "game";
@@ -164,10 +153,10 @@ int main() {
     Pixels pixels;
     if (!draw(game, window, state, "{}", "\"\"", pixels)) return 1;
     const auto strip = window.box("ai_tabs");
-    const auto ada = window.box("tab:ada");
-    const auto bo = window.box("tab:bo");
-    const auto ada_label = window.box("tab:ada:label");
-    const auto bo_label = window.box("tab:bo:label");
+    const auto ada = window.box("tab:2");
+    const auto bo = window.box("tab:3");
+    const auto ada_label = window.box("tab:2:label");
+    const auto bo_label = window.box("tab:3:label");
     check(strip && ada && bo && ada_label && bo_label, "the strip, both tabs and their labels are laid out");
     if (!(strip && ada && bo && ada_label && bo_label)) return 1;
     // The strip is placed at tab_style.height plus strip_border_height, as v1 places it (src/view.cpp strip); the
@@ -175,7 +164,7 @@ int main() {
     const float strip_h = strip->h;
     check(strip_h >= 53.0f, "the strip is at least tab_style.height plus the strip's border: " + std::to_string(strip_h));
     check(ada->x < bo->x, "the tabs keep the roster's order");
-    check(ada_label->text == "ada" && bo_label->text == "bo", "a tab's text is the AI's name");
+    check(ada_label->text == "Ada" && bo_label->text == "Bo", "a tab's text is the AI's name, capitalised as v1's");
     check(ada_label->w > 0.0f && bo_label->w > 0.0f, "the labels were shaped with a font");
     check(pixels.width_px == 1280 && pixels.height_px == 400, "the frame is its size times the pixel ratio");
     // The selected tab: tab_style.selected_fill #86c5ff at selected_opacity 0.5 over the strip's black.
@@ -193,24 +182,24 @@ int main() {
     if (!draw(game, window, state, green, "\"\"", pixels)) return 1;
     const auto taller = window.box("ai_tabs");
     check(taller && taller->h == strip_h + 8.0f, "a layer's tab_style.height (52 to 60) is drawn on the next frame");
-    const auto bo_green = window.box("tab:bo");
+    const auto bo_green = window.box("tab:3");
     check(bo_green && count_near(pixels, *bo_green, kRatio, Rgb{0, 255, 0}, 8) * 4 > area(*bo_green, kRatio),
           "a layer's tab_style.selected_fill is drawn on the next frame");
 
     // 3. The game's Starlark edited while it runs: the next frame shows it, with no restart.
     const fs::path tabs_file = game_dir / "scripts" / "views" / "window_tabs.star";
     std::string source = read_file(tabs_file);
-    const std::string title = "    return ai[\"name\"]\n";
+    const std::string title = "        return name[:1].upper() + name[1:]\n";
     const auto at = source.find(title);
     check(at != std::string::npos, "window_tabs.star has tab_title's return");
     if (at == std::string::npos) return 1;
-    source.replace(at, title.size(), "    return ai[\"name\"].upper()\n");
+    source.replace(at, title.size(), "        return name.upper()\n");
     write_file(tabs_file, source);
     bool changed = false;
     const auto edited = game.host.reload_game_tree_if_changed(game.root, &changed);
     check(edited.ok && changed, "the edited script is compiled in: " + edited.error);
     if (!draw(game, window, state, "{}", "\"\"", pixels)) return 1;
-    const auto edited_label = window.box("tab:bo:label");
+    const auto edited_label = window.box("tab:3:label");
     check(edited_label && edited_label->text == "BO", "the edited tab_title is drawn on the next frame");
 
     // 4. A broken edit: the last good view stays, with the error shown in the words the game gives.
@@ -218,7 +207,7 @@ int main() {
     const auto broken = game.host.reload_game_tree_if_changed(game.root, &changed);
     check(!broken.ok && !changed && !broken.error.empty(), "a script that does not compile is refused");
     if (!draw(game, window, state, "{}", json_string(broken.error), pixels)) return 1;
-    const auto kept = window.box("tab:bo:label");
+    const auto kept = window.box("tab:3:label");
     const auto banner = window.box("script_error");
     check(kept && kept->text == "BO", "the last good view is still drawn");
     check(banner && banner->text.rfind("script error: ", 0) == 0 &&
@@ -227,7 +216,63 @@ int main() {
           "the error is shown over the last good view");
     check(banner && banner->w > 0.0f, "the error line is laid out");
 
-    // 5. A theme the kit cannot take is refused, and the one in force stays.
+    // 5. As the window engine's painter: the header band drawn over a frame, the rest of the frame left as it was, and
+    // a click on a tab chooses it.
+    {
+        auto painter = nexus::app::window_prax::make_prax_painter();
+        constexpr std::uint32_t kW = 1280, kH = 400, kBand = 110;   // 640 x 200 logical, a 55 px header, at 2x
+        std::vector<std::uint8_t> frame(static_cast<std::size_t>(kW) * kH * 4u);
+        for (std::size_t i = 0; i < frame.size(); i += 4) {
+            frame[i] = 255;
+            frame[i + 1] = 0;
+            frame[i + 2] = 255;
+            frame[i + 3] = 255;
+        }
+        nexus::app::engine::WindowPaint paint;
+        paint.call_view = [&game](const std::string& module, const std::string& fn, const std::string& args,
+                                  std::string& out) {
+            const auto result = game.host.call(module, fn, args);
+            out = result.ok ? result.result_json : result.error;
+            return result.ok;
+        };
+        paint.state_json = state;
+        paint.layer_json = "{}";
+        paint.time_s = 1.0;
+        paint.width_px = kW;
+        paint.height_px = kH;
+        paint.band_px = kBand;
+        paint.scale = kRatio;
+        paint.rgba = frame.data();
+        std::string paint_error;
+        check(painter->paint(paint, paint_error), "the painter draws the band: " + paint_error);
+        Pixels painted{kW, kH, frame};
+        const NodeBox band_box{"band", 0.0f, 0.0f, 640.0f, 55.0f, {}};
+        const NodeBox below_box{"below", 0.0f, 55.0f, 640.0f, 145.0f, {}};
+        check(count_near(painted, band_box, kRatio, Rgb{255, 0, 255}, 0) == 0, "the band is all the painter's");
+        check(count_near(painted, below_box, kRatio, Rgb{255, 0, 255}, 0) == area(below_box, kRatio),
+              "the frame below the band is left as it was");
+        check(count_near(painted, band_box, kRatio, selected_fill, 14) > 0, "the band holds the selected tab's fill");
+
+        // Where the first tab is, as the same game lays it out now.
+        if (!draw(game, window, state, "{}", "\"\"", pixels)) return 1;
+        const auto first = window.box("tab:2");
+        check(first.has_value(), "the first tab is laid out");
+        if (!first) return 1;
+        const float cx = first->x + first->w / 2.0f;
+        const float cy = first->y + first->h / 2.0f;
+        std::optional<std::string> chosen;
+        std::optional<std::string> on_down;
+        using Kind = nexus::app::engine::WindowPointer::Kind;
+        check(painter->pointer({Kind::Down, cx, cy}, 1.1, on_down), "the painter takes a press in the band");
+        check(painter->pointer({Kind::Up, cx, cy}, 1.2, chosen), "and its release");
+        const auto got = chosen ? chosen : on_down;
+        check(got && *got == "2", "a click on the first tab chooses it: " + got.value_or("(none)"));
+        std::optional<std::string> none;
+        check(!painter->pointer({Kind::Down, 10.0f, 150.0f}, 1.3, none) && !none,
+              "a press below the band is not the painter's");
+    }
+
+    // 6. A theme the kit cannot take is refused, and the one in force stays.
     std::string error;
     check(!window.set_theme(R"({"palette":{"notASlot":"#ffffff"}})", error) && !error.empty(),
           "an unknown palette slot is refused with a reason");

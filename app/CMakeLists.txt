@@ -175,6 +175,9 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/session_facts.cpp
         engine/ui_layer_store.h
         engine/window_facts.h
+        engine/window_band.h
+        engine/window_band.cpp
+        engine/window_painter.h
         engine/window_record_kinds.h
         engine/wall_enforcer.h
         engine/wall_enforcer.cpp
@@ -244,6 +247,13 @@ if(NEXUS_UNIFIED_ENGINE)
         NEXUS_APP_VERSION_STR="2.0.0")
     target_link_libraries(application PRIVATE nexus_app_engine)
     target_compile_options(application PRIVATE ${app_warnings})
+    # The window child draws with the Prax window (row 4.3): only this module links it, through app/window_prax, and
+    # gives it to the window engine as its painter (engine/engine_entry.cpp). nexus_app_engine, nexus-engine and
+    # Nexus.app's own process stay free of Prax (app_window_prax_only_through below).
+    if(TARGET nexus_app_window_prax)
+        target_link_libraries(application PRIVATE nexus_app_window_prax)
+        target_compile_definitions(application PRIVATE NEXUS_WINDOW_PRAX=1)
+    endif()
     set_target_properties(application PROPERTIES
         PREFIX ""
         OUTPUT_NAME "application"
@@ -255,6 +265,11 @@ if(NEXUS_UNIFIED_ENGINE)
     target_compile_options(nexus-engine PRIVATE ${app_warnings})
     set_target_properties(nexus-engine PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+    # Prax is the window child's alone (row 4.3): the engine and nexus-engine reach none, the application module only
+    # through the Prax window layer. Nexus.app's process is checked where it is defined, below.
+    app_check_prax_only_through(nexus_app_engine "")
+    app_check_prax_only_through(nexus-engine "")
+    app_check_prax_only_through(application nexus_app_window_prax)
 
     if(APPLE)
         nexus_core_sign_program(application)
@@ -284,6 +299,7 @@ if(NEXUS_UNIFIED_ENGINE)
             "-framework CoreGraphics"
             "-framework Foundation")
         target_compile_options(nexus_unified_client_app PRIVATE ${app_warnings})
+        app_check_prax_only_through(nexus_unified_client_app "")
         set_target_properties(nexus_unified_client_app PROPERTIES
             OUTPUT_NAME "Nexus"
             MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/engine/Info.plist.in"

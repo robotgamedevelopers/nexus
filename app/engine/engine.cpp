@@ -6,6 +6,7 @@
 #include "app/engine/roster_selection.h"
 #include "app/engine/session_facts.h"
 #include "app/engine/ui_layer_store.h"
+#include "app/engine/window_band.h"
 #include "app/engine/window_facts.h"
 #include "app/engine/window_record_kinds.h"
 #include "app/application/surface_bridge.h"
@@ -4957,6 +4958,15 @@ Status UnifiedWindowEngine::render_surface_rgba(
                                                                  unnamed_session_, true);
     if (text_caret) *text_caret = composer_caret::capture(rf, width_px, height_px, scale);
     rasterize_rendered_frame(rf, width_px, height_px, out_rgba, scale, canvas_rgba_);
+    if (cfg_.window_painter && starlark_) {
+        // The Prax window draws the header over the hand-drawn one (row 4.3, part 2; app/engine/window_band.h).
+        std::string paint_error;
+        if (!paint_window_band(*cfg_.window_painter, shell_, *starlark_, win_sync_.get(), starlark_last_error(),
+                               static_cast<double>(animation.step) / 60.0, width_px, height_px, scale, out_rgba,
+                               paint_error)) {
+            std::fprintf(stderr, "nexus window: the Prax window drew nothing: %s\n", paint_error.c_str());
+        }
+    }
     return Status{};
 }
 
@@ -5074,6 +5084,10 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
     using core::interface::InputKind;
     const double now_sec =
         std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (cfg_.window_painter && route_window_band_pointer(*cfg_.window_painter, shell_, input, now_sec)) {
+        checkpoint_roster_selection();
+        return;
+    }
     switch (input.kind) {
     case InputKind::pointer_down:
         if (input.button == 0) {

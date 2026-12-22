@@ -81,45 +81,61 @@ def kit_theme(layer = {}):
         },
     }
 
-def tab_title(ai):
-    """A tab's text: the AI's name alone, whatever its sessions (v1: src/view.cpp strip, "Always, only the AI name")."""
-    return ai["name"]
+# What a tab that is not an AI's is called, by kind, unless the layer's tab_labels says otherwise (v1:
+# policy/rules/config.json tab_labels, window.star _titles).
+DEFAULT_TAB_LABELS = {"sprint": "Dashboard"}
 
-def _tab(ai, index, selected, tabs):
-    tab = {
-        "id": ai["name"],
+# The window's tab kinds as v1's labels know them: the dashboard tab is v1's "sprint".
+_LABEL_KIND = {"dashboard": "sprint"}
+
+def tab_title(tab, layer = {}):
+    """A tab's text: an AI's name alone with its first letter capital, whatever its sessions; another tab's label
+    (v1: window.star _titles, src/view.cpp strip "Always, only the AI name")."""
+    if tab.get("kind", "ai") == "ai":
+        name = tab.get("ai", "")
+        return name[:1].upper() + name[1:]
+    labels = dict(DEFAULT_TAB_LABELS)
+    if type(layer) == "dict" and type(layer.get("tab_labels")) == "dict":
+        labels.update(layer["tab_labels"])
+    kind = _LABEL_KIND.get(tab.get("kind"), tab.get("kind"))
+    return labels.get(kind, tab.get("title", ""))
+
+def _tab(tab, index, selected, tabs, layer):
+    result = {
+        "id": tab["id"],
         "selected": selected,
         "height": min(tabs["tab_height"], tabs["height"]),
         "align": "center",
         "margin_left": tabs["leading"] if index == 0 else tabs["gap"],
         "label": {
-            "text": tab_title(ai),
+            "text": tab_title(tab, layer),
             "role": SELECTED_TAB_ROLE if selected else TAB_ROLE,
             "ink": tabs["selected_ink"] if selected else tabs["ink"],
         },
     }
     if selected:
         # The selected tab is a filled, rounded pill with no accent rule under it (src/view.cpp strip).
-        tab["background"] = _with_opacity(tabs["selected_fill"], tabs["selected_opacity"])
-        tab["radius"] = tabs["selected_radius"]
-        tab["bottom_rule"] = False
-    return tab
+        result["background"] = _with_opacity(tabs["selected_fill"], tabs["selected_opacity"])
+        result["radius"] = tabs["selected_radius"]
+        result["bottom_rule"] = False
+    return result
 
 def tab_view(state, layer = {}, error = ""):
-    """The window: the AI tabs of `state` ({"ais": [{"name", "session"}], "selected": name}) in their order.
+    """The window's header: its tabs (`state`, the window's own: {"tabs": [{"id", "kind", "ai", "title"}],
+    "selected": id}) in the strip's order.
 
     `error` is a script that did not compile: the last good view is drawn with one line saying so.
     """
     theme = _theme(layer)
     tabs = theme["tab_style"]
     selected = state.get("selected", "")
-    ais = state.get("ais", [])
+    shown = state.get("tabs", [])
     strip = {
         "kind": "tab_strip",
         "key": "ai_tabs",
         "height": tabs["height"] + theme["strip_border_height"],
         "grow": True,
-        "tabs": [_tab(ai, i, ai["name"] == selected, tabs) for i, ai in enumerate(ais)],
+        "tabs": [_tab(tab, i, tab["id"] == selected, tabs, layer) for i, tab in enumerate(shown)],
     }
     children = [{"kind": "row", "key": "header", "children": [strip]}]
     if error:
@@ -134,11 +150,14 @@ def tab_view(state, layer = {}, error = ""):
     return {"kind": "panel", "key": "window", "background": "app", "children": children}
 
 def test_tab_view_selects_and_orders():
-    view = tab_view({"ais": [{"name": "ada", "session": 2}, {"name": "bo", "session": 3}], "selected": "bo"})
+    view = tab_view({"tabs": [{"id": "2", "kind": "ai", "ai": "ada"}, {"id": "3", "kind": "ai", "ai": "bo"},
+                              {"id": "1", "kind": "dashboard", "title": "sprint"}], "selected": "3"})
     strip = view["children"][0]["children"][0]
-    if [t["id"] for t in strip["tabs"]] != ["ada", "bo"]:
+    if [t["id"] for t in strip["tabs"]] != ["2", "3", "1"]:
         fail("tabs out of order")
     if strip["tabs"][0]["selected"] or not strip["tabs"][1]["selected"]:
         fail("wrong tab selected")
     if "background" in strip["tabs"][0] or "background" not in strip["tabs"][1]:
         fail("only the selected tab is filled")
+    if [t["label"]["text"] for t in strip["tabs"]] != ["Ada", "Bo", "Dashboard"]:
+        fail("titles are not v1's")

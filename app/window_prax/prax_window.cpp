@@ -7,6 +7,7 @@
 #include "json_lite.h"
 
 #include "pr/app_display.h"
+#include "pr/app_event.h"
 #include "pr/color.h"
 #include "pr/draw.h"
 #include "pr/draw_list.h"
@@ -174,6 +175,10 @@ struct PraxWindow::Impl {
     std::string ui_family;      // the theme's families name these (PrFontFamily holds a view)
     std::string mono_family;
     std::map<std::string, PrKitTabs*> strips;   // a tab strip's tabs, by the strip's key, across frames
+    std::map<std::string, std::map<std::uint64_t, std::string>> strip_ids;  // kit tab id to the game's, by strip
+    std::map<std::string, std::string> chosen;  // a tab the kit selected on input, by strip, until the next tree
+    float width = 0.0f;                         // the last frame's logical size
+    float height = 0.0f;
     jl::JsonValue view;                         // the tree this frame declares
     struct Keyed {
         std::string key;
@@ -273,6 +278,11 @@ struct PraxWindow::Impl {
             }
         }
         const std::string strip_key = text(node, "key");
+        auto& names = strip_ids[strip_key];
+        names.clear();
+        if (tabs_json != nullptr) {
+            for (std::size_t i = 0; i < tabs_json->size(); ++i) names[ids[i]] = text((*tabs_json)[i], "id");
+        }
         PrKitTabs* tabs = sync_tabs(strip_key, ids, selected);
         const PrLayoutNode strip = prKitTabStrip(kit, parent,
             PrKitTabStrip{.key = key_of(strip_key), .tabs = tabs, .group = 0, .reorderable = false,
@@ -319,6 +329,14 @@ struct PraxWindow::Impl {
                 if (const auto ink = color_field(*l, "ink")) set_ink(at, *ink);
                 keyed.push_back(Keyed{"tab:" + text(spec, "id") + ":label", at, words});
             }
+        }
+        // A click on a tab, or Left or Right on a focused one, selects it in the kit as the strip is declared; the
+        // choice goes to the engine, which makes it the window's (v1: src/view.cpp strip, "made through the model's
+        // select_tab"). The next round puts the game's selection back until the game's next tree has the choice.
+        const std::uint64_t now = prKitTabsSelected(tabs);
+        if (now != 0 && now != selected) {
+            const auto name = names.find(now);
+            if (name != names.end()) chosen[strip_key] = name->second;
         }
     }
 
@@ -479,7 +497,19 @@ bool PraxWindow::frame(std::string_view view_json, double time_s, float width, f
         return false;
     }
     w.view = std::move(view);
-    w.extent = PrVec2{width, height};
+    w.chosen.clear();
+    w.width = width;
+    w.height = height;
+    return refresh(time_s, error);
+}
+
+bool PraxWindow::refresh(double time_s, std::string& error) {
+    Impl& w = *impl_;
+    if (!ready() || w.view.as_object() == nullptr) {
+        error = "no kit tree to draw";
+        return false;
+    }
+    w.extent = PrVec2{w.width, w.height};
     PrUiFrameDesc desc{};
     desc.time = time_s;
     desc.delta = 0.0;
@@ -495,7 +525,31 @@ bool PraxWindow::frame(std::string_view view_json, double time_s, float width, f
     return true;
 }
 
-bool PraxWindow::render(Pixels& out, std::string& error) {
+void PraxWindow::pointer(Pointer kind, float x, float y) {
+    Impl& w = *impl_;
+    if (w.ui == nullptr) return;
+    PrAppEvent e{};
+    switch (kind) {
+    case Pointer::Move: e.kind = PrAppEventKind_PointerMove; break;
+    case Pointer::Down: e.kind = PrAppEventKind_PointerDown; break;
+    case Pointer::Up: e.kind = PrAppEventKind_PointerUp; break;
+    case Pointer::Cancel: e.kind = PrAppEventKind_PointerCancel; break;
+    }
+    e.pointer.position = PrVec2{x, y};
+    e.pointer.primary = true;
+    e.pointer.type = PrAppPointerType_Mouse;
+    e.pointer.clicks = kind == Pointer::Down ? 1u : 0u;
+    prUiPushEvent(w.ui, kPrUiViewportMain, &e);
+}
+
+std::optional<std::string> PraxWindow::chosen_tab(std::string_view strip_key) const {
+    const Impl& w = *impl_;
+    const auto found = w.chosen.find(std::string(strip_key));
+    if (found == w.chosen.end()) return std::nullopt;
+    return found->second;
+}
+
+bool PraxWindow::render(Pixels& out, std::string& error, std::uint32_t max_rows) {
     Impl& w = *impl_;
     if (!ready()) {
         error = "Prax gave no renderer";
@@ -511,6 +565,7 @@ bool PraxWindow::render(Pixels& out, std::string& error) {
 #endif
     out.width_px = static_cast<std::uint32_t>(std::lround(w.extent.x * w.ratio));
     out.height_px = static_cast<std::uint32_t>(std::lround(w.extent.y * w.ratio));
+    if (max_rows != 0 && max_rows < out.height_px) out.height_px = max_rows;
     out.rgba.assign(static_cast<std::size_t>(out.width_px) * out.height_px * 4u, 0);
     PrPixels pixels{out.rgba.data(), static_cast<std::size_t>(out.width_px) * 4u, PrUVec2{out.width_px, out.height_px}};
     const PrStatus status = prDrawRendererRenderPixels(w.renderer, list, pixels, PrPixelFormat_Rgba8);

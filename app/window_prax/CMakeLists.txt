@@ -26,16 +26,11 @@ else()
     set(window_prax_warnings -Wall -Wextra -Wpedantic -Werror)
 endif()
 
-# The sync side: plain C++17, as the engine is.
-add_library(nexus_app_window_prax_state STATIC sync_state.h sync_state.cpp)
-target_include_directories(nexus_app_window_prax_state PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
-    ${CMAKE_CURRENT_SOURCE_DIR}/../starlark)
-target_link_libraries(nexus_app_window_prax_state PUBLIC nexus_app_store)
-target_compile_options(nexus_app_window_prax_state PRIVATE ${window_prax_warnings})
-
 # The Prax side: C++20, as Prax's headers are. Its header has no Prax in it, so C++17 code holds a PraxWindow.
-add_library(nexus_app_window_prax STATIC prax_window.h prax_window.cpp)
-target_include_directories(nexus_app_window_prax PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
+# The painter (prax_painter.h) is what the window engine holds (app/engine/window_painter.h): only the window child's
+# application module links this layer (app/CMakeLists.txt, app_check_prax_only_through).
+add_library(nexus_app_window_prax STATIC prax_window.h prax_window.cpp prax_painter.h prax_painter.cpp)
+target_include_directories(nexus_app_window_prax PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../..
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../starlark)
 set_target_properties(nexus_app_window_prax PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
 target_compile_options(nexus_app_window_prax PRIVATE ${window_prax_warnings})
@@ -71,8 +66,7 @@ set_tests_properties(app_window_prax_calls_prax_refuses PROPERTIES LABELS "unit;
 
 if(NEXUS_APP_TESTS)
     add_executable(app_window_prax_test tests/prax_window_test.cpp)
-    target_link_libraries(app_window_prax_test PRIVATE nexus_app_window_prax nexus_app_window_prax_state
-        nexus_app_starlark)
+    target_link_libraries(app_window_prax_test PRIVATE nexus_app_window_prax nexus_app_starlark)
     target_compile_options(app_window_prax_test PRIVATE ${window_prax_warnings})
     target_compile_definitions(app_window_prax_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/../..")
     file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_window_prax_test)
