@@ -83,10 +83,14 @@ namespace st = nexus::app::store;
 namespace fs = std::filesystem;
 
 // start_driver fails closed: a non-admin driver with no wall wrapper is refused. Every manager these tests open gets
-// a stand-in wall that leaves the launch spec as built (the tests read the bare argv); the engine sets the real one.
-// test_fail_closed_without_a_wall opens one without it, through DriverSessionManager::open itself.
-Status test_pass_through_wall(const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>&,
+// the stand-in wall below; the engine sets the real one. test_fail_closed_without_a_wall opens one without it,
+// through DriverSessionManager::open itself.
+// A stand-in for the engine's wall. A Claude command is put after "/usr/bin/env --", a real program that runs it as
+// it was, so start_driver sees a wrapped command (Claude's permission bypass is given only then, row 1.13) and the
+// tests that run real processes still can; every other command is left as built (the tests read the bare argv).
+Status test_pass_through_wall(const SessionConfig&, const HarnessLaunchOptions& lo, std::vector<std::string>& argv,
                               std::vector<int>&) {
+    if (lo.harness == Harness::Claude) argv.insert(argv.begin(), {"/usr/bin/env", "--"});
     return Status::ok();
 }
 
@@ -1018,6 +1022,55 @@ void test_all_five_harness_wall_and_launch_specs() {
     CHECK(mspec.env.at("TBH_CREDENTIAL_BACKEND") == "file");
     CHECK(muse_subagent_instructions().find("mcp__nexus__project_shell") != std::string::npos);
 
+
+    // wrap_with_wall fails closed when use_linux_wall is requested without a sandbox binary.
+    {
+        WallOptions missing_bin_non_admin;
+        missing_bin_non_admin.admin = false;
+        missing_bin_non_admin.use_linux_wall = true;
+        missing_bin_non_admin.linux_sandbox_bin.clear();
+        std::vector<std::string> wrapped_out;
+        const Status wst = wrap_with_wall(Harness::Claude, missing_bin_non_admin, {"/usr/bin/claude"}, wrapped_out);
+        CHECK(wst.code() == st::Status::Code::Refused);
+        CHECK(wrapped_out.empty());
+    }
+
+    // validate_memory_dir rejects ~/.config/nova-secrets, ~/.config/nova-bus, symlinked cred dirs, and supervisor core roots.
+    {
+        const auto uniq = std::to_string(
+            std::chrono::steady_clock::now().time_since_epoch().count());
+        const fs::path mroot = fs::temp_directory_path() / ("nexus_validate_memdir_" + uniq);
+        std::error_code ec;
+        fs::remove_all(mroot, ec);
+        const fs::path mhome = mroot / "home";
+        const fs::path mssh = mhome / ".ssh";
+        const fs::path msecrets = mhome / ".config" / "nova-secrets";
+        const fs::path mbus = mhome / ".config" / "nova-bus";
+        fs::create_directories(mssh, ec);
+        fs::create_directories(msecrets, ec);
+        fs::create_directories(mbus, ec);
+        const fs::path sym_ssh = mroot / "sym_to_ssh";
+        fs::create_directory_symlink(mssh, sym_ssh, ec);
+        const fs::path sym_sec = mroot / "sym_to_secrets";
+        fs::create_directory_symlink(msecrets, sym_sec, ec);
+
+        const fs::path mcore = mhome / ".nexus" / "core";
+        const fs::path ext_core = mroot / "custom_core_home";
+        const fs::path prod_mem = mhome / ".nexus" / "ais" / "ada" / "memory";
+        fs::create_directories(mcore, ec);
+        fs::create_directories(ext_core, ec);
+        fs::create_directories(prod_mem, ec);
+        CHECK(validate_memory_dir(prod_mem.string(), mhome.string(), {}, ext_core.string()).is_ok());
+        CHECK(validate_memory_dir(msecrets.string(), mhome.string(), {}).code() == st::Status::Code::Refused);
+        CHECK(validate_memory_dir(mbus.string(), mhome.string(), {}).code() == st::Status::Code::Refused);
+        CHECK(validate_memory_dir(mcore.string(), mhome.string(), {}).code() == st::Status::Code::Refused);
+        CHECK(validate_memory_dir(sym_ssh.string(), mhome.string(), {}).code() == st::Status::Code::Refused);
+        CHECK(validate_memory_dir(sym_sec.string(), mhome.string(), {}).code() == st::Status::Code::Refused);
+        CHECK(validate_memory_dir(ext_core.string(), mhome.string(), {}, ext_core.string()).code() == st::Status::Code::Refused);
+        CHECK(validate_memory_dir(mroot.string(), mhome.string(), {}, ext_core.string()).code() == st::Status::Code::Refused);
+        fs::remove_all(mroot, ec);
+    }
+
     std::printf("  PASS test_all_five_harness_wall_and_launch_specs\n");
 }
 
@@ -1597,6 +1650,10 @@ void test_committed_head_instructions_and_memory_md() {
     CHECK(!validate_memory_dir(server_home.string() + "/.ssh", server_home.string(), {}).is_ok());
     CHECK(!validate_memory_dir(server_home.string() + "/.nexus/other", server_home.string(), {}).is_ok());
     CHECK(!validate_memory_dir(mem_dir.string(), server_home.string(), {mem_dir.string()}).is_ok());
+    CHECK(!validate_memory_dir("/System/Volumes/Data" + server_home.string() + "/.ssh/mem", server_home.string(), {}).is_ok());
+    CHECK(validate_memory_dir("/System/Volumes/Data" + server_home.string() + "/.nexus/server/ais/ada/memory", server_home.string(), {}).is_ok());
+    CHECK(!validate_memory_dir(server_home.string() + "/.nexus/core/mem", server_home.string(), {},
+                              "/System/Volumes/Data" + server_home.string() + "/.nexus/core").is_ok());
 
     const std::string full = compose_startup_context(Harness::Antigravity, res.prompt_text, mem_txt,
                                                      "/proj", true, true);
@@ -2048,8 +2105,24 @@ void test_swap_reaps_orphaned_posix_driver() {
     CHECK(open_swap_test_mgr(*store, *host, "g", "/srv", held, swapped).is_ok());
     CHECK(swapped->session_ids().empty());
     CHECK(orphan.held_process && !*orphan.held_process);
-    CHECK(::kill(pid, 0) != 0);
+    // open_for_swap SIGKILLs and does not drain. Close does. A child left running fails here.
+    host->reap_at_close();
+    CHECK(::kill(pid, 0) == -1 && errno == ESRCH);
 }
+
+void test_killed_child_is_reaped_at_close() {
+    auto host = make_posix_process_host();
+    HarnessLaunchSpec spec;
+    spec.argv = {"/bin/sh", "-c", "read -r line"};
+    std::unique_ptr<ProcessHandle> proc;
+    CHECK(host->spawn(spec, {}, proc).is_ok());
+    const auto pid = static_cast<pid_t>(proc->pid());
+    CHECK(pid > 0);
+    proc.reset();
+    host->reap_at_close();
+    CHECK(::kill(pid, 0) == -1 && errno == ESRCH);
+}
+
 
 void test_posix_handover_preserves_partial_stdout() {
     TempDir tmp("handover-stdout");
@@ -3965,7 +4038,7 @@ void test_v1_0_44_max_subagents_child_models_and_swap_credits() {
         muse_opts.harness = Harness::Muse;
         muse_opts.binary = "/usr/bin/muse";
         muse_opts.account_home = "/srv/muse";
-        HarnessLaunchSpec muse_spec;
+            HarnessLaunchSpec muse_spec;
         CHECK(build_launch_spec(muse_opts, muse_spec).is_ok());
         CHECK(has_arg(muse_spec.argv, "agents.execution_capacity=64"));
         muse_opts.max_subagents = 32;
@@ -6804,7 +6877,9 @@ void test_driver_base_env_rules() {
 
 // Row 1.14 through start_driver: for each of the five harnesses, as the admin seat and as a walled seat, the exact
 // names of the environment the child is spawned with, so a new variable cannot slip in unnoticed; the base values
-// driver_base_env gives (v1's per harness); and the engine's planted secrets in none of it.
+// driver_base_env gives (v1's per harness); and the engine's planted secrets in none of it. Row 1.20: every harness
+// also gets git's and ssh's no-prompt names and the empty credential.helper, with v1's values, and Grok its
+// GROK_MAX_MCP_OUTPUT_BYTES and GROK_AGENT; no value carries a control byte; the engine is asked for nothing new.
 void test_driver_env_allow_list_per_harness_and_seat() {
 #if defined(_WIN32)
     std::printf("  SKIP test_driver_env_allow_list_per_harness_and_seat (no walled driver on Windows)\n");
@@ -6849,10 +6924,11 @@ void test_driver_env_allow_list_per_harness_and_seat() {
         {"/usr", "/bin", "/sbin", "/opt/homebrew"});
 
     // What every driver with an account home gets, whatever its harness: PATH, then HOME and XDG under the account
-    // home, LANG, BROWSER, and the temporary and cache directories.
+    // home, LANG, BROWSER, the temporary and cache directories, and git's and ssh's no-prompt names (row 1.20).
     const std::set<std::string> common = {
         "BROWSER", "GOCACHE", "HOME", "LANG", "PATH", "PYTHONPYCACHEPREFIX", "TMPDIR", "TMPPREFIX",
         "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "npm_config_cache",
+        "GIT_ASKPASS", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_TERMINAL_PROMPT", "SSH_ASKPASS",
     };
     struct Case {
         Harness harness;
@@ -6864,7 +6940,7 @@ void test_driver_env_allow_list_per_harness_and_seat() {
          {"CLAUDE_CONFIG_DIR", "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", "LOGNAME", "SHELL", "TERM", "USER"}},
         {Harness::Codex, "codex", {"CODEX_HOME"}},
         {Harness::Antigravity, "antigravity", {"AGY_CLI_FORCE_FILE_TOKEN_STORAGE"}},
-        {Harness::Grok, "grok", {"GROK_HOME", "GROK_MAX_CONCURRENT_SUBAGENTS"}},
+        {Harness::Grok, "grok", {"GROK_AGENT", "GROK_HOME", "GROK_MAX_CONCURRENT_SUBAGENTS", "GROK_MAX_MCP_OUTPUT_BYTES"}},
         {Harness::Muse, "muse", {"TBH_CREDENTIAL_BACKEND"}},
     };
     for (const Case& c : cases) {
@@ -6896,6 +6972,10 @@ void test_driver_env_allow_list_per_harness_and_seat() {
                 names.insert(k);
                 CHECK(v.find("planted") == std::string::npos);
                 CHECK(v.find(planted_token) == std::string::npos);
+                for (const char ch : v) {
+                    const auto u = static_cast<unsigned char>(ch);
+                    CHECK(u >= 0x20 && u != 0x7f);
+                }
             }
             if (names != expected) {
                 for (const auto& n : names) {
@@ -6925,6 +7005,17 @@ void test_driver_env_allow_list_per_harness_and_seat() {
                 CHECK(asked.empty());
                 CHECK(env.at("PATH") == "/bin:/usr/bin");
             }
+            // Row 1.20: git and ssh never prompt and ask no credential helper, as in v1.
+            CHECK(env.count("GIT_TERMINAL_PROMPT") == 1 && env.at("GIT_TERMINAL_PROMPT") == "0");
+            CHECK(env.count("GIT_ASKPASS") == 1 && env.at("GIT_ASKPASS") == "/usr/bin/false");
+            CHECK(env.count("SSH_ASKPASS") == 1 && env.at("SSH_ASKPASS") == "/usr/bin/false");
+            CHECK(env.count("GIT_CONFIG_COUNT") == 1 && env.at("GIT_CONFIG_COUNT") == "1");
+            CHECK(env.count("GIT_CONFIG_KEY_0") == 1 && env.at("GIT_CONFIG_KEY_0") == "credential.helper");
+            CHECK(env.count("GIT_CONFIG_VALUE_0") == 1 && env.at("GIT_CONFIG_VALUE_0").empty());
+            if (c.harness == Harness::Grok) {
+                CHECK(env.at("GROK_MAX_MCP_OUTPUT_BYTES") == "131072");
+                CHECK(env.at("GROK_AGENT") == "nexus-conversation");
+            }
             // HOME and TMPDIR stay the account's, never the engine's.
             CHECK(env.at("HOME") == account_home);
             CHECK(env.at("TMPDIR").rfind(account_home + "/", 0) == 0);
@@ -6932,6 +7023,274 @@ void test_driver_env_allow_list_per_harness_and_seat() {
     }
     std::printf("  PASS test_driver_env_allow_list_per_harness_and_seat\n");
 #endif
+}
+
+// Row 1.20: add_no_keychain_git_env's rule, as v1's no_keychain_env and noKeychainGitEnv: the no-prompt names always;
+// the empty credential.helper after the pairs already given; not again when the last credential.helper there is
+// already the empty one; and a count that is not 1 to 4 digits dropped with the pairs before it is added.
+void test_no_keychain_git_env_rules() {
+    std::printf("  [drivers] test_no_keychain_git_env_rules\n");
+    {
+        std::map<std::string, std::string> env;
+        add_no_keychain_git_env(env);
+        const std::map<std::string, std::string> want = {
+            {"GIT_ASKPASS", "/usr/bin/false"}, {"GIT_CONFIG_COUNT", "1"}, {"GIT_CONFIG_KEY_0", "credential.helper"},
+            {"GIT_CONFIG_VALUE_0", ""}, {"GIT_TERMINAL_PROMPT", "0"}, {"SSH_ASKPASS", "/usr/bin/false"},
+        };
+        CHECK(env == want);
+        add_no_keychain_git_env(env);  // once: the last helper is already the empty one
+        CHECK(env == want);
+    }
+    {
+        std::map<std::string, std::string> env = {
+            {"GIT_CONFIG_COUNT", "2"}, {"GIT_CONFIG_KEY_0", "credential.helper"}, {"GIT_CONFIG_VALUE_0", "osxkeychain"},
+            {"GIT_CONFIG_KEY_1", "core.hooksPath"}, {"GIT_CONFIG_VALUE_1", "/guard/git-hooks"},
+        };
+        add_no_keychain_git_env(env);
+        CHECK(env.at("GIT_CONFIG_COUNT") == "3");
+        CHECK(env.at("GIT_CONFIG_KEY_2") == "credential.helper" && env.at("GIT_CONFIG_VALUE_2").empty());
+        CHECK(env.at("GIT_CONFIG_VALUE_0") == "osxkeychain" && env.at("GIT_CONFIG_VALUE_1") == "/guard/git-hooks");
+    }
+    {
+        std::map<std::string, std::string> env = {
+            {"GIT_CONFIG_COUNT", "1x"}, {"GIT_CONFIG_KEY_0", "credential.helper"}, {"GIT_CONFIG_VALUE_0", "store"},
+        };
+        add_no_keychain_git_env(env);
+        CHECK(env.at("GIT_CONFIG_COUNT") == "1");
+        CHECK(env.at("GIT_CONFIG_KEY_0") == "credential.helper" && env.at("GIT_CONFIG_VALUE_0").empty());
+    }
+    {
+        std::map<std::string, std::string> env = {{"GIT_CONFIG_COUNT", "12345"}};
+        add_no_keychain_git_env(env);
+        CHECK(env.at("GIT_CONFIG_COUNT") == "1" && env.at("GIT_CONFIG_VALUE_0").empty());
+    }
+    // Mock, no vendor's, gets none of them.
+    const auto mock = build_process_env(Harness::Mock, "/srv/acct", {}, true);
+    CHECK(mock.count("GIT_TERMINAL_PROMPT") == 0 && mock.count("GIT_CONFIG_COUNT") == 0);
+    std::printf("  PASS test_no_keychain_git_env_rules\n");
+}
+
+// Row 1.13: Claude's permission bypass is given only behind the guard. claude_turn_flags' two lists exactly; the
+// launch spec of an admin seat and of a seat the engine's wall wraps carries the bypass, one with neither does not;
+// through start_driver, the admin seat starts with it and no wall, a walled seat starts with it only through the
+// wall wrapper (which sees walled_by_engine), a wrapper that refuses starts nothing, and with no wrapper at all a
+// non-admin Claude seat is refused and nothing is spawned.
+void test_claude_bypass_only_behind_the_wall() {
+    std::printf("  [drivers] test_claude_bypass_only_behind_the_wall\n");
+    const std::vector<std::string> always = {"--include-partial-messages", "--setting-sources=",
+                                             "--permission-prompts=none"};
+    std::vector<std::string> unguarded = always;
+    unguarded.push_back("--permission-mode=dontAsk");
+    std::vector<std::string> guarded = always;
+    guarded.push_back("--permission-mode=bypassPermissions");
+    guarded.push_back("--allow-dangerously-skip-permissions");
+    CHECK(claude_turn_flags(ClaudePermissionGuard::none) == unguarded);
+    CHECK(claude_turn_flags(ClaudePermissionGuard::admin_seat) == guarded);
+    CHECK(claude_turn_flags(ClaudePermissionGuard::engine_wall) == guarded);
+    // wraps_command: a different program first and the command's arguments as the tail; nothing else.
+    const std::vector<std::string> bare = {"/opt/vendor/bin/claude", "--print", "--model", "m"};
+    CHECK(wraps_command(bare, {"/usr/bin/sandbox-exec", "-p", "(profile)", "--", "/opt/vendor/bin/claude", "--print",
+                               "--model", "m"}));
+    CHECK(wraps_command(bare, {"/opt/nexus/nexus-wall-exec", "--plan-fd", "7", "--", "/real/claude", "--print",
+                               "--model", "m"}));
+    CHECK(!wraps_command(bare, bare));
+    CHECK(!wraps_command(bare, {"/opt/vendor/bin/claude", "--print", "--model", "m", "--extra"}));
+    CHECK(!wraps_command(bare, {"/usr/bin/env", "/opt/vendor/bin/claude", "--print", "--model", "other"}));
+    CHECK(!wraps_command(bare, {"/usr/bin/sandbox-exec", "--model", "m"}));
+
+    auto has = [](const std::vector<std::string>& argv, const std::string& a) {
+        return std::find(argv.begin(), argv.end(), a) != argv.end();
+    };
+    auto bypassed = [&](const std::vector<std::string>& argv) {
+        return has(argv, "--permission-mode=bypassPermissions") && has(argv, "--allow-dangerously-skip-permissions");
+    };
+    auto unbypassed = [&](const std::vector<std::string>& argv) {
+        return !has(argv, "--permission-mode=bypassPermissions") && !has(argv, "--allow-dangerously-skip-permissions") &&
+               !has(argv, "--dangerously-skip-permissions");
+    };
+    {
+        HarnessLaunchOptions o;
+        o.harness = Harness::Claude;
+        o.binary = "/opt/vendor/bin/claude";
+        o.account_home = "/srv/acct";
+        HarnessLaunchSpec spec;
+        CHECK(build_launch_spec(o, spec).is_ok());
+        CHECK(unbypassed(spec.argv));
+        CHECK(has(spec.argv, "--include-partial-messages") && has(spec.argv, "--permission-prompts=none") &&
+              has(spec.argv, "--setting-sources="));
+        // The unguarded turn names its mode: never left to the CLI's default, which may be 'auto'.
+        CHECK(has(spec.argv, "--permission-mode=dontAsk"));
+        o.wall.admin = true;
+        CHECK(build_launch_spec(o, spec).is_ok());
+        CHECK(bypassed(spec.argv));
+        o.wall.admin = false;
+        o.walled_by_engine = true;
+        CHECK(build_launch_spec(o, spec).is_ok());
+        CHECK(bypassed(spec.argv));
+        // The version check and the sign-in take none of them.
+        o.check = true;
+        CHECK(build_launch_spec(o, spec).is_ok());
+        CHECK(unbypassed(spec.argv) && !has(spec.argv, "--include-partial-messages"));
+        o.check = false;
+        o.login = true;
+        CHECK(build_launch_spec(o, spec).is_ok());
+        CHECK(unbypassed(spec.argv) && !has(spec.argv, "--include-partial-messages"));
+    }
+
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "claude-guard", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(DriverSessionManager::open(*store, host, "srv1", "/srv", mgr).is_ok());  // no wall wrapper yet
+    mgr->set_admin_authority([](const std::string& ai) { return ai == "admin-ai"; });
+    auto claude_cfg = [](const char* sid, const char* ai) {
+        SessionConfig c;
+        c.session_id = sid;
+        c.ai_name = ai;
+        c.harness = Harness::Claude;
+        c.binary = "/opt/vendor/bin/claude";
+        c.account_home = "/srv/acct";
+        return c;
+    };
+
+    // No wall wrapper: a non-admin Claude seat never starts.
+    CHECK(mgr->create_or_update_session(claude_cfg("c-nowall", "walled-ai")).is_ok());
+    CHECK(mgr->start_driver("c-nowall").code() == st::Status::Code::Refused);
+    CHECK(host.spawned_specs().empty());
+
+    // The admin seat: unwalled by design, and bypassed.
+    CHECK(mgr->create_or_update_session(claude_cfg("c-admin", "admin-ai")).is_ok());
+    CHECK(mgr->start_driver("c-admin").is_ok());
+    CHECK(host.spawned_specs().size() == 1);
+    if (host.spawned_specs().size() == 1) CHECK(bypassed(host.spawned_specs()[0].argv));
+
+    // A walled seat: bypassed only because the wrapper wraps it.
+    int wraps = 0;
+    bool saw_walled_flag = false;
+    bool refuse = false;
+    mgr->set_wall_wrapper([&](const SessionConfig&, const HarnessLaunchOptions& lo, std::vector<std::string>& argv,
+                              std::vector<int>&) {
+        ++wraps;
+        saw_walled_flag = lo.walled_by_engine && !lo.wall.admin;
+        if (refuse) return Status::refused("wall refused: test");
+        argv.insert(argv.begin(), "/test/wall-exec");
+        return Status::ok();
+    });
+    CHECK(mgr->create_or_update_session(claude_cfg("c-walled", "walled-ai")).is_ok());
+    CHECK(mgr->start_driver("c-walled").is_ok());
+    CHECK(wraps == 1 && saw_walled_flag);
+    CHECK(host.spawned_specs().size() == 2);
+    if (host.spawned_specs().size() == 2) {
+        const auto& argv = host.spawned_specs()[1].argv;
+        CHECK(!argv.empty() && argv[0] == "/test/wall-exec");
+        CHECK(bypassed(argv));
+    }
+    // A wrapper that returns ok but leaves the command as it was: the start is refused and nothing is spawned.
+    {
+        int noop_calls = 0;
+        mgr->set_wall_wrapper([&](const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>&,
+                                  std::vector<int>&) {
+            ++noop_calls;
+            return Status::ok();
+        });
+        CHECK(mgr->create_or_update_session(claude_cfg("c-noop", "walled-ai")).is_ok());
+        const Status noop = mgr->start_driver("c-noop");
+        CHECK(noop.code() == st::Status::Code::Refused);
+        CHECK(noop.message().find("returned without wrapping") != std::string::npos);
+        CHECK(noop_calls == 1);
+        CHECK(host.spawned_specs().size() == 2);
+        CHECK(!mgr->session("c-noop")->driver_alive && !mgr->session("c-noop")->durable_live);
+        mgr->set_wall_wrapper([&](const SessionConfig&, const HarnessLaunchOptions& lo, std::vector<std::string>& argv,
+                                  std::vector<int>&) {
+            ++wraps;
+            saw_walled_flag = lo.walled_by_engine && !lo.wall.admin;
+            if (refuse) return Status::refused("wall refused: test");
+            argv.insert(argv.begin(), "/test/wall-exec");
+            return Status::ok();
+        });
+    }
+    // A wrapper that cannot build the wall: nothing starts.
+    refuse = true;
+    CHECK(mgr->create_or_update_session(claude_cfg("c-refused", "walled-ai")).is_ok());
+    CHECK(!mgr->start_driver("c-refused").is_ok());
+    CHECK(wraps == 2);
+    CHECK(host.spawned_specs().size() == 2);
+    CHECK(!mgr->session("c-refused")->driver_alive);
+    std::printf("  PASS test_claude_bypass_only_behind_the_wall\n");
+}
+
+// Row 1.13, partial messages through the session (the mock process seam, recorded stream-json lines): the deltas of
+// one reply arrive across three polls and the growing text grows in order; the complete assistant message and the
+// result that follow do not add it again, so the transcript holds the reply once. A turn cut mid-stream keeps what
+// had arrived.
+void test_claude_partial_messages_stream_through_session() {
+    std::printf("  [drivers] test_claude_partial_messages_stream_through_session\n");
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "claude-stream", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(open_test_mgr(*store, host, "srv1", "/srv", mgr).is_ok());
+    SessionConfig cfg;
+    cfg.session_id = "c-stream";
+    cfg.ai_name = "rowan";
+    cfg.harness = Harness::Claude;
+    cfg.binary = "/opt/vendor/bin/claude";
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    CHECK(mgr->submit_prompt("c-stream", "say hello", nullptr, false).is_ok());
+    CHECK(mgr->session("c-stream")->open_turn == 1);
+
+    auto delta = [](const char* text) {
+        return std::string(R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":")") +
+               text + R"("}}})";
+    };
+    auto ai_texts = [&]() {
+        std::vector<std::string> out;
+        for (const auto& item : mgr->session("c-stream")->transcript) {
+            if (item.kind == SessionSnapshot::TranscriptItem::Kind::AiText) out.push_back(item.text);
+        }
+        return out;
+    };
+    std::uint64_t now = 1000;
+    host.enqueue_stdout_all(R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"msg_1"}}})");
+    host.enqueue_stdout_all(delta("Hel"));
+    CHECK(mgr->poll_session("c-stream", 0, ++now).is_ok());
+    CHECK(mgr->session("c-stream")->growing_text == "Hel");
+    host.enqueue_stdout_all(delta("lo, "));
+    CHECK(mgr->poll_session("c-stream", 0, ++now).is_ok());
+    CHECK(mgr->session("c-stream")->growing_text == "Hello, ");
+    host.enqueue_stdout_all(delta("world"));
+    CHECK(mgr->poll_session("c-stream", 0, ++now).is_ok());
+    CHECK(mgr->session("c-stream")->growing_text == "Hello, world");
+    host.enqueue_stdout_all(R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_stop","index":0}})");
+    host.enqueue_stdout_all(R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_stop"}})");
+    host.enqueue_stdout_all(R"({"type":"assistant","parent_tool_use_id":null,"message":{"id":"msg_1","content":[{"type":"text","text":"Hello, world"}]}})");
+    host.enqueue_stdout_all(R"({"type":"result","subtype":"success","is_error":false,"result":"Hello, world"})");
+    CHECK(mgr->poll_session("c-stream", 0, ++now).is_ok());
+    CHECK(mgr->session("c-stream")->open_turn == 0);
+    {
+        const auto texts = ai_texts();
+        CHECK(texts.size() == 1);
+        CHECK(!texts.empty() && texts[0] == "Hello, world");
+    }
+
+    // Cut mid-stream: what arrived stays.
+    CHECK(mgr->submit_prompt("c-stream", "and again", nullptr, false).is_ok());
+    CHECK(mgr->session("c-stream")->open_turn == 2);
+    host.enqueue_stdout_all(R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"msg_2"}}})");
+    host.enqueue_stdout_all(delta("half a "));
+    host.enqueue_stdout_all(delta("reply"));
+    CHECK(mgr->poll_session("c-stream", 0, ++now).is_ok());
+    CHECK(mgr->session("c-stream")->growing_text == "half a reply");
+    CHECK(mgr->handle_driver_crash("c-stream", "cut mid-stream").is_ok());
+    CHECK(mgr->session("c-stream")->open_turn == 0);
+    {
+        const auto texts = ai_texts();
+        CHECK(texts.size() == 2);
+        CHECK(texts.size() == 2 && texts[0] == "Hello, world" && texts[1] == "half a reply");
+    }
+    std::printf("  PASS test_claude_partial_messages_stream_through_session\n");
 }
 
 // PR #1270 clearing review, note 1: a Mock driver is never walled, so starting one for a non-admin session is
@@ -7018,9 +7377,10 @@ void test_fail_closed_without_a_wall() {
 
     // Reversed witness: with a wall set, the same session starts, and the wall saw it.
     int wall_calls = 0;
-    mgr->set_wall_wrapper([&](const SessionConfig& c, const HarnessLaunchOptions&, std::vector<std::string>&,
+    mgr->set_wall_wrapper([&](const SessionConfig& c, const HarnessLaunchOptions&, std::vector<std::string>& argv,
                               std::vector<int>&) {
         if (c.session_id == "walled-seat") ++wall_calls;
+        argv.insert(argv.begin(), {"/test/wall-exec", "--"});
         return Status::ok();
     });
     CHECK(mgr->start_driver("walled-seat").is_ok());
@@ -7088,10 +7448,11 @@ void test_admin_from_authority_not_record() {
     CHECK(DriverSessionManager::open(*store, host, "g", "/srv", mgr).is_ok());
     mgr->set_admin_authority([](const std::string& ai) { return ai == "admin-ai"; });
     int wall_calls = 0;
-    mgr->set_wall_wrapper([&](const SessionConfig&, const HarnessLaunchOptions& lo, std::vector<std::string>&,
+    mgr->set_wall_wrapper([&](const SessionConfig&, const HarnessLaunchOptions& lo, std::vector<std::string>& argv,
                               std::vector<int>&) {
         ++wall_calls;
         CHECK(!lo.wall.admin);
+        argv.insert(argv.begin(), {"/test/wall-exec", "--"});
         return Status::ok();
     });
     CHECK(!mgr->seat_is_admin("walled-ai"));
@@ -7125,9 +7486,10 @@ void test_live_driver_restarts_when_its_wall_changes() {
     bool is_admin = true;
     mgr->set_admin_authority([&](const std::string& ai) { return ai == "was-admin" && is_admin; });
     int wall_calls = 0;
-    mgr->set_wall_wrapper([&](const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>&,
+    mgr->set_wall_wrapper([&](const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>& argv,
                               std::vector<int>&) {
         ++wall_calls;
+        argv.insert(argv.begin(), {"/test/wall-exec", "--"});
         return Status::ok();
     });
     SessionConfig cfg;
@@ -7995,6 +8357,9 @@ int main(int argc, char** argv) {
 
     if (run_unit) {
         std::printf("Running app_drivers unit tests:\n");
+#if !defined(_WIN32)
+        test_killed_child_is_reaped_at_close();
+#endif
         test_json_parser_and_protocol();
         test_claude_streamed();
         test_claude_unstreamed();
@@ -8071,6 +8436,9 @@ int main(int argc, char** argv) {
         test_swap_recovers_lost_or_refused_driver();
         test_driver_base_env_rules();
         test_driver_env_allow_list_per_harness_and_seat();
+        test_no_keychain_git_env_rules();
+        test_claude_bypass_only_behind_the_wall();
+        test_claude_partial_messages_stream_through_session();
         test_h5_claude_background_agents_shells_and_monitors();
         test_no_credential_sign_in_hold_clears_and_resumes();
     }
