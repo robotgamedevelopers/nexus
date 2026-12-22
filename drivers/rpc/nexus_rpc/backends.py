@@ -902,15 +902,16 @@ class MuseAgents:
     (Turn.run then reports zero). A Muse AI with the served tools starts sub-agents with Muse's subagent_spawn
     (muse_account.chat_command); the reminder roster is empty, so it starts no reminder agent.
 
-    A spawn Muse admitted and then failed to start leaves an item at accepted (or starting) that no update follows (Aurora,
-    2026-12-21: after Muse resumed her session from an older checkpoint, each spawn whose reused id collided with an owner
-    it still held failed with "owner attempt predecessor conflicts with the durable admission", and 32 such children
-    showed as running pips). Nothing in Muse's stream ties the failed subagent_spawn call to its item: the item carries
-    no call id, and the spawn's id and task_ref come only in a spawn's answer that succeeded (fixtures/muse-1.4.25-
-    subagent-wait.json). So the driver's stall timer stands for it, as for Antigravity's (child_stall_seconds,
-    check_stalls): a child still accepted or starting with no update of its item for child_stall_seconds is stalled,
-    still counted here but no live pip, and any later update of its item brings it back (models/RpcChildAgents.tla
-    Stall). A child that runs never stalls here: Muse sends no update while one works, so quiet is no sign."""
+    A spawn Muse admitted and then failed to start leaves an item at accepted (or starting) that no update follows
+    (Aurora, 2026-12-21: after Muse resumed her session from an older checkpoint, each spawn whose reused id collided
+    with an owner it still held failed with "owner attempt predecessor conflicts with the durable admission", and 32
+    such children showed as running pips). Nothing in Muse's stream ties the failed subagent_spawn call to its item:
+    the item carries no call id, and the spawn's id and task_ref come only in a spawn's answer that succeeded
+    (fixtures/muse-1.4.25-subagent-wait.json). So the driver's stall timer stands for it, as for Antigravity's
+    (child_stall_seconds, check_stalls): a child still accepted or starting with no update of its item for
+    child_stall_seconds is stalled, still counted here but no live pip, and any later update of its item brings it
+    back (models/RpcChildAgents.tla Stall). A child that runs never stalls here: Muse sends no update while one works,
+    so quiet is no sign."""
 
     KINDS = {"subagent", "reminderChild"}
     METHODS = {"item/started", "item/updated", "item/completed"}

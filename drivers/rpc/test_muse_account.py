@@ -202,7 +202,8 @@ class AccountTests(unittest.TestCase):
             def failed_spawn(child):
                 return [control("spawn_accepted", child), control("resume_context_recorded", child),
                         control("attempt_admitted", child),
-                        row("tool_batch.effect.terminal", {"kind": "tool_batch_effect", "record": {"kind": "terminal"}})]
+                        row("tool_batch.effect.terminal",
+                            {"kind": "tool_batch_effect", "record": {"kind": "terminal"}})]
 
             lines = [
                 resumed(70),
@@ -236,7 +237,8 @@ class AccountTests(unittest.TestCase):
             before = sfile.read_bytes()
             again = settle_session_subagents(home, sid)
             self.assertEqual(again, [])
-            self.assertEqual((again.rewound, again.dangling), ((74, 65), ["subagent-131", "subagent-132", "subagent-133"]))
+            self.assertEqual((again.rewound, again.dangling),
+                             ((74, 65), ["subagent-131", "subagent-132", "subagent-133"]))
             self.assertEqual(sfile.read_bytes(), before)
 
             # A later resume that counts up again is no rewind.
