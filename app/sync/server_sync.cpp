@@ -164,9 +164,8 @@ Status ServerSync::handle_upload_chunk(store::ByteSpan body) {
         uploads_arriving_.erase(id);
         return send_upload_answer_unlocked(id, wire::kUploadRefused, 0, code);
     };
-    // An upload whose answer is owed, or one sent again under an id already answered on this link, gets no
-    // second answer of its own: the window sends one upload per id.
-    if (uploads_awaited_.count(id) != 0) return refuse("malformed-upload");
+    // A chunk for an upload whose answer is owed gets no answer of its own: one answer per id, the receiver's.
+    if (uploads_awaited_.count(id) != 0) return Status::ok();
     if (session.empty() || session.size() > kMaxUploadSessionBytes || name.empty() ||
         name.size() > kMaxUploadNameBytes || data.size() > kUploadChunkBytes) {
         return refuse("malformed-upload");

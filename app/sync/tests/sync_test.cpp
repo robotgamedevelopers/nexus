@@ -751,6 +751,142 @@ void test_blob_resolver_answers_now_or_later() {
     CHECK(!old_win.blob_refusal("missing"));
 }
 
+// A file the window sends the server (an attachment): in chunks, one at a time, each answered before the next goes;
+// the receiver sees it whole, once, and answers now or later; a window can neither send past the bound nor make the
+// server answer twice, and a server too old for it is never sent a frame it cannot read.
+void test_upload_chunks_and_answers() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "upload", store_ns::OpenOptions{}, store).is_ok());
+    sync_ns::MemoryChannelPair channels;
+    sync_ns::ServerSync srv(*store, channels.server_side());
+    std::vector<sync_ns::ServerSync::Upload> got;
+    srv.set_upload_receiver([&](sync_ns::ServerSync::Upload up) {
+        sync_ns::ServerSync::UploadDecision d;
+        if (up.name == "refuse-now.txt") d.refusal = "bad-name";
+        else d.later = true;
+        got.push_back(std::move(up));
+        return d;
+    });
+    CHECK(srv.start().is_ok());
+    sync_ns::WindowSync win(channels.window_side());
+    pump(srv, win);
+
+    // A small file: one chunk, taken later, placed.
+    std::uint64_t small = 0;
+    CHECK(win.send_upload("9", "shot.png", bytes_of("PNG-bytes"), &small).is_ok());
+    pump(srv, win);
+    CHECK(got.size() == 1 && got[0].session == "9" && got[0].name == "shot.png" && str_of(got[0].bytes) == "PNG-bytes");
+    CHECK(srv.upload_awaited(got[0].id) && srv.uploads_awaited() == 1);
+    CHECK(!win.upload_answer(small) && win.uploads_unanswered() == 1);
+    CHECK(srv.place_upload(got[0].id, "incoming/0123456789abcdef01234567/shot.png").is_ok());
+    pump(srv, win);
+    auto answer = win.take_upload_answer(small);
+    CHECK(answer && answer->placed && answer->text == "incoming/0123456789abcdef01234567/shot.png");
+    CHECK(win.uploads_unanswered() == 0 && srv.uploads_awaited() == 0);
+    // Answered once: a second answer, or one for an upload nobody sent, sends nothing.
+    CHECK(srv.place_upload(got[0].id, "incoming/x/shot.png").is_ok());
+    CHECK(srv.refuse_upload(4242, "unwritable").is_ok());
+    pump(srv, win);
+    CHECK(!win.upload_answer(small) && !win.upload_answer(4242));
+
+    // A file of two and a half chunks: one chunk at a time, the next only after the server answered the last.
+    std::string big(sync_ns::kUploadChunkBytes * 2 + sync_ns::kUploadChunkBytes / 2, 'b');
+    big[0] = 'B';
+    big[big.size() - 1] = 'E';
+    std::uint64_t large = 0;
+    CHECK(win.send_upload("9", "big.bin", bytes_of(big), &large).is_ok());
+    std::vector<std::uint64_t> acked;
+    for (int i = 0; i < 40 && got.size() == 1; ++i) {
+        CHECK(srv.tick().is_ok());
+        CHECK(win.tick().is_ok());
+        const auto at = win.upload_acked_bytes(large);
+        if (acked.empty() || acked.back() != at) acked.push_back(at);
+        CHECK(srv.uploads_arriving() <= 1);
+    }
+    CHECK(got.size() == 2 && str_of(got[1].bytes) == big);
+    CHECK((acked == std::vector<std::uint64_t>{0, sync_ns::kUploadChunkBytes, 2 * sync_ns::kUploadChunkBytes}));
+    CHECK(srv.uploads_arriving() == 0);
+    CHECK(srv.refuse_upload(got[1].id, "unwritable No space left on device").is_ok());
+    pump(srv, win);
+    answer = win.take_upload_answer(large);
+    CHECK(answer && !answer->placed && answer->text == "unwritable No space left on device");
+
+    // Refused at once by the receiver; an empty file is an upload too.
+    std::uint64_t now = 0, empty = 0;
+    CHECK(win.send_upload("9", "refuse-now.txt", {}, &now).is_ok());
+    CHECK(win.send_upload("9", "empty.txt", {}, &empty).is_ok());
+    pump(srv, win);
+    answer = win.take_upload_answer(now);
+    CHECK(answer && !answer->placed && answer->text == "bad-name");
+    CHECK(got.size() == 4 && got[3].name == "empty.txt" && got[3].bytes.empty());
+
+    // Past the bound: refused by the window itself, nothing sent.
+    std::uint64_t over = 0;
+    const auto arriving = srv.uploads_arriving();
+    CHECK(win.send_upload("9", "over.bin", store_ns::Bytes(sync_ns::kMaxUploadBytes + 1, 'o'), &over).is_ok());
+    answer = win.take_upload_answer(over);
+    CHECK(answer && !answer->placed && answer->text == "too-large");
+    pump(srv, win);
+    CHECK(got.size() == 4 && srv.uploads_arriving() == arriving);
+
+    // A hostile window's chunks: a gap, a total past the bound, a chunk past its total, a changed name, and a chunk
+    // for an upload whose answer is owed. Each is refused or ignored; none reaches the receiver, the link stays.
+    auto chunk = [&](std::uint64_t id, const std::string& name, std::uint64_t total, std::uint64_t offset,
+                     const std::string& data) {
+        store_ns::Writer w;
+        w.u64(id);
+        w.str("9");
+        w.str(name);
+        w.u64(total);
+        w.u64(offset);
+        w.bytes(bytes_of(data));
+        const auto frame = sync_ns::wire::encode_frame(sync_ns::SyncVersion{}, sync_ns::wire::MsgType::UploadChunk,
+                                                       w.out());
+        channels.inject_window_to_server(sync_ns::kChannelBlob, frame);
+    };
+    chunk(9001, "gap.bin", 10, 4, "xxxx");
+    chunk(9002, "huge.bin", sync_ns::kMaxUploadBytes + 1, 0, "x");
+    chunk(9003, "past.bin", 2, 0, "xyz");
+    chunk(9004, "a.bin", 4, 0, "ab");
+    chunk(9004, "b.bin", 4, 2, "cd");
+    chunk(got[3].id, "empty.txt", 0, 0, "");
+    CHECK(srv.tick().is_ok());
+    CHECK(got.size() == 4 && srv.uploads_arriving() == 0);
+    CHECK(srv.upload_awaited(got[3].id));
+    CHECK(win.tick().is_ok());
+
+    // A link that ends before the answer: the upload has failed, and is not sent again on the next link.
+    std::uint64_t cut = 0;
+    CHECK(win.send_upload("9", "cut.txt", bytes_of("cut"), &cut).is_ok());
+    win.on_link_reconnected();
+    answer = win.take_upload_answer(cut);
+    CHECK(answer && !answer->placed && answer->text == "link-lost");
+    pump(srv, win);
+    CHECK(win.uploads_unanswered() == 0);
+
+    // A server of wire 2.1 takes no uploads: the window says so and never sends it the frame.
+    sync_ns::MemoryChannelPair old_link;
+    sync_ns::ServerOptions old_opt;
+    old_opt.version.wire_minor = 1;
+    sync_ns::ServerSync srv_old(*store, old_link.server_side(), old_opt);
+    bool old_called = false;
+    srv_old.set_upload_receiver([&](sync_ns::ServerSync::Upload) {
+        old_called = true;
+        return sync_ns::ServerSync::UploadDecision{};
+    });
+    CHECK(srv_old.start().is_ok());
+    sync_ns::WindowSync to_old(old_link.window_side());
+    std::uint64_t early = 0;
+    CHECK(to_old.send_upload("9", "early.txt", bytes_of("e"), &early).is_ok());
+    CHECK(!to_old.upload_answer(early));  // no server version known yet: it waits
+    pump(srv_old, to_old);
+    answer = to_old.take_upload_answer(early);
+    CHECK(answer && !answer->placed && answer->text == "server-too-old");
+    CHECK(!old_called && srv_old.uploads_arriving() == 0);
+    CHECK(to_old.last_error().is_ok());
+}
+
 void test_functional_posix_or_win32_store_sync() {
     auto dir = std::filesystem::current_path() / "a10_sync_func_store";
     std::filesystem::remove_all(dir);
@@ -3459,6 +3595,7 @@ int main(int argc, char** argv) {
         test_lost_ack_command_only_handover();
         test_blobs_and_version_mismatch_refusals();
         test_blob_resolver_answers_now_or_later();
+        test_upload_chunks_and_answers();
         test_session_cursor_pending_waits();
         test_cursor_only_publishes_changed_sessions();
         test_stop_grey_pip();
