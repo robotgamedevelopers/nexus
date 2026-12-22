@@ -76,6 +76,16 @@ std::size_t sprint_claims(engine::UnifiedServerEngine& eng, const std::string& s
     return n;
 }
 
+// The seat a sprint consumer was dealt to, or "".
+std::string sprint_consumer_seat(engine::UnifiedServerEngine& eng, const std::string& consumer) {
+    const auto rec = eng.store().get("sprint", "sprint/consumer/" + consumer);
+    if (!rec.has_value()) return "";
+    const std::string v(rec->value.begin(), rec->value.end());
+    const auto at = v.find("\"seat\":\"");
+    if (at == std::string::npos) return "";
+    return v.substr(at + 8, v.find('"', at + 8) - (at + 8));
+}
+
 std::size_t messages_with_subject(engine::UnifiedServerEngine& eng, const std::string& subject) {
     std::size_t n = 0;
     for (const auto& m : eng.bus().snapshot().messages) {
@@ -346,10 +356,13 @@ void check_run_tick_goes_on_after_refusals(const std::string& dir, FixedClock& c
     CHECK(sprint_claims(eng, "emma") == 1u);
     CHECK(sprint_claims(eng, "stella") == 1u);
 
-    // Second tick, with a card for emma whose claim the host refuses (the reserve capability switched off in the
-    // host's policy): recorded as a claim refusal, nothing sent, and the tick still finishes.
-    CHECK(ok(rpc_starlark(eng, "rowan", kVerbs, "dispatch",
-                          R"(["add",{"stream":"s1","card":"c3","paths":["scripts/"],"done_when":["ctest"]}])")));
+    // Second tick, after emma gives c1 back so she can be dealt again, with her claim refused by the host (the
+    // reserve capability switched off in the host's policy): recorded as a claim refusal, nothing sent, and the
+    // tick still finishes.
+    CHECK(sprint_consumer_seat(eng, "c1.w1") == "emma");
+    CHECK(ok(rpc_starlark(eng, "emma", kVerbs, "dispatch", R"(["take",{"consumer":"c1.w1","gen":1}])")));
+    CHECK(ok(rpc_starlark(eng, "emma", kVerbs, "dispatch",
+                          R"(["release",{"consumer":"c1.w1","gen":1,"reason":"yield"}])")));
     auto policy = eng.starlark_caps().policy();
     policy.job_request = false;
     eng.starlark_caps().set_policy(policy);
