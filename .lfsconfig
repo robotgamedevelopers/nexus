@@ -1,0 +1,5 @@
+# A clone, a CI checkout and a pull do not download the vendored crates archive (about 40 MB, cmake/cargo_vendor.cmake):
+# most builds use the machine's cargo cache. A machine that is to build with no network gets it once:
+#   git lfs pull --include=vendor/crates/crates.tar.xz
+[lfs]
+	fetchexclude = vendor/crates/*

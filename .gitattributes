@@ -13,3 +13,7 @@ src/tailscale/go.sum text eol=lf
 # The roadmap: rows two branches add at the same place are both kept. A union that keeps two versions of one line is
 # refused by ci.yml's roadmap job (a key, row or cell twice, or a list that no longer parses) and is resolved by hand.
 docs/roadmap.sexp merge=union
+
+# The locked crates' sources (cmake/cargo_vendor.cmake), in Git LFS. .lfsconfig keeps a clone from downloading it;
+# `git lfs pull --include=vendor/crates/crates.tar.xz` gets it when a machine is to build with no network.
+vendor/crates/crates.tar.xz filter=lfs diff=lfs merge=lfs -text
