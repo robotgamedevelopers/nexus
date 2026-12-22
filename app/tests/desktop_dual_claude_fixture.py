@@ -25,6 +25,13 @@ def main():
     parser.add_argument("--output-format", choices=["stream-json"], required=True)
     parser.add_argument("--resume", choices=[SESSION_ID])
     parser.add_argument("--model")
+    # Row 1.13 (app/drivers/wall_spec.cpp claude_turn_flags): partial messages, no settings file, no prompt left
+    # waiting, and, the seats here being admin, the permission bypass.
+    parser.add_argument("--include-partial-messages", action="store_true", required=True)
+    parser.add_argument("--setting-sources", choices=[""], required=True)
+    parser.add_argument("--permission-prompts", choices=["none"], required=True)
+    parser.add_argument("--permission-mode", choices=["bypassPermissions"], required=True)
+    parser.add_argument("--allow-dangerously-skip-permissions", action="store_true", required=True)
     args = parser.parse_args()
 
     cwd = Path.cwd()
