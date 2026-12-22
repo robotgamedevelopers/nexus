@@ -128,7 +128,7 @@ int main(int argc, char** argv) {
     std::vector<std::uint64_t> real(kSessions + 1, 0);  // model session -> bus session id
     std::map<std::uint64_t, int> model_of;
     for (int s = 1; s <= kSessions; ++s) {
-        if (!bus.open_session(s <= kSessions / 2 ? "a" : "b", real[s], "s" + std::to_string(s), "local", true).ok) {
+        if (!bus.open_session(s <= kSessions / 2 ? "a" : "b", real[s], {}, "local", true).ok) {
             return 1;
         }
         model_of[real[s]] = s;
