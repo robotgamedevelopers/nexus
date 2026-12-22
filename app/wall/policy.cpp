@@ -2273,7 +2273,7 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
                 plan.darwin.params.push_back("DENY" + std::to_string(i) + "=" + plan.deny_dirs[i]);
             }
         }
-        // 2) Re-allow verified ~/.nexus/server/{harness/<driver>/<seat>,accounts/<acct>,builds/<child>} carve-outs
+        // 2) Re-allow verified ~/.nexus/server/{harness/<driver>/<seat>,builds/<child>} carve-outs
         //    before non-implicit denies.
         auto under_non_implicit_deny = [&](const std::string& path) -> bool {
             for (const std::string& d : plan.deny_dirs) {

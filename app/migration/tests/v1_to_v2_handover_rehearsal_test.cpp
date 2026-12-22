@@ -798,16 +798,35 @@ void run_unit_tests() {
         CHECK(is_v1_name("con"));
     }
     {
-        // Case-insensitive account collision ("Main" vs "main") -> refused so case-insensitive filesystems never alias two accounts
-        V1Registry reg;
+        // Account collisions under case / '.' / '-' / '_' folding (matching canonical_vault_secret_name
+        // and case-insensitive filesystems) are refused, naming both accounts.
+        for (const auto& [first_acc, second_acc] :
+             std::initializer_list<std::pair<const char*, const char*>>{{"Main", "main"},
+                                                                        {"work.1", "work-1"},
+                                                                        {"work-1", "work_1"},
+                                                                        {"work_1", "WORK.1"}}) {
+            V1Registry reg;
+            const std::string acc_json = std::string(R"({"version":2,"accounts":[{"name":")") + first_acc +
+                                         R"(","provider":"claude"},{"name":")" + second_acc +
+                                         R"(","provider":"claude"}]})";
+            const std::string ais_json =
+                std::string(R"({"version":2,"ais":[{"name":"emma","accounts":[")") + first_acc + R"("]}]})";
+            CHECK(parse_v1_accounts_json(acc_json, reg).ok());
+            CHECK(parse_v1_ais_json(ais_json, reg).ok());
+            const Status st = validate_v1_registry(reg, "/Users/test");
+            CHECK(st.code == StatusCode::Refused);
+            CHECK(st.message.find(first_acc) != std::string::npos);
+            CHECK(st.message.find(second_acc) != std::string::npos);
+            CHECK(st.message.find("collides with") != std::string::npos);
+        }
+        V1Registry distinct_reg;
         CHECK(parse_v1_accounts_json(
-                  R"({"version":2,"accounts":[{"name":"Main","provider":"claude"},{"name":"main","provider":"claude"}]})",
-                  reg)
+                  R"({"version":2,"accounts":[{"name":"work.1","provider":"claude"},{"name":"work-2","provider":"claude"}]})",
+                  distinct_reg)
                   .ok());
-        CHECK(parse_v1_ais_json(R"({"version":2,"ais":[{"name":"emma","accounts":["Main"]}]})", reg).ok());
-        const Status st = validate_v1_registry(reg, "/Users/test");
-        CHECK(st.code == StatusCode::Refused);
-        CHECK(st.message.find("collides case-insensitively") != std::string::npos);
+        CHECK(parse_v1_ais_json(R"({"version":2,"ais":[{"name":"emma","accounts":["work.1","work-2"]}]})", distinct_reg)
+                  .ok());
+        CHECK(validate_v1_registry(distinct_reg, "/Users/test").ok());
     }
     {
         // Non-40-hex SHA in sprint card -> corrupt

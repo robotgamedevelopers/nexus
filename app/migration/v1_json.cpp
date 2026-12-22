@@ -705,8 +705,21 @@ Status parse_v1_ais_json(std::string_view text, V1Registry& reg) {
 }
 
 Status validate_v1_registry(const V1Registry& reg, std::string_view home_dir) {
+    // Match canonical_vault_secret_name (handover.cpp): fold ASCII case and
+    // . / - / _ together so two accounts can neither alias on a
+    // case-insensitive filesystem nor share one ACCT_<ACCOUNT>_* vault entry.
+    auto fold_account_key = [](std::string_view name) {
+        std::string out;
+        out.reserve(name.size());
+        for (unsigned char c : name) {
+            if (c >= 'a' && c <= 'z') out.push_back(static_cast<char>(c - 'a' + 'A'));
+            else if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) out.push_back(static_cast<char>(c));
+            else out.push_back('_');
+        }
+        return out;
+    };
     std::map<std::string, const V1Account*> acc_map;
-    std::map<std::string, std::string> acc_lower_to_name;
+    std::map<std::string, std::string> acc_folded_to_name;
     for (const V1Account& a : reg.accounts) {
         if (!is_v1_name(a.name)) {
             return Status::Refused("accounts.json: invalid account name \"" + a.name + "\"");
@@ -720,13 +733,11 @@ Status validate_v1_registry(const V1Registry& reg, std::string_view home_dir) {
         if (!acc_map.emplace(a.name, &a).second) {
             return Status::Refused("accounts.json: duplicate account \"" + a.name + "\"");
         }
-        std::string lower_name = a.name;
-        for (char& ch : lower_name) {
-            if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
-        }
-        if (const auto [it, inserted] = acc_lower_to_name.emplace(lower_name, a.name); !inserted) {
+        const std::string folded_name = fold_account_key(a.name);
+        if (const auto [it, inserted] = acc_folded_to_name.emplace(folded_name, a.name); !inserted) {
             return Status::Refused("accounts.json: account \"" + a.name +
-                                   "\" collides case-insensitively with \"" + it->second + "\"");
+                                   "\" collides with \"" + it->second +
+                                   "\" when case, '.', '-' and '_' are folded");
         }
     }
 
