@@ -1805,6 +1805,17 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
 HandoverReport HandoverEngine::recover_interrupted(const HandoverOptions& opts) {
     if (!cutover_enabled_in_build()) return cutover_not_built();
     HandoverReport rep;
+    // As execute_cutover and rollback_to_v1: a recovery restores live units, so a stand-in controller that runs
+    // nothing is refused before any marker, record or unit is touched.
+    if (!dry_run_controller_allowed(opts) && dynamic_cast<DryRunServiceController*>(opts.service_controller) != nullptr) {
+        rep.status = Status::Refused("live recovery refuses DryRunServiceController (a test stand-in that runs nothing)");
+        rep.phase = phase_;
+        rep.active_engine = active_engine_;
+        rep.service_owner = service_owner_;
+        rep.marker = cutover_marker_;
+        rep.v2_fenced = v2_fenced_;
+        return rep;
+    }
     std::string marker_txt;
     if (nexus::core::platform::read_file(opts.v2_root_dir + "/cutover.marker", 256, marker_txt).ok() &&
         marker_txt == "committed\n") {

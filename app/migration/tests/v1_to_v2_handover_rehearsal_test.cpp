@@ -730,7 +730,41 @@ void check_rollback_staged_and_retry_h4(const std::string& root) {
     }
 }
 
+// recover_interrupted refuses a DryRunServiceController unless the test seam allows one, as execute_cutover and
+// rollback_to_v1 do: before any marker, record or unit is touched (#2254 cold read).
+void check_recover_refuses_dry_run_controller(const std::string& root) {
+    for (const std::string_view marker : {"staged\n", "probation\n"}) {
+        auto fx = build_realistic_v1039_tree(root, HostKind::Linux);
+        fs::create_directories(fx.opts.v2_root_dir);
+        write_file_mode(fx.opts.v2_root_dir + "/cutover.marker", marker);
+        DryRunServiceController ctrl;
+        fx.opts.service_controller = &ctrl;
+        fx.opts.test_faults.allow_dry_run_controller = false;
+        const auto before = tree_bytes(root);
+        HandoverEngine eng;
+        const HandoverReport rep = eng.recover_interrupted(fx.opts);
+        CHECK(rep.status.code == StatusCode::Refused);
+        CHECK(rep.status.message.find("DryRunServiceController") != std::string::npos);
+        CHECK(rep.service_actions.empty());
+        CHECK(ctrl.activate_calls() == 0 && ctrl.restore_calls() == 0);
+        CHECK(eng.phase() == HandoverPhase::V1Running);
+        CHECK(eng.cutover_marker() == CutoverMarker::Absent);
+        CHECK(tree_bytes(root) == before);
+
+        // With the seam's permission the same recovery runs and restores v1 through the stand-in.
+        fx.opts.test_faults.allow_dry_run_controller = true;
+        const HandoverReport allowed = eng.recover_interrupted(fx.opts);
+        CHECK(allowed.status.ok());
+        CHECK(allowed.phase == HandoverPhase::RolledBackToV1);
+    }
+    std::printf("[PASS] recover_interrupted refuses a DryRunServiceController\n");
+}
+
 void run_unit_tests() {
+    {
+        ScopedTempDir recover_dir("unit_recover_dry_ctrl");
+        check_recover_refuses_dry_run_controller(recover_dir.str());
+    }
     {
         ScopedTempDir clock_dir("unit_clock");
         check_migration_clock(clock_dir.str());
