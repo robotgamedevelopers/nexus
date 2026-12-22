@@ -115,15 +115,16 @@ public:
     KindTally tally() const override { return tally_; }
 
 private:
-    // Streams one file: checks its header, finds where its complete lines end, and counts its records.
+    // Streams one file: checks its header, finds where its complete lines end, and counts its records. Nothing of
+    // the file is kept but the header's first bytes: the checksum of the complete lines is taken afterwards from the
+    // file the source holds open (prefix_sha256), so a long unfinished last line costs no memory.
     static Status scan(V1Source& v1, HouseFile& f) {
         const std::string rel = std::string(kHouseDir) + "/" + f.rel;
         std::string first;          // the first line's start, as far as the header check needs it
         bool in_first = true;
         std::uint64_t at = 0;
         std::uint64_t lines = 0;
-        nexus::core::crypto::Sha256Stream upto;    // the bytes before `pending`, all of them complete lines
-        std::string pending;                // bytes since the last newline: an unfinished line, at most one piece
+        std::uint64_t complete = 0;   // the bytes up to and including the last newline seen
         bool exists = false;
         const Status st = v1.stream_file(
             rel,
@@ -134,15 +135,10 @@ private:
                         if (c == '\n') in_first = false;
                         else if (first.size() < f.header_prefix.size()) first.push_back(c);
                     }
-                    if (c == '\n') ++lines;
-                }
-                const std::size_t last_nl = piece.rfind('\n');
-                if (last_nl == std::string_view::npos) {
-                    pending.append(piece.data(), piece.size());
-                } else {
-                    upto.update(pending);
-                    upto.update(piece.substr(0, last_nl + 1));
-                    pending.assign(piece.data() + last_nl + 1, piece.size() - last_nl - 1);
+                    if (c == '\n') {
+                        ++lines;
+                        complete = at + i + 1;
+                    }
                 }
                 at += piece.size();
                 return Status::Ok();
@@ -150,14 +146,13 @@ private:
             exists, kV1WholeFile, V1Growth::Appends);
         if (!st.ok()) return st;
         if (!exists) return Status::Ok();
-        f.complete = at - pending.size();
+        f.complete = complete;
         f.records = lines > 0 ? lines - 1 : 0;
-        f.sha256 = upto.finish_hex();
         if (!f.header_prefix.empty() && f.complete > 0 && first != f.header_prefix) {
             return Status::Refused("import: house: v1's " + rel + " does not start with \"" + f.header_prefix +
                                    "\": it is not a house file v1 reads either");
         }
-        return Status::Ok();
+        return v1.prefix_sha256(rel, f.complete, f.sha256);
     }
 
     std::vector<HouseFile> files_;

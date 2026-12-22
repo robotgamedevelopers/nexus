@@ -19,6 +19,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <stdlib.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -81,6 +82,19 @@ private:
 };
 
 std::string errno_text(int e) { return std::string(std::strerror(e)); }
+
+// An open of v1 that failed. Out of descriptors is Busy here, never taken for a change to v1 (verify maps a refused
+// open to "changed"); run_import turns it into a refusal that says why: every v1 file and directory read is held open
+// until the run ends (the snapshot, V1Source::verify), and run_import has already raised its own limit as far as the
+// system lets it.
+Status open_failed(const std::string& what, int e) {
+    if (e == EMFILE || e == ENFILE) {
+        return Status::Busy(what + ": " + errno_text(e) + ": the import holds every v1 file it reads open for its "
+                                                              "snapshot of v1, and ran out of file descriptors",
+                               "raise the limit of open files (ulimit -n) and run the import again");
+    }
+    return Status::IoError(what + ": " + errno_text(e));
+}
 
 std::int64_t mtime_ns_of(const struct stat& st) {
 #if defined(__APPLE__)
@@ -535,7 +549,7 @@ Status V1Source::open_parent(std::string_view rel, int& dir_fd, std::string& lea
     }
     leaf = parts.back();
     Fd cur(::fcntl(root_fd_, F_DUPFD_CLOEXEC, 0));
-    if (cur.get() < 0) return Status::IoError("import: dup: " + errno_text(errno));
+    if (cur.get() < 0) return open_failed("import: dup", errno);
     for (std::size_t i = 0; i + 1 < parts.size(); ++i) {
         const int next = ::openat(cur.get(), parts[i].c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         if (next < 0) {
@@ -544,7 +558,7 @@ Status V1Source::open_parent(std::string_view rel, int& dir_fd, std::string& lea
                 return Status::Refused("import: v1 path " + std::string(rel) + ": " + parts[i] +
                                        " is not a directory (a symbolic link is never followed)");
             }
-            return Status::IoError("import: open " + std::string(rel) + ": " + errno_text(errno));
+            return open_failed("import: open " + std::string(rel), errno);
         }
         Fd replaced(next);
         std::swap(cur, replaced);
@@ -591,7 +605,7 @@ Status V1Source::open_leaf(std::string_view rel, int& fd, bool& exists) const {
     }
     if (!S_ISREG(before.st_mode)) return Status::Refused("import: v1 path " + std::string(rel) + " is not a regular file");
     const int raw = ::openat(parent.get(), leaf.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
-    if (raw < 0) return Status::IoError("import: open " + std::string(rel) + ": " + errno_text(errno));
+    if (raw < 0) return open_failed("import: open " + std::string(rel), errno);
     Fd opened(raw);
     struct stat st{};
     if (::fstat(opened.get(), &st) != 0) {
@@ -714,6 +728,29 @@ Status V1Source::check_file(const FileSeen& seen, bool& same) const {
 #endif
 }
 
+void V1Source::note_missing(std::string_view rel) {
+    FileSeen seen;
+    seen.rel = std::string(rel);
+    files_seen_.push_back(std::move(seen));
+}
+
+Status V1Source::prefix_sha256(std::string_view rel, std::uint64_t length, std::string& sha256) const {
+    sha256.clear();
+#if defined(_WIN32)
+    (void)rel;
+    (void)length;
+    return Status::Refused("import: not built for Windows");
+#else
+    for (const auto& f : files_seen_) {
+        if (f.rel != rel || !f.exists || f.pin < 0) continue;
+        if (length > f.length) break;
+        return pump(f.pin, rel, length, nullptr, sha256);
+    }
+    return Status::Refused("import: v1 file " + std::string(rel) + " was not read as far as " + std::to_string(length) +
+                           " bytes");
+#endif
+}
+
 Status V1Source::verify(std::string& changed) {
     changed.clear();
     for (const auto& f : files_seen_) {
@@ -785,12 +822,12 @@ Status V1Source::open_dir_parts(const std::vector<std::string>& parts, int& dir_
     return Status::Refused("import: not built for Windows");
 #else
     Fd cur(::fcntl(root_fd_, F_DUPFD_CLOEXEC, 0));
-    if (cur.get() < 0) return Status::IoError("import: dup: " + errno_text(errno));
+    if (cur.get() < 0) return open_failed("import: dup", errno);
     for (const auto& part : parts) {
         const int next = ::openat(cur.get(), part.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         if (next < 0) {
             if (errno == ENOENT) return Status::Ok();
-            return Status::IoError("import: open " + part + ": " + errno_text(errno));
+            return open_failed("import: open " + part, errno);
         }
         Fd replaced(next);
         std::swap(cur, replaced);
@@ -835,6 +872,7 @@ Status V1Source::resolve(std::string_view rel, std::string& out, bool& exists) {
         if (const Status st = open_dir_parts(done, dir_raw, dir_exists); !st.ok()) return st;
         if (!dir_exists) {
             if (followed) return Status::Refused(what + " is a symbolic link to nothing");
+            note_missing(rel);
             return Status::Ok();
         }
         Fd dir(dir_raw);
@@ -842,6 +880,7 @@ Status V1Source::resolve(std::string_view rel, std::string& out, bool& exists) {
         if (::fstatat(dir.get(), part.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0) {
             if (errno != ENOENT) return Status::IoError(what + ": stat " + part + ": " + errno_text(errno));
             if (followed) return Status::Refused(what + " is a symbolic link to nothing");
+            note_missing(rel);
             return Status::Ok();
         }
         if (S_ISLNK(st.st_mode)) {
@@ -909,7 +948,7 @@ Status V1Source::open_dir_at(std::string_view rel, int& fd, bool& exists) const 
 #else
     if (rel.empty()) {
         fd = ::openat(root_fd_, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-        if (fd < 0) return Status::IoError("import: open v1 directory: " + errno_text(errno));
+        if (fd < 0) return open_failed("import: open v1 directory", errno);
         exists = true;
         return Status::Ok();
     }
@@ -925,7 +964,7 @@ Status V1Source::open_dir_at(std::string_view rel, int& fd, bool& exists) const 
         if (errno == ELOOP || errno == ENOTDIR) {
             return Status::Refused("import: v1 path " + std::string(rel) + " is not a directory");
         }
-        return Status::IoError("import: open " + std::string(rel) + ": " + errno_text(errno));
+        return open_failed("import: open " + std::string(rel), errno);
     }
     exists = true;
     return Status::Ok();
@@ -977,7 +1016,7 @@ Status V1Source::list_entries(std::string_view rel, std::vector<V1DirEntry>& out
     Fd dir;
     if (rel.empty()) {
         dir = Fd(::openat(root_fd_, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC));
-        if (dir.get() < 0) return Status::IoError("import: open v1 directory: " + errno_text(errno));
+        if (dir.get() < 0) return open_failed("import: open v1 directory", errno);
     } else {
         int parent_raw = -1;
         std::string leaf;
@@ -992,7 +1031,7 @@ Status V1Source::list_entries(std::string_view rel, std::vector<V1DirEntry>& out
         }
         if (!S_ISDIR(before.st_mode)) return Status::Refused("import: v1 path " + std::string(rel) + " is not a directory");
         const int raw = ::openat(parent.get(), leaf.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-        if (raw < 0) return Status::IoError("import: open " + std::string(rel) + ": " + errno_text(errno));
+        if (raw < 0) return open_failed("import: open " + std::string(rel), errno);
         Fd opened(raw);
         struct stat st{};
         if (::fstat(opened.get(), &st) != 0 || st.st_dev != before.st_dev || st.st_ino != before.st_ino) {
@@ -1002,7 +1041,7 @@ Status V1Source::list_entries(std::string_view rel, std::vector<V1DirEntry>& out
         std::swap(dir, opened);
     }
     const int listing_fd = ::fcntl(dir.get(), F_DUPFD_CLOEXEC, 0);
-    if (listing_fd < 0) return Status::IoError("import: dup: " + errno_text(errno));
+    if (listing_fd < 0) return open_failed("import: dup", errno);
     DIR* d = ::fdopendir(listing_fd);
     if (d == nullptr) {
         ::close(listing_fd);
@@ -1174,12 +1213,32 @@ Status check_state_dir_openable(const std::string& state_dir) {
 
 // ---- A run ----
 
+// Every v1 file and directory a run reads is held open until the run ends (V1Source::verify): the soft limit of open
+// files goes up to the hard limit first. Where the system takes no more than OPEN_MAX (macOS with an unlimited hard
+// limit), that. A limit that cannot be raised stays as it is; running out is then a refusal that says so.
+static void raise_open_file_limit() {
+#if !defined(_WIN32)
+    struct rlimit lim{};
+    if (::getrlimit(RLIMIT_NOFILE, &lim) != 0 || lim.rlim_cur == lim.rlim_max) return;
+    struct rlimit want = lim;
+    want.rlim_cur = lim.rlim_max;
+    if (::setrlimit(RLIMIT_NOFILE, &want) == 0) return;
+#if defined(OPEN_MAX)
+    if (lim.rlim_cur < static_cast<rlim_t>(OPEN_MAX) && static_cast<rlim_t>(OPEN_MAX) <= lim.rlim_max) {
+        want.rlim_cur = static_cast<rlim_t>(OPEN_MAX);
+        (void)::setrlimit(RLIMIT_NOFILE, &want);
+    }
+#endif
+#endif
+}
+
 Status run_import(const ImportOptions& opts, ImportReport& report) {
     report = ImportReport{};
     tell(opts.observer, "begin");
 #if defined(_WIN32)
     return Status::Refused("import: not built for Windows");
 #else
+    raise_open_file_limit();
     std::vector<std::unique_ptr<ImportKind>> own_kinds;
     std::vector<std::unique_ptr<ImportKind>>* kinds = opts.kinds;
     if (kinds == nullptr) {
@@ -1262,6 +1321,8 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
     const int attempts = opts.snapshot_attempts < 1 ? 1 : opts.snapshot_attempts;
     for (int attempt = 1;; ++attempt) {
         if (attempt > 1) {
+            // The last read's held files go first: a read again never holds two reads' descriptors at once.
+            v1.reset();
             std::unique_ptr<V1Source> again;
             if (const Status st = V1Source::open(opts.from, again); !st.ok()) {
                 tell(opts.observer, "refuse");
@@ -1279,6 +1340,10 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
         std::string changed;
         for (auto& k : *kinds) {
             const Status st = k->read(*v1);
+            if (st.code == StatusCode::Busy) {
+                tell(opts.observer, "refuse");
+                return Status::Refused(st.message, st.fix);
+            }
             if (st.code == StatusCode::ConcurrentV1Mutation) {
                 changed = st.message;  // a file cut while it was read
                 break;
@@ -1288,7 +1353,7 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
                 // ais.json, its account after): only a refusal from what v1 held at one moment stands.
                 if (const Status checked = v1->verify(changed); !checked.ok()) {
                     tell(opts.observer, "refuse");
-                    return checked;
+                    return checked.code == StatusCode::Busy ? Status::Refused(checked.message, checked.fix) : checked;
                 }
                 if (!changed.empty()) break;
                 tell(opts.observer, "refuse");
@@ -1296,10 +1361,10 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
             }
             tell(opts.observer, "read_kind", k->name());
         }
-        if (changed.empty()) {
+        if (changed.empty() && !opts.test_skip_verify) {
             if (const Status st = v1->verify(changed); !st.ok()) {
                 tell(opts.observer, "refuse");
-                return st;
+                return st.code == StatusCode::Busy ? Status::Refused(st.message, st.fix) : st;
             }
         }
         if (changed.empty()) break;

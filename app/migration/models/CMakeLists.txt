@@ -72,3 +72,7 @@ app_migration_tlc(app_migration_tlc_import_trace_faulty_open V1ImportTrace V1Imp
 # where the model must read again, and TLC finds no step for it.
 app_migration_tlc(app_migration_tlc_import_trace_faulty_blind V1ImportTrace V1ImportTrace.cfg deadlock
                   WALK app_migration_importer_walk DATA V1ImportTraceData SEED 1 STEPS 40 FAULTY blind-write)
+# The real importer with its snapshot check turned off (a test-only option) while v1 changes what it read: the code
+# takes a stale snapshot, which the model allows no step for.
+app_migration_tlc(app_migration_tlc_import_trace_faulty_no_verify V1ImportTrace V1ImportTrace.cfg deadlock
+                  WALK app_migration_importer_walk DATA V1ImportTraceData SEED 1 STEPS 40 FAULTY no-verify)

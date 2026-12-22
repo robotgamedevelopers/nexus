@@ -1,6 +1,6 @@
 // Seeded trace walk binding the real importer (run_import, import_state_of, check_state_dir_openable) to
 // app/migration/models/V1ImportTrace.tla. Usage: importer_walk SEED STEPS OUT.tla [--faulty-open-incomplete |
-// --faulty-blind-write]
+// --faulty-blind-write | --faulty-no-verify]
 //
 // Each step is one of: an import run (from a good or a bad made-up v1 directory, sometimes cut off at a chosen write
 // by a faulting file system), an engine open (through the engine's own gate), an engine close, or the person clearing
@@ -16,7 +16,9 @@
 // --faulty-open-incomplete opens the engine without its gate: the trace then holds an open of a marked directory,
 // which the model does not allow (TLC reports the step as a deadlock).
 // --faulty-blind-write changes a file no kind reads and records it as a hit: the code then takes its snapshot where
-// the model must read again (TLC reports a deadlock), which is what a check that missed a change would do.
+// the model must read again (TLC reports a deadlock).
+// --faulty-no-verify runs an import with the snapshot's check turned off (ImportOptions::test_skip_verify) while v1
+// replaces ais.json after the roster read it: the real code takes a stale snapshot, and TLC must report the step.
 #include "../importer.h"
 #include "../v1_parsers.h"
 #include "importer_test_fs.h"
@@ -212,7 +214,7 @@ public:
         records.push_back(std::move(r));
     }
 
-    void import(bool good, std::uint64_t fail_at, V1Plan plan = V1Plan::None) {
+    void import(bool good, std::uint64_t fail_at, V1Plan plan = V1Plan::None, bool skip_verify = false) {
         std::optional<nexus::app::migration::testing::FaultFs> fault;
         plan_ = plan;
         from_ = good ? good_ : bad_;
@@ -224,6 +226,7 @@ public:
             return &*fault;
         };
         o.observer = this;
+        o.test_skip_verify = skip_verify;
         ImportReport rep;
         const Status st = run_import(o, rep);
         if (!st.ok() && run_ != "refused") {
@@ -292,7 +295,8 @@ int main(int argc, char** argv) {
     const std::string out_path = argv[3];
     const bool faulty = argc > 4 && std::strcmp(argv[4], "--faulty-open-incomplete") == 0;
     const bool blind = argc > 4 && std::strcmp(argv[4], "--faulty-blind-write") == 0;
-    if (argc > 4 && !faulty && !blind) {
+    const bool no_verify = argc > 4 && std::strcmp(argv[4], "--faulty-no-verify") == 0;
+    if (argc > 4 && !faulty && !blind && !no_verify) {
         std::fprintf(stderr, "importer_walk: unknown fault %s\n", argv[4]);
         return 2;
     }
@@ -312,9 +316,16 @@ int main(int argc, char** argv) {
     nexus::app::store::Rng rng(seed);
     bool forced_open = false;
     bool forced_blind = false;
-    while (walk.records.size() < steps || (faulty && !forced_open) || (blind && !forced_blind)) {
+    bool forced_stale = false;
+    while (walk.records.size() < steps || (faulty && !forced_open) || (blind && !forced_blind) ||
+           (no_verify && !forced_stale)) {
         const std::uint64_t pick = rng.below(100);
-        if (blind && !forced_blind && walk.records.size() > 4) {
+        if (no_verify && !forced_stale && walk.records.size() > 4) {
+            walk.engine_close();
+            walk.clear();
+            walk.import(true, 0, V1Plan::AfterRoster, true);
+            forced_stale = true;
+        } else if (blind && !forced_blind && walk.records.size() > 4) {
             walk.engine_close();
             walk.clear();
             walk.import(true, 0, V1Plan::Blind);

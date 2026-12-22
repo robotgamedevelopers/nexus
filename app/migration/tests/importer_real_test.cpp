@@ -35,6 +35,8 @@
 //                               never made
 //   friends_json                a server directory not started since the AIs file's rename keeps friends.json: it is
 //                               read in ais.json's place and written as ais.json
+//   fd_limit (own process)      an import raises its soft open-file limit to the hard one; out of descriptors anyway,
+//                               it is refused saying why, with nothing written
 //   running_v1 (functional)     a thread plays v1 replacing its roster again and again while imports run: each import
 //                               is either complete with a roster v1 held at one moment, or refused with nothing
 //                               written; never a pair torn across a change
@@ -67,6 +69,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <stdlib.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -822,6 +825,23 @@ void snapshot_rereads() {
               "and names the build v1 switched to");
     }
     {
+        // v1 places its first build, and its `current`, after the build kind found none.
+        const std::string v1 = t.path + "/e", to = t.path + "/e2";
+        fs::create_directories(v1);
+        Steps steps;
+        steps.at_step = "read_kind";
+        bool done = false;
+        steps.at = [&] {
+            if (done || steps.seen.back() != "read_kind v1_build") return;
+            make_builds(v1);
+            done = true;
+        };
+        ImportReport rep;
+        check(import(v1, to, rep, nullptr, &steps).ok(), "an import while v1 places its first build completes");
+        check(steps.count("v1_changed") == 1, "after one more read: a missing current is part of the snapshot");
+        check(kind_of(rep, "v1_build") != nullptr && kind_of(rep, "v1_build")->count == 1, "and names the build");
+    }
+    {
         // The roster made after the importer found it missing.
         const std::string v1 = t.path + "/d", to = t.path + "/d2";
         fs::create_directories(v1);
@@ -942,6 +962,13 @@ void friends_json() {
     check(slurp(to + "/nexus-config/ais.json") == friends, "friends.json is written as ais.json, byte for byte");
     check(!fs::exists(to + "/nexus-config/friends.json"), "and not under its old name");
     check(kind_of(rep, "roster") != nullptr && kind_of(rep, "roster")->count == 1, "with its AI counted");
+
+    // Both names at once: v1 refuses to start so (config_repo.cpp moveOldAIsFile), and so does the import.
+    put(v1 + "/nexus-config/ais.json", ais_v('a'));
+    ImportReport both;
+    const Status st2 = import(v1, t.path + "/v2-both", both);
+    check(st2.code == StatusCode::Refused, "friends.json beside ais.json is refused: " + st2.message);
+    check(!fs::exists(t.path + "/v2-both"), "and --to is never made");
 }
 
 // Functional: a thread plays v1, replacing its roster again and again while imports run, as v1 does: accounts.json
@@ -979,10 +1006,13 @@ void running_v1() {
     });
     int complete = 0;
     int gave_up = 0;
+    std::size_t changes = 0;
     for (int run = 0; run < 40; ++run) {
         const std::string to = t.path + "/v2-" + std::to_string(run);
         ImportReport rep;
-        const Status st = import(v1, to, rep, nullptr, nullptr, 50);
+        Steps steps;
+        const Status st = import(v1, to, rep, nullptr, &steps, 50);
+        changes += steps.count("v1_changed");
         if (st.ok()) {
             ++complete;
             const std::string accounts = slurp(to + "/nexus-config/accounts.json");
@@ -1005,7 +1035,10 @@ void running_v1() {
     }
     stop.store(true);
     writer.join();
-    std::printf("running_v1: %d complete, %d gave up\n", complete, gave_up);
+    std::printf("running_v1: %d complete, %d gave up, %zu reads again\n", complete, gave_up, changes);
+    // A test that every run gave up on, or that never met a change, proves nothing.
+    check(complete > 0, "at least one import completed while v1 wrote");
+    check(changes > 0, "at least one read of v1 met a change and was read again");
 }
 
 // ---- A whole real-shaped v1 ----
@@ -1048,7 +1081,49 @@ void real_shaped_v1() {
 
 }  // namespace
 
+// The open-file limit (its own test process: it lowers the hard limit, which cannot be raised again). Every v1 file
+// read is held open for the snapshot: an import raises its soft limit to the hard one first, and running out of
+// descriptors anyway is a refusal that says so, with nothing written.
+void fd_limit() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1";
+    put(v1 + "/house/edges", kEdgesHead + kEdgeRec);
+    for (int i = 0; i < 100; ++i) {
+        char round[24];
+        std::snprintf(round, sizeof round, "2026-01-%02d-%d", 1 + i % 28, 2 + i / 28);
+        put(v1 + "/house/asked/" + round, kRound);
+    }
+    struct rlimit lim{};
+    check(::getrlimit(RLIMIT_NOFILE, &lim) == 0, "getrlimit");
+    // A soft limit below what the import needs, under a hard limit that has room: the import raises it and completes.
+    struct rlimit low = lim;
+    low.rlim_max = lim.rlim_max == RLIM_INFINITY || lim.rlim_max > 512 ? 512 : lim.rlim_max;
+    low.rlim_cur = 40;
+    check(::setrlimit(RLIMIT_NOFILE, &low) == 0, "the test lowers the soft limit to 40");
+    ImportReport rep;
+    Status st = import(v1, t.path + "/v2-raised", rep);
+    check(st.ok(), "an import under a low soft limit raises it and completes: " + st.message);
+    struct rlimit after{};
+    check(::getrlimit(RLIMIT_NOFILE, &after) == 0 && after.rlim_cur == low.rlim_max, "the soft limit is the hard one");
+    // A hard limit too low for the files held: refused, saying why, nothing written.
+    struct rlimit tight{40, 40};
+    check(::setrlimit(RLIMIT_NOFILE, &tight) == 0, "the test lowers the hard limit to 40");
+    st = import(v1, t.path + "/v2-tight", rep);
+    check(st.code == StatusCode::Refused && st.message.find("file descriptors") != std::string::npos,
+          "out of descriptors is a refusal that says why: " + std::string(status_code_name(st.code)) + " " + st.message);
+    check(!fs::exists(t.path + "/v2-tight"), "and --to is never made");
+}
+
 int main(int argc, char** argv) {
+    if (argc > 1 && std::strcmp(argv[1], "--fd-limit") == 0) {
+        fd_limit();
+        if (failures != 0) {
+            std::fprintf(stderr, "app_migration_importer_fd_limit: %d check(s) failed\n", failures);
+            return 1;
+        }
+        std::printf("app_migration_importer_fd_limit: all checks passed\n");
+        return 0;
+    }
     if (argc > 1 && std::strcmp(argv[1], "--functional") == 0) {
         running_v1();
         if (failures != 0) {

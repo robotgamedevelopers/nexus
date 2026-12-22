@@ -158,6 +158,11 @@ public:
     // a file not read before, a listing or a link is refused.
     void seal() noexcept { sealed_ = true; }
 
+    // The SHA-256 of the first `length` bytes of a file this source has read at least that far, from the file held
+    // open since: for a kind that wants a prefix's checksum (the complete lines of an append-only file) without
+    // keeping the bytes. Refused for a file not read, or not that far.
+    [[nodiscard]] Status prefix_sha256(std::string_view rel, std::uint64_t length, std::string& sha256) const;
+
 private:
     // A file, directory or link as a read found it: what verify() checks again.
     struct FileSeen {
@@ -191,6 +196,8 @@ private:
     [[nodiscard]] Status list_entries(std::string_view rel, std::vector<V1DirEntry>& out, bool& exists) const;
     [[nodiscard]] Status open_dir_at(std::string_view rel, int& fd, bool& exists) const;
     [[nodiscard]] Status check_file(const FileSeen& seen, bool& same) const;
+    // Records that `rel` was not there (resolve() found its first part missing), for verify().
+    void note_missing(std::string_view rel);
 
     std::string root_;
     int root_fd_ = -1;
@@ -336,6 +343,9 @@ struct ImportOptions {
     ImportObserver* observer = nullptr;
     // Reads of v1 before a run gives up on a v1 that changes under every one (at least 1).
     int snapshot_attempts = kImportSnapshotAttempts;
+    // TEST ONLY (the trace walk's reversed check, importer_walk.cpp --faulty-no-verify): take the snapshot without
+    // V1Source::verify. Never set outside a test; nexus-engine import has no way to set it.
+    bool test_skip_verify = false;
 };
 
 struct ImportReport {

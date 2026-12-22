@@ -30,7 +30,8 @@ Bytes sha256(const std::uint8_t* data, std::size_t len);
 Bytes sha256(std::string_view s);
 std::string sha256_hex(const std::uint8_t* data, std::size_t len);
 // SHA-256 over bytes given in pieces (a file read as a stream, in bounded memory): the digest is sha256() of the
-// pieces joined. finish() once; the stream takes no more after it.
+// pieces joined. finish() once; the stream takes no more after it. A piece with no data but a length (nullptr, n > 0)
+// spoils the stream: finish() then gives nothing, as sha256() does for the same call.
 class Sha256Stream {
 public:
     Sha256Stream();
@@ -46,6 +47,7 @@ private:
     struct State;
     std::unique_ptr<State> state_;
     bool finished_ = false;
+    bool failed_ = false;
 };
 Bytes sha512(const std::uint8_t* data, std::size_t len);
 Bytes shake128(const std::uint8_t* data, std::size_t len, std::size_t out_len);

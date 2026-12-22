@@ -20,11 +20,10 @@ namespace {
 
 constexpr const char* kCurrentRel = "current";
 
-// The newest reader byte the v1 store readers know (v1_parsers.cpp kV1RecReader, kV1SnapReader: v1.0.80's
-// store::kRecordReader and kSnapshotReader). A build whose records or snapshots need a newer reader writes what the
-// importer cannot read.
-constexpr std::uint32_t kKnownRecordReader = 3;
-constexpr std::uint32_t kKnownSnapshotReader = 4;
+// The newest reader byte the v1 store readers know (v1_parsers.h). A build whose records or snapshots need a newer
+// reader writes what the importer cannot read.
+constexpr std::uint32_t kKnownRecordReader = kV1RecReader;
+constexpr std::uint32_t kKnownSnapshotReader = kV1SnapReader;
 
 bool read_u32(const std::string& text, std::uint32_t& out) {
     if (text.empty() || text.size() > 10) return false;

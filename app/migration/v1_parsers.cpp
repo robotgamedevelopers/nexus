@@ -45,9 +45,7 @@ constexpr std::uint32_t kNxsnFileFormat = 1u;
 constexpr std::size_t kV1RecordHdr = 16u;
 constexpr std::size_t kV1SnapHdr = 24u;
 constexpr std::uint8_t kV1RecFormat = 3u;
-constexpr std::uint8_t kV1RecReader = 3u;
 constexpr std::uint8_t kV1SnapFormat = 4u;
-constexpr std::uint8_t kV1SnapReader = 4u;
 
 constexpr std::uint8_t kTagSessionAccount = 0xA1u;
 constexpr std::uint8_t kTagAutoAccount = 0xA2u;
