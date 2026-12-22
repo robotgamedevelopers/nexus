@@ -208,6 +208,9 @@ public:
         DIR* listing = ::fdopendir(d.get());
         if (listing == nullptr) return store_os("fdopendir", dir);
         (void)d.release();
+        // --to's own descriptor is a duplicate of the run's, sharing its read position: a listing before this one
+        // left it at the end, and would make --to read as empty. Every listing starts from the first entry.
+        ::rewinddir(listing);
         while (struct dirent* e = ::readdir(listing)) {
             if (std::strcmp(e->d_name, ".") == 0 || std::strcmp(e->d_name, "..") == 0) continue;
             names.emplace_back(e->d_name);
