@@ -330,7 +330,10 @@ std::string TraceRecord::to_tla_record() const {
 // ---------------------------------------------------------------------------
 
 CapabilityHost::CapabilityHost(CapabilitySet policy, bool dry_run)
-    : policy_(std::move(policy)), dry_run_(dry_run) {}
+    : policy_(std::move(policy)), dry_run_(dry_run), memory_backed_(dry_run) {}
+
+CapabilityHost::CapabilityHost(InMemory, CapabilitySet policy)
+    : policy_(std::move(policy)), dry_run_(false), memory_backed_(true) {}
 
 void CapabilityHost::set_policy(CapabilitySet policy) {
     std::lock_guard<std::mutex> lock(mu_);
@@ -541,6 +544,12 @@ bool CapabilityHost::dispatch(
             if (!policy_.store_get) return deny("capability 'host_store_list' is disabled");
             if (!check_key_field(*args_obj, "prefix", true)) return false;
             if (!check_kind_name(*args_obj, false)) return false;
+        } else if (capability == "sync_facts") {
+            if (!policy_.store_get) return deny("capability 'sync_facts' is disabled");
+            auto kit = args_obj->find("kind");
+            const std::string* kind = (kit != args_obj->end()) ? kit->second.as_string() : nullptr;
+            if (!kind || kind->empty()) return deny("sync_facts requires non-empty string 'kind'");
+            if (!check_key_field(*args_obj, "key", true)) return false;
         } else if (capability == "host_store_history") {
             if (!policy_.store_get) return deny("capability 'host_store_history' is disabled");
             auto kit = args_obj->find("kind");
@@ -640,6 +649,15 @@ bool CapabilityHost::dispatch(
             record_audit_locked(capability, false, out);
             return false;
         };
+
+        // Nothing took the call. A host that is not in-memory has no store, no job runner and (without a
+        // sink) no trace to answer from: refuse by name rather than report a commit, a job or a record
+        // that exists only in this object (audit 2026-12-22, 06 H4).
+        if (!memory_backed_ &&
+            (capability == "store_get" || capability == "store_txn" || capability == "job_request" ||
+             (capability == "trace_emit" && !trace_sink_))) {
+            return fail_cap("host capability '" + capability + "' is not wired in this host");
+        }
 
         if (capability == "store_get") {
             if (!policy_.store_get) {

@@ -84,7 +84,14 @@ struct StarlarkCallContext {
 class CapabilityHost {
 public:
     using CallContext = StarlarkCallContext;
+    // A host keeps nothing for store_get, store_txn, job_request and trace_emit: unless its dispatcher takes
+    // the call (or, for trace_emit, a trace sink is set) it refuses them by name ("not wired in this host").
+    // No script is told "committed" or "accepted" by a host that only wrote to its own memory.
+    // InMemory is the one other choice, made at construction and never changed: the host itself is the
+    // store, the job list and the trace (unit tests and harnesses with no engine; a dry-run sandbox is one too).
+    struct InMemory {};
     explicit CapabilityHost(CapabilitySet policy = CapabilitySet{}, bool dry_run = false);
+    explicit CapabilityHost(InMemory, CapabilitySet policy = CapabilitySet{});
 
     CapabilityHost(const CapabilityHost&) = delete;
     CapabilityHost& operator=(const CapabilityHost&) = delete;
@@ -92,6 +99,7 @@ public:
     void set_policy(CapabilitySet policy);
     [[nodiscard]] CapabilitySet policy() const;
     [[nodiscard]] bool is_dry_run() const { return dry_run_; }
+    [[nodiscard]] bool serves_from_memory() const { return memory_backed_; }
 
     void register_secret(std::string id, std::string scope, std::string raw_value);
     [[nodiscard]] std::optional<std::string> resolve_secret_for_host_only(const std::string& handle) const;
@@ -160,6 +168,7 @@ private:
     mutable std::mutex mu_;
     CapabilitySet policy_;
     bool dry_run_ = false;
+    const bool memory_backed_;
     uint64_t seq_ = 0;
     uint64_t secret_seq_ = 0;
     uint64_t job_seq_ = 0;
