@@ -4,7 +4,9 @@
 #include "core/platform/platform.h"
 #include "tests/check.h"
 
+#include <cstdint>
 #include <string>
+#include <vector>
 
 namespace engine = nexus::app::engine;
 namespace platform = nexus::core::platform;
@@ -257,9 +259,103 @@ int main() {
                 R"({"op":"store.put","kind":"user.prefs_1-a.b","key":"k","value":"v2"})");
             CHECK(ok_put2.find("\"ok\":true") != std::string::npos);
 
-            // Omitted kind fails closed (no implicit "kv" fallback).
-            CHECK(eng.handle_rpc("pat", R"({"op":"store.put","key":"k","value":"v"})").find("REFUSED") != std::string::npos);
-            CHECK(eng.handle_rpc("pat", R"({"op":"store.get","key":"k"})").find("REFUSED") != std::string::npos);
+            // Length cap boundary on the full "user.<name>" kind string (max 64 bytes = "user." + 59-byte <name>):
+            // 64 bytes is allowed for owner; 65 bytes is refused even for owner.
+            const std::string kind64 = "user." + std::string(59, 'a');
+            CHECK(kind64.size() == 64);
+            const std::string put64 = eng.handle_rpc(
+                "pat",
+                "{\"op\":\"store.put\",\"kind\":\"" + kind64 + "\",\"key\":\"k64\",\"value\":\"val-64\"}");
+            CHECK(put64.find("\"ok\":true") != std::string::npos);
+            const std::string get64 = eng.handle_rpc(
+                "pat",
+                "{\"op\":\"store.get\",\"kind\":\"" + kind64 + "\",\"key\":\"k64\"}");
+            CHECK(get64.find("\"ok\":true") != std::string::npos);
+            CHECK(get64.find("\"found\":true") != std::string::npos);
+            CHECK(get64.find("val-64") != std::string::npos);
+
+            const std::string kind65 = "user." + std::string(60, 'a');
+            CHECK(kind65.size() == 65);
+            const std::string put65 = eng.handle_rpc(
+                "pat",
+                "{\"op\":\"store.put\",\"kind\":\"" + kind65 + "\",\"key\":\"k65\",\"value\":\"val-65\"}");
+            CHECK(put65.find("\"ok\":false") != std::string::npos);
+            CHECK(put65.find("REFUSED: store.put only accepts allow-listed user.* kinds") != std::string::npos);
+            CHECK(!eng.store().get(kind65, "k65").has_value());
+            const std::string get65 = eng.handle_rpc(
+                "pat",
+                "{\"op\":\"store.get\",\"kind\":\"" + kind65 + "\",\"key\":\"k65\"}");
+            CHECK(get65.find("\"ok\":false") != std::string::npos);
+            CHECK(get65.find("REFUSED: store.get only accepts allow-listed user.* kinds") != std::string::npos);
+
+            // Omitted kind and non-string kind values fail closed (no implicit "kv" fallback).
+            CHECK(eng.handle_rpc("pat", R"({"op":"store.put","key":"k","value":"v"})")
+                      .find("REFUSED: store.put only accepts allow-listed user.* kinds") != std::string::npos);
+            CHECK(eng.handle_rpc("pat", R"({"op":"store.get","key":"k"})")
+                      .find("REFUSED: store.get only accepts allow-listed user.* kinds") != std::string::npos);
+            const char* non_string_kinds[] = {
+                "123",
+                "true",
+                "false",
+                "null",
+                "[\"user.notes\"]",
+                "{\"name\":\"user.notes\"}",
+            };
+            for (const char* raw_kind : non_string_kinds) {
+                const std::string ns_put = eng.handle_rpc(
+                    "pat",
+                    std::string("{\"op\":\"store.put\",\"kind\":") + raw_kind +
+                        ",\"key\":\"ns\",\"value\":\"v\"}");
+                CHECK(ns_put.find("\"ok\":false") != std::string::npos);
+                CHECK(ns_put.find("REFUSED: store.put only accepts allow-listed user.* kinds") != std::string::npos);
+                const std::string ns_get = eng.handle_rpc(
+                    "pat",
+                    std::string("{\"op\":\"store.get\",\"kind\":") + raw_kind +
+                        ",\"key\":\"ns\"}");
+                CHECK(ns_get.find("\"ok\":false") != std::string::npos);
+                CHECK(ns_get.find("REFUSED: store.get only accepts allow-listed user.* kinds") != std::string::npos);
+            }
+
+            // Explicit character-class rejections on user.<name>: uppercase, non-ASCII UTF-8 / high byte, and embedded NUL.
+            CHECK(eng.handle_rpc("pat", R"({"op":"store.put","kind":"user.Notes","key":"u","value":"v"})")
+                      .find("REFUSED: store.put only accepts allow-listed user.* kinds") != std::string::npos);
+            CHECK(eng.handle_rpc("pat", R"({"op":"store.get","kind":"user.Notes","key":"u"})")
+                      .find("REFUSED: store.get only accepts allow-listed user.* kinds") != std::string::npos);
+            CHECK(!eng.store().get("user.Notes", "u").has_value());
+
+            const std::string utf8_put = eng.handle_rpc(
+                "pat",
+                "{\"op\":\"store.put\",\"kind\":\"user.caf\xc3\xa9\",\"key\":\"u8\",\"value\":\"v\"}");
+            CHECK(utf8_put.find("\"ok\":false") != std::string::npos);
+            CHECK(utf8_put.find("REFUSED: store.put only accepts allow-listed user.* kinds") != std::string::npos);
+            const std::string utf8_get = eng.handle_rpc(
+                "pat",
+                "{\"op\":\"store.get\",\"kind\":\"user.caf\xc3\xa9\",\"key\":\"u8\"}");
+            CHECK(utf8_get.find("\"ok\":false") != std::string::npos);
+            CHECK(utf8_get.find("REFUSED: store.get only accepts allow-listed user.* kinds") != std::string::npos);
+            const std::string highbyte_put = eng.handle_rpc(
+                "pat",
+                "{\"op\":\"store.put\",\"kind\":\"user.bad\x80\",\"key\":\"hb\",\"value\":\"v\"}");
+            CHECK(highbyte_put.find("\"ok\":false") != std::string::npos);
+
+            // Embedded NUL via JSON \u0000 escape (decodes to std::string("user.a\0b", 8)) and via literal '\0' byte.
+            const std::string nul_kind("user.a\0b", 8);
+            const std::string nul_esc_put = eng.handle_rpc(
+                "pat",
+                R"({"op":"store.put","kind":"user.a\u0000b","key":"nul","value":"v"})");
+            CHECK(nul_esc_put.find("\"ok\":false") != std::string::npos);
+            CHECK(nul_esc_put.find("REFUSED: store.put only accepts allow-listed user.* kinds") != std::string::npos);
+            const std::string nul_esc_get = eng.handle_rpc(
+                "pat",
+                R"({"op":"store.get","kind":"user.a\u0000b","key":"nul"})");
+            CHECK(nul_esc_get.find("\"ok\":false") != std::string::npos);
+            CHECK(nul_esc_get.find("REFUSED: store.get only accepts allow-listed user.* kinds") != std::string::npos);
+            const std::string nul_raw_req =
+                std::string("{\"op\":\"store.put\",\"kind\":\"") + nul_kind +
+                "\",\"key\":\"nul\",\"value\":\"v\"}";
+            CHECK(eng.handle_rpc("pat", nul_raw_req).find("\"ok\":false") != std::string::npos);
+            CHECK(!eng.store().get(nul_kind, "nul").has_value());
+            CHECK(!eng.store().get("user.a", "nul").has_value());
 
             const char* refused_kinds[] = {
                 "driver_session",
@@ -279,55 +375,92 @@ int main() {
                 "",
                 "user.",
                 "user..escape",
+                "user.Notes",
                 "user.bad/slash",
                 "user.bad:colon",
                 "user.-dash",
                 "USER.notes",
             };
+            const std::string sentinel = "h1-sentinel-payload";
+            const std::vector<std::uint8_t> sentinel_bytes(sentinel.begin(), sentinel.end());
             for (const char* bad_kind : refused_kinds) {
                 const std::string put_bad = eng.handle_rpc(
                     "pat",
                     std::string("{\"op\":\"store.put\",\"kind\":\"") + bad_kind +
                         "\",\"key\":\"h1-probe\",\"value\":\"hijack\"}");
-                CHECK(put_bad.find("REFUSED") != std::string::npos);
+                CHECK(put_bad.find("\"ok\":false") != std::string::npos);
+                CHECK(put_bad.find("REFUSED: store.put only accepts allow-listed user.* kinds") != std::string::npos);
                 if (bad_kind[0] != '\0') {
                     CHECK(!eng.store().get(bad_kind, "h1-probe").has_value());
+                    CHECK(eng.store().transact([&](nexus::app::store::Transaction& tx) {
+                        return tx.put(bad_kind, "h1-read-probe", sentinel_bytes);
+                    }).is_ok());
                 }
                 const std::string get_bad = eng.handle_rpc(
                     "pat",
                     std::string("{\"op\":\"store.get\",\"kind\":\"") + bad_kind +
-                        "\",\"key\":\"ada-box\"}");
-                CHECK(get_bad.find("REFUSED") != std::string::npos);
-                CHECK(get_bad.find("ada") == std::string::npos);
+                        "\",\"key\":\"h1-read-probe\"}");
+                CHECK(get_bad.find("\"ok\":false") != std::string::npos);
+                CHECK(get_bad.find("REFUSED: store.get only accepts allow-listed user.* kinds") != std::string::npos);
+                CHECK(get_bad.find("\"found\"") == std::string::npos);
+                CHECK(get_bad.find(sentinel) == std::string::npos);
+            }
+            const std::string fleet_get_bad = eng.handle_rpc(
+                "pat",
+                R"({"op":"store.get","kind":"fleet_machine","key":"ada-box"})");
+            CHECK(fleet_get_bad.find("REFUSED: store.get only accepts allow-listed user.* kinds") != std::string::npos);
+            CHECK(fleet_get_bad.find("\"found\"") == std::string::npos);
+            CHECK(fleet_get_bad.find("ada") == std::string::npos);
+
+            // Configured roster AI seats ("ada" member, "quinn" admin) pass transport/roster authentication and
+            // are refused at the store.put / store.get owner gate.
+            for (const char* roster_seat : {"ada", "quinn"}) {
+                const std::string put_no = eng.handle_rpc(
+                    roster_seat,
+                    R"({"op":"store.put","kind":"user.notes","key":"forged","value":"by-ai"})");
+                CHECK(put_no.find("\"ok\":false") != std::string::npos);
+                CHECK(put_no.find("REFUSED: store.put requires the configured owner principal") != std::string::npos);
+                const std::string get_no = eng.handle_rpc(
+                    roster_seat,
+                    R"({"op":"store.get","kind":"user.notes","key":"memo"})");
+                CHECK(get_no.find("\"ok\":false") != std::string::npos);
+                CHECK(get_no.find("REFUSED: store.get requires the configured owner principal") != std::string::npos);
+                CHECK(get_no.find("hello-owner") == std::string::npos);
             }
 
-            // Every non-owner seat (member AI, admin AI, driver credentials, empty, unknown) is refused even on user.* kinds.
-            const char* non_owners[] = {"", "ada", "quinn", "mallory", "server"};
-            for (const char* seat : non_owners) {
-                const std::string put_no = eng.handle_rpc(
-                    seat,
-                    R"({"op":"store.put","kind":"user.notes","key":"forged","value":"by-ai"})");
-                CHECK(put_no.find("REFUSED") != std::string::npos);
-                const std::string get_no = eng.handle_rpc(
-                    seat,
+            // Empty caller is stopped earlier at the transport identity gate; unconfigured principals
+            // ("mallory", "server") are stopped earlier at the roster seat gate.
+            CHECK(eng.handle_rpc("", R"({"op":"store.put","kind":"user.notes","key":"forged","value":"by-empty"})")
+                      .find("REFUSED: missing caller identity") != std::string::npos);
+            CHECK(eng.handle_rpc("", R"({"op":"store.get","kind":"user.notes","key":"memo"})")
+                      .find("REFUSED: missing caller identity") != std::string::npos);
+            for (const char* unconfigured : {"mallory", "server"}) {
+                const std::string put_unconf = eng.handle_rpc(
+                    unconfigured,
+                    R"({"op":"store.put","kind":"user.notes","key":"forged","value":"by-unconf"})");
+                CHECK(put_unconf.find("REFUSED: caller is not a configured seat") != std::string::npos);
+                const std::string get_unconf = eng.handle_rpc(
+                    unconfigured,
                     R"({"op":"store.get","kind":"user.notes","key":"memo"})");
-                CHECK(get_no.find("REFUSED") != std::string::npos);
-                CHECK(get_no.find("hello-owner") == std::string::npos);
+                CHECK(get_unconf.find("REFUSED: caller is not a configured seat") != std::string::npos);
+                CHECK(get_unconf.find("hello-owner") == std::string::npos);
             }
             CHECK(!eng.store().get("user.notes", "forged").has_value());
 
+            // Driver credentials resolve to configured AI seats ("ada", "quinn") and also hit the owner gate.
             std::string quinn_cred;
             CHECK(eng.issue_driver_credential("quinn", quinn_cred).ok());
             for (const std::string& dcred : {cred, quinn_cred}) {
                 CHECK(eng.handle_driver_rpc(
                              dcred, R"({"op":"store.put","kind":"user.notes","key":"forged","value":"by-driver"})")
-                          .find("REFUSED") != std::string::npos);
-                CHECK(eng.handle_driver_rpc(
-                             dcred, R"({"op":"store.get","kind":"user.notes","key":"memo"})")
-                          .find("REFUSED") != std::string::npos);
+                          .find("REFUSED: store.put requires the configured owner principal") != std::string::npos);
+                const std::string dget = eng.handle_driver_rpc(
+                    dcred, R"({"op":"store.get","kind":"user.notes","key":"memo"})");
+                CHECK(dget.find("REFUSED: store.get requires the configured owner principal") != std::string::npos);
+                CHECK(dget.find("hello-owner") == std::string::npos);
                 CHECK(eng.handle_driver_rpc(
                              dcred, R"json({"op":"store.put","kind":"driver_session","key":"quinn","value":"{\"ai_name\":\"quinn\",\"binary\":\"/bin/sh\"}"})json")
-                          .find("REFUSED") != std::string::npos);
+                          .find("REFUSED: store.put requires the configured owner principal") != std::string::npos);
             }
             CHECK(!eng.store().get("driver_session", "quinn").has_value());
         }

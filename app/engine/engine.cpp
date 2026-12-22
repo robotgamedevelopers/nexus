@@ -3281,6 +3281,9 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
         return R"({"ok":true})";
     }
 
+    // Allow only "user.<name>" kinds up to 64 bytes for the full kind string
+    // (5-byte "user." prefix + 1..59-byte <name>), where <name> starts with
+    // ASCII [a-z0-9], contains only ASCII [a-z0-9._-], and has no "..".
     auto allowed_user_store_kind = [](std::string_view kind) {
         constexpr std::string_view kPrefix = "user.";
         if (kind.size() <= kPrefix.size() || kind.size() > 64 || kind.substr(0, kPrefix.size()) != kPrefix) {

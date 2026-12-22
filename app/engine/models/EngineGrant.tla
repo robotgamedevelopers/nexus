@@ -10,7 +10,7 @@
 (* Reversed witnesses:                                                     *)
 (*   "spoof"     looks up the payload actor and accepts that actor's grant *)
 (*   "selfgrant" lets a non-admin store put write engine_grant             *)
-(*   "denylist"  old short deny-list + any seat (Audit 01 H-1 pre-fix)     *)
+(*   "denylist"  enforces owner check, but uses old short kind deny-list   *)
 (*   "nonowner"  enforces user.* kinds but lets non-owner seats use store  *)
 (*                                                                         *)
 (* This spec is a state machine. It does not open a socket.               *)
@@ -27,7 +27,8 @@ Principals == {"pat", "ada", "mallory"}
 AllowedUserKinds == {"user.notes"}
 OldDenyKinds == {"engine_grant", "roster"}
 OpenInternalKinds == {"driver_session", "sprint", "fleet_machine", "bus.msg", "client.ui_layer"}
-StoreKinds == AllowedUserKinds \union OldDenyKinds \union OpenInternalKinds \union {"kv"}
+MalformedUserKinds == {"user.", "user..escape", "user.Notes", "user.bad/slash", "user.-dash", "USER.notes", "user.over64"}
+StoreKinds == AllowedUserKinds \union OldDenyKinds \union OpenInternalKinds \union {"kv"} \union MalformedUserKinds
 
 VARIABLES
     transport,
@@ -81,7 +82,7 @@ SelfGrant ==
                    lastStoreCaller, lastStoreKind, lastStoreAllowed, storeBreach, tick>>
 
 StoreAccess(caller, kind) ==
-    LET ownerOk == IF Mode \in {"denylist", "nonowner"} THEN caller \in Principals
+    LET ownerOk == IF Mode = "nonowner" THEN caller \in Principals
                    ELSE caller = Owner
         kindOk  == IF Mode = "denylist" THEN kind \notin OldDenyKinds
                    ELSE kind \in AllowedUserKinds
