@@ -344,7 +344,7 @@ void test_crypto_kats() {
         CHECK(!crypto::ct_equal(ss1.data(), ss_bad1.data(), 32));
         CHECK(crypto::ct_equal(ss_bad1.data(), ss_bad2.data(), 32));
 
-        // Invalid encapsulation key with coefficient >= q = 3329 MUST be rejected
+        // Invalid encapsulation key with a coefficient at or above ML-KEM's modulus q MUST be rejected
         std::vector<std::uint8_t> bad_ek = ek;
         bad_ek[0] = 0xFF;
         bad_ek[1] = 0xFF;
