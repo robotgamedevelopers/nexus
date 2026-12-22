@@ -438,7 +438,7 @@ void test_theme_star_is_the_validator() {
     // A migrated key shows its shipped default. Set is refused: the frame does not apply it.
     t = text_of(call_tool(srv, emma(), 188, R"({"action":"show","key":"sounds.tab"})"), err);
     CHECK(!err);
-    CHECK(!err && has(t, R"("key":"sounds.tab")") && has(t, R"("yours":"ding")") && has(t, R"("effective":"ding")"));
+    CHECK(t == pre + R"({"ok":true,"show":{"effective":"select","key":"sounds.tab","locked":null,"shipped":"select"}})");
     // Every root the frame does not apply. The sentence names that root, so dropping one from theme.star fails here.
     static const char* const kUnappliedRoots[] = {
         "account_auto_label",
@@ -600,7 +600,7 @@ void test_theme_star_is_the_validator() {
     mem.history_exists = false;
     t = text_of(call_tool(srv, emma(), 320, R"({"action":"set","key":"overlay_opacity","value":"0.8","who":"Glenn"})"), err);
     CHECK(!err && has(t, "overlay_opacity: the shipped default -> 0.8."));
-    CHECK(mem.layer == "{\n  \"settings\": {\n    \"sounds\": {\n      \"tab\": \"ding\"\n    },\n    \"ui_colors\": {\n      \"clock_ink\": \"#ffffff\"\n    },\n    \"overlay_opacity\": 0.8\n  },\n  \"version\": 1\n}\n");
+    CHECK(mem.layer == "{\n  \"settings\": {\n    \"overlay_opacity\": 0.8,\n    \"sounds\": {\n      \"tab\": \"ding\"\n    },\n    \"ui_colors\": {\n      \"clock_ink\": \"#ffffff\"\n    }\n  },\n  \"version\": 1\n}\n");
     t = text_of(call_tool(srv, emma(), 321, R"({"action":"show","key":"sounds.tab"})"), err);
     CHECK(!err && has(t, R"("key":"sounds.tab")") && has(t, R"("yours":"ding")") && has(t, R"("effective":"ding")"));
     t = text_of(call_tool(srv, emma(), 322, R"({"action":"show","key":"ui_colors.clock_ink"})"), err);
