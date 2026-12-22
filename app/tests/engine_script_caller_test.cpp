@@ -105,6 +105,26 @@ int main() {
         CHECK(!engine_refused(rpc_starlark(eng, "emma", "scripts/views/theme.star", "resolve_theme", "[]")));
         CHECK(engine_refused(rpc_starlark(eng, "emma", "scripts/views/theme.star", "apply_layer_op", "[{},{}]")));
         CHECK(engine_refused(mcp_game_call(eng, "emma", "scripts/views/theme.star", "apply_layer_op", "[{},{}]")));
+        // nexus_game_call echoes JSON-RPC request "id" on both refusals and results (null if omitted).
+        {
+            const std::string r_num_err = eng.handle_rpc(
+                "emma",
+                R"({"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"nexus_game_call","arguments":{"module":"scripts/sprint/card_machine.star","fn":"set_identity","args":[]}}})");
+            CHECK(r_num_err.find(R"("id":42,)") != std::string::npos);
+            CHECK(engine_refused(r_num_err));
+
+            const std::string r_str_ok = eng.handle_rpc(
+                "emma",
+                R"({"jsonrpc":"2.0","id":"req-99","method":"tools/call","params":{"name":"nexus_game_call","arguments":{"module":"scripts/views/session_labels.star","fn":"session_unnamed","args":[]}}})");
+            CHECK(r_str_ok.find(R"("id":"req-99",)") != std::string::npos);
+            CHECK(!engine_refused(r_str_ok));
+
+            const std::string r_no_id = eng.handle_rpc(
+                "emma",
+                R"({"jsonrpc":"2.0","method":"tools/call","params":{"name":"nexus_game_call","arguments":{"module":"scripts/sprint/card_machine.star","fn":"land_card","args":[]}}})");
+            CHECK(r_no_id.find(R"("id":null,)") != std::string::npos);
+            CHECK(engine_refused(r_no_id));
+        }
         // Direct StarlarkHost::call_exported enforces __exports__ on the frozen module independently.
         CHECK(!eng.starlark().call_exported(kMachine, "set_identity", R"(["X","x@example.com","r"])").ok);
         CHECK(!eng.starlark().call_exported("scripts/views/theme.star", "apply_layer_op", "[{},{}]").ok);

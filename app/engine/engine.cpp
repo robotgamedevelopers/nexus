@@ -3507,6 +3507,16 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
             const std::string tool_name = (params.count("name") && params.at("name").as_string()) ? *params.at("name").as_string() : "";
             const std::string args_str = params.count("arguments") ? dump_jv(params.at("arguments")) : "{}";
             if (tool_name == "nexus_game_call" && params.count("arguments") && params.at("arguments").is_object()) {
+                const std::string rpc_id = [&]() -> std::string {
+                    if (!obj.count("id")) return "null";
+                    const auto& idv = obj.at("id");
+                    if (const std::string* s = idv.as_string()) return scrub_escape(*s);
+                    if (idv.is_null() || std::holds_alternative<int64_t>(idv.data) ||
+                        std::holds_alternative<double>(idv.data)) {
+                        return dump_jv(idv);
+                    }
+                    return "null";
+                }();
                 const auto& a = *params.at("arguments").as_object();
                 const std::string mod = (a.count("module") && a.at("module").as_string()) ? *a.at("module").as_string() : "";
                 const std::string fn = (a.count("fn") && a.at("fn").as_string()) ? *a.at("fn").as_string() : "";
@@ -3514,8 +3524,8 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
                 bool is_extra = false;
                 std::string auth_why;
                 if (!authorize_starlark_rpc(caller_ai, mod, fn, fargs, is_extra, auth_why)) {
-                    return "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32000,\"message\":" +
-                           scrub_escape(auth_why) + "}}";
+                    return "{\"jsonrpc\":\"2.0\",\"id\":" + rpc_id +
+                           ",\"error\":{\"code\":-32000,\"message\":" + scrub_escape(auth_why) + "}}";
                 }
                 (void)reload_starlark_if_changed();
                 struct SprintVerbScope {
@@ -3528,10 +3538,10 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
                                                : starlark_->call_exported(mod, fn, fargs);
                 pump_sync();
                 if (!call_res.ok) {
-                    return "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32000,\"message\":" +
-                           scrub_escape(call_res.error) + "}}";
+                    return "{\"jsonrpc\":\"2.0\",\"id\":" + rpc_id +
+                           ",\"error\":{\"code\":-32000,\"message\":" + scrub_escape(call_res.error) + "}}";
                 }
-                return "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":" + call_res.result_json + "}";
+                return "{\"jsonrpc\":\"2.0\",\"id\":" + rpc_id + ",\"result\":" + call_res.result_json + "}";
             }
             (void)args_str;
         }
