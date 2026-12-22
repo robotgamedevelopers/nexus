@@ -456,7 +456,7 @@ int main() {
             eng.async_jobs().wait_for_wakeup(20);
             (void)eng.drain_async_completions();
         }
-        CHECK(answer->has_value() && answer->find("STOPPED") != std::string::npos);
+        CHECK(answer->has_value() && (*answer)->find("STOPPED") != std::string::npos);
         bool dead = false;
         for (const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
              pid > 1 && !dead && std::chrono::steady_clock::now() < end;) {
