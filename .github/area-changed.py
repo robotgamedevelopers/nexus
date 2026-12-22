@@ -172,14 +172,15 @@ def lint(table):
         own = f".github/workflows/{area}.yml"
         if own in tracked and not any(match(own, p) for p in pats):
             bad.append(f"{area}: its own workflow {own} is not among its paths")
-    # Every workflow that asks for an area names one that is here: a name missing from areas.txt runs the area on
-    # every pull request (fail open), which would hide a typo for good.
+    # Every workflow that asks for an area (its run: line, python3 -I .github/area-changed.py AREA) names one that is
+    # here: a name missing from areas.txt runs the area on every pull request (fail open), which would hide a typo for
+    # good.
     for wf in sorted(f for f in tracked if re.fullmatch(r"\.github/workflows/[^/]+\.ya?ml", f)):
         try:
             text = open(os.path.join(HERE, "..", wf)).read()
         except OSError:
             continue
-        for asked in re.findall(r"area-changed\.py ([A-Za-z0-9][A-Za-z0-9_-]*)", text):
+        for asked in re.findall(r"python3 -I \.github/area-changed\.py ([A-Za-z0-9][A-Za-z0-9_-]*)", text):
             if asked not in table:
                 bad.append(f"{wf} asks for the area {asked}, which .github/areas.txt does not have")
     return bad
