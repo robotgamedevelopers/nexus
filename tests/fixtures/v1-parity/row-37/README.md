@@ -4,7 +4,8 @@ Row 37 of PORTS.md: v1.0.72, PR #1837 (main commit 8c9c8ef27, "Show an automatic
 bubble"). v2 home: `app/sync/session_cursor.cpp`, `app/window/transcript.cpp`. Done check: a sync test with a fallback
 event renders "Switched to Opus. Out of Fable credits" in the switch bubble style.
 
-All sources are `git show 01058c7a:<path>`. All data is synthetic (invented AI names `ada`, `quill`; the address
+The answers are release v1.0.80's (`6f6b54693`). All sources are `git show 01058c7a:<path>`, where the cited code is
+the same. All data is synthetic (invented AI names `ada`, `quill`; the address
 `subscriber@example.test` is v1's own test address). Nothing here touches credentials, accounts' secrets or the roster:
 "credits" is the model quota, and the case data has no account at all.
 

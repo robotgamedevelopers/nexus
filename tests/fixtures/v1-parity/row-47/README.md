@@ -4,7 +4,7 @@ Row 47 (v1.0.58, PR #1206): "One-symbol inline math draws as its character anywh
 v2 home: `app/window/transcript.cpp` `render_math_unicode` / `replace_math_spans`.
 Done check (PORTS): `$a \leq b$` draws `a ≤ b`, not `≤q`, and `$\gets$` draws `←`.
 
-Written from main `01058c7a` only (PR #1206 = merge `b1abb783a`, commits `4b04234f3`, `13c6ad2e2`); synthetic text.
+Written from main `01058c7a` only, which says the same at release v1.0.80 (`6f6b54693`) (PR #1206 = merge `b1abb783a`, commits `4b04234f3`, `13c6ad2e2`); synthetic text.
 
 ## v1 source
 

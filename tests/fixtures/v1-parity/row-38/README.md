@@ -1,6 +1,7 @@
 # v1 parity fixture, PORTS row 38: session menu dots in the cursor colours
 
-v1 1.0.67, PR #1322 (merge 2ba6b763d; commits 1e0b77f82, b44459705). Source read on main `01058c7a`.
+v1 1.0.67, PR #1322 (merge 2ba6b763d; commits 1e0b77f82, b44459705). Source read on main `01058c7a`; the
+answers are the same at release v1.0.80 (`6f6b54693`).
 Glenn, 2026-12-10: "the circle should correspond to the cursor color for the AI, blue, red or grey".
 All names, ids and labels are invented; nothing here is live data.
 
@@ -20,7 +21,7 @@ drawn in:
 Never `cursor_working`'s orange (no cursor draws it): the bug #1322 fixed coloured a row in tools by `cursorFill(Working)`.
 Out of credits changes nothing (`withCredits` is the identity since 2026-12-10).
 
-## Where each fact comes from (main 01058c7a)
+## Where each fact comes from (main 01058c7a, the same at v1.0.80)
 
 - Dot colour: `src/view.cpp:8044-8047` (`cursorLook(row.state)`: Pulse -> `scannerInk.value_or(tabs.selectedFill)`,
   Red -> `cursorFill(look, state, 0)`, else `tabs.ink`).
