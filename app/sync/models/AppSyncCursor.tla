@@ -16,13 +16,15 @@
    stop; each edit has a refused twin (a Failed action) that leaves memory and the store as they were. A commit whose
    outcome is uncertain (UncertainToggleGoal: the batch is durable, the caller is told failed) leaves memory behind
    the store, so the engine fails stop (storeFailed: it serves nothing) and FailStop reloads memory from the store,
-   as v1 does (src/server/pass.h). A handover's bytes (hoGoal) are the old process's memory; the new engine reads
+   as v1 does (src/server/pass.h). A handover's bytes (Handover) are the old process's memory; the new engine reads
    the store (RestoreHandover).
    Bug = "none" passes all invariants; each reversed witness fails its targeted invariant. *)
 EXTENDS Integers
 
 CONSTANTS
     MaxRestarts,
+    Faults,  \* TRUE: the row 3.8 actions (refused and uncertain commits, the stop, fail stop, handover) over a
+             \* smaller set of waits (AppSyncCursorCommit.cfg); FALSE: every wait, no failed commits (AppSyncCursor.cfg)
     Bug  \* "none" | "lazy_notes" | "drop_self_wake" | "drop_wake_retry" | "drop_own" | "drop_ssh" | "drop_goal" | "passive_out_blue"
          \*      | "late_reopen" (a late update reopens a closed session) | "stale_primary" (close keeps the primary)
          \*      | "split_close" (a close whose commit fails still closes in memory)
@@ -64,13 +66,12 @@ VARIABLES
     wakeDisk,        \* the store's self-wake
     stopped,         \* memory: the person stopped the AI (blank_slate; prompted_by_person ends it)
     stoppedDisk,     \* the store's stop
-    storeFailed,     \* an I/O or uncertain commit failed the store: the engine serves nothing until FailStop
-    hoGoal           \* "none" | "on" | "off": the goal in handover bytes saved from memory
+    storeFailed      \* an I/O or uncertain commit failed the store: the engine serves nothing until FailStop
 
 vars == <<openTurn, starting, recoveryOwed, harnessBusy, childAgents, qPrompt, qCont, qBus,
           secOpen, selfWake, wakeRetry, ownHeld, sshState, goalActive, notesLoaded,
           broken, creditsOut, link, restarts, srvAct, winLook, priOpen, primary, closed, priDisk, secDisk,
-          goalDisk, wakeDisk, stopped, stoppedDisk, storeFailed, hoGoal>>
+          goalDisk, wakeDisk, stopped, stoppedDisk, storeFailed>>
 
 IsOpenIn(x, po, so) == IF x = "p" THEN po ELSE so
 \* A wait aimed at target t ("primary" or "secondary" = s) lands on the open primary (wake_session).
@@ -137,7 +138,6 @@ TypeOK ==
     /\ winLook \in {"grey", "pulse", "red", "outline", "none"}
     /\ goalDisk \in BOOLEAN /\ wakeDisk \in {"none", "primary", "secondary"}
     /\ stopped \in BOOLEAN /\ stoppedDisk \in BOOLEAN /\ storeFailed \in BOOLEAN
-    /\ hoGoal \in {"none", "on", "off"}
 
 Init ==
     /\ openTurn = FALSE /\ starting = FALSE /\ recoveryOwed = FALSE /\ harnessBusy = FALSE
@@ -150,7 +150,7 @@ Init ==
     /\ broken = FALSE /\ creditsOut = FALSE /\ link = "live" /\ restarts = 0
     /\ srvAct = "idle" /\ winLook = "grey"
     /\ goalDisk = FALSE /\ wakeDisk = "none" /\ stopped = FALSE /\ stoppedDisk = FALSE
-    /\ storeFailed = FALSE /\ hoGoal = "none"
+    /\ storeFailed = FALSE
 
 ToggleOpen == /\ openTurn' = ~openTurn /\ UNCHANGED <<starting, recoveryOwed, harnessBusy, childAgents, qPrompt, qCont, qBus, secOpen, selfWake, wakeRetry, ownHeld, sshState, goalActive, notesLoaded, broken, creditsOut, link, restarts>>
 ToggleStart == /\ starting' = ~starting /\ UNCHANGED <<openTurn, recoveryOwed, harnessBusy, childAgents, qPrompt, qCont, qBus, secOpen, selfWake, wakeRetry, ownHeld, sshState, goalActive, notesLoaded, broken, creditsOut, link, restarts>>
@@ -243,10 +243,10 @@ ServerRestart ==
     /\ ~storeFailed
     /\ goalActive' = goalDisk /\ selfWake' = wakeDisk /\ stopped' = stoppedDisk
     /\ UNCHANGED <<recoveryOwed, qPrompt, qCont, qBus, wakeRetry, ownHeld, sshState, broken, creditsOut, link,
-                   closed, priDisk, secDisk, goalDisk, wakeDisk, stoppedDisk, storeFailed, hoGoal>>
+                   closed, priDisk, secDisk, goalDisk, wakeDisk, stoppedDisk, storeFailed>>
 
 \* ---- Row 3.8: commit first, refused twins, fail stop, handover ----
-durableIn == <<goalDisk, wakeDisk, stopped, stoppedDisk, storeFailed, hoGoal>>
+durableIn == <<goalDisk, wakeDisk, stopped, stoppedDisk, storeFailed>>
 openIn == <<priOpen, secOpen, primary, closed, priDisk, secDisk>>
 waitIn == <<openTurn, starting, recoveryOwed, harnessBusy, childAgents, qPrompt, qCont, qBus, secOpen, selfWake, wakeRetry,
             ownHeld, sshState, goalActive, notesLoaded, broken, creditsOut, link, restarts>>
@@ -254,16 +254,17 @@ waitIn == <<openTurn, starting, recoveryOwed, harnessBusy, childAgents, qPrompt,
 \* set_session_state (and the credits book) write the whole session record from memory: the goal and the stop
 \* reach the store with every such commit.
 SessionCommit ==
-    /\ (ToggleOpen \/ ToggleStart \/ ToggleRec \/ ToggleHBusy \/ ToggleChild \/ ToggleQPrompt \/ ToggleQCont \/ ToggleQBus
-        \/ ToggleGoal \/ ToggleBroken \/ ToggleCredits)
+    /\ (ToggleOpen \/ ToggleGoal \/ ToggleCredits
+        \/ (~Faults /\ (ToggleStart \/ ToggleRec \/ ToggleHBusy \/ ToggleChild \/ ToggleQPrompt \/ ToggleQCont \/ ToggleQBus
+                        \/ ToggleBroken)))
     /\ goalDisk' = goalActive' /\ stoppedDisk' = stopped
-    /\ UNCHANGED <<wakeDisk, stopped, storeFailed, hoGoal>>
+    /\ UNCHANGED <<wakeDisk, stopped, storeFailed>>
 
 \* The wait setters write their own record.
 WaitCommit ==
-    /\ (StepSelfWake \/ ToggleRetry \/ StepOwn \/ StepSsh)
+    /\ (StepSelfWake \/ (~Faults /\ (ToggleRetry \/ StepOwn \/ StepSsh)))
     /\ wakeDisk' = selfWake'
-    /\ UNCHANGED <<goalDisk, stopped, stoppedDisk, storeFailed, hoGoal>>
+    /\ UNCHANGED <<goalDisk, stopped, stoppedDisk, storeFailed>>
 
 \* set_session_state refused (the store's payload cap, a validation refusal): told failed, memory as before.
 FailedToggleGoal ==
@@ -285,16 +286,16 @@ BlankSlate ==
     /\ stopped' = TRUE /\ stoppedDisk' = TRUE /\ selfWake' = "none" /\ wakeDisk' = "none"
     /\ UNCHANGED <<openTurn, starting, recoveryOwed, harnessBusy, childAgents, qPrompt, qCont, qBus, secOpen, goalActive,
                    wakeRetry, ownHeld, sshState, notesLoaded, broken, creditsOut, link, restarts>>
-    /\ UNCHANGED <<goalDisk, storeFailed, hoGoal>>
+    /\ UNCHANGED <<goalDisk, storeFailed>>
 PromptedByPerson ==
     /\ stopped
     /\ stopped' = FALSE /\ stoppedDisk' = FALSE
     /\ UNCHANGED waitIn
-    /\ UNCHANGED <<goalDisk, wakeDisk, storeFailed, hoGoal>>
+    /\ UNCHANGED <<goalDisk, wakeDisk, storeFailed>>
 FailedStop ==
     /\ IF Bug = "split_stop" THEN stopped' = ~stopped ELSE UNCHANGED stopped
     /\ UNCHANGED waitIn
-    /\ UNCHANGED <<goalDisk, wakeDisk, stoppedDisk, storeFailed, hoGoal>>
+    /\ UNCHANGED <<goalDisk, wakeDisk, stoppedDisk, storeFailed>>
 
 \* A goal edit whose commit is uncertain: the batch is durable, the caller is told failed and memory is unchanged.
 \* The store has failed (sticky): the engine fails stop. "no_fail_stop" goes on serving from the stale memory.
@@ -302,7 +303,7 @@ UncertainToggleGoal ==
     /\ goalDisk' = ~goalActive
     /\ storeFailed' = (Bug # "no_fail_stop")
     /\ UNCHANGED waitIn
-    /\ UNCHANGED <<wakeDisk, stopped, stoppedDisk, hoGoal>>
+    /\ UNCHANGED <<wakeDisk, stopped, stoppedDisk>>
 
 \* The engine exits and core restarts it: memory is read from the reopened store, and live process state is gone.
 FailStop ==
@@ -313,33 +314,28 @@ FailStop ==
     /\ primary' = IF primary # "none" /\ IsOpenIn(primary, priDisk, secDisk) THEN primary
                   ELSE IF priDisk THEN "p" ELSE IF secDisk THEN "s" ELSE "none"
     /\ goalActive' = goalDisk /\ selfWake' = wakeDisk /\ stopped' = stoppedDisk
-    /\ hoGoal' = "none"
     /\ UNCHANGED <<recoveryOwed, qPrompt, qCont, qBus, wakeRetry, ownHeld, sshState, notesLoaded, broken, creditsOut, link,
                    restarts, closed, priDisk, secDisk, goalDisk, wakeDisk, stoppedDisk>>
 
-\* save_handover: the bytes are the old process's memory. restore_handover in the new engine reads the store.
-SaveHandover ==
-    /\ hoGoal = "none"
-    /\ hoGoal' = IF goalActive THEN "on" ELSE "off"
-    /\ UNCHANGED waitIn
-    /\ UNCHANGED <<goalDisk, wakeDisk, stopped, stoppedDisk, storeFailed>>
-RestoreHandover ==
-    /\ hoGoal # "none"
-    /\ goalActive' = IF Bug = "handover_memory" THEN hoGoal = "on" ELSE goalDisk
-    /\ hoGoal' = "none"
+\* A swap: save_handover's bytes are the old process's memory, which may be older than the store or hold an edit
+\* the store refused (stale); restore_handover in the new engine reads the store.
+Handover ==
+    /\ \E stale \in BOOLEAN : goalActive' = IF Bug = "handover_memory" THEN stale ELSE goalDisk
     /\ UNCHANGED <<openTurn, starting, recoveryOwed, harnessBusy, childAgents, qPrompt, qCont, qBus, secOpen, selfWake,
                    wakeRetry, ownHeld, sshState, notesLoaded, broken, creditsOut, link, restarts>>
-    /\ UNCHANGED <<goalDisk, wakeDisk, stopped, stoppedDisk, storeFailed>>
+    /\ UNCHANGED durableIn
 
 Next ==
     /\ \/ /\ ~storeFailed
           /\ \/ /\ (SessionCommit \/ WaitCommit \/ (ToggleLink /\ UNCHANGED durableIn))
                 /\ UNCHANGED <<priOpen, primary, closed, priDisk, secDisk>>
              \/ ServerRestart
-             \/ /\ \E x \in {"p", "s"} : CloseSession(x) \/ OpenSession(x) \/ LateUpdate(x) \/ FailedClose(x) \/ FailedOpen(x)
+             \/ /\ \E x \in {"p", "s"} : CloseSession(x) \/ OpenSession(x) \/ LateUpdate(x) \/ FailedClose(x)
                 /\ UNCHANGED durableIn
-             \/ (FailedToggleGoal \/ FailedStepSelfWake \/ BlankSlate \/ PromptedByPerson \/ FailedStop \/ UncertainToggleGoal
-                 \/ SaveHandover \/ RestoreHandover) /\ UNCHANGED openIn
+             \/ /\ Faults
+                /\ \/ \E x \in {"p", "s"} : FailedOpen(x) /\ UNCHANGED durableIn
+                   \/ (FailedToggleGoal \/ FailedStepSelfWake \/ BlankSlate \/ PromptedByPerson \/ FailedStop
+                       \/ UncertainToggleGoal \/ Handover) /\ UNCHANGED openIn
        \/ FailStop
     /\ SyncViews
 

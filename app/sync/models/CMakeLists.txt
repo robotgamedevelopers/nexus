@@ -75,6 +75,8 @@ app_sync_tlc(app_sync_tlc_gapped_dedup AppSync witnesses/WAppSyncGappedDedup.cfg
 app_sync_tlc(app_sync_tlc_unbounded_outbox AppSync witnesses/WAppSyncUnboundedOutbox.cfg invariant PROPERTY OutboxBounded)
 
 app_sync_tlc(app_sync_cursor_tlc_model AppSyncCursor AppSyncCursor.cfg pass)
+# Row 3.8: refused and uncertain commits, the stop, fail stop and handover, over fewer waits (Faults = TRUE).
+app_sync_tlc(app_sync_cursor_tlc_commit AppSyncCursor AppSyncCursorCommit.cfg pass)
 app_sync_tlc(app_sync_cursor_tlc_lazynotes AppSyncCursor witnesses/WAppSyncCursorLazyNotes.cfg invariant PROPERTY WaitingNeverGrey)
 app_sync_tlc(app_sync_cursor_tlc_wakegrey AppSyncCursor witnesses/WAppSyncCursorWakeGrey.cfg invariant PROPERTY WaitingNeverGrey)
 app_sync_tlc(app_sync_cursor_tlc_retrygrey AppSyncCursor witnesses/WAppSyncCursorRetryGrey.cfg invariant PROPERTY WaitingNeverGrey)
