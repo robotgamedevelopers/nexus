@@ -53,7 +53,7 @@ void setup_roster_dir(const std::string& dir) {
     const fs::path cfg = fs::path(dir) / "nexus-config";
     fs::create_directories(cfg);
     write_file(cfg / "accounts.json",
-               R"({"version":3,"owner":"person","workspace_org":"robotgamedevelopers",)"
+               R"({"version":3,"owner":"glenn","workspace_org":"robotgamedevelopers",)"
                R"("accounts":[{"name":"fixture","provider":"claude","billing":"subscription"}]})");
     write_file(cfg / "ais.json",
                R"({"version":2,"ais":[)"
