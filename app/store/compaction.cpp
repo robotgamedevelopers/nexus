@@ -75,6 +75,11 @@ std::uint64_t Compaction::snapshot_bytes() const {
     return snapshot_bytes_;
 }
 
+bool Compaction::backs_off() const {
+    std::lock_guard<std::mutex> g(mu_);
+    return backs_off_;
+}
+
 bool Compaction::stop_requested(const std::atomic<bool>* cancel) const {
     return stop_.load(std::memory_order_acquire) ||
            (cancel != nullptr && cancel->load(std::memory_order_acquire));
@@ -111,6 +116,7 @@ Status Compaction::run(const std::atomic<bool>* cancel) {
         // Out of memory on a large store: the slot must still come free.
         st = Status::failed("compaction of " + dir_ + " threw: " + e.what());
     }
+    const bool stopped = stop_requested(cancel);
     if (!st.is_ok()) {
         // Only this build writes snapshot.tmp while it holds the slot; open removes it too.
         (void)fs_.remove(dir_ + "/snapshot.tmp");
@@ -119,6 +125,7 @@ Status Compaction::run(const std::atomic<bool>* cancel) {
         std::lock_guard<std::mutex> g(mu_);
         phase_ = st.is_ok() ? Phase::Built : Phase::Failed;
         result_ = st;
+        backs_off_ = !st.is_ok() && !stopped;
     }
     idle_cv_.notify_all();
     return st;
@@ -177,9 +184,18 @@ Status Compaction::build(const std::atomic<bool>* cancel) {
 bool Store::reclaim_compaction_unlocked() {
     if (compaction_ == nullptr) return true;
     if (!compaction_->abandoned() || compaction_->phase() == Compaction::Phase::Building) return false;
+    release_compaction_unlocked();
+    return true;
+}
+
+void Store::release_compaction_unlocked() {
+    if (compaction_ != nullptr && compaction_->backs_off()) back_off_compaction_unlocked();
     compaction_.reset();
     journal_.clear_compaction_mark();
-    return true;
+}
+
+void Store::back_off_compaction_unlocked() {
+    compact_at_ = journal_.log_bytes() + opts_.auto_compact_bytes;
 }
 
 Status Store::begin_compaction(std::shared_ptr<Compaction>& out) {
@@ -229,12 +245,12 @@ Status Store::finish_compaction(const std::shared_ptr<Compaction>& job) {
         return Status::refused("store " + dir_ + ": the compaction at seq " + std::to_string(job->seq()) +
                                " has not finished building");
     }
-    compaction_.reset();
     if (phase != Compaction::Phase::Built || job->abandoned()) {
-        journal_.clear_compaction_mark();
+        release_compaction_unlocked();
         const Status r = job->result();
         return r.is_ok() ? Status::refused("store " + dir_ + ": the compaction was abandoned") : r;
     }
+    compaction_.reset();
     if (failed_) {
         journal_.clear_compaction_mark();
         return Status::failed("store " + dir_ + ": earlier write/sync failed");
@@ -251,6 +267,11 @@ Status Store::finish_compaction(const std::shared_ptr<Compaction>& job) {
     if (!ps.is_ok() && journal_.failed()) {
         failed_ = true;
     }
+    if (ps.is_ok()) {
+        compact_at_ = 0;
+    } else {
+        back_off_compaction_unlocked();
+    }
     return ps;
 }
 
@@ -258,15 +279,17 @@ void Store::abandon_compaction(const std::shared_ptr<Compaction>& job) {
     if (job == nullptr) return;
     const bool idle = job->abandon();
     std::lock_guard<std::mutex> g(mu_);
-    if (idle && job == compaction_) {
-        compaction_.reset();
-        journal_.clear_compaction_mark();
-    }
+    if (idle && job == compaction_) release_compaction_unlocked();
 }
 
 std::shared_ptr<Compaction> Store::current_compaction() const {
     std::lock_guard<std::mutex> g(mu_);
     return compaction_;
+}
+
+std::uint64_t Store::compaction_due_at() const {
+    std::lock_guard<std::mutex> g(mu_);
+    return opts_.auto_compact_bytes == 0 ? 0 : std::max(opts_.auto_compact_bytes, compact_at_);
 }
 
 void Store::set_compaction_runner(CompactionRunner runner) {
@@ -280,7 +303,22 @@ Status Store::auto_compact() {
         std::lock_guard<std::mutex> g(mu_);
         runner = compaction_runner_;
     }
-    if (!runner) return compact();
+    if (!runner) {
+        {
+            std::lock_guard<std::mutex> g(mu_);
+            if (compaction_ != nullptr && !reclaim_compaction_unlocked()) {
+                return Status::refused("store " + dir_ + ": a compaction is already running");
+            }
+        }
+        const Status st = compact();
+        std::lock_guard<std::mutex> g(mu_);
+        if (st.is_ok()) {
+            compact_at_ = 0;
+        } else if (!failed_ && !closed_) {
+            back_off_compaction_unlocked();
+        }
+        return st;
+    }
     std::shared_ptr<Compaction> job;
     Status bs = begin_compaction(job);
     if (!bs.is_ok()) return bs;

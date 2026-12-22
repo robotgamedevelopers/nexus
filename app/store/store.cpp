@@ -314,7 +314,7 @@ Status Transaction::commit(std::uint64_t* committed_seq) {
             watchers_copy.clear();
         }
         need_compact = store_.opts_.auto_compact_bytes > 0 &&
-                       store_.journal_.log_bytes() >= store_.opts_.auto_compact_bytes;
+                       store_.journal_.log_bytes() >= std::max(store_.opts_.auto_compact_bytes, store_.compact_at_);
     }
 
     if (!watchers_copy.empty() && !watch_events.empty()) {

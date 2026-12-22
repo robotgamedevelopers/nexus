@@ -454,6 +454,81 @@ void test_commit_hands_the_compaction_to_the_runner() {
     std::printf("  PASS test_commit_hands_the_compaction_to_the_runner\n");
 }
 
+// As v1.0.80 (src/store/store.cpp:866-881): after an automatic compaction that did not publish (its snapshot refused),
+// the next waits until the log has grown by another auto_compact_bytes; one that publishes clears the wait; one that
+// was stopped or abandoned does not move it. Both paths.
+void test_refused_compaction_backs_off() {
+    constexpr std::uint64_t kAuto = 300;
+    // In line (no runner).
+    {
+        MemFs mem;
+        OpenOptions o = manual_opts();
+        o.auto_compact_bytes = kAuto;
+        std::unique_ptr<Store> s;
+        CHECK(Store::open(mem, "b", o, s).is_ok());
+        CHECK(s->compaction_due_at() == kAuto);
+        s->set_max_payload_for_test(150);  // every batch fits; no snapshot does
+        int i = 0;
+        while (s->log_bytes() < kAuto) commit_step(*s, ++i);
+        CHECK(!has_file(mem, "b", "snapshot") && !s->failed());
+        const std::uint64_t due = s->compaction_due_at();
+        CHECK(due == s->log_bytes() + kAuto);
+        s->set_max_payload_for_test(Journal::kMaxPayloadBytes);
+        for (;;) {
+            commit_step(*s, ++i);
+            if (has_file(mem, "b", "snapshot")) break;
+            CHECK(s->log_bytes() < due);  // no attempt before the log reaches the backed-off length
+        }
+        CHECK(s->compaction_due_at() == kAuto && log_seqs(mem, "b").empty());
+        CHECK(s->close().is_ok());
+    }
+    // Off the owner's thread: the runner counts every attempt.
+    {
+        MemFs mem;
+        OpenOptions o = manual_opts();
+        o.auto_compact_bytes = kAuto;
+        std::unique_ptr<Store> s;
+        CHECK(Store::open(mem, "b", o, s).is_ok());
+        std::vector<std::shared_ptr<Compaction>> taken;
+        s->set_compaction_runner([&](std::shared_ptr<Compaction> job) {
+            taken.push_back(std::move(job));
+            return true;
+        });
+        s->set_max_payload_for_test(150);
+        int i = 0;
+        while (taken.empty()) commit_step(*s, ++i);
+        const Status refused = taken[0]->run();
+        CHECK(refused.code() == Status::Code::Refused && taken[0]->backs_off());
+        CHECK(s->finish_compaction(taken[0]).code() == Status::Code::Refused);
+        const std::uint64_t due = s->compaction_due_at();
+        CHECK(due == s->log_bytes() + kAuto);
+        s->set_max_payload_for_test(Journal::kMaxPayloadBytes);
+        while (taken.size() == 1) {
+            CHECK(s->log_bytes() < due);
+            commit_step(*s, ++i);
+        }
+        CHECK(taken.size() == 2 && s->log_bytes() >= due);  // the first attempt after the wait, and no sooner
+        CHECK(taken[1]->run().is_ok());
+        CHECK(s->finish_compaction(taken[1]).is_ok());
+        CHECK(s->compaction_due_at() == kAuto);
+
+        // Stopped, or abandoned before it ran: no wait.
+        while (taken.size() == 2) commit_step(*s, ++i);
+        std::atomic<bool> stop{true};
+        CHECK(!taken[2]->run(&stop).is_ok() && !taken[2]->backs_off());
+        CHECK(!s->finish_compaction(taken[2]).is_ok());
+        CHECK(s->compaction_due_at() == kAuto);
+        commit_step(*s, ++i);
+        CHECK(taken.size() == 4);  // the log is still past the threshold: the very next commit tries again
+        s->abandon_compaction(taken[3]);
+        CHECK(!taken[3]->backs_off() && s->compaction_due_at() == kAuto);
+        commit_step(*s, ++i);
+        CHECK(taken.size() == 5);
+        CHECK(s->close().is_ok());
+    }
+    std::printf("  PASS test_refused_compaction_backs_off\n");
+}
+
 // ---- functional: a real worker thread over the real filesystem ----
 
 void test_os_build_on_a_worker_thread() {
@@ -524,6 +599,7 @@ int main(int argc, char** argv) {
         test_close_with_a_compaction_out();
         test_publish_failures();
         test_commit_hands_the_compaction_to_the_runner();
+        test_refused_compaction_backs_off();
     }
     if (functional) {
         std::printf("Running app_store compaction functional tests:\n");

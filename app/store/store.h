@@ -152,6 +152,9 @@ public:
     bool abandoned() const;
     Status result() const;
     std::uint64_t snapshot_bytes() const;
+    // The build ended unpublished for a cause of its own (its snapshot refused, or an I/O failure), not because it
+    // was asked to stop: the store waits for the log to grow by auto_compact_bytes before it tries again.
+    bool backs_off() const;
 
 private:
     friend class Store;
@@ -182,6 +185,7 @@ private:
     std::atomic<bool> stop_{false};
     Status result_ = Status::ok();
     std::uint64_t snapshot_bytes_ = 0;
+    bool backs_off_ = false;
 };
 
 const char* compaction_phase_name(Compaction::Phase phase);
@@ -276,6 +280,9 @@ public:
     void abandon_compaction(const std::shared_ptr<Compaction>& job);
     std::shared_ptr<Compaction> current_compaction() const;
     void set_compaction_runner(CompactionRunner runner);
+    // The log length at which a commit next compacts automatically (0: never): auto_compact_bytes, or later after a
+    // compaction that did not publish.
+    std::uint64_t compaction_due_at() const;
 
     std::uint64_t seq() const;
     std::uint64_t history_floor_seq() const;
@@ -311,6 +318,11 @@ private:
     Status auto_compact();
     // Drops an abandoned job whose build has ended; false while a compaction still holds the slot.
     bool reclaim_compaction_unlocked();
+    // Frees the compaction slot; a job whose build backs off moves the next automatic attempt out.
+    void release_compaction_unlocked();
+    // As v1.0.80 (src/store/store.cpp:866-881): after an automatic compaction that did not publish, the next one waits
+    // until the log has grown by another auto_compact_bytes.
+    void back_off_compaction_unlocked();
 
     mutable std::mutex mu_;
     Fs& fs_;
@@ -337,6 +349,7 @@ private:
 
     std::shared_ptr<Compaction> compaction_;
     CompactionRunner compaction_runner_;
+    std::uint64_t compact_at_ = 0;  // automatic compaction waits for the log to pass this as well (0: no back-off)
 };
 
 } // namespace nexus::app::store

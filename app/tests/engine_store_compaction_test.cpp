@@ -157,7 +157,12 @@ void test_abandoned_compactions_free_the_slot() {
         CHECK(h.jobs->drain_completions() == 1);
         CHECK(h.s->current_compaction() == nullptr && h.published.empty());
         CHECK(!has_file(h.mem, "store", "snapshot") && !has_file(h.mem, "store", "snapshot.tmp"));
-        h.commit_until_handed_over();  // the next commit begins another
+        // As v1: the next attempt waits until the log has grown by another threshold, then a commit begins it.
+        const std::uint64_t due = h.s->compaction_due_at();
+        CHECK(due == h.s->log_bytes() + 1024);
+        CHECK(commit(*h.s, ++h.next) && h.s->current_compaction() == nullptr && h.jobs->running_job_count() == 0);
+        h.commit_until_handed_over();
+        CHECK(h.s->log_bytes() >= due);
     }
 }
 
