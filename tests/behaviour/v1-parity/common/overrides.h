@@ -4,14 +4,22 @@
 // Missing file: no overrides. Shape:
 //   {"about":"<one line>","overrides":[{"case":"<the case id or name>","reason":"<one sentence>","patch":{...}}]}
 // patch is a JSON merge patch (RFC 7396) on that case object. A null member deletes the key.
-// Exit-2 failures, each message naming the entry: no such case, an empty reason, a patch that
-// leaves the case equal to the original, a repeated case, or a patch that is not an object.
+// A patch may not contain "steps": a merge patch replaces an array whole, so the override would
+// keep a private copy of every step and silently put old answers back when the record changes.
+// Name those answers instead:
+//   "answers":[{"index":3,"expect":{...}}] or {"id":"<step id>","isError":false,"text":"..."}
+// index is the 0-based steps index. id matches a step's id. An answer may set expect, or isError
+// and text, and nothing else on the step.
+// Exit-2 failures, each message naming the entry: no such case, an empty reason, a patch and
+// answers together, a patch that replaces steps, an answer that changes nothing or names a step
+// twice, a repeated case, or a result equal to the original case.
 // Each applied override is printed as "<suite>: named difference: <case>: <reason>".
 // The suite prints the summary "<suite>: N cases, D named differences, F failed" itself.
 
 #include "app/broker/json.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -20,6 +28,7 @@
 #include <system_error>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace nexus::v1_parity {
 
@@ -28,11 +37,15 @@ using nexus::app::broker::JsonKind;
 using nexus::app::broker::JsonValue;
 
 inline bool overrides_equal(const JsonValue& a, const JsonValue& b) {
-    if (a.is_number() && b.is_number()) return a.as_double() == b.as_double();
-    if (a.kind != b.kind) return false;
+    if (a.kind != b.kind) {
+        if (a.is_number() && b.is_number()) return a.as_double() == b.as_double();
+        return false;
+    }
     switch (a.kind) {
         case JsonKind::null_v: return true;
         case JsonKind::bool_v: return a.bool_val == b.bool_val;
+        case JsonKind::int_v: return a.int_val == b.int_val;
+        case JsonKind::double_v: return a.double_val == b.double_val;
         case JsonKind::string_v: return a.string_val == b.string_val;
         case JsonKind::array_v:
             if (a.array_val.size() != b.array_val.size()) return false;
@@ -101,6 +114,134 @@ inline bool case_key_is(const JsonValue& item, std::string_view want) {
 
 // Returns false and sets error on a bad file. named_differences counts applied patches.
 // announce prints one line per applied override. A missing file succeeds with zero.
+
+// Replace one step's answer. expect replaces that object. isError and text are set on the step.
+// Anything else on the answer is refused: the record's arguments stay the record's.
+inline bool apply_step_answers(JsonValue& target, const JsonValue& answers, const std::string& case_name,
+                               std::string& error) {
+    if (!answers.is_array() || answers.array_val.empty()) {
+        error = case_name + ": answers must be a non-empty array";
+        return false;
+    }
+    JsonValue* steps = target.mutable_find("steps");
+    if (steps == nullptr || !steps->is_array()) {
+        error = case_name + ": the case has no steps";
+        return false;
+    }
+    std::vector<bool> seen(steps->array_val.size(), false);
+    for (std::size_t a = 0; a < answers.array_val.size(); ++a) {
+        const JsonValue& ans = answers.array_val[a];
+        const std::string where = case_name + " answer " + std::to_string(a + 1);
+        if (!ans.is_object()) {
+            error = where + ": is not an object";
+            return false;
+        }
+        for (const auto& kv : ans.object_val) {
+            const std::string& key = kv.first;
+            if (key != "index" && key != "id" && key != "expect" && key != "isError" && key != "text") {
+                error = where + ": a change outside the step's answer: " + key;
+                return false;
+            }
+        }
+        const bool has_index = ans.find("index") != nullptr;
+        const bool has_id = ans.find("id") != nullptr;
+        if (has_index == has_id) {
+            error = where + ": name the step by index or id";
+            return false;
+        }
+        const bool has_expect = ans.find("expect") != nullptr;
+        const bool has_flag = ans.find("isError") != nullptr;
+        const bool has_text = ans.find("text") != nullptr;
+        if (has_expect && (has_flag || has_text)) {
+            error = where + ": expect is the whole answer, so isError and text stay out of it";
+            return false;
+        }
+        if (!has_expect && !has_flag && !has_text) {
+            error = where + ": names no expect, isError, or text";
+            return false;
+        }
+        std::size_t idx = 0;
+        if (has_index) {
+            std::int64_t n = -1;
+            if (!ans.get_int("index", n) || n < 0 || static_cast<std::size_t>(n) >= steps->array_val.size()) {
+                error = where + ": index is outside steps";
+                return false;
+            }
+            idx = static_cast<std::size_t>(n);
+        } else {
+            std::string want;
+            if (!ans.get_string("id", want) || want.empty()) {
+                error = where + ": id is empty";
+                return false;
+            }
+            int found = 0;
+            for (std::size_t s = 0; s < steps->array_val.size(); ++s) {
+                std::string id;
+                if (steps->array_val[s].is_object() && steps->array_val[s].get_string("id", id) && id == want) {
+                    idx = s;
+                    ++found;
+                }
+            }
+            if (found != 1) {
+                error = where + ": id " + want + (found == 0 ? " names no step" : " matches more than one step");
+                return false;
+            }
+        }
+        if (seen[idx]) {
+            error = where + ": step " + std::to_string(idx) + " is named twice";
+            return false;
+        }
+        seen[idx] = true;
+        JsonValue& step = steps->array_val[idx];
+        if (!step.is_object()) {
+            error = case_name + ": step " + std::to_string(idx) + " is not an object";
+            return false;
+        }
+        const std::string step_where = case_name + ": step " + std::to_string(idx);
+        if (has_expect) {
+            const JsonValue* exp = ans.find("expect");
+            if (!exp->is_object()) {
+                error = step_where + ": expect is not an object";
+                return false;
+            }
+            const JsonValue* old = step.find("expect");
+            if (old != nullptr && overrides_equal(*old, *exp)) {
+                error = step_where + ": expect equals the record";
+                return false;
+            }
+            step.set("expect", *exp);
+        }
+        if (has_flag) {
+            bool flag = false;
+            if (!ans.get_bool("isError", flag)) {
+                error = step_where + ": isError is not a bool";
+                return false;
+            }
+            bool old_flag = false;
+            const bool had = step.get_bool("isError", old_flag);
+            if (had && old_flag == flag) {
+                error = step_where + ": isError equals the record";
+                return false;
+            }
+            step.set("isError", JsonValue::make_bool(flag));
+        }
+        if (has_text) {
+            std::string text;
+            if (!ans.get_string("text", text)) {
+                error = step_where + ": text is not a string";
+                return false;
+            }
+            std::string old_text;
+            if (step.get_string("text", old_text) && old_text == text) {
+                error = step_where + ": text equals the record";
+                return false;
+            }
+            step.set("text", JsonValue::make_string(text));
+        }
+    }
+    return true;
+}
+
 inline bool apply_case_overrides(JsonValue& cases, const fs::path& path, const std::string& suite,
                                  std::string& error, int& named_differences, bool announce = true) {
     named_differences = 0;
@@ -148,9 +289,24 @@ inline bool apply_case_overrides(JsonValue& cases, const fs::path& path, const s
             error = path.filename().string() + ": " + case_name + ": reason is empty";
             return false;
         }
+        const bool has_patch = entry.find("patch") != nullptr;
+        const bool has_answers = entry.find("answers") != nullptr;
+        if (has_patch && has_answers) {
+            error = path.filename().string() + ": " + case_name + ": has a patch and answers";
+            return false;
+        }
+        if (!has_patch && !has_answers) {
+            error = path.filename().string() + ": " + case_name + ": needs a patch or answers";
+            return false;
+        }
         const JsonValue* patch = entry.find("patch");
-        if (patch == nullptr || !patch->is_object()) {
+        if (has_patch && (patch == nullptr || !patch->is_object())) {
             error = path.filename().string() + ": " + case_name + ": patch is not an object";
+            return false;
+        }
+        if (has_patch && patch->find("steps") != nullptr) {
+            error = path.filename().string() + ": " + case_name +
+                    ": a patch may not replace steps; name that step's answer by index or id";
             return false;
         }
         int matches = 0;
@@ -177,7 +333,12 @@ inline bool apply_case_overrides(JsonValue& cases, const fs::path& path, const s
             }
         }
         const JsonValue before = *target;
-        merge_patch(*target, *patch);
+        if (has_patch) {
+            merge_patch(*target, *patch);
+        } else if (!apply_step_answers(*target, *entry.find("answers"), case_name, error)) {
+            error = path.filename().string() + ": " + error;
+            return false;
+        }
         if (overrides_equal(*target, before)) {
             error = path.filename().string() + ": " + case_name + ": patched case equals the original";
             return false;

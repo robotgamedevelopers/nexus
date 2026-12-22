@@ -1,0 +1,3 @@
+<?xml version="1.0"?>
+<testsuite name="cut at the limit">
+  <testcase name="core_all_layers_integration_test"

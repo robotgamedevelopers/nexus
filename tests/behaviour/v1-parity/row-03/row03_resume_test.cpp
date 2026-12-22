@@ -27,6 +27,8 @@ using namespace nexus::app::drivers;
 namespace st = nexus::app::store;
 
 int g_failures = 0;
+int g_case_pass = 0;
+int g_case_total = 0;
 
 void fail(const std::string& where, const std::string& what) {
     ++g_failures;
@@ -222,6 +224,8 @@ void run_walks(const JsonValue& doc) {
         if (const JsonValue* steps = w.get("steps"); steps && steps->as_array()) {
             for (const auto& s : *steps->as_array()) rig.step(s, id + " step#" + std::to_string(k++));
         }
+        if (g_failures == before) ++g_case_pass;
+        ++g_case_total;
         std::printf("%s %s\n", g_failures == before ? "PASS" : "FAIL", id.c_str());
     }
 }
@@ -248,11 +252,14 @@ void default_launch_has_no_setting_sources() {
         for (std::size_t i = 0; i + 1 < spec.argv.size(); ++i) resume |= spec.argv[i] == "--resume" && spec.argv[i + 1] == "kept";
         if (!resume) fail("S1-default-launch", "a session id is not passed as --resume <id>");
     }
+    if (g_failures == before) ++g_case_pass;
+    ++g_case_total;
     std::printf("%s S1-default-launch\n", g_failures == before ? "PASS" : "FAIL");
 }
 
 } // namespace
 
+#include "../common/parity_line.h"
 int main() {
     const std::string dir = ROW03_FIXTURE_DIR;
     JsonValue walks;
@@ -263,5 +270,6 @@ int main() {
     run_walks(walks);
     default_launch_has_no_setting_sources();
     std::printf("row-03: %d failure(s)\n", g_failures);
+    parity_line("v1_parity_row03", g_case_pass, g_case_total - g_case_pass);
     return g_failures == 0 ? 0 : 1;
 }

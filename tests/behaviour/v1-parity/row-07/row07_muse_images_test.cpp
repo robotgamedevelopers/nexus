@@ -234,6 +234,7 @@ void run_mcp_reply_case(const JsonValue& c, const std::map<std::string, std::str
 
 } // namespace
 
+#include "../common/parity_line.h"
 int main() {
     std::ifstream in(ROW07_FIXTURE, std::ios::binary);
     if (!in) {
@@ -261,5 +262,6 @@ int main() {
         }
     }
     std::printf("row 7: %d passed, %d failed\n", g_passed, g_failed);
+    parity_line("v1_parity_row07", g_passed, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

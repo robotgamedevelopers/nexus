@@ -392,6 +392,7 @@ void held_turn(const JsonValue& fx) {
 
 } // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
     const std::string path = argc > 1 ? argv[1] : ROW05_FIXTURE;
     std::ifstream in(path, std::ios::binary);
@@ -409,5 +410,6 @@ int main(int argc, char** argv) {
     codex_launch(fx);
     held_turn(fx);
     std::printf("v1 parity row 5: %d passed, %d failed\n", g_pass, g_fail);
+    parity_line("v1_parity_row05", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

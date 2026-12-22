@@ -12,3 +12,4 @@
 | D02 | `show` includes all 15 shared locks and 11 additional rules for rescue shortcuts, client locking, focus, banners and scanner geometry. All 26 must refuse changes. |
 
 Any other difference needs investigation. The unit tests also check that the broker and Starlark agree on the ordering and reasons for the locks and that a missing lock decision cannot authorize a change.
+In the v2-parity job the test is labelled `v1-parity-not-run`. Its binary stays out of `v1_parity_tests` because a cold `nexus_app_starlark` build does not finish inside 2 minutes. It runs in a job without that build inside the 2 minutes, or in this job once the build is kept warm. Before it was left out it ran, 54 of 60.

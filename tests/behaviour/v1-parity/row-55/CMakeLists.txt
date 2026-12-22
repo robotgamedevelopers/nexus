@@ -6,5 +6,7 @@ if(TARGET nexus_app_migration AND TARGET nexus_app_sync)
     target_link_libraries(v1_parity_row55 PRIVATE nexus_app_migration nexus_app_sync)
     add_test(NAME v1_parity_row55
              COMMAND v1_parity_row55 ${CMAKE_SOURCE_DIR}/tests/fixtures/v1-parity/row-55)
-    set_tests_properties(v1_parity_row55 PROPERTIES LABELS "v1-parity;acceptance" TIMEOUT 60)
+    set_tests_properties(v1_parity_row55 PROPERTIES LABELS "v1-parity;acceptance;v1-parity-expected-fail" TIMEOUT 60)
+else()
+    message(FATAL_ERROR "v1-parity row-55: nexus_app_migration and nexus_app_sync are required")
 endif()

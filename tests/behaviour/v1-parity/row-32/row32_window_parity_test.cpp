@@ -125,6 +125,7 @@ std::string active_diagnostics(const ae::UnifiedWindowEngine& win) {
 
 }  // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
 #if defined(_WIN32)
     std::printf("row-32 window: skipped on Windows\n");
@@ -238,6 +239,7 @@ int main(int argc, char** argv) {
 
     fs::remove_all(scratch, ec);
     std::printf("row-32 window: %d cases, %d failed\n", g_cases, g_failed);
+    parity_line("v1parity_row32_window_test", g_cases - g_failed, g_failed);
     return g_failed == 0 && g_cases > 0 ? 0 : 1;
 #endif
 }

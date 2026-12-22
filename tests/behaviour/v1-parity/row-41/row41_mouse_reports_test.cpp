@@ -65,6 +65,7 @@ At at(const std::string& s) {
 
 }  // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
     const char* path = argc > 1 ? argv[1] : std::getenv("NEXUS_ROW41_FIXTURE");
     if (path == nullptr) {
@@ -80,6 +81,7 @@ int main(int argc, char** argv) {
     if (!tab) {
         std::fprintf(stderr, "row-41 FAIL: v2 lacks server terminal mouse reports (no terminal tab behind "
                              "make_row41_terminal; v1 #1909 not ported)\n");
+        parity_line("v1parity_row41_mouse_reports", 0, 1);
         return 1;
     }
     int failures = 0, steps = 0;
@@ -126,5 +128,6 @@ int main(int argc, char** argv) {
         }
     }
     std::printf("row-41: %d steps, %d failed\n", steps, failures);
+    parity_line("v1parity_row41_mouse_reports", steps - failures, failures);
     return failures == 0 ? 0 : 1;
 }

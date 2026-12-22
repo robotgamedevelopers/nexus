@@ -367,6 +367,7 @@ Result run_scenario(const JsonValue& sc, const std::string& h, const JsonValue& 
 
 } // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
     const std::string path = argc > 1 ? argv[1] : ROW13_FIXTURE;
     std::ifstream in(path, std::ios::binary);
@@ -404,5 +405,6 @@ int main(int argc, char** argv) {
         }
     }
     std::printf("row-13: %d passed, %d failed\n", passed, failed);
+    parity_line("v1_parity_row13", passed, failed);
     return failed == 0 ? 0 : 1;
 }

@@ -1,4 +1,4 @@
-"""Game Layer S4: MCP tool schemas, spoof/frame validation, R241 nexus_secrets set prompt, and R242 nexus_session_open."""
+"""Game Layer S4: MCP tool schemas, spoof/frame validation, and R241 nexus_secrets set prompt. nexus_session_open is not a tool."""
 
 SPOOF_KEYS = {
     "caller": True,
@@ -32,13 +32,6 @@ MCP_TOOL_SCHEMAS = {
             "command": {"type": "list_str"},
             "cwd": {"type": "string", "min_len": 1, "max_len": 1024},
             "timeoutSeconds": {"type": "int", "min": 1, "max": 3600},
-        },
-    },
-    "nexus_session_open": {
-        "required": ["name", "brief"],
-        "props": {
-            "name": {"type": "string", "min_len": 1, "max_len": 64},
-            "brief": {"type": "string", "min_len": 1, "max_len": 65536},
         },
     },
     "nexus_ssh": {
@@ -105,25 +98,6 @@ def _valid_token(tok, max_len = 64):
         if allowed.find(tok[i]) < 0:
             return False
     return True
-
-def _ascii_lower_and_check_printable(raw):
-    alpha = "abcdefghijklmnopqrstuvwxyz"
-    ALPHA = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-    trimmed = raw.strip()
-    out = ""
-    for i in range(len(trimmed)):
-        ch = trimmed[i]
-        code = ch.elems()
-        if ch < " " or ch == "\x7f":
-            return None
-        idx = ALPHA.find(ch)
-        if idx >= 0:
-            out += alpha[idx]
-        elif ch <= "~":
-            out += ch
-        else:
-            return None
-    return out
 
 def _valid_caller(caller):
     if type(caller) != "dict":
@@ -261,51 +235,7 @@ def decide_secrets_set_prompt(caller, args, prompt_result = None):
     suffix = why if (type(why) == "string" and len(why) > 0) else "prompt refused"
     return {"ok": False, "refused": True, "capability": "secrets.set", "status": "refused: " + suffix}
 
-def decide_session_open(caller, args):
-    """R242: nexus_session_open(name, brief) visible secondary session with normalized short lowercase name, no focus steal, no auto-close."""
-    v = validate_mcp_tool_call(caller, "nexus_session_open", args)
-    if not v["ok"]:
-        return v
-    if bool(caller.get("is_child", False)):
-        return {
-            "ok": False,
-            "refused": True,
-            "capability": "session.open",
-            "reason": "SEC REFUSED: child subagents cannot open secondary top-level sessions",
-        }
-    raw_name = args.get("name", "")
-    norm_name = _ascii_lower_and_check_printable(raw_name)
-    if norm_name == None or len(norm_name) == 0 or len(norm_name) > 64:
-        return {
-            "ok": False,
-            "refused": True,
-            "capability": "session.open",
-            "reason": "refused: session name must be 1..64 printable ASCII characters",
-        }
-    brief = args.get("brief", "")
-    if len(brief.strip()) == 0:
-        return {
-            "ok": False,
-            "refused": True,
-            "capability": "session.open",
-            "reason": "refused: session brief must be non-empty",
-        }
-
-    return {
-        "ok": True,
-        "refused": False,
-        "capability": "session.open",
-        "ai": v["ai"],
-        "account": v["account"],
-        "parent_session_id": v["session_id"],
-        "name": norm_name,
-        "brief": brief,
-        "visible_secondary": True,
-        "focus_steal": False,
-        "auto_close_on_turn_end": False,
-    }
-
-def test_mcp_contracts_r241_r242():
+def test_mcp_contracts_r241():
     caller = {"ai": "emma", "owner": "glenn", "account": "glenn", "session_id": "sess-1", "is_admin": True, "is_child": False}
     child = {"ai": "emma", "owner": "glenn", "account": "glenn", "session_id": "sess-2", "is_admin": True, "is_child": True}
 
@@ -331,16 +261,9 @@ def test_mcp_contracts_r241_r242():
     if decide_secrets_set_prompt(caller, {"action": "set", "name": "ANTHROPIC_API_KEY", "value": "leak"})["ok"]:
         fail("R241 must refuse raw secret in args")
 
-    # R242: normalized short lowercase secondary session, never steals focus, never auto-closes
-    s_ok = decide_session_open(caller, {"name": "  Hydrogen Pro  ", "brief": "Audit cold-path memory bounds"})
-    if not s_ok["ok"] or s_ok["name"] != "hydrogen pro" or s_ok["focus_steal"] or s_ok["auto_close_on_turn_end"] or not s_ok["visible_secondary"]:
-        fail("R242 session_open normalization or focus/auto_close invariant failed")
-
-    if decide_session_open(child, {"name": "worker", "brief": "try"})["ok"]:
-        fail("R242 must refuse child subagent")
-    if decide_session_open(caller, {"name": "worker", "brief": "try", "focus_steal": True})["ok"]:
-        fail("R242 must refuse spoofed focus_steal")
-    if decide_session_open(caller, {"name": "   ", "brief": "try"})["ok"]:
-        fail("R242 must refuse blank session name")
+    # nexus_session_open is retired: absent from the schema, so the call is an unknown tool.
+    retired = validate_mcp_tool_call(caller, "nexus_session_open", {"name": "hydrogen pro", "brief": "Audit cold-path memory bounds"})
+    if retired["ok"] or "unknown tool" not in retired["reason"]:
+        fail("nexus_session_open must be refused as an unknown tool")
     if validate_mcp_tool_call(caller, "nexus_github", {"args": ["pr", "list"], "owner": "glenn"})["ok"]:
         fail("MCP validator must refuse spoofed caller owner key")

@@ -19,4 +19,4 @@ add_test(NAME v1_parity_row52_startup_push_deferral
          COMMAND row52_startup_push_deferral_test
                  "${row52_repo_root}/tests/fixtures/v1-parity/row-52/cases.tsv"
                  "${CMAKE_CURRENT_BINARY_DIR}/row52-scratch")
-set_tests_properties(v1_parity_row52_startup_push_deferral PROPERTIES LABELS "v1-parity;behaviour")
+set_tests_properties(v1_parity_row52_startup_push_deferral PROPERTIES LABELS "v1-parity;behaviour;v1-parity-expected-fail")

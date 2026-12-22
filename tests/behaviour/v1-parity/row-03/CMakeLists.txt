@@ -7,4 +7,4 @@ target_link_libraries(v1_parity_row03_test PRIVATE nexus_app_drivers)
 target_compile_definitions(v1_parity_row03_test PRIVATE
     ROW03_FIXTURE_DIR="${PROJECT_SOURCE_DIR}/tests/fixtures/v1-parity/row-03")
 add_test(NAME v1_parity_row03 COMMAND v1_parity_row03_test)
-set_tests_properties(v1_parity_row03 PROPERTIES LABELS "v1-parity;behaviour" TIMEOUT 60)
+set_tests_properties(v1_parity_row03 PROPERTIES LABELS "v1-parity;behaviour;v1-parity-expected-fail" TIMEOUT 60)

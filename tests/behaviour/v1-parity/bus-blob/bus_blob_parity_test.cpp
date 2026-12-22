@@ -8,10 +8,10 @@
 // so there is no MCP path to this feature to drive. Sizes are the durable bus bytes in A9's store (MemoryStoreBackend,
 // the keyed records A2 holds: meta plus each message, wake and board record). No real time, sockets or network.
 //
-// Expected on v2 at e7a726da4: FAIL. Delivered messages and delivered wakes keep their full record, body and prompt
-// included (app/bus/bus.cpp:1355-1360), so every growth-max with deliveries in it is exceeded; the refusal wording at
-// the 50-per-author bounds differs from v1's. Exit 0 only when every expectation holds. Run on amd-2 (one build,
-// 2026-12-15): M3 PASS; M1 M2 W1 W2 B1 FAIL (M1 grew 4 783 138 bytes for 1000 messages against a 256 000 bound).
+// W1 in cases.txt is v1.0.80's refusal of the 51st wake (kMaxOpenPerAuthor = 50,
+// src/sync/notes.cpp:283-284). overrides.json is the row 3.9 difference: v2 accepts it.
+// This suite has no generator. M1 and M2 stay the honest failures: delivered records keep
+// their body (app/bus/bus.cpp:1355-1360). B1 still asserts the board bound.
 //
 // Usage: bus_blob_parity_test [cases.txt]   (default: the path compiled in as BUS_BLOB_CASES)
 
@@ -26,6 +26,11 @@
 #include <sstream>
 #include <string>
 #include <vector>
+
+#include "../common/overrides.h"
+
+#include <filesystem>
+#include <iostream>
 
 #ifndef BUS_BLOB_CASES
 #define BUS_BLOB_CASES "tests/fixtures/v1-parity/bus-blob/cases.txt"
@@ -347,8 +352,71 @@ void Run::op(const std::string& line, int line_no) {
     }
 }
 
+
 } // namespace
 
+#include "../common/parity_line.h"
+// cases.txt keeps v1.0.80's W1. The shared overrides loader is JSON, so this builds one
+// case object, applies overrides.json, and rewrites W1's lines from the patched object.
+bool apply_w1_override(std::vector<std::pair<int, std::string>>& lines, const std::string& cases_path, int& named) {
+    using nexus::app::broker::JsonValue;
+    JsonValue cases = JsonValue::make_array();
+    JsonValue w1 = JsonValue::make_object();
+    w1.set("id", JsonValue::make_string("W1"));
+    w1.set("wake_count", JsonValue::make_int(50));
+    w1.set("refusal", JsonValue::make_string(
+        "You have 50 timed messages pending, the most one AI may have; cancel one (nexus_bus_status scheduled lists them) or wait for one to be delivered."));
+    w1.set("expect_wakes", JsonValue::make_int(50));
+    w1.set("growth_max", JsonValue::make_int(51200));
+    cases.array_val.push_back(std::move(w1));
+    std::string err;
+    const auto ov = std::filesystem::path(cases_path).parent_path() / "overrides.json";
+    if (!nexus::v1_parity::apply_case_overrides(cases, ov, "v1-parity bus-blob", err, named)) {
+        std::cerr << err << std::endl;
+        return false;
+    }
+    const JsonValue& got = cases.array_val[0];
+    std::int64_t wake_count = 50, expect_wakes = 50, growth_max = 51200;
+    got.get_int("wake_count", wake_count);
+    got.get_int("expect_wakes", expect_wakes);
+    got.get_int("growth_max", growth_max);
+    const bool drop_refusal = got.find("refusal") == nullptr;
+    bool in_w1 = false;
+    std::vector<std::pair<int, std::string>> out;
+    for (const auto& item : lines) {
+        const std::string& line = item.second;
+        if (line.rfind("case ", 0) == 0) {
+            in_w1 = line.rfind("case W1", 0) == 0;
+            out.push_back(item);
+            continue;
+        }
+        if (!in_w1) {
+            out.push_back(item);
+            continue;
+        }
+        if (drop_refusal && line.rfind("wake-refused ", 0) == 0) continue;
+        if (line.rfind("wake ", 0) == 0) {
+            std::string rewritten = line;
+            const std::string from = " alpha 50 ";
+            const std::string to = " alpha " + std::to_string(wake_count) + " ";
+            const auto at = rewritten.find(from);
+            if (at != std::string::npos) rewritten.replace(at, from.size(), to);
+            out.emplace_back(item.first, std::move(rewritten));
+            continue;
+        }
+        if (line == "expect wakes 50") {
+            out.emplace_back(item.first, "expect wakes " + std::to_string(expect_wakes));
+            continue;
+        }
+        if (line == "expect growth-max 51200") {
+            out.emplace_back(item.first, "expect growth-max " + std::to_string(growth_max));
+            continue;
+        }
+        out.push_back(item);
+    }
+    lines.swap(out);
+    return true;
+}
 int main(int argc, char** argv) {
     const std::string path = argc > 1 ? argv[1] : BUS_BLOB_CASES;
     std::ifstream in(path);
@@ -363,6 +431,8 @@ int main(int argc, char** argv) {
         if (raw.empty() || raw[0] == '#') continue;
         lines.emplace_back(n, raw);
     }
+    int named = 0;
+    if (!apply_w1_override(lines, path, named)) return 2;
     Run run;
     for (std::size_t i = 0; i < lines.size(); ++i) {
         const auto& [n, line] = lines[i];
@@ -383,7 +453,8 @@ int main(int argc, char** argv) {
         }
         run.op(line, n);
     }
-    std::printf("bus-blob v1 parity: %zu cases, %d checks, %d failed\n", run.case_order.size(), run.checks, run.failed);
+    std::printf("bus-blob v1 parity: %zu cases, %d checks, %d failed, %d named differences\n", run.case_order.size(), run.checks, run.failed, named);
     for (const auto& id : run.case_order) std::printf("  %s %s\n", run.case_ok[id] ? "PASS" : "FAIL", id.c_str());
+    parity_line("v1_parity_bus_blob", run.checks - run.failed, run.failed);
     return run.failed == 0 ? 0 : 1;
 }

@@ -213,6 +213,7 @@ std::string one_line(const std::string& s) {
 
 }  // namespace
 
+#include "../common/parity_line.h"
 int main() {
     const JsonValue health = load("health_cases.json");
     const JsonValue version = load("version_cases.json");
@@ -290,5 +291,6 @@ int main() {
     }
 
     std::printf("v1_parity_health: %d passed, %d failed\n", g_passed, g_failed);
+    parity_line("v1_parity_health_test", g_passed, g_failed);
     return g_failed == 0 && g_passed > 0 ? 0 : 1;
 }

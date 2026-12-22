@@ -341,6 +341,7 @@ void run_case(const JsonValue& world, const JsonValue& c) {
 
 }  // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
 #ifdef NEXUS_DUTY_FIXTURE
     std::string path = NEXUS_DUTY_FIXTURE;
@@ -364,5 +365,6 @@ int main(int argc, char** argv) {
     check_tool_listed(doc);
     for (const auto& c : doc.find("cases")->array_val) run_case(*doc.find("world"), c);
     std::printf("nexus_duty v1 parity: %d of %d checks pass\n", g_pass, g_pass + g_fail);
+    parity_line("v1_parity_duty_test", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }
