@@ -471,6 +471,8 @@ void overlap_by_identity() {
         expect_refused(v1, "/System/Volumes/Data" + t.path, "a --to holding v1 under its firmlink spelling");
         std::printf("overlap_by_identity: firmlink spelling checked (%s)\n", firm.c_str());
     } else {
+        // /Users is always on the data volume: under it the firmlink spelling must exist, so the case must run.
+        check(t.path.rfind("/Users/", 0) != 0, "under /Users, " + firm + " is the same directory (firmlink)");
         std::printf("overlap_by_identity: %s is not the same directory here; firmlink case not exercised\n",
                     firm.c_str());
     }
