@@ -116,8 +116,8 @@ public:
             }
             const ssize_t n = ::read(out_fd_, buf, sizeof(buf));
             if (n > 0) {
-                // A line past kMaxVendorLineBytes is skipped inside the reader and reported by
-                // take_oversized_lines; the lines around it come through.
+                // A line that passes kMaxVendorLineBytes is reported by take_oversized_lines and not held; the
+                // lines around it come through, and the driver manager decides what it means.
                 Status fs = reader_.scan(std::string_view(buf, static_cast<std::size_t>(n)), [&](std::string_view line) {
                     lines_out.emplace_back(line);
                     return Status::ok();

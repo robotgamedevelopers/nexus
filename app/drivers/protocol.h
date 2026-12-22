@@ -24,10 +24,11 @@ inline constexpr std::string_view kReadyKind = "ready";
 inline constexpr std::size_t kMaxLineBytes = 1u << 20;
 // The longest line read from a vendor CLI's stdout (the process readers, posix and win32): a tool result or a
 // notification carrying a whole turn's items can be many megabytes. v1 read the same, RPC_LINE_LIMIT
-// (drivers/rpc/nexus_rpc/driver.py:109, the StreamReader limit at :1969). A longer line is skipped and reported
-// (LineReader::take_oversized); the turn and the driver go on.
+// (drivers/rpc/nexus_rpc/driver.py:109, the StreamReader limit at :1969). A line that passes it is reported the
+// moment it does (LineReader::take_oversized) and is never held whole; as in v1 (driver.py:432-434) it ends the open
+// turn and stops the driver (DriverSessionManager::handle_oversized_lines).
 inline constexpr std::size_t kMaxVendorLineBytes = 64u << 20;
-// How many of a skipped line's first bytes are kept for its log line.
+// How many of an over-limit line's first bytes are kept for its log line.
 inline constexpr std::size_t kOversizedHeadBytes = 64;
 // Outbound prompt-line cap (driver stdin): allows multi-MB pasted images in base64 while staying bounded.
 inline constexpr std::size_t kMaxWriteLineBytes = 16u << 20;
@@ -253,8 +254,9 @@ std::string encode_driver_message(const DriverMessage& msg);
 Status decode_server_message(std::string_view line, ServerMessage& out);
 Status decode_driver_message(std::string_view line, DriverMessage& out);
 
-// A line longer than a LineReader's limit, skipped: its length in bytes (up to its newline, a carriage return before
-// the newline counted) and its first kOversizedHeadBytes bytes, raw.
+// A line that passed a LineReader's limit: how many of its bytes had been read when it passed (its whole length, a
+// carriage return before the newline counted, when its newline came in the same read) and its first
+// kOversizedHeadBytes bytes, raw. It is recorded the moment the limit is passed, newline or not.
 struct OversizedLine {
     std::size_t bytes = 0;
     std::string head;
@@ -264,14 +266,15 @@ struct OversizedLine {
 // Complete lines inside a single read chunk yield zero-copy string_view slices without touching `buf_`;
 // split lines reuse `buf_`'s warm pre-reserved storage cleanly with zero heap allocations in steady state.
 // Memory: nothing near the limit is allocated up front; `buf_` grows only as a split line does, never past the
-// limit, and is given back after a line larger than kKeepBytes. A line past the limit is skipped: the reader stops
-// holding it the moment it passes the limit and only counts its bytes until its newline, then records it
-// (take_oversized) and goes on with the next line. A skipped line is not an error: scan fails only when on_line does.
+// limit, and is given back after a line larger than kKeepBytes. A line that passes the limit is recorded at that
+// moment (take_oversized), whether or not its newline has come; the reader gives back what it held of it and drops
+// the rest of it up to its newline unread, then goes on with the next line. What a recorded line means is the
+// caller's to decide (the driver manager ends the open turn); scan itself fails only when on_line does.
 class LineReader {
 public:
     static constexpr std::size_t kInitialBytes = 16384u;
     static constexpr std::size_t kKeepBytes = 256u * 1024u;
-    // At most this many skipped lines are kept for take_oversized between takes; dropped_oversized_lines counts all.
+    // At most this many over-limit lines are kept for take_oversized between takes; dropped_oversized_lines counts all.
     static constexpr std::size_t kMaxOversizedRecords = 64;
 
     explicit LineReader(std::size_t max_line_bytes = kMaxLineBytes) : max_line_bytes_(max_line_bytes) {
@@ -286,22 +289,17 @@ public:
         while (pos < chunk.size()) {
             const std::size_t nl = chunk.find('\n', pos);
             if (discarding_oversized_) {
-                const std::size_t end = nl == std::string_view::npos ? chunk.size() : nl;
-                discard_bytes_ += end - pos;
+                // The rest of a line already recorded: dropped unread up to its newline.
                 if (nl == std::string_view::npos) break;
                 discarding_oversized_ = false;
-                note_oversized(discard_bytes_, std::move(discard_head_));
-                discard_bytes_ = 0;
-                discard_head_.clear();
                 pos = nl + 1;
                 continue;
             }
             if (nl == std::string_view::npos) {
                 const std::string_view rest = chunk.substr(pos);
                 if (buf_.size() + rest.size() > max_line_bytes_) {
-                    // Past the limit with no newline yet: keep the head, give the buffer back, count the rest.
-                    discard_head_ = head_of(rest);
-                    discard_bytes_ = buf_.size() + rest.size();
+                    // Past the limit with no newline yet: recorded now, the buffer given back, the rest dropped.
+                    note_oversized(buf_.size() + rest.size(), head_of(rest));
                     discarding_oversized_ = true;
                     release_buffer();
                     break;
@@ -337,15 +335,13 @@ public:
     void clear() {
         release_buffer();
         discarding_oversized_ = false;
-        discard_bytes_ = 0;
-        discard_head_.clear();
     }
     std::size_t max_line_bytes() const { return max_line_bytes_; }
     std::size_t buffered_bytes() const { return buf_.size(); }
     std::size_t buffer_capacity() const { return buf_.capacity(); }
     bool discarding() const { return discarding_oversized_; }
     std::size_t dropped_oversized_lines() const { return dropped_oversized_lines_; }
-    // Moves the skipped lines recorded since the last take into out (appended), oldest first.
+    // Moves the over-limit lines recorded since the last take into out (appended), oldest first.
     void take_oversized(std::vector<OversizedLine>& out) {
         for (auto& rec : oversized_) out.push_back(std::move(rec));
         oversized_.clear();
@@ -391,8 +387,6 @@ private:
     std::size_t max_line_bytes_;
     std::string buf_;
     bool discarding_oversized_ = false;
-    std::size_t discard_bytes_ = 0;
-    std::string discard_head_;
     std::size_t dropped_oversized_lines_ = 0;
     std::vector<OversizedLine> oversized_;
 };

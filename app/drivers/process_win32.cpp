@@ -208,8 +208,8 @@ public:
                 }
                 if (nr > 0) {
                     any_read = true;
-                    // The same rule as the POSIX reader: a line past kMaxVendorLineBytes is skipped inside the
-                    // reader and reported by take_oversized_lines; the lines around it come through.
+                    // The same rule as the POSIX reader: a line that passes kMaxVendorLineBytes is reported by
+                    // take_oversized_lines and not held; the lines around it come through.
                     Status fs = reader_.scan(std::string_view(buf, static_cast<std::size_t>(nr)),
                                              [&](std::string_view line) {
                                                  lines_out.emplace_back(line);

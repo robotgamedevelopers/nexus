@@ -49,8 +49,9 @@ public:
     virtual ProcessExit poll_exit() = 0;
     virtual Status terminate(bool force = false) = 0;
     virtual std::int64_t pid() const = 0;
-    // The stdout lines past proto::kMaxVendorLineBytes skipped since the last call, appended to out oldest first
-    // (LineReader::take_oversized). A skipped line ends nothing: the next line is read as usual.
+    // The stdout lines that passed proto::kMaxVendorLineBytes since the last call, each recorded when it passed the
+    // limit, appended to out oldest first (LineReader::take_oversized). The reader drops the rest of such a line and
+    // reads the next; the driver manager decides what the line means (handle_oversized_lines).
     virtual void take_oversized_lines(std::vector<proto::OversizedLine>& out) { (void)out; }
     virtual Status detach_for_handover(HandoverProcessState& out) {
         (void)out;
@@ -92,7 +93,7 @@ public:
     void inject_crash_all(int sig = 9);
     void enqueue_stdout_all(std::string_view line);
     // Raw stdout bytes, cut into lines by each live mock driver's own proto::LineReader as the POSIX and Win32
-    // readers cut theirs: a line may span calls, and one past the reader's limit is skipped and reported by
+    // readers cut theirs: a line may span calls, and one that passes the reader's limit is reported by
     // take_oversized_lines. The limit is proto::kMaxVendorLineBytes unless set_stdout_line_limit says otherwise
     // (for drivers spawned after it).
     void enqueue_stdout_bytes_all(std::string_view bytes);
