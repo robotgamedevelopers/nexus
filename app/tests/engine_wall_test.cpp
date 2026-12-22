@@ -504,7 +504,26 @@ void test_walled_job_and_driver_enforcement() {
                    "cat \"" + inside_file.string() + "\" > \"" + probe_out.string() + "\"\n"
                    "cat \"" + outside_canary.string() + "\" >> \"" + probe_out.string() +
                        "\" 2>/dev/null || echo BLOCKED_OUTSIDE >> \"" + probe_out.string() + "\"\n"
-                   "IFS= read -r _ || true\n"
+                   "# Read every line the engine writes before exiting. One line then
+"
+                   "# exit closes stdin while the runner is still writing, and
+"
+                   "# start_driver sees EPIPE. The alarm child bounds the drain.
+"
+                   "( trap 'exit 0' TERM; while IFS= read -r _; do :; done ) &
+"
+                   "reader=$!
+"
+                   "( sleep 1; kill \"$reader\" 2>/dev/null ) &
+"
+                   "alarm=$!
+"
+                   "wait \"$reader\" 2>/dev/null
+"
+                   "kill \"$alarm\" 2>/dev/null
+"
+                   "wait \"$alarm\" 2>/dev/null
+"
                    "exit 0\n");
 #if !defined(_WIN32)
         ::chmod(probe_sh.c_str(), 0755);
