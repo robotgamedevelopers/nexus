@@ -97,12 +97,8 @@ public:
         // the hold ends, at its time or on a change of state. After its failed starts it is tried again only for new
         // mail (v1 supervisor.cpp:927-932), and the message's receipt says its wake failed (v1 hub.cpp:2343-2345).
         const bool running = snap->driver_alive && !snap->driver_down;
-        if (!running && !req.peer_mail) {
-            // Timed notes alone: what a wake may start is row 2.7's; as before, not started here.
-            out.kind = bus::WakeDeliveryOutcome::Kind::FailedStart;
-            out.detail = "driver session offline: " + sid;
-            return out;
-        }
+        // A timed message starts it as another AI's mail does (row 2.7): v1 gives both through Hub::deliverBus
+        // (src/sync/hub.cpp:1883-1916) to the same pending supervisor (src/server/drivers.cpp:1185-1202).
         if (!running) {
             const auto hold = drivers::peer_start(*snap, clock_.now_ms());
             if (hold.hold != drivers::PeerHold::None) {

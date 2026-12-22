@@ -55,11 +55,9 @@ namespace proto = nexus::app::drivers::proto;
 // ---- Cases and checks ------------------------------------------------------------------------------------------------
 
 // The cases v2 fails today, each with why (file and line in v2, and the audit finding when there is one).
-const std::map<std::string, std::string> kExpectedFail = {
-    {"wake-for-another-starts-its-driver",
-     "the bus sink answers FailedStart when the driver is not running and never starts it (app/engine/engine.cpp:89-93; "
-     "audit 02-drivers, a peer message cannot start a driver)"},
-};
+// None: with the driver's wake as v1's (row 2.7) and a driver started for a timed message (row 2.6's start rule,
+// app/drivers/peer_start.h), every case passes.
+const std::map<std::string, std::string> kExpectedFail = {};
 
 struct CaseResult {
     std::string source;

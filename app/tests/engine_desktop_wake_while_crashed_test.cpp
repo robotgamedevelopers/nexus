@@ -134,54 +134,48 @@ void test_scheduled_wake_while_crashed_and_reopen(const char* repo_root) {
         require(host.spawned_specs().size() == 1u, "only 1 driver spawn before wake deadline");
         desktop.verify_render_clean();
 
-        // Phase 3: Advance ManualClock +150s (past 120s wake deadline) + tick bus 6x.
-        // Crashed driver MUST NOT auto-respawn or crash-loop; wake waits durably for explicit recovery.
+        // Phase 3: Advance ManualClock +150s (past the 120s wake deadline).
+        // As v1 (src/sync/hub.cpp:1883-1916 deliverNote -> deliverBus -> prepareBus; src/server/drivers.cpp:1185-1202;
+        // tests/server/notes_test.cpp:1051-1093): a timed message to an AI whose driver is merely not running, a crashed
+        // one included, starts it, unless the person stopped it, it is signed out or its credits hold it
+        // (app/drivers/peer_start.h). The wake is not kept back for an explicit recovery (row 2.7): driver #2 starts for
+        // it and it is Turn 2, the driver's one failed start notwithstanding (v1 kMaxFailedStarts is 3).
         clock.advance(150'000ULL);
-        for (unsigned i = 0; i < 6; ++i) {
-            (void)server.tick_bus();
-            desktop.pump(2);
-        }
-        const auto* crashed_drv = server.drivers().session(alpha_sid);
-        const auto* crashed_status = desktop.shell().session_status_for(alpha_id);
-        require(scheduled_wake_sends == 0u && turn1_sends == 1u && recovery_sends == 0u &&
-                    host.spawned_specs().size() == 1u &&
-                    crashed_drv && crashed_drv->open_turn == 0 && crashed_drv->driver_down &&
-                    crashed_status && crashed_status->driver_down && crashed_status->has_terminal_error &&
-                    count_pending_outbox_rows(server.store()) == 0u,
-                "scheduled wake did not crash-loop or auto-respawn crashed driver");
-        desktop.verify_render_clean();
-
-        // Phase 4 (live): Submit explicit human recovery Turn 2 -> spawns fresh driver #2, settles Turn 2,
-        // and immediately delivers the deferred scheduled wake cleanly as Turn 3!
-        desktop.type_and_submit(alpha, kRecoveryPrompt);
         require(desktop.pump_until([&] {
                     (void)server.tick_bus();
                     const auto* drv = server.drivers().session(alpha_sid);
-                    const auto* status = desktop.shell().session_status_for(alpha_id);
                     const auto* view = desktop.transcript(alpha_id);
-                    return host.spawned_specs().size() == 2u &&
-                           recovery_sends == 1u && scheduled_wake_sends == 1u &&
-                           drv && drv->open_turn == 3 && !drv->driver_down &&
-                           status && !status->driver_down && !status->has_terminal_error &&
-                           view && is_visible_stream_prefix(view->streaming_text(), kWakePartial);
+                    return host.spawned_specs().size() == 2u && scheduled_wake_sends == 1u && turn1_sends == 1u &&
+                           recovery_sends == 0u && drv && drv->open_turn == 2 && !drv->driver_down && view &&
+                           is_visible_stream_prefix(view->streaming_text(), kWakePartial);
                 }, 64),
-                "explicit recovery Turn 2 spawned driver #2, settled, and delivered deferred scheduled wake");
+                "the due wake started driver #2 for alpha and opened Turn 2, as v1 starts a driver for a wake");
         desktop.verify_render_clean();
 
         enqueue_completion(host, "alpha", kWakeSuffix, kWakeFull);
         require(desktop.pump_until([&] {
                     (void)server.tick_bus();
                     const auto* drv = server.drivers().session(alpha_sid);
+                    return drv && drv->open_turn == 0 && drv->next_turn == 3;
+                }),
+                "the wake's Turn 2 settled on driver #2");
+
+        // Phase 4: the person's prompt is Turn 3, on driver #2: no further spawn.
+        desktop.type_and_submit(alpha, kRecoveryPrompt);
+        require(desktop.pump_until([&] {
+                    (void)server.tick_bus();
+                    const auto* drv = server.drivers().session(alpha_sid);
                     const auto* view = desktop.transcript(alpha_id);
                     const auto* status = desktop.shell().session_status_for(alpha_id);
                     const auto banner = desktop.shell().session_status_banner_for(alpha_id);
-                    return drv && drv->open_turn == 0 && drv->next_turn == 4 && !drv->driver_down &&
+                    return host.spawned_specs().size() == 2u && recovery_sends == 1u && scheduled_wake_sends == 1u &&
+                           drv && drv->open_turn == 0 && drv->next_turn == 4 && !drv->driver_down &&
                            status && !status->driver_down && !status->has_terminal_error &&
                            (!banner.has_value() || !banner->active) &&
                            desktop.shell().cursor_for_session(alpha_id).state().look == sync::CursorLook::Grey &&
                            view && view->streaming_text().empty();
-                }),
-                "deferred scheduled wake settled cleanly and cleared error banner");
+                }, 64),
+                "the person's Turn 3 settled on driver #2 and the error banner cleared");
 
         const auto* view = desktop.transcript(alpha_id);
         require(view != nullptr, "alpha transcript present");
@@ -195,7 +189,7 @@ void test_scheduled_wake_while_crashed_and_reopen(const char* repo_root) {
                     turn1_sends == 1u && recovery_sends == 1u && scheduled_wake_sends == 1u &&
                     host.spawned_specs().size() == 2u &&
                     count_pending_outbox_rows(server.store()) == 0u,
-                "transcript contains Turn 1, recovery Turn 2, and deferred wake Turn 3 with zero replay");
+                "transcript contains Turn 1, the wake's Turn 2 and the person's Turn 3 with zero replay");
         desktop.verify_render_clean();
     }
 
