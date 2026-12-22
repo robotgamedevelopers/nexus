@@ -562,6 +562,9 @@ std::map<std::string, std::string> build_process_env(Harness harness, std::strin
         case Harness::Claude:
             if (!home.empty()) env["CLAUDE_CONFIG_DIR"] = home + "/.claude";
             tmp_dir = home.empty() ? empty_home_tmp : (home + "/tmp");
+            if (!tmp_dir.empty() && env.find("CLAUDE_CODE_TMPDIR") == env.end()) {
+                env["CLAUDE_CODE_TMPDIR"] = tmp_dir;
+            }
             if (claude_token_fd.has_value()) {
                 env["CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"] = std::to_string(*claude_token_fd);
             }
@@ -610,7 +613,6 @@ std::map<std::string, std::string> build_process_env(Harness harness, std::strin
         if (env.find("GOENV") == env.end()) env["GOENV"] = cache_dir + "/go/env";
         if (env.find("CARGO_HOME") == env.end()) env["CARGO_HOME"] = cache_dir + "/cargo";
         if (env.find("PIP_CACHE_DIR") == env.end()) env["PIP_CACHE_DIR"] = cache_dir + "/pip";
-        if (env.find("HISTFILE") == env.end()) env["HISTFILE"] = cache_dir + "/zsh_history";
         if (env.find("npm_config_cache") == env.end() && env.find("NPM_CONFIG_CACHE") == env.end()) {
             env["npm_config_cache"] = cache_dir + "/npm";
         }

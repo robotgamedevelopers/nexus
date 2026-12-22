@@ -2073,6 +2073,141 @@ int main(int argc, char** argv) {
             CHECK(!pm_sec.ok() && has_refusal(pm_sec.refusals, "account_home_contains_secrets"));
             const WallPlan pl_sec = build_plan(s, lin);
             CHECK(!pl_sec.ok() && has_refusal(pl_sec.refusals, "account_home_contains_secrets"));
+            fs::remove_all(mroot / ".nexus/server/harness/claude/emma/.ssh");
+
+            // F3: Read-only driver binary carve-outs under ~/.nexus/server/{harness-binaries,current/drivers,
+            // releases/<rel>/drivers,drivers} + multi-hop symlink ~/.local/bin/muse -> ~/.nexus/server/current/drivers/muse/bin/muse.
+            const fs::path hbins = mroot / ".nexus/server/harness-binaries";
+            const fs::path rel_muse_bin = mroot / ".nexus/server/releases/1.0.80/drivers/muse/bin";
+            const fs::path direct_drv = mroot / ".nexus/server/drivers/muse";
+            const fs::path local_bin = mroot / ".local/bin";
+            fs::create_directories(hbins);
+            fs::create_directories(rel_muse_bin);
+            fs::create_directories(direct_drv);
+            fs::create_directories(local_bin);
+            for (const fs::path& exe_p : {hbins / "codex-0.153.4", rel_muse_bin / "muse"}) {
+                std::FILE* fp = std::fopen(exe_p.c_str(), "wb");
+                CHECK(fp != nullptr);
+                if (fp != nullptr) {
+                    const char body[] = "#!/bin/sh\nexit 0\n";
+                    (void)std::fwrite(body, 1, sizeof(body) - 1, fp);
+                    std::fclose(fp);
+                }
+                ::chmod(exe_p.c_str(), 0755);
+            }
+            fs::create_directory_symlink("releases/1.0.80", mroot / ".nexus/server/current");
+            fs::create_symlink(mroot / ".nexus/server/current/drivers/muse/bin/muse", local_bin / "muse");
+
+            for (const fs::path& ok_ro : {hbins,
+                                          mroot / ".nexus/server/current/drivers/muse",
+                                          mroot / ".nexus/server/releases/1.0.80/drivers/muse",
+                                          direct_drv}) {
+                WallPolicySpec s_ro = make_base_spec();
+                s_ro.extra_read_dirs = {ok_ro.string()};
+                const WallPlan pm_ro = build_plan(s_ro, mac);
+                const WallPlan pl_ro = build_plan(s_ro, lin);
+                CHECK(pm_ro.ok());
+                CHECK(pl_ro.ok());
+
+                // Write grants to read-only binary carve-outs must be refused!
+                WallPolicySpec s_bad_w = make_base_spec();
+                s_bad_w.extra_write_dirs = {ok_ro.string()};
+                CHECK(!build_plan(s_bad_w, mac).ok());
+                CHECK(!build_plan(s_bad_w, lin).ok());
+            }
+
+            // Multi-hop symlink argv[0] (~/.local/bin/muse -> ~/.nexus/server/current/drivers/muse/bin/muse):
+            // Seatbelt must re-emit metadata on .nexus/server ancestors, file-read* on .nexus/server/current,
+            // and process-exec* on READ after the implicit .nexus/server deny!
+            {
+                WallPolicySpec s_sym = make_base_spec();
+                s_sym.argv = {(local_bin / "muse").string()};
+                s_sym.extra_read_dirs = {(mroot / ".nexus/server/releases/1.0.80/drivers/muse").string()};
+                const WallPlan pm_sym = build_plan(s_sym, mac);
+                const WallPlan pl_sym = build_plan(s_sym, lin);
+                CHECK(pm_sym.ok());
+                CHECK(pl_sym.ok());
+                const auto deny_pos = pm_sym.darwin.profile_text.find("(deny file-read* file-write* process-exec* network-outbound (subpath (param \"DENY");
+                const auto exec_reallow_pos = pm_sym.darwin.profile_text.find("(allow process-exec* (subpath (param \"READ");
+                const auto cur_link_pos = pm_sym.darwin.profile_text.rfind(".nexus/server/current\"))");
+                CHECK(deny_pos != std::string::npos);
+                CHECK(exec_reallow_pos != std::string::npos && exec_reallow_pos > deny_pos);
+                CHECK(cur_link_pos != std::string::npos && cur_link_pos > deny_pos);
+            }
+
+            // Forbidden .nexus/server roots & sibling subtrees remain refused even for read!
+            for (const fs::path& bad_srv : {mroot / ".nexus/server",
+                                            mroot / ".nexus/server/releases",
+                                            mroot / ".nexus/server/releases/1.0.80",
+                                            mroot / ".nexus/server/current",
+                                            mroot / ".nexus/server/drivers",
+                                            mroot / ".nexus/server/secrets",
+                                            mroot / ".nexus/server/tmp/emma",
+                                            mroot / ".nexus/server/work/emma"}) {
+                std::error_code bec;
+                if (!fs::exists(bad_srv, bec)) fs::create_directories(bad_srv, bec);
+                WallPolicySpec s_bad_r = make_base_spec();
+                s_bad_r.extra_read_dirs = {bad_srv.string()};
+                std::vector<std::string> fl_drop;
+                (void)wall_floor({bad_srv.string()}, s_bad_r.ai_home, s_bad_r.login_home, {}, &fl_drop);
+                CHECK(!fl_drop.empty());
+                CHECK(!build_plan(s_bad_r, mac).ok());
+                CHECK(!build_plan(s_bad_r, lin).ok());
+            }
+        }
+
+        // Item 1: OS symlinked parent prefix on login_home (reproducing macOS /var/folders/... -> /private/var/folders/...)
+        // with canonicalized own_harness_home / own_account_home and unresolved extra_read_dirs + Library/* subdirs.
+        {
+            const fs::path real_pvar = mroot / "real_private_var";
+            const fs::path sym_var = mroot / "sym_var";
+            const fs::path sym_lh = sym_var / "Users/pat";
+            const fs::path sym_rowan = sym_lh / ".nexus/server/harness/claude/rowan";
+            const fs::path sym_stella = sym_lh / ".nexus/server/harness/claude/stella";
+            const fs::path sym_work = sym_lh / ".nexus/work/rowan";
+            const fs::path sym_tmp = sym_lh / ".nexus/tmp/rowan";
+            fs::create_directories(real_pvar / "Users/pat/.nexus/server/harness/claude/rowan");
+            fs::create_directories(real_pvar / "Users/pat/.nexus/work/rowan");
+            fs::create_directories(real_pvar / "Users/pat/.nexus/tmp/rowan");
+            for (const char* lsub : {"Caches", "Application Support", "Preferences", "Logs"}) {
+                fs::create_directories(real_pvar / "Users/pat/.nexus/server/harness/claude/rowan/Library" / lsub);
+            }
+            fs::create_directory_symlink("real_private_var", sym_var);
+
+            WallPolicySpec s_var;
+            s_var.role = SeatRole::ai;
+            s_var.seat_name = "rowan";
+            s_var.login_home = sym_lh.string(); // unresolved /sym_var/...
+            s_var.ai_home = fs::canonical(sym_work).string();
+            s_var.tmp_dir = fs::canonical(sym_tmp).string();
+            s_var.cwd = fs::canonical(sym_work).string();
+            s_var.own_harness_home = fs::canonical(sym_rowan).string(); // canonical /real_private_var/...
+            s_var.own_account_home = fs::canonical(sym_rowan).string(); // canonical /real_private_var/...
+            s_var.extra_write_dirs = {fs::canonical(sym_rowan).string()};
+            s_var.extra_read_dirs = {sym_rowan.string()}; // unresolved /sym_var/... (lines 1941 & 1979 on macOS!)
+            s_var.net_deny = true;
+            s_var.preflight_command = false;
+            s_var.argv = {"/bin/sh"};
+
+            const WallPlan pm_var = build_plan(s_var, mac);
+            const WallPlan pl_var = build_plan(s_var, lin);
+            CHECK(pm_var.ok());
+            CHECK(pl_var.ok());
+            // Verify all 4 Library/* writable subdirs are emitted as HOMESUB entries on TargetOS::macos!
+            int lib_subs_found = 0;
+            for (const std::string& kv : pm_var.darwin.params) {
+                if (kv.rfind("HOMESUB", 0) == 0 && kv.find("/Library/") != std::string::npos) {
+                    ++lib_subs_found;
+                }
+            }
+            CHECK(lib_subs_found == 4);
+
+            // Symlink inside harness/claude/stella -> rowan MUST still be refused!
+            fs::create_directory_symlink("rowan", sym_stella);
+            WallPolicySpec s_evil = s_var;
+            s_evil.extra_read_dirs = {sym_stella.string()};
+            CHECK(!build_plan(s_evil, mac).ok());
+            CHECK(!build_plan(s_evil, lin).ok());
         }
 
         fs::remove_all(mroot);

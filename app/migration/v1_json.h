@@ -64,6 +64,16 @@ std::string canonical_vault_secret_name(std::string_view account, std::string_vi
 // (including case, '.', '-' and '_' folds across account or file names, and 120-byte truncation collisions).
 [[nodiscard]] Status check_vault_secret_names_distinct(const std::vector<V1SecretFile>& secrets);
 
+// Single authority choosing at most one designated AI recipient for a shared v1 account's one-time
+// vendor login seed across the configured roster (`primary_accounts[j]` is each AI's primary account:
+// `preferred` when non-empty, else `accounts.front()`). Returns the AI with `primary_accounts[j] == account`
+// whose name matches `account` case-insensitively if any, else the first matching AI in roster order,
+// or "" when no AI has `account` as its primary account (no winner = no seed).
+[[nodiscard]] std::string designated_login_seed_recipient(
+    std::string_view account,
+    const std::vector<std::string>& ai_names,
+    const std::vector<std::string>& primary_accounts);
+
 [[nodiscard]] Status parse_v1_accounts_json(std::string_view text, V1Registry& reg);
 [[nodiscard]] Status parse_v1_ais_json(std::string_view text, V1Registry& reg);
 [[nodiscard]] Status validate_v1_registry(const V1Registry& reg, std::string_view home_dir);

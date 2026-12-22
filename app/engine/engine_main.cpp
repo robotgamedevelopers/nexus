@@ -1,3 +1,5 @@
+#include "app/starlark/starlark.h"
+#include "app/starlark/json_lite.h"
 // nexus-engine: Unified Nexus v2 13-Layer Engine + 9-Layer Game Runtime Executable.
 #include "app/engine/engine.h"
 #include "app/migration/importer.h"
@@ -282,9 +284,28 @@ int main(int argc, char** argv) {
         iopts.to = import_to;
         nexus::app::migration::ImportReport irep;
         if (const auto st = nexus::app::migration::run_import(iopts, irep); !st.ok()) {
+            std::string fix_words = st.fix;
+            if (!fix_words.empty() && !cfg.game_root().empty()) {
+                nexus::starlark::CapabilityHost caps;
+                nexus::starlark::StarlarkHost host(caps);
+                if (host.load_game_tree(cfg.game_root()).ok) {
+                    std::string q = "[\"";
+                    for (unsigned char c : fix_words) {
+                        if (c == '\"' || c == '\\') q.push_back('\\');
+                        if (c >= 0x20 && c != 0x7f) q.push_back(static_cast<char>(c));
+                    }
+                    q += "\"]";
+                    const auto w = host.call("scripts/views/session_labels.star", "import_fix_words", q);
+                    nexus::starlark::detail::JsonValue v;
+                    std::string why;
+                    if (w.ok && nexus::starlark::detail::parse_json(w.result_json, v, why)) {
+                        if (const auto* s = v.as_string()) fix_words = *s;
+                    }
+                }
+            }
             std::fprintf(stderr, "nexus-engine import %s: %s%s%s\n",
                          nexus::app::migration::status_code_name(st.code), st.message.c_str(),
-                         st.fix.empty() ? "" : "; ", st.fix.c_str());
+                         fix_words.empty() ? "" : "; ", fix_words.c_str());
             return 1;
         }
         std::printf("nexus-engine import ok: kinds=%zu reads=%zu\n", irep.kinds.size(), irep.v1_reads.size());

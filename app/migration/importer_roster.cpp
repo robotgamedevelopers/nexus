@@ -8,7 +8,6 @@
 
 #include <algorithm>
 #include <map>
-#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -21,14 +20,6 @@ namespace {
 constexpr const char* kAccountsRel = "nexus-config/accounts.json";
 constexpr const char* kAisRel = "nexus-config/ais.json";
 constexpr std::size_t kMaxVendorLoginBytes = 1024u * 1024u;
-
-std::string ascii_lower_str(std::string_view s) {
-    std::string out(s);
-    for (char& c : out) {
-        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-    }
-    return out;
-}
 
 struct VendorLoginLayout {
     const char* provider;
@@ -80,7 +71,7 @@ public:
             return Status::Refused(
                 std::string("import: roster has ") + (has_accounts ? kAccountsRel : kAisRel) + " without " +
                     (has_accounts ? kAisRel : kAccountsRel),
-                "both roster files must be there together, or neither");
+                "roster_files_pair");
         }
         present_ = true;
 
@@ -96,9 +87,15 @@ public:
         }
         ais_count_ = reg.ais.size();
 
-        std::set<std::string> all_ai_lower;
+        std::vector<std::string> roster_ai_names;
+        std::vector<std::string> roster_primary_accounts;
+        roster_ai_names.reserve(reg.ais.size());
+        roster_primary_accounts.reserve(reg.ais.size());
         for (const V1Ai& ai : reg.ais) {
-            all_ai_lower.insert(ascii_lower_str(ai.name));
+            roster_ai_names.push_back(ai.name);
+            const std::string primary =
+                !ai.preferred.empty() ? ai.preferred : (!ai.accounts.empty() ? ai.accounts.front() : std::string{});
+            roster_primary_accounts.push_back(primary);
         }
 
         struct AccountCandidate {
@@ -114,44 +111,31 @@ public:
             const VendorLoginLayout* lay = vendor_login_layout(acc.provider);
             if (lay == nullptr) continue;
 
-            std::vector<std::string> assigned;
-            for (const V1Ai& ai : reg.ais) {
-                const bool has_acc =
-                    (ai.preferred == acc.name) ||
-                    (std::find(ai.accounts.begin(), ai.accounts.end(), acc.name) != ai.accounts.end());
-                if (has_acc) assigned.push_back(ai.name);
-            }
-            if (assigned.empty()) continue;
+            // F2: single shared authority over (ai_names, primary_accounts); no winner = no seed.
+            const std::string designated =
+                designated_login_seed_recipient(acc.name, roster_ai_names, roster_primary_accounts);
+            if (designated.empty()) continue;
 
-            // F2: copy a shared v1 login to at most ONE AI per account:
-            // the AI whose name equals the account (case-insensitively) if one exists, else first in roster order.
-            const std::string acc_low = ascii_lower_str(acc.name);
-            std::string designated = assigned.front();
-            for (const std::string& cand_ai : assigned) {
-                if (ascii_lower_str(cand_ai) == acc_low) {
-                    designated = cand_ai;
-                    break;
-                }
-            }
             std::vector<std::string> unseeded;
-            for (const std::string& cand_ai : assigned) {
-                if (cand_ai != designated) unseeded.push_back(cand_ai);
+            for (std::size_t j = 0; j < reg.ais.size(); ++j) {
+                const V1Ai& ai = reg.ais[j];
+                if (ai.name == designated) continue;
+                const bool references_acc =
+                    (roster_primary_accounts[j] == acc.name) ||
+                    (std::find(ai.accounts.begin(), ai.accounts.end(), acc.name) != ai.accounts.end());
+                if (references_acc) unseeded.push_back(ai.name);
             }
 
-            // F1: never read harness/<provider>/<account> if <account> matches another configured AI's name.
-            const bool collides_other_ai =
-                (all_ai_lower.count(acc_low) > 0) && (ascii_lower_str(designated) != acc_low);
+            // In v1.0.80, harness/<provider>/<name> is always keyed by account name (never AI name).
             const std::string rel_tail = std::string(lay->dir_rel) + "/" + lay->file_name;
-            std::vector<std::string> probe_rels;
-            if (!collides_other_ai) {
-                probe_rels.push_back("harness/" + acc.provider + "/" + acc.name + "/" + rel_tail);
-            }
-            probe_rels.push_back("accounts/" + acc.name + "/" + rel_tail);
+            const std::vector<std::string> probe_rels = {
+                "harness/" + acc.provider + "/" + acc.name + "/" + rel_tail,
+                "accounts/" + acc.name + "/" + rel_tail,
+            };
 
             for (const std::string& cand_rel : probe_rels) {
                 std::string bytes;
                 bool exists = false;
-                // Nit 3: stat-bounded 1 MiB check before reading into memory.
                 if (const Status st = v1.read_file_bounded(cand_rel, kMaxVendorLoginBytes, bytes, exists); !st.ok()) {
                     return st;
                 }
@@ -166,27 +150,16 @@ public:
             }
         }
 
-        for (const V1Ai& ai : reg.ais) {
-            for (const auto& lay : kVendorLoginLayouts) {
-                auto matches_for_ai = [&](const std::string& acct_name) -> const AccountCandidate* {
-                    if (acct_name.empty()) return nullptr;
-                    const auto it = acct_candidates.find(acct_name);
-                    if (it == acct_candidates.end()) return nullptr;
-                    if (it->second.provider != lay.provider || it->second.designated_ai != ai.name) return nullptr;
-                    return &it->second;
-                };
-                const AccountCandidate* chosen = matches_for_ai(ai.preferred);
-                if (chosen == nullptr) {
-                    for (const std::string& link : ai.accounts) {
-                        chosen = matches_for_ai(link);
-                        if (chosen != nullptr) break;
-                    }
-                }
-                if (chosen != nullptr) {
-                    seeded_logins_.push_back({chosen->account_name, ai.name, lay.provider, lay.dir_rel, lay.file_name,
-                                              chosen->bytes, chosen->unseeded_ais});
-                }
-            }
+        for (std::size_t j = 0; j < reg.ais.size(); ++j) {
+            const V1Ai& ai = reg.ais[j];
+            const std::string& primary_acc = roster_primary_accounts[j];
+            if (primary_acc.empty()) continue;
+            const auto it = acct_candidates.find(primary_acc);
+            if (it == acct_candidates.end() || it->second.designated_ai != ai.name) continue;
+            const VendorLoginLayout* lay = vendor_login_layout(it->second.provider);
+            if (lay == nullptr) continue;
+            seeded_logins_.push_back({it->second.account_name, ai.name, lay->provider, lay->dir_rel, lay->file_name,
+                                      it->second.bytes, it->second.unseeded_ais});
         }
         return Status::Ok();
     }

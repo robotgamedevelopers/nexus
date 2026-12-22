@@ -1021,21 +1021,9 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
             if (completed.project_dir.empty()) completed.project_dir = std::move(config.project_dir);
             config = std::move(completed);
         }
-        auto is_designated_recipient = [&](std::string_view acct, std::string_view candidate_ai) -> bool {
-            if (acct.empty() || candidate_ai.empty()) return false;
-            const std::string acct_low = bus::ascii_lower(acct);
-            std::string winner;
-            for (std::size_t j = 0; j < roster.ais.size() && j < roster.accounts.size(); ++j) {
-                if (roster.accounts[j] != acct) continue;
-                if (winner.empty()) winner = roster.ais[j];
-                if (bus::ascii_lower(roster.ais[j]) == acct_low) {
-                    winner = roster.ais[j];
-                    break;
-                }
-            }
-            return !winner.empty() && winner == candidate_ai;
-        };
-        if (is_designated_recipient(config.account, ai)) {
+        const std::string seed_winner =
+            migration::designated_login_seed_recipient(config.account, roster.ais, roster.accounts);
+        if (!seed_winner.empty() && seed_winner == ai) {
             PlatformWallEnforcer::seed_harness_login_once(
                 state_dir, {}, config.harness, config.account, ai, config.account_home, roster.ais);
         }
@@ -1994,24 +1982,17 @@ Status UnifiedServerEngine::open_components(
         [this](std::string_view acct, std::string_view ai_name, std::vector<std::string>& out_all_ais) -> bool {
             out_all_ais = roster_ais_;
             if (acct.empty() || ai_name.empty()) return false;
-            const std::string acct_low = bus::ascii_lower(acct);
-            std::string winner;
-            for (std::size_t j = 0; j < roster_ais_.size() && j < roster_accounts_.size(); ++j) {
-                if (roster_accounts_[j] != acct) continue;
-                if (winner.empty()) winner = roster_ais_[j];
-                if (bus::ascii_lower(roster_ais_[j]) == acct_low) {
-                    winner = roster_ais_[j];
-                    break;
-                }
-            }
-            if (winner.empty()) return true;
-            return winner == ai_name;
+            const std::string winner =
+                migration::designated_login_seed_recipient(acct, roster_ais_, roster_accounts_);
+            return !winner.empty() && winner == ai_name;
         });
     drivers_->set_wall_env_wrapper(
-        [platform_wall_ptr](const drivers::SessionConfig& scfg, const drivers::HarnessLaunchOptions& lopts,
-                            std::vector<std::string>& argv, std::vector<int>& preserve_fds,
-                            std::map<std::string, std::string>& env) {
-            return platform_wall_ptr->wrap_driver(scfg, lopts, argv, preserve_fds, &env);
+        [this, platform_wall_ptr](const drivers::SessionConfig& scfg, const drivers::HarnessLaunchOptions& lopts,
+                                  std::vector<std::string>& argv, std::vector<int>& preserve_fds,
+                                  std::map<std::string, std::string>& env) {
+            const auto st = platform_wall_ptr->wrap_driver(scfg, lopts, argv, preserve_fds, &env);
+            (void)announce_failed_login_seeds();
+            return st;
         });
     drivers_->set_engine_env(
         [env = engine_env_for_drivers(cfg_.driver_env_override)](std::string_view name) -> std::optional<std::string> {
@@ -2140,6 +2121,7 @@ Status UnifiedServerEngine::open_components(
             starlark_tests_ = rep.test_count;
         }
     }
+    (void)announce_failed_login_seeds();
 
     // A7: PQ MCP Broker wired to the engine's shared vault::Redactor (retires DefaultSecretRedactor duplicate rules)
     broker_redactor_ = std::make_unique<VaultBrokerRedactorAdapter>(*shared_redactor_);
@@ -2457,6 +2439,125 @@ std::size_t UnifiedServerEngine::deliver_pending_ended_work_notices() {
         }
     }
     return delivered;
+}
+
+std::size_t UnifiedServerEngine::announce_failed_login_seeds() {
+    if (!store_ || !starlark_ || !drivers_ || cfg_.state_dir.empty() || cfg_.game_root().empty()) return 0;
+    const std::filesystem::path ls_dir = std::filesystem::path(cfg_.state_dir) / "migration" / "login-seeded";
+    std::error_code ec;
+    if (!std::filesystem::exists(ls_dir, ec) || std::filesystem::is_symlink(ls_dir, ec) ||
+        !std::filesystem::is_directory(ls_dir, ec)) {
+        return 0;
+    }
+    struct FailedSeed {
+        std::string account;
+        std::string ai;
+        std::string provider;
+    };
+    std::vector<FailedSeed> pending;
+    for (const auto& ent : std::filesystem::directory_iterator(ls_dir, ec)) {
+        if (ec) break;
+        const auto st = ent.symlink_status(ec);
+        if (ec || std::filesystem::is_symlink(st) || !std::filesystem::is_regular_file(st)) continue;
+        const std::string acct = ent.path().filename().string();
+        if (acct.empty() || store_->get("migration.seed_notice_told", acct).has_value()) continue;
+        std::ifstream in(ent.path(), std::ios::in | std::ios::binary);
+        if (!in) continue;
+        std::string line;
+        std::getline(in, line);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        constexpr std::string_view kPrefix = "failed\t";
+        if (line.rfind(kPrefix, 0) != 0) continue;
+        const std::string rest = line.substr(kPrefix.size());
+        const std::size_t tab = rest.find('\t');
+        const std::string ai = (tab == std::string::npos) ? rest : rest.substr(0, tab);
+        const std::string prov = (tab == std::string::npos) ? std::string("vendor") : rest.substr(tab + 1);
+        if (!ai.empty()) pending.push_back({acct, ai, prov});
+    }
+    if (pending.empty()) return 0;
+    std::sort(pending.begin(), pending.end(), [](const FailedSeed& a, const FailedSeed& b) {
+        return a.account < b.account;
+    });
+
+    auto json_escape = [](std::string_view sv) {
+        std::string out = "\"";
+        for (unsigned char c : sv) {
+            if (c == '\"' || c == '\\') {
+                out.push_back('\\');
+                out.push_back(static_cast<char>(c));
+            } else if (c >= 0x20 && c != 0x7f) {
+                out.push_back(static_cast<char>(c));
+            }
+        }
+        out.push_back('\"');
+        return out;
+    };
+    std::string args = "[[";
+    for (std::size_t i = 0; i < pending.size(); ++i) {
+        if (i > 0) args += ",";
+        args += "{\"account\":" + json_escape(pending[i].account) +
+                ",\"provider\":" + json_escape(pending[i].provider) +
+                ",\"ai\":" + json_escape(pending[i].ai) + "}";
+    }
+    args += "]]";
+
+    const auto words = starlark_->call("scripts/views/session_labels.star", "login_seed_failed_notice", args);
+    std::string text;
+    starlark::detail::JsonValue val;
+    std::string why;
+    if (words.ok && starlark::detail::parse_json(words.result_json, val, why)) {
+        if (const auto* s = val.as_string()) text = *s;
+    }
+    if (text.empty()) return 0;
+
+    std::vector<std::string> targets;
+    std::vector<std::string> all_live;
+    for (const std::string& sid : drivers_->session_ids()) {
+        const auto* snap = drivers_->session(sid);
+        if (snap == nullptr) continue;
+        all_live.push_back(sid);
+        bool match_failed_ai = false;
+        for (const auto& f : pending) {
+            if (snap->config.ai_name == f.ai) {
+                match_failed_ai = true;
+                break;
+            }
+        }
+        if (match_failed_ai || seat_is_admin(snap->config.ai_name)) {
+            targets.push_back(sid);
+        }
+    }
+    if (targets.empty()) targets = std::move(all_live);
+
+    std::size_t told = 0;
+    for (const std::string& sid : targets) {
+        if (drivers_->append_mid_turn_notice(sid, text).is_ok()) ++told;
+    }
+
+    const std::filesystem::path receipt_path =
+        std::filesystem::path(cfg_.state_dir) / "migration" / "login-seed-notices.txt";
+    if (!std::filesystem::is_symlink(receipt_path, ec)) {
+        std::ofstream rout(receipt_path, std::ios::out | std::ios::app | std::ios::binary);
+        if (rout) {
+            rout << text << "\n";
+            rout.close();
+#if !defined(_WIN32)
+            (void)::chmod(receipt_path.c_str(), 0600);
+#endif
+        }
+    }
+
+    if (told > 0) {
+        (void)store_->transact([&](store::Transaction& tx) -> store::Status {
+            for (const auto& f : pending) {
+                if (auto ps = tx.put("migration.seed_notice_told", f.account, str_to_bytes("1")); !ps.is_ok()) {
+                    return ps;
+                }
+            }
+            return store::Status::ok();
+        });
+    }
+    return told;
 }
 
 void UnifiedServerEngine::close() {

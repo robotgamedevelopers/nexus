@@ -562,6 +562,8 @@ void vendor_logins_seeded_per_ai() {
         R"({"name":"codex-main","provider":"codex","billing":"subscription"},)"
         R"({"name":"aurora","provider":"muse","billing":"subscription"},)"
         R"({"name":"johnny","provider":"codex","billing":"subscription"},)"
+        R"({"name":"sec-shared","provider":"grok","billing":"subscription"},)"
+        R"({"name":"orphan-sec","provider":"grok","billing":"subscription"},)"
         R"({"name":"grok-main","provider":"grok","billing":"subscription"},)"
         R"({"name":"grok-missing","provider":"grok","billing":"subscription"},)"
         R"({"name":"agy-main","provider":"antigravity","billing":"subscription"}]})"
@@ -569,10 +571,13 @@ void vendor_logins_seeded_per_ai() {
     const std::string ais_json =
         R"({"version":2,"ais":[)"
         R"({"name":"rowan","accounts":["claude-main"],"admin":true},)"
-        R"({"name":"stella","accounts":["codex-main","aurora"]},)"
-        R"({"name":"aurora","accounts":["codex-main","aurora"]},)"
+        R"({"name":"stella","accounts":["codex-main"]},)"
+        R"({"name":"skye","accounts":["codex-main"]},)"
+        R"({"name":"vega","accounts":["aurora"]},)"
+        R"({"name":"aurora","accounts":["aurora"]},)"
         R"({"name":"johnny","accounts":["grok-main"]},)"
-        R"({"name":"alice","accounts":["johnny"]},)"
+        R"({"name":"alice","accounts":["johnny","sec-shared","orphan-sec"]},)"
+        R"({"name":"bob","accounts":["sec-shared"]},)"
         R"({"name":"iris","accounts":["grok-missing"]},)"
         R"({"name":"emma","accounts":["agy-main"]}]})"
         "\n";
@@ -583,8 +588,10 @@ void vendor_logins_seeded_per_ai() {
     put(v1 + "/harness/codex/codex-main/.codex/auth.json", R"({"auth_mode":"chatgpt"})");
     put(v1 + "/harness/codex/codex-main/.codex/config.toml", "model = \"gpt-5\"\n");
     put(v1 + "/accounts/aurora/.config/muse/auth.json", R"({"providers":{"meta":{"mechanism":"oauth"}}})");
-    // Planted harness/codex/johnny/.codex/auth.json that collides with configured AI "johnny": alice must NOT get it!
-    put(v1 + "/harness/codex/johnny/.codex/auth.json", R"({"auth_mode":"johnny-private"})");
+    // In v1.0.80, harness/codex/<name> is always keyed by account name: alice (primary "johnny") receives it.
+    put(v1 + "/harness/codex/johnny/.codex/auth.json", R"({"auth_mode":"johnny-v1-acct"})");
+    put(v1 + "/harness/grok/sec-shared/.grok/auth.json", R"({"oidc":"sec-for-bob"})");
+    put(v1 + "/harness/grok/orphan-sec/.grok/auth.json", R"({"oidc":"orphan-no-primary"})");
     put(v1 + "/harness/grok/grok-main/.grok/auth.json", R"({"oidc":"xai"})");
     put(v1 + "/harness/grok/grok-main/nexus-agent.md", "old profile\n");
     put(v1 + "/harness/antigravity/agy-main/.gemini/antigravity-cli/antigravity-oauth-token",
@@ -595,7 +602,7 @@ void vendor_logins_seeded_per_ai() {
     const Status st = import(v1, to, rep);
     check(st.ok(), "vendor login seeding import succeeds: " + st.message);
 
-    // F2 (roster order): stella gets codex-main, aurora does NOT!
+    // F2 (roster order over primary accounts): stella gets codex-main, skye does NOT!
     const std::string stella_cx = to + "/harness/codex/stella/.codex/auth.json";
     check(slurp(stella_cx) == R"({"auth_mode":"chatgpt"})", "stella (first in roster) received codex auth.json");
     struct stat fst{};
@@ -603,27 +610,38 @@ void vendor_logins_seeded_per_ai() {
           "stella codex auth.json is regular 0600");
     check(!fs::exists(to + "/harness/codex/stella/.codex/config.toml"),
           "stella did not receive non-login config.toml");
-    check(!fs::exists(to + "/harness/codex/aurora/.codex/auth.json"),
-          "F2: second AI aurora on shared codex-main starts with no copied codex login");
+    check(!fs::exists(to + "/harness/codex/skye/.codex/auth.json"),
+          "F2: second AI skye on shared codex-main starts with no copied codex login");
     check(!fs::exists(to + "/harness/codex/stella/.local"),
           "F1: no marker written inside AI-writable .local");
     check(slurp(to + "/migration/login-seeded/codex-main") == "stella\n",
           "F1: server-held marker records stella for codex-main");
 
-    // F2 (name == account): aurora gets account "aurora" (muse), stella does NOT!
+    // F2 (name == account even when second in roster): aurora gets account "aurora" (muse), vega does NOT!
     check(slurp(to + "/harness/muse/aurora/.config/muse/auth.json") ==
               R"({"providers":{"meta":{"mechanism":"oauth"}}})",
-          "F2: aurora (name == account) received muse auth.json");
-    check(!fs::exists(to + "/harness/muse/stella/.config/muse/auth.json"),
-          "F2: stella did not receive shared account named aurora");
+          "F2: aurora (name == account, second in roster) received muse auth.json");
+    check(!fs::exists(to + "/harness/muse/vega/.config/muse/auth.json"),
+          "F2: vega (first in roster) did not receive shared account named aurora");
     check(slurp(to + "/migration/login-seeded/aurora") == "aurora\n",
           "server-held marker records aurora for account aurora");
 
-    // F1: alice assigned to account "johnny" did NOT copy harness/codex/johnny/.codex/auth.json!
-    check(!fs::exists(to + "/harness/codex/alice/.codex/auth.json"),
-          "F1: alice never receives another AI's harness/codex/johnny home");
-    check(!fs::exists(to + "/migration/login-seeded/johnny"),
-          "Nit 2: unseeded account johnny has no marker");
+    // Item 5: v1 harness/codex/johnny is an account folder in v1, so alice (primary "johnny") receives it!
+    check(slurp(to + "/harness/codex/alice/.codex/auth.json") == R"({"auth_mode":"johnny-v1-acct"})",
+          "alice received v1 account-keyed harness/codex/johnny auth.json");
+    check(slurp(to + "/migration/login-seeded/johnny") == "alice\n",
+          "server-held marker records alice for account johnny");
+
+    // Item 2 (primary vs secondary): alice lists ["johnny","sec-shared","orphan-sec"] while bob has primary "sec-shared":
+    // bob (primary) wins "sec-shared", NOT alice; and "orphan-sec" (no AI's primary) has no winner -> no seed!
+    check(slurp(to + "/harness/grok/bob/.grok/auth.json") == R"({"oidc":"sec-for-bob"})",
+          "F2: bob (primary sec-shared) received grok auth.json instead of earlier secondary-holder alice");
+    check(!fs::exists(to + "/harness/grok/alice/.grok/auth.json"),
+          "F2: alice did not receive secondary account sec-shared or orphan-sec");
+    check(slurp(to + "/migration/login-seeded/sec-shared") == "bob\n",
+          "server-held marker records bob for sec-shared");
+    check(!fs::exists(to + "/migration/login-seeded/orphan-sec"),
+          "F2: account with no primary AI holder has no winner and writes no seed");
 
     // Nit 2: missing login grok-missing writes no marker!
     check(!fs::exists(to + "/migration/login-seeded/grok-missing"),
@@ -639,14 +657,17 @@ void vendor_logins_seeded_per_ai() {
     check(!fs::exists(to + "/harness/claude/rowan"),
           "Claude login stays out of writable harness/claude/rowan");
 
-    // F2: import-receipt records shared_login notes for codex-main and aurora!
+    // F2: import-receipt records shared_login notes!
     const std::string receipt = slurp(to + "/" + kImportReceiptName);
-    check(receipt.find("note\tshared_login\tcodex-main\tcodex\tseeded=stella\tsign_in_required=aurora\n") !=
+    check(receipt.find("note\tshared_login\tcodex-main\tcodex\tseeded=stella\tsign_in_required=skye\n") !=
               std::string::npos,
-          "import-receipt notes shared codex-main seeded to stella with aurora requiring sign-in");
-    check(receipt.find("note\tshared_login\taurora\tmuse\tseeded=aurora\tsign_in_required=stella\n") !=
+          "import-receipt notes shared codex-main seeded to stella with skye requiring sign-in");
+    check(receipt.find("note\tshared_login\taurora\tmuse\tseeded=aurora\tsign_in_required=vega\n") !=
               std::string::npos,
-          "import-receipt notes shared account aurora seeded to aurora with stella requiring sign-in");
+          "import-receipt notes shared account aurora seeded to aurora with vega requiring sign-in");
+    check(receipt.find("note\tshared_login\tsec-shared\tgrok\tseeded=bob\tsign_in_required=alice\n") !=
+              std::string::npos,
+          "import-receipt notes sec-shared seeded to bob with secondary holder alice requiring sign-in");
 
     // Symlinked vendor login file in v1 is refused by O_NOFOLLOW before writing --to.
     const std::string v1_sym = t.path + "/v1-sym", to_sym = t.path + "/v2-sym";

@@ -984,6 +984,14 @@ void test_all_five_harness_wall_and_launch_specs() {
     CHECK(non_admin_env.find("SSH_AUTH_SOCK") == non_admin_env.end());
     CHECK(non_admin_env.at("CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR") == "3");
     CHECK(non_admin_env.at("CLAUDE_CONFIG_DIR") == "/srv/acct/.claude");
+    CHECK(non_admin_env.at("CLAUDE_CODE_TMPDIR") == "/srv/acct/tmp");
+    {
+        const auto empty_home_claude =
+            build_process_env(Harness::Claude, "", {{"CLAUDE_CODE_TMPDIR", "/tmp/planted"}}, false, std::nullopt, "/wall/tmp/ada");
+        CHECK(empty_home_claude.at("CLAUDE_CODE_TMPDIR") == "/wall/tmp/ada");
+        const auto codex_env_chk = build_process_env(Harness::Codex, "/srv/acct", dirty_env, false);
+        CHECK(codex_env_chk.find("CLAUDE_CODE_TMPDIR") == codex_env_chk.end());
+    }
 
     // Codex wall & config overrides.
     HarnessLaunchOptions codex_opts;
@@ -7039,7 +7047,7 @@ void test_driver_env_allow_list_per_harness_and_seat() {
     // What every driver with an account home gets, whatever its harness: PATH, then HOME and XDG under the account
     // home, LANG, BROWSER, the temporary and cache directories, and git's and ssh's no-prompt names (row 1.20).
     const std::set<std::string> common = {
-        "BROWSER", "CARGO_HOME", "GOCACHE", "GOENV", "GOMODCACHE", "GOPATH", "HISTFILE", "HOME", "LANG", "PATH",
+        "BROWSER", "CARGO_HOME", "GOCACHE", "GOENV", "GOMODCACHE", "GOPATH", "HOME", "LANG", "PATH",
         "PIP_CACHE_DIR", "PYTHONPYCACHEPREFIX", "TMPDIR", "TMPPREFIX",
         "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "npm_config_cache",
         "GIT_ASKPASS", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_TERMINAL_PROMPT", "SSH_ASKPASS",
@@ -7051,7 +7059,7 @@ void test_driver_env_allow_list_per_harness_and_seat() {
     };
     const std::vector<Case> cases = {
         {Harness::Claude, "claude",
-         {"CLAUDE_CONFIG_DIR", "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", "LOGNAME", "SHELL", "TERM", "USER"}},
+         {"CLAUDE_CODE_TMPDIR", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", "LOGNAME", "SHELL", "TERM", "USER"}},
         {Harness::Codex, "codex", {"CODEX_HOME"}},
         {Harness::Antigravity, "antigravity", {"AGY_CLI_FORCE_FILE_TOKEN_STORAGE"}},
         {Harness::Grok, "grok", {"GROK_AGENT", "GROK_HOME", "GROK_MAX_CONCURRENT_SUBAGENTS", "GROK_MAX_MCP_OUTPUT_BYTES"}},
@@ -7114,6 +7122,7 @@ void test_driver_env_allow_list_per_harness_and_seat() {
                 CHECK(env.at("LOGNAME") == "person");
                 CHECK(env.at("SHELL") == "/bin/zsh");
                 CHECK(env.at("TERM") == "xterm-256color");
+                CHECK(env.at("CLAUDE_CODE_TMPDIR") == account_home + "/tmp");
             } else {
                 // v1's rpc harnesses: a fixed PATH, and the engine not asked at all.
                 CHECK(asked.empty());
@@ -8572,7 +8581,6 @@ int main(int argc, char** argv) {
                 CHECK(env_acct.at("GOENV") == "/srv/accounts/seat1/.cache/go/env");
                 CHECK(env_acct.at("CARGO_HOME") == "/srv/accounts/seat1/.cache/cargo");
                 CHECK(env_acct.at("PIP_CACHE_DIR") == "/srv/accounts/seat1/.cache/pip");
-                CHECK(env_acct.at("HISTFILE") == "/srv/accounts/seat1/.cache/zsh_history");
                 CHECK(env_acct.at("npm_config_cache") == "/srv/accounts/seat1/.cache/npm");
 
                 const auto env_wall_tmp = build_process_env(h, "", base, false, std::nullopt, "/srv/state/tmp/seat1");

@@ -237,6 +237,10 @@ public:
     jobs::ReservePool& reserve_pool() noexcept { return *reserve_pool_; }
     jobs::AuditLog& jobs_audit() noexcept { return *jobs_audit_; }
     std::size_t deliver_pending_ended_work_notices();
+    // Surfaces any failed one-time v1 login copy recorded in <state_dir>/migration/login-seeded/<account>
+    // ("failed\t<ai>\t<provider>") into the conversation transcript and <state_dir>/migration/login-seed-notices.txt,
+    // using person-facing words from scripts/views/session_labels.star.
+    std::size_t announce_failed_login_seeds();
     drivers::DriverSessionManager& drivers() noexcept { return *drivers_; }
     drivers::ProcessHost& driver_proc_host() noexcept { return *driver_proc_host_; }
 

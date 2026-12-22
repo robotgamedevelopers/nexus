@@ -1023,4 +1023,29 @@ Status parse_v1_sprint_bundle_json(std::string_view text, V1SprintState& out) {
     return Status::Ok();
 }
 
+std::string designated_login_seed_recipient(
+    std::string_view account,
+    const std::vector<std::string>& ai_names,
+    const std::vector<std::string>& primary_accounts) {
+    if (account.empty()) return {};
+    auto lower_ascii = [](std::string_view s) {
+        std::string out(s);
+        for (char& c : out) {
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        }
+        return out;
+    };
+    const std::string acc_low = lower_ascii(account);
+    std::string winner;
+    const std::size_t n = std::min(ai_names.size(), primary_accounts.size());
+    for (std::size_t j = 0; j < n; ++j) {
+        if (primary_accounts[j] != account || ai_names[j].empty()) continue;
+        if (winner.empty()) winner = ai_names[j];
+        if (lower_ascii(ai_names[j]) == acc_low) {
+            return ai_names[j];
+        }
+    }
+    return winner;
+}
+
 } // namespace nexus::app::migration
