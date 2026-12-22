@@ -262,9 +262,9 @@ struct JobOwner {
 
 // The async job that runs one call off the engine's loop: its work runs `call` on the coordinator's worker with the
 // job's cancel flag; its deadline is the call's (started_at_ms + timeout_ms); `on_answer` is called once, on the loop,
-// with the answer, or with a timed_out / cancelled answer when the coordinator ends the job first. `client` must
-// outlive the job.
-engine::AsyncJobSpec make_https_job(HttpsClient& client, HttpsCall call, JobOwner owner, std::uint64_t started_at_ms,
-                                    std::function<void(HttpsAnswer)> on_answer);
+// with the answer, or with a timed_out / cancelled answer when the coordinator ends the job first. The job holds the
+// client until its work is done.
+engine::AsyncJobSpec make_https_job(std::shared_ptr<HttpsClient> client, HttpsCall call, JobOwner owner,
+                                    std::uint64_t started_at_ms, std::function<void(HttpsAnswer)> on_answer);
 
 }  // namespace nexus::app::outbound

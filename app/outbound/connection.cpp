@@ -165,7 +165,8 @@ std::optional<Stop> Connection::send(const std::uint8_t* data, std::size_t size,
     std::size_t off = 0;
     while (off < size) {
         if (auto late = stopped()) return late;
-        const IoResult r = stream_->write(data + off, size - off, deadline_, cancel_);
+        IoResult r = stream_->write(data + off, size - off, deadline_, cancel_);
+        scrub(r.error);
         if (auto late = stopped()) return late;
         if (r.io != Io::ok || r.bytes == 0) {
             const Outcome o = r.io == Io::timed_out ? Outcome::timed_out
@@ -184,6 +185,7 @@ std::optional<Stop> Connection::send(const std::uint8_t* data, std::size_t size,
 std::optional<Stop> Connection::read(std::uint8_t* out, std::size_t capacity, IoResult& result) {
     if (auto late = stopped()) return late;
     result = stream_->read(out, capacity, deadline_, cancel_);
+    scrub(result.error);
     if (auto late = stopped()) return late;
     if (result.io == Io::ok && result.bytes == 0) return Stop{Outcome::failed, "reading failed: no progress"};
     if (result.io == Io::ok || result.io == Io::closed) {
@@ -201,19 +203,46 @@ void Connection::kept(std::size_t bytes) {
     step("read", Phase::reading);
 }
 
+void wipe_all(std::string& s) {
+    s.resize(s.capacity());
+    if (!s.empty()) vault::wipe_memory(&s[0], s.size());
+    s.clear();
+}
+
+// Every occurrence is wiped where it lies before the text is rebuilt, so the buffer the text gives up holds none.
 void Connection::scrub(std::string& text) const {
-    if (!credential_) return;
-    const std::string label = "<" + credential_->name + ">";
+    if (!credential_ || forms_.empty()) return;
+    std::vector<std::pair<std::size_t, std::size_t>> hits;  // [begin, end)
     for (const auto& form : forms_) {
         if (form.empty()) continue;
         const std::string_view needle = form.view_utf8();
-        std::size_t at = 0;
-        while ((at = std::string_view(text).find(needle, at)) != std::string_view::npos) {
-            vault::wipe_memory(&text[at], needle.size());
-            text.replace(at, needle.size(), label);
-            at += label.size();
+        for (std::size_t at = 0; (at = std::string_view(text).find(needle, at)) != std::string_view::npos; ++at) {
+            hits.emplace_back(at, at + needle.size());
         }
     }
+    if (hits.empty()) return;
+    std::sort(hits.begin(), hits.end());
+    std::vector<std::pair<std::size_t, std::size_t>> merged;
+    for (const auto& h : hits) {
+        if (!merged.empty() && h.first <= merged.back().second) {
+            merged.back().second = std::max(merged.back().second, h.second);
+        } else {
+            merged.push_back(h);
+        }
+    }
+    for (const auto& m : merged) vault::wipe_memory(&text[m.first], m.second - m.first);
+    const std::string label = "<" + credential_->name + ">";
+    std::string out;
+    out.reserve(text.size() + merged.size() * label.size());
+    std::size_t from = 0;
+    for (const auto& m : merged) {
+        out.append(text, from, m.first - from);
+        out += label;
+        from = m.second;
+    }
+    out.append(text, from, std::string::npos);
+    text.swap(out);
+    wipe_all(out);
 }
 
 void Connection::wipe() {

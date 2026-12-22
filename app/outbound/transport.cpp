@@ -57,8 +57,8 @@ bool OutboundTlsTransport::mail_session(const std::string&, const std::string&, 
     return false;
 }
 
-engine::AsyncJobSpec make_https_job(HttpsClient& client, HttpsCall call, JobOwner owner, std::uint64_t started_at_ms,
-                                    std::function<void(HttpsAnswer)> on_answer) {
+engine::AsyncJobSpec make_https_job(std::shared_ptr<HttpsClient> client, HttpsCall call, JobOwner owner,
+                                    std::uint64_t started_at_ms, std::function<void(HttpsAnswer)> on_answer) {
     auto shared_call = std::make_shared<const HttpsCall>(std::move(call));
     auto slot = std::make_shared<HttpsAnswer>();
     auto answer = std::make_shared<std::function<void(HttpsAnswer)>>(std::move(on_answer));
@@ -71,8 +71,8 @@ engine::AsyncJobSpec make_https_job(HttpsClient& client, HttpsCall call, JobOwne
     spec.tool_name = std::move(owner.tool_name);
     spec.started_at_ms = started_at_ms;
     spec.deadline_ms = started_at_ms + shared_call->timeout_ms;
-    spec.work = [&client, shared_call, slot](const std::atomic<bool>& cancel) {
-        *slot = client.call(*shared_call, cancel);
+    spec.work = [client, shared_call, slot](const std::atomic<bool>& cancel) {
+        *slot = client->call(*shared_call, cancel);
         return std::string("ok");
     };
     spec.on_reply = [slot, answer](std::string kind) {

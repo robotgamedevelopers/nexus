@@ -86,6 +86,9 @@ private:
     CallState state_;
 };
 
+// Wipes all a string ever held in its present buffer (its whole capacity), then empties it.
+void wipe_all(std::string& s);
+
 // The loopback addresses a plaintext connection may go to.
 bool is_loopback(std::string_view host);
 

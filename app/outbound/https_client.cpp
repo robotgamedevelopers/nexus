@@ -141,6 +141,12 @@ class ChunkedDecoder {
 public:
     enum class Feed { more, done, bad };
 
+    ChunkedDecoder() = default;
+    ChunkedDecoder(const ChunkedDecoder&) = delete;
+    ChunkedDecoder& operator=(const ChunkedDecoder&) = delete;
+    // A trailer line may carry what the server echoed: its buffer never grows (reserved once) and is wiped.
+    ~ChunkedDecoder() { wipe_all(line_); }
+
     Feed feed(std::string_view in, std::string& out, std::size_t cap, std::size_t& decoded_total) {
         for (std::size_t i = 0; i < in.size();) {
             switch (state_) {
@@ -151,6 +157,7 @@ public:
                         line_.clear();
                         state_ = remaining_ == 0 ? State::trailer : State::data;
                     } else {
+                        if (line_.capacity() < kMaxHeadBytes + 1) line_.reserve(kMaxHeadBytes + 1);
                         line_.push_back(c);
                         if (line_.size() > 1024) return Feed::bad;
                     }
@@ -176,9 +183,11 @@ public:
                     const char c = in[i++];
                     if (c == '\n') {
                         const bool empty = line_.empty() || line_ == "\r";
+                        vault::wipe_memory(line_.data(), line_.size());
                         line_.clear();
                         if (empty) { state_ = State::finished; return Feed::done; }
                     } else {
+                        if (line_.capacity() < kMaxHeadBytes + 1) line_.reserve(kMaxHeadBytes + 1);
                         line_.push_back(c);
                         if (line_.size() > kMaxHeadBytes) return Feed::bad;
                     }
@@ -386,7 +395,9 @@ private:
                     why = "malformed response header";
                     return Head::bad;
                 }
-                answer_.headers.emplace_back(lower(line.substr(0, colon)), std::string(trim(line.substr(colon + 1))));
+                std::string value(trim(line.substr(colon + 1)));
+                conn_.scrub(value);  // the moment it arrives, before anything copies it
+                answer_.headers.emplace_back(lower(line.substr(0, colon)), std::move(value));
             }
             body_from = end + 4;
             return Head::done;
@@ -459,7 +470,10 @@ private:
     std::optional<HttpsAnswer> receive() {
         std::string why;
         bool head_done = false, complete = false;
-        std::vector<std::uint8_t> buf(16384);
+        // What the server sends may echo the credential: the read buffer is wiped, and the head and the body are
+        // reserved once at their bounds so that they never move (a move would free a copy unwiped).
+        vault::SecretBytes buf(16384);
+        head_.reserve(kMaxHeadBytes + buf.size());
         for (;;) {
             // Before the head is in, room for the rest of the head; after, for the rest of the bound.
             std::size_t want = buf.size();
@@ -486,9 +500,9 @@ private:
                 if (h == Head::done) {
                     head_done = true;
                     if (!frame_body(why)) return finish(Outcome::failed, why);
+                    answer_.body.reserve(call_.max_response_bytes + 1);
                     take_body(std::string_view(head_).substr(body_from), complete, bad);
-                    vault::wipe_memory(head_.data(), head_.size());
-                    head_.clear();
+                    wipe_all(head_);
                     if (framing_ == Framing::length && length_ > call_.max_response_bytes) {
                         conn_.kept(answer_.body.size());
                         return too_large();
@@ -511,8 +525,7 @@ private:
 
     void wipe() {
         wire_.clear();
-        if (!head_.empty()) vault::wipe_memory(head_.data(), head_.size());
-        head_.clear();
+        wipe_all(head_);
     }
 
     HttpsAnswer finish(Outcome outcome, std::string why) {
@@ -521,7 +534,7 @@ private:
             answer_.error.clear();
         } else {
             answer_.error = std::move(why);
-            answer_.body.clear();  // a call that is not ok has no answer to read
+            wipe_all(answer_.body);  // a call that is not ok has no answer to read
         }
         std::vector<std::string*> texts{&answer_.body};
         for (auto& header : answer_.headers) texts.push_back(&header.second);
