@@ -1340,6 +1340,9 @@ const std::vector<std::string>& darwin_system_roots() {
         "/private/var/select",
         "/private/var/db/timezone",
         "/dev",
+        // xcrun metal: the Metal Toolchain is a cryptex cryptexd mounts here (com.apple.MobileAsset.MetalToolchain-*);
+        // v1 891ecba74. The rest of /private/var/run stays unlisted: only its metadata is read on the way down.
+        "/private/var/run/com.apple.security.cryptexd/mnt",
     };
     return roots;
 }
@@ -1788,7 +1791,8 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         }
         sb << "(allow file-read-metadata (literal \"/System\") (literal \"/System/Volumes\") "
               "(literal \"/System/Volumes/Preboot\") (literal \"/Library\") (literal \"/opt\") "
-              "(literal \"/private\") (literal \"/private/var\") (literal \"/private/var/db\"))\n";
+              "(literal \"/private\") (literal \"/private/var\") (literal \"/private/var/db\") "
+              "(literal \"/private/var/run\") (literal \"/private/var/run/com.apple.security.cryptexd\"))\n";
         for (const std::string& opt : host.darwin_opt_roots) {
             if (sbpl_path_ok(opt, "darwin opt root")) {
                 sb << "(allow file-read* (subpath \"" << opt << "\"))\n";

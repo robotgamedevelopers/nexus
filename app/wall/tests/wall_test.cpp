@@ -679,6 +679,45 @@ void test_egress_ports_and_deny_write_plans(const std::string& base) {
     }
 }
 
+// v1 891ecba74 (tests/policy/wall.cpp, models/MCProcessWall.tla): xcrun metal runs the Metal Toolchain, a cryptex
+// cryptexd mounts under /private/var/run/com.apple.security.cryptexd/mnt, and Prax's shader step failed walled. The
+// mount is read whole; /private/var/run and cryptexd's directory only by their own metadata, so sudo's and cryptexd's
+// other directories (codex.system) stay unlisted.
+void test_darwin_metal_toolchain_cryptex_reads(const std::string& base) {
+    std::printf("-- macOS: the Metal Toolchain cryptex is a system root, its parents metadata only\n");
+    const std::string login_home = base + "/mt_alice";
+    const std::string ai_home = login_home + "/emma";
+    const std::string tmp_dir = base + "/mt_tmp";
+    fs::create_directories(ai_home);
+    fs::create_directories(tmp_dir);
+    HostCapabilities mac;
+    mac.os = TargetOS::macos;
+    mac.arch = CpuArch::arm64;
+    mac.sandbox_exec_available = true;
+    WallPolicySpec s;
+    s.role = SeatRole::ai;
+    s.login_home = login_home;
+    s.ai_home = ai_home;
+    s.tmp_dir = tmp_dir;
+    s.cwd = ai_home;
+    s.net_deny = true;
+    s.preflight_command = false;
+    s.argv = {"/bin/sh"};
+    const WallPlan p = build_plan(s, mac);
+    CHECK(p.ok());
+    const std::string& t = p.darwin.profile_text;
+    const std::string mnt = "/private/var/run/com.apple.security.cryptexd/mnt";
+    const auto& roots = darwin_system_roots();
+    CHECK(std::find(roots.begin(), roots.end(), mnt) != roots.end());
+    CHECK(t.find("(allow file-read* (subpath \"" + mnt + "\"))") != std::string::npos);
+    CHECK(t.find("(literal \"/private/var/run\")") != std::string::npos);
+    CHECK(t.find("(literal \"/private/var/run/com.apple.security.cryptexd\")") != std::string::npos);
+    CHECK(t.find("(subpath \"/private/var/run\")") == std::string::npos);
+    CHECK(t.find("(subpath \"/private/var/run/com.apple.security.cryptexd\")") == std::string::npos);
+    CHECK(t.find("codex.system") == std::string::npos);
+    CHECK(t.find("/private/var/run/sudo") == std::string::npos);
+}
+
 void test_live_kernel_wall_probes(const std::string& base) {
     const HostCapabilities host = probe_host_wall();
     std::printf("-- live kernel sandbox probes (%s)\n", host.note.c_str());
@@ -983,6 +1022,7 @@ int main(int argc, char** argv) {
     test_wall_floor_and_command_preflight(base);
     test_secret_guard_and_policy_refusals(base);
     test_egress_ports_and_deny_write_plans(base);
+    test_darwin_metal_toolchain_cryptex_reads(base);
     const std::string live_base = "/tmp/nexus-wall-live-" + std::to_string(
 #if !defined(_WIN32)
         static_cast<long>(::getpid())
