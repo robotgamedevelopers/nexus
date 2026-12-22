@@ -31,7 +31,7 @@ The Linux comparison for #2136 passes three of nine frozen suites, up from two o
 |---|---:|---|
 | Board | 288/288 | Exercise two live sessions. The test follows the ID returned by the post. |
 | Health | 147/147 | Check live status under load. |
-| Timers | 168/169 | The frozen comparison refuses message 51. Current v1 accepts it since `984a1acd4`. The separate `timers_current_v1` test passes 170/170, including persistence. |
+| Timers | 168/169 | The frozen comparison refuses message 51. Current v1 accepts it since `984a1acd4`. `v1_parity_timers` is the one ctest name; it applies that acceptance, including persistence of the 51st. |
 | Duty | 48/48 | Peer IDs match across receipts, stored messages and prompts. Verify a live handoff. |
 | UI customization | 54/60 | [Six recorded differences](../tests/behaviour/v1-parity/ui/README.md) include setting names, supported roots and additional locks. Verify live paint and undo after reopen. |
 | Registry | 66/83 | Remaining differences include grants, redacted diagnostics, server-owned flags, tool schemas and helper availability. Verify installed changes across restart. |
