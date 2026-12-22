@@ -4275,11 +4275,6 @@ std::string UnifiedServerEngine::handle_rpc_inner(
         sreq.body = (obj.count("body") && obj.at("body").as_string()) ? *obj.at("body").as_string() : "";
         const auto rcpt = bus_->send(sreq);
         pump_sync();
-        if (!rcpt.status.ok && rcpt.stage == bus::MessageStage::Unknown) {
-            // BUS-9: the send may be durable. The id lets the sender ask bus.status after the restart, not resend.
-            return "{\"ok\":false,\"error\":" + scrub_escape(rcpt.status.message) + ",\"code\":" +
-                   scrub_escape(rcpt.status.code) + ",\"message_id\":" + scrub_escape(rcpt.message_id) + "}";
-        }
         if (!rcpt.status.ok) {
             return "{\"ok\":false,\"error\":" + scrub_escape(rcpt.status.message) + "}";
         }
@@ -6130,11 +6125,13 @@ int run_ssp_server_loop(
         } else {
             (void)engine.tick_bus();
         }
-        if (const auto stop = engine.fail_stop(); !stop.ok()) {
-            // Fail stop (row 3.8, ENG-4): the store has failed; exit so it is reopened, sending nothing more.
-            std::fprintf(stderr, "nexus-engine ssp-server: store %s, exiting\n", stop.what.c_str());
-            return static_cast<int>(stop.code);
-        }
+        // Fail stop (row 3.8, ENG-4): checked after every piece of engine work below, before anything is written.
+        const auto stopped = [&engine]() {
+            const auto stop = engine.fail_stop();
+            if (!stop.ok()) std::fprintf(stderr, "nexus-engine ssp-server: store %s, exiting\n", stop.what.c_str());
+            return !stop.ok();
+        };
+        if (stopped()) return static_cast<int>(Code::os);
 
         if (!text_session.empty()) {
             // Dedicated text listeners never serve the test control or MCP channels.
@@ -6167,6 +6164,7 @@ int run_ssp_server_loop(
                                         late_resp.push_back('\n');
                                         ssp_deferred_outbox->emplace_back(cid, std::move(late_resp));
                                     });
+                                if (stopped()) return static_cast<int>(Code::os);
                                 if (!resp.empty()) {
                                     resp.push_back('\n');
                                     (void)session.write_channel(cid, resp.data(), resp.size());
@@ -6195,6 +6193,7 @@ int run_ssp_server_loop(
         }
         (void)engine.check_async_deadlines();
         (void)engine.drain_async_completions();
+        if (stopped()) return static_cast<int>(Code::os);
         while (!ssp_deferred_outbox->empty()) {
             auto [out_cid, payload] = std::move(ssp_deferred_outbox->front());
             ssp_deferred_outbox->pop_front();

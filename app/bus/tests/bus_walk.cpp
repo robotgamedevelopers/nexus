@@ -285,9 +285,14 @@ int main(int argc, char** argv) {
             req.subject = "step-" + std::to_string(step);
             req.body = "hello from walk";
             // Every seventh send's commit lands and answers uncertain (off the random stream, so the rest of the walk
-            // is unchanged). The receipt must say so with the message's id: op send_uncertain, or
+            // is unchanged), when no message is taken and unconfirmed (the restart below must leave every stage as
+            // AppBus Crash does). The receipt must say so with the message's id: op send_uncertain, or
             // send_uncertain_refused when it does not, which AppBusTrace refuses.
-            const bool uncertain = msg_ids.size() % 7 == 3;
+            bool any_pending = false;
+            for (const auto& m : st.messages) {
+                if (m.stage == MessageStage::TakenPending) any_pending = true;
+            }
+            const bool uncertain = msg_ids.size() % 7 == 3 && !any_pending;
             backend.uncertain_next = uncertain;
             const SendReceipt rc = engine->send(req);
             backend.uncertain_next = false;
@@ -297,6 +302,12 @@ int main(int argc, char** argv) {
                                             rc.stage == MessageStage::Unknown && !rc.message_id.empty();
                 snapshot_rec(told_uncertain ? "send_uncertain" : "send_uncertain_refused", true,
                              static_cast<int>(dst), {static_cast<int>(msg_ids.size())});
+                // Fail stop (row 3.8): nothing more runs on this engine; it is restarted at once, as core does.
+                engine = make_engine(false);
+                turn_open[1] = false;
+                turn_open[2] = false;
+                if (!engine->simulate_restart_recovery().ok) return 1;
+                snapshot_rec("crash", true);
                 continue;
             }
             if (rc.status.ok) {

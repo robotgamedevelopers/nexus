@@ -145,10 +145,9 @@ bus::SendRequest send_req(const std::string& subject) {
 //   engine reads store_->failed(): every later write is refused with the same store_io, and the engine's status says
 //   nothing.
 // Right outcome (v1's rule: the engine fails stop): the send whose commit is uncertain answers code "store_uncertain"
-//   with stage Unknown and the message id it would have (so the sender can ask bus.status for it after the restart,
-//   rather than resend), never Refused; a later write answers "store_failed"; the engine then runs no RPC and answers
-//   only the stop (ok false, store_health store_uncertain), as its hosts send nothing and exit so core restarts it;
-//   after the restart the id is found.
+//   with stage Unknown and the id the message has, never Refused; a later write answers "store_failed"; the engine
+//   then runs no RPC and answers only the stop (ok false, store_health store_uncertain), which its hosts never send:
+//   they exit so core restarts it (no ack, as v1); after the restart the message is there under that id.
 // Model: app/bus/models/AppBus.tla SendUncertain; reversed witness WAppBusUncertainAsRefused (told refused while the
 //   message is durable) violates RefusedMeansAbsent. app/store/models/AppStore.tla SyncUncertain; reversed witness
 //   WAppStoreUncertainAsFailed violates FailedMeansAbsent.

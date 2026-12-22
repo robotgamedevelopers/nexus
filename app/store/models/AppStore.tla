@@ -136,9 +136,11 @@ AcquireLock(p) ==
     /\ UNCHANGED <<openProc, failed, diskCorrupted, openedWithMidCorrupt, memState, memSeq, memHistory, pendingTx,
                  logMem, logDur, snapTmp, snapDur, acked, truthTx, watches, crashes, compactions>>
 
+\* A clean close. Once the store has failed the only way out is FailStop (row 3.8).
 ReleaseLock(p) ==
     /\ lockHolder = p
     /\ ~pendingTx.present
+    /\ ~failed
     /\ lockHolder' = "none"
     /\ openProc' = IF openProc = p THEN "none" ELSE openProc
     /\ failed' = FALSE
@@ -379,11 +381,21 @@ Serve(p) ==
                  compactions, told>>
 
 \* Fail stop (v1's rule, row 3.8): once its store has failed the engine tells nothing more and exits; the lock and
-\* memory go with the process, and core starts it again (AcquireLock, OpenStore).
+\* memory go with the process, and core starts it again (AcquireLock, OpenStore). It is the only step a process
+\* with a failed store takes (Serve, BeginTx, the syncs, compaction and ReleaseLock all need ~failed), so nothing is
+\* answered between the failure and the restart. Bug "servefailed" keeps serving instead.
 FailStop(p) ==
     /\ openProc = p
+    /\ lockHolder = p
     /\ failed
-    /\ ReleaseLock(p)
+    /\ lockHolder' = "none"
+    /\ openProc' = "none"
+    /\ failed' = FALSE
+    /\ memState' = EmptyState
+    /\ memSeq' = 0
+    /\ memHistory' = <<>>
+    /\ UNCHANGED <<refused, diskCorrupted, openedWithMidCorrupt, pendingTx, logMem, logDur, snapTmp, snapDur, acked,
+                 truthTx, watches, crashes, compactions>>
     /\ UNCHANGED ghosts
 
 Next ==
