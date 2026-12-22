@@ -1672,11 +1672,12 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
     service_owner_ = ServiceOwner::V2Staged;
     emit("stage_units");
 
-    auto abort_activation = [&](Status st, bool force_svc, bool dirty) -> HandoverReport {
+    auto abort_activation = [&](Status st, bool force_svc, bool dirty,
+                                std::string_view op = "fail_activation") -> HandoverReport {
         v2_health_ = "fail";
         (void)perform_rollback_internal(opts, &world, /*from_health_fail=*/true, force_svc, dirty,
                                         st.message, rep.service_actions, rep.rescue_banner);
-        emit("fail_activation");
+        emit(op);
         rep.v1_byte_identical = !dirty && (phase_ == HandoverPhase::RolledBackToV1
             ? verify_v1_manifest(opts.v1, &world.registry, captured_manifest_).ok() : false);
         rep.status = std::move(st);
@@ -1704,19 +1705,38 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
             !nexus::core::record::save(l3_dir, rec).ok())
             return abort_activation(Status::IoError("L3 commit_probation failed"), true, false);
     }
+    l3_last_good_ = "v2";
+    l3_probation_ = "none";
+    emit("l3_commit");
 
-    std::error_code ec;
-    fs::remove(opts.v2_root_dir + "/v2.fenced", ec);
-    (void)write_durable_text(opts.v2_root_dir + "/cutover.marker", "committed\n");
+    // The cutover is committed only when cutover.marker says "committed\n": recover_interrupted reads nothing else,
+    // and rolls back any other marker on the next boot. So the fence comes off first, then the marker is written, and
+    // only then is the cutover reported committed. A failure of either is the state a crash at that point leaves,
+    // and is settled now as the next boot would settle it: rolled back to v1, with the failure reported by name
+    // (row 3.8, JOBS-1). Never Ok with a marker that a boot would roll back, and so never a v2 write lost to it.
+    const std::string fence_path = opts.v2_root_dir + "/v2.fenced";
+    std::error_code fence_ec;
+    fs::remove(fence_path, fence_ec);
+    if (fence_ec)
+        return abort_activation(
+            Status::IoError("cannot remove " + fence_path + " (" + fence_ec.message() + "); the cutover is rolled back",
+                            "remove what blocks v2.fenced, then run the cutover again"),
+            true, false, "fence_remove_failed");
+    v2_fenced_ = false;
+    emit("unfence");
+
+    if (Status mst = write_durable_text(opts.v2_root_dir + "/cutover.marker", "committed\n"); !mst.ok())
+        return abort_activation(
+            Status::IoError("the committed cutover.marker was not written (" + mst.message +
+                                "); the cutover is rolled back, as the next boot would roll it back",
+                            "clear what blocks " + opts.v2_root_dir + "/cutover.marker, then run the cutover again"),
+            true, false, "marker_write_failed");
 
     phase_ = HandoverPhase::V2Committed;
     active_engine_ = ActiveEngine::V2;
     service_owner_ = ServiceOwner::V2;
-    l3_last_good_ = "v2";
-    l3_probation_ = "none";
     cutover_marker_ = CutoverMarker::Committed;
     v2_health_ = "pass";
-    v2_fenced_ = false;
     emit("pass_health");
 
     rep.v1_byte_identical = true;
@@ -1731,11 +1751,17 @@ HandoverReport HandoverEngine::recover_interrupted(const HandoverOptions& opts) 
     std::string marker_txt;
     if (nexus::core::platform::read_file(opts.v2_root_dir + "/cutover.marker", 256, marker_txt).ok() &&
         marker_txt == "committed\n") {
+        // "committed\n" is written only after the L3 commit and the fence's removal (execute_cutover), so v2 stays.
+        // The fence is taken as the disk says: one put back by a rollback that could not finish keeps v2 fenced.
         phase_ = HandoverPhase::V2Committed;
         active_engine_ = ActiveEngine::V2;
         service_owner_ = ServiceOwner::V2;
         cutover_marker_ = CutoverMarker::Committed;
-        v2_fenced_ = false;
+        l3_last_good_ = "v2";
+        l3_probation_ = "none";
+        std::error_code fence_ec;
+        v2_fenced_ = fs::exists(opts.v2_root_dir + "/v2.fenced", fence_ec) || fence_ec;
+        emit("recover_committed");
         rep.status = Status::Ok();
         rep.phase = phase_;
         rep.active_engine = active_engine_;
@@ -1748,6 +1774,7 @@ HandoverReport HandoverEngine::recover_interrupted(const HandoverOptions& opts) 
     (void)perform_rollback_internal(opts, nullptr, /*from_health_fail=*/true, false, false,
                                     "interrupted cutover recovered on boot",
                                     rep.service_actions, rep.rescue_banner);
+    emit("recover_rollback");
     rep.status = Status::Ok();
     rep.phase = phase_;
     rep.active_engine = active_engine_;

@@ -19,7 +19,13 @@ Step(r) ==
       [] r.op = "abort_pre"           -> AbortPreCutover
       [] r.op = "v1_unbootable"       -> InjectV1Unbootable
       [] r.op = "stage_units"         -> StageServiceUnits
-      [] r.op = "pass_health"         -> ActivateServiceAndCommit
+      [] r.op = "l3_commit"           -> L3Commit
+      [] r.op = "unfence"             -> RemoveFence
+      [] r.op = "fence_remove_failed" -> FenceRemovalFails
+      [] r.op = "pass_health"         -> CommitMarker
+      [] r.op = "marker_write_failed" -> MarkerWriteFails
+      [] r.op = "recover_committed"   -> RecoverCommitted
+      [] r.op = "recover_rollback"    -> RecoverRollback
       [] r.op = "fail_activation"     -> FailActivationAndRollback
       [] r.op = "fail_health"         -> FailHealthGateAndRollback
       [] r.op = "v1_write"            -> V1AcceptLiveWrite

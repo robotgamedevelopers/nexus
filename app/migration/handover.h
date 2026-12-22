@@ -227,7 +227,8 @@ public:
     [[nodiscard]] HandoverReport execute_cutover(const HandoverOptions& opts,
                                                  const HealthProbeFn& health_probe);
 
-    // Recovers a host that crashed mid-cutover (before v2 committed), rolling back cleanly to v1 or L9 Rescue.
+    // Recovers a host that crashed mid-cutover: cutover.marker "committed\n" (written only after the L3 commit and the
+    // fence's removal) keeps v2, with v2.fenced as the disk has it; any other marker rolls back to v1 or L9 Rescue.
     [[nodiscard]] HandoverReport recover_interrupted(const HandoverOptions& opts);
 
     // Explicit manual rollback from v2 probation/cutover back to byte-identical v1.0.38/v1.0.39.
