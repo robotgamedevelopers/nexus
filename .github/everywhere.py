@@ -12,17 +12,33 @@ run again, and it is never read as red and never as passed. The causes:
                                        The fleet's job-completed hook ("Complete runner") is not such a step: it fails
                                        a job the fleet's 2-minute rule stopped, so a cut job whose only red step is
                                        "Complete runner" is timed out (or cancelled), never failed
-  timed out (limit 2m)                 stopped at its timeout-minutes
+  timed out (limit 2m)                 stopped at the 2 minutes: on the fleet's runners its watchdog, counted from
+                                       the end of the job-started hook ("Set up runner"); it kills the running step,
+                                       so that step ends red at the limit and the job fails at "Complete runner": a
+                                       step red at the limit there is the cut, never a failure of the code
+  timed out waiting for a build slot   stopped at the job's own timeout-minutes (JOB_LIMIT_MINUTES on push and pull
+                                       request, LIMIT on a manual dispatch, which the fleet does not time) before it
+                                       had its 2 minutes: the time went to waiting in the job-started hook, for one of
+                                       the machine's build slots (tools/toolkit/assets/fleet/README.md, "Build slots")
   did not run (no runner)              cancelled before any runner took it (a runner lost, or none free); a PUSH_ONLY leg
                                        on push says so with "or superseded by a newer push": its own concurrency group
                                        cancels an older head's leg
   did not run (cancelled before start) a runner took it, but it was cancelled before its first step
   did not run (skipped)                skipped, never started
-  cancelled (after 40s)                stopped short of its limit by something else (a newer push, a person)
+  cancelled (after 40s)                stopped short of its limit by something else (a newer push, a person); after
+                                       a wait in the job-started hook, "cancelled (after 90s, 60s of it waiting for a
+                                       build slot)"
   did not finish (in_progress)         the run moved on before it ended
   missing                              a needed job that shows no result at all
 The title marker, stable and machine-readable (a merge tool refuses a check whose name has " (not verified: "):
   app-ui-kit-everywhere (not verified: 1 timed out at 2m, 2 did not run)
+  core-everywhere (not verified: 1 timed out waiting for a build slot)
+Where the 2 minutes are counted: a per-commit job's timeout-minutes is JOB_LIMIT_MINUTES (6) on push and pull request,
+GitHub's count from the job's start, so that a job that waits for a build slot in the fleet's job-started hook is not
+cut while it waits; the 2 minutes of work are the fleet's watchdog's, counted from the end of that hook. On a manual
+dispatch the fleet sets no limit, so timeout-minutes stays LIMIT there. A leg whose record shows no job-started hook is
+judged by its time from the job's start, as before. everywhere_test.py checks that every workflow that runs this
+verdict says so in each job's timeout-minutes.
 A leg the workflow names in OPTIONAL does not decide the verdict, red or not verified: it is listed as optional with its
 result and named in a warning. To excuse a leg, name its needed job's id in OPTIONAL too: a needed job that did not
 pass is shown only by a required leg, never by an optional one.
@@ -53,7 +69,8 @@ tools read, takes its title from the marker and is red only when the state is re
 
 Usage: everywhere.py NAME LIMIT [NOT_LEGS]
   NAME      the check's name, e.g. app-ui-kit-everywhere; this run's jobs whose names start with it are not legs
-  LIMIT     the legs' timeout-minutes, e.g. 2m, to tell a timeout from another cancel
+  LIMIT     the 2 minutes a leg has, e.g. 2m (the fleet's, from the end of its job-started hook; on a manual dispatch
+            the job's own timeout-minutes), to tell a timeout from another cancel
   NOT_LEGS  a comma-separated list of this run's jobs that are not checks and are left out (ci.yml's roadmap-publish)
 Environment:
   NEEDS     ${{ toJSON(needs) }}: every needed job by id with its result; it decides alone when the API cannot be read
@@ -65,7 +82,8 @@ Environment:
             one, so "core ($*)=core (macos and ios)" names it by what it would have run ("$*" matches only the
             unfilled template, which starts with "${{"; NAME holds no comma)
   DRAFT     ${{ github.event.pull_request.draft }}: "true" on a draft pull request's run; READY_ONLY acts only then
-  GITHUB_EVENT_NAME  the run's event (set by Actions): PUSH_ONLY and READY_ONLY act only on pull_request
+  GITHUB_EVENT_NAME  the run's event (set by Actions): PUSH_ONLY and READY_ONLY act only on pull_request; on
+            workflow_dispatch the legs' own limit is LIMIT and the fleet's watchdog is off
   GITHUB_TOKEN (actions: read), GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_API_URL: the run's jobs,
             for each leg's name and cause
   GITHUB_OUTPUT, GITHUB_STEP_SUMMARY: where the outputs and the per-leg table go
@@ -95,8 +113,24 @@ SUPERSEDED = "superseded by a newer push to v2 (or no runner); re-run only the n
 # The step the fleet's job-completed hook shows as (tools/toolkit/assets/fleet/README.md, "CI rules"): it fails a job
 # its 2-minute watchdog stopped, after the job's own steps. Its red is the fleet's limit, never a verdict on the code.
 FLEET_HOOK_STEP = "Complete runner"
-# The marker's groups, in the order the marker names them.
-GROUPS = ("timed out", "did not run", "cancelled", "did not finish", "missing")
+# The step the fleet's job-started hook shows as. It takes one of the machine's build slots, waiting for one if all are
+# held, and then arms the 2-minute watchdog: the 2 minutes count from the end of this step.
+FLEET_START_STEP = "Set up runner"
+# Every per-commit job's timeout-minutes on push and pull request, GitHub's own limit, counted from the job's start: the
+# fleet's 2 minutes plus up to about 3 minutes 45 seconds in the job-started hook (the longest build-slot wait seen was
+# 167 s, ci macos on mini-m5, job 157425671479, 2026-12-22) and the job's own set-up and post steps. The 2 minutes are
+# the watchdog's. Each workflow says `timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}`;
+# everywhere_test.py holds them to this number.
+JOB_LIMIT_MINUTES = 6
+# The events the fleet's watchdog times (tools/toolkit/assets/fleet/README.md, "CI rules"); a manual dispatch has no
+# fleet limit, so its legs keep LIMIT as their own timeout-minutes.
+UNTIMED_BY_FLEET = ("workflow_dispatch",)
+# A timestamp is to the second, and the watchdog acts each second: this much before a limit counts as at it.
+SLACK_S = 5
+# The marker's groups, in the order the marker names them, and the words the marker says for each.
+SLOT = "slot"
+GROUPS = ("timed out", SLOT, "did not run", "cancelled", "did not finish", "missing")
+GROUP_WORDS = {SLOT: "timed out waiting for a build slot"}
 MARKER_PREFIX = "not verified: "
 
 
@@ -118,41 +152,91 @@ def _seconds(start, end):
         return None
 
 
-def red_step(job):
-    """The name of the first step that finished on its own and red before the cancel, or None. The scan stops at the
+def _step(job, name):
+    for step in job.get("steps") or []:
+        if step.get("name") == name:
+            return step
+    return None
+
+
+def fleet_times(job):
+    """(hook start, hook end) of the fleet's job-started hook as ISO strings, or None when the record shows no such
+    step with both times (a runner without the hook, or a planted record)."""
+    step = _step(job, FLEET_START_STEP)
+    if not step or not step.get("started_at") or not step.get("completed_at"):
+        return None
+    return step["started_at"], step["completed_at"]
+
+
+def fleet_cut(job, hook_end, limit_s):
+    """True when the fleet's watchdog stopped the job: its job-completed hook failed it ("Complete runner" red) and the
+    job ran to the 2 minutes counted from the end of the job-started hook."""
+    if hook_end is None:
+        return False
+    completed = _step(job, FLEET_HOOK_STEP)
+    if not completed or completed.get("conclusion") != "failure":
+        return False
+    ran = _seconds(hook_end, job.get("completed_at"))
+    return ran is not None and ran >= limit_s - SLACK_S
+
+
+def red_step(job, hook_end=None, limit_s=None):
+    """The name of the first step that finished on its own and red before the cut, or None. The scan stops at the
     first cancelled step: that is where the cancel (the limit, a newer push, a person) reached the job, and every step
     after it ran in a job already being stopped. Its post steps die with it (the fleet's watchdog kills the job's
     processes, so "Post Run actions/checkout" fails: ci linux, job 157453827781; app-drivers on captain, jobs
     157449812124 and 157443830318), and the fleet's job-completed hook (FLEET_HOOK_STEP) fails a stopped job: neither
-    is a verdict on the code. A step red before any cancelled step is: its red stands."""
+    is a verdict on the code. A step red before any cancelled step is: its red stands.
+    With hook_end (the end of the job-started hook, where the fleet's 2 minutes start) and limit_s: when the fleet's
+    watchdog stopped the job, the step it killed ends red, not cancelled (cache-warm android on hetzner-1-2, job
+    157566947503: "Configure and build" red, exit code 137, 120 s after the hook ended). The scan also stops at a red
+    step that ended at that limit when the job-completed hook failed the job: that red is the cut. A step red before
+    the limit is still red."""
+    cut = hook_end is not None and limit_s is not None and fleet_cut(job, hook_end, limit_s)
     for step in job.get("steps") or []:
         conclusion = step.get("conclusion")
         if conclusion == "cancelled":
             return None
         if conclusion == "failure" and step.get("name") != FLEET_HOOK_STEP:
+            if cut:
+                ran = _seconds(hook_end, step.get("completed_at"))
+                if ran is not None and ran >= limit_s - SLACK_S:
+                    return None
             return step.get("name") or f"step {step.get('number', '?')}"
     return None
 
 
-def classify_leg(job, limit, limit_s):
-    """A job from the API as (label, kind, group)."""
+def _minutes(seconds):
+    return f"{seconds // 60}m" if seconds % 60 == 0 else f"{seconds}s"
+
+
+def classify_leg(job, limit, limit_s, event=None):
+    """A job from the API as (label, kind, group). A job whose record shows the fleet's job-started hook is timed in
+    two parts: the fleet's 2 minutes from the end of that hook, and the job's own timeout-minutes from its start
+    (JOB_LIMIT_MINUTES, or LIMIT on a manual dispatch)."""
     status, conclusion = job.get("status"), job.get("conclusion")
     if status != "completed" or not conclusion:
         return f"did not finish ({status or 'unknown'})", UNVERIFIED, "did not finish"
     if conclusion == "success":
         return PASSED, PASSED, None
+    hook = fleet_times(job)
+    fleet_timed = hook is not None and event not in UNTIMED_BY_FLEET
+    hook_end = hook[1] if fleet_timed else None
+    job_limit_s = JOB_LIMIT_MINUTES * 60 if fleet_timed else limit_s
+    took = _seconds(job.get("started_at"), job.get("completed_at"))
     if conclusion == "failure":
+        step = red_step(job, hook_end, limit_s)
+        if step is None and fleet_cut(job, hook_end, limit_s):  # the watchdog's kill, at the 2 minutes
+            return f"timed out (limit {limit})", UNVERIFIED, "timed out"
         return "failed", RED, None
     if conclusion in ("cancelled", "timed_out"):
-        step = red_step(job)
+        step = red_step(job, hook_end, limit_s)
         if step is not None:  # a step finished red, then the job was stopped: red, never "timed out"
-            took = _seconds(job.get("started_at"), job.get("completed_at"))
-            at_limit = conclusion == "timed_out" or (took is not None and took >= limit_s - 5)
+            at_limit = conclusion == "timed_out" or (took is not None and took >= job_limit_s - SLACK_S) or (
+                hook_end is not None and (_seconds(hook_end, job.get("completed_at")) or 0) >= limit_s - SLACK_S)
             then = "then timed out" if conclusion == "timed_out" else ("then cancelled at the limit" if at_limit
                                                                        else "then cancelled")
             return f'failed (step "{step}"; {then})', RED, None
-    if conclusion == "timed_out":
-        return f"timed out (limit {limit})", UNVERIFIED, "timed out"
     if conclusion == "skipped":
         return "did not run (skipped)", UNVERIFIED, "did not run"
     if conclusion == "cancelled":
@@ -160,12 +244,25 @@ def classify_leg(job, limit, limit_s):
             return "did not run (no runner)", UNVERIFIED, "did not run"
         if not job.get("steps"):
             return "did not run (cancelled before start)", UNVERIFIED, "did not run"
-        took = _seconds(job.get("started_at"), job.get("completed_at"))
-        if took is not None and took >= limit_s - 5:
+    if conclusion not in ("cancelled", "timed_out"):
+        # neutral, action_required, stale, startup_failure: it did not finish a check of the code
+        return f"did not finish ({conclusion})", UNVERIFIED, "did not finish"
+    if hook is None:  # no job-started hook in the record: timed from the job's start alone
+        if conclusion == "timed_out" or (took is not None and took >= limit_s - SLACK_S):
             return f"timed out (limit {limit})", UNVERIFIED, "timed out"
         return (f"cancelled (after {int(took)}s)" if took is not None else "cancelled"), UNVERIFIED, "cancelled"
-    # neutral, action_required, stale, startup_failure: it did not finish a check of the code
-    return f"did not finish ({conclusion})", UNVERIFIED, "did not finish"
+    # The job-started hook ran: the 2 minutes count from its end, the job's own limit from the job's start.
+    waited = int(_seconds(hook[0], hook[1]) or 0)
+    worked = _seconds(hook[1], job.get("completed_at"))
+    if worked is not None and worked >= limit_s - SLACK_S:
+        return f"timed out (limit {limit})", UNVERIFIED, "timed out"
+    if conclusion == "timed_out" or (took is not None and took >= job_limit_s - SLACK_S):
+        return (f"timed out waiting for a build slot ({waited}s in the job-started hook; job limit "
+                f"{_minutes(job_limit_s)})"), UNVERIFIED, SLOT
+    if took is None:
+        return "cancelled", UNVERIFIED, "cancelled"
+    wait = f", {waited}s of it waiting for a build slot" if waited >= SLACK_S else ""
+    return f"cancelled (after {int(took)}s{wait})", UNVERIFIED, "cancelled"
 
 
 def classify_need(result):
@@ -212,7 +309,7 @@ class Verdict:
         counts = {g: sum(1 for r in self.unverified if r["group"] == g) for g in GROUPS}
         for g in GROUPS:
             if counts[g]:
-                parts.append(f"{counts[g]} {g}" + (f" at {self.limit}" if g == "timed out" else ""))
+                parts.append(f"{counts[g]} {GROUP_WORDS.get(g, g)}" + (f" at {self.limit}" if g == "timed out" else ""))
         if not self.unverified and self.nothing_passed:
             parts.append(NOTHING_PASSED)
         return MARKER_PREFIX + ", ".join(parts) if parts else ""
@@ -364,7 +461,7 @@ def judge(own, limit, needs, legs, optional, push_only_patterns=(), event=None, 
             row(nid, classify_need((need or {}).get("result")), is_optional(nid, optional))
     else:
         for job in legs:
-            row(job["name"], classify_leg(job, limit, limit_s), is_optional(job["name"], optional))
+            row(job["name"], classify_leg(job, limit, limit_s, event), is_optional(job["name"], optional))
         # A needed job that did not pass must show as a leg that did not pass; a leg the list missed is named by its
         # job id, so it still counts.
         # A needed job whose result is not verified (cancelled, skipped) is already shown by a leg that did not pass,

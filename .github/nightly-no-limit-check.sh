@@ -13,8 +13,11 @@
 #     0 (the per-test caps of the per-pull-request unit and functional tests stay in their definitions; a nightly test
 #     has none; .github/test-timeouts-selftest.sh plants both configures);
 #   - a job that calls a workflow (`uses: ./.github/workflows/X.yml`) passes `prime: true`, and in X every
-#     `timeout-minutes` is exactly `${{ inputs.prime && 7200 || 2 }}`: 7200 for the nightly's call, and the 2 minutes
-#     of a pull request's call (ci.yml, prime false) untouched; and every `cmake -S .` configure in X passes
+#     `timeout-minutes` is exactly `${{ inputs.prime && 7200 || github.event_name == 'workflow_dispatch' && 2 || 6 }}`:
+#     7200 for the nightly's call, and a per-commit job's own limit otherwise (6 on push and pull request, the fleet's
+#     2 minutes counted from the end of its job-started hook plus a wait for a build slot there; 2 on a manual
+#     dispatch, which the fleet does not time; .github/everywhere.py, JOB_LIMIT_MINUTES); and every `cmake -S .`
+#     configure in X passes
 #     "-DNEXUS_TLC_UNCAPPED=$UNCAPPED" with UNCAPPED: ${{ inputs.prime && 'ON' || 'OFF' }}.
 # Nothing here reads or changes a per-pull-request workflow's own limits.
 #
@@ -93,8 +96,8 @@ check() {
     called="$root/.github/workflows/$name"
     if [ ! -f "$called" ]; then echo "::error file=.github/workflows/nightly.yml::calls ./.github/workflows/$name, which does not exist"; rc=1; continue; fi
     while IFS=: read -r line text; do
-      if ! printf '%s' "$text" | grep -qE '^[[:space:]]*timeout-minutes:[[:space:]]*\$\{\{ inputs\.prime && 7200 \|\| 2 \}\}[[:space:]]*$'; then
-        echo "::error file=.github/workflows/$name,line=$line::$text: a job the nightly calls has timeout-minutes \${{ inputs.prime && 7200 || 2 }}: 7200 when the nightly primes, the 2 minutes of a pull request's call otherwise"
+      if ! printf '%s' "$text" | grep -qE '^[[:space:]]*timeout-minutes:[[:space:]]*\$\{\{ inputs\.prime && 7200 \|\| github\.event_name == .workflow_dispatch. && 2 \|\| 6 \}\}[[:space:]]*$'; then
+        echo "::error file=.github/workflows/$name,line=$line::$text: a job the nightly calls has timeout-minutes \${{ inputs.prime && 7200 || github.event_name == 'workflow_dispatch' && 2 || 6 }}: 7200 when the nightly primes, a per-commit job's own limit otherwise"
         rc=1
       fi
     done < <(grep -n 'timeout-minutes:' "$called")
@@ -144,7 +147,7 @@ ctest-timeout|a ctest timeout
 configure-capped|lacks -DNEXUS_TLC_UNCAPPED=ON
 action-capped|without `tlc-uncapped: "ON"`
 called-no-prime|without `prime: true`
-called-short|inputs.prime && 7200 || 2
+called-short|inputs.prime && 7200 || github.event_name
 called-capped|a configure here lacks
 cmake-keeps-timeouts|does not include(cmake/no_test_timeouts.cmake)
 CASES

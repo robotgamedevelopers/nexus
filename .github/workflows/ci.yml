@@ -18,7 +18,10 @@
 # The Tailscale shim is built and its unit tests run separately on macOS and Linux (.github/workflows/tailscale.yml);
 # its functional tests and Windows run in the nightly.
 #
-# Each per-commit job finishes in 2 minutes: timeout-minutes says so here. Longer work belongs in the nightly.
+# Each per-commit job finishes in 2 minutes. Longer work belongs in the nightly. The fleet's runners enforce the 2 minutes,
+# counted from the end of their job-started hook, which may first wait for one of the machine's build slots; so each
+# job's own timeout-minutes, which GitHub counts from the job's start, is 6 on push and pull request (the 2 minutes,
+# plus that wait: .github/everywhere.py, JOB_LIMIT_MINUTES) and 2 on a manual dispatch, which the fleet does not time.
 #
 # Warnings are errors: CMakeLists.txt sets the flags, so these jobs use the plain build commands.
 #
@@ -98,7 +101,7 @@ jobs:
   # No workflow here names a GitHub-hosted runner (ubuntu-*, macos-*, windows-*), the nightly's included.
   runners:
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -166,7 +169,7 @@ jobs:
     # as before. ci-everywhere lists it, skipped on a draft, as not run on a draft (READY_ONLY).
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -202,7 +205,7 @@ jobs:
     # as before. ci-everywhere lists it, skipped on a draft, as not run on a draft (READY_ONLY).
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -249,7 +252,7 @@ jobs:
   # and cancelled at 2 minutes on a vision runner at load 45, still in drivers/rpc after 61 s (policy took 29 s there).
   server-policy:
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -296,7 +299,7 @@ jobs:
   # (on the PATH or in ~/sdk/bin).
   server-policy-rpc:
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -336,7 +339,7 @@ jobs:
     # as before. ci-everywhere lists it, skipped on a draft, as not run on a draft (READY_ONLY).
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: [self-hosted, nexus-pr, macOS, ARM64]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -365,7 +368,7 @@ jobs:
   # Go and the tools the tests start (sops, age-keygen, git, bubblewrap) come from the runner's machine.
   go-functional:
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -401,7 +404,7 @@ jobs:
     # as before. ci-everywhere lists it, skipped on a draft, as not run on a draft (READY_ONLY).
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: [self-hosted, nexus-pr, macOS, ARM64]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -422,7 +425,7 @@ jobs:
   # subscription and never runs here.
   claude-driver:
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -476,7 +479,7 @@ jobs:
   # refused. Node, Go and Python from the runner's machine, as claude-driver and server-policy take them.
   tool-schemas:
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -507,7 +510,7 @@ jobs:
   # Built in the runner's own build directory, then tested there.
   linux:
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     env:
       CC: clang
       CXX: clang++
@@ -622,7 +625,7 @@ jobs:
   # linux job builds and runs everything else on Linux; tests/tiers.txt holds what runs here and what in the nightly.
   linux-window:
     runs-on: [self-hosted, Linux, X64, nexus-build]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     env:
       CC: clang
       CXX: clang++
@@ -687,7 +690,7 @@ jobs:
   # alone (tier_pr_build_window_program, cmake/tiers.cmake).
   linux-window-program:
     runs-on: [self-hosted, Linux, X64, nexus-build]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     env:
       CC: clang
       CXX: clang++
@@ -753,7 +756,7 @@ jobs:
   # after fleet-build installs the toolchain again: cache-warm's slots need not reach every machine.
   android:
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -801,7 +804,7 @@ jobs:
   # (.github/roadmap-page-empty.sh) and publishes the tables from each push to main (roadmap-publish, below).
   roadmap:
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -849,7 +852,7 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: roadmap
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     permissions:
       contents: write
     steps:
@@ -881,7 +884,7 @@ jobs:
   # copies, is red here. First a copy with one byte changed, which the check must refuse.
   fleet-pin:
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -917,7 +920,7 @@ jobs:
 
   schema-generated:
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -988,7 +991,7 @@ jobs:
             schema-generated, tailscale]
     if: ${{ !cancelled() }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     permissions:
       actions: read
       contents: read
@@ -1024,7 +1027,7 @@ jobs:
     needs: [ci-everywhere-legs]
     if: ${{ !cancelled() }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     permissions: {}
     steps:
       - name: The verdict

@@ -79,7 +79,7 @@ jobs:
   dispatch:
     if: github.event_name != 'workflow_dispatch'
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     permissions:
       actions: write
       statuses: write

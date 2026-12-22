@@ -69,7 +69,7 @@ jobs:
     # that runner alone, whatever its pull-request labels, with no time limit (7200 minutes, the most a self-hosted job
     # may have); on every other event the labels and the 2 minutes are as they were.
     runs-on: [self-hosted, "${{ inputs.prime && inputs.runner || 'nexus-pr' }}", "${{ inputs.prime && inputs.runner || 'nexus-pr-large' }}", Linux, X64]
-    timeout-minutes: ${{ inputs.prime && 7200 || 2 }}
+    timeout-minutes: ${{ inputs.prime && 7200 || github.event_name == 'workflow_dispatch' && 2 || 6 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -147,7 +147,7 @@ jobs:
     # reads "not verified: draft", never passed.
     if: ${{ !inputs.prime && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -202,7 +202,7 @@ jobs:
     # large ones: it builds app_engine_grant_walk alone and runs in about 30 s.
     if: ${{ !inputs.prime }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -277,7 +277,7 @@ jobs:
     name: v2-unified (async-jobs models)
     if: ${{ !inputs.prime }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -366,7 +366,7 @@ jobs:
     needs: [linux, macos, engine-grant-models, async-jobs-models]
     if: ${{ !cancelled() && !inputs.prime }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     permissions:
       actions: read
       contents: read
@@ -401,7 +401,7 @@ jobs:
     needs: [v2-unified-everywhere-legs]
     if: ${{ !cancelled() && !inputs.prime }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     permissions: {}
     steps:
       - name: The verdict

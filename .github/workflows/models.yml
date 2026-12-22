@@ -42,7 +42,7 @@ jobs:
   # asked for by name; a name the table lacks fails here.
   shards:
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: ${{ inputs.prime && 7200 || 2 }}
+    timeout-minutes: ${{ inputs.prime && 7200 || github.event_name == 'workflow_dispatch' && 2 || 6 }}
     outputs:
       matrix: ${{ steps.table.outputs.matrix }}
     steps:
@@ -68,7 +68,7 @@ jobs:
   # supervisor-rest alone on PR #350's first run, past its 2 minutes.
   build:
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: ${{ inputs.prime && 7200 || 2 }}
+    timeout-minutes: ${{ inputs.prime && 7200 || github.event_name == 'workflow_dispatch' && 2 || 6 }}
     env:
       CC: clang
       CXX: clang++
@@ -114,7 +114,7 @@ jobs:
   model:
     needs: [shards, build]
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: ${{ inputs.prime && 7200 || 2 }}
+    timeout-minutes: ${{ inputs.prime && 7200 || github.event_name == 'workflow_dispatch' && 2 || 6 }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.shards.outputs.matrix) }}
