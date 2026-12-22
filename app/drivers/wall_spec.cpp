@@ -1434,6 +1434,26 @@ Status wrap_with_wall(Harness harness, const WallOptions& wall, const std::vecto
     return Status::ok();
 }
 
+std::vector<std::string> claude_turn_flags(ClaudePermissionGuard guard) {
+    std::vector<std::string> flags = {"--include-partial-messages", "--setting-sources=", "--permission-prompts=none"};
+    switch (guard) {
+        case ClaudePermissionGuard::none:
+            flags.push_back("--permission-mode=dontAsk");
+            break;
+        case ClaudePermissionGuard::admin_seat:
+        case ClaudePermissionGuard::engine_wall:
+            flags.push_back("--permission-mode=bypassPermissions");
+            flags.push_back("--allow-dangerously-skip-permissions");
+            break;
+    }
+    return flags;
+}
+
+bool wraps_command(const std::vector<std::string>& bare, const std::vector<std::string>& wrapped) {
+    if (bare.empty() || wrapped.size() <= bare.size() || wrapped.front() == bare.front()) return false;
+    return std::equal(bare.begin() + 1, bare.end(), wrapped.end() - static_cast<std::ptrdiff_t>(bare.size() - 1));
+}
+
 Status build_launch_spec(const HarnessLaunchOptions& opts, HarnessLaunchSpec& out) {
     if (opts.binary.empty()) return Status::refused("driver binary path is required");
     out = HarnessLaunchSpec{};
@@ -1463,6 +1483,11 @@ Status build_launch_spec(const HarnessLaunchOptions& opts, HarnessLaunchSpec& ou
             if (!opts.login) {
                 out.env["CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS"] =
                     std::to_string(clamp_max_subagents(opts.max_subagents));
+                // Prompts are off only behind the wall: see claude_turn_flags (wall_spec.h) for what that rests on.
+                const auto turn = claude_turn_flags(opts.wall.admin        ? ClaudePermissionGuard::admin_seat
+                                                    : opts.walled_by_engine ? ClaudePermissionGuard::engine_wall
+                                                                            : ClaudePermissionGuard::none);
+                inner.insert(inner.end(), turn.begin(), turn.end());
             }
             return wrap_with_wall(opts.harness, opts.wall, inner, out.argv);
         }

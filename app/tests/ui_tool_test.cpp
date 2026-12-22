@@ -7,6 +7,7 @@
 #include "app/broker/mcp_server.h"
 #include "app/broker/ui_tool.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <fstream>
 #include <sstream>
@@ -236,7 +237,9 @@ void test_missing_lock_decision_refuses_changes() {
     ThemeStarUiLayer layer(
         {"studio", "test"},
         [](const std::string& fn, const std::string&, std::string& result, std::string&) {
-            result = fn == "check_locked" ? "{}" : R"({"ok":true,"theme":{}})";
+            if (fn == "check_locked") result = "{}";
+            else if (fn == "window_applies") result = R"({"applies":true})";
+            else result = R"({"ok":true,"theme":{}})";
             return true;
         },
         [](std::string&, bool& le, std::string&, bool& he, std::string&) {
@@ -337,33 +340,167 @@ void test_theme_star_is_the_validator() {
     CHECK(err);
     CHECK(has(t, "keeps the last good settings: overlay_hotkey is locked: the hotkey is Command-backtick (AGENTS.md, \"Launch and the overlay\"). Only the "
                  "owner changes a locked rule."));
-    t = text_of(call_tool(srv, emma(), 81, R"({"action":"set","key":"ui_keys","value":"{}","who":"Glenn"})"), err);
-    CHECK(err && has(t, "ui_keys holds ui_keys.dismiss, which is locked"));
+    t = text_of(call_tool(srv, emma(), 81, R"({"action":"set","key":"ui_flags","value":"{}","who":"Glenn"})"), err);
+    CHECK(err && has(t, "ui_flags holds ui_flags.overlay_accessory, which is locked"));
     t = text_of(call_tool(srv, emma(), 181, R"({"action":"set","key":"dashboards","value":"[]","who":"Glenn"})"), err);
     CHECK(err && has(t, "dashboards is locked: dashboard scripts and styles belong to the trusted client profile "
                         "(docs/ui-configuration.md)"));
     t = text_of(call_tool(srv, emma(), 182, R"({"action":"unset","key":"ui_keys.rescue","who":"Glenn"})"), err);
     CHECK(err && has(t, "ui_keys.rescue is locked: rescue chord cannot be rebound"));
-    // V2 reports the actual theme.star roots. A legacy v1-only key cannot become writable by accident.
-    static const std::string v2Roots =
-        "client_lock, dashboards, hide_mode_keys, hold_on_enter, lock_idle_minutes, model_effort_keys, "
-        "overlay_hotkey, overlay_opacity, reorder_tabs, rescue_chord, tab_groups, tab_labels, tab_reorder, "
-        "tab_style, theme_mode, transcript_style, ui_colors, ui_flags, ui_fonts, ui_keys, ui_palette, "
-        "ui_scroll, ui_style, window_keys";
+    // The 63 names, written out. Dropping one from theme.star and from theme_star_settable_roots() still fails here.
+    static const char* const kAcceptedRoots[] = {
+        "account_auto_label",
+        "account_menu",
+        "account_picker_keys",
+        "account_picker_shortcuts",
+        "account_shortcuts",
+        "account_switch_keys",
+        "centered_account_menu",
+        "clear_draft_keys",
+        "client_lock",
+        "clock",
+        "close_session",
+        "command_help",
+        "copy_message_keys",
+        "dashboards",
+        "find_bar_keys",
+        "find_keys",
+        "help",
+        "hide_mode_keys",
+        "hide_when_apps_open",
+        "hold_on_enter",
+        "limit_choice_keys",
+        "lock_idle_minutes",
+        "message_card",
+        "modals",
+        "model_effort_keys",
+        "notification_quiet_ais",
+        "output_selection_keys",
+        "overlay_hotkey",
+        "overlay_opacity",
+        "phone",
+        "prompt_commands",
+        "prompt_selection_shortcuts",
+        "prompt_style",
+        "quote_style",
+        "reload_dashboard_keys",
+        "reorder_tabs",
+        "repeating_keys",
+        "rescue_chord",
+        "session_menu_passes",
+        "show_tabs",
+        "sign_in_on_select",
+        "sounds",
+        "tab_groups",
+        "tab_labels",
+        "tab_navigation",
+        "tab_navigation_wrap",
+        "tab_reorder",
+        "tab_style",
+        "tab_types",
+        "terminal_undo_close_kept",
+        "terminal_undo_close_seconds",
+        "theme_mode",
+        "transcript_scroll_keys",
+        "transcript_style",
+        "ui_colors",
+        "ui_flags",
+        "ui_fonts",
+        "ui_keys",
+        "ui_palette",
+        "ui_scroll",
+        "ui_style",
+        "ui_text",
+        "window_keys",
+    };
+    std::vector<std::string> pinned;
+    for (const char* name : kAcceptedRoots) pinned.emplace_back(name);
+    std::vector<std::string> roots = theme_star_settable_roots();
+    std::sort(roots.begin(), roots.end());
+    CHECK(pinned.size() == 63 && roots == pinned);
+    std::string v2Roots;
+    for (const std::string& r : pinned) v2Roots += (v2Roots.empty() ? "" : ", ") + r;
     const std::string refusal = "nexus_ui refused on studio; the window keeps the last good settings: ";
     const std::string unknown = " is not a setting of the window. The window's settings are: " + v2Roots;
     t = text_of(call_tool(srv, emma(), 82, R"({"action":"set","key":"take_queue.join","value":"1","who":"Glenn"})"), err);
     CHECK(err && t == refusal + "\"take_queue\"" + unknown);
     t = text_of(call_tool(srv, emma(), 184, R"({"action":"show","key":"take_queue"})"), err);
     CHECK(err && t == refusal + "\"take_queue\"" + unknown);
-    t = text_of(call_tool(srv, emma(), 185, R"({"action":"set","key":"sounds","value":"{}","who":"Glenn"})"), err);
-    CHECK(err && t == refusal + "\"sounds\"" + unknown);
+    t = text_of(call_tool(srv, emma(), 185, R"({"action":"set","key":"process_wall","value":"{}","who":"Glenn"})"), err);
+    CHECK(err && t == refusal + "\"process_wall\"" + unknown);
     int show_id = 186;
     for (const std::string key : {"transcript_style.scanner_motion", "ui_colors.no_such_ink"}) {
         t = text_of(call_tool(srv, emma(), show_id++, R"({"action":"show","key":")" + key + R"("})"), err);
         CHECK(!err && t == pre + R"({"ok":true,"show":{"key":")" + key +
             R"json(","locked":null,"note":"not in the config: the window's rules (scripts/views/theme.star) give its default"}})json");
     }
+
+    // A migrated key shows its shipped default. Set is refused: the frame does not apply it.
+    t = text_of(call_tool(srv, emma(), 188, R"({"action":"show","key":"sounds.tab"})"), err);
+    CHECK(!err);
+    CHECK(t == pre + R"({"ok":true,"show":{"effective":"select","key":"sounds.tab","locked":null,"shipped":"select"}})");
+    // Every root the frame does not apply. The sentence names that root, so dropping one from theme.star fails here.
+    static const char* const kUnappliedRoots[] = {
+        "account_auto_label",
+        "account_menu",
+        "account_picker_keys",
+        "account_picker_shortcuts",
+        "account_shortcuts",
+        "account_switch_keys",
+        "centered_account_menu",
+        "clear_draft_keys",
+        "clock",
+        "close_session",
+        "command_help",
+        "copy_message_keys",
+        "find_bar_keys",
+        "find_keys",
+        "help",
+        "hide_when_apps_open",
+        "limit_choice_keys",
+        "message_card",
+        "modals",
+        "notification_quiet_ais",
+        "output_selection_keys",
+        "phone",
+        "prompt_commands",
+        "prompt_selection_shortcuts",
+        "prompt_style",
+        "quote_style",
+        "reload_dashboard_keys",
+        "repeating_keys",
+        "session_menu_passes",
+        "show_tabs",
+        "sign_in_on_select",
+        "sounds",
+        "tab_navigation",
+        "tab_navigation_wrap",
+        "tab_types",
+        "terminal_undo_close_kept",
+        "terminal_undo_close_seconds",
+        "transcript_scroll_keys",
+        "ui_fonts",
+        "ui_keys",
+        "ui_text",
+    };
+    CHECK(sizeof kUnappliedRoots / sizeof kUnappliedRoots[0] == 41);
+    int unapplied_id = 1000;
+    for (const char* root : kUnappliedRoots) {
+        const std::string args = std::string("{\"action\":\"set\",\"key\":\"") + root +
+                                 "\",\"value\":\"0\",\"who\":\"Glenn\"}";
+        t = text_of(call_tool(srv, emma(), unapplied_id++, args), err);
+        if (std::string(root) == "ui_keys") {
+            // The root holds a locked field, so the permanent refusal wins.
+            CHECK(err && t == refusal +
+                              "ui_keys holds ui_keys.dismiss, which is locked: Escape backs out one context and "
+                              "hides the overlay (AGENTS.md, \"Launch and the overlay\"). Set ui_keys's other fields "
+                              "one at a time, as ui_keys.<field>.");
+        } else {
+            CHECK(err && t == refusal + "v2's window does not apply " + root + " yet.");
+        }
+    }
+    CHECK(mem.saves == 0 && !mem.layer_exists);
+
     // The validator's refusal, v1's words around it.
     t = text_of(call_tool(srv, emma(), 83, R"({"action":"set","key":"overlay_opacity","value":"1.5","who":"Glenn"})"),
                 err);
@@ -455,6 +592,46 @@ void test_theme_star_is_the_validator() {
     t = text_of(call_tool(srv, emma(), 99, R"({"action":"show","key":"ui_colors.background"})"), err);
     CHECK(!err && t == pre + R"({"ok":true,"show":{"effective":"#000000","key":"ui_colors.background",)"
                              R"("locked":null,"shipped":"#0c0f13"}})");
+
+    // A write to one key keeps settings the person already had (the half of row 4.16 this test can prove).
+    mem.layer = "{\n  \"settings\": {\n    \"sounds\": {\n      \"tab\": \"ding\"\n    },\n    \"ui_colors\": {\n      \"clock_ink\": \"#ffffff\"\n    }\n  },\n  \"version\": 1\n}\n";
+    mem.layer_exists = true;
+    mem.history.clear();
+    mem.history_exists = false;
+    t = text_of(call_tool(srv, emma(), 320, R"({"action":"set","key":"overlay_opacity","value":"0.8","who":"Glenn"})"), err);
+    CHECK(!err && has(t, "overlay_opacity: the shipped default -> 0.8."));
+    CHECK(mem.layer == "{\n  \"settings\": {\n    \"overlay_opacity\": 0.8,\n    \"sounds\": {\n      \"tab\": \"ding\"\n    },\n    \"ui_colors\": {\n      \"clock_ink\": \"#ffffff\"\n    }\n  },\n  \"version\": 1\n}\n");
+    t = text_of(call_tool(srv, emma(), 321, R"({"action":"show","key":"sounds.tab"})"), err);
+    CHECK(!err && has(t, R"("key":"sounds.tab")") && has(t, R"("yours":"ding")") && has(t, R"("effective":"ding")"));
+    t = text_of(call_tool(srv, emma(), 322, R"({"action":"show","key":"ui_colors.clock_ink"})"), err);
+    CHECK(!err && has(t, R"("key":"ui_colors.clock_ink")") && has(t, R"("yours":"#ffffff")"));
+
+    // Unset and undo of a v1-only key still change the stored layer.
+    mem.layer = "{\n  \"settings\": {\n    \"sounds\": {\n      \"tab\": \"ding\"\n    }\n  },\n  \"version\": 1\n}\n";
+    mem.layer_exists = true;
+    mem.history.clear();
+    mem.history_exists = false;
+    t = text_of(call_tool(srv, emma(), 311, R"({"action":"unset","key":"sounds.tab","who":"Glenn"})"), err);
+    CHECK(!err && has(t, R"(sounds.tab: \"ding\" -> the shipped default.)"));
+    CHECK(mem.layer == "{\n  \"settings\": {},\n  \"version\": 1\n}\n");
+
+    mem.layer = "{\n  \"settings\": {\n    \"sounds\": {\n      \"tab\": \"ding\"\n    }\n  },\n  \"version\": 1\n}\n";
+    mem.layer_exists = true;
+    mem.history = "{\"after\":\"ding\",\"ai\":\"emma\",\"key\":\"sounds.tab\",\"n\":0,"
+                  "\"time\":\"2026-12-15T09:30:00Z\",\"verb\":\"set\",\"who\":\"Glenn\"}\n";
+    mem.history_exists = true;
+    t = text_of(call_tool(srv, emma(), 312, R"({"action":"undo","who":"Glenn"})"), err);
+    CHECK(!err && has(t, "Undid change 0: sounds.tab is the shipped default again."));
+    CHECK(mem.layer == "{\n  \"settings\": {},\n  \"version\": 1\n}\n");
+    CHECK(has(mem.history, "\"verb\":\"undo\"") && has(mem.history, "\"key\":\"sounds.tab\""));
+    // Undo on a root the frame does not apply restores the earlier value.
+    mem.layer = "{\n  \"settings\": {\n    \"sounds\": {\n      \"tab\": \"ding\"\n    }\n  },\n  \"version\": 1\n}\n";
+    mem.layer_exists = true;
+    mem.history = "{\"after\":\"ding\",\"ai\":\"emma\",\"before\":\"beep\",\"key\":\"sounds.tab\",\"n\":0,\"time\":\"2026-12-15T09:30:00Z\",\"verb\":\"set\",\"who\":\"Glenn\"}\n";
+    mem.history_exists = true;
+    t = text_of(call_tool(srv, emma(), 313, "{\"action\":\"undo\",\"who\":\"Glenn\"}"), err);
+    CHECK(!err && has(t, R"(Undid change 0: sounds.tab is \"beep\" again.)"));
+    CHECK(mem.layer == "{\n  \"settings\": {\n    \"sounds\": {\n      \"tab\": \"beep\"\n    }\n  },\n  \"version\": 1\n}\n");
 }
 
 void test_large_history_is_returned_without_saving() {

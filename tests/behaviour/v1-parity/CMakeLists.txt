@@ -141,17 +141,14 @@ endif()
 
 # Each v2-parity job builds only the executables its own tests run.
 # v1_parity_gate_tests is the gate. v1_parity_inverse_tests is the marked suites.
-# v1_parity_tests is both, for a local build of the whole set. v1_parity_ui_test stays
-# out: it links starlark, and its test is v1-parity-not-run.
+# v1_parity_tests is both, for a local build of the whole set. v1_parity_ui is a gate
+# test, so v1_parity_gate_tests builds v1_parity_ui_test.
 # CTest writes CTestTestfile.cmake after configure, and a test's COMMAND cannot be
 # read back, so this uses the labels and the executables of each directory. A
 # directory with both a gate test and a marked test builds its executables for both.
 # cairn runs nexus_broker_host, which is not defined here, so the inverse job builds it.
 
 function(nexus_v1_parity_add_exe bucket name)
-    if(name STREQUAL "v1_parity_ui_test")
-        return()
-    endif()
     if(NOT TARGET "${name}")
         return()
     endif()

@@ -61,14 +61,15 @@ runs:
         fi
         if [ "$RUNNER_OS" = macOS ]; then
           caches="$HOME/Library/Caches/nexus-ci"
-          cores=$(sysctl -n hw.ncpu)
         else
           caches="$HOME/.cache/nexus-ci"
-          cores=$(nproc)
         fi
+        # nexus's share of the machine (.github/job-cores.sh: NEXUS_JOB_CORES from the runner's environment, capped at
+        # the core count; unset, every core, as on amd and hetzner).
+        cores=$(sh .github/job-cores.sh nexus)
+        tests=$(sh .github/job-cores.sh nexus-tests)
         # The nightly's tests on a Mac share it with per-pull-request jobs that have 2 minutes (mini-m5, 2026-12-03: ctest -j 18
-        # of TLC javas took its load to 367): a third of the cores there. Every other job keeps all of them.
-        tests=$cores
+        # of TLC javas took its load to 367): a third of the cores there.
         if [ "$RUNNER_OS" = macOS ] && [ "$GITHUB_WORKFLOW" = nightly ]; then tests=$(( (cores + 2) / 3 )); fi
         root="$RUNNER_WORKSPACE/v1-build"
         build="$root/$NAME"
@@ -153,4 +154,4 @@ runs:
         } >> "$GITHUB_ENV"
         # No du of the build directory here: on a runner's 7.5 GB directory it took 3.6 to 5 s of every job
         # (2026-12-04).
-        echo "$(hostname -s) ($RUNNER_NAME): $cores cores; build directory $build"
+        echo "$(hostname -s) ($RUNNER_NAME): $cores compile jobs, $tests test jobs; build directory $build"

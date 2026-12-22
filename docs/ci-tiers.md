@@ -102,6 +102,15 @@ The macOS leg cannot run them all in its 2 minutes: on #2166's run it finished 8
 
 To see that your test ran: in a v2-unified leg's log, the build step lists every registered test as `unified-test	pr	<name>	<labels>` (`nightly` in place of `pr` for the nightly's), and ctest's line `Test #N: <name> .....   Passed` is the proof it ran.
 
+## Each job's share of a machine
+
+A runner shares its machine with the other runners there, of nexus and of other repositories. The registry gives every repository's jobs on a machine a share, `NOVA_JOB_CORES` (2 on amd, hetzner, hulk and intel; 4 on vision and captain), and `.github/job-cores.sh` with no argument reads it (ci.yml's claude-driver, tailscale.yml, models.yml and the nightly). A v2 leg cannot build in its 2 minutes on 2 cores, so the v2 jobs' build environment (`.github/v2-build-env.sh`, the `fleet-build` and `hosted-caches` actions) reads nexus's own share instead, `NEXUS_JOB_CORES`, through `job-cores.sh nexus` (compile jobs: `JOBS`, `CARGO_BUILD_JOBS`) and `job-cores.sh nexus-tests` (`TEST_JOBS`):
+
+- **Unset, empty or not a positive integer:** the core count, for both, as before. That is the case on amd and hetzner today, so nothing changes there.
+- **Set (vision: 8 of 64 threads, for its eight runners):** that many compile jobs, and four times that many test jobs, each capped at the core count.
+
+Tests get four times the share because they are light and many wait on I/O and timers. Measured on vision on 2026-12-22, with v2-unified's 345 tests warm and ctest's cost data present: -j8 took 116 s, -j16 65-67 s, -j32 39 s and -j64 32 s, against about 30 s for the longest test (`app_wall_dst`) alone. At -j32 the machine's load rose by about 6. Every job's log says which share it used (`NEXUS_JOB_CORES on <host> is 8: nexus's nexus uses 8 (of 64 cores)`). The registry sets `NEXUS_JOB_CORES` in the machine's `runner_env`, and the github-runners play writes it into each runner's unit.
+
 ## Tool schemas
 
 A harness that refuses one tool schema refuses the AI's whole toolbox, and the AI cannot run at all: on 2026-12-01
