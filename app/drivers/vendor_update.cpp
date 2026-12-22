@@ -169,7 +169,9 @@ Note Note::sub(const std::string& prefix) const {
     return n;
 }
 
-bool Updater::named() const { return std::find(install.begin(), install.end(), "{version}") != install.end(); }
+bool Updater::named() const {
+    return places || std::find(install.begin(), install.end(), "{version}") != install.end();
+}
 
 const std::vector<Updater>& updaters() {
     // v1.0.80's table (src/server/harness_update.cpp updaters(), docs/harness-updates.md "How each harness updates"),
@@ -292,9 +294,11 @@ const Book* Engine::book(const std::string& harness) const {
     return it == books_.end() ? nullptr : &it->second;
 }
 
-Note Engine::use(const std::string& harness, const std::string& program, bool linked) {
+Note Engine::use(const std::string& harness, const std::string& program, bool linked, bool own) {
     Book& b = books_[harness];
     b.linked = linked;
+    b.own = own;
+    if (own) b.foreign.clear();   // nexus's own copy: nexus updates it
     if (b.interrupted) {
         // Read back in the middle of a step: only the program it was on goes back, and only to its own copy.
         const bool other = !b.program.empty() && b.program != program;
@@ -315,11 +319,13 @@ Note Engine::use(const std::string& harness, const std::string& program, bool li
     return {};
 }
 
-void Engine::begin_step(const std::string& harness, const std::string& kept_unit, const std::string& kept_program) {
+void Engine::begin_step(const std::string& harness, const std::string& kept_unit, const std::string& kept_program,
+                        const std::string& kept_was) {
     Book* b = book(harness);
     if (b == nullptr || b->phase != Phase::Updating || b->interrupted) return;
     b->kept_unit = kept_unit;
     b->kept_program = kept_program;
+    b->kept_was = kept_was;
 }
 
 bool Engine::installable(const Book& b, const Updater& u, const std::string& v) const {
@@ -356,8 +362,9 @@ std::optional<Step> Engine::next(const std::string& harness, std::uint64_t now, 
     }
     if (b->phase == Phase::Waiting) {
         // NeverCut: no running turn's file changes. One updated beside its old version, through the link its updater
-        // switches, may begin while turns run; a program that is its own file waits (v1's besideInstall).
-        if (!quiet && !(u->beside && b->linked)) return std::nullopt;
+        // switches, may begin while turns run; a program that is its own file waits; nexus's own copy, which its fetch
+        // places in a new file before the program's name is switched to it, never waits (v1's besideInstall).
+        if (!quiet && !(b->own || (u->beside && b->linked))) return std::nullopt;
         b->phase = Phase::Updating;
         b->from = b->installed;
         return Step{StepKind::Update, b->target};
@@ -441,6 +448,7 @@ Note Engine::updated(const std::string& harness, std::uint64_t now, const Result
     b->from.clear();
     b->kept_unit.clear();
     b->kept_program.clear();
+    b->kept_was.clear();
     Note line;
     const std::map<std::string, std::string> fromTo = {{"from", r.from}, {"to", r.to}};
     switch (r.end) {
@@ -512,6 +520,7 @@ std::string Engine::text() const {
         if (!b.foreign.empty()) out += "foreign " + one_line(b.foreign) + "\n";
         if (!b.kept_unit.empty()) out += "kept-unit " + one_line(b.kept_unit) + "\n";
         if (!b.kept_program.empty()) out += "kept-program " + one_line(b.kept_program) + "\n";
+        if (!b.kept_was.empty()) out += "kept-was " + one_line(b.kept_was) + "\n";
         if (b.outcome != Outcome::None) out += "outcome " + std::string(outcome_name(b.outcome)) + "\n";
         if (!b.check_note.empty()) out += "check-note " + note_text(b.check_note) + "\n";
         if (!b.update_note.empty()) out += "update-note " + note_text(b.update_note) + "\n";
@@ -558,6 +567,7 @@ bool Engine::read(const std::string& text, Note* why) {
         else if (key == "foreign" && version) b->foreign = value;
         else if (key == "kept-unit" && clean_path(value)) b->kept_unit = value;
         else if (key == "kept-program" && clean_path(value)) b->kept_program = value;
+        else if (key == "kept-was" && clean_path(value)) b->kept_was = value;
         else if (key == "updated" && read_ms(value, &ms)) b->updated_at = ms;
         else if (key == "outcome") {
             for (Outcome o : {Outcome::Applied, Outcome::Back, Outcome::Failed, Outcome::Same}) {
@@ -700,7 +710,14 @@ Result update(const Updater& u, const std::string& program, const std::string& t
         return r;
     }
     const std::vector<Link> chain = ports.chain(program);
-    if (!u.installed_by.empty() &&
+    if (u.places && !chain.empty() && resolved(chain.back()) != ports.real(program)) {
+        // nexus's own fetch switches the link that names the program's file (or makes the program one): a chain that
+        // ends elsewhere (a directory's link) is not one it placed.
+        r.end = Result::End::Failed;
+        r.why = note("places-not-file", {{"program", program}});
+        return r;
+    }
+    if (!u.places && !u.installed_by.empty() &&
         std::none_of(chain.begin(), chain.end(), [&](const Link& l) {
             return l.path.find(u.installed_by) != std::string::npos ||
                    resolved(l).find(u.installed_by) != std::string::npos;
@@ -741,8 +758,43 @@ Result update(const Updater& u, const std::string& program, const std::string& t
         r.why = note("no-keep", {{"version", r.from}, {"detail", detail}});
         return r;
     }
-    const std::vector<std::string> argv = filled(u.install, program, target);
-    const Run installed = ports.run(argv, kInstallSeconds);
+    std::vector<std::string> argv;
+    Run installed;
+    if (u.places) {
+        // nexus's own fetch: the version placed in a file of its own beside the one before, then the program's last
+        // link switched to it in one rename (a program that was a file becomes a link; that file is kept above, and a
+        // turn running it keeps it). Nothing switched, nothing changed: the copy kept is let go.
+        std::string placed;
+        Note fetch_why;
+        if (!ports.fetch) {
+            r.end = Result::End::Failed;
+            r.why = note("no-fetch", {{"harness", u.harness}});
+            ports.prune(keep_dir, r.from);
+            return r;
+        }
+        if (!ports.fetch(u.harness, target, &placed, &fetch_why)) {
+            r.end = Result::End::Failed;
+            r.why = note("fetch-failed", {{"harness", u.harness}, {"version", target}}).with_why(fetch_why);
+            ports.prune(keep_dir, r.from);
+            return r;
+        }
+        if (!clean_path(placed)) {
+            r.end = Result::End::Failed;
+            r.why = note("fetch-placed-nothing", {{"harness", u.harness}});
+            ports.prune(keep_dir, r.from);
+            return r;
+        }
+        std::string switch_detail;
+        if (!ports.relink(chain.empty() ? program : chain.back().path, placed, &switch_detail)) {
+            r.end = Result::End::Failed;
+            r.why = note("switch-failed", {{"placed", placed}, {"detail", switch_detail}});
+            ports.prune(keep_dir, r.from);
+            return r;
+        }
+    } else {
+        argv = filled(u.install, program, target);
+        installed = ports.run(argv, kInstallSeconds);
+    }
     const std::string after = installed_version(program, ports, &why);
     if (after.empty() || after == r.from) {
         r.end = ok(installed) ? Result::End::Nothing : Result::End::Failed;
@@ -751,7 +803,8 @@ Result update(const Updater& u, const std::string& program, const std::string& t
             // The program does not answer: whatever the updater left, the version before goes back (AlwaysAVersion).
             r.to = std::string(kNoVersion);
             r.end = Result::End::RolledBack;
-            r.why = note("no-answer-after", {{"command", argv.front()}, {"program", program}}).with_why(why);
+            r.why = u.places ? note("no-answer-after-fetch", {{"program", program}}).with_why(why)
+                             : note("no-answer-after", {{"command", argv.front()}, {"program", program}}).with_why(why);
         } else {
             ports.prune(keep_dir, r.from);
             return r;
@@ -804,6 +857,7 @@ Kept kept_paths(const std::string& program, const std::string& from, const std::
     const std::string unit = kept_unit(program, chain);
     const std::string real = ports.real(program);
     k.unit = keep_dir + "/" + from + "/" + base_name(unit);
+    k.was = unit;
     if (real == unit) k.program = k.unit;
     else if (!real.empty() && starts_with(real, unit + "/")) k.program = k.unit + real.substr(unit.size());
     else k = Kept{};   // the program is not inside what would be kept: nothing to pin to
@@ -821,7 +875,7 @@ std::string pin_for(const Book& b, const std::string& keep_dir, Ports& ports) {
 }
 
 Result recover(const std::string& program, const std::string& from, const std::string& kept_unit_path,
-               const std::string& keep_dir, Ports& ports) {
+               const std::string& keep_dir, Ports& ports, const std::string& kept_was) {
     Result r;
     r.from = from;
     Note why;
@@ -856,10 +910,24 @@ Result recover(const std::string& program, const std::string& from, const std::s
     const std::vector<Link> chain = ports.chain(program);
     std::string detail;
     bool back = false;
-    if (chain.empty()) {
+    if (chain.empty() || kept_was == program) {
+        // The program was its own file (a placing update made it a link): the copy goes back over it.
         back = ports.restore(kept, program, &detail);
     } else {
-        const std::string unit = dir_name(resolved(chain.back())) + "/" + base_name(kept);
+        // Where the copy came from, as the book names it (bound to the machine: beside, or in a directory beside, what
+        // the last link names now, with the kept copy's name); else beside what the last link names now.
+        const std::string tried = resolved(chain.back());
+        const bool near = clean_path(kept_was) && base_name(kept_was) == base_name(kept) &&
+                          (dir_name(kept_was) == dir_name(tried) ||
+                           dir_name(dir_name(kept_was)) == dir_name(dir_name(tried)));
+        const std::string unit = near ? kept_was : dir_name(tried) + "/" + base_name(kept);
+        if (unit == tried) {
+            // The version tried bears the copy's name in the same place: putting the copy there would write over the
+            // file the program (and any turn on it) runs. Never: said loudly.
+            r.back_failed = true;
+            r.back_why = note("back-onto-tried", {{"version", from}, {"path", unit}});
+            return r;
+        }
         back = (ports.exists(unit) || ports.restore(kept, unit, &detail)) &&
                ports.relink(chain.back().path, unit, &detail);
     }
@@ -868,6 +936,20 @@ Result recover(const std::string& program, const std::string& from, const std::s
         r.back_why = detail.empty() ? note("back-not", {{"version", from}}) : note("detail", {{"text", detail}});
     }
     return r;
+}
+
+std::string harness_binaries(const std::string& server_dir) { return server_dir + "/harness-binaries"; }
+
+Updater own_copy(const Updater& u, const std::string& real, const std::string& server_dir) {
+    const std::string binaries = harness_binaries(server_dir);
+    if (u.harness != "codex" || !clean_path(server_dir) || !clean_path(real) || !starts_with(real, binaries + "/"))
+        return u;
+    Updater own = u;
+    own.install.clear();          // no program runs: nexus's own fetch (Ports::fetch) installs
+    own.places = true;
+    own.beside = true;
+    own.installed_by.clear();     // nexus placed it: no other install method is looked for
+    return own;
 }
 
 } // namespace nexus::app::drivers::vendor_update

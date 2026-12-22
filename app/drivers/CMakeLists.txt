@@ -68,6 +68,10 @@ add_library(nexus_app_drivers_base STATIC
     vendor_update_service.cpp
     vendor_update_posix.h
     vendor_update_posix.cpp
+    vendor_fetch.h
+    vendor_fetch.cpp
+    inflate.h
+    inflate.cpp
     claude_renewal.h
     claude_renewal.cpp
     grok_batch.h

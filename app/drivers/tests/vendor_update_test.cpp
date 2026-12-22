@@ -6,7 +6,7 @@
 // run. No real time (the clock is an argument), no processes, no files, no sockets, no network.
 //
 //   app_drivers_vendor_update_test           runs every group
-//   app_drivers_vendor_update_test <group>   runs one: versions engine cycle steps text
+//   app_drivers_vendor_update_test <group>   runs one: versions engine cycle steps text places
 
 #include "vendor_update.h"
 
@@ -100,6 +100,11 @@ struct Machine {
     bool canaryFails = false;
     bool keepFails = false;
     bool relinkFails = false;
+    // nexus's own fetch (Ports::fetch): each version it can place, and where; what it was asked.
+    std::map<std::string, std::string> fetchable;
+    std::string newest;                         // the version a fetch with none places
+    Note fetchWhy;                              // non-empty: the fetch fails with it
+    std::vector<std::string> fetched;           // "<harness> <version>" each call
     int installs = 0, checks = 0, canaries = 0;
     std::vector<std::string> installArgs;
     std::function<void(Machine&, const std::vector<std::string>&)> updater;
@@ -159,7 +164,24 @@ struct Machine {
                 *detail = "read-only";
                 return false;
             }
+            files.erase(link);   // a program that was a file becomes a link
             links[link] = target;
+            return true;
+        };
+        p.fetch = [this](const std::string& harness, const std::string& version, std::string* placed, Note* why) {
+            fetched.push_back(harness + " " + version);
+            if (!fetchWhy.empty()) {
+                *why = fetchWhy;
+                return false;
+            }
+            const std::string v = version.empty() ? newest : version;
+            const auto at = fetchable.find(v);
+            if (at == fetchable.end()) {
+                *why = Note{"fetch-no-release", {{"where", v}}};
+                return false;
+            }
+            files[at->second] = v;
+            *placed = at->second;
             return true;
         };
         p.keep = [this](const std::string& what, const std::string& dir, const std::string& name, std::string* k,
@@ -179,6 +201,7 @@ struct Machine {
                 *detail = "no kept copy";
                 return false;
             }
+            links.erase(at);   // renamed over `at`: a link there is gone
             for (const std::string& rel : inside) files[at + rel] = kept[k + rel];   // copied: the kept copy stays
             return true;
         };
@@ -943,11 +966,262 @@ void testText() {
     CHECK(back.book("grok") != nullptr);   // a refused read leaves the book as it was
 }
 
+// ---- nexus's own copy (Updater::places, own_copy) -----------------------------------------------------------------
+
+const std::string kServer = "/srv/nexus";
+const std::string kOwn = "/srv/nexus/harness-binaries";
+std::string ownFile(const std::string& v) { return kOwn + "/codex-" + v + "-linux-x86_64/codex"; }
+
+// A Codex nexus placed: the program links to its own file (`linked`), or is that file itself; 0.154.0 can be fetched.
+Machine ownMachine(bool linked, const std::string& program) {
+    Machine m;
+    if (linked) {
+        m.links[program] = ownFile("0.153.4");
+        m.files[ownFile("0.153.4")] = "0.153.4";
+    } else {
+        m.files[program] = "0.153.4";
+    }
+    m.fetchable["0.154.0"] = ownFile("0.154.0");
+    m.newest = "0.154.0";
+    return m;
+}
+
+void readyUnless(Ports& p, Machine& m, const std::string& program, const std::string& broken) {
+    p.canary = [&m, program, broken](const std::string&, std::vector<Ready>* ais, Note*) {
+        const bool ok = m.version(program) != broken;
+        *ais = {Ready{"ai1", ok, ok ? "" : "it does not start"}};
+        return true;
+    };
+}
+
+void testPlaces() {
+    const Updater codex = *Engine().updater("codex");
+    // own_copy: only a Codex whose real file is under <server>/harness-binaries/ is nexus's own.
+    {
+        const Updater own = own_copy(codex, ownFile("0.153.4"), kServer);
+        CHECK(own.places && own.beside && own.install.empty() && own.installed_by.empty());
+        CHECK(own.automatic() && own.named() && own.can_check() && own.check == codex.check);
+        CHECK(harness_binaries(kServer) == kOwn);
+        for (const std::string& real : {std::string("/srv/nexus/harness-binaries-old/codex"),
+                                        std::string("/srv/nexus/other/codex"), std::string("/srv/nexus/harness-binaries"),
+                                        std::string("/srv/nexus/harness-binaries/../codex"),
+                                        std::string("/home/.codex/packages/standalone/releases/0.153.4-x/bin/codex"),
+                                        std::string("")}) {
+            const Updater same = own_copy(codex, real, kServer);
+            CHECK(!same.places && same.install == codex.install && same.installed_by == codex.installed_by);
+        }
+        CHECK(!own_copy(codex, ownFile("0.153.4"), "srv/nexus").places);           // the server directory is absolute
+        CHECK(!own_copy(codex, ownFile("0.153.4"), "").places);
+        const Updater grok = *Engine().updater("grok");
+        CHECK(!own_copy(grok, kOwn + "/grok-1.0.92-linux-x86_64/grok", kServer).places);   // Codex only
+        CHECK(!Engine().updater("codex")->places);                                     // the table's never places
+    }
+    // The program links to the file nexus placed: the version fetched is placed beside it and the link switched; no
+    // program runs but `--version`; the copy kept is let go once it is kept.
+    {
+        const std::string program = "/home/bin/codex";
+        Machine m = ownMachine(true, program);
+        Ports p = m.ports();
+        readyUnless(p, m, program, "");
+        const Updater own = own_copy(codex, ownFile("0.153.4"), kServer);
+        const Result r = update(own, program, "0.154.0", "/keep", {}, p);
+        CHECK(r.end == Result::End::Kept && r.from == "0.153.4" && r.to == "0.154.0" && !r.back_failed);
+        CHECK(m.links[program] == ownFile("0.154.0") && m.version(program) == "0.154.0");
+        CHECK(m.files[ownFile("0.153.4")] == "0.153.4");              // the version before is not touched
+        CHECK(m.installs == 0 && m.fetched == std::vector<std::string>{"codex 0.154.0"});
+        CHECK(m.kept.count("/keep/0.153.4/codex") == 1);              // kept until the next step prunes it
+        // A placing update with no version named fetches the newest.
+        Machine n = ownMachine(true, program);
+        Ports q = n.ports();
+        readyUnless(q, n, program, "");
+        CHECK(update(own, program, "", "/keep", {}, q).end == Result::End::Kept && n.fetched == std::vector<std::string>{"codex "});
+    }
+    // The program is the file nexus placed itself (no link): it is made a link to the version fetched; a version that
+    // stops an AI goes back: the copy kept is put back over the program, a file again.
+    {
+        const std::string program = ownFile("0.153.4");
+        Machine m = ownMachine(false, program);
+        Ports p = m.ports();
+        readyUnless(p, m, program, "");
+        const Updater own = own_copy(codex, program, kServer);
+        const Result r = update(own, program, "0.154.0", "/keep", {}, p);
+        CHECK(r.end == Result::End::Kept && m.links[program] == ownFile("0.154.0") && m.version(program) == "0.154.0");
+        Machine b = ownMachine(false, program);
+        Ports q = b.ports();
+        readyUnless(q, b, program, "0.154.0");
+        const Result back = update(own, program, "0.154.0", "/keep", {}, q);
+        CHECK(back.end == Result::End::RolledBack && !back.back_failed && back.to == "0.154.0");
+        CHECK(back.why.kind == "not-ready-after" && b.links.count(program) == 0 && b.version(program) == "0.153.4");
+        // The book refuses the version: never fetched again.
+        Engine e;
+        begin(e, "codex", program, "0.153.4");
+        e.next("codex", 0, Policy{}, true);
+        e.checked("codex", 0, answer("0.153.4", "0.154.0"));
+        e.next("codex", 0, Policy{}, true);
+        CHECK(e.updated("codex", 1, back).kind == "refused" && e.book("codex")->refused.count("0.154.0") == 1);
+    }
+    // A linked own copy that stops an AI: the link goes back to the file before (never rewritten).
+    {
+        const std::string program = "/home/bin/codex";
+        Machine m = ownMachine(true, program);
+        Ports p = m.ports();
+        readyUnless(p, m, program, "0.154.0");
+        const Result r = update(own_copy(codex, ownFile("0.153.4"), kServer), program, "0.154.0", "/keep", {}, p);
+        CHECK(r.end == Result::End::RolledBack && !r.back_failed && m.links[program] == ownFile("0.153.4"));
+        CHECK(m.version(program) == "0.153.4" && m.files[ownFile("0.154.0")] == "0.154.0");
+    }
+    // A fetched file that answers no version: back to the version before, said as the fetch's.
+    {
+        const std::string program = "/home/bin/codex";
+        Machine m = ownMachine(true, program);
+        m.fetchable["0.154.0"] = kOwn + "/codex-0.154.0-linux-x86_64/broken";
+        Ports p = m.ports();
+        readyUnless(p, m, program, "");
+        p.fetch = [&m](const std::string&, const std::string&, std::string* placed, Note*) {
+            *placed = kOwn + "/codex-0.154.0-linux-x86_64/codex";   // placed nothing there: the program answers nothing
+            (void)m;
+            return true;
+        };
+        const Result r = update(own_copy(codex, ownFile("0.153.4"), kServer), program, "0.154.0", "/keep", {}, p);
+        CHECK(r.end == Result::End::RolledBack && r.to == "(no version)" && r.why.kind == "no-answer-after-fetch");
+        CHECK(!r.back_failed && m.version(program) == "0.153.4");
+    }
+    // Refusals: each leaves the program as it was, nothing switched.
+    {
+        const std::string program = "/home/bin/codex";
+        const Updater own = own_copy(codex, ownFile("0.153.4"), kServer);
+        // The fetch fails (a refusal of vendor_fetch.h): Failed with its reason inside.
+        Machine m = ownMachine(true, program);
+        m.fetchWhy = Note{"fetch-digest", {{"url", "https://x"}, {"got", "ab"}, {"expected", "cd"}}};
+        Ports p = m.ports();
+        readyUnless(p, m, program, "");
+        Result r = update(own, program, "0.154.0", "/keep", {}, p);
+        CHECK(r.end == Result::End::Failed && r.why.kind == "fetch-failed" && r.why.get("version") == "0.154.0");
+        CHECK(r.why.sub("why").kind == "fetch-digest" && m.links[program] == ownFile("0.153.4"));
+        // No fetch port: nothing installed.
+        Machine n = ownMachine(true, program);
+        Ports q = n.ports();
+        readyUnless(q, n, program, "");
+        q.fetch = nullptr;
+        r = update(own, program, "0.154.0", "/keep", {}, q);
+        CHECK(r.end == Result::End::Failed && r.why.kind == "no-fetch" && n.version(program) == "0.153.4");
+        // The switch fails.
+        Machine s = ownMachine(true, program);
+        s.relinkFails = true;
+        Ports t = s.ports();
+        readyUnless(t, s, program, "");
+        r = update(own, program, "0.154.0", "/keep", {}, t);
+        CHECK(r.end == Result::End::Failed && r.why.kind == "switch-failed" && r.why.get("detail") == "read-only");
+        CHECK(r.why.get("placed") == ownFile("0.154.0") && s.version(program) == "0.153.4");
+        // The fetch names no absolute file.
+        Machine u = ownMachine(true, program);
+        Ports v = u.ports();
+        readyUnless(v, u, program, "");
+        v.fetch = [](const std::string&, const std::string&, std::string* placed, Note*) {
+            *placed = "codex";
+            return true;
+        };
+        r = update(own, program, "0.154.0", "/keep", {}, v);
+        CHECK(r.end == Result::End::Failed && r.why.kind == "fetch-placed-nothing" && u.version(program) == "0.153.4");
+        // A chain whose last link names a directory (Codex's standalone shape) is not one nexus placed.
+        Machine w;
+        w.links[program] = "/srv/nexus/harness-binaries/current/bin/codex";
+        w.links["/srv/nexus/harness-binaries/current"] = "/srv/nexus/harness-binaries/r1";
+        w.files["/srv/nexus/harness-binaries/r1/bin/codex"] = "0.153.4";
+        Ports x = w.ports();
+        readyUnless(x, w, program, "");
+        r = update(own, program, "0.154.0", "/keep", {}, x);
+        CHECK(r.end == Result::End::Failed && r.why.kind == "places-not-file" && w.fetched.empty() && w.kept.empty());
+    }
+    // After a stop past the switch: the version before goes back to its own file, which the book names (kept_was);
+    // every own copy is named `codex`, so without it the copy would go over the version tried: never, said loudly.
+    {
+        const std::string program = "/home/bin/codex";
+        Machine m = ownMachine(true, program);
+        Ports p = m.ports();
+        const Kept k = kept_paths(program, "0.153.4", "/keep", p);
+        CHECK(k.unit == "/keep/0.153.4/codex" && k.program == k.unit && k.was == ownFile("0.153.4"));
+        std::string kept, detail;
+        CHECK(p.keep(k.was, "/keep/0.153.4", "codex", &kept, &detail) && kept == k.unit);
+        m.files[ownFile("0.154.0")] = "0.154.0";
+        m.links[program] = ownFile("0.154.0");
+        Machine again = m;
+        Ports q = again.ports();
+        const Result lost = recover(program, "0.153.4", k.unit, "/keep", q);
+        CHECK(lost.back_failed && lost.back_why.kind == "back-onto-tried" && lost.back_why.get("path") == ownFile("0.154.0"));
+        CHECK(again.files[ownFile("0.154.0")] == "0.154.0" && again.version(program) == "0.154.0");
+        const Result back = recover(program, "0.153.4", k.unit, "/keep", p, k.was);
+        CHECK(back.end == Result::End::RolledBack && !back.back_failed && m.links[program] == ownFile("0.153.4"));
+        // The original file gone as well: the copy is put back there first.
+        Machine gone = again;
+        gone.files.erase(ownFile("0.153.4"));
+        Ports g = gone.ports();
+        const Result put = recover(program, "0.153.4", k.unit, "/keep", g, k.was);
+        CHECK(!put.back_failed && gone.files[ownFile("0.153.4")] == "0.153.4" && gone.version(program) == "0.153.4");
+        // A book's kept_was that is not beside what the program names now is not taken (the file is not trusted).
+        Machine far = again;
+        Ports f = far.ports();
+        const Result hostile = recover(program, "0.153.4", k.unit, "/keep", f, "/etc/codex");
+        CHECK(hostile.back_failed && far.files.count("/etc/codex") == 0);
+        // The program was the placed file itself: the copy goes back over it (a link now), a file again.
+        const std::string self = ownFile("0.153.4");
+        Machine own = ownMachine(false, self);
+        Ports o = own.ports();
+        const Kept ks = kept_paths(self, "0.153.4", "/keep", o);
+        CHECK(ks.was == self && o.keep(ks.was, "/keep/0.153.4", "codex", &kept, &detail));
+        own.files.erase(self);
+        own.files[ownFile("0.154.0")] = "0.154.0";
+        own.links[self] = ownFile("0.154.0");
+        const Result selfBack = recover(self, "0.153.4", ks.unit, "/keep", o, ks.was);
+        CHECK(!selfBack.back_failed && own.links.count(self) == 0 && own.version(self) == "0.153.4");
+    }
+    // The book: nexus's own copy begins while turns run, link or not (v1's besideInstall: places alone suffices); the
+    // same program under the table's updater waits for a quiet moment. Its `foreign` mark is lifted.
+    {
+        Policy daily;
+        for (const bool own : {false, true}) {
+            Engine e;
+            begin(e, "codex", ownFile("0.153.4"), "0.153.4");
+            e.book("codex")->foreign = "0.153.4";
+            e.use("codex", ownFile("0.153.4"), false, own);
+            CHECK(e.book("codex")->foreign.empty() == own);
+            if (!own) {
+                CHECK(e.next("codex", 0, daily, false) && e.book("codex")->phase == Phase::Idle);   // a look, foreign
+                continue;
+            }
+            const auto c = e.next("codex", 0, daily, false);
+            CHECK(c && c->kind == StepKind::Check);
+            e.checked("codex", 0, answer("0.153.4", "0.154.0"));
+            const auto s = e.next("codex", 0, daily, false);   // turns running
+            CHECK(s && s->kind == StepKind::Update && s->target == "0.154.0");
+        }
+        Engine e;
+        begin(e, "codex", ownFile("0.153.4"), "0.153.4");
+        e.next("codex", 0, daily, true);
+        e.checked("codex", 0, answer("0.153.4", "0.154.0"));
+        CHECK(!e.next("codex", 0, daily, false));                  // not own, not linked: waits
+        CHECK(e.next("codex", 0, daily, true));                    // a quiet moment
+        // The copy's origin is kept across a stop, and read back.
+        e.begin_step("codex", "/keep/0.153.4/codex", "/keep/0.153.4/codex", ownFile("0.153.4"));
+        Engine back;
+        Note why;
+        CHECK(back.read(e.text(), &why) && back.book("codex")->kept_was == ownFile("0.153.4"));
+        CHECK(back.book("codex")->interrupted);
+        back.next("codex", 1, daily, true);
+        back.updated("codex", 2, Result{Result::End::Nothing, "0.153.4", "", {}, false, {}});
+        CHECK(back.book("codex")->kept_was.empty());
+        Engine hostile;
+        CHECK(hostile.read("nexus-harness-updates 1\nharness codex\nprogram /h/codex\nkept-was ../etc\nend\n", &why));
+        CHECK(hostile.book("codex")->kept_was.empty());
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     const std::map<std::string, void (*)()> groups = {
         {"versions", testVersions}, {"engine", testEngine}, {"steps", testSteps}, {"text", testText},
+        {"places", testPlaces},
     };
     if (argc > 1) {
         const auto g = groups.find(argv[1]);
