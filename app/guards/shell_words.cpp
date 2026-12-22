@@ -52,6 +52,9 @@ std::vector<SimpleCommand> simple_commands(std::string_view line) {
     // Open parentheses of an arithmetic expansion or command, $(( )) or (( )), whose << is a shift, not a
     // here-document (0 outside one).
     size_t arith_parens = 0;
+    // A comment runs to the end of its line. Its words are still read as commands (an interactive zsh, `zsh -i -c`,
+    // starts with comments off, and a backquote may close past a #), but a << in it starts no here-document.
+    bool in_comment = false;
     auto flush = [&]() {
         if (in_word) words.push_back(word);
         word.clear();
@@ -64,6 +67,7 @@ std::vector<SimpleCommand> simple_commands(std::string_view line) {
     };
     for (size_t i = 0; i < line.size(); ++i) {
         const char c = line[i];
+        if (c == '\n') in_comment = false;
         if (c == '\n' && heredoc.has_value()) {
             end();
             const size_t past = heredoc_close(line, i, *heredoc);
@@ -90,14 +94,14 @@ std::vector<SimpleCommand> simple_commands(std::string_view line) {
             in_word = true;
             i = stop;
         } else if (c == '#' && !in_word) {
-            // A comment, to the end of its line: nothing in it runs, a << in it included (v1 read it as words).
-            const size_t nl = line.find('\n', i);
-            i = (nl == std::string_view::npos ? line.size() : nl) - 1;
+            in_comment = true;
+            word += c;
+            in_word = true;
         } else if (c == '<' && i + 2 < line.size() && line[i + 1] == '<' && line[i + 2] == '<') {
             // A here-string, <<<: its word is the text, and no here-document starts (v1 read <<x out of <<<x).
             flush();
             i += 2;
-        } else if (c == '<' && i + 1 < line.size() && line[i + 1] == '<' && arith_parens == 0) {
+        } else if (c == '<' && i + 1 < line.size() && line[i + 1] == '<' && arith_parens == 0 && !in_comment) {
             flush();
             size_t len = 0;
             std::string delim;

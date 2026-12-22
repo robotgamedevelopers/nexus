@@ -356,7 +356,11 @@ void test_cold_reader_cases() {
     expect("echo $((1<<X))\nssh root@h\nX", true, "reads_ssh_config");
     expect("((n = 1 << X))\nssh root@h\nX", true, "reads_ssh_config");
     expect("cat <<X\nssh root@h\nX\nls", false, "");  // a real one is still text
-    expect("echo hi # ; ssh root@h", false, "");      // a comment runs nothing
+    // A comment's words are still read: an interactive zsh has comments off, and a backquote may close past a #.
+    expect("echo hi # ; ssh root@h", true, "reads_ssh_config");
+    expect("zsh -f -i -c 'true # ; ssh root@h'", true, "reads_ssh_config");
+    expect("echo `true #`; ssh root@h", true, "reads_ssh_config");
+    CHECK(kill_refusal("true # ; pkill -f nova-bus").has_value());
     expect("echo a#b; ssh root@h", true, "reads_ssh_config");  // # inside a word is no comment
     CHECK(kill_refusal("true # <<X\npkill -f nova-bus\nX").has_value());
     CHECK(kill_refusal("echo $((1<<X))\npkill -f nova-bus\nX").has_value());
