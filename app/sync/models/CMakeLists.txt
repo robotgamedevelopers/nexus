@@ -48,6 +48,9 @@ app_sync_tlc(app_sync_tlc_model_store AppSync AppSyncStore.cfg pass)
 # command is answered with the queues toward the window filling up (two seqs), and both windows
 # (wire 2, and wire 1 with dedup-only transactions in the store) converge.
 app_sync_tlc(app_sync_tlc_live_cmd AppSync AppSyncLiveCmd.cfg pass)
+# Liveness with three seqs and no queue filling, so a command crosses the ack bound and its resend
+# may overtake the next link's hello: the server's own drops are not assumed finite.
+app_sync_tlc(app_sync_tlc_live_cmd3 AppSync AppSyncLiveCmd3.cfg pass)
 app_sync_tlc(app_sync_tlc_live_store AppSync AppSyncLiveStore.cfg pass)
 # The outbox cap alone (bug no-state-gate: sync.state read while its frames wait) keeps it bounded.
 app_sync_tlc(app_sync_tlc_cap_only AppSync AppSyncCapOnly.cfg pass)
@@ -75,6 +78,7 @@ app_sync_tlc(app_sync_tlc_gapped_dedup AppSync witnesses/WAppSyncGappedDedup.cfg
 app_sync_tlc(app_sync_tlc_unbounded_outbox AppSync witnesses/WAppSyncUnboundedOutbox.cfg invariant PROPERTY OutboxBounded)
 app_sync_tlc(app_sync_tlc_unbounded_acks AppSync witnesses/WAppSyncUnboundedAcks.cfg invariant PROPERTY AcksBounded)
 app_sync_tlc(app_sync_tlc_run_when_over AppSync witnesses/WAppSyncRunWhenOver.cfg invariant PROPERTY AcksBounded)
+app_sync_tlc(app_sync_tlc_drop_before_hello AppSync witnesses/WAppSyncDropBeforeHello.cfg liveness PROPERTY CmdsAnswered)
 
 app_sync_tlc(app_sync_cursor_tlc_model AppSyncCursor AppSyncCursor.cfg pass)
 app_sync_tlc(app_sync_cursor_tlc_lazynotes AppSyncCursor witnesses/WAppSyncCursorLazyNotes.cfg invariant PROPERTY WaitingNeverGrey)

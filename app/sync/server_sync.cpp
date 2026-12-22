@@ -768,6 +768,7 @@ bool ServerSync::ack_bound_passed(const ClientSession& client) const {
 }
 
 Status ServerSync::drop_for_unreported_acks_unlocked(const ClientSession& client) {
+    ++unreported_ack_drops_;
     char why[220];
     std::snprintf(why, sizeof why,
                   "sync acks the window has not reported come to %zu bytes, past max_unreported_ack_bytes=%zu",
@@ -779,6 +780,17 @@ std::size_t ServerSync::held_ack_bytes(const std::string& client_id) const {
     std::lock_guard<std::mutex> g(mu_);
     const auto it = clients_.find(client_id);
     return it == clients_.end() ? 0 : unreported_ack_bytes(it->second);
+}
+
+std::size_t ServerSync::held_acks(const std::string& client_id) const {
+    std::lock_guard<std::mutex> g(mu_);
+    const auto it = clients_.find(client_id);
+    return it == clients_.end() ? 0 : it->second.recent_acks.size() + it->second.spillover_acks.size();
+}
+
+std::uint64_t ServerSync::unreported_ack_drops() const {
+    std::lock_guard<std::mutex> g(mu_);
+    return unreported_ack_drops_;
 }
 
 Status ServerSync::drop_link_why_unlocked(const char* cause, const std::string& detail) {
@@ -885,7 +897,8 @@ Status ServerSync::handle_command(store::ByteSpan body, bool* stalled) {
                 res.payload.assign(why.begin(), why.end());
             }
         }
-    } else if (cmd.cmd_seq > client.last_cmd_seq + 1 && !client.hello_seen && client.client_epoch != 0) {
+    } else if ((cmd.cmd_seq > client.last_cmd_seq + 1 || ack_bound_passed(client)) && !client.hello_seen &&
+               client.client_epoch != 0) {
         // The epoch was entered by a command, before its hello (sync.state and sync.cmd are not
         // ordered against each other). The record may lag the window's watermark, so this is not
         // known to be out of order: hold it unanswered and judge it once the hello's watermark is
@@ -893,7 +906,9 @@ Status ServerSync::handle_command(store::ByteSpan body, bool* stalled) {
         // stops reading sync.cmd here, and this command and all behind it wait in the transport
         // until the hello lets them be judged in order. Nothing is dropped or answered early, and
         // the window, whose hello is already on its way, has nothing to resend. (A wire-1 window
-        // has no watermark, so its commands are judged at once, as wire 1 did.)
+        // has no watermark, so its commands are judged at once, as wire 1 did.) A next command that
+        // finds the session past max_unreported_ack_bytes before this link's hello is held the same
+        // way: the hello on its way may lower the count, so it is judged after it.
         const std::size_t sz = body.size();
         const bool room = client.parked.empty() || client.parked_bytes + sz <= opts_.max_parked_bytes_per_client;
         if (!room && stalled != nullptr) {
@@ -907,9 +922,10 @@ Status ServerSync::handle_command(store::ByteSpan body, bool* stalled) {
         res.accepted = false;
         res.code = static_cast<std::uint32_t>(Code::OutOfOrder);
     } else if (ack_bound_passed(client)) {
-        // Already past the bound (the window's watermark has not moved since the last drop): the new
-        // command is not run, so the acks held never grow past one command beyond the bound. The
-        // window resends it on the next link, after a hello whose watermark trims the list.
+        // Already past the bound after this link's hello (the window's watermark has not moved since
+        // the last drop): the new command is not run, so the acks held never grow past one command
+        // beyond the bound. The window resends it on the next link, after a hello whose watermark
+        // trims the list.
         return drop_for_unreported_acks_unlocked(client);
     } else {
         auto append_ack = [&](ClientSession& cs, const CommandResult& r_in) {

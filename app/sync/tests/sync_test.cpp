@@ -1611,16 +1611,33 @@ void test_evicted_command_ack_spillover_and_refusal() {
         CHECK(ran == 8);
         CHECK(srv.links_dropped() == 2);
         CHECK(srv.held_ack_bytes("win-silent") == 8u * 132u);
-        // The window reports at last (watermark 8): the list empties, and seq 9 runs.
-        hello(8);
-        CHECK(srv.tick().is_ok());
-        CHECK(srv.held_ack_bytes("win-silent") == 0u);
+        // On the next link seq 9 overtakes the hello (sync.state and sync.cmd are not ordered): it is
+        // held, not dropped, since the hello on its way may lower the count.
         ch.inject_window_to_server(sync_ns::kChannelCmd, wire2(9));
         CHECK(srv.tick().is_ok());
+        CHECK(srv.held_cmds("win-silent") == 1u);
+        CHECK(ran == 8);
+        CHECK(srv.links_dropped() == 2);
+        // A hello whose watermark has not moved: the held seq 9 is judged after it, and the link drops.
+        hello(0);
+        const auto st3 = srv.tick();
+        CHECK(st3.code == sync_ns::Code::Closed);
+        CHECK(st3.message.find("sync link dropped (unreported-acks)") == 0);
+        CHECK(ran == 8);
+        CHECK(srv.links_dropped() == 3);
+        CHECK(srv.held_cmds("win-silent") == 0u);
+        // Again seq 9 before the hello, and now the window reports (watermark 8): the list empties
+        // and the held seq 9 runs once.
+        ch.inject_window_to_server(sync_ns::kChannelCmd, wire2(9));
+        CHECK(srv.tick().is_ok());
+        CHECK(srv.held_cmds("win-silent") == 1u);
+        hello(8);
+        CHECK(srv.tick().is_ok());
+        CHECK(srv.held_ack_bytes("win-silent") == 132u);  // only seq 9's ack, not yet reported
         const auto a9 = read_ack(ch.window_side());
         CHECK(a9.cmd_seq == 9u && a9.accepted);
         CHECK(ran == 9);
-        CHECK(srv.links_dropped() == 2);
+        CHECK(srv.links_dropped() == 3);
         srv.stop();
         CHECK(store->close().is_ok());
     }

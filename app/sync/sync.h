@@ -283,6 +283,9 @@ public:
     std::size_t held_cmds(const std::string& client_id) const;
     // Bytes of acks kept for this client_id's session that its window has not reported.
     std::size_t held_ack_bytes(const std::string& client_id) const;
+    // The acks themselves (the model's srvLastCmd - drained), and the links dropped at that bound.
+    std::size_t held_acks(const std::string& client_id) const;
+    std::uint64_t unreported_ack_drops() const;
     // Frames the link refused (its queue full) and the server kept to send on a later tick.
     std::uint64_t sends_deferred() const;
     // Bytes waiting in the outbox now; links dropped because it passed max_outbox_bytes.
@@ -381,6 +384,7 @@ private:
     std::uint64_t sends_deferred_ = 0;
     std::size_t outbox_bytes_ = 0;
     std::uint64_t links_dropped_ = 0;
+    std::uint64_t unreported_ack_drops_ = 0;
     std::uint64_t active_conn_id_ = 0;  // unset: inherit a live handover, otherwise default to 1
     std::uint64_t buffered_conn_id_ = 0;
     std::string stream_client_;

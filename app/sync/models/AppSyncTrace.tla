@@ -13,14 +13,16 @@
    (ServerSync::client_last_cmd_seq), wm (the window's acked watermark, Min(winPendingCmds) - 1 or
    winNextCmd) and pending (|winPendingCmds|). Every record is taken after the link is pumped
    quiet, with the hello in, so AppSync's NoCmdWedge and its srvLastCmd <= winNextCmd are checked
-   on the real state at every step. *)
+   on the real state at every step. The walk's unreported-ack bound is about two acks: heldPeak (the
+   most acks the server held at any tick since the last record) is checked against it, as
+   AppSync's AcksBounded, and "ackdrop" (three commands at once) must drop the link at it. *)
 EXTENDS Sequences, Integers, TLC, AppSyncTraceData
 
 VARIABLES cursor, srvSeq, winApplied, execCmds, dedupCmds, snapshots, deltas, ooRefused, verRefused,
-          failedCmds, ooAcks, phantomAcks, stepValid
+          failedCmds, ooAcks, phantomAcks, ackDrops, stepValid
 
 vars == <<cursor, srvSeq, winApplied, execCmds, dedupCmds, snapshots, deltas, ooRefused, verRefused,
-          failedCmds, ooAcks, phantomAcks, stepValid>>
+          failedCmds, ooAcks, phantomAcks, ackDrops, stepValid>>
 
 Init ==
     /\ cursor = 1
@@ -35,6 +37,7 @@ Init ==
     /\ failedCmds = Trace[1].failedCmds
     /\ ooAcks = Trace[1].ooAcks
     /\ phantomAcks = Trace[1].phantomAcks
+    /\ ackDrops = Trace[1].ackDrops
     /\ stepValid = (Trace[1].op = "start" /\ Trace[1].winApplied <= Trace[1].srvSeq /\
                     Trace[1].ooAcks = 0 /\ Trace[1].phantomAcks = 0 /\ Trace[1].drainedAcks = 0)
 
@@ -50,6 +53,7 @@ Step(r) ==
     /\ failedCmds' = r.failedCmds
     /\ ooAcks' = r.ooAcks
     /\ phantomAcks' = r.phantomAcks
+    /\ ackDrops' = r.ackDrops
     /\ stepValid' =
         ( /\ r.srvSeq >= srvSeq
           /\ r.winApplied >= winApplied
@@ -70,6 +74,10 @@ Step(r) ==
           /\ (r.pending = 0 \/ r.wm <= r.srvLastCmd)
           \* the server never counts past what this window issued
           /\ r.srvLastCmd <= r.wm + r.pending
+          \* AcksBounded: at every server tick the acks held above the window's reported watermark
+          \* stay within the bound plus the one command that crosses it
+          /\ r.heldPeak <= r.ackMax + 1
+          /\ r.ackDrops >= ackDrops
           /\ CASE r.op = "commit"   -> r.srvSeq > srvSeq
                [] r.op = "sync"     -> r.winApplied >= winApplied
                [] r.op = "compact"  -> TRUE
@@ -82,6 +90,8 @@ Step(r) ==
                [] r.op = "failcmd"  -> r.failedCmds = failedCmds + 1 /\ r.execCmds = execCmds
                [] r.op = "lostcmd"  -> r.execCmds = execCmds + 1
                [] r.op = "takeover" -> r.execCmds = execCmds + 2
+               \* three commands at once cross the bound: the link drops, and each runs once
+               [] r.op = "ackdrop"  -> r.ackDrops > ackDrops /\ r.execCmds = execCmds + 3
                [] OTHER             -> FALSE )
 
 TraceNext ==
@@ -106,4 +116,6 @@ Matches ==
     /\ failedCmds = r.failedCmds
     /\ ooAcks = r.ooAcks
     /\ phantomAcks = r.phantomAcks
+    \* a whole walk (not the one-step faulty ones) reaches the ack bound at least once
+    /\ (cursor = Len(Trace) /\ Len(Trace) > 20) => ackDrops >= 1
 =============================================================================
