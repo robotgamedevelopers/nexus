@@ -44,6 +44,14 @@ core_test(core_supervisor_functional_test supervisor_functional_test.cpp functio
 core_test(core_survival_test survival_test.cpp functional nexus_core_supervisor)
 core_test(core_window_test window_test.cpp functional nexus_core_window)
 target_link_libraries(core_window_test PRIVATE Threads::Threads)
+# The window host's one scratch buffer (window/shared_scratch.h): its holder rule, bound, and a two-thread race that
+# must see both orders; and core's peak memory with every external-surface slot in use. Linux only: its one user is
+# window/linux.cpp, so elsewhere these would test code no build ships (and lengthen the 2-minute Windows legs).
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    core_test(core_window_scratch_test window_scratch_test.cpp unit nexus_core_window)
+    target_link_libraries(core_window_scratch_test PRIVATE Threads::Threads)
+    core_test(core_window_scratch_peak window_scratch_peak.cpp functional nexus_core_window)
+endif()
 core_test(core_win32_text_input_test win32_text_input_test.cpp unit nexus_core_window)
 core_test(core_overlay_hotkey_test overlay_hotkey_test.cpp unit nexus_core_window)
 if(APPLE AND NOT IOS)
@@ -230,6 +238,14 @@ foreach(walk lock_walk durable_walk reap_walk boot_walk record_walk link_walk li
     target_include_directories(core_${walk} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/record_next/gen)
     target_compile_options(core_${walk} PRIVATE ${core_warnings})
 endforeach()
+# The shared scratch's walk (WindowScratchTrace.tla), Linux only like the scratch's user, window/linux.cpp.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(core_window_scratch_walk window_scratch_walk.cpp)
+    target_compile_definitions(core_window_scratch_walk PRIVATE ${test_definitions})
+    target_link_libraries(core_window_scratch_walk PRIVATE nexus_core_window)
+    target_include_directories(core_window_scratch_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_options(core_window_scratch_walk PRIVATE ${core_warnings})
+endif()
 # The link walks again on link code with one fault planted (session.cpp), each its own copy of the link library
 # (nexus_core_link is untouched); the trace check named must go red on it (core/models/CMakeLists.txt):
 #   core_link_walk_mut_replay         NEXUS_CORE_FAULT_ACCEPT_REPLAY  core_tlc_connection_trace_mut_replay
