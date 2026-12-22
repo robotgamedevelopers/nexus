@@ -666,13 +666,21 @@ if(NEXUS_UNIFIED_ENGINE)
         target_compile_definitions(app_engine_roster_settings_test PRIVATE
             NEXUS_TEST_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
         target_compile_options(app_engine_roster_settings_test PRIVATE ${app_warnings})
-        add_test(NAME app_engine_roster_settings_test COMMAND app_engine_roster_settings_test)
+        # Each mode in its own working directory: the scratch state, homes and old homes are made there, never in
+        # the login's temporary directories (where v1 refuses an old home).
+        foreach(roster_mode IN ITEMS settings acp_model keep_out_wall)
+            file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_${roster_mode}_test)
+        endforeach()
+        add_test(NAME app_engine_roster_settings_test COMMAND app_engine_roster_settings_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_settings_test)
         set_tests_properties(app_engine_roster_settings_test PROPERTIES LABELS functional TIMEOUT 60)
-        # Expected to fail until Grok and Antigravity are given the session's model (row 1.16, after row 2.3): 2 of 16 fail.
-        add_test(NAME app_engine_roster_acp_model_test COMMAND app_engine_roster_settings_test acp-model)
-        set_tests_properties(app_engine_roster_acp_model_test PROPERTIES LABELS functional TIMEOUT 60 WILL_FAIL TRUE)
+        # The open part of the row, pinned exactly (Grok and Antigravity not given the session's model, after row 2.3).
+        add_test(NAME app_engine_roster_acp_model_test COMMAND app_engine_roster_settings_test acp-model
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_acp_model_test)
+        set_tests_properties(app_engine_roster_acp_model_test PROPERTIES LABELS functional TIMEOUT 60)
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-            add_test(NAME app_engine_roster_keep_out_wall_test COMMAND app_engine_roster_settings_test real-wall)
+            add_test(NAME app_engine_roster_keep_out_wall_test COMMAND app_engine_roster_settings_test real-wall
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_keep_out_wall_test)
             set_tests_properties(app_engine_roster_keep_out_wall_test PROPERTIES LABELS functional TIMEOUT 60)
         endif()
         add_executable(app_engine_bus_per_record_test tests/engine_bus_per_record_test.cpp)

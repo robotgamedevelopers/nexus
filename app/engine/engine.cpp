@@ -969,6 +969,15 @@ Status load_driver_binaries(const std::string& state_dir, DriverBinaries& binari
     return Status{};
 }
 
+// This machine's host name (gethostname), empty when it cannot be read.
+std::string local_host_name() {
+#if !defined(_WIN32)
+    char host[256] = {};
+    if (::gethostname(host, sizeof host - 1) == 0) return host;
+#endif
+    return {};
+}
+
 // What provision_primary_drivers may change in a stored session: unchanged, the session is not written again.
 bool same_launch_settings(const drivers::SessionConfig& a, const drivers::SessionConfig& b) {
     return a.binary == b.binary && a.account_home == b.account_home && a.project_dir == b.project_dir &&
@@ -986,13 +995,18 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
     std::error_code error;
     const auto root = std::filesystem::absolute(state_dir, error);
     if (error) return Status{Code::os, error.value(), "could not resolve the server state directory"};
-    std::string host_name;
-#if !defined(_WIN32)
-    {
-        char host[256] = {};
-        if (::gethostname(host, sizeof host - 1) == 0) host_name = host;
+    // Row 1.16: what each AI's roster settings resolve against (app/engine/roster_settings.h).
+    RosterContext roster_ctx;
+    roster_ctx.login_home = login_home;
+    roster_ctx.host_name = local_host_name();
+    roster_ctx.machine = server_machine(machine_name, roster_ctx.host_name);
+    // Every place an AI writes (v1 drivers.cpp:866-870): each AI's home, the wall's shared tmp, the login's temp.
+    for (std::size_t i = 0; i < roster.ais.size(); ++i) {
+        const std::string here = i < roster.settings.size() ? roster_home(roster.settings[i], roster_ctx) : "";
+        roster_ctx.writers.push_back(here.empty() ? (root / "work" / roster.ais[i]).string() : here);
     }
-#endif
+    roster_ctx.writers.push_back((root / "tmp").string());
+    for (std::string& t : login_temp_dirs(std::getenv("TMPDIR"))) roster_ctx.writers.push_back(std::move(t));
     std::map<std::string, std::uint64_t> primary;
     for (const auto& endpoint : bus_state.sessions) {
         if (endpoint.archived || endpoint.instance != "local") continue;
@@ -1032,7 +1046,7 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
         // Row 1.16: the roster's settings for the AI, as they are now, at every open (v1 reads them at each start).
         std::vector<std::string> notes;
         if (i < roster.settings.size()) {
-            apply_roster_settings(roster.settings[i], ai, login_home, config, &notes, machine_name, host_name);
+            apply_roster_settings(roster.settings[i], ai, roster_ctx, config, &notes);
         }
         for (const std::string& line : notes) std::fprintf(stderr, "%s\n", line.c_str());
         if (existing != nullptr && same_launch_settings(existing->config, config)) continue;
@@ -5731,6 +5745,11 @@ int run_unified_l6_side(
         // Row 1.16: the person's login home, as v1's server took it (its HOME), for each AI's memory and home root.
         const char* env_home = std::getenv("HOME");
         if (env_home && env_home[0] == '/') cfg.login_home = env_home;
+    }
+    if (cfg.machine_name.empty()) {
+        // Row 1.16: v1's serverMachine with no machine configured (src/server/server.cpp:746-748): the host name up
+        // to its first dot, so an instance on "studio" runs on the host "studio.local".
+        cfg.machine_name = server_machine("", local_host_name());
     }
 
     runtime::HostConfig hcfg;

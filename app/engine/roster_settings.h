@@ -57,6 +57,25 @@ struct RosterAiSettings {
 // v1's default home for an AI added with every default (src/server/ai_health.cpp defaultHome).
 inline constexpr std::string_view kDefaultHomeUnderHome = "NexusWorkspaces";
 
+// The login's stores no AI's wall reaches (v1.0.80 src/policy/wall_floor.h kWallFloorStores): an old home that is,
+// holds or lies inside one is refused.
+inline constexpr std::string_view kOldHomeFloorStores[] = {
+    ".ssh", ".nexus", ".config/nova-bus", ".config/nova-secrets", ".local/share/nova", "Library/Keychains",
+    ".config/gh", ".git-credentials", ".config/git/credentials", ".netrc", "_netrc", ".config/sops", ".gnupg",
+    ".aws", ".azure", ".config/gcloud", ".docker", ".kube", ".npmrc", ".pypirc", ".cargo/credentials",
+    ".cargo/credentials.toml", ".codex", ".claude", ".claude.json", ".gemini", ".grok", ".config/muse",
+    ".local/share/muse",
+};
+
+// Whether `name` is a machine name v1 takes (src/accounts/registry.cpp isMachine): 1 to 253 letters, digits, '-'
+// or '.', not starting with '-' or '.'.
+[[nodiscard]] bool is_machine_name(std::string_view name);
+
+// The machine this server is, for an AI's instance to run here (src/server/home.cpp:329-335 serverMachine,
+// server.cpp:746-748): the configured name, else the host name up to its first dot ("studio.local" is "studio"),
+// else none when that is not a machine name.
+[[nodiscard]] std::string server_machine(std::string_view configured, std::string_view host_name);
+
 // Whether an instance's "machine" is this one: equal without case to the machine name or the host name, neither
 // empty (src/server/home.cpp sameMachine).
 [[nodiscard]] bool same_machine(std::string_view machine, std::string_view self, std::string_view host_name);
@@ -76,18 +95,41 @@ inline constexpr std::string_view kDefaultHomeUnderHome = "NexusWorkspaces";
 [[nodiscard]] std::vector<std::string> old_homes_granted(const std::vector<std::string>& old_homes,
                                                          std::string_view done_text);
 
-// Sets cfg's limited, max_subagents, memory_dir, memory_off, read_dirs and keep_out from `s` for `ai_name`, as v1's
-// driver would start with them. Reads <home root>/<AI>/.old-homes-done and checks that each old home is a directory;
-// one that is not is left out, and a line saying so is added to `notes`. Makes nexus's own place for the AI's memory
-// (mode 0700) when it is missing, as v1's drivers do (memory.ts openMemoryDir, memory.py open_memory_dir); a
-// directory ais.json names is never made. With no login home, memory on and no directory named, the AI starts with
-// no memory directory (and no --no-memory either): there is nowhere to put nexus's own place.
-//
-// With the AI's default instance on this machine (`machine_name`, `host_name`), cfg.project_dir becomes its "dir"
-// (made, owner only, when it is the default home ~/NexusWorkspaces/<AI> and missing); else cfg.project_dir is left
-// as the caller set it, with a line in `notes` when the instance is on another machine (v1 started no driver there).
-void apply_roster_settings(const RosterAiSettings& s, std::string_view ai_name, std::string_view login_home,
-                           drivers::SessionConfig& cfg, std::vector<std::string>* notes = nullptr,
-                           std::string_view machine_name = {}, std::string_view host_name = {});
+// What the roster's settings are resolved against, the same for every AI of one open.
+struct RosterContext {
+    std::string login_home;              // the person's login home (EngineConfig::login_home)
+    std::string machine;                 // server_machine(): the configured name, else the short host name
+    std::string host_name;               // the whole host name
+    std::vector<std::string> writers;    // every directory an AI writes: each AI's home, and the temporary ones
+};
+
+// The AI's home from its roster entry: its default instance's "dir" when that instance is on this machine, else
+// empty (the caller's place for it, <state>/work/<AI>).
+[[nodiscard]] std::string roster_home(const RosterAiSettings& s, const RosterContext& ctx);
+
+// The login's temporary directories, as v1's wall counts them among the places an AI writes (src/server/drivers.cpp
+// wallTemp): $TMPDIR as given and resolved (with its parent when it is a macOS per-login .../T), /tmp, /private/tmp.
+[[nodiscard]] std::vector<std::string> login_temp_dirs(const char* tmpdir);
+
+// Why an old home is not granted, or empty (v1.0.80 src/policy/host.cpp:825-861 configuredDirRefusal, read only): not
+// a plain absolute path; not an existing directory; not its own real path (a link in it would grant what it names);
+// the home directory or one holding it; one of kOldHomeFloorStores under the home, or holding or inside one; inside
+// a directory an AI writes (it could rename it and put a link in its place). v1's last two checks, the wall's floor
+// and the process wall's roots, are the v2 wall's own (PlatformWallEnforcer::validate_policy_paths and the plan).
+[[nodiscard]] std::string old_home_refusal(const std::string& path, std::string_view login_home,
+                                           const std::vector<std::string>& writers);
+
+// Sets cfg's limited, max_subagents, memory_dir, memory_off, read_dirs, keep_out and (when the AI's default instance
+// is on this machine) project_dir from `s` for `ai_name`, as v1's driver would start with them.
+// - Memory: the directory ais.json names (never made), else nexus's own place, made when missing with every level
+//   made owner only (0700), as v1's drivers make it (memory.ts openMemoryDir, mkdir recursive mode 0700). With no
+//   login home, memory on and no directory named, the AI starts with no memory directory (and memory not off).
+// - Old homes: those not listed in <home root>/<AI>/.old-homes-done and not refused by old_home_refusal; each one
+//   left out adds a line to `notes`.
+// - Home: the default instance's "dir" when that instance is on this machine (the default home ~/NexusWorkspaces/<AI>
+//   made when missing, every level 0700, as v1's makeDefaultHome, ai_health.cpp:396-406); an instance on another
+//   machine leaves cfg.project_dir as the caller set it and adds a line (v1 started no driver there).
+void apply_roster_settings(const RosterAiSettings& s, std::string_view ai_name, const RosterContext& ctx,
+                           drivers::SessionConfig& cfg, std::vector<std::string>* notes = nullptr);
 
 } // namespace nexus::app::engine

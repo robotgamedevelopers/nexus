@@ -90,8 +90,9 @@ struct EngineConfig {
     // (~/.nexus/server/ais/<AI>/memory) and where its home root is unless ais.json's "home_root" says (~/nexus).
     // Empty: no AI gets nexus's own place for its memory. The production entries set it from HOME; tests name one.
     std::string login_home;
-    // Row 1.16: this server's machine name (v1's server config `machine`), matched without case, as is the host name,
-    // against the machine of each AI's default instance; an AI whose instance is here works in its "dir".
+    // Row 1.16: this server's machine name (v1's server config `machine`), matched without case, as is the whole host
+    // name, against the machine of each AI's default instance; an AI whose instance is here works in its "dir". Empty:
+    // the host name up to its first dot (v1's serverMachine), which run_unified_l6_side sets and the engine falls back to.
     std::string machine_name;
     // Optional ProcessHost override for deterministic tests; nullptr uses real drivers::make_os_process_host().
     drivers::ProcessHost* driver_process_host_override = nullptr;

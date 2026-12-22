@@ -7,11 +7,11 @@
 // Modes (argv[1]):
 //   (none)      every setting for every harness, over the mock host; and a reopen that keeps the session's model and
 //               effort while taking the roster's new settings
-//   acp-model   EXPECTED TO FAIL until Grok and Antigravity are given the session's model: v1 sets it on the
-//               harness's session (session/set_model, session/set_config_option; drivers/rpc/nexus_rpc/
-//               backends.py:2084, 2342-2365), which needs the session id these harnesses do not wait for yet (row
-//               2.3). Muse is told already (the model on its turn/start; v1 used session/setModel, backends.py:2897).
-//               Today 2 of its 16 checks fail, Grok's and Antigravity's. ctest marks it WILL_FAIL.
+//   acp-model   the part of the row still open, pinned exactly: Grok and Antigravity are not given the session's
+//               model (v1 sets it on the harness's session, session/set_model and session/set_config_option;
+//               drivers/rpc/nexus_rpc/backends.py:2084, 2342-2365, which needs the session id these harnesses do not
+//               wait for yet, row 2.3), and Muse is (its turn/start; v1 used session/setModel, backends.py:2897). It
+//               passes today; when Grok or Antigravity is given its model, its check fails by name and is flipped.
 //   real-wall   Linux only: the real wall and a real driver process (this binary, started as Grok). It reads a file in
 //               one of its old homes, and is refused a file in a keep-out; an AI with an old home inside a keep-out
 //               does not start (the plan refuses a grant inside a denied directory).
@@ -167,13 +167,15 @@ struct Scratch {
     fs::path root, state, home, kept;
     Scratch() {
 #if !defined(_WIN32)
-        std::string tmpl = (fs::temp_directory_path() / "nexus-roster-settings-XXXXXX").string();
+        // In the test's own working directory: v1 refuses an old home inside the login's temporary directories,
+        // where other AIs write (src/policy/host.cpp configuredDirRefusal).
+        std::string tmpl = (fs::current_path() / "roster-settings-XXXXXX").string();
         std::vector<char> buf(tmpl.begin(), tmpl.end());
         buf.push_back('\0');
         const char* made = ::mkdtemp(buf.data());
-        root = made != nullptr ? fs::path(made) : fs::temp_directory_path() / "nexus-roster-settings";
+        root = made != nullptr ? fs::path(made) : fs::current_path() / "roster-settings";
 #else
-        root = fs::temp_directory_path() / "nexus-roster-settings";
+        root = fs::current_path() / "roster-settings";
 #endif
         std::error_code ec;
         root = fs::canonical(root, ec);
@@ -190,6 +192,15 @@ struct Scratch {
         fs::remove_all(root, ec);
     }
 };
+
+// This host's name up to its first dot (engine::server_machine with no machine configured).
+std::string short_host_name() {
+    char host[256] = {};
+#if !defined(_WIN32)
+    if (::gethostname(host, sizeof host - 1) != 0) host[0] = '\0';
+#endif
+    return engine::server_machine("", host);
+}
 
 std::string old_home(const Scratch& s, const char* ai) { return (s.home / (std::string("old-") + ai)).string(); }
 std::string done_home(const Scratch& s, const char* ai) { return (s.home / (std::string("done-") + ai)).string(); }
@@ -224,7 +235,9 @@ void write_roster(const Scratch& s, const std::string& binary, unsigned cx1_max)
             ais += R"(,"memory":false,"limit":false)";
         }
         if (std::string(seat.name) == "cl1") {
-            ais += R"(,"instances":[{"name":"main","machine":"testbox","dir":")" +
+            // This host's name up to its first dot, as v1 counts it with no machine configured (serverMachine):
+            // the engine is given no machine name, so the instance runs here only through that rule.
+            ais += R"(,"instances":[{"name":"main","machine":")" + short_host_name() + R"(","dir":")" +
                    (s.home / "NexusWorkspaces" / "cl1").string() + R"("}])";
         }
         ais += "}";
@@ -260,8 +273,7 @@ engine::EngineConfig config_for(const Scratch& s, bus::ManualClock& clock, drv::
     config.clock_override = &clock;
     config.driver_process_host_override = host;
     config.wall_exec_bin = wall_exec;
-    config.login_home = s.home.string();
-    config.machine_name = "testbox";
+    config.login_home = s.home.string();  // machine_name left empty: the short host name, as in production
     return config;
 }
 
@@ -419,7 +431,9 @@ void every_setting_every_harness() {
     eng.close();
 }
 
-// EXPECTED TO FAIL (ctest WILL_FAIL): Grok and Antigravity are never told the session's model; Muse is.
+// Grok and Antigravity are never told the session's model; Muse is (on turn/start). Each AI's answer is checked
+// exactly: Muse told, Grok and Antigravity not, so a crash or any other failure fails the test. The day Grok or
+// Antigravity is told its model, its "not told" check fails by name: flip it to "told" in that pull request.
 void acp_model() {
     Scratch s;
     write_roster(s, true_binary(), 7);
@@ -432,21 +446,31 @@ void acp_model() {
     bus::ManualClock clock;
     const auto config = config_for(s, clock, &host, fake_wall_exec(s));
     engine::UnifiedServerEngine eng(config);
-    CHECK(eng.open().ok());
-    for (const char* name : {"gk1", "ag1", "mu1"}) {
+    const auto opened = eng.open();
+    CHECK(opened.ok());
+    if (!opened.ok()) return;
+    auto told_model = [&](const char* name) -> std::optional<bool> {
         const std::string id = session_of(eng, name);
-        CHECK(!id.empty());
-        if (id.empty()) continue;
+        if (id.empty()) return std::nullopt;
         drv::SessionConfig chosen = eng.drivers().session(id)->config;
         chosen.model = std::string("model-") + name;
-        CHECK(eng.drivers().create_or_update_session(chosen).is_ok());
+        if (!eng.drivers().create_or_update_session(chosen).is_ok()) return std::nullopt;
         written.clear();
-        CHECK(eng.drivers().start_driver(id).is_ok());
-        CHECK(eng.drivers().submit_prompt(id, "hello").is_ok());
+        const std::size_t before = host.launches.size();
+        if (!eng.drivers().start_driver(id).is_ok() || host.launches.size() != before + 1) return std::nullopt;
+        if (!eng.drivers().submit_prompt(id, "hello").is_ok()) return std::nullopt;
         bool told = any_arg_contains(host.launches.back().spec.argv, chosen.model);
         for (const auto& line : written) told = told || line.find(chosen.model) != std::string::npos;
-        CHECK(told);
-    }
+        return told;
+    };
+    const auto muse = told_model("mu1");
+    CHECK(muse.has_value() && *muse);
+    // EXPECTED TO FAIL in v1's terms (row 1.16, after row 2.3): v1 sets the model on the ACP session
+    // (session/set_model, session/set_config_option; drivers/rpc/nexus_rpc/backends.py:2084, 2342-2365).
+    const auto grok = told_model("gk1");
+    CHECK(grok.has_value() && !*grok);
+    const auto agy = told_model("ag1");
+    CHECK(agy.has_value() && !*agy);
     eng.close();
 }
 
@@ -475,7 +499,7 @@ int probe_driver_main() {
 
 void real_wall_keep_out() {
     Scratch s;
-    const fs::path exe_dir = fs::path(g_self_exe).parent_path();
+    const fs::path exe_dir = fs::path(g_self_exe).parent_path();  // an old home: the probe runs from it
     const fs::path visible_dir = s.home / "old-walt";
     std::error_code ec;
     fs::create_directories(visible_dir, ec);

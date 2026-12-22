@@ -94,17 +94,44 @@ void same_machine_as_v1() {
     CHECK(engine::same_machine("Studio", "studio", ""));
     CHECK(engine::same_machine("bench.local", "", "BENCH.local"));
     CHECK(!engine::same_machine("bench", "", ""));             // neither name known: never here
-    CHECK(!engine::same_machine("bench", "studio", "studio.local"));
+    CHECK(!engine::same_machine("bench", "", "bench.local"));  // the whole host name alone is not the short one
+    // serverMachine (home.cpp:329-335): the configured name, else the host name up to its first dot.
+    CHECK(engine::server_machine("", "studio.local") == "studio");
+    CHECK(engine::server_machine("", "studio") == "studio");
+    CHECK(engine::server_machine("Box", "studio.local") == "Box");
+    CHECK(engine::server_machine("", "").empty());
+    CHECK(engine::server_machine("", "bad_name.local").empty());  // not a machine name: no instance runs here
+    CHECK(engine::same_machine("studio", engine::server_machine("", "studio.local"), "studio.local"));
+    CHECK(engine::is_machine_name("a-b.c") && !engine::is_machine_name("-a") && !engine::is_machine_name(".a"));
+}
+
+// Every level made for a new directory is owner only, not just the last (ai_health.cpp:396-406).
+bool private_levels(const fs::path& top, const fs::path& dir) {
+#if defined(_WIN32)
+    (void)top;
+    (void)dir;
+    return true;
+#else
+    for (fs::path p = dir; p != top && p.has_relative_path(); p = p.parent_path()) {
+        if ((fs::status(p).permissions() & fs::perms::all) != fs::perms::owner_all) return false;
+    }
+    return true;
+#endif
 }
 
 void apply_in_a_directory() {
-    const fs::path root = fs::absolute("apply");
+    const fs::path root = fs::canonical(fs::current_path()) / "apply";
     std::error_code ec;
     fs::remove_all(root, ec);
     const fs::path home = root / "home";
+    const fs::path writer = root / "state" / "work" / "ivy";
     fs::create_directories(home / "old-kept", ec);
     fs::create_directories(home / "old-done", ec);
     fs::create_directories(home / "nexus" / "ivy", ec);
+    fs::create_directories(home / ".ssh" / "keys", ec);
+    fs::create_directories(writer / "inside", ec);
+    fs::create_directories(root / "real-old", ec);
+    fs::create_symlink(root / "real-old", root / "linked-old", ec);
     {
         std::ofstream done(home / "nexus" / "ivy" / ".old-homes-done");
         done << (home / "old-done").string() << "/\n";
@@ -113,62 +140,82 @@ void apply_in_a_directory() {
     auto reg = registry();
     reg.limit_keeps_out = {(root / "kept").string()};
     reg.ais[0].max_subagents = 5u;
-    reg.ais[0].old_homes = {(home / "old-kept").string(), (home / "old-done").string(), (home / "old-missing").string()};
+    reg.ais[0].old_homes = {(home / "old-kept").string(), (home / "old-done").string(),
+                            (home / "old-missing").string(), (root / "linked-old").string(),
+                            (writer / "inside").string(), (home / ".ssh" / "keys").string(), home.string()};
     reg.ais[0].instances = {{"main", "bench", (home / "NexusWorkspaces" / "ivy").string()},
                             {"other", "elsewhere", (root / "other").string()}};
     const auto s = engine::roster_ai_settings(reg, 0, "sub");
 
+    engine::RosterContext ctx;
+    ctx.login_home = home.string();
+    ctx.host_name = "bench.local";                       // as a Mac names itself
+    ctx.machine = engine::server_machine("", ctx.host_name);
+    ctx.writers = {writer.string()};
+
     drv::SessionConfig cfg;
-    cfg.project_dir = (root / "state" / "work" / "ivy").string();
+    cfg.project_dir = writer.string();
     cfg.model = "kept-model";
     cfg.effort = "kept-effort";
     std::vector<std::string> notes;
-    engine::apply_roster_settings(s, "ivy", home.string(), cfg, &notes, "", "BENCH");
+    engine::apply_roster_settings(s, "ivy", ctx, cfg, &notes);
     CHECK(cfg.limited);
     CHECK(cfg.max_subagents == 5u);
     CHECK(cfg.keep_out == reg.limit_keeps_out);
     CHECK(!cfg.memory_off);
     CHECK(cfg.memory_dir == (home / ".nexus/server/ais/ivy/memory").string());
     CHECK(fs::is_directory(cfg.memory_dir));                    // nexus's own place is made when missing
-#if !defined(_WIN32)
-    CHECK((fs::status(cfg.memory_dir).permissions() & fs::perms::all) == fs::perms::owner_all);
-#endif
-    CHECK(cfg.read_dirs.size() == 1 && cfg.read_dirs[0] == (home / "old-kept").string());
-    CHECK(notes.size() == 1 && notes[0].find("old-missing") != std::string::npos);
-    CHECK(cfg.project_dir == (home / "NexusWorkspaces" / "ivy").string());  // the default instance, on this machine
+    CHECK(private_levels(home, cfg.memory_dir));                // .nexus, server, ais, ivy and memory: all 0700
+    // Only the old home that is a plain, real directory outside every writer and the login's stores.
+    CHECK(cfg.read_dirs.size() == 1 && cfg.read_dirs.front() == (home / "old-kept").string());
+    auto said = [&](const std::string& what, const char* why) {
+        for (const auto& n : notes) {
+            if (n.find(what + " ") != std::string::npos && n.find(why) != std::string::npos) return true;
+        }
+        return false;
+    };
+    CHECK(said((home / "old-missing").string(), "is not an existing directory"));
+    CHECK(said((root / "linked-old").string(), "is not its own real path"));
+    CHECK(said((writer / "inside").string(), "a directory an AI writes"));
+    CHECK(said((home / ".ssh" / "keys").string(), "~/.ssh"));
+    CHECK(said(home.string(), "is the home directory or holds it"));
+    CHECK(!said((home / "old-done").string(), ""));             // done: left out without a word, as v1
+    // Host "bench.local", instance machine "bench": the instance is here, and the AI works in its directory.
+    CHECK(cfg.project_dir == (home / "NexusWorkspaces" / "ivy").string());
     CHECK(fs::is_directory(cfg.project_dir));                   // the default home is made when missing
+    CHECK(private_levels(home, cfg.project_dir));               // NexusWorkspaces and ivy: both 0700
     CHECK(cfg.model == "kept-model" && cfg.effort == "kept-effort");  // the session's own, never the roster's
 
-    // A named memory directory is never made; memory off clears it and says so.
+    // A named memory directory is never made; memory off clears it.
     reg.ais[0].memory_dir = (root / "named-notes").string();
-    engine::apply_roster_settings(engine::roster_ai_settings(reg, 0, "sub"), "ivy", home.string(), cfg, nullptr);
+    engine::apply_roster_settings(engine::roster_ai_settings(reg, 0, "sub"), "ivy", ctx, cfg, nullptr);
     CHECK(cfg.memory_dir == (root / "named-notes").string() && !fs::exists(root / "named-notes"));
     reg.ais[0].memory_dir.clear();
     reg.ais[0].memory_on = false;
-    engine::apply_roster_settings(engine::roster_ai_settings(reg, 0, "sub"), "ivy", home.string(), cfg, nullptr);
+    engine::apply_roster_settings(engine::roster_ai_settings(reg, 0, "sub"), "ivy", ctx, cfg, nullptr);
     CHECK(cfg.memory_off && cfg.memory_dir.empty());
 
-    // No login home: no memory place, and the old homes are read with no done file.
+    // No login home: no memory place, and no old home (nothing to check them against, as v1).
     reg.ais[0].memory_on = true;
-    engine::apply_roster_settings(engine::roster_ai_settings(reg, 0, "sub"), "ivy", "", cfg, nullptr);
+    engine::RosterContext homeless = ctx;
+    homeless.login_home.clear();
+    engine::apply_roster_settings(engine::roster_ai_settings(reg, 0, "sub"), "ivy", homeless, cfg, nullptr);
     CHECK(!cfg.memory_off && cfg.memory_dir.empty());
-    CHECK(cfg.read_dirs.size() == 2);
+    CHECK(cfg.read_dirs.empty());
 
     // The default instance on another machine: the AI keeps the directory it had, and a line says why.
     drv::SessionConfig away;
     away.project_dir = "/state/work/ivy";
     notes.clear();
     reg.ais[0].instances = {{"far", "elsewhere", (root / "far").string()}};
-    engine::apply_roster_settings(engine::roster_ai_settings(reg, 0, "sub"), "ivy", home.string(), away, &notes,
-                                  "bench", "bench.local");
+    engine::apply_roster_settings(engine::roster_ai_settings(reg, 0, "sub"), "ivy", ctx, away, &notes);
     CHECK(away.project_dir == "/state/work/ivy");
     bool said_elsewhere = false;
     for (const auto& n : notes) said_elsewhere = said_elsewhere || n.find("elsewhere") != std::string::npos;
     CHECK(said_elsewhere);
     // An instance directory that is not the default home is never made.
-    reg.ais[0].instances = {{"main", "bench", (root / "not-made").string()}};
-    engine::apply_roster_settings(engine::roster_ai_settings(reg, 0, "sub"), "ivy", home.string(), away, nullptr,
-                                  "bench", "");
+    reg.ais[0].instances = {{"main", "BENCH", (root / "not-made").string()}};
+    engine::apply_roster_settings(engine::roster_ai_settings(reg, 0, "sub"), "ivy", ctx, away, nullptr);
     CHECK(away.project_dir == (root / "not-made").string() && !fs::exists(root / "not-made"));
 
     fs::remove_all(root, ec);
