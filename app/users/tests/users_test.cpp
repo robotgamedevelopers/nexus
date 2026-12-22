@@ -235,11 +235,15 @@ void test_slug_and_uid_matrix() {
     CHECK(is_valid_unix_slug("a123456789012345678901234567890"));  // 31 chars
 
     for (const char* bad : {"", "a1234567890123456789012345678901", "1user", "-o", "--flag", "_spotlight",
-                            "Upper", "user.name", "a b", "a/b", "root", "glenn", "patrick", "daemon",
+                            "Upper", "user.name", "a b", "a/b", "root", "daemon",
                             "wheel", "sudo", "admin", "adm", "docker", "sshd", "nobody"}) {
         CHECK_DETAIL(!is_valid_unix_slug(bad, {}, &why), bad);
     }
     CHECK(!is_valid_unix_slug("alice", {"alice"}));
+    // Owner logins are refused as AI slugs because config names them, never by a built-in list.
+    CHECK(!is_valid_unix_slug("quill", {"quill", "harbor"}) && !is_valid_unix_slug("harbor", {"quill", "harbor"}));
+    CHECK(is_valid_unix_slug("quill", {}) && is_valid_unix_slug("glenn", {"quill"}) &&
+          is_valid_unix_slug("patrick", {"quill"}));
     CHECK(is_valid_owner_login("glenn"));
     CHECK(is_valid_owner_login("patrick"));
     CHECK(!is_valid_owner_login("root"));
@@ -256,11 +260,6 @@ void test_slug_and_uid_matrix() {
     CHECK(!is_safe_unpriv_uid(399, 501));
     CHECK(!is_safe_unpriv_uid(501, 501));
     CHECK(is_safe_unpriv_uid(451, 501));
-    CHECK(canonical_ai_uid("stella") == 451);
-    CHECK(canonical_ai_uid("johnny") == 452);
-    CHECK(canonical_ai_uid("emma") == 453);
-    CHECK(canonical_ai_uid("alex") == 454);
-    CHECK(canonical_ai_uid("aurora") == 455);
 }
 
 void test_roster_and_shared_machine_isolation() {
@@ -276,9 +275,10 @@ void test_roster_and_shared_machine_isolation() {
     CHECK(rp.seats.size() == 4);
     CHECK(rp.seats[0].role == wall::SeatRole::admin && rp.seats[0].uid == 501);
     CHECK(rp.seats[0].audit_note.find("admin_seat_runs_as_owner:glenn") != std::string::npos);
-    CHECK(rp.seats[1].role == wall::SeatRole::ai && rp.seats[1].uid == 453);
-    CHECK(rp.seats[2].role == wall::SeatRole::ai && rp.seats[2].uid == 451);
-    CHECK(rp.seats[3].role == wall::SeatRole::ai && rp.seats[3].uid == 452);  // first free hidden slot after 451
+    // No AI name has a built-in UID: each takes the next free hidden slot in roster order.
+    CHECK(rp.seats[1].role == wall::SeatRole::ai && rp.seats[1].uid == 451);
+    CHECK(rp.seats[2].role == wall::SeatRole::ai && rp.seats[2].uid == 452);
+    CHECK(rp.seats[3].role == wall::SeatRole::ai && rp.seats[3].uid == 453);
 
     // First AI cannot have a dedicated unix_slug, second AI cannot claim admin.
     auto bad_admin = specs;
@@ -326,16 +326,21 @@ void test_helper_verbs_and_sudoers() {
     CHECK(argv.size() == 11);
     CHECK(argv[0] == "/usr/bin/sudo" && argv[1] == "-n" && argv[5] == "emma");
 
-    const ParsedHelperCall p1 = parse_helper_argv({root + "/bin/nexus", "server", "ai-launch", "emma"});
+    const std::vector<std::string> owners{"glenn"};
+    const ParsedHelperCall p1 = parse_helper_argv({root + "/bin/nexus", "server", "ai-launch", "emma"}, owners);
     CHECK(p1.ok && p1.verb == HelperVerb::ai_launch && p1.slug == "emma");
-    const ParsedHelperCall p2 = parse_helper_argv({root + "/bin/nexus", "user-add", "stella"});
+    const ParsedHelperCall p2 = parse_helper_argv({root + "/bin/nexus", "user-add", "stella"}, owners);
     CHECK(p2.ok && p2.verb == HelperVerb::user_add && p2.slug == "stella");
 
-    CHECK(!parse_helper_argv({"nexus", "user-add", "emma"}).ok);
-    CHECK(!parse_helper_argv({root + "/bin/nexus", "server", "ai-launch", "-o"}).ok);
-    CHECK(!parse_helper_argv({root + "/bin/nexus", "server", "ai-launch", "root"}).ok);
-    CHECK(!parse_helper_argv({root + "/bin/nexus", "server", "bash", "emma"}).ok);
-    CHECK(!parse_helper_argv({root + "/bin/nexus", "server", "ai-launch", "emma", "--extra"}).ok);
+    CHECK(!parse_helper_argv({"nexus", "user-add", "emma"}, owners).ok);
+    CHECK(!parse_helper_argv({root + "/bin/nexus", "server", "ai-launch", "-o"}, owners).ok);
+    CHECK(!parse_helper_argv({root + "/bin/nexus", "server", "ai-launch", "root"}, owners).ok);
+    CHECK(!parse_helper_argv({root + "/bin/nexus", "server", "bash", "emma"}, owners).ok);
+    CHECK(!parse_helper_argv({root + "/bin/nexus", "server", "ai-launch", "emma", "--extra"}, owners).ok);
+    // The owner login, as config names it, is never a helper slug; with no owner from config every call is refused.
+    CHECK(!parse_helper_argv({root + "/bin/nexus", "server", "ai-launch", "glenn"}, owners).ok);
+    CHECK(!parse_helper_argv({root + "/bin/nexus", "server", "ai-launch", "emma"}, {}).ok);
+    CHECK(!parse_helper_argv({root + "/bin/nexus", "server", "ai-launch", "emma"}, {""}).ok);
 
     const std::string sud = sudoers_text("glenn", root, {"stella", "emma"});
     CHECK(sud.find("env_reset, closefrom_override, !use_pty, !log_output, !lecture") != std::string::npos);
@@ -579,6 +584,36 @@ void test_drop_sequence_and_wall_launch(const std::string& base) {
 
 }  // namespace
 
+// Owner and AI names come from config only. A made-up owner and made-up AIs (and the names the users code once
+// hard-coded, now plain AI names) plan the same way: UIDs in roster order unless config requests one, and the
+// configured owner logins, never a built-in list, are refused as AI slugs.
+void test_roster_owner_and_names_from_config() {
+    std::printf("-- owner and AI names from config, none built in\n");
+    std::vector<SeatSpec> specs{
+        {"lark", "", "quill", 601, "staff", "/home/quill", "/srv/nexus/lark", "/tmp/lark", {}, 0, {}, true, wall::TargetOS::linux_os},
+        {"wren", "wren", "quill", 601, "staff", "/home/quill", "/srv/nexus/wren", "/tmp/wren", {}, 0, {}, false, wall::TargetOS::linux_os},
+        {"stella", "stella", "quill", 601, "staff", "/home/quill", "/srv/nexus/stella", "/tmp/stella", {}, 470, {}, false, wall::TargetOS::linux_os},
+        {"glenn", "glenn", "quill", 601, "staff", "/home/quill", "/srv/nexus/glenn", "/tmp/glenn", {}, 0, {}, false, wall::TargetOS::linux_os},
+        {"tern", "tern", "harbor", 602, "staff", "/home/harbor", "/srv/nexus/tern", "/tmp/tern", {}, 0, {}, false, wall::TargetOS::linux_os},
+    };
+    RosterPlan rp = plan_roster(specs);
+    CHECK(rp.ok());
+    CHECK(rp.seats.size() == 5);
+    CHECK(rp.seats[0].role == wall::SeatRole::admin && rp.seats[0].uid == 601 && rp.seats[0].unix_slug == "quill");
+    CHECK(rp.seats[1].unix_slug == "wren" && rp.seats[1].uid == 451);
+    CHECK(rp.seats[2].unix_slug == "stella" && rp.seats[2].uid == 470);  // config's requested_uid, not a built-in one
+    CHECK(rp.seats[3].unix_slug == "glenn" && rp.seats[3].uid == 452);
+    CHECK(rp.seats[4].unix_slug == "tern" && rp.seats[4].uid == 453 && rp.seats[4].owner_user == "harbor");
+
+    // Either configured owner's login is refused as an AI slug.
+    auto owner_slug = specs;
+    owner_slug[1].unix_slug = "harbor";
+    CHECK(has_code(plan_roster(owner_slug).refusals, "invalid_slug"));
+    owner_slug = specs;
+    owner_slug[4].unix_slug = "quill";
+    CHECK(has_code(plan_roster(owner_slug).refusals, "invalid_slug"));
+}
+
 int main() {
     std::error_code ec;
     const ScopedUniqueTempDir base_guard("nexus_app_users_test");
@@ -594,6 +629,7 @@ int main() {
 
     test_slug_and_uid_matrix();
     test_roster_and_shared_machine_isolation();
+    test_roster_owner_and_names_from_config();
     test_helper_verbs_and_sudoers();
     test_ensure_user_plans_and_execution();
     test_real_posix_nofollow_0700(base);
@@ -634,7 +670,7 @@ int main() {
 
         std::string nul_bin("/usr/local/bin/nexus");
         nul_bin.push_back('\0');
-        CHECK(!parse_helper_argv({nul_bin, "user-add", "emma"}).ok);
+        CHECK(!parse_helper_argv({nul_bin, "user-add", "emma"}, {"owner-one"}).ok);
     }
     // F4-F6 Slice 2 audit regression suite:
     // - Zero '-R' flags in plan.acl_commands (no recursive pathname chown/chmod/setfacl)

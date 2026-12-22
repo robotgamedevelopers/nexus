@@ -184,8 +184,8 @@ bool is_valid_unix_slug(const std::string& slug, const std::vector<std::string>&
         if (out_why) *out_why = "unix slug must match ^[a-z][a-z0-9_-]{0,30}$ (no flags, dots, uppercase, or leading digit/_)";
         return false;
     }
-    if (is_system_reserved_name(slug) || slug == "glenn" || slug == "patrick") {
-        if (out_why) *out_why = "unix slug '" + slug + "' is a reserved or protected owner name";
+    if (is_system_reserved_name(slug)) {
+        if (out_why) *out_why = "unix slug '" + slug + "' is a reserved system name";
         return false;
     }
     for (const std::string& r : extra_reserved) {
@@ -199,15 +199,6 @@ bool is_valid_unix_slug(const std::string& slug, const std::vector<std::string>&
 
 bool is_safe_unpriv_uid(std::uint32_t uid, std::uint32_t owner_uid) {
     return uid != 0 && uid >= kMinUnprivUid && uid != owner_uid;
-}
-
-std::uint32_t canonical_ai_uid(const std::string& slug) {
-    if (slug == "stella") return 451;
-    if (slug == "johnny") return 452;
-    if (slug == "emma") return 453;
-    if (slug == "alex") return 454;
-    if (slug == "aurora") return 455;
-    return 0;
 }
 
 std::string fold_seat_name(std::string_view name) {
@@ -359,15 +350,11 @@ RosterPlan plan_roster(const std::vector<SeatSpec>& specs, const std::vector<std
             }
             uid = s.requested_uid;
         } else {
-            const std::uint32_t canon = canonical_ai_uid(s.unix_slug);
-            if (canon != 0 && taken_uids.count(canon) == 0) {
-                uid = canon;
-            } else {
-                for (std::uint32_t cand = kHiddenUidMin; cand <= kHiddenUidMax; ++cand) {
-                    if (taken_uids.count(cand) == 0) {
-                        uid = cand;
-                        break;
-                    }
+            // No AI name has a built-in UID: a fixed one is the config's requested_uid; otherwise the next free.
+            for (std::uint32_t cand = kHiddenUidMin; cand <= kHiddenUidMax; ++cand) {
+                if (taken_uids.count(cand) == 0) {
+                    uid = cand;
+                    break;
                 }
             }
             if (uid == 0) {
@@ -385,7 +372,7 @@ RosterPlan plan_roster(const std::vector<SeatSpec>& specs, const std::vector<std
     return out;
 }
 
-ParsedHelperCall parse_helper_argv(const std::vector<std::string>& argv) {
+ParsedHelperCall parse_helper_argv(const std::vector<std::string>& argv, const std::vector<std::string>& owner_names) {
     ParsedHelperCall res;
     if (argv.empty()) {
         res.why = "empty helper argv";
@@ -410,8 +397,16 @@ ParsedHelperCall parse_helper_argv(const std::vector<std::string>& argv) {
     }
     const std::string& verb = argv[idx];
     const std::string& slug = argv[idx + 1];
+    // The machine's owner logins come from config; with none named the helper cannot tell an owner's login from an
+    // AI's, so it refuses rather than act on a name it cannot check.
+    bool any_owner = false;
+    for (const std::string& o : owner_names) any_owner = any_owner || !o.empty();
+    if (!any_owner) {
+        res.why = "privileged helper has no owner login from config";
+        return res;
+    }
     std::string slug_why;
-    if (!is_valid_unix_slug(slug, {}, &slug_why)) {
+    if (!is_valid_unix_slug(slug, owner_names, &slug_why)) {
         res.why = slug_why;
         return res;
     }
