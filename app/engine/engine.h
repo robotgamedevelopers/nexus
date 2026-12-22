@@ -87,6 +87,10 @@ struct EngineConfig {
     std::string wall_exec_bin;
     // Optional ProcessHost override for deterministic tests; nullptr uses real drivers::make_os_process_host().
     drivers::ProcessHost* driver_process_host_override = nullptr;
+    // TEST-ONLY seam (row 3.8, ENG-8): the filesystem the engine's store opens on, so a test can inject a store
+    // fault (a failing directory sync). Not owned; it must outlive the engine. nullptr (every non-test caller)
+    // uses store::make_os_fs().
+    store::Fs* store_fs_override = nullptr;
     // Optional stand-in for the engine's own environment as drivers see it (row 1.14), for deterministic tests:
     // driver_base_env reads PATH, USER, LOGNAME, SHELL and TERM from it, and nothing else. nullptr reads the process's.
     const std::map<std::string, std::string>* driver_env_override = nullptr;

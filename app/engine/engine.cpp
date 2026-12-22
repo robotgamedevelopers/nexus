@@ -1689,10 +1689,14 @@ Status UnifiedServerEngine::open_components(
     }
 
     // A2: Durable Transactional Store
-    fs_ = store::make_os_fs();
+    store::Fs* store_fs = cfg_.store_fs_override;
+    if (store_fs == nullptr) {
+        fs_ = store::make_os_fs();
+        store_fs = fs_.get();
+    }
     store::OpenOptions store_opts;
     store_opts.create_if_missing = true;
-    const store::Status st_open = store::Store::open(*fs_, cfg_.state_dir + "/store", store_opts, store_);
+    const store::Status st_open = store::Store::open(*store_fs, cfg_.state_dir + "/store", store_opts, store_);
     if (!st_open.is_ok()) {
         return Status{Code::os, 0, "A2 Store::open failed: " + st_open.message()};
     }

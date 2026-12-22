@@ -8,6 +8,7 @@ v1_parity_after_commit_bus	0	The bus tells or wakes before its commit: a deliver
 v1_parity_after_commit_drivers	0	A driver writes a prompt or steer to the harness, wakes sibling AIs, or closes a turn in memory before its commit (DRV-1 to DRV-4).	3.8 (sp-after-commit)
 v1_parity_after_commit_engine	0	bus_send and jobs_reserve_claim answer true when the store refused the write (ENG-2, ENG-6).	3.8 (sp-after-commit)
 v1_parity_after_commit_jobs	0	The cutover reports Ok when its committed marker was not written (JOBS-1), and a job exit is retired before its terminal write commits (JOBS-2).	3.8 (sp-after-commit)
+v1_parity_after_commit_store	0	An uncertain store commit is told as a plain refusal, and the engine never says its store has failed (ENG-4, BUS-9, JOBS-24).	3.8 (sp-after-commit)
 v1_parity_after_commit_sync	0	A prompt whose commit outcome is uncertain is told Failed to the window and runs after the restart (SYNC-1).	3.8 (sp-after-commit)
 v1_parity_asked	0	nexus_asked is not ported.	1.8 (sp-tools-missing)
 v1_parity_bus_blob	1890	Delivered mail, wakes and timers keep their body (M1, M2, W1 after delivery, W2). W1 records v1.0.80's refusal of the 51st wake; overrides.json accepts it (row 3.9). B1 still asserts the board refusal.	3.1 (sp-bus-idle)
