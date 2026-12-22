@@ -4,6 +4,7 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -66,11 +67,29 @@ struct BrokerConfig {
     // thread before destroying the broker; returns false for synchronous tools.
     std::function<bool(const CallerContext&, const std::string&, const JsonValue&, AsyncToolAnswer)> async_tool_call;
     ClockMsFn clock_ms;
+    // nexus_asked and nexus_rough_edge. house_absent, or an empty house_dir, keeps no house
+    // and answers "no house". It does not create a directory.
+    std::string house_dir;
+    bool house_absent = false;
+    // Days between asked rounds. 0: pass records fixed edges and does not start a round.
+    std::uint64_t asked_every_days = 0;
+    std::string house_version;
+    std::string house_build;
+    std::map<std::string, std::string> house_fixed;
+    // nexus_source is offered only when source_dir is the build's source folder.
+    std::string source_dir;
+    std::string source_build;
+    std::string source_version;
+    // project_shell. Empty project_root is <ai_work_root_base>/<ai>. Empty project_home is this process's HOME.
+    std::string project_root;
+    std::string project_home;
     std::vector<std::string> inherited_env;
     std::string broker_hmac_key;
     std::string presented_auth_token;
     bool enforce_peer_uid = true;
 };
+
+class PortedTools;
 
 class McpServer {
 public:
@@ -88,6 +107,19 @@ public:
     // A transport providing `reply` keeps this server alive through the response and owns its connection state.
     using Reply = std::function<void(std::string)>;
     std::string handle_json(const CallerContext& caller, std::string_view json_text, Reply reply = {});
+
+    // The rough-edge parity harness drives these. They are the server's house, not a request field.
+    struct HouseTell {
+        std::string to;
+        std::string id;
+        std::string from;
+        std::string body;
+    };
+    std::vector<HouseTell> house_pass(std::uint64_t now, const std::vector<std::string>& ais);
+    bool house_delivered(const std::string& to, const std::string& edge, std::uint64_t now);
+    void house_restart(std::string version, std::string build, std::map<std::string, std::string> fixed);
+
+    ~McpServer();
 
     // Serves newline-delimited JSON-RPC frames over a Core Layer 1 local stream handle.
     core::platform::Status serve_stream(const core::platform::Handle& stream, const CallerContext& caller);
@@ -117,6 +149,8 @@ private:
     std::vector<ToolSpec> tools_;
     std::mutex id_mu_;
     std::map<std::string, SessionIdWindow> seen_ids_by_session_;
+    friend void house_test_fail_next_write(McpServer& server, std::string problem);
+    std::unique_ptr<PortedTools> ported_;
 };
 
 std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge = true, bool include_timers = false,

@@ -3,27 +3,28 @@
 // (tests/fixtures/v1-parity/rough-edge: tool.json, driver.jsonl, server.jsonl; README there cites main's lines) and
 // compares what the AI is answered, byte for byte: the text and isError.
 //
-// Expected to FAIL on v2 at e7a726da4: v2 has no nexus_rough_edge (tools/list lacks it; tools/call answers
-// "unknown tool"). It passes only when every case matches and every scenario is driven.
-//
-// A server scenario whose `needs` this test cannot set up through the MCP surface yet (running-build, fixed-list,
-// restart, pass, disk-fail, no-house) is NOT DRIVEN, and counts against the result: parity is not shown for it.
-// When v2 grows the hook a scenario needs, add it to drive() and to kCanSetUp.
+// It passes only when every case matches and every scenario is driven.
+// A server scenario whose `needs` this test cannot set up is NOT DRIVEN. The hooks below cover running-build,
+// fixed-list, restart, pass, disk-fail and no-house.
 //
 //   rough_edge_parity_test [fixture-dir]     (default: NEXUS_V1_PARITY_ROUGH_EDGE_DIR, set by CMakeLists.txt)
 //
-// No clock (each call's time is the fixture's), no disk, no process, no socket, no network. Invented example data.
+// No clock (each call's time is the fixture's), no process, no socket, no network. The house directory is under the working directory. Invented example data.
 
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
+#include <map>
 #include <set>
 #include <sstream>
 #include <string>
 #include <vector>
 
+#include "app/broker/house_test_seam.h"
 #include "app/broker/json.h"
 #include "app/broker/mcp_server.h"
+
+#include <filesystem>
 
 #ifndef NEXUS_V1_PARITY_ROUGH_EDGE_DIR
 #define NEXUS_V1_PARITY_ROUGH_EDGE_DIR "tests/fixtures/v1-parity/rough-edge"
@@ -32,6 +33,7 @@
 namespace {
 
 using namespace nexus::app::broker;
+namespace fs = std::filesystem;
 
 constexpr const char* kTool = "nexus_rough_edge";
 
@@ -88,15 +90,43 @@ bool same(const JsonValue& a, const JsonValue& b) {
     }
 }
 
+struct Running {
+    std::string version;
+    std::string build;
+    std::map<std::string, std::string> fixed;
+    bool absent = false;
+};
+
+struct WorkDir {
+    fs::path path;
+    WorkDir() {
+        static unsigned seq = 0;
+        path = fs::current_path() / "v1-parity-rough-edge-work" / std::to_string(++seq);
+        std::error_code ec;
+        fs::remove_all(path, ec);
+        fs::create_directories(path, ec);
+    }
+    ~WorkDir() {
+        std::error_code ec;
+        fs::remove_all(path, ec);
+    }
+};
+
 struct Server {
     std::uint64_t now = 0;
+    WorkDir work;
     McpServer mcp;
     int id = 1;
-    explicit Server() : mcp(config(this)) {}
-    static BrokerConfig config(Server* self) {
+    explicit Server(const Running& running = {}) : mcp(config(this, running, work.path)) {}
+    static BrokerConfig config(Server* self, const Running& running, const fs::path& house) {
         BrokerConfig cfg;
         cfg.directory.owner = "olive";
         cfg.clock_ms = [self]() { return self->now; };
+        cfg.house_dir = house.string();
+        cfg.house_version = running.version;
+        cfg.house_build = running.build;
+        cfg.house_fixed = running.fixed;
+        cfg.house_absent = running.absent;
         return cfg;
     }
     static CallerContext caller(const std::string& ai) {
@@ -212,7 +242,7 @@ void driverCases(const std::string& dir, const std::string& mineNone) {
 }
 
 // What this test can set up beyond an MCP call with a caller and a clock (none on v2 at e7a726da4).
-const std::set<std::string> kCanSetUp = {};
+const std::set<std::string> kCanSetUp = {"no-house", "pass", "running-build", "fixed-list", "disk-fail", "restart"};
 
 void serverCases(const std::vector<JsonValue>& scenarios) {
     for (const JsonValue& sc : scenarios) {
@@ -227,25 +257,102 @@ void serverCases(const std::vector<JsonValue>& scenarios) {
             std::fprintf(stderr, "NOT DRIVEN server/%s (needs: %s)\n", id.c_str(), missing.c_str());
             continue;
         }
-        Server s;
+        Running running;
+        if (const JsonValue* needs = sc.find("needs"); needs != nullptr && needs->is_array())
+            for (const JsonValue& n : needs->array_val)
+                if (n.string_val == "no-house") running.absent = true;
+        if (const JsonValue* spec = sc.find("running"); spec != nullptr && spec->is_object()) {
+            spec->get_string("version", running.version);
+            spec->get_string("build", running.build);
+            if (const JsonValue* fixed = spec->find("fixed"); fixed != nullptr && fixed->is_object())
+                for (const auto& kv : fixed->object_val)
+                    if (kv.second.is_string()) running.fixed[kv.first] = kv.second.string_val;
+        }
+        Server s(running);
         const JsonValue* steps = sc.find("steps");
         int n = 0;
         for (const JsonValue& st : steps->array_val) {
             ++n;
-            std::string kind, ai, text;
-            std::int64_t at = 0;
-            bool isError = false;
+            const std::string where = "server/" + id + " step " + std::to_string(n);
+            std::string kind;
             st.get_string("kind", kind);
-            if (kind != "call") {   // a step needing a hook; kCanSetUp would have named it
-                fail("server/" + id + " step " + std::to_string(n), "a call", kind);
+            if (kind == "disk_fail") {
+                std::string problem;
+                st.get_string("problem", problem);
+                house_test_fail_next_write(s.mcp, problem);
+                pass(where);
                 continue;
             }
+            if (kind == "restart") {
+                Running next;
+                if (const JsonValue* spec = st.find("running"); spec != nullptr && spec->is_object()) {
+                    spec->get_string("version", next.version);
+                    spec->get_string("build", next.build);
+                    if (const JsonValue* fixed = spec->find("fixed"); fixed != nullptr && fixed->is_object())
+                        for (const auto& kv : fixed->object_val)
+                            if (kv.second.is_string()) next.fixed[kv.first] = kv.second.string_val;
+                }
+                s.mcp.house_restart(next.version, next.build, next.fixed);
+                pass(where);
+                continue;
+            }
+            if (kind == "delivered") {
+                std::string to, edge;
+                std::int64_t at = 0;
+                st.get_string("to", to);
+                st.get_string("edge", edge);
+                st.get_int("at_ms", at);
+                s.now = static_cast<std::uint64_t>(at);
+                if (!s.mcp.house_delivered(to, edge, s.now))
+                    fail(where, "delivered", "not recorded");
+                else
+                    pass(where);
+                continue;
+            }
+            if (kind == "pass") {
+                std::int64_t at = 0;
+                st.get_int("at_ms", at);
+                s.now = static_cast<std::uint64_t>(at);
+                std::vector<std::string> ais;
+                if (const JsonValue* a = st.find("ais"); a != nullptr && a->is_array())
+                    for (const JsonValue& one : a->array_val)
+                        if (one.is_string()) ais.push_back(one.string_val);
+                const auto got = s.mcp.house_pass(s.now, ais);
+                const JsonValue* want = st.find("messages");
+                const std::size_t want_n = want != nullptr && want->is_array() ? want->array_val.size() : 0;
+                if (got.size() != want_n) {
+                    fail(where, std::to_string(want_n) + " messages", std::to_string(got.size()) + " messages");
+                    continue;
+                }
+                bool ok = true;
+                for (std::size_t i = 0; i < got.size(); ++i) {
+                    const JsonValue& w = want->array_val[i];
+                    std::string to, idm, from, body;
+                    w.get_string("to", to);
+                    w.get_string("id", idm);
+                    w.get_string("from", from);
+                    w.get_string("body", body);
+                    if (got[i].to != to || got[i].id != idm || got[i].from != from || got[i].body != body) {
+                        fail(where, to + " " + idm + " " + body, got[i].to + " " + got[i].id + " " + got[i].body);
+                        ok = false;
+                        break;
+                    }
+                }
+                if (ok) pass(where);
+                continue;
+            }
+            if (kind != "call") {
+                fail(where, "a known step", kind);
+                continue;
+            }
+            std::string ai, text;
+            std::int64_t at = 0;
+            bool isError = false;
             st.get_string("ai", ai);
             st.get_int("at_ms", at);
             st.get_string("text", text);
             st.get_bool("is_error", isError);
-            expectCall(s, "server/" + id + " step " + std::to_string(n), ai, static_cast<std::uint64_t>(at), *st.find("args"),
-                       text, isError);
+            expectCall(s, where, ai, static_cast<std::uint64_t>(at), *st.find("args"), text, isError);
         }
     }
 }

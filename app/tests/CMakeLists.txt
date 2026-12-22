@@ -57,6 +57,14 @@ target_include_directories(app_broker_test PRIVATE ${PROJECT_SOURCE_DIR}/../core
 target_compile_options(app_broker_test PRIVATE ${test_warnings})
 add_test(NAME app_broker_test COMMAND app_broker_test)
 
+add_executable(app_missing_tools_test missing_tools_test.cpp)
+target_compile_definitions(app_missing_tools_test PRIVATE ${test_definitions})
+target_link_libraries(app_missing_tools_test PRIVATE nexus_app_broker)
+target_include_directories(app_missing_tools_test PRIVATE ${PROJECT_SOURCE_DIR}/../core)
+target_compile_options(app_missing_tools_test PRIVATE ${test_warnings})
+add_test(NAME app_missing_tools_test COMMAND app_missing_tools_test)
+set_tests_properties(app_missing_tools_test PROPERTIES LABELS "unit" TIMEOUT 60)
+
 add_executable(app_ui_tool_test ui_tool_test.cpp)
 target_compile_definitions(app_ui_tool_test PRIVATE ${test_definitions})
 target_link_libraries(app_ui_tool_test PRIVATE nexus_app_broker)

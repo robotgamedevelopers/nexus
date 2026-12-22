@@ -1,6 +1,7 @@
 #include <memory>
 // nexus application, layer A7: MCP JSON-RPC 2.0 server over Core Layer 1 streams, caller identity, audit, redaction.
 #include "app/broker/mcp_server.h"
+#include "app/broker/missing_tools.h"
 #include "app/broker/batch_tool.h"
 
 #include <algorithm>
@@ -171,13 +172,17 @@ BrokerInfraResult handle_peer_bus(const CallerContext& caller, const std::string
                          : host.peer_status(caller, action, target), decision.capability);
 }
 
-bool has_caller_spoof_key(const JsonValue& params) {
+bool has_caller_spoof_key(const JsonValue& params, bool allow_account = false) {
     if (!params.is_object()) return false;
     static const std::set<std::string_view> kSpoof = {
         "caller", "ai", "ai_name", "caller_ai", "account", "owner", "is_admin", "admin", "session_id",
         "workspace_org", "is_child", "identity", "as", "from",
     };
-    for (const auto& kv : params.object_val) if (kSpoof.count(kv.first)) return true;
+    for (const auto& kv : params.object_val) {
+        // nexus_ask_secret's account is which account to ask about, not the caller.
+        if (allow_account && kv.first == "account") continue;
+        if (kSpoof.count(kv.first)) return true;
+    }
     return false;
 }
 
@@ -261,7 +266,11 @@ McpServer::McpServer(BrokerConfig config)
     for (const auto& kv : config_.directory.raw_secrets_for_tests) reg(kv.second);
     reg(config_.broker_hmac_key);
     reg(config_.presented_auth_token);
+    ported_ = std::make_unique<PortedTools>(config_);
+    ported_->append(tools_);
 }
+
+McpServer::~McpServer() = default;
 
 const SecretRedactor& McpServer::redactor() const {
     return config_.redactor_override != nullptr ? *config_.redactor_override : static_cast<const SecretRedactor&>(default_redactor_);
@@ -444,7 +453,27 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
             item.set("inputSchema", t.input_schema);
             arr.array_val.push_back(std::move(item));
         };
-        for (const auto& t : tools_) append(t);
+        const PolicyEvaluator& list_policy = config_.policy_override != nullptr ? *config_.policy_override
+                                                                         : static_cast<const PolicyEvaluator&>(default_policy_);
+        auto ported_hidden = [&](const std::string& name) {
+            const char* action = nullptr;
+            if (name == "nexus_asked") action = "show";
+            else if (name == "nexus_rough_edge") action = "mine";
+            else if (name == "nexus_source") action = "about";
+            else if (name == "nexus_ask_secret") action = "ask";
+            else if (name == "project_shell") action = "run";
+            else return false;
+            PolicyQuery q;
+            q.caller = caller;
+            q.tool = name;
+            q.action = action;
+            q.arguments = JsonValue::make_object();
+            return !list_policy.evaluate(q).allowed;
+        };
+        for (const auto& tool : tools_) {
+            if (ported_hidden(tool.name)) continue;
+            append(tool);
+        }
         if (can_use_child_batch(caller)) {
             static const ToolSpec batch_spec = child_batch_tool_spec();
             append(batch_spec);
@@ -511,11 +540,35 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
     ProcessRunner& runner = config_.process_runner != nullptr ? *config_.process_runner : null_runner;
     PqTlsTransport& tls = config_.tls_transport != nullptr ? *config_.tls_transport : null_tls;
 
-    if (has_caller_spoof_key(tool_args)) {
+    // account is a tool argument of nexus_ask_secret only. A top-level account beside name still refuses above.
+    if (has_caller_spoof_key(tool_args, tool_name == "nexus_ask_secret")) {
         BrokerInfraResult spoof{false, true,
                                 "SEC REFUSED: caller identity fields cannot appear in tool arguments; caller is bound by session",
                                 tool_name + ".spoof", "", "", caller.access_domain(), {}};
         return make_tool_response(id, tool_name, spoof, caller, start_ms);
+    }
+
+    if (ported_ && (tool_name == "nexus_asked" || tool_name == "nexus_rough_edge" || tool_name == "nexus_source" ||
+                    tool_name == "nexus_ask_secret" || tool_name == "project_shell")) {
+        std::string action;
+        if (tool_args.is_object()) tool_args.get_string("action", action);
+        if (action.empty()) {
+            if (tool_name == "nexus_asked") action = "show";
+            else if (tool_name == "nexus_rough_edge") action = "mine";
+            else if (tool_name == "nexus_source") action = "about";
+            else if (tool_name == "nexus_ask_secret") action = "ask";
+            else action = "run";
+        }
+        const PolicyDecision decision = policy.evaluate(PolicyQuery{caller, tool_name, action, "", false, tool_args});
+        if (!decision.allowed) {
+            BrokerInfraResult denied{false, true, decision.reason, decision.capability, "", action, decision.domain, {}};
+            return make_tool_response(id, tool_name, denied, caller, start_ms);
+        }
+        BrokerInfraResult ported_result;
+        if (ported_->handle(caller, tool_name, tool_args, config_.process_runner, config_.vault_prompt_host,
+                            config_.vault_store, &red, ported_result)) {
+            return make_tool_response(id, tool_name, ported_result, caller, start_ms);
+        }
     }
 
     if (tool_name == "nexus_child_batch") {

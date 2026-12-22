@@ -1,0 +1,13 @@
+{
+  "about": "v2 grep is a Thompson NFA and does not invent a wall-clock timeout.",
+  "overrides": [
+    {
+      "case": "catastrophic backtracking is stopped at the grep timeout",
+      "reason": "A linear match of (a+)+$ on a line that does not end in a is No matches. v2 does not claim 2000 ms.",
+      "patch": {
+        "error": null,
+        "want": "No matches."
+      }
+    }
+  ]
+}

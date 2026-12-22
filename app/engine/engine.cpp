@@ -1,4 +1,6 @@
 #include "app/engine/engine.h"
+#include "app/broker/batch_grok_tool.h"
+#include "app/engine/grok_batches.h"
 #include "app/broker/bus_timer_port.h"
 #include "app/broker/bus_duty_host.h"
 #include "app/engine/composer_caret_channel.h"
@@ -35,6 +37,15 @@
 #include <limits>
 #include <thread>
 #include <tuple>
+
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#elif defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
 
 #if !defined(_WIN32)
 #include <fcntl.h>
@@ -1159,6 +1170,58 @@ Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& o
         return Status{Code::invalid, 0, "roster: no seat is marked admin"};
     }
     return Status{};
+}
+
+std::string this_executable() {
+#if defined(_WIN32)
+    std::wstring buf(32768, L'\0');
+    const DWORD n = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+    if (n == 0 || n >= buf.size()) return {};
+    buf.resize(n);
+    return std::filesystem::path(buf).string();
+#elif defined(__APPLE__)
+    std::uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    if (size == 0) return {};
+    std::string buf(size, '\0');
+    if (_NSGetExecutablePath(buf.data(), &size) != 0) return {};
+    buf.resize(std::char_traits<char>::length(buf.c_str()));
+    std::error_code ec;
+    const std::filesystem::path canon = std::filesystem::weakly_canonical(buf, ec);
+    return ec ? buf : canon.string();
+#else
+    char buf[4096];
+    const ssize_t n = ::readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+    if (n <= 0) return {};
+    buf[n] = 0;
+    return std::string(buf, static_cast<std::size_t>(n));
+#endif
+}
+
+// drivers/source inside the placed build, never the person's checkout.
+std::string staged_source_dir(const std::string& state_dir) {
+    auto with_source = [](const std::string& folder) -> std::string {
+        if (folder.empty()) return {};
+        const std::string dir = folder + "/drivers/source";
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(std::filesystem::path(dir) / "NEXUS-SOURCE", ec)) return dir;
+        return {};
+    };
+    std::string exe = this_executable();
+    for (char& c : exe)
+        if (c == '\\') c = '/';
+    for (const char* place : {"Nexus.app/Contents/MacOS/Nexus", "bin/nexus", "bin/nexus-server"}) {
+        const std::string tail = std::string("/") + place;
+        if (exe.size() > tail.size() && exe.compare(exe.size() - tail.size(), tail.size(), tail) == 0) {
+            const std::string got = with_source(exe.substr(0, exe.size() - tail.size()));
+            if (!got.empty()) return got;
+        }
+    }
+    if (!state_dir.empty()) {
+        const std::string got = with_source(state_dir + "/current");
+        if (!got.empty()) return got;
+    }
+    return {};
 }
 
 }  // namespace
@@ -2300,7 +2363,47 @@ Status UnifiedServerEngine::open_components(
         }
         return true;
     };
-
+    // Save the async-job hook wrappers before the Grok install replaces them.
+    auto hooked_visible = bcfg.child_batch_visible;
+    auto hooked_tool = bcfg.child_batch_tool;
+    auto hooked_wait = bcfg.child_batch_wait;
+    bcfg.clock_ms = [this]() { return bus_clock_ ? bus_clock_->now_ms() : 0ULL; };
+    if (!cfg_.state_dir.empty()) {
+        bcfg.house_dir = cfg_.state_dir + "/house";
+        std::error_code house_ec;
+        std::filesystem::create_directories(bcfg.house_dir, house_ec);
+    }
+    bcfg.source_dir = staged_source_dir(cfg_.state_dir);
+    if (drivers_ && driver_proc_host_) {
+        grok_batches_ = std::make_unique<GrokBatchRegistry>(*drivers_, *driver_proc_host_);
+        broker::BatchToolHost::install(bcfg, [this](const broker::CallerContext& caller) {
+            return grok_batches_ ? grok_batches_->lookup(caller) : nullptr;
+        });
+    }
+    // Injected hooks stay the async-job path. A live Grok runner is the child batch when no hook is set.
+    if (grok_batches_) {
+        auto grok_visible = std::move(bcfg.child_batch_visible);
+        auto grok_tool = std::move(bcfg.child_batch_tool);
+        auto grok_wait = std::move(bcfg.child_batch_wait);
+        bcfg.child_batch_visible = [this, hooked_visible, grok_visible](const broker::CallerContext& caller) {
+            if (child_batch_hooks_.visible) return hooked_visible(caller);
+            return grok_visible && grok_visible(caller);
+        };
+        bcfg.child_batch_tool = [this, hooked_tool, grok_tool](const broker::CallerContext& caller,
+                                                               const broker::JsonValue& args)
+            -> std::optional<broker::BrokerInfraResult> {
+            if (child_batch_hooks_.tool) return hooked_tool(caller, args);
+            if (grok_tool) return grok_tool(caller, args);
+            return std::nullopt;
+        };
+        bcfg.child_batch_wait =
+            [this, hooked_wait, grok_wait](const broker::CallerContext& caller, const broker::JsonValue& args,
+                                           broker::BrokerConfig::BatchAnswer answer) -> bool {
+                if (child_batch_hooks_.wait) return hooked_wait(caller, args, std::move(answer));
+                if (grok_wait) return grok_wait(caller, args, std::move(answer));
+                return false;
+            };
+    }
     broker_ = std::make_unique<broker::McpServer>(std::move(bcfg));
 
     open_ = true;
@@ -2364,6 +2467,7 @@ void UnifiedServerEngine::close() {
     }
     stop_sync_channel();
     broker_.reset();
+    grok_batches_.reset();
     ui_layer_host_.reset();
     duty_host_.reset();
     broker_timer_port_.reset();
@@ -3138,6 +3242,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
             },
             [] { return std::chrono::steady_clock::now(); });
     }
+    if (grok_batches_) grok_batches_->pump();
     std::size_t progressed = bus_->tick();
     progressed += bus_->dispatch_all();
     return progressed;
@@ -4184,7 +4289,48 @@ std::string UnifiedServerEngine::handle_rpc_inner(
             ~RestoreConn() { slot = prev; }
         } restore_conn{active_async_conn_, active_async_conn_};
         active_async_conn_ = conn;
-        return broker_->handle_json(caller, request_json, std::move(on_reply));
+        std::string rpc_tool;
+        std::int64_t wait_s = 30;
+        if (obj.count("params") && obj.at("params").is_object()) {
+            const auto& params = *obj.at("params").as_object();
+            if (params.count("name") && params.at("name").as_string()) rpc_tool = *params.at("name").as_string();
+            if (params.count("arguments") && params.at("arguments").is_object()) {
+                const auto& args = *params.at("arguments").as_object();
+                if (args.count("timeoutSeconds")) {
+                    if (const auto n = jv_int(args.at("timeoutSeconds")); n && *n > 0) wait_s = *n;
+                }
+            }
+        }
+        // Part one leaves the child-batch wait unreached. A wait action gets the transport refusal.
+        const bool may_wait = false;
+        (void)rpc_tool;
+        std::string deferred;
+        bool answered = false;
+        auto reply = [&](std::string body) {
+            deferred = std::move(body);
+            answered = true;
+        };
+        const std::string immediate =
+            broker_->handle_json(caller, request_json, may_wait ? broker::McpServer::Reply(reply) : std::move(on_reply));
+        if (!immediate.empty() || !may_wait) return immediate;
+        if (!answered && grok_batches_) {
+            std::int64_t wait_ms = wait_s * 1000 + 2000;
+            if (wait_ms < 2000) wait_ms = 2000;
+            if (wait_ms > 86400000) wait_ms = 86400000;
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(wait_ms);
+            while (!answered && std::chrono::steady_clock::now() < deadline) {
+                grok_batches_->pump();
+                if (answered) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+        }
+        if (answered) return deferred;
+        std::string id_json = "null";
+        if (obj.count("id")) id_json = dump_jv(obj.at("id"));
+        const char q = '"';
+        return std::string("{") + q + "jsonrpc" + q + ":" + q + "2.0" + q + "," + q + "id" + q + ":" + id_json +
+               "," + q + "error" + q + ":{" + q + "code" + q + ":-32603," + q + "message" + q + ":" + q +
+               "child batch wait timed out" + q + "}}";
     }
 
     // Direct Engine / Game RPC (`{"op": "..."}`)

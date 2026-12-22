@@ -87,11 +87,16 @@ add_library(nexus_app_broker STATIC
     broker/board_tools.h
     broker/board_tools.cpp
     broker/mcp_server.h
-    broker/mcp_server.cpp)
+    broker/mcp_server.cpp
+    broker/missing_tools.h
+    broker/house_port.cpp
+    broker/source_tool.cpp
+    broker/ask_secret_tool.cpp
+    broker/project_shell.cpp
+    broker/house.cpp)
 target_include_directories(nexus_app_broker PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_link_libraries(nexus_app_broker PUBLIC nexus_app_runtime nexus_core_platform)
 target_compile_options(nexus_app_broker PRIVATE ${app_warnings})
-
 add_library(nexus_application SHARED runtime/application_entry.cpp)
 target_compile_definitions(nexus_application PRIVATE
     NEXUS_APP_MODULE_EXPORTS
@@ -166,7 +171,9 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/wall_enforcer.h
         engine/wall_enforcer.cpp
         engine/jobs_store.h
-        engine/jobs_store.cpp)
+        engine/jobs_store.cpp
+        engine/grok_batches.h
+        engine/grok_batches.cpp)
     target_include_directories(nexus_app_engine PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/..
         ${CMAKE_CURRENT_SOURCE_DIR}/../core
