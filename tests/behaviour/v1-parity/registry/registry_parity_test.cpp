@@ -1,6 +1,7 @@
 // v1-parity behaviour test, card registry: nexus_registry and nexus_config through v2's MCP surface (McpServer,
 // tools/list and tools/call, the host nova bridge on), against v1's behaviour as data in
-// tests/fixtures/v1-parity/registry/cases.json, with that directory's stub nova-config (synthetic records, no store, no
+// tests/fixtures/v1-parity/registry/cases.json. Deliberate differences are overrides.json, applied by
+// tests/behaviour/v1-parity/common/overrides.h. The stub nova-config (synthetic records, no store, no
 // network) as the only nova-config there is. Each case's text is v1's exactly; "<server>" in it is the server directory
 // (where tool-grants lives). Expected to fail on v2 today wherever the feature is not ported yet: that is its point.
 //
@@ -15,6 +16,7 @@
 // Usage: v1_parity_registry_test [fixture-dir]. Exit 0 only when every case matches.
 
 #include "app/broker/json.h"
+#include "tests/behaviour/v1-parity/common/overrides.h"
 #include "app/broker/mcp_server.h"
 #include "app/broker/policy.h"
 #include "app/broker/ssh_github.h"
@@ -234,7 +236,7 @@ int main(int argc, char** argv) {
         return 2;
     }
     const JsonValue* callers = doc.find("callers");
-    const JsonValue* cases = doc.find("cases");
+    JsonValue* cases = doc.mutable_find("cases");
     const JsonValue* password = doc.find("registry_password");
     std::string secret, value, placeholder = "<server>";
     if (password) {
@@ -246,6 +248,14 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "cases.json is not the fixture this test reads\n");
         return 2;
     }
+    std::string ov_err;
+    int differ_n = 0;
+    if (!nexus::v1_parity::apply_case_overrides(*cases, fixture / "overrides.json", "v1_parity_registry", ov_err,
+                                                differ_n)) {
+        std::fprintf(stderr, "%s\n", ov_err.c_str());
+        return 2;
+    }
+
 
     if (const JsonValue* tl = doc.find("tools_list")) check_tools_list(*tl, fixture);
 
@@ -253,12 +263,12 @@ int main(int argc, char** argv) {
     int n = 0;
     for (const JsonValue& c : cases->array_val) {
         ++n;
-        std::string name, tool, ai, stub_mode;
-        c.get_string("name", name);
+        std::string name, case_name, tool, ai, stub_mode;
+        c.get_string("name", case_name);
         c.get_string("tool", tool);
         c.get_string("caller", ai);
         c.get_string("stub_mode", stub_mode);
-        name = tool + ": " + name;
+        name = tool + ": " + case_name;
         bool admin = false;
         if (const JsonValue* who = callers->find(ai)) who->get_bool("admin", admin);
         const JsonValue* arguments = c.find("arguments");
@@ -267,7 +277,7 @@ int main(int argc, char** argv) {
         std::string want_text;
         expect->get_bool("is_error", want_error);
         expect->get_string("text", want_text);
-
+        const JsonValue* ran = c.find("ran");
         Workspace w = make_workspace(fixture, n);
         HostProcessRunner runner;
         bool seam = false;
@@ -304,9 +314,8 @@ int main(int argc, char** argv) {
 
         // What nova-config was run with: nothing for a refusal, else exactly the argv v1 gives it (no --as, no flag).
         const std::string calls = read_file(w.bin / "nova-config.calls");
-        const JsonValue* ran = c.find("ran");
         std::string want_calls;
-        if (ran != nullptr && ran->is_array()) {
+        if (ran != nullptr && ran->is_array() && !ran->array_val.empty()) {
             for (std::size_t i = 0; i < ran->array_val.size(); ++i) {
                 want_calls += (i ? "|" : "") + ran->array_val[i].string_val;
             }
@@ -323,6 +332,6 @@ int main(int argc, char** argv) {
         std::error_code ec;
         fs::remove_all(w.base, ec);
     }
-    std::printf("v1_parity_registry: %d cases, %d differ from v1\n", n, g_failed_cases);
+    std::printf("v1_parity_registry: %d cases, %d named differences, %d failed\n", n, differ_n, g_failed_cases);
     return check::finish("v1_parity_registry_test");
 }

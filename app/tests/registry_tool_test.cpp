@@ -78,7 +78,7 @@ void test_permit_reads_writes_and_server_flags() {
     // friend watch streams: refused for every AI, the admin too, with the call that answers now.
     CHECK(contains(registry_permit({"friend", "watch"}, true, "rowan", kNone, "/g"), "nexus_registry [\"friend\", \"list\"]"));
     CHECK(!registry_permit({"friend", "watch", "--output", "/x"}, false, "emma", kNone, "/g").empty());
-    // --pg, --actor and --output are nexus's, one dash or two, with or without "=": refused for every AI.
+    // v2 refuses --pg, --actor and --output for every caller, the admin included. One dash or two, with or without "=".
     for (const char* f : {"--pg", "-pg", "--pg=postgres://x", "--actor", "-actor=glenn", "--output", "-output=/x"}) {
         CHECK(contains(registry_permit({"machine", "set", "b1", f}, true, "rowan", kNone, "/g"), "set by nexus"));
         CHECK(contains(registry_permit({"history", f}, false, "emma", kNone, "/g"), "set by nexus"));
@@ -140,7 +140,7 @@ void test_inventory_shapes_and_hints() {
     CHECK(contains(why, "inventory has no host \"zz\""));
     why.clear();
     (void)inventory_summary("garbage", why);
-    CHECK(contains(why, "is not the JSON nexus expects (invalid JSON)"));
+    CHECK(contains(why, "is not the JSON nexus expects (invalid character 'g' looking for beginning of value)"));
 
     CHECK(nova_config_hints("done\nnext: nova-config machine show b1 --actor glenn\n") ==
           "done\nnext: nexus_registry {\"args\":[\"machine\",\"show\",\"b1\"]}\n");
@@ -218,9 +218,11 @@ void test_bridge_runs_nova_config_as_v1() {
     (void)b.call(child, "nexus_registry", R"({"args":["machine","remove","b1"]})", err);
     CHECK(err && b.runner.specs.size() == 2);
 
-    // friend watch and the server's flags never run.
+    // friend watch never runs, the admin included. --pg, --actor and --output are refused for every caller.
     CHECK(contains(b.call(admin, "nexus_registry", R"({"args":["friend","watch"]})", err), "friend watch streams") && err);
     CHECK(contains(b.call(admin, "nexus_registry", R"({"args":["machine","set","b1","--actor","glenn"]})", err), "set by nexus") && err);
+    CHECK(b.runner.specs.size() == 2);
+    CHECK(contains(b.call(emma, "nexus_registry", R"({"args":["machine","list","--pg","postgres://elsewhere/nova"]})", err), "set by nexus") && err);
     CHECK(b.runner.specs.size() == 2);
     (void)b.call(emma, "nexus_registry", R"({"action":"machine list"})", err);   // v1's schema: args, not action
     CHECK(err && b.runner.specs.size() == 2);
@@ -269,8 +271,8 @@ void test_server_dir_grants_and_error_newline() {
     const std::string reply = srv.handle_json(emma, R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"nexus_registry","arguments":{"args":["machine","set","b1","--note","x"]}}})");
     CHECK(runner.specs.size() == 1);   // granted through <server_dir>/tool-grants
     const std::string refused = srv.handle_json(emma, R"({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"nexus_registry","arguments":{"args":["machine","remove","b1"]}}})");
-    CHECK(contains(refused, "the server's tool-grants"));
-    CHECK(!contains(refused, dir.string()));
+    CHECK(contains(refused, grants));
+    CHECK(!contains(refused, "the server's tool-grants"));
     // nova-config's failure comes back with its trailing newlines trimmed, as v1's error did.
     runner.next.exit_code = 1;
     runner.next.stderr_text = "nova-config: no machine b9\n\n";
@@ -302,7 +304,9 @@ void test_config_validation_before_dispatch() {
         CHECK(contains(bridge->call(emma, "nexus_config", R"({"action":"machine list","waitSeconds":2})", err),
                        "invalid watch cursor") && err);
         CHECK(contains(bridge->call(emma, "nexus_config", R"({"action":"machine list","runId":"r1"})", err),
-                       "runId only applies to fleet jobs") && err);
+                       "nexus_config: fleet jobs are not ported yet") && err);
+        CHECK(contains(bridge->call(emma, "nexus_config", R"({"action":"fleet apply"})", err),
+                       "nexus_config: fleet jobs are not ported yet") && err);
         CHECK(bridge->runner.specs.empty());
     }
     CHECK(contains(legacy.call(emma, "nexus_config", R"({"action":"machine remove","name":"alder"})", err),
@@ -317,6 +321,42 @@ void test_config_validation_before_dispatch() {
         CHECK((legacy.runner.specs.front().argv ==
                std::vector<std::string>{"/opt/nova/bin/nova-config", "friend", "watch", "--as", "emma"}));
     }
+
+#if !defined(_WIN32)
+    {
+        // A server directory and no helper binary still answers a missing config.* grant and an empty catalog
+        // (origin/main tools/config/call.go decides both before it needs the store rows).
+        const auto dir = std::filesystem::temp_directory_path() / ("nexus-config-unconfigured-" + std::to_string(::getpid()));
+        std::filesystem::remove_all(dir);
+        std::filesystem::create_directories(dir);
+        Bridge bound({}, dir.string());
+        const std::string denied = bound.call(emma, "nexus_config", R"({"action":"machine remove","name":"alder"})", err);
+        CHECK(contains(denied, "requires the config.machine.remove capability") && err);
+        CHECK(contains(denied, (dir / "tool-grants").string()));
+        CHECK(!contains(denied, "the server's tool-grants"));
+        CHECK(!contains(denied, "local config helper is not configured"));
+        CHECK(contains(bound.call(emma, "nexus_config", R"({"action":"inventory"})", err),
+                       "hold no machines") && err);
+        std::filesystem::create_directories(dir / "fleet-config");
+        const auto state = dir / "fleet-config" / "state.json";
+        // ofstream follows the umask (often 0644). The catalog read rejects that mode, so a loose
+        // file never reaches the JSON. 0600 is what the server writes.
+        {
+            std::ofstream(state) << R"({"Rows":{"machine":{"alder":{"Name":"alder"}}}})";
+            ::chmod(state.c_str(), 0600);
+        }
+        CHECK(contains(bound.call(emma, "nexus_config", R"({"action":"inventory"})", err),
+                       "local config helper is not configured") && err);
+        {
+            std::ofstream(state) << R"({"Rows":{"machine":{}}})";
+            ::chmod(state.c_str(), 0600);
+        }
+        CHECK(contains(bound.call(emma, "nexus_config", R"({"action":"inventory"})", err),
+                       "hold no machines") && err);
+        CHECK(bound.runner.specs.empty());
+        std::filesystem::remove_all(dir);
+    }
+#endif
 }
 
 void test_structured_local_config() {

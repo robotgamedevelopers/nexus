@@ -180,6 +180,13 @@ bool has_caller_spoof_key(const JsonValue& params) {
     return false;
 }
 
+// origin/main drivers/rpc/nexus_rpc/tools.json, nexus_config (ce84b33be). AIs call this from habit,
+// so the listed words and fields stay main's. Main has no args property; nova-config's argv is nexus_registry.
+constexpr const char* kNexusConfigDescription =
+    "Query the fleet records or change one with an explicit capability. Actions include machine, service, friend, harness, model, provider and rented followed by list, show, add, set or remove. Run operator-defined fleet jobs with action fleet apply, fleet status, or fleet cancel. Supply name (profile) and a unique runId; reuse the ID to retry. Use fleet targets to list approval digests for the inventory. Also supports fleet commit-guard (name is HEAD, a commit hash or a commit range in the session project), fleet rented (hourly costs and overdue rentals), history, inventory and friend watch (current directory).";
+constexpr const char* kNexusConfigSchema =
+    R"({"type":"object","required":["action"],"additionalProperties":false,"properties":{"action":{"type":"string"},"kind":{"type":"string"},"name":{"type":"string"},"reason":{"type":"string"},"since":{"type":"string"},"runId":{"type":"string"},"fields":{"type":"object","additionalProperties":{"type":"string"}},"after":{"type":"integer","minimum":0},"waitSeconds":{"type":"integer","minimum":0,"maximum":8},"dryRun":{"type":"boolean"},"limit":{"type":"integer","minimum":0}}})";
+
 }  // namespace
 
 std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge, bool include_timers, bool include_board,
@@ -206,7 +213,7 @@ std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge, bool 
         }
         tools.push_back(bus_status_tool(true, include_timers, include_board));
         tools.push_back(make_tool("nexus_cairn", "Run nova-cairn session cairn and memory index operations.", kBridgeSchema));
-        tools.push_back(make_tool("nexus_config", "Watch nexus friend configuration changes via nova-config.", R"({"type":"object","properties":{"action":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"waitSeconds":{"type":"integer"}},"additionalProperties":false})"));
+        tools.push_back(make_tool("nexus_config", kNexusConfigDescription, kNexusConfigSchema));
         tools.push_back(make_tool("nexus_registry", "nova-config: the fleet's registry of machines, services, friends, harnesses, providers, models and rented machines, and its history. Give nova-config's arguments in args, e.g. [\"machine\", \"list\", \"--json\"], [\"rented\", \"set\", \"box\", \"--return_by\", \"2026-12-01T00:00:00Z\"] or [\"history\", \"--max\", \"20\"]; [\"help\"] lists every verb. Every AI may read: help, schema, inventory, history, <kind> list, <kind> show (friend watch streams, so it is refused: list again instead). inventory alone answers a small summary (each group and its hosts); [\"inventory\", \"--group\", <group>] or [\"inventory\", \"--hosts\", \"a,b\"] answers with just those hosts' variables, [\"inventory\", \"--host\", <name>] is one host's, and [\"inventory\", \"--list\"] is the whole inventory (over 100 KB). A write (add, set, remove) needs the admin mark or the registry.<kind>.<op> capability, and is recorded under your name; --pg, --actor and --output are set by nexus. The output and exit status are nova-config's own.", R"J({"type":"object","required":["args"],"properties":{"args":{"type":"array","items":{"type":"string"},"minItems":1},"timeoutSeconds":{"type":"integer","minimum":1,"description":"How long nova-config may run before it is stopped (default 120; no upper limit)"}},"additionalProperties":false})J"));
         tools.push_back(make_tool("nexus_sprint", "Run nova-sprint v2 coordinator and worker verbs with server-pinned --as identity.", kBridgeSchema));
         tools.push_back(make_tool("nexus_fleet", "Run nova-fleet inventory, health, and play operations.", kBridgeSchema));
@@ -237,14 +244,6 @@ McpServer::McpServer(BrokerConfig config)
       default_policy_(config_.directory),
       tools_(build_broker_tool_registry(config_.directory.enable_host_nova_bridge, config_.timer_port != nullptr,
                                         config_.board_host != nullptr, config_.peer_bus_host != nullptr)) {
-    if (!config_.directory.config_sidecar.empty()) {
-        const auto tool = std::find_if(tools_.begin(), tools_.end(),
-                                       [](const ToolSpec& t) { return t.name == "nexus_config"; });
-        if (tool != tools_.end()) {
-            *tool = make_tool("nexus_config", "Query the server's fleet records, history or inventory. Use machine, service, friend, harness, model, provider or rented followed by list, show, add, set or remove. Writes require an explicit config capability. Use friend watch for a bounded update, fleet targets for inventory approval digests, and fleet rented for rental costs and due dates.",
-                              R"({"type":"object","required":["action"],"additionalProperties":false,"properties":{"action":{"type":"string"},"kind":{"type":"string"},"name":{"type":"string"},"reason":{"type":"string"},"since":{"type":"string"},"fields":{"type":"object","additionalProperties":{"type":"string"}},"after":{"type":"integer","minimum":0},"waitSeconds":{"type":"integer","minimum":0,"maximum":8},"dryRun":{"type":"boolean"},"limit":{"type":"integer","minimum":0}}})");
-        }
-    }
     if (!config_.ui_layer_host) {
         tools_.erase(std::remove_if(tools_.begin(), tools_.end(),
                                     [](const ToolSpec& t) { return t.name == "nexus_ui"; }), tools_.end());
