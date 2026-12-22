@@ -325,32 +325,7 @@ def _validate_merged(merged):
 #   message_card, notification_quiet_ais, output_selection_keys, prompt_style, quote_style,
 #   sign_in_on_select (true), sounds, ui_text.
 #
-# From the client rule's fallback, where main leaves the key out of config.json:
-#   account_auto_label "auto"
-#   account_picker_keys ArrowUp previous, ArrowDown next, Enter confirm, Escape cancel
-#   account_shortcuts {}
-#   clear_draft_keys Command+Backspace and Command+Delete
-#   command_help {}
-#   help {}
-#   limit_choice_keys account Command+Shift+A, model Command+Shift+O (the help-sheet fallback,
-#     the chords the window binds when the map omits them)
-#   modals {}
-#   phone {}
-#   prompt_commands the 24 _NEXUS_COMMANDS
-#   prompt_selection_shortcuts Command+Shift+ArrowLeft start, Command+Shift+ArrowRight end
-#   reload_dashboard_keys []
-#   repeating_keys [] (v2's window.star, when config omits the key, repeats tab-select chords.
-#     That runtime fallback is unchanged. The layer's shipped default is v1's empty list.)
-#   session_menu_passes new_session, archive_session, select_tab
-#   show_tabs true
-#   tab_navigation Command+ArrowLeft -1, Command+ArrowRight 1
-#   tab_navigation_wrap true
-#   tab_types []
-#   terminal_undo_close_kept 16
-#   terminal_undo_close_seconds 600
-#   transcript_scroll_keys the page and top/bottom chords
 V1_LAYER_DEFAULTS = {
-    "account_auto_label": "auto",
     "account_menu": {
         "dialog_text_em": 16,
         "fill": "#2a2a2a",
@@ -369,17 +344,9 @@ V1_LAYER_DEFAULTS = {
         "tab_move_bias": 1,
         "tab_move_threshold": 12,
     },
-    "account_picker_keys": {
-        "ArrowUp": "previous",
-        "ArrowDown": "next",
-        "Enter": "confirm",
-        "Escape": "cancel",
-    },
     "account_picker_shortcuts": {},
-    "account_shortcuts": {},
     "account_switch_keys": {},
     "centered_account_menu": True,
-    "clear_draft_keys": ["Command+Backspace", "Command+Delete"],
     "clock": {
         "visible": True,
         "format": "{weekday} {day} {month} {hour12}:{minute} {ampm}",
@@ -391,7 +358,6 @@ V1_LAYER_DEFAULTS = {
     "close_session": {
         "confirm": "/close confirm",
     },
-    "command_help": {},
     "copy_message_keys": ["Command+Shift+C"],
     "find_bar_keys": {
         "Enter": "next",
@@ -403,12 +369,7 @@ V1_LAYER_DEFAULTS = {
         "Command+G": "next",
         "Command+Shift+G": "previous",
     },
-    "help": {},
     "hide_when_apps_open": ["com.blacktree.Quicksilver"],
-    "limit_choice_keys": {
-        "account": "Command+Shift+A",
-        "model": "Command+Shift+O",
-    },
     "message_card": {
         "ask_width_em": 40,
         "backdrop_opacity": 0.5,
@@ -426,44 +387,12 @@ V1_LAYER_DEFAULTS = {
         "unselected_weight": 400,
         "vertical_extension": 10,
     },
-    "modals": {},
     "notification_quiet_ais": [],
     "output_selection_keys": {
         "Shift+ArrowUp": "previous",
         "Shift+ArrowDown": "next",
         "Escape": "dismiss",
         "Enter": "quote",
-    },
-    "phone": {},
-    "prompt_commands": [
-        "/help",
-        "/info",
-        "/update",
-        "/usage",
-        "/agents",
-        "/account",
-        "/logout",
-        "/model",
-        "/effort",
-        "/goal",
-        "/name",
-        "/compact",
-        "/merge",
-        "/clear",
-        "/quiet",
-        "/loud",
-        "/secrets",
-        "/stop",
-        "/load",
-        "/new",
-        "/terminal",
-        "/close",
-        "/restart",
-        "/quit",
-    ],
-    "prompt_selection_shortcuts": {
-        "Command+Shift+ArrowLeft": "start",
-        "Command+Shift+ArrowRight": "end",
     },
     "prompt_style": {
         "bold": False,
@@ -489,10 +418,6 @@ V1_LAYER_DEFAULTS = {
         "show_marks": False,
         "outline_width": 3,
     },
-    "reload_dashboard_keys": [],
-    "repeating_keys": [],
-    "session_menu_passes": ["new_session", "archive_session", "select_tab"],
-    "show_tabs": True,
     "sign_in_on_select": True,
     "sounds": {
         "cancel": {
@@ -627,22 +552,6 @@ V1_LAYER_DEFAULTS = {
             "to_hz": 510,
         },
         "tab": "select",
-    },
-    "tab_navigation": {
-        "Command+ArrowLeft": -1,
-        "Command+ArrowRight": 1,
-    },
-    "tab_navigation_wrap": True,
-    "tab_types": [],
-    "terminal_undo_close_kept": 16,
-    "terminal_undo_close_seconds": 600,
-    "transcript_scroll_keys": {
-        "Command+Option+ArrowUp": "top",
-        "Command+Option+ArrowDown": "bottom",
-        "Control+ArrowUp": "top",
-        "Control+ArrowDown": "bottom",
-        "PageUp": "page_up",
-        "PageDown": "page_down",
     },
     "ui_text": {
         "image_clip_text": "[Image: {image}]",
