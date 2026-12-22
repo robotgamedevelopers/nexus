@@ -385,6 +385,7 @@ app/starlark/**
 app/store/**
 app/sync/**
 app/ui_kit/**
+app/vault/**
 app/wall/**
 app/window/**
 cmake/**
