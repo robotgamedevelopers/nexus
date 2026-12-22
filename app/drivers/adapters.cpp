@@ -2393,6 +2393,9 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             return Status::ok();
         }
         if (type == "assistant") {
+            // The sub-agent's own message. v1 reads only the main thread, so its tool_use
+            // is not a child of the main AI. stream_event already returns for this id.
+            if (!doc.get_str("parent_tool_use_id").value_or("").empty()) return Status::ok();
             if (const JsonValue* msg = doc.get("message")) {
                 if (const JsonValue* content = msg->get("content"); content && content->as_array()) {
                     const auto mid = msg->get_str("id").value_or("");

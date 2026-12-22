@@ -7897,6 +7897,33 @@ static void test_h5_claude_background_agents_shells_and_monitors() {
     CHECK(claude.claude_bg_tool_use_count() == 0);
 }
 
+static void test_claude_nested_agent_is_not_a_child_of_the_main_ai() {
+    std::printf("  [unit] Claude nested Agent tool_use is not a child of the main AI\n");
+    HarnessAdapter claude(Harness::Claude);
+    std::vector<proto::DriverMessage> evs;
+
+    // Main thread (parent_tool_use_id null): an Agent tool_use counts as a child.
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"assistant","parent_tool_use_id":null,"message":{"id":"m-main","content":[{"type":"tool_use","id":"tu_main","name":"Agent","input":{"description":"main audit"}}]}})",
+        1, evs).is_ok());
+    CHECK(claude.active_child_count() == 1);
+    CHECK(claude.active_child_labels().size() == 1);
+    CHECK(claude.active_child_labels()[0] == "main audit");
+
+    // The sub-agent's own message. Its Agent and Task tool_use must not add another child.
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"assistant","parent_tool_use_id":"tu_main","message":{"id":"m-sub","content":[{"type":"tool_use","id":"tu_nested_ag","name":"Agent","input":{"description":"nested agent"}},{"type":"tool_use","id":"tu_nested_task","name":"Task","input":{"description":"nested task"}}]}})",
+        1, evs).is_ok());
+    CHECK(claude.active_child_count() == 1);
+    CHECK(claude.active_child_labels().size() == 1);
+    CHECK(claude.active_child_labels()[0] == "main audit");
+    for (const auto& ev : evs) {
+        if (!std::holds_alternative<proto::ChildAgents>(ev)) continue;
+        CHECK(std::get<proto::ChildAgents>(ev).count == 1);
+    }
+    std::printf("  PASS test_claude_nested_agent_is_not_a_child_of_the_main_ai\n");
+}
+
 void test_no_credential_sign_in_hold_clears_and_resumes() {
     std::printf("  [drivers] test_no_credential_sign_in_hold_clears_and_resumes\n");
     st::MemFs fs;
@@ -8442,6 +8469,7 @@ int main(int argc, char** argv) {
         test_claude_bypass_only_behind_the_wall();
         test_claude_partial_messages_stream_through_session();
         test_h5_claude_background_agents_shells_and_monitors();
+        test_claude_nested_agent_is_not_a_child_of_the_main_ai();
         test_no_credential_sign_in_hold_clears_and_resumes();
     }
     if (run_func) {
