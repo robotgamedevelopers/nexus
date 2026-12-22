@@ -121,10 +121,12 @@ app_check_link_libraries(nexus_app_runtime)
 app_check_link_libraries(nexus_app_async_jobs)
 app_check_link_libraries(nexus_app_broker)
 # No source under app/ carries a hash, cipher or signature of its own: core/crypto is the one copy. Allowed for now,
-# each with its row: the drivers' signing code (#2235), the vault's crypto (#2285, then AEAD and ML-KEM), the Starlark
-# host's builtins, and the planted fixtures below.
+# each still to move with its row: the drivers' signing code (#2235), the vault's crypto (#2285, then AEAD and ML-KEM),
+# the Starlark host's builtins, and edges' SHA-1 for git object names (core/crypto has no SHA-1 yet). Also allowed:
+# the users DST test, whose RNG seed is SHA-512's first initial value (a constant, not a hash), and the planted
+# fixtures below.
 set(no_own_crypto_allow
-    "app/drivers/pq_sign.cpp|app/vault/src/|app/starlark/rust/src/game_builtins.rs|app/cmake/no_own_crypto_planted/")
+    "app/drivers/pq_sign.cpp|app/vault/src/|app/starlark/rust/src/game_builtins.rs|app/edges/commit_identity.cpp|app/users/tests/users_dst_test.cpp|app/cmake/no_own_crypto_planted/")
 add_test(NAME app_no_own_crypto
          COMMAND ${CMAKE_COMMAND} -DSOURCE_DIRS=${CMAKE_CURRENT_SOURCE_DIR} "-DALLOW=${no_own_crypto_allow}"
                  -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_no_own_crypto.cmake)
