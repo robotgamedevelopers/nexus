@@ -585,7 +585,7 @@ void test_r241_nexus_secrets_live_vault_prompt() {
     cfg.vault_store = &store;
     McpServer srv(std::move(cfg));
 
-    CallerContext emma{"emma", "glenn", "mas-bandwidth", false, "tab-emma-1", false, {}, {}, "glenn-work"};
+    CallerContext emma{"emma", "glenn", "mas-bandwidth", false, "tab-emma-1", false, {}, {}, "person-work"};
     bool is_err = false;
 
     // 1. Live prompt returns Stored -> written strictly to vault/<ai>/<account>, response is ONLY "stored", secret redacted everywhere.
@@ -597,12 +597,12 @@ void test_r241_nexus_secrets_live_vault_prompt() {
     CHECK(raw_resp.find("TOP_SECRET_R241_TOKEN_987") == std::string::npos);
     CHECK(prompt.requests.size() == 1);
     CHECK(prompt.requests[0].ai == "emma");
-    CHECK(prompt.requests[0].account == "glenn-work");
+    CHECK(prompt.requests[0].account == "person-work");
     CHECK(prompt.requests[0].session_id == "tab-emma-1");
     CHECK(prompt.requests[0].key_name == "OPENAI_KEY");
-    CHECK(prompt.requests[0].vault_path == "vault/emma/glenn-work");
+    CHECK(prompt.requests[0].vault_path == "vault/emma/person-work");
     CHECK(store.writes.size() == 1);
-    CHECK(store.writes[0].vault_path == "vault/emma/glenn-work");
+    CHECK(store.writes[0].vault_path == "vault/emma/person-work");
     CHECK(store.writes[0].key_name == "OPENAI_KEY");
     CHECK(store.writes[0].plaintext == "TOP_SECRET_R241_TOKEN_987");
 
@@ -650,7 +650,7 @@ void test_retired_nexus_session_open() {
     BrokerConfig bare;
     bare.directory = sample_directory();
     McpServer srv(std::move(bare));
-    CallerContext emma{"emma", "glenn", "robotgamedevelopers", false, "sess-main", false, {}, {}, "glenn-acct"};
+    CallerContext emma{"emma", "glenn", "robotgamedevelopers", false, "sess-main", false, {}, {}, "person-acct"};
     const std::string list = srv.handle_json(emma, R"({"jsonrpc":"2.0","id":197,"method":"tools/list"})");
     CHECK(list.find("nexus_session_open") == std::string::npos);
     const std::string call = call_tool_json(srv, emma, 198, "nexus_session_open",
@@ -764,7 +764,7 @@ void test_nexus_duty_served_and_checked() {
 
 void test_nexus_child_batch_is_scoped_to_the_caller() {
     const CallerContext parent{"rowan", "glenn", "robotgamedevelopers", false, "parent-session", false,
-                               {}, {}, "glenn-acct"};
+                               {}, {}, "person-acct"};
     CallerContext other = parent;
     other.session_id = "other-session";
     CallerContext child = parent;
