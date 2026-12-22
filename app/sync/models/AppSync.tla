@@ -685,8 +685,10 @@ NoCmdLost ==
     \A c \in winPendingCmds \ winUnsent :
         c \in cmdWire \/ c \in srvHeld \/ \E a \in ackWire : a.c = c
 \* The acks the server keeps above the window's reported watermark stay within the bound (the
-\* command that crosses it is the last before the link drops), before and after a hello.
-AcksBounded == srvKnown # "none" => srvLastCmd - srvMemDrained <= AckMax + 1
+\* command that crosses it is the last before the link drops). Checked once the hello is in: a
+\* session entered from the durable record ("cmd") may start above it, as the record's drained mark
+\* lags the window's, and runs nothing new until its hello trims the list (the hold above).
+AcksBounded == srvKnown = "hello" => srvLastCmd - srvMemDrained <= AckMax + 1
 \* The server's outbox stays within its cap.
 OutboxBounded == outQ <= OutCap
 HandoverIntegrity == ~badHandoverLoss
