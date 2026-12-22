@@ -752,6 +752,44 @@ if(NEXUS_UNIFIED_ENGINE)
             set_tests_properties(app_engine_no_debug_crash_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
         endif()
 
+        # The walk of the person's /stop and /restart (tests/restart_walk.cpp): a seeded trace of the engine's own
+        # drivers, bus and cursor for bus/models/AppRestart.tla, checked by AppRestartTrace.
+        add_executable(app_engine_restart_walk tests/restart_walk.cpp)
+        target_link_libraries(app_engine_restart_walk PRIVATE nexus_app_engine)
+        target_compile_definitions(app_engine_restart_walk PRIVATE
+            NEXUS_TEST_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        target_compile_options(app_engine_restart_walk PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_engine_restart_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+
+        # The walk's traces, checked by TLC through bus/models/AppRestartTrace.tla (with NEXUS_ENGINE_MODELS, as the
+        # EngineGrant checks above): every recorded step must be the AppRestart action its operation names. The
+        # model follows the code's known defects (AppRestartTrace.cfg, Defects), so a seed fails when the code does
+        # anything else the model does not allow, and each faulty walk must be rejected.
+        if(NEXUS_ENGINE_MODELS)
+            function(restart_trace_tlc name expect seed)
+                set(defs -DWORK=${CMAKE_CURRENT_BINARY_DIR}/models/work/${name}
+                         -DMODELS=${CMAKE_CURRENT_SOURCE_DIR}/bus/models
+                         -DMODULE=AppRestartTrace -DCFG=AppRestartTrace.cfg -DEXPECT=${expect}
+                         -DWALK=$<TARGET_FILE:app_engine_restart_walk> -DDATA=AppRestartTraceData
+                         -DSEED=${seed} -DSTEPS=300)
+                if(ARGC GREATER 3)
+                    list(APPEND defs -DPROPERTY=Matches -DFAULTY=${ARGV3})
+                endif()
+                add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} ${defs} -P ${CMAKE_CURRENT_SOURCE_DIR}/bus/cmake/tlc.cmake)
+                set_tests_properties(${name} PROPERTIES LABELS model TIMEOUT 120)
+            endfunction()
+            # An odd seed gives the AI with two tabs the Codex harness, an even one the AI with one tab; seeds 2, 3,
+            # 6 and 7 give the other AI Claude, the rest Mock.
+            foreach(seed 1 2 3 4 5 6 7 8)
+                restart_trace_tlc(app_engine_tlc_restart_trace_${seed} pass ${seed})
+            endforeach()
+            restart_trace_tlc(app_engine_tlc_restart_trace_faulty_earlymail invariant 2 earlymail)
+            restart_trace_tlc(app_engine_tlc_restart_trace_faulty_deadready invariant 2 deadready)
+            restart_trace_tlc(app_engine_tlc_restart_trace_faulty_oldalive invariant 1 oldalive)
+        endif()
+
         # app_engine_tests: every engine test executable defined above, found by name (engine_* or app_engine_*),
         # so v2-unified.yml builds them all with one target and a new one cannot go unbuilt in CI.
         get_property(app_dir_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)

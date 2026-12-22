@@ -50,6 +50,60 @@ app_bus_tlc(app_bus_tlc_trace_faulty AppBusTrace AppBusTrace.cfg invariant PROPE
 app_bus_tlc(app_bus_tlc_trace_faulty_migratedrop AppBusTrace AppBusTrace.cfg invariant PROPERTY Matches
             WALK app_bus_walk DATA AppBusTraceData SEED 1 STEPS 300 FAULTY migratedrop)
 
+# The person's /stop and /restart (AppRestart.tla): the owner's rules with no defect (Defects = {}), for a Codex AI
+# and for one whose harness does not boot; its liveness; then the reversed cases. Each model fault, and each known
+# defect of the code (AppRestart.tla, Defects: v2's own, and those of #2144 that land against it), must break the
+# invariant named. The traces of the code that bind this model (AppRestartTrace.tla, the walk
+# app/tests/restart_walk.cpp) are registered in app/CMakeLists.txt, where the engine the walk drives is built.
+app_bus_tlc(app_bus_tlc_restart AppRestart AppRestart.cfg pass)
+app_bus_tlc(app_bus_tlc_restart_plain AppRestart AppRestartPlain.cfg pass)
+app_bus_tlc(app_bus_tlc_restart_live AppRestart AppRestartLive.cfg pass)
+# Minutes of TLC, so only where the 120 s cap is lifted (the nightly): the rules at the bounds the walk keeps to (two
+# queued prompts, two messages), and the code as it is (v2's defects but QueuedIsBusy, whose copies have no bound)
+# for the rules it keeps all the same.
+if(NEXUS_TLC_UNCAPPED)
+    app_bus_tlc(app_bus_tlc_restart_full AppRestart AppRestartFull.cfg pass)
+    app_bus_tlc(app_bus_tlc_restart_plain_full AppRestart AppRestartPlainFull.cfg pass)
+    app_bus_tlc(app_bus_tlc_restart_asis AppRestart AppRestartAsIs.cfg pass)
+    app_bus_tlc(app_bus_tlc_restart_asis_plain AppRestart AppRestartAsIsPlain.cfg pass)
+endif()
+app_bus_tlc(app_bus_tlc_restart_earlymail AppRestart witnesses/WAppRestartEarlyMail.cfg invariant
+            PROPERTY HeldMailAfterPerson)
+app_bus_tlc(app_bus_tlc_restart_deadready AppRestart witnesses/WAppRestartDeadReady.cfg invariant
+            PROPERTY RestartAnswerTrue)
+app_bus_tlc(app_bus_tlc_restart_oldlive AppRestart witnesses/WAppRestartOldLive.cfg invariant
+            PROPERTY NoOldDriver)
+# v2's defects.
+app_bus_tlc(app_bus_tlc_restart_noseengate AppRestart witnesses/WAppRestartNoSeenGate.cfg invariant
+            PROPERTY RestartAnswerTrue)
+app_bus_tlc(app_bus_tlc_restart_waitsforturn AppRestart witnesses/WAppRestartWaitsForTurn.cfg invariant
+            PROPERTY NoOldDriver)
+app_bus_tlc(app_bus_tlc_restart_waitsforturn_slate AppRestart witnesses/WAppRestartWaitsForTurnSlate.cfg invariant
+            PROPERTY BlankSlateHolds)
+app_bus_tlc(app_bus_tlc_restart_waitsforturn_stop AppRestart witnesses/WAppRestartWaitsForTurnStop.cfg invariant
+            PROPERTY NothingStartsStopped)
+app_bus_tlc(app_bus_tlc_restart_queuedisbusy AppRestart witnesses/WAppRestartQueuedIsBusy.cfg invariant
+            PROPERTY HeldMailOnce)
+app_bus_tlc(app_bus_tlc_restart_siblingkeepshold AppRestart witnesses/WAppRestartSiblingKeepsHold.cfg invariant
+            PROPERTY HoldOnlyWhileOwed)
+app_bus_tlc(app_bus_tlc_restart_killwithheld_slate AppRestart witnesses/WAppRestartKillWithheldSlate.cfg invariant
+            PROPERTY BlankSlateHolds)
+# #2144's defects, modelled so that it lands against this model.
+app_bus_tlc(app_bus_tlc_restart_killwithheld AppRestart witnesses/WAppRestartKillWithheld.cfg invariant
+            PROPERTY NoOldDriver)
+app_bus_tlc(app_bus_tlc_restart_latch_hold AppRestart witnesses/WAppRestartLatchHold.cfg invariant
+            PROPERTY HoldOnlyWhileOwed)
+app_bus_tlc(app_bus_tlc_restart_latch_stop AppRestart witnesses/WAppRestartLatchStop.cfg invariant
+            PROPERTY StopStays)
+app_bus_tlc(app_bus_tlc_restart_latch_pending AppRestart witnesses/WAppRestartLatchPending.cfg invariant
+            PROPERTY RestartPendingIsReal)
+app_bus_tlc(app_bus_tlc_restart_latch_neverends AppRestart witnesses/WAppRestartLatchNeverEnds.cfg temporal
+            PROPERTY RestartEnds)
+app_bus_tlc(app_bus_tlc_restart_readyatfork AppRestart witnesses/WAppRestartReadyAtFork.cfg invariant
+            PROPERTY RestartAnswerTrue)
+app_bus_tlc(app_bus_tlc_restart_pendinghidesexit AppRestart witnesses/WAppRestartPendingHidesExit.cfg invariant
+            PROPERTY ReadyIsSeenAlive)
+
 # Stop and stay stopped (app/common/stop_rule.h; v1 #1272, #1295): the model, and its negative control.
 app_bus_tlc(app_bus_tlc_stophold AppStopHold AppStopHold.cfg pass)
 app_bus_tlc(app_bus_tlc_stophold_notrecorded AppStopHold witnesses/WAppStopHoldNotRecorded.cfg invariant
