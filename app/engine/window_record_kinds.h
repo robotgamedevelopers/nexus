@@ -21,7 +21,7 @@ inline bool window_session_record_kind(std::string_view kind) {
            kind == sync::kKindSessionMeter || kind == sync::kKindSessionAgents ||
            kind == sync::kKindSessionStatus || kind == sync::kKindSessionTranscript ||
            kind == sync::kKindSessionPromptQueue || kind == sync::kKindSessionName ||
-           kind == sync::kKindSessionInfo;
+           kind == sync::kKindSessionInfo || kind == sync::kKindSessionCredits;
 }
 
 // The local window also reads the person's window layer (ui_layer); start_sync_channel still keeps it

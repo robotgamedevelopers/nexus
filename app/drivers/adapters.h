@@ -14,6 +14,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace nexus::app::drivers {
@@ -121,6 +122,17 @@ public:
     // JSON, not a JSON object, or past proto::kMaxVendorLineValues. Any other refusal leaves it None.
     VendorLineFault last_line_fault() const { return last_line_fault_; }
 
+    // Requests the harness sends mid-turn and waits on (swap row 2.4, agent_requests.h): feed_vendor_line answers
+    // each as it reads it. The answers wait here, in order, for the session manager to write to the harness's stdin;
+    // the log lines that go with them, for the server's log. A permission or approval is allowed only for a tool in
+    // served_tools (none until set) and a Claude can_use_tool only with claude_permission_bypass.
+    void set_served_tools(std::set<std::string> tools) { served_tools_ = std::move(tools); }
+    const std::set<std::string>& served_tools() const { return served_tools_; }
+    void set_claude_permission_bypass(bool v) { claude_permission_bypass_ = v; }
+    bool has_agent_replies() const { return !agent_replies_.empty() || !agent_request_log_.empty(); }
+    std::vector<std::string> take_agent_replies() { return std::exchange(agent_replies_, {}); }
+    std::vector<std::string> take_agent_request_log() { return std::exchange(agent_request_log_, {}); }
+
     // R249 / R250: Turn & foreground-generation lifecycle for Antigravity ACP turns and steers.
     // What begin_turn_context changes, so a turn that fails to open can be rolled back (defined below the class).
     struct TurnContextSnapshot;
@@ -202,6 +214,8 @@ private:
         std::string type_name;
     };
 
+    // A request the harness waits on, or an answer to nexus's own approval/decide: answered or taken, and true.
+    bool answer_agent_request(const JsonValue& doc, std::uint64_t now_ms);
     proto::ChildAgents make_child_agents_msg(bool wake_required = false) const;
     void record_child_start(const std::string& id, std::string_view label,
                             std::string_view model = {}, std::string_view effort = {});
@@ -307,6 +321,13 @@ private:
     CodexGoalTracker goal_;
     CodexImageScope image_scope_;
     CodexTurnImages codex_images_;
+
+    // Requests from the harness (swap row 2.4).
+    std::set<std::string> served_tools_;
+    bool claude_permission_bypass_ = false;
+    std::uint64_t muse_decisions_ = 0;
+    std::vector<std::string> agent_replies_;
+    std::vector<std::string> agent_request_log_;
 };
 
 struct HarnessAdapter::TurnContextSnapshot {

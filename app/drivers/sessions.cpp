@@ -423,6 +423,24 @@ const char* terminal_error_code(proto::ErrorCode code) {
     return "other";
 }
 
+// The harness's own requests, answered by its adapter as it read them (swap row 2.4): written at once, so no turn
+// waits on an answer that never comes. A failed write is said; the driver's end is found as it always is.
+void write_agent_replies(const std::string& session_id, HarnessAdapter& adapter, ProcessHandle* proc) {
+    if (!adapter.has_agent_replies()) return;
+    for (const auto& said : adapter.take_agent_request_log()) {
+        std::fprintf(stderr, "nexus drivers[%s]: %s\n", session_id.c_str(), said.c_str());
+    }
+    for (const auto& reply : adapter.take_agent_replies()) {
+        if (!proc) return;
+        Status ws = proc->write_line(reply);
+        if (!ws.is_ok()) {
+            std::fprintf(stderr, "nexus drivers[%s]: could not answer the harness's request: %s\n",
+                         session_id.c_str(), ws.message().c_str());
+            return;
+        }
+    }
+}
+
 } // namespace
 
 // Live protocol state travels with the process. Keep adapter buffers and
@@ -1315,6 +1333,10 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     }
 
     rt.proc = std::move(proc);
+    // Claude's can_use_tool is answered as this launch's permission mode was given (row 2.4): allowed only with the
+    // bypass, which an admin_seat or engine_wall launch carries (claude_turn_flags), else denied.
+    rt.adapter->set_claude_permission_bypass(rt.snap.config.harness == Harness::Claude &&
+                                             (admin || lopts.walled_by_engine));
     rt.stopped_for_oversized_line = false;  // a new driver: its lines are read
     rt.stderr_tail.reset();                 // and its stderr is its own (row 2.12)
     rt.stderr_holding_since_ms.reset();
@@ -2638,6 +2660,7 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         }
         std::vector<proto::DriverMessage> evs;
         Status fs = rt.adapter->feed_vendor_line(ln, rt.snap.open_turn, evs, now_ms);
+        write_agent_replies(session_id, *rt.adapter, rt.proc.get());
         if (!fs.is_ok() && rt.adapter->last_line_fault() != VendorLineFault::None) {
             // Row 2.18: a vendor line that could not be read takes the over-limit line's rule, as v1's Rpc.read
             // fails the turn on it (handle_oversized_lines).
@@ -3117,6 +3140,7 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
         if (ended_by_unreadable) return Status::ok();
         evs.clear();
         Status fs = rt.adapter->feed_vendor_line(line, rt.snap.open_turn, evs, now_ms);
+        write_agent_replies(session_id, *rt.adapter, rt.proc.get());
         if (!fs.is_ok() && rt.adapter->last_line_fault() != VendorLineFault::None) {
             // As poll_session does (row 2.18): the over-limit line's rule. Nothing after it is applied only when it
             // ended the turn (the driver stopped, or with no process the turn failed as a crash).

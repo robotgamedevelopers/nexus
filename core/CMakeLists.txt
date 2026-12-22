@@ -292,10 +292,10 @@ if(NOT NEXUS_CORE_FUZZ)
 endif()
 
 # macOS single-bundle `Nexus.app` (`Contents/MacOS/Nexus` = pure core linking zero Prax + `Contents/Info.plist` + `nexus.icns`).
+# The icon goes in by nexus_core_bundle_resources, in the link step before the signing, never as a bundle source.
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
-    set(nexus_app_icon "${CMAKE_CURRENT_SOURCE_DIR}/cmake/nexus.icns")
-    set_source_files_properties("${nexus_app_icon}" PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
-    add_executable(nexus_app MACOSX_BUNDLE supervisor/cli_main.cpp "${nexus_app_icon}")
+    add_executable(nexus_app MACOSX_BUNDLE supervisor/cli_main.cpp)
+    nexus_core_bundle_resources(nexus_app Resources "${CMAKE_CURRENT_SOURCE_DIR}/cmake/nexus.icns")
     set_target_properties(nexus_app PROPERTIES
         OUTPUT_NAME "Nexus"
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
