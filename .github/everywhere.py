@@ -46,6 +46,10 @@ Only that skip is excused as draft: a READY_ONLY leg skipped on a ready pull req
 "did not run (skipped)" like any other, a leg READY_ONLY does not name is never called draft, and a READY_ONLY leg that
 ran is judged as any other leg. A red leg beside the draft's skips is red.
 A check where no required leg passed (and none is red) is never passed: not verified, marker "no required leg passed".
+AREA_RUN=false (the area's <name>-everywhere-paths job: .github/area-changed.py) on a pull request: every leg skipped is
+  not run: this pull request changes no path the area builds from
+and decides nothing, and a check whose required legs were all so skipped passes, its line saying so with AREA_WHY. Only
+a skip is excused; a leg that ran is judged as always. On push and dispatch the paths job always says run.
 
 Two jobs carry it, since a job's title is fixed before it runs: X-everywhere-legs runs this script and gives its
 state, marker, verdict and summary as outputs (and is red only when the verdict is red); X-everywhere, the check merge
@@ -84,6 +88,10 @@ from datetime import datetime
 # DRAFT: a READY_ONLY leg skipped on a draft pull request, as designed; it leaves the check not verified.
 PASSED, RED, UNVERIFIED, NOT_ON_PR, DRAFT = "passed", "red", "not verified", "not on a pull request", "draft"
 NOT_ON_PR_LABEL = "not run on a pull request (runs on push to v2)"
+# NOT_NEEDED: a leg skipped because this pull request changes no path its area builds from (AREA_RUN=false, written
+# by the area's <name>-everywhere-paths job from .github/area-changed.py and .github/areas.txt).
+NOT_NEEDED = "not needed on this pull request"
+NOT_NEEDED_LABEL = "not run: this pull request changes no path the area builds from"
 DRAFT_LABEL = "not run on a draft (runs when ready for review)"
 # The marker's first cause when a draft's READY_ONLY legs were skipped.
 DRAFT_MARKER = "draft"
@@ -192,13 +200,19 @@ class Verdict:
         self.own, self.limit, self.rows, self.notes = own, limit, rows, notes
         self.red = [r for r in rows if r["kind"] == RED and not r["optional"]]
         self.unverified = [r for r in rows if r["kind"] == UNVERIFIED and not r["optional"]]
-        self.excused = [r for r in rows if r["kind"] not in (PASSED, NOT_ON_PR) and r["optional"]]
+        self.excused = [r for r in rows if r["kind"] not in (PASSED, NOT_ON_PR, NOT_NEEDED) and r["optional"]]
         self.not_on_pr = [r for r in rows if r["kind"] == NOT_ON_PR]
         # The READY_ONLY legs a draft skipped: they checked nothing, so the check is not verified (never passed).
         self.draft = [r for r in rows if r["kind"] == DRAFT and not r["optional"]]
         # Nothing checked is never passed: with no red, no required leg that passed leaves the check not verified
         # (every leg PUSH_ONLY and skipped on a pull request, or every leg optional).
-        self.nothing_passed = not self.red and not any(r["kind"] == PASSED and not r["optional"] for r in rows)
+        self.not_needed = [r for r in rows if r["kind"] == NOT_NEEDED]
+        self.area_why = ""
+        # The area untouched: every required leg was skipped by its paths job, on purpose and said so. That is not
+        # "nothing passed": nothing was needed (a leg that ran is judged as always).
+        untouched = bool(self.not_needed) and all(r["kind"] in (NOT_NEEDED, NOT_ON_PR) for r in rows if not r["optional"])
+        self.nothing_passed = (not self.red and not untouched
+                               and not any(r["kind"] == PASSED and not r["optional"] for r in rows))
 
     @property
     def state(self):
@@ -241,7 +255,7 @@ class Verdict:
         elif self.draft:
             parts.append(self.marker)
             if not self.red:  # never "passed": the legs that ran are green, the draft's skipped legs checked nothing
-                ran = n - len(self.draft) - len(self.not_on_pr) - len(self.excused)
+                ran = n - len(self.draft) - len(self.not_on_pr) - len(self.not_needed) - len(self.excused)
                 parts.append(f"every {'required ' if self.excused else ''}leg that ran finished green ({ran})")
         if self.excused:
             parts.append("optional, not passed: " + ", ".join(f"{r['name']} ({r['label']})" for r in self.excused))
@@ -249,9 +263,13 @@ class Verdict:
             parts.append(self.draft_line)
         if self.not_on_pr:
             parts.append(self.not_on_pr_line)
+        if self.not_needed:
+            parts.append(self.not_needed_line)
         if self.state == "passed":
-            ran = n - len(self.not_on_pr)
-            if self.excused:
+            ran = n - len(self.not_on_pr) - len(self.not_needed)
+            if ran == 0:
+                head = "no leg needed on this pull request"
+            elif self.excused:
                 head = f"every required leg passed ({ran - len(self.excused)})"
             elif self.not_on_pr:
                 head = f"every leg that ran passed ({ran})"
@@ -259,6 +277,13 @@ class Verdict:
                 head = f"every leg passed ({n})"
             parts.insert(0, head)
         return f"{self.own}: " + "; ".join(parts)
+
+    @property
+    def not_needed_line(self):
+        """One plain clause: the legs this pull request did not need, and why."""
+        why = f" ({self.area_why})" if self.area_why else ""
+        return (f"not run on this pull request, as it changes no path the area builds from{why}: "
+                + ", ".join(r["name"] for r in self.not_needed))
 
     @property
     def not_on_pr_line(self):
@@ -281,7 +306,7 @@ class Verdict:
         width = max([len("leg")] + [len(r["name"]) for r in self.rows])
         lines = [f"{'leg'.ljust(width)}  result", f"{'-' * width}  ------"]
         for r in self.rows:
-            opt = " (optional)" if r["optional"] and r["kind"] != NOT_ON_PR else ""
+            opt = " (optional)" if r["optional"] and r["kind"] not in (NOT_ON_PR, NOT_NEEDED) else ""
             lines.append(f"{r['name'].ljust(width)}  {r['label']}{opt}")
         return lines
 
@@ -291,10 +316,12 @@ class Verdict:
             lines += [self.draft_line[0].upper() + self.draft_line[1:] + ".", ""]
         if self.not_on_pr:
             lines += [self.not_on_pr_line[0].upper() + self.not_on_pr_line[1:] + ".", ""]
+        if self.not_needed:
+            lines += [self.not_needed_line[0].upper() + self.not_needed_line[1:] + ".", ""]
         lines += ["| leg | result | required |", "|---|---|---|"]
         for r in self.rows:
-            need = "on push" if r["kind"] == NOT_ON_PR else ("optional" if r["optional"] else
-                                                             ("when ready" if r["kind"] == DRAFT else "required"))
+            need = ("on push" if r["kind"] == NOT_ON_PR else "not needed" if r["kind"] == NOT_NEEDED
+                    else "optional" if r["optional"] else "when ready" if r["kind"] == DRAFT else "required")
             lines.append(f"| {r['name']} | {r['label']} | {need} |")
         return "\n".join(lines + ["", self.line, ""])
 
@@ -335,7 +362,8 @@ def ready_only(name, cls, items, event, draft):
     return label, kind, group, None
 
 
-def judge(own, limit, needs, legs, optional, push_only_patterns=(), event=None, ready_only_items=(), draft=False):
+def judge(own, limit, needs, legs, optional, push_only_patterns=(), event=None, ready_only_items=(), draft=False,
+          area_run=None, area_why=""):
     """The verdict, pure: needs {id: {"result": ...}}, legs the API's jobs (None when it could not be read), optional
     patterns, PUSH_ONLY patterns, the run's event (GITHUB_EVENT_NAME), READY_ONLY items (PATTERN or PATTERN=NAME) and
     whether the run is a draft pull request's (DRAFT)."""
@@ -344,9 +372,15 @@ def judge(own, limit, needs, legs, optional, push_only_patterns=(), event=None, 
     push_only_patterns = list(push_only_patterns)
     ready_only_items = list(ready_only_items)
 
+    area_skip = event == "pull_request" and area_run == "false"
+
     def excused(name, cls):
-        """(label, kind, group, superseded, shown name or None): PUSH_ONLY first (such a leg never runs on a pull
-        request, draft or ready), then READY_ONLY."""
+        """(label, kind, group, superseded, shown name or None): the area's paths first (AREA_RUN=false on a pull
+        request: every skipped leg was skipped because nothing it builds from changed, a draft's macOS and Windows
+        legs too, so it reads NOT_NEEDED, never DRAFT), then PUSH_ONLY (such a leg never runs on a pull request, draft
+        or ready), then READY_ONLY."""
+        if area_skip and cls[0] == "did not run (skipped)":
+            return NOT_NEEDED_LABEL, NOT_NEEDED, None, False, None
         label, kind, group, superseded = push_only(name, cls, push_only_patterns, event)
         label, kind, group, alias = ready_only(name, (label, kind, group), ready_only_items, event, draft)
         return label, kind, group, superseded, alias
@@ -400,7 +434,9 @@ def judge(own, limit, needs, legs, optional, push_only_patterns=(), event=None, 
         if not any(fnmatch.fnmatchcase(r["raw"], p) for r in rows) and p not in needs:
             notes.append(f"READY_ONLY names {p!r}, which matches no leg of this draft's run")
     rows.sort(key=lambda r: r["name"])
-    return Verdict(own, limit, rows, notes)
+    v = Verdict(own, limit, rows, notes)
+    v.area_why = area_why if area_skip else ""
+    return v
 
 
 def legs_from_api(own, not_legs):
@@ -454,12 +490,13 @@ def main(argv):
     ready_only_items = [p.strip() for p in os.environ.get("READY_ONLY", "").split(",") if p.strip()]
     draft = os.environ.get("DRAFT", "").strip().lower() == "true"
     event = os.environ.get("GITHUB_EVENT_NAME", "")
+    area_run, area_why = os.environ.get("AREA_RUN", ""), os.environ.get("AREA_WHY", "")
     try:
         legs = legs_from_api(own, not_legs)
     except Exception as e:  # the API gives names and causes; the needed jobs' results decide without it
         print(f"::warning title={own}::could not list this run's legs ({e}); judging by the needed jobs alone")
         legs = None
-    v = judge(own, limit, needs, legs, optional, push_only_patterns, event, ready_only_items, draft)
+    v = judge(own, limit, needs, legs, optional, push_only_patterns, event, ready_only_items, draft, area_run, area_why)
     for note in v.notes:
         print(f"::warning title={own}::{note}")
     print("\n".join(v.table()))
@@ -473,6 +510,8 @@ def main(argv):
               "(never read as passed)")
     for r in v.excused:
         print(f"::warning title={own}::{r['name']}: {r['label']} (optional, so it does not decide {own})")
+    if v.not_needed:
+        print(f"::notice title={own}::{v.not_needed_line}")
     if v.draft:
         print(f"::notice title={v.title}::{v.draft_line}")
     if v.not_on_pr:
