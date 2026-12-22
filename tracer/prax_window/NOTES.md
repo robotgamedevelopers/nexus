@@ -191,6 +191,7 @@ Other measurements:
 - The CPU renderer's speed: see above. It is not a path to ship at any real window size.
 - Prax calls that need a `PrApp`: none was needed for what ran (see below).
 - Whether Prax's Metal backend can render into an IOSurface it is handed: **not tested**. This tracer cannot answer it.
+  (The second tracer did: yes, with no change to Prax. See `NOTES-GPU.md`.)
 
 ### View callbacks left unset
 
