@@ -292,7 +292,7 @@ int main(int argc, char** argv) {
             const ScheduleReceipt rc = bus.schedule(req);
             if (rc.status.ok) {
                 wake_ids.push_back(rc.id);
-                head = "op |-> \"schedule\", wake |-> " + std::to_string(wake_ids.size());
+                head = "op |-> \"schedule\", wnum |-> " + std::to_string(wake_ids.size());
             }
         } else if (pick >= 16) {
             clock.advance(kFiveMinutes);
