@@ -151,10 +151,11 @@ void test_crypto_curve_pins() {
     const std::string ss_hex = crypto::hex_encode(ss, 32);
     std::printf("PIN curve ed_pk=%s sig=%s x_pk=%s ss=%s\n", ed_pk_hex.c_str(), sig_hex.c_str(), x_pk_hex.c_str(),
                 ss_hex.c_str());
-    CHECK(ed_pk_hex == "PIN_ED_PK");
-    CHECK(sig_hex == "PIN_SIG");
-    CHECK(x_pk_hex == "PIN_X_PK");
-    CHECK(ss_hex == "PIN_SS");
+    CHECK(ed_pk_hex == "5c8ee580f7c1d08f801e472165889625f16d98f237b3abdfa858c50893148e1e");
+    CHECK(sig_hex == "2ca71cd94f57c8416cb656fbd43219e8c795f212da68be92"
+                     "15d87bc02ddbe3bd032e7753cd5415caa448f5ca5c47147158ce4d7af08f708673c3982d53a20809");
+    CHECK(x_pk_hex == "c37077fb432d19c51d6a8c6fdf9dbf06f8471cf12edb1cadab76aeac29917a1e");
+    CHECK(ss_hex == "68d0d11d3a7b37ddef3a421a4440d3f98e8c64bfb7d46452b5c9fabba3c53956");
 }
 
 void test_crypto_kats() {
