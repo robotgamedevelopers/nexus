@@ -342,6 +342,90 @@ void pass_refusals() {
     CHECK_OK(child.wait(status));
     CHECK(!status.signaled && status.code == 0);
 }
+
+// Reads one whole handoff frame, raw, from the connection (at most 10 s).
+bool read_frame(const Handle& connection, unsigned char (&frame)[handoff::frame_bytes]) {
+    for (std::size_t have = 0, got = 0; have < sizeof frame; have += got) {
+        if (!read_some_timeout(connection, frame + have, sizeof frame - have, 10000, got).ok() || got == 0) return false;
+    }
+    return true;
+}
+
+// The handoff's nonce binds a frame to one handoff (handoff.h): a child stages a handle for this process, which reads
+// the child's frame raw and has the child write frames back to it. A frame with another nonce, or naming another
+// handle value with the true nonce, opens nothing and is refused; the true frame is taken once; the same frame again
+// (a replay) is refused, because the claim was taken; and the handle taken is the child's pair end.
+void pass_nonce_bound() {
+    const std::string name = endpoint("relay");
+    Listener listener;
+    CHECK_OK(Listener::listen(name, listener));
+    Process child;
+    SpawnOptions options;
+    options.argv = {self, "child", "relay-handle", name};
+    CHECK_OK(Process::spawn(options, child));
+    Handle connection, received;
+    CHECK_OK(listener.accept(connection));
+    unsigned char frame[handoff::frame_bytes] = {};
+    CHECK(read_frame(connection, frame));
+    unsigned char other_nonce[handoff::frame_bytes];
+    std::memcpy(other_nonce, frame, sizeof frame);
+    other_nonce[handoff::frame_bytes - 1] ^= 0x01;
+    CHECK_OK(write_all(connection, other_nonce, sizeof other_nonce));
+    CHECK_REFUSED(recv_handle_timeout(connection, received, 10000), Code::invalid);
+    CHECK(!received.valid());
+    unsigned char other_handle[handoff::frame_bytes];
+    std::memcpy(other_handle, frame, sizeof frame);
+    other_handle[1] ^= 0x04;  // the next handle value: handle values are multiples of four
+    CHECK_OK(write_all(connection, other_handle, sizeof other_handle));
+    CHECK_REFUSED(recv_handle_timeout(connection, received, 10000), Code::invalid);
+    CHECK(!received.valid());
+    CHECK_OK(write_all(connection, frame, sizeof frame));
+    CHECK_OK(recv_handle_timeout(connection, received, 10000));
+    CHECK(received.valid());
+    Handle again;
+    CHECK_OK(write_all(connection, frame, sizeof frame));
+    CHECK_REFUSED(recv_handle_timeout(connection, again, 10000), Code::invalid);
+    CHECK(!again.valid());
+    CHECK_OK(write_all(received, "ok", 2));
+    unsigned char quit[handoff::frame_bytes] = {'Q'};
+    CHECK_OK(write_all(connection, quit, sizeof quit));
+    ExitStatus status;
+    CHECK_OK(child.wait(status));
+    CHECK(!status.signaled && status.code == 0);
+}
+
+// The sender withdraws a handle nobody took by its deadline, closing only its own staged duplicate: a child stages a
+// handle with a 50 ms deadline and says when it has withdrawn it; then the frame, read late, is refused, and the
+// child's own end still works.
+void pass_withdrawn() {
+    const std::string name = endpoint("expire");
+    Listener listener;
+    CHECK_OK(Listener::listen(name, listener));
+    Handle out_read, out_write;
+    CHECK_OK(local_pair(out_read, out_write));
+    Process child;
+    SpawnOptions options;
+    options.argv = {self, "child", "expire-handle", name};
+    options.handles = {{1, out_write.get()}};
+    CHECK_OK(Process::spawn(options, child));
+    out_write.reset();
+    Handle connection, received;
+    CHECK_OK(listener.accept(connection));
+    std::string said;
+    for (int i = 0; i < 100 && said.find('\n') == std::string::npos; ++i) {
+        char buffer[64];
+        std::size_t got = 0;
+        if (!read_some_timeout(out_read, buffer, sizeof buffer, 10000, got).ok() || got == 0) break;
+        said.append(buffer, got);
+    }
+    CHECK(said.rfind("expired", 0) == 0);
+    CHECK_REFUSED(recv_handle_timeout(connection, received, 10000), Code::invalid);
+    CHECK(!received.valid());
+    CHECK_OK(write_all(connection, "G", 1));
+    ExitStatus status;
+    CHECK_OK(child.wait(status));
+    CHECK(!status.signaled && status.code == 0);
+}
 #endif
 
 void timed_io() {
@@ -529,6 +613,13 @@ void pass_to_child() {
     ExitStatus status;
     CHECK_OK(child.wait(status));
     CHECK(!status.signaled && status.code == 0);
+    // The child has exited, so its copy is closed, and this process's own is too: the end of `mine` is closed once
+    // the sender has closed its staged duplicate as well (Windows: on the child's ACK, not left for later). At most
+    // 10 s.
+    char byte = 0;
+    std::size_t got = 1;
+    CHECK_OK(read_some_timeout(mine, &byte, 1, 10000, got));
+    CHECK(got == 0);
 }
 
 }  // namespace
@@ -557,6 +648,12 @@ int main(int argc, char** argv) {
     pass_within();
     phase("pass_refusals");
     pass_refusals();
+#if defined(_WIN32)
+    phase("pass_nonce_bound");
+    pass_nonce_bound();
+    phase("pass_withdrawn");
+    pass_withdrawn();
+#endif
     phase("timed_io");
     timed_io();
     phase("pass_from_child");

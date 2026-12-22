@@ -319,6 +319,20 @@ pub fn register_game_builtins(globals: &mut GlobalsBuilder) {
         json_to_starlark(&v, eval.heap(), 0).map_err(starlark::Error::new_other)
     }
 
+    // The facts the window's sync holds for one record kind (app/sync/sync_facts.h): a list of
+    // {"key", "version", "facts"}, the facts a dict of the record's fields. With `key`, only that record
+    // (an empty list when the window holds none). Outside a window (tests): an empty list.
+    fn sync_facts<'v>(
+        kind: &str,
+        #[starlark(default = "")] key: &str,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> starlark::Result<Value<'v>> {
+        let v = try_live_or_local(eval, "sync_facts", json!({"kind": kind, "key": key}), |_st| {
+            Ok(JsonValue::Array(Vec::new()))
+        })?;
+        json_to_starlark(&v, eval.heap(), 0).map_err(starlark::Error::new_other)
+    }
+
     fn host_store_commit<'v>(
         ops: Value<'v>,
         actor: &str,
@@ -333,9 +347,6 @@ pub fn register_game_builtins(globals: &mut GlobalsBuilder) {
             json!({"ops": ops_json, "actor": actor, "reason": reason, "dry_run": dry_run}),
             |st| {
                 let list = ops_json.as_array().ok_or_else(|| anyhow::anyhow!("ops must be a list"))?;
-                if dry_run {
-                    return Ok(json!({"ok": true, "dry_run": true, "rev": st.rev, "planned": list.len()}));
-                }
                 let mut staged = Vec::with_capacity(list.len());
                 for op_val in list {
                     let obj = op_val.as_object().ok_or_else(|| anyhow::anyhow!("op must be a dict"))?;
@@ -347,6 +358,10 @@ pub fn register_game_builtins(globals: &mut GlobalsBuilder) {
                     anyhow::ensure!(!name.is_empty() && !name.contains('\0'), "invalid name");
                     let after = obj.get("after").cloned().unwrap_or(JsonValue::Null);
                     staged.push((op.to_owned(), kind.to_owned(), name.to_owned(), after));
+                }
+                // A dry run is checked as the commit is, then writes nothing.
+                if dry_run {
+                    return Ok(json!({"ok": true, "dry_run": true, "rev": st.rev, "planned": list.len()}));
                 }
                 for (op, kind, name, after) in staged {
                     let before = st.fleet_records.get(&kind).and_then(|m| m.get(&name)).cloned().unwrap_or(JsonValue::Null);
@@ -781,14 +796,15 @@ pub fn register_game_builtins(globals: &mut GlobalsBuilder) {
         json_to_starlark(&v, eval.heap(), 0).map_err(starlark::Error::new_other)
     }
 
-    fn jobs_now_ms<'v>(eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<i32> {
+    // The whole Unix time in ms (audit 06 L1): never wrapped and never cut to 32 bits.
+    fn jobs_now_ms<'v>(eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<i64> {
         let v = try_live_or_local(eval, "jobs_now_ms", json!({}), |st| Ok(json!(st.jobs_now_ms)))?;
-        Ok(v.as_i64().unwrap_or(0) as i32)
+        Ok(v.as_i64().unwrap_or(0))
     }
 
-    fn jobs_set_now_ms<'v>(ms: i32, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<bool> {
+    fn jobs_set_now_ms<'v>(ms: i64, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<bool> {
         let _ = try_live_or_local(eval, "jobs_set_now_ms", json!({"ms": ms}), |st| {
-            st.jobs_now_ms = i64::from(ms);
+            st.jobs_now_ms = ms;
             Ok(json!(true))
         })?;
         Ok(true)
@@ -860,11 +876,12 @@ pub fn register_game_builtins(globals: &mut GlobalsBuilder) {
 
     fn bus_send<'v>(to_seat: &str, kind: &str, body: Value<'v>, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<bool> {
         let bj = starlark_to_plain_json(body, 0).map_err(starlark::Error::new_other)?;
-        let _ = try_live_or_local(eval, "bus_send", json!({"to_seat": to_seat, "kind": kind, "body": bj}), |st| {
+        // What the host said, never a fixed true: a host that answers false did not send it.
+        let v = try_live_or_local(eval, "bus_send", json!({"to_seat": to_seat, "kind": kind, "body": bj}), |st| {
             st.messages.push(json!({"to": to_seat, "kind": kind, "body": bj}));
             Ok(json!(true))
         })?;
-        Ok(true)
+        Ok(v.as_bool().unwrap_or(false))
     }
 
     fn bus_messages<'v>(eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<Value<'v>> {
