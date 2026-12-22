@@ -158,10 +158,14 @@ void test_prax_header(const char* repo_root) {
     (void)desktop.shell().cancel_secret_dialog();
 
     // Over the lock screen the same.
-    // Locked as the idle timer locks it (app/tests/engine_desktop_client_lock_test.cpp).
-    desktop.shell().record_user_input(1000.0);
-    desktop.shell().tick_lock(1065.0);
-    require(!desktop.shell().client_lock().draws_content(), "the idle lock blanks the window");
+    // Locked as a window is at launch, with an authenticator that never grants (as
+    // app/tests/engine_desktop_client_lock_test.cpp locks one).
+    desktop.shell().client_lock() = window::ClientLock(60.0, true);
+    desktop.shell().set_authenticator(window::make_platform_authenticator(
+        window::PlatformAuthKind::LinuxPamPolkit, [](std::uint64_t attempt, window::LockAuthenticator::Callback cb) {
+            cb(attempt, window::LockAnswer::Cancelled, "cancelled");
+        }));
+    require(!desktop.shell().client_lock().draws_content(), "the window is locked");
     require(desktop.window()
                 .render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard", "", 1003, kW, kH, rgba,
                                      1.0f, nullptr, true)
