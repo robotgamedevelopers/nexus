@@ -98,6 +98,11 @@ private: std::intptr_t fd_ = -1;
 };
 
 bool udp_address_usable(const std::string& address);
+// What an IPv4 or IPv6 literal names, for the link's bind rule: a loopback address (127.0.0.0/8, ::1), a tailnet address
+// (100.64.0.0/10, fd7a:115c:a1e0::/48), the unspecified address in any spelling (0.0.0.0, ::, ::0, ::ffff:0.0.0.0, ...),
+// or anything else. A v4-mapped IPv6 address (::ffff:a.b.c.d) is judged as its IPv4 address. Not a literal: Unparsed.
+enum class BindScope { Unparsed, Loopback, Tailnet, Unspecified, Other };
+BindScope udp_address_scope(const std::string& address);
 Status resolve_host_address(const std::string& host, std::string& out_ip);
 
 struct ConnectInfo {

@@ -5889,13 +5889,22 @@ private:
 
 }  // namespace
 
+// The link binds loopback or this host's tailnet address and nothing else, as v1's rules hold every listener to
+// (the fleet security check's "public": not loopback, link-local or the tailnet's 100.64.0.0/10 and
+// fd7a:115c:a1e0::/48). The unspecified address is refused however it is spelt.
 Status check_link_bind_address(const std::string& host) {
-    if (host.empty() || host == "0.0.0.0" || host == "::" || host == "[::]" || host == "0" || host == "*") {
+    using core::link::BindScope;
+    const BindScope scope = core::link::udp_address_scope(host);
+    if (host.empty() || host == "[::]" || host == "0" || host == "*" || scope == BindScope::Unspecified) {
         return Status{Code::invalid, 0, "the link binds a specific address (127.0.0.1, ::1 or this host's tailnet "
                                          "address), never a wildcard: '" + host + "' would take packets from every network"};
     }
-    if (!core::link::udp_address_usable(host)) {
+    if (scope == BindScope::Unparsed) {
         return Status{Code::invalid, 0, "the link's bind address '" + host + "' is not an IPv4 or IPv6 address"};
+    }
+    if (scope != BindScope::Loopback && scope != BindScope::Tailnet) {
+        return Status{Code::invalid, 0, "the link binds loopback (127.0.0.1, ::1) or this host's tailnet address "
+                                         "(100.64.0.0/10, fd7a:115c:a1e0::/48), never another network's: '" + host + "'"};
     }
     return Status{};
 }
