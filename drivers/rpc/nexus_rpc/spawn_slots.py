@@ -49,6 +49,33 @@ def _numbers(value, out):
 # How many holders a readout names; the rest are counted.
 SHOWN = 16
 
+# Muse's failure of a spawn it admitted and could not start, when its sub-agent id counter went back with a session
+# resumed from an older checkpoint and the reused id collides with an owner Muse still holds (Aurora, 2026-12-21: her
+# session's prior_turn_count fell from 74 to 65 and the counter from 286 to 130). Each such spawn leaves its admission
+# held for good: after 63 of them every spawn is refused root_capacity_exhausted, and no restart frees them.
+CONFLICT = "owner attempt predecessor conflicts with the durable admission"
+# How many admissions left unstarted in a session's log (muse_account.settle_session_subagents) say it is stuck: half
+# of Muse's most slots (subagent_limit.MUSE_MOST_CAPACITY).
+DANGLING = 32
+
+
+def stuck_line(limit=MUSE_SLOTS):
+    """The notice an AI gets, once a host, when its Muse session can no longer start workers."""
+    return ("This conversation's saved Muse state cannot start new workers: after Muse resumed it from an older "
+            "checkpoint, the ids of new sub-agents collide with ones it still holds (\"" + CONFLICT + "\"), and each "
+            f"failed spawn also uses up one of Muse's {limit} slots for good. Stop spawning sub-agents, and ask the "
+            "person for a fresh session.")
+
+
+def conflicted(method, item):
+    """Whether a tool call failed with Muse's admission conflict (CONFLICT), in its failure reason or its output. Only
+    a failed call: an answer that succeeded may quote the words (a child's summary) and says nothing of the session."""
+    if (method != "item/completed" or not isinstance(item, dict) or item.get("kind") != "toolCall"
+            or item.get("status") != "failed"):
+        return False
+    return any(isinstance(item.get(field), str) and CONFLICT in item[field]
+               for field in ("failureReason", "visibleOutput"))
+
 # Muse's answer to a sub-agent tool call (subagent_status, subagent_wait, subagent_cancel and the rest) naming a child it
 # no longer knows: the child is no longer Muse's to run, so it holds nothing and runs nothing, whatever its item said
 # last (an AI's 27 children read accepted for 11 hours on 2026-12-08 while status, wait and cancel all said
@@ -123,6 +150,8 @@ class SpawnSlots:
         self.holders = {}       # subagentId -> (label, objective, status)
         self.refused = False    # a refusal the AI has not been told is over
         self.notice = False     # the free-slot line, owed to the AI's next turn
+        self.stuck = False      # the stuck-session line was told, or is owed, on this host
+        self.stuck_owed = False # the stuck-session line, owed to the AI's next turn
 
     def used(self):
         return 1 + len(self.holders)
@@ -133,6 +162,22 @@ class SpawnSlots:
         self.holders.clear()
         if self.refused:
             self.refused, self.notice = False, True
+        # The stuck-session line is said once a host: a new one may say it again, unless it is still owed.
+        self.stuck = self.stuck_owed
+
+    def stuck_once(self):
+        """Whether the stuck-session line is still to be said on this host; it is not again until the next."""
+        if self.stuck:
+            return False
+        self.stuck = True
+        return True
+
+    def take_stuck(self):
+        """The stuck-session line for a turn that starts, once."""
+        if not self.stuck_owed:
+            return None
+        self.stuck_owed = False
+        return stuck_line(self.limit)
 
     def update(self, method, params):
         """Takes one notification on the root's session; returns "refused" when it is a refused spawn of the root,

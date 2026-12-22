@@ -254,6 +254,26 @@ def _find_session_dir_fd(home, session_id):
         os.close(fd)
 
 
+class Settled(list):
+    """What settle_session_subagents did and saw: the children it closed (the list itself), and, from the same read of
+    session.jsonl, rewound, the prior_turn_count of the last two session.resumed records when the later is the lower
+    (Muse resumed the session from an older checkpoint), else None, and dangling, the children whose last attempt Muse
+    admitted and never started (backends.muse_settled)."""
+
+    def __init__(self, closed=(), rewound=None, dangling=()):
+        super().__init__(closed)
+        self.rewound = rewound
+        self.dangling = list(dangling)
+
+
+def _prior_turns(payload):
+    """A session.resumed record's prior_turn_count, in its payload or the record or event the payload carries."""
+    for where in (payload, payload.get("record"), payload.get("event")):
+        if isinstance(where, dict) and type(where.get("prior_turn_count")) is int:
+            return where["prior_turn_count"]
+    return None
+
+
 def settle_session_subagents(home, session_id):
     """Mark unfinished durable sub-agents `closed` in `session.jsonl` before `muse serve` resumes `session_id`.
 
@@ -263,49 +283,58 @@ def settle_session_subagents(home, session_id):
     `subagent/close` and `subagent/resume` calls with `owner_already_closed` (rough edge re-f1cfac82). Acquiring
     Muse's non-blocking `.session.lock` lease while no host is up and appending `status_updated` (`"closed"`) for
     every child not yet `resultReady` or `closed` folds them cleanly on `session/resume` and frees their slots.
+
+    The same read also notes, and writes nothing for, a session that can no longer start workers (Aurora, 2026-12-21):
+    Muse resumed it from an older checkpoint (the last two `session.resumed` records' `prior_turn_count` went down,
+    74 then 65), and its sub-agent id counter went back with it, so each new spawn whose id collides with an owner it
+    still holds is admitted and never started (`attempt_admitted`, then no `start_attested`). Muse counts each such
+    admission against the root's slots for good, even after the `closed` this function appends for it. Returns a
+    Settled: the children closed, with what the read saw.
     """
     if not isinstance(session_id, str) or not _SESSION_ID.match(session_id):
-        return []
+        return Settled()
     from .backends import uuid7
 
     try:
         session_fd = _find_session_dir_fd(home, session_id)
     except OSError:
-        return []
+        return Settled()
     if session_fd is None:
-        return []
+        return Settled()
 
     with ExitStack() as cleanup:
         cleanup.callback(os.close, session_fd)
         try:
             lock_fd = os.open(".session.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600, dir_fd=session_fd)
         except OSError:
-            return []
+            return Settled()
         cleanup.callback(os.close, lock_fd)
         lock_info = os.fstat(lock_fd)
         if not stat.S_ISREG(lock_info.st_mode) or lock_info.st_uid != os.getuid():
-            return []
+            return Settled()
         try:
             fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
-            return []
+            return Settled()
         cleanup.callback(fcntl.flock, lock_fd, fcntl.LOCK_UN)
 
         try:
             log_fd = os.open("session.jsonl", os.O_RDWR | os.O_NOFOLLOW, dir_fd=session_fd)
         except OSError:
-            return []
+            return Settled()
         cleanup.callback(os.close, log_fd)
         info = os.fstat(log_fd)
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size <= 0:
-            return []
+            return Settled()
         if os.pread(log_fd, 1, info.st_size - 1) != b"\n":
-            return []
+            return Settled()
 
         state = {}
         order = []
         last_seq = 0
         last_ts = 0
+        resumed = []        # each session.resumed record's prior_turn_count, in order
+        admitted = {}       # child: its last control record is attempt_admitted, or that and then closed
         try:
             os.lseek(log_fd, 0, os.SEEK_SET)
             with os.fdopen(os.dup(log_fd), "r", encoding="utf-8") as stream:
@@ -324,6 +353,8 @@ def settle_session_subagents(home, session_id):
                         last_ts = ts
                     pt = obj.get("payload_type")
                     payload = obj.get("payload")
+                    if pt == "session.resumed" and isinstance(payload, dict):
+                        resumed.append(_prior_turns(payload))
                     rec = payload.get("record") if isinstance(payload, dict) else None
                     if not isinstance(rec, dict):
                         continue
@@ -332,6 +363,12 @@ def settle_session_subagents(home, session_id):
                         continue
                     if child not in state:
                         order.append(child)
+                    if isinstance(pt, str) and pt.startswith("subagent.control."):
+                        # An admission stays dangling until another control record of the child follows it; only the
+                        # closed this function appends (or Muse's own, which reads the same) leaves it dangling.
+                        closing = pt == "subagent.control.status_updated" and rec.get("control_status") == "closed"
+                        admitted[child] = (pt == "subagent.control.attempt_admitted"
+                                           or (closing and admitted.get(child, False)))
                     if pt in ("subagent.control.spawn_accepted", "subagent.control.attempt_admitted"):
                         state[child] = "accepted"
                     elif pt == "subagent.control.status_updated":
@@ -343,11 +380,14 @@ def settle_session_subagents(home, session_id):
                     elif pt == "subagent.control.result_ready":
                         state[child] = "resultReady"
         except (OSError, UnicodeDecodeError, ValueError):
-            return []
+            return Settled()
 
+        rewound = (tuple(resumed[-2:]) if len(resumed) >= 2 and None not in resumed[-2:]
+                   and resumed[-1] < resumed[-2] else None)
+        dangling = [child for child in order if admitted.get(child)]
         unclosed = [child for child in order if state.get(child) not in _SETTLED_SUBAGENT]
         if not unclosed:
-            return []
+            return Settled((), rewound, dangling)
 
         now_us = max(int(time.time() * 1_000_000), last_ts)
         lines = []
@@ -384,7 +424,7 @@ def settle_session_subagents(home, session_id):
         os.fsync(session_fd)
         logging.warning("muse: settled %d unclosed sub-agent%s in session %s before resume: %s",
                         len(unclosed), "" if len(unclosed) == 1 else "s", session_id, ", ".join(unclosed))
-        return unclosed
+        return Settled(unclosed, rewound, dangling)
 
 
 def chat_command(binary, home, cwd, *, project_socket=None, worker_models=None):

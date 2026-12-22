@@ -58,7 +58,11 @@
 \* Turn._stall_check), and looks at a stalled one again (Revive: its transcript grew). A stalled agent stays known and
 \* is never ended; the count the driver writes leaves it out (CountIsLive), so it is no pip. A step the harness reports
 \* of it (its own tool call, kind "step", or new work, a "start") brings it back. Which agents stall is the timer's
-\* (time is not modelled), so any known agent may.
+\* (time is not modelled), so any known agent may. Muse, a harness that keeps its host, has the same timer
+\* (MuseAgents.check_stalls) for a spawn it admitted and never started (Aurora, 2026-12-21: each spawn that failed with
+\* "owner attempt predecessor conflicts with the durable admission" left its subagent item accepted, with no update
+\* and no end): that spawn is a Start whose work ends unreported (Finish, told FALSE), then a Stall, so no new action
+\* is needed; Stall is allowed on any harness, and the drivers of Codex and Grok, which have no timer, never take it.
 \*
 \* backends.CodexAgents (and the others) is the driver's set (known), Turn.child_agents its report (written when the
 \* number changes), Turn.reaped its zero after the harness is reaped, written before the turn's done, and Turn.say_busy
@@ -266,11 +270,12 @@ Restart ==
     /\ UNCHANGED <<turns, work, open, host, running, spawned, hq, known, reported, busy, dq, falseRestart, falseNotice,
                    toldEnded, stalled>>
 
-\* The driver's stall timer (Turn._stall_check) on a harness that parks: some known agents that showed no step for
-\* child_stall_ms are marked stalled (Stall), or stalled ones are live again, their transcript grown (Revive); the count
-\* it writes is the live ones (`counted`: FALSE is the fault, the driver that counts a stalled agent as a pip).
+\* The driver's stall timer (Turn._stall_check): some known agents that showed no step for child_stall_ms are marked
+\* stalled (Stall: Antigravity's, or Muse's still waiting to start), or stalled ones are live again, their transcript
+\* grown (Revive); the count it writes is the live ones (`counted`: FALSE is the fault, the driver that counts a stalled
+\* agent as a pip).
 StallWith(S, counted) ==
-    /\ up /\ host /\ Parks /\ S # {} /\ S \subseteq known \ stalled
+    /\ up /\ host /\ S # {} /\ S \subseteq known \ stalled
     /\ stalled' = stalled \cup S
     /\ IF counted THEN Report(Cardinality(known \ stalled')) ELSE UNCHANGED <<reported, dq>>
     /\ UNCHANGED <<turns, work, open, host, running, spawned, hq, known, busy, sOpen, sCount, sBusy, up, falseRestart,

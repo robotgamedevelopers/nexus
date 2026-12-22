@@ -32,6 +32,9 @@ walks the driver before backends.reload_note (NoNoteSpec; seed 4): a new Antigra
 its own work says nothing of agy's restart notice, and TLC rejects its trace at that send (a deadlock).
 --faulty-stall-counted walks the driver before child_stall_ms (seed 4): a sub-agent its timer finds with no step stays
 a live pip, and TLC rejects its trace with TraceMatches violated.
+
+Muse's stall (seed 3) is a spawn it admitted and never started: its item read accepted, its work ended with no word
+(finish-untold), and the stall timer passing marks it stalled, no pip (MuseAgents.check_stalls).
 """
 
 import argparse
@@ -176,9 +179,12 @@ class Harness:
             self.event("_x.ai/session_notification", sessionId=SID,
                        update={"sessionUpdate": "subagent_spawned", "subagent_id": a}, **tag)
         elif h == "muse":
+            # A spawn's item starts accepted (fixtures/muse-1.4.25-subagent-wait.json) or, read later, running; one
+            # left accepted with no update is a spawn Muse admitted and never started, which the stall timer finds.
+            status = "accepted" if again else self.rng.choice(("accepted", "running"))
             self.event("item/updated" if again else "item/started", sessionId=SID, item={
                 "kind": "subagent", "itemId": f"item-{a}", "subagentId": f"subagent-{a}", "status": "inProgress",
-                "controlStatus": "accepted" if again else "running"}, **tag)
+                "controlStatus": status}, **tag)
         else:
             self.seq += 1
             if again:
@@ -345,6 +351,13 @@ class Walk:
             return set()
         prefix = KEY_PREFIX[self.harness]
         return {k.removeprefix(prefix) for k in getattr(self.turn.agents, "stalled", ())}
+
+    def waiting(self):
+        """Muse's children the driver knows still accepted or starting (MuseAgents.waiting): those a stall marks."""
+        if not self.host() or not hasattr(self.turn, "agents"):
+            return set()
+        prefix = KEY_PREFIX[self.harness]
+        return {k.removeprefix(prefix) for k in getattr(self.turn.agents, "waiting", ())} & self.known()
 
     def record(self, op, a="", keep=False):
         if self.over:
@@ -546,10 +559,13 @@ class Walk:
                         c += [(("start", self.fresh()), 3)]
                     c += [(("start", a), 2) for a in sorted(self.on_host - self.running)]
                 if self.harness == "antigravity":
-                    # A sub-agent's own step, and the stall timer passing (Turn._stall_check): Antigravity's alone.
+                    # A sub-agent's own step, and the stall timer passing (Turn._stall_check): Antigravity's.
                     c += [(("step", a), 1) for a in sorted(self.running)]
                     if self.known() - self.stalled():
                         c += [(("stall", ""), 1)]
+                if self.harness == "muse" and self.waiting() - self.stalled():
+                    # Muse's stall timer passing, while a child it admitted still waits to start (MuseAgents.waiting).
+                    c += [(("stall", ""), 1)]
                 if self.harness not in PARKS or not self.running:
                     # agy's prompt ends only once no sub-agent of it has work (it holds the prompt open for them).
                     c += [(("complete", ""), 3)]
