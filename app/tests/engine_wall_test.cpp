@@ -473,6 +473,7 @@ void test_walled_job_and_driver_enforcement() {
         CHECK(!eng.jobs().submit(vs, rec).ok());
 
         // The seat keys' wrapping key beside the state dir (t-sp-later-vault) is on the floor too.
+        fs::create_directories(state_dir.string() + "-vault-wrap", ec);
         vs.name = "wall-vault-wrap-ro";
         vs.wall.rw_paths = {allowed_dir.string()};
         vs.wall.ro_paths = {state_dir.string() + "-vault-wrap"};

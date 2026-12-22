@@ -1055,25 +1055,16 @@ Status PlatformWallEnforcer::validate_policy_paths(const wall::WallPolicySpec& p
     const std::string c_state = canonical_clean(state_dir_);
     const std::string c_home = canonical_clean(account_home);
 
-<<<<<<< HEAD
-    std::vector<std::string> forbidden_state;
-    if (!c_state.empty()) {
-        forbidden_state.push_back(c_state + "/vault");
-        forbidden_state.push_back(c_state + "/store");
-        forbidden_state.push_back(c_state + "/audit");
-        forbidden_state.push_back(c_state + "/link");
-        forbidden_state.push_back(c_state + "/bus");
-        forbidden_state.push_back(c_state + "-vault-wrap"); // the seat keys' wrapping key, beside the state dir
-    }
-=======
     std::vector<std::string> expected_writes;
     if (Status ews = compute_expected_write_roots(pspec, expected_writes); !ews.ok()) return ews;
->>>>>>> 8813fb54dd99e70629ac668708d1902eba809be3
 
     std::vector<std::string> core_homes;
     collect_core_homes(!pspec.core_root.empty() ? pspec.core_root : core_root_,
                        !pspec.login_home.empty() ? pspec.login_home : real_login_home_,
                        c_state, c_home, pspec.caller_env, core_homes);
+
+    // The seat keys' wrapping key beside the state dir (app/vault/include/nexus/vault/wrap.h) is never granted.
+    const std::string c_vault_wrap = c_state.empty() ? std::string{} : c_state + "-vault-wrap";
 
     auto check_path = [&](const std::string& raw, bool is_write, bool enforce_floor) -> Status {
         if (raw.empty()) return Status{};
@@ -1106,6 +1097,13 @@ Status PlatformWallEnforcer::validate_policy_paths(const wall::WallPolicySpec& p
             if (is_write && overlaps_forbidden(c, ch, ch_fold)) {
                 return Status{Code::invalid, 0,
                               "wall refused: write path overlaps supervisor core home: " + raw};
+            }
+        }
+        if (!c_vault_wrap.empty()) {
+            const bool wrap_fold = path_fold || detect_path_case_fold(c_vault_wrap);
+            if (is_same_or_under(c, c_vault_wrap, wrap_fold) ||
+                (is_write && overlaps_forbidden(c, c_vault_wrap, wrap_fold))) {
+                return Status{Code::invalid, 0, "wall refused: the vault's wrapping key directory cannot be granted: " + raw};
             }
         }
         if (is_write) {
