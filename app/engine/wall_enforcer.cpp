@@ -4,13 +4,17 @@
 #include <filesystem>
 #include <system_error>
 
-#if defined(__linux__)
+#if !defined(_WIN32)
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
-#include <sys/mman.h>
+#include <pwd.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
+#include <vector>
+#if defined(__linux__)
+#include <sys/mman.h>
 #endif
 
 namespace nexus::app::engine {
@@ -272,7 +276,8 @@ Status PlatformWallEnforcer::validate_policy_paths(const wall::WallPolicySpec& p
 Status PlatformWallEnforcer::wrap_with_plan(const wall::WallPolicySpec& pspec,
                                             std::vector<std::string>& argv,
                                             core::held::SpawnRequest* held_req,
-                                            std::vector<int>* driver_preserve_fds) const {
+                                            std::vector<int>* driver_preserve_fds,
+                                            std::vector<std::string>* out_env) const {
     if (argv.empty()) {
         return Status{Code::invalid, 0, "wall refused: empty command argv"};
     }
@@ -303,6 +308,7 @@ Status PlatformWallEnforcer::wrap_with_plan(const wall::WallPolicySpec& pspec,
         wrapped.push_back(plan.resolved_command);
         for (std::size_t i = 1; i < argv.size(); ++i) wrapped.push_back(argv[i]);
         argv = std::move(wrapped);
+        if (out_env != nullptr) *out_env = plan.env;
         return Status{};
     }
 #elif defined(__linux__)
@@ -367,13 +373,273 @@ Status PlatformWallEnforcer::wrap_with_plan(const wall::WallPolicySpec& pspec,
         wrapped.push_back(plan.resolved_command);
         for (std::size_t i = 1; i < argv.size(); ++i) wrapped.push_back(argv[i]);
         argv = std::move(wrapped);
+        if (out_env != nullptr) *out_env = plan.env;
         return Status{};
     }
 #else
     (void)held_req;
     (void)driver_preserve_fds;
+    (void)out_env;
 #endif
     return Status{Code::invalid, 0, "wall refused: unsupported host OS"};
+}
+
+Status PlatformWallEnforcer::ensure_seat_tmp_dir(const std::string& seat_name,
+                                                 std::string& out_tmp_dir) const {
+    if (!is_valid_single_segment(seat_name)) {
+        return Status{Code::invalid, 0, "wall refused: invalid seat_name"};
+    }
+    if (state_dir_.empty()) {
+        return Status{Code::invalid, 0, "wall refused: empty state_dir"};
+    }
+    const fs::path tmp_root = fs::path(state_dir_) / "tmp";
+    const fs::path seat_tmp = tmp_root / seat_name;
+#if !defined(_WIN32)
+    auto open_verified_0700_dir = [](int dirfd, const char* name, int& out_fd) -> Status {
+        if (dirfd == AT_FDCWD) {
+            if (::mkdir(name, 0700) != 0 && errno != EEXIST) {
+                return Status{Code::os, errno, "wall refused: mkdir failed"};
+            }
+        } else {
+            if (::mkdirat(dirfd, name, 0700) != 0 && errno != EEXIST) {
+                return Status{Code::os, errno, "wall refused: mkdirat failed"};
+            }
+        }
+        int flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW;
+#ifdef O_CLOEXEC
+        flags |= O_CLOEXEC;
+#endif
+        const int fd = (dirfd == AT_FDCWD) ? ::open(name, flags) : ::openat(dirfd, name, flags);
+        if (fd < 0) {
+            return Status{Code::invalid, errno, "wall refused: per-seat tmp directory is a symlink or inaccessible"};
+        }
+        struct stat st{};
+        if (::fstat(fd, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != ::geteuid()) {
+            ::close(fd);
+            return Status{Code::invalid, 0, "wall refused: per-seat tmp directory ownership/type check failed"};
+        }
+        if (::fchmod(fd, 0700) != 0) {
+            const int err = errno;
+            ::close(fd);
+            return Status{Code::os, err, "wall refused: fchmod 0700 failed on per-seat tmp directory"};
+        }
+        out_fd = fd;
+        return Status{};
+    };
+    int root_fd = -1;
+    if (Status rs = open_verified_0700_dir(AT_FDCWD, tmp_root.c_str(), root_fd); !rs.ok()) return rs;
+    int seat_fd = -1;
+    const Status ss = open_verified_0700_dir(root_fd, seat_name.c_str(), seat_fd);
+    ::close(root_fd);
+    if (!ss.ok()) return ss;
+    ::close(seat_fd);
+#else
+    std::error_code ec;
+    fs::create_directories(seat_tmp, ec);
+    if (ec) return Status{Code::os, 0, "wall refused: failed to create per-seat tmp_dir"};
+#endif
+    out_tmp_dir = seat_tmp.string();
+    return Status{};
+}
+
+Status PlatformWallEnforcer::build_driver_policy(const drivers::SessionConfig& scfg,
+                                                 const drivers::WallOptions& wopts,
+                                                 wall::WallPolicySpec& pspec) const {
+    pspec = wall::WallPolicySpec{};
+    pspec.role = wall::SeatRole::ai;
+    pspec.admin_unwalled = false;
+    pspec.seat_name = !scfg.ai_name.empty() ? scfg.ai_name : scfg.session_id;
+    if (!is_valid_single_segment(pspec.seat_name)) {
+        return Status{Code::invalid, 0, "wall refused: invalid seat_name"};
+    }
+
+    std::string seat_tmp_dir;
+    if (Status ts = ensure_seat_tmp_dir(pspec.seat_name, seat_tmp_dir); !ts.ok()) {
+        return ts;
+    }
+
+    // Keep pspec.login_home on account_home (else state_dir_) so policy.cpp's login_home/.nexus/server
+    // floor never blocks the default HOME/.nexus/server/ais/<AI>/memory layout.
+    pspec.login_home = !scfg.account_home.empty() ? scfg.account_home : state_dir_;
+
+    std::string real_login_home;
+    if (!core::platform::environment_value("HOME", real_login_home) ||
+        real_login_home.empty() || !fs::path(real_login_home).is_absolute()) {
+        real_login_home.clear();
+#if !defined(_WIN32)
+        struct passwd pwd{};
+        struct passwd* pw_res = nullptr;
+        std::vector<char> pw_buf(4096, 0);
+        if (::getpwuid_r(::geteuid(), &pwd, pw_buf.data(), pw_buf.size(), &pw_res) == 0 &&
+            pw_res != nullptr && pw_res->pw_dir != nullptr && pw_res->pw_dir[0] == '/') {
+            real_login_home = pw_res->pw_dir;
+        }
+#endif
+    }
+
+    // Never grant account_home root as a write root: grant project_dir (or narrowed write_dirs[0] / state_dir/work/<ai>).
+    if (!wopts.write_dirs.empty()) {
+        pspec.ai_home = wopts.write_dirs.front();
+        for (std::size_t i = 1; i < wopts.write_dirs.size(); ++i) {
+            if (wopts.write_dirs[i] != pspec.ai_home) pspec.extra_write_dirs.push_back(wopts.write_dirs[i]);
+        }
+    } else {
+        if (!scfg.project_dir.empty()) {
+            pspec.ai_home = scfg.project_dir;
+        } else {
+            const fs::path work_ai = fs::path(state_dir_) / "work" / pspec.seat_name;
+            std::error_code ec;
+            fs::create_directories(work_ai, ec);
+            pspec.ai_home = work_ai.string();
+        }
+        const std::string& mem = !wopts.memory_dir.empty() ? wopts.memory_dir : scfg.memory_dir;
+        if (!mem.empty() && mem != pspec.ai_home) {
+            pspec.extra_write_dirs.push_back(mem);
+        }
+    }
+
+    pspec.tmp_dir = std::move(seat_tmp_dir);
+    pspec.cwd = !wopts.cwd.empty() ? wopts.cwd : (!scfg.project_dir.empty() ? scfg.project_dir : pspec.ai_home);
+    pspec.extra_read_dirs = !wopts.read_dirs.empty() ? wopts.read_dirs : scfg.read_dirs;
+
+    auto add_deny = [&](const std::string& d) {
+        if (d.empty()) return;
+        if (std::find(pspec.deny_dirs.begin(), pspec.deny_dirs.end(), d) == pspec.deny_dirs.end()) {
+            pspec.deny_dirs.push_back(d);
+        }
+    };
+    for (const std::string& d : scfg.keep_out) add_deny(d);
+    for (const std::string& d : wopts.keep_out) add_deny(d);
+
+    auto add_home_cred_and_core_denies = [&](const std::string& raw_home) {
+        if (raw_home.empty()) return;
+        const std::string h = canonical_clean(raw_home);
+        if (h.empty() || h == "/") return;
+        add_deny(h + "/.ssh");
+        add_deny(h + "/.config/nova-secrets");
+        add_deny(h + "/.config/nova-bus");
+        add_deny(h + "/.nexus/core");
+    };
+    add_home_cred_and_core_denies(scfg.account_home);
+    add_home_cred_and_core_denies(real_login_home);
+    for (const char* floor_var : {"NEXUS_APP_ROOT", "NEXUS_CORE_HOME"}) {
+        std::string fval;
+        if (core::platform::environment_value(floor_var, fval) && !fval.empty() && fs::path(fval).is_absolute()) {
+            const std::string cf = canonical_clean(fval);
+            if (!cf.empty() && cf != "/") add_deny(cf);
+        }
+    }
+
+    pspec.net_deny = true;
+    for (const std::string& tok : wopts.net_tcp) {
+        std::uint16_t port = 0;
+        if (!parse_tcp_port(tok, port)) {
+            return Status{Code::invalid, 0, "wall refused: driver net_tcp entry is not a TCP port (1-65535): " + tok};
+        }
+        pspec.net_egress_tcp.push_back(port);
+    }
+
+    const std::vector<std::string>& eff_deny_write =
+        !wopts.deny_write.empty() ? wopts.deny_write : scfg.deny_write;
+#if defined(__linux__)
+    // The Linux wall cannot hold a read-only hole inside a write grant without putting directory entries the AI
+    // named into the plan (PR #1270, third read), so any session setting deny_write fails closed rather than dropping it.
+    if (!eff_deny_write.empty()) {
+        return Status{Code::invalid, 0,
+                      "wall refused: deny_write is not enforced by the Linux wall yet; the driver is not started without it"};
+    }
+#endif
+    pspec.deny_write = eff_deny_write;
+
+    return validate_policy_paths(pspec, scfg.account_home);
+}
+
+Status PlatformWallEnforcer::wrap_seat_argv(const SeatWallRequest& req,
+                                            std::vector<std::string>& argv,
+                                            std::vector<std::string>& environment,
+                                            std::vector<int>& preserve_fds) const {
+    if (req.rw_paths.empty()) {
+        return Status{Code::invalid, 0, "wall refused: seat has no writable root"};
+    }
+
+    drivers::SessionConfig scfg;
+    scfg.ai_name = req.seat_name;
+    scfg.account_home = req.account_home;
+    scfg.project_dir = req.rw_paths.front();
+    scfg.read_dirs = req.ro_paths;
+    scfg.keep_out = req.keep_out;
+    scfg.deny_write = req.deny_write;
+    scfg.net_tcp = req.net_tcp;
+
+    drivers::WallOptions wopts;
+    wopts.admin = false;
+    wopts.limited = true;
+    wopts.cwd = !req.working_directory.empty() ? req.working_directory : req.rw_paths.front();
+    wopts.write_dirs = req.rw_paths;
+    wopts.read_dirs = req.ro_paths;
+    wopts.keep_out = req.keep_out;
+    wopts.deny_write = req.deny_write;
+    wopts.net_tcp = req.net_tcp;
+
+    wall::WallPolicySpec pspec;
+    if (Status bs = build_driver_policy(scfg, wopts, pspec); !bs.ok()) {
+        return bs;
+    }
+    pspec.preflight_command = true;
+    pspec.argv = argv;
+
+    auto is_stripped_env_name = [](const std::string& name) -> bool {
+        if (name.rfind("LD_", 0) == 0 || name.rfind("DYLD_", 0) == 0) return true;
+        static const char* const kStripped[] = {
+            "SSH_AUTH_SOCK", "SSH_AGENT_PID", "SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY",
+            "GIT_ASKPASS", "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", "GIT_SSH", "GIT_SSH_COMMAND",
+            "GIT_CREDENTIALS", "BASH_ENV", "ENV", "PROMPT_COMMAND", "IFS",
+        };
+        for (const char* b : kStripped) {
+            if (name == b) return true;
+        }
+        return false;
+    };
+
+    for (const std::string& kv : environment) {
+        pspec.caller_env.push_back(kv);
+        const std::size_t eq = kv.find('=');
+        if (eq != std::string::npos && eq > 0) {
+            const std::string name = kv.substr(0, eq);
+            const std::string val = kv.substr(eq + 1);
+            if ((name == "NEXUS_APP_ROOT" || name == "NEXUS_CORE_HOME") &&
+                !val.empty() && fs::path(val).is_absolute()) {
+                const std::string cf = canonical_clean(val);
+                if (!cf.empty() && cf != "/" &&
+                    std::find(pspec.deny_dirs.begin(), pspec.deny_dirs.end(), cf) == pspec.deny_dirs.end()) {
+                    pspec.deny_dirs.push_back(cf);
+                }
+            }
+            if (!is_stripped_env_name(name)) {
+                pspec.pass_env.push_back(name);
+            }
+        }
+    }
+    auto add_baseline_env = [&](const char* key, const char* fallback) {
+        for (const std::string& existing : pspec.caller_env) {
+            const std::size_t eq = existing.find('=');
+            if (eq != std::string::npos && std::string_view(existing).substr(0, eq) == key) {
+                return;
+            }
+        }
+        std::string v;
+        if (core::platform::environment_value(key, v) && !v.empty()) {
+            pspec.caller_env.push_back(std::string(key) + "=" + v);
+        } else if (fallback != nullptr) {
+            pspec.caller_env.push_back(std::string(key) + "=" + fallback);
+        }
+    };
+    add_baseline_env("PATH", "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin");
+    add_baseline_env("LANG", "C.UTF-8");
+    add_baseline_env("USER", nullptr);
+    add_baseline_env("LOGNAME", nullptr);
+
+    return wrap_with_plan(pspec, argv, nullptr, &preserve_fds, &environment);
 }
 
 Status PlatformWallEnforcer::wrap(const jobs::WallSpec& spec, core::held::SpawnRequest& request) {
@@ -404,43 +670,8 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
                                                   std::vector<std::string>& argv,
                                                   std::vector<int>& preserve_fds) const {
     wall::WallPolicySpec pspec;
-    pspec.role = wall::SeatRole::ai;
-    pspec.admin_unwalled = false;
-    pspec.seat_name = !scfg.ai_name.empty() ? scfg.ai_name : scfg.session_id;
-    if (!is_valid_single_segment(pspec.seat_name)) return drivers::Status::refused("wall refused: invalid seat_name");
-    pspec.login_home = !scfg.account_home.empty() ? scfg.account_home : state_dir_;
-    // Never grant account_home root as a write root: grant project_dir (or state_dir/work/<ai>) + memory_dir.
-    if (!scfg.project_dir.empty()) {
-        pspec.ai_home = scfg.project_dir;
-    } else {
-        const fs::path work_ai = fs::path(state_dir_) / "work" / pspec.seat_name;
-        std::error_code ec;
-        fs::create_directories(work_ai, ec);
-        pspec.ai_home = work_ai.string();
-    }
-    pspec.tmp_dir = state_dir_ + "/tmp";
-    pspec.cwd = !scfg.project_dir.empty() ? scfg.project_dir : pspec.ai_home;
-    pspec.extra_read_dirs = scfg.read_dirs;
-    if (!scfg.memory_dir.empty() && scfg.memory_dir != pspec.ai_home) {
-        pspec.extra_write_dirs.push_back(scfg.memory_dir);
-    }
-    pspec.deny_dirs = scfg.keep_out;
-    if (!scfg.account_home.empty()) {
-        const std::string c_home = canonical_clean(scfg.account_home);
-        pspec.deny_dirs.push_back(c_home + "/.ssh");
-        pspec.deny_dirs.push_back(c_home + "/.config/nova-bus");
-        pspec.deny_dirs.push_back(c_home + "/.config/nova-secrets");
-    }
-    // The session's wall spec (lopts.wall, filled by start_driver from SessionConfig) says what the driver may
-    // reach: outbound TCP on its net_tcp ports to any host (WallOptions' default is {"443"}, its provider's HTTPS;
-    // v1's --net-tcp), its MCP bridge's dial fd, and the directories it may read but never write (macOS only).
-    pspec.net_deny = true;
-    for (const std::string& tok : lopts.wall.net_tcp) {
-        std::uint16_t port = 0;
-        if (!parse_tcp_port(tok, port)) {
-            return drivers::Status::refused("wall refused: driver net_tcp entry is not a TCP port (1-65535): " + tok);
-        }
-        pspec.net_egress_tcp.push_back(port);
+    if (Status bs = build_driver_policy(scfg, lopts.wall, pspec); !bs.ok()) {
+        return drivers::Status::refused(bs.what);
     }
     if (lopts.wall.dial_fd.has_value()) {
         const int dfd = *lopts.wall.dial_fd;
@@ -450,21 +681,9 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
         }
         pspec.dial_fds.push_back(dfd);
     }
-#if defined(__linux__)
-    // The Linux wall cannot hold a read-only hole inside a write grant without putting directory entries the AI
-    // named into the plan (PR #1270, third read), so a driver whose session sets deny_write does not start.
-    if (!lopts.wall.deny_write.empty()) {
-        return drivers::Status::refused(
-            "wall refused: deny_write is not enforced by the Linux wall yet; the driver is not started without it");
-    }
-#endif
-    pspec.deny_write = lopts.wall.deny_write;
     pspec.preflight_command = false;
     pspec.argv = argv;
 
-    if (Status vs = validate_policy_paths(pspec, scfg.account_home); !vs.ok()) {
-        return drivers::Status::refused(vs.what);
-    }
     const Status st = wrap_with_plan(pspec, argv, nullptr, &preserve_fds);
     if (!st.ok()) return drivers::Status::refused(st.what);
     return drivers::Status::ok();
