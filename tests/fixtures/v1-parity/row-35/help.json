@@ -1,5 +1,5 @@
 {
-  "source": "main 01058c7a policy/rules/client/window.star _COMMAND_HELP (65-104), _REMOVED_COMMANDS (118-119), help-key removal (402-404, PR #1046); tests/policy/window_commands.cpp 135-208",
+  "source": "release v1.0.80 (6f6b54693), lines at main 01058c7a: policy/rules/client/window.star _COMMAND_HELP (65-104), _REMOVED_COMMANDS (118-119), help-key removal (402-404, PR #1046); tests/policy/window_commands.cpp 135-208",
   "rows": [
     {"form": "/model <model> <effort>", "id": "/model", "text": "Switch model", "cite": "window.star:87"},
     {"form": "/effort <level>", "id": "/effort", "text": "Set effort", "cite": "window.star:88"},
