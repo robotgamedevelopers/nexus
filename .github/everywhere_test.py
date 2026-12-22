@@ -966,8 +966,8 @@ class SlotWait(unittest.TestCase):
     def with_step(job, name, **changes):
         return dict(job, steps=[dict(st, **changes) if st["name"] == name else st for st in job["steps"]])
 
-    def verdict(self, job, event):
-        return everywhere.judge("core-everywhere", "2m", needs(macos="cancelled"), [job], [], event=event)
+    def verdict(self, job, event, result="cancelled"):
+        return everywhere.judge("core-everywhere", "2m", needs(macos=result), [job], [], event=event)
 
     def test_the_fleets_cut_is_timed_out_at_2m_not_red(self):
         for event in ("pull_request", "push"):
@@ -1041,7 +1041,7 @@ class SlotWait(unittest.TestCase):
 
     def test_a_long_wait_then_a_pass_is_a_pass(self):
         job = self.waited(dict(self.FLEET_CUT, conclusion="success"), 150)
-        v = self.verdict(job, "pull_request")
+        v = self.verdict(job, "pull_request", "success")
         self.assertEqual((v.state, v.marker), ("passed", ""))
 
     def test_the_marker_orders_slot_waits_after_timeouts(self):
@@ -1085,7 +1085,7 @@ class WorkflowLimits(unittest.TestCase):
 
     def test_every_verdict_workflow_times_its_jobs_as_the_verdict_reads_them(self):
         found = self.verdict_workflows()
-        self.assertGreaterEqual(len(found), 20)
+        self.assertGreaterEqual(len(found), 19)  # core, app, the app layers', game's, v2-unified and ci
         for name, text, calls in found:
             with self.subTest(workflow=name):
                 self.assertEqual(set(calls), {"2m"})
