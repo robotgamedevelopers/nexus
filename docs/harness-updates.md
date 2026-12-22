@@ -46,7 +46,8 @@ requires a manual install.
   (`nexus-claude-auth settings`: the installed CLI's file read, no provider asked, no credential read;
   docs/secrets.md, "Renewing a Claude login"), so a Claude version whose login nexus could not renew is sent back. Claude
   Code 2.1.339 (2026-12-07) was kept before this: the check passed, every renewal was refused, and the AI stopped once
-  its token ended.
+  its token ended. Claude Code 2.1.353 (2026-12-21) was kept too: on macOS the check looked for the helper inside
+  Nexus.app, not in the build's `bin/`, so the AI read as not ready before the update and was not held to it after.
 - **Not yet: a functional gate for Grok.** The no-provider check proves a new Grok starts; it does not prove its child
   workers work. `drivers/rpc/grok_real_acceptance.py` does, on the real binary with real model calls (8 workers through
   the real driver must write their files and finish; 8 whose served tools omit project_shell must be refused, never
