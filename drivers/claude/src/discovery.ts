@@ -1,5 +1,6 @@
-// A Claude session's advertised models belong to the signed-in account. Refresh on a real session
-// after a day or a server /update. Several drivers can start on that account together.
+// A Claude session's advertised models belong to the signed-in account and to the Claude Code that lists them. Refresh
+// on a real session after a day, a server /update, or a start on another Claude Code version than the one that wrote
+// the catalog. Several drivers can start on that account together.
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { rename, rm, writeFile } from 'node:fs/promises';
@@ -8,7 +9,7 @@ import { lockCatalog } from './catalog-lock.js';
 import { isAccountName } from './account.js';
 import { catalogKey, contextLabels, contextSize, firstCatalogModel, kModelName, type ModelRow } from './catalog.js';
 
-interface CacheStamp { checked?: unknown; generation?: unknown; format?: unknown }
+interface CacheStamp { checked?: unknown; generation?: unknown; format?: unknown; claude?: unknown }
 
 /**
  * How rows become catalog names. A cached catalog stamped with another format is refreshed at the next start whatever
@@ -48,16 +49,26 @@ async function publish(folder: string, data: string): Promise<void> {
     }
 }
 
+/**
+ * The session's first catalog model, rediscovering the account's catalog first when it is due: a day old, written
+ * before the refresh generation `captured` (a server /update), in another format, or by another Claude Code than the
+ * one running (`claude`, its version: undefined when it does not say). A catalog is stamped with the version that
+ * wrote it, so a Claude Code updated to one that knows a new model lists it at the next start, not a day later, and a
+ * /update typed before the update landed does not keep the old list for a day (2026-12-22, Opus 5.6).
+ */
 export async function sessionModel(directory: string, account: string, captured: string | undefined,
-    discover: () => Promise<readonly ModelRow[]>, now: () => number = Date.now): Promise<string | undefined> {
+    discover: () => Promise<readonly ModelRow[]>, now: () => number = Date.now,
+    claude: () => Promise<string | undefined> = () => Promise.resolve(undefined)): Promise<string | undefined> {
     const folder = catalogAccount(directory, account);
+    const version = await claude().catch(() => undefined);
     function cached(): { first: string | undefined; refresh: boolean } {
         const previous = readAccountCatalog(folder);
         const first = firstCatalogModel(previous);
         if (captured === undefined || refreshGeneration(directory) !== captured) return { first, refresh: false };
         if (first !== undefined && previous !== undefined) {
             const stamp = JSON.parse(previous) as CacheStamp;
-            if (stamp.generation === captured && stamp.format === kCatalogFormat && typeof stamp.checked === 'number') {
+            if (stamp.generation === captured && stamp.format === kCatalogFormat && typeof stamp.checked === 'number'
+                && (version === undefined || stamp.claude === version)) {
                 const age = now() - stamp.checked;
                 if (0 <= age && age < 86400_000) return { first, refresh: false };
             }
@@ -93,7 +104,8 @@ export async function sessionModel(directory: string, account: string, captured:
         const labels = contextLabels(named);
         const catalog = { order, models, resolved, ...(Object.keys(values).length ? { values } : {}),
             ...(Object.keys(labels).length ? { labels } : {}) };
-        const data = JSON.stringify({ ...catalog, checked: now(), generation: captured, format: kCatalogFormat });
+        const data = JSON.stringify({ ...catalog, checked: now(), generation: captured, format: kCatalogFormat,
+            ...(version === undefined ? {} : { claude: version }) });
         if (Buffer.byteLength(data) > 16384) return first;
         await publish(directory, JSON.stringify({ ...catalog, account }));
         await publish(folder, data);
