@@ -1,12 +1,15 @@
 #include "app/engine/engine.h"
 #include "app/broker/bus_timer_port.h"
 #include "app/broker/bus_duty_host.h"
+#include "app/engine/bus_set_aside_notice.h"
 #include "app/engine/composer_caret_channel.h"
 #include "app/engine/composer_checkpoint.h"
 #include "app/engine/muse_stuck_line.h"
 #include "app/engine/roster_selection.h"
 #include "app/engine/session_facts.h"
 #include "app/engine/ui_layer_store.h"
+#include "app/engine/window_facts.h"
+#include "app/engine/window_record_kinds.h"
 #include "app/application/surface_bridge.h"
 #include "app/bus/addressing.h"
 #include "app/engine/wall_enforcer.h"
@@ -218,6 +221,21 @@ std::optional<bool> jv_bool(const nexus::starlark::detail::JsonValue& v) {
 // The grant for coordinator work in the sprint scripts: setting commit identity, adding streams and cards,
 // taking the coordinator seat, acting on another seat, and running run_tick / dashboard actions. admin implies it.
 constexpr std::string_view kSprintCoordinateGrant = "sprint.coordinate";
+
+// A sprint reservation claim's entry in the seat's owned ledger (nexus_own list shows it), and how it is found
+// again to be released: by both texts, so an entry the AI declared itself is never taken.
+constexpr std::string_view kSprintClaimWhat = "sprint card ";
+constexpr std::string_view kSprintClaimHowToStop = "sprint release";
+
+// Releases every sprint claim entry the seat holds in the owned ledger. Empty when all went; otherwise the
+// ledger's own words for the first it refused.
+std::string release_sprint_claims(jobs::OwnedLedger& ledger, const std::string& seat) {
+    for (const jobs::OwnedEntry& e : ledger.list(seat)) {
+        if (e.how_to_stop != kSprintClaimHowToStop || e.what.rfind(kSprintClaimWhat, 0) != 0) continue;
+        if (const auto rs = ledger.release(seat, e.id); !rs.ok()) return rs.what;
+    }
+    return {};
+}
 
 struct StarlarkRpcExport {
     std::string_view module;
@@ -440,121 +458,22 @@ bool is_allowed_day1_nova_tool(const std::string& tool) {
            tool == "nova-sandbox" || tool == "nova-secrets" || tool == "nova-sprint";
 }
 
-std::string run_day1_nova_cli_bridge(
-    const std::string& nova_bin_dir,
-    const std::string& tool,
-    const std::vector<std::string>& args,
-    std::int64_t deadline_ms) {
+std::string format_day1_nova_bridge_reply(const std::string& tool, const WalledRunResult& r) {
     namespace jl = nexus::starlark::detail;
-    if (!is_allowed_day1_nova_tool(tool)) {
-        return "{\"ok\":false,\"error\":\"disallowed nova bridge binary\"}";
+    if (!r.launched && !r.timed_out && !r.cancelled && !r.stopped) {
+        return "{\"ok\":false,\"error\":" + jl::json_escape(r.error.empty() ? "spawn failed" : r.error) + "}";
     }
-    std::vector<std::string> search_dirs;
-    if (!nova_bin_dir.empty()) search_dirs.push_back(nova_bin_dir);
-    if (const char* env_dir = std::getenv("NEXUS_NOVA_BIN_DIR"); env_dir && env_dir[0] != '\0') {
-        search_dirs.emplace_back(env_dir);
+    std::string captured = r.stdout_text;
+    if (!r.stderr_text.empty()) {
+        if (!captured.empty() && captured.back() != '\n') captured.push_back('\n');
+        captured += r.stderr_text;
     }
-    search_dirs.emplace_back("/usr/local/bin");
-    search_dirs.emplace_back("/opt/homebrew/bin");
-
-    std::string resolved;
-    std::error_code ec;
-    for (const auto& d : search_dirs) {
-        const auto cand = std::filesystem::path(d) / tool;
-        if (std::filesystem::exists(cand, ec) && std::filesystem::is_regular_file(cand, ec)) {
-            resolved = cand.string();
-            break;
-        }
-    }
-    if (resolved.empty()) {
-        return "{\"ok\":false,\"error\":\"nova tool not found in configured bin dirs\"}";
-    }
-
-    Handle out_r, out_w;
-    if (!core::platform::local_pair(out_r, out_w).ok()) {
-        return "{\"ok\":false,\"error\":\"local_pair failed\"}";
-    }
-    core::platform::SpawnOptions sopts;
-    sopts.argv.push_back(resolved);
-    for (const auto& a : args) sopts.argv.push_back(a);
-    sopts.inherit_environment = false;
-    sopts.environment = {"PATH=/usr/local/bin:/usr/bin:/bin"};
-    sopts.handles = {{1, out_w.get()}, {2, out_w.get()}};
-
-    core::platform::Process proc;
-    const Status sp = core::platform::Process::spawn(sopts, proc);
-    out_w.reset();
-    if (!sp.ok()) {
-        return "{\"ok\":false,\"error\":" + jl::json_escape(sp.what) + "}";
-    }
-    const std::int64_t pgid = proc.pid();
-
-    const std::int64_t effective_ms = deadline_ms > 0 ? deadline_ms : 5000;
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(effective_ms);
-    constexpr std::size_t kMaxBridgeOutput = 262144u;
-    std::string captured;
-    char buf[4096];
-    bool timed_out = false;
-    bool truncated = false;
-    while (captured.size() < kMaxBridgeOutput) {
-        const auto now = std::chrono::steady_clock::now();
-        if (now >= deadline) {
-            timed_out = true;
-            break;
-        }
-        const auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
-        const int slice_ms = static_cast<int>(std::min<long long>(std::max<long long>(rem, 1), 50));
-        const std::size_t to_read = std::min<std::size_t>(sizeof(buf), kMaxBridgeOutput - captured.size());
-        std::size_t got = 0;
-        const Status rs = core::platform::read_some_timeout(out_r, buf, to_read, slice_ms, got);
-        if (rs.code == core::platform::Code::busy) {
-            continue;
-        }
-        if (!rs.ok() || got == 0) {
-            break;
-        }
-        captured.append(buf, got);
-    }
-    if (captured.size() >= kMaxBridgeOutput) {
-        char probe = 0;
-        std::size_t pgot = 0;
-        const Status ps = core::platform::read_some_timeout(out_r, &probe, 1, 0, pgot);
-        if ((ps.ok() && pgot > 0) || ps.code == core::platform::Code::busy) {
-            truncated = true;
-        }
-    }
-    out_r.reset();
-
-    core::platform::ExitStatus ex{};
-    bool ended = false;
-    while (!ended) {
-        if (!proc.poll(ended, ex).ok() || ended) {
-            break;
-        }
-        if (std::chrono::steady_clock::now() >= deadline) {
-            timed_out = true;
-            break;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    }
-    // Always terminate the whole process group on exit — whether the leader exited
-    // (leaving grandchildren in its group), timed out, or poll() errored.
-    if (proc.running()) {
-        (void)proc.kill_group();
-        (void)proc.wait(ex);
-    }
-#if !defined(_WIN32)
-    if (pgid > 0) {
-        (void)::kill(-static_cast<pid_t>(pgid), SIGKILL);
-    }
-#else
-    (void)pgid;
-#endif
-    const bool ok = !timed_out && !ex.signaled && ex.code == 0;
+    const bool truncated = r.stdout_truncated || r.stderr_truncated;
+    const bool ok = r.ok && !r.timed_out && !r.cancelled && !r.stopped && !r.signaled && r.exit_code == 0;
     return "{\"ok\":" + std::string(ok ? "true" : "false") +
-           ",\"timed_out\":" + std::string(timed_out ? "true" : "false") +
+           ",\"timed_out\":" + std::string(r.timed_out ? "true" : "false") +
            ",\"truncated\":" + std::string(truncated ? "true" : "false") +
-           ",\"exit_code\":" + std::to_string(ex.code) +
+           ",\"exit_code\":" + std::to_string(r.exit_code) +
            ",\"bridged_tool\":" + jl::json_escape(tool) +
            ",\"output\":" + jl::json_escape(captured) + "}";
 }
@@ -1220,12 +1139,20 @@ bus::Status A2StoreBusBackend::load_keyed(bus::KeyedSnapshot& out) {
         for (const auto& rec : store_.list("bus.board")) {
             out.board[rec.key].assign(reinterpret_cast<const char*>(rec.value.data()), rec.value.size());
         }
-        return bus::Status::Ok();
     }
-    store::Record legacy;
-    if (store_.get_into("bus_state", "primary", legacy)) {
-        out.has_legacy = true;
-        out.legacy_bytes.assign(reinterpret_cast<const char*>(legacy.value.data()), legacy.value.size());
+    if (!out.has_meta) {
+        store::Record legacy;
+        if (store_.get_into("bus_state", "primary", legacy)) {
+            out.has_legacy = true;
+            out.legacy_bytes.assign(reinterpret_cast<const char*>(legacy.value.data()), legacy.value.size());
+        }
+    }
+    for (const auto& rec : store_.list("bus.quarantine")) {
+        out.quarantine[rec.key].assign(reinterpret_cast<const char*>(rec.value.data()),
+                                       rec.value.size());
+    }
+    for (const auto& rec : store_.list("bus.aside_owed")) {
+        out.aside_owed[rec.key].assign(reinterpret_cast<const char*>(rec.value.data()), rec.value.size());
     }
     return bus::Status::Ok();
 }
@@ -1260,6 +1187,18 @@ bus::Status A2StoreBusBackend::commit_keyed(
         }
         for (const auto& id : delta.board_dels) {
             if (const auto s = tx.erase("bus.board", id); !s.is_ok()) return s;
+        }
+        for (const auto& kv : delta.quarantine_puts) {
+            if (const auto s = tx.put("bus.quarantine", kv.first, str_to_bytes(kv.second)); !s.is_ok()) return s;
+        }
+        for (const auto& id : delta.quarantine_dels) {
+            if (const auto s = tx.erase("bus.quarantine", id); !s.is_ok()) return s;
+        }
+        for (const auto& kv : delta.aside_owed_puts) {
+            if (const auto s = tx.put("bus.aside_owed", kv.first, str_to_bytes(kv.second)); !s.is_ok()) return s;
+        }
+        for (const auto& id : delta.aside_owed_dels) {
+            if (const auto s = tx.erase("bus.aside_owed", id); !s.is_ok()) return s;
         }
         if (delta.delete_legacy) {
             if (const auto s = tx.erase("bus_state", "primary"); !s.is_ok()) return s;
@@ -1959,8 +1898,30 @@ Status UnifiedServerEngine::open_components(
     bus_wake_sink_ = std::make_unique<EngineBusWakeSink>(*drivers_, *bus_clock_);
     bus::BusOptions bus_opts;
     bus_opts.auto_dispatch = true;
+    // One damaged record must not stop nexus opening: it is set aside (and the person told), not refused.
+    bus_opts.strict_quarantine = false;
     bus_ = std::make_unique<bus::BusEngine>(*bus_backend_, *bus_clock_, *bus_scanner_, *bus_wake_sink_, bus_opts);
     bus_->set_redactor([r = shared_redactor_.get()](std::string_view text) { return r->scrub(text); });
+    {
+        auto scrub_str = [&](std::string_view sv) -> std::string {
+            return shared_redactor_ ? shared_redactor_->scrub(sv) : std::string(sv);
+        };
+        for (const auto& q : bus_->snapshot().quarantined) {
+            const std::string safe_key = scrub_str(q.key);
+            const std::string safe_err = scrub_str(q.error);
+            std::fprintf(stderr, "nexus engine: set aside unreadable bus %s record '%s' (%s)\n",
+                         q.kind.c_str(), safe_key.c_str(), safe_err.c_str());
+            if (jobs_audit_) {
+                (void)jobs_audit_->record(jobs::AuditKind::housekeep_step, "engine",
+                                          "bus_quarantine:" + q.kind + "/" + safe_key, "set aside",
+                                          safe_err);
+            }
+        }
+    }
+    // The commit that moves them: the person is told once Starlark is up (announce_bus_set_aside).
+    if (const auto ss = bus_->settle_set_aside(); !ss.ok) {
+        std::fprintf(stderr, "nexus engine: set-aside bus records not moved yet: %s\n", ss.message.c_str());
+    }
     if (const auto ms = bus_->migrate_legacy(); !ms.ok) {
         return Status{Code::os, 0, "A9 BusEngine::migrate_legacy failed: " + ms.message};
     }
@@ -2054,6 +2015,8 @@ Status UnifiedServerEngine::open_components(
         }
     }
 
+    (void)announce_bus_set_aside();
+
     // A7: PQ MCP Broker wired to the engine's shared vault::Redactor (retires DefaultSecretRedactor duplicate rules)
     broker_redactor_ = std::make_unique<VaultBrokerRedactorAdapter>(*shared_redactor_);
     broker::BrokerConfig bcfg;
@@ -2124,6 +2087,104 @@ Status UnifiedServerEngine::open_components(
     }
     default_async_conn_ = created_jobs->open_connection(0);
     active_async_conn_ = default_async_conn_;
+
+    {
+        WalledRunnerConfig wrcfg;
+        wrcfg.state_dir = cfg_.state_dir;
+        wrcfg.pinned_helper_dir = cfg_.nova_bin_dir;
+        wrcfg.wall_builder =
+            cfg_.seat_wall_builder_override != nullptr ? cfg_.seat_wall_builder_override : platform_wall_ptr;
+        wrcfg.shared_redactor = shared_redactor_.get();
+        wrcfg.clock_ms = [clk = bus_clock_]() -> std::uint64_t { return clk != nullptr ? clk->now_ms() : 0ULL; };
+        wrcfg.backend = cfg_.walled_process_backend_override;
+        wrcfg.seat_lookup = [this](std::string_view caller_ai_sv,
+                                   AsyncConnectionTag conn) -> std::optional<WalledSeatConfig> {
+            const std::string caller_ai(caller_ai_sv);
+            if (caller_ai.empty() || caller_ai == "server") return std::nullopt;
+
+            bool known = false;
+            if (vault_ != nullptr) {
+                const auto* rec = vault_->find_seat(caller_ai);
+                if (rec != nullptr && !rec->is_server && rec->ai_name == caller_ai) known = true;
+            }
+            for (const std::string& r_ai : roster_ais_) {
+                if (r_ai == caller_ai) {
+                    known = true;
+                    break;
+                }
+            }
+
+            std::optional<BoundConnectionSession> bound;
+            {
+                std::lock_guard<std::mutex> lk(async_conn_sessions_mu_);
+                const auto bit = async_conn_sessions_.find(conn.connection_id);
+                if (bit != async_conn_sessions_.end()) bound = bit->second;
+            }
+
+            const drivers::SessionConfig* matched_scfg = nullptr;
+            std::string resolved_session_id = "0";
+
+            if (bound.has_value()) {
+                if (bound->generation != conn.generation || bound->ai_name != caller_ai) {
+                    return std::nullopt;
+                }
+                if (drivers_ == nullptr) return std::nullopt;
+                const auto* snap = drivers_->session(bound->session_id);
+                if (snap == nullptr || snap->config.ai_name != caller_ai) {
+                    return std::nullopt;
+                }
+                matched_scfg = &snap->config;
+                resolved_session_id = bound->session_id;
+                known = true;
+            } else if (drivers_ != nullptr) {
+                std::vector<const drivers::SessionConfig*> ai_sessions;
+                for (const std::string& sid : drivers_->session_ids()) {
+                    const auto* snap = drivers_->session(sid);
+                    if (snap != nullptr && snap->config.ai_name == caller_ai) {
+                        ai_sessions.push_back(&snap->config);
+                    }
+                }
+                if (ai_sessions.size() > 1) {
+                    // Multi-session AI on an unbound connection: fail closed rather than picking another tab's roots.
+                    return std::nullopt;
+                }
+                if (ai_sessions.size() == 1) {
+                    matched_scfg = ai_sessions.front();
+                    resolved_session_id = matched_scfg->session_id;
+                    known = true;
+                }
+            }
+            if (!known) return std::nullopt;
+
+            WalledSeatConfig out;
+            out.seat_name = caller_ai;
+            out.session_id = resolved_session_id;
+            out.is_admin = seat_is_admin(caller_ai);
+            if (matched_scfg != nullptr) {
+                out.account_home = matched_scfg->account_home;
+                if (!matched_scfg->project_dir.empty()) {
+                    out.rw_roots.push_back(matched_scfg->project_dir);
+                }
+                if (!matched_scfg->memory_dir.empty()) {
+                    out.rw_roots.push_back(matched_scfg->memory_dir);
+                }
+                out.ro_roots = matched_scfg->read_dirs;
+                out.keep_out = matched_scfg->keep_out;
+                out.deny_write = matched_scfg->deny_write;
+                if (matched_scfg->net_tcp.has_value()) {
+                    out.net_tcp = *matched_scfg->net_tcp;
+                }
+            }
+            if (out.rw_roots.empty()) {
+                const std::filesystem::path work_dir = std::filesystem::path(cfg_.state_dir) / "work" / caller_ai;
+                std::error_code ec;
+                std::filesystem::create_directories(work_dir, ec);
+                out.rw_roots.push_back(work_dir.string());
+            }
+            return out;
+        };
+        walled_runner_ = std::make_unique<WalledProcessRunner>(*created_jobs, std::move(wrcfg));
+    }
 
     bcfg.child_batch_visible = [this](const broker::CallerContext& caller) {
         return child_batch_hooks_.visible && child_batch_hooks_.visible(caller);
@@ -2372,13 +2433,54 @@ std::size_t UnifiedServerEngine::deliver_pending_ended_work_notices() {
     return delivered;
 }
 
+std::size_t UnifiedServerEngine::announce_bus_set_aside() {
+    // No conversation yet: nothing to tell into, and no store read on this tick.
+    if (!bus_ || !starlark_ || !drivers_ || drivers_->session_ids().empty()) return 0;
+    // Owed notices are durable (bus.aside_owed, written by the moving commit): a restart, or a wait for a first
+    // session, keeps them. They are erased only after the notice is saved: at worst one repeated notice.
+    const std::vector<bus::SetAsideMove> owed = bus_->owed_set_aside_notices();
+    if (owed.empty()) return 0;
+    const auto targets = set_aside_notice_sessions(
+        *drivers_, bus_->snapshot(), [this](const std::string& ai) { return seat_is_admin(ai); });
+    if (targets.empty()) return 0;  // no conversation yet: told when one opens
+    const auto words = starlark_->call("scripts/views/bus_notices.star", "set_aside_notice",
+                                       set_aside_notice_args(owed));
+    std::string text;
+    starlark::detail::JsonValue value;
+    std::string why;
+    if (words.ok && starlark::detail::parse_json(words.result_json, value, why)) {
+        if (const auto* t = value.as_string()) text = *t;
+    }
+    if (text.empty()) {
+        if (!set_aside_words_missing_) std::fprintf(stderr, "nexus engine: missing set-aside notice words\n");
+        set_aside_words_missing_ = true;
+        return 0;
+    }
+    set_aside_words_missing_ = false;
+    std::size_t told = 0;
+    for (const auto& sid : targets) {
+        if (drivers_->append_mid_turn_notice(sid, text).is_ok()) ++told;
+    }
+    if (told > 0) {
+        if (const auto ts = bus_->told_set_aside(owed); !ts.ok) {
+            std::fprintf(stderr, "nexus engine: set-aside notice told, not yet marked told: %s\n", ts.message.c_str());
+        }
+    }
+    return told;
+}
+
 void UnifiedServerEngine::close() {
     server_guid_.clear();
     open_ = false;
     if (const auto jobs = shared_async_jobs()) jobs->shutdown();
+    walled_runner_.reset();
     {
         std::lock_guard<std::mutex> lock(pending_batch_mu_);
         pending_batch_results_.clear();
+    }
+    {
+        std::lock_guard<std::mutex> lock(async_conn_sessions_mu_);
+        async_conn_sessions_.clear();
     }
     stop_sync_channel();
     broker_.reset();
@@ -2847,6 +2949,7 @@ store::Status UnifiedServerEngine::record_prompt_result(const sync::PromptOutbox
             return store::Status::failed("invalid previous session status");
         }
     }
+    bool clean_success = false;
     if (!result || result->error_code == "dispatch_uncertain") {
         status.uncertain_dispatch = true;
         status.uncertain_request_id = row.request_id;
@@ -2856,10 +2959,8 @@ store::Status UnifiedServerEngine::record_prompt_result(const sync::PromptOutbox
         status.error_code = "dispatch_failed";
         status.error_message = "The driver could not accept this prompt.";
         if (status.uncertain_dispatch) status.error_message += " A prior delivery is still unconfirmed.";
-    } else {
-        // The regular projection publishes a successful dispatch. Only a prior
-        // dispatch failure needs an immediate update before the outbox row is erased.
-        if (status.error_code != "dispatch_failed") return store::Status::ok();
+    } else if (status.error_code == "dispatch_failed") {
+        // Success clears a confirmed failure. An older unconfirmed delivery stays.
         if (status.uncertain_dispatch) {
             status.error_code = "dispatch_uncertain";
             status.error_message = "A prior prompt delivery could not be confirmed. Check the transcript before retrying.";
@@ -2867,16 +2968,22 @@ store::Status UnifiedServerEngine::record_prompt_result(const sync::PromptOutbox
             status.error_code.clear();
             status.error_message.clear();
         }
+    } else {
+        clean_success = true;
     }
-    // Publish the actual transcript and status together. A status assembled from
-    // the dispatch result alone can briefly show the live driver as stopped, and
-    // its returned turn ID is zero when a prompt was queued behind an open turn.
+    // Publish the post-submit snapshot in this tick. DriverPolling stops on a
+    // wall-clock budget, so the session just dispatched may not be visited
+    // before pump_sync returns. A later poll writes another version only when
+    // the snapshot changed. The projection is the live driver, not the dispatch
+    // result: a queued prompt's returned turn id is zero.
     if (window_session_allowed(row.session_id, window_prompt_routes())) {
         const auto* snap = drivers_->session(row.session_id);
+        if (snap == nullptr) return store::Status::failed("session missing after prompt dispatch");
         auto input = driver_projection(*snap, numeric_session_id(row.session_id));
         apply_dispatch_status(input, status);
         return sync::publish_session_projection(*store_, input);
     }
+    if (clean_success) return store::Status::ok();
     // Recovery can encounter an outbox row whose session is no longer available.
     status.has_terminal_error = status.uncertain_dispatch || status.error_code == "dispatch_failed";
     return sync::write_session_status_record(*store_, status);
@@ -3034,7 +3141,7 @@ store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot
             return store::Status::failed("cursor registration failed");
         published_activity_.erase(sid);
     }
-    if (const auto facts = publish_session_facts(*cursor_, snap, sid); !facts.is_ok()) return facts;
+    if (const auto facts = publish_session_facts(*store_, *cursor_, snap, sid); !facts.is_ok()) return facts;
     sync::SessionActivityInputs activity;
     activity.session_id = sid;
     activity.ai = snap.config.ai_name;
@@ -3157,6 +3264,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
             },
             [] { return std::chrono::steady_clock::now(); });
     }
+    (void)announce_bus_set_aside();
     std::size_t progressed = bus_->tick();
     progressed += bus_->dispatch_all();
     return progressed;
@@ -3479,6 +3587,10 @@ std::size_t UnifiedServerEngine::pending_batch_wait_count() const {
 }
 
 AsyncConnectionTag UnifiedServerEngine::open_async_connection(std::uint64_t connection_id) {
+    {
+        std::lock_guard<std::mutex> lk(async_conn_sessions_mu_);
+        async_conn_sessions_.erase(connection_id);
+    }
     const auto jobs = shared_async_jobs();
     return jobs ? jobs->open_connection(connection_id) : AsyncConnectionTag{connection_id, 0};
 }
@@ -3488,7 +3600,23 @@ AsyncConnectionTag UnifiedServerEngine::ensure_async_connection(std::uint64_t co
     return jobs ? jobs->ensure_connection(connection_id) : AsyncConnectionTag{connection_id, 0};
 }
 
+bool UnifiedServerEngine::bind_async_connection_session(AsyncConnectionTag conn,
+                                                        std::string ai_name,
+                                                        std::string session_id) {
+    if (ai_name.empty() || session_id.empty()) return false;
+    const auto jobs = shared_async_jobs();
+    if (!jobs || !jobs->is_connection_active(conn)) return false;
+    std::lock_guard<std::mutex> lk(async_conn_sessions_mu_);
+    async_conn_sessions_[conn.connection_id] =
+        BoundConnectionSession{conn.generation, std::move(ai_name), std::move(session_id)};
+    return true;
+}
+
 void UnifiedServerEngine::on_async_connection_closed(std::uint64_t connection_id) {
+    {
+        std::lock_guard<std::mutex> lk(async_conn_sessions_mu_);
+        async_conn_sessions_.erase(connection_id);
+    }
     if (const auto jobs = shared_async_jobs()) jobs->on_connection_closed(connection_id);
 }
 
@@ -3508,8 +3636,11 @@ std::size_t UnifiedServerEngine::check_async_deadlines() {
 }
 
 std::size_t UnifiedServerEngine::drain_async_completions() {
+    std::size_t count = 0;
+    if (walled_runner_) count += walled_runner_->drain_stream_chunks();
     const auto jobs = shared_async_jobs();
-    return jobs ? jobs->drain_completions() : 0;
+    if (jobs) count += jobs->drain_completions();
+    return count;
 }
 
 void UnifiedServerEngine::wait_for_async_wakeup(int timeout_ms) {
@@ -3636,6 +3767,7 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
         std::string conflict_key;
         std::string guard_why;
         std::map<std::string, std::uint64_t> new_versions;
+        std::uint64_t cas_committed_seq = 0;
         const store::Status st = store_->transact([&](store::Transaction& tx) -> store::Status {
             for (const auto& kv : *exp_map) {
                 const auto want_opt = jv_int(kv.second);
@@ -3681,7 +3813,7 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
                 }
             }
             return store::Status::ok();
-        });
+        }, &cas_committed_seq);
         if (!guard_why.empty()) {
             refuse_cas(guard_why);
             out_json = "REFUSED: forbidden: " + bound_caller + " lacks " +
@@ -3689,8 +3821,19 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
             return false;
         }
         if (!st.is_ok()) {
+            // Only a version conflict is a conflict the script may retry. Any other failure (a refused
+            // key, a failed write, a closed store) is the store's own answer, named, never "conflict".
+            if (st.code() != store::Status::Code::Conflict) {
+                out_json = std::string("sprint store commit ") + store::code_name(st.code()) + ": " + st.message();
+                return false;
+            }
             out_json = "{\"ok\":false,\"conflict\":" + jl::json_escape(conflict_key) + "}";
             return true;
+        }
+        // A record's version is the sequence of the transaction that wrote it: report that, as
+        // sprint_store_get will, not a count of this key's writes.
+        for (auto& kv : new_versions) {
+            if (kv.second != 0ULL) kv.second = cas_committed_seq;
         }
         std::string vers = "{";
         bool first = true;
@@ -3769,17 +3912,15 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
                 return false;
             }
         }
-        if (dry_run) {
-            out_json = "{\"ok\":true,\"dry_run\":true,\"rev\":" + std::to_string(store_->seq()) +
-                       ",\"planned\":" + std::to_string(ops->size()) + "}";
-            return true;
-        }
         const std::string& actor = bound_caller;
         const std::string reason = (obj.count("reason") && obj.at("reason").as_string()) ? *obj.at("reason").as_string() : "";
         const std::uint64_t at_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
         const std::uint64_t next_rev = store_->seq() + 1ULL;
         std::uint64_t committed_seq = 0;
         std::size_t op_idx = 0;
+        // A dry run stages exactly what the commit would, so it is refused for whatever the commit would
+        // be refused for, and then leaves the transaction without writing.
+        bool dry_run_staged = false;
         const store::Status st = store_->transact([&](store::Transaction& tx) -> store::Status {
             for (const auto& item : *ops) {
                 const auto* io = item.as_object();
@@ -3788,6 +3929,9 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
                 const std::string* kind = io->count("kind") ? io->at("kind").as_string() : nullptr;
                 const std::string* name = io->count("name") ? io->at("name").as_string() : nullptr;
                 if (!op || !kind || !name) return store::Status::refused("missing op/kind/name");
+                if (*op != "add" && *op != "set" && *op != "remove") {
+                    return store::Status::refused("invalid store op " + *op);
+                }
                 const auto prev_rec = tx.get("fleet_" + *kind, *name);
                 const std::string before_s = prev_rec ? bytes_to_str(prev_rec->value) : "null";
                 std::string after_s = "null";
@@ -3812,8 +3956,17 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
                     ",\"after\":" + after_s + "}";
                 if (auto hs = tx.put("fleet_history", hkey, str_to_bytes(entry_json)); !hs.is_ok()) return hs;
             }
+            if (dry_run) {
+                dry_run_staged = true;
+                return store::Status::refused("dry run");
+            }
             return store::Status::ok();
         }, &committed_seq);
+        if (dry_run_staged) {
+            out_json = "{\"ok\":true,\"dry_run\":true,\"rev\":" + std::to_string(store_->seq()) +
+                       ",\"planned\":" + std::to_string(ops->size()) + "}";
+            return true;
+        }
         if (!st.is_ok()) {
             out_json = st.message();
             return false;
@@ -3902,7 +4055,7 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
         const std::string kind = (obj.count("kind") && obj.at("kind").as_string()) ? *obj.at("kind").as_string() : "sprint.notice";
         const std::string body = obj.count("body") ? dump_jv(obj.at("body")) : "{}";
         if (bound_caller.empty() || to.empty()) {
-            out_json = "false";
+            out_json = bound_caller.empty() ? "bus send refused: no bound caller" : "bus send refused: missing to_seat";
             return false;
         }
         bus::SendRequest req;
@@ -3911,7 +4064,11 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
         req.subject = kind;
         req.body = body;
         const auto rcpt = bus_->send(req);
-        (void)rcpt;
+        if (!rcpt.status.ok) {
+            // The bus refused it: the script is told so, by the bus's own code and words, never "sent".
+            out_json = "bus send refused: " + rcpt.status.code + ": " + rcpt.status.message;
+            return false;
+        }
         out_json = "true";
         return true;
     }
@@ -3919,8 +4076,19 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
     if (cap == "bus_who") {
         handled = true;
         const std::string seat = (obj.count("seat") && obj.at("seat").as_string()) ? *obj.at("seat").as_string() : "";
-        const auto pres = bus_->presence(seat);
-        out_json = jl::json_escape(pres.duty == bus::Duty::On ? ("live-" + seat) : "");
+        // Live means an AI of this bus, not removed, with an open session, on duty. A name the bus does not
+        // know is not live: presence alone answers On for any name (audit 2026-12-22, 06 M6).
+        bus::BusState bst;
+        bool known = false;
+        if (!seat.empty() && bus_->snapshot_checked(bst).ok) {
+            if (const bus::AiEndpoint* ai = bus::find_ai(bst, seat); ai != nullptr && !ai->removed) {
+                for (const auto& sess : bst.sessions) {
+                    if (sess.ai_uid == ai->ai_uid && !sess.archived) known = true;
+                }
+            }
+        }
+        const bool live = known && bus_->presence(seat).duty == bus::Duty::On;
+        out_json = jl::json_escape(live ? ("live-" + seat) : "");
         return true;
     }
 
@@ -3941,9 +4109,21 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
         }
         const std::string card = (obj.count("card_id") && obj.at("card_id").as_string()) ? *obj.at("card_id").as_string() : "";
         std::lock_guard<std::mutex> g(game_mu_);
-        active_reserves_[payload_seat] = card;
+        // One claim per seat, as active_reserves_ keeps it: the seat's earlier claim leaves its ledger first,
+        // and the new one is declared before it is reported. A ledger that refuses is the answer.
+        if (const std::string why = release_sprint_claims(*owned_ledger_, payload_seat); !why.empty()) {
+            out_json = "reservation claim failed: " + why;
+            return false;
+        }
+        active_reserves_.erase(payload_seat);
         jobs::OwnedEntry oe;
-        (void)owned_ledger_->declare(payload_seat, "sprint card " + card, "", "sprint release", oe);
+        if (const Status ds = owned_ledger_->declare(payload_seat, std::string(kSprintClaimWhat) + card, "",
+                                                     std::string(kSprintClaimHowToStop), oe);
+            !ds.ok()) {
+            out_json = "reservation claim failed: " + ds.what;
+            return false;
+        }
+        active_reserves_[payload_seat] = card;
         out_json = "true";
         return true;
     }
@@ -3964,6 +4144,11 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
             return false;
         }
         std::lock_guard<std::mutex> g(game_mu_);
+        // The claim's ledger entry goes with it; one the ledger will not release is reported, not hidden.
+        if (const std::string why = release_sprint_claims(*owned_ledger_, payload_seat); !why.empty()) {
+            out_json = "reservation release failed: " + why;
+            return false;
+        }
         active_reserves_.erase(payload_seat);
         out_json = "true";
         return true;
@@ -4223,13 +4408,47 @@ std::string UnifiedServerEngine::handle_rpc_inner(
             }
             return "{\"ok\":false,\"error\":\"nova.cli.bridge requires nova.cli.bridge capability\"}";
         }
+        if (!is_allowed_day1_nova_tool(tool)) {
+            return "{\"ok\":false,\"error\":\"disallowed nova bridge binary\"}";
+        }
+        if (!walled_runner_) {
+            return "{\"ok\":false,\"error\":\"walled runner not open\"}";
+        }
         std::vector<std::string> bargs;
         if (obj.count("args") && obj.at("args").as_array()) {
             for (const auto& av : *obj.at("args").as_array()) {
                 if (av.as_string()) bargs.push_back(*av.as_string());
             }
         }
-        return run_day1_nova_cli_bridge(cfg_.nova_bin_dir, tool, bargs, cfg_.bridge_deadline_ms);
+        WalledRunRequest wreq;
+        wreq.caller_ai = caller_ai;
+        wreq.conn = conn;
+        wreq.tool_name = "nova.cli.bridge";
+        wreq.mode = WalledRunMode::PinnedHelper;
+        wreq.helper_name = tool;
+        wreq.argv = std::move(bargs);
+        wreq.timeout_ms = static_cast<std::uint64_t>(cfg_.bridge_deadline_ms > 0 ? cfg_.bridge_deadline_ms : 5000);
+        OutputCapSpec bcap;
+        bcap.head_bytes = 262144u;
+        bcap.tail_bytes = 0;
+        wreq.output_cap_override = bcap;
+
+        if (!on_reply) {
+            return R"({"ok":false,"error":"REFUSED: nova.cli.bridge requires async transport"})";
+        }
+
+        Status bst = walled_runner_->submit(
+            std::move(wreq),
+            [reply = std::move(on_reply), tool](WalledRunResult r) mutable {
+                reply(format_day1_nova_bridge_reply(tool, r));
+            });
+        if (!bst.ok()) {
+            const std::string msg = (bst.code == Code::not_found)
+                ? "nova tool not found in configured bin dirs"
+                : bst.what;
+            return "{\"ok\":false,\"error\":" + jl::json_escape(msg) + "}";
+        }
+        return {};
     }
     if (op == "starlark.call") {
         const std::string mod = (obj.count("module") && obj.at("module").as_string()) ? *obj.at("module").as_string() : "";
@@ -4482,6 +4701,12 @@ Status UnifiedServerEngine::save_handover(std::vector<std::uint8_t>& out) const 
     return Status{};
 }
 
+Status UnifiedServerEngine::drain_for_upgrade(std::vector<std::uint8_t>& out) {
+    out.clear();
+    if (const std::string busy = async_drain_refusal(); !busy.empty()) return Status{Code::busy, 0, busy};
+    return save_handover(out);
+}
+
 Status UnifiedServerEngine::restore_handover(const std::vector<std::uint8_t>& data) {
     if (!cursor_ || data.empty()) return Status{};
     const auto st = cursor_->restore_handover(store::ByteSpan(data.data(), data.size()));
@@ -4493,20 +4718,6 @@ Status UnifiedServerEngine::restore_handover(const std::vector<std::uint8_t>& da
 // UnifiedWindowEngine
 // ---------------------------------------------------------------------------
 
-namespace {
-class AutoUnlockAuth final : public window::LockAuthenticator {
-public:
-    window::PlatformAuthKind kind() const noexcept override {
-        return window::PlatformAuthKind::AppleLocalAuthentication;
-    }
-    std::string method_label() const override { return "Touch ID"; }
-    void request(std::uint64_t attempt, Callback cb) override {
-        if (cb) cb(attempt, window::LockAnswer::Granted, "");
-    }
-    void cancel() override {}
-};
-}  // namespace
-
 static sync::TranscriptView transcript_view(const window::WindowShell& shell) {
     if (!shell.hide_mode()) return sync::TranscriptView::Full;
     return shell.hide_mode_config().peer_talk == window::PeerTalkMode::Fold
@@ -4517,7 +4728,8 @@ UnifiedWindowEngine::UnifiedWindowEngine(EngineConfig cfg)
     : cfg_(std::move(cfg)),
       shell_(window::ChromeConfig{}, window::PlatformAuthKind::AppleLocalAuthentication, 600.0, false) {
     if (cfg_.fold_peer_talk) shell_.hide_mode_config().peer_talk = window::PeerTalkMode::Fold;
-    shell_.set_authenticator(std::make_unique<AutoUnlockAuth>());
+    // The client lock is off (the desktop asks for no separate unlock), and the shell keeps its platform
+    // authenticator, which never grants by itself: no stand-in that grants every request is compiled in here.
     shell_.set_viewport(
         window::FormFactor::Desktop,
         static_cast<float>(cfg_.viewport_w) / cfg_.scale,
@@ -4667,6 +4879,13 @@ bool UnifiedWindowEngine::dispatch_view_capability(
         return true;
     }
 
+    if (cap == "sync_facts") {
+        handled = true;
+        const std::string kind = (obj.count("kind") && obj.at("kind").as_string()) ? *obj.at("kind").as_string() : "";
+        const std::string key = (obj.count("key") && obj.at("key").as_string()) ? *obj.at("key").as_string() : "";
+        return sync_facts_json(*win_sync_, kind, key, out_json);
+    }
+
     if (cap == "host_store_list") {
         handled = true;
         const std::string kind = (obj.count("kind") && obj.at("kind").as_string()) ? *obj.at("kind").as_string() : "";
@@ -4683,6 +4902,17 @@ bool UnifiedWindowEngine::dispatch_view_capability(
 
     handled = false;
     return false;
+}
+
+starlark::CallResult UnifiedWindowEngine::call_view(const std::string& module, const std::string& fn,
+                                                   const std::string& args_json) const {
+    if (!starlark_) {
+        starlark::CallResult none;
+        none.ok = false;
+        none.error = "window Starlark is not loaded";
+        return none;
+    }
+    return starlark_->call(module, fn, args_json);
 }
 
 std::string UnifiedWindowEngine::starlark_last_error() const {
@@ -5373,12 +5603,7 @@ public:
     Status start_server(bool recovery) {
         if (Status st = eng_.open(recovery); !st.ok()) return st;
         sync::ServerOptions sync_options;
-        sync_options.expose_kind = [](std::string_view kind) {
-            return kind == "roster" || kind == "sprint" || kind == ui_layer_store::kLayerKind ||
-                   kind == sync::kKindSessionCursor || kind == sync::kKindSessionMeter ||
-                   kind == sync::kKindSessionAgents || kind == sync::kKindSessionStatus ||
-                   kind == sync::kKindSessionTranscript || kind == sync::kKindSessionPromptQueue;
-        };
+        sync_options.expose_kind = local_window_record_kind;
         return eng_.start_sync_channel(transport_, std::move(sync_options));
     }
 
@@ -5480,9 +5705,6 @@ public:
             const auto refuse = [&](const std::string& reason) {
                 return host_.send_channel(conn_, {core::interface::ChannelOp::close, ch.id, ch.name, reason, {}});
             };
-            if (const std::string busy = eng_.async_drain_refusal(); !busy.empty()) {
-                return refuse(busy);
-            }
             if (has_deferred_replies()) {
                 return refuse("async deferred replies pending channel send");
             }
@@ -5491,7 +5713,8 @@ public:
             frame.handover.side = core::interface::Side::server;
             frame.handover.generation = last_gen_ + 1;
             auto& ho = frame.handover.payload;
-            if (Status st = eng_.save_handover(ho); !st.ok()) return refuse(st.what);
+            // The async jobs' refusal, then the engine's decision (UnifiedServerEngine::drain_for_upgrade).
+            if (Status st = eng_.drain_for_upgrade(ho); !st.ok()) return refuse(st.what);
             if (!ch.payload.empty() && ch.payload != ho) return refuse("drain payload differs from current server state");
             // Check the encoded size while a refusal can still leave the writer running.
             std::vector<std::uint8_t> encoded;
@@ -6093,12 +6316,7 @@ int run_ssp_server_loop(
             // Never replicate raw driver or bus records alongside the projected view.
             sync::ServerOptions remote;
             remote.text_session = text_session;
-            remote.expose_kind = [](std::string_view kind) {
-                return kind == "roster" || kind == "sprint" || kind == "fleet_machine" ||
-                       kind == sync::kKindSessionCursor || kind == sync::kKindSessionMeter ||
-                       kind == sync::kKindSessionAgents || kind == sync::kKindSessionStatus ||
-                       kind == sync::kKindSessionTranscript || kind == sync::kKindSessionPromptQueue;
-            };
+            remote.expose_kind = remote_window_record_kind;
             if (engine.start_sync_channel(sync_bridge, std::move(remote)).ok()) {
                 sync_started = true;
             }
