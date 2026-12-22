@@ -47,7 +47,9 @@ using namespace nexus::app;
 // The rows v2 fails today, each with why. v1p::finish() fails a failing row not listed here, and an entry that
 // matches no row.
 const std::map<std::string, std::string> kExpectedFail = {
-    // filled from the bench run: see expected-fail.tsv's v1_parity_stop_test line
+    {"delivery-given-while-stopped",
+     "the receipt for a message given to the driver for the next turn, then the AI stopped: v1 says given to ada's "
+     "driver (src/sync/hub.cpp:2314-2318); v2 says nexus holds it. Roadmap 2.9 (t-v2-stay-stopped)."},
 };
 
 // ---- The fixture --------------------------------------------------------------------------------------------------

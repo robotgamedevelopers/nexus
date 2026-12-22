@@ -248,7 +248,7 @@ struct Bench {
     std::uint64_t now = 1000;
 
     bool open(const std::string& kase) {
-        if (!st::Store::open(mem, "/srv/row09-" + kase, st::OpenOptions{}, store).is_ok()) return false;
+        SETUP(st::Store::open(mem, "/srv/row09-" + kase, st::OpenOptions{}, store).is_ok(), kase + ": store opens");
         host.set_reply_handler([this](std::string_view line) -> std::vector<std::string> {
             JsonValue doc;
             if (!parse_json(line, doc).is_ok() || !doc.is_object()) return {};
@@ -263,7 +263,8 @@ struct Bench {
             }
             return {};
         });
-        if (!DriverSessionManager::open(*store, host, "g-row09", "/srv/row09", mgr).is_ok() || !mgr) return false;
+        SETUP(DriverSessionManager::open(*store, host, "g-row09", "/srv/row09", mgr).is_ok() && mgr,
+              kase + ": session manager opens");
         mgr->set_wall_wrapper(pass_through_wall);
         SessionConfig cfg;
         cfg.session_id = kSession;
@@ -271,9 +272,12 @@ struct Bench {
         cfg.harness = Harness::Grok;
         cfg.binary = "/opt/synthetic/grok";
         cfg.project_dir = "/srv/row09/project";
-        if (!mgr->create_or_update_session(cfg).is_ok()) return false;
-        if (!mgr->start_driver(kSession).is_ok()) return false;
-        return mgr->poll_session(kSession, 0, ++now).is_ok();
+        SETUP(mgr->create_or_update_session(cfg).is_ok(), kase + ": Grok session is created");
+        const Status started = mgr->start_driver(kSession);
+        SETUP(started.is_ok(), kase + ": Grok driver starts on the mock harness: " + started.message());
+        const Status polled = mgr->poll_session(kSession, 0, ++now);
+        SETUP(polled.is_ok(), kase + ": first poll: " + polled.message());
+        return true;
     }
 
     // Submits one prompt; an exception that leaves DriverSessionManager is returned as its what().
