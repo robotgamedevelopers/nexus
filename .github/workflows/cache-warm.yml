@@ -12,9 +12,14 @@
 # (amd-1, amd-2 and amd-3, 2 each; hetzner-1, hetzner-2 and hetzner-3, 2 each, since 2026-12-22, when the
 # machine once named hetzner2 and its eight registrations were retired and intel-2 was found without the nexus-pr
 # label). intel-1 left the pool and these lists the same day: intel has twelve runners on sixteen threads, each other
-# repository's job there is held to two cores, and a job of this workflow builds sixteen wide. vision's 8 carry
-# nexus-build alone (the
-# window's jobs, linux-window below) and no nexus-pr, so they take no linux or android job and are not warmed for one.
+# repository's job there is held to two cores, and a job of this workflow builds sixteen wide. vision's eight
+# (vision-1..8) are listed too: they carry nexus-build (the window's jobs, linux-window below) and, since 2026-12-22,
+# vision-1..7 carry nexus-pr (v2's pull requests build there at nexus's share, NEXUS_JOB_CORES=8). Left out of these
+# lists, their android directories were never warmed, and v2's ci.yml android job rebuilt all 976 steps there at 8
+# compile jobs and was cut at 2 minutes (vision-4, -5, -6; run 51079382398 on vision-6, 843 of 976). main and v2 share
+# these directories (v1-build/<name>), a few dozen steps apart (amd-2-1's android, 46 steps, run 51085233068), so main's
+# warm-up keeps them warm for v2 too. vision-8 is listed though it takes no pull requests yet, so its directories are
+# warm before its first one.
 # A runner added to or taken from nexus is added to or taken from this list in the same change, or its job queues with
 # no runner to take it (hetzner2-5 to -8 joined without it: an android job ran cold on hetzner2-5, run
 # 47966972211, cut at 2 minutes). Each job checks that it ran on the runner it names. macOS is warmed the same way,
@@ -65,7 +70,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [amd-1-1, amd-1-2, amd-2-1, amd-2-2, amd-3-1, amd-3-2,
+        runner: [amd-1-1, amd-1-2, amd-2-1, amd-2-2, amd-3-1, amd-3-2, vision-1, vision-2, vision-3, vision-4, vision-5, vision-6, vision-7, vision-8,
                  hetzner-1-1, hetzner-1-2, hetzner-2-1, hetzner-2-2, hetzner-3-1, hetzner-3-2]
     env:
       CC: clang
@@ -154,7 +159,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [amd-1-1, amd-1-2, amd-2-1, amd-2-2, amd-3-1, amd-3-2,
+        runner: [amd-1-1, amd-1-2, amd-2-1, amd-2-2, amd-3-1, amd-3-2, vision-1, vision-2, vision-3, vision-4, vision-5, vision-6, vision-7, vision-8,
                  hetzner-1-1, hetzner-1-2, hetzner-2-1, hetzner-2-2, hetzner-3-1, hetzner-3-2]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
