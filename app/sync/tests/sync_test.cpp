@@ -796,7 +796,7 @@ void test_upload_chunks_and_answers() {
     big[big.size() - 1] = 'E';
     std::uint64_t large = 0;
     CHECK(win.send_upload("9", "big.bin", bytes_of(big), &large).is_ok());
-    std::vector<std::uint64_t> acked;
+    std::vector<std::uint64_t> acked{win.upload_acked_bytes(large)};
     for (int i = 0; i < 40 && got.size() == 1; ++i) {
         CHECK(srv.tick().is_ok());
         CHECK(win.tick().is_ok());
