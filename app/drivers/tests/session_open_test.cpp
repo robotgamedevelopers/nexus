@@ -60,14 +60,25 @@ void acp_load_drops_replay(Harness h) {
         update("stored-1", R"({"sessionUpdate":"tool_call","toolCallId":"old-call","kind":"subagent","title":"old","status":"in_progress"})"),
         R"({"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"sessionId":"stored-1","type":"subagent_started","subagentSessionId":"old-child","description":"old"}})",
         R"({"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"sessionId":"stored-1","type":"subagent_finished","subagentSessionId":"old-child","summary":"old"}})",
-        // An agent's own request carrying the open's id is not the open's answer.
-        R"({"jsonrpc":"2.0","id":7,"method":"session/request_permission","params":{"sessionId":"stored-1"}})",
     };
     for (const auto& l : replay) {
         CHECK(a.feed_vendor_line(l, turn, ev, 1000).is_ok());
         CHECK(!any_output(ev));
         CHECK(sessions(ev).empty());
+        CHECK(!a.has_agent_replies());
     }
+    // An agent's own request carrying the open's id is not the open's answer, and it is not replay: it gets through
+    // and is answered (v1 driver.py Rpc.read 393-414).
+    CHECK(a.feed_vendor_line(R"({"jsonrpc":"2.0","id":7,"method":"session/request_permission","params":{"sessionId":"stored-1"}})",
+                             turn, ev, 1000).is_ok());
+    CHECK(!any_output(ev));
+    CHECK(sessions(ev).empty());
+    const auto answered = a.take_agent_replies();
+    CHECK(answered.size() == 1);
+    JsonValue reply;
+    CHECK(parse_json(answered[0], reply).is_ok());
+    CHECK(reply.get_u64("id") == 7u && reply.get("result") && reply.get("result")->get("outcome"));
+    (void)a.take_agent_request_log();
     CHECK(a.feed_vendor_line(R"({"jsonrpc":"2.0","id":7,"result":{}})", turn, ev, 1000).is_ok());
     CHECK(sessions(ev) == std::vector<std::string>{"stored-1"});
     CHECK(a.vendor_session_id() == "stored-1");
@@ -78,6 +89,46 @@ void acp_load_drops_replay(Harness h) {
         if (const auto* t = std::get_if<proto::Text>(&e)) text = text || t->delta == "new reply";
     }
     CHECK(text);
+}
+
+// A request the agent sends while a load is unanswered is answered as at any other time, a permission by v1's policy and
+// anything else with -32601 (v1 driver.py Rpc.read 393-414, swap row 2.4's handler); it does not end the drop, and the
+// replay around it still shows nothing. A request swallowed here would leave the agent waiting forever.
+void request_during_load_is_answered(Harness h) {
+    HarnessAdapter a(h);
+    std::vector<proto::DriverMessage> ev;
+    (void)a.encode_session_open(7, "/example/room", "stored-1", false);
+    a.begin_turn_context(8, "prompt", false, false, 1000);
+    const std::uint64_t turn = 1;
+    const std::string old_chunk =
+        update("stored-1", R"({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"old reply"}})");
+    CHECK(a.feed_vendor_line(old_chunk, turn, ev, 1000).is_ok());
+    CHECK(!any_output(ev) && !a.has_agent_replies());
+
+    CHECK(a.feed_vendor_line(R"({"jsonrpc":"2.0","id":41,"method":"fs/read_text_file","params":{"path":"/example/room/x"}})",
+                             turn, ev, 1000).is_ok());
+    CHECK(!any_output(ev) && sessions(ev).empty());
+    auto replies = a.take_agent_replies();
+    CHECK(replies.size() == 1);
+    JsonValue reply;
+    CHECK(parse_json(replies[0], reply).is_ok());
+    CHECK(reply.get_u64("id") == 41u && reply.get("error") && reply.get("error")->get_i64("code") == -32601);
+
+    CHECK(a.feed_vendor_line(R"({"jsonrpc":"2.0","id":"perm-1","method":"session/request_permission","params":{"sessionId":"stored-1","toolCall":{"toolCallId":"c1","title":"shell"},"options":[{"optionId":"allow","kind":"allow_once","name":"Allow"},{"optionId":"reject","kind":"reject_once","name":"Reject"}]}})",
+                             turn, ev, 1000).is_ok());
+    CHECK(!any_output(ev) && sessions(ev).empty());
+    replies = a.take_agent_replies();
+    CHECK(replies.size() == 1);
+    CHECK(parse_json(replies[0], reply).is_ok());
+    CHECK(reply.get_str("id") == std::string("perm-1") && reply.get("result") && reply.get("result")->get("outcome") &&
+          !reply.get("error"));
+    (void)a.take_agent_request_log();
+
+    // Still the load's replay: dropped, and the load's answer still binds the id loaded.
+    CHECK(a.feed_vendor_line(old_chunk, turn, ev, 1000).is_ok());
+    CHECK(!any_output(ev));
+    CHECK(a.feed_vendor_line(R"({"jsonrpc":"2.0","id":7,"result":{}})", turn, ev, 1000).is_ok());
+    CHECK(sessions(ev) == std::vector<std::string>{"stored-1"});
 }
 
 // A new ACP session: its answer's id, bound once (not twice by the general result path).
@@ -185,6 +236,8 @@ int main() {
     try {
         acp_load_drops_replay(Harness::Grok);
         acp_load_drops_replay(Harness::Antigravity);
+        request_during_load_is_answered(Harness::Grok);
+        request_during_load_is_answered(Harness::Antigravity);
         acp_new_binds_once(Harness::Grok);
         acp_new_binds_once(Harness::Antigravity);
         muse_session_id();

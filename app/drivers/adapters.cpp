@@ -2707,7 +2707,9 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                 open_answered = true;
             }
         }
-    } else if (open_req_id_ != 0 && !open_loaded_id_.empty() && is_load_replay(harness_, method)) {
+    } else if (open_req_id_ != 0 && !open_loaded_id_.empty() && !doc.get("id") && is_load_replay(harness_, method)) {
+        // Only notifications are replay. A request (id and method) is the agent waiting on an answer, during a load
+        // as at any time (v1 driver.py Rpc.read 393-414); answer_agent_request above answers it.
         return Status::ok();
     }
 
