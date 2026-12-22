@@ -10,7 +10,6 @@
 // (detected at compile time, so the test builds before the port lands and binds once it does). A port that names
 // them otherwise changes bind_source below and nothing else.
 //
-// Expected today (v2 at e7a726da4): FAILS. tools/list has no nexus_source and every call is "unknown tool".
 // No network, no real services, no secrets: temp folders only. A call that hangs is reported as timed out, with its
 // limit, and the test exits.
 
@@ -167,14 +166,19 @@ std::string shown(const std::string& s, std::size_t most = 240) {
 struct Tmp {
     fs::path dir;
     Tmp() {
-        std::string tmpl = (fs::temp_directory_path() / "v1-parity-source-XXXXXX").string();
-#if !defined(_WIN32)
-        if (::mkdtemp(tmpl.data()) == nullptr) {
-            std::perror("mkdtemp");
-            std::exit(2);
+        // A unique directory. mkdtemp is not declared under -std=c++17 without a feature macro.
+        static unsigned seq = 0;
+        const fs::path base = fs::temp_directory_path();
+        std::error_code ec;
+        for (int n = 0; n < 1000; ++n) {
+            fs::path candidate = base / ("v1-parity-source-" + std::to_string(++seq) + "-" + std::to_string(n));
+            if (fs::create_directory(candidate, ec)) {
+                dir = fs::canonical(candidate);
+                return;
+            }
         }
-#endif
-        dir = fs::canonical(tmpl);
+        std::fprintf(stderr, "v1-parity source: could not make a temp directory\n");
+        std::exit(2);
     }
     ~Tmp() {
         std::error_code ec;

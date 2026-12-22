@@ -1386,7 +1386,7 @@ void ProcessGrokWorkerHost::start(const BatchTask& task) {
     w.session = std::make_unique<GrokWorkerSession>(room_, mcp_, served_tools_, task.model, task.prompt);
     HarnessLaunchSpec spec = spec_;
     spec.cwd = room_;
-    const Status s = host_.spawn(spec, mcp_ ? preserve_fds_ : std::vector<int>{}, w.proc);
+    const Status s = host_.spawn(spec, preserve_fds_, w.proc);
     if (!s.is_ok() || !w.proc) {
         if (runner_) runner_->worker_failed(task.id, "the worker did not start: " + s.message());
         return;

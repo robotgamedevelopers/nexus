@@ -240,6 +240,10 @@ public:
     Status start_driver(const std::string& session_id, std::vector<int> preserve_fds = {},
                         std::optional<int> dial_fd = std::nullopt);
 
+    // The walled argv a Grok child worker execs. Does not spawn, and does not mark the parent durable.
+    // On success preserve_fds holds wall fds the caller keeps until those workers exit, then closes.
+    Status grok_worker_launch(const std::string& session_id, HarnessLaunchSpec& out, std::vector<int>& preserve_fds);
+
     // Submits a prompt (user or peer): opens a turn immediately if idle, else appends to queue (`OneTurn`).
     Status submit_prompt(const std::string& session_id, std::string prompt, std::uint64_t* turn_out = nullptr,
                          bool is_peer = false, std::uint64_t now_ms = 0);

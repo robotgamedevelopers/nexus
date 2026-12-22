@@ -1,5 +1,6 @@
 #include <cstdio>
 #include "sessions.h"
+#include "grok_batch.h"
 #if !defined(_WIN32)
 #include <unistd.h>
 #endif
@@ -1200,6 +1201,57 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
             Status ws = rt.proc->write_line(open_msg);
             if (!ws.is_ok()) return ws;
         }
+    }
+    return Status::ok();
+}
+
+
+Status DriverSessionManager::grok_worker_launch(const std::string& session_id, HarnessLaunchSpec& out,
+                                               std::vector<int>& preserve_fds) {
+    if (closed_) return Status::refused("driver manager is closed and no wall is set");
+    auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
+    const Runtime& rt = it->second;
+    if (rt.snap.config.harness != Harness::Grok) {
+        return Status::refused("a Grok worker is started from a Grok session");
+    }
+    const bool admin = seat_is_admin(rt.snap.config.ai_name);
+    if (!admin && !wall_wrapper_) {
+        return Status::refused("driver refused for non-admin session " + session_id +
+                               ": no wall is set, and a non-admin worker never runs unwalled");
+    }
+    HarnessLaunchOptions lopts;
+    lopts.harness = rt.snap.config.harness;
+    lopts.binary = rt.snap.config.binary;
+    lopts.account_home = rt.snap.config.account_home;
+    lopts.model = rt.snap.config.model;
+    lopts.effort = rt.snap.config.effort;
+    lopts.include_project_tools = rt.snap.config.include_project_tools;
+    lopts.max_subagents = rt.snap.config.max_subagents;
+    lopts.wall.admin = admin;
+    lopts.wall.limited = rt.snap.config.limited;
+    lopts.wall.cwd = rt.snap.config.project_dir;
+    lopts.wall.memory_dir = rt.snap.config.memory_dir;
+    lopts.wall.read_dirs = rt.snap.config.read_dirs;
+    lopts.wall.keep_out = rt.snap.config.keep_out;
+    lopts.wall.deny_write = rt.snap.config.deny_write;
+    if (rt.snap.config.net_tcp.has_value()) lopts.wall.net_tcp = *rt.snap.config.net_tcp;
+    HarnessLaunchSpec parent;
+    Status ls = build_launch_spec(lopts, parent);
+    if (!ls.is_ok()) return ls;
+    if (!admin) {
+        Status ws = wall_wrapper_(rt.snap.config, lopts, parent.argv, preserve_fds);
+        if (!ws.is_ok()) return ws;
+    }
+    Status gs = grok_batch::build_grok_worker_launch_spec(parent, rt.snap.config.account_home, out);
+    if (!gs.is_ok()) {
+#if !defined(_WIN32)
+        for (int fd : preserve_fds) {
+            if (fd >= 3) ::close(fd);
+        }
+#endif
+        preserve_fds.clear();
+        return gs;
     }
     return Status::ok();
 }
