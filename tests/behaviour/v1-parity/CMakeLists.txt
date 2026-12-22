@@ -117,6 +117,7 @@ nexus_v1_parity_dir(row-65)
 nexus_v1_parity_dir(row-68       nexus_app_wall)
 nexus_v1_parity_dir(row-69       nexus_app_wall)
 nexus_v1_parity_dir(row-70       nexus_app_runtime)
+nexus_v1_parity_dir(boot-gate    nexus_app_drivers)
 
 # Any directory not named above still gets added (a new card), with no target guard beyond its own.
 file(GLOB nexus_v1_parity_all RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/*/CMakeLists.txt")
