@@ -2486,10 +2486,11 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                                 run_in_bg = inp->get_bool("run_in_background").value_or(false);
                             }
                             events_out.push_back(proto::Tool{active_turn, name, safe_label_trunc(summary)});
-                            if (doc.get_str("parent_tool_use_id").value_or("").empty()) {
-                                claude_runs_.tool_call(id, name, blk.get("input"));
-                            }
-                            if (!id.empty() &&
+                            // A sub-agent's own message (parent_tool_use_id) is read for its model only (v1
+                            // driver.ts:2293-2303); its nested tasks count through task_started.
+                            const bool main_thread = doc.get_str("parent_tool_use_id").value_or("").empty();
+                            if (main_thread) claude_runs_.tool_call(id, name, blk.get("input"));
+                            if (main_thread && !id.empty() &&
                                 ((name == "Task" || name == "Agent") || (name == "Bash" && run_in_bg) || name == "Monitor")) {
                                 if (run_in_bg || name == "Monitor") claude_bg_tool_uses_.insert(id);
                                 // Its own description only: never a shell's command (it can hold a secret).
