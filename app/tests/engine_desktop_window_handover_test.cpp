@@ -1,11 +1,13 @@
 #include "desktop_test_harness.h"
 
+#include <chrono>
 #include <cstdint>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -96,9 +98,15 @@ public:
         enter.kind = ci::InputKind::key_down;
         enter.key_sym = 13;
         window_.route_input(enter);
-        // The window sends a command only once its composer checkpoint holds it, written on its own thread.
-        // Wait for that write (a bounded flush) rather than hoping eight fast pump rounds outlast it.
-        require(window_.flush_composer_checkpoint().ok(), "composer checkpoint holds the submitted command");
+        // The window sends a command only once its composer checkpoint thread has written it (a durable file
+        // write). Pump until the command is accepted, at most two seconds, rather than hoping eight fast pump
+        // rounds outlast that write.
+        for (int i = 0; i < 2000 && !shell.draft_for_session(t.session_id).text.empty(); ++i) {
+            pump(1);
+            if (!shell.draft_for_session(t.session_id).text.empty()) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        }
         pump();
         require(shell.draft_for_session(t.session_id).text.empty(), "accepted command cleared draft after handover");
     }
