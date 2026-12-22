@@ -1365,6 +1365,18 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
     }
     const auto* result = doc.get("result");
     const bool initializing = rt.codex_boot == Runtime::CodexBoot::Initialize;
+    if (rt.codex_boot == Runtime::CodexBoot::ReadAccount) {
+        Status as = codex_account_answered(rt, doc, now_ms);  // sign_in.cpp
+        if (!as.is_ok() || rt.codex_boot != Runtime::CodexBoot::ReadAccount) return as;
+        rt.codex_boot = Runtime::CodexBoot::OpenThread;
+        rt.codex_boot_started_ms = now_ms;
+        rt.codex_boot_req_id = rt.next_req_id++;
+        Status ws = rt.proc->write_line(rt.adapter->encode_session_open(
+            rt.codex_boot_req_id, rt.snap.config.project_dir, rt.snap.vendor_session_id,
+            rt.snap.config.include_project_tools, rt.snap.config.model, rt.snap.config.effort));
+        if (!ws.is_ok()) return fail_codex_boot(rt, "Could not open a Codex thread. Restart the driver to retry.");
+        return Status::ok();
+    }
     if (doc.get("error") || !result || !result->is_object()) {
         return fail_codex_boot(rt, initializing
             ? "Codex initialize failed. Restart the driver to retry."
@@ -1373,13 +1385,11 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
     if (initializing) {
         Status ws = rt.proc->write_line(rt.adapter->encode_initialized());
         if (!ws.is_ok()) return fail_codex_boot(rt, "Could not send Codex initialized. Restart the driver to retry.");
-        rt.codex_boot = Runtime::CodexBoot::OpenThread;
+        rt.codex_boot = Runtime::CodexBoot::ReadAccount;
         rt.codex_boot_started_ms = now_ms;
         rt.codex_boot_req_id = rt.next_req_id++;
-        ws = rt.proc->write_line(rt.adapter->encode_session_open(
-            rt.codex_boot_req_id, rt.snap.config.project_dir, rt.snap.vendor_session_id,
-            rt.snap.config.include_project_tools, rt.snap.config.model, rt.snap.config.effort));
-        if (!ws.is_ok()) return fail_codex_boot(rt, "Could not open a Codex thread. Restart the driver to retry.");
+        ws = rt.proc->write_line(rt.adapter->encode_account_read(rt.codex_boot_req_id));
+        if (!ws.is_ok()) return fail_codex_boot(rt, "Could not read the Codex account. Restart the driver to retry.");
         return Status::ok();
     }
     const auto* thread = result->get("thread");
@@ -2244,6 +2254,9 @@ Status DriverSessionManager::resume_after_sign_in(const std::string& session_id,
 
     if (credit_held && rt.snap.open_turn == 0) return drain_queue_internal(rt, now_ms);
     if (rt.snap.open_turn == 0 && stop_rule::opensByItself(rt.snap.stopped_by_person)) {
+        // A Codex driver boots before its first turn: the drain starts it and leaves the oldest prompt at the front
+        // until the thread is ready (a prompt taken out here would go back behind the others).
+        if (!rt.snap.queue.empty() && rt.snap.config.harness == Harness::Codex) return drain_queue_internal(rt, now_ms);
         if (!rt.snap.queue.empty()) {
             SessionSnapshot::QueuedPrompt next_p = std::move(rt.snap.queue.front());
             rt.snap.queue.pop_front();
@@ -2666,6 +2679,8 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         now_ms - *rt.codex_boot_started_ms >= kCodexBootStepTimeoutMs) {
         return fail_codex_boot(rt, rt.codex_boot == Runtime::CodexBoot::Initialize
             ? "Codex initialize timed out. Restart the driver to retry."
+            : rt.codex_boot == Runtime::CodexBoot::ReadAccount
+            ? "Codex account check timed out (no answer to account/read). Restart the driver to retry."
             : "Codex thread open timed out. Restart the driver to retry.");
     }
     {

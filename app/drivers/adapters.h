@@ -107,6 +107,9 @@ public:
                              std::string_view vendor_sid, std::string_view text);
     std::string encode_stop(std::uint64_t req_id, std::uint64_t turn, std::string_view vendor_sid) const;
     std::string encode_catalog_query(std::uint64_t req_id) const;
+    // Codex's account/read with refreshToken false (v1 backends.py:1743), the step of its boot between initialize and
+    // the thread (sessions.cpp advance_codex_boot; its answer is read by codex_account_answer, login_words.h).
+    std::string encode_account_read(std::uint64_t req_id) const;
 
     inline static constexpr std::uint64_t kAntigravityIdleSettleMs = 250;
 
@@ -234,6 +237,18 @@ private:
     // The requests whose refusal can mean a lost login (login_words.h), by id, until they are answered. Written by
     // encode_session_open, which is const because the encoders are; read and cleared by feed_vendor_line.
     mutable std::map<std::uint64_t, std::string> login_requests_;
+    // The account checks v1 makes before a turn, the adapter's own requests (row 2.5 part 3): Muse's account/read
+    // after initialize's answer, then usage/refresh (v1 muse_account.py:444-457); Grok's _x.ai/billing after the
+    // session's answer (v1 backends.py:2250-2253). By id: the request this adapter waits on and the step it is
+    // (initialize, session/new and session/load are written by encode_initialize and encode_session_open, which are
+    // const). The adapter's own requests take ids from kAccountCheckFirstId up, a range the session manager's ids
+    // (1 up, one per request of one driver) never reach, so neither answer is taken for the other's.
+    static constexpr std::uint64_t kAccountCheckFirstId = std::uint64_t{1} << 40;
+    mutable std::map<std::uint64_t, std::string> account_checks_;
+    std::uint64_t next_account_check_id_ = kAccountCheckFirstId;
+    void send_account_check(std::string_view method);
+    bool account_check_answered(const JsonValue& doc, std::uint64_t active_turn,
+                                std::vector<proto::DriverMessage>& events_out);
     bool codex_thread_bound_ = false;
     std::map<std::string, std::string> active_children_; // call/session id -> sanitized label
     std::map<std::string, std::pair<std::string, std::string>> child_runs_; // id -> {model, effort}

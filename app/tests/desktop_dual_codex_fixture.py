@@ -53,6 +53,11 @@ def main():
             continue
         if phase != "ready":
             error = f"Expected {phase} before {method}"
+        elif method == "account/read":
+            # Signed in with a paid ChatGPT plan, as nexus reads it before the thread (v1 backends.py:1743-1752).
+            send(id=request_id, result={"account": {"type": "chatgpt", "email": "fixture@example.com",
+                                                    "planType": "plus"}})
+            continue
         elif method in ("thread/start", "thread/resume"):
             if opened_by is not None:
                 error = "Thread is already open in this fixture process"
