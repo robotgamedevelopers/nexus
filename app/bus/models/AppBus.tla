@@ -12,9 +12,11 @@
 (* answer and records it later (RecordFinishSet), so the tab is not held  *)
 (* and the message is never given twice. A board note and its files are  *)
 (* one commit (BoardPost), never a note without its files.                *)
-(* Row 3.8 (BUS-9): a send whose store commit has an uncertain outcome     *)
-(* (SendUncertain) is durable yet not told Ok; the sender is told it is    *)
-(* uncertain, never refused, so it does not send the message again.       *)
+(* Row 3.8 (BUS-9): a send whose store commit fails for good             *)
+(* (SendRefused) or with an uncertain outcome (SendUncertain, durable yet  *)
+(* not told Ok) stops the engine (fail stop, as v1): nothing happens until *)
+(* the restart (Crash). The sender is never told "refused" for a message   *)
+(* the store holds, so it does not send it again.                          *)
 (***************************************************************************)
 EXTENDS Integers, Sequences, FiniteSets
 
@@ -57,14 +59,16 @@ VARIABLES
     unrecorded,             \* SUBSET 1..MaxMsgs: taken, answered by the driver, finish not committed
                             \* (BusEngine::unrecorded_finishes_, memory only)
     noteFiles,              \* [BoardNotes -> BOOLEAN]: the note's files are stored under its id
-    refusedTold             \* ghost [1..MaxMsgs -> BOOLEAN]: the sender of m was told its send was refused
+    sendLog,                \* ghost sequence of [told, slot] for each failed send: what its sender was told, and
+                            \* the message slot it landed in (0: nothing landed)
+    stopped                 \* BOOLEAN: the engine failed stop on a failed commit; only a restart (Crash) follows
 
 vars == <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns,
           schedCount, boardOpen, boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff,
-          archived, closed, legacyBlob, lostOnMigrate, unrecorded, noteFiles, refusedTold>>
-\* refusedTold rides in both groups: only SendUncertain and MigrateLegacy name it apart.
-tabVars == <<archived, closed, legacyBlob, lostOnMigrate, refusedTold>>
-migVars == <<legacyBlob, lostOnMigrate, refusedTold>>
+          archived, closed, legacyBlob, lostOnMigrate, unrecorded, noteFiles, sendLog, stopped>>
+\* sendLog rides in both groups: only the failed sends, MigrateLegacy and Crash name it apart. stopped is Next's.
+tabVars == <<archived, closed, legacyBlob, lostOnMigrate, sendLog>>
+migVars == <<legacyBlob, lostOnMigrate, sendLog>>
 afterVars == <<unrecorded, noteFiles>>
 
 TypeOK ==
@@ -87,7 +91,8 @@ TypeOK ==
     /\ lostOnMigrate \in BOOLEAN
     /\ unrecorded \subseteq 1..MaxMsgs
     /\ noteFiles \in [BoardNotes -> BOOLEAN]
-    /\ refusedTold \in [1..MaxMsgs -> BOOLEAN]
+    /\ \A i \in 1..Len(sendLog) : sendLog[i].told \in {"refused", "uncertain"} /\ sendLog[i].slot \in 0..MaxMsgs
+    /\ stopped \in BOOLEAN
 
 Init ==
     /\ duty = [a \in AIs |-> "on"]
@@ -110,7 +115,8 @@ Init ==
     /\ lostOnMigrate = FALSE
     /\ unrecorded = {}
     /\ noteFiles = [n \in BoardNotes |-> FALSE]
-    /\ refusedTold = [m \in 1..MaxMsgs |-> FALSE]
+    /\ sendLog = <<>>
+    /\ stopped = FALSE
 
 SendClean(s) ==
     /\ msgCount < MaxMsgs
@@ -138,6 +144,17 @@ SendSecret(s) ==
     /\ UNCHANGED <<duty, turn, crashes, msgTurns, schedCount, boardOpen, boardChecked, boardTakers,
                  midTurnDeliveredAvail, deliveredWhileOff>>
 
+\* A send's commit failed for good (store Failed: the log was cut back, nothing landed): the sender is told refused
+\* (store_failed) and the engine fails stop. Bounded by MaxMsgs failed sends, and only while a restart is left.
+SendRefused(s) ==
+    /\ Len(sendLog) < MaxMsgs
+    /\ crashes < MaxCrashes
+    /\ sendLog' = Append(sendLog, [told |-> "refused", slot |-> 0])
+    /\ UNCHANGED <<archived, closed, legacyBlob, lostOnMigrate>>
+    /\ UNCHANGED afterVars
+    /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns, schedCount, boardOpen,
+                 boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
+
 \* The send's commit reached the store's synced log and its final directory sync failed (store Uncertain): the
 \* message is durable, but the sender is not told Ok. It is told the outcome is uncertain, with the id the message
 \* has (A2StoreBusBackend answers store_uncertain, BusEngine::send stage Unknown), and the engine fails stop; the
@@ -145,13 +162,16 @@ SendSecret(s) ==
 \* refused, as before row 3.8, so the sender sends it again and the AI gets it twice.
 SendUncertain(s) ==
     /\ msgCount < MaxMsgs
+    /\ Len(sendLog) < MaxMsgs
+    /\ crashes < MaxCrashes
     /\ LET m == msgCount + 1
            st == IF duty[Owner[s]] = "off" THEN "held" ELSE "queued"
        IN /\ msgCount' = m
           /\ msgTo' = [msgTo EXCEPT ![m] = s]
           /\ msgState' = [msgState EXCEPT ![m] = st]
           /\ msgClean' = [msgClean EXCEPT ![m] = TRUE]
-          /\ refusedTold' = [refusedTold EXCEPT ![m] = (Mode = "uncertainasrefused")]
+          /\ sendLog' = Append(sendLog, [told |-> IF Mode = "uncertainasrefused" THEN "refused" ELSE "uncertain",
+                                          slot |-> m])
     /\ UNCHANGED <<archived, closed, legacyBlob, lostOnMigrate>>
     /\ UNCHANGED afterVars
     /\ UNCHANGED <<duty, turn, crashes, msgTurns, schedCount, boardOpen, boardChecked, boardTakers,
@@ -374,7 +394,10 @@ Crash ==
     /\ IF Mode = "silentlylost"
        THEN msgState' = [m \in 1..MaxMsgs |-> IF msgState[m] \in {"queued", "held"} THEN "lost" ELSE msgState[m]]
        ELSE msgState' = msgState
-    /\ UNCHANGED tabVars
+    \* RefusedMeansAbsent is judged when the sender is told, which is before the restart; a refused send's slot is
+    \* 0 for good, so forgetting the log here loses nothing and keeps the space after a restart one.
+    /\ sendLog' = <<>>
+    /\ UNCHANGED <<archived, closed, legacyBlob, lostOnMigrate>>
     /\ UNCHANGED afterVars
     /\ UNCHANGED <<duty, msgCount, msgTo, msgClean, msgTurns, schedCount, boardOpen,
                  boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
@@ -412,15 +435,15 @@ MigrateLegacy ==
             /\ lostOnMigrate' = TRUE
        ELSE /\ msgState' = msgState
             /\ lostOnMigrate' = lostOnMigrate
-    /\ UNCHANGED <<archived, closed, refusedTold>>
+    /\ UNCHANGED <<archived, closed, sendLog>>
     /\ UNCHANGED afterVars
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgClean, msgTurns, schedCount, boardOpen,
                  boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
 
 Stutter == UNCHANGED vars
 
-Next ==
-    \/ \E s \in Sessions : SendClean(s) \/ SendSecret(s) \/ SendUncertain(s) \/ HumanPrompt(s) \/ EndTurn(s)
+Live ==
+    \/ \E s \in Sessions : SendClean(s) \/ SendSecret(s) \/ HumanPrompt(s) \/ EndTurn(s)
     \/ \E m \in 1..MaxMsgs : Dispatch(m) \/ DeliverPending(m) \/ WakeFail(m) \/ ReconcileNegative(m) \/ MarkUnknown(m)
                               \/ FinishFails(m) \/ RecordFinish(m)
     \/ \E a \in AIs, d \in Duties : SetDuty(a, d)
@@ -428,7 +451,14 @@ Next ==
     \/ \E n \in BoardNotes : BoardPost(n) \/ MoveFiles(n) \/ \E a \in AIs : BoardCheck(a, n) \/ BoardTake(a, n)
     \/ \E t \in Tabs : CloseTab(t) \/ Restore(t)
     \/ MigrateLegacy
-    \/ Crash
+
+\* Fail stop (row 3.8): a failed send's commit stops the engine; nothing else happens until the restart.
+FailedSend == \E s \in Sessions : SendRefused(s) \/ SendUncertain(s)
+
+Next ==
+    \/ ~stopped /\ Live /\ UNCHANGED stopped
+    \/ ~stopped /\ FailedSend /\ stopped' = TRUE
+    \/ Crash /\ stopped' = FALSE
     \/ Stutter
 
 Spec == Init /\ [][Next]_vars
@@ -446,6 +476,8 @@ NoMessageLostOnMigrate == ~lostOnMigrate
 \* Row 3.8: an open note on the board has its files.
 OpenNoteHasFiles == \A n \in BoardNotes : boardOpen[n] => noteFiles[n]
 \* A sender told its send was refused has no message in the store: a resend cannot make it twice.
-RefusedMeansAbsent == \A m \in 1..MaxMsgs : refusedTold[m] => msgState[m] = "unused"
+RefusedMeansAbsent ==
+    \A i \in 1..Len(sendLog) :
+        sendLog[i].told = "refused" => (sendLog[i].slot = 0 \/ msgState[sendLog[i].slot] = "unused")
 
 =============================================================================

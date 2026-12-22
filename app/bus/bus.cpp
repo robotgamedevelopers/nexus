@@ -923,8 +923,9 @@ SendReceipt BusEngine::send(const SendRequest& req) {
     }
 
     if (!mst.ok && mst.code == kStoreUncertain) {
-        // The message may be durable (BUS-9): never stage Refused, and keep the id it has if it landed, so the
-        // sender asks for it after the restart instead of sending it again.
+        // The message may be durable (BUS-9): never stage Refused; the id is the one it has if it landed. The
+        // engine fails stop on it, so no RPC caller is answered (no ack, as v1): after the restart the message is
+        // there or not, and a resend is the caller's, as for a lost ack.
         rc.status = std::move(mst);
         rc.stage = MessageStage::Unknown;
         rc.status_line.clear();

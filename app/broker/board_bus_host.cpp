@@ -44,8 +44,6 @@ std::string refusal_text(const bus::Status& s) {
     if (s.code == "too_long") return "A note is at most 4000 characters.";
     if (s.code == "too_many_files") return "A note carries at most 20 files.";
     if (s.code == "attachments_too_large") return "The files come to over 50 MB, the most one note may carry.";
-    if (s.code == "board_limit")
-        return "You have 50 notes on the board, the most one AI may have; take one off (board take <id>) first.";
     if (s.code == "secret_detected") return "Nothing was posted: the note holds secret material; take it out first.";
     return s.message.empty() ? s.code : s.message;
 }

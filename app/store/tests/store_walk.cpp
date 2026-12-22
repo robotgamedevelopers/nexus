@@ -232,7 +232,8 @@ int main(int argc, char** argv) {
         return true;
     };
 
-    auto close_proc = [&]() {
+    // failstop: the store failed, so the process exits (AppStore FailStop) rather than closing cleanly.
+    auto close_proc = [&](const char* op = "unlock") {
         if (lock_p == "none") return;
         const std::string p = lock_p;
         if (store != nullptr) {
@@ -241,7 +242,7 @@ int main(int argc, char** argv) {
         }
         lock_p = "none";
         open_p = "none";
-        tw.push("unlock", p, true, 0, empty_state, "none", false, "none", watches_seen);
+        tw.push(op, p, true, 0, empty_state, "none", false, "none", watches_seen);
     };
 
     bool mid_corrupt_injected = false;
@@ -332,12 +333,12 @@ int main(int argc, char** argv) {
                 // SyncUncertain: the batch is in the synced log, the store failed, memory does not have it yet
                 tw.push("syncuncertain", open_p, true, store->seq(), state_record(store.get()), open_p, false, lock_p,
                         watches_seen, 0, "[k1 |-> -1, k2 |-> -1]", 1, 0, false, false, told);
-                close_proc();
+                close_proc("failstop");
             } else if (!cs.is_ok()) {
                 // SyncFail: store failed in-memory, log trimmed to durable bytes
                 tw.push("syncfail", open_p, true, store->seq(), state_record(store.get()), open_p, false, lock_p,
                         watches_seen, 0, "[k1 |-> -1, k2 |-> -1]", 1, 0, false, false, told);
-                close_proc();
+                close_proc("failstop");
             } else {
                 tw.push("sync", open_p, true, store->seq(), state_record(store.get()), open_p, false, lock_p,
                         watches_seen);

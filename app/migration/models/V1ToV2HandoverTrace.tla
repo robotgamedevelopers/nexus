@@ -34,7 +34,8 @@ RunStep(r) ==
 \* and the boot's recovery set it.
 Step(r) ==
     CASE r.op = "fence_remove_failed" -> ~stopped /\ FenceRemovalFails
-      [] r.op = "marker_write_failed" -> ~stopped /\ MarkerWriteFails
+      [] r.op = "marker_write_failed" -> ~stopped /\ MarkerWriteLost
+      [] r.op = "marker_write_uncertain" -> ~stopped /\ MarkerWriteUncertain
       [] r.op = "recover_committed"   -> RecoverCommitted
       [] r.op = "recover_rollback"    -> RecoverRollback
       [] OTHER                        -> ~stopped /\ RunStep(r) /\ UNCHANGED stopped
@@ -53,6 +54,7 @@ Matches == LET r == Trace[cursor] IN
         /\ r.serviceOwner = serviceOwner
         /\ r.v1DiskHash = v1DiskHash
         /\ r.v1BaselineHash = v1BaselineHash
+        /\ r.v1Bootable = v1Bootable
         /\ r.v1ConcurrentDirty = v1ConcurrentDirty
         /\ r.a2Committed = a2Committed
         /\ r.l3LastGood = l3LastGood

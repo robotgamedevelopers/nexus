@@ -5,6 +5,7 @@
 #include "../handover.h"
 #include "../v1_json.h"
 #include "../v1_parsers.h"
+#include "../../../core/record/record.h"
 
 #include <atomic>
 #include <chrono>
@@ -108,6 +109,12 @@ void set_dir_0700(const std::string& path) {
 #if !defined(_WIN32)
     CHECK(::chmod(path.c_str(), 0700) == 0);
 #endif
+}
+
+// The migration's one clock in these tests: fixed, so no test takes real time (roadmap row 5.5).
+nexus::app::bus::ManualClock& rehearsal_clock() {
+    static nexus::app::bus::ManualClock clock(1'796'600'000'000ull);
+    return clock;
 }
 
 struct SyntheticFixture {
@@ -494,10 +501,12 @@ SyntheticFixture build_realistic_v1039_tree(const std::string& root, HostKind ho
     fx.opts.v1.home_dir = home;
     fx.opts.v1.v1_server_dir = srv;
     fx.opts.v1.v1_client_dir = cli;
-    fx.opts.v1.now_ms = 1'796'600'000'000ull;
+    fx.opts.v1.clock = &rehearsal_clock();
     fx.opts.v2_root_dir = root + "/v2-root";
-    fx.opts.allow_dry_run_controller = true;
-    fx.opts.verify_v2_boot_target = false;  // The synthetic service controller has no installed boot tree.
+#if defined(NEXUS_MIGRATION_TEST_SEAM) && NEXUS_MIGRATION_TEST_SEAM
+    fx.opts.test_faults.allow_dry_run_controller = true;
+    fx.opts.test_faults.skip_v2_boot_target_check = true;  // The synthetic service controller has no installed boot tree.
+#endif
     return fx;
 }
 
@@ -520,6 +529,36 @@ bool refused_for_build(const Status& st) {
     return st.code == StatusCode::Refused &&
            st.message.find("NEXUS_ENABLE_CUTOVER") != std::string::npos;
 }
+
+// Roadmap row 5.5 (audit M14): the migration's time is its one injected clock, the wall clock when none is given,
+// never a constant. Run against the shipped library (--refused) as well as the test one.
+void check_migration_clock(const std::string& root) {
+    const V1LoadPaths none;
+    CHECK(none.clock == nullptr);
+    CHECK(dynamic_cast<const nexus::app::bus::SystemClock*>(&migration_clock(none)) != nullptr);
+
+    auto fx = build_realistic_v1039_tree(root, HostKind::MacOs);
+    // The fixture's credits book holds johnny-codex until 1796700000 s: held before then, dropped after.
+    nexus::app::bus::ManualClock before_reset(1'796'600'000'000ull);
+    nexus::app::bus::ManualClock after_reset(1'796'800'000'000ull);
+    fx.opts.v1.clock = &before_reset;
+    CHECK(&migration_clock(fx.opts.v1) == &before_reset);
+    V1World held;
+    CHECK(load_v1_world(fx.opts.v1, held).ok());
+    CHECK(held.now_ms == 1'796'600'000'000ull);
+    CHECK(held.credits.size() == 1 && held.credits[0].account == "johnny-codex");
+
+    fx.opts.v1.clock = &after_reset;
+    V1World reset;
+    CHECK(load_v1_world(fx.opts.v1, reset).ok());
+    CHECK(reset.now_ms == 1'796'800'000'000ull);
+    CHECK(reset.credits.empty());
+    std::printf("[PASS] migration clock: injected, the wall clock by default, no constant time\n");
+}
+
+#if defined(NEXUS_MIGRATION_TEST_SEAM) && NEXUS_MIGRATION_TEST_SEAM
+// Everything below drives the cutover with the test fault seam (handover_test_seam.h), which only the test library
+// carries: the --refused build against the shipped library compiles none of it.
 
 // Even with cutover enabled, a host that never cut over has nothing to roll back.
 void check_rollback_refused_without_cutover(const std::string& root, HostKind host) {
@@ -565,11 +604,11 @@ void check_cutover_c1_preserves_installed_core(const std::string& root, HostKind
         write_file_mode(app_mod, "APP-MODULE-BYTES-V2", 0644);
 
         fx.opts.v2_boot_executable = boot_bin;
-        fx.opts.verify_v2_boot_target = true;
+        fx.opts.test_faults.skip_v2_boot_target_check = false;
 
         DryRunServiceController ctrl;
         fx.opts.service_controller = &ctrl;
-        fx.opts.allow_dry_run_controller = true;
+        fx.opts.test_faults.allow_dry_run_controller = true;
 
         HandoverEngine eng;
         const HandoverReport rep = eng.execute_cutover(
@@ -590,7 +629,7 @@ void check_cutover_c1_preserves_installed_core(const std::string& root, HostKind
         CHECK(live_unit.find(l3_dir) != std::string::npos);
     }
 
-    // 2. With verify_v2_boot_target=true, missing installed core is refused before touching v1 units.
+    // 2. With the boot-target check on (it is never off outside tests), missing installed core is refused before touching v1 units.
     {
         const std::string case_root = root + "/c1_missing_" + (host == HostKind::MacOs ? "mac" : "linux");
         SyntheticFixture fx = build_realistic_v1039_tree(case_root, host);
@@ -599,11 +638,11 @@ void check_cutover_c1_preserves_installed_core(const std::string& root, HostKind
         write_file_mode(boot_bin, "BOOT-BINARY-BYTES-V2", 0755);
         // Intentionally omit <l3_dir>/current and cores/<id>/core.
         fx.opts.v2_boot_executable = boot_bin;
-        fx.opts.verify_v2_boot_target = true;
+        fx.opts.test_faults.skip_v2_boot_target_check = false;
 
         DryRunServiceController ctrl;
         fx.opts.service_controller = &ctrl;
-        fx.opts.allow_dry_run_controller = true;
+        fx.opts.test_faults.allow_dry_run_controller = true;
 
         HandoverEngine eng;
         const HandoverReport rep = eng.execute_cutover(
@@ -650,7 +689,7 @@ void check_rollback_staged_and_retry_h4(const std::string& root) {
         }
         DryRunServiceController ctrl;
         fx.opts.service_controller = &ctrl;
-        fx.opts.allow_dry_run_controller = true;
+        fx.opts.test_faults.allow_dry_run_controller = true;
         HandoverEngine eng;
         CHECK(eng.rollback_to_v1(fx.opts, "rollback from staged").ok());
         CHECK(ctrl.restore_calls() == 1);
@@ -760,6 +799,13 @@ void check_commit_reported_only_with_committed_marker(const std::string& root) {
         CHECK(ctrl.restore_calls == 1);
         CHECK(read_all(fx.opts.v2_root_dir + "/cutover.marker") == "rolled_back\n");
         CHECK(fs::exists(fx.opts.v2_root_dir + "/v2.fenced"));
+        // L3 was committed to v2 before the stop: the rollback steps last_good back to v1 and shuns v2 (never a
+        // shunned v2 left as last_good).
+        nexus::core::record::CoreRecord l3;
+        CHECK(nexus::core::record::load(fx.opts.v2_root_dir + "/core", l3).ok());
+        CHECK(l3.last_good.id == fx.opts.v1_build_id);
+        CHECK(nexus::core::record::is_shunned(l3, fx.opts.v2_build_id));
+        CHECK(booted.l3_last_good() == "v1");
     }
 
     // 2. The marker stays unwritable through the first boot too: that boot cannot write rolled_back and ends in L9
@@ -805,6 +851,47 @@ void check_commit_reported_only_with_committed_marker(const std::string& root) {
         CHECK(read_all(fx.opts.v2_root_dir + "/cutover.marker") == "rolled_back\n");
     }
 
+    // 6. The marker's rename lands but its directory sync fails (the v2 root made writable but unreadable after the
+    //    fence comes off, so the sync's open of the directory fails): "committed" is on disk, not known durable.
+    //    Reported uncertain, never "not written" and never Ok; the engine stops in probation, and the boot reads
+    //    "committed" and keeps v2.
+    //    Root ignores the mode: this check needs an unprivileged user, as CI and the benches run it.
+    {
+        CHECK(::geteuid() != 0);
+        auto fx = build_realistic_v1039_tree(root + "_uncertain", HostKind::Linux);
+        DryRunServiceController ctrl;
+        fx.opts.service_controller = &ctrl;
+        // Planted at the "unfence" step, after the L3 commit (whose own saves sync the v2 root) and before the marker.
+        class UnreadableAtUnfence final : public HandoverObserver {
+        public:
+            explicit UnreadableAtUnfence(std::string dir) : dir_(std::move(dir)) {}
+            void on_step(std::string_view op, std::string_view) override {
+                if (op != "unfence") return;
+                std::error_code ec;
+                fs::permissions(dir_, fs::perms::owner_write | fs::perms::owner_exec, fs::perm_options::replace, ec);
+                planted = !ec;
+            }
+            bool planted = false;
+
+        private:
+            std::string dir_;
+        } plant(fx.opts.v2_root_dir);
+        HandoverEngine eng(&plant);
+        const HandoverReport rep = eng.execute_cutover(fx.opts, healthy);
+        CHECK(plant.planted);
+        std::error_code ec;
+        fs::permissions(fx.opts.v2_root_dir, fs::perms::owner_all, fs::perm_options::replace, ec);
+        CHECK(rep.status.code == StatusCode::Uncertain);
+        CHECK(rep.status.message.find("cutover.marker") != std::string::npos);
+        CHECK(rep.phase == HandoverPhase::CutoverProbation && rep.marker == CutoverMarker::Committed);
+        CHECK(!eng.accept_v2_live_write(fx.opts.v2_root_dir).ok());
+        CHECK(read_all(fx.opts.v2_root_dir + "/cutover.marker") == "committed\n");
+        HandoverEngine booted;
+        const HandoverReport rec = booted.recover_interrupted(fx.opts);
+        CHECK(rec.phase == HandoverPhase::V2Committed && !rec.v2_fenced);
+        CHECK(booted.accept_v2_live_write(fx.opts.v2_root_dir).ok());
+    }
+
     // 4. A committed cutover: the marker says so, the fence is gone, and a boot (a fresh engine) keeps v2 and takes
     //    its writes. 5. A fence put back on disk later (a rollback that could not finish) keeps v2 fenced on boot.
     {
@@ -833,11 +920,49 @@ void check_commit_reported_only_with_committed_marker(const std::string& root) {
 }
 #endif  // The planted blockers rely on POSIX durable_replace refusing a non-empty directory at its temporary path.
 
+// recover_interrupted refuses a DryRunServiceController unless the test seam allows one, as execute_cutover and
+// rollback_to_v1 do: before any marker, record or unit is touched (#2254 cold read).
+void check_recover_refuses_dry_run_controller(const std::string& root) {
+    for (const std::string_view marker : {"staged\n", "probation\n"}) {
+        auto fx = build_realistic_v1039_tree(root, HostKind::Linux);
+        fs::create_directories(fx.opts.v2_root_dir);
+        write_file_mode(fx.opts.v2_root_dir + "/cutover.marker", marker);
+        DryRunServiceController ctrl;
+        fx.opts.service_controller = &ctrl;
+        fx.opts.test_faults.allow_dry_run_controller = false;
+        const auto before = tree_bytes(root);
+        HandoverEngine eng;
+        const HandoverReport rep = eng.recover_interrupted(fx.opts);
+        CHECK(rep.status.code == StatusCode::Refused);
+        CHECK(rep.status.message.find("DryRunServiceController") != std::string::npos);
+        CHECK(rep.service_actions.empty());
+        CHECK(ctrl.activate_calls() == 0 && ctrl.restore_calls() == 0);
+        CHECK(eng.phase() == HandoverPhase::V1Running);
+        CHECK(eng.cutover_marker() == CutoverMarker::Absent);
+        CHECK(tree_bytes(root) == before);
+
+        // With the seam's permission the same recovery runs and restores v1 through the stand-in.
+        fx.opts.test_faults.allow_dry_run_controller = true;
+        const HandoverReport allowed = eng.recover_interrupted(fx.opts);
+        CHECK(allowed.status.ok());
+        CHECK(allowed.phase == HandoverPhase::RolledBackToV1);
+    }
+    std::printf("[PASS] recover_interrupted refuses a DryRunServiceController\n");
+}
+
 void run_unit_tests() {
 #if !defined(_WIN32)
     ScopedTempDir commit_dir("unit_commit_marker");
     check_commit_reported_only_with_committed_marker(commit_dir.str());
 #endif
+    {
+        ScopedTempDir recover_dir("unit_recover_dry_ctrl");
+        check_recover_refuses_dry_run_controller(recover_dir.str());
+    }
+    {
+        ScopedTempDir clock_dir("unit_clock");
+        check_migration_clock(clock_dir.str());
+    }
     ScopedTempDir rb_dir("unit_rollback_fixture");
     check_rollback_refused_without_cutover(rb_dir.str(), HostKind::MacOs);
     ScopedTempDir c1_dir("unit_cutover_c1");
@@ -1101,7 +1226,7 @@ void run_functional_rehearsal_for_host(HostKind host) {
     }
 
     // Step 3: Unbootable v1 + Failed v2 Health Probe -> Automatic L9 Rescue!
-    fx.opts.v1_bootable_on_rollback = false;
+    fx.opts.test_faults.v1_unbootable = true;
     const HandoverReport rescue_rep = engine.execute_cutover(
         fx.opts, [](const std::string&, std::string& why) {
             why = "v2 failed and v1 fallback missing";
@@ -1377,9 +1502,9 @@ void run_functional_rehearsal_for_host(HostKind host) {
             auto h3_fx = build_realistic_v1039_tree(root + "_h3_abort", host);
             DryRunServiceController h3_ctrl;
             HandoverOptions h3_opts = h3_fx.opts;
-            h3_opts.crash_at = CrashPoint::AfterSnapshot;
+            h3_opts.test_faults.crash_at = CrashPoint::AfterSnapshot;
             h3_opts.service_controller = &h3_ctrl;
-            h3_opts.allow_dry_run_controller = true;
+            h3_opts.test_faults.allow_dry_run_controller = true;
             HandoverEngine h3_eng;
             const HandoverReport h3_rep = h3_eng.execute_cutover(
                 h3_opts, [](const std::string&, std::string&) { return true; });
@@ -1393,7 +1518,7 @@ void run_functional_rehearsal_for_host(HostKind host) {
 
             // Empty v2_root_dir pre-flight abort must still restore v1 before reporting RolledBackToV1.
             HandoverOptions empty_v2_opts = h3_opts;
-            empty_v2_opts.crash_at = CrashPoint::None;
+            empty_v2_opts.test_faults.crash_at = CrashPoint::None;
             empty_v2_opts.v2_root_dir.clear();
             HandoverEngine h3_empty_eng;
             const HandoverReport h3_empty_rep = h3_empty_eng.execute_cutover(
@@ -1463,7 +1588,7 @@ void run_functional_rehearsal_for_host(HostKind host) {
         scfg.systemctl_executable = mock_bin;
         scfg.launchd_domain = "gui/501";
         PosixSubprocessServiceController sub_ctrl(scfg);
-        sub_fx.opts.allow_dry_run_controller = false;
+        sub_fx.opts.test_faults.allow_dry_run_controller = false;
         {
             DryRunServiceController bad_dry;
             HandoverOptions bad_opts = sub_fx.opts;
@@ -1572,10 +1697,10 @@ void run_dst_torture(std::size_t seeds) {
         auto fx = build_realistic_v1039_tree(work, host);
 
         const unsigned scenario = static_cast<unsigned>(rng() % 8);
-        if (scenario == 0) fx.opts.crash_at = CrashPoint::AfterQuiesce;
-        else if (scenario == 1) fx.opts.crash_at = CrashPoint::AfterSnapshot;
-        else if (scenario == 2) fx.opts.crash_at = CrashPoint::MidImport;
-        else if (scenario == 3) fx.opts.crash_at = CrashPoint::BeforeHealthProbe;
+        if (scenario == 0) fx.opts.test_faults.crash_at = CrashPoint::AfterQuiesce;
+        else if (scenario == 1) fx.opts.test_faults.crash_at = CrashPoint::AfterSnapshot;
+        else if (scenario == 2) fx.opts.test_faults.crash_at = CrashPoint::MidImport;
+        else if (scenario == 3) fx.opts.test_faults.crash_at = CrashPoint::BeforeHealthProbe;
         else if (scenario == 4) {
             // Corrupt v1 snapshot mid-byte -> must fail closed before cutover with v1 intact
             std::fstream sf(fx.opts.v1.v1_server_dir + "/store/snapshot",
@@ -1584,7 +1709,7 @@ void run_dst_torture(std::size_t seeds) {
             const char bad = static_cast<char>(0xFF);
             sf.write(&bad, 1);
         } else if (scenario == 5) {
-            fx.opts.v1_bootable_on_rollback = false;
+            fx.opts.test_faults.v1_unbootable = true;
         }
 
         const bool probe_ok = (scenario >= 6);
@@ -1613,7 +1738,7 @@ void run_dst_torture(std::size_t seeds) {
         assert_tla_invariants(eng);
 
         if (rep.phase == HandoverPhase::V2Committed) {
-            CHECK(v1_valid_before && probe_ok && fx.opts.crash_at == CrashPoint::None);
+            CHECK(v1_valid_before && probe_ok && fx.opts.test_faults.crash_at == CrashPoint::None);
             CHECK(HandoverEngine::verify_v2_parity(pre_world, fx.opts).ok());
             ++committed_count;
 
@@ -1626,8 +1751,8 @@ void run_dst_torture(std::size_t seeds) {
                 CHECK(verify_v1_manifest(fx.opts.v1, &pre_world.registry, pre_world.baseline_manifest).ok());
                 // Retry clean handover after rollback on half of valid rolled-back seeds!
                 if (rng() % 2 == 0) {
-                    fx.opts.crash_at = CrashPoint::None;
-                    fx.opts.v1_bootable_on_rollback = true;
+                    fx.opts.test_faults.crash_at = CrashPoint::None;
+                    fx.opts.test_faults.v1_unbootable = false;
                     const auto retry = eng.execute_cutover(
                         fx.opts, [](const std::string&, std::string&) { return true; });
                     CHECK(retry.status.ok() && retry.phase == HandoverPhase::V2Committed);
@@ -1636,7 +1761,7 @@ void run_dst_torture(std::size_t seeds) {
                 }
             }
         } else if (rep.phase == HandoverPhase::L9Rescue) {
-            CHECK(!fx.opts.v1_bootable_on_rollback);
+            CHECK(fx.opts.test_faults.v1_unbootable);
             ++rescue_count;
         } else {
             std::abort();
@@ -1649,10 +1774,16 @@ void run_dst_torture(std::size_t seeds) {
                 seeds, committed_count, rolled_back_count, rescue_count);
 }
 
+#endif  // NEXUS_MIGRATION_TEST_SEAM
+
 // Built without NEXUS_ENABLE_CUTOVER (the default), every way into the cutover refuses before any side effect:
 // no lock, no unit swap, no marker, no backup, nothing on disk changed, the health probe never called.
 void run_refused_tests() {
     CHECK(!HandoverEngine::cutover_enabled_in_build());
+    {
+        ScopedTempDir clock_dir("refused_clock");
+        check_migration_clock(clock_dir.str());
+    }
     for (const HostKind host : {HostKind::MacOs, HostKind::Linux}) {
         ScopedTempDir root_dir(host == HostKind::MacOs ? "refused_macos" : "refused_linux");
         const std::string root = root_dir.str();
@@ -1724,6 +1855,15 @@ int main(int argc, char** argv) {
         run_refused_tests();
         return 0;
     }
+#if !(defined(NEXUS_MIGRATION_TEST_SEAM) && NEXUS_MIGRATION_TEST_SEAM)
+    // Built against the shipped library: only --refused is here.
+    (void)do_unit;
+    (void)do_func;
+    (void)do_dst;
+    (void)dst_seeds;
+    std::fprintf(stderr, "built without the test fault seam: only --refused runs\n");
+    return 2;
+#else
     if (!do_unit && !do_func && !do_dst) {
         do_unit = do_func = do_dst = true;
     }
@@ -1735,4 +1875,5 @@ int main(int argc, char** argv) {
     }
     if (do_dst) run_dst_torture(dst_seeds);
     return 0;
+#endif
 }

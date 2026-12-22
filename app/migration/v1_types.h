@@ -23,6 +23,9 @@ enum class StatusCode : std::uint8_t {
     IoError = 4,
     HealthFailed = 5,
     ConcurrentV1Mutation = 6,
+    // A write whose outcome is unknown: its new bytes are in place but not known durable (the final directory sync
+    // failed after the rename). Never "nothing written": what a later read of the disk finds decides.
+    Uncertain = 7,
 };
 
 const char* status_code_name(StatusCode code) noexcept;
@@ -52,6 +55,9 @@ struct [[nodiscard]] Status {
     }
     static Status ConcurrentV1Mutation(std::string msg, std::string fix_hint = {}) {
         return {StatusCode::ConcurrentV1Mutation, std::move(msg), std::move(fix_hint)};
+    }
+    static Status Uncertain(std::string msg, std::string fix_hint = {}) {
+        return {StatusCode::Uncertain, std::move(msg), std::move(fix_hint)};
     }
 };
 

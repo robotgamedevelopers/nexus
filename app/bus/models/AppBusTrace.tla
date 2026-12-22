@@ -7,8 +7,8 @@ allVars == <<cursor, vars>>
 Step(r) ==
     CASE r.op = "send_clean"    -> SendClean(r.sess)
       \* Row 3.8 (BUS-9): the walk's uncertain commit, and what the receipt told the sender.
-      [] r.op = "send_uncertain" -> SendUncertain(r.sess) /\ ~refusedTold'[msgCount + 1]
-      [] r.op = "send_uncertain_refused" -> SendUncertain(r.sess) /\ refusedTold'[msgCount + 1]
+      [] r.op = "send_uncertain" -> SendUncertain(r.sess) /\ sendLog'[Len(sendLog')].told = "uncertain"
+      [] r.op = "send_uncertain_refused" -> SendUncertain(r.sess) /\ sendLog'[Len(sendLog')].told = "refused"
       [] r.op = "dispatch"      -> DispatchSet(r.sess, r.msgs)
       [] r.op = "deliver"       -> DeliverSet(r.msgs)
       [] r.op = "finish_fails"  -> FinishFailsSet(r.msgs)
@@ -29,9 +29,17 @@ Step(r) ==
       [] OTHER                  -> FALSE
 
 TraceInit == Init /\ cursor = 1
+\* Fail stop (row 3.8): after a failed send the walk restarts the engine at once; any other step while stopped is
+\* refused.
+StopStep(op) ==
+    CASE op \in {"send_uncertain", "send_uncertain_refused"} -> ~stopped /\ stopped' = TRUE
+      [] op = "crash"                                     -> stopped' = FALSE
+      [] OTHER                                            -> ~stopped /\ UNCHANGED stopped
+
 TraceNext == IF cursor < Len(Trace)
     THEN /\ cursor' = cursor + 1
          /\ Step(Trace[cursor'])
+         /\ StopStep(Trace[cursor'].op)
     ELSE UNCHANGED allVars
 TraceSpec == TraceInit /\ [][TraceNext]_allVars
 
