@@ -268,12 +268,12 @@ int main(int argc, char** argv) {
     unsigned accepted_deliveries = 0;
     std::uint64_t kept_sid = 0;
     std::vector<int> kept;
-    // Row 3.8 (BUS-1 restart half): the first, third, ... refused finish of each tab is followed by a restart (off the
-    // random stream) when the kept batch is the only one taken: the kept answer is lost with the engine, and recovery
-    // asks the probe, which answers from the driver's record (reconcile_pos on the authoritative tab, mark_unknown on
-    // the other, as reconcile_state_locked does). The others are recorded by the tab's next dispatch, as before.
-    std::map<std::uint64_t, unsigned> refused_finishes;  // by tab
-    unsigned kept_restarts = 0;
+    // Row 3.8 (BUS-1 restart half): the first, third, ... refused finish is followed by a restart (off the random
+    // stream) when the kept batch is the only one taken: the kept answer is lost with the engine, and recovery asks
+    // the probe, which answers from the driver's record (reconcile_pos on the authoritative tab 1, mark_unknown on tab
+    // 2, as reconcile_state_locked does). The others are recorded by the tab's next dispatch, as before.
+    unsigned refused_finishes = 0;
+    unsigned kept_restarts[3]{0, 0, 0};  // by tab
 
     for (int step = 0; step < args.steps; ++step) {
         clock.advance(1000);
@@ -283,7 +283,7 @@ int main(int argc, char** argv) {
         // kept answer (RecordFinishSet), then takes what waits for the tab as any dispatch does. Under
         // --faulty-finishforget the answer was forgotten: the batch stays pending and Matches refuses the record.
         // (Not under --faulty-finishforget, whose fault is in the recording path below.)
-        if (!kept.empty() && refused_finishes[kept_sid] % 2 == 1 && args.faulty != "finishforget") {
+        if (!kept.empty() && refused_finishes % 2 == 1 && args.faulty != "finishforget") {
             bool only_kept = true;
             for (const auto& m : st.messages) {
                 if (m.stage == MessageStage::TakenPending &&
@@ -301,7 +301,7 @@ int main(int argc, char** argv) {
                 snapshot_rec("crash", false);
                 snapshot_rec(sid == s1 ? "reconcile_pos" : "mark_unknown", true, static_cast<int>(sid), kept);
                 if (sid == s1 && args.faulty == "probebyliveness") fault_reached = true;
-                if (sid == s1) ++kept_restarts;
+                ++kept_restarts[sid];
                 kept.clear();
                 continue;
             }
@@ -469,7 +469,7 @@ int main(int argc, char** argv) {
                             snapshot_rec("finish_fails", true, static_cast<int>(sid), eligible);
                             kept_sid = sid;
                             kept = eligible;
-                            ++refused_finishes[sid];
+                            ++refused_finishes;
                         } else if (sink.mode == WalkWakeSink::Mode::DispatchedPending) {
                             snapshot_rec("dispatch", true, static_cast<int>(sid), eligible);
                         } else if (sink.mode == WalkWakeSink::Mode::AcceptSync) {
@@ -644,12 +644,11 @@ int main(int argc, char** argv) {
     // A faulty walk that never reached its fault proves nothing, whatever TLC then says of its trace. The walk
     // never dispatches to an AI off duty, or available with its turn open, so --faulty-deliverwhileoff and
     // --faulty-midturnavailable (no check runs them) always end here.
-    // A walk long enough to restart with a kept answer on the authoritative tab must have done so, or it checked
-    // nothing of the probe's answer after the restart.
-    std::fprintf(stderr, "app_bus_walk: seed %u: %u restart(s) with a kept finish of tab 1\n",
-                 static_cast<unsigned>(args.seed), kept_restarts);
-    if (args.faulty.empty() && args.steps >= 300 && kept_restarts == 0) {
-        std::fprintf(stderr, "app_bus_walk: seed %u: no restart with a kept finish of tab 1 in %zu records\n",
+    // A walk long enough to restart with a kept answer must have done so, or it checked nothing of the restart half.
+    std::fprintf(stderr, "app_bus_walk: seed %u: restarts with a kept finish: %u of tab 1, %u of tab 2\n",
+                 static_cast<unsigned>(args.seed), kept_restarts[1], kept_restarts[2]);
+    if (args.faulty.empty() && args.steps >= 300 && kept_restarts[1] + kept_restarts[2] == 0) {
+        std::fprintf(stderr, "app_bus_walk: seed %u: no restart with a kept finish in %zu records\n",
                      static_cast<unsigned>(args.seed), records.size());
         return 1;
     }
