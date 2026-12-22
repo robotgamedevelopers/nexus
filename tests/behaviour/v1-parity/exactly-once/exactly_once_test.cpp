@@ -89,12 +89,12 @@ bool setup(bool ok, const std::string& what) {
     return ok;
 }
 
-void begin(const std::string& name) {
+void start_case(const std::string& name) {
     g_case = name;
     g_case_ok = true;
 }
 
-void end() { std::printf("%s %s\n", g_case_ok ? "PASS" : "FAIL", g_case.c_str()); }
+void end_case() { std::printf("%s %s\n", g_case_ok ? "PASS" : "FAIL", g_case.c_str()); }
 
 bool has(std::string_view hay, std::string_view needle) { return hay.find(needle) != std::string_view::npos; }
 
@@ -590,9 +590,9 @@ std::string idle_send(Rig& r, const std::string& body) {
 
 std::size_t crash_points() {
     Rig r;
-    begin("1-idle-crash-points");
+    start_case("1-idle-crash-points");
     if (!setup(r.open(), "rig open")) {
-        end();
+        end_case();
         return 0;
     }
     r.crash_after_syncs(std::numeric_limits<std::size_t>::max());  // counts, never crashes
@@ -600,24 +600,24 @@ std::size_t crash_points() {
     const std::size_t n = r.syncs;
     check(!id.empty() && has(r.receipt(id), "DELIVERED"), "with no crash, the send ends DELIVERED: " + r.receipt(id));
     check(n > 0, "the send writes to the store");
-    end();
+    end_case();
     return n;
 }
 
 void crash_after_write_case(std::size_t k) {
     Rig r;
-    begin("1-idle-crash-after-write-" + std::to_string(k));
-    if (!setup(r.open(), "rig open")) return end();
+    start_case("1-idle-crash-after-write-" + std::to_string(k));
+    if (!setup(r.open(), "rig open")) return end_case();
     const std::string body = "MAIL-IDLE-" + std::to_string(k) + ". Please read.";
     r.crash_after_syncs(k);
     const std::string id = idle_send(r, body);
-    if (!setup(r.crashed, "the crash came")) return end();
+    if (!setup(r.crashed, "the crash came")) return end_case();
     const std::size_t before_writes = r.host.count(body, std::size_t{0});
-    if (!setup(r.reboot(), "reboot")) return end();
+    if (!setup(r.reboot(), "reboot")) return end_case();
     if (id.empty() || !r.stage(id).has_value()) {
         // Its send never committed: not the bus's to give.
         check(r.host.count(body, std::size_t{1}) == 0, "a send that never committed is not given after the restart");
-        return end();
+        return end_case();
     }
     const bool cut = before_writes > 0 && r.recorded_open_turn != 0;
     const std::string first_receipt = r.receipt(id);
@@ -651,7 +651,7 @@ void crash_after_write_case(std::size_t k) {
               "until then the receipt says nexus gives it again: " + first_receipt);
     }
     check(has(r.receipt(id), "DELIVERED"), "once bo's turns are done the receipt says DELIVERED: " + r.receipt(id));
-    end();
+    end_case();
 }
 
 // ada's message is steered into bo's running turn (bo's Antigravity harness, still generating its prompt, so the steer
@@ -661,19 +661,19 @@ void crash_after_write_case(std::size_t k) {
 void steer_unwritten_then_crash_case() {
     Rig r;
     r.harness = dr::Harness::Antigravity;
-    begin("1-steer-unwritten-then-crash");
-    if (!setup(r.open(), "rig open")) return end();
-    if (!setup(r.person_prompt("PERSON-ONE. work on it"), "person's turn opens")) return end();
-    if (!setup(r.bo_turn() != 0, "bo's turn is open")) return end();
+    start_case("1-steer-unwritten-then-crash");
+    if (!setup(r.open(), "rig open")) return end_case();
+    if (!setup(r.person_prompt("PERSON-ONE. work on it"), "person's turn opens")) return end_case();
+    if (!setup(r.bo_turn() != 0, "bo's turn is open")) return end_case();
     const std::string body = "MAIL-STEER-UNWRITTEN. Please read.";
     const std::string id = r.send("Steer", body);
     r.tick();
-    if (!setup(!id.empty(), "ada's send")) return end();
-    if (!setup(r.host.count(body) == 0, "the steer waits unwritten (Antigravity still generating)")) return end();
+    if (!setup(!id.empty(), "ada's send")) return end_case();
+    if (!setup(r.host.count(body) == 0, "the steer waits unwritten (Antigravity still generating)")) return end_case();
     const std::string before = r.receipt(id);
     check(!has(before, "DELIVERED"), "not DELIVERED while no line of it reached bo: " + before);
     r.crash_now();
-    if (!setup(r.reboot(), "reboot")) return end();
+    if (!setup(r.reboot(), "reboot")) return end_case();
     for (int i = 0; i < 12; ++i) {
         r.tick();
         if (const auto t = r.bo_turn(); t != 0) {
@@ -681,7 +681,7 @@ void steer_unwritten_then_crash_case() {
         }
     }
     check(r.host.count(body) == 1, "given to bo once after the restart (" + std::to_string(r.host.count(body)) + ")");
-    end();
+    end_case();
 }
 
 // ---- Clause 2: a message steered into a turn that is then stopped goes back to held ------------------------------------
@@ -715,15 +715,15 @@ bool claude_steered(ClaudeSteered& c, const std::string& body) {
 // 9aa0d3be4; tests/server/notes_test.cpp heldTurnShownWhileItTalks), and DELIVERED once the harness takes it in.
 void written_untaken_receipt_case() {
     ClaudeSteered c;
-    begin("2-written-untaken-receipt");
-    if (!claude_steered(c, "MAIL-WRITTEN. Please read.")) return end();
+    start_case("2-written-untaken-receipt");
+    if (!claude_steered(c, "MAIL-WRITTEN. Please read.")) return end_case();
     const std::string written = c.r.receipt(c.id);
     check(!has(written, "DELIVERED") && has(written, "WRITTEN"),
           "written, not taken in: the receipt says WRITTEN, not DELIVERED: " + written);
     c.r.host.say(claude_taken(c.uuid));
     c.r.tick();
     check(has(c.r.receipt(c.id), "DELIVERED"), "taken in: DELIVERED: " + c.r.receipt(c.id));
-    end();
+    end_case();
 }
 
 // Written, not taken in, and the person stops bo: the stopped turn ends, and ada's message goes back, held while bo is
@@ -733,9 +733,9 @@ void written_untaken_receipt_case() {
 // past v1 (v1.0.80 says DELIVERED here; no v1 test pins it).
 void stop_written_untaken_case() {
     ClaudeSteered c;
-    begin("2-stop-written-untaken");
-    if (!claude_steered(c, "MAIL-STOP-UNTAKEN. Please read.")) return end();
-    if (!setup(c.r.person_stop(), "the person's stop")) return end();
+    start_case("2-stop-written-untaken");
+    if (!claude_steered(c, "MAIL-STOP-UNTAKEN. Please read.")) return end_case();
+    if (!setup(c.r.person_stop(), "the person's stop")) return end_case();
     // Claude answers the interrupt; the first result is the pre-steer boundary, the second ends the turn.
     c.r.host.say(claude_result());
     c.r.tick();
@@ -743,12 +743,12 @@ void stop_written_untaken_case() {
     for (int i = 0; i < 4; ++i) c.r.tick();
     c.r.clock.advance(20'000);  // past the steer's 15 s wait for Claude's ack (adapters.h kClaudeSteerAckTimeoutMs)
     for (int i = 0; i < 4; ++i) c.r.tick();
-    if (!setup(c.r.bo_turn() == 0, "the stopped turn ended")) return end();
+    if (!setup(c.r.bo_turn() == 0, "the stopped turn ended")) return end_case();
     const std::string held = c.r.receipt(c.id);
     check(!has(held, "DELIVERED") && has(held, "STOPPED"), "held for the person, not DELIVERED: " + held);
     check(c.r.host.count(c.body) == 1, "not written again while bo is stopped");
     const std::size_t mark = c.r.host.written.size();
-    if (!setup(c.r.person_prompt("PERSON-TWO. go on"), "the person's prompt")) return end();
+    if (!setup(c.r.person_prompt("PERSON-TWO. go on"), "the person's prompt")) return end_case();
     for (int i = 0; i < 12; ++i) {
         if (c.r.bo_turn() != 0) c.r.host.say(claude_result());
         c.r.tick();
@@ -758,29 +758,29 @@ void stop_written_untaken_case() {
     check(c.r.host.count(c.body) == 2, "given again once after the person's prompt (written " +
                                            std::to_string(c.r.host.count(c.body)) + " times in all)");
     check(mail_at < c.r.host.written.size() && person_at < mail_at, "after the person's prompt, which goes first");
-    end();
+    end_case();
 }
 
 // Written and taken in, then the person stops bo: it was given; it is never given again (v1 driver.ts:2647-2655, a
 // steer taken in is not given back).
 void stop_taken_case() {
     ClaudeSteered c;
-    begin("2-stop-taken");
-    if (!claude_steered(c, "MAIL-STOP-TAKEN. Please read.")) return end();
+    start_case("2-stop-taken");
+    if (!claude_steered(c, "MAIL-STOP-TAKEN. Please read.")) return end_case();
     c.r.host.say(claude_taken(c.uuid));
     c.r.tick();
-    if (!setup(c.r.person_stop(), "the person's stop")) return end();
+    if (!setup(c.r.person_stop(), "the person's stop")) return end_case();
     c.r.host.say(claude_result({c.uuid}));
     for (int i = 0; i < 4; ++i) c.r.tick();
-    if (!setup(c.r.bo_turn() == 0, "the stopped turn ended")) return end();
+    if (!setup(c.r.bo_turn() == 0, "the stopped turn ended")) return end_case();
     check(has(c.r.receipt(c.id), "DELIVERED"), "DELIVERED: " + c.r.receipt(c.id));
-    if (!setup(c.r.person_prompt("PERSON-TWO. go on"), "the person's prompt")) return end();
+    if (!setup(c.r.person_prompt("PERSON-TWO. go on"), "the person's prompt")) return end_case();
     for (int i = 0; i < 12; ++i) {
         if (c.r.bo_turn() != 0) c.r.host.say(claude_result());
         c.r.tick();
     }
     check(c.r.host.count(c.body) == 1, "never given again");
-    end();
+    end_case();
 }
 
 // Accepted into the turn but not yet written (bo's Antigravity harness still generating), then the person stops bo.
@@ -789,21 +789,21 @@ void stop_taken_case() {
 void stop_unwritten_case() {
     Rig r;
     r.harness = dr::Harness::Antigravity;
-    begin("2-stop-unwritten");
-    if (!setup(r.open(), "rig open")) return end();
-    if (!setup(r.person_prompt("PERSON-ONE. work on it"), "person's turn opens")) return end();
+    start_case("2-stop-unwritten");
+    if (!setup(r.open(), "rig open")) return end_case();
+    if (!setup(r.person_prompt("PERSON-ONE. work on it"), "person's turn opens")) return end_case();
     const std::string body = "MAIL-STOP-UNWRITTEN. Please read.";
     const std::string id = r.send("Steer", body);
     r.tick();
-    if (!setup(!id.empty() && r.host.count(body) == 0, "ada's message waits unwritten in bo's turn")) return end();
-    if (!setup(r.person_stop(), "the person's stop")) return end();
+    if (!setup(!id.empty() && r.host.count(body) == 0, "ada's message waits unwritten in bo's turn")) return end_case();
+    if (!setup(r.person_stop(), "the person's stop")) return end_case();
     r.host.say(R"({"jsonrpc":"2.0","id":999999,"result":{"stopReason":"cancelled"}})");
     for (int i = 0; i < 4; ++i) r.tick();
-    if (!setup(r.bo_turn() == 0, "the stopped turn ended")) return end();
+    if (!setup(r.bo_turn() == 0, "the stopped turn ended")) return end_case();
     const std::string held = r.receipt(id);
     check(!has(held, "DELIVERED") && has(held, "STOPPED"), "held for the person, not DELIVERED: " + held);
     const std::size_t mark = r.host.written.size();
-    if (!setup(r.person_prompt("PERSON-TWO. go on"), "the person's prompt")) return end();
+    if (!setup(r.person_prompt("PERSON-TWO. go on"), "the person's prompt")) return end_case();
     for (int i = 0; i < 12; ++i) {
         if (r.bo_turn() != 0) r.host.say(R"({"jsonrpc":"2.0","id":999998,"result":{"stopReason":"end_turn"}})");
         r.tick();
@@ -812,7 +812,7 @@ void stop_unwritten_case() {
     const std::size_t mail_at = r.host.first(body, mark);
     check(mail_at < r.host.written.size() && r.host.first("PERSON-TWO", mark) < mail_at,
           "after the person's prompt, which goes first");
-    end();
+    end_case();
 }
 
 // Written and never taken in, and bo's turn ends by itself (Claude answers twice without taking it). v1 gives it back
@@ -820,17 +820,17 @@ void stop_unwritten_case() {
 // that next turn is a peer turn, not the person's.
 void turn_ends_untaken_case() {
     ClaudeSteered c;
-    begin("2-turn-ends-untaken");
-    if (!claude_steered(c, "MAIL-TURN-ENDS. Please read.")) return end();
+    start_case("2-turn-ends-untaken");
+    if (!claude_steered(c, "MAIL-TURN-ENDS. Please read.")) return end_case();
     c.r.host.say(claude_result());
     c.r.tick();
     c.r.host.say(claude_result());
     c.r.tick();
     const auto* s = c.r.bo_snap();
-    if (!setup(s != nullptr && s->open_turn != 0 && s->open_turn != c.turn, "bo's next turn opened")) return end();
+    if (!setup(s != nullptr && s->open_turn != 0 && s->open_turn != c.turn, "bo's next turn opened")) return end_case();
     check(c.r.host.count(c.body) == 2, "written once more, in the next turn");
     check(s->open_turn_is_peer, "the next turn is another AI's message, not the person's prompt");
-    end();
+    end_case();
 }
 
 // ---- Clause 3: an unknown-stage message is reported without waiting for new mail ----------------------------------------
@@ -841,20 +841,20 @@ void turn_ends_untaken_case() {
 void unknown_reported_case() {
     Rig r;
     r.bo_authoritative = false;
-    begin("3-unknown-reported-without-new-mail");
-    if (!setup(r.open(), "rig open")) return end();
+    start_case("3-unknown-reported-without-new-mail");
+    if (!setup(r.open(), "rig open")) return end_case();
     r.sink->after_deliver = [&r] { r.crash_now(); };
     const std::string body = "MAIL-UNKNOWN. Please read.";
     const std::string id = r.send("Unknown", body);
-    if (!setup(!id.empty() && r.crashed, "the crash between the driver's accept and the bus's delivered")) return end();
-    if (!setup(r.reboot(), "reboot")) return end();
+    if (!setup(!id.empty() && r.crashed, "the crash between the driver's accept and the bus's delivered")) return end_case();
+    if (!setup(r.reboot(), "reboot")) return end_case();
     r.tick();
-    if (!setup(r.stage(id) == bus::MessageStage::Unknown, "its stage is unknown")) return end();
+    if (!setup(r.stage(id) == bus::MessageStage::Unknown, "its stage is unknown")) return end_case();
     check(has(r.receipt(id), "UNKNOWN"), "the receipt says so at once: " + r.receipt(id));
     const std::size_t mark = r.host.written.size();
     r.settle_mock();
     check(r.host.first(id, mark) < r.host.written.size(), "bo is told of it with no new message to bo");
-    end();
+    end_case();
 }
 
 // ---- Clause 4: a turn's end is matched to its turn id ------------------------------------------------------------------
@@ -868,8 +868,8 @@ bool mock_turn(Rig& r) {
 // A done naming a turn that is not open does not end the open one (v1 supervisor.cpp:1501-1503 refuses it).
 void done_other_turn_case() {
     Rig r;
-    begin("4-done-other-turn");
-    if (!mock_turn(r)) return end();
+    start_case("4-done-other-turn");
+    if (!mock_turn(r)) return end_case();
     const std::uint64_t t = r.bo_turn();
     proto::Done done;
     done.turn = t + 7;
@@ -877,15 +877,15 @@ void done_other_turn_case() {
     r.host.say(proto::encode_driver_message(done));
     r.tick();
     check(r.bo_turn() == t, "the open turn stays open");
-    end();
+    end_case();
 }
 
 // An error naming a turn that is not open is dropped (v1 supervisor.cpp:1391; supervisor_test.cpp testProtocol
 // 286-292).
 void error_other_turn_case() {
     Rig r;
-    begin("4-error-other-turn");
-    if (!mock_turn(r)) return end();
+    start_case("4-error-other-turn");
+    if (!mock_turn(r)) return end_case();
     const std::uint64_t t = r.bo_turn();
     proto::Error err;
     err.cause = "an old turn's failure";
@@ -895,15 +895,15 @@ void error_other_turn_case() {
     r.tick();
     check(r.bo_turn() == t, "the open turn stays open");
     check(!r.bo_snap()->last_turn_errored, "and is not marked failed");
-    end();
+    end_case();
 }
 
 // An error that names no turn is the driver's notice, not the end of the open turn (v1 supervisor.cpp:1371-1373: no
 // turn, a Notice and a problem; only an error naming the open turn fails it).
 void error_no_turn_case() {
     Rig r;
-    begin("4-error-no-turn");
-    if (!mock_turn(r)) return end();
+    start_case("4-error-no-turn");
+    if (!mock_turn(r)) return end_case();
     const std::uint64_t t = r.bo_turn();
     proto::Error err;
     err.cause = "the driver's own trouble";
@@ -911,7 +911,7 @@ void error_no_turn_case() {
     r.host.say(proto::encode_driver_message(err));
     r.tick();
     check(r.bo_turn() == t, "the open turn stays open");
-    end();
+    end_case();
 }
 
 // bo's Grok turn, opened by the person; the id of its session/prompt call.
@@ -932,24 +932,24 @@ bool grok_turn(Rig& r, std::uint64_t& prompt_id) {
 // matches every answer to its call by id, and a turn ends on its own session/prompt answer (backends.py:2706).
 void acp_error_other_request_case() {
     Rig r;
-    begin("4-acp-error-other-request");
+    start_case("4-acp-error-other-request");
     std::uint64_t pid = 0;
-    if (!grok_turn(r, pid)) return end();
+    if (!grok_turn(r, pid)) return end_case();
     const std::uint64_t t = r.bo_turn();
     r.host.say(R"({"jsonrpc":"2.0","id":)" + std::to_string(pid + 1000) +
                R"(,"error":{"code":-32603,"message":"another call refused"}})");
     r.tick();
     check(r.bo_turn() == t, "the open turn stays open");
     check(!r.bo_snap()->last_turn_errored, "and is not marked failed");
-    end();
+    end_case();
 }
 
 // An ACP stopReason answer that is not the turn's session/prompt answer does not end the turn; the turn's own does.
 void acp_end_other_request_case() {
     Rig r;
-    begin("4-acp-end-other-request");
+    start_case("4-acp-end-other-request");
     std::uint64_t pid = 0;
-    if (!grok_turn(r, pid)) return end();
+    if (!grok_turn(r, pid)) return end_case();
     const std::uint64_t t = r.bo_turn();
     r.host.say(R"({"jsonrpc":"2.0","id":)" + std::to_string(pid + 1000) + R"(,"result":{"stopReason":"end_turn"}})");
     r.tick();
@@ -957,7 +957,7 @@ void acp_end_other_request_case() {
     r.host.say(R"({"jsonrpc":"2.0","id":)" + std::to_string(pid) + R"(,"result":{"stopReason":"end_turn"}})");
     r.tick();
     check(r.bo_turn() == 0, "its own answer ends it");
-    end();
+    end_case();
 }
 
 }  // namespace
