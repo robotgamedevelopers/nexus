@@ -88,8 +88,11 @@ void test_release_drains() {
     st::MemFs mem;
     std::unique_ptr<st::Store> store;
     CHECK(st::Store::open(mem, "shown", st::OpenOptions{}, store).is_ok());
-    CHECK(store->put(std::string(DriverSessionManager::kSessionKind), "7", encode_session_record(released()),
-                     st::SchemaVersion{1, 1, 1})
+    CHECK(store
+              ->transact([](st::Transaction& tx) {
+                  return tx.put(std::string(DriverSessionManager::kSessionKind), "7",
+                                encode_session_record(released()), st::SchemaVersion{1, 1, 1});
+              })
               .is_ok());
     std::vector<std::string> writes;
     MockProcessHost host([&](std::string_view line) -> std::vector<std::string> {
