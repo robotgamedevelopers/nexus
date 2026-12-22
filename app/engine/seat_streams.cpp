@@ -157,14 +157,17 @@ bool SeatStreams::wants_read(std::size_t i) const {
     // Complete lines already buffered, a line's worth: they run first.
     if (!mid && s.lines_ready() && s.pending_rx() >= limits_.line_limit) return false;
     // Backpressure at the budget: a new request waits in the kernel. An unfinished one cannot wait (its writer is
-    // blocked on it), so it is read on, and passed over and refused if more of it comes.
-    if (!mid && held_ >= limits_.budget) return false;
+    // blocked on it), so it is read on, and passed over and refused if more of it comes, unless its connection is
+    // behind (each refusal is an error line owed): then it waits for its peer to read, or for the stalled-reader close.
+    if (held_ >= limits_.budget && (!mid || s.pending_tx() > limits_.at_budget_dispatch_stop)) return false;
     return true;
 }
 
 bool SeatStreams::can_dispatch(std::size_t i) const {
     const SeatStream& s = streams_[i];
-    return s.err == SeatStream::Closed::no && s.pending_tx() < limits_.stop_read_tx && s.lines_ready();
+    if (s.err != SeatStream::Closed::no || s.pending_tx() >= limits_.stop_read_tx || !s.lines_ready()) return false;
+    // At the budget, a connection that is behind runs no more until it reads.
+    return !(held_ >= limits_.budget && s.pending_tx() > limits_.at_budget_dispatch_stop);
 }
 
 SeatStreams::Read SeatStreams::read_once(SeatStreamHost& host, std::size_t i) {
@@ -225,16 +228,22 @@ SeatStreams::Line SeatStreams::dispatch_one(SeatStreamHost& host, std::size_t i)
     return kind;
 }
 
-void SeatStreams::tick(std::size_t i, std::uint64_t gap_ms) {
+void SeatStreams::tick(SeatStreamHost& host, std::size_t i, std::uint64_t gap_ms) {
     SeatStream& s = streams_[i];
     if (s.err != SeatStream::Closed::no) return;
+    const std::uint64_t counted = std::min(gap_ms, limits_.max_gap_ms);
     if (s.pending_tx() > 0u && s.taken == 0u) {
-        s.stall_ms += std::min(gap_ms, limits_.max_gap_ms);
+        s.stall_ms += counted;
         if (s.stall_ms >= limits_.stall_ms) s.err = SeatStream::Closed::stalled;
     } else {
         s.stall_ms = 0;
     }
     s.taken = 0;
+    // The stream ended and calls are still open: they are waited for, but not forever.
+    if (s.err == SeatStream::Closed::no && s.eof && host.open_calls(s) > 0u) {
+        s.eof_wait_ms += counted;
+        if (s.eof_wait_ms >= limits_.eof_wait_ms) s.err = SeatStream::Closed::abandoned;
+    }
 }
 
 bool SeatStreams::closable(SeatStreamHost& host, std::size_t i) const {
@@ -272,7 +281,7 @@ std::size_t SeatStreams::pump(SeatStreamHost& host, std::uint64_t gap_ms, std::v
             if (res != Line::empty) ++k;  // bare newlines are free
         }
         if (flush(host, i) > 0) ++moved;
-        tick(i, gap_ms);
+        tick(host, i, gap_ms);
         if (closable(host, i)) {
             closed.push_back(remove(i));
             ++moved;

@@ -122,6 +122,15 @@ bool verify_unix_stream_fd(int fd) {
 std::uint64_t raise_open_file_limit() {
     struct rlimit rl{};
     if (::getrlimit(RLIMIT_NOFILE, &rl) != 0) return 0;
+#if defined(OPEN_MAX)
+    // An unlimited soft limit inherited from the parent is not one the kernel keeps to (it holds the process to its
+    // own per-process maximum), and the reserve could not be judged against it: it is clamped to OPEN_MAX.
+    if (rl.rlim_cur == RLIM_INFINITY) {
+        struct rlimit clamp = rl;
+        clamp.rlim_cur = static_cast<rlim_t>(OPEN_MAX);
+        if (::setrlimit(RLIMIT_NOFILE, &clamp) == 0) return static_cast<std::uint64_t>(OPEN_MAX);
+    }
+#endif
     rlim_t target = rl.rlim_max;
 #if defined(OPEN_MAX)
     if (target == RLIM_INFINITY) target = static_cast<rlim_t>(OPEN_MAX);
@@ -138,6 +147,12 @@ std::uint64_t raise_open_file_limit() {
         if (::getrlimit(RLIMIT_NOFILE, &rl) != 0) return 0;
     }
     return static_cast<std::uint64_t>(rl.rlim_cur);
+}
+
+// Whether a listener paused for want of descriptors is still paused: never for more than kAcceptPauseMs from now,
+// whatever the pause recorded, since the loop clock can step back.
+bool accept_paused(std::uint64_t until_ms, std::uint64_t now_ms) {
+    return now_ms < until_ms && until_ms - now_ms <= SeatEndpointManager::kAcceptPauseMs;
 }
 
 bool out_of_descriptors(int err) { return err == EMFILE || err == ENFILE || err == ENOBUFS || err == ENOMEM; }
@@ -401,6 +416,8 @@ SeatStreamLimits SeatEndpointManager::stream_limits() const noexcept {
     l.reads_per_pump = 16u;
     l.lines_per_pump = kMaxLinesPerClientPump;
     l.always_queued_answer = kAlwaysQueuedAnswerBytes;
+    l.at_budget_dispatch_stop = kAtBudgetDispatchStopBytes;
+    l.eof_wait_ms = kEndOfStreamWaitMs;
     return l;
 }
 
@@ -831,7 +848,7 @@ bool SeatEndpointManager::wait_for_io(int timeout_ms) {
     const std::uint64_t poll_now_ms = engine_.engine_now_ms();
     for (const auto& [key, ep] : endpoints_) {
         (void)key;
-        if (ep.listen_fd >= 0 && poll_now_ms >= ep.accept_paused_until_ms) {
+        if (ep.listen_fd >= 0 && !accept_paused(ep.accept_paused_until_ms, poll_now_ms)) {
             pfds.push_back(pollfd{ep.listen_fd, POLLIN, 0});
         }
         if (ep.server_dial_fd >= 0) {
@@ -899,7 +916,7 @@ std::size_t SeatEndpointManager::pump_nonblocking() {
             return fd_soft_limit_ != 0 && static_cast<std::uint64_t>(fd) + fd_reserve_ >= fd_soft_limit_;
         };
         // 2a. Non-blocking accept on the Unix socket listener (shedding connections past kMaxClientsPerEndpoint).
-        if (ep.listen_fd >= 0 && now_ms >= ep.accept_paused_until_ms) {
+        if (ep.listen_fd >= 0 && !accept_paused(ep.accept_paused_until_ms, now_ms)) {
             for (int budget = 0; budget < 16; ++budget) {
 #if defined(__linux__)
                 const int afd = ::accept4(ep.listen_fd, nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK);

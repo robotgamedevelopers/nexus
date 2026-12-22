@@ -31,6 +31,12 @@ struct SeatStreamLimits {
     // An answer no larger than this is always delivered, past either bound, as an error line is: the call ran, and
     // reporting it failed could have the harness run it again.
     std::size_t always_queued_answer = 0;
+    // While the endpoint is at its budget, a connection with more than this unsent runs no more of its requests until
+    // it reads (small answers and error lines pass the bounds; this is what bounds them).
+    std::size_t at_budget_dispatch_stop = 0;
+    // Loop time a connection whose stream ended waits for its open calls before it is closed and they are cancelled
+    // (a call with no deadline must not hold a gone peer's connection forever).
+    std::uint64_t eof_wait_ms = 0;
 };
 
 struct SeatStream;
@@ -57,7 +63,7 @@ public:
 };
 
 struct SeatStream {
-    enum class Closed { no, peer, stalled };
+    enum class Closed { no, peer, stalled, abandoned };
 
     std::uint64_t id = 0;
     int fd = -1;                  // the owner's, never used here
@@ -73,8 +79,9 @@ struct SeatStream {
     std::size_t tx_off = 0;
     std::uint64_t stall_ms = 0;    // loop time with answers waiting and none taken
     std::size_t taken = 0;         // bytes the peer took since the last tick
+    std::uint64_t eof_wait_ms = 0;  // loop time since the stream ended with calls open
     bool eof = false;              // the peer's stream ended
-    Closed err = Closed::no;       // the connection is to be closed: its peer failed, or stopped reading
+    Closed err = Closed::no;       // to be closed: its peer failed, stopped reading, or ended with calls left too long
 
     [[nodiscard]] std::size_t pending_rx() const noexcept { return rx.size() - rx_off; }
     [[nodiscard]] std::size_t pending_tx() const noexcept { return tx.size() - tx_off; }
@@ -106,7 +113,7 @@ public:
     std::size_t flush(SeatStreamHost& host, std::size_t i);
     Read read_once(SeatStreamHost& host, std::size_t i);
     Line dispatch_one(SeatStreamHost& host, std::size_t i);
-    void tick(std::size_t i, std::uint64_t gap_ms);
+    void tick(SeatStreamHost& host, std::size_t i, std::uint64_t gap_ms);
     [[nodiscard]] bool closable(SeatStreamHost& host, std::size_t i) const;
     // A later answer for connection `id` (dropped when it has closed).
     void answer(SeatStreamHost& host, std::uint64_t id, std::string_view payload);

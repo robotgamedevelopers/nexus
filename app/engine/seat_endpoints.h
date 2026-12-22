@@ -56,6 +56,10 @@ public:
     // An answer this small always goes through, past either bound, as an error line would: replacing it would report
     // a call that already ran (a bus send, a write) as failed, and the harness might run it again.
     static constexpr std::size_t kAlwaysQueuedAnswerBytes = 4096u;
+    // While the endpoint is at its budget, a connection with more than this unsent has no more of its buffered requests
+    // run until it reads: small answers and error lines go past the bounds, so this is what bounds them (a peer that
+    // never reads, sending tiny requests, holds at most this plus one answer per connection beyond the budget).
+    static constexpr std::size_t kAtBudgetDispatchStopBytes = 64u * 1024u;
     // Descriptors: the server raises its soft open-file limit to the hard one at start, keeps this many free (a
     // connection that would take one of them is closed at once), and after accept fails for want of descriptors
     // stops polling that listener for kAcceptPauseMs of loop time instead of spinning on it.
@@ -69,6 +73,9 @@ public:
     // request line: v1 has none, and the line limit bounds its memory.
     static constexpr std::uint64_t kStalledReaderMs = 120000ULL;
     static constexpr std::uint64_t kMaxCountedPumpGapMs = 1000ULL;
+    // A connection whose stream ended waits this long (loop time) for its calls still running, then is closed and they
+    // are cancelled: v1's answer_each waits for them, and a call with no deadline must not hold it forever.
+    static constexpr std::uint64_t kEndOfStreamWaitMs = 120000ULL;
 
     SeatEndpointManager(UnifiedServerEngine& engine,
                         std::string state_dir,
