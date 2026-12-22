@@ -3629,6 +3629,98 @@ class AntigravityStalledChild(unittest.TestCase):
         self.assertEqual(backends.child_stall_seconds({"NEXUS_CHILD_STALL_MS": "5"}), 900)
 
 
+class MuseStalledSpawn(unittest.TestCase):
+    """A spawn Muse admitted and never started leaves its subagent item accepted with no update (Aurora, 2026-12-21:
+    each spawn that failed with "owner attempt predecessor conflicts with the durable admission" showed as a running
+    pip, 32 of them). Nothing in Muse's stream ties the failed subagent_spawn call to the item, so the driver's stall
+    timer stands for it: past server_limits child_stall_ms it is no pip (models/RpcChildAgents.tla Stall). Time is the
+    test's: the tracker's clock. The failed spawn's messages are constructed, not recorded: the item and tool call
+    shapes of fixtures/muse-1.4.25-subagent-wait.json, with the failure Aurora's tool call returned."""
+
+    def setUp(self):
+        self.now = 1000.0
+        self.agents = backends.MuseAgents(stall_seconds=900, clock=lambda: self.now)
+        self.turn = driver.Turn.__new__(driver.Turn)
+        self.turn.children, self.turn.agent_count, self.turn.programs = 0, 0, set()
+        self.turn.agents = self.agents
+        self.turn.harness = "muse"
+        self.out = []
+        patcher = patch.object(driver, "emit", lambda kind, **f: self.out.append({"kind": kind, **f}))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def child(self, name, status, method="item/updated"):
+        self.turn.child_agents(self.agents.update(method, {"sessionId": "s", "item": {
+            "itemId": f"item-{name}", "kind": "subagent", "status": "inProgress", "subagentId": f"subagent-{name}",
+            "agentPath": f"main/{name}/1", "role": "worker", "controlStatus": status}}))
+
+    def spawn_failed(self, name):
+        """The spawn's tool call, its item admitted, and the call's failure: the item is never updated again."""
+        args = json.dumps({"command_id": f"spawn-{name}", "role": "worker", "task_name": name, "objective": "work"})
+        call = {"itemId": f"call-{name}", "kind": "toolCall", "tool": "subagent_spawn", "callId": f"call_{name}",
+                "args": args, "status": "inProgress"}
+        self.turn.child_agents(self.agents.update("item/started", {"sessionId": "s", "item": call}))
+        self.child(name, "accepted", "item/started")
+        failure = ("background task failed: owner attempt predecessor conflicts with the durable admission")
+        done = {**call, "status": "failed", "failureReason": failure, "visibleOutput": "tool failed: " + failure}
+        self.turn.child_agents(self.agents.update("item/completed", {"sessionId": "s", "item": done}))
+
+    def tick(self, seconds):
+        self.now += seconds
+        self.turn._stall_check()
+
+    def test_a_spawn_admitted_and_never_started_is_no_pip_past_the_threshold(self):
+        self.child("a", "accepted", "item/started")
+        self.child("a", "running")
+        self.spawn_failed("b")
+        self.assertEqual(self.out[-1]["count"], 2)
+        self.tick(899)
+        self.assertEqual(self.out[-1]["count"], 2)
+        self.tick(1)
+        self.assertEqual(self.out[-1], {"kind": "child-agents", "count": 1, "labels": ["main/a/1"]})
+        self.assertEqual(sorted(self.agents.running), ["item-a", "item-b"])     # never ended: only shown
+        self.assertEqual(self.agents.stalled, {"item-b"})
+        self.assertEqual(self.turn.children, 2)
+        self.assertEqual(self.agents.labels(), ["main/a/1", "main/b/1"])    # the live first
+
+    def test_a_running_child_never_stalls(self):
+        # Muse sends no update while a child works: quiet is no sign.
+        self.child("a", "running", "item/started")
+        self.tick(3600 * 5)
+        self.assertEqual(self.out[-1]["count"], 1)
+        self.assertIsNone(self.agents.next_stall_at())
+
+    def test_an_update_is_a_step_and_a_start_ends_the_wait(self):
+        self.child("a", "accepted", "item/started")
+        self.tick(600)
+        self.child("a", "starting")                 # updated: measured from now
+        self.tick(600)
+        self.assertEqual(self.out[-1]["count"], 1)
+        self.tick(300)
+        self.assertEqual(self.out[-1]["count"], 0)
+        self.child("a", "running")                  # it started after all: live again, and never stalls now
+        self.assertEqual(self.out[-1]["count"], 1)
+        self.assertEqual(self.agents.stalled, set())
+        self.tick(3600)
+        self.assertEqual(self.out[-1]["count"], 1)
+
+    def test_a_stalled_child_that_ends_leaves_nothing(self):
+        self.spawn_failed("b")
+        self.tick(900)
+        self.child("b", "closed")
+        self.assertEqual((self.agents.running, self.agents.stalled, self.agents.waiting), ({}, set(), {}))
+        self.assertEqual(self.out[-1]["count"], 0)
+
+    def test_the_recorded_spawn_starts_long_before_the_threshold(self):
+        # fixtures/muse-1.4.25-subagent-wait.json: accepted, then running 135 ms later; nothing stalls.
+        recorded = json.loads((HERE / "fixtures" / "muse-1.4.25-subagent-wait.json").read_text())
+        for method, params, *_ in recorded["messages"]:
+            if params.get("sessionId") == recorded["session"]:
+                self.turn.child_agents(self.agents.update(method, params))
+                self.tick(1)
+        self.assertEqual(self.agents.stalled, set())
+
+
 class RecordedAntigravityAgents(unittest.TestCase):
     """backends.AntigravityAgents over Antigravity 1.5.16's own messages (fixtures/antigravity-1.5.16-subagent-*.json),
     recorded from agy acp with the nexus-project profile and a nexus-worker agent against a scripted Gemini gateway."""

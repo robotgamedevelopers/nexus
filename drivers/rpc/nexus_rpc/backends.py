@@ -1139,9 +1139,8 @@ async def muse_slots(rpc, turn, method, params, tid=None):
     cause = None
     if slots is not None and spawn_slots.conflicted(method, params.get("item")):
         cause = "a tool call failed with Muse's admission conflict (" + spawn_slots.CONFLICT + ")"
-    elif event == "refused":
-        agents = getattr(turn, "agents", None)
-        live = len(agents.running) - agents.stalled_count() if hasattr(agents, "stalled_count") else 0
+    elif event == "refused" and hasattr(getattr(turn, "agents", None), "stalled_count"):
+        live = len(turn.agents.running) - turn.agents.stalled_count()
         if live * 2 <= slots.limit:
             cause = (f"Muse refused a spawn root_capacity_exhausted while the driver counts {live} live sub-agent"
                      f"{'' if live == 1 else 's'} of {slots.limit} slots")

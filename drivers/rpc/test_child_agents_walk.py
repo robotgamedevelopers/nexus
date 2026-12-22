@@ -54,6 +54,10 @@ class ChildAgentsWalk(unittest.TestCase):
                 self.assertEqual("keep |-> TRUE" in trace, harness != "antigravity", harness)
                 # Antigravity's new host after a stop, a failure or its own work carries the note; no other's ever does.
                 self.assertEqual("noted |-> TRUE" in trace, harness == "antigravity", harness)
+                # The stall timer passing: Antigravity's child with no step, and Muse's spawn admitted and never
+                # started (MuseAgents.check_stalls); Codex and Grok have no timer.
+                self.assertEqual(summary["steps"].get("stall", 0) > 0, harness in ("muse", "antigravity"),
+                                 (harness, summary))
 
     def test_a_fault_changes_the_trace(self):
         faults = (("zero-on-success", 1), ("blind", 1), ("park-reap", 4), ("no-note", 4), ("ignore-kill", 4))

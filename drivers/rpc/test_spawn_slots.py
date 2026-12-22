@@ -179,6 +179,132 @@ class Driver(unittest.TestCase):
         self.assertFalse(turn.slots.notice)
 
 
+def conflict(where="failureReason", status="failed", tool="subagent_spawn"):
+    """A tool call that failed with Muse's admission conflict. Constructed, not recorded: the tool call item of
+    fixtures/muse-1.4.25-subagent-wait.json with the failure Aurora's subagent_spawn returned on 2026-12-21."""
+    text = "background task failed: " + spawn_slots.CONFLICT
+    item = {"kind": "toolCall", "itemId": "spawn-x", "tool": tool, "callId": "call_9", "status": status,
+            "args": json.dumps({"command_id": "spawn-x", "role": "worker", "task_name": "x", "objective": "work"})}
+    item[where] = text if where == "failureReason" else "tool failed: " + text
+    return "item/completed", {"sessionId": SID, "item": item}
+
+
+class Stuck(unittest.TestCase):
+    """A session whose saved state can no longer start workers (Aurora, 2026-12-21 and 12-22: Muse resumed it from an
+    older checkpoint, its sub-agent ids collided with owners it still held, and each failed spawn kept one of its 64
+    slots for good) is said plainly to the AI, once a host: stop spawning, ask for a fresh session."""
+
+    def turn(self, agents=None, limit=64):
+        return SimpleNamespace(sid=SID, slots=SpawnSlots(limit), agents=agents, resume="r")
+
+    def test_only_a_failed_call_carries_the_conflict(self):
+        def conflicted(method, params):
+            return spawn_slots.conflicted(method, params["item"])
+        self.assertTrue(conflicted(*conflict()))
+        self.assertTrue(conflicted(*conflict("visibleOutput")))
+        self.assertTrue(conflicted(*conflict(tool="subagent_send_message")))
+        # A child's answer that quotes the words is no failure of this session's.
+        self.assertFalse(conflicted(*conflict("visibleOutput", status="completed")))
+        self.assertFalse(conflicted("item/updated", conflict()[1]))
+        self.assertFalse(conflicted(*child("a", "accepted")))
+
+    def test_the_line_says_the_cause_and_what_to_do(self):
+        line = spawn_slots.stuck_line(64)
+        self.assertIn("cannot start new workers", line)
+        self.assertIn("older checkpoint", line)
+        self.assertIn("one of Muse's 64 slots for good", line)
+        self.assertIn("Stop spawning", line)
+        self.assertIn("ask the person for a fresh session", line)
+
+    def test_a_failed_spawn_with_the_conflict_is_said_in_the_turn_once_a_host(self):
+        muse, turn = Muse(), self.turn()
+        with self.assertLogs(level="WARNING") as logged:
+            asyncio.run(backends.muse_slots(muse, turn, *conflict(), "t1"))
+        self.assertEqual(muse.steered, [("t1", spawn_slots.stuck_line(64))])
+        self.assertIn(spawn_slots.CONFLICT, logged.output[0])
+        asyncio.run(backends.muse_slots(muse, turn, *conflict(), "t1"))
+        asyncio.run(backends.muse_slots(muse, turn, *conflict(), "t2"))
+        self.assertEqual(len(muse.steered), 1)
+        turn.slots.restart()                        # a new host: said again at the next failure
+        asyncio.run(backends.muse_slots(muse, turn, *conflict(), "t3"))
+        self.assertEqual(muse.steered[-1], ("t3", spawn_slots.stuck_line(64)))
+
+    def test_between_turns_it_is_owed_to_the_next_turn(self):
+        muse, turn = Muse(), self.turn()
+        asyncio.run(backends.muse_slots(muse, turn, *conflict()))
+        self.assertEqual(muse.steered, [])
+        self.assertTrue(turn.slots.stuck_owed)
+        turn.slots.restart()                        # still owed: the new host does not say it twice
+        self.assertFalse(turn.slots.stuck_once())
+        asyncio.run(backends.muse_owed(Muse(take=False), turn, "t2"))
+        self.assertTrue(turn.slots.stuck_owed)      # that turn did not take it: the next one gets it
+        asyncio.run(backends.muse_owed(muse, turn, "t3"))
+        self.assertEqual(muse.steered, [("t3", spawn_slots.stuck_line(64))])
+        asyncio.run(backends.muse_owed(muse, turn, "t4"))
+        self.assertEqual(len(muse.steered), 1)
+
+    def test_a_refusal_with_few_live_children_is_said(self):
+        agents = backends.MuseAgents(stall_seconds=900, clock=lambda: 0.0)
+        muse, turn = Muse(), self.turn(agents)
+        for name in ("a", "b", "c"):
+            agents.update(*child(name, "running", "item/started"))
+        asyncio.run(backends.muse_slots(muse, turn, *refused(occupied=64, limit=64), "t1"))
+        self.assertEqual([line for _, line in muse.steered][-1], spawn_slots.stuck_line(64))
+        self.assertIn("root_capacity_exhausted", muse.steered[0][1])     # the readout first, as before
+
+    def test_a_refusal_with_the_slots_held_by_live_children_is_only_the_readout(self):
+        agents = backends.MuseAgents(stall_seconds=900, clock=lambda: 0.0)
+        muse, turn = Muse(), self.turn(agents, limit=8)
+        for name in ("a", "b", "c", "d", "e", "f", "g"):
+            agents.update(*child(name, "running", "item/started"))
+        asyncio.run(backends.muse_slots(muse, turn, *refused(), "t1"))
+        self.assertEqual(len(muse.steered), 1)
+        self.assertFalse(turn.slots.stuck)
+
+    def test_a_rewound_session_is_owed_at_the_next_turn(self):
+        from nexus_rpc.muse_account import Settled
+        turn = self.turn()
+        with self.assertLogs(level="WARNING") as logged:
+            backends.muse_settled(turn, Settled((), (74, 65), ["subagent-131"]))
+        self.assertIn("prior_turn_count 74, then 65", logged.output[0])
+        self.assertIn("1 sub-agent admission never started", logged.output[0])
+        self.assertTrue(turn.slots.stuck_owed)
+        muse = Muse()
+        asyncio.run(backends.muse_owed(muse, turn, "t1"))
+        self.assertEqual(muse.steered, [("t1", spawn_slots.stuck_line(64))])
+        asyncio.run(backends.muse_slots(muse, turn, *conflict(), "t1"))     # once a host
+        self.assertEqual(len(muse.steered), 1)
+
+    def test_dangling_admissions_say_it_from_32(self):
+        from nexus_rpc.muse_account import Settled
+        turn = self.turn()
+        with self.assertLogs(level="WARNING") as logged:
+            backends.muse_settled(turn, Settled((), None, [f"subagent-{n}" for n in range(31)]))
+        self.assertIn("31 sub-agent admissions never started", logged.output[0])
+        self.assertFalse(turn.slots.stuck_owed)     # logged only
+        backends.muse_settled(turn, Settled((), None, [f"subagent-{n}" for n in range(spawn_slots.DANGLING)]))
+        self.assertTrue(turn.slots.stuck_owed)
+
+    def test_the_host_start_reads_what_settle_saw_after_the_slots_start_afresh(self):
+        # The driver keeps settle_session_subagents' answer on the turn (driver.Turn.run); the host's start hands it to
+        # muse_settled once the slots have started afresh, so the line it owes is not cleared by restart, and drops it.
+        import inspect
+        source = inspect.getsource(backends.muse)
+        restart = source.index("turn.slots.restart()")
+        settled = source.index('muse_settled(turn, getattr(turn, "muse_settled", None))')
+        self.assertLess(restart, settled)
+        self.assertLess(settled, source.index("turn.muse_settled = None"))
+        self.assertLess(settled, source.index("await muse_prompt(rpc, turn)"))
+
+    def test_a_clean_session_says_nothing(self):
+        from nexus_rpc.muse_account import Settled
+        turn = self.turn()
+        with self.assertNoLogs(level="WARNING"):
+            backends.muse_settled(turn, Settled(["subagent-1"]))
+            backends.muse_settled(turn, None)
+        self.assertFalse(turn.slots.stuck_owed)
+
+
 class Health(unittest.TestCase):
     def turn(self, **attrs):
         from nexus_rpc.driver import Turn

@@ -147,6 +147,16 @@ again, with a new `commandId`, until Muse admits them, reading the harness's str
 for the next turn (`driver.harness_busy`, `test_muse_admission.py`). Muse also refuses
 `agents.execution_capacity` over 64 at startup, so a Muse AI runs at most 63 sub-agents at once.
 
+A Muse session can stop being able to start workers at all. When Muse resumes it from an older checkpoint (its
+`session.resumed` records' `prior_turn_count` goes down), its sub-agent id counter goes back too, and each spawn whose
+reused id collides with an owner Muse still holds is admitted and then fails ("owner attempt predecessor conflicts
+with the durable admission"), keeping one of the root's slots for good, through any restart. The driver tells the AI
+once a host, in the running turn or at its next one's start, to stop spawning and ask the person for a fresh session:
+when a tool call fails with those words, when Muse refuses a spawn `root_capacity_exhausted` while the driver counts
+at most half the slots held by live children, or when the read of `session.jsonl` before a resume
+(`muse_account.settle_session_subagents`, which writes nothing for it) finds the turn count went down or 32 or more
+admissions that never started (`backends.muse_settled`, `spawn_slots.stuck_line`).
+
 Grok distinguishes RPC failure kinds from prompt result metadata. Its
 `rate_limited`, `global_rate_limit`, `service_unavailable` and `concurrency_limit`
 RPC refusals count, as does a `rate_limited` completion. Antigravity uses
