@@ -221,9 +221,13 @@ public:
     store::Store& store() noexcept { return *store_; }
     // Row 3.8 (ENG-4, BUS-9): fail stop, as v1 does. Once a store commit failed for good or with an uncertain outcome,
     // the store refuses every write until it is reopened and memory may lack a durable batch. This then answers not ok
-    // (Code::os, what "store_failed" or "store_uncertain"): handle_rpc runs nothing more and drops the op's own
-    // answer, and the L6 and SSP hosts send nothing and exit with it, so core restarts the server and its open
-    // recovers the store. ok while the store has not failed.
+    // (Code::os, what "store_failed" or "store_uncertain"). handle_rpc and handle_rpc_async run nothing more and put
+    // fail_stop_reply in place of the op's own answer, and drop late answers. Their hosts never send that reply: the
+    // L6 server handler (on_heartbeat, on_channel, flush_deferred_replies) and the SSP server loop check after each
+    // piece of engine work and, once this is not ok, write nothing more (no reply, ack or heartbeat) and exit with
+    // Code::os, so core restarts the server and its open recovers the store. Within the pass that failed the store,
+    // what its hosts wrote before the failing commit (earlier replies, committed sync deltas) stays sent. ok while the
+    // store has not failed.
     [[nodiscard]] core::platform::Status fail_stop() const;
     vault::VaultStore& vault() noexcept { return *vault_; }
     vault::Redactor* shared_redactor() noexcept { return shared_redactor_.get(); }

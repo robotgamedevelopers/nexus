@@ -9,6 +9,7 @@ allVars == <<cursor, vars>>
 Step(r) ==
     CASE r.op = "lock"           -> AcquireLock(r.p) /\ UNCHANGED ghosts
       [] r.op = "unlock"         -> ReleaseLock(r.p) /\ UNCHANGED ghosts
+      [] r.op = "failstop"       -> FailStop(r.p)
       [] r.op = "open"           -> OpenStore(r.p) /\ UNCHANGED ghosts
       [] r.op = "begin"          -> /\ openProc = r.p
                                     /\ ~failed
