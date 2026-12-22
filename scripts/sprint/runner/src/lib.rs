@@ -475,12 +475,12 @@ fn nexus_builtins(builder: &mut GlobalsBuilder) {
         })))
     }
 
-    fn jobs_now_ms(eval: &mut Evaluator<'_, '_, '_>) -> anyhow::Result<i32> {
-        Ok(host_of(eval)?.lock_inner().jobs.now_ms as i32)
+    fn jobs_now_ms(eval: &mut Evaluator<'_, '_, '_>) -> anyhow::Result<i64> {
+        Ok(host_of(eval)?.lock_inner().jobs.now_ms)
     }
 
-    fn jobs_set_now_ms(ms: i32, eval: &mut Evaluator<'_, '_, '_>) -> anyhow::Result<bool> {
-        host_of(eval)?.lock_inner().jobs.now_ms = i64::from(ms);
+    fn jobs_set_now_ms(ms: i64, eval: &mut Evaluator<'_, '_, '_>) -> anyhow::Result<bool> {
+        host_of(eval)?.lock_inner().jobs.now_ms = ms;
         Ok(true)
     }
 
