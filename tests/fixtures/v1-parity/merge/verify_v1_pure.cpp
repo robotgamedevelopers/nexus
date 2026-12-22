@@ -1,5 +1,5 @@
 // Checks the pure cases of cases.json (kinds format, choice and run) against v1's own code (src/sync/merge.cpp, as at
-// main 01058c7a), so the fixture is v1's behaviour and not a copy that drifted. Not part of any build: README.md gives
+// release v1.0.80, the same as main 01058c7a), so the fixture is v1's behaviour and not a copy that drifted. Not part of any build: README.md gives
 // the one command line. It reads JSON with v2's parser (app/broker/json.cpp), which sits in the same tree.
 //
 // Exit 0: every pure case matches v1. Otherwise each mismatch is printed and the exit is 1.

@@ -1,7 +1,7 @@
 """Checks cases.json against v1 itself: each step through main's driver check (drivers/rpc/nexus_rpc/house_tool.py
 house_fields, the same refusals as drivers/claude/src/house.ts) and, when the driver sends it on, main's House through
 v1_house_cli. Run on a bench, never the Studio:
-    python3 -I check_v1.py <main checkout at 01058c7a> <v1_house_cli binary>
+    python3 -I check_v1.py <checkout at v1.0.80> <v1_house_cli binary>
 Prints one line per step and exits 1 on any mismatch."""
 import json
 import shutil

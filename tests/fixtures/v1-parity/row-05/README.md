@@ -4,12 +4,12 @@ PORTS row 5: v1.0.72, PR #1708 (commit `612bdefac`, "Surface toolbox failures wh
 pending"), roadmap `t-fn-toolbox-loud`. v2 home named by the row: `app/drivers/sessions.cpp` (with the harness
 line decoding in `app/drivers/adapters.cpp` and launch flags in `app/drivers/wall_spec.cpp`), A7 `app/broker/`.
 
-Every case in `cases.json` is v1's behaviour as on `main` at `01058c7a` (v1.0.73), read with
-`git show 01058c7a:<path>`. All names, ids, addresses and tokens in it are invented.
+Every case in `cases.json` is v1's behaviour at release v1.0.80 (`6f6b54693`); the lines cited are main `01058c7a`'s
+(v1.0.73), read with `git show 01058c7a:<path>`, and the cited code is the same at v1.0.80. All names, ids, addresses and tokens in it are invented.
 
 ## Sections and their sources
 
-| Section | What v1 does | Source on main 01058c7a |
+| Section | What v1 does | Source on main 01058c7a (the same at v1.0.80) |
 |---|---|---|
 | `codex_startup_status` | A Codex `mcpServer/startupStatus/updated` notification (no `id`) for server `nexus` with `status` `failed` fails the turn at once, even while `thread/start` or `turn/start` is unanswered, when no root thread is known yet or when `threadId` is the root's. Cause: `Codex could not load the nexus toolbox: <why>` or, with no why, `Codex could not load the nexus toolbox.`; `<why>` is `error`, else `failureReason`, through `redacted()` (one line, addresses to `[email]`, 24+ token characters to `[redacted]`, 600 characters). Code `harness`, fix `Check the nexus tool server and restart the session.` Other servers, other statuses, children once the root is known, and requests carrying an `id` are passed through. | `drivers/rpc/nexus_rpc/driver.py` 222-230 (`_EMAIL`, `_TOKENISH`, `redacted`), 303-312 (the startupStatus check in `Rpc.read`), 313-314 (cause and fix); tests `drivers/rpc/test_toolbox.py` 12-41 |
 | `other_harnesses_ignore_codex_status` | Grok, Muse and Antigravity never fail on that notification. | `driver.py` 307 (`self.harness == "codex"`); `test_toolbox.py` 43-50 |
