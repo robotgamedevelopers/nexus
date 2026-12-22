@@ -1,7 +1,10 @@
 # Engine Layer A11 (app/window): fast (< 2m) multi-OS CI across Linux, macOS, and Windows on fleet self-hosted runners.
 # Runs no TLC model checks per #966 (models run in nightly); builds nexus_app_window + app_window_probe with
 # -Wall -Wextra -Wpedantic -Wswitch-enum -Werror (/W4 /w44061 /w44062 /WX), checks build_unit_app_window_inputs
-# (zero Node/TS/Python), and runs app_window_tests + 240Hz zero-allocation app_window_bench_test.
+# (zero Node/TS/Python), and runs every app/window test not labelled nightly: app_window_tests and the 240 Hz
+# frame's work by count (app_window_frame_work_test: zero allocations, draw commands and arena bytes per frame). The
+# frame-time budget, app_window_bench_test, is labelled nightly: nightly.yml's v2-nightly-tier (Linux, macOS) and
+# v2-nightly-windows run it.
 
 name: app-window
 
@@ -9,6 +12,10 @@ on:
   push:
     branches: [main, v2]
   pull_request:
+    # ready_for_review beside the three defaults: no job but the verdict runs on a draft (docs/ci-tiers.md, "A draft
+    # pull request"), and marking the pull request ready for review starts a run of its own, with every leg, on its
+    # head; GitHub starts none for that by default.
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 permissions:
@@ -32,8 +39,9 @@ jobs:
   # builds from", so the verdict check is reported on every pull request.
   app-window-everywhere-paths:
     name: app-window-everywhere-paths
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     permissions:
       contents: read
       pull-requests: read
@@ -66,9 +74,9 @@ jobs:
             cxx: clang++
     name: app-window (${{ matrix.name }})
     needs: [app-window-everywhere-paths]
-    if: ${{ !cancelled() && needs.app-window-everywhere-paths.outputs.run != 'false' }}
+    if: ${{ !cancelled() && needs.app-window-everywhere-paths.outputs.run != 'false' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -112,7 +120,7 @@ jobs:
         || format('run-{0}', github.run_id) }}
       cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -159,7 +167,7 @@ jobs:
         || format('run-{0}', github.run_id) }}
       cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: [self-hosted, nexus-pr, Windows, X64]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     defaults:
       run:
         shell: pwsh
@@ -206,11 +214,12 @@ jobs:
   app-window-everywhere-legs:
     name: app-window-everywhere-legs
     needs: [app-window-everywhere-paths, linux, apple, windows]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     permissions:
       actions: read
+      checks: read
       contents: read
     outputs:
       state: ${{ steps.verdict.outputs.state }}
@@ -236,25 +245,37 @@ jobs:
         run: python3 -I .github/everywhere.py app-window-everywhere 2m
 
   app-window-everywhere:
-    # Its title: the marker, or " (not verified: the verdict did not run)" when the -legs job gave no state.
+    # Its title: " (not verified: draft)" on a draft pull request, whose legs and -legs job all skip (docs/ci-tiers.md,
+    # "A draft pull request"); else the marker, or " (not verified: the verdict did not run)" when the -legs job gave
+    # no state.
     name: >-
-      app-window-everywhere${{ needs.app-window-everywhere-legs.outputs.marker != '' && format(' ({0})', needs.app-window-everywhere-legs.outputs.marker)
+      app-window-everywhere${{ (github.event_name == 'pull_request' && github.event.pull_request.draft) && ' (not verified: draft)'
+      || needs.app-window-everywhere-legs.outputs.marker != '' && format(' ({0})', needs.app-window-everywhere-legs.outputs.marker)
       || ((needs.app-window-everywhere-legs.outputs.state != 'passed' && needs.app-window-everywhere-legs.outputs.state != 'red')
       && ' (not verified: the verdict did not run)' || '') }}
     needs: [app-window-everywhere-legs]
     if: ${{ !cancelled() }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     permissions: {}
     steps:
       - name: The verdict
         env:
+          DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
           RESULT: ${{ needs.app-window-everywhere-legs.result }}
           STATE: ${{ needs.app-window-everywhere-legs.outputs.state }}
           MARKER: ${{ needs.app-window-everywhere-legs.outputs.marker }}
           VERDICT: ${{ needs.app-window-everywhere-legs.outputs.verdict }}
           SUMMARY: ${{ needs.app-window-everywhere-legs.outputs.summary }}
         run: |
+          # A draft pull request runs no leg and no -legs job: its head is not verified, never passed and never red.
+          if [ "$DRAFT" = true ]; then
+            line='app-window-everywhere: not verified: draft; no leg runs on a draft pull request (docs/ci-tiers.md, "A draft pull request"): they run when it is marked ready for review, and on each push while it is ready; to run them on the draft, gh workflow run app-window.yml --ref <its branch>'
+            printf '### app-window-everywhere (not verified: draft)\n\n%s\n' "$line" >> "$GITHUB_STEP_SUMMARY"
+            echo "$line"
+            echo "::notice title=app-window-everywhere (not verified: draft)::a draft: no leg ran; they run when the pull request is marked ready for review"
+            exit 0
+          fi
           if [ -n "$SUMMARY" ]; then printf '%s\n' "$SUMMARY" >> "$GITHUB_STEP_SUMMARY"; fi
           echo "${VERDICT:-app-window-everywhere: not verified: app-window-everywhere-legs ended $RESULT with no verdict, to be run again}"
           if [ "$STATE" = red ]; then echo "::error title=app-window-everywhere::$VERDICT"; exit 1; fi

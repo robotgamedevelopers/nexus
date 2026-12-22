@@ -4,6 +4,7 @@
 // neither of its window lists named it, so the window never saw a name the person gave.
 #include "desktop_test_harness.h"
 #include "app/engine/window_record_kinds.h"
+#include "app/sync/session_info.h"
 
 #include <cstdint>
 #include <iostream>
@@ -26,8 +27,9 @@ void test_the_lists() {
         require(list(sync::kKindSessionName), "both windows read session_name");
         for (std::string_view kind : {"roster", "sprint", sync::kKindSessionCursor, sync::kKindSessionMeter,
                                       sync::kKindSessionAgents, sync::kKindSessionStatus,
-                                      sync::kKindSessionTranscript, sync::kKindSessionPromptQueue}) {
-            require(list(kind), "both windows read every projected session kind they read before");
+                                      sync::kKindSessionTranscript, sync::kKindSessionPromptQueue,
+                                      sync::kKindSessionInfo}) {
+            require(list(kind), "both windows read every projected session kind");
         }
         // Raw driver, bus and outbox records never reach a window.
         for (std::string_view kind : {std::string_view(sync::kKindPromptOutbox), std::string_view(sync::kKindSessionWaits),
