@@ -2,8 +2,11 @@
 
 v1's behaviour for `nexus_rough_edge` (report with did / happened / expected / how_often, the receipt, `mine` with each
 edge's state, and the tell when a fixed build serves) as data: inputs and the exact text an AI is answered. Recorded
-from main at `01058c7a` by running main's own code, not by re-deriving it. All names, ids, build hashes and times are
+from release v1.0.80 (`6f6b54693`) by running its own code, not by re-deriving it. All names, ids, build hashes and times are
 invented example data.
+
+Line numbers cited here are main `01058c7a`'s (v1.0.73), where the cases were first written; the cited code gives the
+same answers at release v1.0.80 (`6f6b54693`), against which the fixture was checked again on 2026-12-22.
 
 The v2 acceptance test that drives v2's MCP surface with these files is
 `tests/behaviour/v1-parity/rough-edge/rough_edge_parity_test.cpp`.
@@ -18,7 +21,7 @@ The v2 acceptance test that drives v2's MCP surface with these files is
 
 Regenerate (offline; the C++ one on a bench, never the Studio):
 
-    git archive 01058c7a drivers/rpc/nexus_rpc | tar -x -C "$TMP" && python3 -I gen_v1_driver_cases.py "$TMP/drivers/rpc" .
+    git archive v1.0.80 drivers/rpc/nexus_rpc | tar -x -C "$TMP" && python3 -I gen_v1_driver_cases.py "$TMP/drivers/rpc" .
     g++ -std=c++20 -I$MAIN/src gen_v1_rough_edge_fixture.cpp $MAIN/src/server/{house,sha256}.cpp -o gen && ./gen > server.jsonl
 
 ## Formats
@@ -39,7 +42,7 @@ Steps, in order, on one server:
 `needs` names what a scenario needs set up beyond an MCP call with a caller and a clock: `running-build`,
 `fixed-list`, `restart`, `pass`, `disk-fail`, `no-house`. 14 scenarios need nothing.
 
-## Where each behaviour comes from (main 01058c7a)
+## Where each behaviour comes from (main 01058c7a, the same at v1.0.80)
 
 | Behaviour | Source |
 |---|---|

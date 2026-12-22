@@ -67,7 +67,7 @@ MCP_TOOL_SCHEMAS = {
         "required": ["action"],
         "props": {
             "action": {"type": "string", "enum": ["acquire", "renew", "release"]},
-            "slots": {"type": "int", "min": 1, "max": 64},
+            "slots": {"type": "int", "min": 1, "max": 1024},  # v1 tools/reserve: 1..1024, the host capacity's range
             "exclusive": {"type": "bool"},
             "minutes": {"type": "int", "min": 1, "max": 180},
             "waitSeconds": {"type": "int", "min": 0, "max": 600},
@@ -260,6 +260,12 @@ def test_mcp_contracts_r241():
         fail("R241 must refuse child subagent")
     if decide_secrets_set_prompt(caller, {"action": "set", "name": "ANTHROPIC_API_KEY", "value": "leak"})["ok"]:
         fail("R241 must refuse raw secret in args")
+
+    # Row 3.9: a reserve request may name any slot count up to the host capacity's range (v1: 1..1024), not 64.
+    if not validate_mcp_tool_call(caller, "nexus_reserve", {"action": "acquire", "slots": 200})["ok"]:
+        fail("nexus_reserve must take 200 slots, past the old 64")
+    if validate_mcp_tool_call(caller, "nexus_reserve", {"action": "acquire", "slots": 1025})["ok"]:
+        fail("nexus_reserve slots stay within v1's 1..1024")
 
     # nexus_session_open is retired: absent from the schema, so the call is an unknown tool.
     retired = validate_mcp_tool_call(caller, "nexus_session_open", {"name": "hydrogen pro", "brief": "Audit cold-path memory bounds"})

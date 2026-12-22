@@ -307,6 +307,25 @@ jobs:
           $kit = $LASTEXITCODE
           if ($core -ne 0 -or $kit -ne 0) { throw "ctest exited $core (core) and $kit (ui_kit)" }
 
+  # v2 carries the v1 in use (roadmap row 0.9): every v1 release tag (v1.N.N) on main is an ancestor of this v2 head, and
+  # one that is not fails here by name (.github/v1-releases-merged.sh; its planted cases run in ci.yml's runners job).
+  # The checkout's own fetch is all it reads: fetch-depth 0 brings every branch (origin/main) and fetch-tags every tag;
+  # nothing else is fetched and no credential is used. On the nexus-pr runners, which take a dispatch on any branch (the
+  # nexus-nightly group admits only nightly.yml on main): it runs when this workflow runs on v2, by dispatch
+  # (gh workflow run nightly.yml --ref v2 -f only=v2-carries-main), and on the schedule once v2 is the default branch.
+  v2-carries-main:
+    if: (!inputs.only || contains(format(' {0} ', inputs.only), ' v2-carries-main '))
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 7200
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          fetch-tags: true
+      - name: Every v1 release on main is merged into this v2 head
+        run: bash .github/v1-releases-merged.sh --main origin/main --head HEAD
+
   # The tab label's trace checks (TabLabelTrace.tla), whose walk needs the window's logic: on macOS, as the model job
   # ran them before it moved to Linux.
   model-window:
