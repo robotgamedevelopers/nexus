@@ -24,7 +24,7 @@ bo's harness has not taken it in ...", `:2314-2318`, release 1.0.77 `9aa0d3be4`)
 ... nexus holds it (`:2321-2331`); QUEUED ... given to bo's driver, for its next turn, with STOPPED, "A restart of nexus
 cut the turn it was written in, so bo may not have read it; nexus gives it again." (`:2340-2342`), or WAKE FAILED
 after it (`:2332-2346`). An id with no record: "No message with that id was sent from this conversation's AI." at once
-(`hub.cpp:1221-1222`; v2's engine says the same, `app/engine/engine.cpp:4328`).
+(`hub.cpp:1221-1222`; v2's engine says the same, `UnifiedServerEngine::handle_rpc_inner` in `app/engine/engine.cpp`).
 
 Tests that pin it: `tests/store/durable_test.cpp:1944` test_native_bus_held (every receipt word for word; WRITTEN at
 2052-2064; cutTurnMail, againKey, replayPrompt, RETURNED at 2104-2168); `tests/server/notes_test.cpp` 1195
@@ -40,8 +40,10 @@ test_steer_not_taken_stays_queued_at_a_stop.
    `replayPrompt`'s words ("(From nexus: this message is given to you again. A restart of nexus cut the turn it was
    first given in, ...)", `hub.cpp:2213-2217`), and the receipt says "nexus gives it again" until then. A turn that
    ended is never given again (row 26's `kept_then_done`, `tests/fixtures/v1-parity/row-26`).
-   Cases `1-idle-crash-points` and `1-idle-crash-after-write-<k>`: nexus dies after each durable write of a send and
-   its turn in turn. Case `1-steer-unwritten-then-crash`: a steer the bus has marked while the driver still holds it
+   Cases `1-crash-none` (no crash), then `1-crash-before-commit`, `1-crash-before-given`, `1-crash-cut-turn` and
+   `1-crash-after-turn-ended`: nexus dies after each durable write of a send and its turn in turn, and each crash
+   point is sorted into the case of what it turned out to be, one check per property over all its points, so neither
+   the count of checks nor the names depend on how many durable writes v2's send path makes. Case `1-steer-unwritten-then-crash`: a steer the bus has marked while the driver still holds it
    unwritten; v1 never marks what it has not written (what does not go at once waits durably in `waiting`).
 2. **A steer into a turn that is then stopped goes back to held.** v1 `Supervisor::giveBack`
    (`supervisor.cpp:1684-1730`): at the stopped turn's done, what was written and not taken in is dropped unless it is
@@ -56,8 +58,9 @@ test_steer_not_taken_stays_queued_at_a_stop.
    restart walk (`rowan/v2-restart-walk`).
 3. **An unknown stage is reported without waiting for new mail.** v1 has no unknown stage: every stage above is
    durable or rebuilt at start, and a query answers at once. v2's BusEngine marks a taken message Unknown when a
-   session that does not confirm acceptance loses its driver (`app/bus/bus.cpp:1907-1909`); it tells the recipient
-   only inside the next batch of new mail (`bus.cpp:1667-1682`, after `if (batch.empty()) return` at `:1624`). Case
+   session that does not confirm acceptance loses its driver (`BusEngine::reconcile_state_locked`, `app/bus/bus.cpp`);
+   it tells the recipient only inside the next batch of new mail (`BusEngine::dispatch_session`, after its
+   `if (batch.empty()) return`). Case
    `3-unknown-reported-without-new-mail`.
 4. **A turn's end is matched to its turn id, as v1 matches it.** v1 numbers turns and never reuses a number. A text,
    tool or done for a turn not open is a protocol break: the open turn is abandoned and the driver ended
@@ -73,7 +76,9 @@ test_steer_not_taken_stays_queued_at_a_stop.
 
 - A crash is `MemFs::kill()`: every disk operation after it fails (not only writes and syncs), and the host refuses
   every driver write. Crash points are counted at every durable sync of a file or a directory.
-- `1-idle-crash-coverage` checks that the sweep reached both a crash that cut bo's turn with the message in it and
-  one after that turn ended, so the conditional checks of the sweep cannot all be skipped.
-- A SETUP failure (a step a case needs before it can state anything, such as a session record without its open turn)
-  makes the run report `passed=0`, so the inverse step fails by name instead of counting fewer checks as no change.
+- The sweep must reach both a crash that cut bo's turn with the message in it and one after that turn ended, or the
+  rig fails (a SETUP, never counted), so the cut-turn and ended-turn checks cannot pass empty.
+- The card is built on `../../../behaviour/v1-parity/common/v1_check.h`: CHECK_V1 is a v1 behaviour and is counted;
+  SETUP (a step a case needs before it can state anything, such as a session record without its open turn) ends the
+  run with exit 2 and no PARITY line, so the inverse step fails by name. `kExpectedFail` in the card lists exactly the
+  cases v2 fails today.
