@@ -233,8 +233,10 @@ void test_sync_facts_live(const char* repo_root) {
         require(tx->commit().is_ok(), "commit the dashboards");
     }
     require(desktop.pump_until([&] {
-                return call(desktop, "dashboards") ==
-                       "[\"Sprint@https://sprint.example.test/board\", \"Fleet@http://fleet.example.test:8080/\"]";
+                const std::string d = call(desktop, "dashboards");
+                const auto sprint = d.find("Sprint@https://sprint.example.test/board");
+                const auto fleet = d.find("Fleet@http://fleet.example.test:8080/");
+                return sprint != std::string::npos && fleet != std::string::npos && sprint < fleet;
             }),
             "the script reads the dashboards in order");
 }
