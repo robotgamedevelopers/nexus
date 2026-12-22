@@ -13,4 +13,4 @@
 | D02 | `show` lists the eleven v2 locks after the fifteen shared ones. The override does not change theme_mode, tab_style, or transcript_style. |
 
 Any other difference needs investigation. The unit tests also check that the broker and Starlark agree on the ordering and reasons for the locks and that a missing lock decision cannot authorize a change.
-In the v2-parity job the test is labelled `v1-parity-not-run`. Its binary stays out of `v1_parity_tests` because a cold `nexus_app_starlark` build does not finish inside 2 minutes. It runs in a job without that build inside the 2 minutes, or in this job once the build is kept warm. Before it was left out it ran, 54 of 60.
+In the v2-parity gate the test is `v1_parity_ui`. The six overrides above are why the earlier run was 54 of 60. The gate builds `v1_parity_ui_test` and the test must pass.

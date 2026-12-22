@@ -875,12 +875,13 @@ def apply_layer_op(layer, history, op, key = "", value = None, actor = "ai", rea
     if not sp["ok"]:
         return sp
     parts = sp["parts"]
-    # Before the lock. ui_keys holds a locked field and is also unapplied.
-    if op == "set" and parts[0] in UNAPPLIED_ROOTS:
-        return {"ok": False, "error": "v2's window does not apply " + parts[0] + " yet."}
+    # The lock first. ui_keys holds a locked field and is also unapplied, so the
+    # permanent refusal wins. An unlocked root the window does not apply is refused after.
     lk = check_locked(key)
     if not lk["ok"]:
         return lk
+    if op == "set" and parts[0] in UNAPPLIED_ROOTS:
+        return {"ok": False, "error": "v2's window does not apply " + parts[0] + " yet."}
     prev = _get_path(layer, parts)
     if op == "set":
         next_layer = _set_path(layer, parts, value)
@@ -958,6 +959,8 @@ def test_theme_tokens_and_locked_refusals():
         bad = apply_layer_op({}, [], "set", k, v, "emma", "bad")
         if bad["ok"]:
             fail("expected refusal for " + k + "=" + str(v))
+        if k == "ui_keys.dismiss" and "locked" not in bad.get("error", ""):
+            fail("ui_keys.dismiss must be refused as locked: " + bad.get("error", ""))
 
     refused_sound = apply_layer_op({}, [], "set", "sounds.tab", "ding", "emma", "no")
     if refused_sound["ok"] or refused_sound["error"] != "v2's window does not apply sounds yet.":

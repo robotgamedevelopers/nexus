@@ -11,4 +11,5 @@ v1_parity_row65_v1
 v1_parity_row_47
 v1_parity_row_53
 v1_parity_timers
+v1_parity_ui
 v1parity_row41_fixture_self_check

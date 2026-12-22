@@ -389,8 +389,7 @@ int main(int argc, char** argv) {
     run.step(locked_undo);
 
     const int total = run.pass + run.fail;
-    std::printf("v1_parity_ui: %d cases, %d named differences, %d failed
-", total, named, run.fail);
+    std::printf("v1_parity_ui: %d cases, %d named differences, %d failed\n", total, named, run.fail);
     parity_line("v1_parity_ui", run.pass, run.fail);
     return run.fail == 0 && total > 0 ? 0 : 1;
 }
