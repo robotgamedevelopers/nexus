@@ -5,6 +5,7 @@
 //   refuses it by name and makes nothing in it (no store, no vault, no work directories)
 // - removing the half import and importing again opens
 #include "app/engine/engine.h"
+#include "app/bus/traits.h"
 #include "app/migration/importer.h"
 #include "app/migration/tests/importer_test_fs.h"
 
@@ -41,8 +42,10 @@ void put(const std::string& path, const std::string& bytes) {
 }
 
 std::string open_engine(const std::string& dir) {
+    nexus::app::bus::ManualClock clock(1'700'000'000'000ull);  // no real time in a unit test
     nexus::app::engine::EngineConfig cfg;
     cfg.state_dir = dir;
+    cfg.clock_override = &clock;
     nexus::app::engine::UnifiedServerEngine eng(cfg);
     const auto st = eng.open(false);
     if (!st.ok()) return st.what.empty() ? "refused" : st.what;
