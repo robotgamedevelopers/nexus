@@ -1275,8 +1275,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     rt.proc = std::move(proc);
     // The shell guards (hook_calls.h): an admin Claude, or a Claude behind the engine's wall, asks nexus before each
     // tool call when a judge is set (v1.0.80: rootHooks for the admin, wallHooks for the walled).
-    rt.adapter->set_guard_hooks(rt.snap.config.harness == Harness::Claude && static_cast<bool>(guard_judge_) &&
-                                (admin || lopts.walled_by_engine));
+    rt.adapter->set_guard_hooks(guarded_launch(rt.snap.config, admin));
     begin_hook_launch(rt);
     rt.stopped_for_oversized_line = false;  // a new driver: its lines are read
     rt.stderr_tail.reset();                 // and its stderr is its own (row 2.12)
@@ -2737,7 +2736,15 @@ std::string DriverSessionManager::launch_key(const SessionConfig& c, bool admin)
     add_list(c.deny_write);
     add(c.net_tcp.has_value() ? "net_tcp" : "default");
     if (c.net_tcp.has_value()) add_list(*c.net_tcp);
+    // Whether the launch registers the shell guards' hook: a held driver started without it is stopped on adoption,
+    // never adopted as if it asked nexus before each tool call.
+    add(guarded_launch(c, admin) ? "guarded" : "unguarded");
     return k;
+}
+
+bool DriverSessionManager::guarded_launch(const SessionConfig& c, bool admin) const {
+    // As start_driver walls it: an admin Claude, or a Claude behind the engine's wall (walled_by_engine).
+    return c.harness == Harness::Claude && static_cast<bool>(guard_judge_) && (admin || static_cast<bool>(wall_wrapper_));
 }
 
 void DriverSessionManager::stop_for_wall_change(Runtime& rt) {
@@ -2761,7 +2768,7 @@ void DriverSessionManager::stop_for_wall_change(Runtime& rt) {
 
 void DriverSessionManager::begin_hook_launch(Runtime& rt) {
     rt.guard_version_refused = false;
-    rt.hook_calls.begin_launch(++rt.launches);
+    rt.hook_calls.begin_launch(hook_launch_numbers_.next());
 }
 
 void DriverSessionManager::dispatch_hook_calls(const std::string& session_id, Runtime& rt) {

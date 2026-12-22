@@ -390,9 +390,8 @@ private:
         bool restart_pending = false;
         bool restart_requested_by_person = false;
         std::optional<std::uint64_t> restart_since_ms;
-        // The shell guards' hook calls of the running launch (hook_calls.h); launches counts this session's drivers.
+        // The shell guards' hook calls of the running launch (hook_calls.h), numbered by hook_launch_numbers_.
         HookCallLedger hook_calls;
-        std::uint64_t launches = 0;
         // The running guarded Claude said it is too old to hold the hook closed (claude_holds_guard_hooks): it is
         // stopped, and every call it asks meanwhile is refused.
         bool guard_version_refused = false;
@@ -463,6 +462,8 @@ private:
     std::string launch_key(const SessionConfig& cfg) const;
     // A spawn records the same authority decision it used to build the launch.
     std::string launch_key(const SessionConfig& cfg, bool admin) const;
+    // The shell guards' hook is registered for this launch (hook_calls.h): an admin Claude, or a walled one, with a judge.
+    bool guarded_launch(const SessionConfig& cfg, bool admin) const;
     // A live driver whose launch key no longer matches is stopped (a cut turn owes a RETURNED notice), not marked
     // down, so the next start decides again through the gates.
     void stop_for_wall_change(Runtime& rt);
@@ -484,6 +485,8 @@ private:
     bool closed_ = false;
     WallWrapper wall_wrapper_;
     GuardJudge guard_judge_;
+    // Every launch's hook-call number, across all sessions and runtimes (a runtime replaced keeps none of its own).
+    HookLaunchNumbers hook_launch_numbers_;
     AdminAuthority admin_authority_;
     EngineEnvLookup engine_env_;
     std::vector<std::string> walled_system_reach_;

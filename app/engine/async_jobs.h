@@ -211,6 +211,8 @@ private:
     [[nodiscard]] bool is_connection_active_locked(AsyncConnectionTag conn) const;
     [[nodiscard]] std::size_t running_count_locked() const;
     [[nodiscard]] std::size_t running_count_in_room_locked(bool reserved_room) const;
+    // The jobs of a room that hold a worker or wait for one (worker_active): that room's own share of the pool.
+    [[nodiscard]] std::size_t worker_holders_in_room_locked(bool reserved_room) const;
     void prune_retired_jobs_locked();
     [[nodiscard]] core::platform::Status ensure_worker_capacity_locked(bool reserved_room = false);
     void fail_worker(std::uint64_t job_id, const std::string& err_msg);

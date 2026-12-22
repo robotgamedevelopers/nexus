@@ -282,6 +282,58 @@ void test_version_gate() {
     }
 }
 
+/**
+ * The session's runtime replaced whole (clear_session_context) keeps no launch number of its own: the next driver is
+ * a later launch, so a judgement of the old driver's call is never written to the new driver's call of the same id.
+ * (The number was the runtime's, and started again: the old launch 1 and the new launch 1, the old answer written.)
+ */
+void test_clear_context_numbers_on() {
+    Rig r(true);
+    r.open("adm", "admin");
+    r.host.enqueue_stdout_all(hook_line("req-1", "ls"));
+    CHECK(r.mgr->poll_session("adm", 0, 1).is_ok());
+    CHECK(r.judged.size() == 1);
+    if (r.judged.size() != 1) return;
+    const std::uint64_t old_launch = r.judged[0].launch;
+    CHECK(r.mgr->clear_session_context("adm").is_ok());
+    CHECK(r.mgr->start_driver("adm").is_ok());
+    const auto* ledger = r.mgr->hook_call_ledger("adm");
+    CHECK(ledger != nullptr && ledger->running() && ledger->launch() > old_launch);
+    r.host.enqueue_stdout_all(hook_line("req-1", "ssh root@h"));
+    CHECK(r.mgr->poll_session("adm", 0, 2).is_ok());
+    CHECK(r.judged.size() == 2 && r.judged.back().launch != old_launch);
+    r.written.clear();
+    CHECK(!r.mgr->answer_hook_call("adm", old_launch, "req-1", std::nullopt).is_ok());  // the old judgement: dropped
+    CHECK(r.written.empty());
+    if (r.judged.size() == 2) {
+        CHECK(r.mgr->answer_hook_call("adm", r.judged.back().launch, "req-1", std::string("refused")).is_ok());
+        CHECK(r.written.size() == 1 && r.written[0] == claude_hook_answer_line("req-1", std::string("refused")));
+    }
+}
+
+/**
+ * A held driver is adopted only under the launch decision it was started with, the guards' hook included: one
+ * started without the hook is stopped when the manager now guards the seat, never adopted as if it asked nexus.
+ */
+void test_held_driver_without_the_hook_is_stopped() {
+    for (const bool started_guarded : {false, true}) {
+        Rig r(started_guarded);
+        r.open("adm", "admin");
+        CHECK(r.registered() == started_guarded);
+        HandoverProcessState held;
+        CHECK(r.mgr->detach_session_for_handover("adm", held).is_ok());
+        if (!started_guarded) r.mgr->set_guard_judge([&r](GuardCall g) { r.judged.push_back(std::move(g)); });
+        const Status st = r.mgr->reattach_held_driver("adm", held, 10);
+        if (started_guarded) {
+            CHECK(st.is_ok());  // the same decision: adopted
+            CHECK(r.mgr->driver_pid("adm") == held.pid);
+        } else {
+            CHECK(st.code() == Status::Code::Refused);  // started without the hook: stopped, not adopted
+            CHECK(r.mgr->driver_pid("adm") <= 0);
+        }
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -291,6 +343,8 @@ int main() {
     test_session_admin();
     test_session_walled_and_unguarded();
     test_version_gate();
+    test_clear_context_numbers_on();
+    test_held_driver_without_the_hook_is_stopped();
     std::printf("app_drivers_hook_calls_test: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 && g_checks > 0 ? 0 : 1;
 }

@@ -2,7 +2,9 @@
 (***************************************************************************)
 (* Trace validation: TLC checks that a trace of the C++ HookCallLedger     *)
 (* (app/drivers/hook_calls.h: begin_launch, end_launch, receive, answer)   *)
-(* is a behaviour of HookCalls.tla. The trace is written by                *)
+(* (and HookLaunchNumbers, the manager's counter; a ledger replaced whole *)
+(* at "clear", as clear_session_context replaces it) is a behaviour of   *)
+(* HookCalls.tla. The trace is written by                *)
 (* app/drivers/tests/hook_calls_walk.cpp as HookCallsTraceData.tla. Each   *)
 (* record names the step and the ledger's own state after it (its launch,  *)
 (* whether it runs, its pending and answered ids, and what the answer did); *)
@@ -15,7 +17,7 @@
 (***************************************************************************)
 EXTENDS Naturals, Sequences, TLC, HookCallsTraceData
 
-VARIABLES launch, running, pending, answered, jobs, writes, last, i
+VARIABLES launch, count, inc, running, pending, answered, jobs, writes, last, i
 
 M == INSTANCE HookCalls WITH Reqs <- TraceReqs, MaxLaunch <- TraceMaxLaunch, Fault <- "none"
 
@@ -26,7 +28,8 @@ Step(r) ==
       [] r.op = "end"       -> M!End
       [] r.op = "receive"   -> M!Receive(r.req)
       [] r.op = "duplicate" -> M!Duplicate(r.req)
-      [] r.op = "judge"     -> M!Judge(r.l, r.req)
+      [] r.op = "clear"     -> M!Clear
+      [] r.op = "judge"     -> M!Judge(r.l, r.k, r.req)
       [] OTHER              -> FALSE
 
 \* The code's state after record i - 1 (none before the first).
@@ -39,7 +42,7 @@ TraceMatches ==
              /\ {c[2] : c \in answered} = r.answered
              /\ last = r.last
 
-traceVars == <<launch, running, pending, answered, jobs, writes, last, i>>
+traceVars == <<launch, count, inc, running, pending, answered, jobs, writes, last, i>>
 
 TraceInit == M!Init /\ i = 1
 
@@ -56,4 +59,5 @@ AtMostOnce == M!AtMostOnce
 AnsweredLeavesPending == M!AnsweredLeavesPending
 PendingHasJudgement == M!PendingHasJudgement
 PendingIsCurrent == M!PendingIsCurrent
+NumberIsIdentity == M!NumberIsIdentity
 =============================================================================

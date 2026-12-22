@@ -301,6 +301,15 @@ std::size_t AsyncJobCoordinator::running_count_in_room_locked(bool reserved_room
     return n;
 }
 
+std::size_t AsyncJobCoordinator::worker_holders_in_room_locked(bool reserved_room) const {
+    std::size_t n = 0;
+    for (const auto& [jid, rec] : jobs_) {
+        (void)jid;
+        if (rec->worker_active && rec->reserved_room == reserved_room) ++n;
+    }
+    return n;
+}
+
 void AsyncJobCoordinator::prune_retired_jobs_locked() {
     while (retired_order_.size() > kMaxRetiredHistory) {
         const std::uint64_t old_id = retired_order_.front();
@@ -322,8 +331,10 @@ Status AsyncJobCoordinator::ensure_worker_capacity_locked(bool reserved_room) {
     }
     const std::size_t needed = work_queue_.size() + 1;
     if (idle_workers_ >= needed) return Status{};
-    // Each room has its own max_running_jobs_ of jobs, so the workers' ceiling is both rooms' together.
-    if (workers_.size() >= (reserved_room ? 2 * max_running_jobs_ : max_running_jobs_)) {
+    // Each room counts its own: the workers its jobs hold (queued, running, or still running past their end), never
+    // the other room's, so guard jobs holding workers never refuse an ordinary job, nor the reverse. The pool's own
+    // ceiling is both rooms' together.
+    if (worker_holders_in_room_locked(reserved_room) >= max_running_jobs_ || workers_.size() >= 2 * max_running_jobs_) {
         return {Code::busy, 0, limit_reached_message(max_running_jobs_)};
     }
     try {

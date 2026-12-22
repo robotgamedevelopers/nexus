@@ -78,6 +78,20 @@ std::string claude_hook_answer_line(std::string_view request_id, const std::opti
 
 // The calls a session's running driver asked and nexus has not answered. A launch is one driver process; a call is
 // answered at most once, only to the launch that asked, and a launch's calls end with it.
+/**
+ * The launch numbers of one session manager: one counter for every session and every runtime, never a runtime's own,
+ * so a session's runtime replaced whole (clear_session_context) never numbers its next launch as an earlier one, whose
+ * judgements may still come back (models/HookCalls.tla, Clear and the "resetcount" witness).
+ */
+class HookLaunchNumbers {
+public:
+    std::uint64_t next() { return ++last_; }
+    std::uint64_t last() const { return last_; }
+
+private:
+    std::uint64_t last_ = 0;
+};
+
 class HookCallLedger {
 public:
     // A deliberate fault, for the walk's reversed witnesses only (tests/hook_calls_walk.cpp): never set otherwise.

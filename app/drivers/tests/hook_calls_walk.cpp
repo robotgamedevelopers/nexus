@@ -4,13 +4,17 @@
 //
 //   app_drivers_hook_calls_walk <seed> <steps> <out.tla> [--faulty-<fault>]
 //
-// The walk plays the driver (launches that begin and end, calls asked by a few request ids, some asked again) and the
-// judge (judgements in flight, the coordinator's jobs, handed back in an order the seed picks, some after their launch
-// ended or a new one began). After each step it records the ledger's own state.
+// The walk plays the driver (launches that begin and end, calls asked by a few request ids, some asked again), the
+// session's runtime replaced whole (clear_session_context: a fresh ledger, numbered on by the manager's
+// HookLaunchNumbers), and the judge (judgements in flight, the coordinator's jobs, handed back in an order the seed
+// picks, some after their launch ended, a new one began or the runtime was replaced). After each step it records the
+// ledger's own state; a judgement carries the launch number it was asked under and the walk's count of launches (its
+// true identity, the model's ghost inc).
 //
 // Faults, each of which TLC must reject (the ledger's own Faults, set for the walk only): anylaunch (an answer goes to
 // whichever launch runs now), keepold (a new launch keeps the old one's unanswered calls), twice (an answered call
-// stays pending).
+// stays pending), resetcount (the counter starts again when the runtime is replaced, as a counter kept in the
+// runtime did).
 
 #include "hook_calls.h"
 
@@ -23,6 +27,7 @@
 #include <sstream>
 #include <string>
 #include <utility>
+#include <cstddef>
 #include <vector>
 
 namespace {
@@ -51,11 +56,13 @@ int main(int argc, char** argv) {
     const unsigned seed = static_cast<unsigned>(std::strtoul(argv[1], nullptr, 10));
     const int steps = std::atoi(argv[2]);
     HookCallLedger::Faults faults;
+    bool reset_count = false;
     for (int a = 4; a < argc; ++a) {
         const std::string f = argv[a];
         if (f == "--faulty-anylaunch") faults.answer_any_launch = true;
         else if (f == "--faulty-keepold") faults.keep_old_calls = true;
         else if (f == "--faulty-twice") faults.answer_twice = true;
+        else if (f == "--faulty-resetcount") reset_count = true;
         else {
             std::fprintf(stderr, "unknown argument %s\n", f.c_str());
             return 2;
@@ -66,68 +73,88 @@ int main(int argc, char** argv) {
     const auto pick = [&](int n) { return static_cast<int>(rng() % static_cast<unsigned>(n)); };
     HookCallLedger ledger;
     ledger.set_faults_for_walk(faults);
-    std::vector<std::pair<std::uint64_t, std::string>> jobs;  // judgements in flight: (launch, request id)
-    std::uint64_t launches = 0;
+    struct Job {
+        std::uint64_t l;  // the launch number it was asked under
+        std::uint64_t k;  // the launch it belongs to (the walk's count)
+        std::string req;
+    };
+    std::vector<Job> jobs;  // judgements in flight
+    HookLaunchNumbers numbers;
+    std::uint64_t launches = 0;  // launches begun: the identity of the running one
     std::vector<std::string> records;
 
-    const auto record = [&](const std::string& op, const std::string& req, std::uint64_t l, const std::string& last) {
+    const auto record = [&](const std::string& op, const std::string& req, std::uint64_t l, const std::string& last,
+                            std::uint64_t k = 0) {
         std::ostringstream r;
-        r << "[op |-> \"" << op << "\", req |-> \"" << req << "\", l |-> " << l << ", launch |-> " << ledger.launch()
+        r << "[op |-> \"" << op << "\", req |-> \"" << req << "\", l |-> " << l << ", k |-> " << k
+          << ", launch |-> " << ledger.launch()
           << ", running |-> " << (ledger.running() ? "TRUE" : "FALSE") << ", pending |-> " << set_of(ledger.pending())
           << ", answered |-> " << set_of(ledger.answered()) << ", last |-> \"" << last << "\"]";
         records.push_back(r.str());
     };
 
-    // A fixed opening plays the case the ledger exists for, so every walk has it: a call asked, its driver gone and a
-    // new one asking the same id, then the old judgement coming back (dropped: never written to the new driver), then
-    // the new one's (written).
-    ledger.begin_launch(++launches);
-    record("start", "", 0, "none");
-    (void)ledger.receive("r1");
-    jobs.emplace_back(ledger.launch(), "r1");
-    record("receive", "r1", 0, "none");
+    const auto start = [&]() {
+        ledger.begin_launch(numbers.next());
+        ++launches;
+        record("start", "", 0, "none");
+    };
+    const auto clear = [&]() {
+        // clear_session_context: the runtime, and its ledger with it, replaced by a fresh one.
+        ledger = HookCallLedger{};
+        ledger.set_faults_for_walk(faults);
+        if (reset_count) numbers = HookLaunchNumbers{};
+        record("clear", "", 0, "none");
+    };
+    const auto ask = [&](const std::string& req) {
+        if (ledger.receive(req)) {
+            jobs.push_back(Job{ledger.launch(), launches, req});
+            record("receive", req, 0, "none");
+        } else {
+            record("duplicate", req, 0, "none");
+        }
+    };
+    const auto judge = [&](std::size_t at) {
+        const Job j = jobs[at];
+        jobs.erase(jobs.begin() + static_cast<std::ptrdiff_t>(at));
+        const bool wrote = ledger.answer(j.l, j.req);
+        record("judge", j.req, j.l, !wrote ? "dropped" : (j.k == launches ? "wrote" : "crossed"), j.k);
+    };
+
+    // A fixed opening plays the cases the ledger exists for, so every walk has them: a call asked, its driver gone and
+    // a new one asking the same id, then the old judgement coming back (dropped: never written to the new driver), then
+    // the new one's (written); and the same across a runtime replaced whole.
+    start();
+    ask("r1");
     ledger.end_launch();
     record("end", "", 0, "none");
-    ledger.begin_launch(++launches);
-    record("start", "", 0, "none");
-    (void)ledger.receive("r1");
-    jobs.emplace_back(ledger.launch(), "r1");
-    record("receive", "r1", 0, "none");
-    for (int k = 0; k < 2; ++k) {
-        const auto [l, req] = jobs.front();
-        jobs.erase(jobs.begin());
-        const bool wrote = ledger.answer(l, req);
-        record("judge", req, l, !wrote ? "dropped" : (l == ledger.launch() ? "wrote" : "crossed"));
-    }
+    start();
+    ask("r1");
+    judge(0);
+    judge(0);
+    ask("r2");
+    clear();
+    start();
+    ask("r2");
+    judge(0);
+    judge(0);
 
     for (int s = static_cast<int>(records.size()); s < steps; ++s) {
-        const int roll = pick(20);
+        const int roll = pick(21);
         if (roll < 2 || launches == 0) {
-            ledger.begin_launch(++launches);
-            record("start", "", 0, "none");
+            start();
         } else if (roll < 4) {
             if (!ledger.running()) {
-                ledger.begin_launch(++launches);
-                record("start", "", 0, "none");
+                start();
             } else {
                 ledger.end_launch();
                 record("end", "", 0, "none");
             }
-        } else if (roll < 12 || jobs.empty()) {
-            const std::string req = kReqs[pick(3)];
-            const std::uint64_t at = ledger.launch();
-            if (ledger.receive(req)) {
-                jobs.emplace_back(at, req);
-                record("receive", req, 0, "none");
-            } else {
-                record("duplicate", req, 0, "none");
-            }
+        } else if (roll < 5) {
+            clear();
+        } else if (roll < 13 || jobs.empty()) {
+            ask(kReqs[pick(3)]);
         } else {
-            const auto it = jobs.begin() + pick(static_cast<int>(jobs.size()));
-            const auto [l, req] = *it;
-            jobs.erase(it);
-            const bool wrote = ledger.answer(l, req);
-            record("judge", req, l, !wrote ? "dropped" : (l == ledger.launch() ? "wrote" : "crossed"));
+            judge(static_cast<std::size_t>(pick(static_cast<int>(jobs.size()))));
         }
     }
 
