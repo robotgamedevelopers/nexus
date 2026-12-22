@@ -195,9 +195,12 @@ function(nexus_ios_targets)
     # The app icon (docs/icon/nexus.svg, Stella's): the loose PNGs (docs/icon/ios, made by tools/app-icon.py, no alpha)
     # at the bundle's top level where cmake/ios_info.plist.in's CFBundleIconFiles names them, and Assets.car, which its
     # CFBundleIconName names (nexus_app_icon below).
+    # They go in by nexus_bundle_resources, in the link step before the signing below, never as bundle sources
+    # (cmake/bundle_resources.cmake).
     file(GLOB nexus_ios_icons "${PROJECT_SOURCE_DIR}/docs/icon/ios/AppIcon*@*.png")
-    target_sources(nexus_ios PRIVATE ${nexus_ios_icons})
-    set_source_files_properties(${nexus_ios_icons} PROPERTIES MACOSX_PACKAGE_LOCATION "")
+    include(${PROJECT_SOURCE_DIR}/cmake/bundle_resources.cmake)
+    nexus_bundle_resources(nexus_ios "" ${nexus_ios_icons})
+    nexus_check_signed_bundle(nexus_ios NOW)
     set_target_properties(nexus_ios PROPERTIES
         OUTPUT_NAME nexus
         MACOSX_BUNDLE_INFO_PLIST ${PROJECT_SOURCE_DIR}/cmake/ios_info.plist.in

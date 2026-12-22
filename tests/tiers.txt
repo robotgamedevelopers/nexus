@@ -59,6 +59,8 @@ setup_functional_mock_unattended            nightly  NEXUS_LINK          # the s
 setup_functional_docs                       pr       NEXUS_LINK          # every command in docs/setup.md exists
 setup_functional_window                     pr       NEXUS_LINK+LINUX    # the Linux window's login item and GNOME's shortcut; a second run changes nothing
 setup_functional_macwindow                  pr       NEXUS_LINK+APPLE    # the Mac window's login item after the server's; a dry run says both
+build_functional_bundle_sign_order          pr       NEXUS_PROGRAM_CLIENT+APPLE  # a probe bundle built from nothing at -j16 (Unix Makefiles, Ninja) verifies, its changed icon is sealed again, a bundle-source file on a signed bundle is refused
+build_functional_app_signature              pr       NEXUS_PROGRAM_CLIENT+APPLE  # the Nexus.app this build made passes codesign --verify --deep --strict
 window_functional_overlay_toggle            pr       NEXUS_SERVER_PARTS  # the Linux window's hotkey: `nexus --toggle` reaches the window once
 window_functional_desktop_notify            pr       NEXUS_WINDOW+LINUX  # the Linux window's notifications on a private dbus-daemon: post, click, replace, withdraw
 link_e2e_install_swap                       pr       NEXUS_LINK          # install mid-turn: swapped in place, the same driver and service, the turn done after (3.5 s at -O0 on amd-3, 2026-12-04)

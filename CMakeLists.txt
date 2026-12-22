@@ -1006,10 +1006,12 @@ if(NEXUS_PROGRAM_CLIENT)
         endif()
         add_executable(nexus MACOSX_BUNDLE src/nexus_main.cpp src/main.cpp src/platform_mac.mm src/lock_mac.mm
             src/key_forward_mac.mm)
-        # The app icon (docs/icon/nexus.icns, Stella's), copied into Nexus.app/Contents/Resources; cmake/Info.plist.in
-        # names it by CFBundleIconFile.
-        target_sources(nexus PRIVATE docs/icon/nexus.icns)
-        set_source_files_properties(docs/icon/nexus.icns PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+        # The app icon (docs/icon/nexus.icns, Stella's), copied into Nexus.app/Contents/Resources in the link step,
+        # before the signing (cmake/bundle_resources.cmake: never a bundle source, which a parallel make copied while
+        # codesign sealed it); cmake/Info.plist.in names it by CFBundleIconFile.
+        include(cmake/bundle_resources.cmake)
+        nexus_bundle_resources(nexus Resources docs/icon/nexus.icns)
+        nexus_check_signed_bundle(nexus)
         # The identity is NEXUS_MAC_SIGN_IDENTITY's (cmake/macos_signing.cmake): client_module.cmake signs the bundle with
         # the resolved NEXUS_MAC_SIGN once the renderer module is packaged in it.
         include(cmake/client_module.cmake)
@@ -1305,6 +1307,19 @@ if(TARGET nexus-server AND NEXUS_PROGRAM_CLIENT AND CMAKE_SYSTEM_NAME STREQUAL "
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/build/app_identity_check.cmake)
     set_tests_properties(build_unit_app_identity_detects PROPERTIES LABELS unit TIMEOUT 30 NEXUS_NEEDS nexus-server
         PASS_REGULAR_EXPRESSION "app_identity:FAIL")
+endif()
+# Nexus.app's files are in it before its signing (cmake/bundle_resources.cmake): a probe bundle built from nothing by a
+# parallel Unix Makefiles build (and Ninja) verifies and holds its files, a changed file is sealed again, and a signed
+# bundle with a bundle-source file is refused; and the Nexus.app this build made verifies. Functional (real builds and
+# codesign), run per pull request (tests/tiers.txt).
+if(NEXUS_PROGRAM_CLIENT AND APPLE)
+    add_test(NAME build_functional_bundle_sign_order COMMAND ${CMAKE_COMMAND} "-DROOT=${PROJECT_SOURCE_DIR}"
+        "-DWORK=${CMAKE_BINARY_DIR}/bundle_sign_order_test" "-DC_COMPILER=${CMAKE_C_COMPILER}"
+        -P "${PROJECT_SOURCE_DIR}/tests/build/bundle_sign_order_check.cmake")
+    set_tests_properties(build_functional_bundle_sign_order PROPERTIES LABELS functional TIMEOUT 240)
+    add_test(NAME build_functional_app_signature
+        COMMAND /usr/bin/codesign --verify --deep --strict --verbose=2 "$<TARGET_BUNDLE_DIR:nexus>")
+    set_tests_properties(build_functional_app_signature PROPERTIES LABELS functional TIMEOUT 60 NEXUS_NEEDS nexus)
 endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     add_test(NAME build_unit_macos_local_signing COMMAND ${CMAKE_COMMAND} "-DROOT=${PROJECT_SOURCE_DIR}"
