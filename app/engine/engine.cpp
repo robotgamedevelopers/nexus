@@ -7,6 +7,8 @@
 #include "app/engine/roster_selection.h"
 #include "app/engine/session_facts.h"
 #include "app/engine/ui_layer_store.h"
+#include "app/engine/window_facts.h"
+#include "app/engine/window_record_kinds.h"
 #include "app/application/surface_bridge.h"
 #include "app/bus/addressing.h"
 #include "app/engine/wall_enforcer.h"
@@ -4800,6 +4802,13 @@ bool UnifiedWindowEngine::dispatch_view_capability(
         return true;
     }
 
+    if (cap == "sync_facts") {
+        handled = true;
+        const std::string kind = (obj.count("kind") && obj.at("kind").as_string()) ? *obj.at("kind").as_string() : "";
+        const std::string key = (obj.count("key") && obj.at("key").as_string()) ? *obj.at("key").as_string() : "";
+        return sync_facts_json(*win_sync_, kind, key, out_json);
+    }
+
     if (cap == "host_store_list") {
         handled = true;
         const std::string kind = (obj.count("kind") && obj.at("kind").as_string()) ? *obj.at("kind").as_string() : "";
@@ -4816,6 +4825,17 @@ bool UnifiedWindowEngine::dispatch_view_capability(
 
     handled = false;
     return false;
+}
+
+starlark::CallResult UnifiedWindowEngine::call_view(const std::string& module, const std::string& fn,
+                                                   const std::string& args_json) const {
+    if (!starlark_) {
+        starlark::CallResult none;
+        none.ok = false;
+        none.error = "window Starlark is not loaded";
+        return none;
+    }
+    return starlark_->call(module, fn, args_json);
 }
 
 std::string UnifiedWindowEngine::starlark_last_error() const {
@@ -5506,12 +5526,7 @@ public:
     Status start_server(bool recovery) {
         if (Status st = eng_.open(recovery); !st.ok()) return st;
         sync::ServerOptions sync_options;
-        sync_options.expose_kind = [](std::string_view kind) {
-            return kind == "roster" || kind == "sprint" || kind == ui_layer_store::kLayerKind ||
-                   kind == sync::kKindSessionCursor || kind == sync::kKindSessionMeter ||
-                   kind == sync::kKindSessionAgents || kind == sync::kKindSessionStatus ||
-                   kind == sync::kKindSessionTranscript || kind == sync::kKindSessionPromptQueue;
-        };
+        sync_options.expose_kind = local_window_record_kind;
         return eng_.start_sync_channel(transport_, std::move(sync_options));
     }
 
@@ -6226,12 +6241,7 @@ int run_ssp_server_loop(
             // Never replicate raw driver or bus records alongside the projected view.
             sync::ServerOptions remote;
             remote.text_session = text_session;
-            remote.expose_kind = [](std::string_view kind) {
-                return kind == "roster" || kind == "sprint" || kind == "fleet_machine" ||
-                       kind == sync::kKindSessionCursor || kind == sync::kKindSessionMeter ||
-                       kind == sync::kKindSessionAgents || kind == sync::kKindSessionStatus ||
-                       kind == sync::kKindSessionTranscript || kind == sync::kKindSessionPromptQueue;
-            };
+            remote.expose_kind = remote_window_record_kind;
             if (engine.start_sync_channel(sync_bridge, std::move(remote)).ok()) {
                 sync_started = true;
             }
