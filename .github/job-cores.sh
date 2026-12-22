@@ -19,10 +19,6 @@
 # with ctest's cost data: -j8 116 s, -j16 65-67 s, -j32 39 s, -j64 32 s (the longest test, app_wall_dst, takes about
 # 30 s alone); at -j32 the machine's load rose by about 6 (docs/ci-tiers.md, "Each job's share of a machine").
 #
-# A value of more than six digits is not a share (no machine has a million cores) and reads as not a positive integer:
-# the shell's arithmetic is 64-bit, so 2^62 times four is 0 (and `ctest -j 0` is unbounded) and 2^63-1 times four is -4,
-# and a 20-digit value would print itself.
-#
 # Prints the number, and says on stderr (the step's log) which it used. JOB_CORES_NPROC stands in for the machine's
 # core count in the self-test alone (.github/job-cores-selftest.sh, tests/ci/job-cores/cases.txt).
 mode=${1:-}
@@ -38,9 +34,9 @@ case "$mode" in
   '')
     cores=${NOVA_JOB_CORES:-}
     case "$cores" in
-      '' | *[!0-9]* | 0* | ???????*)
+      '' | *[!0-9]* | 0*)
         cores=$ncpu
-        echo "NOVA_JOB_CORES on $host is '${NOVA_JOB_CORES-unset}', not a positive integer of at most six digits: jobs use the core count, $cores" >&2
+        echo "NOVA_JOB_CORES on $host is '${NOVA_JOB_CORES-unset}', not a positive integer: jobs use the core count, $cores" >&2
         ;;
       *)
         echo "NOVA_JOB_CORES on $host is $cores: jobs use it" >&2
@@ -50,9 +46,9 @@ case "$mode" in
   nexus | nexus-tests)
     share=${NEXUS_JOB_CORES:-}
     case "$share" in
-      '' | *[!0-9]* | 0* | ???????*)
+      '' | *[!0-9]* | 0*)
         cores=$ncpu
-        echo "NEXUS_JOB_CORES on $host is '${NEXUS_JOB_CORES-unset}', not a positive integer of at most six digits: nexus's $mode uses the core count, $cores" >&2
+        echo "NEXUS_JOB_CORES on $host is '${NEXUS_JOB_CORES-unset}', not a positive integer: nexus's $mode uses the core count, $cores" >&2
         ;;
       *)
         if [ "$mode" = nexus-tests ]; then cores=$((share * 4)); else cores=$share; fi
