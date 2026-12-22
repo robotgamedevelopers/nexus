@@ -509,7 +509,7 @@ fn register_builtins(globals: &mut GlobalsBuilder) {
         invoke_cap(eval, "jobs_now_ms", json!({}))
     }
 
-    fn jobs_set_now_ms<'v>(ms: i32, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<Value<'v>> {
+    fn jobs_set_now_ms<'v>(ms: i64, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<Value<'v>> {
         invoke_cap(eval, "jobs_set_now_ms", json!({"ms": ms}))
     }
 
