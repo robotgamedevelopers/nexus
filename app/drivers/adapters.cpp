@@ -1754,7 +1754,7 @@ void HarnessAdapter::check_claude_steer_timeout(std::uint64_t active_turn, std::
     for (const auto& s : claude_steers_) {
         in_flight_steers_.erase(s.steer_id);
         refused_steers_.insert(s.steer_id);
-        claude_untaken_steers_.push_back(s.text);
+        claude_untaken_steers_.push_back(s);
     }
     claude_steers_.clear();
     claude_awaiting_steer_ack_ = false;
@@ -1765,10 +1765,26 @@ void HarnessAdapter::check_claude_steer_timeout(std::uint64_t active_turn, std::
     events_out.push_back(std::move(done));
 }
 
-std::vector<std::string> HarnessAdapter::take_untaken_steers() {
-    std::vector<std::string> out;
-    out.swap(claude_untaken_steers_);
+std::vector<HarnessAdapter::UntakenSteer> HarnessAdapter::take_untaken_steers() {
+    std::vector<UntakenSteer> out;
+    out.reserve(claude_untaken_steers_.size());
+    for (auto& s : claude_untaken_steers_) {
+        out.push_back(UntakenSteer{std::move(s.text), person_steers_.count(s.steer_id) != 0});
+    }
+    claude_untaken_steers_.clear();
     return out;
+}
+
+void HarnessAdapter::withdraw_untaken_steers() {
+    for (const auto& s : claude_steers_) {
+        if (s.taken) continue;
+        in_flight_steers_.erase(s.steer_id);
+        refused_steers_.insert(s.steer_id);
+        claude_untaken_steers_.push_back(s);
+    }
+    claude_steers_.clear();
+    claude_awaiting_steer_ack_ = false;
+    claude_boundary_result_ms_ = 0;
 }
 
 bool HarnessAdapter::can_dispatch_queued_steer(std::uint64_t now_ms) {
@@ -2541,7 +2557,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                 for (const auto& s : claude_steers_) {
                     in_flight_steers_.erase(s.steer_id);
                     refused_steers_.insert(s.steer_id);
-                    claude_untaken_steers_.push_back(s.text);
+                    claude_untaken_steers_.push_back(s);
                 }
                 claude_steers_.clear();
                 claude_awaiting_steer_ack_ = false;
@@ -2656,7 +2672,11 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
 
         proto::Error err;
         err.cause = cause;
-        if (active_turn > 0) err.turn = active_turn;
+        // Row 2.10, as v1's rpc driver matches every answer to its call (drivers/rpc/nexus_rpc/backends.py:2706): an
+        // error that answers a call other than the turn's own prompt is that call's, not the turn's; it names no turn.
+        const auto answered = doc.get_u64("id");
+        const bool other_call = answered.has_value() && p0_req_id_ != 0 && *answered != p0_req_id_;
+        if (active_turn > 0 && !other_call) err.turn = active_turn;
         const auto code_num = error_obj->get_i64("code").value_or(0);
         if (const JsonValue* data = error_obj->get("data")) {
             err.resets_at = data->get_u64("resetsAt");
@@ -2759,6 +2779,14 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         }
 
         if (auto stop_reason = result->get_str("stopReason")) {
+            // Row 2.10: a Grok turn ends on its own session/prompt answer, never on another call's (v1 backends.py:2706).
+            if (harness_ == Harness::Grok && p0_req_id_ != 0) {
+                const auto answered = doc.get_u64("id");
+                if (answered && *answered != p0_req_id_) {
+                    if (has_usage) events_out.push_back(std::move(parsed_usage));
+                    return Status::ok();
+                }
+            }
             if (harness_ == Harness::Antigravity) {
                 const auto steer_id = extract_steer_id_from_doc(doc);
                 const auto num_id = doc.get_u64("id");

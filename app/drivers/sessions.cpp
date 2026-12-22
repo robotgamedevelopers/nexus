@@ -5,6 +5,7 @@
 #endif
 #include "common/stop_rule.h"
 #include "common/structural_scan.h"
+#include "give_back.h"
 
 #include "json.h"
 
@@ -2306,6 +2307,20 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
     }
     if (const auto* er = std::get_if<proto::Error>(&msg)) {
         if (er->turn && *er->turn != rt.snap.open_turn) return Status::ok();
+        if (!er->turn && rt.snap.open_turn != 0) {
+            // Row 2.10, as v1 (src/server/supervisor.cpp:1371-1373): an error that names no turn is the driver's
+            // notice, never the open turn's end; only an error naming the open turn fails it. A missing login is still
+            // the account's: held for sign-in.
+            if (er->code == proto::ErrorCode::NoCredential) {
+                rt.snap.sign_in_held = true;
+                rt.snap.driver_down = true;
+            }
+            if (!er->cause.empty()) {
+                rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{
+                    SessionSnapshot::TranscriptItem::Kind::Notice, rt.snap.open_turn, scrub_text(er->cause)});
+            }
+            return persist_session(rt.snap);
+        }
         const auto failed_turn = rt.snap.open_turn;
         rt.snap.turn_errored = true;
         rt.snap.turn_answered = false;
@@ -2345,6 +2360,10 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         rt.snap.turn_errored = false;
         rt.snap.turn_answered = false;
         rt.snap.growing_continuing = false;
+        // Row 2.10: what the failed turn held and the harness never took in goes back (give_back.h), not lost.
+        rt.adapter->withdraw_untaken_steers();
+        (void)give_back_steers(rt.snap, failed_turn != 0 && rt.discard_steers_for_turn == failed_turn,
+                               rt.adapter->take_untaken_steers(), std::move(rt.snap.pending_steers));
         rt.snap.pending_steers.clear();
         rt.snap.in_flight_steers.clear();
         rt.snap.mcp_wait_active = false;
@@ -2417,6 +2436,7 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         rt.snap.turn_errored = false;
         rt.snap.turn_answered = false;
         rt.snap.growing_continuing = false;
+        std::deque<SessionSnapshot::PendingSteer> unwritten = std::move(rt.snap.pending_steers);
         rt.snap.pending_steers.clear();
         rt.snap.in_flight_steers.clear();
         rt.snap.mcp_wait_active = false;
@@ -2434,13 +2454,11 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         } else {
             rt.snap.return_carried = false; // Must re-deliver if still owed.
         }
-        auto untaken = rt.adapter->take_untaken_steers();
-        // Only discard returns belonging to the stopped turn. A fresh prompt may
-        // already have arrived while its interrupt was in flight.
-        if (rt.discard_steers_for_turn == dn->turn) untaken.clear();
-        for (auto uit = untaken.rbegin(); uit != untaken.rend(); ++uit) {
-            rt.snap.queue.push_front(SessionSnapshot::QueuedPrompt{std::move(*uit), false, false});
-        }
+        // Row 2.10 (give_back.h): what the harness never took in goes back first, as whose words it is. At the end of
+        // a turn the person stopped, only another AI's message is kept. Only the stopped turn's own: a fresh prompt
+        // may already have arrived while its interrupt was in flight.
+        (void)give_back_steers(rt.snap, rt.discard_steers_for_turn == dn->turn, rt.adapter->take_untaken_steers(),
+                               std::move(unwritten));
         Status ps = persist_session(rt.snap);
         if (!ps.is_ok()) return ps;
 

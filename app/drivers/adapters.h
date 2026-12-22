@@ -137,7 +137,16 @@ public:
     void advance_clock(std::uint64_t now_ms);
     void check_claude_steer_timeout(std::uint64_t active_turn, std::uint64_t now_ms,
                                     std::vector<proto::DriverMessage>& events_out);
-    std::vector<std::string> take_untaken_steers();
+    // A steer written into the turn and not taken in by the harness, given back at the turn's end with whose words it
+    // is (the person's, or another AI's message), so the session can give back only what a stop keeps (row 2.10).
+    struct UntakenSteer {
+        std::string text;
+        bool person = true;
+    };
+    std::vector<UntakenSteer> take_untaken_steers();
+    // Every steer written into the turn and not yet taken in is untaken from now on (the turn failed or the driver is
+    // going): it joins what take_untaken_steers gives back.
+    void withdraw_untaken_steers();
     bool handoff_pending() const;
     bool prompt_generating() const { return prompt_generating_; }
     bool can_dispatch_queued_steer(std::uint64_t now_ms);
@@ -278,7 +287,7 @@ private:
     std::vector<ClaudeSteer> claude_steers_;
     bool claude_awaiting_steer_ack_ = false;
     std::uint64_t claude_boundary_result_ms_ = 0;
-    std::vector<std::string> claude_untaken_steers_;
+    std::vector<ClaudeSteer> claude_untaken_steers_;
     std::set<std::uint64_t> in_flight_steers_;
     std::vector<std::uint64_t> delivered_steers_;
     std::set<std::uint64_t> refused_steers_;
@@ -306,7 +315,7 @@ struct HarnessAdapter::TurnContextSnapshot {
     std::vector<ClaudeSteer> claude_steers;
     bool claude_awaiting_steer_ack = false;
     std::uint64_t claude_boundary_result_ms = 0;
-    std::vector<std::string> claude_untaken_steers;
+    std::vector<ClaudeSteer> claude_untaken_steers;
     std::set<std::uint64_t> in_flight_steers;
     std::vector<std::uint64_t> delivered_steers;
     std::set<std::uint64_t> refused_steers;
