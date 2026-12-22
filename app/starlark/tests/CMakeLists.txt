@@ -18,6 +18,17 @@ if(NEXUS_STARLARK_TESTS)
         NEXUS_S1_PRELUDE_DIR="${NEXUS_S1_PRELUDE_DIR}")
     add_test(NAME a13_starlark_unit COMMAND nexus_a13_starlark_test)
     set_tests_properties(a13_starlark_unit PROPERTIES TIMEOUT 120)
+    # The 100 ms reload budget is a wall-clock measurement, not a per-commit gate: label nightly, so per-commit CI
+    # (-LE '^nightly$') leaves it to the nightly's v2-nightly-tier. a13_starlark_unit holds the reload by count.
+    add_test(NAME a13_starlark_reload_bench COMMAND nexus_a13_starlark_test --reload-bench)
+    set_tests_properties(a13_starlark_reload_bench PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE LABELS "perf;nightly")
+
+    # Game M10: the deadline bounds host calls. The host capability waits real time, so it is functional.
+    add_executable(nexus_a13_host_deadline_test host_deadline_test.cpp)
+    target_link_libraries(nexus_a13_host_deadline_test PRIVATE nexus_app_starlark)
+    target_compile_options(nexus_a13_host_deadline_test PRIVATE ${a13_test_warnings})
+    add_test(NAME a13_starlark_host_deadline COMMAND nexus_a13_host_deadline_test)
+    set_tests_properties(a13_starlark_host_deadline PROPERTIES LABELS functional TIMEOUT 60)
 
     add_executable(nexus_a13_torture_fuzz starlark_torture_fuzz.cpp)
     target_link_libraries(nexus_a13_torture_fuzz PRIVATE nexus_app_starlark)
