@@ -321,7 +321,7 @@ void test_a_value_cut_at_the_cap_is_not_shown() {
         b.runner.next.stdout_text = std::string(kHostRunnerMaxCapture - v.size(), '.') + v;
         bool err = true;
         const std::string out = b.call(admin_ai(), "nexus_fleet",
-                                       std::string(R"({"action":"security-check","secrets":[")") + name + ""]}", err);
+                                       std::string(R"({"action":"security-check","secrets":[")") + name + "\"]}", err);
         CHECK(!err && !leaks(out, value));
         CHECK(out == std::string(kHostRunnerMaxCapture - v.size(), '.') + "<" + name + ">");
     }
