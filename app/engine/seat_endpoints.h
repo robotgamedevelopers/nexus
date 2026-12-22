@@ -53,6 +53,14 @@ public:
     static constexpr std::size_t kTxBackpressureStopReadBytes = 4u * 1024u * 1024u;
     static constexpr std::size_t kMaxClientTxBufBytes = 16u * 1024u * 1024u;
     static constexpr std::size_t kEndpointMemoryBudgetBytes = 4u * kMaxClientTxBufBytes;
+    // An answer this small always goes through, past either bound, as an error line would: replacing it would report
+    // a call that already ran (a bus send, a write) as failed, and the harness might run it again.
+    static constexpr std::size_t kAlwaysQueuedAnswerBytes = 4096u;
+    // Descriptors: the server raises its soft open-file limit to the hard one at start, keeps this many free (a
+    // connection that would take one of them is closed at once), and after accept fails for want of descriptors
+    // stops polling that listener for kAcceptPauseMs of loop time instead of spinning on it.
+    static constexpr std::uint64_t kFdReserve = 64u;
+    static constexpr std::uint64_t kAcceptPauseMs = 100u;
     // Fairness within one pass of the loop (the rest are served on the next), not a limit.
     static constexpr std::size_t kMaxLinesPerClientPump = 64u;
     // A peer with answers waiting that takes none of them for this long (counted only while the loop runs: a gap
@@ -97,6 +105,12 @@ public:
     // Tests only: a smaller budget, so a test can reach it with a few connections.
     void set_endpoint_memory_budget_for_test(std::size_t bytes) noexcept;
     [[nodiscard]] std::size_t endpoint_memory_budget() const noexcept { return endpoint_budget_bytes_; }
+    // Tests only: the open-file limit and reserve the accept path judges by (the real limit is read at start).
+    void set_fd_limit_for_test(std::uint64_t soft_limit, std::uint64_t reserve) noexcept {
+        fd_soft_limit_ = soft_limit;
+        fd_reserve_ = reserve;
+    }
+    [[nodiscard]] std::uint64_t fd_soft_limit() const noexcept { return fd_soft_limit_; }
 
     // Deterministic unit-test entry point (zero OS sockets): dispatches one JSON-RPC 2.0 MCP line over
     // the transport-bound per-seat endpoint for (session_id, is_child), using its real AsyncConnectionTag.
@@ -127,6 +141,7 @@ private:
         std::uint64_t virtual_conn_id = 0;
         AsyncConnectionTag virtual_tag{};
         SeatStreams streams{SeatStreamLimits{}};  // its connections (ids are engine async connection ids)
+        std::uint64_t accept_paused_until_ms = 0;  // after accept ran out of descriptors
     };
 
     class SocketHost;
@@ -147,6 +162,8 @@ private:
     std::uint64_t next_conn_seq_ = 0;
     std::uint64_t last_pump_ms_ = 0;
     std::size_t endpoint_budget_bytes_ = kEndpointMemoryBudgetBytes;
+    std::uint64_t fd_soft_limit_ = 0;  // 0: unknown (no reserve is kept)
+    std::uint64_t fd_reserve_ = kFdReserve;
     // Each open connection's calls not yet answered (a request whose answer comes later holds one until it comes or
     // is dropped), so the end of a stream closes the connection only once they are answered, as v1's answer_each.
     std::map<std::uint64_t, std::shared_ptr<std::atomic<std::size_t>>> open_calls_;

@@ -75,7 +75,7 @@ void SeatStreams::queue_answer(SeatStreamHost& host, SeatStream& s, std::size_t 
     const std::size_t need = payload.size() + add_nl;
     const std::size_t conn_room = limits_.conn_tx_cap - std::min(s.pending_tx(), limits_.conn_tx_cap);
     const std::size_t ep_room = limits_.budget - std::min(held_now, limits_.budget);
-    if (need <= conn_room && need <= ep_room) {
+    if (need <= limits_.always_queued_answer || (need <= conn_room && need <= ep_room)) {
         compact_tx(s);
         s.tx.append(payload.data(), payload.size());
         if (add_nl != 0u) s.tx.push_back('\n');
@@ -104,8 +104,12 @@ void SeatStreams::ingest(SeatStreamHost& host, SeatStream& s, const char* p, std
     while (n > 0) {
         if (s.skipping) {
             const void* nl = std::memchr(p, '\n', n);
+            const std::size_t upto = nl == nullptr ? n : static_cast<std::size_t>(static_cast<const char*>(nl) - p);
+            if (s.skip_head.size() < limits_.head_bytes) {  // a head begun short is topped up, for the id
+                s.skip_head.append(p, std::min(upto, limits_.head_bytes - s.skip_head.size()));
+            }
             if (nl == nullptr) return;
-            const std::size_t used = static_cast<std::size_t>(static_cast<const char*>(nl) - p) + 1u;
+            const std::size_t used = upto + 1u;
             finish_skip(host, s);
             p += used;
             n -= used;
@@ -207,7 +211,7 @@ SeatStreams::Line SeatStreams::dispatch_one(SeatStreamHost& host, std::size_t i)
     Line kind = Line::request;
     if (len == 0) {
         kind = Line::empty;
-    } else if (len > limits_.line_limit) {
+    } else if (nl - start > limits_.line_limit) {  // measured to the newline, a \r before it included, as v1
         // A line finished in the same read that took it past the limit: refused as one passed over.
         queue_owed(s, host.refusal_line(std::string_view(s.rx).substr(start, std::min(len, limits_.head_bytes)),
                                         /*over_budget=*/false));

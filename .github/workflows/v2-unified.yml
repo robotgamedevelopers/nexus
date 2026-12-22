@@ -176,7 +176,8 @@ jobs:
             build_unit_core_inputs build_unit_app_inputs nexus_ui_kit_inputs build_unit_app_window_inputs \
             core_all_layers_integration_test nexus_a13_starlark_test nexus_ui_kit_test \
             v1_to_v2_handover_rehearsal_test app_migration_cutover_refused_test v2_full_stack_e2e_test app_engine_first_turn_desktop_test \
-            app_engine_desktop_two_session_switch_test app_engine_desktop_dual_provider_test app_engine_desktop_non_admin_first_turn_test app_engine_bridge_test engine_composer_checkpoint_test app_engine_roster_selection_test
+            app_engine_desktop_two_session_switch_test app_engine_desktop_dual_provider_test app_engine_desktop_non_admin_first_turn_test app_engine_bridge_test engine_composer_checkpoint_test app_engine_roster_selection_test \
+            app_migration_importer_test app_migration_importer_walk app_engine_import_gate_test
           python3 -I .github/unified-tests.py list "$NEXUS_BUILD"
           # What the Mac adds over Linux. The Linux legs run every test of the unified build not labelled nightly; the
           # Mac cannot in its 2 minutes (#2166's run: 87 of its 326 finished in the first 58 s of tests, each desktop
@@ -188,8 +189,10 @@ jobs:
           #  - the engine's desktop path on macOS's own processes, sockets and files: the shared tests named below.
           #    app_engine_desktop_non_admin_first_turn_test is among them so the Mac, where the Seatbelt wrapper runs,
           #    checks that a non-admin Claude launch is wrapped and carries its permission bypass only then (row 1.13).
+          #  - the side-by-side importer (row 5.1), which runs on the owner's v1 on a Mac: APFS, the
+          #    /System/Volumes/Data firmlink, F_FULLFSYNC (a few seconds in all).
           mac_only='macos_.*|core_apple_.*|core_macos_.*'
-          mac_shared='app_wall_test|app_engine_wall_test|app_engine_seat_endpoint_test|app_engine_seat_endpoint_functional_test|app_engine_first_turn_desktop_test|app_engine_desktop_two_session_switch_test|app_engine_desktop_dual_provider_test|app_engine_desktop_non_admin_first_turn_test|app_engine_bridge_test|engine_composer_checkpoint_test|app_engine_roster_selection_test|nexus_engine_self_check|v1_to_v2_handover_rehearsal_test|app_migration_cutover_refused|core_all_layers_integration_test|a13_starlark_unit|ui_kit_test|starlark_offline_cache_test'
+          mac_shared='app_wall_test|app_engine_wall_test|app_engine_seat_endpoint_test|app_engine_seat_endpoint_functional_test|app_engine_first_turn_desktop_test|app_engine_desktop_two_session_switch_test|app_engine_desktop_dual_provider_test|app_engine_desktop_non_admin_first_turn_test|app_engine_bridge_test|engine_composer_checkpoint_test|app_engine_roster_selection_test|nexus_engine_self_check|v1_to_v2_handover_rehearsal_test|app_migration_cutover_refused|core_all_layers_integration_test|a13_starlark_unit|ui_kit_test|starlark_offline_cache_test|app_migration_importer_test|app_migration_importer_walk|app_migration_importer_no_units|app_migration_importer_no_units_planted|app_engine_import_gate_test|nexus_engine_import_cli'
           bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure \
             -R "^($mac_only|$mac_shared)$"
 

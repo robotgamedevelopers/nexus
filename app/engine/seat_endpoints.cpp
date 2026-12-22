@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <climits>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -19,6 +20,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -113,6 +115,27 @@ bool verify_unix_stream_fd(int fd) {
     return true;
 }
 #endif
+
+// Raises the soft open-file limit to the hard one (macOS: at most OPEN_MAX when the hard limit is unlimited, which
+// setrlimit refuses past) and returns the soft limit in force; 0 when it cannot be read.
+std::uint64_t raise_open_file_limit() {
+    struct rlimit rl{};
+    if (::getrlimit(RLIMIT_NOFILE, &rl) != 0) return 0;
+    if (rl.rlim_cur < rl.rlim_max) {
+        struct rlimit want = rl;
+        want.rlim_cur = rl.rlim_max;
+        if (::setrlimit(RLIMIT_NOFILE, &want) != 0) {
+#if defined(OPEN_MAX)
+            want.rlim_cur = rl.rlim_max < static_cast<rlim_t>(OPEN_MAX) ? rl.rlim_max : static_cast<rlim_t>(OPEN_MAX);
+            if (want.rlim_cur > rl.rlim_cur) (void)::setrlimit(RLIMIT_NOFILE, &want);
+#endif
+        }
+        if (::getrlimit(RLIMIT_NOFILE, &rl) != 0) return 0;
+    }
+    return rl.rlim_cur == RLIM_INFINITY ? static_cast<std::uint64_t>(-1) : static_cast<std::uint64_t>(rl.rlim_cur);
+}
+
+bool out_of_descriptors(int err) { return err == EMFILE || err == ENFILE || err == ENOBUFS || err == ENOMEM; }
 
 // Creates (if absent) and opens a single directory component with O_DIRECTORY | O_NOFOLLOW,
 // verifying non-symlink, UID == geteuid(), and exact 0700 permissions (re-fstat'ing after fchmod).
@@ -329,6 +352,9 @@ SeatEndpointManager::SeatEndpointManager(UnifiedServerEngine& engine,
       deferred_inbox_(std::make_shared<DeferredQueue>()) {
     (void)wall_enforcer_;
     (void)deferred_inbox_;
+#if !defined(_WIN32)
+    if (!synthetic_only_) fd_soft_limit_ = raise_open_file_limit();
+#endif
 }
 
 SeatEndpointManager::~SeatEndpointManager() { shutdown(); }
@@ -369,6 +395,7 @@ SeatStreamLimits SeatEndpointManager::stream_limits() const noexcept {
     l.max_gap_ms = kMaxCountedPumpGapMs;
     l.reads_per_pump = 16u;
     l.lines_per_pump = kMaxLinesPerClientPump;
+    l.always_queued_answer = kAlwaysQueuedAnswerBytes;
     return l;
 }
 
@@ -796,9 +823,10 @@ bool SeatEndpointManager::wait_for_io(int timeout_ms) {
         if (!deferred_inbox_->items.empty()) return true;
     }
     std::vector<struct pollfd> pfds;
+    const std::uint64_t poll_now_ms = engine_.engine_now_ms();
     for (const auto& [key, ep] : endpoints_) {
         (void)key;
-        if (ep.listen_fd >= 0) {
+        if (ep.listen_fd >= 0 && poll_now_ms >= ep.accept_paused_until_ms) {
             pfds.push_back(pollfd{ep.listen_fd, POLLIN, 0});
         }
         if (ep.server_dial_fd >= 0) {
@@ -861,22 +889,33 @@ std::size_t SeatEndpointManager::pump_nonblocking() {
             open_calls_[conn_id] = std::make_shared<std::atomic<std::size_t>>(0u);
             ++progressed;
         };
+        // A connection that would take one of the reserved descriptors is closed at once.
+        auto past_reserve = [&](int fd) {
+            return fd_soft_limit_ != 0 && static_cast<std::uint64_t>(fd) + fd_reserve_ >= fd_soft_limit_;
+        };
         // 2a. Non-blocking accept on the Unix socket listener (shedding connections past kMaxClientsPerEndpoint).
-        if (ep.listen_fd >= 0) {
+        if (ep.listen_fd >= 0 && now_ms >= ep.accept_paused_until_ms) {
             for (int budget = 0; budget < 16; ++budget) {
 #if defined(__linux__)
                 const int afd = ::accept4(ep.listen_fd, nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK);
-                if (afd < 0) break;
+#else
+                const int afd = ::accept(ep.listen_fd, nullptr, nullptr);
+#endif
+                if (afd < 0) {
+                    // Out of descriptors: the connection stays queued and the listener readable, so it is not
+                    // polled for a while rather than spun on.
+                    if (out_of_descriptors(errno)) ep.accept_paused_until_ms = now_ms + kAcceptPauseMs;
+                    break;
+                }
+#if defined(__linux__)
                 apply_nosigpipe(afd);
-                if (ep.streams.size() >= kMaxClientsPerEndpoint || !verify_same_uid_peer(afd)) {
+                if (ep.streams.size() >= kMaxClientsPerEndpoint || past_reserve(afd) || !verify_same_uid_peer(afd)) {
                     ::close(afd);
                     ++progressed;
                     continue;
                 }
 #else
-                const int afd = ::accept(ep.listen_fd, nullptr, nullptr);
-                if (afd < 0) break;
-                if (ep.streams.size() >= kMaxClientsPerEndpoint || !verify_same_uid_peer(afd) ||
+                if (ep.streams.size() >= kMaxClientsPerEndpoint || past_reserve(afd) || !verify_same_uid_peer(afd) ||
                     !set_nonblock_cloexec(afd)) {
                     ::close(afd);
                     ++progressed;
@@ -919,7 +958,7 @@ std::size_t SeatEndpointManager::pump_nonblocking() {
                     }
                 }
                 if (ep.streams.size() >= kMaxClientsPerEndpoint || fds.size() != 1 ||
-                    (msg.msg_flags & MSG_CTRUNC) != 0 || !verify_unix_stream_fd(fds[0]) ||
+                    (msg.msg_flags & MSG_CTRUNC) != 0 || past_reserve(fds[0]) || !verify_unix_stream_fd(fds[0]) ||
                     !set_nonblock_cloexec(fds[0])) {
                     for (int bad : fds) ::close(bad);
                     ++progressed;

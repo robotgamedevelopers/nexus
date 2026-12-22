@@ -28,6 +28,9 @@ struct SeatStreamLimits {
     std::uint64_t max_gap_ms = 0;  // the most of one gap between passes that counts toward a stall
     std::size_t reads_per_pump = 0;  // recv calls on one connection in one pass (fairness, not a limit)
     std::size_t lines_per_pump = 0;  // requests run for one connection in one pass (fairness, not a limit)
+    // An answer no larger than this is always delivered, past either bound, as an error line is: the call ran, and
+    // reporting it failed could have the harness run it again.
+    std::size_t always_queued_answer = 0;
 };
 
 struct SeatStream;
