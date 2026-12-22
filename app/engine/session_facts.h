@@ -26,7 +26,10 @@ sync::SessionAgentsRecord session_agents_facts(const drivers::SessionSnapshot& s
 // What the session is: its AI, harness, account, model and effort (v1 SessionInfo).
 sync::SessionInfoRecord session_info_facts(const drivers::SessionSnapshot& snap, std::uint64_t sid);
 
-// Writes the info record when it differs from the stored one, and the meter and agents records when they differ from what it holds: a tick that changed
+// Whether the session's AI is out of credits, when they come back and on which account (v1 Credits).
+sync::SessionCreditsRecord session_credits_facts(const drivers::SessionSnapshot& snap, std::uint64_t sid);
+
+// Writes the info and credits records when they differ from the stored one, and the meter and agents records when they differ from what it holds: a tick that changed
 // nothing writes nothing. With no usage known the meter record is erased, and with no agents at work the
 // agents record is.
 store::Status publish_session_facts(store::Store& store, sync::SessionCursorEngine& cursor,
