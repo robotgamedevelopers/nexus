@@ -12,7 +12,7 @@
 \* and is resolved later, Resolved) or refuse it (Refuse), and a refused one is forgotten so the next sweep decides it
 \* again. The ledgers decided and deciding (decide id -> approval) keep at most Cap entries: while one is at its
 \* capacity its oldest entry is dropped, and an approval still in decided keeps its place when its requirement
-\* changes (v1's dict at MAX_DECIDED, 4096 in the code; 3 here, the same arithmetic).
+\* changes (v1's dict at MAX_DECIDED, 4096 in the code; 2 in the .cfg files and 3 in the walk, the same arithmetic).
 \*
 \* Outside the model: a refusal of a decide whose id deciding has already dropped (more than Cap decides outstanding:
 \* 4096 in the code, as in v1). The code then keeps the approval decided; Refuse here is only of a decide it knows.
@@ -192,8 +192,9 @@ Next ==
 
 Spec == Init /\ [][Next]_vars
 
-\* The pending rows' order in the .cfg files (a .cfg cannot write a sequence): Order <- ModelOrder.
-ModelOrder == <<"a1", "a2", "a3", "a4">>
+\* The pending rows' order in the .cfg files (a .cfg cannot write a sequence): Order <- ModelOrder2 or ModelOrder3.
+ModelOrder2 == <<"a1", "a2">>
+ModelOrder3 == <<"a1", "a2", "a3">>
 
 \* Bounds the state space.
 Bounded == w.n <= MaxN

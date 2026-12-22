@@ -85,6 +85,7 @@ endforeach()
 
 # Muse approvals left unasked (app/drivers/agent_requests.h MuseApprovals; v1.0.80 #2092; swap row 2.4 part 2).
 app_drivers_tlc(app_drivers_tlc_muse_approvals MuseApprovals MuseApprovals.cfg pass)
+app_drivers_tlc(app_drivers_tlc_muse_approvals_cap MuseApprovals MuseApprovalsCap.cfg pass)
 app_drivers_tlc(app_drivers_tlc_muse_approvals_no_sweep MuseApprovals witnesses/WMuseApprovalsNoSweep.cfg invariant PROPERTY BoundedWait)
 app_drivers_tlc(app_drivers_tlc_muse_approvals_no_forget MuseApprovals witnesses/WMuseApprovalsNoForget.cfg invariant PROPERTY BoundedWait)
 app_drivers_tlc(app_drivers_tlc_muse_approvals_no_dedupe MuseApprovals witnesses/WMuseApprovalsNoDedupe.cfg invariant PROPERTY NoRepeat)
