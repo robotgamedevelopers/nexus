@@ -299,7 +299,10 @@ Crash ==
     /\ IF Mode = "silentlylost"
        THEN msgState' = [m \in 1..MaxMsgs |-> IF msgState[m] \in {"queued", "held"} THEN "lost" ELSE msgState[m]]
        ELSE msgState' = msgState
-    /\ UNCHANGED tabVars
+    \* RefusedMeansAbsent is judged when the sender is told, which is before the restart; a refused send's slot is
+    \* 0 for good, so forgetting the log here loses nothing and keeps the space after a restart one.
+    /\ sendLog' = <<>>
+    /\ UNCHANGED <<archived, closed, legacyBlob, lostOnMigrate>>
     /\ UNCHANGED <<duty, msgCount, msgTo, msgClean, msgTurns, schedCount, boardOpen,
                  boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
 
