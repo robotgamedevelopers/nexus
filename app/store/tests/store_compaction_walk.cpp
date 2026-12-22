@@ -258,7 +258,12 @@ int main(int argc, char** argv) {
         wfs.dead = false;
         wfs.fail_syncdir_in = 0;
     };
-    records.push_back(WalkRecord{"init", true});  // the model's Init: no step leads to it
+    {
+        WalkRecord init;  // the model's Init: no step leads to it
+        init.op = "init";
+        init.observed = true;
+        records.push_back(std::move(init));
+    }
     int guard = 0;
     while (static_cast<int>(records.size()) - 1 < steps && ++guard < steps * 20) {
         if (store == nullptr) {
