@@ -759,10 +759,11 @@ Status ServerSync::drop_link_unlocked(std::size_t would_hold) {
                   "sync outbox would hold %zu bytes, past max_outbox_bytes=%zu: the window is not reading; "
                   "dropping the link",
                   would_hold, opts_.max_outbox_bytes);
-    return drop_link_why_unlocked(why);
+    return drop_link_why_unlocked("outbox-full", why);
 }
 
-Status ServerSync::drop_link_why_unlocked(const std::string& why) {
+Status ServerSync::drop_link_why_unlocked(const char* cause, const std::string& detail) {
+    const std::string why = std::string("sync link dropped (") + cause + "): " + detail;
     clear_link_buffers_unlocked();
     // The connection is gone with the link: the next one may bind whichever client_id it carries.
     const std::uint64_t conn_id = current_link_unlocked();
@@ -963,7 +964,7 @@ Status ServerSync::handle_command(store::ByteSpan body, bool* stalled) {
                           "sync acks the window has not reported come to %zu bytes, past "
                           "max_unreported_ack_bytes=%zu: dropping the link",
                           held, opts_.max_unreported_ack_bytes);
-            return drop_link_why_unlocked(why);
+            return drop_link_why_unlocked("unreported-acks", why);
         }
     }
     store::Writer wa;

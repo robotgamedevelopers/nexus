@@ -1555,6 +1555,7 @@ void test_evicted_command_ack_spillover_and_refusal() {
         ch.inject_window_to_server(sync_ns::kChannelCmd, wire2(8));  // 1056 bytes: past it
         const auto st = srv.tick();
         CHECK(st.code == sync_ns::Code::Closed);
+        CHECK(st.message.find("sync link dropped (unreported-acks)") == 0);
         CHECK(srv.links_dropped() == 1);
         CHECK(srv.cmd_read_stalls() == 0);  // the read was never stopped
         CHECK(ran == 8);                    // the eighth ran once; its outcome waits in the record

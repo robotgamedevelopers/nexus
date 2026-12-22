@@ -320,7 +320,9 @@ private:
     void flush_outbox_unlocked();
     bool outbox_holds_unlocked(const std::string& ch) const;
     Status drop_link_unlocked(std::size_t would_hold);
-    Status drop_link_why_unlocked(const std::string& why);
+    // Drops the link for one named cause: "outbox-full" (max_outbox_bytes) or "unreported-acks"
+    // (max_unreported_ack_bytes). The reason the transport and the log get starts with the cause.
+    Status drop_link_why_unlocked(const char* cause, const std::string& detail);
     Status handle_command(store::ByteSpan body, bool* stalled = nullptr);
     Status handle_resync(store::ByteSpan body);
     Status handle_watermark(store::ByteSpan body);
