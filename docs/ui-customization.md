@@ -1,8 +1,6 @@
-# Changing the window while nexus runs
-
-**The window you see today is still the hand-drawn one.** Part 1 of roadmap row 4.3 builds the Prax window and tests
-it headless. The window child draws with it from part 2 on. Until then, nothing on this page changes what is on the
-screen.
+**The window you see is still mostly the hand-drawn one.** Since part 2 of roadmap row 4.3, the window child draws its
+header, the AI tabs' strip, with the Prax window, from the Starlark below. A click on a tab there goes to Prax's kit.
+Everything under the header (the transcript, the composer, the menus) is still hand-drawn until the next parts port it.
 
 The goal: a new programmer changes any part of nexus's window (a view, a word, a layout, a colour, a font, a key, a
 timing) by editing Starlark or a setting, and sees it on the next frame. Nothing is rebuilt and nothing is restarted,
@@ -70,12 +68,15 @@ a broken layer, on every build.
 
 ## Status
 
-Ported so far: the AI tab strip, as v1.0.80 draws it (`src/view.cpp`, `strip`):
-- its titles, order and selection;
+Ported so far: the AI tab strip, as v1.0.80 draws it (`src/view.cpp`, `strip`). The window child draws it as its
+header (part 2: `app/engine/window_band.cpp`, `app/window_prax/prax_painter.cpp`). It covers:
+- its titles, order and selection, with a click that selects;
 - the selected pill: fill, radius, no rule, its pulse and its flash (SDR);
 - reserved widths, so the tabs do not move when the selection does;
 - reorderable when `reorder_tabs` is on, though a drag is not yet carried to the window's order;
 - its theme: palette and text roles, with letter spacing and the `ui_fonts` families.
+
+The header is drawn on the CPU on Linux and on macOS alike. Metal into the macOS surface is the next part.
 
 Not yet ported, from v1's `windowTheme` and the strip:
 - the text zoom factor `k` (every size is at zoom 1);
@@ -84,5 +85,5 @@ Not yet ported, from v1's `windowTheme` and the strip:
 - the selected pill's HDR lift (only SDR);
 - the account control under the selected tab;
 - tab groups and their strips;
-- the keyboard's tab selection look;
+- the keyboard's tab selection look, and keys on the strip;
 - dragging a tab into the window's order.
