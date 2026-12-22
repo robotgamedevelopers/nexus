@@ -11,7 +11,7 @@ file or theme.star, is drawn on the next frame with no restart (docs/ui-customiz
 
 load("scripts/views/theme.star", "resolve_theme")
 
-__exports__ = ("kit_theme", "tab_view", "tab_title")
+# No __exports__: these are the window's own calls (StarlarkHost::call), not functions an AI may call by RPC.
 
 # v1 sets a tab's title in the kit's MonoNum role at tab_style.weight, and the selected tab's in MonoStrong at
 # tab_style.selected_weight (src/view.cpp kTabRole, kSelectedTabRole and windowTheme): two roles, so the two weights can
