@@ -619,12 +619,23 @@ struct Walk {
         return st;
     }
 
+    // The engine's driver poll has a budget of real time a tick (engine/driver_polling.h, kTimePerTick, read from
+    // steady_clock at engine.cpp tick_bus, not from the walk's clock): on a loaded machine a tick can stop before it
+    // has polled every tab, and the tabs left are polled at the next tick. The model polls every tab each tick
+    // (AppRestart.tla Round), so a step in which a tick was cut is not one the model can be held to: the walk ends
+    // before it (main), and says so. Without the cut the walk is the same on every run of a seed.
+    bool cut = false;
+    void note_cut() {
+        if (eng->last_driver_poll_slice().time_budget_reached) cut = true;
+    }
+
     // The engine's own tick, until the state it holds has stood still for three ticks. The clock does not move.
     void settle() {
         std::string last;
         int same = 0;
         for (int i = 0; i < kSettleTicks && same < 3; ++i) {
             (void)eng->tick_bus();
+            note_cut();
             const std::string now = observe().text();
             same = now == last ? same + 1 : 0;
             last = now;
@@ -760,6 +771,7 @@ struct Walk {
             const std::string to = std::string(kAiName[a]) + "." + sid[t];
             (void)eng->handle_rpc(kAiName[from_ai], std::string(R"({"op":"bus.send","to":")") + to +
                                                         R"(","subject":"walk","body":")" + body + R"("})");
+            note_cut();  // the rpc pumps one tick (pump_sync)
             break;
         }
         case Op::Out:
@@ -968,6 +980,13 @@ int main(int argc, char** argv) {
             }
         }
         const std::string step = w.apply(op, t, st);
+        if (w.cut) {
+            std::fprintf(stderr,
+                         "restart walk: seed %u: the engine's real-time poll budget cut a tick in step %d; "
+                         "the trace ends at record %d\n",
+                         static_cast<unsigned>(args.seed), i + 1, i);
+            break;
+        }
         st = w.observe();
         records.push_back("[" + step + ", " + st.text() + "]");
     }
