@@ -155,7 +155,7 @@ void test_l3a_window_prompt_failure_and_no_replay() {
     CHECK(eng.open().ok());
 
     vault::PqIdentity id;
-    CHECK(eng.vault().create_seat_identity("alpha", "alpha", vault::Owner::glenn, id, /*is_admin=*/true, /*is_server=*/false).ok());
+    CHECK(eng.vault().create_seat_identity("alpha", "alpha", vault::Owner{"made-up-owner"}, id, /*is_admin=*/true, /*is_server=*/false).ok());
     CHECK(eng.bus().add_ai("alpha").ok);
     std::uint64_t alpha_sid = 0;
     CHECK(eng.bus().open_session("alpha", alpha_sid, "main", "local", true).ok);

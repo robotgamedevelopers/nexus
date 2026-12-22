@@ -1727,7 +1727,7 @@ Status UnifiedServerEngine::open_components(
     }
 
     // A3: Post-Quantum Vault
-    vault_ = std::make_unique<vault::VaultStore>(cfg_.state_dir + "/vault");
+    vault_ = std::make_unique<vault::VaultStore>(cfg_.state_dir + "/vault", roster_mas_owner_);
     if (const auto vs = vault_->load(); !vs.ok()) {
         return Status{Code::os, 0, "A3 VaultStore::load failed: " + vs.message};
     }

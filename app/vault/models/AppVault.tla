@@ -15,6 +15,9 @@
 (*    imported, disk failures keep it held in pending until durably        *)
 (*    flushed; never dropped once accepted.                                *)
 (*  - Admin-only secrets.exec and Redactor scrubbing raw secrets & PEMs.   *)
+(*  - ID_<NAME>_MAS keys only for seats of MasOwner, the configured        *)
+(*    mas_owner ("none": config names none, so no seat holds one). Owner   *)
+(*    names are config values, never built in.                             *)
 (***************************************************************************)
 EXTENDS Integers, FiniteSets
 
@@ -22,6 +25,7 @@ CONSTANTS
     Seats,
     AdminSeat,
     Owners,
+    MasOwner,
     PQRecipients,
     ClassicRecipients,
     Secrets,
@@ -29,10 +33,11 @@ CONSTANTS
     BadMode
 
 ASSUME AdminSeat \in Seats
-ASSUME Owners = {"glenn", "patrick"}
+ASSUME Owners # {}
+ASSUME MasOwner \in Owners \cup {"none"}
 ASSUME PQRecipients \cap ClassicRecipients = {}
 ASSUME "none" \notin (Seats \cup PQRecipients \cup ClassicRecipients \cup Values \cup Owners)
-ASSUME BadMode \in {"none", "classicalrecipient", "seatleak", "droppedpaste", "unredacted", "nonadminexec", "unbackedseat"}
+ASSUME BadMode \in {"none", "classicalrecipient", "seatleak", "droppedpaste", "unredacted", "nonadminexec", "unbackedseat", "masleak"}
 
 AllRecipients == PQRecipients \cup ClassicRecipients
 SigAlgs == {"mldsa65_ed25519", "ed25519_only"}
@@ -178,14 +183,18 @@ UnwrapSecret(callerKeySeat, targetSeat, sec) ==
     /\ UNCHANGED <<seatReg, seatOwner, vaultFile, pending, accepted, mintedKeys, mintedSigAlg, diskOk,
                    lastOut, lastExec, privateKeyExposed, seatKey>>
 
+\* The keys a mint gives seat s: ID_MAS only when its owner is the configured MasOwner. The reversed witness
+\* "masleak" gives every owner ID_MAS, as a built-in or wrong owner check would.
+MintedFor(s) == IF seatOwner[s] = MasOwner \/ BadMode = "masleak" THEN {"ID", "ID_MAS"} ELSE {"ID"}
+
 MintAIKeys(s, alg) ==
     /\ s \in Seats /\ alg \in SigAlgs /\ seatReg[s] # "none" /\ seatOwner[s] \in Owners
     /\ IF alg = "mldsa65_ed25519"
-         THEN /\ mintedKeys' = [mintedKeys EXCEPT ![s] = IF seatOwner[s] = "glenn" THEN {"ID", "ID_MAS"} ELSE {"ID"}]
+         THEN /\ mintedKeys' = [mintedKeys EXCEPT ![s] = MintedFor(s)]
               /\ mintedSigAlg' = [mintedSigAlg EXCEPT ![s] = alg]
               /\ lastOutcome' = "minted"
          ELSE IF BadMode = "classicalrecipient"
-           THEN /\ mintedKeys' = [mintedKeys EXCEPT ![s] = IF seatOwner[s] = "glenn" THEN {"ID", "ID_MAS"} ELSE {"ID"}]
+           THEN /\ mintedKeys' = [mintedKeys EXCEPT ![s] = MintedFor(s)]
                 /\ mintedSigAlg' = [mintedSigAlg EXCEPT ![s] = alg]
                 /\ lastOutcome' = "minted"
            ELSE /\ lastOutcome' = "refused_pq"
@@ -257,7 +266,7 @@ ReceivedNeverDropped ==
 
 PrivateKeysStayInVault ==
     /\ ~privateKeyExposed
-    /\ \A s \in Seats : ("ID_MAS" \in mintedKeys[s]) => (seatOwner[s] = "glenn")
+    /\ \A s \in Seats : ("ID_MAS" \in mintedKeys[s]) => (seatOwner[s] = MasOwner)
 
 OutputAlwaysRedacted ==
     ~lastOut.rawSecret /\ ~lastOut.pemKey

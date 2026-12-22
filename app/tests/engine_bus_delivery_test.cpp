@@ -77,7 +77,7 @@ void test_live_and_offline_bus_delivery() {
     // only for an admin AI seat (#1334). Bus delivery does not depend on the seat.
     auto register_mock_ai = [&](const char* name) {
         vault::PqIdentity id;
-        CHECK(eng.vault().create_seat_identity(name, name, vault::Owner::glenn, id, /*is_admin=*/true, /*is_server=*/false).ok());
+        CHECK(eng.vault().create_seat_identity(name, name, vault::Owner{"made-up-owner"}, id, /*is_admin=*/true, /*is_server=*/false).ok());
     };
     register_mock_ai("beta");
     register_mock_ai("gamma");
@@ -270,7 +270,7 @@ void test_startup_credit_expiration() {
 
         // Persist an actual driver hold as well as the sibling-only entries.
         vault::PqIdentity identity;
-        CHECK(engine.vault().create_seat_identity("beta", "beta", vault::Owner::glenn, identity, true, false).ok());
+        CHECK(engine.vault().create_seat_identity("beta", "beta", vault::Owner{"made-up-owner"}, identity, true, false).ok());
         session.session_id = "44";
         session.account = "reported";
         CHECK(engine.drivers().create_or_update_session(session).is_ok());
@@ -329,7 +329,7 @@ void test_window_prompt_turn(bool recover_uncertain) {
     CHECK(opened.ok());
     if (!opened.ok()) return;
     vault::PqIdentity id;
-    CHECK(server.vault().create_seat_identity("beta", "beta", vault::Owner::glenn, id, true, false).ok());
+    CHECK(server.vault().create_seat_identity("beta", "beta", vault::Owner{"made-up-owner"}, id, true, false).ok());
     drivers::SessionConfig sc;
     sc.ai_name = "beta";
     sc.harness = drivers::Harness::Mock;

@@ -58,7 +58,9 @@ int main(int argc, char** argv) {
         return Status::success();
     });
 
-    VaultStore store(work_root.string());
+    // Made-up owners, as AppVaultTrace.cfg names them: quill is the configured mas_owner, harbor is not.
+    const std::string kMasOwner = "quill";
+    VaultStore store(work_root.string(), kMasOwner);
     if (!store.load().ok()) return 1;
 
     // Pre-generate real cryptographic PQ identities (mapped to abstract TLA+ ids "pq1", "pq2") and 1 classic key.
@@ -80,13 +82,13 @@ int main(int argc, char** argv) {
     auto push_record = [&](const std::string& body) { records.push_back("[" + body + "]"); };
 
     push_record("op |-> \"start\", outcome |-> \"init\", refusalFix |-> FALSE, leak |-> FALSE, diskOk |-> TRUE, "
-                "rawSecret |-> FALSE, pemKey |-> FALSE, execGranted |-> FALSE, regSeats |-> {}, stored |-> " +
+                "rawSecret |-> FALSE, pemKey |-> FALSE, execGranted |-> FALSE, regSeats |-> {}, mas |-> {}, stored |-> " +
                 tla_func("none", "none") + ", pending |-> " + tla_func("none", "none"));
 
     auto observe_disk_val = [&](const std::string& seat) -> std::string {
         if (reg_seats.count(seat) == 0) return "none";
         // Inspect disk directly (disable fault hook read isn't hooked anyway; read without pending lookup)
-        VaultStore probe(work_root.string());
+        VaultStore probe(work_root.string(), kMasOwner);
         if (!probe.load().ok()) return "none";
         SecretBytes out;
         if (probe.unwrap_secret("", seat, "TOKEN", pq_ids.at(seat), out).ok() &&
@@ -107,11 +109,18 @@ int main(int argc, char** argv) {
         const std::string s_alice = observe_disk_val("alice");
         const std::string p_admin = observe_pending_val("admin");
         const std::string p_alice = observe_pending_val("alice");
+        // The seats the code holds an ID_<NAME>_MAS key for (the model's "ID_MAS" \in mintedKeys[s]).
+        std::set<std::string> mas_seats;
+        for (const char* seat : {"admin", "alice"}) {
+            for (const auto& mk : store.public_keys(seat)) {
+                if (mk.scope == KeyScope::mas) mas_seats.insert(seat);
+            }
+        }
         push_record(op_fields + ", outcome |-> \"" + outcome + "\", refusalFix |-> " + walk::boolean(last_refusal_fix) +
                     ", leak |-> " + walk::boolean(leak) + ", diskOk |-> " + walk::boolean(disk_ok) +
                     ", rawSecret |-> " + walk::boolean(raw_sec) + ", pemKey |-> " + walk::boolean(pem_key) +
                     ", execGranted |-> " + walk::boolean(last_exec_granted) + ", regSeats |-> " + tla_set(reg_seats) +
-                    ", stored |-> " + tla_func(s_admin, s_alice) + ", pending |-> " + tla_func(p_admin, p_alice));
+                    ", mas |-> " + tla_set(mas_seats) + ", stored |-> " + tla_func(s_admin, s_alice) + ", pending |-> " + tla_func(p_admin, p_alice));
     };
 
     walk::Random rnd(args.seed);
@@ -126,7 +135,7 @@ int main(int argc, char** argv) {
         } else if (pick <= 2 && reg_seats.size() < 2) {
             const std::string seat = kSeats[reg_seats.empty() ? rnd.below(2) : (reg_seats.count("admin") ? 1 : 0)];
             const bool try_classic = (rnd.below(4) == 0) || (fault_classic && !classic_fault_injected);
-            const std::string owner = (seat == "admin" || rnd.below(2) == 0) ? "glenn" : "patrick";
+            const std::string owner = (seat == "admin" || rnd.below(2) == 0) ? kMasOwner : "harbor";
             const std::string rec_id = try_classic ? "cl1" : (seat == "admin" ? "pq1" : "pq2");
             const std::string rec_str = try_classic ? rec_classic : pq_ids.at(seat).pub.bech32;
             Status s = store.register_seat(seat, seat, parse_owner(owner), rec_str, seat == "admin", false);
@@ -215,7 +224,7 @@ int main(int argc, char** argv) {
         } else if (pick == 7 && !reg_seats.empty()) {
             const std::string caller = kSeats[rnd.below(2)];
             if (reg_seats.count(caller) == 0) {
-                const std::string owner = (caller == "admin") ? "glenn" : "patrick";
+                const std::string owner = (caller == "admin") ? kMasOwner : "harbor";
                 Status rs = store.register_seat(caller, caller, parse_owner(owner), pq_ids.at(caller).pub.bech32,
                                                 caller == "admin", false);
                 if (rs.ok()) reg_seats.insert(caller);

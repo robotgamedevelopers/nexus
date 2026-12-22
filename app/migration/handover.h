@@ -180,6 +180,9 @@ struct HandoverOptions {
     // Cutover C1: when true, refuse pre-cutover if v2_boot_executable or the installed
     // <v2_root_dir>/core/current -> cores/<id>/core binary is missing.
     bool verify_v2_boot_target = true;
+    // The install's owner from config, recorded as the owner of every seat the handover creates in the A3 vault.
+    // Empty records no owner: such a seat never holds the mas-bandwidth domain. Never a built-in name.
+    std::string owner;
 };
 
 class HandoverObserver {

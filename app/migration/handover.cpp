@@ -782,6 +782,7 @@ std::string resolve_seat_for_account(const V1Registry& reg, std::string_view acc
 
 Status stage_secrets_into_a3_vault(const V1World& world,
                                    const std::string& vault_dir,
+                                   const std::string& owner,
                                    HandoverCounts& counts) {
     using namespace nexus::app::vault;
     VaultStore vault(vault_dir);
@@ -799,7 +800,7 @@ Status stage_secrets_into_a3_vault(const V1World& world,
             auto lst = vault.load_local_identity(seat, id);
             if (!lst.ok()) return Status::IoError("A3 load_local_identity(" + seat + "): " + lst.message);
         } else {
-            auto cst = vault.create_seat_identity(seat, ai_name, Owner::glenn, id, is_admin, is_server);
+            auto cst = vault.create_seat_identity(seat, ai_name, parse_owner(owner), id, is_admin, is_server);
             if (!cst.ok()) return Status::IoError("A3 create_seat_identity(" + seat + "): " + cst.message);
         }
         seat_keys.emplace(seat, std::move(id));
@@ -1585,7 +1586,7 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
         Status sst = stage_all_into_a2_store(world, *a2_store, rep.counts, opts.v2_root_dir + "/blobs", true);
         (void)a2_store->close();
         if (!sst.ok()) return abort_pre(&world, std::move(sst));
-        Status vst = stage_secrets_into_a3_vault(world, opts.v2_root_dir + "/vault", rep.counts);
+        Status vst = stage_secrets_into_a3_vault(world, opts.v2_root_dir + "/vault", opts.owner, rep.counts);
         if (!vst.ok()) return abort_pre(&world, std::move(vst));
     }
 

@@ -43,7 +43,8 @@ bool is_mas_key_name(std::string_view key_name) {
 
 } // namespace
 
-VaultStore::VaultStore(std::string root_dir) : root_dir_(std::move(root_dir)) {}
+VaultStore::VaultStore(std::string root_dir, std::string mas_owner)
+    : root_dir_(std::move(root_dir)), mas_owner_(std::move(mas_owner)) {}
 
 std::string VaultStore::seat_file_path(std::string_view seat) const {
     return root_dir_ + "/seats/" + std::string(seat) + ".nv2";
@@ -146,8 +147,9 @@ Status VaultStore::load() {
                 return Status::fail(ErrorCode::classical_algorithm_refused,
                                     "refusing non-PQ minted key algorithm in registry: " + mk.algorithm, f[1]);
             }
-            if (mk.scope == KeyScope::mas && it->second.owner != Owner::glenn) {
-                return Status::fail(ErrorCode::owner_scope_denied, "registry contains _MAS key for non-glenn owner",
+            if (mk.scope == KeyScope::mas && !holds_mas(it->second.owner)) {
+                return Status::fail(ErrorCode::owner_scope_denied,
+                                    "registry contains _MAS key for an owner who is not the configured mas_owner",
                                     f[1]);
             }
             it->second.minted_keys.push_back(std::move(mk));
@@ -315,8 +317,9 @@ Status VaultStore::set_recovery_recipient(std::string_view pq_recipient) {
 
 Status VaultStore::register_seat(std::string_view seat, std::string_view ai_name, Owner owner,
                                  std::string_view pq_recipient, bool is_admin, bool is_server) {
-    if (!is_valid_seat_name(seat) || ai_name.empty() || contains_ctrl_or_tab(ai_name)) {
-        return Status::fail(ErrorCode::invalid_argument, "invalid seat or AI name", std::string(seat));
+    if (!is_valid_seat_name(seat) || ai_name.empty() || contains_ctrl_or_tab(ai_name) ||
+        contains_ctrl_or_tab(owner) || owner == "unknown") {
+        return Status::fail(ErrorCode::invalid_argument, "invalid seat, AI or owner name", std::string(seat));
     }
     PqPublicKey pk;
     Status vs = validate_pq_recipient(pq_recipient, &pk, seat);
@@ -367,8 +370,9 @@ Status VaultStore::register_seat(std::string_view seat, std::string_view ai_name
 
 Status VaultStore::create_seat_identity(std::string_view seat, std::string_view ai_name, Owner owner,
                                         PqIdentity& identity_out, bool is_admin, bool is_server) {
-    if (!is_valid_seat_name(seat) || ai_name.empty() || contains_ctrl_or_tab(ai_name)) {
-        return Status::fail(ErrorCode::invalid_argument, "invalid seat or AI name", std::string(seat));
+    if (!is_valid_seat_name(seat) || ai_name.empty() || contains_ctrl_or_tab(ai_name) ||
+        contains_ctrl_or_tab(owner) || owner == "unknown") {
+        return Status::fail(ErrorCode::invalid_argument, "invalid seat, AI or owner name", std::string(seat));
     }
     if (seats_.find(seat) != seats_.end()) {
         return Status::fail(ErrorCode::duplicate_seat, "seat already registered: " + std::string(seat),
@@ -967,7 +971,7 @@ Status VaultStore::mint_identity_keys(std::string_view seat, const PqIdentity& i
 
     Status m1 = mint_one(primary_key_name(rec.ai_name), KeyScope::primary);
     if (!m1.ok()) return m1;
-    if (rec.owner == Owner::glenn) {
+    if (holds_mas(rec.owner)) {
         Status m2 = mint_one(mas_key_name(rec.ai_name), KeyScope::mas);
         if (!m2.ok()) return m2;
     } else {
@@ -1052,7 +1056,7 @@ Status VaultStore::select_ssh_keys(std::string_view seat, SshKeySelection& out) 
     out.ai_name = rec->ai_name;
     out.owner = rec->owner;
     for (const auto& mk : rec->minted_keys) {
-        if (mk.scope == KeyScope::mas && rec->owner != Owner::glenn) continue;
+        if (mk.scope == KeyScope::mas && !holds_mas(rec->owner)) continue;
         out.key_names.push_back(mk.key_name);
     }
     out.audit = {"select_ssh_keys", rec->ai_name, rec->seat, owner_name(rec->owner), out.key_names,
@@ -1074,13 +1078,13 @@ Status VaultStore::sign_with_minted_key(std::string_view caller_ai, std::string_
     SeatRecord rec;
     Status vs = verify_seat_identity(caller_ai, target_seat, identity, &rec);
     if (!vs.ok()) return vs;
-    if (is_mas_key_name(key_name) && rec.owner != Owner::glenn) {
+    if (is_mas_key_name(key_name) && !holds_mas(rec.owner)) {
         record_audit({"sign", std::string(caller_ai), rec.seat, owner_name(rec.owner), {std::string(key_name)},
-                      "owner_scope_denied", "non-glenn owner"});
+                      "owner_scope_denied", "owner is not the configured mas_owner"});
         return Status::fail(ErrorCode::owner_scope_denied,
-                            "owner '" + std::string(owner_name(rec.owner)) + "' is forbidden from using _MAS key '" +
+                            "owner '" + owner_name(rec.owner) + "' is forbidden from using _MAS key '" +
                                 std::string(key_name) + "'",
-                            rec.seat, {}, {}, "only glenn-owned AIs hold and forward ID_<NAME>_MAS");
+                            rec.seat, {}, {}, "only AIs of the configured mas_owner hold and forward ID_<NAME>_MAS");
     }
     VaultPayload payload;
     Status ls = load_seat_payload(caller_ai, target_seat, identity, payload);
@@ -1103,7 +1107,7 @@ bool VaultStore::verify_with_minted_key(std::string_view seat, std::string_view 
                                         const std::vector<std::uint8_t>& signature) const {
     const SeatRecord* rec = find_seat(seat);
     if (!rec) return false;
-    if (is_mas_key_name(key_name) && rec->owner != Owner::glenn) return false;
+    if (is_mas_key_name(key_name) && !holds_mas(rec->owner)) return false;
     for (const auto& mk : rec->minted_keys) {
         if (mk.key_name != key_name || mk.algorithm != crypto::kHybridSshKeyAlg) continue;
         // Parse "<alg> <b64> ..."
