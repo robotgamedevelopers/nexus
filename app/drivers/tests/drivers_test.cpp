@@ -7967,6 +7967,82 @@ void test_stop_blank_slate_and_stay_stopped() {
     CHECK(pending.size() == 2 && pending.front().text == "resume first" && pending.back().text == "held");
 }
 
+// v1 72e298024 (test_driver.py ChildModels.test_antigravity_guesses_pro_as_helium_and_flash_as_hydrogen): on agy 1.6.0
+// invoke_subagent's Model pro ran gemini-helium-tiered-xhigh and flash gemini-4-hydrogen-tiered-high, so a pro child is
+// guessed as gemini-helium at xhigh until its transcript names its model; flash stays gemini-4-hydrogen at high, and no
+// Model is the parent's own. With no helium on offer, pro is guessed as before (hydrogen at xhigh).
+void test_antigravity_guesses_pro_as_helium_and_flash_as_hydrogen() {
+    const TempDir btmp("agy-pro-helium");
+    const fs::path brain_dir = btmp.path / "brain";
+    fs::create_directories(brain_dir);
+    const std::vector<std::string> levels = {"low", "medium", "high", "xhigh"};
+    auto adapter_with = [&](std::vector<std::string> offered) {
+        auto agy = std::make_unique<HarnessAdapter>(Harness::Antigravity);
+        AgentParentContext ctx;
+        ctx.model = "gemini-4-neon";
+        ctx.effort = "medium";
+        ctx.offered_models = std::move(offered);
+        ctx.model_efforts = {
+            {"gemini-4-neon", levels},
+            {"gemini-4-carbon", {"low", "medium", "high"}},
+            {"gemini-helium", levels},
+            {"gemini-4-hydrogen", levels},
+        };
+        ctx.default_efforts = {{"gemini-helium", "high"}, {"gemini-4-hydrogen", "high"}};
+        ctx.brain_dir = brain_dir.string();
+        agy->set_agent_parent_context(std::move(ctx));
+        std::vector<proto::DriverMessage> evs;
+        CHECK(agy->feed_vendor_line(R"({"jsonrpc":"2.0","id":2,"result":{"sessionId":"root"}})", 1, evs).is_ok());
+        return agy;
+    };
+    auto spawn = [](HarnessAdapter& agy, const std::string& call_id, const std::string& cid, const std::string& model) {
+        std::vector<proto::DriverMessage> evs;
+        const std::string model_field = model.empty() ? "" : R"(,"Model":")" + model + R"(")";
+        CHECK(agy.feed_vendor_line(
+            R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":{"sessionUpdate":"tool_call","toolCallId":")" +
+                call_id + R"(","name":"invoke_subagent","rawInput":{"Role":"R-)" + cid +
+                R"(","TypeName":"nexus-worker")" + model_field + R"(},"status":"in_progress"}}})",
+            1, evs).is_ok());
+        CHECK(agy.feed_vendor_line(
+            R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":{"sessionUpdate":"tool_call_update","toolCallId":")" +
+                call_id + R"(","status":"completed","rawOutput":"{\"conversationId\":\")" + cid + R"(\"}"}}})",
+            1, evs).is_ok());
+    };
+    using Run = std::pair<std::string, std::string>;
+
+    auto agy = adapter_with({"gemini-4-neon", "gemini-4-carbon", "gemini-helium", "gemini-4-hydrogen"});
+    spawn(*agy, "c1", "cid-pro", "pro");
+    spawn(*agy, "c2", "cid-flash", "flash");
+    spawn(*agy, "c3", "cid-own", "");
+    const auto runs = agy->active_child_runs();
+    CHECK(runs.size() == 3);
+    if (runs.size() == 3) {
+        CHECK(runs[0] == Run("gemini-helium", "xhigh"));
+        CHECK(runs[1] == Run("gemini-4-hydrogen", "high"));
+        CHECK(runs[2] == Run("gemini-4-neon", "medium"));
+    }
+    // The child's transcript names the model it ran: gemini-helium-tiered-xhigh is gemini-helium at xhigh.
+    const fs::path tdir = brain_dir / "cid-pro" / ".system_generated" / "logs";
+    fs::create_directories(tdir);
+    write_text_file(tdir / "transcript.jsonl",
+                    R"({"stepIndex":1,"type":"model","model":"gemini-helium-tiered-xhigh"})" "\n");
+    std::vector<proto::DriverMessage> evs;
+    CHECK(agy->feed_vendor_line(
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":{"sessionUpdate":"usage_update","used":100,"size":1000}}})",
+        1, evs).is_ok());
+    CHECK(!agy->active_child_runs().empty() && agy->active_child_runs()[0] == Run("gemini-helium", "xhigh"));
+
+    // A catalog that names helium otherwise: the first offered model with helium in its name.
+    auto named = adapter_with({"gemini-4-neon", "gemini-helium-2", "gemini-4-hydrogen"});
+    spawn(*named, "c4", "cid-pro2", "pro");
+    CHECK(!named->active_child_runs().empty() && named->active_child_runs()[0].first == "gemini-helium-2");
+
+    // No helium on offer: pro is gemini-4-hydrogen at xhigh, as before.
+    auto old = adapter_with({"gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"});
+    spawn(*old, "c5", "cid-pro3", "pro");
+    CHECK(!old->active_child_runs().empty() && old->active_child_runs()[0] == Run("gemini-4-hydrogen", "xhigh"));
+}
+
 int main(int argc, char** argv) {
     bool run_unit = true;
     bool run_func = true;
@@ -8042,6 +8118,7 @@ int main(int argc, char** argv) {
         test_empty_user_queue_entry_is_removed_on_recovery();
         test_v1_0_38_to_42_ports_and_slice2_inline_fixes();
         test_v1_0_44_max_subagents_child_models_and_swap_credits();
+        test_antigravity_guesses_pro_as_helium_and_flash_as_hydrogen();
         test_h2_person_prompt_wakes_down_driver_and_respects_holds();
         test_terminal_notice_order_and_no_prompt_replay();
         test_adapter_exception_closes_only_its_turn();

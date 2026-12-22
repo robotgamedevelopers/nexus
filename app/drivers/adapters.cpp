@@ -1431,6 +1431,18 @@ std::string HarnessAdapter::effective_parent_effort() const {
 }
 
 std::string HarnessAdapter::agy_tier_model(std::string_view spec) const {
+    // A guess until the child's transcript names its model (refresh_agy_transcript_run): Google resolves the tiers.
+    // On agy 1.6.0 (2026-12-18) pro ran gemini-helium-tiered-xhigh and flash gemini-4-hydrogen-tiered-high (v1
+    // 72e298024, AntigravityAgents._tier_model).
+    if (spec == "pro") {
+        if (offered_models_.empty() ||
+            std::find(offered_models_.begin(), offered_models_.end(), "gemini-helium") != offered_models_.end()) {
+            return "gemini-helium";
+        }
+        for (const auto& c : offered_models_) {
+            if (c.find("helium") != std::string::npos) return c;
+        }
+    }
     if (offered_models_.empty() ||
         std::find(offered_models_.begin(), offered_models_.end(), "gemini-4-hydrogen") != offered_models_.end()) {
         return "gemini-4-hydrogen";
@@ -1462,7 +1474,8 @@ std::string HarnessAdapter::agy_tier_effort(std::string_view model, std::string_
     std::string preferred = "high";
     if (spec == "flash_lite") {
         preferred = "low";
-    } else if (spec == "pro" && model.find("hydrogen") != std::string_view::npos &&
+    } else if (spec == "pro" &&
+               (model.find("helium") != std::string_view::npos || model.find("hydrogen") != std::string_view::npos) &&
                (!has_levels || has_level("xhigh"))) {
         preferred = "xhigh";
     }
