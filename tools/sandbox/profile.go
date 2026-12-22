@@ -76,6 +76,15 @@ func darwinProfile(w *wall) (text string, params []string, err error) {
 	for _, port := range w.netPorts {
 		netLines = append(netLines, fmt.Sprintf(`(allow network-outbound (remote ip "localhost:%d"))`, port))
 	}
+	// After every grant, so none reaches it: the command removes or renames no --write directory, and no directory
+	// between a --write and a path the wall names inside it (heldNames). A grant of a directory otherwise covers
+	// the directory's own name, and every rule here is written against a name. The plain literal, whatever stands at
+	// the name: measured on macOS 27.3 beside (require-all (vnode-type DIRECTORY) (literal ...)), the two refuse the
+	// same rename, rmdir and rename-over and leave the same work inside alone; the literal needs no file type to hold.
+	for i, p := range heldNames(w) {
+		denies = append(denies, fmt.Sprintf(`(deny file-write-unlink (literal (param "HELD%d")))`, i))
+		params = append(params, fmt.Sprintf("HELD%d=%s", i, p))
+	}
 	// Last, so nothing above grants into it: a --deny-write stays readable where granted and denies writes; a --deny
 	// is never read, written, run or connected to, even inside a grant.
 	for i, p := range w.denyWrites {
@@ -118,6 +127,36 @@ func darwinProfile(w *wall) (text string, params []string, err error) {
 		text += metalGrants
 	}
 	return text, params, nil
+}
+
+// heldNames is every name the command may not remove or rename, sorted, once each:
+// each --write directory, and each directory between a --write and a path the wall
+// names inside it (another --write, a --deny, a --deny-write, a --deny-sockets). A
+// rule is written against a name: were the command to move a --write away, a link
+// could stand at its name when a wall is next built on it; were it to move a directory
+// that holds a denied path, the path would no longer be the one denied. What is inside
+// a --write stays the command's to create, change, rename and delete.
+func heldNames(w *wall) []string {
+	var out []string
+	add := func(p string) {
+		if !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	inside := func(p, root string) bool { return strings.HasPrefix(p, strings.TrimSuffix(root, "/")+"/") }
+	for _, root := range w.writes {
+		add(root)
+		for _, p := range slices.Concat(w.writes, w.denies, w.denyWrites, w.denySockets) {
+			if !inside(p, root) {
+				continue
+			}
+			for d := filepath.Dir(p); inside(d, root); d = filepath.Dir(d) {
+				add(d)
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // ancestors is every proper ancestor of paths, "/" excluded, sorted, once each: stat

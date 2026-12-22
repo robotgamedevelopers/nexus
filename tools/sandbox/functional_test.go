@@ -614,3 +614,58 @@ func TestADenyIsNeverReachedThroughAGrant(t *testing.T) {
 	assert.Equal(t, "kept", string(got))
 	assert.NoFileExists(t, filepath.Join(keep, "new"))
 }
+
+// dirIdentity is the directory at p itself: its inode, and that it is a directory and no link.
+func dirIdentity(t *testing.T, p string) uint64 {
+	t.Helper()
+	fi, err := os.Lstat(p)
+	require.NoError(t, err)
+	require.True(t, fi.IsDir(), "%s is a directory, not a link: %s", p, fi.Mode())
+	return fi.Sys().(*syscall.Stat_t).Ino
+}
+
+// TestAWriteRootStaysAtItsName: inside a real wall with two --write directories, the command works inside them as
+// before (a file made and deleted, a directory made, moved from one to the other and removed), and neither directory
+// leaves its name: renaming one into the other, removing one once empty, and putting a link at its name are each
+// refused, and each is the same directory afterwards. The name a wall grants is then still the directory it granted
+// when the next wall is built on it.
+func TestAWriteRootStaysAtItsName(t *testing.T) {
+	t.Parallel()
+	w1, out := scratch(t)
+	w2 := filepath.Join(filepath.Dir(w1), "second")
+	require.NoError(t, os.Mkdir(w2, 0o700))
+	id1, id2 := dirIdentity(t, w1), dirIdentity(t, w2)
+	run := func(script string) (int, string) {
+		code, stdout, stderr := sandbox(t, w1, "--write", w1, "--write", w2, "--", "/bin/sh", "-c", script)
+		return code, stdout + stderr
+	}
+	same := func(what string) {
+		t.Helper()
+		assert.Equal(t, id1, dirIdentity(t, w1), "%s: the first --write is the directory it was", what)
+		assert.Equal(t, id2, dirIdentity(t, w2), "%s: the second --write is the directory it was", what)
+	}
+
+	code, got := run("echo hi > " + w1 + "/f && rm " + w1 + "/f && mkdir " + w1 + "/d && mv " + w1 + "/d " + w2 + "/d && rmdir " + w2 + "/d")
+	require.Equal(t, 0, code, "work inside the --write directories is untouched: "+got)
+	assert.Contains(t, got, "WALL ", "the wall started")
+
+	code, got = run("mv " + w1 + " " + w2 + "/moved")
+	assert.NotEqual(t, 0, code, "renaming a --write into the other is refused: "+got)
+	same("after the rename")
+	if runtime.GOOS == "darwin" { // Linux's mv, refused the rename, copies instead: what it leaves in w2 is a copy inside a grant
+		assert.NoDirExists(t, filepath.Join(w2, "moved"))
+	}
+	require.NoError(t, os.RemoveAll(filepath.Join(w2, "moved")))
+
+	code, got = run("rmdir " + w2)
+	assert.NotEqual(t, 0, code, "removing an empty --write is refused: "+got)
+	same("after the rmdir")
+
+	code, got = run("rmdir " + w2 + " && ln -s " + out + " " + w2)
+	assert.NotEqual(t, 0, code, "a link at a --write's name is refused: "+got)
+	same("after the link")
+
+	code, got = run("rm -rf " + w2 + "; mkdir " + w2 + "/still && rmdir " + w2 + "/still")
+	assert.Equal(t, 0, code, "the directory is still there to work in: "+got)
+	same("after rm -rf")
+}

@@ -285,6 +285,8 @@ func (w *wall) reach(goos string) []string {
 
 // resolveDir checks one caller directory: absolute, existing, a directory, and
 // carrying nothing the generated rules cannot. It returns the symlink-free path.
+// A --write directory is granted only as itself (writeRootRefusal): never as what
+// a link at its name, or in its path, resolves to.
 func resolveDir(goos, flag, raw string) (string, *refusal) {
 	reason := "bad_" + strings.TrimPrefix(flag, "--")
 	fail := func(format string, a ...any) (string, *refusal) {
@@ -305,10 +307,57 @@ func resolveDir(goos, flag, raw string) (string, *refusal) {
 	if err != nil {
 		return fail("%s could not be resolved: %v", raw, err)
 	}
+	if flag == "--write" {
+		if why := writeRootRefusal(goos, raw, resolved); why != "" {
+			return fail("%s %s", raw, why)
+		}
+	}
 	if m := badPath(goos, resolved); m != "" {
 		return fail("%s %s", resolved, m)
 	}
 	return resolved, nil
+}
+
+// writeRootRefusal says why the --write directory raw, which resolves to resolved, is
+// not granted, or "". A write root is granted by its name at every start, and whoever
+// writes inside a directory could once move it and leave a link at its name, so the
+// wall grants one only while it is its own real path: the directory itself, no link at
+// its name or in its path. The link is never followed to what it names. On macOS the
+// system's own links at the root (darwinAliases) are not a link in this sense.
+func writeRootRefusal(goos, raw, resolved string) string {
+	named := filepath.Clean(raw)
+	if isOwnRealPath(goos, named, resolved) {
+		return ""
+	}
+	if fi, err := os.Lstat(named); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Sprintf("is a symbolic link (to %s), and a directory the wall writes is granted only as itself: name the directory, never a link to it", resolved)
+	}
+	return fmt.Sprintf("is not its own real path (it is %s; a link stands in its path), and a directory the wall writes is granted only as itself: name it by its real path", resolved)
+}
+
+// isOwnRealPath reports whether the path named, which resolves to resolved, is its
+// own real path: the same, or on macOS the same but for the system's link in its
+// first component.
+func isOwnRealPath(goos, named, resolved string) bool {
+	return resolved == named || resolved == darwinAlias(goos, named)
+}
+
+// darwinAliases are macOS's own links at the root, which only the system writes: a
+// path through one names the same directory as its real path under /private.
+var darwinAliases = []string{"/tmp", "/var", "/etc"}
+
+// darwinAlias is p as macOS resolves its first component (/tmp/x is /private/tmp/x),
+// or p itself: on another system, or under no alias.
+func darwinAlias(goos, p string) string {
+	if goos != "darwin" {
+		return p
+	}
+	for _, a := range darwinAliases {
+		if p == a || strings.HasPrefix(p, a+"/") {
+			return "/private" + p
+		}
+	}
+	return p
 }
 
 // badPath says why a path cannot go into the generated rules, or "". On darwin a path

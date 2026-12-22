@@ -37,7 +37,7 @@ func TestDarwinProfileGrants(t *testing.T) {
 	assert.Contains(t, got, `(allow file-read-metadata (literal "/Applications"))`)
 	assert.Contains(t, got, `(allow network-outbound (remote ip) (literal "/private/var/run/mDNSResponder"))`)
 	assert.NotContains(t, got, "(allow network*)", "network* would grant every unix socket on the machine")
-	assert.Equal(t, []string{"READ0=/r/one", "WRITE0=/w/job", "WRITE1=/w/data"}, params)
+	assert.Equal(t, []string{"READ0=/r/one", "WRITE0=/w/job", "WRITE1=/w/data", "HELD0=/w/data", "HELD1=/w/job"}, params)
 	for _, l := range got {
 		assert.NotContains(t, l, "@@", "every marker is filled")
 		assert.NotContains(t, l, "/w/job", "a caller path that is not an ancestor enters only as a param")
@@ -224,4 +224,57 @@ func TestDarwinNoSecurityServer(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, text, "com.apple.SecurityServer", "SecurityServer Mach lookup must be removed")
 	assert.Contains(t, text, "com.apple.trustd.agent", "trustd.agent stays for TLS trust evaluation")
+}
+
+// TestDarwinHoldsEachWriteRoot: after every grant, the profile denies removing or renaming each --write directory by
+// its own name, so the name the wall grants stays the directory it granted; a wall that writes nothing holds nothing.
+func TestDarwinHoldsEachWriteRoot(t *testing.T) {
+	t.Parallel()
+	text, params, err := darwinProfile(darwinWall())
+	require.NoError(t, err)
+	got := lines(text)
+	lastAllow, firstHeld := -1, -1
+	for i, l := range got {
+		if strings.HasPrefix(l, "(allow ") {
+			lastAllow = i
+		}
+		if strings.HasPrefix(l, "(deny file-write-unlink ") && firstHeld < 0 {
+			firstHeld = i
+		}
+	}
+	require.GreaterOrEqual(t, firstHeld, 0, "a --write is held")
+	assert.Greater(t, firstHeld, lastAllow, "after every grant, so none takes it back")
+	assert.Contains(t, got, `(deny file-write-unlink (literal (param "HELD0")))`)
+	assert.Contains(t, got, `(deny file-write-unlink (literal (param "HELD1")))`)
+	assert.Contains(t, params, "HELD0=/w/data")
+	assert.Contains(t, params, "HELD1=/w/job")
+	for _, l := range got {
+		assert.NotContains(t, l, "file-write-unlink (subpath", "only the name itself: what is inside stays the command's to delete")
+	}
+	w := darwinWall()
+	w.writes = nil
+	text, params, err = darwinProfile(w)
+	require.NoError(t, err)
+	assert.NotContains(t, text, "file-write-unlink")
+	for _, p := range params {
+		assert.NotContains(t, p, "HELD")
+	}
+}
+
+// TestHeldNames: each --write, and each directory between a --write and a path the wall names inside it (another
+// --write, a --deny, a --deny-write, a --deny-sockets). Never the denied path itself (its own rule denies more), a
+// --read, or anything outside every --write.
+func TestHeldNames(t *testing.T) {
+	t.Parallel()
+	w := &wall{
+		writes:      []string{"/w", "/w/a/b/c", "/tmp/t"},
+		reads:       []string{"/w/r/deep", "/elsewhere"},
+		denies:      []string{"/w/x/keep", "/other/keep"},
+		denyWrites:  []string{"/w/.git/config", "/w/.git/hooks"},
+		denySockets: []string{"/w/s/t"},
+	}
+	assert.Equal(t, []string{"/tmp/t", "/w", "/w/.git", "/w/a", "/w/a/b", "/w/a/b/c", "/w/s", "/w/x"}, heldNames(w))
+	assert.Empty(t, heldNames(&wall{reads: []string{"/r"}, denies: []string{"/r/keep"}}), "no --write, nothing held")
+	assert.Equal(t, []string{"/w"}, heldNames(&wall{writes: []string{"/w"}, denies: []string{"/wide/keep", "/w"}}),
+		"a path that only shares the root's first letters is not inside it")
 }

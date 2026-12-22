@@ -135,3 +135,47 @@ func TestFunctionalMetalToolchainCryptexReads(t *testing.T) {
 	assert.NotEqual(t, 0, code, "/private/var/run itself is not listed")
 	assert.Contains(t, errText, "Operation not permitted")
 }
+
+// TestFunctionalNoRenameOverAWriteRoot: rename(2) of an empty directory over an empty --write would replace the
+// directory at the name; the wall refuses it as it refuses the rename away, and the --write is the directory it was.
+func TestFunctionalNoRenameOverAWriteRoot(t *testing.T) {
+	t.Parallel()
+	w1, _ := scratch(t)
+	w2 := filepath.Join(filepath.Dir(w1), "second")
+	require.NoError(t, os.Mkdir(w2, 0o700))
+	require.NoError(t, os.Mkdir(filepath.Join(w1, "e"), 0o700))
+	id := dirIdentity(t, w2)
+	code, _, stderr := sandbox(t, w1, "--write", w1, "--write", w2, "--", "/usr/bin/perl", "-e",
+		`rename($ARGV[0], $ARGV[1]) or die "rename: $!\n"`, filepath.Join(w1, "e"), w2)
+	assert.NotEqual(t, 0, code, "renaming a directory over a --write is refused: "+stderr)
+	assert.Contains(t, stderr, "rename: Operation not permitted")
+	assert.Equal(t, id, dirIdentity(t, w2))
+	assert.DirExists(t, filepath.Join(w1, "e"))
+}
+
+// TestFunctionalADirectoryAboveADeniedPathStays: a --deny-write inside a --write is denied by its name, so the
+// directories between the --write and it keep their names: the command cannot rename one and write what it held under
+// the new name. A directory beside them is renamed as before.
+func TestFunctionalADirectoryAboveADeniedPathStays(t *testing.T) {
+	t.Parallel()
+	job, _ := scratch(t)
+	keep := filepath.Join(job, "mid", "keep")
+	require.NoError(t, os.MkdirAll(keep, 0o700))
+	require.NoError(t, os.Mkdir(filepath.Join(job, "beside"), 0o700))
+	kept := filepath.Join(keep, "f")
+	require.NoError(t, os.WriteFile(kept, []byte("kept"), 0o600))
+	run := func(script string) (int, string) {
+		code, stdout, stderr := sandbox(t, job, "--write", job, "--deny-write", keep, "--", "/bin/sh", "-c", script)
+		return code, stdout + stderr
+	}
+	code, got := run("echo changed > " + kept)
+	assert.NotEqual(t, 0, code, "the denied file is not written: "+got)
+	code, got = run("mv " + filepath.Join(job, "mid") + " " + filepath.Join(job, "mid2") + " && echo changed > " + filepath.Join(job, "mid2", "keep", "f"))
+	assert.NotEqual(t, 0, code, "the directory above the denied path is not renamed: "+got)
+	assert.NoDirExists(t, filepath.Join(job, "mid2"))
+	b, err := os.ReadFile(kept)
+	require.NoError(t, err)
+	assert.Equal(t, "kept", string(b))
+	code, got = run("mv " + filepath.Join(job, "beside") + " " + filepath.Join(job, "beside2") + " && echo new > " + filepath.Join(job, "mid", "new") + " && rm " + filepath.Join(job, "mid", "new"))
+	assert.Equal(t, 0, code, "a directory beside it is renamed, and one above it is written in, as before: "+got)
+}
