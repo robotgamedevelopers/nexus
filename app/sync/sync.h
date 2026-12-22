@@ -207,10 +207,9 @@ struct ServerOptions {
     // ack by count (row 3.9). An ack leaves only once the window's watermark is at or above its
     // seq (apply_watermark_unlocked), so a retried command always gets its real outcome.
     std::size_t max_cmd_history_per_client = 64;
-    // Durable dedup records, one per (client_id, client_epoch) with an outcome its window has not
-    // reported. A record is erased as soon as it is drained: its window reported (by hello or
-    // CommandWatermark) a watermark at or above the record's last seq, so every outcome in it was
-    // delivered and none can be asked for again. There is no count bound (row 3.9; v1 has none).
+    // Durable dedup records, one per (client_id, client_epoch). There is no count bound (row 3.9;
+    // v1 has none). A drained record (its window reported every outcome in it) keeps no ack, only its
+    // last seq, so a replay under that epoch is refused; a newer epoch of the client_id erases it.
     // Bytes of acks a wire-2 window has been sent but not reported, per window. Past this the server
     // drops the link (as for max_outbox_bytes): it must not stop reading, since the report itself comes
     // on sync.cmd. The window's next hello carries its watermark on sync.state and trims the list. A
@@ -271,8 +270,8 @@ public:
     std::uint64_t client_stream_seq(const std::string& client_id) const;
     std::uint64_t client_last_cmd_seq(const std::string& client_id) const;
     std::size_t durable_dedup_records() const;
-    // Durable records kept whose every outcome was delivered: 0 always, as each is erased when drained.
-    std::size_t drained_dedup_records() const;
+    // Acks kept in durable records whose every outcome was delivered: 0 always (the watermark trims them).
+    std::size_t drained_dedup_acks() const;
     // Pruning attempts that leave durable records above the soft cap.
     // Times sync.cmd reading stopped because a client's held commands reached their bound.
     std::uint64_t cmd_read_stalls() const;

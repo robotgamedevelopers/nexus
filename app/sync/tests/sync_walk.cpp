@@ -358,8 +358,8 @@ int main(int argc, char** argv) {
                           ", failedCmds |-> " + std::to_string(failed_acks) +
                           ", ooAcks |-> " + std::to_string(oo_acks + fake_oo) +
                           ", phantomAcks |-> " + std::to_string(phantom_acks) +
-                          // Durable records whose every outcome was delivered: erased at once (row 3.9).
-                          ", drainedRecs |-> " + std::to_string(server->drained_dedup_records()) +
+                          // Acks kept in records whose every outcome was delivered (row 3.9): none.
+                          ", drainedAcks |-> " + std::to_string(server->drained_dedup_acks()) +
                           // The model's command state, read off the code: srvLastCmd, the window's
                           // watermark (Min(winPendingCmds) - 1, or winNextCmd) and |winPendingCmds|.
                           ", srvLastCmd |-> " + std::to_string(server->client_last_cmd_seq(win_opt.client_id)) +

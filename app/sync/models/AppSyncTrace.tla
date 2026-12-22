@@ -36,7 +36,7 @@ Init ==
     /\ ooAcks = Trace[1].ooAcks
     /\ phantomAcks = Trace[1].phantomAcks
     /\ stepValid = (Trace[1].op = "start" /\ Trace[1].winApplied <= Trace[1].srvSeq /\
-                    Trace[1].ooAcks = 0 /\ Trace[1].phantomAcks = 0 /\ Trace[1].drainedRecs = 0)
+                    Trace[1].ooAcks = 0 /\ Trace[1].phantomAcks = 0 /\ Trace[1].drainedAcks = 0)
 
 Step(r) ==
     /\ srvSeq' = r.srvSeq
@@ -63,9 +63,9 @@ Step(r) ==
           /\ r.failedCmds >= failedCmds
           /\ r.ooAcks = 0
           /\ r.phantomAcks = 0
-          \* AppSync's EvictRecord at every drained moment: no record whose outcomes were all delivered
-          \* is kept (the code erases it when its window reports the last one; row 3.9, no count cap)
-          /\ r.drainedRecs = 0
+          \* A record whose outcomes were all delivered keeps none of them (row 3.9: with no count cap
+          \* on records, a drained one holds only its last seq; AppSync's Drained / EvictRecord)
+          /\ r.drainedAcks = 0
           \* NoCmdWedge (pending seqs are wm+1..wm+pending): the lowest is at most srvLastCmd + 1
           /\ (r.pending = 0 \/ r.wm <= r.srvLastCmd)
           \* the server never counts past what this window issued

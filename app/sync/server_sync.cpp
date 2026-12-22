@@ -312,8 +312,10 @@ void ServerSync::apply_watermark_unlocked(ClientSession& client, std::uint64_t w
     }
 }
 
-// Stage the durable dedup record for this epoch. Erase every drained record (this one too, once
-// drained) and trim acknowledged outcomes from undrained older epochs. Disconnected windows can
+// Stage the durable dedup record for this epoch. Erase drained older epochs of this client_id and
+// trim acknowledged outcomes from undrained ones. There is no count bound (row 3.9; v1 has none):
+// a drained record keeps no ack, only its last seq, so a replay of a delivered seq under the same
+// epoch (a cold restart) is refused rather than run again. Disconnected windows can
 // still replay unacknowledged commands, so their records must survive restart.
 // A wire-1 session (epoch 0) has no durable record.
 store::Status ServerSync::write_dedup_unlocked(store::Transaction& tx, ClientSession& cs,
@@ -342,22 +344,11 @@ store::Status ServerSync::write_dedup_unlocked(store::Transaction& tx, ClientSes
             it->second = std::move(trimmed);
         }
     }
-    // Every other drained record goes now: all its outcomes were delivered (row 3.9: no count bound).
-    for (const auto& [k, rec] : durable_dedup_) {
-        if (k == self || k.first == cs.client_id) continue;
-        if (is_drained(rec.drained, rec.last_cmd_seq)) dropped.push_back(k);
-    }
     for (const auto& k : dropped) {
         store::Status es = tx.erase(kSyncDedupKind, dedup_store_key(k.first, k.second));
         if (!es.is_ok()) return es;
     }
     cs.touch = ++touch_clock_;
-    if (is_drained(cs.drained, cs.last_cmd_seq)) {
-        // Fully delivered: nothing in it can be asked for again, so it is erased, not kept.
-        if (durable_dedup_.count(self) == 0) return store::Status::ok();
-        dropped.push_back(self);
-        return tx.erase(kSyncDedupKind, dedup_store_key(cs.client_id, cs.client_epoch));
-    }
     return tx.put(kSyncDedupKind, dedup_store_key(cs.client_id, cs.client_epoch), encode_dedup_record(cs));
 }
 
@@ -365,7 +356,7 @@ void ServerSync::commit_dedup_unlocked(const ClientSession& cs,
                                        const std::vector<std::pair<std::string, std::uint64_t>>& dropped) {
     if (cs.client_epoch == 0) return;
     for (const auto& k : dropped) durable_dedup_.erase(k);
-    if (!is_drained(cs.drained, cs.last_cmd_seq)) durable_dedup_[{cs.client_id, cs.client_epoch}] = cs;
+    durable_dedup_[{cs.client_id, cs.client_epoch}] = cs;
 }
 
 void ServerSync::observe(SyncStep step, std::uint64_t seq, std::uint64_t cmd_seq, std::size_t count) {
@@ -1375,10 +1366,12 @@ std::uint64_t ServerSync::client_last_cmd_seq(const std::string& id) const {
     auto it = clients_.find(id);
     return it == clients_.end() ? 0 : it->second.last_cmd_seq;
 }
-std::size_t ServerSync::drained_dedup_records() const {
+std::size_t ServerSync::drained_dedup_acks() const {
     std::lock_guard<std::mutex> g(mu_);
     std::size_t n = 0;
-    for (const auto& [k, rec] : durable_dedup_) n += is_drained(rec.drained, rec.last_cmd_seq) ? 1 : 0;
+    for (const auto& [k, rec] : durable_dedup_) {
+        if (is_drained(rec.drained, rec.last_cmd_seq)) n += rec.recent_acks.size() + rec.spillover_acks.size();
+    }
     return n;
 }
 std::size_t ServerSync::durable_dedup_records() const { std::lock_guard<std::mutex> g(mu_); return durable_dedup_.size(); }

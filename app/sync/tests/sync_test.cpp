@@ -2342,9 +2342,9 @@ void test_dedup_records_superseded_by_new_epoch() {
     srv->stop();
 }
 
-// Row 3.9: no count bound on dedup records; a record is erased as soon as its window has reported
-// every outcome in it (drained), and a restarted server loads none of them back.
-void test_dedup_records_erased_once_delivered() {
+// Row 3.9: no count bound on dedup records (the cap was 256). 300 windows each have every outcome
+// delivered: all 300 records stay, drained, holding no ack, and a restarted server loads them all.
+void test_dedup_records_have_no_count() {
     store_ns::MemFs fs;
     std::unique_ptr<store_ns::Store> store;
     CHECK(store_ns::Store::open(fs, "dedup-cap", store_ns::OpenOptions{}, store).is_ok());
@@ -2371,16 +2371,18 @@ void test_dedup_records_erased_once_delivered() {
         auto acks = win.take_command_results();
         CHECK(acks.size() == 1 && acks[0].accepted);
         pump(*srv, win);  // its watermark reaches the server: the record is drained
-        CHECK(!store->get(sync_ns::kSyncDedupKind, id + "#" + std::to_string(epoch)).has_value());
+        CHECK(store->get(sync_ns::kSyncDedupKind, id + "#" + std::to_string(epoch)).has_value());
     };
     for (int i = 0; i < 300; ++i) run_window("w" + std::to_string(i), 100 + static_cast<std::uint64_t>(i));
-    run_window("w3", 403);
-    CHECK(store->list(sync_ns::kSyncDedupKind).empty());
-    CHECK(srv->durable_dedup_records() == 0);
+    run_window("w3", 403);  // a new epoch of w3 supersedes w3#103
+    CHECK(store->list(sync_ns::kSyncDedupKind).size() == 300);
+    CHECK(!store->get(sync_ns::kSyncDedupKind, "w3#103").has_value());
+    CHECK(srv->durable_dedup_records() == 300);
+    CHECK(srv->drained_dedup_acks() == 0);
     srv->stop();
     srv = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side(), sopt);
     CHECK(srv->start().is_ok());
-    CHECK(srv->durable_dedup_records() == 0);
+    CHECK(srv->durable_dedup_records() == 300);
     srv->stop();
 }
 
@@ -3420,7 +3422,7 @@ int main(int argc, char** argv) {
         test_h1_epochless_session_then_hello_runs_pending_command();
         test_handler_failure_rolls_back_and_consumes_seq_with_definite_failed();
         test_dedup_records_superseded_by_new_epoch();
-        test_dedup_records_erased_once_delivered();
+        test_dedup_records_have_no_count();
         review_r1_cmd_before_hello_wedges();
         review_r2_superseded_rerun();
         test_cmd_read_before_hello_is_held_then_runs();
