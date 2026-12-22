@@ -160,7 +160,7 @@ bool SeatStreams::wants_read(std::size_t i) const {
     // Backpressure at the budget: a new request waits in the kernel. An unfinished one cannot wait (its writer is
     // blocked on it), so it is read on, and passed over and refused if more of it comes, unless its connection is
     // behind (each refusal is an error line owed): then it waits for its peer to read, or for the stalled-reader close.
-    if (held_ >= limits_.budget && (!mid || s.pending_tx() > limits_.at_budget_dispatch_stop)) return false;
+    if (held_ >= limits_.budget && (!mid || s.owed() > limits_.at_budget_dispatch_stop)) return false;
     return true;
 }
 
@@ -168,14 +168,20 @@ bool SeatStreams::can_dispatch(std::size_t i) const {
     const SeatStream& s = streams_[i];
     if (s.err != SeatStream::Closed::no || s.pending_tx() >= limits_.stop_read_tx || !s.lines_ready()) return false;
     // At the budget, a connection that is behind runs no more until it reads.
-    return !(held_ >= limits_.budget && s.pending_tx() > limits_.at_budget_dispatch_stop);
+    return !(held_ >= limits_.budget && s.owed() > limits_.at_budget_dispatch_stop);
 }
 
 SeatStreams::Read SeatStreams::read_once(SeatStreamHost& host, std::size_t i) {
-    if (!wants_read(i)) return Read::held_back;
     SeatStream& s = streams_[i];
-    if (chunk_.size() < limits_.read_chunk) chunk_.resize(limits_.read_chunk);
-    const long n = host.recv(s, chunk_.data(), limits_.read_chunk);
+    long n = 0;
+    if (!wants_read(i)) {
+        // Not read now (behind, or at the budget), but the end of its stream is still seen: a peek, which leaves a
+        // waiting request in the kernel. Otherwise a connection whose peer has gone could wait on the budget forever.
+        if (s.eof || s.err != SeatStream::Closed::no || !host.at_end(s)) return Read::held_back;
+    } else {
+        if (chunk_.size() < limits_.read_chunk) chunk_.resize(limits_.read_chunk);
+        n = host.recv(s, chunk_.data(), limits_.read_chunk);
+    }
     if (n == SeatStreamHost::kWouldBlock) return Read::would_block;
     const std::size_t before = s.held();
     if (n < 0) {

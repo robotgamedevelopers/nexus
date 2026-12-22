@@ -53,6 +53,10 @@ public:
         p.inq.erase(0, n);
         return static_cast<long>(n);
     }
+    bool at_end(const engine::SeatStream& s) override {
+        const Peer& p = peer(s);
+        return p.inq.empty() && p.shut;
+    }
     long send(const engine::SeatStream& s, const char*, std::size_t len) override {
         Peer& p = peer(s);
         const std::size_t n = std::min(len, kKernel - p.outk);
@@ -210,7 +214,9 @@ int main(int argc, char** argv) {
             if (p.reads && p.outk > 0) choices.push_back({2, c, 3});
             const bool can_flush = s.err == engine::SeatStream::Closed::no && s.pending_tx() > 0 && p.outk < kKernel;
             if (can_flush) choices.push_back({3, c, 4});
-            if (streams.wants_read(i) && (!p.inq.empty() || p.shut)) choices.push_back({4, c, 4});
+            const bool at_end_only = !streams.wants_read(i) && !s.eof &&
+                                     s.err == engine::SeatStream::Closed::no && p.inq.empty() && p.shut;
+            if ((streams.wants_read(i) && (!p.inq.empty() || p.shut)) || at_end_only) choices.push_back({4, c, 4});
             if (streams.can_dispatch(i)) choices.push_back({5, c, 4});
             if (p.calls > 0) choices.push_back({6, c, 1});
             if (s.err == engine::SeatStream::Closed::no && !can_flush &&

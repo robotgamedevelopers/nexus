@@ -54,6 +54,9 @@ RECURSIVE SumHeld(_)
 SumHeld(S) == IF S = {} THEN 0 ELSE LET x == CHOOSE x \in S : TRUE IN HeldRec(st[x], calls[x]) + SumHeld(S \ {x})
 HeldAll == SumHeld(Conns)
 
+\* What a connection owes beyond its unread requests: unsent answers and the room held for its open calls.
+Owed(c) == PendTx(st[c]) + calls[c] * AlwaysQueued
+
 FirstN(b) == IF \E i \in 1..Len(b) : b[i] = "n"
              THEN CHOOSE i \in 1..Len(b) : b[i] = "n" /\ \A j \in 1..(i - 1) : b[j] # "n"
              ELSE 0
@@ -118,12 +121,12 @@ WantsRead(c) ==
     /\ PendTx(s) < StopReadTx
     /\ ~(~MidLine(s) /\ LinesReady(s) /\ PendRx(s) >= LineLimit)
     /\ IF Fault = "budget_deadlock" THEN HeldAll < Budget
-       ELSE (HeldAll < Budget \/ (MidLine(s) /\ (PendTx(s) <= AtBudgetStop \/ Fault = "no_at_budget_stop")))
+       ELSE (HeldAll < Budget \/ (MidLine(s) /\ (Owed(c) <= AtBudgetStop \/ Fault = "no_at_budget_stop")))
 
 CanDispatch(c) ==
     LET s == st[c] IN
     /\ s.open /\ s.err = "no" /\ PendTx(s) < StopReadTx /\ LinesReady(s)
-    /\ (Fault = "no_at_budget_stop" \/ ~(HeldAll >= Budget /\ PendTx(s) > AtBudgetStop))
+    /\ (Fault = "no_at_budget_stop" \/ ~(HeldAll >= Budget /\ Owed(c) > AtBudgetStop))
 CanFlush(c) == LET s == st[c] IN s.open /\ s.err = "no" /\ PendTx(s) > 0 /\ outk[c] < KernelCap
 
 Closable(c) ==
@@ -168,10 +171,11 @@ Flush(c) ==
           /\ outk' = [outk EXCEPT ![c] = @ + n]
     /\ UNCHANGED <<inq, written, shut, peerReads, calls, cancelledAtEof>>
 
-\* read_once: recv of up to ReadChunk bytes, or the end of the stream once the pipe is empty and the peer shut it.
+\* read_once: recv of up to ReadChunk bytes, or the end of the stream once the pipe is empty and the peer shut it;
+\* a connection not read now (behind, or at the budget) still sees the end of its stream (a peek).
+AtEndOnly(c) == st[c].open /\ ~st[c].eof /\ st[c].err = "no" /\ Len(inq[c]) = 0 /\ shut[c]
 Read(c) ==
-    /\ WantsRead(c)
-    /\ Len(inq[c]) > 0 \/ shut[c]
+    /\ (WantsRead(c) /\ (Len(inq[c]) > 0 \/ shut[c])) \/ (~WantsRead(c) /\ AtEndOnly(c))
     /\ LET s0 == CompactRx(st[c]) IN
        IF Len(inq[c]) > 0
        THEN LET k == Min(ReadChunk, Len(inq[c]))

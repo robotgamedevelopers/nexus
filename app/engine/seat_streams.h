@@ -49,6 +49,8 @@ public:
     virtual ~SeatStreamHost() = default;
     // >0 bytes read, 0 the end of the peer's stream, kWouldBlock or kError.
     virtual long recv(const SeatStream& s, char* buf, std::size_t cap) = 0;
+    // Whether the peer's stream has ended with nothing left to read (a peek: a request waiting is left unread).
+    virtual bool at_end(const SeatStream& s) = 0;
     // >=0 bytes the peer's side took (0: none now), or kError.
     virtual long send(const SeatStream& s, const char* buf, std::size_t len) = 0;
     // Runs one request line; returns its answer now, or "" with answer_later set when its answer will come through
@@ -92,6 +94,8 @@ struct SeatStream {
     }
     [[nodiscard]] bool mid_line() const noexcept { return skipping || rx.size() > partial_from; }
     [[nodiscard]] bool lines_ready() const noexcept { return partial_from > rx_off; }
+    // Bytes it holds beyond its unread requests: unsent answers and the room held for its open calls' answers.
+    [[nodiscard]] std::size_t owed() const noexcept { return pending_tx() + open_calls * reserve_each; }
 };
 
 class SeatStreams {

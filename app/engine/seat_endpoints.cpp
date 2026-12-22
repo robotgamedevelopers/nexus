@@ -889,6 +889,20 @@ public:
 #endif
     }
 
+    bool at_end(const SeatStream& s) override {
+#if !defined(_WIN32)
+        char c = 0;
+        for (;;) {
+            const ssize_t n = ::recv(s.fd, &c, 1, MSG_PEEK | MSG_DONTWAIT);
+            if (n < 0 && errno == EINTR) continue;
+            return n == 0;
+        }
+#else
+        (void)s;
+        return false;
+#endif
+    }
+
     long send(const SeatStream& s, const char* buf, std::size_t len) override {
 #if !defined(_WIN32)
         const int flags = MSG_DONTWAIT
