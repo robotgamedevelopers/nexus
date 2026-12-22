@@ -237,18 +237,23 @@ int main(int argc, char** argv) {
                                                  : WalkWakeSink::Mode::DispatchedPending;
                     const DispatchReport dr = engine->dispatch_session(sid);
                     if (!dr.status.ok && (sink.mode != WalkWakeSink::Mode::FailStart || dr.status.code != "wake_failed")) return 1;
-                    turn_open[sid] = true;
-                    engine->on_driver_state(sid, DriverSessionState{true, true, 0, clock.now_ms(), false, false});
-                    if (sink.mode == WalkWakeSink::Mode::DispatchedPending) {
-                        snapshot_rec("dispatch", true, static_cast<int>(sid), eligible);
-                    } else if (sink.mode == WalkWakeSink::Mode::AcceptSync) {
-                        snapshot_rec("dispatch", false, static_cast<int>(sid), eligible, owner_ai, "on", "k1", "none", "pending");
-                        snapshot_rec("deliver", true, static_cast<int>(sid), eligible);
-                    } else {
-                        snapshot_rec("dispatch", false, static_cast<int>(sid), eligible, owner_ai, "on", "k1", "none", "pending");
-                        snapshot_rec("wake_fail", true, static_cast<int>(sid), eligible);
+                    // The engine keeps a session's next batch behind its unconfirmed one (dispatch_session; bus_test's
+                    // "FIFO newer batch waits behind pending delivery"): it then takes nothing and asks the sink
+                    // nothing, so there is no dispatch, delivery or wake failure to record, and the step is a filler.
+                    if (dr.attempted_messages != 0) {
+                        turn_open[sid] = true;
+                        engine->on_driver_state(sid, DriverSessionState{true, true, 0, clock.now_ms(), false, false});
+                        if (sink.mode == WalkWakeSink::Mode::DispatchedPending) {
+                            snapshot_rec("dispatch", true, static_cast<int>(sid), eligible);
+                        } else if (sink.mode == WalkWakeSink::Mode::AcceptSync) {
+                            snapshot_rec("dispatch", false, static_cast<int>(sid), eligible, owner_ai, "on", "k1", "none", "pending");
+                            snapshot_rec("deliver", true, static_cast<int>(sid), eligible);
+                        } else {
+                            snapshot_rec("dispatch", false, static_cast<int>(sid), eligible, owner_ai, "on", "k1", "none", "pending");
+                            snapshot_rec("wake_fail", true, static_cast<int>(sid), eligible);
+                        }
+                        continue;
                     }
-                    continue;
                 }
             }
         } else if (op == 2) {
