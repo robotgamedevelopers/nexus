@@ -110,10 +110,14 @@ elseif("$ENV{NOVA_JOB_CORES}" MATCHES "^[1-9][0-9]*$")
 endif()
 
 set(views_stage_cmd)
+set(views_cargo_outputs "${NEXUS_VIEWS_RUST_LIB}")
 if(NOT views_built_lib STREQUAL NEXUS_VIEWS_RUST_LIB)
     set(views_stage_cmd
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${NEXUS_VIEWS_CARGO_STAGE}/${views_rust_rel_sub}"
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${views_built_lib}" "${NEXUS_VIEWS_RUST_LIB}")
+    # cargo's own artifact is an output too: its target directory can go without this build directory (as in
+    # app/starlark/CMakeLists.txt), and a missing artifact reruns cargo.
+    list(APPEND views_cargo_outputs "${views_built_lib}")
 endif()
 
 if(NEXUS_VIEWS_CARGO_OFFLINE)
@@ -128,7 +132,7 @@ if(NEXUS_VIEWS_CARGO_OFFLINE)
 endif()
 
 add_custom_command(
-    OUTPUT "${NEXUS_VIEWS_RUST_LIB}"
+    OUTPUT ${views_cargo_outputs}
     COMMAND "${CMAKE_COMMAND}" -E env ${views_env_cmd} "${NEXUS_VIEWS_CARGO}" ${views_cargo_args}
     ${views_stage_cmd}
     DEPENDS
