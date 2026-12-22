@@ -173,6 +173,16 @@ public:
                                              std::vector<std::string>&, std::vector<int>&)>;
     void set_wall_wrapper(WallWrapper fn) { wall_wrapper_ = std::move(fn); }
 
+    // Claude's sign-in, as v1.0.80 hands it (drivers/claude/src/wall.ts spawnWithToken, account.ts): the account's
+    // token reaches Claude on a descriptor, never in its environment or arguments. Asked at every Claude start, before
+    // anything is written or spawned. It answers ok with fd_out the read end of a pipe that holds the token and its
+    // newline, its write end already closed, close-on-exec (start_driver keeps it open in the child, names it in
+    // CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR and closes its own copy once the child is spawned or the start fails);
+    // or ok with fd_out -1 when the account has no token; or a refusal, which stops the start. The engine sets it at
+    // open (app/engine/claude_token.h); with none set, Claude starts with no descriptor.
+    using ClaudeTokenSource = std::function<Status(const SessionConfig&, int& fd_out)>;
+    void set_claude_token_source(ClaudeTokenSource fn) { claude_token_source_ = std::move(fn); }
+
     // Whether this build of the library may start a Mock-harness driver for a non-admin session. Only the test
     // variant (nexus_app_drivers_mock_on, compiled with NEXUS_DRIVERS_MOCK_HARNESS=1) answers true: a Mock driver
     // never goes through the wall, so in every other build a non-admin Mock session is refused at start.
@@ -440,6 +450,7 @@ private:
     std::map<std::string, Runtime> sessions_;
     bool closed_ = false;
     WallWrapper wall_wrapper_;
+    ClaudeTokenSource claude_token_source_;
     AdminAuthority admin_authority_;
     EngineEnvLookup engine_env_;
     std::vector<std::string> walled_system_reach_;

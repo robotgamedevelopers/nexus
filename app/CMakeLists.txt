@@ -160,6 +160,8 @@ if(NEXUS_UNIFIED_ENGINE)
     add_library(nexus_app_engine STATIC
         engine/engine.h
         engine/engine.cpp
+        engine/claude_token.h
+        engine/claude_token.cpp
         engine/composer_checkpoint.h
         engine/roster_selection.h
         engine/ui_layer_store.h
@@ -673,6 +675,18 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_redaction_test COMMAND app_engine_redaction_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_redaction_test)
         set_tests_properties(app_engine_redaction_test PROPERTIES LABELS unit TIMEOUT 60)
+
+        # Claude's sign-in on a descriptor from the vault (app/engine/claude_token.h), through the engine's real start
+        # path with a stand-in spawn, and a freed-memory scan for the token. POSIX: the descriptor is a pipe.
+        if(NOT WIN32)
+            add_executable(app_engine_claude_token_test tests/engine_claude_token_test.cpp)
+            target_link_libraries(app_engine_claude_token_test PRIVATE nexus_app_engine)
+            target_compile_options(app_engine_claude_token_test PRIVATE ${app_warnings})
+            file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_claude_token_test)
+            add_test(NAME app_engine_claude_token_test COMMAND app_engine_claude_token_test
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_claude_token_test)
+            set_tests_properties(app_engine_claude_token_test PROPERTIES LABELS unit TIMEOUT 60)
+        endif()
 
         # The board's MCP verbs end to end: McpServer -> handle_board -> BusBoardHost -> BusEngine over the engine's
         # A2StoreBusBackend and a real A2 store on disk, callers bound as the server binds them.

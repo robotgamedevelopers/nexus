@@ -1,6 +1,7 @@
 #include "app/engine/engine.h"
 #include "app/broker/bus_timer_port.h"
 #include "app/broker/bus_duty_host.h"
+#include "app/engine/claude_token.h"
 #include "app/engine/composer_caret_channel.h"
 #include "app/engine/composer_checkpoint.h"
 #include "app/engine/roster_selection.h"
@@ -1908,6 +1909,9 @@ Status UnifiedServerEngine::open_components(
                             std::vector<std::string>& argv, std::vector<int>& preserve_fds) {
             return platform_wall_ptr->wrap_driver(scfg, lopts, argv, preserve_fds);
         });
+    // Claude's sign-in on a descriptor, from the vault (claude_token.h). The manager's shutdown clears it before
+    // close drops the vault.
+    drivers_->set_claude_token_source(make_claude_token_source(*vault_));
     drivers_->set_engine_env(
         [env = engine_env_for_drivers(cfg_.driver_env_override)](std::string_view name) -> std::optional<std::string> {
             const auto it = env.find(std::string(name));

@@ -298,4 +298,9 @@ private:
     std::vector<AdvisoryFileLock> quiesce_locks_;
 };
 
+// The vault name a v1 account secret is imported under (accounts/<account>/<what>): ACCT_, the account, _, the file's
+// name, each folded to upper-case letters, digits and '_', the whole cut at 120 bytes. The engine reads a Claude
+// account's token by this name (app/engine/claude_token.h), so the two cannot drift.
+std::string canonical_vault_secret_name(std::string_view account, std::string_view what);
+
 } // namespace nexus::app::migration

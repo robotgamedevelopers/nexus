@@ -491,6 +491,7 @@ void DriverSessionManager::shutdown() {
     if (closed_) return;
     closed_ = true;
     set_wall_wrapper(nullptr);
+    set_claude_token_source(nullptr);
     set_admin_authority(nullptr);
     set_turn_redactor_factory(nullptr);
     sessions_.clear();
@@ -1133,6 +1134,24 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
         lopts.wall.dial_fd = dial_fd;
         if (std::find(preserve_fds.begin(), preserve_fds.end(), *dial_fd) == preserve_fds.end()) {
             preserve_fds.push_back(*dial_fd);
+        }
+    }
+    // Claude's sign-in on a descriptor (set_claude_token_source). This start owns the read end: the child keeps it
+    // (preserve_fds, and the wall's kept fds), and this copy is closed when the start returns, spawned or not.
+    struct TokenFd {
+        int fd = -1;
+        ~TokenFd() {
+#if !defined(_WIN32)
+            if (fd >= 0) ::close(fd);
+#endif
+        }
+    } token_fd;
+    if (rt.snap.config.harness == Harness::Claude && claude_token_source_) {
+        Status ts = claude_token_source_(rt.snap.config, token_fd.fd);
+        if (!ts.is_ok()) return ts;
+        if (token_fd.fd >= 0) {
+            lopts.claude_token_fd = token_fd.fd;
+            preserve_fds.push_back(token_fd.fd);
         }
     }
 

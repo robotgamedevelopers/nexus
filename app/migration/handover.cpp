@@ -755,6 +755,8 @@ Status stage_all_into_a2_store(const V1World& world,
     return Status::Ok();
 }
 
+} // namespace
+
 std::string canonical_vault_secret_name(std::string_view account, std::string_view what) {
     std::string out = "ACCT_";
     auto append_norm = [&](std::string_view s) {
@@ -770,6 +772,8 @@ std::string canonical_vault_secret_name(std::string_view account, std::string_vi
     if (out.size() > 120) out.resize(120);
     return out;
 }
+
+namespace {
 
 std::string resolve_seat_for_account(const V1Registry& reg, std::string_view account) {
     for (const V1Ai& ai : reg.ais) {
