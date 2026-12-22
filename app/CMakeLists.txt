@@ -195,10 +195,14 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/session_facts.h
         engine/session_facts.cpp
         engine/ui_layer_store.h
+        engine/window_facts.h
+        engine/window_record_kinds.h
         engine/wall_enforcer.h
         engine/wall_enforcer.cpp
         engine/jobs_store.h
-        engine/jobs_store.cpp)
+        engine/jobs_store.cpp
+        engine/bus_set_aside_notice.h
+        engine/bus_set_aside_notice.cpp)
     target_include_directories(nexus_app_engine PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/..
         ${CMAKE_CURRENT_SOURCE_DIR}/../core
@@ -392,6 +396,11 @@ if(NEXUS_UNIFIED_ENGINE)
         target_compile_options(app_engine_corrupt_session_test PRIVATE ${app_warnings})
         add_test(NAME app_engine_corrupt_session_test COMMAND app_engine_corrupt_session_test)
         set_tests_properties(app_engine_corrupt_session_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+        add_executable(app_engine_window_lock_default_test engine/engine_window_lock_default_test.cpp)
+        target_link_libraries(app_engine_window_lock_default_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_window_lock_default_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_window_lock_default_test COMMAND app_engine_window_lock_default_test)
+        set_tests_properties(app_engine_window_lock_default_test PROPERTIES LABELS unit TIMEOUT 30)
         add_executable(app_engine_server_guid_test engine/engine_server_guid_test.cpp)
         target_link_libraries(app_engine_server_guid_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_server_guid_test PRIVATE ${app_warnings})
@@ -468,7 +477,8 @@ if(NEXUS_UNIFIED_ENGINE)
                 cursor_meter bus_peer_notice secret_redaction
                 model_effort_switch scheduled_wake slash_commands board_roundtrip
                 repeating_wake_cancel turn_interrupt
-                child_agents tool_call_lifecycle starlark_reload image_sync usage_meter session_facts
+                child_agents tool_call_lifecycle starlark_reload image_sync usage_meter session_facts sync_facts
+                session_name
                 three_ai_concurrent window_handover resize_keyboard session_waits
                 secret_dialog multiline_composer transcript_scroll client_lock
                 prompt_validation reconnect_churn outbox_crash_recovery tab_focus_return
@@ -506,6 +516,39 @@ if(NEXUS_UNIFIED_ENGINE)
             set_tests_properties(${target} PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
         endforeach()
         unset(target)
+        # Swap row 3.10 (t-sp-upgrade-keeps): an upgrade waits only for work, then stops every idle driver, which starts
+        # again on its next prompt, as v1.0.80's drain (src/server/drain.h). One test a case, each in its own state
+        # directory under one working directory. rig proves the harness. Every case fails on a sanitizer report.
+        add_executable(app_engine_upgrade_keeps_test tests/engine_upgrade_keeps_test.cpp)
+        target_link_libraries(app_engine_upgrade_keeps_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_upgrade_keeps_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_upgrade_keeps_test)
+        foreach(upgrade_case IN ITEMS rig idle open-turn endless queued-mail background)
+            add_test(NAME app_engine_upgrade_keeps_${upgrade_case}
+                     COMMAND app_engine_upgrade_keeps_test "${CMAKE_CURRENT_SOURCE_DIR}/.." ${upgrade_case}
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_upgrade_keeps_test)
+            set_tests_properties(app_engine_upgrade_keeps_${upgrade_case} PROPERTIES LABELS unit TIMEOUT 60
+                                 FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
+        endforeach()
+        unset(upgrade_case)
+        # Expected to fail until row 3.10's product change. Each case passes only by printing its own line at its single
+        # expected point (engine_upgrade_keeps_test.cpp, expect_v1); any other failure prints no such line.
+        # idle: save_handover refuses while any driver process exists ("live driver still owned by server"), so a
+        # drain with only an idle driver never hands over.
+        set_tests_properties(app_engine_upgrade_keeps_idle PROPERTIES
+                             PASS_REGULAR_EXPRESSION "upgrade-keeps idle: EXPECTED-FAIL row 3\\.10")
+        # open-turn: after the turn's end both drivers are idle, and the drain still refuses because they exist.
+        set_tests_properties(app_engine_upgrade_keeps_open-turn PROPERTIES
+                             PASS_REGULAR_EXPRESSION "upgrade-keeps open-turn: EXPECTED-FAIL row 3\\.10")
+        # endless: the engine keeps no drain deadline, so it never withdraws a drain or says nothing was cut.
+        set_tests_properties(app_engine_upgrade_keeps_endless PROPERTIES
+                             PASS_REGULAR_EXPRESSION "upgrade-keeps endless: EXPECTED-FAIL row 3\\.10")
+        # queued-mail: at the quiet point after the queued turn and the mail turn, the idle drivers still refuse it.
+        set_tests_properties(app_engine_upgrade_keeps_queued-mail PROPERTIES
+                             PASS_REGULAR_EXPRESSION "upgrade-keeps queued-mail: EXPECTED-FAIL row 3\\.10")
+        # background: once the background agent ends, the idle driver still refuses the drain.
+        set_tests_properties(app_engine_upgrade_keeps_background PROPERTIES
+                             PASS_REGULAR_EXPRESSION "upgrade-keeps background: EXPECTED-FAIL row 3\\.10")
         if(UNIX)
             find_program(NEXUS_DESKTOP_FIXTURE_PYTHON NAMES python3 REQUIRED)
             add_executable(app_engine_desktop_dual_provider_test tests/engine_desktop_dual_provider_test.cpp)
@@ -557,6 +600,15 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_script_caller_test COMMAND app_engine_script_caller_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_script_caller_test)
         set_tests_properties(app_engine_script_caller_test PROPERTIES LABELS unit TIMEOUT 60)
+
+        add_executable(app_engine_caps_honest_test tests/engine_caps_honest_test.cpp)
+        target_link_libraries(app_engine_caps_honest_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_caps_honest_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_options(app_engine_caps_honest_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_caps_honest_test)
+        add_test(NAME app_engine_caps_honest_test COMMAND app_engine_caps_honest_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_caps_honest_test)
+        set_tests_properties(app_engine_caps_honest_test PROPERTIES LABELS unit TIMEOUT 60)
 
         add_executable(app_engine_grant_walk tests/engine_grant_walk.cpp)
         target_link_libraries(app_engine_grant_walk PRIVATE nexus_app_engine)
@@ -762,6 +814,7 @@ if(NEXUS_UNIFIED_ENGINE)
         set_tests_properties(app_engine_wall_test PROPERTIES LABELS functional TIMEOUT 60)
         add_executable(app_engine_bus_per_record_test tests/engine_bus_per_record_test.cpp)
         target_link_libraries(app_engine_bus_per_record_test PRIVATE nexus_app_engine)
+        target_compile_definitions(app_engine_bus_per_record_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
         target_include_directories(app_engine_bus_per_record_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)
         target_compile_options(app_engine_bus_per_record_test PRIVATE ${app_warnings})
         if(MSVC)
