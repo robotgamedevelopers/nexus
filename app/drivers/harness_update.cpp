@@ -222,6 +222,13 @@ UpdateResult HarnessUpdaterEngine::apply_verified_update(const std::string& harn
         b.phase = UpdatePhase::Idle;
         return res;
     }
+    // A Claude update is checked for the sign-in renewal (claude_renewal.h): ports without that check never update it.
+    if (harness == "claude" && !ports.claude_renewal_checked) {
+        res.end = UpdateResult::End::Failed;
+        res.why = "update ports incomplete: claude-renewal-settings check missing";
+        b.phase = UpdatePhase::Idle;
+        return res;
+    }
 
     Bytes candidate_bin;
     SignedReleaseManifest manifest;
