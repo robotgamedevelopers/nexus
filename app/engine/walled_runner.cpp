@@ -1,0 +1,1744 @@
+#include "app/engine/walled_runner.h"
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <cerrno>
+#include <cstring>
+#include <filesystem>
+#include <limits>
+#include <sstream>
+
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <poll.h>
+#include <pwd.h>
+#include <signal.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
+namespace nexus::app::engine {
+
+namespace {
+
+namespace fs = std::filesystem;
+using core::platform::Code;
+using core::platform::Status;
+
+bool has_nul(std::string_view sv) noexcept {
+    return sv.find('\0') != std::string_view::npos;
+}
+
+std::string ascii_lower_copy(std::string_view sv) {
+    std::string out(sv);
+    for (char& ch : out) {
+        if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+    }
+    return out;
+}
+
+bool is_valid_single_segment(std::string_view s) noexcept {
+    if (s.empty() || s.size() > 128 || s == "." || s == "..") return false;
+    if (has_nul(s)) return false;
+    for (char ch : s) {
+        if (ch == '/' || ch == '\\' || ch == ':' || static_cast<unsigned char>(ch) < 0x20) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool is_valid_env_identifier(std::string_view name) noexcept {
+    if (name.empty() || name.size() > 256 || has_nul(name)) return false;
+    const unsigned char c0 = static_cast<unsigned char>(name[0]);
+    if (!((c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z') || c0 == '_')) return false;
+    for (std::size_t i = 1; i < name.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(name[i]);
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool starts_with(std::string_view s, std::string_view prefix) noexcept {
+    return s.size() >= prefix.size() && s.substr(0, prefix.size()) == prefix;
+}
+
+bool is_forbidden_untrusted_env_name(std::string_view name) noexcept {
+    if (starts_with(name, "LD_") || starts_with(name, "DYLD_")) return true;
+    static constexpr std::array<std::string_view, 17> kBlocked = {
+        "SSH_AUTH_SOCK", "SSH_AGENT_PID", "SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY",
+        "GIT_ASKPASS", "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", "GIT_SSH", "GIT_SSH_COMMAND",
+        "GIT_CREDENTIALS", "BASH_ENV", "ENV", "PROMPT_COMMAND", "IFS", "CDPATH", "GLOBIGNORE",
+    };
+    for (std::string_view b : kBlocked) {
+        if (name == b) return true;
+    }
+    return false;
+}
+
+bool is_forbidden_secret_env_name(std::string_view name) noexcept {
+    if (is_forbidden_untrusted_env_name(name)) return true;
+    static constexpr std::array<std::string_view, 6> kReserved = {
+        "PATH", "HOME", "TMPDIR", "TMP", "TEMP", "NEXUS_CORE_HOME",
+    };
+    for (std::string_view r : kReserved) {
+        if (name == r) return true;
+    }
+    return false;
+}
+
+bool is_allowed_walled_untrusted_env_name(std::string_view name) noexcept {
+    static constexpr std::array<std::string_view, 11> kAllowed = {
+        "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TZ",
+        "NO_COLOR", "CLICOLOR", "FORCE_COLOR",
+        "ASAN_OPTIONS", "UBSAN_OPTIONS", "TSAN_OPTIONS",
+    };
+    for (std::string_view a : kAllowed) {
+        if (name == a) return true;
+    }
+    return false;
+}
+
+std::string normalize_clean_path(const fs::path& p) {
+    std::string s = p.lexically_normal().generic_string();
+    while (s.size() > 1 && s.back() == '/') s.pop_back();
+    return s;
+}
+
+std::string canonical_or_weak(const std::string& raw) {
+    if (raw.empty() || has_nul(raw)) return {};
+    std::error_code ec;
+    fs::path cp = fs::weakly_canonical(fs::path(raw), ec);
+    if (ec || cp.empty()) cp = fs::path(raw).lexically_normal();
+    return normalize_clean_path(cp);
+}
+
+bool is_root_path(std::string_view clean) noexcept {
+    if (clean.empty() || clean == "/") return true;
+    if (clean.size() == 2 && std::isalpha(static_cast<unsigned char>(clean[0])) && clean[1] == ':') return true;
+    if (clean.size() == 3 && std::isalpha(static_cast<unsigned char>(clean[0])) && clean[1] == ':' &&
+        clean[2] == '/') {
+        return true;
+    }
+    return false;
+}
+
+bool is_same_or_under(std::string_view child, std::string_view root) noexcept {
+    if (child.empty() || root.empty()) return false;
+    if (root == "/") return starts_with(child, "/");
+    if (child == root) return true;
+    return child.size() > root.size() && starts_with(child, root) && child[root.size()] == '/';
+}
+
+bool overlaps_either_way(std::string_view a, std::string_view b) noexcept {
+    return is_same_or_under(a, b) || is_same_or_under(b, a);
+}
+
+bool has_sensitive_path_segment(std::string_view clean) noexcept {
+    static constexpr std::array<std::string_view, 8> kMarkers = {
+        "/.ssh", "/.gnupg", "/.aws", "/.nexus/core", "/.config/nova-secrets",
+        "/.config/nova-bus", "/Keychains", "/Library/LaunchAgents",
+    };
+    for (std::string_view m : kMarkers) {
+        std::size_t pos = clean.find(m);
+        while (pos != std::string_view::npos) {
+            const std::size_t end = pos + m.size();
+            if (end == clean.size() || clean[end] == '/') return true;
+            pos = clean.find(m, pos + 1);
+        }
+    }
+    return false;
+}
+
+std::vector<std::string> detect_login_homes(const std::string& account_home) {
+    std::vector<std::string> homes;
+    auto add_home = [&](const std::string& h) {
+        const std::string c = canonical_or_weak(h);
+        if (!c.empty() && !is_root_path(c) && std::find(homes.begin(), homes.end(), c) == homes.end()) {
+            homes.push_back(c);
+        }
+    };
+    if (!account_home.empty()) add_home(account_home);
+    std::string env_home;
+    if (core::platform::environment_value("HOME", env_home) && !env_home.empty()) add_home(env_home);
+#if defined(_WIN32)
+    std::string win_home;
+    if (core::platform::environment_value("USERPROFILE", win_home) && !win_home.empty()) add_home(win_home);
+#else
+    if (const struct passwd* pw = ::getpwuid(::geteuid()); pw != nullptr && pw->pw_dir != nullptr) {
+        add_home(pw->pw_dir);
+    }
+#endif
+    return homes;
+}
+
+Status check_personal_and_core_floor(std::string_view clean_path,
+                                     bool is_write,
+                                     const std::string& state_dir_clean,
+                                     std::string_view seat_name,
+                                     const std::vector<std::string>& login_homes,
+                                     const std::vector<std::string>& keep_out_clean) {
+    if (clean_path.empty() || is_root_path(clean_path)) {
+        return Status{Code::invalid, 0, "wall refused: root or empty directory cannot be granted"};
+    }
+    if (is_same_or_under(clean_path, "/proc") || is_same_or_under(clean_path, "/sys") ||
+        is_same_or_under(clean_path, "/dev")) {
+        return Status{Code::invalid, 0, "wall refused: kernel virtual filesystem cannot be granted"};
+    }
+    if (has_sensitive_path_segment(clean_path)) {
+        return Status{Code::invalid, 0, "wall refused: sensitive credential or core path refused"};
+    }
+
+    std::string env_core_home;
+    if (core::platform::environment_value("NEXUS_CORE_HOME", env_core_home) && !env_core_home.empty()) {
+        const std::string ch = canonical_or_weak(env_core_home);
+        if (!ch.empty()) {
+            if (is_same_or_under(clean_path, ch) || (is_write && overlaps_either_way(clean_path, ch))) {
+                return Status{Code::invalid, 0, "wall refused: NEXUS_CORE_HOME cannot be granted"};
+            }
+        }
+    }
+
+    for (const std::string& ko : keep_out_clean) {
+        if (!ko.empty() && is_same_or_under(clean_path, ko)) {
+            return Status{Code::invalid, 0, "wall refused: path lies inside seat keep_out floor"};
+        }
+    }
+
+    static constexpr std::array<std::string_view, 14> kPersonalFolders = {
+        "/Documents", "/Desktop", "/Downloads", "/Movies", "/Music", "/Pictures", "/Photos",
+        "/Library/Mail", "/Library/Messages", "/Library/Safari", "/Library/Cookies",
+        "/Library/Calendars", "/Library/Contacts", "/Library/Keychains",
+    };
+    for (const std::string& home : login_homes) {
+        if (is_write && clean_path == home) {
+            return Status{Code::invalid, 0, "wall refused: login/account home root cannot be writable"};
+        }
+        const std::string core_dir = home + "/.nexus/core";
+        if (is_same_or_under(clean_path, core_dir) || (is_write && overlaps_either_way(clean_path, core_dir))) {
+            return Status{Code::invalid, 0, "wall refused: ~/.nexus/core floor refused"};
+        }
+        for (std::string_view sub : kPersonalFolders) {
+            const std::string personal = home + std::string(sub);
+            if (is_same_or_under(clean_path, personal)) {
+                return Status{Code::invalid, 0, "wall refused: personal protected folder cannot be granted"};
+            }
+        }
+    }
+
+    auto check_server_tree = [&](const std::string& srv_root) -> Status {
+        if (srv_root.empty()) return Status{};
+        if (clean_path == srv_root) {
+            return Status{Code::invalid, 0, "wall refused: server state_dir root cannot be granted"};
+        }
+        static constexpr std::array<std::string_view, 7> kServerFloors = {
+            "/vault", "/store", "/audit", "/link", "/bus", "/harness", "/nexus-config",
+        };
+        for (std::string_view sf : kServerFloors) {
+            const std::string floor_dir = srv_root + std::string(sf);
+            if (overlaps_either_way(clean_path, floor_dir)) {
+                return Status{Code::invalid, 0, "wall refused: server state floor cannot be granted"};
+            }
+        }
+        const std::string work_root = srv_root + "/work";
+        if (is_same_or_under(clean_path, work_root)) {
+            const std::string own_work = work_root + "/" + std::string(seat_name);
+            if (!is_same_or_under(clean_path, own_work)) {
+                return Status{Code::invalid, 0, "wall refused: cannot access another seat's work directory"};
+            }
+        }
+        const std::string ais_root = srv_root + "/ais";
+        if (is_same_or_under(clean_path, ais_root)) {
+            const std::string own_ai = ais_root + "/" + std::string(seat_name);
+            if (!is_same_or_under(clean_path, own_ai)) {
+                return Status{Code::invalid, 0, "wall refused: cannot access another seat's directory"};
+            }
+        }
+        const std::string accounts_root = srv_root + "/accounts";
+        if (is_same_or_under(clean_path, accounts_root)) {
+            const std::string own_acc = accounts_root + "/" + std::string(seat_name);
+            if (!is_same_or_under(clean_path, own_acc)) {
+                return Status{Code::invalid, 0, "wall refused: cannot access another seat's account directory"};
+            }
+        }
+        const std::string tmp_root = srv_root + "/tmp";
+        if (is_same_or_under(clean_path, tmp_root)) {
+            const std::string own_tmp = tmp_root + "/" + std::string(seat_name);
+            if (!is_same_or_under(clean_path, own_tmp)) {
+                return Status{Code::invalid, 0, "wall refused: cannot access shared or sibling tmp directory"};
+            }
+        }
+        return Status{};
+    };
+
+    if (!state_dir_clean.empty()) {
+        if (Status s = check_server_tree(state_dir_clean); !s.ok()) return s;
+        if (Status s = check_server_tree(state_dir_clean + "/server"); !s.ok()) return s;
+    }
+    for (const std::string& home : login_homes) {
+        if (Status s = check_server_tree(home + "/.nexus/server"); !s.ok()) return s;
+    }
+    return Status{};
+}
+
+struct VerifiedRoot {
+    fs::path raw_norm;
+    std::string canonical;
+};
+
+bool path_is_leaf_symlink(const fs::path& p) {
+#if !defined(_WIN32)
+    struct stat st{};
+    if (::lstat(p.c_str(), &st) == 0) {
+        return S_ISLNK(st.st_mode);
+    }
+    return false;
+#else
+    std::error_code ec;
+    return fs::is_symlink(fs::symlink_status(p, ec));
+#endif
+}
+
+bool has_symlink_inside_root(const fs::path& cand_raw, const VerifiedRoot& root) {
+    fs::path cur = cand_raw.lexically_normal();
+    while (!cur.empty()) {
+        if (path_is_leaf_symlink(cur)) return true;
+        const std::string cur_norm = normalize_clean_path(cur);
+        if (cur_norm == normalize_clean_path(root.raw_norm) || cur_norm == root.canonical) {
+            break;
+        }
+        const fs::path parent = cur.parent_path();
+        if (parent == cur) break;
+        cur = parent;
+    }
+    return false;
+}
+
+Status confine_requested_path(const std::string& raw_requested,
+                              const std::vector<VerifiedRoot>& allowed_roots,
+                              bool is_write,
+                              const std::string& state_dir_clean,
+                              std::string_view seat_name,
+                              const std::vector<std::string>& login_homes,
+                              const std::vector<std::string>& keep_out_clean,
+                              std::string& out_canonical) {
+    if (raw_requested.empty() || has_nul(raw_requested)) {
+        return Status{Code::invalid, 0, "wall refused: empty or NUL path"};
+    }
+    const fs::path req_path(raw_requested);
+    if (!req_path.is_absolute()) {
+        return Status{Code::invalid, 0, "wall refused: requested path must be absolute"};
+    }
+    if (path_is_leaf_symlink(req_path)) {
+        return Status{Code::invalid, 0, "wall refused: symlink path rejected"};
+    }
+    const std::string canon = canonical_or_weak(raw_requested);
+    if (canon.empty()) {
+        return Status{Code::invalid, 0, "wall refused: path canonicalization failed"};
+    }
+
+    const VerifiedRoot* matched_root = nullptr;
+    for (const VerifiedRoot& r : allowed_roots) {
+        if (is_same_or_under(canon, r.canonical)) {
+            matched_root = &r;
+            break;
+        }
+    }
+    if (matched_root == nullptr) {
+        return Status{Code::invalid, 0, "wall refused: requested path widens outside seat roots"};
+    }
+    if (has_symlink_inside_root(req_path, *matched_root)) {
+        return Status{Code::invalid, 0, "wall refused: symlink component inside seat root rejected"};
+    }
+    if (Status fs_st = check_personal_and_core_floor(
+            canon, is_write, state_dir_clean, seat_name, login_homes, keep_out_clean);
+        !fs_st.ok()) {
+        return fs_st;
+    }
+    out_canonical = canon;
+    return Status{};
+}
+
+void set_or_replace_env(std::vector<std::string>& env, std::string_view name, std::string_view value) {
+    std::string kv;
+    kv.reserve(name.size() + 1 + value.size());
+    kv.append(name);
+    kv.push_back('=');
+    kv.append(value);
+    for (std::string& entry : env) {
+        const std::size_t eq = entry.find('=');
+        if (eq == name.size() && std::string_view(entry).substr(0, eq) == name) {
+            vault::wipe_memory(entry.data(), entry.size());
+            entry = std::move(kv);
+            return;
+        }
+    }
+    env.push_back(std::move(kv));
+}
+
+#if !defined(_WIN32)
+struct EnvBufferWiper {
+    std::vector<std::string>& env;
+    ~EnvBufferWiper() {
+        for (std::string& s : env) {
+            if (!s.empty()) {
+                vault::wipe_memory(s.data(), s.size());
+                s.clear();
+            }
+        }
+    }
+};
+#endif
+
+struct PreparedFdCloser {
+    std::vector<int> fds;
+    PreparedFdCloser() = default;
+    explicit PreparedFdCloser(std::vector<int> init) : fds(std::move(init)) {}
+    PreparedFdCloser(const PreparedFdCloser&) = delete;
+    PreparedFdCloser& operator=(const PreparedFdCloser&) = delete;
+    PreparedFdCloser(PreparedFdCloser&& other) noexcept : fds(std::move(other.fds)) { other.fds.clear(); }
+    PreparedFdCloser& operator=(PreparedFdCloser&& other) noexcept {
+        if (this != &other) {
+            close_all();
+            fds = std::move(other.fds);
+            other.fds.clear();
+        }
+        return *this;
+    }
+    ~PreparedFdCloser() { close_all(); }
+
+    void close_all() noexcept {
+#if !defined(_WIN32)
+        for (int fd : fds) {
+            if (fd >= 3) ::close(fd);
+        }
+#endif
+        fds.clear();
+    }
+};
+
+std::vector<std::string> build_scrubbed_unwalled_env(const std::vector<std::string>& server_env) {
+    std::vector<std::string> out;
+    auto copy_safe_from_process = [&](const char* key, const char* fallback) {
+        std::string val;
+        if (core::platform::environment_value(key, val) && !val.empty() && !has_nul(val)) {
+            set_or_replace_env(out, key, val);
+        } else if (fallback != nullptr) {
+            set_or_replace_env(out, key, fallback);
+        }
+    };
+#if defined(_WIN32)
+    copy_safe_from_process("SystemRoot", nullptr);
+    copy_safe_from_process("PATH", nullptr);
+    copy_safe_from_process("TEMP", nullptr);
+    copy_safe_from_process("TMP", nullptr);
+#else
+    copy_safe_from_process("PATH", "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin");
+    copy_safe_from_process("HOME", nullptr);
+    copy_safe_from_process("TMPDIR", "/tmp");
+    copy_safe_from_process("USER", nullptr);
+    copy_safe_from_process("LOGNAME", nullptr);
+    copy_safe_from_process("LANG", "C.UTF-8");
+#endif
+    for (const std::string& kv : server_env) {
+        const std::size_t eq = kv.find('=');
+        if (eq != std::string::npos && eq > 0 && !has_nul(kv)) {
+            const std::string_view name = std::string_view(kv).substr(0, eq);
+            if (!is_forbidden_untrusted_env_name(name)) {
+                set_or_replace_env(out, name, std::string_view(kv).substr(eq + 1));
+            }
+        }
+    }
+    return out;
+}
+
+Status verify_trusted_helper_directory_path(const fs::path& raw_dir, std::string& out_canonical) {
+    if (raw_dir.empty() || has_nul(raw_dir.string())) {
+        return Status{Code::invalid, 0, "pinned helper dir: empty or NUL path"};
+    }
+    if (!raw_dir.is_absolute()) {
+        return Status{Code::invalid, 0, "pinned helper dir: path must be absolute"};
+    }
+    if (path_is_leaf_symlink(raw_dir)) {
+        return Status{Code::invalid, 0, "pinned helper dir: directory cannot be a symlink"};
+    }
+    std::error_code ec;
+    const fs::path canon_path = fs::canonical(raw_dir, ec);
+    if (ec || canon_path.empty()) {
+        return Status{Code::not_found, 0, "pinned helper dir: directory does not exist"};
+    }
+    const std::string canon_str = normalize_clean_path(canon_path);
+    if (is_root_path(canon_str)) {
+        return Status{Code::invalid, 0, "pinned helper dir: root directory refused"};
+    }
+#if !defined(_WIN32)
+    struct stat st{};
+    if (::lstat(canon_path.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) {
+        return Status{Code::invalid, 0, "pinned helper dir: not a real directory"};
+    }
+    const uid_t euid = ::geteuid();
+    if (st.st_uid != euid && st.st_uid != 0) {
+        return Status{Code::invalid, 0, "pinned helper dir: untrusted directory owner"};
+    }
+    if ((st.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
+        return Status{Code::invalid, 0, "pinned helper dir: directory is group- or world-writable"};
+    }
+#else
+    if (!fs::is_directory(canon_path, ec)) {
+        return Status{Code::invalid, 0, "pinned helper dir: not a directory"};
+    }
+#endif
+    out_canonical = canon_str;
+    return Status{};
+}
+
+class ChainedStreamScrubber {
+public:
+    ChainedStreamScrubber(const vault::Redactor* per_run, const vault::Redactor* shared) {
+        if (per_run != nullptr) per_run_stream_ = std::make_unique<vault::StreamRedactor>(*per_run);
+        if (shared != nullptr) shared_stream_ = std::make_unique<vault::StreamRedactor>(*shared);
+    }
+
+    std::string feed(std::string_view chunk) {
+        if (per_run_stream_ && shared_stream_) {
+            std::string mid = per_run_stream_->feed(chunk);
+            std::string out = shared_stream_->feed(mid);
+            if (!mid.empty()) vault::wipe_memory(mid.data(), mid.size());
+            return out;
+        }
+        if (per_run_stream_) return per_run_stream_->feed(chunk);
+        if (shared_stream_) return shared_stream_->feed(chunk);
+        return std::string(chunk);
+    }
+
+    std::string finish() {
+        if (per_run_stream_ && shared_stream_) {
+            std::string mid = per_run_stream_->finish();
+            std::string out;
+            if (!mid.empty()) {
+                out = shared_stream_->feed(mid);
+                vault::wipe_memory(mid.data(), mid.size());
+            }
+            out += shared_stream_->finish();
+            return out;
+        }
+        if (per_run_stream_) return per_run_stream_->finish();
+        if (shared_stream_) return shared_stream_->finish();
+        return {};
+    }
+
+private:
+    std::unique_ptr<vault::StreamRedactor> per_run_stream_;
+    std::unique_ptr<vault::StreamRedactor> shared_stream_;
+};
+
+std::string scrub_one_shot(std::string_view input,
+                           const vault::Redactor* per_run,
+                           const vault::Redactor* shared) {
+    if (per_run != nullptr && shared != nullptr) {
+        std::string mid = per_run->scrub(input);
+        std::string out = shared->scrub(mid);
+        if (!mid.empty()) vault::wipe_memory(mid.data(), mid.size());
+        return out;
+    }
+    if (per_run != nullptr) return per_run->scrub(input);
+    if (shared != nullptr) return shared->scrub(input);
+    return std::string(input);
+}
+
+class DefaultOsWalledProcessBackend final : public WalledProcessBackend {
+public:
+    Status execute(const WalledPreparedSpawn& prepared,
+                   const std::vector<std::pair<std::string, vault::SecretBytes>>& injected_secrets,
+                   std::uint64_t deadline_ms,
+                   const std::atomic<bool>& cancel_requested,
+                   const WalledBackendCallbacks& callbacks,
+                   WalledBackendOutcome& out) override {
+        out = WalledBackendOutcome{};
+        bool spawned_notified = false;
+        auto notify_spawned_once = [&]() {
+            if (!spawned_notified) {
+                spawned_notified = true;
+                if (callbacks.on_spawned) callbacks.on_spawned();
+            }
+        };
+        struct SpawnCleanupGuard {
+            decltype(notify_spawned_once)& fn;
+            ~SpawnCleanupGuard() { fn(); }
+        } spawn_cleanup_guard{notify_spawned_once};
+#if defined(_WIN32)
+        (void)prepared;
+        (void)injected_secrets;
+        (void)deadline_ms;
+        (void)cancel_requested;
+        notify_spawned_once();
+        return Status{Code::invalid, 0, "wall refused: no walled process runner on this platform"};
+#else
+        if (cancel_requested.load(std::memory_order_acquire)) {
+            out.cancelled = true;
+            return Status{};
+        }
+
+        int dev_null = ::open("/dev/null", O_RDONLY | O_CLOEXEC);
+        if (dev_null < 0) {
+            return Status{Code::os, errno, "open /dev/null failed"};
+        }
+        core::platform::Handle null_h(dev_null);
+
+        auto make_cloexec_pipe = [](int fds[2]) -> bool {
+            if (::pipe(fds) != 0) return false;
+            for (int i = 0; i < 2; ++i) {
+                const int fl = ::fcntl(fds[i], F_GETFD);
+                if (fl >= 0) (void)::fcntl(fds[i], F_SETFD, fl | FD_CLOEXEC);
+            }
+            const int rfl = ::fcntl(fds[0], F_GETFL);
+            if (rfl >= 0) (void)::fcntl(fds[0], F_SETFL, rfl | O_NONBLOCK);
+            return true;
+        };
+
+        int out_fds[2] = {-1, -1};
+        if (!make_cloexec_pipe(out_fds)) {
+            return Status{Code::os, errno, "pipe(stdout) failed"};
+        }
+        core::platform::Handle out_read(out_fds[0]);
+        core::platform::Handle out_write(out_fds[1]);
+
+        int err_fds[2] = {-1, -1};
+        if (!make_cloexec_pipe(err_fds)) {
+            return Status{Code::os, errno, "pipe(stderr) failed"};
+        }
+        core::platform::Handle err_read(err_fds[0]);
+        core::platform::Handle err_write(err_fds[1]);
+
+        std::vector<std::string> spawn_env = prepared.base_environment;
+        EnvBufferWiper env_wiper{spawn_env};
+        for (const auto& [name, secret] : injected_secrets) {
+            set_or_replace_env(spawn_env, name, secret.view_utf8());
+        }
+
+        core::platform::SpawnOptions sopts;
+        sopts.argv = prepared.argv;
+        sopts.inherit_environment = false;
+        sopts.environment = spawn_env;
+        sopts.directory = prepared.working_directory;
+        sopts.handles.push_back({STDIN_FILENO, null_h.get()});
+        sopts.handles.push_back({STDOUT_FILENO, out_write.get()});
+        sopts.handles.push_back({STDERR_FILENO, err_write.get()});
+        for (int pfd : prepared.preserve_fds) {
+            if (pfd >= 3) sopts.handles.push_back({pfd, pfd});
+        }
+
+        struct ActiveProcessSlot {
+            std::mutex mu;
+            core::platform::Process proc;
+            bool spawned = false;
+        };
+        auto slot = std::make_shared<ActiveProcessSlot>();
+
+        {
+            std::lock_guard<std::mutex> lk(slot->mu);
+            Status sp = core::platform::Process::spawn(sopts, slot->proc);
+            // Wipe temporary secret-bearing NAME=VALUE buffers immediately after spawn returns.
+            for (std::string& s : sopts.environment) {
+                if (!s.empty()) {
+                    vault::wipe_memory(s.data(), s.size());
+                    s.clear();
+                }
+            }
+            for (std::string& s : spawn_env) {
+                if (!s.empty()) {
+                    vault::wipe_memory(s.data(), s.size());
+                    s.clear();
+                }
+            }
+            null_h.reset();
+            out_write.reset();
+            err_write.reset();
+            if (!sp.ok()) {
+                out.os_error = sp.what;
+                return sp;
+            }
+            slot->spawned = true;
+            out.launched = true;
+        }
+        // Release parent-held wall-plan fds and RunState SecretBytes immediately after Process::spawn.
+        notify_spawned_once();
+
+        struct LiveCancelGuard {
+            const WalledBackendCallbacks& cb;
+            ~LiveCancelGuard() {
+                if (cb.clear_live_cancel) cb.clear_live_cancel();
+            }
+        } cancel_guard{callbacks};
+
+        auto kill_slot_group = [slot]() {
+            std::lock_guard<std::mutex> lk(slot->mu);
+            if (slot->spawned && slot->proc.running()) {
+                (void)slot->proc.kill_group();
+            }
+        };
+
+        if (callbacks.register_live_cancel && !callbacks.register_live_cancel(kill_slot_group)) {
+            kill_slot_group();
+        }
+
+        auto drain_pipe = [&](core::platform::Handle& h, WalledStreamKind kind) {
+            if (!h.valid()) return;
+            std::array<char, 8192> buf{};
+            struct StackBufWiper {
+                char* ptr;
+                std::size_t len;
+                ~StackBufWiper() { vault::wipe_memory(ptr, len); }
+            } buf_wiper{buf.data(), buf.size()};
+            for (;;) {
+                const ssize_t n = ::read(static_cast<int>(h.get()), buf.data(), buf.size());
+                if (n > 0) {
+                    if (callbacks.on_raw_chunk) {
+                        callbacks.on_raw_chunk(kind, std::string_view(buf.data(), static_cast<std::size_t>(n)));
+                    }
+                    continue;
+                }
+                if (n == 0) {
+                    h.reset();
+                    break;
+                }
+                if (errno == EINTR) continue;
+                if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+                h.reset();
+                break;
+            }
+        };
+
+        auto read_clock = [&]() -> std::uint64_t {
+            return callbacks.now_ms ? callbacks.now_ms() : 0ULL;
+        };
+
+        auto leader_has_exited_unreaped = [&](std::int64_t pid_val) -> bool {
+            if (pid_val <= 0) return true;
+            siginfo_t si{};
+            int rc = 0;
+            do {
+                si = siginfo_t{};
+                rc = ::waitid(P_PID, static_cast<id_t>(pid_val), &si, WEXITED | WNOHANG | WNOWAIT);
+            } while (rc < 0 && errno == EINTR);
+            if (rc < 0 && errno == ECHILD) return true;
+            return rc == 0 && si.si_pid == static_cast<pid_t>(pid_val);
+        };
+
+        core::platform::ExitStatus exit_st{};
+        bool reaped = false;
+        bool soft_term_sent = false;
+        std::uint64_t soft_term_at_ms = 0;
+
+        for (;;) {
+            drain_pipe(out_read, WalledStreamKind::Stdout);
+            drain_pipe(err_read, WalledStreamKind::Stderr);
+
+            const std::uint64_t cur_ms = read_clock();
+            const bool canceled = cancel_requested.load(std::memory_order_acquire);
+            const bool expired = (deadline_ms > 0 && cur_ms >= deadline_ms);
+
+            if (canceled) {
+                out.cancelled = true;
+                kill_slot_group();
+            } else if (expired) {
+                out.timed_out = true;
+                if (!soft_term_sent) {
+                    soft_term_sent = true;
+                    soft_term_at_ms = cur_ms;
+                    std::lock_guard<std::mutex> lk(slot->mu);
+                    if (slot->proc.running()) (void)slot->proc.soft_terminate();
+                } else if (cur_ms >= soft_term_at_ms + 40ULL) {
+                    kill_slot_group();
+                }
+            }
+
+            std::int64_t pid_val = 0;
+            {
+                std::lock_guard<std::mutex> lk(slot->mu);
+                pid_val = slot->proc.running() ? slot->proc.pid() : 0;
+            }
+
+            if (pid_val == 0 || leader_has_exited_unreaped(pid_val)) {
+                // Sweep any surviving background group members (e.g. `sleep 3600 &`) BEFORE reaping
+                // the zombie leader so `pid == pgid` cannot be recycled and leader exit status stays intact.
+                {
+                    std::lock_guard<std::mutex> lk(slot->mu);
+                    if (slot->proc.running()) {
+                        (void)slot->proc.kill_group();
+                        bool ended = false;
+                        if (slot->proc.poll(ended, exit_st).ok() && ended) {
+                            reaped = true;
+                        }
+                    }
+                }
+                if (reaped) break;
+            }
+
+            struct pollfd pfds[2]{};
+            nfds_t nfds = 0;
+            if (out_read.valid()) {
+                pfds[nfds].fd = static_cast<int>(out_read.get());
+                pfds[nfds].events = POLLIN | POLLHUP;
+                ++nfds;
+            }
+            if (err_read.valid()) {
+                pfds[nfds].fd = static_cast<int>(err_read.get());
+                pfds[nfds].events = POLLIN | POLLHUP;
+                ++nfds;
+            }
+            int slice_ms = 20;
+            if (deadline_ms > 0 && cur_ms < deadline_ms) {
+                const std::uint64_t rem = deadline_ms - cur_ms;
+                if (rem < static_cast<std::uint64_t>(slice_ms)) slice_ms = static_cast<int>(rem);
+                if (slice_ms < 1) slice_ms = 1;
+            }
+            if (nfds > 0) {
+                (void)::poll(pfds, nfds, slice_ms);
+            } else {
+                (void)::poll(nullptr, 0, 5);
+            }
+        }
+
+        // Bounded final pipe drain (<= 50 ms) after group SIGKILL so trailing bytes arrive cleanly to EOF.
+        for (int i = 0; i < 10 && (out_read.valid() || err_read.valid()); ++i) {
+            drain_pipe(out_read, WalledStreamKind::Stdout);
+            drain_pipe(err_read, WalledStreamKind::Stderr);
+            if (!out_read.valid() && !err_read.valid()) break;
+            struct pollfd pfds[2]{};
+            nfds_t nfds = 0;
+            if (out_read.valid()) {
+                pfds[nfds].fd = static_cast<int>(out_read.get());
+                pfds[nfds].events = POLLIN | POLLHUP;
+                ++nfds;
+            }
+            if (err_read.valid()) {
+                pfds[nfds].fd = static_cast<int>(err_read.get());
+                pfds[nfds].events = POLLIN | POLLHUP;
+                ++nfds;
+            }
+            if (nfds == 0) break;
+            (void)::poll(pfds, nfds, 5);
+        }
+        out_read.reset();
+        err_read.reset();
+
+        if (!reaped) {
+            kill_slot_group();
+            std::lock_guard<std::mutex> lk(slot->mu);
+            if (slot->proc.running()) {
+                (void)slot->proc.wait(exit_st);
+            }
+        }
+
+        out.signaled = exit_st.signaled;
+        out.exit_code = exit_st.code;
+        return Status{};
+#endif
+    }
+};
+
+}  // namespace
+
+const char* walled_run_mode_name(WalledRunMode mode) noexcept {
+    switch (mode) {
+        case WalledRunMode::SeatWorkspace: return "seat_workspace";
+        case WalledRunMode::PinnedHelper: return "pinned_helper";
+        case WalledRunMode::AdminUnwalled: return "admin_unwalled";
+    }
+    return "unknown";
+}
+
+OutputCapSpec OutputCapSpec::for_tool(std::string_view tool_name) noexcept {
+    if (tool_name == "project_shell") {
+        OutputCapSpec s;
+        s.head_bytes = 12288;
+        s.tail_bytes = 4096;
+        s.project_shell_marker = true;
+        return s;
+    }
+    if (tool_name == "nexus_fleet" || tool_name == "nexus_sandbox" || tool_name == "nexus_go_cache_clean") {
+        OutputCapSpec s;
+        s.head_bytes = 0;
+        s.tail_bytes = 131072;
+        s.tail_cut_marker = true;
+        return s;
+    }
+    OutputCapSpec s;
+    s.head_bytes = 131072;
+    s.tail_bytes = 0;
+    return s;
+}
+
+BoundedOutputCapture::BoundedOutputCapture(OutputCapSpec spec, std::string command_hint)
+    : spec_(spec), command_hint_(command_hint.empty() ? std::string("<command>") : std::move(command_hint)) {}
+
+void BoundedOutputCapture::feed(std::string_view chunk) {
+    if (chunk.empty()) return;
+    total_bytes_ += static_cast<std::uint64_t>(chunk.size());
+
+    std::string_view rem = chunk;
+    if (head_.size() < spec_.head_bytes) {
+        const std::size_t take = std::min<std::size_t>(spec_.head_bytes - head_.size(), rem.size());
+        head_.append(rem.substr(0, take));
+        rem.remove_prefix(take);
+    }
+    if (rem.empty() || spec_.tail_bytes == 0) return;
+
+    if (rem.size() >= spec_.tail_bytes) {
+        tail_.assign(rem.substr(rem.size() - spec_.tail_bytes));
+    } else if (tail_.size() + rem.size() <= spec_.tail_bytes) {
+        tail_.append(rem);
+    } else {
+        const std::size_t drop = (tail_.size() + rem.size()) - spec_.tail_bytes;
+        tail_.erase(0, drop);
+        tail_.append(rem);
+    }
+}
+
+std::string BoundedOutputCapture::finish() const {
+    if (!truncated()) {
+        std::string whole;
+        whole.reserve(head_.size() + tail_.size());
+        whole.append(head_);
+        whole.append(tail_);
+        return whole;
+    }
+
+    if (spec_.project_shell_marker && spec_.head_bytes > 0 && spec_.tail_bytes > 0) {
+        const std::uint64_t first = static_cast<std::uint64_t>(spec_.head_bytes) + 1ULL;
+        const std::uint64_t last = total_bytes_ - static_cast<std::uint64_t>(spec_.tail_bytes);
+        const std::uint64_t omitted = last - first + 1ULL;
+        std::ostringstream oss;
+        oss << head_
+            << "\n[project_shell: bytes " << first << "-" << last << " of " << total_bytes_
+            << " were left out here; a result holds the first " << spec_.head_bytes
+            << " and the last " << spec_.tail_bytes << ". Read them with: " << command_hint_
+            << " | tail -c +" << first << " | head -c " << omitted
+            << ", or a smaller range of them]\n"
+            << tail_;
+        return oss.str();
+    }
+
+    if (spec_.tail_cut_marker && spec_.head_bytes == 0 && spec_.tail_bytes > 0) {
+        return "[earlier output cut]\n" + tail_;
+    }
+
+    if (spec_.tail_bytes == 0) {
+        return head_ + "\n[output truncated]";
+    }
+
+    return head_ + "\n[output truncated]\n" + tail_;
+}
+
+std::shared_ptr<WalledProcessBackend> make_os_walled_process_backend() {
+    return std::make_shared<DefaultOsWalledProcessBackend>();
+}
+
+Status resolve_pinned_helper_dir(const std::string& configured_dir, std::string& out_dir) {
+    out_dir.clear();
+    if (!configured_dir.empty()) {
+        return verify_trusted_helper_directory_path(fs::path(configured_dir), out_dir);
+    }
+
+    std::string self;
+    if (Status st = core::platform::self_path(self); !st.ok() || self.empty()) {
+        return Status{Code::not_found, st.os_error, "pinned helper dir: self_path unavailable"};
+    }
+    const fs::path exe_dir = fs::path(self).parent_path();
+    if (exe_dir.filename() == "MacOS" && exe_dir.parent_path().filename() == "Contents") {
+        const fs::path contents = exe_dir.parent_path();
+        for (const fs::path& cand : {contents / "Resources" / "bin", contents / "bin", contents.parent_path() / "bin"}) {
+            if (verify_trusted_helper_directory_path(cand, out_dir).ok()) {
+                return Status{};
+            }
+        }
+    }
+    return verify_trusted_helper_directory_path(exe_dir, out_dir);
+}
+
+Status validate_pinned_helper_binary(const std::string& pinned_dir,
+                                     std::string_view helper_name,
+                                     std::string& out_binary_path) {
+    out_binary_path.clear();
+    std::string trusted_dir;
+    if (Status ds = verify_trusted_helper_directory_path(fs::path(pinned_dir), trusted_dir); !ds.ok()) {
+        return ds;
+    }
+    if (!is_valid_single_segment(helper_name)) {
+        return Status{Code::invalid, 0, "pinned helper refused: helper_name must be a single path segment"};
+    }
+
+    const fs::path candidate = fs::path(trusted_dir) / std::string(helper_name);
+#if !defined(_WIN32)
+    struct stat lst{};
+    if (::lstat(candidate.c_str(), &lst) != 0) {
+        return Status{Code::not_found, errno, "pinned helper refused: helper binary not found in pinned directory"};
+    }
+    if (S_ISLNK(lst.st_mode)) {
+        return Status{Code::invalid, 0, "pinned helper refused: symlink helper binary rejected"};
+    }
+    if (!S_ISREG(lst.st_mode)) {
+        return Status{Code::invalid, 0, "pinned helper refused: helper is not a regular file"};
+    }
+    const uid_t euid = ::geteuid();
+    if (lst.st_uid != euid && lst.st_uid != 0) {
+        return Status{Code::invalid, 0, "pinned helper refused: untrusted helper binary owner"};
+    }
+    if ((lst.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
+        return Status{Code::invalid, 0, "pinned helper refused: helper binary is group- or world-writable"};
+    }
+    if ((lst.st_mode & (S_IXUSR | S_IXGRP | S_IXOTH)) == 0 || ::access(candidate.c_str(), X_OK) != 0) {
+        return Status{Code::invalid, 0, "pinned helper refused: helper binary is not executable"};
+    }
+#else
+    {
+        std::error_code st_ec;
+        const fs::file_status fst = fs::symlink_status(candidate, st_ec);
+        if (st_ec || fst.type() == fs::file_type::not_found) {
+            return Status{Code::not_found, 0, "pinned helper refused: helper binary not found in pinned directory"};
+        }
+        if (fs::is_symlink(fst) || !fs::is_regular_file(fst)) {
+            return Status{Code::invalid, 0, "pinned helper refused: helper must be a regular non-symlink file"};
+        }
+    }
+#endif
+    std::error_code ec;
+    const fs::path canon_bin = fs::canonical(candidate, ec);
+    if (ec || canon_bin.empty()) {
+        return Status{Code::invalid, 0, "pinned helper refused: canonicalization failed"};
+    }
+    const std::string clean_bin = normalize_clean_path(canon_bin);
+    if (!is_same_or_under(clean_bin, trusted_dir) || clean_bin == trusted_dir) {
+        return Status{Code::invalid, 0, "pinned helper refused: resolved helper escaped pinned directory"};
+    }
+    out_binary_path = clean_bin;
+    return Status{};
+}
+
+std::string format_walled_timeout_message(std::uint64_t timeout_ms) {
+    const std::uint64_t secs = std::max<std::uint64_t>(1ULL, (timeout_ms + 999ULL) / 1000ULL);
+    return "Timed out after " + std::to_string(secs) + " s";
+}
+
+struct WalledProcessRunner::StreamHub {
+    struct ChunkItem {
+        std::uint64_t run_seq = 0;
+        AsyncConnectionTag conn;
+        std::string ai_key;
+        WalledStreamKind stream = WalledStreamKind::Stdout;
+        std::string text;
+        std::function<void(WalledStreamKind, std::string_view)> callback;
+    };
+
+    std::mutex mu;
+    bool closed = false;
+    std::atomic<std::uint64_t> next_run_seq{0};
+    std::deque<ChunkItem> queue;
+    std::set<std::uint64_t> retired_runs;
+    std::deque<std::uint64_t> retired_order;
+
+    void retire_locked(std::uint64_t run_seq) {
+        if (retired_runs.insert(run_seq).second) {
+            retired_order.push_back(run_seq);
+            while (retired_order.size() > 4096) {
+                retired_runs.erase(retired_order.front());
+                retired_order.pop_front();
+            }
+        }
+    }
+
+    void retire_and_purge_locked(std::uint64_t run_seq) {
+        retire_locked(run_seq);
+        for (auto it = queue.begin(); it != queue.end();) {
+            if (it->run_seq == run_seq) {
+                it = queue.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+};
+
+WalledProcessRunner::WalledProcessRunner(AsyncJobCoordinator& coordinator, WalledRunnerConfig config)
+    : coordinator_(coordinator),
+      cfg_(std::move(config)),
+      backend_(cfg_.backend ? cfg_.backend : make_os_walled_process_backend()),
+      stream_hub_(std::make_shared<StreamHub>()) {
+    helper_dir_status_ = resolve_pinned_helper_dir(cfg_.pinned_helper_dir, resolved_helper_dir_);
+}
+
+WalledProcessRunner::~WalledProcessRunner() {
+    if (stream_hub_) {
+        std::lock_guard<std::mutex> lk(stream_hub_->mu);
+        stream_hub_->closed = true;
+        stream_hub_->queue.clear();
+    }
+}
+
+std::uint64_t WalledProcessRunner::now_ms() const {
+    if (cfg_.clock_ms) return cfg_.clock_ms();
+    return 0ULL;
+}
+
+Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, WalledPreparedSpawn& out_prepared) const {
+    out_prepared = WalledPreparedSpawn{};
+    out_prepared.mode = req.mode;
+
+    if (req.caller_ai.empty() || has_nul(req.caller_ai) ||
+        req.caller_ai == "server" || !is_valid_single_segment(req.caller_ai)) {
+        return Status{Code::invalid, 0, "walled runner refused: missing or invalid caller_ai"};
+    }
+    if (!cfg_.seat_lookup) {
+        return Status{Code::invalid, 0, "wall refused: no server seat lookup installed"};
+    }
+    const std::optional<WalledSeatConfig> seat_opt = cfg_.seat_lookup(req.caller_ai, req.conn);
+    if (!seat_opt.has_value() || seat_opt->seat_name != req.caller_ai) {
+        return Status{Code::invalid, 0, "wall refused: unknown or unbound caller seat/session"};
+    }
+    const WalledSeatConfig& seat = *seat_opt;
+    out_prepared.resolved_session_id = seat.session_id.empty() ? std::string("0") : seat.session_id;
+
+    for (const auto& [sec_name, sec_val] : req.injected_secrets) {
+        if (!is_valid_env_identifier(sec_name)) {
+            return Status{Code::invalid, 0, "walled runner refused: invalid injected secret variable name"};
+        }
+        if (is_forbidden_secret_env_name(sec_name)) {
+            return Status{Code::invalid, 0, "walled runner refused: forbidden injected secret variable name: " + sec_name};
+        }
+        if (has_nul(sec_val.view_utf8())) {
+            return Status{Code::invalid, 0, "walled runner refused: injected secret contains NUL byte"};
+        }
+        const std::size_t min_secret_len = vault::RedactorConfig{}.min_secret_len;
+        if (sec_val.size() < min_secret_len) {
+            return Status{Code::invalid, 0,
+                          "walled runner refused: injected secret shorter than redactor minimum length (" +
+                              std::to_string(min_secret_len) + " bytes)"};
+        }
+    }
+
+    // Item 2: untrusted_env is completely refused for PinnedHelper, AdminUnwalled, and admin SeatWorkspace;
+    // for walled non-admin SeatWorkspace, only the explicit positive allow-list of safe variables is permitted.
+    if ((req.mode != WalledRunMode::SeatWorkspace || seat.is_admin) && !req.untrusted_env.empty()) {
+        return Status{Code::invalid, 0,
+                      "walled runner refused: untrusted_env is forbidden in unwalled or pinned-helper runs"};
+    }
+    for (const std::string& kv : req.untrusted_env) {
+        if (has_nul(kv)) {
+            return Status{Code::invalid, 0, "walled runner refused: untrusted environment entry contains NUL"};
+        }
+        const std::size_t eq = kv.find('=');
+        if (eq == std::string::npos || eq == 0) {
+            return Status{Code::invalid, 0, "walled runner refused: untrusted environment entry missing NAME=value"};
+        }
+        const std::string_view name = std::string_view(kv).substr(0, eq);
+        if (!is_valid_env_identifier(name) || is_forbidden_untrusted_env_name(name) ||
+            !is_allowed_walled_untrusted_env_name(name)) {
+            return Status{Code::invalid, 0,
+                          "walled runner refused: untrusted environment variable not on allow-list: " + std::string(name)};
+        }
+    }
+
+    const wall::SecretDetector& detector =
+        cfg_.secret_detector != nullptr ? *cfg_.secret_detector : wall::default_secret_detector();
+    const std::string state_clean = canonical_or_weak(cfg_.state_dir);
+
+    auto build_walled_seat_spawn = [&](std::vector<std::string> full_argv,
+                                       const std::vector<std::string>& extra_ro_dirs,
+                                       const std::vector<std::string>& env_for_wall) -> Status {
+        if (cfg_.wall_builder == nullptr) {
+#if defined(_WIN32)
+            return Status{Code::invalid, 0, "wall refused: no walled process runner on this platform"};
+#else
+            return Status{Code::invalid, 0, "wall refused: no seat wall builder installed"};
+#endif
+        }
+        if (seat.rw_roots.empty()) {
+            return Status{Code::invalid, 0, "wall refused: seat has no configured writable workspace root"};
+        }
+
+        const std::vector<std::string> login_homes = detect_login_homes(seat.account_home);
+        std::vector<std::string> keep_out_clean;
+        keep_out_clean.reserve(seat.keep_out.size());
+        for (const std::string& ko : seat.keep_out) {
+            const std::string c = canonical_or_weak(ko);
+            if (!c.empty()) keep_out_clean.push_back(c);
+        }
+        std::vector<std::string> deny_write_clean;
+        deny_write_clean.reserve(seat.deny_write.size());
+        for (const std::string& dw : seat.deny_write) {
+            const std::string c = canonical_or_weak(dw);
+            if (!c.empty()) deny_write_clean.push_back(c);
+        }
+
+        std::vector<VerifiedRoot> rw_verified;
+        for (const std::string& raw_rw : seat.rw_roots) {
+            if (raw_rw.empty() || has_nul(raw_rw) || !fs::path(raw_rw).is_absolute()) {
+                return Status{Code::invalid, 0, "wall refused: seat rw_root must be absolute"};
+            }
+            if (path_is_leaf_symlink(fs::path(raw_rw))) {
+                return Status{Code::invalid, 0, "wall refused: seat rw_root cannot be a symlink"};
+            }
+            const std::string canon_rw = canonical_or_weak(raw_rw);
+            if (Status st = check_personal_and_core_floor(
+                    canon_rw, /*is_write=*/true, state_clean, seat.seat_name, login_homes, keep_out_clean);
+                !st.ok()) {
+                return st;
+            }
+            rw_verified.push_back(VerifiedRoot{fs::path(raw_rw).lexically_normal(), canon_rw});
+        }
+
+        std::vector<VerifiedRoot> rw_and_ro_verified = rw_verified;
+        std::vector<std::string> effective_ro;
+        for (const std::string& raw_ro : seat.ro_roots) {
+            if (raw_ro.empty() || has_nul(raw_ro) || !fs::path(raw_ro).is_absolute()) {
+                return Status{Code::invalid, 0, "wall refused: seat ro_root must be absolute"};
+            }
+            if (path_is_leaf_symlink(fs::path(raw_ro))) {
+                return Status{Code::invalid, 0, "wall refused: seat ro_root cannot be a symlink"};
+            }
+            const std::string canon_ro = canonical_or_weak(raw_ro);
+            if (Status st = check_personal_and_core_floor(
+                    canon_ro, /*is_write=*/false, state_clean, seat.seat_name, login_homes, keep_out_clean);
+                !st.ok()) {
+                return st;
+            }
+            rw_and_ro_verified.push_back(VerifiedRoot{fs::path(raw_ro).lexically_normal(), canon_ro});
+            effective_ro.push_back(canon_ro);
+        }
+
+        std::vector<std::string> effective_rw;
+        if (req.narrow_rw_paths.empty()) {
+            for (const VerifiedRoot& r : rw_verified) effective_rw.push_back(r.canonical);
+        } else {
+            for (const std::string& requested_rw : req.narrow_rw_paths) {
+                std::string confined;
+                if (Status cs = confine_requested_path(requested_rw, rw_verified, /*is_write=*/true,
+                                                       state_clean, seat.seat_name, login_homes,
+                                                       keep_out_clean, confined);
+                    !cs.ok()) {
+                    return cs;
+                }
+                for (const std::string& dw : deny_write_clean) {
+                    if (is_same_or_under(confined, dw)) {
+                        return Status{Code::invalid, 0, "wall refused: writable path lies inside seat deny_write"};
+                    }
+                }
+                effective_rw.push_back(std::move(confined));
+            }
+        }
+
+        if (!req.narrow_ro_paths.empty()) {
+            effective_ro.clear();
+            for (const std::string& requested_ro : req.narrow_ro_paths) {
+                std::string confined;
+                if (Status cs = confine_requested_path(requested_ro, rw_and_ro_verified, /*is_write=*/false,
+                                                       state_clean, seat.seat_name, login_homes,
+                                                       keep_out_clean, confined);
+                    !cs.ok()) {
+                    return cs;
+                }
+                effective_ro.push_back(std::move(confined));
+            }
+        }
+        for (const std::string& extra_ro : extra_ro_dirs) {
+            if (!extra_ro.empty() &&
+                std::find(effective_ro.begin(), effective_ro.end(), extra_ro) == effective_ro.end()) {
+                effective_ro.push_back(extra_ro);
+            }
+        }
+
+        std::string confined_cwd = effective_rw.front();
+        if (!req.working_directory.empty()) {
+            if (Status cs = confine_requested_path(req.working_directory, rw_and_ro_verified, /*is_write=*/false,
+                                                   state_clean, seat.seat_name, login_homes,
+                                                   keep_out_clean, confined_cwd);
+                !cs.ok()) {
+                return cs;
+            }
+        }
+
+        SeatWallRequest wreq;
+        wreq.seat_name = seat.seat_name;
+        wreq.account_home = seat.account_home;
+        wreq.working_directory = confined_cwd;
+        wreq.rw_paths = std::move(effective_rw);
+        wreq.ro_paths = std::move(effective_ro);
+        wreq.keep_out = seat.keep_out;
+        wreq.deny_write = seat.deny_write;
+        if (req.inherit_session_net_tcp) {
+            wreq.net_tcp = seat.net_tcp;
+        }
+
+        std::vector<std::string> plan_env = env_for_wall;
+        std::vector<int> preserve_fds;
+        PreparedFdCloser fd_guard;
+        Status ws = cfg_.wall_builder->wrap_seat_argv(wreq, full_argv, plan_env, preserve_fds);
+        fd_guard.fds = std::move(preserve_fds);
+        if (!ws.ok()) {
+            return ws;
+        }
+
+        out_prepared.unwalled = false;
+        out_prepared.argv = std::move(full_argv);
+        out_prepared.base_environment = std::move(plan_env);
+        out_prepared.working_directory = std::move(confined_cwd);
+        out_prepared.preserve_fds = std::move(fd_guard.fds);
+        fd_guard.fds.clear();
+        return Status{};
+    };
+
+    switch (req.mode) {
+        case WalledRunMode::PinnedHelper: {
+            if (!helper_dir_status_.ok()) {
+                return helper_dir_status_;
+            }
+            for (const std::string& a : req.argv) {
+                if (has_nul(a)) return Status{Code::invalid, 0, "pinned helper refused: argument contains NUL"};
+            }
+            std::string helper_bin;
+            if (Status hs = validate_pinned_helper_binary(resolved_helper_dir_, req.helper_name, helper_bin); !hs.ok()) {
+                return hs;
+            }
+            std::vector<std::string> full_argv;
+            full_argv.reserve(1 + req.argv.size());
+            full_argv.push_back(helper_bin);
+            for (const std::string& a : req.argv) full_argv.push_back(a);
+
+            std::vector<wall::SecretFinding> findings;
+            if (!wall::EnvArgvGuard::check(full_argv, {}, detector, findings)) {
+                const std::string detail =
+                    findings.empty() ? "secret detected" : (findings[0].location + ": " + findings[0].reason);
+                return Status{Code::invalid, 0, "pinned helper refused: EnvArgvGuard rejected " + detail};
+            }
+
+            if (seat.is_admin) {
+                std::string cwd = req.working_directory;
+                if (cwd.empty() && !seat.rw_roots.empty()) cwd = seat.rw_roots[0];
+                if (!cwd.empty()) {
+                    if (has_nul(cwd) || !fs::path(cwd).is_absolute()) {
+                        return Status{Code::invalid, 0, "pinned helper refused: working_directory must be absolute"};
+                    }
+                    out_prepared.working_directory = canonical_or_weak(cwd);
+                }
+                out_prepared.unwalled = true;
+                out_prepared.argv = std::move(full_argv);
+                out_prepared.base_environment = build_scrubbed_unwalled_env(req.server_env);
+                return Status{};
+            }
+
+            std::vector<std::string> wall_env;
+            for (const std::string& kv : req.server_env) {
+                const std::size_t eq = kv.find('=');
+                if (eq != std::string::npos && eq > 0 && !has_nul(kv)) {
+                    const std::string_view name = std::string_view(kv).substr(0, eq);
+                    if (!is_forbidden_untrusted_env_name(name)) {
+                        set_or_replace_env(wall_env, name, std::string_view(kv).substr(eq + 1));
+                    }
+                }
+            }
+            return build_walled_seat_spawn(std::move(full_argv), {resolved_helper_dir_}, wall_env);
+        }
+
+        case WalledRunMode::AdminUnwalled:
+        case WalledRunMode::SeatWorkspace: {
+            if (req.argv.empty() || req.argv[0].empty()) {
+                return Status{Code::invalid, 0, "wall refused: empty command argv"};
+            }
+            for (const std::string& a : req.argv) {
+                if (has_nul(a)) return Status{Code::invalid, 0, "wall refused: argv contains NUL"};
+            }
+
+            std::vector<wall::SecretFinding> findings;
+            if (!wall::EnvArgvGuard::check(req.argv, req.untrusted_env, detector, findings)) {
+                const std::string detail =
+                    findings.empty() ? "secret detected" : (findings[0].location + ": " + findings[0].reason);
+                return Status{Code::invalid, 0, "wall refused: EnvArgvGuard rejected " + detail};
+            }
+
+            if (req.mode == WalledRunMode::AdminUnwalled && !seat.is_admin) {
+                return Status{Code::invalid, 0, "wall refused: non-admin caller cannot request AdminUnwalled"};
+            }
+
+            if (seat.is_admin) {
+                if (!fs::path(req.argv[0]).is_absolute()) {
+                    return Status{Code::invalid, 0, "wall refused: admin unwalled program path must be absolute"};
+                }
+                std::string cwd = req.working_directory;
+                if (cwd.empty() && !seat.rw_roots.empty()) cwd = seat.rw_roots[0];
+                if (!cwd.empty()) {
+                    if (has_nul(cwd) || !fs::path(cwd).is_absolute()) {
+                        return Status{Code::invalid, 0, "wall refused: working_directory must be absolute"};
+                    }
+                    out_prepared.working_directory = canonical_or_weak(cwd);
+                }
+                out_prepared.unwalled = true;
+                out_prepared.argv = req.argv;
+                out_prepared.base_environment = build_scrubbed_unwalled_env(req.server_env);
+                return Status{};
+            }
+
+            std::vector<std::string> wall_env = req.untrusted_env;
+            for (const std::string& kv : req.server_env) {
+                const std::size_t eq = kv.find('=');
+                if (eq != std::string::npos && eq > 0 && !has_nul(kv)) {
+                    const std::string_view name = std::string_view(kv).substr(0, eq);
+                    if (!is_forbidden_untrusted_env_name(name)) {
+                        set_or_replace_env(wall_env, name, std::string_view(kv).substr(eq + 1));
+                    }
+                }
+            }
+            return build_walled_seat_spawn(req.argv, {}, wall_env);
+        }
+    }
+    return Status{Code::invalid, 0, "wall refused: unknown WalledRunMode"};
+}
+
+Status WalledProcessRunner::submit(WalledRunRequest req,
+                                   WalledRunCallback on_complete,
+                                   std::uint64_t* out_job_id) {
+    if (out_job_id != nullptr) *out_job_id = 0;
+
+    static const vault::Redactor kDefaultStructuralRedactor{};
+    const vault::Redactor* effective_shared_redactor =
+        cfg_.shared_redactor != nullptr ? cfg_.shared_redactor : &kDefaultStructuralRedactor;
+
+    std::shared_ptr<vault::Redactor> per_run_redactor;
+    if (!req.injected_secrets.empty()) {
+        vault::RedactorConfig rcfg;
+        rcfg.scrub_structural_keys = false;
+        per_run_redactor = std::make_shared<vault::Redactor>(rcfg);
+        for (const auto& [name, val] : req.injected_secrets) {
+            if (!val.empty()) {
+                per_run_redactor->add_secret(name, val);
+            }
+        }
+    }
+
+    WalledPreparedSpawn prepared;
+    if (Status ps = prepare_request(req, prepared); !ps.ok()) {
+        ps.what = scrub_one_shot(ps.what, per_run_redactor.get(), effective_shared_redactor);
+        return ps;
+    }
+    const std::string resolved_session_id = prepared.resolved_session_id;
+    auto fd_owner = std::make_shared<PreparedFdCloser>(std::move(prepared.preserve_fds));
+    prepared.preserve_fds = fd_owner->fds;
+
+    const std::uint64_t started_ms = now_ms();
+    constexpr std::uint64_t kMaxU64 = std::numeric_limits<std::uint64_t>::max();
+    const std::uint64_t deadline_ms =
+        (req.timeout_ms > 0)
+            ? ((started_ms <= kMaxU64 - req.timeout_ms) ? (started_ms + req.timeout_ms) : kMaxU64)
+            : 0ULL;
+    const OutputCapSpec cap_spec =
+        req.output_cap_override.has_value() ? *req.output_cap_override : OutputCapSpec::for_tool(req.tool_name);
+    const std::string cmd_hint = !req.command_hint.empty()
+        ? req.command_hint
+        : (!req.argv.empty() ? req.argv[0] : req.helper_name);
+
+    struct LiveCancelSlot {
+        std::mutex mu;
+        bool cancelled = false;
+        AsyncJobSpec::CancelFn fn;
+    };
+    auto cancel_slot = std::make_shared<LiveCancelSlot>();
+
+    struct RunState {
+        WalledPreparedSpawn prepared;
+        std::shared_ptr<PreparedFdCloser> fd_owner;
+        std::vector<std::pair<std::string, vault::SecretBytes>> injected_secrets;
+        std::shared_ptr<vault::Redactor> per_run_redactor;
+        const vault::Redactor* shared_redactor = nullptr;
+        std::shared_ptr<WalledProcessBackend> backend;
+        std::function<std::uint64_t()> clock_ms;
+        std::shared_ptr<StreamHub> stream_hub;
+        std::uint64_t run_seq = 0;
+        AsyncConnectionTag conn;
+        std::string ai_key;
+        std::uint64_t timeout_ms = 0;
+        std::uint64_t deadline_ms = 0;
+        std::function<void(WalledStreamKind, std::string_view)> on_output;
+
+        std::mutex out_mu;
+        BoundedOutputCapture stdout_cap;
+        BoundedOutputCapture stderr_cap;
+        std::optional<WalledRunResult> worker_result;
+
+        RunState(OutputCapSpec cap, const std::string& hint)
+            : stdout_cap(cap, hint), stderr_cap(cap, hint) {}
+
+        ~RunState() {
+            for (auto& [k, v] : injected_secrets) {
+                (void)k;
+                v.clear();
+            }
+        }
+    };
+
+    const std::uint64_t run_seq = stream_hub_->next_run_seq.fetch_add(1, std::memory_order_relaxed) + 1;
+    auto state = std::make_shared<RunState>(cap_spec, cmd_hint);
+    state->prepared = std::move(prepared);
+    state->fd_owner = std::move(fd_owner);
+    state->injected_secrets = std::move(req.injected_secrets);
+    state->per_run_redactor = per_run_redactor;
+    state->shared_redactor = effective_shared_redactor;
+    state->backend = backend_;
+    state->clock_ms = cfg_.clock_ms;
+    state->stream_hub = stream_hub_;
+    state->run_seq = run_seq;
+    state->conn = req.conn;
+    state->ai_key = ascii_lower_copy(req.caller_ai);
+    state->timeout_ms = req.timeout_ms;
+    state->deadline_ms = deadline_ms;
+    state->on_output = std::move(req.on_output);
+
+    AsyncJobSpec spec;
+    spec.ai_name = std::move(req.caller_ai);
+    spec.session_id = resolved_session_id;
+    spec.conn = req.conn;
+    if (!req.tool_name.empty()) {
+        spec.tool_name = std::move(req.tool_name);
+    } else if (req.mode == WalledRunMode::PinnedHelper && !req.helper_name.empty()) {
+        spec.tool_name = req.helper_name;
+    } else {
+        spec.tool_name = walled_run_mode_name(req.mode);
+    }
+    spec.started_at_ms = started_ms;
+    spec.deadline_ms = deadline_ms;
+
+    std::shared_ptr<StreamHub> hub = stream_hub_;
+    spec.on_cancel = [cancel_slot, hub, run_seq]() {
+        if (hub) {
+            std::lock_guard<std::mutex> hlk(hub->mu);
+            hub->retire_and_purge_locked(run_seq);
+        }
+        AsyncJobSpec::CancelFn fn;
+        {
+            std::lock_guard<std::mutex> lk(cancel_slot->mu);
+            cancel_slot->cancelled = true;
+            fn = cancel_slot->fn;
+        }
+        if (fn) fn();
+    };
+
+    spec.work = [state, cancel_slot](const std::atomic<bool>& cancel_requested) -> std::string {
+        ChainedStreamScrubber out_scrubber(state->per_run_redactor.get(), state->shared_redactor);
+        ChainedStreamScrubber err_scrubber(state->per_run_redactor.get(), state->shared_redactor);
+
+        auto push_scrubbed = [&](WalledStreamKind kind, std::string scrubbed) {
+            if (scrubbed.empty()) return;
+            {
+                std::lock_guard<std::mutex> lk(state->out_mu);
+                if (kind == WalledStreamKind::Stdout) {
+                    state->stdout_cap.feed(scrubbed);
+                } else {
+                    state->stderr_cap.feed(scrubbed);
+                }
+            }
+            if (state->on_output && state->stream_hub) {
+                std::lock_guard<std::mutex> hlk(state->stream_hub->mu);
+                if (!state->stream_hub->closed &&
+                    state->stream_hub->retired_runs.count(state->run_seq) == 0) {
+                    StreamHub::ChunkItem item;
+                    item.run_seq = state->run_seq;
+                    item.conn = state->conn;
+                    item.ai_key = state->ai_key;
+                    item.stream = kind;
+                    item.text = std::move(scrubbed);
+                    item.callback = state->on_output;
+                    state->stream_hub->queue.push_back(std::move(item));
+                }
+            }
+        };
+
+        auto release_post_spawn = [state]() {
+            state->fd_owner->close_all();
+            state->prepared.preserve_fds.clear();
+            for (auto& [k, v] : state->injected_secrets) {
+                (void)k;
+                v.clear();
+            }
+            state->injected_secrets.clear();
+        };
+
+        WalledBackendCallbacks bcb;
+        bcb.on_spawned = release_post_spawn;
+        bcb.now_ms = [state]() -> std::uint64_t {
+            return state->clock_ms ? state->clock_ms() : 0ULL;
+        };
+        bcb.register_live_cancel = [cancel_slot](AsyncJobSpec::CancelFn fn) -> bool {
+            std::lock_guard<std::mutex> lk(cancel_slot->mu);
+            if (cancel_slot->cancelled) return false;
+            cancel_slot->fn = std::move(fn);
+            return true;
+        };
+        bcb.clear_live_cancel = [cancel_slot]() {
+            std::lock_guard<std::mutex> lk(cancel_slot->mu);
+            cancel_slot->fn = {};
+        };
+        bcb.on_raw_chunk = [&](WalledStreamKind kind, std::string_view raw) {
+            if (kind == WalledStreamKind::Stdout) {
+                push_scrubbed(kind, out_scrubber.feed(raw));
+            } else {
+                push_scrubbed(kind, err_scrubber.feed(raw));
+            }
+        };
+
+        WalledBackendOutcome bout;
+        Status exec_st = state->backend->execute(
+            state->prepared, state->injected_secrets, state->deadline_ms, cancel_requested, bcb, bout);
+        release_post_spawn();
+
+        push_scrubbed(WalledStreamKind::Stdout, out_scrubber.finish());
+        push_scrubbed(WalledStreamKind::Stderr, err_scrubber.finish());
+
+        WalledRunResult res;
+        res.launched = bout.launched;
+        res.timed_out = bout.timed_out;
+        res.cancelled = bout.cancelled;
+        res.exit_code = bout.exit_code;
+        res.signaled = bout.signaled;
+        {
+            std::lock_guard<std::mutex> lk(state->out_mu);
+            res.stdout_text = state->stdout_cap.finish();
+            res.stderr_text = state->stderr_cap.finish();
+            res.stdout_total_bytes = state->stdout_cap.total_bytes();
+            res.stderr_total_bytes = state->stderr_cap.total_bytes();
+            res.stdout_truncated = state->stdout_cap.truncated();
+            res.stderr_truncated = state->stderr_cap.truncated();
+        }
+        if (!exec_st.ok()) {
+            res.ok = false;
+            res.error = scrub_one_shot(exec_st.what, state->per_run_redactor.get(), state->shared_redactor);
+        } else if (res.timed_out) {
+            res.ok = false;
+            res.error = format_walled_timeout_message(state->timeout_ms);
+        } else if (res.cancelled) {
+            res.ok = false;
+            res.error = "Cancelled";
+        } else {
+            res.ok = (res.launched && !res.signaled && res.exit_code == 0);
+        }
+
+        {
+            std::lock_guard<std::mutex> lk(state->out_mu);
+            state->worker_result = std::move(res);
+        }
+        return "work";
+    };
+
+    spec.make_timeout_reply = []() -> std::string { return "timeout"; };
+    spec.make_cancel_reply = []() -> std::string { return "cancel"; };
+    spec.make_stop_reply = []() -> std::string { return "stop"; };
+    spec.make_error_reply = [](const std::string& err) -> std::string { return "error:" + err; };
+
+    AsyncJobCoordinator* coord_ptr = &coordinator_;
+    spec.on_reply = [state, hub, coord_ptr, cb = std::move(on_complete)](std::string tag) mutable {
+        if (hub) {
+            std::vector<StreamHub::ChunkItem> pending;
+            {
+                std::lock_guard<std::mutex> hlk(hub->mu);
+                if (!hub->closed && hub->retired_runs.count(state->run_seq) == 0) {
+                    for (auto it = hub->queue.begin(); it != hub->queue.end();) {
+                        if (it->run_seq == state->run_seq) {
+                            pending.push_back(std::move(*it));
+                            it = hub->queue.erase(it);
+                        } else {
+                            ++it;
+                        }
+                    }
+                }
+                hub->retire_and_purge_locked(state->run_seq);
+            }
+            if (tag == "work") {
+                for (auto& item : pending) {
+                    if (item.callback && coord_ptr->is_connection_active(item.conn) &&
+                        !coord_ptr->is_ai_stopped(item.ai_key)) {
+                        item.callback(item.stream, item.text);
+                    }
+                }
+            }
+        }
+
+        if (!cb) return;
+
+        WalledRunResult final_res;
+        {
+            std::lock_guard<std::mutex> lk(state->out_mu);
+            if (state->worker_result.has_value()) {
+                final_res = std::move(*state->worker_result);
+            } else {
+                final_res.stdout_text = state->stdout_cap.finish();
+                final_res.stderr_text = state->stderr_cap.finish();
+                final_res.stdout_total_bytes = state->stdout_cap.total_bytes();
+                final_res.stderr_total_bytes = state->stderr_cap.total_bytes();
+                final_res.stdout_truncated = state->stdout_cap.truncated();
+                final_res.stderr_truncated = state->stderr_cap.truncated();
+            }
+        }
+
+        if (tag == "timeout") {
+            final_res.ok = false;
+            final_res.timed_out = true;
+            final_res.error = format_walled_timeout_message(state->timeout_ms);
+        } else if (tag == "cancel") {
+            final_res.ok = false;
+            final_res.cancelled = true;
+            final_res.error = "Cancelled";
+        } else if (tag == "stop") {
+            final_res.ok = false;
+            final_res.stopped = true;
+            final_res.error = "STOPPED: AI seat was stopped";
+        } else if (starts_with(tag, "error:")) {
+            final_res.ok = false;
+            final_res.error = scrub_one_shot(
+                std::string_view(tag).substr(6), state->per_run_redactor.get(), state->shared_redactor);
+        }
+
+        cb(std::move(final_res));
+    };
+
+    return coordinator_.submit(std::move(spec), out_job_id);
+}
+
+std::size_t WalledProcessRunner::drain_stream_chunks() {
+    return drain_stream_chunks_internal(std::nullopt);
+}
+
+std::size_t WalledProcessRunner::drain_stream_chunks_internal(std::optional<std::uint64_t> only_run_seq) {
+    if (!stream_hub_) return 0;
+    std::vector<StreamHub::ChunkItem> ready;
+    {
+        std::lock_guard<std::mutex> lk(stream_hub_->mu);
+        if (stream_hub_->closed || stream_hub_->queue.empty()) return 0;
+        for (auto it = stream_hub_->queue.begin(); it != stream_hub_->queue.end();) {
+            if (stream_hub_->retired_runs.count(it->run_seq) != 0) {
+                it = stream_hub_->queue.erase(it);
+                continue;
+            }
+            if (!only_run_seq.has_value() || it->run_seq == *only_run_seq) {
+                ready.push_back(std::move(*it));
+                it = stream_hub_->queue.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
+    std::size_t delivered = 0;
+    for (auto& item : ready) {
+        if (!item.callback) continue;
+        if (!coordinator_.is_connection_active(item.conn)) continue;
+        if (coordinator_.is_ai_stopped(item.ai_key)) continue;
+        item.callback(item.stream, item.text);
+        ++delivered;
+    }
+    return delivered;
+}
+
+}  // namespace nexus::app::engine
