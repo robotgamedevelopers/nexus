@@ -1,0 +1,658 @@
+// Usage limits as in v1.0.80 (roadmap 2.8, t-sp-limits-credits), stated against v2's real DriverSessionManager and
+// HarnessAdapter. One case per v1 case; each names the v1.0.80 lines that do it and the v1 test that pins it. No
+// product change comes with these tests: a case v2 does not meet yet is registered as expected to fail
+// (limits_credits.cmake, with its reason), and turns red the day it passes, so its mark is taken off then.
+//
+// v1.0.80, in short (src/server/credits.h, supervisor.cpp, drivers.cpp; src/sync/hub.cpp):
+//  - Out of credits: a turn's usage limit with no account left to rotate to (Supervisor::rotationExhausted). Only a
+//    turn's limit makes it; a usage reading (a quota line) never does, and never lifts it.
+//  - Held: out with a reset time still ahead, or a provider's stated wait (Credits::holds). Then nothing but the
+//    person's own prompt goes to the account: another AI's message and a wake wait for the reset. With no reset time
+//    nothing is held: a prompt or a wake is the check (credits.h:18).
+//  - The person's prompt is never held and never refused for credits, down or not, fallback credits or not
+//    (supervisor.cpp:867, 927-932). It does not lift the out either: only an answered turn does.
+//  - Back: a turn of this session or of another session on the account answered with no error (markTurnAnswered,
+//    Hub::reportAnswered), an account switch, or a usage lookup that says available on the whole snapshot (any window
+//    used up and no credits beyond is out; hub.cpp:4044-4060). The reset time passing lifts the hold and sends what
+//    waited, but the out stays until a turn answers (credits.h:91-94).
+//  - A restart (the person's stop then a fresh driver) leaves the credits as they were (supervisor.cpp:1064-1136).
+//  - An admin start is refused while out, fallback credits or not (Supervisor::adminStartable,
+//    supervisor.cpp:999-1004). Fallback credits answer only the admin start's 0% check (hub.cpp:5490-5506).
+//
+// Mock processes only: no real time, no sockets, no network. Time is an argument (seconds below, as v1's
+// supervisor_test wall). Linked against nexus_app_drivers as shipped; every AI here is admin, so a Mock driver starts.
+#include "adapters.h"
+#include "protocol.h"
+#include "sessions.h"
+
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <variant>
+#include <vector>
+
+namespace {
+
+using namespace nexus::app::drivers;
+namespace st = nexus::app::store;
+
+constexpr std::uint64_t kT0 = 1796090000;      // seconds: v1's supervisor_test wall
+constexpr std::uint64_t kReset = kT0 + 400;    // the reset time the harness gave
+constexpr std::uint64_t ms(std::uint64_t seconds) { return seconds * 1000; }
+
+const char* g_case = "";
+bool g_v1_failed = false;
+
+// A step every case depends on that is not the behaviour under test: if it fails the test is broken, whatever the
+// case's mark, so it aborts (no LIMITS line is printed, and an expected-fail mark cannot turn that green).
+[[noreturn]] void setup_failed(const char* expr, int line) {
+    std::fprintf(stderr, "LIMITS %s SETUP FAILED at line %d: %s\n", g_case, line, expr);
+    std::abort();
+}
+#define SETUP(x)                                    \
+    do {                                            \
+        if (!(x)) setup_failed(#x, __LINE__);       \
+    } while (0)
+
+// v1's behaviour: the first that does not hold ends the case.
+#define V1(x)                                                                                    \
+    do {                                                                                         \
+        if (!(x)) {                                                                              \
+            g_v1_failed = true;                                                                  \
+            std::printf("LIMITS %s v1 check failed at line %d: %s\n", g_case, __LINE__, #x);     \
+            return;                                                                              \
+        }                                                                                        \
+    } while (0)
+
+Status pass_through_wall(const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>&,
+                         std::vector<int>&) {
+    return Status::ok();
+}
+
+struct Rig {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    MockProcessHost host;
+    std::vector<std::string> written;   // every line written to any mock driver
+    std::unique_ptr<DriverSessionManager> mgr;
+
+    Rig() {
+        host.set_reply_handler([this](std::string_view line) {
+            written.emplace_back(line);
+            return std::vector<std::string>{};
+        });
+        SETUP(st::Store::open(mem, "limits", st::OpenOptions{}, store).is_ok());
+        SETUP(DriverSessionManager::open(*store, host, "srv1", "/srv", mgr).is_ok());
+        mgr->set_wall_wrapper(pass_through_wall);
+        mgr->set_admin_authority([](const std::string&) { return true; });
+    }
+
+    SessionConfig add(const char* id, const char* account = "acct", bool fallback = false) {
+        SessionConfig cfg;
+        cfg.session_id = id;
+        cfg.ai_name = id;
+        cfg.harness = Harness::Mock;
+        cfg.account = account;
+        cfg.account_has_fallback = fallback;
+        cfg.binary = "/bin/driver";
+        SETUP(mgr->create_or_update_session(cfg).is_ok());
+        SETUP(mgr->start_driver(id).is_ok());
+        return cfg;
+    }
+
+    const SessionSnapshot& snap(const char* id) const {
+        const SessionSnapshot* s = mgr->session(id);
+        SETUP(s != nullptr);
+        return *s;
+    }
+
+    // What the driver says, then the manager reads it (every live mock driver gets the line; a line for a turn a
+    // session does not have open is ignored by that session).
+    void say(const proto::DriverMessage& m) { host.enqueue_stdout_all(proto::encode_driver_message(m)); }
+    void poll(const char* id, std::uint64_t now_s) { SETUP(mgr->poll_session(id, 0, ms(now_s)).is_ok()); }
+
+    bool reached_driver(std::string_view text) const {
+        for (const auto& w : written) {
+            if (w.find(text) != std::string::npos) return true;
+        }
+        return false;
+    }
+
+    // The person's prompt: the turn it opened (0 when it waits in the queue), or nothing when it was refused.
+    std::optional<std::uint64_t> person(const char* id, const char* text, std::uint64_t now_s) {
+        std::uint64_t turn = 0;
+        if (!mgr->submit_prompt(id, text, &turn, false, ms(now_s)).is_ok()) return std::nullopt;
+        return turn;
+    }
+
+    // The person's first prompt, which every case needs open before the driver can report a limit on it.
+    std::uint64_t first_turn(const char* id, std::uint64_t now_s) {
+        const auto turn = person(id, "work", now_s);
+        SETUP(turn.has_value() && *turn != 0);
+        return *turn;
+    }
+
+    void limit(const char* id, std::uint64_t turn, std::optional<std::uint64_t> reset_at, std::uint64_t now_s) {
+        proto::Error e;
+        e.cause = "usage limit reached";
+        e.fix = "wait";
+        e.turn = turn;
+        e.code = proto::ErrorCode::UsageLimit;
+        e.resets_at = reset_at;
+        say(e);
+        poll(id, now_s);
+        SETUP(snap(id).open_turn == 0);
+    }
+
+    // Nothing but the person's own prompt goes to the account (v1 Supervisor::creditsHeld): the gate the engine's bus
+    // delivery and the manager's own wakes read.
+    bool held(const char* id, std::uint64_t now_s) const {
+        const SessionSnapshot& s = snap(id);
+        return !s.credits.can_auto_send(ms(now_s), s.config.harness, s.config.account_has_fallback);
+    }
+
+    // Another AI's message, delivered as the engine's bus delivery does it (app/engine/engine.cpp, EngineBusWakeSink::
+    // deliver: a down driver is refused, a held one waits, else the manager's submit_prompt as peer). True when it
+    // opened a turn and reached the driver.
+    bool bus_delivers(const char* id, const char* text, std::uint64_t now_s) {
+        const SessionSnapshot& s = snap(id);
+        if (s.stopped_by_person || !s.driver_alive || s.driver_down || s.open_turn != 0) return false;
+        if (held(id, now_s)) return false;
+        std::uint64_t turn = 0;
+        return mgr->submit_prompt(id, text, &turn, true, ms(now_s)).is_ok() && turn != 0 && reached_driver(text);
+    }
+
+    // The turn now open answered with text and ended well: the check that brings the credits back.
+    void answer(const char* id, std::uint64_t now_s) {
+        const std::uint64_t turn = snap(id).open_turn;
+        SETUP(turn != 0);
+        say(proto::Text{turn, "done"});
+        proto::Done d;
+        d.turn = turn;
+        d.outcome = proto::Outcome::Ok;
+        say(d);
+        poll(id, now_s);
+    }
+};
+
+// Each line the Codex adapter makes of `lines` (one native line each), as the drivers' own protocol lines.
+std::vector<proto::DriverMessage> codex_events(const std::vector<std::string>& lines, std::uint64_t turn) {
+    HarnessAdapter adapter(Harness::Codex);
+    std::vector<proto::DriverMessage> events;
+    for (const auto& line : lines) SETUP(adapter.feed_vendor_line(line, turn, events, ms(kT0)).is_ok());
+    return events;
+}
+
+std::string codex_rate_limits(const char* primary, const char* secondary, const char* credits) {
+    std::string out = R"({"method":"account/rateLimits/updated","params":{"rateLimits":{"limitId":"codex","primary":)";
+    out += primary;
+    out += R"(,"secondary":)";
+    out += secondary;
+    if (credits != nullptr) {
+        out += R"(,"credits":)";
+        out += credits;
+    }
+    out += "}}}";
+    return out;
+}
+
+// ---- Held: out with a reset time ahead. ----
+
+// v1: drivers.cpp:1268-1278 (Drivers::preparePrompt), hub.cpp:2101-2103 (Hub::holdReason), supervisor.cpp:867.
+// v1 test: supervisor_test.cpp testCreditsHeld ("A prompt of the server's: not taken"), testCreditsAtStart.
+void held_peer_waits_for_reset() {
+    Rig r;
+    r.add("ada");
+    r.limit("ada", r.first_turn("ada", kT0), kReset, kT0 + 1);
+    V1(r.snap("ada").credits.out());
+    V1(r.held("ada", kT0 + 2));
+    V1(!r.bus_delivers("ada", "from bo", kT0 + 2));
+    V1(!r.reached_driver("from bo"));
+}
+
+// v1: supervisor.cpp:1489-1497 (a harness Wake kept in heldWake_ while held).
+// v1 test: supervisor_test.cpp testCreditsResetAutoWake part 2, testCreditsHeld ("A wake: kept during outHeld()").
+void held_wake_waits_for_reset() {
+    Rig r;
+    r.add("ada");
+    r.limit("ada", r.first_turn("ada", kT0), kReset, kT0 + 1);
+    r.say(proto::Wake{"2 sub-agents finished."});
+    r.poll("ada", kT0 + 2);
+    V1(!r.reached_driver("2 sub-agents finished."));
+    V1(r.snap("ada").open_turn == 0);
+}
+
+// v1: supervisor.cpp:867 (only !person is refused) and 927-932 (the person's prompt clears held_ and starts the
+// driver); credits.h:61-62 (only an answered turn clears the out).
+// v1 test: supervisor_test.cpp testCreditsAtStart ("The person's own prompt goes: the driver starts"),
+// testCreditsHeld ("The person's own prompt is the check, held or not").
+void held_person_prompt_goes() {
+    Rig r;
+    r.add("ada");
+    r.limit("ada", r.first_turn("ada", kT0), kReset, kT0 + 1);
+    const auto turn = r.person("ada", "check", kT0 + 2);
+    V1(turn.has_value() && *turn != 0);
+    V1(r.reached_driver("check"));
+    // Sent, the prompt lifts nothing: still out, still held for everyone else, until a turn answers.
+    V1(r.snap("ada").credits.out());
+    V1(r.snap("ada").credits.reset_at() == kReset);
+    V1(r.held("ada", kT0 + 3));
+}
+
+// v1: credits.h:38-50 (Credits::limitReported: a later report with no time keeps the time already known).
+// v1 test: supervisor_test.cpp testCreditsKept.
+void reset_kept_by_check_without_time() {
+    Rig r;
+    r.add("ada");
+    r.limit("ada", r.first_turn("ada", kT0), kReset, kT0 + 1);
+    const auto turn = r.person("ada", "check", kT0 + 2);
+    V1(turn.has_value() && *turn != 0);
+    r.limit("ada", *turn, std::nullopt, kT0 + 3);
+    V1(r.snap("ada").credits.out());
+    V1(r.snap("ada").credits.reset_at() == kReset);
+    V1(r.held("ada", kT0 + 4));
+}
+
+// v1: supervisor.cpp:766-777 (liftCreditsHold lifts the hold, not the out), credits.h:91-94 (resetExpired).
+// v1 test: supervisor_test.cpp testCreditsResetAutoWake part 1 ("bubble stays until Done(Ok)"), testCreditsHeld
+// ("The reset time comes: the hold lifts").
+void reset_lifts_hold_bubble_stays() {
+    Rig r;
+    r.add("ada");
+    r.limit("ada", r.first_turn("ada", kT0), kReset, kT0 + 1);
+    SETUP(r.held("ada", kReset - 1));
+    (void)r.mgr->check_reset_auto_wakes(ms(kReset));
+    V1(!r.held("ada", kReset));
+    V1(r.snap("ada").credits.out());
+    // A turn that answers is the check: then the credits are back.
+    if (r.snap("ada").open_turn == 0) {
+        const auto turn = r.person("ada", "check", kReset + 1);
+        V1(turn.has_value() && *turn != 0);
+    }
+    r.answer("ada", kReset + 2);
+    V1(!r.snap("ada").credits.out());
+}
+
+// v1: supervisor.cpp:1964-1974 (tick sends the kept wake once the reset has come).
+// v1 test: supervisor_test.cpp testCreditsResetAutoWake part 2 (the turn written at the reset is the kept wake).
+void kept_wake_goes_at_reset() {
+    Rig r;
+    r.add("ada");
+    r.limit("ada", r.first_turn("ada", kT0), kReset, kT0 + 1);
+    r.say(proto::Wake{"2 sub-agents finished."});
+    r.poll("ada", kT0 + 2);
+    SETUP(!r.reached_driver("2 sub-agents finished."));
+    (void)r.mgr->check_reset_auto_wakes(ms(kReset));
+    r.poll("ada", kReset);
+    V1(r.snap("ada").open_turn != 0);
+    V1(r.reached_driver("2 sub-agents finished."));
+}
+
+// v1: hub.cpp:2108+ (deliverHeld) and supervisor.cpp:1959-1990 (tick): what waited goes once the reset has come.
+// v1 test: tests/store/durable_test.cpp test_native_bus_held; supervisor_test.cpp testCreditsHeld.
+void held_peer_goes_after_reset() {
+    Rig r;
+    r.add("ada");
+    r.limit("ada", r.first_turn("ada", kT0), kReset, kT0 + 1);
+    V1(!r.bus_delivers("ada", "from bo", kReset - 1));
+    (void)r.mgr->check_reset_auto_wakes(ms(kReset));
+    // Whatever turn the reset opened ends first; the message then goes (a bounded number of tries).
+    bool delivered = false;
+    for (int i = 0; i < 3 && !delivered; ++i) {
+        if (r.snap("ada").open_turn != 0) r.answer("ada", kReset + 1 + static_cast<std::uint64_t>(i));
+        delivered = r.bus_delivers("ada", "from bo", kReset + 1 + static_cast<std::uint64_t>(i));
+    }
+    V1(delivered);
+}
+
+// ---- No reset time: nothing is held, each prompt or wake is the check. ----
+
+// v1: credits.h:15-18 and 88-90 (heldOut needs a reset time), supervisor.cpp:867 and 545-548.
+// v1 test: supervisor_test.cpp testCreditsHeld ("No reset time: nothing is held, and a prompt of the server's is the
+// check").
+void no_reset_peer_is_the_check() {
+    Rig r;
+    r.add("ada");
+    r.limit("ada", r.first_turn("ada", kT0), std::nullopt, kT0 + 1);
+    V1(r.snap("ada").credits.out());
+    V1(r.snap("ada").credits.reset_at() == 0);
+    V1(!r.held("ada", kT0 + 2));
+    V1(r.bus_delivers("ada", "from bo", kT0 + 2));
+}
+
+// v1: supervisor.cpp:1489-1497 (a Wake is kept only while creditsHeld()), credits.h:18.
+// v1 test: supervisor_test.cpp testCreditsHeld ("No reset time: nothing is held").
+void no_reset_wake_is_the_check() {
+    Rig r;
+    r.add("ada");
+    r.limit("ada", r.first_turn("ada", kT0), std::nullopt, kT0 + 1);
+    r.say(proto::Wake{"Sub-agents finished."});
+    r.poll("ada", kT0 + 2);
+    V1(r.snap("ada").open_turn != 0);
+    V1(r.reached_driver("Sub-agents finished."));
+}
+
+// v1: supervisor.cpp:867 and 927-932; drivers.cpp:1204-1206 (Drivers::send, person=true).
+// v1 test: supervisor_test.cpp testCreditsHeld ("The person's own prompt is the check, held or not").
+void no_reset_person_prompt_goes() {
+    Rig r;
+    r.add("ada");
+    r.limit("ada", r.first_turn("ada", kT0), std::nullopt, kT0 + 1);
+    const auto turn = r.person("ada", "check", kT0 + 2);
+    V1(turn.has_value() && *turn != 0);
+    V1(r.reached_driver("check"));
+}
+
+// ---- What lifts the out, and what never does. ----
+
+// v1: drivers.cpp:3321-3323 and 3359-3361 (answeredOn, accountCreditsAvailable), supervisor.cpp:565-593
+// (creditsAvailable), hub.cpp:4075-4085 (reportAnswered).
+// v1 test: supervisor_test.cpp testOutOfCredits ("a sibling creditsAvailable clears it"); drivers_functional.cpp
+// outOfCredits.
+void answer_on_account_lifts_sibling() {
+    Rig r;
+    r.add("ada", "acct");
+    r.limit("ada", r.first_turn("ada", kT0), kReset, kT0 + 1);
+    SETUP(r.snap("ada").credits.out());
+    r.add("bo", "acct");
+    const auto turn = r.person("bo", "bo's work", kT0 + 2);
+    SETUP(turn.has_value() && *turn != 0);
+    r.say(proto::Text{*turn, "answered"});
+    r.poll("bo", kT0 + 3);
+    V1(!r.snap("ada").credits.out());
+    V1(!r.held("ada", kT0 + 3));
+}
+
+// v1: supervisor.cpp:1299-1306 (a quota line is recorded, nothing else), credits.h:61-70 (only an answered turn, an
+// account switch or the hub's lookup verdict brings the credits back).
+// v1 test: supervisor_test.cpp testOutOfCredits (the out clears on an answered turn or a sibling's, nothing else).
+void quota_reading_never_lifts_out() {
+    Rig r;
+    r.add("ada");
+    r.limit("ada", r.first_turn("ada", kT0), kReset, kT0 + 1);
+    proto::Quota q;
+    q.minutes = 300;
+    q.used_percent = 30;
+    r.say(q);
+    r.poll("ada", kT0 + 2);
+    V1(r.snap("ada").credits.out());
+    V1(r.snap("ada").credits.reset_at() == kReset);
+    V1(r.held("ada", kT0 + 3));
+}
+
+// v1: supervisor.cpp:527-554 (out only from rotationExhausted, after a turn's usage limit) and 1299-1306.
+// v1 test: supervisor_test.cpp testOutOfCredits ("not out until rotation is exhausted").
+void quota_at_100_is_not_out() {
+    Rig r;
+    r.add("ada");
+    proto::Quota q;
+    q.minutes = 300;
+    q.used_percent = 100;
+    q.resets_at = kReset;
+    r.say(q);
+    r.poll("ada", kT0 + 1);
+    V1(!r.snap("ada").credits.out());
+    V1(!r.held("ada", kT0 + 2));
+}
+
+// v1: hub.cpp:4044-4060 (Hub::usageLooked: any window at 100% with no credits beyond is Out, whatever the others
+// say), and supervisor.cpp:1299-1306 (a driver's quota line alone lifts nothing).
+// v1 test: tests/sync/credit_checks_test.cpp hub_switch_to_an_out_account_shows_its_bubble.
+void codex_snapshot_one_window_out_stays_out() {
+    Rig r;
+    r.add("ada");
+    r.limit("ada", r.first_turn("ada", kT0), kReset, kT0 + 1);
+    const auto events = codex_events(
+        {codex_rate_limits(R"({"windowDurationMins":300,"usedPercent":100,"resetsAt":1796090400})",
+                           R"({"windowDurationMins":10080,"usedPercent":30,"resetsAt":1796500000})", nullptr)},
+        0);
+    SETUP(events.size() == 2);
+    for (const auto& e : events) r.say(e);
+    r.poll("ada", kT0 + 2);
+    V1(r.snap("ada").credits.out());
+    V1(r.held("ada", kT0 + 3));
+}
+
+// v1: hub.cpp:4054 (a window used up with credits beyond is Available for Codex) and hub.cpp:4063
+// (clearAccountCredits).
+// v1 test: tests/sync/credit_checks_test.cpp hub_unknown_is_ready.
+void codex_credits_beyond_is_available() {
+    Rig r;
+    r.add("ada");
+    r.limit("ada", r.first_turn("ada", kT0), kReset, kT0 + 1);
+    const auto events = codex_events(
+        {codex_rate_limits(R"({"windowDurationMins":300,"usedPercent":100,"resetsAt":1796090400})",
+                           R"({"windowDurationMins":10080,"usedPercent":50,"resetsAt":1796500000})",
+                           R"({"hasCredits":true,"unlimited":false})")},
+        0);
+    SETUP(!events.empty());
+    for (const auto& e : events) r.say(e);
+    r.poll("ada", kT0 + 2);
+    V1(!r.snap("ada").credits.out());
+    V1(!r.held("ada", kT0 + 3));
+}
+
+// v1: supervisor.cpp:1064-1136 (blankSlate leaves credits_ as it was), drivers.cpp:3029-3133 (adminRestart, the
+// person's stop then a fresh driver).
+// v1 test: supervisor_test.cpp testStopDropsWakes (the stop drops the kept wakes; the out and its reset stay).
+void restart_keeps_the_hold() {
+    Rig r;
+    r.add("ada");
+    r.limit("ada", r.first_turn("ada", kT0), kReset, kT0 + 1);
+    std::string answer;
+    SETUP(r.mgr->restart_driver("ada", true, ms(kT0 + 2), &answer).is_ok());
+    r.poll("ada", kT0 + 2);
+    V1(r.snap("ada").credits.out());
+    V1(r.snap("ada").credits.reset_at() == kReset);
+    V1(r.held("ada", kT0 + 3));
+    V1(!r.bus_delivers("ada", "from bo", kT0 + 3));
+    V1(r.snap("ada").open_turn == 0);
+}
+
+// ---- Rate limit: a stated wait holds others, never the person. ----
+
+// v1: credits.h:72-79 (throttled) and 110-112 (waits, holds), supervisor.cpp:1419-1421.
+// v1 test: supervisor_test.cpp testThrottleHeld.
+void throttle_holds_others_not_person() {
+    Rig r;
+    r.add("ada");
+    const std::uint64_t first = r.first_turn("ada", kT0);
+    proto::Error e;
+    e.cause = "rate limited";
+    e.turn = first;
+    e.code = proto::ErrorCode::RateLimit;
+    e.resets_at = kT0 + 60;
+    r.say(e);
+    r.poll("ada", kT0 + 1);
+    SETUP(r.snap("ada").open_turn == 0);
+    V1(!r.snap("ada").credits.out());
+    V1(!r.bus_delivers("ada", "from bo", kT0 + 2));
+    const auto turn = r.person("ada", "mine", kT0 + 3);
+    V1(turn.has_value() && *turn != 0);
+    V1(r.reached_driver("mine"));
+    r.answer("ada", kT0 + 4);
+    V1(r.snap("ada").credits.wait_until() == 0);
+    V1(r.bus_delivers("ada", "from cy", kT0 + 5));
+}
+
+// ---- Fallback credits, down drivers and the admin start. ----
+
+// v1: hub.cpp:5490-5506 (accountHasFallbackCredits is read only by zeroQuotaWindow), credits.h:88-112 (the hold reads
+// no fallback), supervisor.cpp:527-554.
+// v1 test: tests/server/notes_test.cpp adminStartZeroQuota (fallback credits answer the 0% check, nothing else).
+void limit_with_fallback_is_out() {
+    Rig r;
+    r.add("ada", "acct", /*fallback=*/true);
+    r.limit("ada", r.first_turn("ada", kT0), kReset, kT0 + 1);
+    V1(r.snap("ada").credits.out());
+    V1(r.snap("ada").credits.reset_at() == kReset);
+    V1(r.held("ada", kT0 + 2));
+}
+
+// The known disagreement (sessions.cpp:1605-1607 and AppDrivers.tla OpenHumanTurn say fallback credits lift the gate;
+// sessions.cpp:1617 refuses either way). v1.0.80 answers neither: the person's prompt is never gated by credits, so
+// with the driver down, out of credits and fallback credits on, it starts the driver and opens its turn.
+// v1: supervisor.cpp:867, 927-932 and 2172-2174 (advance -> startDriver); drivers.cpp:1204-1206.
+// v1 test: supervisor_test.cpp testCreditsAtStart (out at start, the person's prompt gives Kind::Start).
+void down_out_fallback_person_prompt_goes() {
+    Rig r;
+    SessionConfig cfg = r.add("ada");
+    r.limit("ada", r.first_turn("ada", kT0), kReset, kT0 + 1);
+    SETUP(r.mgr->handle_driver_crash("ada", "driver killed").is_ok());
+    cfg.account_has_fallback = true;
+    SETUP(r.mgr->create_or_update_session(cfg).is_ok());
+    SETUP(r.snap("ada").driver_down && r.snap("ada").credits.out());
+    const std::size_t spawned = r.host.spawned_specs().size();
+    const auto turn = r.person("ada", "hello", kT0 + 2);
+    V1(turn.has_value() && *turn != 0);
+    V1(r.host.spawned_specs().size() == spawned + 1);
+    V1(r.reached_driver("hello"));
+}
+
+// The same disagreement, the admin's side: v1.0.80 refuses an admin start while out, fallback credits or not.
+// v1: supervisor.cpp:999-1004 (adminStartable: !credits_.out()), drivers.cpp:2972-2979 and 3006-3013.
+// v1 test: tests/server/notes_test.cpp adminStartZeroQuota (the 0% check), supervisor_test.cpp testCreditsAtStart.
+void admin_start_refused_while_out() {
+    Rig r;
+    SessionConfig cfg = r.add("ada");
+    r.limit("ada", r.first_turn("ada", kT0), kReset, kT0 + 1);
+    SETUP(r.mgr->handle_driver_crash("ada", "driver killed").is_ok());
+    const std::size_t spawned = r.host.spawned_specs().size();
+    V1(!r.mgr->admin_start("ada", true, ms(kT0 + 2)).is_ok());
+    cfg.account_has_fallback = true;
+    SETUP(r.mgr->create_or_update_session(cfg).is_ok());
+    V1(!r.mgr->admin_start("ada", true, ms(kT0 + 3)).is_ok());
+    V1(r.host.spawned_specs().size() == spawned);
+    V1(r.snap("ada").driver_down);
+    V1(r.snap("ada").open_turn == 0);
+}
+
+// v1: supervisor.cpp:738-751 (shownActivity: out is no break; Down only for a break besides the credits).
+// v1 test: supervisor_test.cpp testCreditsAtStart ("the bubble is the one status: no red"), testCreditsCursor.
+void out_shows_idle_not_down() {
+    Rig r;
+    r.add("ada");
+    r.limit("ada", r.first_turn("ada", kT0), kReset, kT0 + 1);
+    V1(r.mgr->shown_activity("ada", ms(kT0 + 2)) == SessionActivity::Idle);
+    Rig none;
+    none.add("ada");
+    none.limit("ada", none.first_turn("ada", kT0), std::nullopt, kT0 + 1);
+    V1(none.mgr->shown_activity("ada", ms(kT0 + 2)) == SessionActivity::Idle);
+}
+
+// ---- How a provider reports it. ----
+
+// v1: drivers/rpc/nexus_rpc/backends.py:698-711 (codex_quota: the latest resetsAt of the windows used up) and
+// drivers/rpc/nexus_rpc/driver.py:1880-1886 (the usage-limit line carries it).
+// v1 test: drivers/rpc/test_driver.py test_out_of_credits_resets_at_only_as_the_harness_said (the codex cases).
+void codex_limit_reset_from_snapshot() {
+    const std::string failed =
+        R"({"method":"turn/completed","params":{"threadId":"provider-session","turn":{"id":"t","status":"failed",)"
+        R"("error":{"codexErrorInfo":"usageLimitExceeded"}}}})";
+    const std::string limits =
+        codex_rate_limits(R"({"windowDurationMins":300,"usedPercent":100,"resetsAt":1796090400})",
+                          R"({"windowDurationMins":10080,"usedPercent":64,"resetsAt":1796500000})", nullptr);
+    const auto error_of = [](const std::vector<proto::DriverMessage>& events) -> const proto::Error* {
+        const proto::Error* found = nullptr;
+        for (const auto& e : events) {
+            if (const auto* er = std::get_if<proto::Error>(&e)) found = er;
+        }
+        return found;
+    };
+    // The failure alone: a usage limit, no reset time (none is made up).
+    const auto alone = codex_events({failed}, 1);
+    const proto::Error* bare = error_of(alone);
+    V1(bare != nullptr && bare->code == proto::ErrorCode::UsageLimit);
+    V1(!bare->resets_at.has_value());
+    // The usage the turn read first: the used-up window's reset time, not the other window's.
+    const auto read = codex_events({limits, failed}, 1);
+    const proto::Error* timed = error_of(read);
+    V1(timed != nullptr && timed->code == proto::ErrorCode::UsageLimit);
+    V1(timed->resets_at.has_value() && *timed->resets_at == 1796090400);
+}
+
+// v1: drivers/claude/src/driver.ts:2263-2286 ("Only turn failures consume this observation") and 2508-2529 (the
+// limit is the failed turn's, with the rejected window's reset time).
+// v1 test: drivers/claude/test/unit/driver.test.ts "the usage limit fails the turn with its cause; the driver goes
+// on", and the paid extra usage cases (a rejected window with overage in use, the turn ends well).
+void claude_rejected_event_alone_is_no_limit() {
+    HarnessAdapter adapter(Harness::Claude);
+    std::vector<proto::DriverMessage> events;
+    SETUP(adapter
+              .feed_vendor_line(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected",)"
+                                R"("rateLimitType":"five_hour","resetsAt":1796090400,"utilization":1}})",
+                                7, events, ms(kT0))
+              .is_ok());
+    SETUP(adapter.feed_vendor_line(R"({"type":"result","subtype":"success","is_error":false,"result":"done"})", 7,
+                                   events, ms(kT0))
+              .is_ok());
+    bool error = false;
+    bool done_ok = false;
+    for (const auto& e : events) {
+        error = error || std::holds_alternative<proto::Error>(e);
+        if (const auto* d = std::get_if<proto::Done>(&e)) done_ok = done_ok || d->outcome == proto::Outcome::Ok;
+    }
+    V1(!error);
+    V1(done_ok);
+}
+
+struct Case {
+    const char* name;
+    void (*run)();
+};
+
+const Case kCases[] = {
+    {"held_peer_waits_for_reset", held_peer_waits_for_reset},
+    {"held_wake_waits_for_reset", held_wake_waits_for_reset},
+    {"held_person_prompt_goes", held_person_prompt_goes},
+    {"reset_kept_by_check_without_time", reset_kept_by_check_without_time},
+    {"reset_lifts_hold_bubble_stays", reset_lifts_hold_bubble_stays},
+    {"kept_wake_goes_at_reset", kept_wake_goes_at_reset},
+    {"held_peer_goes_after_reset", held_peer_goes_after_reset},
+    {"no_reset_peer_is_the_check", no_reset_peer_is_the_check},
+    {"no_reset_wake_is_the_check", no_reset_wake_is_the_check},
+    {"no_reset_person_prompt_goes", no_reset_person_prompt_goes},
+    {"answer_on_account_lifts_sibling", answer_on_account_lifts_sibling},
+    {"quota_reading_never_lifts_out", quota_reading_never_lifts_out},
+    {"quota_at_100_is_not_out", quota_at_100_is_not_out},
+    {"codex_snapshot_one_window_out_stays_out", codex_snapshot_one_window_out_stays_out},
+    {"codex_credits_beyond_is_available", codex_credits_beyond_is_available},
+    {"restart_keeps_the_hold", restart_keeps_the_hold},
+    {"throttle_holds_others_not_person", throttle_holds_others_not_person},
+    {"limit_with_fallback_is_out", limit_with_fallback_is_out},
+    {"down_out_fallback_person_prompt_goes", down_out_fallback_person_prompt_goes},
+    {"admin_start_refused_while_out", admin_start_refused_while_out},
+    {"out_shows_idle_not_down", out_shows_idle_not_down},
+    {"codex_limit_reset_from_snapshot", codex_limit_reset_from_snapshot},
+    {"claude_rejected_event_alone_is_no_limit", claude_rejected_event_alone_is_no_limit},
+};
+
+} // namespace
+
+// One case per run: `limits_credits_test <case>` prints, as its last line, `LIMITS <case> V1-MET` (exit 0) or
+// `LIMITS <case> V1-NOT-MET` (exit 1). `--list` prints the names.
+int main(int argc, char** argv) {
+    if (argc == 2 && std::strcmp(argv[1], "--list") == 0) {
+        for (const auto& c : kCases) std::printf("%s\n", c.name);
+        return 0;
+    }
+    if (argc != 2) {
+        std::fprintf(stderr, "usage: limits_credits_test <case> | --list\n");
+        return 2;
+    }
+    for (const auto& c : kCases) {
+        if (std::strcmp(argv[1], c.name) != 0) continue;
+        g_case = c.name;
+        c.run();
+        std::printf("LIMITS %s %s\n", c.name, g_v1_failed ? "V1-NOT-MET" : "V1-MET");
+        std::fflush(stdout);
+        return g_v1_failed ? 1 : 0;
+    }
+    std::fprintf(stderr, "no case named %s\n", argv[1]);
+    return 2;
+}

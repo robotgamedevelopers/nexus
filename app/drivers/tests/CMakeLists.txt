@@ -79,4 +79,7 @@ if(APP_DRIVERS_TESTS)
     target_compile_options(app_drivers_restart_test PRIVATE ${app_drivers_test_warnings})
     add_test(NAME app_drivers_restart COMMAND app_drivers_restart_test)
     set_tests_properties(app_drivers_restart PROPERTIES LABELS unit TIMEOUT 60)
+
+    # Usage limits as in v1.0.80 (roadmap 2.8): one test per v1 case, those v2 does not meet yet marked with why.
+    include(${CMAKE_CURRENT_SOURCE_DIR}/limits_credits.cmake)
 endif()
