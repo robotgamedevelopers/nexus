@@ -372,7 +372,7 @@ def blow_heap():
 }
 
 void test_capability_isolation_and_secret_ref_safety() {
-    CapabilityHost cap_host;
+    CapabilityHost cap_host{CapabilityHost::InMemory{}};
     const std::string raw_secret = "SECRET_BYTES_DO_NOT_EXPOSE_987654";
     cap_host.register_secret("wire_psk", "wire", raw_secret);
     cap_host.set_pin_value("max_peers", "32");
@@ -585,31 +585,70 @@ def test_fail():
                 static_cast<unsigned long long>(reads.load()));
 }
 
+// The S1 prelude and five user modules, each with one self-test; `ver` makes each bundle's sources its own.
+std::vector<ModuleSource> make_reload_bundle(const std::vector<ModuleSource>& base, int ver) {
+    std::vector<ModuleSource> mods = base;
+    for (int i = 0; i < 5; ++i) {
+        std::string src =
+            "load(\"testing.star\", \"assert_eq\")\n"
+            "load(\"schema.star\", \"define_schema\", \"field_spec\", \"validate_record\")\n"
+            "RULE_" + std::to_string(i) + " = define_schema(\"m" + std::to_string(i) +
+            ".card\", {\"id\": field_spec(\"str\"), \"prio\": field_spec(\"int\", False, " +
+            std::to_string(ver) + ")}, version = 1)\n"
+            "def score_" + std::to_string(i) + "(n):\n"
+            "    return n * " + std::to_string(i + ver) + "\n"
+            "def test_mod_" + std::to_string(i) + "():\n"
+            "    res = validate_record(RULE_" + std::to_string(i) + ", {\"id\": \"c1\"})\n"
+            "    assert_eq(res[\"ok\"], True)\n"
+            "    assert_eq(score_" + std::to_string(i) + "(3), " +
+            std::to_string(3 * (i + ver)) + ")\n";
+        mods.push_back(ModuleSource{"mod_" + std::to_string(i) + ".star", std::move(src)});
+    }
+    return mods;
+}
+
+// The reload's work, counted with no clock (a13_starlark_unit, every pull request): ten reloads of new bundles are
+// each one compile and one new generation, each compiles exactly the prelude's six modules and the five user modules,
+// and each runs exactly the self-tests the first load ran (the prelude's and the five user modules' one each). A
+// reload that compiled a module twice, ran the self-tests twice or skipped them, or did not publish, fails here on any
+// runner, however loaded; a self-test that runs away is stopped by the evaluator's step cap. The 100 ms wall-clock
+// budget is test_reload_benchmark_under_100ms, run alone by a13_starlark_reload_bench in the nightly.
+void test_reload_work_counts() {
+    CapabilityHost cap_host;
+    StarlarkHost host(cap_host);
+    const auto base = load_s1_prelude_modules();
+
+    auto first = host.load_modules(make_reload_bundle(base, 1));
+    CHECK(first.ok);
+    CHECK(first.module_count == base.size() + 5u);
+    const size_t prelude_tests = [&] {
+        CapabilityHost c;
+        StarlarkHost h(c);
+        auto r = h.load_modules(base);
+        CHECK(r.ok);
+        return r.test_count;
+    }();
+    CHECK(first.test_count == prelude_tests + 5u);
+    const uint64_t gen0 = host.live_generation();
+    CHECK(first.generation == gen0);
+    for (int i = 0; i < 10; ++i) {
+        auto r = host.load_modules(make_reload_bundle(base, 2 + i));
+        CHECK(r.ok);
+        CHECK(r.generation == gen0 + static_cast<uint64_t>(i) + 1u);
+        CHECK(host.live_generation() == r.generation);
+        CHECK(r.module_count == first.module_count);
+        CHECK(r.test_count == first.test_count);
+    }
+    std::printf("[PASS] test_reload_work_counts (10 reloads: %zu modules and %zu self-tests each, one generation each)\n",
+                first.module_count, first.test_count);
+}
+
 void test_reload_benchmark_under_100ms() {
     CapabilityHost cap_host;
     StarlarkHost host(cap_host);
 
     auto base = load_s1_prelude_modules();
-    auto make_bundle = [&](int ver) {
-        std::vector<ModuleSource> mods = base;
-        for (int i = 0; i < 5; ++i) {
-            std::string src =
-                "load(\"testing.star\", \"assert_eq\")\n"
-                "load(\"schema.star\", \"define_schema\", \"field_spec\", \"validate_record\")\n"
-                "RULE_" + std::to_string(i) + " = define_schema(\"m" + std::to_string(i) +
-                ".card\", {\"id\": field_spec(\"str\"), \"prio\": field_spec(\"int\", False, " +
-                std::to_string(ver) + ")}, version = 1)\n"
-                "def score_" + std::to_string(i) + "(n):\n"
-                "    return n * " + std::to_string(i + ver) + "\n"
-                "def test_mod_" + std::to_string(i) + "():\n"
-                "    res = validate_record(RULE_" + std::to_string(i) + ", {\"id\": \"c1\"})\n"
-                "    assert_eq(res[\"ok\"], True)\n"
-                "    assert_eq(score_" + std::to_string(i) + "(3), " +
-                std::to_string(3 * (i + ver)) + ")\n";
-            mods.push_back(ModuleSource{"mod_" + std::to_string(i) + ".star", std::move(src)});
-        }
-        return mods;
-    };
+    auto make_bundle = [&](int ver) { return make_reload_bundle(base, ver); };
 
     // Warmup
     CHECK(host.load_modules(make_bundle(1)).ok);
@@ -900,17 +939,25 @@ def call_regular_store_get():
     CHECK(!fm.ok);
     CHECK(fm.error.find("unknown host capability") != std::string::npos);
 
+    // A key outside the sprint and views routing asks the host for the plain store_get. This host has a
+    // dispatcher that does not take it and no memory of its own, so the answer is the named refusal, not a
+    // null read from an in-memory map. A module wrongly routed as views/ or sprint/ would instead be
+    // refused as "unknown host capability 'sprint_store_get'".
     auto pv = host.call("previews/foo.star", "call_regular_store_get", "[]");
-    if (!pv.ok) {
-        std::fprintf(stderr, "C4 FAIL: previews/foo.star wrongly matched views/ segment: %s\n", pv.error.c_str());
+    if (pv.ok || pv.error.find("sprint_store_get") != std::string::npos) {
+        std::fprintf(stderr, "C4 FAIL: previews/foo.star wrongly matched views/ segment or read a mock: %s%s\n",
+                     pv.result_json.c_str(), pv.error.c_str());
     }
-    CHECK(pv.ok);
+    CHECK(!pv.ok);
+    CHECK(pv.error.find("host capability 'store_get' is not wired in this host") != std::string::npos);
 
     auto xs = host.call("xsprint/bar.star", "call_regular_store_get", "[]");
-    if (!xs.ok) {
-        std::fprintf(stderr, "C4 FAIL: xsprint/bar.star wrongly matched sprint/ segment: %s\n", xs.error.c_str());
+    if (xs.ok || xs.error.find("sprint_store_get") != std::string::npos) {
+        std::fprintf(stderr, "C4 FAIL: xsprint/bar.star wrongly matched sprint/ segment or read a mock: %s%s\n",
+                     xs.result_json.c_str(), xs.error.c_str());
     }
-    CHECK(xs.ok);
+    CHECK(!xs.ok);
+    CHECK(xs.error.find("host capability 'store_get' is not wired in this host") != std::string::npos);
 
     std::printf("[PASS] test_unhandled_capability_fails_closed_no_silent_mock\n");
 }
@@ -946,7 +993,7 @@ def math_and_syntax():
     return [x, y, z, w, helper(1, 10, 20, k=3, m=9), s]
 )STAR";
 
-    CapabilityHost caps;
+    CapabilityHost caps{CapabilityHost::InMemory{}};
     StarlarkHost host(caps);
     EvalLimits lim;
     lim.max_heap_bytes = 16u * 1024u * 1024u;
@@ -1063,7 +1110,7 @@ def math_and_syntax():
 }
 
 void test_capability_host_bounded_retention_h4() {
-    CapabilityHost host;
+    CapabilityHost host{CapabilityHost::InMemory{}};
     host.register_secret("k1", "net", "super-secret-value");
     std::string out;
 
@@ -1134,6 +1181,266 @@ void test_capability_host_bounded_retention_h4() {
     std::printf("[PASS] test_capability_host_bounded_retention_h4\n");
 }
 
+
+// Audit 2026-12-22, 06 H4 (roadmap row 3.3). store_get, store_txn, job_request and trace_emit used to be
+// answered from the host's own memory whenever nothing else took them: "committed" for a write that was lost
+// on restart, "accepted" for a job nobody ran. Each case below fails if such an answer comes back.
+void test_unbacked_capabilities_refuse_by_name() {
+    struct Call {
+        const char* cap;
+        const char* args;
+    };
+    const Call kCalls[] = {
+        {"store_get", R"({"key":"cards/1"})"},
+        {"store_txn", R"({"ops":[{"op":"set","key":"cards/1","value":1}]})"},
+        {"job_request", R"({"kind":"build","payload":{}})"},
+        {"trace_emit", R"({"action":"tick","fields":{}})"},
+    };
+    const auto expect_refused = [&](CapabilityHost& host, const char* what) {
+        for (const Call& c : kCalls) {
+            std::string out = "stale";
+            const bool ok = host.dispatch(c.cap, c.args, out);
+            if (ok) {
+                std::fprintf(stderr, "H4 FAIL (%s): %s was answered from memory: %s\n", what, c.cap, out.c_str());
+            }
+            CHECK(!ok);
+            CHECK(out == std::string("host capability '") + c.cap + "' is not wired in this host");
+        }
+        // Nothing was kept, and each refusal is in the audit as a refusal.
+        CHECK(!host.get_store_value("cards/1").has_value());
+        CHECK(host.jobs().empty());
+        CHECK(host.trace_records().empty());
+        const auto log = host.audit_log();
+        CHECK(log.size() == 4u);
+        for (const auto& a : log) {
+            CHECK(!a.allowed);
+            CHECK(a.summary.find("is not wired in this host") != std::string::npos);
+        }
+    };
+
+    // 1. A host nobody wired (app/application's, or one somebody forgets to give a dispatcher).
+    {
+        CapabilityHost host;
+        CHECK(!host.serves_from_memory());
+        expect_refused(host, "no dispatcher");
+        // A value put there from C++ does not make the host a store for scripts.
+        host.set_store_value("cards/1", "\"seeded\"");
+        std::string out;
+        CHECK(!host.dispatch("store_get", R"({"key":"cards/1"})", out));
+        CHECK(out == "host capability 'store_get' is not wired in this host");
+    }
+
+    // 2. A host whose dispatcher takes other capabilities but declines these: the engine's two hosts.
+    {
+        CapabilityHost contextual;
+        int contextual_seen = 0;
+        contextual.set_contextual_dispatcher(
+            [&](const std::string&, const std::string&, const CapabilityHost::CallContext&, std::string&,
+                bool& handled) {
+                ++contextual_seen;
+                handled = false;
+                return false;
+            });
+        expect_refused(contextual, "declining contextual dispatcher");
+        CHECK(contextual_seen == 4);
+
+        CapabilityHost custom;
+        int custom_seen = 0;
+        custom.set_custom_dispatcher([&](const std::string&, const std::string&, std::string&, bool& handled) {
+            ++custom_seen;
+            handled = false;
+            return false;
+        });
+        expect_refused(custom, "declining custom dispatcher");
+        CHECK(custom_seen == 4);
+    }
+
+    // 3. Backed by the dispatcher: its answer comes back as it gave it, success or failure, and the host
+    //    adds no record of its own.
+    {
+        CapabilityHost host;
+        host.set_custom_dispatcher([](const std::string& cap, const std::string&, std::string& out, bool& handled) {
+            handled = true;
+            if (cap == "store_txn") {
+                out = "store failed: disk full";
+                return false;
+            }
+            out = "{\"from\":\"engine\"}";
+            return true;
+        });
+        std::string out;
+        CHECK(host.dispatch("store_get", kCalls[0].args, out));
+        CHECK(out == "{\"from\":\"engine\"}");
+        CHECK(!host.dispatch("store_txn", kCalls[1].args, out));
+        CHECK(out == "store failed: disk full");
+        CHECK(host.dispatch("job_request", kCalls[2].args, out));
+        CHECK(out == "{\"from\":\"engine\"}");
+        CHECK(host.dispatch("trace_emit", kCalls[3].args, out));
+        CHECK(out == "{\"from\":\"engine\"}");
+        CHECK(!host.get_store_value("cards/1").has_value());
+        CHECK(host.jobs().empty());
+        CHECK(host.trace_records().empty());
+    }
+
+    // 4. A trace sink backs trace_emit and nothing else: the record reaches it; taken away, refused again.
+    {
+        CapabilityHost host;
+        std::vector<TraceRecord> got;
+        host.set_trace_sink([&](const TraceRecord& r) { got.push_back(r); });
+        std::string out;
+        CHECK(host.dispatch("trace_emit", R"({"action":"tick","fields":{"n":1}})", out));
+        CHECK(out == "true");
+        CHECK(got.size() == 1u);
+        CHECK(got[0].action == "tick");
+        CHECK(got[0].fields_json.find("\"n\":1") != std::string::npos);
+        CHECK(!host.dispatch("store_txn", kCalls[1].args, out));
+        CHECK(!host.dispatch("store_get", kCalls[0].args, out));
+        CHECK(!host.dispatch("job_request", kCalls[2].args, out));
+        host.set_trace_sink(nullptr);
+        CHECK(!host.dispatch("trace_emit", kCalls[3].args, out));
+        CHECK(out == "host capability 'trace_emit' is not wired in this host");
+        CHECK(got.size() == 1u);
+    }
+
+    // 5. Refusals that come first still come first: a disabled capability and a denied key keep their own
+    //    words, so "not wired" never hides a policy answer.
+    {
+        CapabilitySet pol;
+        pol.job_request = false;
+        CapabilityHost host(pol);
+        std::string out;
+        CHECK(!host.dispatch("job_request", kCalls[2].args, out));
+        CHECK(out == "capability 'job_request' is disabled");
+        CHECK(!host.dispatch("store_get", R"({"key":"__internal/root"})", out));
+        CHECK(out.find("denied by host policy") != std::string::npos);
+    }
+
+    // 6. The in-memory host is a choice made at construction: it is the store, the job list and the trace.
+    {
+        CapabilityHost host{CapabilityHost::InMemory{}};
+        CHECK(host.serves_from_memory());
+        CHECK(!host.is_dry_run());
+        std::string out;
+        CHECK(host.dispatch("store_txn", kCalls[1].args, out));
+        CHECK(out == "{\"committed\":true,\"ops\":1}");
+        CHECK(host.dispatch("store_get", kCalls[0].args, out));
+        CHECK(out == "1");
+        CHECK(host.dispatch("job_request", kCalls[2].args, out));
+        CHECK(host.jobs().size() == 1u);
+        CHECK(host.dispatch("trace_emit", kCalls[3].args, out));
+        CHECK(host.trace_records().size() == 1u);
+    }
+
+    // 7. Through a script. Self-tests run in the dry-run sandbox, which is in-memory, so they still pass
+    //    and leave the host untouched; the same calls made live on the unwired host fail with the name.
+    {
+        CapabilityHost caps;
+        const auto sandbox = caps.make_dry_run_sandbox();
+        CHECK(sandbox->is_dry_run());
+        CHECK(sandbox->serves_from_memory());
+
+        StarlarkHost host(caps);
+        const std::string src = R"(
+load("testing.star", "assert_eq", "assert_true")
+
+def test_sandbox_serves_self_tests():
+    store.txn([{"op": "set", "key": "t/a", "value": 7}])
+    assert_eq(store.get("t/a"), 7)
+    assert_true(job.request("build", {})["accepted"])
+    assert_true(trace.emit("tick", {}))
+
+def live_txn():
+    return store.txn([{"op": "set", "key": "t/a", "value": 7}])
+
+def live_get():
+    return store.get("t/a")
+
+def live_job():
+    return job.request("build", {})
+
+def live_trace():
+    return trace.emit("tick", {})
+)";
+        const auto rep = host.load_modules(with_user_module("unwired.star", src));
+        if (!rep.ok) {
+            std::fprintf(stderr, "H4 load error: %s\n", rep.error.c_str());
+        }
+        CHECK(rep.ok);
+        CHECK(caps.audit_count() == 0u);
+        const std::pair<const char*, const char*> live[] = {
+            {"live_txn", "store_txn"},
+            {"live_get", "store_get"},
+            {"live_job", "job_request"},
+            {"live_trace", "trace_emit"},
+        };
+        for (const auto& [fn, cap] : live) {
+            const auto res = host.call("unwired.star", fn, "[]");
+            if (res.ok) {
+                std::fprintf(stderr, "H4 FAIL: %s reported %s on a host that kept nothing\n", fn,
+                             res.result_json.c_str());
+            }
+            CHECK(!res.ok);
+            CHECK(res.error.find(std::string("host capability '") + cap + "' is not wired in this host") !=
+                  std::string::npos);
+        }
+        CHECK(!caps.get_store_value("t/a").has_value());
+        CHECK(caps.jobs().empty());
+        CHECK(caps.trace_records().empty());
+    }
+
+    std::printf("[PASS] test_unbacked_capabilities_refuse_by_name\n");
+}
+
+// Audit 2026-12-22, 06 M6 (roadmap row 3.3). bus_send's builtin answered True whatever the host said. A host
+// that answers false (not sent) must reach the script as False, and a host that refuses must reach it as an error.
+void test_bus_send_returns_the_host_answer() {
+    CapabilityHost caps;
+    std::string answer = "false";
+    bool host_ok = true;
+    int sends = 0;
+    caps.set_custom_dispatcher([&](const std::string& cap, const std::string&, std::string& out, bool& handled) {
+        if (cap != "bus_send") {
+            handled = false;
+            return false;
+        }
+        handled = true;
+        ++sends;
+        out = answer;
+        return host_ok;
+    });
+    StarlarkHost host(caps);
+    const std::string src = R"(
+def deal():
+    return bus_send("emma", "DEAL", {"consumer": "c1.w1"})
+)";
+    const auto rep = host.load_modules(with_user_module("dealer.star", src));
+    if (!rep.ok) {
+        std::fprintf(stderr, "M6 load error: %s\n", rep.error.c_str());
+    }
+    CHECK(rep.ok);
+
+    auto r = host.call("dealer.star", "deal", "[]");
+    if (!r.ok || r.result_json != "false") {
+        std::fprintf(stderr, "M6 FAIL: bus_send reported %s%s when the host answered false\n", r.result_json.c_str(),
+                     r.error.c_str());
+    }
+    CHECK(r.ok);
+    CHECK(r.result_json == "false");
+
+    answer = "true";
+    r = host.call("dealer.star", "deal", "[]");
+    CHECK(r.ok);
+    CHECK(r.result_json == "true");
+
+    answer = "bus send refused: unknown_ai: no AI named emma";
+    host_ok = false;
+    r = host.call("dealer.star", "deal", "[]");
+    CHECK(!r.ok);
+    CHECK(r.error.find("bus send refused: unknown_ai") != std::string::npos);
+    CHECK(sends == 3);
+
+    std::printf("[PASS] test_bus_send_returns_the_host_answer\n");
+}
 
 void test_custom_dispatcher_enforces_capability_policy_h2() {
     CapabilityHost host;
@@ -1765,7 +2072,15 @@ void test_c3_empty_dir_sentinel_and_concurrent_reload() {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    // --reload-bench: the wall-clock reload budget alone (a13_starlark_reload_bench, label nightly). A wall-clock
+    // budget in per-commit CI failed loaded runners for changes with nothing wrong, so the unit run holds the reload
+    // by count (test_reload_work_counts) and the nightly holds the time.
+    if (argc >= 2 && std::strcmp(argv[1], "--reload-bench") == 0) {
+        test_reload_benchmark_under_100ms();
+        std::printf("A13 RELOAD BENCH PASSED\n");
+        return 0;
+    }
     test_s1_prelude_load_and_self_tests();
     test_reload_failure_rollback_exact_location();
     test_step_deadline_heap_recursion_bounds();
@@ -1773,13 +2088,15 @@ int main() {
     test_custom_dispatcher_enforces_capability_policy_h2();
     test_trace_emission_ndjson_and_tla();
     test_concurrent_readers_during_live_reload();
-    test_reload_benchmark_under_100ms();
+    test_reload_work_counts();
     test_eval_ui_arena_limits_and_security();
     test_full_game_s1_s9_tree_and_ui_surfaces();
     test_unhandled_capability_fails_closed_no_silent_mock();
 
     test_heap_limit_no_overshoot_or_oom_abort();
     test_capability_host_bounded_retention_h4();
+    test_unbacked_capabilities_refuse_by_name();
+    test_bus_send_returns_the_host_answer();
     test_c1_stack_overflow_guards();
     test_game_tree_dotfiles_and_live_reload_c3();
     test_game_tree_reload_after_other_loaders();

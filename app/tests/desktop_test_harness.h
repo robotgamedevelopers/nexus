@@ -1,6 +1,7 @@
 #pragma once
 
 #include "app/engine/engine.h"
+#include "app/engine/window_record_kinds.h"
 #include "desktop_stream_wait.h"
 
 #include <atomic>
@@ -227,17 +228,15 @@ inline void enqueue_completion(PerSessionMockHost& host,
 
 class Desktop {
 public:
+    // The window reads what the server's own list exposes (engine/window_record_kinds.h), so a test never
+    // passes by reading a kind no real window gets; `expose`, when given, replaces it.
     Desktop(engine::UnifiedServerEngine& server, const engine::EngineConfig& config,
-            const std::vector<std::uint8_t>* handover = nullptr)
+            const std::vector<std::uint8_t>* handover = nullptr,
+            std::function<bool(std::string_view)> expose = {})
         : server_(server), window_(config) {
         sync::ServerOptions options;
-        options.expose_kind = [](std::string_view kind) {
-            return kind == "roster" || kind == sync::kKindSessionCursor ||
-                   kind == sync::kKindSessionStatus || kind == sync::kKindSessionTranscript ||
-                   kind == sync::kKindSessionPromptQueue || kind == sync::kKindSessionName ||
-                   kind == sync::kKindSessionAgents || kind == sync::kKindSessionMeter ||
-                   kind == sync::kKindSessionWaits;
-        };
+        if (expose) options.expose_kind = std::move(expose);
+        else options.expose_kind = engine::local_window_record_kind;
         require(server_.start_sync_channel(link_.server_side(), std::move(options)).ok(),
                 "start local WindowSync server");
         require(window_.open(&link_.window_side(), /*await_handover=*/handover != nullptr).ok(),
@@ -299,6 +298,12 @@ public:
         enter.kind = ci::InputKind::key_down;
         enter.key_sym = 13;
         window_.route_input(enter);
+        // The window sends a command only once its composer checkpoint thread has written it: wait for that write
+        // (through the test hook) before each round, rather than on how fast eight rounds run.
+        for (int round = 0; round < 8 && !shell.draft_for_session(t.session_id).text.empty(); ++round) {
+            require(window_.flush_composer_checkpoint_for_test().ok(), "composer checkpoint written");
+            pump(1);
+        }
         pump();
         require(shell.draft_for_session(t.session_id).text.empty(), "accepted command cleared draft");
     }

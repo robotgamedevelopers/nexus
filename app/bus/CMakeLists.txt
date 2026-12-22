@@ -37,6 +37,7 @@ add_library(nexus_app_bus STATIC
     scheduler.h
     prune.h
     bus.h
+    bridge.h
     codec.cpp
     scanner.cpp
     addressing.cpp
@@ -44,6 +45,7 @@ add_library(nexus_app_bus STATIC
     scheduler.cpp
     prune.cpp
     bus.cpp
+    bridge.cpp
 )
 target_include_directories(nexus_app_bus PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 # app/common: header-only helpers shared with the broker and drivers (the AI name rule).
