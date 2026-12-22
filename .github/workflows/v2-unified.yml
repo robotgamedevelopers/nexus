@@ -1,9 +1,10 @@
-# Unified 31-Layer Nexus v2 Stack (Kernel L1-L9 + Engine A1-A13 + Game S1-S9 + Cutover Handover):
-# verifies that a plain top-level `cmake -S . -B "$NEXUS_BUILD"` builds the unified Kernel, Engine,
-# and Game stack within all dependency allow-lists and passes the mock-backed whole-stack 3-tier E2E
-# verification harness (`v2_full_stack_e2e_test`, `nexus_engine_self_check`, macOS `Nexus.app`
-# `--verify-client` check, and `v1_to_v2_handover_rehearsal_test`) in < 2 minutes on Linux and macOS
-# fleet runners. Note: this 31-layer E2E is mock-backed, not yet a live real-CLI or interactive-window E2E.
+# Unified 31-Layer Nexus v2 Stack (Kernel L1-L9 + Engine A1-A13 + Game S1-S9 + Cutover Handover): a plain top-level
+# `cmake -S . -B "$NEXUS_BUILD"` builds the unified kernel, engine and game stack within all dependency allow-lists, in
+# under 2 minutes on the fleet's runners. The Linux legs run every test it registers that is not labelled nightly, and
+# .github/unified-tests.py proves each ran (docs/ci-tiers.md, "What v2-unified runs"); the macOS leg builds all of it
+# with AppleClang and runs the macOS-only and desktop-path tests (Nexus.app's client among them). The whole-stack
+# v2_full_stack_e2e_test (mock-backed, not yet a live real-CLI or interactive-window E2E) is labelled nightly and runs in
+# neither leg.
 
 name: v2-unified
 
@@ -71,7 +72,7 @@ jobs:
         with:
           name: v2-unified-${{ matrix.target }}
           rust: "true"
-      - name: Configure, build, verify link allow-lists, and run mock-backed 31-layer E2E stack
+      - name: Configure, build everything, verify link allow-lists, and run every test not labelled nightly
         shell: bash
         env:
           BUILD_CC: ${{ matrix.cc }}
@@ -92,26 +93,36 @@ jobs:
               fi
             done
           fi
-          cmake -S . -B "$NEXUS_BUILD" -G Ninja -DNEXUS_ENGINE_MODELS=OFF \
+          # -U '*_TESTS': every layer's <LAYER>_TESTS option takes its default at each configure. Some layer files force
+          # theirs OFF into the cache in some configure orders, option() never resets a cached value, and the build
+          # directory persists between jobs, so without it a runner's directory can leave a layer's tests unregistered.
+          cmake -S . -B "$NEXUS_BUILD" -G Ninja -U '*_TESTS' -DNEXUS_ENGINE_MODELS=OFF \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER="$BUILD_CC" \
             -DCMAKE_CXX_COMPILER="$BUILD_CXX" \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-          cmake --build "$NEXUS_BUILD" --parallel "$JOBS" --target \
+          # Everything the unified build defines (all), and the link allow-list checks and test aggregates, which are
+          # custom targets outside all: every test the build registers has its program.
+          cmake --build "$NEXUS_BUILD" --parallel "$JOBS" --target all \
             nexus_core nexus-engine application nexus_application_bridge application_bridge_test packaging_cutover_test \
             build_unit_core_inputs build_unit_app_inputs nexus_ui_kit_inputs build_unit_app_window_inputs \
             core_all_layers_integration_test nexus_a13_starlark_test nexus_ui_kit_test \
             v1_to_v2_handover_rehearsal_test app_migration_cutover_refused_test v2_full_stack_e2e_test \
             app_engine_tests
-          # app_engine_tests: every engine_* and app_engine_* test executable in app/CMakeLists.txt, found by name, so
-          # a change to an engine type cannot leave one unbuilt and broken (app_engine_redaction_test was, until
-          # #1334); the ctest pattern below runs them all. Among them app_engine_wall_test, the production wall end to
-          # end (nexus-wall-exec, Landlock + seccomp, the plan memfd at --plan-fd, walled jobs, edges'
-          # run_walled_command and a walled driver). Linux only: app.yml builds app/ alone, where
-          # NEXUS_UNIFIED_ENGINE is off, so these legs are the ones that build the engine.
+          # Every test of the unified build that is not labelled nightly, with no name list (docs/ci-tiers.md, "What
+          # v2-unified runs"): the only pull-request job that configures core, app and scripts together, so the only
+          # one where a test that needs the unified engine (app_ui_tool_test's Starlark half, #2143) runs whole. Among
+          # them app_engine_wall_test, the production wall end to end (nexus-wall-exec, Landlock + seccomp, the plan
+          # memfd at --plan-fd, walled jobs, edges' run_walled_command and a walled driver). The list below is what the
+          # build registers, with labels; the next step proves each test not labelled nightly ran.
+          python3 -I .github/unified-tests.py list "$NEXUS_BUILD"
           bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure \
-            -R "^(v2_full_stack_e2e_test|nexus_engine_self_check|v1_to_v2_handover_rehearsal_test|app_migration_cutover_refused|core_all_layers_integration_test|a13_starlark_unit|ui_kit_test|engine_state_dir_.*|engine_composer_checkpoint_test|app_engine_.*|starlark_offline_cache_test)$"
+            --output-junit "$RUNNER_TEMP/unified-tests.xml"
+      - name: Every registered test not labelled nightly ran (.github/unified-tests.py)
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: python3 -I .github/unified-tests.py check "$NEXUS_BUILD" "$RUNNER_TEMP/unified-tests.xml"
 
   macos:
     name: v2-unified (macos-arm64)
@@ -127,27 +138,39 @@ jobs:
         with:
           name: v2-unified-macos-arm64
           rust: "true"
-      - name: Configure, build Nexus.app + application.dylib + nexus-engine, and run mock-backed 31-layer E2E stack
+      - name: Configure, build everything with AppleClang, and run the macOS-only and desktop-path tests
         shell: bash
         run: |
           set -euo pipefail
           cargo_bin=$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)")
           export PATH="$cargo_bin:$PATH"
           sdk_path=$(xcrun --sdk macosx --show-sdk-path)
-          cmake -S . -B "$NEXUS_BUILD" -G Ninja \
+          # -U '*_TESTS': each layer's tests option takes its default (the Linux legs say why).
+          cmake -S . -B "$NEXUS_BUILD" -G Ninja -U '*_TESTS' \
             -DCMAKE_BUILD_TYPE=Release \
             "-DCMAKE_OSX_SYSROOT=$sdk_path" \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DCMAKE_OBJCXX_COMPILER_LAUNCHER=ccache
-          cmake --build "$NEXUS_BUILD" --parallel "$JOBS" --target \
+          cmake --build "$NEXUS_BUILD" --parallel "$JOBS" --target all \
             nexus_core nexus_app nexus-engine application nexus_unified_client_app nexus_application_bridge application_bridge_test packaging_cutover_test \
             build_unit_core_inputs build_unit_app_inputs nexus_ui_kit_inputs build_unit_app_window_inputs \
             core_all_layers_integration_test nexus_a13_starlark_test nexus_ui_kit_test \
             v1_to_v2_handover_rehearsal_test app_migration_cutover_refused_test v2_full_stack_e2e_test app_engine_first_turn_desktop_test \
             app_engine_desktop_two_session_switch_test app_engine_desktop_dual_provider_test app_engine_bridge_test engine_composer_checkpoint_test app_engine_roster_selection_test
+          python3 -I .github/unified-tests.py list "$NEXUS_BUILD"
+          # What the Mac adds over Linux. The Linux legs run every test of the unified build not labelled nightly; the
+          # Mac cannot in its 2 minutes (#2166's run: 87 of its 326 finished in the first 58 s of tests, each desktop
+          # end-to-end test taking 20 to 36 s here). So the Mac adds:
+          #  - the whole unified build with AppleClang and the macOS SDK (all, and Nexus.app, above);
+          #  - every macOS-only test the build registers, by name, so a new one runs without an edit here: macos_*
+          #    (Nexus.app's client: client_e2e, interactive_startup and text_client, which ran in no pull-request job
+          #    before #2166) and core's core_apple_* and core_macos_* (core (macos) runs them too);
+          #  - the engine's desktop path on macOS's own processes, sockets and files: the shared tests named below.
+          mac_only='macos_.*|core_apple_.*|core_macos_.*'
+          mac_shared='app_engine_first_turn_desktop_test|app_engine_desktop_two_session_switch_test|app_engine_desktop_dual_provider_test|app_engine_bridge_test|engine_composer_checkpoint_test|app_engine_roster_selection_test|nexus_engine_self_check|v1_to_v2_handover_rehearsal_test|app_migration_cutover_refused|core_all_layers_integration_test|a13_starlark_unit|ui_kit_test|starlark_offline_cache_test'
           bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure \
-            -R "^(v2_full_stack_e2e_test|app_engine_first_turn_desktop_test|app_engine_desktop_two_session_switch_test|app_engine_desktop_dual_provider_test|app_engine_bridge_test|engine_composer_checkpoint_test|app_engine_roster_selection_test|macos_nexus_app_client_e2e|macos_nexus_app_interactive_startup|nexus_engine_self_check|v1_to_v2_handover_rehearsal_test|app_migration_cutover_refused|core_all_layers_integration_test|a13_starlark_unit|ui_kit_test|starlark_offline_cache_test)$"
+            -R "^($mac_only|$mac_shared)$"
 
   engine-grant-models:
     name: v2-unified (engine-grant models)
