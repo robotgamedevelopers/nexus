@@ -621,6 +621,33 @@ void test_permission_only_served_tools_on_own_session() {
     CHECK(grok_permission_outcome(task, "w-1", tools).get_str("optionId") == std::optional<std::string>("n"));
 }
 
+// v1 52c3cf58c (test_antigravity_account.py test_nexus_tools_are_asked_of_nexus_never_denied): Antigravity lists
+// nexus_project twice and names the second copy nexus_project_<8 hex>. That alias is nexus's own server, allowed as
+// nexus_project is; no near miss and no other server is.
+void test_permission_answers_antigravitys_hashed_alias_as_nexus_project() {
+    const std::set<std::string> tools = {"project_shell"};
+    auto ask = [&](const std::string& server, const std::string& tool) {
+        const std::string args = R"({"ServerName":")" + server + R"(","ToolName":")" + tool + R"("})";
+        JsonValue p = parse(R"({"sessionId":"s-1","toolCall":{"name":"call_mcp_tool","args":)" + args +
+                            R"(,"rawInput":)" + args +
+                            R"(},"options":[{"kind":"allow_once","optionId":"y"},{"kind":"reject_once","optionId":"n"}]})");
+        return grok_permission_outcome(p, "s-1", tools).get_str("optionId").value_or("");
+    };
+    for (const char* server : {"nexus_project", "nexus_project_49fd85b9", "nexus_project_af5dc2d1"}) {
+        CHECK(ask(server, "project_shell") == "y");
+        CHECK(ask(server, "nexus_board") == "n");
+    }
+    for (const char* server : {"nexus_project_49FD85B9", "nexus_project_49fd85b", "nexus_project_49fd85b9_x",
+                               "nexus_project_", "other_49fd85b9", "nexus_projectx", "nexus_project_49fd85b90",
+                               "nexus_project_49fd85g9", "", "Nexus_project"}) {
+        CHECK(ask(server, "project_shell") == "n");
+    }
+    CHECK(is_project_server_name("nexus_project"));
+    CHECK(is_project_server_name("nexus_project_00000000"));
+    CHECK(!is_project_server_name("nexus_project-49fd85b9"));
+    CHECK(!is_project_server_name("xnexus_project_49fd85b9"));
+}
+
 } // namespace
 
 int main() {
@@ -649,6 +676,7 @@ int main() {
     test_worker_session_new_is_the_parents();
     test_malformed_session_new_is_refused_with_the_harness_cause();
     test_permission_only_served_tools_on_own_session();
+    test_permission_answers_antigravitys_hashed_alias_as_nexus_project();
     if (g_failed) {
         std::printf("FAILED %d of %d checks\n", g_failed, g_checks);
         return 1;

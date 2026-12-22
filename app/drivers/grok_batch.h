@@ -229,6 +229,12 @@ struct McpCommand {
 // required fields, name, command, args and env; Grok refuses the whole session/new without any one of them.
 JsonValue acp_session_params(std::string_view cwd, const McpCommand* mcp);
 
+// Whether `server` names nexus's own project server: nexus_project, or the alias Antigravity gives it when it lists
+// the server twice, nexus_project_<8 lower-case hex> (agy 1.6: nexus_project_49fd85b9). v1 52c3cf58c answers a call on
+// the alias as one on nexus_project: refused, agy cancelled the AI's parallel calls with it. No other server can
+// carry the name: nexus writes both lists, and the account's own configuration is isolated.
+bool is_project_server_name(std::string_view server);
+
 // Whether a worker's session/request_permission may go ahead: only a served nexus_project tool, on its own session.
 JsonValue grok_permission_outcome(const JsonValue& params, std::string_view session,
                                   const std::set<std::string>& served_tools);

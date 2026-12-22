@@ -897,6 +897,18 @@ JsonValue acp_session_params(std::string_view cwd, const McpCommand* mcp) {
     return JsonValue(std::move(p));
 }
 
+bool is_project_server_name(std::string_view server) {
+    static constexpr std::string_view kName = "nexus_project";
+    if (server == kName) return true;
+    // Antigravity's alias of the same server: nexus_project_ and eight lower-case hex digits (v1 52c3cf58c).
+    if (server.size() != kName.size() + 9 || server.substr(0, kName.size()) != kName || server[kName.size()] != '_')
+        return false;
+    for (char c : server.substr(kName.size() + 1)) {
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+    }
+    return true;
+}
+
 JsonValue grok_permission_outcome(const JsonValue& params, std::string_view session,
                                   const std::set<std::string>& tools) {
     static const JsonValue kEmpty = JsonValue::object();
@@ -914,8 +926,8 @@ JsonValue grok_permission_outcome(const JsonValue& params, std::string_view sess
     const JsonValue* raw = call->get("rawInput");
     if (name_s && *name_s == "call_mcp_tool") {
         const auto tool = args->get_str("ToolName");
-        registered = args->get_str("ServerName") == std::optional<std::string>("nexus_project") && tool &&
-                     tools.count(*tool) && raw && *raw == *args;
+        const auto server = args->get_str("ServerName");
+        registered = server && is_project_server_name(*server) && tool && tools.count(*tool) && raw && *raw == *args;
     }
     const JsonValue* meta = call->get("_meta");
     const JsonValue* xtool = (meta && meta->is_object()) ? meta->get("x.ai/tool") : nullptr;
