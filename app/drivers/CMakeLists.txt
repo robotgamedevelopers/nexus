@@ -33,6 +33,15 @@ if(NOT TARGET nexus_app_store)
     add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../store" "${CMAKE_CURRENT_BINARY_DIR}/store" EXCLUDE_FROM_ALL)
 endif()
 
+# core/crypto is the one copy of the hashes and signatures (pq_sign.cpp calls it). Built here when app/drivers is
+# configured on its own; the unified build has already added core.
+if(NOT TARGET nexus_core_crypto)
+    if(NOT DEFINED NEXUS_CORE_TESTS)
+        set(NEXUS_CORE_TESTS OFF CACHE BOOL "" FORCE)
+    endif()
+    add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../core" "${CMAKE_CURRENT_BINARY_DIR}/core" EXCLUDE_FROM_ALL)
+endif()
+
 if(WIN32)
     set(drivers_os_process process_win32.cpp)
 else()
@@ -70,7 +79,7 @@ add_library(nexus_app_drivers_base STATIC
 )
 target_include_directories(nexus_app_drivers_base PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_include_directories(nexus_app_drivers_base PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
-target_link_libraries(nexus_app_drivers_base PUBLIC nexus_app_store)
+target_link_libraries(nexus_app_drivers_base PUBLIC nexus_app_store nexus_core_crypto nexus_core_platform)
 target_compile_options(nexus_app_drivers_base PRIVATE ${app_drivers_warnings})
 
 add_library(nexus_app_drivers STATIC sessions.h sessions.cpp restart.cpp)
