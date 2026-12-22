@@ -132,6 +132,9 @@ struct WallPolicySpec {
     bool preflight_command = true;
     std::string shell_line_to_check;  // optional explicit shell line (e.g. "/bin/sh -c <line>")
     std::string ssh_stand_in_dir;
+    std::string mcp_config_dir;               // engine-owned read-only per-seat MCP config dir (e.g. Claude --mcp-config)
+    std::vector<std::string> allow_unix_sockets; // per-seat literal Unix sockets allowed on macOS Seatbelt
+    std::vector<std::string> helper_exec_files;  // trusted single-file helper binaries allowed read+exec on Linux Landlock
     std::string push_guard_dir;
     bool require_push_guard = false;
     std::vector<std::string> pass_env;
@@ -186,6 +189,8 @@ struct [[nodiscard]] WallPlan {
     std::vector<std::string> link_spellings;
     std::vector<std::string> deny_dirs;
     std::vector<std::string> deny_sockets;
+    std::vector<std::string> allow_unix_sockets;
+    std::vector<std::string> helper_exec_files;
     bool net_deny = true;
     bool no_ssh = true;
     bool no_unix_in_writes = true;

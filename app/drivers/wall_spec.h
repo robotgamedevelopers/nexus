@@ -33,8 +33,11 @@ struct WallOptions {
     std::vector<std::string> keep_out;
     std::vector<std::string> deny_write;
     std::vector<std::string> net_tcp{"443"};
-    std::optional<int> dial_fd; // Linux A5 --dial-fd MCP socket descriptor
-    std::string mcp_socket;     // Unix socket path when MCP project server is bridged
+    std::optional<int> dial_fd;          // Linux A5 --dial-fd MCP socket descriptor
+    std::optional<int> child_dial_fd;    // Linux --dial-fd for child subagent MCP endpoint (is_child=true)
+    std::string mcp_socket;              // Unix socket path when MCP project server is bridged
+    std::string child_mcp_socket;        // Unix socket path for child subagent MCP endpoint (is_child=true)
+    std::string mcp_bridge_bin;    // Optional trusted stdio dial bridge binary (e.g. nexus-wall-exec)
     std::string linux_sandbox_bin;
     std::string macos_sandbox_exec = "/usr/bin/sandbox-exec";
     bool use_linux_wall = false;
@@ -57,8 +60,9 @@ struct AntigravityRoomConfig {
     std::string home_dir;       // isolated account home (~/.nexus/server/harness/antigravity/<acct>)
     std::string project_dir;    // assigned project directory (passed into instructions, NOT chat room)
     std::string instructions;   // committed standing instructions (HEAD^{commit} + MEMORY.md)
-    std::string mcp_socket;     // optional MCP socket
-    std::optional<int> dial_fd; // optional Linux --dial-fd
+    std::string mcp_socket;        // optional MCP socket
+    std::optional<int> dial_fd;    // optional Linux --dial-fd
+    std::string mcp_bridge_bin;    // optional dial bridge binary
     std::vector<EagerToolDef> eager_tools; // overrides default nexus_project tools if non-empty
     bool include_project_tools = true;
 };
@@ -150,13 +154,25 @@ Status validate_memory_dir(std::string_view memory_dir, std::string_view server_
 //   (nexus-worker includes full instructions + explicit eager object-typed MCP tool declarations fixing re-fc59146b)
 // - <home>/room/.agents/mcp_config.json (when `include_project_tools` is true)
 Status write_antigravity_room(const AntigravityRoomConfig& cfg);
+Status remove_antigravity_mcp_config_nofol(const std::string& home_dir);
 
 // Renders Antigravity settings.json text (for deterministic verification and atomic writes).
 std::string render_antigravity_settings_json();
 std::string render_antigravity_worker_agent_md(const AntigravityRoomConfig& cfg);
 std::string render_antigravity_project_agent_md(const AntigravityRoomConfig& cfg);
 std::string render_antigravity_dialogue_agent_md();
-std::string render_antigravity_mcp_config_json(std::string_view mcp_socket, std::optional<int> dial_fd);
+struct SeatMcpStdioCommand {
+    std::string command;
+    std::vector<std::string> args;
+};
+
+SeatMcpStdioCommand build_mcp_stdio_command(std::string_view mcp_socket, std::optional<int> dial_fd,
+                                            std::string_view mcp_bridge_bin = {});
+std::string render_claude_mcp_config_json(std::string_view mcp_socket, std::optional<int> dial_fd,
+                                          std::string_view mcp_bridge_bin = {});
+std::vector<std::string> codex_approved_mcp_tools();
+std::string render_antigravity_mcp_config_json(std::string_view mcp_socket, std::optional<int> dial_fd,
+                                               std::string_view mcp_bridge_bin = {});
 
 // Renders Grok profile + worker markdown files.
 std::string render_grok_agent_md(bool with_tools_and_bus);
@@ -228,6 +244,8 @@ struct HarnessLaunchOptions {
     // with no wrapper it is refused before this, and a wrapper that fails stops the start). With wall.admin, the only
     // condition under which Claude gets its permission bypass (claude_turn_flags).
     bool walled_by_engine = false;
+    std::string claude_mcp_config; // --mcp-config <path> for Claude when include_project_tools is true
+    std::string mcp_config_dir;    // engine-owned read-only directory granted inside the seat wall
     WallOptions wall;
     std::map<std::string, std::string> base_env;
 };

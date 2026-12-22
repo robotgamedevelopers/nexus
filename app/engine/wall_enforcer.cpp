@@ -266,6 +266,7 @@ Status PlatformWallEnforcer::validate_policy_paths(const wall::WallPolicySpec& p
     for (const std::string& r : pspec.extra_read_dirs) {
         if (Status s = check_path(r, false); !s.ok()) return s;
     }
+    if (Status s = check_path(pspec.mcp_config_dir, false); !s.ok()) return s;
     return Status{};
 }
 
@@ -442,14 +443,37 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
         }
         pspec.net_egress_tcp.push_back(port);
     }
-    if (lopts.wall.dial_fd.has_value()) {
-        const int dfd = *lopts.wall.dial_fd;
+    if (!lopts.mcp_config_dir.empty()) {
+        pspec.mcp_config_dir = lopts.mcp_config_dir;
+    }
+    if (!lopts.wall.mcp_socket.empty()) {
+        pspec.allow_unix_sockets.push_back(lopts.wall.mcp_socket);
+    }
+    if (!lopts.wall.child_mcp_socket.empty() && lopts.wall.child_mcp_socket != lopts.wall.mcp_socket) {
+        pspec.allow_unix_sockets.push_back(lopts.wall.child_mcp_socket);
+    }
+    auto add_checked_dial_fd = [&](std::optional<int> opt_fd) -> drivers::Status {
+        if (!opt_fd.has_value()) return drivers::Status::ok();
+        const int dfd = *opt_fd;
         if (dfd < 3) return drivers::Status::refused("wall refused: dial fd must be >= 3");
         if (std::find(preserve_fds.begin(), preserve_fds.end(), dfd) == preserve_fds.end()) {
             return drivers::Status::refused("wall refused: the MCP bridge dial fd is not among the driver's kept fds");
         }
-        pspec.dial_fds.push_back(dfd);
+        if (std::find(pspec.dial_fds.begin(), pspec.dial_fds.end(), dfd) == pspec.dial_fds.end()) {
+            pspec.dial_fds.push_back(dfd);
+        }
+        return drivers::Status::ok();
+    };
+    if (drivers::Status ds = add_checked_dial_fd(lopts.wall.dial_fd); !ds.is_ok()) return ds;
+    if (drivers::Status ds = add_checked_dial_fd(lopts.wall.child_dial_fd); !ds.is_ok()) return ds;
+#if defined(__linux__)
+    if (!pspec.dial_fds.empty()) {
+        const std::string helper = resolve_wall_exec_bin(nullptr);
+        if (!helper.empty()) {
+            pspec.helper_exec_files.push_back(helper);
+        }
     }
+#endif
 #if defined(__linux__)
     // The Linux wall cannot hold a read-only hole inside a write grant without putting directory entries the AI
     // named into the plan (PR #1270, third read), so a driver whose session sets deny_write does not start.

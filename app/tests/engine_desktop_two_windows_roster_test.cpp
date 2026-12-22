@@ -285,14 +285,17 @@ void run_two_windows_roster_test(const char* repo_root) {
         check(server.cursor_engine().register_session("gamma", gamma_sid, true).is_ok(),
               "register gamma in SessionCursorEngine");
 
+        test::write_fixture(
+            state.path / "nexus-config" / "ais.json",
+            R"({"version":2,"ais":[{"name":"alpha","accounts":["fixture"],"admin":true},{"name":"beta","accounts":["fixture"],"admin":true},{"name":"gamma","accounts":["fixture"],"admin":true}]})");
+        check(server.reload_configured_roster().ok(), "reload configured roster with live-added gamma");
+
         const std::string gamma_sid_str = std::to_string(gamma_sid);
         check(server.store().transact([&](store::Transaction& tx) {
-            auto s1 = tx.put("roster", "ai:gamma", to_bytes("admin"));
-            if (!s1.is_ok()) return s1;
             auto s2 = tx.put("roster", "primary:gamma", to_bytes(gamma_sid_str));
             if (!s2.is_ok()) return s2;
             return tx.put("roster", "session:" + gamma_sid_str, to_bytes("gamma"));
-        }).is_ok(), "publish gamma into live roster store");
+        }).is_ok(), "publish gamma session bindings into live roster store");
 
         // BOTH windows dynamically gain gamma WITHOUT disturbing either window's active selection
         check(pump_until([&]() { return win_a.has_tab("gamma") && win_b.has_tab("gamma"); }),
@@ -347,6 +350,7 @@ void run_two_windows_roster_test(const char* repo_root) {
         test::write_fixture(
             state.path / "nexus-config" / "ais.json",
             R"({"version":2,"ais":[{"name":"alpha","accounts":["fixture"],"admin":true},{"name":"gamma","accounts":["fixture"],"admin":true}]})");
+        check(server.reload_configured_roster().ok(), "reload configured roster after removing beta");
 
         check(pump_until([&]() { return !win_a.has_tab("beta") && !win_b.has_tab("beta"); }),
               "both Window A and Window B dropped beta tab cleanly");

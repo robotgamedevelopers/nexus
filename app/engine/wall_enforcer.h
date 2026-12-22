@@ -23,6 +23,8 @@ public:
                                               std::vector<std::string>& argv,
                                               std::vector<int>& preserve_fds) const;
 
+    [[nodiscard]] std::string resolve_wall_exec_bin(std::string* refusal_reason = nullptr) const;
+
 private:
     [[nodiscard]] core::platform::Status validate_policy_paths(const wall::WallPolicySpec& pspec,
                                                                const std::string& account_home) const;
@@ -30,7 +32,6 @@ private:
                                                         std::vector<std::string>& argv,
                                                         core::held::SpawnRequest* held_req,
                                                         std::vector<int>* driver_preserve_fds) const;
-    [[nodiscard]] std::string resolve_wall_exec_bin(std::string* refusal_reason) const;
 
     std::string state_dir_;
     std::string wall_exec_bin_;

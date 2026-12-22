@@ -163,6 +163,8 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/composer_checkpoint.h
         engine/roster_selection.h
         engine/ui_layer_store.h
+        engine/seat_endpoints.h
+        engine/seat_endpoints.cpp
         engine/wall_enforcer.h
         engine/wall_enforcer.cpp
         engine/jobs_store.h
@@ -557,6 +559,42 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_async_jobs_functional_test COMMAND app_engine_async_jobs_functional_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_async_jobs_functional_test)
         set_tests_properties(app_engine_async_jobs_functional_test PROPERTIES LABELS functional TIMEOUT 60)
+
+        add_executable(app_engine_seat_endpoint_test tests/engine_seat_endpoint_test.cpp)
+        target_link_libraries(app_engine_seat_endpoint_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_seat_endpoint_test PRIVATE
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/..
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_definitions(app_engine_seat_endpoint_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        target_compile_options(app_engine_seat_endpoint_test PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_engine_seat_endpoint_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+        if(TARGET nexus-wall-exec)
+            add_dependencies(app_engine_seat_endpoint_test nexus-wall-exec)
+        endif()
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_seat_endpoint_test)
+        add_test(NAME app_engine_seat_endpoint_test COMMAND app_engine_seat_endpoint_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_seat_endpoint_test)
+        set_tests_properties(app_engine_seat_endpoint_test PROPERTIES LABELS unit TIMEOUT 60)
+
+        add_executable(app_engine_seat_endpoint_functional_test tests/engine_seat_endpoint_functional_test.cpp)
+        target_link_libraries(app_engine_seat_endpoint_functional_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_seat_endpoint_functional_test PRIVATE
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/..
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_definitions(app_engine_seat_endpoint_functional_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        target_compile_options(app_engine_seat_endpoint_functional_test PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_engine_seat_endpoint_functional_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+        if(TARGET nexus-wall-exec)
+            add_dependencies(app_engine_seat_endpoint_functional_test nexus-wall-exec)
+        endif()
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_seat_endpoint_functional_test)
+        add_test(NAME app_engine_seat_endpoint_functional_test COMMAND app_engine_seat_endpoint_functional_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_seat_endpoint_functional_test)
+        set_tests_properties(app_engine_seat_endpoint_functional_test PROPERTIES LABELS functional TIMEOUT 60)
 
         # Build guard: forbid new synchronous spawn/wait/poll/sleep calls above pinned exact per-file counts.
         add_test(NAME app_engine_no_loop_spawn_or_sleep
