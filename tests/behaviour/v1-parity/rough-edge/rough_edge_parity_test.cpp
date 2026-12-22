@@ -9,7 +9,7 @@
 //
 //   rough_edge_parity_test [fixture-dir]     (default: NEXUS_V1_PARITY_ROUGH_EDGE_DIR, set by CMakeLists.txt)
 //
-// No clock (each call's time is the fixture's), no disk, no process, no socket, no network. Invented example data.
+// No clock (each call's time is the fixture's), no process, no socket, no network. The house directory is under the working directory. Invented example data.
 
 #include <cstdint>
 #include <cstdio>
@@ -20,8 +20,11 @@
 #include <string>
 #include <vector>
 
+#include "app/broker/house_test_seam.h"
 #include "app/broker/json.h"
 #include "app/broker/mcp_server.h"
+
+#include <filesystem>
 
 #ifndef NEXUS_V1_PARITY_ROUGH_EDGE_DIR
 #define NEXUS_V1_PARITY_ROUGH_EDGE_DIR "tests/fixtures/v1-parity/rough-edge"
@@ -30,6 +33,7 @@
 namespace {
 
 using namespace nexus::app::broker;
+namespace fs = std::filesystem;
 
 constexpr const char* kTool = "nexus_rough_edge";
 
@@ -93,15 +97,32 @@ struct Running {
     bool absent = false;
 };
 
+struct WorkDir {
+    fs::path path;
+    WorkDir() {
+        static unsigned seq = 0;
+        path = fs::current_path() / "v1-parity-rough-edge-work" / std::to_string(++seq);
+        std::error_code ec;
+        fs::remove_all(path, ec);
+        fs::create_directories(path, ec);
+    }
+    ~WorkDir() {
+        std::error_code ec;
+        fs::remove_all(path, ec);
+    }
+};
+
 struct Server {
     std::uint64_t now = 0;
+    WorkDir work;
     McpServer mcp;
     int id = 1;
-    explicit Server(const Running& running = {}) : mcp(config(this, running)) {}
-    static BrokerConfig config(Server* self, const Running& running) {
+    explicit Server(const Running& running = {}) : mcp(config(this, running, work.path)) {}
+    static BrokerConfig config(Server* self, const Running& running, const fs::path& house) {
         BrokerConfig cfg;
         cfg.directory.owner = "olive";
         cfg.clock_ms = [self]() { return self->now; };
+        cfg.house_dir = house.string();
         cfg.house_version = running.version;
         cfg.house_build = running.build;
         cfg.house_fixed = running.fixed;
@@ -258,7 +279,7 @@ void serverCases(const std::vector<JsonValue>& scenarios) {
             if (kind == "disk_fail") {
                 std::string problem;
                 st.get_string("problem", problem);
-                s.mcp.house_fail_next_write(problem);
+                house_test_fail_next_write(s.mcp, problem);
                 pass(where);
                 continue;
             }

@@ -93,21 +93,10 @@ add_library(nexus_app_broker STATIC
     broker/source_tool.cpp
     broker/ask_secret_tool.cpp
     broker/project_shell.cpp
-    ../src/server/house.cpp
-    ../src/server/sha256.cpp)
-target_include_directories(nexus_app_broker PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..
-                                           PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+    broker/house.cpp)
+target_include_directories(nexus_app_broker PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_link_libraries(nexus_app_broker PUBLIC nexus_app_runtime nexus_core_platform)
 target_compile_options(nexus_app_broker PRIVATE ${app_warnings})
-# src/server/house.h defaulted operator== is C++20. GCC rejects it as ill-formed in C++17.
-# These two translation units are C++20 so the v1 header stays as written.
-if(NOT MSVC)
-    set_source_files_properties(
-        ../src/server/house.cpp
-        broker/house_port.cpp
-        PROPERTIES COMPILE_OPTIONS -std=c++20)
-endif()
-
 add_library(nexus_application SHARED runtime/application_entry.cpp)
 target_compile_definitions(nexus_application PRIVATE
     NEXUS_APP_MODULE_EXPORTS

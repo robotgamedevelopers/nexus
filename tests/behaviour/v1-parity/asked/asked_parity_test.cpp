@@ -10,12 +10,13 @@
 //   asked_parity_test <cases.json>      (the seeds are read from seeds/ beside it)
 #include "app/broker/json.h"
 #include "app/broker/mcp_server.h"
+#include "tests/behaviour/v1-parity/common/overrides.h"
 
 #include <cstdint>
+#include <exception>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
-#include <map>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -109,7 +110,11 @@ struct Broker {
 
 void check_listing(const JsonValue& want_tool) {
     Broker b;
-    b.start((fs::temp_directory_path() / "v1-parity-asked-listing").string());
+    const fs::path listing = fs::current_path() / "v1-parity-asked-work" / "listing";
+    std::error_code listing_ec;
+    fs::remove_all(listing, listing_ec);
+    fs::create_directories(listing);
+    b.start(listing.string());
     JsonValue doc;
     std::string why;
     const std::string reply = b.srv->handle_json(caller_for("wren"), R"({"jsonrpc":"2.0","id":1,"method":"tools/list"})");
@@ -133,52 +138,42 @@ void check_listing(const JsonValue& want_tool) {
     fail("tools/list", "nexus_asked is not offered");
 }
 
-struct Override {
-    bool is_error = false;
-    std::string text;
-    std::string reason;
-};
-
-std::map<std::string, Override> load_overrides(const fs::path& cases) {
-    std::map<std::string, Override> out;
-    const fs::path path = fs::weakly_canonical(cases.parent_path() / ".." / ".." / ".." / "behaviour" / "v1-parity" / "asked" / "overrides.json");
-    const std::string raw = read_file(path);
-    if (raw.empty()) {
-        std::fprintf(stderr, "overrides.json missing at %s\n", path.string().c_str());
-        std::exit(2);
-    }
-    JsonValue doc;
-    std::string why;
-    if (!parse_json(raw, doc, why) || !doc.is_object()) {
-        std::fprintf(stderr, "overrides.json: %s\n", why.c_str());
-        std::exit(2);
-    }
-    for (const auto& item : doc.object_val) {
-        const std::string& name = item.first;
-        const JsonValue& spec = item.second;
-        Override o;
-        spec.get_bool("isError", o.is_error);
-        spec.get_string("text", o.text);
-        spec.get_string("reason", o.reason);
-        std::string scenario;
-        std::int64_t step = -1;
-        spec.get_string("scenario", scenario);
-        spec.get_int("step", step);
-        std::fprintf(stderr, "override %s: %s\n", name.c_str(), o.reason.c_str());
-        out[scenario + "[" + std::to_string(step) + "]"] = std::move(o);
-    }
-    return out;
-}
-
-void run_scenario(const JsonValue& sc, const fs::path& seeds, int* id, const std::map<std::string, Override>& overrides) {
+void run_scenario(const JsonValue& sc, const fs::path& seeds, int* id) {
     std::string name, seed;
     sc.get_string("name", name);
     std::error_code ec;
-    const fs::path tmp = fs::temp_directory_path() / ("v1-parity-asked-" + name);
+    const fs::path tmp = fs::current_path() / "v1-parity-asked-work" / name;
     fs::remove_all(tmp, ec);
     const fs::path house = tmp / "house";
     fs::create_directories(house);
     if (sc.get_string("seed", seed)) fs::copy(seeds / seed, house, fs::copy_options::recursive);
+
+    const JsonValue* overlay = sc.find("v2_steps");
+    if (overlay != nullptr) {
+        const JsonValue* step_list = sc.find("steps");
+        const std::size_t nsteps = step_list != nullptr && step_list->is_array() ? step_list->array_val.size() : 0;
+        if (!overlay->is_object()) {
+            fail(name, "v2_steps is not an object");
+        } else {
+            for (const auto& kv : overlay->object_val) {
+                bool digits = !kv.first.empty();
+                for (char ch : kv.first) {
+                    const unsigned char c = static_cast<unsigned char>(ch);
+                    digits = digits && c >= '0' && c <= '9';
+                }
+                unsigned long idx = 0;
+                if (digits) {
+                    try {
+                        idx = std::stoul(kv.first);
+                    } catch (const std::exception&) {
+                        digits = false;
+                    }
+                }
+                if (!digits || idx >= nsteps)
+                    fail(name, "v2_steps key " + kv.first + " is outside the steps");
+            }
+        }
+    }
 
     Broker b;
     b.start(house.string());
@@ -197,10 +192,12 @@ void run_scenario(const JsonValue& sc, const fs::path& seeds, int* id, const std
         st.get_string("ai", ai);
         st.get_string("text", want_text);
         st.get_bool("isError", want_err);
-        const std::string step_key = name + "[" + std::to_string(i) + "]";
-        if (const auto found = overrides.find(step_key); found != overrides.end()) {
-            want_text = found->second.text;
-            want_err = found->second.is_error;
+        if (overlay != nullptr && overlay->is_object()) {
+            if (const JsonValue* one = overlay->find(std::to_string(i))) {
+                one->get_bool("isError", want_err);
+                std::string over_text;
+                if (one->get_string("text", over_text)) want_text = over_text;
+            }
         }
         if (st.get_int("now_ms", now)) b.now = static_cast<std::uint64_t>(now);
 
@@ -252,11 +249,22 @@ int main(int argc, char** argv) {
         return 2;
     }
     check_listing(*doc.find("tool"));
-    const auto overrides = load_overrides(cases);
+    JsonValue* scenarios = doc.mutable_find("scenarios");
+    if (scenarios == nullptr || !scenarios->is_array()) {
+        std::fprintf(stderr, "cases.json: scenarios is not an array\n");
+        return 2;
+    }
+    std::string ov_err;
+    int named = 0;
+    if (!nexus::v1_parity::apply_case_overrides(*scenarios, cases.parent_path() / "overrides.json", "asked", ov_err,
+                                                named)) {
+        std::fprintf(stderr, "%s\n", ov_err.c_str());
+        return 2;
+    }
+    (void)named;
     int id = 1;
-    const JsonValue* scenarios = doc.find("scenarios");
-    for (std::size_t i = 0; scenarios && i < scenarios->array_val.size(); ++i)
-        run_scenario(scenarios->array_val[i], cases.parent_path() / "seeds", &id, overrides);
+    for (std::size_t i = 0; i < scenarios->array_val.size(); ++i)
+        run_scenario(scenarios->array_val[i], cases.parent_path() / "seeds", &id);
     std::int64_t count = 0;
     doc.get_int("case_count", count);
     std::printf("nexus_asked v1 parity: %d passed, %d failed (%lld calls + 2 listing checks)\n", g_pass, g_fail,

@@ -67,10 +67,12 @@ struct BrokerConfig {
     // thread before destroying the broker; returns false for synchronous tools.
     std::function<bool(const CallerContext&, const std::string&, const JsonValue&, AsyncToolAnswer)> async_tool_call;
     ClockMsFn clock_ms;
-    // nexus_asked and nexus_rough_edge. house_absent: this server keeps no house and says so.
-    // An empty house_dir is a private directory for this server, so one server accumulates edges.
+    // nexus_asked and nexus_rough_edge. house_absent, or an empty house_dir, keeps no house
+    // and answers "no house". It does not create a directory.
     std::string house_dir;
     bool house_absent = false;
+    // Days between asked rounds. 0: pass records fixed edges and does not start a round.
+    std::uint64_t asked_every_days = 0;
     std::string house_version;
     std::string house_build;
     std::map<std::string, std::string> house_fixed;
@@ -113,7 +115,6 @@ public:
         std::string from;
         std::string body;
     };
-    void house_fail_next_write(std::string problem);
     std::vector<HouseTell> house_pass(std::uint64_t now, const std::vector<std::string>& ais);
     bool house_delivered(const std::string& to, const std::string& edge, std::uint64_t now);
     void house_restart(std::string version, std::string build, std::map<std::string, std::string> fixed);
@@ -148,6 +149,7 @@ private:
     std::vector<ToolSpec> tools_;
     std::mutex id_mu_;
     std::map<std::string, SessionIdWindow> seen_ids_by_session_;
+    friend void house_test_fail_next_write(McpServer& server, std::string problem);
     std::unique_ptr<PortedTools> ported_;
 };
 

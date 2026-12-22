@@ -1,12 +1,11 @@
-// nexus_asked and nexus_rough_edge. The house itself is v1's (src/server/house.cpp); this file is the driver's
+// nexus_asked and nexus_rough_edge. The house lives in app/broker/house.cpp. This file is the driver's
 // checks (drivers/rpc/nexus_rpc/house_tool.py house_fields) and the server's "no house" sentence.
 #include "app/broker/missing_tools.h"
+#include "app/broker/house_test_seam.h"
 
-#include "server/house.h"
+#include "app/broker/house.h"
 
-#include <atomic>
 #include <cstdint>
-#include <filesystem>
 #include <utility>
 
 namespace nexus::app::broker {
@@ -91,15 +90,15 @@ bool often_ok(const std::string& how) {
 struct PortedTools::House {
     bool configured_absent = false;
     bool absent = false;
-    bool own_dir = false;
     std::string dir;
     std::string fail_next;
-    nexus::server::house::Source running;
-    nexus::server::house::Disk disk;
-    std::unique_ptr<nexus::server::house::House> house;
+    std::uint64_t asked_every = 0;
+    nexus::app::house::Source running;
+    nexus::app::house::Disk disk;
+    std::unique_ptr<nexus::app::house::House> house;
 
     void bind_disk() {
-        const nexus::server::house::Disk base = nexus::server::house::posixDisk();
+        const nexus::app::house::Disk base = nexus::app::house::posixDisk();
         disk.read = base.read;
         disk.list = base.list;
         disk.append = [this, append = base.append](const std::string& path, const std::string& header,
@@ -115,33 +114,17 @@ struct PortedTools::House {
 
     void open(std::uint64_t now) {
         house.reset();
-        if (configured_absent) {
+        if (configured_absent || dir.empty()) {
             absent = true;
             return;
         }
         absent = false;
-        if (dir.empty()) {
-            static std::atomic<unsigned> seq{0};
-            const unsigned n = seq.fetch_add(1);
-            dir = (std::filesystem::temp_directory_path() / ("nexus-house-" + std::to_string(n))).string();
-            std::error_code ec;
-            std::filesystem::create_directories(dir, ec);
-            own_dir = true;
-        }
         bind_disk();
-        house = std::make_unique<nexus::server::house::House>(dir, disk, running);
+        house = std::make_unique<nexus::app::house::House>(dir, disk, running);
         std::string why;
         if (!house->load(now, &why)) {
             house.reset();
             absent = true;
-        }
-    }
-
-    ~House() {
-        house.reset();
-        if (own_dir && !dir.empty()) {
-            std::error_code ec;
-            std::filesystem::remove_all(dir, ec);
         }
     }
 };
@@ -157,6 +140,7 @@ PortedTools::PortedTools(const BrokerConfig& cfg)
       clock_(cfg.clock_ms) {
     house_->configured_absent = cfg.house_absent;
     house_->dir = cfg.house_dir;
+    house_->asked_every = cfg.asked_every_days;
     house_->running.version = cfg.house_version;
     house_->running.build = cfg.house_build;
     house_->running.fixed = cfg.house_fixed;
@@ -170,13 +154,13 @@ void PortedTools::fail_next_write(std::string problem) { house_->fail_next = std
 std::vector<McpServer::HouseTell> PortedTools::pass(std::uint64_t at, const std::vector<std::string>& ais) {
     std::vector<McpServer::HouseTell> out;
     if (!house_->house) return out;
-    const auto owed = house_->house->pass(at, 0, ais);
+    const auto owed = house_->house->pass(at, house_->asked_every, ais);
     out.reserve(owed.size());
     for (const auto& m : owed) {
         McpServer::HouseTell t;
         t.to = m.to;
         t.id = m.id;
-        t.from = nexus::server::house::kSender;
+        t.from = nexus::app::house::kSender;
         t.body = m.body;
         out.push_back(std::move(t));
     }
@@ -185,8 +169,8 @@ std::vector<McpServer::HouseTell> PortedTools::pass(std::uint64_t at, const std:
 
 bool PortedTools::delivered(const std::string& to, const std::string& edge, std::uint64_t at) {
     if (!house_->house) return false;
-    nexus::server::house::Message m;
-    m.kind = nexus::server::house::Message::Kind::Tell;
+    nexus::app::house::Message m;
+    m.kind = nexus::app::house::Message::Kind::Tell;
     m.to = to;
     m.id = "house-edge-" + edge;
     m.edge = edge;
@@ -321,8 +305,8 @@ bool PortedTools::handle(const CallerContext& caller, const std::string& tool, c
     return false;
 }
 
-void McpServer::house_fail_next_write(std::string problem) {
-    if (ported_) ported_->fail_next_write(std::move(problem));
+void house_test_fail_next_write(McpServer& server, std::string problem) {
+    if (server.ported_) server.ported_->fail_next_write(std::move(problem));
 }
 
 std::vector<McpServer::HouseTell> McpServer::house_pass(std::uint64_t at, const std::vector<std::string>& ais) {

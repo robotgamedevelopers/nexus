@@ -10,29 +10,23 @@
 // (detected at compile time, so the test builds before the port lands and binds once it does). A port that names
 // them otherwise changes bind_source below and nothing else.
 //
-// No network, no real services, no secrets: temp folders only. A call that hangs is reported as timed out, with its
-// limit, and the test exits.
+// No network, no real services, no secrets. The source folder is under the working directory.
+// Grep stops on a step budget inside the tool. This test does not sleep or read a clock.
 
 #include "app/broker/json.h"
 #include "app/broker/mcp_server.h"
+#include "tests/behaviour/v1-parity/common/overrides.h"
 
-#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
-#include <future>
 #include <iostream>
-#include <memory>
 #include <sstream>
 #include <string>
-#include <thread>
 #include <type_traits>
 #include <utility>
 #include <vector>
-#if !defined(_WIN32)
-#include <stdlib.h>
-#endif
 
 #ifndef NEXUS_V1_PARITY_REPO_ROOT
 #define NEXUS_V1_PARITY_REPO_ROOT "."
@@ -50,8 +44,6 @@ using nexus::app::broker::parse_json;
 namespace {
 
 constexpr std::size_t kParseMax = 64u * 1024u * 1024u;  // a read answer is up to 1 MiB of text, escaped
-constexpr int kCallLimitMs = 60000;                      // any one call; within_ms narrows it
-
 // ---- binding the source folder (the one place a port's naming matters) ----
 
 template <class C, class = void> struct has_source_dir : std::false_type {};
@@ -168,7 +160,9 @@ struct Tmp {
     Tmp() {
         // A unique directory. mkdtemp is not declared under -std=c++17 without a feature macro.
         static unsigned seq = 0;
-        const fs::path base = fs::temp_directory_path();
+        const fs::path base = fs::current_path() / "v1-parity-source-work";
+        std::error_code base_ec;
+        fs::create_directories(base, base_ec);
         std::error_code ec;
         for (int n = 0; n < 1000; ++n) {
             fs::path candidate = base / ("v1-parity-source-" + std::to_string(++seq) + "-" + std::to_string(n));
@@ -303,26 +297,6 @@ void pass(const std::string& name) {
     std::cout << "ok    " << name << "\n";
 }
 
-// One call, bounded: a call that does not answer within limit_ms is reported as timed out and the test exits (the
-// call's thread cannot be stopped, so nothing after it would be trustworthy).
-std::string bounded_call(McpServer& srv, const CallerContext& who, const std::string& rpc, int limit_ms,
-                         const std::string& name, std::int64_t& elapsed_ms) {
-    auto task = std::make_shared<std::packaged_task<std::string()>>([&srv, who, rpc] { return srv.handle_json(who, rpc); });
-    std::future<std::string> fut = task->get_future();
-    const auto t0 = std::chrono::steady_clock::now();
-    std::thread([task] { (*task)(); }).detach();
-    if (fut.wait_for(std::chrono::milliseconds(limit_ms)) != std::future_status::ready) {
-        std::cout << "TIMED OUT  " << name << " (limit " << limit_ms << " ms)\n";
-        std::cout << "\nsummary: " << g_passed << " passed, " << g_failed + 1 << " failed (one timed out, limit "
-                  << limit_ms << " ms); stopped there\n";
-        std::cout.flush();
-        parity_line("v1_parity_source_test", g_passed, g_failed + 1);
-        std::_Exit(1);
-    }
-    elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
-    return fut.get();
-}
-
 const JsonValue* listed(const JsonValue& list_doc, const std::string& tool) {
     const JsonValue* res = list_doc.find("result");
     const JsonValue* tools = res != nullptr ? res->find("tools") : nullptr;
@@ -401,10 +375,7 @@ void run_case(const fs::path& repo, const JsonValue& corpus, const JsonValue& to
     params.set("arguments", k.arguments);
     req.set("params", std::move(params));
 
-    // within_ms is checked below; the hard stop is three times it, so a slow answer is a fail, not an exit.
-    const int limit = k.within_ms > 0 ? static_cast<int>(k.within_ms * 3) : kCallLimitMs;
-    std::int64_t elapsed = 0;
-    const Reply r = decode(bounded_call(srv, who, dump_json(req), limit, k.name, elapsed));
+    const Reply r = decode(srv.handle_json(who, dump_json(req)));
     const bool errored = r.rpc_error || r.is_error;
 
     if (k.has_want || k.has_shape) {
@@ -435,8 +406,6 @@ void run_case(const fs::path& repo, const JsonValue& corpus, const JsonValue& to
 
     // An error is wanted.
     if (!errored) return fail(k.name, "answered, but v1 refuses: \"" + shown(r.text) + "\"");
-    if (k.within_ms > 0 && elapsed > k.within_ms)
-        return fail(k.name, "answered after " + std::to_string(elapsed) + " ms; v1 answers within " + std::to_string(k.within_ms));
     if (k.error_any) return pass(k.name);
     if (k.schema_excluded) {
         // v1's input schema refuses these arguments: any refusal passes, but say when it is not v1's handler's.
@@ -457,7 +426,20 @@ void run_case(const fs::path& repo, const JsonValue& corpus, const JsonValue& to
 
 int main(int argc, char** argv) {
     const fs::path repo = argc > 1 ? fs::path(argv[1]) : fs::path(NEXUS_V1_PARITY_REPO_ROOT);
-    const JsonValue cases_doc = load(repo / "tests/fixtures/v1-parity/source/cases.json");
+    JsonValue cases_doc = load(repo / "tests/fixtures/v1-parity/source/cases.json");
+    JsonValue* own_cases = cases_doc.mutable_find("cases");
+    if (own_cases == nullptr || !own_cases->is_array()) {
+        std::cerr << "cases.json: cases is not an array\n";
+        return 2;
+    }
+    std::string ov_err;
+    int named = 0;
+    if (!nexus::v1_parity::apply_case_overrides(*own_cases, repo / "tests/fixtures/v1-parity/source/overrides.json",
+                                                "source", ov_err, named)) {
+        std::cerr << ov_err << "\n";
+        return 2;
+    }
+    (void)named;
     const JsonValue* shared_ref = cases_doc.find("shared");
     const JsonValue shared_doc = load(repo / str(shared_ref->find("corpus")));
     const JsonValue& corpus = *shared_doc.find(str(shared_ref->find("key")));

@@ -453,7 +453,27 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
             item.set("inputSchema", t.input_schema);
             arr.array_val.push_back(std::move(item));
         };
-        for (const auto& t : tools_) append(t);
+        const PolicyEvaluator& list_policy = config_.policy_override != nullptr ? *config_.policy_override
+                                                                         : static_cast<const PolicyEvaluator&>(default_policy_);
+        auto ported_hidden = [&](const std::string& name) {
+            const char* action = nullptr;
+            if (name == "nexus_asked") action = "show";
+            else if (name == "nexus_rough_edge") action = "mine";
+            else if (name == "nexus_source") action = "about";
+            else if (name == "nexus_ask_secret") action = "ask";
+            else if (name == "project_shell") action = "run";
+            else return false;
+            PolicyQuery q;
+            q.caller = caller;
+            q.tool = name;
+            q.action = action;
+            q.arguments = JsonValue::make_object();
+            return !list_policy.evaluate(q).allowed;
+        };
+        for (const auto& tool : tools_) {
+            if (ported_hidden(tool.name)) continue;
+            append(tool);
+        }
         if (can_use_child_batch(caller)) {
             static const ToolSpec batch_spec = child_batch_tool_spec();
             append(batch_spec);
@@ -528,7 +548,22 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
         return make_tool_response(id, tool_name, spoof, caller, start_ms);
     }
 
-    if (ported_) {
+    if (ported_ && (tool_name == "nexus_asked" || tool_name == "nexus_rough_edge" || tool_name == "nexus_source" ||
+                    tool_name == "nexus_ask_secret" || tool_name == "project_shell")) {
+        std::string action;
+        if (tool_args.is_object()) tool_args.get_string("action", action);
+        if (action.empty()) {
+            if (tool_name == "nexus_asked") action = "show";
+            else if (tool_name == "nexus_rough_edge") action = "mine";
+            else if (tool_name == "nexus_source") action = "about";
+            else if (tool_name == "nexus_ask_secret") action = "ask";
+            else action = "run";
+        }
+        const PolicyDecision decision = policy.evaluate(PolicyQuery{caller, tool_name, action, "", false, tool_args});
+        if (!decision.allowed) {
+            BrokerInfraResult denied{false, true, decision.reason, decision.capability, "", action, decision.domain, {}};
+            return make_tool_response(id, tool_name, denied, caller, start_ms);
+        }
         BrokerInfraResult ported_result;
         if (ported_->handle(caller, tool_name, tool_args, config_.process_runner, config_.vault_prompt_host,
                             config_.vault_store, &red, ported_result)) {

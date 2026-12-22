@@ -1,9 +1,0 @@
-{
-  "asked-ai-argument-is-spoof": {
-    "scenario": "refused-before-sent",
-    "step": 3,
-    "isError": true,
-    "text": "SEC REFUSED: caller identity fields cannot appear in tool arguments; caller is bound by session",
-    "reason": "v2 refuses an ai field in any tool's arguments as caller spoofing, before the house driver's unknown-field sentence. Identity stays the connection. account is exempt only on nexus_ask_secret."
-  }
-}

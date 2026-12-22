@@ -41,15 +41,20 @@ bool is_why(const std::string& s) {
         char32_t cp = 0;
         int need = 0;
         if (u < 0x80) { cp = u; need = 1; }
-        else if ((u & 0xE0) == 0xC0 && i + 1 < s.size()) { cp = u & 0x1F; need = 2; }
-        else if ((u & 0xF0) == 0xE0 && i + 2 < s.size()) { cp = u & 0x0F; need = 3; }
-        else if ((u & 0xF8) == 0xF0 && i + 3 < s.size()) { cp = u & 0x07; need = 4; }
+        else if ((u & 0xE0) == 0xC0) { cp = u & 0x1F; need = 2; }
+        else if ((u & 0xF0) == 0xE0) { cp = u & 0x0F; need = 3; }
+        else if ((u & 0xF8) == 0xF0) { cp = u & 0x07; need = 4; }
         else return false;
+        if (i + static_cast<std::size_t>(need) > s.size()) return false;
         for (int n = 1; n < need; ++n) {
             unsigned char c = static_cast<unsigned char>(s[i + static_cast<std::size_t>(n)]);
             if ((c & 0xC0) != 0x80) return false;
             cp = (cp << 6) | (c & 0x3F);
         }
+        if (need == 2 && (u < 0xC2 || cp < 0x80)) return false;
+        if (need == 3 && cp < 0x800) return false;
+        if (need == 4 && cp < 0x10000) return false;
+        if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return false;
         i += static_cast<std::size_t>(need);
         if (cp < 0x20 || (cp >= 0x7F && cp <= 0x9F) || cp == 0x061C || cp == 0x200E || cp == 0x200F ||
             (cp >= 0x202A && cp <= 0x202E) || (cp >= 0x2066 && cp <= 0x2069) || (cp >= 0x200B && cp <= 0x200D) ||
@@ -70,29 +75,14 @@ BrokerInfraResult PortedTools::ask_secret(const CallerContext& caller, const Jso
     if (account == nullptr || !account->is_string() || !is_name(account->string_val)) return said(kMalformedAccount);
     if (what == nullptr || !what->is_string() || !is_name(what->string_val)) return said(kMalformedWhat);
     if (why == nullptr || !why->is_string() || !is_why(why->string_val)) return said(kMalformedWhy);
-    // No client to ask, or nowhere to keep the answer: do not invent "stored".
-    if (prompt == nullptr || store == nullptr) return said("refused: no-client");
-    VaultPromptRequest req;
-    req.ai = caller.ai_name;
-    req.account = account->string_val;
-    req.session_id = caller.session_id;
-    req.key_name = what->string_val;
-    req.vault_path = caller.bound_account();
-    VaultPromptAnswer ans = prompt->prompt_secret(req);
-    if (redactor != nullptr && !ans.secret_value.empty()) redactor->register_secret(ans.secret_value);
-    if (ans.outcome == VaultPromptOutcome::Cancelled) return said("refused: cancelled");
-    if (ans.outcome == VaultPromptOutcome::Refused) {
-        if (ans.reason.empty()) return said("refused: refused");
-        return said("refused: " + ans.reason);
-    }
-    std::string write_error;
-    if (!store->write_secret(req.vault_path, req.key_name, ans.secret_value, write_error)) {
-        ans.secret_value.clear();
-        if (write_error.empty()) return said("refused: no-client");
-        return said("refused: " + write_error);
-    }
-    ans.secret_value.clear();
-    return said("stored");
+    // Part one has no secret client and must not write a vault.
+    (void)caller;
+    (void)prompt;
+    (void)store;
+    (void)redactor;
+    (void)account;
+    (void)what;
+    return said("refused: no-client");
 }
 
 }  // namespace nexus::app::broker

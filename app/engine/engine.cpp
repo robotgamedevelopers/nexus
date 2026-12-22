@@ -38,6 +38,15 @@
 #include <thread>
 #include <tuple>
 
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#elif defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
+
 #if !defined(_WIN32)
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -1161,6 +1170,58 @@ Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& o
         return Status{Code::invalid, 0, "roster: no seat is marked admin"};
     }
     return Status{};
+}
+
+std::string this_executable() {
+#if defined(_WIN32)
+    std::wstring buf(32768, L'\0');
+    const DWORD n = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+    if (n == 0 || n >= buf.size()) return {};
+    buf.resize(n);
+    return std::filesystem::path(buf).string();
+#elif defined(__APPLE__)
+    std::uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    if (size == 0) return {};
+    std::string buf(size, '\0');
+    if (_NSGetExecutablePath(buf.data(), &size) != 0) return {};
+    buf.resize(std::char_traits<char>::length(buf.c_str()));
+    std::error_code ec;
+    const std::filesystem::path canon = std::filesystem::weakly_canonical(buf, ec);
+    return ec ? buf : canon.string();
+#else
+    char buf[4096];
+    const ssize_t n = ::readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+    if (n <= 0) return {};
+    buf[n] = 0;
+    return std::string(buf, static_cast<std::size_t>(n));
+#endif
+}
+
+// drivers/source inside the placed build, never the person's checkout.
+std::string staged_source_dir(const std::string& state_dir) {
+    auto with_source = [](const std::string& folder) -> std::string {
+        if (folder.empty()) return {};
+        const std::string dir = folder + "/drivers/source";
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(std::filesystem::path(dir) / "NEXUS-SOURCE", ec)) return dir;
+        return {};
+    };
+    std::string exe = this_executable();
+    for (char& c : exe)
+        if (c == '\\') c = '/';
+    for (const char* place : {"Nexus.app/Contents/MacOS/Nexus", "bin/nexus", "bin/nexus-server"}) {
+        const std::string tail = std::string("/") + place;
+        if (exe.size() > tail.size() && exe.compare(exe.size() - tail.size(), tail.size(), tail) == 0) {
+            const std::string got = with_source(exe.substr(0, exe.size() - tail.size()));
+            if (!got.empty()) return got;
+        }
+    }
+    if (!state_dir.empty()) {
+        const std::string got = with_source(state_dir + "/current");
+        if (!got.empty()) return got;
+    }
+    return {};
 }
 
 }  // namespace
@@ -2312,11 +2373,7 @@ Status UnifiedServerEngine::open_components(
         std::error_code house_ec;
         std::filesystem::create_directories(bcfg.house_dir, house_ec);
     }
-    if (!cfg_.repo_root.empty()) {
-        std::error_code source_ec;
-        if (std::filesystem::is_regular_file(cfg_.repo_root + "/NEXUS-SOURCE", source_ec))
-            bcfg.source_dir = cfg_.repo_root;
-    }
+    bcfg.source_dir = staged_source_dir(cfg_.state_dir);
     if (drivers_ && driver_proc_host_) {
         grok_batches_ = std::make_unique<GrokBatchRegistry>(*drivers_, *driver_proc_host_);
         broker::BatchToolHost::install(bcfg, [this](const broker::CallerContext& caller) {
@@ -4244,7 +4301,9 @@ std::string UnifiedServerEngine::handle_rpc_inner(
                 }
             }
         }
-        const bool may_wait = obj.count("id") && method == "tools/call" && rpc_tool == "nexus_child_batch";
+        // Part one leaves the child-batch wait unreached. A wait action gets the transport refusal.
+        const bool may_wait = false;
+        (void)rpc_tool;
         std::string deferred;
         bool answered = false;
         auto reply = [&](std::string body) {

@@ -1659,6 +1659,16 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
             return dec;
         }
         dec.allowed = true;
+    } else if (query.tool == "nexus_asked" || query.tool == "nexus_rough_edge" || query.tool == "nexus_source" ||
+               query.tool == "nexus_ask_secret" || query.tool == "project_shell") {
+        dec.capability = query.tool == "project_shell" ? "project_shell" : query.tool.substr(6);
+        if (!query.action.empty()) dec.capability += "." + query.action;
+        if (query.caller.is_child) {
+            dec.allowed = false;
+            dec.reason = "SEC REFUSED: child subagents cannot use " + query.tool;
+            return dec;
+        }
+        dec.allowed = true;
     } else {
         dec.capability = "unknown." + query.tool;
         dec.allowed = false;
