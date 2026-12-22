@@ -1,0 +1,733 @@
+// Keeping each vendor's command-line program up to date: the book and the steps (vendor_update.h;
+// models/VendorUpdate.tla). Ported from v1.0.80's src/server/harness_update.cpp, with its English moved to
+// scripts/policy/vendor_updates.star (each line here is a Note), and a stop in the middle of a step kept pinned.
+
+#include "vendor_update.h"
+
+#include <algorithm>
+#include <charconv>
+#include <sstream>
+#include <system_error>
+
+namespace nexus::app::drivers::vendor_update {
+
+namespace {
+
+constexpr std::string_view kFileHeader = "nexus-harness-updates 1";
+// What a step that left the program answering no version calls the version it tried (never a refused version).
+constexpr std::string_view kNoVersion = "(no version)";
+
+Note note(std::string kind, std::map<std::string, std::string> fields = {}) {
+    Note n;
+    n.kind = std::move(kind);
+    n.fields = std::move(fields);
+    return n;
+}
+
+// The program a step runs: {program} and {version} filled.
+std::vector<std::string> filled(const std::vector<std::string>& argv, const std::string& program,
+                                const std::string& version) {
+    std::vector<std::string> out;
+    for (const std::string& w : argv) {
+        if (w == "{program}") out.push_back(program);
+        else if (w == "{version}") out.push_back(version);
+        else out.push_back(w);
+    }
+    return out;
+}
+
+std::string shown(const std::vector<std::string>& argv) {
+    std::string s;
+    for (const std::string& w : argv) s += (s.empty() ? "" : " ") + w;
+    return s;
+}
+
+// How a program that ran ended, with the first line of what it said on its error output (else its output).
+Note ended(const std::vector<std::string>& argv, const Run& r, int seconds) {
+    Note n = note("command", {{"command", shown(argv)}});
+    switch (r.end) {
+        case Run::End::Exited: n.fields["end"] = "exited"; n.fields["code"] = std::to_string(r.code); break;
+        case Run::End::Signaled: n.fields["end"] = "signaled"; n.fields["code"] = std::to_string(r.code); break;
+        case Run::End::NotFound: n.fields["end"] = "not-found"; break;
+        case Run::End::NotStarted: n.fields["end"] = "not-started"; break;
+        case Run::End::TimedOut: n.fields["end"] = "timed-out"; n.fields["seconds"] = std::to_string(seconds); break;
+    }
+    std::string said = r.err.empty() ? r.out : r.err;
+    said = said.substr(0, said.find('\n'));
+    if (said.size() > 200) said.resize(200);   // v1.0.80's bound
+    if (!said.empty()) n.fields["said"] = said;
+    return n;
+}
+
+bool ok(const Run& r) { return r.end == Run::End::Exited && r.code == 0; }
+
+std::string one_line(std::string s) {
+    for (char& c : s) {
+        if (c == '\t' || c == '\n' || c == '\r') c = ' ';
+    }
+    return s;
+}
+
+bool read_ms(std::string_view s, std::uint64_t* out) {
+    if (s.empty()) return false;
+    const auto r = std::from_chars(s.data(), s.data() + s.size(), *out);
+    return r.ec == std::errc() && r.ptr == s.data() + s.size();
+}
+
+std::string base_name(const std::string& p) {
+    const auto at = p.find_last_of('/');
+    return at == std::string::npos ? p : p.substr(at + 1);
+}
+
+std::string dir_name(const std::string& p) {
+    const auto at = p.find_last_of('/');
+    return at == std::string::npos || at == 0 ? std::string("/") : p.substr(0, at);
+}
+
+// A link's target as a path: absolute as it is, else beside the link.
+std::string resolved(const Link& l) {
+    if (!l.target.empty() && l.target[0] == '/') return l.target;
+    return dir_name(l.path) + "/" + l.target;
+}
+
+bool starts_with(const std::string& s, std::string_view p) { return s.compare(0, p.size(), p) == 0; }
+
+// A note as one line of the book's text: its kind, then each field as key=value, tab-separated.
+std::string note_text(const Note& n) {
+    std::string out = one_line(n.kind);
+    for (const auto& [k, v] : n.fields) out += "\t" + one_line(k) + "=" + one_line(v);
+    return out;
+}
+
+Note note_of(const std::string& text) {
+    Note n;
+    std::size_t at = text.find('\t');
+    n.kind = text.substr(0, at);
+    while (at != std::string::npos) {
+        const std::size_t start = at + 1;
+        at = text.find('\t', start);
+        const std::string item = text.substr(start, at == std::string::npos ? std::string::npos : at - start);
+        const auto eq = item.find('=');
+        if (eq != std::string::npos) n.fields[item.substr(0, eq)] = item.substr(eq + 1);
+    }
+    return n;
+}
+
+} // namespace
+
+std::string Note::get(const std::string& key) const {
+    const auto it = fields.find(key);
+    return it == fields.end() ? std::string() : it->second;
+}
+
+Note& Note::with_why(const Note& why) {
+    if (why.empty()) return *this;
+    fields["why"] = why.kind;
+    for (const auto& [k, v] : why.fields) fields["why." + k] = v;
+    return *this;
+}
+
+Note Note::sub(const std::string& prefix) const {
+    Note n;
+    const auto it = fields.find(prefix);
+    if (it == fields.end()) return n;
+    n.kind = it->second;
+    const std::string p = prefix + ".";
+    for (const auto& [k, v] : fields) {
+        if (starts_with(k, p)) n.fields[k.substr(p.size())] = v;
+    }
+    return n;
+}
+
+bool Updater::named() const { return std::find(install.begin(), install.end(), "{version}") != install.end(); }
+
+const std::vector<Updater>& updaters() {
+    // v1.0.80's table (src/server/harness_update.cpp updaters(), docs/harness-updates.md "How each harness updates"),
+    // each read from the installed program's own help and its vendor's instructions.
+    static const std::vector<Updater> table = {
+        // Claude Code's native install: ~/.local/bin/claude links to ~/.local/share/claude/versions/<version>.
+        // `claude install <version>` installs a named one; the newest is the text of the release server's `latest`.
+        {"claude", "claude",
+         {"/usr/bin/curl", "-fsS", "--max-time", "30", "https://downloads.claude.ai/claude-code-releases/latest"}, "",
+         {"{program}", "install", "{version}"}, ""},
+        // Codex's standalone install: `codex update` installs the newest; the newest is the latest GitHub release's tag.
+        {"codex", "codex",
+         {"/usr/bin/curl", "-fsS", "--max-time", "30", "https://api.github.com/repos/openai/codex/releases/latest"},
+         "\"tag_name\"", {"{program}", "update"}, ""},
+        // Grok: `grok update` installs the newest; its own check is not used (not confirmed from its help).
+        {"grok", "grok", {}, "", {"{program}", "update"}, ""},
+        // Antigravity: one file, replaced in place by `agy update`; a copy is kept to go back to.
+        {"antigravity", "agy", {}, "", {"{program}", "update"}, ""},
+        // Muse: no update command is known; its version is read, nothing more.
+        {"muse", "muse", {}, "", {}, ""},
+    };
+    return table;
+}
+
+std::string version_in(std::string_view text, std::string_view after) {
+    std::size_t at = 0;
+    if (!after.empty()) {
+        at = text.find(after);
+        if (at == std::string_view::npos) return {};
+        at += after.size();
+    }
+    auto digit = [](char c) { return c >= '0' && c <= '9'; };
+    for (; at < text.size(); ++at) {
+        if (!digit(text[at]) || (at > 0 && (digit(text[at - 1]) || text[at - 1] == '.'))) continue;
+        std::size_t i = at;
+        int parts = 0;
+        while (true) {
+            const std::size_t start = i;
+            while (i < text.size() && digit(text[i])) ++i;
+            if (i == start) break;
+            ++parts;
+            if (parts == 3 || i >= text.size() || text[i] != '.') break;
+            ++i;
+        }
+        if (parts == 3 && (i >= text.size() || !(digit(text[i]) || text[i] == '.'))) {
+            return std::string(text.substr(at, i - at));
+        }
+    }
+    return {};
+}
+
+int compare_versions(const std::string& a, const std::string& b) {
+    if (a.empty() || b.empty()) return a.empty() == b.empty() ? 0 : (a.empty() ? -1 : 1);
+    std::istringstream x(a), y(b);
+    for (int i = 0; i < 3; ++i) {
+        long p = 0, q = 0;
+        char dot = 0;
+        x >> p;
+        y >> q;
+        if (p != q) return p < q ? -1 : 1;
+        x >> dot;
+        y >> dot;
+    }
+    return 0;
+}
+
+bool says_too_old(std::string_view reason) { return reason.find(", older than ") != std::string_view::npos; }
+
+std::string_view phase_name(Phase p) {
+    switch (p) {
+        case Phase::Idle: return "idle";
+        case Phase::Checking: return "checking";
+        case Phase::Waiting: return "waiting";
+        case Phase::Updating: return "updating";
+    }
+    return "idle";
+}
+
+std::string_view outcome_name(Outcome o) {
+    switch (o) {
+        case Outcome::None: return "none";
+        case Outcome::Applied: return "applied";
+        case Outcome::Back: return "back";
+        case Outcome::Failed: return "failed";
+        case Outcome::Same: return "same";
+    }
+    return "none";
+}
+
+std::string_view cycle_name(Cycle c) {
+    switch (c) {
+        case Cycle::Unknown: return "unknown";
+        case Cycle::Checking: return "checking";
+        case Cycle::Current: return "current";
+        case Cycle::Available: return "available";
+        case Cycle::Applying: return "applying";
+        case Cycle::Applied: return "applied";
+        case Cycle::Failed: return "failed";
+    }
+    return "unknown";
+}
+
+Engine::Engine(std::vector<Updater> table) : table_(std::move(table)) {}
+
+const Updater* Engine::updater(const std::string& harness) const {
+    for (const Updater& u : table_) {
+        if (u.harness == harness) return &u;
+    }
+    return nullptr;
+}
+
+Book* Engine::book(const std::string& harness) {
+    const auto it = books_.find(harness);
+    return it == books_.end() ? nullptr : &it->second;
+}
+
+const Book* Engine::book(const std::string& harness) const {
+    const auto it = books_.find(harness);
+    return it == books_.end() ? nullptr : &it->second;
+}
+
+void Engine::use(const std::string& harness, const std::string& program) {
+    Book& b = books_[harness];
+    if (b.phase == Phase::Idle && !b.interrupted && b.program != program) {
+        // Another program is another install: what was read of the one before says nothing of it.
+        if (!b.program.empty()) b.installed.clear();
+        b.program = program;
+        b.read = false;
+    }
+}
+
+bool Engine::installable(const Book& b, const Updater& u, const std::string& v) const {
+    return !v.empty() && compare_versions(v, b.installed) > 0 && b.refused.count(v) == 0 &&
+           (u.ceiling.empty() || compare_versions(v, u.ceiling) <= 0);
+}
+
+// VendorUpdate.tla FirstLook, Check, Look, Begin, ResumeBegin; one step of the book a call.
+std::optional<Step> Engine::next(const std::string& harness, std::uint64_t now, const Policy& policy, bool quiet,
+                                 bool requested) {
+    Book* b = book(harness);
+    const Updater* u = updater(harness);
+    if (b == nullptr || u == nullptr || b->program.empty()) return std::nullopt;
+    if (b->phase == Phase::Checking || b->phase == Phase::Updating) return std::nullopt;
+    if (b->interrupted) {
+        // Read back in the middle of a step (a stop or a crash): back to the version before, at a safe moment.
+        if (!quiet) return std::nullopt;
+        b->phase = Phase::Updating;
+        return Step{StepKind::Recover, b->from};
+    }
+    if (b->phase == Phase::Idle && b->installed.empty() && !b->read) {
+        // First its version, read from the program (no vendor is asked): every step after is judged against it.
+        b->read = true;
+        return Step{StepKind::Look, {}};
+    }
+    if (policy.pins.count(harness) != 0) return std::nullopt;   // PinHolds
+    if (b->phase == Phase::Waiting) {
+        if (!quiet) return std::nullopt;   // NeverCut
+        b->phase = Phase::Updating;
+        b->from = b->installed;
+        return Step{StepKind::Update, b->target};
+    }
+    const bool timer = requested || (policy.every_ms > 0 && (!b->last_check || now >= *b->last_check + policy.every_ms));
+    const bool old = b->too_old && b->too_old_seen != b->installed;
+    const bool held = !b->held.empty() && b->held == b->installed;
+    if (!u->automatic() || held || (!u->can_check() && !u->ceiling.empty())) {
+        // Updated by hand only (no updater, held after a refusal, or a ceiling it could not keep under): its version
+        // is read on the timer, nothing more (Look).
+        if (!timer) return std::nullopt;
+        b->last_check = now;
+        return Step{StepKind::Look, {}};
+    }
+    if (!timer && !old) return std::nullopt;   // NotEarly
+    if (timer || !old) b->last_check = now;
+    if (old) b->too_old_seen = b->installed;
+    b->too_old = false;
+    if (u->can_check()) {
+        b->phase = Phase::Checking;
+        return Step{StepKind::Check, {}};
+    }
+    // Its updater is its check: it waits for a safe moment to run.
+    b->phase = Phase::Waiting;
+    b->target.clear();
+    return std::nullopt;
+}
+
+void Engine::refused_start(const std::string& harness) {
+    if (Book* b = book(harness)) b->too_old = true;
+}
+
+// VendorUpdate.tla Checked (and a look's answer).
+Note Engine::checked(const std::string& harness, std::uint64_t now, const CheckResult& r) {
+    Book* b = book(harness);
+    if (b == nullptr) return {};
+    (void)now;
+    if (!r.installed.empty()) {
+        b->installed = r.installed;
+        if (!b->held.empty() && b->held != b->installed) b->held.clear();   // another version: other hands lifted it
+    }
+    if (b->phase != Phase::Checking) {
+        b->check_note = r.ok ? note("looked", {{"version", b->installed}}) : note("look-failed").with_why(r.why);
+        return b->check_note;
+    }
+    const Updater* u = updater(harness);
+    b->target.clear();
+    b->phase = Phase::Idle;
+    b->outcome = Outcome::None;
+    const std::map<std::string, std::string> at = {{"installed", b->installed}, {"latest", r.latest}};
+    if (!r.ok) {
+        b->check_note = note("check-failed").with_why(r.why);
+    } else if (u != nullptr && installable(*b, *u, r.latest)) {
+        b->phase = Phase::Waiting;
+        b->target = r.latest;
+        b->check_note = note("newer", at);
+        b->check_note.fields["harness"] = harness;
+    } else if (b->refused.count(r.latest) != 0) {
+        b->check_note = note("stays-refused", at);
+    } else if (u != nullptr && !u->ceiling.empty() && compare_versions(r.latest, u->ceiling) > 0) {
+        b->check_note = note("stays-under-ceiling", at);
+        b->check_note.fields["ceiling"] = u->ceiling;
+    } else {
+        b->check_note = note("up-to-date", at);
+    }
+    return b->check_note;
+}
+
+// VendorUpdate.tla Install, Canary, Recover: the step's end.
+Note Engine::updated(const std::string& harness, std::uint64_t now, const Result& r) {
+    Book* b = book(harness);
+    if (b == nullptr) return {};
+    const Updater* u = updater(harness);
+    const bool recovering = b->interrupted;
+    b->phase = Phase::Idle;
+    b->target.clear();
+    b->interrupted = false;
+    b->from.clear();
+    Note line;
+    const std::map<std::string, std::string> fromTo = {{"from", r.from}, {"to", r.to}};
+    switch (r.end) {
+        case Result::End::Nothing:
+            if (!r.from.empty()) b->installed = r.from;
+            b->outcome = Outcome::Same;
+            line = note(recovering ? "recovered-same" : "same", {{"from", r.from}});
+            break;
+        case Result::End::Kept:
+            b->installed = r.to;
+            b->outcome = Outcome::Applied;
+            line = note("updated", fromTo);
+            break;
+        case Result::End::RolledBack:
+            b->installed = r.back_failed ? r.to : r.from;
+            if (!recovering && r.to != kNoVersion) {
+                b->refused.insert(r.to);                                        // BrokenOnce
+                if (u != nullptr && !u->can_check() && !r.back_failed) b->held = r.from;
+            }
+            b->outcome = r.back_failed ? Outcome::Failed : Outcome::Back;
+            line = note(recovering ? "recovered-back" : "refused", fromTo).with_why(r.why);
+            if (r.back_failed) {
+                line = note("back-failed", fromTo).with_why(r.why);
+                line.fields["harness"] = harness;
+                const Note back = r.back_why;
+                if (!back.empty()) {
+                    line.fields["back"] = back.kind;
+                    for (const auto& [k, v] : back.fields) line.fields["back." + k] = v;
+                }
+            }
+            break;
+        case Result::End::Failed:
+            if (!r.from.empty()) b->installed = r.from;
+            b->outcome = Outcome::Failed;
+            line = note("failed").with_why(r.why);
+            break;
+    }
+    b->update_note = line;
+    b->updated_at = now;
+    return line;
+}
+
+Cycle Engine::cycle(const std::string& harness) const {
+    const Book* b = book(harness);
+    if (b == nullptr || b->installed.empty()) return Cycle::Unknown;
+    if (b->phase == Phase::Checking) return Cycle::Checking;
+    if (b->phase == Phase::Waiting) return Cycle::Available;
+    if (b->phase == Phase::Updating || b->interrupted) return Cycle::Applying;
+    if (b->outcome == Outcome::Applied) return Cycle::Applied;
+    if (b->outcome == Outcome::Back || b->outcome == Outcome::Failed) return Cycle::Failed;
+    return Cycle::Current;
+}
+
+std::string Engine::text() const {
+    std::string out = std::string(kFileHeader) + "\n";
+    for (const auto& [name, b] : books_) {
+        out += "harness " + one_line(name) + "\n";
+        out += "program " + one_line(b.program) + "\n";
+        if (!b.installed.empty()) out += "installed " + one_line(b.installed) + "\n";
+        if (b.last_check) out += "checked " + std::to_string(*b.last_check) + "\n";
+        for (const std::string& v : b.refused) out += "refused " + one_line(v) + "\n";
+        if (!b.held.empty()) out += "held " + one_line(b.held) + "\n";
+        if (!b.too_old_seen.empty()) out += "too-old " + one_line(b.too_old_seen) + "\n";
+        if (b.phase == Phase::Updating || b.interrupted) out += "updating " + one_line(b.from) + "\n";
+        if (b.updated_at) out += "updated " + std::to_string(*b.updated_at) + "\n";
+        // v2's keys (v1.0.80 skips them).
+        if (b.outcome != Outcome::None) out += "outcome " + std::string(outcome_name(b.outcome)) + "\n";
+        if (!b.check_note.empty()) out += "check-note " + note_text(b.check_note) + "\n";
+        if (!b.update_note.empty()) out += "update-note " + note_text(b.update_note) + "\n";
+    }
+    return out + "end\n";
+}
+
+bool Engine::read(const std::string& text, Note* why) {
+    std::istringstream in(text);
+    std::string line;
+    if (!std::getline(in, line) || line != kFileHeader) {
+        *why = note("book-header", {{"header", std::string(kFileHeader)}});
+        return false;
+    }
+    std::map<std::string, Book> books;
+    Book* b = nullptr;
+    bool ended_ok = false;
+    while (std::getline(in, line)) {
+        if (line == "end") {
+            ended_ok = true;
+            break;
+        }
+        const auto space = line.find(' ');
+        const std::string key = line.substr(0, space);
+        const std::string value = space == std::string::npos ? std::string() : line.substr(space + 1);
+        if (key == "harness") {
+            b = &books[value];
+            continue;
+        }
+        if (b == nullptr) {
+            *why = note("book-orphan-line", {{"line", line}});
+            return false;
+        }
+        std::uint64_t ms = 0;
+        if (key == "program") b->program = value;
+        else if (key == "installed") b->installed = value;
+        else if (key == "checked" && read_ms(value, &ms)) b->last_check = ms;
+        else if (key == "refused") b->refused.insert(value);
+        else if (key == "held") b->held = value;
+        else if (key == "too-old") b->too_old_seen = value;
+        else if (key == "updating") { b->from = value; b->interrupted = true; }
+        else if (key == "updated" && read_ms(value, &ms)) b->updated_at = ms;
+        else if (key == "outcome") {
+            for (Outcome o : {Outcome::Applied, Outcome::Back, Outcome::Failed, Outcome::Same}) {
+                if (value == outcome_name(o)) b->outcome = o;
+            }
+        }
+        else if (key == "check-note") b->check_note = note_of(value);
+        else if (key == "update-note") b->update_note = note_of(value);
+        // A key another version writes (v1.0.80's English check-line and update-line, v1's refresh) is skipped.
+    }
+    if (!ended_ok) {
+        *why = note("book-unended");
+        return false;
+    }
+    books_ = std::move(books);
+    return true;
+}
+
+std::vector<Row> Engine::rows(const Policy& policy) const {
+    std::vector<Row> out;
+    for (const auto& [name, b] : books_) {
+        const Updater* u = updater(name);
+        Row row;
+        row.harness = name;
+        row.program = b.program;
+        row.installed = b.installed;
+        row.cycle = cycle(name);
+        if (const auto pin = policy.pins.find(name); pin != policy.pins.end()) {
+            row.state = note("pinned", {{"version", pin->second}});
+        } else if (u == nullptr || !u->automatic()) {
+            row.state = note("by-hand");
+        } else if (!b.held.empty() && b.held == b.installed) {
+            row.state = note("held", {{"version", b.held}});
+        } else if (policy.every_ms == 0) {
+            row.state = note("off");
+        } else if (b.interrupted) {
+            row.state = note("going-back", {{"from", b.from}});
+        } else {
+            row.state = note("phase", {{"phase", std::string(phase_name(b.phase))}});
+            if (b.phase == Phase::Waiting && !b.target.empty()) row.state.fields["target"] = b.target;
+        }
+        row.last_check = b.last_check;
+        row.check_note = b.check_note;
+        row.update_note = b.update_note;
+        row.updated_at = b.updated_at;
+        out.push_back(std::move(row));
+    }
+    return out;
+}
+
+// ---- the steps (they run programs: never on the engine's loop) ----
+
+std::string installed_version(const std::string& program, Ports& ports, Note* why) {
+    const std::vector<std::string> argv = {program, "--version"};
+    const Run r = ports.run(argv, kVersionSeconds);
+    if (!ok(r)) {
+        *why = ended(argv, r, kVersionSeconds);
+        return {};
+    }
+    const std::string v = version_in(r.out);
+    if (v.empty()) *why = note("printed-no-version", {{"program", program}});
+    return v;
+}
+
+CheckResult look(const std::string& program, Ports& ports) {
+    CheckResult r;
+    r.installed = installed_version(program, ports, &r.why);
+    r.ok = !r.installed.empty();
+    return r;
+}
+
+CheckResult check(const Updater& u, const std::string& program, Ports& ports) {
+    CheckResult r = look(program, ports);
+    if (!r.ok) return r;
+    const std::vector<std::string> argv = filled(u.check, program, {});
+    const Run c = ports.run(argv, kCheckSeconds);
+    if (!ok(c)) {
+        r.ok = false;
+        r.why = ended(argv, c, kCheckSeconds);
+        return r;
+    }
+    r.latest = version_in(c.out, u.check_after);
+    if (r.latest.empty()) {
+        r.ok = false;
+        r.why = note("check-printed-no-version");
+    }
+    return r;
+}
+
+namespace {
+
+// What a step keeps to go back to: the file or directory the last link of the program's chain names, or, with no
+// link, the program's own file.
+std::string kept_unit(const std::string& program, const std::vector<Link>& chain) {
+    return chain.empty() ? program : resolved(chain.back());
+}
+
+// The AIs that were ready before and are not after (an AI the second check does not list is not ready).
+std::vector<Note> lost(const std::vector<Ready>& before, const std::vector<Ready>& after) {
+    std::vector<Note> out;
+    for (const Ready& b : before) {
+        if (!b.ready) continue;
+        const auto a = std::find_if(after.begin(), after.end(), [&](const Ready& x) { return x.ai == b.ai; });
+        if (a == after.end()) out.push_back(note("not-ready-after", {{"ai", b.ai}, {"missing", "yes"}}));
+        else if (!a->ready) out.push_back(note("not-ready-after", {{"ai", a->ai}, {"reason", a->reason}}));
+    }
+    return out;
+}
+
+// Back to the version before: the kept copy put back where it was if it is gone, then each link of the chain that
+// names something else flipped back, innermost first; with no link, the kept copy put back over the program.
+bool go_back(const std::string& program, const std::vector<Link>& chain, const std::string& unit,
+             const std::string& kept, Ports& ports, std::string* detail) {
+    if (chain.empty()) return ports.restore(kept, program, detail);
+    if (!ports.exists(unit) && !ports.restore(kept, unit, detail)) return false;
+    const std::vector<Link> now = ports.chain(program);
+    for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+        const bool same = std::any_of(now.begin(), now.end(), [&](const Link& l) { return l == *it; });
+        if (!same && !ports.relink(it->path, it->target, detail)) return false;
+    }
+    return true;
+}
+
+} // namespace
+
+Result update(const Updater& u, const std::string& program, const std::string& target, const std::string& keep_dir,
+              const std::set<std::string>& refused, Ports& ports) {
+    Result r;
+    Note why;
+    r.from = installed_version(program, ports, &why);
+    if (r.from.empty()) {
+        r.end = Result::End::Failed;
+        r.why = why;
+        return r;
+    }
+    const std::vector<Link> chain = ports.chain(program);
+    const std::string unit = kept_unit(program, chain);
+    std::vector<Ready> before;
+    Note canary_why;
+    if (!ports.canary(u.harness, &before, &canary_why)) {
+        r.end = Result::End::Failed;
+        r.why = note("canary-before", {{"harness", u.harness}}).with_why(canary_why);
+        return r;
+    }
+    std::string kept, detail;
+    if (!ports.keep(unit, keep_dir + "/" + r.from, base_name(unit), &kept, &detail)) {
+        r.end = Result::End::Failed;
+        r.why = note("no-keep", {{"version", r.from}, {"detail", detail}});
+        return r;
+    }
+    const std::vector<std::string> argv = filled(u.install, program, target);
+    const Run installed = ports.run(argv, kInstallSeconds);
+    const std::string after = installed_version(program, ports, &why);
+    if (after.empty() || after == r.from) {
+        r.end = ok(installed) ? Result::End::Nothing : Result::End::Failed;
+        if (!ok(installed)) r.why = ended(argv, installed, kInstallSeconds);
+        if (after.empty()) {
+            // The program does not answer: whatever the updater left, the version before goes back (AlwaysAVersion).
+            r.to = std::string(kNoVersion);
+            r.end = Result::End::RolledBack;
+            r.why = note("no-answer-after", {{"command", argv.front()}, {"program", program}}).with_why(why);
+        } else {
+            ports.prune(keep_dir, r.from);
+            return r;
+        }
+    } else {
+        r.to = after;
+        std::vector<Ready> now;
+        Note after_why;
+        if (refused.count(after) != 0) {
+            r.end = Result::End::RolledBack;
+            r.why = note("refused-before", {{"version", after}});
+        } else if (!u.ceiling.empty() && compare_versions(after, u.ceiling) > 0) {
+            r.end = Result::End::RolledBack;
+            r.why = note("past-ceiling", {{"version", after}, {"ceiling", u.ceiling}, {"harness", u.harness}});
+        } else if (!ports.canary(u.harness, &now, &after_why)) {
+            r.end = Result::End::RolledBack;
+            r.why = note("canary-after", {{"harness", u.harness}, {"version", after}}).with_why(after_why);
+        } else if (const std::vector<Note> gone = lost(before, now); !gone.empty()) {
+            r.end = Result::End::RolledBack;
+            r.why = gone.front();
+            r.why.fields["from"] = r.from;
+            r.why.fields["to"] = after;
+        } else {
+            r.end = Result::End::Kept;
+            ports.prune(keep_dir, r.from);
+            return r;
+        }
+    }
+    // Back to the version before (NoBreakerKept, AlwaysAVersion).
+    std::string back_detail;
+    if (!go_back(program, chain, unit, kept, ports, &back_detail)) {
+        r.back_failed = true;
+        r.back_why = note("back-detail", {{"detail", back_detail}});
+        return r;
+    }
+    Note back_why;
+    const std::string back = installed_version(program, ports, &back_why);
+    if (back != r.from) {
+        r.back_failed = true;
+        r.back_why = back.empty() ? note("back-unreadable", {{"program", program}}).with_why(back_why)
+                                  : note("back-is", {{"program", program}, {"version", back}});
+    }
+    return r;
+}
+
+std::string kept_copy(const std::string& from, const std::string& keep_dir, Ports& ports) {
+    if (from.empty()) return {};
+    const std::vector<std::string> here = ports.entries(keep_dir + "/" + from);
+    return here.empty() ? std::string() : keep_dir + "/" + from + "/" + here.front();
+}
+
+Result recover(const std::string& program, const std::string& from, const std::string& keep_dir, Ports& ports) {
+    Result r;
+    r.from = from;
+    Note why;
+    const std::string now = installed_version(program, ports, &why);
+    if (now == from && !from.empty()) {
+        r.end = Result::End::Nothing;
+        return r;
+    }
+    r.to = now.empty() ? std::string(kNoVersion) : now;
+    r.end = Result::End::RolledBack;
+    const std::string kept = kept_copy(from, keep_dir, ports);
+    if (kept.empty()) {
+        r.back_failed = true;
+        r.back_why = note("no-copy", {{"version", from}});
+        return r;
+    }
+    // The chain as it is now names the new version; the kept copy goes back where the last link names, or over the
+    // program. A step stopped before its install changed nothing, and was caught above.
+    const std::vector<Link> chain = ports.chain(program);
+    std::string detail;
+    bool back = false;
+    if (chain.empty()) {
+        back = ports.restore(kept, program, &detail);
+    } else {
+        const std::string unit = dir_name(resolved(chain.back())) + "/" + base_name(kept);
+        back = (ports.exists(unit) || ports.restore(kept, unit, &detail)) &&
+               ports.relink(chain.back().path, unit, &detail);
+    }
+    if (!back || installed_version(program, ports, &why) != from) {
+        r.back_failed = true;
+        r.back_why = detail.empty() ? note("back-not", {{"version", from}}) : note("detail", {{"text", detail}});
+    }
+    return r;
+}
+
+} // namespace nexus::app::drivers::vendor_update

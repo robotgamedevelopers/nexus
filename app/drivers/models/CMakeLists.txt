@@ -82,3 +82,29 @@ foreach(fault no-persist clear-reason no-sweep malformed cancel-unstarted)
                     invariant PROPERTY TraceMatches
                     WALK app_drivers_grok_batch_walk DATA GrokChildBatchTraceData SEED 1 STEPS 300 FAULTY ${fault})
 endforeach()
+
+# Keeping each vendor CLI up to date (app/drivers/vendor_update.h), v1.0.80's HarnessUpdate.tla extended with the first
+# look, an install that leaves no version, and a stop in the middle of a step.
+foreach(cfg VendorUpdate VendorUpdateCeiling VendorUpdateLatest VendorUpdatePinned)
+    string(TOLOWER ${cfg} lower)
+    app_drivers_tlc(app_drivers_tlc_${lower} VendorUpdate ${cfg}.cfg pass)
+endforeach()
+# Reversed witnesses: each planted fault must be refused by the invariant it breaks.
+foreach(pair Busy:NeverCut Keep:NoBreakerKept NoBack:AlwaysAVersion Retry:BrokenOnce RetryLatest:BrokenOnce
+             Rate:NotEarly NoPin:TurnsOnGood CrashPin:TurnsOnGood Ceiling:UnderCeiling)
+    string(REPLACE ":" ";" parts ${pair})
+    list(GET parts 0 fault)
+    list(GET parts 1 invariant)
+    string(TOLOWER ${fault} lower)
+    app_drivers_tlc(app_drivers_tlc_vendor_update_witness_${lower} VendorUpdate witnesses/WVendorUpdate${fault}.cfg
+                    invariant PROPERTY ${invariant})
+endforeach()
+foreach(seed 1 2 3 4 5 6 7 8)
+    app_drivers_tlc(app_drivers_tlc_vendor_update_trace_${seed} VendorUpdateTrace VendorUpdateTrace.cfg pass
+                    WALK app_drivers_vendor_update_walk DATA VendorUpdateTraceData SEED ${seed} STEPS 200)
+endforeach()
+# Faulty C++ walks: the un-faulted model must reject each (a step it cannot take to the code's state).
+foreach(fault busy keep nopin rate noback crashpin)
+    app_drivers_tlc(app_drivers_tlc_vendor_update_trace_faulty_${fault} VendorUpdateTrace VendorUpdateTrace.cfg deadlock
+                    WALK app_drivers_vendor_update_walk DATA VendorUpdateTraceData SEED 1 STEPS 200 FAULTY ${fault})
+endforeach()

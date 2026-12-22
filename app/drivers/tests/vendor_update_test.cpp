@@ -1,0 +1,706 @@
+// Unit tests of keeping each vendor's command-line program up to date (app/drivers/vendor_update.h;
+// models/VendorUpdate.tla), ported from v1.0.80's tests/server/harness_update_test.cpp: the book (when a check is due,
+// the interval, a too-old start checked once a version, the policy's pins, a harness held after a refusal, a ceiling,
+// the cycle the person sees, the book's text, a v1.0.80 book read), and the steps (check, update, recover) over a fake
+// machine: a fake vendor per harness whose updater flips links or replaces a file in memory, a fake canary, nothing
+// run. No real time (the clock is an argument), no processes, no files, no sockets, no network.
+//
+//   app_drivers_vendor_update_test           runs every group
+//   app_drivers_vendor_update_test <group>   runs one: versions engine cycle steps text
+
+#include "vendor_update.h"
+
+#include <cstdio>
+#include <functional>
+#include <iterator>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace {
+
+using namespace nexus::app::drivers::vendor_update;
+
+int failures = 0;
+
+#define CHECK(cond)                                                                       \
+    do {                                                                                  \
+        if (!(cond)) {                                                                    \
+            std::fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #cond); \
+            ++failures;                                                                   \
+        }                                                                                 \
+    } while (0)
+
+bool starts(const std::string& s, const std::string& p) { return s.compare(0, p.size(), p) == 0; }
+
+constexpr std::uint64_t kHour = 3'600'000;
+
+// A table like the real one, with the checks and installs pointing nowhere real.
+std::vector<Updater> table(const std::string& claudeCeiling = {}) {
+    return {
+        {"claude", "claude", {"fake-check", "claude"}, "", {"{program}", "install", "{version}"}, claudeCeiling},
+        {"grok", "grok", {}, "", {"{program}", "update"}, ""},
+        {"muse", "muse", {}, "", {}, ""},
+    };
+}
+
+// ---- the fake machine ----------------------------------------------------------------------------------------------
+
+// Links (whole paths only), files holding a version, the copies kept, the newest a vendor offers, and which versions
+// keep each AI ready. Its updater is a function of the fake: it changes links and files as the real ones do.
+struct Machine {
+    std::map<std::string, std::string> links;   // path: what it names (absolute)
+    std::map<std::string, std::string> files;   // path: the version the file is
+    std::map<std::string, std::string> kept;    // kept path: the version
+    std::string latest;
+    bool checkFails = false;
+    bool installFails = false;
+    std::set<std::string> breaks;               // versions on which ai1 is not ready
+    bool canaryFails = false;
+    bool keepFails = false;
+    bool relinkFails = false;
+    int installs = 0, checks = 0, canaries = 0;
+    std::vector<std::string> installArgs;
+    std::function<void(Machine&, const std::vector<std::string>&)> updater;
+
+    std::string end(std::string p) const {
+        for (std::size_t i = 0; i <= links.size(); ++i) {
+            const auto l = links.find(p);
+            if (l == links.end()) break;
+            p = l->second;
+        }
+        return p;
+    }
+    std::string version(const std::string& program) const {
+        const auto f = files.find(end(program));
+        if (f != files.end()) return f->second;
+        const auto k = kept.find(program);   // a start pinned to a kept copy runs it
+        return k == kept.end() ? std::string() : k->second;
+    }
+
+    Ports ports() {
+        Ports p;
+        p.run = [this](const std::vector<std::string>& argv, int) {
+            Run r;
+            if (argv.size() == 2 && argv[1] == "--version") {
+                const std::string v = version(argv[0]);
+                if (v.empty()) {
+                    r.end = Run::End::NotFound;
+                    return r;
+                }
+                r.out = v + " (fake)\n";
+                return r;
+            }
+            if (argv[0] == "fake-check") {
+                ++checks;
+                r.code = checkFails ? 7 : 0;
+                r.out = checkFails ? "" : latest + "\n";
+                if (checkFails) r.err = "could not resolve host";
+                return r;
+            }
+            ++installs;
+            installArgs.assign(argv.begin() + 1, argv.end());
+            if (installFails) {
+                r.code = 1;
+                r.err = "download failed\nmore";
+                return r;
+            }
+            if (updater) updater(*this, installArgs);
+            return r;
+        };
+        p.chain = [this](const std::string& path) {
+            std::vector<Link> out;
+            std::string at = path;
+            for (std::size_t i = 0; i <= links.size(); ++i) {
+                const auto l = links.find(at);
+                if (l == links.end()) break;
+                out.push_back(Link{at, l->second});
+                at = l->second;
+            }
+            return out;
+        };
+        p.exists = [this](const std::string& path) { return files.count(path) != 0 || links.count(path) != 0; };
+        p.relink = [this](const std::string& link, const std::string& target, std::string* detail) {
+            if (relinkFails) {
+                *detail = "read-only";
+                return false;
+            }
+            links[link] = target;
+            return true;
+        };
+        p.keep = [this](const std::string& what, const std::string& dir, const std::string& name, std::string* k,
+                        std::string* detail) {
+            if (keepFails || files.count(what) == 0) {
+                *detail = "no space";
+                return false;
+            }
+            *k = dir + "/" + name;
+            kept[*k] = files[what];
+            return true;
+        };
+        p.restore = [this](const std::string& k, const std::string& at, std::string* detail) {
+            const auto it = kept.find(k);
+            if (it == kept.end()) {
+                *detail = "no kept copy";
+                return false;
+            }
+            files[at] = it->second;
+            return true;
+        };
+        p.prune = [this](const std::string& dir, const std::string& name) {
+            for (auto it = kept.begin(); it != kept.end();) {
+                const bool under = starts(it->first, dir + "/");
+                const bool spared = starts(it->first, dir + "/" + name + "/");
+                it = under && !spared ? kept.erase(it) : std::next(it);
+            }
+        };
+        p.entries = [this](const std::string& dir) {
+            std::vector<std::string> out;
+            for (const auto& [path, v] : kept) {
+                (void)v;
+                if (starts(path, dir + "/") && path.find('/', dir.size() + 1) == std::string::npos)
+                    out.push_back(path.substr(dir.size() + 1));
+            }
+            return out;
+        };
+        p.canary = [this](const std::string&, std::vector<Ready>* ais, Note* why) {
+            ++canaries;
+            if (canaryFails) {
+                *why = Note{"detail", {{"text", "the sessions could not be read"}}};
+                return false;
+            }
+            const std::string v = version("/home/bin/claude");
+            ais->clear();
+            const bool broken = breaks.count(v) != 0;
+            ais->push_back(Ready{"ai1", !broken, broken ? "its tools step failed" : ""});
+            ais->push_back(Ready{"ai2", true, ""});
+            return true;
+        };
+        return p;
+    }
+};
+
+// Claude's native install: /home/bin/claude links to /home/versions/<version>; its updater adds a version and flips
+// the link, as `claude install <version>` does.
+Machine claudeMachine(const std::string& installed) {
+    Machine m;
+    m.links["/home/bin/claude"] = "/home/versions/" + installed;
+    m.files["/home/versions/" + installed] = installed;
+    m.updater = [](Machine& self, const std::vector<std::string>& args) {
+        const std::string v = args.size() >= 2 && args[0] == "install" ? args[1] : self.latest;
+        self.files["/home/versions/" + v] = v;
+        self.links["/home/bin/claude"] = "/home/versions/" + v;
+    };
+    return m;
+}
+
+// ---- versions ------------------------------------------------------------------------------------------------------
+
+void testVersions() {
+    CHECK(version_in("2.1.333 (Claude Code)\n") == "2.1.333");
+    CHECK(version_in("codex-cli 0.153.4\n") == "0.153.4");
+    CHECK(version_in("grok 1.0.92 (abc)") == "1.0.92");
+    CHECK(version_in("no version here").empty());
+    CHECK(version_in("1.2 and 3.4.5") == "3.4.5");          // two parts is not a version
+    CHECK(version_in("1.2.3.4").empty());                     // nor four
+    CHECK(version_in("v10.20.30") == "10.20.30");
+    CHECK(version_in("{\"name\":\"9.9.9\",\"tag_name\": \"rust-v0.154.0\"}", "\"tag_name\"") == "0.154.0");
+    CHECK(version_in("{\"name\":\"9.9.9\"}", "\"tag_name\"").empty());
+    CHECK(compare_versions("2.1.322", "2.1.289") > 0);
+    CHECK(compare_versions("2.1.289", "2.1.322") < 0);
+    CHECK(compare_versions("2.10.0", "2.9.99") > 0);         // numbers, not text
+    CHECK(compare_versions("1.0.0", "1.0.0") == 0);
+    CHECK(compare_versions("", "1.0.0") < 0);
+    CHECK(compare_versions("1.0.0", "") > 0);
+    CHECK(says_too_old("ai-a: /x/claude is Claude Code 2.1.289, older than 2.1.322, the version nexus measured"));
+    CHECK(!says_too_old("not signed in"));
+    // The real table: v1.0.80's five harnesses; the ones with an updater never run one with a shell.
+    std::set<std::string> names;
+    for (const Updater& u : updaters()) {
+        names.insert(u.harness);
+        for (const std::string& w : u.install) CHECK(w != "sh" && w != "bash");
+        for (const std::string& w : u.check) CHECK(w != "sh" && w != "bash");
+    }
+    CHECK((names == std::set<std::string>{"antigravity", "claude", "codex", "grok", "muse"}));
+    CHECK(Engine().updater("claude") != nullptr && Engine().updater("claude")->named());
+    CHECK(Engine().updater("claude")->can_check() && Engine().updater("codex")->can_check());
+    CHECK(!Engine().updater("grok")->can_check() && Engine().updater("grok")->automatic());
+    CHECK(Engine().updater("muse") != nullptr && !Engine().updater("muse")->automatic());
+    CHECK(Engine().updater("nobody") == nullptr);
+    // A reason inside a note, and back out.
+    Note outer{"refused", {{"from", "1"}}};
+    outer.with_why(Note{"no-answer-after", {{"program", "p"}}}.with_why(Note{"command", {{"end", "not-found"}}}));
+    CHECK(outer.get("why") == "no-answer-after" && outer.get("why.why") == "command");
+    CHECK((outer.sub("why").sub("why") == Note{"command", {{"end", "not-found"}}}));
+    CHECK(outer.sub("nothing").empty());
+}
+
+// ---- the book ------------------------------------------------------------------------------------------------------
+
+CheckResult answer(const std::string& installed, const std::string& latest) {
+    return CheckResult{true, installed, latest, {}};
+}
+
+// A harness named, and its first step: its version read (a look, no vendor asked), which moves no timer.
+void begin(Engine& e, const std::string& harness, const std::string& program, const std::string& version) {
+    e.use(harness, program);
+    CHECK(e.cycle(harness) == Cycle::Unknown);
+    const auto s = e.next(harness, 0, Policy{}, true);
+    CHECK(s && s->kind == StepKind::Look);
+    CHECK((e.checked(harness, 0, answer(version, "")) == Note{"looked", {{"version", version}}}));
+    CHECK(!e.book(harness)->last_check);
+    CHECK(e.cycle(harness) == Cycle::Current);
+}
+
+void testEngine() {
+    Policy daily;
+    // Before its version is read, nothing is checked: the first step is a look, whatever the policy.
+    {
+        Engine e(table());
+        e.use("claude", "/home/bin/claude");
+        Policy pinned;
+        pinned.pins["claude"] = "2.1.289";
+        const auto s = e.next("claude", 0, pinned, false);
+        CHECK(s && s->kind == StepKind::Look);
+    }
+    // A check is due at once, then not again until the interval has passed (NotEarly).
+    {
+        Engine e(table());
+        begin(e, "claude", "/home/bin/claude", "2.1.289");
+        auto s = e.next("claude", 1000, daily, true);
+        CHECK(s && s->kind == StepKind::Check);
+        CHECK(e.cycle("claude") == Cycle::Checking);
+        CHECK(!e.next("claude", 1000, daily, true));          // running: nothing more
+        CHECK(e.checked("claude", 1001, answer("2.1.333", "2.1.333")).kind == "up-to-date");
+        CHECK(!e.next("claude", 1000 + 23 * kHour, daily, true));
+        Engine manual = e;
+        CHECK(!manual.next("claude", 1001, Policy{0, {{"claude", "pinned"}}}, true, true));
+        const auto forced = manual.next("claude", 1001, daily, false, true);
+        CHECK(forced && forced->kind == StepKind::Check);
+        CHECK(!manual.next("claude", 1001, daily, false, true)); // same check in flight
+        manual.checked("claude", 1002, {true, "1.0.0", "2.0.0", {}});
+        CHECK(!manual.next("claude", 1003, daily, false, true)); // a check the person asked for cannot cut a turn
+        s = e.next("claude", 1000 + 24 * kHour, daily, true);
+        CHECK(s && s->kind == StepKind::Check);
+        e.checked("claude", 0, answer("2.1.333", "2.1.333"));
+        Policy never;                                          // interval 0: never on the timer
+        never.every_ms = 0;
+        CHECK(!e.next("claude", 1000 + 1000 * kHour, never, true));
+        Policy pinned;                                         // a pin: never a step, whatever is due
+        pinned.pins["claude"] = "2.1.333";
+        CHECK(!e.next("claude", 1000 + 1000 * kHour, pinned, true));
+    }
+    // A newer version waits for a safe moment (NeverCut), then is the update's target.
+    {
+        Engine e(table());
+        begin(e, "claude", "/home/bin/claude", "2.1.289");
+        CHECK(e.next("claude", 0, daily, true));
+        const Note n = e.checked("claude", 0, answer("2.1.289", "2.1.333"));
+        CHECK(n.kind == "newer" && n.get("latest") == "2.1.333" && n.get("installed") == "2.1.289");
+        CHECK(e.book("claude")->phase == Phase::Waiting && e.cycle("claude") == Cycle::Available);
+        CHECK(!e.next("claude", 1, daily, false));            // an AI works: wait
+        CHECK(e.book("claude")->phase == Phase::Waiting);
+        const auto s = e.next("claude", 2, daily, true);
+        CHECK(s && s->kind == StepKind::Update && s->target == "2.1.333");
+        CHECK(e.book("claude")->from == "2.1.289" && e.cycle("claude") == Cycle::Applying);
+        const Note u = e.updated("claude", 3, Result{Result::End::Kept, "2.1.289", "2.1.333", {}, false, {}});
+        CHECK((u == Note{"updated", {{"from", "2.1.289"}, {"to", "2.1.333"}}}));
+        CHECK(e.book("claude")->installed == "2.1.333" && e.book("claude")->phase == Phase::Idle);
+        CHECK(e.cycle("claude") == Cycle::Applied);
+    }
+    // Refused once, never again (BrokenOnce): a check that finds it again stays.
+    {
+        Engine e(table());
+        begin(e, "claude", "/home/bin/claude", "2.1.289");
+        e.next("claude", 0, daily, true);
+        e.checked("claude", 0, answer("2.1.289", "2.1.333"));
+        e.next("claude", 0, daily, true);
+        const Note line = e.updated("claude", 1, Result{Result::End::RolledBack, "2.1.289", "2.1.333",
+                                                        Note{"not-ready-after", {{"ai", "ai1"}}}, false, {}});
+        CHECK(line.kind == "refused" && line.get("why") == "not-ready-after" && line.get("why.ai") == "ai1");
+        CHECK(e.book("claude")->refused.count("2.1.333") == 1);
+        CHECK(e.book("claude")->installed == "2.1.289" && e.cycle("claude") == Cycle::Failed);
+        e.next("claude", kDayMs, daily, true);
+        CHECK(e.checked("claude", kDayMs, answer("2.1.289", "2.1.333")).kind == "stays-refused");
+        CHECK(e.book("claude")->phase == Phase::Idle && e.cycle("claude") == Cycle::Current);
+        // A newer one still may be.
+        e.next("claude", 2 * kDayMs, daily, true);
+        e.checked("claude", 2 * kDayMs, answer("2.1.289", "2.1.340"));
+        CHECK(e.book("claude")->phase == Phase::Waiting && e.book("claude")->target == "2.1.340");
+    }
+    // A too-old start asks a check before the interval, once for each version installed.
+    {
+        Engine e(table());
+        begin(e, "claude", "/home/bin/claude", "2.1.289");
+        e.next("claude", 0, daily, true);
+        e.checked("claude", 0, answer("2.1.289", "2.1.289"));
+        e.refused_start("claude");
+        auto s = e.next("claude", 10, daily, true);
+        CHECK(s && s->kind == StepKind::Check);
+        e.checked("claude", 10, answer("2.1.289", "2.1.289"));
+        e.refused_start("claude");                              // again, the same version: no check
+        CHECK(!e.next("claude", 20, daily, true));
+        CHECK(e.book("claude")->last_check == 0u);              // the too-old check did not move the timer
+    }
+    // A ceiling: a newer version past it is never the target.
+    {
+        Engine e(table("2.1.330"));
+        begin(e, "claude", "/home/bin/claude", "2.1.289");
+        e.next("claude", 0, daily, true);
+        const Note n = e.checked("claude", 0, answer("2.1.289", "2.1.333"));
+        CHECK(n.kind == "stays-under-ceiling" && n.get("ceiling") == "2.1.330");
+        CHECK(e.book("claude")->phase == Phase::Idle);
+    }
+    // A harness that cannot check: its updater is its check, run at a safe moment; refused, it is held on the version
+    // it went back to until that version changes by other hands.
+    {
+        Engine e(table());
+        begin(e, "grok", "/home/bin/grok", "1.0.92");
+        CHECK(!e.next("grok", 0, daily, true));                // no check to run: straight to waiting
+        CHECK(e.book("grok")->phase == Phase::Waiting);
+        auto s = e.next("grok", 0, daily, true);
+        CHECK(s && s->kind == StepKind::Update && s->target.empty());
+        e.updated("grok", 1, Result{Result::End::RolledBack, "1.0.92", "1.0.93", Note{"detail", {}}, false, {}});
+        CHECK(e.book("grok")->held == "1.0.92");
+        s = e.next("grok", kDayMs, daily, true);
+        CHECK(s && s->kind == StepKind::Look);                 // held: only its version is read
+        e.checked("grok", kDayMs, answer("1.0.92", ""));
+        CHECK(!e.next("grok", kDayMs, daily, true));
+        s = e.next("grok", 2 * kDayMs, daily, true);
+        CHECK(s && s->kind == StepKind::Look);
+        e.checked("grok", 2 * kDayMs, answer("1.0.95", ""));   // the person updated it
+        CHECK(e.book("grok")->held.empty());
+        CHECK(!e.next("grok", 3 * kDayMs, daily, true));
+        CHECK(e.book("grok")->phase == Phase::Waiting);
+    }
+    // No updater: its version is read on the timer, nothing more.
+    {
+        Engine e(table());
+        begin(e, "muse", "/home/bin/muse", "0.4.0");
+        auto s = e.next("muse", 0, daily, true);
+        CHECK(s && s->kind == StepKind::Look);
+        CHECK((e.checked("muse", 0, answer("0.4.1", "")) == Note{"looked", {{"version", "0.4.1"}}}));
+        e.refused_start("muse");
+        CHECK(!e.next("muse", 1, daily, true));
+        const auto rows = e.rows(daily);
+        CHECK(rows.size() == 1 && rows[0].state.kind == "by-hand" && rows[0].installed == "0.4.1");
+    }
+    // A failed check: said, nothing installed, the next on the timer.
+    {
+        Engine e(table());
+        begin(e, "claude", "/home/bin/claude", "2.1.289");
+        e.next("claude", 0, daily, true);
+        const Note n = e.checked("claude", 0, CheckResult{false, "2.1.289", "", Note{"detail", {{"text", "offline"}}}});
+        CHECK(n.kind == "check-failed" && n.get("why.text") == "offline");
+        CHECK(e.book("claude")->phase == Phase::Idle);
+        CHECK(!e.next("claude", 1, daily, true));
+    }
+    // Another program is another install: the version read of the one before is dropped, but not mid-step.
+    {
+        Engine e(table());
+        e.use("claude", "/a/claude");
+        e.next("claude", 0, daily, true);
+        e.checked("claude", 0, answer("2.1.289", "2.1.289"));
+        e.use("claude", "/b/claude");
+        CHECK(e.book("claude")->program == "/b/claude" && e.book("claude")->installed.empty());
+        auto s = e.next("claude", 0, daily, true);
+        CHECK(s && s->kind == StepKind::Look);
+        e.checked("claude", 0, answer("2.1.289", ""));
+        s = e.next("claude", 0, daily, true);
+        CHECK(s && s->kind == StepKind::Check);
+        e.checked("claude", 0, answer("2.1.289", "2.1.333"));
+        s = e.next("claude", 0, daily, true);
+        CHECK(s && s->kind == StepKind::Update && e.book("claude")->phase == Phase::Updating);
+        e.use("claude", "/c/claude");
+        CHECK(e.book("claude")->program == "/b/claude");
+    }
+    // Going back failed: said loudly, with why, and the version tried stays installed.
+    {
+        Engine e(table());
+        begin(e, "claude", "/home/bin/claude", "2.1.289");
+        e.next("claude", 0, daily, true);
+        e.checked("claude", 0, answer("2.1.289", "2.1.333"));
+        e.next("claude", 0, daily, true);
+        const Note line = e.updated("claude", 1, Result{Result::End::RolledBack, "2.1.289", "2.1.333",
+                                                        Note{"detail", {}}, true,
+                                                        Note{"back-detail", {{"detail", "read-only"}}}});
+        CHECK(line.kind == "back-failed" && line.get("harness") == "claude" && line.get("back") == "back-detail" &&
+              line.get("back.detail") == "read-only");
+        CHECK(e.book("claude")->installed == "2.1.333" && e.cycle("claude") == Cycle::Failed);
+    }
+    // The rows: pinned, off, held, waiting to install.
+    {
+        Engine e(table());
+        begin(e, "claude", "/home/bin/claude", "2.1.289");
+        e.next("claude", 0, daily, true);
+        e.checked("claude", 0, answer("2.1.289", "2.1.333"));
+        Policy pinned;
+        pinned.pins["claude"] = "2.1.289";
+        CHECK(e.rows(pinned)[0].state.kind == "pinned" && e.rows(pinned)[0].state.get("version") == "2.1.289");
+        Policy off;
+        off.every_ms = 0;
+        CHECK(e.rows(off)[0].state.kind == "off");
+        const Row r = e.rows(daily)[0];
+        CHECK(r.state.kind == "phase" && r.state.get("phase") == "waiting" && r.state.get("target") == "2.1.333");
+        CHECK(r.cycle == Cycle::Available && r.check_note.kind == "newer");
+    }
+}
+
+// ---- the steps -----------------------------------------------------------------------------------------------------
+
+void testSteps() {
+    const Engine e(table());
+    const Updater& claude = *e.updater("claude");
+    const Updater& grok = *e.updater("grok");
+    // A check: installed and newest, nothing installed; a look asks no vendor.
+    {
+        Machine m = claudeMachine("2.1.289");
+        m.latest = "2.1.333";
+        Ports p = m.ports();
+        const CheckResult r = check(claude, "/home/bin/claude", p);
+        CHECK(r.ok && r.installed == "2.1.289" && r.latest == "2.1.333");
+        CHECK(m.installs == 0 && m.checks == 1);
+        m.checkFails = true;
+        const CheckResult bad = check(claude, "/home/bin/claude", p);
+        CHECK(!bad.ok && bad.why.kind == "command" && bad.why.get("end") == "exited" && bad.why.get("code") == "7" &&
+              bad.why.get("said") == "could not resolve host" && bad.why.get("command") == "fake-check claude");
+        const CheckResult l = look("/home/bin/claude", p);
+        CHECK(l.ok && l.installed == "2.1.289" && m.checks == 2);
+        const CheckResult none = look("/nowhere/claude", p);
+        CHECK(!none.ok && none.why.kind == "command" && none.why.get("end") == "not-found");
+    }
+    // A good version is kept; the copy kept of the one before is pruned only of older ones.
+    {
+        Machine m = claudeMachine("2.1.289");
+        m.latest = "2.1.333";
+        m.kept["/keep/2.1.220/2.1.220"] = "2.1.220";
+        Ports p = m.ports();
+        const Result r = update(claude, "/home/bin/claude", "2.1.333", "/keep", {}, p);
+        CHECK(r.end == Result::End::Kept && r.from == "2.1.289" && r.to == "2.1.333");
+        CHECK(m.installArgs == (std::vector<std::string>{"install", "2.1.333"}));
+        CHECK(m.version("/home/bin/claude") == "2.1.333");
+        CHECK(m.canaries == 2);
+        CHECK(m.kept.count("/keep/2.1.289/2.1.289") == 1 && m.kept.count("/keep/2.1.220/2.1.220") == 0);
+    }
+    // A version that stops an AI that was ready goes back: the link flipped back (NoBreakerKept).
+    {
+        Machine m = claudeMachine("2.1.289");
+        m.breaks = {"2.1.333"};
+        Ports p = m.ports();
+        const Result r = update(claude, "/home/bin/claude", "2.1.333", "/keep", {}, p);
+        CHECK(r.end == Result::End::RolledBack && !r.back_failed);
+        CHECK(r.why.kind == "not-ready-after" && r.why.get("ai") == "ai1" && r.why.get("from") == "2.1.289" &&
+              r.why.get("to") == "2.1.333" && r.why.get("reason") == "its tools step failed");
+        CHECK(m.version("/home/bin/claude") == "2.1.289");
+        CHECK(m.links["/home/bin/claude"] == "/home/versions/2.1.289");
+    }
+    // An AI the second check does not list is not ready.
+    {
+        Machine m = claudeMachine("2.1.289");
+        Ports p = m.ports();
+        int calls = 0;
+        p.canary = [&](const std::string&, std::vector<Ready>* ais, Note*) {
+            *ais = {Ready{"ai1", true, ""}};
+            if (++calls == 2) ais->clear();
+            return true;
+        };
+        const Result r = update(claude, "/home/bin/claude", "2.1.333", "/keep", {}, p);
+        CHECK(r.end == Result::End::RolledBack && r.why.get("missing") == "yes");
+    }
+    // An AI not ready before is no reason to go back.
+    {
+        Machine m = claudeMachine("2.1.289");
+        m.breaks = {"2.1.289", "2.1.333"};
+        Ports p = m.ports();
+        CHECK(update(claude, "/home/bin/claude", "2.1.333", "/keep", {}, p).end == Result::End::Kept);
+    }
+    // A refused version an updater installs anyway, and one past the ceiling, go back before any canary.
+    {
+        Machine m = claudeMachine("2.1.289");
+        m.updater = [](Machine& self, const std::vector<std::string>&) {
+            self.files["/home/versions/2.1.333"] = "2.1.333";
+            self.links["/home/bin/claude"] = "/home/versions/2.1.333";
+        };
+        Ports p = m.ports();
+        Result r = update(grok, "/home/bin/claude", "", "/keep", {"2.1.333"}, p);
+        CHECK(r.end == Result::End::RolledBack && r.why.kind == "refused-before");
+        CHECK(m.version("/home/bin/claude") == "2.1.289" && m.canaries == 1);
+        Updater capped = claude;
+        capped.ceiling = "2.1.300";
+        r = update(capped, "/home/bin/claude", "2.1.333", "/keep", {}, p);
+        CHECK(r.end == Result::End::RolledBack && r.why.kind == "past-ceiling" && r.why.get("ceiling") == "2.1.300");
+        CHECK(m.version("/home/bin/claude") == "2.1.289");
+    }
+    // A plain file replaced in place (agy's way): the kept copy goes back over it.
+    {
+        Machine m;
+        m.files["/opt/agy"] = "1.4.0";
+        m.updater = [](Machine& self, const std::vector<std::string>&) { self.files["/opt/agy"] = "1.5.0"; };
+        Ports p = m.ports();
+        p.canary = [&](const std::string&, std::vector<Ready>* ais, Note*) {
+            *ais = {Ready{"ai3", m.files["/opt/agy"] != "1.5.0", "it does not start"}};
+            return true;
+        };
+        const Result r = update(grok, "/opt/agy", "", "/keep", {}, p);
+        CHECK(r.end == Result::End::RolledBack && !r.back_failed);
+        CHECK(m.files["/opt/agy"] == "1.4.0");
+    }
+    // An updater that deletes the version before and leaves nothing that answers: back from the kept copy
+    // (AlwaysAVersion), and "no version" is never a refused version.
+    {
+        Machine m = claudeMachine("2.1.289");
+        m.updater = [](Machine& self, const std::vector<std::string>&) {
+            self.files.erase("/home/versions/2.1.289");
+            self.links["/home/bin/claude"] = "/home/versions/broken";
+        };
+        Ports p = m.ports();
+        const Result r = update(claude, "/home/bin/claude", "2.1.333", "/keep", {}, p);
+        CHECK(r.end == Result::End::RolledBack && !r.back_failed && r.why.kind == "no-answer-after");
+        CHECK(r.why.get("why") == "command" && r.why.get("why.end") == "not-found");
+        CHECK(m.version("/home/bin/claude") == "2.1.289");
+        Engine book(table());
+        book.use("claude", "/home/bin/claude");
+        book.updated("claude", 0, r);
+        CHECK(book.book("claude")->refused.empty());
+        CHECK(book.book("claude")->installed == "2.1.289");
+    }
+    // Nothing newer: nothing changes, and the canary ran only before.
+    {
+        Machine m = claudeMachine("1.0.92");
+        m.updater = [](Machine&, const std::vector<std::string>&) {};
+        Ports p = m.ports();
+        const Result r = update(grok, "/home/bin/claude", "", "/keep", {}, p);
+        CHECK(r.end == Result::End::Nothing && r.from == "1.0.92" && m.canaries == 1);
+    }
+    // An install that fails with nothing changed: a failure, with its command and the first line it said.
+    {
+        Machine m = claudeMachine("2.1.289");
+        m.installFails = true;
+        Ports p = m.ports();
+        const Result r = update(claude, "/home/bin/claude", "2.1.333", "/keep", {}, p);
+        CHECK(r.end == Result::End::Failed && r.why.kind == "command" && r.why.get("said") == "download failed");
+        CHECK(r.why.get("command") == "/home/bin/claude install 2.1.333");
+        CHECK(m.version("/home/bin/claude") == "2.1.289");
+    }
+    // No copy could be kept, or the AIs could not be checked: nothing is installed.
+    {
+        Machine m = claudeMachine("2.1.289");
+        m.keepFails = true;
+        Ports p = m.ports();
+        Result r = update(claude, "/home/bin/claude", "2.1.333", "/keep", {}, p);
+        CHECK(r.end == Result::End::Failed && r.why.kind == "no-keep" && m.installs == 0);
+        m.keepFails = false;
+        m.canaryFails = true;
+        r = update(claude, "/home/bin/claude", "2.1.333", "/keep", {}, p);
+        CHECK(r.end == Result::End::Failed && r.why.kind == "canary-before" && m.installs == 0);
+    }
+    // Going back that fails is said.
+    {
+        Machine m = claudeMachine("2.1.289");
+        m.breaks = {"2.1.333"};
+        m.relinkFails = true;
+        Ports p = m.ports();
+        const Result r = update(claude, "/home/bin/claude", "2.1.333", "/keep", {}, p);
+        CHECK(r.end == Result::End::RolledBack && r.back_failed && r.back_why.kind == "back-detail" &&
+              r.back_why.get("detail") == "read-only");
+    }
+    // After a stop in the middle: back to the version before from the kept copy; already there, nothing. Meanwhile a
+    // start runs the kept copy (VendorUpdate.tla fault crashpin: v1.0.80 ran the version under trial).
+    {
+        Machine m = claudeMachine("2.1.333");
+        m.kept["/keep/2.1.289/2.1.289"] = "2.1.289";
+        Ports p = m.ports();
+        const std::string pin = kept_copy("2.1.289", "/keep", p);
+        CHECK(pin == "/keep/2.1.289/2.1.289" && m.version(pin) == "2.1.289");
+        Result r = recover("/home/bin/claude", "2.1.289", "/keep", p);
+        CHECK(r.end == Result::End::RolledBack && !r.back_failed);
+        CHECK(m.version("/home/bin/claude") == "2.1.289");
+        r = recover("/home/bin/claude", "2.1.289", "/keep", p);
+        CHECK(r.end == Result::End::Nothing);
+        Machine none = claudeMachine("2.1.333");
+        Ports q = none.ports();
+        CHECK(kept_copy("2.1.289", "/keep", q).empty());
+        r = recover("/home/bin/claude", "2.1.289", "/keep", q);
+        CHECK(r.back_failed && r.back_why.kind == "no-copy" && r.back_why.get("version") == "2.1.289");
+    }
+}
+
+// ---- the book's text -----------------------------------------------------------------------------------------------
+
+void testText() {
+    Policy daily;
+    Engine e(table());
+    begin(e, "claude", "/home/bin/claude", "2.1.289");
+    e.next("claude", 5, daily, true);
+    e.checked("claude", 5, answer("2.1.289", "2.1.333"));
+    e.next("claude", 6, daily, true);   // updating from 2.1.289
+    e.use("grok", "/home/bin/grok");
+    e.book("grok")->refused = {"1.0.93"};
+    e.book("grok")->held = "1.0.92";
+    e.book("grok")->installed = "1.0.92";
+    e.book("grok")->outcome = Outcome::Back;
+    e.book("grok")->update_note = Note{"refused", {{"from", "1.0.92"}, {"to", "1.0.93"}, {"why", "detail"},
+                                                   {"why.text", "tab\there=x"}}};
+    const std::string t = e.text();
+    Engine back(table());
+    Note why;
+    CHECK(back.read(t, &why));
+    const Book* c = back.book("claude");
+    CHECK(c != nullptr && c->interrupted && c->from == "2.1.289" && c->last_check == 5u);
+    CHECK(c->installed == "2.1.289" && c->program == "/home/bin/claude");
+    CHECK(c->check_note.kind == "newer" && c->check_note.get("latest") == "2.1.333");
+    CHECK(back.cycle("claude") == Cycle::Applying);
+    const Book* g = back.book("grok");
+    CHECK(g != nullptr && g->refused.count("1.0.93") == 1 && g->held == "1.0.92" && !g->interrupted);
+    CHECK(g->outcome == Outcome::Back && g->update_note.get("why.text") == "tab here=x");
+    CHECK(g->update_note.kind == "refused" && g->update_note.get("to") == "1.0.93");
+    // Read back mid-step: the next safe moment goes back, and only then; the program is not changed meanwhile.
+    back.use("claude", "/other/claude");
+    CHECK(back.book("claude")->program == "/home/bin/claude");
+    CHECK(!back.next("claude", 7, daily, false));
+    const auto s = back.next("claude", 7, daily, true);
+    CHECK(s && s->kind == StepKind::Recover && s->target == "2.1.289");
+    const Note n = back.updated("claude", 8, Result{Result::End::RolledBack, "2.1.289", "2.1.333", {}, false, {}});
+    CHECK(n.kind == "recovered-back");
+    CHECK(back.book("claude")->refused.count("2.1.333") == 0);   // never judged: not refused
+    CHECK(back.book("claude")->installed == "2.1.289" && !back.book("claude")->interrupted);
+    // v1.0.80's own book reads: its keys kept, its English lines and its refresh skipped.
+    const std::string v1 = "nexus-harness-updates 1\nharness claude\nprogram /home/bin/claude\ninstalled 2.1.289\n"
+                           "refresh 3\nchecked 5\nrefused 2.1.300\ncheck-line up to date at 2.1.289\n"
+                           "update-line refused 2.1.300 and went back to 2.1.289: ai1 broke\nupdated 4\nend\n";
+    Engine old(table());
+    CHECK(old.read(v1, &why));
+    CHECK(old.book("claude")->installed == "2.1.289" && old.book("claude")->last_check == 5u &&
+          old.book("claude")->refused.count("2.1.300") == 1 && old.book("claude")->updated_at == 4u &&
+          old.book("claude")->check_note.empty());
+    // Refusals.
+    CHECK(!back.read("something else\n", &why) && why.kind == "book-header");
+    CHECK(!back.read("nexus-harness-updates 1\nharness claude\n", &why) && why.kind == "book-unended");
+    CHECK(!back.read("nexus-harness-updates 1\nprogram x\nend\n", &why) && why.kind == "book-orphan-line");
+    CHECK(back.book("grok") != nullptr);   // a refused read leaves the book as it was
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    const std::map<std::string, void (*)()> groups = {
+        {"versions", testVersions}, {"engine", testEngine}, {"steps", testSteps}, {"text", testText},
+    };
+    if (argc > 1) {
+        const auto g = groups.find(argv[1]);
+        if (g == groups.end()) {
+            std::fprintf(stderr, "vendor_update_test: no group %s\n", argv[1]);
+            return 2;
+        }
+        g->second();
+    } else {
+        for (const auto& [name, run] : groups) {
+            (void)name;
+            run();
+        }
+    }
+    if (failures > 0) std::fprintf(stderr, "vendor_update_test: %d failures\n", failures);
+    else std::printf("vendor_update_test: every check passed\n");
+    return failures == 0 ? 0 : 1;
+}
