@@ -2039,6 +2039,7 @@ std::string HarnessAdapter::encode_turn_start(std::uint64_t req_id, std::uint64_
 
 std::string HarnessAdapter::encode_steer(std::uint64_t req_id, std::uint64_t turn, std::uint64_t steer_id,
                                          std::string_view vendor_sid, std::string_view text) {
+    if (harness_ != Harness::Antigravity) steer_calls_.insert(req_id);  // Antigravity's steer ids are strings
     switch (harness_) {
         case Harness::Codex:
         case Harness::Muse: {
@@ -2674,8 +2675,10 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         err.cause = cause;
         // Row 2.10, as v1's rpc driver matches every answer to its call (drivers/rpc/nexus_rpc/backends.py:2706): an
         // error that answers a call other than the turn's own prompt is that call's, not the turn's; it names no turn.
+        // An error with an id no call used is a stray, and fails the turn as v1 does (driver.py:539-540).
         const auto answered = doc.get_u64("id");
-        const bool other_call = answered.has_value() && p0_req_id_ != 0 && *answered != p0_req_id_;
+        const bool other_call = answered.has_value() && p0_req_id_ != 0 && *answered != p0_req_id_ &&
+                                steer_calls_.erase(*answered) != 0;
         if (active_turn > 0 && !other_call) err.turn = active_turn;
         const auto code_num = error_obj->get_i64("code").value_or(0);
         if (const JsonValue* data = error_obj->get("data")) {
@@ -2780,10 +2783,19 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
 
         if (auto stop_reason = result->get_str("stopReason")) {
             // Row 2.10: a Grok turn ends on its own session/prompt answer, never on another call's (v1 backends.py:2706).
+            // An answer to a steer's call is that steer's; one with an id no call used fails the turn (v1 driver.py
+            // :472-503, :539-540).
             if (harness_ == Harness::Grok && p0_req_id_ != 0) {
                 const auto answered = doc.get_u64("id");
                 if (answered && *answered != p0_req_id_) {
                     if (has_usage) events_out.push_back(std::move(parsed_usage));
+                    if (steer_calls_.erase(*answered) == 0 && active_turn > 0) {
+                        proto::Error stray;
+                        stray.cause = "The harness returned an unexpected response ID.";
+                        stray.turn = active_turn;
+                        stray.code = proto::ErrorCode::Harness;
+                        events_out.push_back(std::move(stray));
+                    }
                     return Status::ok();
                 }
             }

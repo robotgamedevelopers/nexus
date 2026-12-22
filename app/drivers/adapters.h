@@ -269,6 +269,10 @@ private:
 
     // R249 / R250 Antigravity turn & steer FIFO state:
     std::uint64_t p0_req_id_ = 0;
+    // Row 2.10: the ids of steer calls written and not yet answered (numeric JSON-RPC ids). An answer to one is that
+    // steer's, not the turn's; an answer whose id is neither one of these nor the turn's own prompt is a stray (v1
+    // drivers/rpc/nexus_rpc/driver.py:472-503 and :539-540).
+    std::set<std::uint64_t> steer_calls_;
     bool ahead_ = false;
     bool turn_is_wake_or_peer_ = false;
     bool tools_used_ = false;
