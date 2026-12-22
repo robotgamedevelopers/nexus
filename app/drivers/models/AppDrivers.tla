@@ -249,12 +249,19 @@ QueuePrompt(s, big) ==
                          cliCanaryOk, cliUpdating, mcpWait, inFlightSteers, fromQueue, steerKept,
                          steerKeptHist, ackAwait, steerLive, openedId, tooLargeKept, noticed>>
 
+\* Output of the open turn (a child it started, a tool line: mark_turn_answered) is its answer, as text is: the credits
+\* are back (v1 supervisor.cpp:1448-1450, 1531-1533; markTurnAnswered). With no turn open it answers nothing.
+AnsweredIf(s, cond) ==
+    /\ creditsOut' = [creditsOut EXCEPT ![s] = IF cond THEN FALSE ELSE @]
+    /\ resetAt' = [resetAt EXCEPT ![s] = IF cond THEN 0 ELSE @]
+
 SpawnChild(s) ==
     /\ driverAlive[s]
     /\ children[s] < 2
     /\ children' = [children EXCEPT ![s] = @ + 1]
+    /\ AnsweredIf(s, openTurns[s] = 1)
     /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
-                 creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
+                 quotaZero, hasFallback, wakePending, driverDown,
                  signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
                  cliCanaryOk, cliUpdating, mcpWait, inFlightSteers>>
     /\ UNCHANGED steerVars
@@ -264,8 +271,9 @@ FinishChild(s) ==
     /\ children[s] > 0
     /\ children' = [children EXCEPT ![s] = @ - 1]
     /\ wakePending' = [wakePending EXCEPT ![s] = IF children'[s] = 0 /\ openTurns[s] = 0 THEN TRUE ELSE @]
+    /\ AnsweredIf(s, openTurns[s] = 1 /\ children'[s] > 0)
     /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
-                 creditsOut, quotaZero, hasFallback, resetAt, driverDown,
+                 quotaZero, hasFallback, driverDown,
                  signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
                  cliCanaryOk, cliUpdating, mcpWait, inFlightSteers>>
     /\ UNCHANGED steerVars
@@ -411,8 +419,9 @@ BeginMcpWait(s) ==
     /\ openTurns[s] = 1
     /\ ~mcpWait[s]
     /\ mcpWait' = [mcpWait EXCEPT ![s] = TRUE]
+    /\ AnsweredIf(s, TRUE)
     /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
-                 children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
+                 children, quotaZero, hasFallback, wakePending, driverDown,
                  signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
                  cliCanaryOk, cliUpdating, inFlightSteers>>
     /\ UNCHANGED steerVars
@@ -432,8 +441,9 @@ KillChild(s) ==
     /\ driverAlive[s]
     /\ children[s] > 0
     /\ children' = [children EXCEPT ![s] = @ - 1]
+    /\ AnsweredIf(s, openTurns[s] = 1 /\ children'[s] > 0)
     /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
-                 creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
+                 quotaZero, hasFallback, wakePending, driverDown,
                  signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
                  cliCanaryOk, cliUpdating, mcpWait, inFlightSteers>>
     /\ UNCHANGED steerVars
