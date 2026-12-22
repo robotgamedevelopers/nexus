@@ -12,12 +12,13 @@
 #include <vector>
 
 #include "app/drivers/sessions.h"
+#include "app/engine/walled_runner.h"
 #include "app/jobs/jobs.h"
 #include "app/wall/wall.h"
 
 namespace nexus::app::engine {
 
-class PlatformWallEnforcer final : public jobs::WallEnforcer {
+class PlatformWallEnforcer final : public jobs::WallEnforcer, public SeatWallBuilder {
 public:
     PlatformWallEnforcer(std::string state_dir,
                          std::string wall_exec_bin = {},
@@ -73,6 +74,11 @@ public:
                                                    bool inherit_environment,
                                                    std::vector<int>& preserve_fds) const;
 
+    [[nodiscard]] core::platform::Status wrap_seat_argv(const SeatWallRequest& req,
+                                                        std::vector<std::string>& argv,
+                                                        std::vector<std::string>& environment,
+                                                        std::vector<int>& preserve_fds) const override;
+
     [[nodiscard]] core::platform::Status wrap(const jobs::WallSpec& spec,
                                               core::held::SpawnRequest& request) override;
 
@@ -82,6 +88,9 @@ public:
                                               std::vector<int>& preserve_fds) const;
 
 private:
+    [[nodiscard]] core::platform::Status build_driver_policy(const drivers::SessionConfig& scfg,
+                                                             const drivers::WallOptions& wopts,
+                                                             wall::WallPolicySpec& out_pspec) const;
     [[nodiscard]] core::platform::Status compute_expected_write_roots(const wall::WallPolicySpec& pspec,
                                                                       std::vector<std::string>& out_writes) const;
     [[nodiscard]] core::platform::Status validate_policy_paths(const wall::WallPolicySpec& pspec,
