@@ -116,6 +116,17 @@ if(NOT views_built_lib STREQUAL NEXUS_VIEWS_RUST_LIB)
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${views_built_lib}" "${NEXUS_VIEWS_RUST_LIB}")
 endif()
 
+if(NEXUS_VIEWS_CARGO_OFFLINE)
+    include("${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/cargo_offline_check.cmake")
+    nexus_cargo_require_offline_cache(
+        CARGO "${NEXUS_VIEWS_CARGO}"
+        RUSTC "${NEXUS_VIEWS_RUSTC}"
+        MANIFEST "${NEXUS_VIEWS_RUST_DIR}/Cargo.toml"
+        TARGET "${views_rust_triple}"
+        LABEL "nexus_game_views"
+        ENV ${views_env_cmd})
+endif()
+
 add_custom_command(
     OUTPUT "${NEXUS_VIEWS_RUST_LIB}"
     COMMAND "${CMAKE_COMMAND}" -E env ${views_env_cmd} "${NEXUS_VIEWS_CARGO}" ${views_cargo_args}
