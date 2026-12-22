@@ -94,12 +94,16 @@ def temp_parent(cwd, environ=None):
     writes those whatever a plain "none" says, and the glob that denies them would deny a directory inside them too).
     Else (a driver run by hand, a server whose own TMPDIR is /tmp) inside the AI's work dir, as before
     (work_temp_parent): the workspace is written by the AI, which could then move that directory while it runs, and the
-    check at each start is all that holds it at its name."""
+    check at each start is all that holds it at its name. One the server made that is not the directory itself (a
+    link, a link in its path, no directory, another user's) refuses the start: the work dir never stands in for it."""
     own = (os.environ if environ is None else environ).get("TMPDIR", "")
     if own and os.path.isabs(own) and Path(own).name.startswith(OWN_TEMP_PREFIX):
         real, why = wall_dirs.grant_root(own)
-        if not why and not any(Path(real).is_relative_to(Path(root).resolve()) or Path(real).is_relative_to(root)
-                               for root in SHARED_TMP_ROOTS):
+        if why:
+            raise ValueError(f"The AI's own temporary directory {own} {why}: {wall_dirs.ROOT_RULE}; remove what stands "
+                             "at that name (nexus-server makes that directory, for the AI alone) and start it again.")
+        if not any(Path(real).is_relative_to(Path(root).resolve()) or Path(real).is_relative_to(root)
+                   for root in SHARED_TMP_ROOTS):
             return real
     return work_temp_parent(cwd)
 
@@ -113,10 +117,23 @@ HOME_SETTINGS = (".gitconfig", ".config/git/config", ".config/git/ignore", ".con
                  ".bash_profile", ".bashrc", ".zshrc", ".zshenv", ".zprofile", ".inputrc")
 
 
-def wall_reads(env=None):
-    """The process wall's read list the server gave this driver (NEXUS_WALL_READ, colon-joined), resolved."""
+def wall_reads(env=None, home=None):
+    """The process wall's read list the server gave this driver (NEXUS_WALL_READ, colon-joined), each resolved once and
+    read as that look found it; one that leads through a link onto the floor under `home` (the person's:
+    wall_dirs.on_floor) is left out. One the server names on the floor as itself (its own build, which every wall
+    reads) is its to name."""
     env = os.environ if env is None else env
-    return [Path(p).resolve() for p in env.get("NEXUS_WALL_READ", "").split(":") if os.path.isabs(p) and p != "/"]
+    home = Path.home() if home is None else Path(home)
+    out = []
+    for p in env.get("NEXUS_WALL_READ", "").split(":"):
+        if not os.path.isabs(p) or p == "/":
+            continue
+        found = Path(p).resolve()
+        through_link = not wall_dirs.is_own_real_path(os.path.normpath(p), str(found))
+        if through_link and wall_dirs.on_floor(found, home):
+            continue
+        out.append(found)
+    return out
 
 
 def secrets_paths(env=None):
@@ -233,7 +250,7 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
     if SYSTEM_PERL.is_dir():
         access[str(SYSTEM_PERL)] = "read"
     if not limited:
-        for path in wall_reads():
+        for path in wall_reads(home=operator):
             if path.is_dir() and not any(c in str(path) for c in "*?[]") and not any(
                     path.is_relative_to(p) or p.is_relative_to(path) for p in resolved):
                 access[str(path)] = "read"

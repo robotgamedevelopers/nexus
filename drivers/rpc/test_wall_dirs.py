@@ -4,6 +4,7 @@ on macOS, and strictly inside no directory an AI writes (NEXUS_AI_WRITERS, the l
 directories and links in the test's own temporary directory; each refusal checked for its reason."""
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import types
@@ -127,6 +128,19 @@ class GrantRootsAtTheDriver(unittest.TestCase):
         for named, real in (("/tmpx/a", "/private/tmpx/a"), ("/Users/u/tmp", "/private/Users/u/tmp"),
                             ("/tmp/x", "/private/tmp/y")):
             self.assertFalse(wall_dirs.is_own_real_path(named, real, "darwin"), named)
+
+    def test_a_link_in_the_path_that_differs_only_in_case_is_not_the_directory_itself(self):
+        # On macOS the case of a name is compared folded; a volume that tells case apart can hold a link x to X, which
+        # the fold alone would take for X. Each component that differs is looked at: a link there is refused.
+        (self.root / "Case" / "own").mkdir(parents=True)
+        if (self.root / "case").exists():
+            self.skipTest("this volume ignores case: no link can stand at the other spelling")
+        (self.root / "case").symlink_to(self.root / "Case")
+        real, why = wall_dirs.grant_root(str(self.root / "case" / "own"), platform="darwin")
+        self.assertEqual((real, why), (None, f"is not its own real path (it is {self.root}/Case/own: a link stands in its path)"))
+        self.assertEqual(wall_dirs.grant_root(str(self.root / "Case" / "own"), platform="darwin"),
+                         (str(self.root / "Case" / "own"), ""))
+        self.assertIsNone(wall_dirs.case_link_in("/private/tmp/x", "/private/tmp/x"))
 
     def test_a_grant_root_is_the_directory_itself(self):
         self.assertEqual(wall_dirs.root_refusal(str(self.emma)), "")
@@ -306,6 +320,37 @@ class GrantedAsChecked(unittest.TestCase):
                                                                 write_dirs=[str(shared)], read_dirs=[str(docs)]),
                                       self.granted)
 
+    def test_codexs_wall_reads_are_read_as_found_and_never_onto_the_floor(self):
+        # The server's read list (NEXUS_WALL_READ), each name looked at once: one that is, or comes to be, a link onto
+        # the floor (~/.gnupg, ~/.config/gcloud, ~/.codex) is not read, whatever its name.
+        floor = [self.home / ".gnupg", self.home / ".config" / "gcloud", self.home / ".codex"]
+        for d in floor:
+            d.mkdir(parents=True)
+        docs = self.root / "work" / "docs"
+        docs.mkdir()
+        links = []
+        for i, d in enumerate(floor):
+            links.append(self.root / "work" / f"read-{i}")
+            links[-1].symlink_to(d)
+        reads = ":".join(str(p) for p in (self.emma, docs, *links))
+
+        def profile():
+            from nexus_rpc.codex_account import permission_settings
+            with mock.patch.dict(os.environ, {"NEXUS_WALL_READ": reads}):
+                return permission_settings(self.root / "acct", str(self.emma), limited=False)
+
+        def on_floor(paths):
+            return [p for p in paths for f in floor if p == str(f) or p.startswith(str(f) + "/")]
+        plain = [os.path.normpath(str(p)) for p in self.granted(profile())]
+        self.assertIn(str(docs), plain)
+        self.assertEqual(on_floor(plain), [])
+        self.elsewhere = floor[0]
+        count, outcomes = self.flipped(docs, profile)
+        for k, outcome in outcomes:
+            with self.subTest(k=k, of=count):
+                if not isinstance(outcome, Exception):
+                    self.assertEqual(on_floor([os.path.normpath(str(p)) for p in self.granted(outcome)]), [])
+
     def test_codexs_temporary_directory_is_made_in_the_servers_own_one_for_the_ai(self):
         from nexus_rpc.codex_account import temp_parent, work_temp_parent
         own = self.root / "server-tmp" / "nexus-ai-emma-0123abcd"
@@ -313,9 +358,8 @@ class GrantedAsChecked(unittest.TestCase):
         # The test's own tree may itself be in /tmp (a Linux runner): the shared roots here are ones it is not in.
         with mock.patch("nexus_rpc.codex_account.SHARED_TMP_ROOTS", (str(self.root / "shared-tmp"),)):
             self.assertEqual(temp_parent(str(self.emma), {"TMPDIR": str(own)}), wall_dirs.real_path(str(own)))
-            # One that is not itself is not used: the work dir, as when none is named.
-            self.assertOnlyItself(own, lambda: temp_parent(str(self.emma), {"TMPDIR": str(own)}), lambda r: [r],
-                                  refused=work_temp_parent(str(self.emma)))
+            # One that is not itself refuses the start: the work dir never stands in for it.
+            self.assertOnlyItself(own, lambda: temp_parent(str(self.emma), {"TMPDIR": str(own)}), lambda r: [r])
         # Not the server's own one for an AI (none, or by hand the login's whole one), a link, or in a shared root
         # (Codex's :minimal writes those): the work dir, as before.
         for named in ({}, {"TMPDIR": str(self.root / "server-tmp")}):
@@ -324,7 +368,8 @@ class GrantedAsChecked(unittest.TestCase):
             self.assertEqual(temp_parent(str(self.emma), {"TMPDIR": str(own)}), work_temp_parent(str(self.emma)))
         link = self.root / "server-tmp" / "nexus-ai-link-0123abcd"
         link.symlink_to(self.person)
-        self.assertEqual(temp_parent(str(self.emma), {"TMPDIR": str(link)}), work_temp_parent(str(self.emma)))
+        with self.assertRaisesRegex(ValueError, re.escape(f"The AI's own temporary directory {link} is a symbolic link")):
+            temp_parent(str(self.emma), {"TMPDIR": str(link)})
 
 
 if __name__ == "__main__":

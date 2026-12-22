@@ -40,7 +40,7 @@ import type {
 import { accountsDir, type Account } from './account.js';
 import { claudeTmpOf } from './env.js';
 import { decide, type Resolve } from './egress.js';
-import { grantRoot, kGrantRootRule } from './grant-root.js';
+import { grantRoot, isOwnRealPath, kGrantRootRule } from './grant-root.js';
 import { laterWorkRefusal } from './later-work.js';
 import { nexusKillToolRefusal, psTable, type ProcRow } from './nexus-kill.js';
 import { sshAllowList, sshIdentityToolRefusal } from './ssh-identity.js';
@@ -268,10 +268,25 @@ export function processWallDirs(env: Readonly<Record<string, string | undefined>
     if (read === undefined || write === undefined) return undefined;
     const h = (() => { try { return realpath(home); } catch { return home; } })();
     const system = ['/usr', '/bin', '/sbin', '/System', '/Library', '/Applications', '/opt', '/private/etc', '/etc'];
+    // Each name looked at once, and what that look found is what is granted, and what the floor is checked against:
+    // a name that leads onto the floor (kWallFloor under HOME, as given and as resolved) through a link is left out.
+    // One the server names on the floor as itself (its own build, which every wall reads) is its to name.
+    const fold = (p: string): string => (process.platform === 'darwin' ? p.toLowerCase() : p);
+    const homes = [...new Set([home.replace(/\/+$/, ''), h])];
+    const onFloor = (p: string): boolean => homes.some((hh) => kWallFloor.some((store) =>
+        within(fold(p), fold(`${hh}/${store}`)) || within(fold(`${hh}/${store}`), fold(p))));
     const found = (p: string, written: boolean): string | undefined => {
         const known = checked?.get(p.replace(/\/+$/, '') || '/');
         if (known !== undefined || (written && checked !== undefined)) return known;
-        return isDir(p) ? realpath(p) : undefined;
+        let real: string;
+        try {
+            real = realpath(p);
+        } catch {
+            return undefined;
+        }
+        const named = p.replace(/\/+$/, '') || '/';
+        if (onFloor(real) && !isOwnRealPath(named, real, process.platform)) return undefined;
+        return isDir(real) ? real : undefined;
     };
     const dirs = (list: string, written: boolean): string[] => [...new Set(list.split(':').filter((p) => isAbsolute(p))
         .map((p) => found(p, written)).filter((p) => p !== undefined))]
