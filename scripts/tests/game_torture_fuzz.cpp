@@ -254,10 +254,10 @@ uint64_t run_hostile_starlark_and_concurrency(const GameHostBridge& bridge) {
                     if (!bridge.call_into(
                             "tools/mcp_contracts.star",
                             "validate_mcp_tool_call",
-                            "[{\"ai\":\"emma\",\"owner\":\"glenn\",\"session_id\":\"s1\"},\"nexus_session_open\",{\"name\":\"  Worker \",\"brief\":\"go\"}]",
+                            "[{\"ai\":\"emma\",\"owner\":\"glenn\",\"session_id\":\"s1\"},\"nexus_own\",{\"action\":\"list\"}]",
                             local_res,
                             local_err) ||
-                        local_res.find("unknown tool") == std::string::npos) {
+                        local_res.find("\"ok\":true") == std::string::npos) {
                         bad.store(true);
                         return;
                     }

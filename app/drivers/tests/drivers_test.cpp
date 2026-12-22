@@ -7142,6 +7142,18 @@ void test_terminal_notice_order_and_no_prompt_replay() {
 // Stop and stay stopped (app/common/stop_rule.h; v1 #1272, #1295): the person's stop interrupts the open turn, drops
 // the person's queue and steers, keeps another AI's prompt; nothing but the person opens a turn after it, also across a
 // restart of the manager; the person's prompt goes first, then what was held.
+void test_legacy_session_open_line_decodes_as_unknown() {
+    // A driver still on the retired session-open line is skipped: decode yields Unknown, and
+    // apply_driver_message has no arm for it, so the line falls through as ok.
+    proto::DriverMessage msg;
+    CHECK(proto::decode_driver_message(
+              R"({"kind":"session-open","turn":1,"nonce":"old","name":"tab","brief":"hello"})",
+              msg)
+              .is_ok());
+    const auto* unknown = std::get_if<proto::Unknown>(&msg);
+    CHECK(unknown && unknown->kind == "session-open");
+}
+
 void test_stop_blank_slate_and_stay_stopped() {
     st::MemFs mem;
     std::unique_ptr<st::Store> store;
@@ -7326,6 +7338,7 @@ int main(int argc, char** argv) {
         test_throwing_queued_write_consumes_the_turn();
         test_clear_retires_busy_driver_and_keeps_queued_peer_work();
         test_h10_queue_drains_on_error_and_fifo_no_overtake();
+        test_legacy_session_open_line_decodes_as_unknown();
         test_stop_blank_slate_and_stay_stopped();
         test_h10_ratelimit_drain_wake_preserve_and_peer_flag();
         test_dead_pipe_start_and_preempt_propagate_failed();
