@@ -80,7 +80,9 @@ target_compile_options(core_all_layers_integration_test PRIVATE ${core_warnings}
 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_all_layers_integration_test)
 add_test(NAME core_all_layers_integration_test COMMAND core_all_layers_integration_test
          WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_all_layers_integration_test)
-set_tests_properties(core_all_layers_integration_test PROPERTIES LABELS functional TIMEOUT 60)
+# TIMEOUT: over the 60 s the test gives `core run` to mark its build good (boot::LaunchOptions::deadline_ms), so a
+# late mark fails at its own check, with what it saw, before ctest stops the test.
+set_tests_properties(core_all_layers_integration_test PROPERTIES LABELS functional TIMEOUT 120)
 
 # The real daemon, `core run`, as the launcher starts it (core/supervisor/daemon.h), with the stub application, a
 # broken one, and a hung one (the stub built to stop answering once ready; for these tests only).
