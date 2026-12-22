@@ -62,6 +62,14 @@ inline int run(int argc, char** argv) {
         return std::atoi(arg.c_str());
     }
     if (mode == "sleep") sleep_forever();
+    if (mode == "ready-sleep") {
+        // Says "ready" on its standard output from its own code, then never ends. A parent that has read the line knows
+        // the child is past execve: Process::spawn returns when execve closes the report descriptor, which on Linux is
+        // before the new image's argument and environment block is set up, so until then /proc/<pid>/environ reads as
+        // zero bytes.
+        say("ready");
+        sleep_forever();
+    }
     if (mode == "leave") {
         // Leaves the group it was spawned to lead for its parent's (as a job-control shell moves a process), then
         // never ends. (setsid is refused to a group leader.) Windows: a job cannot be left (core's job gives no

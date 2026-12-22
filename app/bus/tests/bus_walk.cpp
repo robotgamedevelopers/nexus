@@ -157,8 +157,42 @@ int main(int argc, char** argv) {
         records.emplace_back(buf);
     };
 
+    // A dispatch that answers ok and takes nothing is right for one reason only: the session still holds a batch
+    // taken and not yet confirmed, and the engine keeps the next batch behind it (dispatch_session: "Keep each
+    // session's next batch behind its unconfirmed batch"; bus_test's "FIFO newer batch waits behind pending
+    // delivery"). The engine then asks the sink nothing, so there is no dispatch, delivery or wake failure to
+    // record. Any other dispatch that takes nothing, or takes another number of messages than the walk is about to
+    // name (a hold, a skipped timer, a dispatch that has stopped taking), ends the walk here, by name: Matches
+    // reads only the stages of the messages a record names, so a walk that silently recorded no dispatch would
+    // still pass. `before` is the snapshot the step chose its messages from.
+    enum class Took { Batch, NothingBehindUnconfirmed, Wrong };
+    auto dispatch_took = [&](const BusState& before, std::uint64_t sid, const DispatchReport& dr,
+                             std::size_t named) -> Took {
+        if (dr.attempted_messages == named) return Took::Batch;
+        std::size_t queued = 0, failed = 0, pending = 0, held = 0;
+        for (const auto& m : before.messages) {
+            if (m.to_session != sid) continue;
+            if (m.stage == MessageStage::Queued) ++queued;
+            if (m.stage == MessageStage::WakeFailed) ++failed;
+            if (m.stage == MessageStage::TakenPending) ++pending;
+            if (m.stage == MessageStage::Held) ++held;
+        }
+        if (dr.attempted_messages == 0 && dr.status.ok && pending > 0) return Took::NothingBehindUnconfirmed;
+        const std::string owner = (sid == s1) ? "a" : "b";
+        const Duty d = before.presences.count(owner) ? before.presences.at(owner).duty : Duty::On;
+        std::fprintf(stderr,
+                     "app_bus_walk: seed %u: dispatch of session %llu took %zu of the %zu messages the walk named "
+                     "(status %s %s), and no unconfirmed batch explains it: the session held %zu queued, %zu "
+                     "wake_failed, %zu pending, %zu held; duty %s, turn %s\n",
+                     static_cast<unsigned>(args.seed), static_cast<unsigned long long>(sid), dr.attempted_messages,
+                     named, dr.status.ok ? "ok" : "refused", dr.status.code.c_str(), queued, failed, pending, held,
+                     duty_str(d), turn_open[sid] ? "open" : "closed");
+        return Took::Wrong;
+    };
+
     snapshot_rec("init", true);
-    bool fault_fired = false;
+    bool fault_fired = false;   // silentlylost: its failed start was made, so the step is not tried again
+    bool fault_reached = false; // any faulty walk: the fault it is named for happened
 
     for (int step = 0; step < args.steps; ++step) {
         clock.advance(1000);
@@ -167,6 +201,10 @@ int main(int argc, char** argv) {
         if (store.has_legacy_blob() && !msg_ids.empty() && step >= 2) {
             store.set_legacy_mode(false);
             if (!engine->migrate_legacy().ok) return 1;
+            // migratedrop's fault is the migration itself, dropping a message: reached when one is gone after it.
+            if (args.faulty == "migratedrop" && engine->snapshot().messages.size() < st.messages.size()) {
+                fault_reached = true;
+            }
             snapshot_rec("migrate_legacy", true);
             continue;
         }
@@ -184,12 +222,18 @@ int main(int argc, char** argv) {
                     sink.mode = WalkWakeSink::Mode::FailStart;
                     const DispatchReport dr = engine->dispatch_session(2);
                     if (!dr.status.ok && dr.status.code != "wake_failed") return 1;
-                    turn_open[2] = true;
-                    engine->on_driver_state(2, DriverSessionState{true, true, 0, clock.now_ms(), false, false});
-                    snapshot_rec("dispatch", false, 2, q2, "b", "on", "k1", "none", "pending");
-                    snapshot_rec("wake_fail", true, 2, q2);
-                    fault_fired = true;
-                    continue;
+                    const Took took = dispatch_took(st, 2, dr, q2.size());
+                    if (took == Took::Wrong) return 1;
+                    if (took == Took::Batch) {
+                        turn_open[2] = true;
+                        engine->on_driver_state(2, DriverSessionState{true, true, 0, clock.now_ms(), false, false});
+                        snapshot_rec("dispatch", false, 2, q2, "b", "on", "k1", "none", "pending");
+                        snapshot_rec("wake_fail", true, 2, q2);
+                        fault_fired = true;
+                        fault_reached = true;
+                        continue;
+                    }
+                    // Behind an unconfirmed batch: no failed start happened, so the fault waits for a later step.
                 }
             }
         }
@@ -237,18 +281,25 @@ int main(int argc, char** argv) {
                                                  : WalkWakeSink::Mode::DispatchedPending;
                     const DispatchReport dr = engine->dispatch_session(sid);
                     if (!dr.status.ok && (sink.mode != WalkWakeSink::Mode::FailStart || dr.status.code != "wake_failed")) return 1;
-                    turn_open[sid] = true;
-                    engine->on_driver_state(sid, DriverSessionState{true, true, 0, clock.now_ms(), false, false});
-                    if (sink.mode == WalkWakeSink::Mode::DispatchedPending) {
-                        snapshot_rec("dispatch", true, static_cast<int>(sid), eligible);
-                    } else if (sink.mode == WalkWakeSink::Mode::AcceptSync) {
-                        snapshot_rec("dispatch", false, static_cast<int>(sid), eligible, owner_ai, "on", "k1", "none", "pending");
-                        snapshot_rec("deliver", true, static_cast<int>(sid), eligible);
-                    } else {
-                        snapshot_rec("dispatch", false, static_cast<int>(sid), eligible, owner_ai, "on", "k1", "none", "pending");
-                        snapshot_rec("wake_fail", true, static_cast<int>(sid), eligible);
+                    const Took took = dispatch_took(st, sid, dr, eligible.size());
+                    if (took == Took::Wrong) return 1;
+                    // Behind an unconfirmed batch there is nothing to record, and the step is a filler.
+                    if (took == Took::Batch) {
+                        turn_open[sid] = true;
+                        engine->on_driver_state(sid, DriverSessionState{true, true, 0, clock.now_ms(), false, false});
+                        if (sink.mode == WalkWakeSink::Mode::DispatchedPending) {
+                            snapshot_rec("dispatch", true, static_cast<int>(sid), eligible);
+                        } else if (sink.mode == WalkWakeSink::Mode::AcceptSync) {
+                            snapshot_rec("dispatch", false, static_cast<int>(sid), eligible, owner_ai, "on", "k1", "none", "pending");
+                            snapshot_rec("deliver", true, static_cast<int>(sid), eligible);
+                        } else {
+                            snapshot_rec("dispatch", false, static_cast<int>(sid), eligible, owner_ai, "on", "k1", "none", "pending");
+                            snapshot_rec("wake_fail", true, static_cast<int>(sid), eligible);
+                            // Under silentlylost every failed start loses its batch, this one too.
+                            if (args.faulty == "silentlylost") fault_reached = true;
+                        }
+                        continue;
                     }
-                    continue;
                 }
             }
         } else if (op == 2) {
@@ -326,6 +377,14 @@ int main(int argc, char** argv) {
             sreq.every = "10m";
             sreq.key = "k1";
             if (engine->schedule(sreq).status.ok) {
+                // stackscheduled's fault is a second timer under one key: reached when the AI holds two.
+                if (args.faulty == "stackscheduled") {
+                    std::size_t stacked = 0;
+                    for (const auto& w : engine->snapshot().wakes) {
+                        if (w.author_ai == ai && w.key == "k1") ++stacked;
+                    }
+                    if (stacked > 1) fault_reached = true;
+                }
                 snapshot_rec("schedule", true, 0, {}, ai, "on", "k1");
                 continue;
             }
@@ -399,5 +458,13 @@ int main(int argc, char** argv) {
         }
     }
 
+    // A faulty walk that never reached its fault proves nothing, whatever TLC then says of its trace. The walk
+    // never dispatches to an AI off duty, or available with its turn open, so --faulty-deliverwhileoff and
+    // --faulty-midturnavailable (no check runs them) always end here.
+    if (!args.faulty.empty() && !fault_reached) {
+        std::fprintf(stderr, "app_bus_walk: --faulty-%s: the fault was never reached in %zu records\n",
+                     args.faulty.c_str(), records.size());
+        return 1;
+    }
     return walk::write(args.out, "AppBusTraceData", records, "") ? 0 : 1;
 }

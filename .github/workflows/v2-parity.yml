@@ -89,7 +89,7 @@ jobs:
             echo
             echo "\`v1parity_row41_fixture_self_check\` checks only the fixture."
             echo "\`v1_parity_row51_v1\` and \`v1_parity_row65_v1\` run v1's code."
-            echo "\`timers_current_v1\` and \`v1_parity_timers\` are the same binary \`v1_parity_timers_test\` on the same fixture (\`--current-v1\`)."
+            echo "\`v1_parity_timers\` is the one ctest name on the timers fixture. \`timers_current_v1\` is not registered."
             echo "\`v1_parity_child_batch\` is marked expected-fail. The effort field v1.0.80 put on each task is a real failure, not an override. maxItems and a 257-task submit stay overrides (row 3.9)."
             echo "\`v1_parity_ui\` is in the gate. Six v1 differences are overrides; the test must pass."
             echo "\`v1_parity_row67\` is \`v1-parity-not-run\`. This job has no Prax clone, so the pin check is a CMake error and can never pass here."

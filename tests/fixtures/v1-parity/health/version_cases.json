@@ -1,5 +1,5 @@
 {
- "about": "nexus_version's answer in v1 (main 01058c7a): what the server knows -> exact text. See README.md.",
+ "about": "nexus_version's answer in v1 (release v1.0.80, 6f6b54693): what the server knows -> exact text. See README.md.",
  "cases": [
   {
    "name": "connected links, one before 1.0.27",

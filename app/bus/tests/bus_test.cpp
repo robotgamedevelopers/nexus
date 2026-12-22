@@ -1322,6 +1322,45 @@ void test_board_cas_and_concurrency(bool legacy) {
 }
 
 
+// Row 3.9: the only count limit in nexus is 1,024 child agents. One AI keeps any number of open board notes and
+// pending one-shot wakes; v1.0.80 refused the 51st of each (src/sync/notes.cpp kMaxOpenPerAuthor), v1 main removed it.
+void test_no_per_ai_note_or_wake_cap() {
+    std::printf("-- no_per_ai_note_or_wake_cap\n");
+    MemoryStoreBackend store;
+    ManualClock clock(1'796'000'000'000ull);
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    BusEngine bus(store, clock, scanner, sink);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "no cap: init_home");
+    check(bus.add_ai("emma").ok && bus.add_ai("rowan").ok, "no cap: add AIs");
+    std::uint64_t emma = 0;
+    check(bus.open_session("emma", emma).ok, "no cap: open emma's session");
+
+    constexpr int kNotes = 500;   // ten times v1.0.80's old 50
+    int posted = 0;
+    for (int i = 0; i < kNotes; ++i) {
+        const auto to = i % 3 == 0 ? std::string{} : i % 3 == 1 ? std::string{"rowan"} : std::string{"emma"};
+        const auto rc = bus.board_post(BoardPostRequest{"emma", to, "note " + std::to_string(i), {}});
+        if (rc.status.ok) ++posted;
+        else std::printf("note %d refused: %s %s\n", i, rc.status.code.c_str(), rc.status.message.c_str());
+    }
+    check(posted == kNotes, "no cap: 500 open board notes from one AI all accepted");
+    std::size_t open = 0;
+    for (const auto& n : bus.snapshot().board) open += n.taken_by.empty() && n.author_ai == "emma";
+    check(open == kNotes, "no cap: all 500 stay open on the board");
+
+    constexpr int kWakes = 500;
+    int scheduled = 0;
+    for (int i = 0; i < kWakes; ++i) {
+        const auto rc = bus.schedule(ScheduleRequest{emma, "emma", i % 2 ? "rowan" : "emma", "w" + std::to_string(i),
+                                                     "body", "", std::to_string(10 + i) + "m", "", ""});
+        if (rc.status.ok) ++scheduled;
+        else std::printf("wake %d refused: %s %s\n", i, rc.status.code.c_str(), rc.status.message.c_str());
+    }
+    check(scheduled == kWakes, "no cap: 500 pending one-shot wakes from one AI all accepted");
+    check(bus.snapshot().wakes.size() == static_cast<std::size_t>(kWakes), "no cap: all 500 wakes pending");
+}
+
 void test_store_refusals_cas_and_corruption() {
     std::printf("-- store_refusals_cas_and_corruption\n");
     MemoryStoreBackend store;
@@ -2026,6 +2065,7 @@ int main() {
     test_newest_open_notes();
     test_board_cas_and_concurrency(false);
     test_board_cas_and_concurrency(true);
+    test_no_per_ai_note_or_wake_cap();
     test_store_refusals_cas_and_corruption();
     test_a9_bus_hardening_scanner_cas_relay_confirm_corrupt_fifo_lease_and_sender();
     {

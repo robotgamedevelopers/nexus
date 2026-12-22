@@ -1,6 +1,6 @@
 {
  "feature": "nexus_duty",
- "v1_commit": "01058c7a",
+ "v1_commit": "6f6b54693",
  "world": {
   "start": "2026-12-01T12:00:00Z",
   "owner": "operator",

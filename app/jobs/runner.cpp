@@ -90,19 +90,33 @@ bool read_process_pgid(std::int64_t pid, std::int64_t& out) noexcept {
 #endif
 }
 
+HeldTokenInEnviron held_token_in_environ(const std::string& environ_bytes, const std::string& token) noexcept {
+    if (token.empty()) return HeldTokenInEnviron::absent;
+    if (environ_bytes.empty()) return HeldTokenInEnviron::no_environment;
+    const std::string needle = "NEXUS_CORE_HELD=" + token;
+    std::size_t at = 0;
+    while (at < environ_bytes.size()) {
+        std::size_t end = environ_bytes.find('\0', at);
+        if (end == std::string::npos) end = environ_bytes.size();
+        if (end - at == needle.size() && environ_bytes.compare(at, needle.size(), needle) == 0) {
+            return HeldTokenInEnviron::present;
+        }
+        at = end + 1;
+    }
+    return HeldTokenInEnviron::absent;
+}
+
 namespace {
 
 #if defined(__linux__)
-bool linux_proc_has_held_token(std::int64_t pid, const std::string& token) noexcept {
-    if (pid <= 1 || token.empty()) return false;
+// A /proc/<pid>/environ that cannot be opened (no such process, or not ours to read) is `absent`.
+HeldTokenInEnviron linux_proc_held_token(std::int64_t pid, const std::string& token) noexcept {
+    if (pid <= 1 || token.empty()) return HeldTokenInEnviron::absent;
     std::ifstream in("/proc/" + std::to_string(pid) + "/environ", std::ios::binary);
-    if (!in) return false;
-    const std::string needle = "NEXUS_CORE_HELD=" + token;
-    std::string entry;
-    while (std::getline(in, entry, '\0')) {
-        if (entry == needle) return true;
-    }
-    return false;
+    if (!in) return HeldTokenInEnviron::absent;
+    std::ostringstream bytes;
+    bytes << in.rdbuf();
+    return held_token_in_environ(bytes.str(), token);
 }
 #endif
 
@@ -123,7 +137,16 @@ void terminate_orphan_job(const JobRecord& rec) noexcept {
         return;
     }
 #if defined(__linux__)
-    if (!linux_proc_has_held_token(rec.pid, rec.held_token)) {
+    const HeldTokenInEnviron held = linux_proc_held_token(rec.pid, rec.held_token);
+    if (held == HeldTokenInEnviron::no_environment) {
+        // Not adopted and not killed, as for a reused pid: only the reason said differs.
+        std::fprintf(stderr,
+                     "nexus jobs: process has no environment yet (still starting, or ended), cannot be verified, "
+                     "skipping kill (job=%llu pid=%lld)\n",
+                     static_cast<unsigned long long>(rec.id), static_cast<long long>(rec.pid));
+        return;
+    }
+    if (held != HeldTokenInEnviron::present) {
         std::fprintf(stderr, "nexus jobs: pid reused, not ours (job=%llu pid=%lld)\n",
                      static_cast<unsigned long long>(rec.id), static_cast<long long>(rec.pid));
         return;
@@ -159,7 +182,7 @@ void terminate_orphan_job(const JobRecord& rec) noexcept {
     std::uint64_t recheck_start = 0;
     bool still_ours = read_process_start_time(rec.pid, recheck_start) && recheck_start == rec.proc_start_time;
 #if defined(__linux__)
-    if (still_ours) still_ours = linux_proc_has_held_token(rec.pid, rec.held_token);
+    if (still_ours) still_ours = linux_proc_held_token(rec.pid, rec.held_token) == HeldTokenInEnviron::present;
 #endif
     if (still_ours) {
         (void)::kill(sig_target, SIGKILL);

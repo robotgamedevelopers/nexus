@@ -285,8 +285,12 @@ void codex_launch(const JsonValue& fx) {
 }
 
 // ---- held_turn: end to end through DriverSessionManager, the harness call never answered.
-Status pass_through_wall(const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>&,
+// A stand-in for the engine's wall: it puts the command inside a test wall program, as the real wall does
+// (sandbox-exec ... -- <command> or nexus-wall-exec ... -- <command>), so start_driver sees a wrapped command;
+// Claude's permission bypass is given only then (row 1.13). The mock host runs nothing.
+Status pass_through_wall(const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>& argv,
                          std::vector<int>&) {
+    argv.insert(argv.begin(), {"/test/wall-exec", "--"});
     return Status::ok();
 }
 

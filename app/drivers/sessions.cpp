@@ -1,6 +1,8 @@
+#include <cerrno>
 #include <cstdio>
 #include "sessions.h"
 #if !defined(_WIN32)
+#include <signal.h>
 #include <unistd.h>
 #endif
 #include "common/stop_rule.h"
@@ -40,6 +42,16 @@ Status deserialize_string_list(const JsonValue* value, std::string_view field, s
     return Status::ok();
 }
 
+bool os_pid_is_alive(std::int64_t pid) noexcept {
+#if !defined(_WIN32)
+    if (pid <= 1) return false;
+    return ::kill(static_cast<pid_t>(pid), 0) == 0 || errno == EPERM;
+#else
+    (void)pid;
+    return false;
+#endif
+}
+
 std::int64_t handover_pid(const HandoverProcessState& state) {
     if (state.held_process && *state.held_process) return (*state.held_process)->pid();
     return state.pid;
@@ -72,6 +84,7 @@ Bytes serialize_session(const SessionSnapshot& s) {
     o["vendor_session_id"] = s.vendor_session_id;
     o["durable_live"] = s.durable_live;
     o["driver_down"] = s.driver_down;
+    if (s.last_driver_pid > 1) o["last_driver_pid"] = JsonValue(static_cast<std::uint64_t>(s.last_driver_pid));
     if (s.last_turn_errored) {
         o["last_turn_errored"] = true;
         o["last_error_code"] = s.last_error_code;
@@ -198,6 +211,7 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
     out.vendor_session_id = doc.get_str("vendor_session_id").value_or("");
     out.durable_live = doc.get_bool("durable_live").value_or(false);
     out.driver_down = doc.get_bool("driver_down").value_or(false);
+    if (const auto lp = doc.get_u64("last_driver_pid")) out.last_driver_pid = static_cast<std::int64_t>(*lp);
     out.last_turn_errored = doc.get_bool("last_turn_errored").value_or(false);
     if (out.last_turn_errored) {
         out.last_error_code = doc.get_str("last_error_code").value_or("");
@@ -289,6 +303,7 @@ public:
 
     bool mark_cut() override { return cuts_.mark(buf_.size()); }
     std::vector<std::size_t> take_cuts() override { return cuts_.take(); }
+    bool holds_input() const override { return !buf_.empty() || pem_.active; }
 
 private:
     static bool is_ws(char c) noexcept {
@@ -424,6 +439,9 @@ struct DriverContinuation {
     std::unique_ptr<HarnessAdapter> adapter;
     std::unique_ptr<TurnStreamRedactor> redactor;
     std::deque<Runtime::NoticeCut> cuts;
+    // The driver's redacted stderr lines (row 2.12), as text: the successor's own redactor reads what comes next. A
+    // detach is refused while the stderr redactor holds input, so nothing it held is lost or read anew mid-block.
+    std::deque<std::string> stderr_lines;
     SessionSnapshot transient;
 
     static void copy_live_fields(SessionSnapshot& dst, const SessionSnapshot& src) {
@@ -451,6 +469,8 @@ struct DriverContinuation {
           discard_steers_for_turn(rt.discard_steers_for_turn),
           adapter(std::make_unique<HarnessAdapter>(*rt.adapter)),
           redactor(std::move(rt.turn_redactor)), cuts(std::move(rt.notice_cuts)) {
+        if (rt.stderr_tail) stderr_lines = rt.stderr_tail->take_lines();
+        rt.stderr_tail.reset();
         // These can change while running, independently of the wall decision.
         // Resume only the thread and settings observed at detach.
         transient.vendor_session_id = rt.snap.vendor_session_id;
@@ -481,6 +501,12 @@ struct DriverContinuation {
         rt.turn_redactor = std::move(redactor);
         rt.notice_cuts = std::move(cuts);
     }
+    // The tail on the successor's redactor, with the lines kept before the handover.
+    void install_stderr(Runtime& rt, std::unique_ptr<TurnStreamRedactor> fresh) {
+        rt.stderr_tail.reset();
+        if (stderr_lines.empty()) return;
+        rt.stderr_tail = std::make_unique<StderrTail>(std::move(fresh), std::move(stderr_lines));
+    }
 };
 
 DriverSessionManager::~DriverSessionManager() {
@@ -494,11 +520,26 @@ void DriverSessionManager::shutdown() {
     set_admin_authority(nullptr);
     set_turn_redactor_factory(nullptr);
     sessions_.clear();
+    // Handles SIGKILL and remember. This drain is the close path; poll_exit is not running.
+    host_.reap_at_close();
 }
 
 void DriverSessionManager::set_turn_redactor_factory(TurnRedactorFactory factory) {
-    for (auto& kv : sessions_) flush_turn_redactor(kv.second);
+    // A stderr tail moves to the new factory's redactor with its lines, unless its redactor holds input: that stays
+    // with the redactor that read the start of it (row 2.12).
+    std::map<std::string, std::deque<std::string>> stderr_kept;
+    for (auto& kv : sessions_) {
+        flush_turn_redactor(kv.second);
+        auto& tail = kv.second.stderr_tail;
+        if (tail && !tail->holding()) {
+            stderr_kept[kv.first] = tail->take_lines();
+            tail.reset();
+        }
+    }
     redactor_factory_ = std::move(factory);
+    for (auto& [id, lines] : stderr_kept) {
+        sessions_.at(id).stderr_tail = std::make_unique<StderrTail>(make_turn_redactor(), std::move(lines));
+    }
 }
 
 std::unique_ptr<TurnStreamRedactor> DriverSessionManager::make_turn_redactor() const {
@@ -762,6 +803,7 @@ Status DriverSessionManager::recover_from_store(
                         s.driver_alive = true;
                         s.durable_live = true;
                         s.driver_down = false;
+                        s.last_driver_pid = adopted_proc->pid();
                         s.last_exit_status.reset();
                     }
                 } else {
@@ -801,6 +843,10 @@ Status DriverSessionManager::recover_from_store(
             s.return_carried = false;
             mutated = true;
         }
+        if (!adopted_proc && s.last_driver_pid != 0 && !os_pid_is_alive(s.last_driver_pid)) {
+            s.last_driver_pid = 0;
+            mutated = true;
+        }
         if (apply_credits_book_if_idle(s, now_ms)) {
             mutated = true;
         }
@@ -828,13 +874,16 @@ Status DriverSessionManager::recover_from_store(
             if (!rt.proc) continue;
             if (const auto& live = live_handovers->at(id).continuation) {
                 live->install(rt);
+                live->install_stderr(rt, make_turn_redactor());
                 configure_adapter_context(rt);
             }
         }
     }
     for (auto& [id, proc] : rejected) {
         (void)id;
+        if (!proc) continue;
         (void)proc->terminate(true);
+        proc.reset();
     }
     // A successful swap owns the whole handover. Stop any drivers left in the
     // map because their session was missing, quarantined, or could not adopt.
@@ -847,6 +896,7 @@ Status DriverSessionManager::recover_from_store(
             }
         }
     }
+    // No drain here. poll_exit sweeps a child this swap SIGKILLed; close is what drains.
     return Status::ok();
 }
 
@@ -863,6 +913,28 @@ Status DriverSessionManager::detach_session_for_handover(const std::string& sess
     // partial word merely to make a swap possible.
     if (rt.turn_redactor && redactor_factory_)
         return Status::refused("cannot detach a custom redaction stream before its text block ends");
+    // Row 2.12: the stderr read so far goes through this redactor first; one still holding input (a PEM block, a run
+    // that may start a secret) would hand the rest of it to a fresh redactor mid-block.
+    drain_stderr(rt, session_id);
+    if (rt.stderr_tail && rt.stderr_tail->holding()) {
+        // Held since a poll kStderrHoldHandoverMs or more before the last one (the clock is the polls' now_ms): the
+        // driver is stopped, its redactor finishing what it held, never handed on mid-block. The successor starts a
+        // new driver and is owed the stopped turn's return, as after any driver that dies mid-turn.
+        // Added, never subtracted: a clock that steps back mid-hold reads as not overdue, as the close grace does.
+        const bool overdue = rt.stderr_holding_since_ms &&
+                             rt.stderr_seen_ms >= *rt.stderr_holding_since_ms + kStderrHoldHandoverMs;
+        if (!overdue) {
+            return Status::refused(
+                "cannot detach while the driver's stderr redactor holds part of a block; retry when it ends");
+        }
+        if (rt.proc) (void)rt.proc->terminate(true);
+        drain_stderr(rt, session_id, true);
+        Status cs = handle_driver_crash(session_id, "the handover stopped the driver: its stderr held part of a "
+                                                    "block longer than the handover waits");
+        if (!cs.is_ok()) return cs;
+        return Status::refused("the driver's stderr redactor held part of a block past the handover's wait; the "
+                               "driver was stopped, not handed over");
+    }
     Status ps = persist_session(rt.snap);
     if (!ps.is_ok()) return ps;
     Status ds = rt.proc->detach_for_handover(out);
@@ -922,8 +994,11 @@ Status DriverSessionManager::reattach_held_driver(const std::string& session_id,
     rt.started_key = state.launch_key;
     rt.proc = std::move(adopted);
     rt.stopped_for_oversized_line = false;  // a new driver: its lines are read
+    rt.stderr_tail.reset();
+    rt.stderr_holding_since_ms.reset();
     if (state.continuation) {
         state.continuation->install(rt);
+        state.continuation->install_stderr(rt, make_turn_redactor());
         configure_adapter_context(rt);
     }
     rt.closing_since_ms.reset();
@@ -935,6 +1010,19 @@ std::int64_t DriverSessionManager::driver_pid(const std::string& session_id) con
     auto it = sessions_.find(session_id);
     if (it == sessions_.end() || !it->second.proc) return -1;
     return it->second.proc->pid();
+}
+
+std::set<std::string> DriverSessionManager::seats_with_live_processes() const {
+    std::set<std::string> out;
+    for (const auto& [sid, rt] : sessions_) {
+        const std::string seat = !rt.snap.config.ai_name.empty() ? rt.snap.config.ai_name : sid;
+        if (seat.empty()) continue;
+        if ((rt.snap.driver_alive && rt.proc != nullptr) ||
+            (rt.snap.last_driver_pid > 1 && os_pid_is_alive(rt.snap.last_driver_pid))) {
+            out.insert(seat);
+        }
+    }
+    return out;
 }
 
 Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) {
@@ -1103,6 +1191,10 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     lopts.include_project_tools = rt.snap.config.include_project_tools;
     lopts.max_subagents = rt.snap.config.max_subagents;
     lopts.wall.admin = admin;
+    // Every non-admin seat that reaches here is wrapped by the engine's wall below, or does not start: with no
+    // wrapper it was refused above, and a wrapper that fails returns before the spawn. (A non-admin Mock in a test
+    // build is the one unwalled case; it gets no Claude flags.)
+    lopts.walled_by_engine = !admin && rt.snap.config.harness != Harness::Mock && static_cast<bool>(wall_wrapper_);
     lopts.wall.limited = rt.snap.config.limited;
     lopts.wall.cwd = rt.snap.config.project_dir;
     lopts.wall.memory_dir = rt.snap.config.memory_dir;
@@ -1153,8 +1245,16 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     // A non-admin Mock session reaches here only in a test build (refused above otherwise); any other non-admin
     // session has a wall wrapper (refused above otherwise).
     if (!admin && rt.snap.config.harness != Harness::Mock) {
+        const std::vector<std::string> bare = spec.argv;
         Status ws = wall_wrapper_(rt.snap.config, lopts, spec.argv, preserve_fds);
         if (!ws.is_ok()) return ws;
+        // Claude's permission bypass is bound to this command having been wrapped, not to a wrapper being set: a
+        // wrapper that returns ok and leaves the command as it was would start an unwalled CLI with prompts off.
+        if (lopts.walled_by_engine && rt.snap.config.harness == Harness::Claude && !wraps_command(bare, spec.argv)) {
+            return Status::refused("driver refused for non-admin session " + session_id +
+                                   ": the wall wrapper returned without wrapping the command, and Claude's permission "
+                                   "bypass is given only inside the wall");
+        }
     }
 
     // EndedWork.tla StartDriver: commit durable_live BEFORE spawning the child process!
@@ -1172,11 +1272,17 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
 
     rt.proc = std::move(proc);
     rt.stopped_for_oversized_line = false;  // a new driver: its lines are read
+    rt.stderr_tail.reset();                 // and its stderr is its own (row 2.12)
+    rt.stderr_holding_since_ms.reset();
     rt.started_key = decision;
     rt.closing_since_ms.reset();
     rt.closing_polls = 0;
     rt.snap.driver_alive = true;
     rt.snap.driver_down = false;
+    rt.snap.last_driver_pid = rt.proc ? rt.proc->pid() : 0;
+    if (rt.snap.last_driver_pid > 1) {
+        (void)persist_session(rt.snap);
+    }
 
     rt.codex_boot = Runtime::CodexBoot::Ready;
     if (rt.snap.config.harness == Harness::Codex) {
@@ -1215,7 +1321,7 @@ bool DriverSessionManager::reap_failed_codex_boot(Runtime& rt) {
 Status DriverSessionManager::fail_codex_boot(Runtime& rt, std::string reason) {
     if (rt.proc) (void)rt.proc->terminate(true);
     reset_dead_driver(rt);
-    // The POSIX handle destructor waits if a child has not been reaped. Keep that wait off the poll path.
+    // The POSIX handle destructor does not wait. Close drains a child it SIGKILLed and left unreaped.
     rt.codex_boot_reaping = rt.proc != nullptr;
     (void)reap_failed_codex_boot(rt);
     rt.snap.driver_down = true;
@@ -2469,6 +2575,8 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
     const std::uint64_t turn_at_read = rt.snap.open_turn;
     Status rs = rt.proc->read_lines(booting || rt.closing_since_ms ? 0 : std::max(0, timeout_ms), lines, eof);
     if (!rs.is_ok()) return rs;
+    drain_stderr(rt, session_id);
+    note_stderr_hold(rt, now_ms);
     // Stopped for an over-limit line: nothing it wrote after is applied, as v1 reads nothing after that line.
     if (rt.stopped_for_oversized_line) lines.clear();
 
@@ -2548,8 +2656,12 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
             if (!grace_spent) return Status::ok();
         }
         if (ex.exited) rt.snap.last_exit_status = ex.status;
+        // The driver is gone: its stderr's last lines are read and redacted to the end, for the cause (row 2.12).
+        drain_stderr(rt, session_id, true);
+        const std::string said = stderr_ends(rt);
         if (rt.codex_boot != Runtime::CodexBoot::Ready) {
-            return fail_codex_boot(rt, "Codex exited before its thread was ready. Restart the driver to retry.");
+            return fail_codex_boot(rt, "Codex exited before its thread was ready" + said +
+                                           ". Restart the driver to retry.");
         }
         const bool had_open = (rt.snap.open_turn != 0);
         const bool had_children = (rt.snap.child_count > 0);
@@ -2568,11 +2680,11 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
             rt.snap.last_turn_errored = true;
             rt.snap.last_error_code = "driver_exit";
             if (ex.signal) {
-                rt.snap.last_error_message = "Driver stopped with signal " + std::to_string(*ex.signal) + ".";
+                rt.snap.last_error_message = "Driver stopped with signal " + std::to_string(*ex.signal) + said + ".";
             } else if (ex.status && *ex.status != 0) {
-                rt.snap.last_error_message = "Driver exited with status " + std::to_string(*ex.status) + ".";
+                rt.snap.last_error_message = "Driver exited with status " + std::to_string(*ex.status) + said + ".";
             } else {
-                rt.snap.last_error_message = "Driver stopped while a turn or background work was open.";
+                rt.snap.last_error_message = "Driver stopped while a turn or background work was open" + said + ".";
             }
         }
         rt.snap.return_carried = false;
@@ -2648,6 +2760,7 @@ void DriverSessionManager::reset_dead_driver(Runtime& rt) {
     seal_growing_internal(rt, false);
     rt.snap.driver_alive = false;
     rt.snap.durable_live = false;
+    rt.snap.last_driver_pid = 0;
     rt.snap.open_turn = 0;
     rt.snap.open_turn_is_peer = false;
     rt.snap.open_turn_is_wake = false;

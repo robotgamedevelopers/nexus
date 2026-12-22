@@ -1,5 +1,5 @@
 {
-  "source": "main 01058c7a tests/sync/sync_test.cpp settings_are_the_sessions_own (896-960, PR #1035) and model_command_forms (1310-1399); AGENTS.md:166-167",
+  "source": "release v1.0.80 (6f6b54693), lines at main 01058c7a: tests/sync/sync_test.cpp settings_are_the_sessions_own (896-960, PR #1035) and model_command_forms (1310-1399); AGENTS.md:166-167",
   "catalog": {"order": ["claude-opus-5-5", "claude-sonnet-5", "claude-haiku-5"],
               "models": {"claude-opus-5-5": ["low", "medium", "high"], "claude-sonnet-5": ["low", "high"], "claude-haiku-5": []}},
   "sessions": [

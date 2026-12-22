@@ -1,6 +1,6 @@
 {
  "feature": "nexus_asked",
- "v1": "main 01058c7a",
+ "v1": "release v1.0.80 (6f6b54693); line numbers at main 01058c7a",
  "note": "Each step is one MCP tools/call of nexus_asked by the AI named in ai, at now_ms (Unix ms, UTC) when given; the expected result is {isError, content[0].text}. A step {restart: true} makes a new server over the same house directory. seed names a directory under seeds/ copied fresh for the scenario as the house directory (v1: <server dir>/house); null is an empty one. An argument {\"$repeat\": [s, n]} is s repeated n times.",
  "tool": {
   "name": "nexus_asked",

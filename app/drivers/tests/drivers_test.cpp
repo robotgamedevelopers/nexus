@@ -83,10 +83,14 @@ namespace st = nexus::app::store;
 namespace fs = std::filesystem;
 
 // start_driver fails closed: a non-admin driver with no wall wrapper is refused. Every manager these tests open gets
-// a stand-in wall that leaves the launch spec as built (the tests read the bare argv); the engine sets the real one.
-// test_fail_closed_without_a_wall opens one without it, through DriverSessionManager::open itself.
-Status test_pass_through_wall(const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>&,
+// the stand-in wall below; the engine sets the real one. test_fail_closed_without_a_wall opens one without it,
+// through DriverSessionManager::open itself.
+// A stand-in for the engine's wall. A Claude command is put after "/usr/bin/env --", a real program that runs it as
+// it was, so start_driver sees a wrapped command (Claude's permission bypass is given only then, row 1.13) and the
+// tests that run real processes still can; every other command is left as built (the tests read the bare argv).
+Status test_pass_through_wall(const SessionConfig&, const HarnessLaunchOptions& lo, std::vector<std::string>& argv,
                               std::vector<int>&) {
+    if (lo.harness == Harness::Claude) argv.insert(argv.begin(), {"/usr/bin/env", "--"});
     return Status::ok();
 }
 
@@ -1018,6 +1022,55 @@ void test_all_five_harness_wall_and_launch_specs() {
     CHECK(mspec.env.at("TBH_CREDENTIAL_BACKEND") == "file");
     CHECK(muse_subagent_instructions().find("mcp__nexus__project_shell") != std::string::npos);
 
+
+    // wrap_with_wall fails closed when use_linux_wall is requested without a sandbox binary.
+    {
+        WallOptions missing_bin_non_admin;
+        missing_bin_non_admin.admin = false;
+        missing_bin_non_admin.use_linux_wall = true;
+        missing_bin_non_admin.linux_sandbox_bin.clear();
+        std::vector<std::string> wrapped_out;
+        const Status wst = wrap_with_wall(Harness::Claude, missing_bin_non_admin, {"/usr/bin/claude"}, wrapped_out);
+        CHECK(wst.code() == st::Status::Code::Refused);
+        CHECK(wrapped_out.empty());
+    }
+
+    // validate_memory_dir rejects ~/.config/nova-secrets, ~/.config/nova-bus, symlinked cred dirs, and supervisor core roots.
+    {
+        const auto uniq = std::to_string(
+            std::chrono::steady_clock::now().time_since_epoch().count());
+        const fs::path mroot = fs::temp_directory_path() / ("nexus_validate_memdir_" + uniq);
+        std::error_code ec;
+        fs::remove_all(mroot, ec);
+        const fs::path mhome = mroot / "home";
+        const fs::path mssh = mhome / ".ssh";
+        const fs::path msecrets = mhome / ".config" / "nova-secrets";
+        const fs::path mbus = mhome / ".config" / "nova-bus";
+        fs::create_directories(mssh, ec);
+        fs::create_directories(msecrets, ec);
+        fs::create_directories(mbus, ec);
+        const fs::path sym_ssh = mroot / "sym_to_ssh";
+        fs::create_directory_symlink(mssh, sym_ssh, ec);
+        const fs::path sym_sec = mroot / "sym_to_secrets";
+        fs::create_directory_symlink(msecrets, sym_sec, ec);
+
+        const fs::path mcore = mhome / ".nexus" / "core";
+        const fs::path ext_core = mroot / "custom_core_home";
+        const fs::path prod_mem = mhome / ".nexus" / "ais" / "ada" / "memory";
+        fs::create_directories(mcore, ec);
+        fs::create_directories(ext_core, ec);
+        fs::create_directories(prod_mem, ec);
+        CHECK(validate_memory_dir(prod_mem.string(), mhome.string(), {}, ext_core.string()).is_ok());
+        CHECK(validate_memory_dir(msecrets.string(), mhome.string(), {}).code() == st::Status::Code::Refused);
+        CHECK(validate_memory_dir(mbus.string(), mhome.string(), {}).code() == st::Status::Code::Refused);
+        CHECK(validate_memory_dir(mcore.string(), mhome.string(), {}).code() == st::Status::Code::Refused);
+        CHECK(validate_memory_dir(sym_ssh.string(), mhome.string(), {}).code() == st::Status::Code::Refused);
+        CHECK(validate_memory_dir(sym_sec.string(), mhome.string(), {}).code() == st::Status::Code::Refused);
+        CHECK(validate_memory_dir(ext_core.string(), mhome.string(), {}, ext_core.string()).code() == st::Status::Code::Refused);
+        CHECK(validate_memory_dir(mroot.string(), mhome.string(), {}, ext_core.string()).code() == st::Status::Code::Refused);
+        fs::remove_all(mroot, ec);
+    }
+
     std::printf("  PASS test_all_five_harness_wall_and_launch_specs\n");
 }
 
@@ -1471,8 +1524,10 @@ void test_harness_updater_pq_verify_canary_and_rollback() {
     CHECK(mldsa65_keypair_from_seed(pq_seed, pq_pk, pq_sk).is_ok());
     HybridTrustedKeys keys{Bytes(ed_pk.begin(), ed_pk.end()), pq_pk};
 
+    // The updater's own steps, on codex: a Claude update needs its sign-in renewal check besides (claude_renewal.h),
+    // and claude_renewal_test.cpp drives this same cycle for Claude with that check.
     HarnessUpdaterEngine eng;
-    eng.use("claude", "/srv/bin/claude", "2.1.320");
+    eng.use("codex", "/srv/bin/codex", "2.1.320");
     // Unused harness ("muse") is never fetched or updated.
     CHECK(!eng.is_used("muse"));
     CHECK(eng.plan_next("muse", kUpdateDayMs, UpdatePolicy{}, true).kind == UpdateStep::Kind::None);
@@ -1482,8 +1537,8 @@ void test_harness_updater_pq_verify_canary_and_rollback() {
     const Bytes v321{'c', 'l', 'i', '-', '3', '2', '1'};
     const Bytes v322{'c', 'l', 'i', '-', '3', '2', '2'};
     SignedReleaseManifest m321, m322;
-    CHECK(sign_release_manifest("claude", "2.1.321", "linux-x64", ByteSpan(v321), ed_sk, ByteSpan(pq_sk), m321).is_ok());
-    CHECK(sign_release_manifest("claude", "2.1.322", "linux-x64", ByteSpan(v322), ed_sk, ByteSpan(pq_sk), m322).is_ok());
+    CHECK(sign_release_manifest("codex", "2.1.321", "linux-x64", ByteSpan(v321), ed_sk, ByteSpan(pq_sk), m321).is_ok());
+    CHECK(sign_release_manifest("codex", "2.1.322", "linux-x64", ByteSpan(v322), ed_sk, ByteSpan(pq_sk), m322).is_ok());
 
     UpdatePorts ports;
     bool inject_classic_only = true;
@@ -1501,7 +1556,7 @@ void test_harness_updater_pq_verify_canary_and_rollback() {
                                         const std::string& to, ByteSpan, std::string& kept) {
         backup_binary = from;
         active_binary = to;
-        kept = "harness-keep/claude/" + from;
+        kept = "harness-keep/codex/" + from;
         return Status::ok();
     };
     ports.restore_backup = [&](const std::string&, const std::string&) {
@@ -1514,35 +1569,35 @@ void test_harness_updater_pq_verify_canary_and_rollback() {
     };
 
     // 1. Refuse classic-only (no PQ signature) cleanly before touching active binary!
-    auto r1 = eng.apply_verified_update("claude", 1000, "2.1.321", keys, UpdatePolicy{}, true, ports);
+    auto r1 = eng.apply_verified_update("codex", 1000, "2.1.321", keys, UpdatePolicy{}, true, ports);
     CHECK(r1.end == UpdateResult::End::RefusedSignature && active_binary == "2.1.320");
 
     // 2. Refuse swap when turn is active (`quiet == false`).
     inject_classic_only = false;
-    auto r_busy = eng.apply_verified_update("claude", 1000, "2.1.321", keys, UpdatePolicy{}, false, ports);
+    auto r_busy = eng.apply_verified_update("codex", 1000, "2.1.321", keys, UpdatePolicy{}, false, ports);
     CHECK(r_busy.end == UpdateResult::End::Nothing && active_binary == "2.1.320");
 
     // 3. Broken canary on 2.1.321 triggers automatic rollback & BrokenOnce refusal.
     canary_breaks = true;
-    auto r_fail = eng.apply_verified_update("claude", 2000, "2.1.321", keys, UpdatePolicy{}, true, ports);
+    auto r_fail = eng.apply_verified_update("codex", 2000, "2.1.321", keys, UpdatePolicy{}, true, ports);
     CHECK(r_fail.end == UpdateResult::End::RolledBack);
     CHECK(active_binary == "2.1.320");
-    CHECK(eng.book("claude")->refused_versions.count("2.1.321") == 1);
+    CHECK(eng.book("codex")->refused_versions.count("2.1.321") == 1);
 
     // Retrying 2.1.321 is skipped (`BrokenOnce`).
-    CHECK(eng.apply_verified_update("claude", 3000, "2.1.321", keys, UpdatePolicy{}, true, ports).end ==
+    CHECK(eng.apply_verified_update("codex", 3000, "2.1.321", keys, UpdatePolicy{}, true, ports).end ==
           UpdateResult::End::Kept);
 
     // 4. Valid hybrid signature + passing canary promotes 2.1.322 and persists to app/store.
     canary_breaks = false;
-    auto r_ok = eng.apply_verified_update("claude", 4000, "2.1.322", keys, UpdatePolicy{}, true, ports);
+    auto r_ok = eng.apply_verified_update("codex", 4000, "2.1.322", keys, UpdatePolicy{}, true, ports);
     CHECK(r_ok.end == UpdateResult::End::Updated && active_binary == "2.1.322");
     CHECK(eng.save_to_store(*store).is_ok());
 
     HarnessUpdaterEngine eng2;
     CHECK(eng2.load_from_store(*store).is_ok());
-    CHECK(eng2.book("claude")->installed_version == "2.1.322");
-    CHECK(eng2.book("claude")->refused_versions.count("2.1.321") == 1);
+    CHECK(eng2.book("codex")->installed_version == "2.1.322");
+    CHECK(eng2.book("codex")->refused_versions.count("2.1.321") == 1);
 
     std::printf("  PASS test_harness_updater_pq_verify_canary_and_rollback\n");
 }
@@ -1597,6 +1652,10 @@ void test_committed_head_instructions_and_memory_md() {
     CHECK(!validate_memory_dir(server_home.string() + "/.ssh", server_home.string(), {}).is_ok());
     CHECK(!validate_memory_dir(server_home.string() + "/.nexus/other", server_home.string(), {}).is_ok());
     CHECK(!validate_memory_dir(mem_dir.string(), server_home.string(), {mem_dir.string()}).is_ok());
+    CHECK(!validate_memory_dir("/System/Volumes/Data" + server_home.string() + "/.ssh/mem", server_home.string(), {}).is_ok());
+    CHECK(validate_memory_dir("/System/Volumes/Data" + server_home.string() + "/.nexus/server/ais/ada/memory", server_home.string(), {}).is_ok());
+    CHECK(!validate_memory_dir(server_home.string() + "/.nexus/core/mem", server_home.string(), {},
+                              "/System/Volumes/Data" + server_home.string() + "/.nexus/core").is_ok());
 
     const std::string full = compose_startup_context(Harness::Antigravity, res.prompt_text, mem_txt,
                                                      "/proj", true, true);
@@ -2048,8 +2107,24 @@ void test_swap_reaps_orphaned_posix_driver() {
     CHECK(open_swap_test_mgr(*store, *host, "g", "/srv", held, swapped).is_ok());
     CHECK(swapped->session_ids().empty());
     CHECK(orphan.held_process && !*orphan.held_process);
-    CHECK(::kill(pid, 0) != 0);
+    // open_for_swap SIGKILLs and does not drain. Close does. A child left running fails here.
+    host->reap_at_close();
+    CHECK(::kill(pid, 0) == -1 && errno == ESRCH);
 }
+
+void test_killed_child_is_reaped_at_close() {
+    auto host = make_posix_process_host();
+    HarnessLaunchSpec spec;
+    spec.argv = {"/bin/sh", "-c", "read -r line"};
+    std::unique_ptr<ProcessHandle> proc;
+    CHECK(host->spawn(spec, {}, proc).is_ok());
+    const auto pid = static_cast<pid_t>(proc->pid());
+    CHECK(pid > 0);
+    proc.reset();
+    host->reap_at_close();
+    CHECK(::kill(pid, 0) == -1 && errno == ESRCH);
+}
+
 
 void test_posix_handover_preserves_partial_stdout() {
     TempDir tmp("handover-stdout");
@@ -3965,7 +4040,7 @@ void test_v1_0_44_max_subagents_child_models_and_swap_credits() {
         muse_opts.harness = Harness::Muse;
         muse_opts.binary = "/usr/bin/muse";
         muse_opts.account_home = "/srv/muse";
-        HarnessLaunchSpec muse_spec;
+            HarnessLaunchSpec muse_spec;
         CHECK(build_launch_spec(muse_opts, muse_spec).is_ok());
         CHECK(has_arg(muse_spec.argv, "agents.execution_capacity=64"));
         muse_opts.max_subagents = 32;
@@ -6520,6 +6595,444 @@ void test_posix_host_oversized_stdout_line_recovery() {
 #endif
 }
 
+// Row 2.12, the vendor's stderr (stderr_tail.h). As v1.0.80's RPC driver keeps a harness's stderr (reach.py Tail: a
+// pipe of its own, drained, the last 64 lines) and quotes it when the harness ends (driver.py harness_ended: the last
+// three non-blank lines, redacted, at most 240 characters, `its stderr ends "..."`), and as Claude's stderr went to
+// the server's log line by line:
+//  - each line is redacted before it is logged or kept: a key split across two reads, and a PEM block over several
+//    lines, are in no log line and no cause;
+//  - a line past v1's 64 KiB is logged by its length only, and the next line is read;
+//  - the driver's exit cause quotes the last three lines, white space made one space, a last line with no newline
+//    included;
+//  - a new driver's stderr is its own: the cause of its exit quotes nothing of the driver before it, while the log
+//    keeps both.
+void test_driver_stderr_redacted_log_and_exit_cause() {
+    std::printf("  [drivers] test_driver_stderr_redacted_log_and_exit_cause\n");
+    st::MemFs fs;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(fs, "/mem/stderr-log", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(open_test_mgr(*store, host, "guid-stderr", "/mem/home", mgr).is_ok());
+    std::vector<std::string> log;
+    mgr->set_driver_log([&](std::string_view line) { log.emplace_back(line); });
+    auto logged = [&](std::string_view what) {
+        for (const auto& l : log) {
+            if (l.find(what) != std::string::npos) return true;
+        }
+        return false;
+    };
+
+    SessionConfig cfg;
+    cfg.session_id = "s-err";
+    cfg.ai_name = "rowan";
+    cfg.harness = Harness::Claude;
+    cfg.binary = "/bin/claude";
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    CHECK(mgr->submit_prompt("s-err", "start", nullptr, false).is_ok());
+    CHECK(host.spawned_specs().size() == 1);
+    std::uint64_t now = 1000;
+
+    const std::string key = "sk-ant-api03-" + std::string(40, 'Q');
+    const std::string pem_body = "MIIFAKESTDERRPEMBODY24680";
+    host.enqueue_stderr_bytes_all("starting up\n\nauth: key " + key.substr(0, 20));
+    CHECK(mgr->poll_session("s-err", 0, ++now).is_ok());
+    host.enqueue_stderr_bytes_all(key.substr(20) + " refused\n-----BEGIN PRIVATE KEY-----\n" + pem_body +
+                                  "\n-----END PRIVATE KEY-----\n" + std::string(70000, 'z') + "\nafter it\n");
+    CHECK(mgr->poll_session("s-err", 0, ++now).is_ok());
+    CHECK(logged("nexus drivers[s-err]: claude stderr: starting up"));
+    CHECK(logged("auth: key "));
+    CHECK(logged(" refused"));
+    // Its newline came in the same read: its whole length is what was read of it (LineReader::note_oversized).
+    CHECK(logged("a line passed the 65536-byte limit (70000 bytes of it read); it is not kept."));
+    CHECK(logged("claude stderr: after it"));
+    for (const auto& l : log) {
+        CHECK(l.find(std::string(10, 'Q')) == std::string::npos);
+        CHECK(l.find(pem_body) == std::string::npos);
+        CHECK(l.find("zzzz") == std::string::npos);
+    }
+
+    host.enqueue_stderr_bytes_all("  Error:   login\trefused  \nfatal: no credential");
+    host.exit_all(1);
+    CHECK(mgr->poll_session("s-err", 0, ++now).is_ok());
+    CHECK(mgr->poll_session("s-err", 0, ++now).is_ok());
+    const auto* snap = mgr->session("s-err");
+    CHECK(snap->open_turn == 0 && !snap->driver_alive);
+    CHECK(snap->last_error_message ==
+          "Driver exited with status 1; its stderr ends \"after it | Error: login refused | fatal: no credential\".");
+    CHECK(logged("claude stderr: fatal: no credential"));
+
+    // A new driver: its stderr is its own.
+    CHECK(mgr->submit_prompt("s-err", "again", nullptr, false).is_ok());
+    CHECK(host.spawned_specs().size() == 2);
+    host.enqueue_stderr_bytes_all("second run\n");
+    host.exit_all(3);
+    CHECK(mgr->poll_session("s-err", 0, ++now).is_ok());
+    CHECK(mgr->poll_session("s-err", 0, ++now).is_ok());
+    snap = mgr->session("s-err");
+    CHECK(snap->last_error_message == "Driver exited with status 3; its stderr ends \"second run\".");
+    CHECK(logged("claude stderr: second run"));
+
+    // A third that writes nothing to stderr: its cause is as before row 2.12.
+    CHECK(mgr->submit_prompt("s-err", "once more", nullptr, false).is_ok());
+    CHECK(host.spawned_specs().size() == 3);
+    host.exit_all(4);
+    CHECK(mgr->poll_session("s-err", 0, ++now).is_ok());
+    CHECK(mgr->poll_session("s-err", 0, ++now).is_ok());
+    CHECK(mgr->session("s-err")->last_error_message == "Driver exited with status 4.");
+    std::printf("  PASS test_driver_stderr_redacted_log_and_exit_cause\n");
+}
+
+// Row 2.12: the tail itself. v1's 64 lines kept (reach.py TAIL_LINES); the quote is v1's: its end only when longer
+// than 240 characters, cut at a space after an ellipsis, or at a whole UTF-8 character when there is no space.
+void test_stderr_tail_bounds_and_quote() {
+    std::printf("  [drivers] test_stderr_tail_bounds_and_quote\n");
+    class PassThrough final : public TurnStreamRedactor {
+    public:
+        std::string feed(std::string_view chunk) override { return std::string(chunk); }
+        std::string finish() override { return {}; }
+        bool mark_cut() override { return false; }
+        std::vector<std::size_t> take_cuts() override { return {}; }
+        bool holds_input() const override { return false; }
+    };
+    {
+        StderrTail tail(std::make_unique<PassThrough>());
+        std::vector<std::string> emitted;
+        const StderrTail::Emit emit = [&](std::string_view l) { emitted.emplace_back(l); };
+        CHECK(tail.said().empty());
+        for (int i = 0; i < 70; ++i) tail.add_line("line " + std::to_string(i), emit);
+        tail.add_line("   ", emit);
+        CHECK(emitted.size() == 70);
+        CHECK(tail.lines().size() == kStderrTailLines);
+        CHECK(tail.lines().front() == "line 6" && tail.lines().back() == "line 69");
+        CHECK(tail.said() == "line 67 | line 68 | line 69");
+        tail.finish(emit);
+        tail.add_line("after the end", emit);
+        CHECK(emitted.size() == 70);
+    }
+    {
+        StderrTail tail(std::make_unique<PassThrough>());
+        std::string words;
+        for (int i = 0; i < 40; ++i) words += "w" + std::to_string(100 + i) + " ";
+        tail.add_line(words, nullptr);
+        tail.add_line(words, nullptr);
+        tail.add_line(words + "the end", nullptr);
+        const std::string said = tail.said();
+        CHECK(said.rfind("\u2026", 0) == 0);
+        CHECK(said.size() <= std::string("\u2026").size() + kStderrSaidChars - 1);
+        CHECK(said.size() > kStderrSaidChars / 2);
+        CHECK(said.compare(said.size() - 7, 7, "the end") == 0);
+        CHECK(said.substr(std::string("\u2026").size(), 1) == "w");  // cut at a space: a whole word starts it
+    }
+    {
+        // Characters are code points, as v1's Python counts them: 200 two-byte characters (400 bytes) are not cut,
+        // 300 are, to their last 239 (there is no space to cut at).
+        std::string e200;
+        for (int i = 0; i < 200; ++i) e200 += "\u00e9";
+        StderrTail short_tail(std::make_unique<PassThrough>());
+        short_tail.add_line(e200, nullptr);
+        CHECK(short_tail.said() == e200);
+        StderrTail tail(std::make_unique<PassThrough>());
+        std::string wide;
+        for (int i = 0; i < 300; ++i) wide += "\u00e9";
+        tail.add_line(wide, nullptr);
+        std::string e239;
+        for (std::size_t i = 0; i + 1 < kStderrSaidChars; ++i) e239 += "\u00e9";
+        CHECK(tail.said() == "\u2026" + e239);
+    }
+    {
+        // holding(): true while the redactor buffers input or a redacted line has not ended; a tail made with lines
+        // kept elsewhere (a handover) keeps v1's 64 of them.
+        class Holder final : public TurnStreamRedactor {
+        public:
+            std::string feed(std::string_view chunk) override {
+                buf_.append(chunk);
+                if (buf_.find("END\n") == std::string::npos) return {};
+                std::string out;
+                out.swap(buf_);
+                return out;
+            }
+            std::string finish() override {
+                std::string out;
+                out.swap(buf_);
+                return out;
+            }
+            bool mark_cut() override { return !buf_.empty(); }
+            std::vector<std::size_t> take_cuts() override { return {}; }
+            bool holds_input() const override { return !buf_.empty(); }
+
+        private:
+            std::string buf_;
+        };
+        StderrTail tail(std::make_unique<Holder>());
+        CHECK(!tail.holding());
+        tail.add_line("BEGIN", nullptr);
+        CHECK(tail.holding());
+        tail.add_line("END", nullptr);
+        CHECK(!tail.holding());
+        CHECK(tail.lines().size() == 2);
+        std::deque<std::string> kept;
+        for (int i = 0; i < 70; ++i) kept.push_back("kept " + std::to_string(i));
+        StderrTail carried(std::make_unique<PassThrough>(), std::move(kept));
+        CHECK(carried.lines().size() == kStderrTailLines && carried.lines().front() == "kept 6");
+        carried.add_line("new", nullptr);
+        CHECK(carried.said() == "kept 68 | kept 69 | new");
+    }
+    {
+        // Bytes as v1 reads them, decode("utf-8", "replace"): one U+FFFD per maximal ill-formed subpart, before the
+        // line is logged, kept, counted or quoted.
+        const std::string R = "\xEF\xBF\xBD";
+        auto replaced = [&](const std::string& raw) {
+            StderrTail t(std::make_unique<PassThrough>());
+            t.add_line(raw, nullptr);
+            return t.lines().empty() ? std::string() : t.lines().back();
+        };
+        CHECK(replaced("a\x80" "b") == "a" + R + "b");                       // a stray continuation byte
+        CHECK(replaced("\xC0\xAF") == R + R);                                 // an overlong two-byte form
+        CHECK(replaced("\xE0\x80\xAF") == R + R + R);                          // an overlong three-byte form
+        CHECK(replaced("\xED\xA0\x80") == R + R + R);                          // a surrogate
+        CHECK(replaced("\xF4\x90\x80\x80") == R + R + R + R);                   // past U+10FFFF
+        CHECK(replaced("x\xE2\x82") == "x" + R);                              // cut short at the end: one
+        CHECK(replaced("\xF0\x9F\x98" "A") == R + "A");                        // cut short before ASCII: one
+        CHECK(replaced("\xFF\xFE") == R + R);
+        CHECK(replaced("ok \xE2\x82\xAC \xF0\x9F\x98\x80") == "ok \xE2\x82\xAC \xF0\x9F\x98\x80");  // valid stays
+        // 300 stray continuation bytes are 300 characters, as in v1: the quote is the last 239 of them.
+        StderrTail stray(std::make_unique<PassThrough>());
+        stray.add_line(std::string(300, '\x80'), nullptr);
+        std::string r239;
+        for (std::size_t i = 0; i + 1 < kStderrSaidChars; ++i) r239 += R;
+        CHECK(stray.said() == "\u2026" + r239);
+    }
+    std::printf("  PASS test_stderr_tail_bounds_and_quote\n");
+}
+
+// Row 2.12, the handover (review of #2199): a driver is not detached while its stderr redactor holds part of a block,
+// so the rest of a multi-line secret never reaches a fresh redactor mid-block; once the block ends it is, and the
+// successor keeps the redacted lines and quotes them with what the driver writes after.
+void test_driver_stderr_handover_waits_for_block_end() {
+    std::printf("  [drivers] test_driver_stderr_handover_waits_for_block_end\n");
+    st::MemFs fs;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(fs, "/mem/stderr-swap", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(open_test_mgr(*store, host, "guid-stderr-swap", "/mem/home", mgr).is_ok());
+    std::vector<std::string> log;
+    mgr->set_driver_log([&](std::string_view line) { log.emplace_back(line); });
+    SessionConfig cfg;
+    cfg.session_id = "s-swap";
+    cfg.ai_name = "rowan";
+    cfg.harness = Harness::Claude;
+    cfg.binary = "/bin/claude";
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    CHECK(mgr->submit_prompt("s-swap", "start", nullptr, false).is_ok());
+    std::uint64_t now = 1000;
+    const std::string body = "MIIFAKESWAPPEMBODY13579";
+    host.enqueue_stderr_bytes_all("before the key\n-----BEGIN PRIVATE KEY-----\n" + body + "\n");
+    CHECK(mgr->poll_session("s-swap", 0, ++now).is_ok());
+    HandoverProcessState held;
+    CHECK(mgr->detach_session_for_handover("s-swap", held).code() == st::Status::Code::Refused);
+    CHECK(mgr->session("s-swap")->driver_alive);
+    host.enqueue_stderr_bytes_all("-----END PRIVATE KEY-----\nafter the key\n");
+    CHECK(mgr->poll_session("s-swap", 0, ++now).is_ok());
+    CHECK(mgr->detach_session_for_handover("s-swap", held).is_ok());
+    CHECK(mgr->reattach_held_driver("s-swap", held, ++now).is_ok());
+    host.enqueue_stderr_bytes_all("after the swap\n");
+    host.exit_all(2);
+    CHECK(mgr->poll_session("s-swap", 0, ++now).is_ok());
+    CHECK(mgr->poll_session("s-swap", 0, ++now).is_ok());
+    const std::string& cause = mgr->session("s-swap")->last_error_message;
+    const std::string want_end = "after the key | after the swap\".";
+    CHECK(cause.rfind("Driver exited with status 2; its stderr ends \"", 0) == 0);
+    CHECK(cause.size() >= want_end.size() && cause.compare(cause.size() - want_end.size(), want_end.size(), want_end) == 0);
+    for (const auto& l : log) CHECK(l.find(body) == std::string::npos);
+    CHECK(cause.find(body) == std::string::npos);
+    std::printf("  PASS test_driver_stderr_handover_waits_for_block_end\n");
+}
+
+// Row 2.12 (second review of #2199): a private key block longer than the redactor's hold window is swallowed line by
+// line with an empty buffer; the redactor still holds input (holds_input), so no handover happens inside it and no
+// body line reaches the log. Past kStderrHoldHandoverMs of a hold (a certificate-style block holds all after it, and
+// the vendor may go quiet), the handover stops the driver instead, on the polls' clock: never handed on mid-block.
+void test_driver_stderr_handover_inside_long_key_and_hold_deadline() {
+    std::printf("  [drivers] test_driver_stderr_handover_inside_long_key_and_hold_deadline\n");
+    st::MemFs fs;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(fs, "/mem/stderr-swap-long", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(open_test_mgr(*store, host, "guid-stderr-swap-long", "/mem/home", mgr).is_ok());
+    std::vector<std::string> log;
+    mgr->set_driver_log([&](std::string_view line) { log.emplace_back(line); });
+    auto no_body_logged = [&](const std::string& body_run) {
+        for (const auto& l : log) {
+            if (l.find(body_run) != std::string::npos) return false;
+        }
+        return true;
+    };
+    SessionConfig cfg;
+    cfg.ai_name = "rowan";
+    cfg.harness = Harness::Claude;
+    cfg.binary = "/bin/claude";
+    std::uint64_t now = 1000;
+    {
+        cfg.session_id = "s-long";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(mgr->submit_prompt("s-long", "start", nullptr, false).is_ok());
+        // 1,200 body lines of 65 bytes: 78 KiB, past the structural redactor's 64 KiB window (and the vault's 16 KiB).
+        std::string block = "-----BEGIN RSA PRIVATE KEY-----\n";
+        for (int i = 0; i < 1200; ++i) block += std::string(64, 'M') + "\n";
+        host.enqueue_stderr_bytes_all(block);
+        CHECK(mgr->poll_session("s-long", 0, ++now).is_ok());
+        HandoverProcessState held;
+        CHECK(mgr->detach_session_for_handover("s-long", held).code() == st::Status::Code::Refused);
+        host.enqueue_stderr_bytes_all(std::string(64, 'M') + "\n" + std::string(64, 'M') + "\n");
+        CHECK(mgr->poll_session("s-long", 0, ++now).is_ok());
+        CHECK(mgr->detach_session_for_handover("s-long", held).code() == st::Status::Code::Refused);
+        CHECK(mgr->session("s-long")->driver_alive);
+        CHECK(no_body_logged(std::string(20, 'M')));
+        host.enqueue_stderr_bytes_all("-----END RSA PRIVATE KEY-----\nafter the key\n");
+        CHECK(mgr->poll_session("s-long", 0, ++now).is_ok());
+        CHECK(mgr->detach_session_for_handover("s-long", held).is_ok());
+        CHECK(mgr->reattach_held_driver("s-long", held, ++now).is_ok());
+        host.exit_all(0);
+        CHECK(mgr->poll_session("s-long", 0, ++now).is_ok());
+        CHECK(mgr->poll_session("s-long", 0, ++now).is_ok());
+        CHECK(no_body_logged(std::string(20, 'M')));
+    }
+    {
+        cfg.session_id = "s-cert";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(mgr->submit_prompt("s-cert", "start", nullptr, false).is_ok());
+        host.enqueue_stderr_bytes_all("-----BEGIN CERTIFICATE-----\nMIIBcertificatebodyline\n");
+        const std::uint64_t held_from = ++now;
+        CHECK(mgr->poll_session("s-cert", 0, held_from).is_ok());
+        HandoverProcessState held;
+        CHECK(mgr->detach_session_for_handover("s-cert", held).code() == st::Status::Code::Refused);
+        CHECK(mgr->poll_session("s-cert", 0, held_from + DriverSessionManager::kStderrHoldHandoverMs - 1).is_ok());
+        CHECK(mgr->detach_session_for_handover("s-cert", held).code() == st::Status::Code::Refused);
+        CHECK(mgr->session("s-cert")->driver_alive);  // refused, still running
+        // A clock that steps back mid-hold (the polls' now_ms below where the hold began) is never overdue: the driver
+        // is not stopped, and the deadline still runs from where the hold began.
+        CHECK(mgr->poll_session("s-cert", 0, held_from - 500).is_ok());
+        CHECK(mgr->detach_session_for_handover("s-cert", held).code() == st::Status::Code::Refused);
+        CHECK(mgr->session("s-cert")->driver_alive);
+        CHECK(held.pid <= 0 && !held.continuation);
+        CHECK(mgr->poll_session("s-cert", 0, held_from + DriverSessionManager::kStderrHoldHandoverMs).is_ok());
+        const Status past = mgr->detach_session_for_handover("s-cert", held);
+        CHECK(past.code() == st::Status::Code::Refused);
+        CHECK(past.message().find("was stopped, not handed over") != std::string::npos);
+        const auto* snap = mgr->session("s-cert");
+        CHECK(!snap->driver_alive && snap->driver_down);
+        CHECK(snap->open_turn == 0 && snap->return_owed == 1);
+        CHECK(held.pid <= 0 && !held.continuation);  // nothing was handed over
+        now = held_from + DriverSessionManager::kStderrHoldHandoverMs;
+    }
+    std::printf("  PASS test_driver_stderr_handover_inside_long_key_and_hold_deadline\n");
+}
+
+// Row 2.12 (review of #2199): Codex exiting before its thread is ready says what its stderr ended with, a last line
+// with no newline included (the final drain, ProcessHandle::finish_stderr).
+void test_codex_boot_exit_quotes_stderr() {
+    std::printf("  [drivers] test_codex_boot_exit_quotes_stderr\n");
+    st::MemFs fs;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(fs, "/mem/stderr-codex", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(open_test_mgr(*store, host, "guid-stderr-codex", "/mem/home", mgr).is_ok());
+    SessionConfig cfg;
+    cfg.session_id = "s-codex";
+    cfg.ai_name = "rowan";
+    cfg.harness = Harness::Codex;
+    cfg.binary = "/bin/codex";
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    CHECK(mgr->start_driver("s-codex").is_ok());
+    host.enqueue_stderr_bytes_all("codex: starting\nError: the login was refused");
+    host.exit_all(1);
+    CHECK(!mgr->poll_session("s-codex", 0, 1000).is_ok());
+    CHECK(mgr->session("s-codex")->last_error_code == "codex_startup");
+    CHECK(mgr->session("s-codex")->last_error_message ==
+          "Codex exited before its thread was ready; its stderr ends \"codex: starting | Error: the login was "
+          "refused\". Restart the driver to retry.");
+    std::printf("  PASS test_codex_boot_exit_quotes_stderr\n");
+}
+
+// Row 2.12, functional (review of #2199): what a driver wrote to stderr just before it ended is read by the final
+// drain, though no read_lines came after it: a driver that closes stdout, then writes a last stderr line with no
+// newline, then exits.
+void test_posix_host_final_stderr_drain() {
+#if !defined(_WIN32)
+    std::printf("  [drivers] test_posix_host_final_stderr_drain\n");
+    auto host = make_posix_process_host();
+    CHECK(host != nullptr);
+    HarnessLaunchSpec spec;
+    spec.argv = {"/bin/sh", "-c", "exec 1>&-; printf 'first\\nthe last words' >&2; exit 3"};
+    std::unique_ptr<ProcessHandle> proc;
+    CHECK(host->spawn(spec, {}, proc).is_ok());
+    ProcessExit ex;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(40);
+    while (!(ex = proc->poll_exit()).exited && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    CHECK(ex.exited && ex.status && *ex.status == 3);
+    proc->finish_stderr();
+    std::vector<std::string> lines;
+    std::vector<proto::OversizedLine> over;
+    proc->take_stderr_lines(lines, over);
+    CHECK(lines.size() == 2 && lines[0] == "first" && lines[1] == "the last words");
+    CHECK(over.empty());
+#endif
+}
+
+// Row 2.12, functional (a real process, a bounded wait): a driver that writes a megabyte to stderr and nothing to
+// stdout runs to its end. Its stderr is a pipe of its own, drained by read_lines: undrained, it would block at the
+// pipe's size and never exit. Every line comes through, a last one with no newline too, and a line past 64 KiB is
+// reported and the next one read.
+void test_posix_host_stderr_megabyte_does_not_stall() {
+#if !defined(_WIN32)
+    std::printf("  [drivers] test_posix_host_stderr_megabyte_does_not_stall\n");
+    auto host = make_posix_process_host();
+    CHECK(host != nullptr);
+    HarnessLaunchSpec spec;
+    spec.argv = {
+        "/bin/sh",
+        "-c",
+        "yes \"$(printf '%01023d' 0)\" | head -n 1024 >&2;"
+        "dd if=/dev/zero bs=1000 count=70 2>/dev/null | tr '\\0' 'z' >&2;"
+        "printf '\\nafter\\nno newline' >&2; exit 5",
+    };
+    std::unique_ptr<ProcessHandle> proc;
+    CHECK(host->spawn(spec, {}, proc).is_ok());
+
+    std::vector<std::string> out_lines;
+    std::vector<std::string> err_lines;
+    std::vector<proto::OversizedLine> over;
+    bool eof = false;
+    ProcessExit ex;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(40);
+    while (std::chrono::steady_clock::now() < deadline) {
+        std::vector<std::string> chunk;
+        CHECK(proc->read_lines(100, chunk, eof).is_ok());
+        for (auto& l : chunk) out_lines.push_back(std::move(l));
+        proc->take_stderr_lines(err_lines, over);
+        ex = proc->poll_exit();
+        if (eof && ex.exited && !err_lines.empty() && err_lines.back() == "no newline") break;
+    }
+    CHECK(eof && ex.exited && ex.status && *ex.status == 5);
+    CHECK(out_lines.empty());
+    CHECK(err_lines.size() == 1024 + 2);
+    std::size_t whole = 0;
+    for (std::size_t i = 0; i < err_lines.size() && i < 1024; ++i) {
+        if (err_lines[i] == std::string(1023, '0')) ++whole;
+    }
+    CHECK(whole == 1024);
+    CHECK(err_lines.size() == 1026 && err_lines[1024] == "after" && err_lines[1025] == "no newline");
+    CHECK(over.size() == 1);
+    if (over.size() == 1) CHECK(over[0].bytes > kMaxStderrLineBytes);
+#endif
+}
+
 void test_driver_terminal_outcomes_project_matching_turn() {
     st::MemFs mem;
     std::unique_ptr<st::Store> store;
@@ -6804,7 +7317,9 @@ void test_driver_base_env_rules() {
 
 // Row 1.14 through start_driver: for each of the five harnesses, as the admin seat and as a walled seat, the exact
 // names of the environment the child is spawned with, so a new variable cannot slip in unnoticed; the base values
-// driver_base_env gives (v1's per harness); and the engine's planted secrets in none of it.
+// driver_base_env gives (v1's per harness); and the engine's planted secrets in none of it. Row 1.20: every harness
+// also gets git's and ssh's no-prompt names and the empty credential.helper, with v1's values, and Grok its
+// GROK_MAX_MCP_OUTPUT_BYTES and GROK_AGENT; no value carries a control byte; the engine is asked for nothing new.
 void test_driver_env_allow_list_per_harness_and_seat() {
 #if defined(_WIN32)
     std::printf("  SKIP test_driver_env_allow_list_per_harness_and_seat (no walled driver on Windows)\n");
@@ -6849,10 +7364,11 @@ void test_driver_env_allow_list_per_harness_and_seat() {
         {"/usr", "/bin", "/sbin", "/opt/homebrew"});
 
     // What every driver with an account home gets, whatever its harness: PATH, then HOME and XDG under the account
-    // home, LANG, BROWSER, and the temporary and cache directories.
+    // home, LANG, BROWSER, the temporary and cache directories, and git's and ssh's no-prompt names (row 1.20).
     const std::set<std::string> common = {
         "BROWSER", "GOCACHE", "HOME", "LANG", "PATH", "PYTHONPYCACHEPREFIX", "TMPDIR", "TMPPREFIX",
         "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "npm_config_cache",
+        "GIT_ASKPASS", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_TERMINAL_PROMPT", "SSH_ASKPASS",
     };
     struct Case {
         Harness harness;
@@ -6864,7 +7380,7 @@ void test_driver_env_allow_list_per_harness_and_seat() {
          {"CLAUDE_CONFIG_DIR", "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", "LOGNAME", "SHELL", "TERM", "USER"}},
         {Harness::Codex, "codex", {"CODEX_HOME"}},
         {Harness::Antigravity, "antigravity", {"AGY_CLI_FORCE_FILE_TOKEN_STORAGE"}},
-        {Harness::Grok, "grok", {"GROK_HOME", "GROK_MAX_CONCURRENT_SUBAGENTS"}},
+        {Harness::Grok, "grok", {"GROK_AGENT", "GROK_HOME", "GROK_MAX_CONCURRENT_SUBAGENTS", "GROK_MAX_MCP_OUTPUT_BYTES"}},
         {Harness::Muse, "muse", {"TBH_CREDENTIAL_BACKEND"}},
     };
     for (const Case& c : cases) {
@@ -6896,6 +7412,10 @@ void test_driver_env_allow_list_per_harness_and_seat() {
                 names.insert(k);
                 CHECK(v.find("planted") == std::string::npos);
                 CHECK(v.find(planted_token) == std::string::npos);
+                for (const char ch : v) {
+                    const auto u = static_cast<unsigned char>(ch);
+                    CHECK(u >= 0x20 && u != 0x7f);
+                }
             }
             if (names != expected) {
                 for (const auto& n : names) {
@@ -6925,6 +7445,17 @@ void test_driver_env_allow_list_per_harness_and_seat() {
                 CHECK(asked.empty());
                 CHECK(env.at("PATH") == "/bin:/usr/bin");
             }
+            // Row 1.20: git and ssh never prompt and ask no credential helper, as in v1.
+            CHECK(env.count("GIT_TERMINAL_PROMPT") == 1 && env.at("GIT_TERMINAL_PROMPT") == "0");
+            CHECK(env.count("GIT_ASKPASS") == 1 && env.at("GIT_ASKPASS") == "/usr/bin/false");
+            CHECK(env.count("SSH_ASKPASS") == 1 && env.at("SSH_ASKPASS") == "/usr/bin/false");
+            CHECK(env.count("GIT_CONFIG_COUNT") == 1 && env.at("GIT_CONFIG_COUNT") == "1");
+            CHECK(env.count("GIT_CONFIG_KEY_0") == 1 && env.at("GIT_CONFIG_KEY_0") == "credential.helper");
+            CHECK(env.count("GIT_CONFIG_VALUE_0") == 1 && env.at("GIT_CONFIG_VALUE_0").empty());
+            if (c.harness == Harness::Grok) {
+                CHECK(env.at("GROK_MAX_MCP_OUTPUT_BYTES") == "131072");
+                CHECK(env.at("GROK_AGENT") == "nexus-conversation");
+            }
             // HOME and TMPDIR stay the account's, never the engine's.
             CHECK(env.at("HOME") == account_home);
             CHECK(env.at("TMPDIR").rfind(account_home + "/", 0) == 0);
@@ -6932,6 +7463,274 @@ void test_driver_env_allow_list_per_harness_and_seat() {
     }
     std::printf("  PASS test_driver_env_allow_list_per_harness_and_seat\n");
 #endif
+}
+
+// Row 1.20: add_no_keychain_git_env's rule, as v1's no_keychain_env and noKeychainGitEnv: the no-prompt names always;
+// the empty credential.helper after the pairs already given; not again when the last credential.helper there is
+// already the empty one; and a count that is not 1 to 4 digits dropped with the pairs before it is added.
+void test_no_keychain_git_env_rules() {
+    std::printf("  [drivers] test_no_keychain_git_env_rules\n");
+    {
+        std::map<std::string, std::string> env;
+        add_no_keychain_git_env(env);
+        const std::map<std::string, std::string> want = {
+            {"GIT_ASKPASS", "/usr/bin/false"}, {"GIT_CONFIG_COUNT", "1"}, {"GIT_CONFIG_KEY_0", "credential.helper"},
+            {"GIT_CONFIG_VALUE_0", ""}, {"GIT_TERMINAL_PROMPT", "0"}, {"SSH_ASKPASS", "/usr/bin/false"},
+        };
+        CHECK(env == want);
+        add_no_keychain_git_env(env);  // once: the last helper is already the empty one
+        CHECK(env == want);
+    }
+    {
+        std::map<std::string, std::string> env = {
+            {"GIT_CONFIG_COUNT", "2"}, {"GIT_CONFIG_KEY_0", "credential.helper"}, {"GIT_CONFIG_VALUE_0", "osxkeychain"},
+            {"GIT_CONFIG_KEY_1", "core.hooksPath"}, {"GIT_CONFIG_VALUE_1", "/guard/git-hooks"},
+        };
+        add_no_keychain_git_env(env);
+        CHECK(env.at("GIT_CONFIG_COUNT") == "3");
+        CHECK(env.at("GIT_CONFIG_KEY_2") == "credential.helper" && env.at("GIT_CONFIG_VALUE_2").empty());
+        CHECK(env.at("GIT_CONFIG_VALUE_0") == "osxkeychain" && env.at("GIT_CONFIG_VALUE_1") == "/guard/git-hooks");
+    }
+    {
+        std::map<std::string, std::string> env = {
+            {"GIT_CONFIG_COUNT", "1x"}, {"GIT_CONFIG_KEY_0", "credential.helper"}, {"GIT_CONFIG_VALUE_0", "store"},
+        };
+        add_no_keychain_git_env(env);
+        CHECK(env.at("GIT_CONFIG_COUNT") == "1");
+        CHECK(env.at("GIT_CONFIG_KEY_0") == "credential.helper" && env.at("GIT_CONFIG_VALUE_0").empty());
+    }
+    {
+        std::map<std::string, std::string> env = {{"GIT_CONFIG_COUNT", "12345"}};
+        add_no_keychain_git_env(env);
+        CHECK(env.at("GIT_CONFIG_COUNT") == "1" && env.at("GIT_CONFIG_VALUE_0").empty());
+    }
+    // Mock, no vendor's, gets none of them.
+    const auto mock = build_process_env(Harness::Mock, "/srv/acct", {}, true);
+    CHECK(mock.count("GIT_TERMINAL_PROMPT") == 0 && mock.count("GIT_CONFIG_COUNT") == 0);
+    std::printf("  PASS test_no_keychain_git_env_rules\n");
+}
+
+// Row 1.13: Claude's permission bypass is given only behind the guard. claude_turn_flags' two lists exactly; the
+// launch spec of an admin seat and of a seat the engine's wall wraps carries the bypass, one with neither does not;
+// through start_driver, the admin seat starts with it and no wall, a walled seat starts with it only through the
+// wall wrapper (which sees walled_by_engine), a wrapper that refuses starts nothing, and with no wrapper at all a
+// non-admin Claude seat is refused and nothing is spawned.
+void test_claude_bypass_only_behind_the_wall() {
+    std::printf("  [drivers] test_claude_bypass_only_behind_the_wall\n");
+    const std::vector<std::string> always = {"--include-partial-messages", "--setting-sources=",
+                                             "--permission-prompts=none"};
+    std::vector<std::string> unguarded = always;
+    unguarded.push_back("--permission-mode=dontAsk");
+    std::vector<std::string> guarded = always;
+    guarded.push_back("--permission-mode=bypassPermissions");
+    guarded.push_back("--allow-dangerously-skip-permissions");
+    CHECK(claude_turn_flags(ClaudePermissionGuard::none) == unguarded);
+    CHECK(claude_turn_flags(ClaudePermissionGuard::admin_seat) == guarded);
+    CHECK(claude_turn_flags(ClaudePermissionGuard::engine_wall) == guarded);
+    // wraps_command: a different program first and the command's arguments as the tail; nothing else.
+    const std::vector<std::string> bare = {"/opt/vendor/bin/claude", "--print", "--model", "m"};
+    CHECK(wraps_command(bare, {"/usr/bin/sandbox-exec", "-p", "(profile)", "--", "/opt/vendor/bin/claude", "--print",
+                               "--model", "m"}));
+    CHECK(wraps_command(bare, {"/opt/nexus/nexus-wall-exec", "--plan-fd", "7", "--", "/real/claude", "--print",
+                               "--model", "m"}));
+    CHECK(!wraps_command(bare, bare));
+    CHECK(!wraps_command(bare, {"/opt/vendor/bin/claude", "--print", "--model", "m", "--extra"}));
+    CHECK(!wraps_command(bare, {"/usr/bin/env", "/opt/vendor/bin/claude", "--print", "--model", "other"}));
+    CHECK(!wraps_command(bare, {"/usr/bin/sandbox-exec", "--model", "m"}));
+
+    auto has = [](const std::vector<std::string>& argv, const std::string& a) {
+        return std::find(argv.begin(), argv.end(), a) != argv.end();
+    };
+    auto bypassed = [&](const std::vector<std::string>& argv) {
+        return has(argv, "--permission-mode=bypassPermissions") && has(argv, "--allow-dangerously-skip-permissions");
+    };
+    auto unbypassed = [&](const std::vector<std::string>& argv) {
+        return !has(argv, "--permission-mode=bypassPermissions") && !has(argv, "--allow-dangerously-skip-permissions") &&
+               !has(argv, "--dangerously-skip-permissions");
+    };
+    {
+        HarnessLaunchOptions o;
+        o.harness = Harness::Claude;
+        o.binary = "/opt/vendor/bin/claude";
+        o.account_home = "/srv/acct";
+        HarnessLaunchSpec spec;
+        CHECK(build_launch_spec(o, spec).is_ok());
+        CHECK(unbypassed(spec.argv));
+        CHECK(has(spec.argv, "--include-partial-messages") && has(spec.argv, "--permission-prompts=none") &&
+              has(spec.argv, "--setting-sources="));
+        // The unguarded turn names its mode: never left to the CLI's default, which may be 'auto'.
+        CHECK(has(spec.argv, "--permission-mode=dontAsk"));
+        o.wall.admin = true;
+        CHECK(build_launch_spec(o, spec).is_ok());
+        CHECK(bypassed(spec.argv));
+        o.wall.admin = false;
+        o.walled_by_engine = true;
+        CHECK(build_launch_spec(o, spec).is_ok());
+        CHECK(bypassed(spec.argv));
+        // The version check and the sign-in take none of them.
+        o.check = true;
+        CHECK(build_launch_spec(o, spec).is_ok());
+        CHECK(unbypassed(spec.argv) && !has(spec.argv, "--include-partial-messages"));
+        o.check = false;
+        o.login = true;
+        CHECK(build_launch_spec(o, spec).is_ok());
+        CHECK(unbypassed(spec.argv) && !has(spec.argv, "--include-partial-messages"));
+    }
+
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "claude-guard", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(DriverSessionManager::open(*store, host, "srv1", "/srv", mgr).is_ok());  // no wall wrapper yet
+    mgr->set_admin_authority([](const std::string& ai) { return ai == "admin-ai"; });
+    auto claude_cfg = [](const char* sid, const char* ai) {
+        SessionConfig c;
+        c.session_id = sid;
+        c.ai_name = ai;
+        c.harness = Harness::Claude;
+        c.binary = "/opt/vendor/bin/claude";
+        c.account_home = "/srv/acct";
+        return c;
+    };
+
+    // No wall wrapper: a non-admin Claude seat never starts.
+    CHECK(mgr->create_or_update_session(claude_cfg("c-nowall", "walled-ai")).is_ok());
+    CHECK(mgr->start_driver("c-nowall").code() == st::Status::Code::Refused);
+    CHECK(host.spawned_specs().empty());
+
+    // The admin seat: unwalled by design, and bypassed.
+    CHECK(mgr->create_or_update_session(claude_cfg("c-admin", "admin-ai")).is_ok());
+    CHECK(mgr->start_driver("c-admin").is_ok());
+    CHECK(host.spawned_specs().size() == 1);
+    if (host.spawned_specs().size() == 1) CHECK(bypassed(host.spawned_specs()[0].argv));
+
+    // A walled seat: bypassed only because the wrapper wraps it.
+    int wraps = 0;
+    bool saw_walled_flag = false;
+    bool refuse = false;
+    mgr->set_wall_wrapper([&](const SessionConfig&, const HarnessLaunchOptions& lo, std::vector<std::string>& argv,
+                              std::vector<int>&) {
+        ++wraps;
+        saw_walled_flag = lo.walled_by_engine && !lo.wall.admin;
+        if (refuse) return Status::refused("wall refused: test");
+        argv.insert(argv.begin(), "/test/wall-exec");
+        return Status::ok();
+    });
+    CHECK(mgr->create_or_update_session(claude_cfg("c-walled", "walled-ai")).is_ok());
+    CHECK(mgr->start_driver("c-walled").is_ok());
+    CHECK(wraps == 1 && saw_walled_flag);
+    CHECK(host.spawned_specs().size() == 2);
+    if (host.spawned_specs().size() == 2) {
+        const auto& argv = host.spawned_specs()[1].argv;
+        CHECK(!argv.empty() && argv[0] == "/test/wall-exec");
+        CHECK(bypassed(argv));
+    }
+    // A wrapper that returns ok but leaves the command as it was: the start is refused and nothing is spawned.
+    {
+        int noop_calls = 0;
+        mgr->set_wall_wrapper([&](const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>&,
+                                  std::vector<int>&) {
+            ++noop_calls;
+            return Status::ok();
+        });
+        CHECK(mgr->create_or_update_session(claude_cfg("c-noop", "walled-ai")).is_ok());
+        const Status noop = mgr->start_driver("c-noop");
+        CHECK(noop.code() == st::Status::Code::Refused);
+        CHECK(noop.message().find("returned without wrapping") != std::string::npos);
+        CHECK(noop_calls == 1);
+        CHECK(host.spawned_specs().size() == 2);
+        CHECK(!mgr->session("c-noop")->driver_alive && !mgr->session("c-noop")->durable_live);
+        mgr->set_wall_wrapper([&](const SessionConfig&, const HarnessLaunchOptions& lo, std::vector<std::string>& argv,
+                                  std::vector<int>&) {
+            ++wraps;
+            saw_walled_flag = lo.walled_by_engine && !lo.wall.admin;
+            if (refuse) return Status::refused("wall refused: test");
+            argv.insert(argv.begin(), "/test/wall-exec");
+            return Status::ok();
+        });
+    }
+    // A wrapper that cannot build the wall: nothing starts.
+    refuse = true;
+    CHECK(mgr->create_or_update_session(claude_cfg("c-refused", "walled-ai")).is_ok());
+    CHECK(!mgr->start_driver("c-refused").is_ok());
+    CHECK(wraps == 2);
+    CHECK(host.spawned_specs().size() == 2);
+    CHECK(!mgr->session("c-refused")->driver_alive);
+    std::printf("  PASS test_claude_bypass_only_behind_the_wall\n");
+}
+
+// Row 1.13, partial messages through the session (the mock process seam, recorded stream-json lines): the deltas of
+// one reply arrive across three polls and the growing text grows in order; the complete assistant message and the
+// result that follow do not add it again, so the transcript holds the reply once. A turn cut mid-stream keeps what
+// had arrived.
+void test_claude_partial_messages_stream_through_session() {
+    std::printf("  [drivers] test_claude_partial_messages_stream_through_session\n");
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "claude-stream", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(open_test_mgr(*store, host, "srv1", "/srv", mgr).is_ok());
+    SessionConfig cfg;
+    cfg.session_id = "c-stream";
+    cfg.ai_name = "rowan";
+    cfg.harness = Harness::Claude;
+    cfg.binary = "/opt/vendor/bin/claude";
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    CHECK(mgr->submit_prompt("c-stream", "say hello", nullptr, false).is_ok());
+    CHECK(mgr->session("c-stream")->open_turn == 1);
+
+    auto delta = [](const char* text) {
+        return std::string(R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":")") +
+               text + R"("}}})";
+    };
+    auto ai_texts = [&]() {
+        std::vector<std::string> out;
+        for (const auto& item : mgr->session("c-stream")->transcript) {
+            if (item.kind == SessionSnapshot::TranscriptItem::Kind::AiText) out.push_back(item.text);
+        }
+        return out;
+    };
+    std::uint64_t now = 1000;
+    host.enqueue_stdout_all(R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"msg_1"}}})");
+    host.enqueue_stdout_all(delta("Hel"));
+    CHECK(mgr->poll_session("c-stream", 0, ++now).is_ok());
+    CHECK(mgr->session("c-stream")->growing_text == "Hel");
+    host.enqueue_stdout_all(delta("lo, "));
+    CHECK(mgr->poll_session("c-stream", 0, ++now).is_ok());
+    CHECK(mgr->session("c-stream")->growing_text == "Hello, ");
+    host.enqueue_stdout_all(delta("world"));
+    CHECK(mgr->poll_session("c-stream", 0, ++now).is_ok());
+    CHECK(mgr->session("c-stream")->growing_text == "Hello, world");
+    host.enqueue_stdout_all(R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_stop","index":0}})");
+    host.enqueue_stdout_all(R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_stop"}})");
+    host.enqueue_stdout_all(R"({"type":"assistant","parent_tool_use_id":null,"message":{"id":"msg_1","content":[{"type":"text","text":"Hello, world"}]}})");
+    host.enqueue_stdout_all(R"({"type":"result","subtype":"success","is_error":false,"result":"Hello, world"})");
+    CHECK(mgr->poll_session("c-stream", 0, ++now).is_ok());
+    CHECK(mgr->session("c-stream")->open_turn == 0);
+    {
+        const auto texts = ai_texts();
+        CHECK(texts.size() == 1);
+        CHECK(!texts.empty() && texts[0] == "Hello, world");
+    }
+
+    // Cut mid-stream: what arrived stays.
+    CHECK(mgr->submit_prompt("c-stream", "and again", nullptr, false).is_ok());
+    CHECK(mgr->session("c-stream")->open_turn == 2);
+    host.enqueue_stdout_all(R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"msg_2"}}})");
+    host.enqueue_stdout_all(delta("half a "));
+    host.enqueue_stdout_all(delta("reply"));
+    CHECK(mgr->poll_session("c-stream", 0, ++now).is_ok());
+    CHECK(mgr->session("c-stream")->growing_text == "half a reply");
+    CHECK(mgr->handle_driver_crash("c-stream", "cut mid-stream").is_ok());
+    CHECK(mgr->session("c-stream")->open_turn == 0);
+    {
+        const auto texts = ai_texts();
+        CHECK(texts.size() == 2);
+        CHECK(texts.size() == 2 && texts[0] == "Hello, world" && texts[1] == "half a reply");
+    }
+    std::printf("  PASS test_claude_partial_messages_stream_through_session\n");
 }
 
 // PR #1270 clearing review, note 1: a Mock driver is never walled, so starting one for a non-admin session is
@@ -7018,9 +7817,10 @@ void test_fail_closed_without_a_wall() {
 
     // Reversed witness: with a wall set, the same session starts, and the wall saw it.
     int wall_calls = 0;
-    mgr->set_wall_wrapper([&](const SessionConfig& c, const HarnessLaunchOptions&, std::vector<std::string>&,
+    mgr->set_wall_wrapper([&](const SessionConfig& c, const HarnessLaunchOptions&, std::vector<std::string>& argv,
                               std::vector<int>&) {
         if (c.session_id == "walled-seat") ++wall_calls;
+        argv.insert(argv.begin(), {"/test/wall-exec", "--"});
         return Status::ok();
     });
     CHECK(mgr->start_driver("walled-seat").is_ok());
@@ -7088,10 +7888,11 @@ void test_admin_from_authority_not_record() {
     CHECK(DriverSessionManager::open(*store, host, "g", "/srv", mgr).is_ok());
     mgr->set_admin_authority([](const std::string& ai) { return ai == "admin-ai"; });
     int wall_calls = 0;
-    mgr->set_wall_wrapper([&](const SessionConfig&, const HarnessLaunchOptions& lo, std::vector<std::string>&,
+    mgr->set_wall_wrapper([&](const SessionConfig&, const HarnessLaunchOptions& lo, std::vector<std::string>& argv,
                               std::vector<int>&) {
         ++wall_calls;
         CHECK(!lo.wall.admin);
+        argv.insert(argv.begin(), {"/test/wall-exec", "--"});
         return Status::ok();
     });
     CHECK(!mgr->seat_is_admin("walled-ai"));
@@ -7125,9 +7926,10 @@ void test_live_driver_restarts_when_its_wall_changes() {
     bool is_admin = true;
     mgr->set_admin_authority([&](const std::string& ai) { return ai == "was-admin" && is_admin; });
     int wall_calls = 0;
-    mgr->set_wall_wrapper([&](const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>&,
+    mgr->set_wall_wrapper([&](const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>& argv,
                               std::vector<int>&) {
         ++wall_calls;
+        argv.insert(argv.begin(), {"/test/wall-exec", "--"});
         return Status::ok();
     });
     SessionConfig cfg;
@@ -7995,6 +8797,9 @@ int main(int argc, char** argv) {
 
     if (run_unit) {
         std::printf("Running app_drivers unit tests:\n");
+#if !defined(_WIN32)
+        test_killed_child_is_reaped_at_close();
+#endif
         test_json_parser_and_protocol();
         test_claude_streamed();
         test_claude_unstreamed();
@@ -8057,6 +8862,11 @@ int main(int argc, char** argv) {
         test_vendor_line_cap_split_reads_and_skips();
         test_vendor_line_over_cap_ends_turn_and_stops_driver();
         test_vendor_line_over_cap_turn_rule_edges();
+        test_driver_stderr_redacted_log_and_exit_cause();
+        test_stderr_tail_bounds_and_quote();
+        test_driver_stderr_handover_waits_for_block_end();
+        test_driver_stderr_handover_inside_long_key_and_hold_deadline();
+        test_codex_boot_exit_quotes_stderr();
         test_h20_corrupt_session_quarantined_without_bricking_open();
         test_driver_terminal_outcomes_project_matching_turn();
         test_pr1280_failed_open_keeps_queue_steers_and_no_phantom();
@@ -8071,6 +8881,9 @@ int main(int argc, char** argv) {
         test_swap_recovers_lost_or_refused_driver();
         test_driver_base_env_rules();
         test_driver_env_allow_list_per_harness_and_seat();
+        test_no_keychain_git_env_rules();
+        test_claude_bypass_only_behind_the_wall();
+        test_claude_partial_messages_stream_through_session();
         test_h5_claude_background_agents_shells_and_monitors();
         test_no_credential_sign_in_hold_clears_and_resumes();
     }
@@ -8082,6 +8895,8 @@ int main(int argc, char** argv) {
         test_sigpipe_on_exited_driver_does_not_kill_server_c3();
         test_claude_steer_emits_stream_json();
         test_posix_host_oversized_stdout_line_recovery();
+        test_posix_host_stderr_megabyte_does_not_stall();
+        test_posix_host_final_stderr_drain();
 #if !defined(_WIN32)
         test_swap_reaps_orphaned_posix_driver();
         test_posix_handover_preserves_partial_stdout();

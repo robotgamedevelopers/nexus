@@ -212,7 +212,7 @@ AbortPreCutover ==
     /\ cutoverMarker' = "rolled_back"
     /\ a2Committed' = FALSE
     /\ v2Health' = "none"
-    /\ IF v1Bootable /\ (v1BaselineHash = 0 \/ v1DiskHash = v1BaselineHash)
+    /\ IF (v1Bootable \/ Bug = "abort_ignores_unbootable") /\ (v1BaselineHash = 0 \/ v1DiskHash = v1BaselineHash)
        THEN /\ phase' = "RolledBackToV1"
             /\ activeEngine' = "v1"
             /\ serviceOwner' = "v1"
@@ -224,9 +224,12 @@ AbortPreCutover ==
     /\ UNCHANGED <<v1DiskHash, v1BaselineHash, v1Bootable, v1ConcurrentDirty,
                    imported, l3LastGood, l3Shun, v1EpochWrites, v2LiveWrites, attempts>>
 
+\* v1's fallback may be found unbootable at any point while it is stopped: from quiescence on, so before probation
+\* too, and then an abort before probation ends in L9 Rescue (handover.cpp emits "v1_unbootable" right after
+\* "quiesce"; roadmap row 5.5).
 InjectV1Unbootable ==
-    /\ phase = "CutoverProbation"
-    /\ v2Health = "probing"
+    /\ phase \in {"Quiesced", "Snapshotted", "Importing", "CutoverProbation"}
+    /\ (phase = "CutoverProbation" => v2Health = "probing")
     /\ v1Bootable
     /\ v1Bootable' = FALSE
     /\ UNCHANGED <<phase, activeEngine, serviceOwner, v1DiskHash, v1BaselineHash,
@@ -452,6 +455,10 @@ FailSafeRollbackOrRescue ==
             /\ "v2" \in l3Shun
             /\ l3LastGood = "v1"
             /\ v2Fenced)
+
+\* A hand-back to v1 needs a v1 that boots: otherwise it is L9 Rescue.
+RollbackNeedsBootableV1 ==
+    phase = "RolledBackToV1" => v1Bootable
 
 ServiceUnitConsistent ==
     /\ (phase \in {"V1Running", "DryRunOk", "Quiesced", "Snapshotted",
