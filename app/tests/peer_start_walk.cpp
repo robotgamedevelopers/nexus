@@ -21,10 +21,10 @@
 // before, followed by the bus's passes (Dispatch) until none is enabled, and the passes and spawns to be as many as
 // the model's.
 //
-// usage: app_engine_peer_start_walk SEED STEPS OUT.tla [--faulty-KIND] [--script=op,op,...]
+// usage: app_engine_peer_start_walk SEED STEPS OUT.tla [--faulty-KIND] [--script=op,op,...] [--debug]
 // A script replaces the seeded choice with the operations given (for one finding's shortest sequence); the
 // operations are send, done, exit, stop, prompt, signout, signin, creditsout+N (out of credits until N minutes ahead),
-// tick, break and fix.
+// tick, break and fix. --debug writes each step, each engine tick of its settle and each record on stderr.
 //
 // The two --faulty-KIND switches make this build do one wrong thing a real bug would, in the walk only (the product
 // has no switch for them): stoppedmail (a start for another AI's message while the person has the AI stopped: after a
@@ -298,6 +298,7 @@ struct Walk {
     int next_person = 1;
     std::string fault;
     int fired = 0;                      // times the walk's fault did its wrong thing
+    bool debug = false;                 // --debug: each tick of each settle, on stderr
     bool everypass_flip = false;
 
     ~Walk() {
@@ -420,6 +421,15 @@ struct Walk {
                 (void)eng->bus().set_driver_holds("bo", h);
             }
             (void)eng->tick_bus();
+            if (debug) {
+                const State d = observe();
+                const dr::SessionSnapshot* snap = eng->drivers().session(sid);
+                std::fprintf(stderr, "  tick %d: attempts %llu spawns %d alive %d down %d turn %d failed %u held %d retry %lld"
+                             " stage %s\n", i, static_cast<unsigned long long>(d.attempts), d.spawns,
+                             snap->driver_alive ? 1 : 0, snap->driver_down ? 1 : 0, d.turn ? 1 : 0, d.failed_starts,
+                             d.starts_held ? 1 : 0, static_cast<long long>(d.retry),
+                             d.stage.empty() ? "-" : d.stage.back().c_str());
+            }
             const std::string now = key(observe());
             same = now == last ? same + 1 : 0;
             last = now;
@@ -606,6 +616,7 @@ int main(int argc, char** argv) {
     }
 
     Walk w;
+    for (int i = 4; i < argc; ++i) w.debug = w.debug || std::string_view(argv[i]) == "--debug";
     if (!w.open(args.seed, args.faulty)) {
         std::fprintf(stderr, "peer-start walk: the engine did not open\n");
         return 1;
@@ -646,8 +657,13 @@ int main(int argc, char** argv) {
             if (op == Op::CreditsOut) t = st.clock + 1 + static_cast<std::int64_t>(rng.below(3));
         }
         if (t > max_t) max_t = t;
+        if (w.debug) std::fprintf(stderr, "step %d: %s\n", i + 1, op_name(op));
         records.push_back(w.apply(op, t, st));
         st = records.back().st;
+        if (w.debug) {
+            std::fprintf(stderr, "  record %d: %s\n", i + 2,
+                         records.back().text(static_cast<int>(st.stage.size() > 0 ? st.stage.size() : 1)).c_str());
+        }
     }
     if (!args.faulty.empty()) {
         std::printf("peer-start walk: fault %s fired %d times\n", args.faulty.c_str(), w.fired);
