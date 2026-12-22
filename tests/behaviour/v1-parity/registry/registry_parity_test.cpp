@@ -21,6 +21,8 @@
 #include "core/tests/check.h"
 
 #include <cstdio>
+#include <map>
+#include <set>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -246,6 +248,36 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "cases.json is not the fixture this test reads\n");
         return 2;
     }
+    JsonValue ovdoc;
+    std::map<std::string, const JsonValue*> overrides;
+    const fs::path ov_path = fixture / "overrides.json";
+    if (fs::exists(ov_path)) {
+        if (!parse_json(read_file(ov_path), ovdoc, why)) {
+            std::fprintf(stderr, "cannot read %s: %s\n", ov_path.string().c_str(), why.c_str());
+            return 2;
+        }
+        const JsonValue* ovs = ovdoc.find("cases");
+        if (ovs == nullptr || !ovs->is_array()) {
+            std::fprintf(stderr, "overrides.json has no cases array\n");
+            return 2;
+        }
+        for (const JsonValue& ov : ovs->array_val) {
+            std::string oname, reason;
+            ov.get_string("name", oname);
+            ov.get_string("reason", reason);
+            if (oname.empty() || reason.empty()) {
+                std::fprintf(stderr, "overrides.json entry needs a name and a reason\n");
+                return 2;
+            }
+            if (!overrides.emplace(oname, &ov).second) {
+                std::fprintf(stderr, "overrides.json repeats %s\n", oname.c_str());
+                return 2;
+            }
+        }
+    }
+    std::set<std::string> applied;
+    int differ_n = 0;
+
 
     if (const JsonValue* tl = doc.find("tools_list")) check_tools_list(*tl, fixture);
 
@@ -253,12 +285,12 @@ int main(int argc, char** argv) {
     int n = 0;
     for (const JsonValue& c : cases->array_val) {
         ++n;
-        std::string name, tool, ai, stub_mode;
-        c.get_string("name", name);
+        std::string name, case_name, tool, ai, stub_mode;
+        c.get_string("name", case_name);
         c.get_string("tool", tool);
         c.get_string("caller", ai);
         c.get_string("stub_mode", stub_mode);
-        name = tool + ": " + name;
+        name = tool + ": " + case_name;
         bool admin = false;
         if (const JsonValue* who = callers->find(ai)) who->get_bool("admin", admin);
         const JsonValue* arguments = c.find("arguments");
@@ -267,6 +299,21 @@ int main(int argc, char** argv) {
         std::string want_text;
         expect->get_bool("is_error", want_error);
         expect->get_string("text", want_text);
+        const JsonValue* ran = c.find("ran");
+        if (const auto found = overrides.find(case_name); found != overrides.end()) {
+            const JsonValue* ov = found->second;
+            if (const JsonValue* ex = ov->find("expect")) {
+                ex->get_bool("is_error", want_error);
+                ex->get_string("text", want_text);
+            }
+            if (ov->find("ran") != nullptr) ran = ov->find("ran");
+            std::string reason;
+            ov->get_string("reason", reason);
+            ++differ_n;
+            applied.insert(case_name);
+            std::printf("differ from v1: %s: %s\n", case_name.c_str(), reason.c_str());
+        }
+
 
         Workspace w = make_workspace(fixture, n);
         HostProcessRunner runner;
@@ -304,9 +351,8 @@ int main(int argc, char** argv) {
 
         // What nova-config was run with: nothing for a refusal, else exactly the argv v1 gives it (no --as, no flag).
         const std::string calls = read_file(w.bin / "nova-config.calls");
-        const JsonValue* ran = c.find("ran");
         std::string want_calls;
-        if (ran != nullptr && ran->is_array()) {
+        if (ran != nullptr && ran->is_array() && !ran->array_val.empty()) {
             for (std::size_t i = 0; i < ran->array_val.size(); ++i) {
                 want_calls += (i ? "|" : "") + ran->array_val[i].string_val;
             }
@@ -323,6 +369,12 @@ int main(int argc, char** argv) {
         std::error_code ec;
         fs::remove_all(w.base, ec);
     }
-    std::printf("v1_parity_registry: %d cases, %d differ from v1\n", n, g_failed_cases);
+    for (const auto& kv : overrides) {
+        if (!applied.count(kv.first)) {
+            std::fprintf(stderr, "override names no case: %s\n", kv.first.c_str());
+            return 2;
+        }
+    }
+    std::printf("v1_parity_registry: %d cases, %d named differences, %d failed\n", n, differ_n, g_failed_cases);
     return check::finish("v1_parity_registry_test");
 }

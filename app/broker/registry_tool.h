@@ -7,7 +7,8 @@
 // Every AI reads (help, schema, inventory, history, <kind> list, <kind> show). A write (<kind> add|set|remove) runs for
 // the AI marked admin, or for one holding registry.<kind>.<op> in the server's tool-grants. --pg, --actor and --output
 // are nexus's own: the registry's address comes from NOVA_PG_DSN and the actor a write is recorded under is the
-// caller, NOVA_ACTOR; an AI that names one of them is refused, the admin too. friend watch streams until stopped and a
+// caller, NOVA_ACTOR. v2 refuses --pg, --actor and --output for every caller, the admin included: identity comes
+// from the transport, never from the request. friend watch streams until stopped and a
 // tool call answers once, so it is refused for every AI, with the call that answers now.
 #pragma once
 

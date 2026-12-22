@@ -1131,6 +1131,51 @@ BrokerInfraResult handle_session_open(const CallerContext& caller, const JsonVal
 
 namespace {
 
+// origin/main tools/config/call.go answers an inventory of a catalog with no machine before it
+// builds rows. No state.json is that empty store. A store this broker will not read is left to the helper.
+bool local_catalog_has_no_machines(const std::string& server_dir) {
+#if defined(_WIN32)
+    (void)server_dir;
+    return false;
+#else
+    // Same checks as tool_grants_allow. A symlink, the wrong owner, a loose mode or another link is not an
+    // empty catalog. Only a missing state.json (ENOENT) is the empty store. Any other error fails closed.
+    const std::string path = server_dir + "/fleet-config/state.json";
+    const int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return errno == ENOENT;
+    struct stat st {};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || (st.st_mode & 0077) != 0 || st.st_uid != ::geteuid() ||
+        st.st_nlink != 1 || st.st_size < 0 ||
+        static_cast<unsigned long long>(st.st_size) > 1024ull * 1024ull) {
+        ::close(fd);
+        return false;
+    }
+    std::string raw(static_cast<std::size_t>(st.st_size), '\0');
+    std::size_t got = 0;
+    while (got < raw.size()) {
+        const ssize_t n = ::read(fd, raw.data() + got, raw.size() - got);
+        if (n < 0) {
+            ::close(fd);
+            return false;
+        }
+        if (n == 0) break;
+        got += static_cast<std::size_t>(n);
+    }
+    ::close(fd);
+    if (got != raw.size()) return false;
+    JsonValue doc;
+    std::string why;
+    if (!parse_json(raw, doc, why) || !doc.is_object()) return false;
+    const JsonValue* rows = doc.find("Rows");
+    if (rows == nullptr || rows->is_null()) return true;
+    if (!rows->is_object()) return false;
+    const JsonValue* machines = rows->find("machine");
+    if (machines == nullptr || machines->is_null()) return true;
+    if (!machines->is_object()) return false;
+    return machines->object_val.empty();
+#endif
+}
+
 BrokerInfraResult handle_local_config(const CallerContext& caller, const JsonValue& args,
                                       const PolicyEvaluator& policy, const BrokerDirectory& dir, ProcessRunner& runner,
                                       const std::vector<std::string>& inherited_env) {
@@ -1146,8 +1191,18 @@ BrokerInfraResult handle_local_config(const CallerContext& caller, const JsonVal
     const std::string why = validate_config_request(args, action, grant);
     if (!why.empty()) return refuse(why);
     const bool writes = !grant.empty();
+    const bool server_ok = !dir.server_dir.empty() && dir.server_dir.front() == '/' && !has_ctrl_or_nul(dir.server_dir);
+    // origin/main tools/config/call.go decides a missing config.* grant before it opens the store, and an
+    // inventory of a catalog with no machine before it builds rows. Those answers do not need the helper binary.
+    // A missing binary must not hide them, and must not send the call on to the fleet registry.
+    if (writes && server_ok && !tool_grants_allow(dir.server_dir + "/tool-grants", caller.ai_name, grant)) {
+        return refuse(capability_refusal(dir.server_dir + "/tool-grants", caller.ai_name, grant));
+    }
     if (dir.config_sidecar.empty()) {
-        // A missing local catalog must never redirect a structured write to the fleet registry.
+        if (!writes && action == "inventory" && server_ok && local_catalog_has_no_machines(dir.server_dir)) {
+            return refuse("nexus's own records hold no machines, so nexus_config has no inventory to give; the fleet's inventory is the registry's: nexus_registry [\"inventory\"] (a summary), [\"inventory\", \"--host\", <name>] or [\"inventory\", \"--list\"]");
+        }
+        // A missing local catalog must never redirect a structured call to the fleet registry.
         return refuse("nexus_config: local config helper is not configured");
     }
     if (dir.server_dir.empty() || dir.server_dir.front() != '/' || has_ctrl_or_nul(dir.server_dir) ||
@@ -1155,7 +1210,7 @@ BrokerInfraResult handle_local_config(const CallerContext& caller, const JsonVal
         return refuse("nexus_config: missing server binding");
     }
     if (writes && !tool_grants_allow(dir.server_dir + "/tool-grants", caller.ai_name, grant)) {
-        return refuse(capability_refusal({}, caller.ai_name, grant));
+        return refuse(capability_refusal(dir.server_dir + "/tool-grants", caller.ai_name, grant));
     }
     const PolicyQuery query{caller, tool, action, helper, writes, args};
     const PolicyDecision dec = policy.evaluate(query);
@@ -1188,7 +1243,7 @@ BrokerInfraResult handle_nova_config(const CallerContext& caller, std::string_vi
     const GrantCheck granted = [&](const std::string& ai, const std::string& cap) {
         return tool_grants_allow(grants_path, ai, cap);
     };
-    const NovaConfigPlan plan = plan_registry_call(caller, args, granted, {}, inherited_env);
+    const NovaConfigPlan plan = plan_registry_call(caller, args, granted, grants_path, inherited_env);
     const std::string bin_name = "nova-config";
     if (!plan.ok) {
         return make_refusal(plan.action, bin_name, "bridge." + std::string(tool_name), caller.access_domain(), {},
