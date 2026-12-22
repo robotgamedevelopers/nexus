@@ -2086,9 +2086,11 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
            << "(allow process-exec* process-fork)\n"
            << "(allow signal (target self) (target children))\n"
            << "(allow sysctl-read)\n"
+           // v1's mach-lookup set (tools/sandbox/darwin.sb.tmpl at v1.0.80): opendirectoryd.libinfo for getpwuid and
+           // getaddrinfo, system.logger for os_log, trustd.agent for TLS trust. com.apple.SecurityServer (securityd,
+           // the user's Keychain) is left out on purpose, as v1 has since #1823.
            << "(allow mach-lookup\n"
            << "  (global-name \"com.apple.system.opendirectoryd.libinfo\")\n"
-           << "  (global-name \"com.apple.SecurityServer\")\n"
            << "  (global-name \"com.apple.system.logger\")\n"
            << "  (global-name \"com.apple.trustd.agent\"))\n"
            << "(allow file-read* (literal \"/\") (literal \"/etc\") (literal \"/tmp\") (literal \"/var\"))\n"
