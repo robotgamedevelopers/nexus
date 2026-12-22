@@ -1904,6 +1904,16 @@ Status UnifiedServerEngine::open_components(
         return Status{Code::os, 0, "A8 DriverSessionManager::open failed: " + drv_st.message()};
     }
     if (live_drivers == nullptr) drivers_->set_admin_authority(admin_authority);
+    {
+        std::set<std::string> live_seats = drivers_->seats_with_live_processes();
+        for (const auto& jrec : job_mgr_->list()) {
+            if (jrec.state == jobs::JobState::running || jrec.state == jobs::JobState::starting) {
+                if (!jrec.wall.profile_id.empty()) live_seats.insert(jrec.wall.profile_id);
+                if (!jrec.principal.empty()) live_seats.insert(jrec.principal);
+            }
+        }
+        platform_wall_ptr->schedule_tmp_cleanup(live_seats);
+    }
     drivers_->set_wall_wrapper(
         [platform_wall_ptr](const drivers::SessionConfig& scfg, const drivers::HarnessLaunchOptions& lopts,
                             std::vector<std::string>& argv, std::vector<int>& preserve_fds) {
@@ -2690,7 +2700,6 @@ store::Status UnifiedServerEngine::queue_session_create(
 
     const std::string key = sync::make_prompt_request_id(cmd.client_id, cmd.client_epoch, cmd.cmd_seq);
     if (key.size() + sizeof("created:") > store::kMaxKeyBytes) return refuse("session request ID is too long");
-    if (tx.list(kKindSessionCreate).size() >= 64) return refuse("session creation queue is full; retry when it drains");
     auto status = tx.put(kKindSessionCreate, key, encode_session_create({ai, numeric_session_id(sid), 0}));
     if (status.is_ok()) res.payload = str_to_bytes(key);
     return status;
@@ -4277,7 +4286,6 @@ std::string UnifiedServerEngine::handle_rpc_inner(
         auto scrub_str = [&](std::string_view sv) -> std::string {
             return shared_redactor_ ? shared_redactor_->scrub(sv) : std::string(sv);
         };
-        constexpr std::size_t kMaxListedCorruptSessions = 20;
         std::string corrupt_arr = "[";
         std::size_t corrupt_n = 0;
         if (drivers_) {
@@ -4291,8 +4299,7 @@ std::string UnifiedServerEngine::handle_rpc_inner(
                 }
                 return cs[a].quarantined_key > cs[b].quarantined_key;
             });
-            const std::size_t list_n = std::min(order.size(), kMaxListedCorruptSessions);
-            for (std::size_t i = 0; i < list_n; ++i) {
+            for (std::size_t i = 0; i < order.size(); ++i) {
                 const auto& rec = cs[order[i]];
                 if (i > 0) corrupt_arr += ",";
                 corrupt_arr += "{\"key\":" + jl::json_escape(scrub_str(rec.key)) +

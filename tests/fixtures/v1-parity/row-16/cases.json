@@ -6,6 +6,7 @@
   "#951"
  ],
  "main": "01058c7a5",
+ "release": "v1.0.80 (6f6b54693), the same answers",
  "wall": "/opt/nexus/bin/nexus-sandbox",
  "NEXUS_SANDBOX_BIN": "/opt/nexus/bin/sandbox",
  "env_token": "{ENV}: one '--env NAME' pair per name of the spawn's environment, sorted, except PATH HOME LANG TERM (account_runtime.walled)",

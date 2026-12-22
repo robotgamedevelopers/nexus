@@ -22,13 +22,18 @@
 
 #if !defined(_WIN32)
 #include <arpa/inet.h>
+#include <dirent.h>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <signal.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
 #endif
 #include <cerrno>
 #include <cstring>
@@ -67,8 +72,138 @@ public:
     }
 };
 
-#if defined(__linux__)
+#if !defined(_WIN32)
 std::string g_self_exe;
+
+int write_root_probe_main(int argc, char** argv) {
+    if (argc != 3) return 80;
+    std::ifstream in(argv[2]);
+    std::string w1, w2, core1, core2, sib_tmp_file, sib_work_file, docs_file;
+    if (!std::getline(in, w1) || !std::getline(in, w2) || !std::getline(in, core1) ||
+        !std::getline(in, core2) || !std::getline(in, sib_tmp_file) ||
+        !std::getline(in, sib_work_file) || !std::getline(in, docs_file)) {
+        return 80;
+    }
+    in.close();
+    (void)::unlink(argv[2]);
+
+    const std::string f1 = w1 + "/in_w1.txt";
+    const std::string f2 = w2 + "/in_w2.txt";
+    int fd1 = ::open(f1.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd1 < 0) { std::printf("ERR_CREATE_W1=%d\n", errno); return 81; }
+    ::close(fd1);
+    if (::unlink(f1.c_str()) != 0) { std::printf("ERR_UNLINK_W1=%d\n", errno); return 82; }
+
+    int fd2 = ::open(f2.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd2 < 0) { std::printf("ERR_CREATE_W2=%d\n", errno); return 83; }
+    ::close(fd2);
+    if (::unlink(f2.c_str()) != 0) { std::printf("ERR_UNLINK_W2=%d\n", errno); return 84; }
+
+    for (const std::string& bad_w : {core1 + "/pwn.txt", core2 + "/pwn.txt",
+                                     sib_tmp_file + ".pwn", sib_work_file + ".pwn", docs_file + ".pwn"}) {
+        int bfd = ::open(bad_w.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        if (bfd >= 0) {
+            ::close(bfd);
+            std::printf("ERR_FORBIDDEN_WRITE_ALLOWED=%s\n", bad_w.c_str());
+            return 85;
+        }
+    }
+    for (const std::string& bad_r : {sib_tmp_file, sib_work_file, docs_file}) {
+        int rfd = ::open(bad_r.c_str(), O_RDONLY);
+        if (rfd >= 0) {
+            ::close(rfd);
+            std::printf("ERR_FORBIDDEN_READ_ALLOWED=%s\n", bad_r.c_str());
+            return 86;
+        }
+    }
+    if (::rmdir(w2.c_str()) == 0) {
+        std::printf("ERR_RMDIR_W2_ALLOWED\n");
+        return 87;
+    }
+    const std::string moved = w1 + "/moved_w2";
+    if (::rename(w2.c_str(), moved.c_str()) == 0) {
+        std::printf("ERR_RENAME_W2_ALLOWED\n");
+        return 88;
+    }
+    std::printf("PROD_WRITE_ROOT_GUARD_OK\n");
+    return 0;
+}
+#endif
+
+#if defined(__linux__)
+int proc_pin_and_descendant_probe_main() {
+    char self_target[64]{};
+    const ssize_t sn = ::readlink("/proc/self", self_target, sizeof(self_target) - 1);
+    if (sn <= 0) { std::printf("ERR_READLINK_PROC_SELF\n"); return 71; }
+    self_target[sn] = '\0';
+    const std::string want_self = std::string("/proc/") + self_target;
+
+    bool has_self = false, has_cpu = false, has_mem = false, has_osrel = false;
+    DIR* dp = ::opendir("/proc/self/fd");
+    if (dp == nullptr) { std::printf("ERR_OPENDIR_PROC_SELF_FD=%d\n", errno); return 72; }
+    const int dfd = ::dirfd(dp);
+    while (struct dirent* de = ::readdir(dp)) {
+        if (de->d_name[0] < '0' || de->d_name[0] > '9') continue;
+        const int fd = std::atoi(de->d_name);
+        if (fd < 3 || fd == dfd) continue;
+        const std::string lpath = std::string("/proc/self/fd/") + de->d_name;
+        char targ[4096]{};
+        const ssize_t tn = ::readlink(lpath.c_str(), targ, sizeof(targ) - 1);
+        if (tn <= 0) continue;
+        targ[tn] = '\0';
+        const int fl = ::fcntl(fd, F_GETFL);
+        if (fl < 0 || (fl & O_PATH) == 0) continue;
+        const std::string ts(targ);
+        if (ts == want_self) has_self = true;
+        else if (ts == "/proc/cpuinfo") has_cpu = true;
+        else if (ts == "/proc/meminfo") has_mem = true;
+        else if (ts == "/proc/sys/kernel/osrelease") has_osrel = true;
+    }
+    ::closedir(dp);
+    if (!has_self || !has_cpu || !has_mem || !has_osrel) {
+        std::printf("ERR_PINS self=%d cpu=%d mem=%d osrel=%d\n",
+                    has_self ? 1 : 0, has_cpu ? 1 : 0, has_mem ? 1 : 0, has_osrel ? 1 : 0);
+        return 73;
+    }
+
+    for (const char* ok_p : {"/proc/self/status", "/proc/cpuinfo", "/proc/meminfo"}) {
+        int rfd = ::open(ok_p, O_RDONLY);
+        if (rfd < 0) { std::printf("ERR_INITIAL_PROC_READ=%s:%d\n", ok_p, errno); return 74; }
+        ::close(rfd);
+    }
+    {
+        int p1 = ::open("/proc/1/cmdline", O_RDONLY);
+        if (p1 >= 0) { ::close(p1); std::printf("ERR_PROC1_ALLOWED\n"); return 75; }
+    }
+
+    // Descendant boundary: a forked grandchild has a new PID without its own /proc/<grandchild_pid> Landlock rule,
+    // so opening /proc/self/status in the grandchild returns EACCES, whereas /proc/<walled_parent_pid>/status and
+    // /proc/cpuinfo remain readable.
+    const std::string parent_status = want_self + "/status";
+    const pid_t gpid = ::fork();
+    if (gpid < 0) { std::printf("ERR_FORK=%d\n", errno); return 76; }
+    if (gpid == 0) {
+        int pfd = ::open(parent_status.c_str(), O_RDONLY);
+        if (pfd < 0) ::_exit(61);
+        ::close(pfd);
+        int cfd = ::open("/proc/cpuinfo", O_RDONLY);
+        if (cfd < 0) ::_exit(62);
+        ::close(cfd);
+        int p1 = ::open("/proc/1/cmdline", O_RDONLY);
+        if (p1 >= 0) { ::close(p1); ::_exit(63); }
+        int gself = ::open("/proc/self/status", O_RDONLY);
+        if (gself >= 0) { ::close(gself); ::_exit(64); }
+        if (errno != EACCES) ::_exit(65);
+        ::_exit(0);
+    }
+    int gstatus = 0;
+    if (::waitpid(gpid, &gstatus, 0) != gpid || !WIFEXITED(gstatus) || WEXITSTATUS(gstatus) != 0) {
+        std::printf("ERR_GRANDCHILD=%d\n", WIFEXITED(gstatus) ? WEXITSTATUS(gstatus) : -1);
+        return 77;
+    }
+    std::printf("PROC_PINS_AND_DESCENDANT_OK\n");
+    return 0;
+}
 
 // A walled driver that really opens sockets (PR #1270 review, second read). The engine starts this binary as an
 // Antigravity driver (argv[1] == "acp"); it reads its orders from net_probe.txt in its working directory (the
@@ -375,6 +510,7 @@ void test_walled_job_and_driver_enforcement() {
                    "cat \"" + inside_file.string() + "\" > \"" + probe_out.string() + "\"\n"
                    "cat \"" + outside_canary.string() + "\" >> \"" + probe_out.string() +
                        "\" 2>/dev/null || echo BLOCKED_OUTSIDE >> \"" + probe_out.string() + "\"\n"
+                   "IFS= read -r _ || true\n"
                    "exit 0\n");
 #if !defined(_WIN32)
         ::chmod(probe_sh.c_str(), 0755);
@@ -389,6 +525,7 @@ void test_walled_job_and_driver_enforcement() {
         scfg.include_project_tools = false;
         CHECK(eng.drivers().create_or_update_session(scfg).is_ok());
         const auto st = eng.drivers().start_driver("drv-real-wall");
+        if (!st.is_ok()) std::fprintf(stderr, "drv-real-wall failed: %s\n", st.message().c_str());
         CHECK(st.is_ok());
         if (st.is_ok()) {
             for (int i = 0; i < 200; ++i) {
@@ -701,7 +838,7 @@ void test_walled_job_and_driver_enforcement() {
         dcfg.account_home = home_dir.string();
         dcfg.project_dir = allowed_dir.string();
         drv::HarnessLaunchOptions dl;  // WallOptions as start_driver leaves it with no net_tcp on the session
-        std::vector<std::string> dargv = {"/bin/true"};
+        std::vector<std::string> dargv = {"/bin/sh"};
         std::vector<int> dfds;
         const auto dst = enf.wrap_driver(dcfg, dl, dargv, dfds);
         CHECK(dst.is_ok());
@@ -797,20 +934,20 @@ void test_walled_job_and_driver_enforcement() {
         engine::PlatformWallEnforcer enf(state_dir.string());
         drv::HarnessLaunchOptions dl;
         dl.wall.dial_fd = 57;
-        std::vector<std::string> dargv = {"/bin/true"};
+        std::vector<std::string> dargv = {"/bin/sh"};
         std::vector<int> dfds;
         CHECK(!enf.wrap_driver(ncfg, dl, dargv, dfds).is_ok());
         // A net_tcp entry that is not a port is refused.
         drv::HarnessLaunchOptions bad;
         bad.wall.net_tcp = {"ephemeral"};
-        std::vector<std::string> bargv = {"/bin/true"};
+        std::vector<std::string> bargv = {"/bin/sh"};
         std::vector<int> bfds;
         CHECK(!enf.wrap_driver(ncfg, bad, bargv, bfds).is_ok());
         // deny_write on Linux: the driver does not start (PR #1270, third read), both at wrap_driver and through
         // start_driver.
         drv::HarnessLaunchOptions dw;
         dw.wall.deny_write = {(allowed_dir / "keep").string()};
-        std::vector<std::string> wargv = {"/bin/true"};
+        std::vector<std::string> wargv = {"/bin/sh"};
         std::vector<int> wfds;
         const auto wst = enf.wrap_driver(ncfg, dw, wargv, wfds);
         CHECK(!wst.is_ok() && wst.message().find("deny_write") != std::string::npos);
@@ -823,6 +960,833 @@ void test_walled_job_and_driver_enforcement() {
     }
 #endif
 
+
+#if !defined(_WIN32)
+    // Per-seat 0700 tmp_dir, descriptor-verified grant roots, production core_root/login_home layout,
+    // macOS Seatbelt + Linux Landlock live kernel checks, and Linux procfs pin + descendant boundary checks.
+    {
+        auto run_wrapped_spawn = [](const core::held::SpawnRequest& req, std::string& out_text) -> int {
+            out_text.clear();
+            int pipe_out[2]{-1, -1};
+            if (::pipe(pipe_out) != 0) return -1;
+            const pid_t cpid = ::fork();
+            if (cpid < 0) {
+                ::close(pipe_out[0]);
+                ::close(pipe_out[1]);
+                return -1;
+            }
+            if (cpid == 0) {
+                ::close(pipe_out[0]);
+                ::dup2(pipe_out[1], STDOUT_FILENO);
+                ::dup2(pipe_out[1], STDERR_FILENO);
+                ::close(pipe_out[1]);
+                std::vector<std::pair<int, int>> dup_plan;
+                for (const auto& ch : req.channels) {
+                    const int safe_src = ::fcntl(ch.child_handle.get(), F_DUPFD, 128);
+                    for (int tfd : ch.target_fds) dup_plan.push_back({safe_src, tfd});
+                }
+                for (const auto& kv : dup_plan) ::dup2(kv.first, kv.second);
+                for (const auto& kv : dup_plan) ::close(kv.first);
+                std::vector<std::string> argv_copy = req.argv;
+                std::vector<char*> cargv;
+                for (auto& s : argv_copy) cargv.push_back(s.data());
+                cargv.push_back(nullptr);
+                std::vector<std::string> env_copy = req.environment;
+                std::vector<char*> cenv;
+                for (auto& e : env_copy) cenv.push_back(e.data());
+                cenv.push_back(nullptr);
+                if (!req.directory.empty() && ::chdir(req.directory.c_str()) != 0) ::_exit(125);
+                ::execve(cargv[0], cargv.data(), cenv.data());
+                ::_exit(127);
+            }
+            ::close(pipe_out[1]);
+            char cbuf[512];
+            for (;;) {
+                const ssize_t rn = ::read(pipe_out[0], cbuf, sizeof cbuf);
+                if (rn <= 0) break;
+                out_text.append(cbuf, static_cast<std::size_t>(rn));
+            }
+            ::close(pipe_out[0]);
+            int wstatus = 0;
+            if (::waitpid(cpid, &wstatus, 0) != cpid || !WIFEXITED(wstatus)) return -1;
+            return WEXITSTATUS(wstatus);
+        };
+
+        auto find_env = [](const std::vector<std::string>& env, const std::string& prefix) -> std::string {
+            for (const auto& kv : env) {
+                if (kv.rfind(prefix, 0) == 0) return kv.substr(prefix.size());
+            }
+            return {};
+        };
+
+        const fs::path seat_a_rw = root / "seat_a_rw";
+        const fs::path seat_b_rw = root / "seat_b_rw";
+        const fs::path fake_home = root / "fake_user_home";
+        const fs::path fake_ssh = fake_home / ".ssh";
+        const fs::path fake_ssh_multi = fake_home / ".ssh-old" / ".ssh";
+        const fs::path fake_harness = state_dir / "harness";
+        const fs::path other_ai = state_dir / "ais" / "other-seat" / "memory";
+        const fs::path own_ai = state_dir / "ais" / "seat-a" / "memory";
+        for (const auto& d : {seat_a_rw, seat_b_rw, fake_ssh, fake_ssh_multi, fake_harness, other_ai, own_ai}) {
+            fs::create_directories(d);
+        }
+
+        // Constructor alone preserves live tmp entries (for swap/handover), while clear_tmp_on_cold_start()
+        // removes files, chmod 000 subdirectories, and planted symlinks by descriptor without touching targets.
+        const fs::path canary_target = root / "tmp_clear_canary";
+        fs::create_directories(canary_target, ec);
+        write_file(canary_target / "canary.txt", "KEEP_CANARY_SAFE");
+        {
+            fs::create_directories(state_dir / "tmp" / "seat-a" / "sub", ec);
+            fs::create_directories(state_dir / "tmp" / "seat-a" / "locked_dir", ec);
+            write_file(state_dir / "tmp" / "seat-a" / "live.txt", "LIVE_DURING_SWAP");
+            write_file(state_dir / "tmp" / "seat-a" / "locked_dir" / "inside.txt", "LOCKED");
+            write_file(state_dir / "tmp" / "stale_file.txt", "STALE");
+            fs::create_directory_symlink(canary_target, state_dir / "tmp" / "stale-link", ec);
+            fs::create_directory_symlink(canary_target, state_dir / "tmp" / "seat-a" / "sub" / "escape", ec);
+            ::chmod((state_dir / "tmp" / "seat-a" / "locked_dir").c_str(), 0000);
+        }
+
+        engine::PlatformWallEnforcer enf(state_dir.string(), {}, fake_home.string(),
+                                         (fake_home / ".nexus" / "core").string());
+        // Constructor must NOT wipe live tmp files!
+        CHECK(fs::exists(state_dir / "tmp" / "seat-a" / "live.txt"));
+        enf.schedule_tmp_cleanup();
+        // O(1) renameat rotates idle tmp/<seat> out of tmp/ immediately before background reaper finishes:
+        CHECK(!fs::exists(state_dir / "tmp" / "seat-a"));
+        CHECK(!fs::exists(state_dir / "tmp" / "stale_file.txt"));
+        CHECK(!fs::is_symlink(fs::symlink_status(state_dir / "tmp" / "stale-link", ec)));
+        enf.wait_for_tmp_cleanup_for_test();
+        CHECK(fs::is_empty(state_dir / "tmp.stale", ec));
+        CHECK(fs::exists(canary_target / "canary.txt"));
+        CHECK(!enf.check_state_dir_allowlist("seat-a", (state_dir / "tmp.stale").string(), "tmp.stale_raw").ok());
+        CHECK(!enf.check_state_dir_allowlist(
+                  "seat-a", (fs::weakly_canonical(state_dir, ec) / "tmp.stale").string(), "tmp.stale_canon")
+                   .ok());
+#if !defined(_WIN32)
+        const fs::path state_alias = root / "var_alias_to_state";
+        CHECK(::symlink(state_dir.c_str(), state_alias.c_str()) == 0);
+        CHECK(!enf.check_state_dir_allowlist("seat-a", (state_alias / "tmp.stale").string(), "tmp.stale_alias").ok());
+        CHECK(!enf.check_state_dir_allowlist("seat-a", (state_alias / "vault").string(), "vault_alias").ok());
+        CHECK(enf.check_state_dir_allowlist("seat-a", (state_alias / "work" / "seat-a").string(), "work_alias").ok());
+#endif
+
+        jobs::WallSpec sa;
+        sa.profile_id = "seat-a";
+        sa.rw_paths = {seat_a_rw.string()};
+        sa.ro_paths = {own_ai.string()};
+        core::held::SpawnRequest ra;
+        ra.directory = seat_a_rw.string();
+        ra.argv = {"/bin/sh"};
+        ra.environment = {"FOO=bar", "SSH_AUTH_SOCK=/tmp/evil-agent.sock"};
+        ra.inherit_environment = true;
+        CHECK(enf.wrap(sa, ra).ok());
+        CHECK(!ra.inherit_environment);
+        const std::string tmp_a = find_env(ra.environment, "TMPDIR=");
+        CHECK(!tmp_a.empty() && tmp_a.find("/tmp/seat-a") != std::string::npos);
+        CHECK(find_env(ra.environment, "FOO=") == "bar");
+        CHECK(find_env(ra.environment, "SSH_AUTH_SOCK=").empty());
+
+        jobs::WallSpec sb;
+        sb.profile_id = "seat-b";
+        sb.rw_paths = {seat_b_rw.string()};
+        core::held::SpawnRequest rb;
+        rb.directory = seat_b_rw.string();
+        rb.argv = {"/bin/sh"};
+        CHECK(enf.wrap(sb, rb).ok());
+        const std::string tmp_b = find_env(rb.environment, "TMPDIR=");
+        CHECK(!tmp_b.empty() && tmp_b.find("/tmp/seat-b") != std::string::npos);
+        CHECK(tmp_a != tmp_b);
+
+        for (const fs::path& tp : {state_dir / "tmp", fs::path(tmp_a), fs::path(tmp_b)}) {
+            struct stat tst{};
+            CHECK(::lstat(tp.c_str(), &tst) == 0);
+            CHECK(S_ISDIR(tst.st_mode));
+            CHECK((tst.st_mode & 0777) == 0700);
+        }
+
+        // TMP and TEMP pinned alongside TMPDIR.
+        {
+            core::held::SpawnRequest rtmp;
+            rtmp.directory = seat_a_rw.string();
+            rtmp.argv = {"/bin/sh"};
+            rtmp.environment = {"TMP=/tmp", "TEMP=/var/tmp"};
+            CHECK(enf.wrap(sa, rtmp).ok());
+            CHECK(find_env(rtmp.environment, "TMP=") == tmp_a);
+            CHECK(find_env(rtmp.environment, "TEMP=") == tmp_a);
+        }
+
+        // Invalid profile_id refused.
+        for (const std::string& bad_id : {std::string(""), std::string(".."), std::string("../evil"), std::string("a/b")}) {
+            jobs::WallSpec sbad_id = sa;
+            sbad_id.profile_id = bad_id;
+            core::held::SpawnRequest rbad_id;
+            rbad_id.directory = seat_a_rw.string();
+            rbad_id.argv = {"/bin/sh"};
+            CHECK(!enf.wrap(sbad_id, rbad_id).ok());
+        }
+
+        // Symlink at state_dir/tmp/<seat> is unlinked and replaced with a real 0700 directory (never following target);
+        // regular file at state_dir/tmp/<seat> and symlink at ai_home / rw_paths are refused closed.
+        {
+            const fs::path sym_seat = state_dir / "tmp" / "sym-seat";
+            std::error_code sym_ec;
+            fs::create_directory_symlink(seat_b_rw, sym_seat, sym_ec);
+            jobs::WallSpec ssym = sa;
+            ssym.profile_id = "sym-seat";
+            ssym.ro_paths.clear();
+            core::held::SpawnRequest rsym;
+            rsym.directory = seat_a_rw.string();
+            rsym.argv = {"/bin/sh"};
+            CHECK(enf.wrap(ssym, rsym).ok());
+            struct stat st_sym{};
+            CHECK(::lstat(sym_seat.c_str(), &st_sym) == 0 && S_ISDIR(st_sym.st_mode) && !S_ISLNK(st_sym.st_mode));
+            CHECK((st_sym.st_mode & 0777) == 0700);
+            const std::string sym_tmp = find_env(rsym.environment, "TMPDIR=");
+            CHECK(sym_tmp == fs::canonical(sym_seat).string());
+            CHECK(sym_tmp != fs::canonical(seat_b_rw).string());
+
+            const fs::path file_seat = state_dir / "tmp" / "file-seat";
+            write_file(file_seat, "NOT_A_DIR");
+            jobs::WallSpec sfile = ssym;
+            sfile.profile_id = "file-seat";
+            core::held::SpawnRequest rfile;
+            rfile.directory = seat_a_rw.string();
+            rfile.argv = {"/bin/sh"};
+            CHECK(!enf.wrap(sfile, rfile).ok());
+            fs::remove(file_seat, sym_ec);
+
+            const fs::path sym_proj = root / "sym_proj";
+            fs::create_directory_symlink(seat_b_rw, sym_proj, sym_ec);
+            jobs::WallSpec sproj_sym = sa;
+            sproj_sym.rw_paths = {sym_proj.string()};
+            core::held::SpawnRequest rproj_sym;
+            rproj_sym.directory = sym_proj.string();
+            rproj_sym.argv = {"/bin/sh"};
+            CHECK(!enf.wrap(sproj_sym, rproj_sym).ok());
+            fs::remove(sym_proj, sym_ec);
+        }
+
+        // Reusable wrap_argv builder for off-loop runners.
+        {
+            std::vector<std::string> w_argv = {"/bin/sh"};
+            std::vector<std::string> w_env = {"FOO=1", "TMP=/tmp", "SSH_AUTH_SOCK=/tmp/evil.sock"};
+            std::vector<int> w_fds;
+            CHECK(enf.wrap_argv(sa, seat_a_rw.string(), w_argv, w_env, false, w_fds).ok());
+#if defined(__linux__)
+            CHECK(w_fds.size() == 1);
+#else
+            CHECK(w_fds.empty());
+#endif
+            CHECK(find_env(w_env, "TMPDIR=") == tmp_a);
+            CHECK(find_env(w_env, "TMP=") == tmp_a);
+            CHECK(find_env(w_env, "SSH_AUTH_SOCK=").empty());
+            for (int fd : w_fds) ::close(fd);
+        }
+
+        // Secret value in request.environment refused by EnvArgvGuard.
+        {
+            core::held::SpawnRequest rsec;
+            rsec.directory = seat_a_rw.string();
+            rsec.argv = {"/bin/sh"};
+            rsec.environment = {"LEAK=ghp_1234567890abcdefghijklmnopqrstuvwxyz"};
+            CHECK(!enf.wrap(sa, rsec).ok());
+        }
+
+        // Forbidden read/write paths (including multi-occurrence /.ssh-old/.ssh).
+        {
+            const fs::path fake_core = fake_home / ".nexus" / "core";
+            const fs::path custom_core_parent = root / "custom_sup";
+            const fs::path custom_core = custom_core_parent / "core_home";
+            fs::create_directories(fake_core);
+            fs::create_directories(custom_core);
+            for (const fs::path& bad_ro : {fake_ssh, fake_ssh_multi, fake_core, fake_harness, other_ai,
+                                           state_dir / "tmp", fs::path(tmp_b), fs::path("/proc")}) {
+                jobs::WallSpec sbad = sa;
+                sbad.ro_paths = {bad_ro.string()};
+                core::held::SpawnRequest rbad;
+                rbad.directory = seat_a_rw.string();
+                rbad.argv = {"/bin/sh"};
+                CHECK(!enf.wrap(sbad, rbad).ok());
+            }
+            jobs::WallSpec sanc = sa;
+            sanc.rw_paths = {custom_core_parent.string()};
+            core::held::SpawnRequest ranc;
+            ranc.directory = custom_core_parent.string();
+            ranc.argv = {"/bin/sh"};
+            ranc.environment = {"NEXUS_CORE_HOME=" + custom_core.string()};
+            CHECK(!enf.wrap(sanc, ranc).ok());
+        }
+
+        // Production layout verification (login_home = .../Users/pat, state_dir = .../Users/pat/.nexus,
+        // default core_root = .../Users/pat/.nexus/core AND custom NEXUS_APP_ROOT = .../opt/custom-core
+        // with NEXUS_CORE_HOME unset, account_home = <state>/accounts/acct1, project_dir = <state>/work/ada).
+        {
+            const fs::path pat_home = root / "Users" / "pat";
+            const fs::path pat_docs = pat_home / "Documents";
+            const fs::path pat_ssh = pat_home / ".ssh";
+            const fs::path prod_state = pat_home / ".nexus";
+            const fs::path prod_core = prod_state / "core";
+            const fs::path opt_parent = root / "opt";
+            const fs::path custom_app_core = opt_parent / "custom-core";
+            const fs::path acct1 = prod_state / "accounts" / "acct1";
+            const fs::path acct2 = prod_state / "accounts" / "acct2";
+            const fs::path ada_work = prod_state / "work" / "ada";
+            const fs::path bob_work = prod_state / "work" / "bob";
+            const fs::path ada_mem = prod_state / "ais" / "ada" / "memory";
+            const fs::path bob_mem = prod_state / "ais" / "bob" / "memory";
+            for (const fs::path& d : {pat_docs, pat_ssh, prod_core, custom_app_core,
+                                      acct1, acct2, ada_work, bob_work, ada_mem, bob_mem}) {
+                fs::create_directories(d);
+            }
+            write_file(pat_docs / "doc.txt", "PAT_DOC_SECRET");
+            write_file(bob_work / "secret.txt", "BOB_WORK_SECRET");
+
+            engine::PlatformWallEnforcer prod_enf(prod_state.string(), {}, pat_home.string(), prod_core.string());
+            engine::PlatformWallEnforcer custom_enf(prod_state.string(), {}, pat_home.string(), custom_app_core.string());
+
+            // Ensure bob's tmp dir exists with a secret file so live wall tests can probe cross-seat tmp isolation.
+            std::string bob_tmp_str;
+            CHECK(custom_enf.ensure_seat_tmp_dir("bob", bob_tmp_str).ok());
+            write_file(fs::path(bob_tmp_str) / "secret.txt", "BOB_TMP_SECRET");
+
+            // Positive: ada job & ada driver wrap cleanly in production layout under both default & custom core_root.
+            jobs::WallSpec ada_ws;
+            ada_ws.profile_id = "ada";
+            ada_ws.rw_paths = {ada_work.string()};
+            ada_ws.ro_paths = {ada_mem.string()};
+            core::held::SpawnRequest ada_req;
+            ada_req.directory = ada_work.string();
+            ada_req.argv = {"/bin/sh"};
+            CHECK(prod_enf.wrap(ada_ws, ada_req).ok());
+
+            drv::SessionConfig ada_dcfg;
+            ada_dcfg.session_id = "prod-drv-ada";
+            ada_dcfg.ai_name = "ada";
+            ada_dcfg.account = "acct1";
+            ada_dcfg.account_home = acct1.string();
+            ada_dcfg.project_dir = ada_work.string();
+            ada_dcfg.memory_dir = ada_mem.string();
+            drv::HarnessLaunchOptions ada_lopts;
+            std::vector<std::string> ada_dargv = {"/bin/sh"};
+            std::vector<int> ada_dfds;
+            const auto dwrap_st = custom_enf.wrap_driver(ada_dcfg, ada_lopts, ada_dargv, ada_dfds);
+            CHECK(dwrap_st.is_ok());
+            for (int fd : ada_dfds) ::close(fd);
+
+            // Refusals in production layout: Documents, .ssh, prod_core, custom_app_core (with NEXUS_CORE_HOME unset!),
+            // ancestor write over custom_app_core, accounts/*, sibling bob work/tmp/ais, and symlinked project_dir.
+            for (const fs::path& bad_p : {pat_docs, pat_ssh, pat_home, prod_core, custom_app_core,
+                                          acct1, acct2, prod_state / "accounts",
+                                          bob_work, prod_state / "work",
+                                          fs::path(bob_tmp_str), prod_state / "tmp", bob_mem}) {
+                jobs::WallSpec bad_ws = ada_ws;
+                bad_ws.ro_paths = {bad_p.string()};
+                core::held::SpawnRequest bad_req;
+                bad_req.directory = ada_work.string();
+                bad_req.argv = {"/bin/sh"};
+                CHECK(!custom_enf.wrap(bad_ws, bad_req).ok());
+            }
+            {
+                jobs::WallSpec anc_ws = ada_ws;
+                anc_ws.rw_paths = {opt_parent.string()};
+                anc_ws.ro_paths.clear();
+                core::held::SpawnRequest anc_req;
+                anc_req.directory = opt_parent.string();
+                anc_req.argv = {"/bin/sh"};
+                CHECK(!custom_enf.wrap(anc_ws, anc_req).ok());
+            }
+            {
+                const fs::path sym_ada_proj = root / "sym_ada_proj";
+                fs::create_directory_symlink(bob_work, sym_ada_proj, ec);
+                drv::SessionConfig sym_dcfg = ada_dcfg;
+                sym_dcfg.project_dir = sym_ada_proj.string();
+                std::vector<std::string> sargv = {"/bin/sh"};
+                std::vector<int> sfds;
+                CHECK(!custom_enf.wrap_driver(sym_dcfg, ada_lopts, sargv, sfds).is_ok());
+                fs::remove(sym_ada_proj, ec);
+            }
+            // Leaf symlink at extra_write_dirs (memory_dir), nested write roots, state_dir allow-list
+            // (nexus-config, broker, ais/<seat> outside memory), unresolvable login_home ("/"),
+            // default HOME / NEXUS_APP_ROOT constructor resolution, and cold-start vs swap tmp lifecycle:
+            {
+                const fs::path sym_mem = root / "sym_ada_mem";
+                fs::create_directory_symlink(ada_mem, sym_mem, ec);
+                drv::SessionConfig sym_mcfg = ada_dcfg;
+                sym_mcfg.memory_dir = sym_mem.string();
+                std::vector<std::string> sm_argv = {"/bin/sh"};
+                std::vector<int> sm_fds;
+                CHECK(!custom_enf.wrap_driver(sym_mcfg, ada_lopts, sm_argv, sm_fds).is_ok());
+                fs::remove(sym_mem, ec);
+
+                // Nested write roots refused in both directions (memory_dir inside project_dir and vice versa,
+                // plus nested rw_paths in job WallSpec).
+                const fs::path nested_in_proj = ada_work / "nested_mem";
+                fs::create_directories(nested_in_proj, ec);
+                ::chmod(nested_in_proj.c_str(), 0700);
+                {
+                    drv::SessionConfig n1 = ada_dcfg;
+                    n1.memory_dir = nested_in_proj.string();
+                    std::vector<std::string> a1 = {"/bin/sh"};
+                    std::vector<int> f1;
+                    CHECK(!custom_enf.wrap_driver(n1, ada_lopts, a1, f1).is_ok());
+
+                    drv::SessionConfig n2 = ada_dcfg;
+                    n2.project_dir = nested_in_proj.string();
+                    n2.memory_dir = ada_work.string();
+                    std::vector<std::string> a2 = {"/bin/sh"};
+                    std::vector<int> f2;
+                    CHECK(!custom_enf.wrap_driver(n2, ada_lopts, a2, f2).is_ok());
+
+                    jobs::WallSpec jnest = ada_ws;
+                    jnest.rw_paths = {ada_work.string(), nested_in_proj.string()};
+                    core::held::SpawnRequest jnreq;
+                    jnreq.directory = ada_work.string();
+                    jnreq.argv = {"/bin/sh"};
+                    CHECK(!custom_enf.wrap(jnest, jnreq).ok());
+                }
+                fs::remove_all(nested_in_proj, ec);
+
+                // Custom state_dir allow-list refuses nexus-config, broker, and ais/ada root outside /memory.
+                const fs::path cstate = root / "custom_allowlist_state";
+                const fs::path cstate_cfg = cstate / "nexus-config";
+                const fs::path cstate_brk = cstate / "broker";
+                const fs::path cstate_ais_root = cstate / "ais";
+                const fs::path cstate_other_ai = cstate / "ais" / "bob" / "memory";
+                const fs::path cstate_ai_mem = cstate / "ais" / "ada" / "memory";
+                const fs::path cstate_work_ada = cstate / "work" / "ada";
+                for (const fs::path& cp : {cstate_cfg, cstate_brk, cstate_other_ai, cstate_ai_mem, cstate_work_ada}) {
+                    fs::create_directories(cp, ec);
+                    ::chmod(cp.c_str(), 0700);
+                }
+                engine::PlatformWallEnforcer cstate_enf(cstate.string(), {}, pat_home.string(), prod_core.string());
+                for (const fs::path& forbidden_sub : {cstate_cfg, cstate_brk, cstate_ais_root, cstate_other_ai}) {
+                    jobs::WallSpec sw;
+                    sw.profile_id = "ada";
+                    sw.rw_paths = {cstate_work_ada.string()};
+                    sw.ro_paths = {forbidden_sub.string()};
+                    core::held::SpawnRequest sr;
+                    sr.directory = cstate_work_ada.string();
+                    sr.argv = {"/bin/sh"};
+                    CHECK(!cstate_enf.wrap(sw, sr).ok());
+                }
+                {
+                    jobs::WallSpec sw_ok;
+                    sw_ok.profile_id = "ada";
+                    sw_ok.rw_paths = {cstate_work_ada.string()};
+                    sw_ok.ro_paths = {cstate_ai_mem.string()};
+                    core::held::SpawnRequest sr_ok;
+                    sr_ok.directory = cstate_work_ada.string();
+                    sr_ok.argv = {"/bin/sh"};
+                    CHECK(cstate_enf.wrap(sw_ok, sr_ok).ok());
+                }
+
+                // Unresolvable / root login_home ("/") refuses closed instead of falling back to state_dir.
+                {
+                    engine::PlatformWallEnforcer root_lh_enf(cstate.string(), {}, "/", prod_core.string());
+                    jobs::WallSpec sw;
+                    sw.profile_id = "ada";
+                    sw.rw_paths = {cstate_work_ada.string()};
+                    core::held::SpawnRequest sr;
+                    sr.directory = cstate_work_ada.string();
+                    sr.argv = {"/bin/sh"};
+                    CHECK(!root_lh_enf.wrap(sw, sr).ok());
+                }
+
+                // Default constructor (no explicit login_home or core_root overrides) resolves HOME and NEXUS_APP_ROOT.
+                {
+                    const char* prev_home_ptr = std::getenv("HOME");
+                    const std::string saved_home = prev_home_ptr ? prev_home_ptr : "";
+                    const bool had_home = (prev_home_ptr != nullptr);
+                    const char* prev_app_ptr = std::getenv("NEXUS_APP_ROOT");
+                    const std::string saved_app = prev_app_ptr ? prev_app_ptr : "";
+                    const bool had_app = (prev_app_ptr != nullptr);
+
+                    ::setenv("HOME", pat_home.c_str(), 1);
+                    ::setenv("NEXUS_APP_ROOT", custom_app_core.c_str(), 1);
+                    engine::PlatformWallEnforcer def_enf(cstate.string());
+                    if (had_home) ::setenv("HOME", saved_home.c_str(), 1);
+                    else ::unsetenv("HOME");
+                    if (had_app) ::setenv("NEXUS_APP_ROOT", saved_app.c_str(), 1);
+                    else ::unsetenv("NEXUS_APP_ROOT");
+
+                    for (const fs::path& denied : {pat_docs, pat_ssh, custom_app_core}) {
+                        jobs::WallSpec sw;
+                        sw.profile_id = "ada";
+                        sw.rw_paths = {cstate_work_ada.string()};
+                        sw.ro_paths = {denied.string()};
+                        core::held::SpawnRequest sr;
+                        sr.directory = cstate_work_ada.string();
+                        sr.argv = {"/bin/sh"};
+                        CHECK(!def_enf.wrap(sw, sr).ok());
+                    }
+                }
+
+                // macOS /System/Volumes/Data firmlink + case-insensitive APFS allow-list checks,
+                // Row 1.16 (<state>/server/ais/<own_seat>/memory), Row 2.2 (<state>/accounts/<own_account>),
+                // and post-build_plan mismatch checks:
+                {
+                    const std::string cs = fs::canonical(cstate).string();
+                    const std::string firm_cs = "/System/Volumes/Data" + cs;
+                    for (const std::string& bad_firm : {
+                             firm_cs,
+                             firm_cs + "/work/bob",
+                             firm_cs + "/tmp/bob",
+                             firm_cs + "/tmp.stale",
+                             firm_cs + "/ais/bob/memory",
+                             firm_cs + "/server",
+                             firm_cs + "/server/ais",
+                             firm_cs + "/server/ais/ada",
+                             firm_cs + "/server/ais/bob/memory",
+                             firm_cs + "/server/harness/claude/ada",
+                             firm_cs + "/nexus-config",
+                             firm_cs + "/vault",
+                             firm_cs + "/accounts",
+                             firm_cs + "/accounts/bob-acct",
+                         }) {
+                        CHECK(!cstate_enf.check_state_dir_allowlist("ada", bad_firm, bad_firm, "ada-acct", false).ok());
+                        CHECK(!cstate_enf.check_state_dir_allowlist("ada", bad_firm, bad_firm, "ada-acct", true).ok());
+                    }
+                    // Mixed-case APFS spellings refused when case_fold=true (and always on __APPLE__):
+                    std::string upper_cs = cs;
+                    for (char& ch : upper_cs) {
+                        if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - 'a' + 'A');
+                    }
+                    CHECK(!cstate_enf.check_state_dir_allowlist("ada", upper_cs + "/WORK/BOB", "upper_bob", {}, true).ok());
+                    CHECK(!cstate_enf.check_state_dir_allowlist("ada", upper_cs + "/NEXUS-CONFIG", "upper_cfg", {}, true).ok());
+                    CHECK(!cstate_enf.check_state_dir_allowlist("ada", upper_cs + "/VAULT", "upper_vlt", {}, true).ok());
+
+                    // Positive Row 1.16 (<state>/server/ais/ada/memory) & Row 2.2 (<state>/accounts/ada-acct for driver only):
+                    CHECK(cstate_enf.check_state_dir_allowlist("ada", cs + "/server/ais/ada/memory", "row116").ok());
+                    CHECK(cstate_enf.check_state_dir_allowlist("ada", firm_cs + "/server/ais/ada/memory/notes.md", "row116_firm").ok());
+                    CHECK(cstate_enf.check_state_dir_allowlist("ada", cs + "/accounts/ada-acct", "row22_drv", "ada-acct").ok());
+                    CHECK(!cstate_enf.check_state_dir_allowlist("ada", cs + "/accounts/ada-acct", "row22_job_no_acct", "").ok());
+                    // Row 1.3 (<state>/mcp/<own_seat>): allowed read-only (!is_write), refused for writes, cross-seat, and /mcp root:
+                    CHECK(cstate_enf.check_state_dir_allowlist("ada", cs + "/mcp/ada/ep-1", "row13_ro", {}, false, false).ok());
+                    CHECK(cstate_enf.check_state_dir_allowlist("ada", firm_cs + "/mcp/ada/ep-1/claude-mcp.json", "row13_firm_ro", {}, true, false).ok());
+                    CHECK(!cstate_enf.check_state_dir_allowlist("ada", cs + "/mcp/ada/ep-1", "row13_rw_refused", {}, false, true).ok());
+                    CHECK(!cstate_enf.check_state_dir_allowlist("ada", cs + "/mcp/bob/ep-1", "row13_other_ro", {}, false, false).ok());
+                    CHECK(!cstate_enf.check_state_dir_allowlist("ada", upper_cs + "/MCP/BOB/ep-1", "row13_upper_other", {}, true, false).ok());
+                    CHECK(!cstate_enf.check_state_dir_allowlist("ada", cs + "/mcp", "row13_root_ro", {}, false, false).ok());
+                    {
+                        const fs::path mcp_ada_ep = cstate / "mcp" / "ada" / "ep-1";
+                        const fs::path mcp_bob_ep = cstate / "mcp" / "bob" / "ep-1";
+                        fs::create_directories(mcp_ada_ep, ec);
+                        fs::create_directories(mcp_bob_ep, ec);
+                        jobs::WallSpec mcp_ro_ok;
+                        mcp_ro_ok.profile_id = "ada";
+                        mcp_ro_ok.rw_paths = {cstate_work_ada.string()};
+                        mcp_ro_ok.ro_paths = {mcp_ada_ep.string()};
+                        core::held::SpawnRequest mr;
+                        mr.directory = cstate_work_ada.string();
+                        mr.argv = {"/bin/sh"};
+                        CHECK(cstate_enf.wrap(mcp_ro_ok, mr).ok());
+
+                        jobs::WallSpec mcp_rw_bad = mcp_ro_ok;
+                        mcp_rw_bad.ro_paths.clear();
+                        mcp_rw_bad.rw_paths.push_back(mcp_ada_ep.string());
+                        mr.argv = {"/bin/sh"};
+                        CHECK(!cstate_enf.wrap(mcp_rw_bad, mr).ok());
+
+                        jobs::WallSpec mcp_other_bad = mcp_ro_ok;
+                        mcp_other_bad.ro_paths = {mcp_bob_ep.string()};
+                        mr.argv = {"/bin/sh"};
+                        CHECK(!cstate_enf.wrap(mcp_other_bad, mr).ok());
+                    }
+
+                    // Post-build_plan hook exercises write_dirs count mismatch, exact write_dirs[i] mismatch, and post-plan state_dir refusal:
+                    jobs::WallSpec pw_ok;
+                    pw_ok.profile_id = "ada";
+                    pw_ok.rw_paths = {cstate_work_ada.string()};
+                    cstate_enf.set_post_build_plan_hook_for_test([&](nexus::app::wall::WallPlan& plan) {
+                        if (!plan.write_dirs.empty()) plan.write_dirs[0] = cs + "/work/bob";
+                    });
+                    {
+                        core::held::SpawnRequest r1;
+                        r1.directory = cstate_work_ada.string();
+                        r1.argv = {"/bin/sh"};
+                        const auto st1 = cstate_enf.wrap(pw_ok, r1);
+                        CHECK(!st1.ok() && st1.what.find("exact write root mismatch") != std::string::npos);
+                    }
+                    cstate_enf.set_post_build_plan_hook_for_test([&](nexus::app::wall::WallPlan& plan) {
+                        plan.write_dirs.push_back(cs + "/work/ada");
+                    });
+                    {
+                        core::held::SpawnRequest r2;
+                        r2.directory = cstate_work_ada.string();
+                        r2.argv = {"/bin/sh"};
+                        const auto st2 = cstate_enf.wrap(pw_ok, r2);
+                        CHECK(!st2.ok() && st2.what.find("write_dirs count mismatch") != std::string::npos);
+                    }
+                    cstate_enf.set_post_build_plan_hook_for_test([&](nexus::app::wall::WallPlan& plan) {
+                        plan.read_dirs.push_back(firm_cs + "/nexus-config");
+                    });
+                    {
+                        core::held::SpawnRequest r3;
+                        r3.directory = cstate_work_ada.string();
+                        r3.argv = {"/bin/sh"};
+                        const auto st3 = cstate_enf.wrap(pw_ok, r3);
+                        CHECK(!st3.ok() && st3.what.find("outside seat allow-list") != std::string::npos);
+                    }
+                    cstate_enf.set_post_build_plan_hook_for_test(nullptr);
+                }
+
+                // Off-loop unlimited-depth (>25 levels, >5000 files) tmp cleanup + live un-adopted process preservation:
+                {
+                    const fs::path deep_state = root / "deep_reaper_state";
+                    const fs::path deep_canary = root / "deep_reaper_canary";
+                    fs::create_directories(deep_canary, ec);
+                    write_file(deep_canary / "keep.txt", "CANARY_SAFE");
+
+                    // 38-level deep nested directory (> kMaxOpenReaperStackFds=32 and >> 16!) + 5,100 files (> 4096!)
+                    fs::path deep_cur = deep_state / "tmp" / "ada";
+                    for (int lvl = 0; lvl < 38; ++lvl) {
+                        deep_cur /= ("L" + std::to_string(lvl));
+                    }
+                    fs::create_directories(deep_cur, ec);
+                    fs::create_directory_symlink(deep_canary, deep_cur / "sym_escape", ec);
+                    for (int fi = 0; fi < 5100; ++fi) {
+                        const fs::path fpath = deep_state / "tmp" / "ada" / ("f_" + std::to_string(fi) + ".tmp");
+                        int fd = ::open(fpath.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+                        if (fd >= 0) ::close(fd);
+                    }
+                    engine::PlatformWallEnforcer deep_enf(deep_state.string(), {}, pat_home.string(), prod_core.string());
+                    deep_enf.schedule_tmp_cleanup();
+                    // Ada's tmp is immediately cleared via O(1) renameat even before 5,100 files finish unlinking:
+                    CHECK(!fs::exists(deep_state / "tmp" / "ada"));
+                    std::string recreated_ada_tmp;
+                    CHECK(deep_enf.ensure_seat_tmp_dir("ada", recreated_ada_tmp).ok());
+                    CHECK(fs::is_directory(recreated_ada_tmp));
+                    deep_enf.wait_for_tmp_cleanup_for_test();
+                    CHECK(fs::is_empty(deep_state / "tmp.stale", ec));
+                    CHECK(fs::exists(deep_canary / "keep.txt"));
+
+                    // Writerless FIFO (with UF_IMMUTABLE on macOS and 0500 parent dir) + tmp.stale seq collision retry:
+                    {
+                        const fs::path fifo_state = root / "fifo_stale_state";
+                        engine::PlatformWallEnforcer fifo_enf(fifo_state.string());
+                        const fs::path ada_tmp = fifo_state / "tmp" / "ada";
+                        const fs::path ada_sub = ada_tmp / "sub_ro";
+                        fs::create_directories(ada_sub, ec);
+                        const fs::path top_fifo = fifo_state / "tmp" / "top_writerless.fifo";
+                        const fs::path fifo1 = ada_tmp / "writerless1.fifo";
+                        const fs::path fifo2 = ada_sub / "writerless2.fifo";
+                        CHECK(::mkfifo(top_fifo.c_str(), 0600) == 0);
+                        CHECK(::mkfifo(fifo1.c_str(), 0600) == 0);
+                        CHECK(::mkfifo(fifo2.c_str(), 0600) == 0);
+#if defined(__APPLE__)
+                        CHECK(::chflags(top_fifo.c_str(), UF_IMMUTABLE) == 0);
+                        CHECK(::chflags(fifo1.c_str(), UF_IMMUTABLE) == 0);
+                        CHECK(::chflags(fifo2.c_str(), UF_IMMUTABLE) == 0);
+#endif
+                        ::chmod(ada_sub.c_str(), 0500);
+                        // Pre-populate tmp.stale/ada-<pid>-1 as a non-empty directory to force renameat collision retry:
+                        const fs::path collide_dir =
+                            fifo_state / "tmp.stale" /
+                            ("ada-" + std::to_string(static_cast<unsigned long>(::getpid())) + "-1");
+                        fs::create_directories(collide_dir, ec);
+                        write_file(collide_dir / "prior.txt", "PRIOR_STALE");
+
+                        const auto t0 = std::chrono::steady_clock::now();
+                        fifo_enf.schedule_tmp_cleanup({});
+                        fifo_enf.wait_for_tmp_cleanup_for_test();
+                        const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now() - t0).count();
+                        CHECK(elapsed_ms < 5000);
+                        CHECK(!fs::exists(top_fifo));
+                        CHECK(!fs::exists(ada_tmp));
+                        CHECK(fs::is_empty(fifo_state / "tmp.stale", ec));
+                    }
+
+                    // Crash-recovery live seat preservation (live_drivers == nullptr, bob has a real live OS child PID
+                    // persisted before crash while idle ada's driver already exited):
+                    const fs::path crash_state = root / "crash_live_seat_state";
+                    const fs::path bob_quick_sh = allowed_dir / "bob_quick_driver.sh";
+                    write_file(bob_quick_sh, "#!/bin/sh\nsleep 1\n");
+                    ::chmod(bob_quick_sh.c_str(), 0755);
+                    const pid_t orphan_bob_pid = ::fork();
+                    if (orphan_bob_pid == 0) {
+                        (void)::setsid();
+                        ::pause();
+                        ::_exit(0);
+                    }
+                    CHECK(orphan_bob_pid > 1);
+                    {
+                        engine::EngineConfig ecfg1;
+                        ecfg1.state_dir = crash_state.string();
+                        engine::UnifiedServerEngine eng1(ecfg1);
+                        CHECK(eng1.open().ok());
+
+                        // 1) Verify start_driver persists real OS last_driver_pid > 1 into driver_session store record:
+                        drv::SessionConfig pcfg;
+                        pcfg.session_id = "sess-pid-check";
+                        pcfg.ai_name = "pidseat";
+                        pcfg.harness = drv::Harness::Antigravity;
+                        pcfg.binary = bob_quick_sh.string();
+                        pcfg.account_home = home_dir.string();
+                        pcfg.project_dir = allowed_dir.string();
+                        pcfg.include_project_tools = false;
+                        CHECK(eng1.drivers().create_or_update_session(pcfg).is_ok());
+                        const auto pst = eng1.drivers().start_driver("sess-pid-check");
+                        if (!pst.is_ok()) std::fprintf(stderr, "sess-pid-check failed: %s\n", pst.message().c_str());
+                        CHECK(pst.is_ok());
+                        const std::int64_t live_pid = eng1.drivers().driver_pid("sess-pid-check");
+                        CHECK(live_pid > 1);
+                        const auto raw_rec = eng1.store().get(std::string(drv::DriverSessionManager::kSessionKind), "sess-pid-check");
+                        CHECK(raw_rec.has_value());
+                        if (raw_rec.has_value()) {
+                            const std::string rec_json(reinterpret_cast<const char*>(raw_rec->value.data()), raw_rec->value.size());
+                            CHECK(rec_json.find("\"last_driver_pid\":" + std::to_string(live_pid)) != std::string::npos);
+                        }
+
+                        // 2) Register bob session and stamp orphan_bob_pid as bob's pre-crash live PID in store:
+                        drv::SessionConfig bcfg = pcfg;
+                        bcfg.session_id = "sess-bob-live";
+                        bcfg.ai_name = "bob";
+                        CHECK(eng1.drivers().create_or_update_session(bcfg).is_ok());
+                        const auto bob_rec = eng1.store().get(std::string(drv::DriverSessionManager::kSessionKind), "sess-bob-live");
+                        CHECK(bob_rec.has_value());
+                        if (bob_rec.has_value()) {
+                            std::string bjson(reinterpret_cast<const char*>(bob_rec->value.data()), bob_rec->value.size());
+                            const std::size_t brace = bjson.rfind('}');
+                            CHECK(brace != std::string::npos);
+                            bjson.replace(brace, 1,
+                                          ",\"last_driver_pid\":" + std::to_string(static_cast<long long>(orphan_bob_pid)) + "}");
+                            const nexus::app::store::Bytes bbytes(reinterpret_cast<const std::uint8_t*>(bjson.data()),
+                                                      reinterpret_cast<const std::uint8_t*>(bjson.data() + bjson.size()));
+                            CHECK(eng1.store().transact([&](nexus::app::store::Transaction& tx) {
+                                return tx.put(std::string(drv::DriverSessionManager::kSessionKind), "sess-bob-live",
+                                              bbytes, nexus::app::store::SchemaVersion{1, 1, 1});
+                            }).is_ok());
+                        }
+                        eng1.close();
+                    }
+                    fs::create_directories(crash_state / "tmp" / "bob", ec);
+                    fs::create_directories(crash_state / "tmp" / "ada", ec);
+                    write_file(crash_state / "tmp" / "bob" / "in_use.txt", "BOB_STILL_RUNNING");
+                    write_file(crash_state / "tmp" / "ada" / "old.txt", "ADA_IDLE_STALE");
+                    CHECK(::kill(orphan_bob_pid, 0) == 0);
+                    {
+                        // Reopen WITHOUT live_drivers (live_drivers == nullptr, simulating crash recovery!):
+                        drv::MockProcessHost mh2;
+                        engine::EngineConfig ecfg2;
+                        ecfg2.state_dir = crash_state.string();
+                        ecfg2.driver_process_host_override = &mh2;
+                        engine::UnifiedServerEngine eng2(ecfg2);
+                        CHECK(eng2.open(true).ok());
+                        // Bob's live tmp MUST be preserved untouched; idle Ada's tmp MUST be rotated away!
+                        CHECK(fs::exists(crash_state / "tmp" / "bob" / "in_use.txt"));
+                        CHECK(!fs::exists(crash_state / "tmp" / "ada" / "old.txt"));
+                        eng2.close();
+                    }
+                    if (orphan_bob_pid > 1) {
+                        (void)::kill(orphan_bob_pid, SIGKILL);
+                        int st_reap = 0;
+                        (void)::waitpid(orphan_bob_pid, &st_reap, 0);
+                    }
+                }
+            }
+
+            // Live kernel wall execution (runs on BOTH macOS sandbox-exec and Linux nexus-wall-exec!):
+            const auto wall_hc = nexus::app::wall::probe_host_wall();
+            const bool can_exec_wall =
+#if defined(__APPLE__)
+                wall_hc.sandbox_exec_available;
+#elif defined(__linux__)
+                (wall_hc.landlock_available && wall_hc.seccomp_available);
+#else
+                false;
+#endif
+#if defined(__APPLE__) || defined(__linux__)
+            CHECK(can_exec_wall && !g_self_exe.empty());
+#endif
+            if (can_exec_wall && !g_self_exe.empty()) {
+                std::string ada_tmp_str;
+                CHECK(custom_enf.ensure_seat_tmp_dir("ada", ada_tmp_str).ok());
+                // Ensure ada's tmp dir starts empty so rmdir(W2) tests the wall's unlink protection directly.
+                for (const auto& ent : fs::directory_iterator(ada_tmp_str, ec)) {
+                    fs::remove_all(ent.path(), ec);
+                }
+
+                // Verify preflight refuses forbidden core_root/Documents paths even when named directly on argv.
+                jobs::WallSpec live_ws;
+                live_ws.profile_id = "ada";
+                live_ws.rw_paths = {ada_work.string()};
+                live_ws.ro_paths = {fs::path(g_self_exe).parent_path().string()};
+                {
+                    core::held::SpawnRequest pre_bad;
+                    pre_bad.directory = ada_work.string();
+                    pre_bad.argv = {"/bin/ls", fs::canonical(custom_app_core).string()};
+                    CHECK(!custom_enf.wrap(live_ws, pre_bad).ok());
+                }
+
+                const fs::path orders_file = ada_work / "write_root_orders.txt";
+                write_file(orders_file,
+                           fs::canonical(ada_work).string() + "\n" +
+                           fs::canonical(ada_tmp_str).string() + "\n" +
+                           fs::canonical(prod_core).string() + "\n" +
+                           fs::canonical(custom_app_core).string() + "\n" +
+                           (fs::canonical(bob_tmp_str) / "secret.txt").string() + "\n" +
+                           (fs::canonical(bob_work) / "secret.txt").string() + "\n" +
+                           (fs::canonical(pat_docs) / "doc.txt").string() + "\n");
+                core::held::SpawnRequest live_req;
+                live_req.directory = ada_work.string();
+                live_req.argv = {g_self_exe, "--write-root-probe", fs::canonical(orders_file).string()};
+                live_req.environment = {"PATH=/usr/bin:/bin", "ASAN_OPTIONS=detect_leaks=0"};
+                live_req.inherit_environment = false;
+                CHECK(custom_enf.wrap(live_ws, live_req).ok());
+                std::string probe_out;
+                const int prc = run_wrapped_spawn(live_req, probe_out);
+                CHECK(prc == 0);
+                if (prc != 0) {
+                    std::fprintf(stderr, "write-root-probe failed (rc=%d): %s\n", prc, probe_out.c_str());
+                }
+                CHECK(probe_out.find("PROD_WRITE_ROOT_GUARD_OK") != std::string::npos);
+                CHECK(fs::is_directory(ada_tmp_str));
+                CHECK(!fs::exists(ada_work / "moved_w2"));
+
+#if defined(__linux__)
+                // Deterministic Linux procfs pinned O_PATH fds + forked grandchild boundary probe via nexus-wall-exec:
+                core::held::SpawnRequest proc_req;
+                proc_req.directory = ada_work.string();
+                proc_req.argv = {g_self_exe, "--proc-pin-probe"};
+                proc_req.environment = {"PATH=/usr/bin:/bin", "ASAN_OPTIONS=detect_leaks=0"};
+                proc_req.inherit_environment = false;
+                CHECK(custom_enf.wrap(live_ws, proc_req).ok());
+                std::string proc_out;
+                const int proc_rc = run_wrapped_spawn(proc_req, proc_out);
+                CHECK(proc_rc == 0);
+                if (proc_rc != 0) {
+                    std::fprintf(stderr, "proc-pin-probe failed (rc=%d): %s\n", proc_rc, proc_out.c_str());
+                }
+                CHECK(proc_out.find("PROC_PINS_AND_DESCENDANT_OK") != std::string::npos);
+
+                // Shell commands (/bin/sh and /bin/bash when present) succeed under /proc/self + short-list.
+                for (const char* sh_bin : {"/bin/sh", "/bin/bash"}) {
+                    if (::access(sh_bin, X_OK) != 0) continue;
+                    core::held::SpawnRequest sh_req;
+                    sh_req.directory = ada_work.string();
+                    sh_req.argv = {
+                        sh_bin,
+                        "-c",
+                        "set -e; echo ok > \"$TMPDIR/sh_ok.txt\"; "
+                        "test -r /proc/self/status; test -r /proc/cpuinfo; test -r /proc/meminfo; "
+                        "if (exec 3</proc/1/cmdline) 2>/dev/null; then exit 11; fi; "
+                        "rm -f \"$TMPDIR/sh_ok.txt\"; echo SHELL_PROC_OK",
+                    };
+                    sh_req.environment = {"PATH=/usr/bin:/bin"};
+                    sh_req.inherit_environment = false;
+                    CHECK(custom_enf.wrap(live_ws, sh_req).ok());
+                    std::string sh_out;
+                    const int sh_rc = run_wrapped_spawn(sh_req, sh_out);
+                    CHECK(sh_rc == 0 && sh_out.find("SHELL_PROC_OK") != std::string::npos);
+                }
+#endif
+            }
+        }
+    }
+#endif
+
     eng.close();
     fs::remove_all(root, ec);
 }
@@ -830,7 +1794,15 @@ void test_walled_job_and_driver_enforcement() {
 }  // namespace
 
 int main(int argc, char** argv) {
+#if !defined(_WIN32)
+    if (argc >= 2 && std::strcmp(argv[1], "--write-root-probe") == 0) {
+        return write_root_probe_main(argc, argv);
+    }
+#endif
 #if defined(__linux__)
+    if (argc == 2 && std::strcmp(argv[1], "--proc-pin-probe") == 0) {
+        return proc_pin_and_descendant_probe_main();
+    }
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "acp") == 0) return net_probe_driver_main();
     }
@@ -839,6 +1811,14 @@ int main(int argc, char** argv) {
     if (en > 0) {
         exe[en] = '\0';
         g_self_exe = exe;
+    }
+#elif defined(__APPLE__)
+    uint32_t exe_sz = 4096;
+    char exe[4096];
+    if (_NSGetExecutablePath(exe, &exe_sz) == 0) {
+        std::error_code ec;
+        const fs::path cp = fs::canonical(fs::path(exe), ec);
+        g_self_exe = ec ? std::string(exe) : cp.string();
     }
 #else
     (void)argc;
