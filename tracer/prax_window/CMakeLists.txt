@@ -80,6 +80,7 @@ target_link_libraries(nexus_prax_window_tracer PRIVATE
     nexus_frame nexus_view nexus_policy nexus_sync nexus_hitch
     prax::png prax::gpu prax::gpu_select prax::draw prax::draw_select prax::image_select prax::compress_select
     prax::font_select prax::text_select)
+target_link_libraries(nexus_prax_window_tracer PRIVATE "-framework CoreText" "-framework CoreFoundation")
 if(TARGET prax::gpu_memory)
     target_link_libraries(nexus_prax_window_tracer PRIVATE prax::gpu_memory)
 endif()

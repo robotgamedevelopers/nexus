@@ -1,0 +1,13 @@
+nova-reserve: HELD mode=shared slot=2/2 pid=39057
+-- configuring the v1 tree: NEXUS_V1_LEGACY=ON
+-- nexus: signing ad hoc (NEXUS_MAC_SIGN_IDENTITY=-); macOS privacy grants to Nexus.app last one build
+-- Test tiers: tier_pr_build builds 184 targets for the tier_pr tests
+-- Test tiers: 638 on every pull request (tier_pr), 2360 in the nightly (tier_nightly)
+-- Configuring done (1.5s)
+-- Generating done (0.4s)
+-- Build files have been written to: /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v1
+nova-reserve: HELD mode=shared slot=2/2 pid=41253
+[0/2] Re-checking globbed directories...
+[1/3] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer.dir/prax_window.cpp.o
+[2/3] Linking CXX shared library tracer/prax_window/prax_window_tracer.dylib
+-rwxr-xr-x  1 glenn  staff  37878824 Dec 22 03:15 /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v1/tracer/prax_window/prax_window_tracer.dylib

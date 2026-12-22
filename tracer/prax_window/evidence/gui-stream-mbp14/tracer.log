@@ -1,0 +1,484 @@
+      0.09 tracer: out=/Users/glenn/rowan-working/nexus-v2-window-tracer/runs/gui-stream-mbp14/out prompt=62 bytes size=3024x1964@2.00 path=bgra-direct
+      0.13 tracer: child started at epoch-ms 1797927617485
+      0.14 init font system and set              0.00 ms
+     18.80 init font prefetch                   18.66 ms
+     25.91 init shaper warm                      7.12 ms
+     27.53 init memory device and renderer       1.62 ms
+     27.54 init renderer=cpu device=memory glyphs=yes
+     27.57 init frame host connect               0.04 ms
+     35.29 init client policy                    7.71 ms
+     37.50 unset view callbacks: copy=1 copyClip=1 paste=1 dropFiles=1 dropText=1 openLink=1 unlock=1 quit=1 hide=1 restartClient=1 playChirp=1 setQuiet=1 selected=1 moved=1 scaled=1 hideModeChanged=1 restoreTabLayout=1 dismissAI=0
+     37.51 init done in 37.51 ms; memory resident=50.1 MB footprint=21.0 MB
+    176.21 first tick: frame 1, 480x300 px, logical 480.0x300.0, scale 1.00, 176.20 ms after the child started
+    176.26 tree made at ratio 2.00 in 0.04 ms
+    468.19 png wrote /Users/glenn/rowan-working/nexus-v2-window-tracer/runs/gui-stream-mbp14/out/01-first-frame.png 3024x1964 in 231.97 ms (not in any frame's time)
+    468.36 hitch nexus: hitch: frame 1 took 292.08 ms of main-thread work (budget 8.33 ms, 0.00 ms since the frame before): keep 0.00 ms; sync apply 0.03 ms; layout 1.29 ms; draw 0.00 ms; present 53.73 ms;
+    468.38 frame 1 tick=1 3024x1964@2.00 step=wait-ready interval=0.00 begin=0.06 link=0.00 layout=1.26 play=0.00 acquire=4.90 clear=1.86 render=51.87 swizzle=0.00 commit=0.16 total=60.18 wants=1 tabs=0 entries=0 outgoing=0 open=0
+    468.38 first frame: committed 468.36 ms after the child started (epoch-ms 1797927617953); its work 60.18 ms; memory resident=185.6 MB footprint=150.9 MB
+    544.07 ready: AI tab 'claude-seat' shows session 1, prompt open, 544.06 ms after the child started
+    544.09 step wait-ready -> settle after 544.06 ms and 2 frames
+    544.28 frame 2 tick=15 3024x1964@2.00 step=settle interval=311.85 begin=0.05 link=0.01 layout=1.00 play=0.01 acquire=0.01 clear=2.19 render=52.76 swizzle=0.00 commit=0.18 total=56.19 wants=1 tabs=1 entries=0 outgoing=0 open=0
+    610.04 frame 3 tick=18 3024x1964@2.00 step=settle interval=70.31 begin=0.03 link=0.01 layout=0.09 play=0.01 acquire=0.00 clear=1.74 render=49.65 swizzle=0.00 commit=0.15 total=51.66 wants=1 tabs=1 entries=0 outgoing=0 open=0
+    898.87 png wrote /Users/glenn/rowan-working/nexus-v2-window-tracer/runs/gui-stream-mbp14/out/02-ready.png 3024x1964 in 217.74 ms (not in any frame's time)
+    899.02 frame 4 tick=21 3024x1964@2.00 step=settle interval=72.24 begin=0.03 link=0.01 layout=0.10 play=0.01 acquire=0.01 clear=0.63 render=49.75 swizzle=0.00 commit=0.13 total=50.66 wants=1 tabs=1 entries=0 outgoing=0 open=0
+    971.65 frame 5 tick=33 3024x1964@2.00 step=settle interval=285.43 begin=0.02 link=0.00 layout=0.09 play=0.01 acquire=0.01 clear=1.82 render=53.49 swizzle=0.00 commit=0.17 total=55.61 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   1037.75 frame 6 tick=36 3024x1964@2.00 step=settle interval=68.21 begin=0.02 link=0.00 layout=0.10 play=0.01 acquire=0.01 clear=1.83 render=51.38 swizzle=0.00 commit=0.15 total=53.50 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   1113.15 frame 7 tick=39 3024x1964@2.00 step=settle interval=69.99 begin=0.02 link=0.00 layout=0.08 play=0.01 acquire=0.01 clear=2.12 render=56.47 swizzle=0.00 commit=0.21 total=58.91 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   1179.43 frame 8 tick=42 3024x1964@2.00 step=settle interval=70.67 begin=0.03 link=0.00 layout=0.12 play=0.01 acquire=0.01 clear=0.64 render=53.51 swizzle=0.00 commit=0.20 total=54.51 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   1245.18 frame 9 tick=45 3024x1964@2.00 step=settle interval=67.11 begin=0.02 link=0.00 layout=0.10 play=0.01 acquire=0.01 clear=0.63 render=52.21 swizzle=0.00 commit=0.20 total=53.17 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   1316.96 frame 10 tick=48 3024x1964@2.00 step=settle interval=70.91 begin=0.02 link=0.00 layout=0.08 play=0.01 acquire=0.01 clear=0.63 render=53.13 swizzle=0.00 commit=0.17 total=54.04 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   1386.50 frame 11 tick=51 3024x1964@2.00 step=settle interval=68.76 begin=0.02 link=0.00 layout=0.10 play=0.01 acquire=0.01 clear=0.65 render=53.83 swizzle=0.00 commit=0.20 total=54.82 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   1458.99 frame 12 tick=54 3024x1964@2.00 step=settle interval=70.51 begin=0.02 link=0.00 layout=0.09 play=0.01 acquire=0.01 clear=0.61 render=55.87 swizzle=0.00 commit=0.20 total=56.80 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   1516.83 hitch nexus: hitch: frame 13 took 56.11 ms of main-thread work (budget 8.33 ms, 58.54 ms since the frame before): keep 0.00 ms; sync apply 0.01 ms; layout 0.12 ms; draw 0.01 ms; present 55.77 ms; (and 11 more since the last line)
+   1516.85 frame 13 tick=57 3024x1964@2.00 step=settle interval=58.54 begin=0.02 link=0.00 layout=0.11 play=0.01 acquire=0.01 clear=0.65 render=55.12 swizzle=0.00 commit=0.19 total=56.12 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   1583.64 frame 14 tick=60 3024x1964@2.00 step=settle interval=64.61 begin=0.02 link=0.00 layout=0.10 play=0.01 acquire=0.01 clear=0.64 render=57.34 swizzle=0.00 commit=0.19 total=58.30 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   1663.32 frame 15 tick=64 3024x1964@2.00 step=settle interval=81.34 begin=0.02 link=0.00 layout=0.11 play=0.01 acquire=0.01 clear=0.66 render=55.63 swizzle=0.00 commit=0.20 total=56.63 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   1720.57 frame 16 tick=67 3024x1964@2.00 step=settle interval=60.66 begin=0.01 link=0.00 layout=0.09 play=0.01 acquire=0.01 clear=0.62 render=52.31 swizzle=0.00 commit=0.18 total=53.23 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   1792.42 frame 17 tick=70 3024x1964@2.00 step=settle interval=72.48 begin=0.02 link=0.00 layout=0.09 play=0.01 acquire=0.01 clear=0.65 render=51.63 swizzle=0.00 commit=0.19 total=52.60 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   1863.49 frame 18 tick=73 3024x1964@2.00 step=settle interval=72.62 begin=0.01 link=0.00 layout=0.08 play=0.01 acquire=0.00 clear=0.65 render=50.11 swizzle=0.00 commit=0.18 total=51.04 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   1934.65 frame 19 tick=76 3024x1964@2.00 step=settle interval=70.17 begin=0.01 link=0.00 layout=0.07 play=0.01 acquire=0.00 clear=0.62 render=51.15 swizzle=0.00 commit=0.18 total=52.04 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   2006.19 frame 20 tick=79 3024x1964@2.00 step=settle interval=72.44 begin=0.02 link=0.00 layout=0.09 play=0.01 acquire=0.01 clear=0.61 render=50.21 swizzle=0.00 commit=0.20 total=51.14 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   2078.94 frame 21 tick=82 3024x1964@2.00 step=settle interval=72.72 begin=0.02 link=0.00 layout=0.09 play=0.01 acquire=0.01 clear=0.60 render=50.26 swizzle=0.00 commit=0.18 total=51.16 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   2149.58 frame 22 tick=85 3024x1964@2.00 step=settle interval=71.29 begin=0.02 link=0.00 layout=0.09 play=0.01 acquire=0.01 clear=0.60 render=49.57 swizzle=0.00 commit=0.23 total=50.52 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   2221.55 frame 23 tick=88 3024x1964@2.00 step=settle interval=66.30 begin=0.02 link=0.00 layout=0.08 play=0.01 acquire=0.01 clear=0.60 render=52.79 swizzle=0.00 commit=2.68 total=56.19 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   2279.44 frame 24 tick=91 3024x1964@2.00 step=settle interval=56.66 begin=0.01 link=0.00 layout=0.09 play=0.01 acquire=0.01 clear=0.61 render=56.51 swizzle=0.00 commit=0.19 total=57.42 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   2345.50 frame 25 tick=94 3024x1964@2.00 step=settle interval=67.51 begin=0.02 link=0.00 layout=0.09 play=0.01 acquire=0.01 clear=0.63 render=55.03 swizzle=0.00 commit=0.19 total=55.98 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   2409.61 frame 26 tick=97 3024x1964@2.00 step=settle interval=63.60 begin=0.02 link=0.00 layout=0.09 play=0.01 acquire=0.01 clear=0.63 render=55.55 swizzle=0.00 commit=0.19 total=56.49 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   2486.62 frame 27 tick=101 3024x1964@2.00 step=settle interval=73.48 begin=0.02 link=0.00 layout=0.09 play=0.01 acquire=0.01 clear=0.62 render=59.08 swizzle=0.00 commit=0.19 total=60.02 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   2547.02 hitch nexus: hitch: frame 28 took 56.52 ms of main-thread work (budget 8.33 ms, 63.91 ms since the frame before): keep 0.00 ms; sync apply 0.01 ms; layout 0.10 ms; draw 0.01 ms; present 56.21 ms; (and 14 more since the last line)
+   2547.04 frame 28 tick=104 3024x1964@2.00 step=settle interval=63.91 begin=0.02 link=0.00 layout=0.09 play=0.01 acquire=0.01 clear=0.66 render=55.55 swizzle=0.00 commit=0.19 total=56.53 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   2606.82 frame 29 tick=107 3024x1964@2.00 step=settle interval=61.73 begin=0.02 link=0.00 layout=0.09 play=0.01 acquire=0.01 clear=0.68 render=53.59 swizzle=0.00 commit=0.19 total=54.58 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   2680.52 frame 30 tick=110 3024x1964@2.00 step=settle interval=72.58 begin=0.02 link=0.00 layout=0.10 play=0.01 acquire=0.01 clear=0.71 render=54.66 swizzle=0.00 commit=0.20 total=55.71 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   2746.02 frame 31 tick=113 3024x1964@2.00 step=settle interval=64.59 begin=0.02 link=0.00 layout=0.09 play=0.01 acquire=0.01 clear=0.70 render=55.59 swizzle=0.00 commit=0.20 total=56.61 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   2803.17 frame 32 tick=116 3024x1964@2.00 step=settle interval=59.54 begin=0.02 link=0.00 layout=0.10 play=0.01 acquire=0.01 clear=0.65 render=53.24 swizzle=0.00 commit=0.20 total=54.22 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   2875.21 frame 33 tick=119 3024x1964@2.00 step=settle interval=69.30 begin=0.02 link=0.00 layout=0.10 play=0.01 acquire=0.01 clear=0.69 render=55.94 swizzle=0.00 commit=0.19 total=56.96 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   2938.88 frame 34 tick=122 3024x1964@2.00 step=settle interval=65.92 begin=0.02 link=0.00 layout=0.10 play=0.01 acquire=0.01 clear=0.69 render=53.70 swizzle=0.00 commit=0.19 total=54.71 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   3011.97 frame 35 tick=125 3024x1964@2.00 step=settle interval=72.77 begin=0.01 link=0.00 layout=0.08 play=0.01 acquire=0.00 clear=0.64 render=54.09 swizzle=0.00 commit=0.20 total=55.03 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   3084.53 frame 36 tick=128 3024x1964@2.00 step=settle interval=72.74 begin=0.01 link=0.00 layout=0.07 play=0.01 acquire=0.00 clear=0.64 render=53.93 swizzle=0.00 commit=0.19 total=54.85 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   3156.27 frame 37 tick=131 3024x1964@2.00 step=settle interval=72.48 begin=0.02 link=0.00 layout=0.10 play=0.01 acquire=0.01 clear=0.65 render=53.14 swizzle=0.00 commit=0.19 total=54.11 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   3227.91 frame 38 tick=134 3024x1964@2.00 step=settle interval=70.08 begin=0.02 link=0.00 layout=0.10 play=0.01 acquire=0.01 clear=0.66 render=53.47 swizzle=0.00 commit=1.42 total=55.68 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   3300.73 frame 39 tick=137 3024x1964@2.00 step=settle interval=73.70 begin=0.02 link=0.00 layout=0.09 play=0.01 acquire=0.01 clear=0.66 render=53.81 swizzle=0.00 commit=0.20 total=54.80 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   3375.52 frame 40 tick=140 3024x1964@2.00 step=settle interval=76.14 begin=0.02 link=0.00 layout=0.09 play=0.01 acquire=0.01 clear=0.62 render=52.53 swizzle=0.00 commit=0.17 total=53.44 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   3448.05 frame 41 tick=143 3024x1964@2.00 step=settle interval=66.22 begin=0.02 link=0.00 layout=0.09 play=0.01 acquire=0.01 clear=0.64 render=58.82 swizzle=0.00 commit=0.17 total=59.76 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   3517.70 frame 42 tick=146 3024x1964@2.00 step=settle interval=72.55 begin=0.02 link=0.00 layout=0.09 play=0.01 acquire=0.01 clear=0.63 render=55.90 swizzle=0.00 commit=0.20 total=56.86 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   3587.87 hitch nexus: hitch: frame 43 took 54.47 ms of main-thread work (budget 8.33 ms, 72.57 ms since the frame before): keep 0.00 ms; sync apply 0.01 ms; layout 0.11 ms; draw 0.01 ms; present 54.14 ms; (and 14 more since the last line)
+   3587.90 frame 43 tick=149 3024x1964@2.00 step=settle interval=72.57 begin=0.03 link=0.00 layout=0.10 play=0.01 acquire=0.01 clear=0.68 render=53.46 swizzle=0.00 commit=0.19 total=54.49 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   3651.12 frame 44 tick=152 3024x1964@2.00 step=settle interval=58.63 begin=0.02 link=0.00 layout=0.10 play=0.01 acquire=0.01 clear=0.68 render=58.05 swizzle=0.00 commit=0.21 total=59.07 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   3715.98 frame 45 tick=155 3024x1964@2.00 step=settle interval=66.94 begin=0.02 link=0.00 layout=0.10 play=0.01 acquire=0.01 clear=0.69 render=55.97 swizzle=0.00 commit=0.19 total=56.99 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   3782.06 frame 46 tick=158 3024x1964@2.00 step=settle interval=65.47 begin=0.05 link=0.00 layout=0.10 play=0.01 acquire=0.01 clear=0.71 render=56.53 swizzle=0.00 commit=0.18 total=57.60 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   3863.64 frame 47 tick=162 3024x1964@2.00 step=settle interval=81.64 begin=0.02 link=0.00 layout=0.10 play=0.01 acquire=0.01 clear=0.67 render=56.57 swizzle=0.00 commit=0.17 total=57.54 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   3946.42 frame 48 tick=166 3024x1964@2.00 step=settle interval=81.44 begin=0.02 link=0.00 layout=0.09 play=0.01 acquire=0.01 clear=0.64 render=57.95 swizzle=0.00 commit=0.17 total=58.88 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   4013.63 frame 49 tick=169 3024x1964@2.00 step=settle interval=66.91 begin=0.02 link=0.00 layout=0.10 play=0.01 acquire=0.01 clear=0.67 render=58.14 swizzle=0.00 commit=0.24 total=59.18 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   4077.93 frame 50 tick=172 3024x1964@2.00 step=settle interval=64.22 begin=0.02 link=0.00 layout=0.10 play=0.01 acquire=0.01 clear=0.67 render=58.27 swizzle=0.00 commit=0.20 total=59.27 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   4144.09 frame 51 tick=175 3024x1964@2.00 step=settle interval=65.58 begin=0.02 link=0.00 layout=0.11 play=0.01 acquire=0.01 clear=0.66 render=58.79 swizzle=0.00 commit=0.25 total=59.85 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   4210.31 frame 52 tick=178 3024x1964@2.00 step=settle interval=66.08 begin=0.02 link=0.00 layout=0.09 play=0.01 acquire=0.01 clear=0.64 render=59.03 swizzle=0.00 commit=0.18 total=59.99 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   4271.27 frame 53 tick=181 3024x1964@2.00 step=settle interval=60.28 begin=0.01 link=0.00 layout=0.10 play=0.01 acquire=0.01 clear=0.67 render=59.21 swizzle=0.00 commit=0.67 total=60.67 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   4335.88 frame 54 tick=184 3024x1964@2.00 step=settle interval=64.67 begin=0.02 link=0.00 layout=0.09 play=0.01 acquire=0.01 clear=0.67 render=59.60 swizzle=0.00 commit=0.21 total=60.61 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   4406.78 frame 55 tick=188 3024x1964@2.00 step=settle interval=74.31 begin=0.02 link=0.00 layout=0.10 play=0.01 acquire=0.01 clear=0.67 render=56.21 swizzle=0.00 commit=0.19 total=57.20 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   4480.74 frame 56 tick=191 3024x1964@2.00 step=settle interval=72.57 begin=0.02 link=0.00 layout=0.09 play=0.01 acquire=0.01 clear=0.66 render=57.58 swizzle=0.00 commit=0.22 total=58.59 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   4553.29 frame 57 tick=194 3024x1964@2.00 step=settle interval=70.89 begin=0.02 link=0.00 layout=0.10 play=0.01 acquire=0.01 clear=0.64 render=59.29 swizzle=0.00 commit=0.20 total=60.26 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   4610.41 hitch nexus: hitch: frame 58 took 56.90 ms of main-thread work (budget 8.33 ms, 60.49 ms since the frame before): keep 0.00 ms; sync apply 0.01 ms; layout 0.09 ms; draw 0.01 ms; present 56.59 ms; (and 14 more since the last line)
+   4610.43 frame 58 tick=197 3024x1964@2.00 step=settle interval=60.49 begin=0.01 link=0.00 layout=0.08 play=0.01 acquire=0.00 clear=0.71 render=55.88 swizzle=0.00 commit=0.20 total=56.92 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   4674.95 frame 59 tick=200 3024x1964@2.00 step=settle interval=64.93 begin=0.02 link=0.00 layout=0.10 play=0.01 acquire=0.01 clear=0.61 render=55.52 swizzle=0.00 commit=0.24 total=56.50 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   4742.18 frame 60 tick=203 3024x1964@2.00 step=settle interval=65.21 begin=0.02 link=0.00 layout=0.11 play=0.01 acquire=0.01 clear=0.74 render=57.41 swizzle=0.00 commit=0.22 total=58.52 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   4810.17 frame 61 tick=206 3024x1964@2.00 step=settle interval=66.93 begin=0.02 link=0.00 layout=0.08 play=0.01 acquire=0.01 clear=0.66 render=58.61 swizzle=0.00 commit=0.19 total=59.57 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   4881.81 step settle -> typing after 4337.72 ms and 60 frames
+   4882.02 frame 62 tick=209 3024x1964@2.00 step=typing interval=72.30 begin=0.02 link=0.00 layout=0.09 play=0.01 acquire=0.01 clear=0.64 render=58.16 swizzle=0.00 commit=0.19 total=59.12 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   4956.96 frame 63 tick=212 3024x1964@2.00 step=typing interval=71.43 begin=0.02 link=0.00 layout=0.92 play=0.01 acquire=0.01 clear=0.69 render=60.76 swizzle=0.00 commit=0.20 total=62.63 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   5026.91 frame 64 tick=215 3024x1964@2.00 step=typing interval=71.13 begin=0.02 link=0.00 layout=0.26 play=0.01 acquire=0.01 clear=0.72 render=60.19 swizzle=0.00 commit=0.22 total=61.45 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   5087.58 frame 65 tick=218 3024x1964@2.00 step=typing interval=61.65 begin=0.02 link=0.00 layout=0.24 play=0.01 acquire=0.01 clear=0.71 render=59.26 swizzle=0.00 commit=0.21 total=60.46 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   5165.93 frame 66 tick=222 3024x1964@2.00 step=typing interval=77.56 begin=0.02 link=0.00 layout=0.24 play=0.01 acquire=0.01 clear=0.70 render=60.05 swizzle=0.00 commit=0.20 total=61.25 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   5228.43 frame 67 tick=225 3024x1964@2.00 step=typing interval=65.83 begin=0.02 link=0.00 layout=0.27 play=0.01 acquire=0.01 clear=0.74 render=56.63 swizzle=0.00 commit=0.24 total=57.93 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   5304.79 frame 68 tick=229 3024x1964@2.00 step=typing interval=75.96 begin=0.02 link=0.00 layout=0.24 play=0.01 acquire=0.01 clear=0.65 render=57.12 swizzle=0.00 commit=0.28 total=58.34 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   5364.79 frame 69 tick=232 3024x1964@2.00 step=typing interval=60.05 begin=0.02 link=0.00 layout=0.25 play=0.01 acquire=0.01 clear=0.65 render=56.35 swizzle=0.00 commit=0.99 total=58.29 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   5429.80 frame 70 tick=235 3024x1964@2.00 step=typing interval=61.75 begin=0.02 link=0.00 layout=0.22 play=0.01 acquire=0.01 clear=0.63 render=60.45 swizzle=0.00 commit=0.20 total=61.55 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   5491.93 frame 71 tick=238 3024x1964@2.00 step=typing interval=63.85 begin=0.01 link=0.00 layout=0.18 play=0.01 acquire=0.01 clear=0.69 render=58.73 swizzle=0.00 commit=0.19 total=59.82 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   5553.27 frame 72 tick=241 3024x1964@2.00 step=typing interval=63.50 begin=0.01 link=0.00 layout=0.19 play=0.01 acquire=0.01 clear=0.67 render=56.50 swizzle=0.00 commit=0.28 total=57.68 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   5620.04 hitch nexus: hitch: frame 73 took 58.73 ms of main-thread work (budget 8.33 ms, 65.73 ms since the frame before): input 0.02 ms; keep 0.00 ms; sync apply 0.00 ms; layout 0.20 ms; draw 0.01 ms; present 58.31 ms; (and 14 more since the last line)
+   5620.06 frame 73 tick=244 3024x1964@2.00 step=typing interval=65.73 begin=0.01 link=0.00 layout=0.19 play=0.01 acquire=0.01 clear=0.72 render=57.59 swizzle=0.00 commit=0.18 total=58.74 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   5683.56 frame 74 tick=247 3024x1964@2.00 step=typing interval=64.82 begin=0.02 link=0.00 layout=0.24 play=0.01 acquire=0.01 clear=0.63 render=56.31 swizzle=0.00 commit=0.19 total=57.42 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   5766.20 frame 75 tick=251 3024x1964@2.00 step=typing interval=78.47 begin=0.02 link=0.00 layout=0.23 play=0.01 acquire=0.01 clear=0.64 render=60.47 swizzle=0.00 commit=0.19 total=61.58 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   5832.32 frame 76 tick=254 3024x1964@2.00 step=typing interval=66.87 begin=0.02 link=0.00 layout=0.22 play=0.01 acquire=0.01 clear=0.71 render=59.56 swizzle=0.00 commit=0.30 total=60.83 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   5897.61 frame 77 tick=257 3024x1964@2.00 step=typing interval=64.97 begin=0.01 link=0.00 layout=0.21 play=0.01 acquire=0.01 clear=0.69 render=60.03 swizzle=0.00 commit=0.18 total=61.15 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   5960.45 frame 78 tick=260 3024x1964@2.00 step=typing interval=65.53 begin=0.02 link=0.00 layout=0.25 play=0.01 acquire=0.01 clear=0.69 render=57.28 swizzle=0.00 commit=0.19 total=58.46 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   6027.12 frame 79 tick=263 3024x1964@2.00 step=typing interval=65.50 begin=0.02 link=0.00 layout=0.21 play=0.01 acquire=0.01 clear=0.71 render=58.49 swizzle=0.00 commit=0.18 total=59.63 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   6085.61 frame 80 tick=266 3024x1964@2.00 step=typing interval=59.89 begin=0.01 link=0.00 layout=0.18 play=0.01 acquire=0.00 clear=0.68 render=57.17 swizzle=0.00 commit=0.17 total=58.23 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   6150.41 frame 81 tick=269 3024x1964@2.00 step=typing interval=67.46 begin=0.01 link=0.00 layout=0.18 play=0.01 acquire=0.01 clear=0.71 render=54.48 swizzle=0.00 commit=0.16 total=55.57 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   6214.24 frame 82 tick=272 3024x1964@2.00 step=typing interval=60.63 begin=0.02 link=0.00 layout=0.23 play=0.01 acquire=0.01 clear=0.72 render=57.57 swizzle=0.00 commit=0.19 total=58.76 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   6275.98 frame 83 tick=275 3024x1964@2.00 step=typing interval=62.05 begin=0.02 link=0.00 layout=0.25 play=0.01 acquire=0.01 clear=0.66 render=56.78 swizzle=0.00 commit=0.72 total=58.46 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   6351.22 frame 84 tick=279 3024x1964@2.00 step=typing interval=75.07 begin=0.02 link=0.00 layout=0.25 play=0.01 acquire=0.01 clear=0.77 render=57.35 swizzle=0.00 commit=0.20 total=58.64 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   6420.17 frame 85 tick=282 3024x1964@2.00 step=typing interval=67.90 begin=0.02 link=0.00 layout=0.27 play=0.01 acquire=0.01 clear=0.75 render=58.42 swizzle=0.00 commit=0.19 total=59.69 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   6482.08 frame 86 tick=285 3024x1964@2.00 step=typing interval=63.50 begin=0.02 link=0.00 layout=0.26 play=0.01 acquire=0.01 clear=0.63 render=56.96 swizzle=0.00 commit=0.19 total=58.09 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   6545.03 frame 87 tick=288 3024x1964@2.00 step=typing interval=60.20 begin=0.02 link=0.00 layout=0.26 play=0.01 acquire=0.01 clear=0.65 render=59.68 swizzle=0.00 commit=0.20 total=60.84 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   6612.56 frame 88 tick=292 3024x1964@2.00 step=typing interval=68.72 begin=0.02 link=0.00 layout=0.26 play=0.01 acquire=0.01 clear=0.70 render=58.44 swizzle=0.00 commit=0.20 total=59.65 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   6690.80 hitch nexus: hitch: frame 89 took 56.65 ms of main-thread work (budget 8.33 ms, 81.27 ms since the frame before): input 0.02 ms; keep 0.00 ms; sync apply 0.01 ms; layout 0.24 ms; draw 0.01 ms; present 56.18 ms; (and 15 more since the last line)
+   6690.82 frame 89 tick=296 3024x1964@2.00 step=typing interval=81.27 begin=0.02 link=0.00 layout=0.23 play=0.01 acquire=0.01 clear=0.63 render=55.55 swizzle=0.00 commit=0.18 total=56.65 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   6761.11 frame 90 tick=299 3024x1964@2.00 step=typing interval=72.46 begin=0.01 link=0.00 layout=0.19 play=0.01 acquire=0.01 clear=0.61 render=53.44 swizzle=0.00 commit=0.20 total=54.47 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   6828.61 frame 91 tick=302 3024x1964@2.00 step=typing interval=67.57 begin=0.02 link=0.00 layout=0.24 play=0.01 acquire=0.01 clear=0.61 render=53.34 swizzle=0.00 commit=0.17 total=54.40 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   6898.70 frame 92 tick=305 3024x1964@2.00 step=typing interval=72.46 begin=0.02 link=0.00 layout=0.24 play=0.01 acquire=0.01 clear=0.68 render=50.91 swizzle=0.00 commit=0.15 total=52.02 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   6971.10 frame 93 tick=308 3024x1964@2.00 step=typing interval=72.47 begin=0.02 link=0.00 layout=0.25 play=0.01 acquire=0.01 clear=0.62 render=50.86 swizzle=0.00 commit=0.17 total=51.95 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   7043.56 frame 94 tick=311 3024x1964@2.00 step=typing interval=72.49 begin=0.02 link=0.00 layout=0.26 play=0.01 acquire=0.01 clear=0.71 render=50.71 swizzle=0.00 commit=0.18 total=51.91 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   7119.12 frame 95 tick=314 3024x1964@2.00 step=typing interval=72.43 begin=0.01 link=0.00 layout=0.21 play=0.01 acquire=0.00 clear=0.63 render=53.96 swizzle=0.00 commit=0.21 total=55.05 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   7187.96 frame 96 tick=317 3024x1964@2.00 step=typing interval=69.89 begin=0.01 link=0.00 layout=0.25 play=0.01 acquire=0.01 clear=0.64 render=52.87 swizzle=0.00 commit=0.20 total=54.00 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   7259.82 frame 97 tick=320 3024x1964@2.00 step=typing interval=72.46 begin=0.01 link=0.00 layout=0.20 play=0.01 acquire=0.01 clear=0.67 render=52.33 swizzle=0.00 commit=0.16 total=53.40 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   7327.88 frame 98 tick=323 3024x1964@2.00 step=typing interval=70.07 begin=0.02 link=0.00 layout=0.22 play=0.01 acquire=0.01 clear=0.61 render=50.30 swizzle=0.00 commit=0.22 total=51.38 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   7393.31 frame 99 tick=326 3024x1964@2.00 step=typing interval=65.11 begin=0.02 link=0.00 layout=0.22 play=0.01 acquire=0.01 clear=0.61 render=50.66 swizzle=0.00 commit=0.17 total=51.71 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   7458.60 frame 100 tick=329 3024x1964@2.00 step=typing interval=63.19 begin=0.02 link=0.00 layout=0.23 play=0.01 acquire=0.01 clear=0.65 render=52.75 swizzle=0.00 commit=0.14 total=53.81 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   7526.93 frame 101 tick=332 3024x1964@2.00 step=typing interval=70.14 begin=0.01 link=0.00 layout=0.19 play=0.01 acquire=0.01 clear=0.63 render=50.88 swizzle=0.00 commit=0.26 total=51.99 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   7597.51 frame 102 tick=335 3024x1964@2.00 step=typing interval=69.14 begin=0.02 link=0.00 layout=0.23 play=0.01 acquire=0.01 clear=0.62 render=52.37 swizzle=0.00 commit=0.17 total=53.44 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   7664.44 frame 103 tick=338 3024x1964@2.00 step=typing interval=65.03 begin=0.02 link=0.00 layout=0.22 play=0.01 acquire=0.01 clear=0.61 render=54.28 swizzle=0.00 commit=0.18 total=55.33 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   7718.74 hitch nexus: hitch: frame 104 took 54.05 ms of main-thread work (budget 8.33 ms, 55.60 ms since the frame before): input 0.02 ms; keep 0.00 ms; sync apply 0.01 ms; layout 0.26 ms; draw 0.01 ms; present 53.60 ms; (and 14 more since the last line)
+   7718.76 frame 104 tick=341 3024x1964@2.00 step=typing interval=55.60 begin=0.01 link=0.00 layout=0.25 play=0.01 acquire=0.01 clear=0.65 render=52.95 swizzle=0.00 commit=0.15 total=54.05 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   7787.06 frame 105 tick=344 3024x1964@2.00 step=typing interval=68.71 begin=0.02 link=0.00 layout=0.24 play=0.01 acquire=0.01 clear=0.66 render=52.54 swizzle=0.00 commit=0.16 total=53.64 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   7888.90 frame 106 tick=347 3024x1964@2.00 step=typing interval=64.13 begin=0.02 link=0.00 layout=35.97 play=0.01 acquire=0.01 clear=0.64 render=54.53 swizzle=0.00 commit=0.16 total=91.35 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   7967.98 frame 107 tick=352 3024x1964@2.00 step=typing interval=113.78 begin=0.02 link=0.00 layout=0.30 play=0.01 acquire=0.01 clear=0.63 render=55.49 swizzle=0.00 commit=0.18 total=56.65 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   8035.77 frame 108 tick=355 3024x1964@2.00 step=typing interval=66.80 begin=0.02 link=0.00 layout=0.33 play=0.01 acquire=0.01 clear=0.68 render=56.39 swizzle=0.00 commit=0.19 total=57.64 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   8100.39 frame 109 tick=358 3024x1964@2.00 step=typing interval=64.80 begin=0.02 link=0.00 layout=0.33 play=0.01 acquire=0.01 clear=0.78 render=56.09 swizzle=0.00 commit=0.20 total=57.45 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   8158.44 frame 110 tick=361 3024x1964@2.00 step=typing interval=60.05 begin=0.02 link=0.00 layout=0.31 play=0.01 acquire=0.01 clear=0.70 render=54.19 swizzle=0.00 commit=0.20 total=55.45 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   8225.92 frame 111 tick=364 3024x1964@2.00 step=typing interval=65.49 begin=0.03 link=0.00 layout=0.37 play=0.01 acquire=0.01 clear=0.80 render=55.93 swizzle=0.00 commit=0.28 total=57.44 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   8289.08 frame 112 tick=367 3024x1964@2.00 step=typing interval=60.84 begin=0.02 link=0.00 layout=0.38 play=0.01 acquire=0.01 clear=0.74 render=58.42 swizzle=0.00 commit=0.19 total=59.76 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   8351.61 frame 113 tick=370 3024x1964@2.00 step=typing interval=64.69 begin=0.02 link=0.00 layout=0.32 play=0.01 acquire=0.01 clear=0.64 render=56.45 swizzle=0.00 commit=0.15 total=57.60 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   8418.41 frame 114 tick=373 3024x1964@2.00 step=typing interval=67.48 begin=0.02 link=0.00 layout=0.32 play=0.01 acquire=0.01 clear=0.67 render=55.73 swizzle=0.00 commit=0.16 total=56.93 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   8736.47 png wrote /Users/glenn/rowan-working/nexus-v2-window-tracer/runs/gui-stream-mbp14/out/03-typed.png 3024x1964 in 244.92 ms (not in any frame's time)
+   8736.48 step typing -> typed after 3854.66 ms and 53 frames
+   8736.65 hitch nexus: hitch: frame 115 took 302.68 ms of main-thread work (budget 8.33 ms, 72.50 ms since the frame before): input 0.02 ms; keep 0.00 ms; sync apply 0.01 ms; layout 0.34 ms; draw 0.01 ms; present 57.20 ms; (and 10 more since the last line)
+   8736.67 frame 115 tick=376 3024x1964@2.00 step=typed interval=72.50 begin=0.02 link=0.00 layout=0.33 play=0.01 acquire=0.01 clear=0.60 render=56.60 swizzle=0.00 commit=0.16 total=57.74 wants=1 tabs=1 entries=0 outgoing=0 open=0
+   8756.36 input: Command-Enter pushed before frame 116
+   8756.37 step typed -> entered after 19.89 ms and 0 frames
+   8817.06 MEASURE enter-to-bubble: drawn 60.71 ms after the key, in frame 116 (1 frame(s) after the press)
+   9059.98 png wrote /Users/glenn/rowan-working/nexus-v2-window-tracer/runs/gui-stream-mbp14/out/04-bubble.png 3024x1964 in 241.85 ms (not in any frame's time)
+   9059.99 step entered -> bubble after 303.61 ms and 1 frames
+   9060.22 frame 116 tick=390 3024x1964@2.00 step=bubble interval=322.38 begin=0.02 link=0.00 layout=1.14 play=0.01 acquire=0.01 clear=0.63 render=58.86 swizzle=0.00 commit=0.21 total=60.92 wants=1 tabs=1 entries=0 outgoing=1 open=0
+   9136.61 frame 117 tick=404 3024x1964@2.00 step=bubble interval=317.61 begin=0.04 link=0.01 layout=0.19 play=0.01 acquire=0.01 clear=0.68 render=61.50 swizzle=0.00 commit=0.20 total=62.63 wants=1 tabs=1 entries=0 outgoing=1 open=0
+   9208.64 MEASURE enter-to-person-entry: drawn 452.29 ms after the key (frame 118); outgoing now 0; ack to shown 72.60 ms
+   9449.75 png wrote /Users/glenn/rowan-working/nexus-v2-window-tracer/runs/gui-stream-mbp14/out/05-person-entry.png 3024x1964 in 241.09 ms (not in any frame's time)
+   9449.76 step bubble -> person after 389.76 ms and 2 frames
+   9449.94 frame 118 tick=407 3024x1964@2.00 step=person interval=72.59 begin=0.04 link=0.01 layout=0.33 play=0.01 acquire=0.01 clear=0.65 render=61.05 swizzle=0.00 commit=0.16 total=62.26 wants=1 tabs=1 entries=1 outgoing=0 open=0
+   9528.51 MEASURE enter-to-first-reply-text: drawn 772.16 ms after the key (frame 119), 20 bytes
+   9528.52 step person -> growing after 78.76 ms and 1 frames
+   9756.67 png wrote /Users/glenn/rowan-working/nexus-v2-window-tracer/runs/gui-stream-mbp14/out/06-reply-growing-1.png 3024x1964 in 228.13 ms (not in any frame's time)
+   9756.82 hitch nexus: hitch: frame 119 took 286.59 ms of main-thread work (budget 8.33 ms, 323.69 ms since the frame before): keep 0.00 ms; sync apply 0.02 ms; layout 0.30 ms; draw 0.01 ms; present 57.93 ms; (and 3 more since the last line)
+   9756.85 frame 119 tick=421 3024x1964@2.00 step=growing interval=323.69 begin=0.04 link=0.01 layout=0.29 play=0.01 acquire=0.01 clear=0.63 render=57.30 swizzle=0.00 commit=0.14 total=58.43 wants=1 tabs=1 entries=1 outgoing=0 open=20
+   9829.11 frame 120 tick=435 3024x1964@2.00 step=growing interval=302.08 begin=0.02 link=0.00 layout=0.15 play=0.01 acquire=0.01 clear=0.69 render=55.68 swizzle=0.00 commit=0.23 total=56.78 wants=1 tabs=1 entries=1 outgoing=0 open=20
+   9893.74 frame 121 tick=438 3024x1964@2.00 step=growing interval=64.37 begin=0.02 link=0.00 layout=0.11 play=0.01 acquire=0.01 clear=0.60 render=56.10 swizzle=0.00 commit=0.21 total=57.04 wants=1 tabs=1 entries=1 outgoing=0 open=20
+   9965.15 frame 122 tick=441 3024x1964@2.00 step=growing interval=70.26 begin=0.02 link=0.00 layout=0.10 play=0.01 acquire=0.01 clear=0.61 render=57.24 swizzle=0.00 commit=0.21 total=58.19 wants=1 tabs=1 entries=1 outgoing=0 open=20
+  10035.51 frame 123 tick=444 3024x1964@2.00 step=growing interval=72.54 begin=0.02 link=0.00 layout=0.12 play=0.01 acquire=0.01 clear=0.66 render=55.00 swizzle=0.00 commit=0.21 total=56.02 wants=1 tabs=1 entries=1 outgoing=0 open=20
+  10106.51 frame 124 tick=447 3024x1964@2.00 step=growing interval=71.38 begin=0.02 link=0.00 layout=0.11 play=0.01 acquire=0.01 clear=0.66 render=54.65 swizzle=0.00 commit=0.19 total=55.64 wants=1 tabs=1 entries=1 outgoing=0 open=20
+  10179.73 frame 125 tick=450 3024x1964@2.00 step=growing interval=72.54 begin=0.02 link=0.00 layout=0.10 play=0.01 acquire=0.01 clear=0.65 render=55.33 swizzle=0.00 commit=0.22 total=56.32 wants=1 tabs=1 entries=1 outgoing=0 open=20
+  10246.77 frame 126 tick=453 3024x1964@2.00 step=growing interval=67.03 begin=0.02 link=0.00 layout=0.11 play=0.01 acquire=0.01 clear=0.65 render=55.34 swizzle=0.00 commit=0.20 total=56.33 wants=1 tabs=1 entries=1 outgoing=0 open=20
+  10323.53 frame 127 tick=456 3024x1964@2.00 step=growing interval=72.49 begin=0.02 link=0.00 layout=0.10 play=0.01 acquire=0.01 clear=0.60 render=56.13 swizzle=0.00 commit=3.73 total=60.59 wants=1 tabs=1 entries=1 outgoing=0 open=20
+  10616.45 png wrote /Users/glenn/rowan-working/nexus-v2-window-tracer/runs/gui-stream-mbp14/out/06-reply-growing-2.png 3024x1964 in 232.15 ms (not in any frame's time)
+  10616.60 frame 128 tick=459 3024x1964@2.00 step=growing interval=64.72 begin=0.03 link=0.01 layout=0.36 play=0.01 acquire=0.01 clear=0.61 render=55.64 swizzle=0.00 commit=0.13 total=56.79 wants=1 tabs=1 entries=1 outgoing=0 open=208
+  10694.29 frame 129 tick=473 3024x1964@2.00 step=growing interval=302.61 begin=0.02 link=0.00 layout=0.11 play=0.01 acquire=0.01 clear=0.62 render=63.03 swizzle=0.00 commit=0.22 total=64.02 wants=1 tabs=1 entries=1 outgoing=0 open=208
+  10776.31 hitch nexus: hitch: frame 130 took 60.92 ms of main-thread work (budget 8.33 ms, 85.14 ms since the frame before): keep 0.00 ms; sync apply 0.01 ms; layout 0.13 ms; draw 0.01 ms; present 60.52 ms; (and 10 more since the last line)
+  10776.35 frame 130 tick=477 3024x1964@2.00 step=growing interval=85.14 begin=0.02 link=0.00 layout=0.12 play=0.01 acquire=0.01 clear=0.68 render=59.84 swizzle=0.00 commit=0.24 total=60.93 wants=1 tabs=1 entries=1 outgoing=0 open=208
+  10839.75 frame 131 tick=480 3024x1964@2.00 step=growing interval=65.08 begin=0.02 link=0.00 layout=0.11 play=0.01 acquire=0.01 clear=0.65 render=58.29 swizzle=0.00 commit=0.18 total=59.27 wants=1 tabs=1 entries=1 outgoing=0 open=208
+  10910.59 frame 132 tick=483 3024x1964@2.00 step=growing interval=70.81 begin=0.02 link=0.00 layout=0.10 play=0.01 acquire=0.01 clear=0.63 render=58.35 swizzle=0.00 commit=0.17 total=59.29 wants=1 tabs=1 entries=1 outgoing=0 open=208
+  10970.36 frame 133 tick=486 3024x1964@2.00 step=growing interval=59.67 begin=0.01 link=0.00 layout=0.11 play=0.01 acquire=0.01 clear=0.61 render=58.48 swizzle=0.00 commit=0.17 total=59.39 wants=1 tabs=1 entries=1 outgoing=0 open=208
+  11029.43 frame 134 tick=489 3024x1964@2.00 step=growing interval=61.97 begin=0.01 link=0.00 layout=0.09 play=0.01 acquire=0.00 clear=0.61 render=55.61 swizzle=0.00 commit=0.17 total=56.50 wants=1 tabs=1 entries=1 outgoing=0 open=208
+  11102.03 frame 135 tick=492 3024x1964@2.00 step=growing interval=72.39 begin=0.02 link=0.00 layout=0.11 play=0.01 acquire=0.01 clear=0.62 render=55.75 swizzle=0.00 commit=0.20 total=56.71 wants=1 tabs=1 entries=1 outgoing=0 open=208
+  11170.90 frame 136 tick=495 3024x1964@2.00 step=growing interval=70.34 begin=0.01 link=0.00 layout=0.09 play=0.01 acquire=0.00 clear=0.59 render=54.32 swizzle=0.00 commit=0.21 total=55.24 wants=1 tabs=1 entries=1 outgoing=0 open=208
+  11242.43 frame 137 tick=498 3024x1964@2.00 step=growing interval=72.42 begin=0.01 link=0.00 layout=0.08 play=0.01 acquire=0.00 clear=0.61 render=53.41 swizzle=0.00 commit=0.22 total=54.34 wants=1 tabs=1 entries=1 outgoing=0 open=208
+  11319.34 frame 138 tick=501 3024x1964@2.00 step=growing interval=72.38 begin=0.01 link=0.00 layout=0.07 play=0.01 acquire=0.00 clear=0.61 render=56.32 swizzle=0.00 commit=1.86 total=58.88 wants=1 tabs=1 entries=1 outgoing=0 open=208
+  11394.40 frame 139 tick=504 3024x1964@2.00 step=growing interval=77.46 begin=0.01 link=0.00 layout=0.11 play=0.01 acquire=0.01 clear=0.63 render=55.55 swizzle=0.00 commit=0.17 total=56.48 wants=1 tabs=1 entries=1 outgoing=0 open=208
+  11704.67 png wrote /Users/glenn/rowan-working/nexus-v2-window-tracer/runs/gui-stream-mbp14/out/06-reply-growing-3.png 3024x1964 in 232.96 ms (not in any frame's time)
+  11704.89 frame 140 tick=507 3024x1964@2.00 step=growing interval=72.43 begin=0.02 link=0.01 layout=2.31 play=0.01 acquire=0.00 clear=0.66 render=58.35 swizzle=0.00 commit=0.18 total=61.54 wants=1 tabs=1 entries=1 outgoing=0 open=499
+  11777.68 hitch nexus: hitch: frame 141 took 56.96 ms of main-thread work (budget 8.33 ms, 310.38 ms since the frame before): keep 0.00 ms; sync apply 0.01 ms; layout 0.15 ms; draw 0.01 ms; present 56.57 ms; (and 10 more since the last line)
+  11777.70 frame 141 tick=520 3024x1964@2.00 step=growing interval=310.38 begin=0.02 link=0.00 layout=0.14 play=0.01 acquire=0.01 clear=0.64 render=55.93 swizzle=0.00 commit=0.21 total=56.97 wants=1 tabs=1 entries=1 outgoing=0 open=499
+  11850.16 frame 142 tick=523 3024x1964@2.00 step=growing interval=70.72 begin=0.01 link=0.00 layout=0.10 play=0.01 acquire=0.00 clear=0.61 render=57.82 swizzle=0.00 commit=0.16 total=58.71 wants=1 tabs=1 entries=1 outgoing=0 open=499
+  11921.58 frame 143 tick=526 3024x1964@2.00 step=growing interval=72.35 begin=0.01 link=0.00 layout=0.09 play=0.01 acquire=0.00 clear=0.60 render=56.90 swizzle=0.00 commit=0.18 total=57.78 wants=1 tabs=1 entries=1 outgoing=0 open=499
+  11987.56 frame 144 tick=529 3024x1964@2.00 step=growing interval=66.99 begin=0.01 link=0.00 layout=0.08 play=0.01 acquire=0.00 clear=0.58 render=55.96 swizzle=0.00 commit=0.15 total=56.78 wants=1 tabs=1 entries=1 outgoing=0 open=499
+  12061.52 frame 145 tick=532 3024x1964@2.00 step=growing interval=72.35 begin=0.01 link=0.00 layout=0.08 play=0.01 acquire=0.00 clear=0.58 render=57.51 swizzle=0.00 commit=0.18 total=58.37 wants=1 tabs=1 entries=1 outgoing=0 open=499
+  12127.32 frame 146 tick=535 3024x1964@2.00 step=growing interval=67.40 begin=0.02 link=0.00 layout=0.11 play=0.01 acquire=0.01 clear=0.61 render=55.83 swizzle=0.00 commit=0.20 total=56.78 wants=1 tabs=1 entries=1 outgoing=0 open=499
+  12200.61 frame 147 tick=538 3024x1964@2.00 step=growing interval=72.39 begin=0.01 link=0.00 layout=0.09 play=0.01 acquire=0.00 clear=0.57 render=56.84 swizzle=0.00 commit=0.17 total=57.69 wants=1 tabs=1 entries=1 outgoing=0 open=499
+  12273.15 frame 148 tick=541 3024x1964@2.00 step=growing interval=72.36 begin=0.01 link=0.00 layout=0.08 play=0.01 acquire=0.00 clear=0.61 render=56.77 swizzle=0.00 commit=0.38 total=57.86 wants=1 tabs=1 entries=1 outgoing=0 open=499
+  12341.14 frame 149 tick=544 3024x1964@2.00 step=growing interval=70.00 begin=0.01 link=0.00 layout=0.09 play=0.01 acquire=0.00 clear=0.61 render=54.99 swizzle=0.00 commit=0.15 total=55.85 wants=1 tabs=1 entries=1 outgoing=0 open=499
+  12414.84 frame 150 tick=547 3024x1964@2.00 step=growing interval=72.39 begin=0.02 link=0.01 layout=0.43 play=0.01 acquire=0.00 clear=0.57 render=55.94 swizzle=0.00 commit=0.20 total=57.16 wants=1 tabs=1 entries=1 outgoing=0 open=688
+  12486.67 frame 151 tick=550 3024x1964@2.00 step=growing interval=72.32 begin=0.01 link=0.00 layout=0.13 play=0.01 acquire=0.00 clear=0.57 render=55.75 swizzle=0.00 commit=0.19 total=56.66 wants=1 tabs=1 entries=1 outgoing=0 open=688
+  12561.89 frame 152 tick=553 3024x1964@2.00 step=growing interval=72.38 begin=0.01 link=0.00 layout=0.08 play=0.01 acquire=0.00 clear=0.57 render=58.67 swizzle=0.00 commit=0.18 total=59.51 wants=1 tabs=1 entries=1 outgoing=0 open=688
+  12633.19 frame 153 tick=556 3024x1964@2.00 step=growing interval=72.37 begin=0.01 link=0.00 layout=0.11 play=0.01 acquire=0.00 clear=0.60 render=57.52 swizzle=0.00 commit=0.19 total=58.44 wants=1 tabs=1 entries=1 outgoing=0 open=688
+  12703.68 frame 154 tick=559 3024x1964@2.00 step=growing interval=72.36 begin=0.01 link=0.00 layout=0.08 play=0.01 acquire=0.00 clear=0.61 render=55.70 swizzle=0.00 commit=0.17 total=56.57 wants=1 tabs=1 entries=1 outgoing=0 open=688
+  12770.91 frame 155 tick=562 3024x1964@2.00 step=growing interval=64.73 begin=0.01 link=0.00 layout=0.07 play=0.01 acquire=0.00 clear=0.61 render=58.19 swizzle=0.00 commit=0.18 total=59.07 wants=1 tabs=1 entries=1 outgoing=0 open=688
+  12840.76 hitch nexus: hitch: frame 156 took 58.91 ms of main-thread work (budget 8.33 ms, 70.02 ms since the frame before): keep 0.00 ms; sync apply 0.00 ms; layout 0.08 ms; draw 0.01 ms; present 58.64 ms; (and 14 more since the last line)
+  12840.77 frame 156 tick=565 3024x1964@2.00 step=growing interval=70.02 begin=0.01 link=0.00 layout=0.07 play=0.01 acquire=0.00 clear=0.61 render=58.03 swizzle=0.00 commit=0.18 total=58.92 wants=1 tabs=1 entries=1 outgoing=0 open=688
+  12912.33 frame 157 tick=568 3024x1964@2.00 step=growing interval=72.34 begin=0.01 link=0.00 layout=0.10 play=0.01 acquire=0.00 clear=0.60 render=57.23 swizzle=0.00 commit=0.18 total=58.13 wants=1 tabs=1 entries=1 outgoing=0 open=688
+  12983.26 frame 158 tick=571 3024x1964@2.00 step=growing interval=72.53 begin=0.01 link=0.00 layout=0.08 play=0.01 acquire=0.00 clear=0.59 render=55.66 swizzle=0.00 commit=0.18 total=56.52 wants=1 tabs=1 entries=1 outgoing=0 open=688
+  13058.29 frame 159 tick=574 3024x1964@2.00 step=growing interval=72.34 begin=0.01 link=0.00 layout=0.07 play=0.01 acquire=0.00 clear=0.58 render=58.37 swizzle=0.00 commit=0.18 total=59.21 wants=1 tabs=1 entries=1 outgoing=0 open=688
+  13117.86 frame 160 tick=577 3024x1964@2.00 step=growing interval=59.44 begin=0.01 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.65 render=58.37 swizzle=0.00 commit=0.17 total=59.35 wants=1 tabs=1 entries=1 outgoing=0 open=688
+  13178.59 frame 161 tick=580 3024x1964@2.00 step=growing interval=61.46 begin=0.01 link=0.00 layout=0.11 play=0.01 acquire=0.00 clear=0.62 render=57.69 swizzle=0.00 commit=0.17 total=58.62 wants=1 tabs=1 entries=1 outgoing=0 open=688
+  13249.33 frame 162 tick=583 3024x1964@2.00 step=growing interval=70.17 begin=0.02 link=0.00 layout=0.11 play=0.01 acquire=0.01 clear=0.65 render=58.22 swizzle=0.00 commit=0.17 total=59.19 wants=1 tabs=1 entries=1 outgoing=0 open=688
+  13321.30 frame 163 tick=586 3024x1964@2.00 step=growing interval=70.96 begin=0.02 link=0.00 layout=0.11 play=0.01 acquire=0.01 clear=0.59 render=59.29 swizzle=0.00 commit=0.18 total=60.20 wants=1 tabs=1 entries=1 outgoing=0 open=688
+  13393.13 frame 164 tick=589 3024x1964@2.00 step=growing interval=72.40 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.64 render=58.68 swizzle=0.00 commit=0.14 total=59.62 wants=1 tabs=1 entries=1 outgoing=0 open=688
+  13467.89 frame 165 tick=592 3024x1964@2.00 step=growing interval=72.61 begin=0.03 link=0.01 layout=0.60 play=0.01 acquire=0.01 clear=0.65 render=60.31 swizzle=0.00 commit=0.16 total=61.78 wants=1 tabs=1 entries=1 outgoing=0 open=880
+  13542.40 frame 166 tick=596 3024x1964@2.00 step=growing interval=75.56 begin=0.02 link=0.00 layout=0.14 play=0.01 acquire=0.01 clear=0.63 render=59.73 swizzle=0.00 commit=0.18 total=60.72 wants=1 tabs=1 entries=1 outgoing=0 open=880
+  13607.59 frame 167 tick=599 3024x1964@2.00 step=growing interval=64.38 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.62 render=60.57 swizzle=0.00 commit=0.18 total=61.53 wants=1 tabs=1 entries=1 outgoing=0 open=880
+  13674.34 frame 168 tick=602 3024x1964@2.00 step=growing interval=68.64 begin=0.02 link=0.00 layout=0.12 play=0.01 acquire=0.01 clear=0.61 render=58.72 swizzle=0.00 commit=0.16 total=59.64 wants=1 tabs=1 entries=1 outgoing=0 open=880
+  13747.64 frame 169 tick=605 3024x1964@2.00 step=growing interval=70.71 begin=0.02 link=0.00 layout=0.14 play=0.01 acquire=0.01 clear=0.62 render=61.23 swizzle=0.00 commit=0.20 total=62.23 wants=1 tabs=1 entries=1 outgoing=0 open=880
+  13818.22 frame 170 tick=608 3024x1964@2.00 step=growing interval=72.56 begin=0.02 link=0.00 layout=0.12 play=0.01 acquire=0.01 clear=0.63 render=59.27 swizzle=0.00 commit=0.19 total=60.25 wants=1 tabs=1 entries=1 outgoing=0 open=880
+  13891.50 hitch nexus: hitch: frame 171 took 63.56 ms of main-thread work (budget 8.33 ms, 69.98 ms since the frame before): keep 0.00 ms; sync apply 0.01 ms; layout 0.11 ms; draw 0.01 ms; present 63.26 ms; (and 14 more since the last line)
+  13891.53 frame 171 tick=611 3024x1964@2.00 step=growing interval=69.98 begin=0.01 link=0.00 layout=0.10 play=0.01 acquire=0.01 clear=0.60 render=62.66 swizzle=0.00 commit=0.17 total=63.58 wants=1 tabs=1 entries=1 outgoing=0 open=880
+  13963.72 frame 172 tick=614 3024x1964@2.00 step=growing interval=72.51 begin=0.02 link=0.00 layout=0.12 play=0.01 acquire=0.01 clear=0.64 render=62.28 swizzle=0.00 commit=0.18 total=63.26 wants=1 tabs=1 entries=1 outgoing=0 open=880
+  14044.40 frame 173 tick=618 3024x1964@2.00 step=growing interval=82.63 begin=0.02 link=0.00 layout=0.12 play=0.01 acquire=0.01 clear=0.63 render=60.33 swizzle=0.00 commit=0.18 total=61.31 wants=1 tabs=1 entries=1 outgoing=0 open=880
+  14126.52 frame 174 tick=622 3024x1964@2.00 step=growing interval=81.07 begin=0.02 link=0.00 layout=0.12 play=0.01 acquire=0.01 clear=0.61 render=61.40 swizzle=0.00 commit=0.20 total=62.36 wants=1 tabs=1 entries=1 outgoing=0 open=880
+  14205.94 frame 175 tick=626 3024x1964@2.00 step=growing interval=77.86 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.61 render=62.97 swizzle=0.00 commit=0.16 total=63.91 wants=1 tabs=1 entries=1 outgoing=0 open=880
+  14275.29 frame 176 tick=630 3024x1964@2.00 step=growing interval=70.69 begin=0.02 link=0.00 layout=0.12 play=0.01 acquire=0.01 clear=0.63 render=61.60 swizzle=0.00 commit=0.20 total=62.58 wants=1 tabs=1 entries=1 outgoing=0 open=880
+  14342.98 frame 177 tick=633 3024x1964@2.00 step=growing interval=64.72 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.65 render=64.52 swizzle=0.00 commit=0.21 total=65.54 wants=1 tabs=1 entries=1 outgoing=0 open=880
+  14415.37 frame 178 tick=636 3024x1964@2.00 step=growing interval=72.53 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.64 render=61.15 swizzle=0.00 commit=3.45 total=65.40 wants=1 tabs=1 entries=1 outgoing=0 open=880
+  14483.56 frame 179 tick=639 3024x1964@2.00 step=growing interval=70.24 begin=0.02 link=0.00 layout=0.12 play=0.01 acquire=0.01 clear=0.65 render=62.36 swizzle=0.00 commit=0.19 total=63.36 wants=1 tabs=1 entries=1 outgoing=0 open=880
+  14559.39 MEASURE enter-to-reply-complete: drawn 5803.04 ms after the key (frame 180); reply 925 bytes
+  14559.41 MEASURE frames while the reply grew: 62 frames in 5030.88 ms = 12.3 frames per second
+  14559.41 step growing -> complete after 5030.88 ms and 61 frames
+  14559.60 frame 180 tick=643 3024x1964@2.00 step=complete interval=75.99 begin=0.04 link=0.01 layout=1.21 play=0.02 acquire=0.01 clear=0.62 render=61.32 swizzle=0.00 commit=0.17 total=63.38 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  14637.81 frame 181 tick=647 3024x1964@2.00 step=complete interval=78.15 begin=0.02 link=0.00 layout=0.16 play=0.01 acquire=0.01 clear=0.62 render=62.42 swizzle=0.00 commit=0.22 total=63.47 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  14705.01 frame 182 tick=650 3024x1964@2.00 step=complete interval=69.35 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.62 render=60.33 swizzle=0.00 commit=0.21 total=61.33 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  14768.70 frame 183 tick=653 3024x1964@2.00 step=complete interval=65.34 begin=0.01 link=0.00 layout=0.11 play=0.01 acquire=0.00 clear=0.62 render=58.73 swizzle=0.00 commit=0.18 total=59.67 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  14852.01 frame 184 tick=657 3024x1964@2.00 step=complete interval=83.30 begin=0.02 link=0.00 layout=0.11 play=0.01 acquire=0.01 clear=0.61 render=58.72 swizzle=0.00 commit=0.21 total=59.68 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  14923.73 hitch nexus: hitch: frame 185 took 58.97 ms of main-thread work (budget 8.33 ms, 72.45 ms since the frame before): keep 0.00 ms; sync apply 0.00 ms; layout 0.10 ms; draw 0.01 ms; present 58.60 ms; (and 13 more since the last line)
+  14923.76 frame 185 tick=660 3024x1964@2.00 step=complete interval=72.45 begin=0.01 link=0.00 layout=0.09 play=0.01 acquire=0.00 clear=0.58 render=58.02 swizzle=0.00 commit=0.26 total=58.99 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  14997.53 frame 186 tick=663 3024x1964@2.00 step=complete interval=72.65 begin=0.02 link=0.00 layout=0.14 play=0.01 acquire=0.01 clear=0.60 render=59.13 swizzle=0.00 commit=0.22 total=60.11 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  15072.48 frame 187 tick=666 3024x1964@2.00 step=complete interval=72.53 begin=0.02 link=0.00 layout=0.11 play=0.01 acquire=0.01 clear=0.59 render=61.56 swizzle=0.00 commit=0.24 total=62.54 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  15137.52 frame 188 tick=669 3024x1964@2.00 step=complete interval=65.79 begin=0.01 link=0.00 layout=0.10 play=0.01 acquire=0.00 clear=0.61 render=60.81 swizzle=0.00 commit=0.24 total=61.78 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  15207.99 frame 189 tick=672 3024x1964@2.00 step=complete interval=72.79 begin=0.01 link=0.00 layout=0.09 play=0.01 acquire=0.01 clear=0.61 render=58.55 swizzle=0.00 commit=0.20 total=59.47 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  15274.90 frame 190 tick=675 3024x1964@2.00 step=complete interval=64.63 begin=0.02 link=0.00 layout=0.11 play=0.01 acquire=0.01 clear=0.64 render=60.78 swizzle=0.00 commit=0.20 total=61.75 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  15363.77 frame 191 tick=679 3024x1964@2.00 step=complete interval=85.73 begin=0.02 link=0.00 layout=0.12 play=0.01 acquire=0.01 clear=0.60 render=63.92 swizzle=0.00 commit=0.21 total=64.90 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  15434.72 frame 192 tick=682 3024x1964@2.00 step=complete interval=70.59 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.65 render=64.15 swizzle=0.00 commit=0.28 total=65.26 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  15496.80 frame 193 tick=685 3024x1964@2.00 step=complete interval=65.55 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.62 render=60.81 swizzle=0.00 commit=0.20 total=61.79 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  15574.11 frame 194 tick=688 3024x1964@2.00 step=complete interval=77.74 begin=0.02 link=0.00 layout=0.12 play=0.01 acquire=0.01 clear=0.62 render=60.39 swizzle=0.00 commit=0.19 total=61.36 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  15648.17 frame 195 tick=691 3024x1964@2.00 step=complete interval=72.42 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.60 render=62.03 swizzle=0.00 commit=0.21 total=63.00 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  15718.36 frame 196 tick=694 3024x1964@2.00 step=complete interval=70.56 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.62 render=61.62 swizzle=0.00 commit=0.22 total=62.63 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  15799.59 frame 197 tick=698 3024x1964@2.00 step=complete interval=78.70 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.62 render=64.10 swizzle=0.00 commit=0.27 total=65.16 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  15866.55 frame 198 tick=701 3024x1964@2.00 step=complete interval=65.65 begin=0.01 link=0.00 layout=0.11 play=0.01 acquire=0.01 clear=0.62 render=65.51 swizzle=0.00 commit=0.21 total=66.47 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  15932.60 hitch nexus: hitch: frame 199 took 65.11 ms of main-thread work (budget 8.33 ms, 67.42 ms since the frame before): keep 0.00 ms; sync apply 0.01 ms; layout 0.14 ms; draw 0.01 ms; present 64.67 ms; (and 13 more since the last line)
+  15932.63 frame 199 tick=704 3024x1964@2.00 step=complete interval=67.42 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.65 render=64.02 swizzle=0.00 commit=0.28 total=65.12 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  16236.91 png wrote /Users/glenn/rowan-working/nexus-v2-window-tracer/runs/gui-stream-mbp14/out/07-reply-complete.png 3024x1964 in 240.67 ms (not in any frame's time)
+  16236.92 step complete -> idle after 1677.50 ms and 20 frames
+  16237.12 frame 200 tick=707 3024x1964@2.00 step=idle interval=65.63 begin=0.01 link=0.00 layout=0.12 play=0.01 acquire=0.01 clear=0.62 render=62.35 swizzle=0.00 commit=0.18 total=63.30 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  16314.45 frame 201 tick=721 3024x1964@2.00 step=idle interval=317.39 begin=0.02 link=0.00 layout=0.12 play=0.01 acquire=0.01 clear=0.63 render=62.90 swizzle=0.00 commit=0.23 total=63.93 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  16396.32 frame 202 tick=724 3024x1964@2.00 step=idle interval=70.23 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.63 render=64.76 swizzle=0.00 commit=10.01 total=75.56 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  16472.63 frame 203 tick=728 3024x1964@2.00 step=idle interval=89.23 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.64 render=61.62 swizzle=0.00 commit=0.22 total=62.64 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  16554.53 frame 204 tick=732 3024x1964@2.00 step=idle interval=81.88 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.62 render=61.68 swizzle=0.00 commit=0.19 total=62.65 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  16623.77 frame 205 tick=735 3024x1964@2.00 step=idle interval=70.14 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.63 render=60.77 swizzle=0.00 commit=0.19 total=61.75 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  16690.99 frame 206 tick=738 3024x1964@2.00 step=idle interval=68.50 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.61 render=59.47 swizzle=0.00 commit=0.22 total=60.47 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  16769.57 frame 207 tick=741 3024x1964@2.00 step=idle interval=72.75 begin=0.02 link=0.00 layout=0.12 play=0.01 acquire=0.01 clear=0.61 render=65.33 swizzle=0.00 commit=0.21 total=66.31 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  16839.34 frame 208 tick=744 3024x1964@2.00 step=idle interval=72.01 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.64 render=63.04 swizzle=0.00 commit=0.21 total=64.06 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  16911.67 frame 209 tick=747 3024x1964@2.00 step=idle interval=72.54 begin=0.02 link=0.00 layout=0.14 play=0.01 acquire=0.01 clear=0.61 render=62.84 swizzle=0.00 commit=0.22 total=63.84 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  16981.33 hitch nexus: hitch: frame 210 took 65.10 ms of main-thread work (budget 8.33 ms, 68.42 ms since the frame before): keep 0.00 ms; sync apply 0.01 ms; layout 0.15 ms; draw 0.01 ms; present 64.74 ms; (and 10 more since the last line)
+  16981.36 frame 210 tick=750 3024x1964@2.00 step=idle interval=68.42 begin=0.02 link=0.00 layout=0.14 play=0.01 acquire=0.01 clear=0.65 render=64.09 swizzle=0.00 commit=0.19 total=65.11 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  17053.56 frame 211 tick=753 3024x1964@2.00 step=idle interval=72.76 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.62 render=63.58 swizzle=0.00 commit=0.19 total=64.55 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  17125.36 frame 212 tick=756 3024x1964@2.00 step=idle interval=67.98 begin=0.01 link=0.00 layout=0.10 play=0.01 acquire=0.00 clear=0.63 render=67.45 swizzle=0.00 commit=0.18 total=68.39 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  17211.43 frame 213 tick=760 3024x1964@2.00 step=idle interval=90.12 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.67 render=63.29 swizzle=0.00 commit=0.19 total=64.32 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  17283.19 frame 214 tick=764 3024x1964@2.00 step=idle interval=73.15 begin=0.02 link=0.00 layout=0.28 play=0.01 acquire=0.01 clear=0.87 render=61.52 swizzle=0.00 commit=0.21 total=62.92 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  17370.13 frame 215 tick=768 3024x1964@2.00 step=idle interval=82.26 begin=0.03 link=0.00 layout=0.14 play=0.01 acquire=0.01 clear=0.74 render=66.48 swizzle=0.00 commit=0.20 total=67.61 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  17449.75 frame 216 tick=772 3024x1964@2.00 step=idle interval=85.54 begin=0.02 link=0.00 layout=0.14 play=0.01 acquire=0.01 clear=0.70 render=60.55 swizzle=0.00 commit=0.25 total=61.68 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  17536.58 frame 217 tick=776 3024x1964@2.00 step=idle interval=82.71 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.69 render=64.80 swizzle=0.00 commit=0.15 total=65.81 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  17617.97 frame 218 tick=780 3024x1964@2.00 step=idle interval=79.46 begin=0.03 link=0.00 layout=0.18 play=0.01 acquire=0.01 clear=0.79 render=66.54 swizzle=0.00 commit=0.18 total=67.74 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  17699.17 frame 219 tick=784 3024x1964@2.00 step=idle interval=82.49 begin=0.02 link=0.00 layout=0.16 play=0.01 acquire=0.01 clear=0.71 render=65.34 swizzle=0.00 commit=0.20 total=66.45 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  17764.17 frame 220 tick=787 3024x1964@2.00 step=idle interval=66.80 begin=0.02 link=0.00 layout=0.14 play=0.01 acquire=0.01 clear=0.73 render=63.60 swizzle=0.00 commit=0.16 total=64.66 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  17841.03 frame 221 tick=791 3024x1964@2.00 step=idle interval=78.15 begin=0.02 link=0.00 layout=0.14 play=0.01 acquire=0.01 clear=0.70 render=62.23 swizzle=0.00 commit=0.25 total=63.36 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  17912.79 frame 222 tick=794 3024x1964@2.00 step=idle interval=71.34 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.70 render=60.92 swizzle=0.00 commit=1.99 total=63.78 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  17988.07 hitch nexus: hitch: frame 223 took 73.96 ms of main-thread work (budget 8.33 ms, 65.11 ms since the frame before): keep 0.00 ms; sync apply 0.01 ms; layout 0.14 ms; draw 0.01 ms; present 73.59 ms; (and 12 more since the last line)
+  17988.10 frame 223 tick=797 3024x1964@2.00 step=idle interval=65.11 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.68 render=72.91 swizzle=0.00 commit=0.20 total=73.97 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  18074.54 frame 224 tick=801 3024x1964@2.00 step=idle interval=89.98 begin=0.02 link=0.00 layout=0.14 play=0.01 acquire=0.01 clear=0.67 render=69.37 swizzle=0.00 commit=0.21 total=70.43 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  18160.96 frame 225 tick=805 3024x1964@2.00 step=idle interval=86.68 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.66 render=69.14 swizzle=0.00 commit=0.20 total=70.18 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  18227.37 frame 226 tick=808 3024x1964@2.00 step=idle interval=72.50 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.00 clear=0.63 render=63.13 swizzle=0.00 commit=0.17 total=64.09 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  18298.07 frame 227 tick=811 3024x1964@2.00 step=idle interval=69.80 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.68 render=63.94 swizzle=0.00 commit=0.19 total=64.99 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  18366.50 frame 228 tick=814 3024x1964@2.00 step=idle interval=69.06 begin=0.01 link=0.00 layout=0.10 play=0.01 acquire=0.00 clear=0.62 render=63.42 swizzle=0.00 commit=0.19 total=64.35 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  18436.13 frame 229 tick=817 3024x1964@2.00 step=idle interval=70.48 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.64 render=62.47 swizzle=0.00 commit=0.23 total=63.49 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  18501.86 frame 230 tick=820 3024x1964@2.00 step=idle interval=65.54 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.67 render=62.63 swizzle=0.00 commit=0.23 total=63.68 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  18574.70 frame 231 tick=823 3024x1964@2.00 step=idle interval=71.51 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.70 render=63.93 swizzle=0.00 commit=0.21 total=65.01 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  18659.02 frame 232 tick=827 3024x1964@2.00 step=idle interval=87.28 begin=0.02 link=0.00 layout=0.12 play=0.01 acquire=0.01 clear=0.62 render=61.05 swizzle=0.00 commit=0.24 total=62.05 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  18726.74 frame 233 tick=830 3024x1964@2.00 step=idle interval=65.79 begin=0.02 link=0.00 layout=0.12 play=0.01 acquire=0.01 clear=0.66 render=62.95 swizzle=0.00 commit=0.21 total=63.98 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  18800.87 frame 234 tick=833 3024x1964@2.00 step=idle interval=72.50 begin=0.01 link=0.00 layout=0.11 play=0.01 acquire=0.00 clear=0.62 render=64.65 swizzle=0.00 commit=0.20 total=65.61 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  18885.36 frame 235 tick=837 3024x1964@2.00 step=idle interval=87.73 begin=0.02 link=0.00 layout=0.12 play=0.01 acquire=0.01 clear=0.61 render=61.38 swizzle=0.00 commit=0.23 total=62.37 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  18966.44 frame 236 tick=841 3024x1964@2.00 step=idle interval=81.15 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.62 render=61.29 swizzle=0.00 commit=0.21 total=62.30 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  19038.76 hitch nexus: hitch: frame 237 took 64.45 ms of main-thread work (budget 8.33 ms, 70.18 ms since the frame before): keep 0.00 ms; sync apply 0.01 ms; layout 0.12 ms; draw 0.01 ms; present 64.13 ms; (and 13 more since the last line)
+  19038.78 frame 237 tick=844 3024x1964@2.00 step=idle interval=70.18 begin=0.02 link=0.00 layout=0.11 play=0.01 acquire=0.00 clear=0.62 render=63.52 swizzle=0.00 commit=0.18 total=64.46 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  19101.09 frame 238 tick=847 3024x1964@2.00 step=idle interval=64.78 begin=0.01 link=0.00 layout=0.12 play=0.01 acquire=0.01 clear=0.63 render=61.03 swizzle=0.00 commit=0.18 total=61.99 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  19174.61 frame 239 tick=850 3024x1964@2.00 step=idle interval=72.52 begin=0.02 link=0.00 layout=0.14 play=0.01 acquire=0.01 clear=0.66 render=61.97 swizzle=0.00 commit=0.18 total=62.99 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  19262.75 frame 240 tick=854 3024x1964@2.00 step=idle interval=86.94 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.64 render=63.18 swizzle=0.00 commit=0.21 total=64.19 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  19332.55 frame 241 tick=857 3024x1964@2.00 step=idle interval=72.52 begin=0.02 link=0.00 layout=0.12 play=0.01 acquire=0.01 clear=0.62 render=60.49 swizzle=0.00 commit=0.20 total=61.46 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  19408.19 frame 242 tick=860 3024x1964@2.00 step=idle interval=71.62 begin=0.02 link=0.00 layout=0.12 play=0.01 acquire=0.01 clear=0.68 render=64.44 swizzle=0.00 commit=0.21 total=65.49 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  19479.19 frame 243 tick=863 3024x1964@2.00 step=idle interval=72.58 begin=0.01 link=0.00 layout=0.13 play=0.01 acquire=0.00 clear=0.64 render=62.87 swizzle=0.00 commit=0.23 total=63.90 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  19550.54 frame 244 tick=866 3024x1964@2.00 step=idle interval=72.63 begin=0.02 link=0.00 layout=0.12 play=0.01 acquire=0.01 clear=0.62 render=61.66 swizzle=0.00 commit=0.19 total=62.63 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  19618.94 frame 245 tick=869 3024x1964@2.00 step=idle interval=66.60 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.65 render=63.42 swizzle=0.00 commit=0.20 total=64.43 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  19685.79 frame 246 tick=872 3024x1964@2.00 step=idle interval=66.31 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.64 render=63.96 swizzle=0.00 commit=0.20 total=64.96 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  19751.19 frame 247 tick=875 3024x1964@2.00 step=idle interval=67.66 begin=0.02 link=0.00 layout=0.12 play=0.01 acquire=0.01 clear=0.63 render=61.72 swizzle=0.00 commit=0.20 total=62.70 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  19828.80 frame 248 tick=878 3024x1964@2.00 step=idle interval=72.32 begin=0.02 link=0.00 layout=0.14 play=0.01 acquire=0.01 clear=0.68 render=66.96 swizzle=0.00 commit=0.18 total=68.00 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  19899.07 frame 249 tick=881 3024x1964@2.00 step=idle interval=72.78 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.68 render=64.44 swizzle=0.00 commit=0.20 total=65.48 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  19962.48 frame 250 tick=884 3024x1964@2.00 step=idle interval=65.72 begin=0.01 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.64 render=62.19 swizzle=0.00 commit=0.19 total=63.17 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  20033.95 frame 251 tick=887 3024x1964@2.00 step=idle interval=72.65 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.67 render=60.96 swizzle=0.00 commit=0.19 total=61.99 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  20104.48 hitch nexus: hitch: frame 252 took 64.93 ms of main-thread work (budget 8.33 ms, 67.60 ms since the frame before): keep 0.00 ms; sync apply 0.01 ms; layout 0.13 ms; draw 0.01 ms; present 64.56 ms; (and 14 more since the last line)
+  20104.50 frame 252 tick=890 3024x1964@2.00 step=idle interval=67.60 begin=0.02 link=0.00 layout=0.12 play=0.01 acquire=0.01 clear=0.62 render=63.94 swizzle=0.00 commit=0.22 total=64.95 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  20168.71 frame 253 tick=893 3024x1964@2.00 step=idle interval=65.35 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.64 render=62.79 swizzle=0.00 commit=0.21 total=63.80 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  20241.43 frame 254 tick=896 3024x1964@2.00 step=idle interval=72.90 begin=0.02 link=0.00 layout=0.14 play=0.01 acquire=0.01 clear=0.71 render=62.50 swizzle=0.00 commit=0.22 total=63.62 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  20312.44 frame 255 tick=899 3024x1964@2.00 step=idle interval=72.47 begin=0.01 link=0.00 layout=0.12 play=0.01 acquire=0.01 clear=0.62 render=61.20 swizzle=0.00 commit=0.20 total=62.16 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  20391.42 frame 256 tick=902 3024x1964@2.00 step=idle interval=72.59 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.64 render=67.52 swizzle=0.00 commit=0.22 total=68.55 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  20463.71 frame 257 tick=905 3024x1964@2.00 step=idle interval=72.63 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.69 render=67.09 swizzle=0.00 commit=0.25 total=68.20 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  20529.22 frame 258 tick=908 3024x1964@2.00 step=idle interval=68.46 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.66 render=64.18 swizzle=0.00 commit=0.24 total=65.24 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  20607.42 frame 259 tick=911 3024x1964@2.00 step=idle interval=72.80 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.66 render=69.55 swizzle=0.00 commit=0.27 total=70.66 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  20678.15 frame 260 tick=914 3024x1964@2.00 step=idle interval=72.81 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.66 render=67.54 swizzle=0.00 commit=0.21 total=68.58 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  20743.45 frame 261 tick=917 3024x1964@2.00 step=idle interval=68.95 begin=0.02 link=0.00 layout=0.12 play=0.01 acquire=0.01 clear=0.62 render=63.91 swizzle=0.00 commit=0.23 total=64.92 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  20822.68 frame 262 tick=920 3024x1964@2.00 step=idle interval=72.89 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.64 render=70.24 swizzle=0.00 commit=0.20 total=71.26 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  20911.92 frame 263 tick=924 3024x1964@2.00 step=idle interval=91.52 begin=0.02 link=0.00 layout=0.14 play=0.01 acquire=0.01 clear=0.71 render=67.85 swizzle=0.00 commit=0.24 total=68.98 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  20982.41 frame 264 tick=927 3024x1964@2.00 step=idle interval=72.55 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.63 render=65.88 swizzle=0.00 commit=0.23 total=66.91 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  21051.77 frame 265 tick=930 3024x1964@2.00 step=idle interval=70.47 begin=0.01 link=0.00 layout=0.11 play=0.01 acquire=0.00 clear=0.63 render=64.80 swizzle=0.00 commit=0.24 total=65.80 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  21140.86 hitch nexus: hitch: frame 266 took 65.35 ms of main-thread work (budget 8.33 ms, 89.55 ms since the frame before): keep 0.00 ms; sync apply 0.01 ms; layout 0.14 ms; draw 0.01 ms; present 64.95 ms; (and 13 more since the last line)
+  21140.89 frame 266 tick=934 3024x1964@2.00 step=idle interval=89.55 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.61 render=64.34 swizzle=0.00 commit=0.24 total=65.37 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  21216.49 frame 267 tick=937 3024x1964@2.00 step=idle interval=72.68 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.68 render=67.21 swizzle=0.00 commit=0.24 total=68.29 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  21285.25 frame 268 tick=940 3024x1964@2.00 step=idle interval=72.69 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.63 render=63.31 swizzle=0.00 commit=0.26 total=64.36 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  21355.92 frame 269 tick=943 3024x1964@2.00 step=idle interval=72.02 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.67 render=61.93 swizzle=0.00 commit=0.23 total=63.01 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  21441.49 frame 270 tick=946 3024x1964@2.00 step=idle interval=72.62 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.70 render=66.39 swizzle=0.00 commit=8.71 total=75.97 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  21522.96 frame 271 tick=950 3024x1964@2.00 step=idle interval=91.34 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.72 render=64.96 swizzle=0.00 commit=0.24 total=66.09 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  21593.96 frame 272 tick=953 3024x1964@2.00 step=idle interval=72.58 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.64 render=63.49 swizzle=0.00 commit=0.23 total=64.51 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  21669.80 frame 273 tick=956 3024x1964@2.00 step=idle interval=71.64 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.68 render=67.66 swizzle=0.00 commit=0.20 total=68.71 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  21757.03 frame 274 tick=960 3024x1964@2.00 step=idle interval=85.47 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.67 render=69.41 swizzle=0.00 commit=0.21 total=70.47 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  21826.30 frame 275 tick=963 3024x1964@2.00 step=idle interval=72.62 begin=0.02 link=0.00 layout=0.14 play=0.01 acquire=0.01 clear=0.67 render=66.06 swizzle=0.00 commit=0.22 total=67.12 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  21900.78 frame 276 tick=966 3024x1964@2.00 step=idle interval=70.71 begin=0.02 link=0.00 layout=0.14 play=0.01 acquire=0.01 clear=0.71 render=69.75 swizzle=0.00 commit=0.25 total=70.89 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  21991.00 frame 277 tick=970 3024x1964@2.00 step=idle interval=90.41 begin=0.02 link=0.00 layout=0.14 play=0.01 acquire=0.01 clear=0.70 render=69.63 swizzle=0.00 commit=0.19 total=70.70 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  22074.37 frame 278 tick=974 3024x1964@2.00 step=idle interval=88.30 begin=0.02 link=0.00 layout=0.14 play=0.01 acquire=0.01 clear=0.67 render=64.72 swizzle=0.00 commit=0.21 total=65.78 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  22158.58 hitch nexus: hitch: frame 279 took 67.37 ms of main-thread work (budget 8.33 ms, 82.63 ms since the frame before): keep 0.00 ms; sync apply 0.01 ms; layout 0.15 ms; draw 0.01 ms; present 66.95 ms; (and 12 more since the last line)
+  22158.61 frame 279 tick=978 3024x1964@2.00 step=idle interval=82.63 begin=0.03 link=0.00 layout=0.14 play=0.01 acquire=0.01 clear=0.70 render=66.26 swizzle=0.00 commit=0.23 total=67.39 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  22227.53 frame 280 tick=981 3024x1964@2.00 step=idle interval=68.24 begin=0.02 link=0.00 layout=0.12 play=0.01 acquire=0.01 clear=0.68 render=67.02 swizzle=0.00 commit=0.22 total=68.07 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  22313.72 frame 281 tick=985 3024x1964@2.00 step=idle interval=84.20 begin=0.02 link=0.00 layout=0.14 play=0.01 acquire=0.01 clear=0.69 render=68.92 swizzle=0.00 commit=0.27 total=70.06 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  22385.72 frame 282 tick=988 3024x1964@2.00 step=idle interval=72.65 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.67 render=68.32 swizzle=0.00 commit=0.24 total=69.40 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  22475.33 frame 283 tick=992 3024x1964@2.00 step=idle interval=90.15 begin=0.02 link=0.00 layout=0.14 play=0.01 acquire=0.01 clear=0.68 render=67.72 swizzle=0.00 commit=0.29 total=68.86 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  22563.37 frame 284 tick=996 3024x1964@2.00 step=idle interval=85.70 begin=0.02 link=0.00 layout=0.14 play=0.01 acquire=0.01 clear=0.68 render=70.14 swizzle=0.00 commit=0.19 total=71.19 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  22650.44 frame 285 tick=1000 3024x1964@2.00 step=idle interval=93.91 begin=0.02 link=0.00 layout=0.14 play=0.01 acquire=0.01 clear=0.72 render=63.17 swizzle=0.00 commit=0.28 total=64.36 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  22725.20 frame 286 tick=1004 3024x1964@2.00 step=idle interval=76.67 begin=0.02 link=0.00 layout=0.14 play=0.01 acquire=0.01 clear=0.78 render=61.22 swizzle=0.00 commit=0.25 total=62.44 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  22793.48 frame 287 tick=1007 3024x1964@2.00 step=idle interval=65.88 begin=0.02 link=0.00 layout=0.16 play=0.01 acquire=0.01 clear=0.77 render=63.65 swizzle=0.00 commit=0.22 total=64.84 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  22863.70 frame 288 tick=1010 3024x1964@2.00 step=idle interval=66.44 begin=0.02 link=0.00 layout=0.15 play=0.01 acquire=0.01 clear=0.69 render=67.51 swizzle=0.00 commit=0.24 total=68.62 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  22949.18 frame 289 tick=1014 3024x1964@2.00 step=idle interval=84.62 begin=0.02 link=0.00 layout=0.14 play=0.01 acquire=0.01 clear=0.68 render=68.44 swizzle=0.00 commit=0.18 total=69.48 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  23045.52 frame 290 tick=1018 3024x1964@2.00 step=idle interval=91.41 begin=0.02 link=0.00 layout=0.14 play=0.01 acquire=0.01 clear=0.67 render=73.32 swizzle=0.00 commit=0.23 total=74.40 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  23133.95 frame 291 tick=1022 3024x1964@2.00 step=idle interval=92.68 begin=0.02 link=0.00 layout=0.14 play=0.01 acquire=0.01 clear=0.68 render=69.05 swizzle=0.00 commit=0.24 total=70.15 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  23224.82 hitch nexus: hitch: frame 292 took 69.51 ms of main-thread work (budget 8.33 ms, 91.53 ms since the frame before): keep 0.00 ms; sync apply 0.01 ms; layout 0.15 ms; draw 0.01 ms; present 69.11 ms; (and 12 more since the last line)
+  23224.85 frame 292 tick=1026 3024x1964@2.00 step=idle interval=91.53 begin=0.02 link=0.00 layout=0.14 play=0.01 acquire=0.01 clear=0.66 render=68.45 swizzle=0.00 commit=0.23 total=69.53 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  23311.59 frame 293 tick=1030 3024x1964@2.00 step=idle interval=85.46 begin=0.03 link=0.00 layout=0.17 play=0.01 acquire=0.01 clear=0.77 render=69.59 swizzle=0.00 commit=0.22 total=70.81 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  23377.48 frame 294 tick=1033 3024x1964@2.00 step=idle interval=72.69 begin=0.02 link=0.00 layout=0.15 play=0.01 acquire=0.01 clear=0.67 render=62.97 swizzle=0.00 commit=0.18 total=64.01 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  23453.02 frame 295 tick=1036 3024x1964@2.00 step=idle interval=72.74 begin=0.02 link=0.00 layout=0.15 play=0.01 acquire=0.01 clear=0.84 render=65.53 swizzle=0.00 commit=0.25 total=66.81 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  23524.91 frame 296 tick=1039 3024x1964@2.00 step=idle interval=68.86 begin=0.02 link=0.00 layout=0.15 play=0.01 acquire=0.01 clear=0.70 render=68.76 swizzle=0.00 commit=0.19 total=69.84 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  23608.29 frame 297 tick=1043 3024x1964@2.00 step=idle interval=83.11 begin=0.02 link=0.00 layout=0.14 play=0.01 acquire=0.01 clear=0.72 render=69.01 swizzle=0.00 commit=0.20 total=70.11 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  23679.50 frame 298 tick=1046 3024x1964@2.00 step=idle interval=71.47 begin=0.02 link=0.00 layout=0.14 play=0.01 acquire=0.01 clear=0.67 render=68.79 swizzle=0.00 commit=0.21 total=69.85 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  23769.15 frame 299 tick=1050 3024x1964@2.00 step=idle interval=83.11 begin=0.02 link=0.00 layout=0.14 play=0.01 acquire=0.01 clear=0.59 render=75.42 swizzle=0.00 commit=0.20 total=76.39 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  23848.58 frame 300 tick=1054 3024x1964@2.00 step=idle interval=95.97 begin=0.03 link=0.00 layout=0.17 play=0.01 acquire=0.01 clear=0.84 render=58.60 swizzle=0.00 commit=0.17 total=59.82 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  23930.91 frame 301 tick=1058 3024x1964@2.00 step=idle interval=77.38 begin=0.02 link=0.00 layout=0.14 play=0.01 acquire=0.02 clear=0.75 render=63.55 swizzle=0.00 commit=0.30 total=64.79 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  24005.28 frame 302 tick=1061 3024x1964@2.00 step=idle interval=66.63 begin=0.02 link=0.00 layout=0.16 play=0.01 acquire=0.01 clear=0.69 render=71.46 swizzle=0.00 commit=0.20 total=72.53 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  24086.51 frame 303 tick=1065 3024x1964@2.00 step=idle interval=82.81 begin=0.02 link=0.00 layout=0.14 play=0.01 acquire=0.01 clear=0.71 render=69.86 swizzle=0.00 commit=0.21 total=70.96 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  24157.20 frame 304 tick=1068 3024x1964@2.00 step=idle interval=72.55 begin=0.02 link=0.00 layout=0.12 play=0.01 acquire=0.01 clear=0.64 render=68.10 swizzle=0.00 commit=0.21 total=69.10 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  24243.41 hitch nexus: hitch: frame 305 took 72.05 ms of main-thread work (budget 8.33 ms, 83.28 ms since the frame before): keep 0.00 ms; sync apply 0.01 ms; layout 0.13 ms; draw 0.01 ms; present 71.67 ms; (and 12 more since the last line)
+  24243.44 frame 305 tick=1072 3024x1964@2.00 step=idle interval=83.28 begin=0.02 link=0.00 layout=0.12 play=0.01 acquire=0.01 clear=0.69 render=70.98 swizzle=0.00 commit=0.22 total=72.06 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  24323.66 frame 306 tick=1076 3024x1964@2.00 step=idle interval=83.08 begin=0.03 link=0.00 layout=0.15 play=0.01 acquire=0.01 clear=0.71 render=68.11 swizzle=0.00 commit=0.19 total=69.21 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  24403.84 frame 307 tick=1080 3024x1964@2.00 step=idle interval=81.47 begin=0.02 link=0.00 layout=0.12 play=0.01 acquire=0.01 clear=0.70 render=66.88 swizzle=0.00 commit=0.18 total=67.92 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  24495.92 frame 308 tick=1084 3024x1964@2.00 step=idle interval=90.95 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.67 render=67.99 swizzle=0.00 commit=0.21 total=69.05 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  24579.07 frame 309 tick=1088 3024x1964@2.00 step=idle interval=82.56 begin=0.02 link=0.00 layout=0.14 play=0.01 acquire=0.01 clear=0.65 render=68.63 swizzle=0.00 commit=0.18 total=69.64 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  24663.44 frame 310 tick=1092 3024x1964@2.00 step=idle interval=85.49 begin=0.02 link=0.00 layout=0.14 play=0.01 acquire=0.01 clear=0.70 render=67.41 swizzle=0.00 commit=0.22 total=68.52 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  24751.52 frame 311 tick=1096 3024x1964@2.00 step=idle interval=88.91 begin=0.03 link=0.00 layout=0.14 play=0.01 acquire=0.01 clear=0.66 render=66.59 swizzle=0.00 commit=0.24 total=67.67 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  24814.47 frame 312 tick=1099 3024x1964@2.00 step=idle interval=70.02 begin=0.02 link=0.00 layout=0.18 play=0.03 acquire=0.01 clear=0.70 render=59.45 swizzle=0.00 commit=0.23 total=60.61 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  24899.19 frame 313 tick=1103 3024x1964@2.00 step=idle interval=74.99 begin=0.02 link=0.00 layout=0.16 play=0.01 acquire=0.01 clear=0.87 render=69.08 swizzle=0.00 commit=0.18 total=70.34 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  24990.58 frame 314 tick=1107 3024x1964@2.00 step=idle interval=91.35 begin=0.02 link=0.00 layout=0.15 play=0.01 acquire=0.01 clear=0.66 render=69.14 swizzle=0.00 commit=0.39 total=70.38 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  25076.79 frame 315 tick=1111 3024x1964@2.00 step=idle interval=90.08 begin=0.02 link=0.00 layout=0.12 play=0.01 acquire=0.01 clear=0.65 render=65.52 swizzle=0.00 commit=0.18 total=66.52 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  25160.54 frame 316 tick=1115 3024x1964@2.00 step=idle interval=82.04 begin=0.02 link=0.00 layout=0.11 play=0.01 acquire=0.01 clear=0.65 render=67.03 swizzle=0.00 commit=0.40 total=68.23 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  25248.89 hitch nexus: hitch: frame 317 took 68.93 ms of main-thread work (budget 8.33 ms, 87.65 ms since the frame before): keep 0.00 ms; sync apply 0.01 ms; layout 0.14 ms; draw 0.01 ms; present 68.49 ms; (and 11 more since the last line)
+  25248.91 frame 317 tick=1119 3024x1964@2.00 step=idle interval=87.65 begin=0.02 link=0.00 layout=0.12 play=0.01 acquire=0.01 clear=0.68 render=67.81 swizzle=0.00 commit=0.28 total=68.95 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  25342.93 frame 318 tick=1123 3024x1964@2.00 step=idle interval=91.59 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.65 render=70.38 swizzle=0.00 commit=0.18 total=71.38 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  25695.89 png wrote /Users/glenn/rowan-working/nexus-v2-window-tracer/runs/gui-stream-mbp14/out/08-idle-end.png 3024x1964 in 274.40 ms (not in any frame's time)
+  25696.07 frame 319 tick=1127 3024x1964@2.00 step=idle interval=80.20 begin=0.02 link=0.00 layout=0.12 play=0.01 acquire=0.01 clear=0.64 render=68.94 swizzle=0.00 commit=0.16 total=69.90 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  25772.69 SUMMARY (the stated end was reached)
+  25772.71 SUMMARY frames=320 not-wanted-by-v1=0 over-5s=0 hitch-detector: frames=319 over-8.3ms=319 worst=344.31 ms
+  25772.72 SUMMARY all-frames-after-first begin     n=318 mean=0.02 p50=0.02 p95=0.03 max=0.05
+  25772.73 SUMMARY all-frames-after-first link      n=318 mean=0.00 p50=0.00 p95=0.00 max=0.01
+  25772.74 SUMMARY all-frames-after-first layout    n=318 mean=0.27 p50=0.13 p95=0.32 max=35.97
+  25772.75 SUMMARY all-frames-after-first play      n=318 mean=0.01 p50=0.01 p95=0.01 max=0.03
+  25772.76 SUMMARY all-frames-after-first acquire   n=318 mean=0.01 p50=0.01 p95=0.01 max=0.02
+  25772.77 SUMMARY all-frames-after-first clear     n=318 mean=0.67 p50=0.65 p95=0.77 max=2.19
+  25772.78 SUMMARY all-frames-after-first render    n=318 mean=60.09 p50=59.47 p95=69.14 max=75.42
+  25772.79 SUMMARY all-frames-after-first swizzle   n=318 mean=0.00 p50=0.00 p95=0.00 max=0.00
+  25772.80 SUMMARY all-frames-after-first commit    n=318 mean=0.31 p50=0.20 p95=0.30 max=10.01
+  25772.80 SUMMARY all-frames-after-first total     n=318 mean=61.38 p50=60.83 p95=70.66 max=91.35
+  25772.81 SUMMARY all-frames-after-first interval  n=318 mean=79.17 p50=72.35 p95=91.52 max=323.69
+  25772.81 SUMMARY step=wait-ready begin     n=0
+  25772.81 SUMMARY step=wait-ready layout    n=0
+  25772.82 SUMMARY step=wait-ready render    n=0
+  25772.82 SUMMARY step=wait-ready commit    n=0
+  25772.82 SUMMARY step=wait-ready total     n=0
+  25772.82 SUMMARY step=wait-ready interval  n=0
+  25772.83 SUMMARY step=settle     begin     n=60 mean=0.02 p50=0.02 p95=0.03 max=0.05
+  25772.83 SUMMARY step=settle     layout    n=60 mean=0.11 p50=0.09 p95=0.11 max=1.00
+  25772.83 SUMMARY step=settle     render    n=60 mean=54.91 p50=55.52 p95=59.21 max=59.60
+  25772.84 SUMMARY step=settle     commit    n=60 mean=0.26 p50=0.19 p95=0.67 max=2.68
+  25772.84 SUMMARY step=settle     total     n=60 mean=56.07 p50=56.49 p95=60.26 max=60.67
+  25772.84 SUMMARY step=settle     interval  n=60 mean=76.24 p50=69.99 p95=81.64 max=311.85
+  25772.84 SUMMARY step=typing     begin     n=53 mean=0.02 p50=0.02 p95=0.02 max=0.03
+  25772.85 SUMMARY step=typing     layout    n=53 mean=0.93 p50=0.24 p95=0.38 max=35.97
+  25772.85 SUMMARY step=typing     render    n=53 mean=55.94 p50=56.39 p95=60.45 max=60.76
+  25772.85 SUMMARY step=typing     commit    n=53 mean=0.22 p50=0.19 p95=0.30 max=0.99
+  25772.86 SUMMARY step=typing     total     n=53 mean=57.81 p50=57.68 p95=61.58 max=91.35
+  25772.86 SUMMARY step=typing     interval  n=53 mean=68.13 p50=66.80 p95=78.47 max=113.78
+  25772.86 SUMMARY step=typed      begin     n=1 mean=0.02 p50=0.02 p95=0.02 max=0.02
+  25772.86 SUMMARY step=typed      layout    n=1 mean=0.33 p50=0.33 p95=0.33 max=0.33
+  25772.87 SUMMARY step=typed      render    n=1 mean=56.60 p50=56.60 p95=56.60 max=56.60
+  25772.87 SUMMARY step=typed      commit    n=1 mean=0.16 p50=0.16 p95=0.16 max=0.16
+  25772.87 SUMMARY step=typed      total     n=1 mean=57.74 p50=57.74 p95=57.74 max=57.74
+  25772.87 SUMMARY step=typed      interval  n=1 mean=72.50 p50=72.50 p95=72.50 max=72.50
+  25772.88 SUMMARY step=bubble     begin     n=2 mean=0.03 p50=0.04 p95=0.04 max=0.04
+  25772.88 SUMMARY step=bubble     layout    n=2 mean=0.67 p50=1.14 p95=1.14 max=1.14
+  25772.88 SUMMARY step=bubble     render    n=2 mean=60.18 p50=61.50 p95=61.50 max=61.50
+  25772.88 SUMMARY step=bubble     commit    n=2 mean=0.20 p50=0.21 p95=0.21 max=0.21
+  25772.88 SUMMARY step=bubble     total     n=2 mean=61.78 p50=62.63 p95=62.63 max=62.63
+  25772.89 SUMMARY step=bubble     interval  n=2 mean=319.99 p50=322.38 p95=322.38 max=322.38
+  25772.89 SUMMARY step=person     begin     n=1 mean=0.04 p50=0.04 p95=0.04 max=0.04
+  25772.89 SUMMARY step=person     layout    n=1 mean=0.33 p50=0.33 p95=0.33 max=0.33
+  25772.89 SUMMARY step=person     render    n=1 mean=61.05 p50=61.05 p95=61.05 max=61.05
+  25772.90 SUMMARY step=person     commit    n=1 mean=0.16 p50=0.16 p95=0.16 max=0.16
+  25772.90 SUMMARY step=person     total     n=1 mean=62.26 p50=62.26 p95=62.26 max=62.26
+  25772.90 SUMMARY step=person     interval  n=1 mean=72.59 p50=72.59 p95=72.59 max=72.59
+  25772.90 SUMMARY step=growing    begin     n=61 mean=0.02 p50=0.02 p95=0.02 max=0.04
+  25772.91 SUMMARY step=growing    layout    n=61 mean=0.16 p50=0.11 p95=0.36 max=2.31
+  25772.91 SUMMARY step=growing    render    n=61 mean=57.98 p50=57.69 p95=62.66 max=64.52
+  25772.91 SUMMARY step=growing    commit    n=61 mean=0.33 p50=0.18 p95=0.38 max=3.73
+  25772.92 SUMMARY step=growing    total     n=61 mean=59.12 p50=58.88 p95=63.91 max=65.54
+  25772.92 SUMMARY step=growing    interval  n=61 mean=86.45 p50=72.35 p95=302.08 max=323.69
+  25772.92 SUMMARY step=complete   begin     n=20 mean=0.02 p50=0.02 p95=0.04 max=0.04
+  25772.92 SUMMARY step=complete   layout    n=20 mean=0.17 p50=0.13 p95=1.21 max=1.21
+  25772.93 SUMMARY step=complete   render    n=20 mean=61.35 p50=61.32 p95=65.51 max=65.51
+  25772.93 SUMMARY step=complete   commit    n=20 mean=0.22 p50=0.21 p95=0.28 max=0.28
+  25772.93 SUMMARY step=complete   total     n=20 mean=62.39 p50=62.54 p95=66.47 max=66.47
+  25772.93 SUMMARY step=complete   interval  n=20 mean=72.37 p50=72.45 p95=85.73 max=85.73
+  25772.94 SUMMARY step=idle       begin     n=120 mean=0.02 p50=0.02 p95=0.03 max=0.03
+  25772.94 SUMMARY step=idle       layout    n=120 mean=0.13 p50=0.13 p95=0.16 max=0.28
+  25772.95 SUMMARY step=idle       render    n=120 mean=65.39 p50=64.80 p95=70.38 max=75.42
+  25772.95 SUMMARY step=idle       commit    n=120 mean=0.38 p50=0.21 p95=0.30 max=10.01
+  25772.95 SUMMARY step=idle       total     n=120 mean=66.62 p50=65.81 p95=72.53 max=76.39
+  25772.96 SUMMARY step=idle       interval  n=120 mean=79.04 p50=72.75 p95=91.53 max=317.39
+  25772.96 SUMMARY sync-change-to-frame-committed ms: n=8 mean=71.11 p50=75.81 p95=78.70 max=78.70 (changes=11)
+  25772.96 SUMMARY link: polls=320 builds=12 build-ms mean=0.009 worst=0.012 sends=1 local=3 refused=0
+  25772.97 SUMMARY input: events=153 unknown-key-code=0 key-sym-surrogate=0 composition-updates=0 composition-ends=0 pointer=0 scroll=0 dropped(resize,focus)=0
+  25772.97 SUMMARY fonts: fallback family 0 '.Apple Color Emoji UI' system=1
+  25772.97 SUMMARY fonts: fallback family 1 '.PingFang UI SC' system=1
+  25772.97 SUMMARY fonts: fallback family 2 '.CJK Symbols Fallback SC' system=1
+  25772.97 SUMMARY fonts: fallback family 3 '.Apple SD Gothic NeoI' system=1
+  25772.97 SUMMARY fonts: fallback family 4 '.SF Arabic' system=1
+  25772.98 SUMMARY fonts: fallback family 5 '.SF Hebrew' system=1
+  25772.98 SUMMARY fonts: fallback family 6 '.ThonburiUI' system=1
+  25772.98 SUMMARY fonts: fallback family 7 '.SF Devanagari' system=1
+  25773.09 SUMMARY fonts: Han U+65E5         CoreText: family '.PingFang UI SC' file /System/Library/PrivateFrameworks/FontServices.framework/Resources/Reserved/PingFangUI.ttc; Prax's font set took a new family for it now: 0
+  25773.11 SUMMARY fonts: Han U+4E2D         CoreText: family '.PingFang UI SC' file /System/Library/PrivateFrameworks/FontServices.framework/Resources/Reserved/PingFangUI.ttc; Prax's font set took a new family for it now: 0
+  25773.13 SUMMARY fonts: CJK comma U+3001   CoreText: family '.PingFang UI SC' file /System/Library/PrivateFrameworks/FontServices.framework/Resources/Reserved/PingFangUI.ttc; Prax's font set took a new family for it now: 0
+  25773.15 SUMMARY fonts: kana U+306E        CoreText: family '.CJK Symbols Fallback SC' file /System/Library/Fonts/CJKSymbolsFallback.ttc; Prax's font set took a new family for it now: 0
+  25773.17 SUMMARY fonts: hangul U+D55C      CoreText: family '.Apple SD Gothic NeoI' file /System/Library/Fonts/AppleSDGothicNeo.ttc; Prax's font set took a new family for it now: 0
+  25773.20 SUMMARY fonts: emoji U+1F680      CoreText: family '.Apple Color Emoji UI' file /System/Library/Fonts/Apple Color Emoji.ttc; Prax's font set took a new family for it now: 0
+  25773.21 SUMMARY memory resident=236.8 MB footprint=200.2 MB
+  25773.21 SUMMARY view: problem='' status='' connecting=0 promptOpen=1
+  25773.34 step idle -> done after 9536.41 ms and 120 frames
+  25773.51 frame 320 tick=1143 3024x1964@2.00 step=done interval=355.79 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.62 render=64.37 swizzle=0.00 commit=0.15 total=65.31 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  25849.22 frame 321 tick=1146 3024x1964@2.00 step=done interval=72.52 begin=0.02 link=0.00 layout=2.19 play=0.02 acquire=0.01 clear=0.62 render=66.10 swizzle=0.00 commit=0.20 total=69.16 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  25940.16 frame 322 tick=1150 3024x1964@2.00 step=done interval=93.26 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.60 render=65.83 swizzle=0.00 commit=0.24 total=66.83 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  26011.10 frame 323 tick=1153 3024x1964@2.00 step=done interval=72.74 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.63 render=64.01 swizzle=0.00 commit=0.22 total=65.03 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  26076.64 frame 324 tick=1156 3024x1964@2.00 step=done interval=65.52 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.64 render=64.08 swizzle=0.00 commit=0.17 total=65.05 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  26139.54 frame 325 tick=1159 3024x1964@2.00 step=done interval=65.84 begin=0.01 link=0.00 layout=0.10 play=0.01 acquire=0.00 clear=0.62 render=61.14 swizzle=0.00 commit=0.22 total=62.11 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  26209.32 frame 326 tick=1162 3024x1964@2.00 step=done interval=67.05 begin=0.02 link=0.00 layout=0.11 play=0.01 acquire=0.01 clear=0.61 render=63.91 swizzle=0.00 commit=0.20 total=64.84 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  26288.63 hitch nexus: hitch: frame 327 took 62.86 ms of main-thread work (budget 8.33 ms, 81.31 ms since the frame before): keep 0.00 ms; sync apply 0.01 ms; layout 0.12 ms; draw 0.01 ms; present 62.54 ms; (and 9 more since the last line)
+  26288.65 frame 327 tick=1166 3024x1964@2.00 step=done interval=81.31 begin=0.02 link=0.00 layout=0.11 play=0.01 acquire=0.01 clear=0.62 render=61.92 swizzle=0.00 commit=0.18 total=62.87 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  26356.08 frame 328 tick=1169 3024x1964@2.00 step=done interval=64.17 begin=0.02 link=0.00 layout=0.12 play=0.01 acquire=0.01 clear=0.63 render=65.13 swizzle=0.00 commit=0.20 total=66.12 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  26427.44 frame 329 tick=1172 3024x1964@2.00 step=done interval=72.48 begin=0.02 link=0.00 layout=0.13 play=0.01 acquire=0.01 clear=0.63 render=64.03 swizzle=0.00 commit=0.19 total=65.01 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  26504.58 frame 330 tick=1176 3024x1964@2.00 step=done interval=81.01 begin=0.01 link=0.00 layout=0.12 play=0.01 acquire=0.01 clear=0.60 render=60.21 swizzle=0.00 commit=0.19 total=61.15 wants=1 tabs=1 entries=2 outgoing=0 open=0
+  26577.46 frame 331 tick=1179 3024x1964@2.00 step=done interval=72.38 begin=0.01 link=0.00 layout=0.10 play=0.01 acquire=0.00 clear=0.59 render=60.77 swizzle=0.00 commit=0.18 total=61.65 wants=1 tabs=1 entries=2 outgoing=0 open=0

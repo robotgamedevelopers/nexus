@@ -1,0 +1,699 @@
+nova-reserve: HELD mode=shared slot=1/2 pid=17471
+-- configuring the v1 tree: NEXUS_V1_LEGACY=ON
+-- nexus: signing ad hoc (NEXUS_MAC_SIGN_IDENTITY=-); macOS privacy grants to Nexus.app last one build
+-- Test tiers: tier_pr_build builds 184 targets for the tier_pr tests
+-- Test tiers: 638 on every pull request (tier_pr), 2360 in the nightly (tier_nightly)
+-- Configuring done (1.6s)
+-- Generating done (0.4s)
+-- Build files have been written to: /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v1
+nova-reserve: HELD mode=shared slot=1/2 pid=19546
+[0/2] Re-checking globbed directories...
+[1/24] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer_v2.dir/__/__/core/platform/common.cpp.o
+[2/24] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer_v2.dir/__/__/app/store/codec.cpp.o
+[3/24] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer_v2.dir/__/__/app/runtime/loader.cpp.o
+[4/24] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer_v2.dir/__/__/core/gen/NexuscoreView.cpp.o
+In file included from /Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/NexuscoreView.cpp:9:
+In file included from /Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/NexuscoreView.h:25:
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:15269:18: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 15269 |         switch ( value.body.type )
+       |                  ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:15269:18: note: add missing switch cases
+ 15269 |         switch ( value.body.type )
+       |                  ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:16554:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 16554 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:16554:14: note: add missing switch cases
+ 16554 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:16622:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 16622 |     switch ( src.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:16622:14: note: add missing switch cases
+ 16622 |     switch ( src.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:18534:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 18534 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:18534:14: note: add missing switch cases
+ 18534 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:18603:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 18603 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:18603:14: note: add missing switch cases
+ 18603 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:18673:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 18673 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:18673:14: note: add missing switch cases
+ 18673 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:18783:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 18783 |     switch ( src.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:18783:14: note: add missing switch cases
+ 18783 |     switch ( src.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:36623:18: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 36623 |         switch ( value.body.type )
+       |                  ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:36623:18: note: add missing switch cases
+ 36623 |         switch ( value.body.type )
+       |                  ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:43983:18: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 43983 |         switch ( value.body.type )
+       |                  ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:43983:18: note: add missing switch cases
+ 43983 |         switch ( value.body.type )
+       |                  ^
+ 43984 |         {
+ 43985 |             case BodyType::Hello: if ( !HelloCookBody( ctx, region, at + 0 + 8, value.body.hello, order ) ) { return false; } break;
+ 43986 |             case BodyType::HelloReply: if ( !HelloReplyCookBody( ctx, region, at + 0 + 8, value.body.hello_reply, order ) ) { return false; } break;
+ 43987 |             case BodyType::Ready: if ( !ReadyCookBody( ctx, region, at + 0 + 8, value.body.ready, order ) ) { return false; } break;
+ 43988 |             case BodyType::Heartbeat: if ( !HeartbeatCookBody( ctx, region, at + 0 + 8, value.body.heartbeat, order ) ) { return false; } break;
+ 43989 |             case BodyType::Handover: if ( !HandoverCookBody( ctx, region, at + 0 + 8, value.body.handover, order ) ) { return false; } break;
+ 43990 |             case BodyType::Channel: if ( !ChannelCookBody( ctx, region, at + 0 + 8, value.body.channel, order ) ) { return false; } break;
+ 43991 |             case BodyType::ProcessRequest: if ( !ProcessRequestCookBody( ctx, region, at + 0 + 8, value.body.process_request, order ) ) { return false; } break;
+ 43992 |             case BodyType::ProcessNotice: if ( !ProcessNoticeCookBody( ctx, region, at + 0 + 8, value.body.process_notice, order ) ) { return false; } break;
+ 43993 |             case BodyType::FrameTick: if ( !FrameTickCookBody( ctx, region, at + 0 + 8, value.body.frame_tick, order ) ) { return false; } break;
+ 43994 |             case BodyType::Surface: if ( !SurfaceCookBody( ctx, region, at + 0 + 8, value.body.surface, order ) ) { return false; } break;
+ 43995 |             case BodyType::Input: if ( !InputCookBody( ctx, region, at + 0 + 8, value.body.input, order ) ) { return false; } break;
+ 43996 |             default: break; // every byte outside the set arm stays zero
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:44322:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 44322 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:44322:14: note: add missing switch cases
+ 44322 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:18673:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 18673 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:30594:17: note: in instantiation of function template specialization 'nexuscore::PacketPackMeasure<nexuscore::TableArenaCtx>' requested here
+ 30594 |         below = PacketPackMeasure( ctx, seen, root );
+       |                 ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:18673:14: note: add missing switch cases
+ 18673 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:16554:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 16554 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:16612:11: note: in instantiation of function template specialization 'nexuscore::PacketExtentAt<nexuscore::TableArenaCtx, false>' requested here
+ 16612 |     if ( !PacketExtentAt<Ctx, schema_cook_extent>( ctx, value, at ) ) { return -1; }
+       |           ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:30601:27: note: in instantiation of function template specialization 'nexuscore::PacketExtent<nexuscore::TableArenaCtx, false>' requested here
+ 30601 |     int64_t root_extent = PacketExtent( ctx, root );
+       |                           ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:16554:14: note: add missing switch cases
+ 16554 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:16622:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 16622 |     switch ( src.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:18776:11: note: in instantiation of function template specialization 'nexuscore::PacketExtentPack<nexuscore::TableArenaCtx>' requested here
+ 18776 |     if ( !PacketExtentPack( ctx, src, dst, extent, at, room ) ) { return false; }
+       |           ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:30626:10: note: in instantiation of function template specialization 'nexuscore::PacketPack<nexuscore::TableArenaCtx>' requested here
+ 30626 |         !PacketPack( ctx, seen, root, *destination, packed, total, used ) || used != total )
+       |          ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:16622:14: note: add missing switch cases
+ 16622 |     switch ( src.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:18783:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 18783 |     switch ( src.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:18777:12: note: in instantiation of function template specialization 'nexuscore::PacketPackEdges<nexuscore::TableArenaCtx>' requested here
+ 18777 |     return PacketPackEdges( ctx, seen, src, dst, base, capacity, used );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:30626:10: note: in instantiation of function template specialization 'nexuscore::PacketPack<nexuscore::TableArenaCtx>' requested here
+ 30626 |         !PacketPack( ctx, seen, root, *destination, packed, total, used ) || used != total )
+       |          ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:18783:14: note: add missing switch cases
+ 18783 |     switch ( src.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:18534:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 18534 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:30762:12: note: in instantiation of function template specialization 'nexuscore::PacketNumber<nexuscore::TableRegionCtx>' requested here
+ 30762 |     return PacketNumber( ctx, numbering, root );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:30773:10: note: in instantiation of function template specialization 'nexuscore::PacketNumberFrom<nexuscore::TableRegionCtx>' requested here
+ 30773 |     if ( PacketNumberFrom( ctx, numbering, root ) && !numbering.shared )
+       |          ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:30820:12: note: in instantiation of function template specialization 'nexuscore::PacketMeasureWire<nexuscore::TableRegionCtx>' requested here
+ 30820 |     return PacketMeasureWire( ctx, *root, allocator );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:18534:14: note: add missing switch cases
+ 18534 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:15269:18: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 15269 |         switch ( value.body.type )
+       |                  ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:30807:15: note: in instantiation of function template specialization 'nexuscore::PacketSaveBodyFields<nexuscore::TableRegionCtx>' requested here
+ 30807 |     bool ok = PacketSaveBodyFields( ctx, numbering, w, ids, root ) && TableNodeTableSave( ctx, w, ids, numbering );
+       |               ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:30827:12: note: in instantiation of function template specialization 'nexuscore::PacketSaveWire<nexuscore::TableRegionCtx>' requested here
+ 30827 |     return PacketSaveWire( ctx, *root, buffer, capacity, allocator );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:15269:18: note: add missing switch cases
+ 15269 |         switch ( value.body.type )
+       |                  ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:18534:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 18534 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:30762:12: note: in instantiation of function template specialization 'nexuscore::PacketNumber<nexuscore::TableArenaCtx>' requested here
+ 30762 |     return PacketNumber( ctx, numbering, root );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:30773:10: note: in instantiation of function template specialization 'nexuscore::PacketNumberFrom<nexuscore::TableArenaCtx>' requested here
+ 30773 |     if ( PacketNumberFrom( ctx, numbering, root ) && !numbering.shared )
+       |          ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:30835:12: note: in instantiation of function template specialization 'nexuscore::PacketMeasureWire<nexuscore::TableArenaCtx>' requested here
+ 30835 |     return PacketMeasureWire( ctx, *(const Packet *) TableArenaAt( builder.arena, (uint32_t) builder.root_ref.value ), builder.arena.allocator );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:18534:14: note: add missing switch cases
+ 18534 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:15269:18: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 15269 |         switch ( value.body.type )
+       |                  ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:30807:15: note: in instantiation of function template specialization 'nexuscore::PacketSaveBodyFields<nexuscore::TableArenaCtx>' requested here
+ 30807 |     bool ok = PacketSaveBodyFields( ctx, numbering, w, ids, root ) && TableNodeTableSave( ctx, w, ids, numbering );
+       |               ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:30843:12: note: in instantiation of function template specialization 'nexuscore::PacketSaveWire<nexuscore::TableArenaCtx>' requested here
+ 30843 |     return PacketSaveWire( ctx, *(const Packet *) TableArenaAt( builder.arena, (uint32_t) builder.root_ref.value ), buffer, capacity, builder.arena.allocator );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:15269:18: note: add missing switch cases
+ 15269 |         switch ( value.body.type )
+       |                  ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:18603:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 18603 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:30748:24: note: in instantiation of function template specialization 'nexuscore::PacketCycleSlots<nexuscore::TableRegionCtx>' requested here
+ 30748 |         case 1: return PacketCycleSlots( ctx, cycle, *(const Packet *) node );
+       |                        ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:31192:51: note: in instantiation of function template specialization 'nexuscore::PacketCycleNode<nexuscore::TableRegionCtx>' requested here
+ 31192 |             TableCycleAcyclic( cycle, cycle_ctx, &PacketCycleNode<TableRegionCtx> );
+       |                                                   ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:18603:14: note: add missing switch cases
+ 18603 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:18603:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 18603 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:30748:24: note: in instantiation of function template specialization 'nexuscore::PacketCycleSlots<nexuscore::TableArenaCtx>' requested here
+ 30748 |         case 1: return PacketCycleSlots( ctx, cycle, *(const Packet *) node );
+       |                        ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:31395:51: note: in instantiation of function template specialization 'nexuscore::PacketCycleNode<nexuscore::TableArenaCtx>' requested here
+ 31395 |             TableCycleAcyclic( cycle, cycle_ctx, &PacketCycleNode<TableArenaCtx> );
+       |                                                   ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:18603:14: note: add missing switch cases
+ 18603 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:36623:18: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 36623 |         switch ( value.body.type )
+       |                  ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:43316:15: note: in instantiation of function template specialization 'nexuscore::PacketSaveBodyFieldsRetain<nexuscore::TableRegionCtx>' requested here
+ 43316 |     bool ok = PacketSaveBodyFieldsRetain( ctx, numbering, w, ids, root, retain, TableRetainPathRoot( (const void *) &root, 1 ) ) &&
+       |               ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:43345:12: note: in instantiation of function template specialization 'nexuscore::PacketSaveWireRetain<nexuscore::TableRegionCtx>' requested here
+ 43345 |     return PacketSaveWireRetain( ctx, *root, retain, buffer, capacity, report );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:36623:18: note: add missing switch cases
+ 36623 |         switch ( value.body.type )
+       |                  ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:16554:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 16554 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:16612:11: note: in instantiation of function template specialization 'nexuscore::PacketExtentAt<nexuscore::TableRegionCtx, true>' requested here
+ 16612 |     if ( !PacketExtentAt<Ctx, schema_cook_extent>( ctx, value, at ) ) { return -1; }
+       |           ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:46609:33: note: in instantiation of function template specialization 'nexuscore::PacketExtent<nexuscore::TableRegionCtx, true>' requested here
+ 46609 |     const int64_t root_extent = PacketExtent<Ctx, true>( ctx, root );
+       |                                 ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:46652:54: note: in instantiation of function template specialization 'nexuscore::PacketCookLayout<nexuscore::TableRegionCtx>' requested here
+ 46652 |     if ( PacketNumberFrom( ctx, numbering, root ) && PacketCookLayout( ctx, root, numbering, region ) )
+       |                                                      ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:46762:12: note: in instantiation of function template specialization 'nexuscore::PacketCookMeasureFrom<nexuscore::TableRegionCtx>' requested here
+ 46762 |     return PacketCookMeasureFrom( ctx, *root, allocator );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:16554:14: note: add missing switch cases
+ 16554 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:43983:18: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 43983 |         switch ( value.body.type )
+       |                  ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:44507:11: note: in instantiation of function template specialization 'nexuscore::PacketCookBody<nexuscore::TableRegionCtx>' requested here
+ 44507 |     if ( !PacketCookBody( ctx, region, at, value, order ) ) { return false; }
+       |           ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:46699:18: note: in instantiation of function template specialization 'nexuscore::PacketCookNode<nexuscore::TableRegionCtx>' requested here
+ 46699 |             ok = PacketCookNode( ctx, region, region.base, root, order );
+       |                  ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:46769:12: note: in instantiation of function template specialization 'nexuscore::PacketCookFrom<nexuscore::TableRegionCtx>' requested here
+ 46769 |     return PacketCookFrom( ctx, *root, out, capacity, order, allocator );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:43983:18: note: add missing switch cases
+ 43983 |         switch ( value.body.type )
+       |                  ^
+ 43984 |         {
+ 43985 |             case BodyType::Hello: if ( !HelloCookBody( ctx, region, at + 0 + 8, value.body.hello, order ) ) { return false; } break;
+ 43986 |             case BodyType::HelloReply: if ( !HelloReplyCookBody( ctx, region, at + 0 + 8, value.body.hello_reply, order ) ) { return false; } break;
+ 43987 |             case BodyType::Ready: if ( !ReadyCookBody( ctx, region, at + 0 + 8, value.body.ready, order ) ) { return false; } break;
+ 43988 |             case BodyType::Heartbeat: if ( !HeartbeatCookBody( ctx, region, at + 0 + 8, value.body.heartbeat, order ) ) { return false; } break;
+ 43989 |             case BodyType::Handover: if ( !HandoverCookBody( ctx, region, at + 0 + 8, value.body.handover, order ) ) { return false; } break;
+ 43990 |             case BodyType::Channel: if ( !ChannelCookBody( ctx, region, at + 0 + 8, value.body.channel, order ) ) { return false; } break;
+ 43991 |             case BodyType::ProcessRequest: if ( !ProcessRequestCookBody( ctx, region, at + 0 + 8, value.body.process_request, order ) ) { return false; } break;
+ 43992 |             case BodyType::ProcessNotice: if ( !ProcessNoticeCookBody( ctx, region, at + 0 + 8, value.body.process_notice, order ) ) { return false; } break;
+ 43993 |             case BodyType::FrameTick: if ( !FrameTickCookBody( ctx, region, at + 0 + 8, value.body.frame_tick, order ) ) { return false; } break;
+ 43994 |             case BodyType::Surface: if ( !SurfaceCookBody( ctx, region, at + 0 + 8, value.body.surface, order ) ) { return false; } break;
+ 43995 |             case BodyType::Input: if ( !InputCookBody( ctx, region, at + 0 + 8, value.body.input, order ) ) { return false; } break;
+ 43996 |             default: break; // every byte outside the set arm stays zero
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:44322:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 44322 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:44509:11: note: in instantiation of function template specialization 'nexuscore::PacketCookExtent<nexuscore::TableRegionCtx>' requested here
+ 44509 |     if ( !PacketCookExtent( ctx, region, at + 80, extent_at, at, value, order ) ) { return false; }
+       |           ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:46699:18: note: in instantiation of function template specialization 'nexuscore::PacketCookNode<nexuscore::TableRegionCtx>' requested here
+ 46699 |             ok = PacketCookNode( ctx, region, region.base, root, order );
+       |                  ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:46769:12: note: in instantiation of function template specialization 'nexuscore::PacketCookFrom<nexuscore::TableRegionCtx>' requested here
+ 46769 |     return PacketCookFrom( ctx, *root, out, capacity, order, allocator );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:44322:14: note: add missing switch cases
+ 44322 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:16554:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 16554 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:16612:11: note: in instantiation of function template specialization 'nexuscore::PacketExtentAt<nexuscore::TableArenaCtx, true>' requested here
+ 16612 |     if ( !PacketExtentAt<Ctx, schema_cook_extent>( ctx, value, at ) ) { return -1; }
+       |           ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:46609:33: note: in instantiation of function template specialization 'nexuscore::PacketExtent<nexuscore::TableArenaCtx, true>' requested here
+ 46609 |     const int64_t root_extent = PacketExtent<Ctx, true>( ctx, root );
+       |                                 ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:46652:54: note: in instantiation of function template specialization 'nexuscore::PacketCookLayout<nexuscore::TableArenaCtx>' requested here
+ 46652 |     if ( PacketNumberFrom( ctx, numbering, root ) && PacketCookLayout( ctx, root, numbering, region ) )
+       |                                                      ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:46779:12: note: in instantiation of function template specialization 'nexuscore::PacketCookMeasureFrom<nexuscore::TableArenaCtx>' requested here
+ 46779 |     return PacketCookMeasureFrom( ctx, *(const Packet *) TableArenaAt( builder.arena, (uint32_t) builder.root_ref.value ), builder.arena.allocator );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:16554:14: note: add missing switch cases
+ 16554 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:43983:18: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 43983 |         switch ( value.body.type )
+       |                  ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:44507:11: note: in instantiation of function template specialization 'nexuscore::PacketCookBody<nexuscore::TableArenaCtx>' requested here
+ 44507 |     if ( !PacketCookBody( ctx, region, at, value, order ) ) { return false; }
+       |           ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:46699:18: note: in instantiation of function template specialization 'nexuscore::PacketCookNode<nexuscore::TableArenaCtx>' requested here
+ 46699 |             ok = PacketCookNode( ctx, region, region.base, root, order );
+       |                  ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:46787:12: note: in instantiation of function template specialization 'nexuscore::PacketCookFrom<nexuscore::TableArenaCtx>' requested here
+ 46787 |     return PacketCookFrom( ctx, *(const Packet *) TableArenaAt( builder.arena, (uint32_t) builder.root_ref.value ), out, capacity, order, builder.arena.allocator );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:43983:18: note: add missing switch cases
+ 43983 |         switch ( value.body.type )
+       |                  ^
+ 43984 |         {
+ 43985 |             case BodyType::Hello: if ( !HelloCookBody( ctx, region, at + 0 + 8, value.body.hello, order ) ) { return false; } break;
+ 43986 |             case BodyType::HelloReply: if ( !HelloReplyCookBody( ctx, region, at + 0 + 8, value.body.hello_reply, order ) ) { return false; } break;
+ 43987 |             case BodyType::Ready: if ( !ReadyCookBody( ctx, region, at + 0 + 8, value.body.ready, order ) ) { return false; } break;
+ 43988 |             case BodyType::Heartbeat: if ( !HeartbeatCookBody( ctx, region, at + 0 + 8, value.body.heartbeat, order ) ) { return false; } break;
+ 43989 |             case BodyType::Handover: if ( !HandoverCookBody( ctx, region, at + 0 + 8, value.body.handover, order ) ) { return false; } break;
+ 43990 |             case BodyType::Channel: if ( !ChannelCookBody( ctx, region, at + 0 + 8, value.body.channel, order ) ) { return false; } break;
+ 43991 |             case BodyType::ProcessRequest: if ( !ProcessRequestCookBody( ctx, region, at + 0 + 8, value.body.process_request, order ) ) { return false; } break;
+ 43992 |             case BodyType::ProcessNotice: if ( !ProcessNoticeCookBody( ctx, region, at + 0 + 8, value.body.process_notice, order ) ) { return false; } break;
+ 43993 |             case BodyType::FrameTick: if ( !FrameTickCookBody( ctx, region, at + 0 + 8, value.body.frame_tick, order ) ) { return false; } break;
+ 43994 |             case BodyType::Surface: if ( !SurfaceCookBody( ctx, region, at + 0 + 8, value.body.surface, order ) ) { return false; } break;
+ 43995 |             case BodyType::Input: if ( !InputCookBody( ctx, region, at + 0 + 8, value.body.input, order ) ) { return false; } break;
+ 43996 |             default: break; // every byte outside the set arm stays zero
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:44322:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 44322 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:44509:11: note: in instantiation of function template specialization 'nexuscore::PacketCookExtent<nexuscore::TableArenaCtx>' requested here
+ 44509 |     if ( !PacketCookExtent( ctx, region, at + 80, extent_at, at, value, order ) ) { return false; }
+       |           ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:46699:18: note: in instantiation of function template specialization 'nexuscore::PacketCookNode<nexuscore::TableArenaCtx>' requested here
+ 46699 |             ok = PacketCookNode( ctx, region, region.base, root, order );
+       |                  ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:46787:12: note: in instantiation of function template specialization 'nexuscore::PacketCookFrom<nexuscore::TableArenaCtx>' requested here
+ 46787 |     return PacketCookFrom( ctx, *(const Packet *) TableArenaAt( builder.arena, (uint32_t) builder.root_ref.value ), out, capacity, order, builder.arena.allocator );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:44322:14: note: add missing switch cases
+ 44322 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+27 warnings generated.
+[5/24] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer_v2.dir/__/__/app/store/schema.cpp.o
+[6/24] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer_v2.dir/__/__/app/runtime/runtime.cpp.o
+[7/24] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer_v2.dir/__/__/core/platform/posix.cpp.o
+[8/24] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer_v2.dir/__/__/app/store/journal.cpp.o
+[9/24] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer_v2.dir/__/__/app/store/posix_fs.cpp.o
+[10/24] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer_v2.dir/__/__/app/store/mem_fs.cpp.o
+[11/24] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer_v2.dir/__/__/app/sync/prompt_outbox.cpp.o
+[12/24] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer_v2.dir/__/__/core/gen/CoreTable.cpp.o
+In file included from /Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.cpp:9:
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:15269:18: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 15269 |         switch ( value.body.type )
+       |                  ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:15269:18: note: add missing switch cases
+ 15269 |         switch ( value.body.type )
+       |                  ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:16554:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 16554 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:16554:14: note: add missing switch cases
+ 16554 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:16622:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 16622 |     switch ( src.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:16622:14: note: add missing switch cases
+ 16622 |     switch ( src.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:18534:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 18534 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:18534:14: note: add missing switch cases
+ 18534 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:18603:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 18603 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:18603:14: note: add missing switch cases
+ 18603 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:18673:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 18673 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:18673:14: note: add missing switch cases
+ 18673 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:18783:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 18783 |     switch ( src.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:18783:14: note: add missing switch cases
+ 18783 |     switch ( src.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:36623:18: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 36623 |         switch ( value.body.type )
+       |                  ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:36623:18: note: add missing switch cases
+ 36623 |         switch ( value.body.type )
+       |                  ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:43983:18: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 43983 |         switch ( value.body.type )
+       |                  ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:43983:18: note: add missing switch cases
+ 43983 |         switch ( value.body.type )
+       |                  ^
+ 43984 |         {
+ 43985 |             case BodyType::Hello: if ( !HelloCookBody( ctx, region, at + 0 + 8, value.body.hello, order ) ) { return false; } break;
+ 43986 |             case BodyType::HelloReply: if ( !HelloReplyCookBody( ctx, region, at + 0 + 8, value.body.hello_reply, order ) ) { return false; } break;
+ 43987 |             case BodyType::Ready: if ( !ReadyCookBody( ctx, region, at + 0 + 8, value.body.ready, order ) ) { return false; } break;
+ 43988 |             case BodyType::Heartbeat: if ( !HeartbeatCookBody( ctx, region, at + 0 + 8, value.body.heartbeat, order ) ) { return false; } break;
+ 43989 |             case BodyType::Handover: if ( !HandoverCookBody( ctx, region, at + 0 + 8, value.body.handover, order ) ) { return false; } break;
+ 43990 |             case BodyType::Channel: if ( !ChannelCookBody( ctx, region, at + 0 + 8, value.body.channel, order ) ) { return false; } break;
+ 43991 |             case BodyType::ProcessRequest: if ( !ProcessRequestCookBody( ctx, region, at + 0 + 8, value.body.process_request, order ) ) { return false; } break;
+ 43992 |             case BodyType::ProcessNotice: if ( !ProcessNoticeCookBody( ctx, region, at + 0 + 8, value.body.process_notice, order ) ) { return false; } break;
+ 43993 |             case BodyType::FrameTick: if ( !FrameTickCookBody( ctx, region, at + 0 + 8, value.body.frame_tick, order ) ) { return false; } break;
+ 43994 |             case BodyType::Surface: if ( !SurfaceCookBody( ctx, region, at + 0 + 8, value.body.surface, order ) ) { return false; } break;
+ 43995 |             case BodyType::Input: if ( !InputCookBody( ctx, region, at + 0 + 8, value.body.input, order ) ) { return false; } break;
+ 43996 |             default: break; // every byte outside the set arm stays zero
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:44322:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 44322 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:44322:14: note: add missing switch cases
+ 44322 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:18673:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 18673 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:30594:17: note: in instantiation of function template specialization 'nexuscore::PacketPackMeasure<nexuscore::TableArenaCtx>' requested here
+ 30594 |         below = PacketPackMeasure( ctx, seen, root );
+       |                 ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:18673:14: note: add missing switch cases
+ 18673 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:16554:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 16554 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:16612:11: note: in instantiation of function template specialization 'nexuscore::PacketExtentAt<nexuscore::TableArenaCtx, false>' requested here
+ 16612 |     if ( !PacketExtentAt<Ctx, schema_cook_extent>( ctx, value, at ) ) { return -1; }
+       |           ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:30601:27: note: in instantiation of function template specialization 'nexuscore::PacketExtent<nexuscore::TableArenaCtx, false>' requested here
+ 30601 |     int64_t root_extent = PacketExtent( ctx, root );
+       |                           ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:16554:14: note: add missing switch cases
+ 16554 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:16622:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 16622 |     switch ( src.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:18776:11: note: in instantiation of function template specialization 'nexuscore::PacketExtentPack<nexuscore::TableArenaCtx>' requested here
+ 18776 |     if ( !PacketExtentPack( ctx, src, dst, extent, at, room ) ) { return false; }
+       |           ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:30626:10: note: in instantiation of function template specialization 'nexuscore::PacketPack<nexuscore::TableArenaCtx>' requested here
+ 30626 |         !PacketPack( ctx, seen, root, *destination, packed, total, used ) || used != total )
+       |          ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:16622:14: note: add missing switch cases
+ 16622 |     switch ( src.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:18783:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 18783 |     switch ( src.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:18777:12: note: in instantiation of function template specialization 'nexuscore::PacketPackEdges<nexuscore::TableArenaCtx>' requested here
+ 18777 |     return PacketPackEdges( ctx, seen, src, dst, base, capacity, used );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:30626:10: note: in instantiation of function template specialization 'nexuscore::PacketPack<nexuscore::TableArenaCtx>' requested here
+ 30626 |         !PacketPack( ctx, seen, root, *destination, packed, total, used ) || used != total )
+       |          ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:18783:14: note: add missing switch cases
+ 18783 |     switch ( src.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:18534:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 18534 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:30762:12: note: in instantiation of function template specialization 'nexuscore::PacketNumber<nexuscore::TableRegionCtx>' requested here
+ 30762 |     return PacketNumber( ctx, numbering, root );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:30773:10: note: in instantiation of function template specialization 'nexuscore::PacketNumberFrom<nexuscore::TableRegionCtx>' requested here
+ 30773 |     if ( PacketNumberFrom( ctx, numbering, root ) && !numbering.shared )
+       |          ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:30820:12: note: in instantiation of function template specialization 'nexuscore::PacketMeasureWire<nexuscore::TableRegionCtx>' requested here
+ 30820 |     return PacketMeasureWire( ctx, *root, allocator );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:18534:14: note: add missing switch cases
+ 18534 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:15269:18: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 15269 |         switch ( value.body.type )
+       |                  ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:30807:15: note: in instantiation of function template specialization 'nexuscore::PacketSaveBodyFields<nexuscore::TableRegionCtx>' requested here
+ 30807 |     bool ok = PacketSaveBodyFields( ctx, numbering, w, ids, root ) && TableNodeTableSave( ctx, w, ids, numbering );
+       |               ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:30827:12: note: in instantiation of function template specialization 'nexuscore::PacketSaveWire<nexuscore::TableRegionCtx>' requested here
+ 30827 |     return PacketSaveWire( ctx, *root, buffer, capacity, allocator );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:15269:18: note: add missing switch cases
+ 15269 |         switch ( value.body.type )
+       |                  ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:18534:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 18534 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:30762:12: note: in instantiation of function template specialization 'nexuscore::PacketNumber<nexuscore::TableArenaCtx>' requested here
+ 30762 |     return PacketNumber( ctx, numbering, root );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:30773:10: note: in instantiation of function template specialization 'nexuscore::PacketNumberFrom<nexuscore::TableArenaCtx>' requested here
+ 30773 |     if ( PacketNumberFrom( ctx, numbering, root ) && !numbering.shared )
+       |          ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:30835:12: note: in instantiation of function template specialization 'nexuscore::PacketMeasureWire<nexuscore::TableArenaCtx>' requested here
+ 30835 |     return PacketMeasureWire( ctx, *(const Packet *) TableArenaAt( builder.arena, (uint32_t) builder.root_ref.value ), builder.arena.allocator );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:18534:14: note: add missing switch cases
+ 18534 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:15269:18: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 15269 |         switch ( value.body.type )
+       |                  ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:30807:15: note: in instantiation of function template specialization 'nexuscore::PacketSaveBodyFields<nexuscore::TableArenaCtx>' requested here
+ 30807 |     bool ok = PacketSaveBodyFields( ctx, numbering, w, ids, root ) && TableNodeTableSave( ctx, w, ids, numbering );
+       |               ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:30843:12: note: in instantiation of function template specialization 'nexuscore::PacketSaveWire<nexuscore::TableArenaCtx>' requested here
+ 30843 |     return PacketSaveWire( ctx, *(const Packet *) TableArenaAt( builder.arena, (uint32_t) builder.root_ref.value ), buffer, capacity, builder.arena.allocator );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:15269:18: note: add missing switch cases
+ 15269 |         switch ( value.body.type )
+       |                  ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:18603:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 18603 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:30748:24: note: in instantiation of function template specialization 'nexuscore::PacketCycleSlots<nexuscore::TableRegionCtx>' requested here
+ 30748 |         case 1: return PacketCycleSlots( ctx, cycle, *(const Packet *) node );
+       |                        ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:31192:51: note: in instantiation of function template specialization 'nexuscore::PacketCycleNode<nexuscore::TableRegionCtx>' requested here
+ 31192 |             TableCycleAcyclic( cycle, cycle_ctx, &PacketCycleNode<TableRegionCtx> );
+       |                                                   ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:18603:14: note: add missing switch cases
+ 18603 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:18603:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 18603 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:30748:24: note: in instantiation of function template specialization 'nexuscore::PacketCycleSlots<nexuscore::TableArenaCtx>' requested here
+ 30748 |         case 1: return PacketCycleSlots( ctx, cycle, *(const Packet *) node );
+       |                        ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:31395:51: note: in instantiation of function template specialization 'nexuscore::PacketCycleNode<nexuscore::TableArenaCtx>' requested here
+ 31395 |             TableCycleAcyclic( cycle, cycle_ctx, &PacketCycleNode<TableArenaCtx> );
+       |                                                   ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:18603:14: note: add missing switch cases
+ 18603 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:36623:18: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 36623 |         switch ( value.body.type )
+       |                  ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:43316:15: note: in instantiation of function template specialization 'nexuscore::PacketSaveBodyFieldsRetain<nexuscore::TableRegionCtx>' requested here
+ 43316 |     bool ok = PacketSaveBodyFieldsRetain( ctx, numbering, w, ids, root, retain, TableRetainPathRoot( (const void *) &root, 1 ) ) &&
+       |               ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:43345:12: note: in instantiation of function template specialization 'nexuscore::PacketSaveWireRetain<nexuscore::TableRegionCtx>' requested here
+ 43345 |     return PacketSaveWireRetain( ctx, *root, retain, buffer, capacity, report );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:36623:18: note: add missing switch cases
+ 36623 |         switch ( value.body.type )
+       |                  ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:16554:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 16554 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:16612:11: note: in instantiation of function template specialization 'nexuscore::PacketExtentAt<nexuscore::TableRegionCtx, true>' requested here
+ 16612 |     if ( !PacketExtentAt<Ctx, schema_cook_extent>( ctx, value, at ) ) { return -1; }
+       |           ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:46609:33: note: in instantiation of function template specialization 'nexuscore::PacketExtent<nexuscore::TableRegionCtx, true>' requested here
+ 46609 |     const int64_t root_extent = PacketExtent<Ctx, true>( ctx, root );
+       |                                 ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:46652:54: note: in instantiation of function template specialization 'nexuscore::PacketCookLayout<nexuscore::TableRegionCtx>' requested here
+ 46652 |     if ( PacketNumberFrom( ctx, numbering, root ) && PacketCookLayout( ctx, root, numbering, region ) )
+       |                                                      ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:46762:12: note: in instantiation of function template specialization 'nexuscore::PacketCookMeasureFrom<nexuscore::TableRegionCtx>' requested here
+ 46762 |     return PacketCookMeasureFrom( ctx, *root, allocator );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:16554:14: note: add missing switch cases
+ 16554 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:43983:18: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 43983 |         switch ( value.body.type )
+       |                  ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:44507:11: note: in instantiation of function template specialization 'nexuscore::PacketCookBody<nexuscore::TableRegionCtx>' requested here
+ 44507 |     if ( !PacketCookBody( ctx, region, at, value, order ) ) { return false; }
+       |           ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:46699:18: note: in instantiation of function template specialization 'nexuscore::PacketCookNode<nexuscore::TableRegionCtx>' requested here
+ 46699 |             ok = PacketCookNode( ctx, region, region.base, root, order );
+       |                  ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:46769:12: note: in instantiation of function template specialization 'nexuscore::PacketCookFrom<nexuscore::TableRegionCtx>' requested here
+ 46769 |     return PacketCookFrom( ctx, *root, out, capacity, order, allocator );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:43983:18: note: add missing switch cases
+ 43983 |         switch ( value.body.type )
+       |                  ^
+ 43984 |         {
+ 43985 |             case BodyType::Hello: if ( !HelloCookBody( ctx, region, at + 0 + 8, value.body.hello, order ) ) { return false; } break;
+ 43986 |             case BodyType::HelloReply: if ( !HelloReplyCookBody( ctx, region, at + 0 + 8, value.body.hello_reply, order ) ) { return false; } break;
+ 43987 |             case BodyType::Ready: if ( !ReadyCookBody( ctx, region, at + 0 + 8, value.body.ready, order ) ) { return false; } break;
+ 43988 |             case BodyType::Heartbeat: if ( !HeartbeatCookBody( ctx, region, at + 0 + 8, value.body.heartbeat, order ) ) { return false; } break;
+ 43989 |             case BodyType::Handover: if ( !HandoverCookBody( ctx, region, at + 0 + 8, value.body.handover, order ) ) { return false; } break;
+ 43990 |             case BodyType::Channel: if ( !ChannelCookBody( ctx, region, at + 0 + 8, value.body.channel, order ) ) { return false; } break;
+ 43991 |             case BodyType::ProcessRequest: if ( !ProcessRequestCookBody( ctx, region, at + 0 + 8, value.body.process_request, order ) ) { return false; } break;
+ 43992 |             case BodyType::ProcessNotice: if ( !ProcessNoticeCookBody( ctx, region, at + 0 + 8, value.body.process_notice, order ) ) { return false; } break;
+ 43993 |             case BodyType::FrameTick: if ( !FrameTickCookBody( ctx, region, at + 0 + 8, value.body.frame_tick, order ) ) { return false; } break;
+ 43994 |             case BodyType::Surface: if ( !SurfaceCookBody( ctx, region, at + 0 + 8, value.body.surface, order ) ) { return false; } break;
+ 43995 |             case BodyType::Input: if ( !InputCookBody( ctx, region, at + 0 + 8, value.body.input, order ) ) { return false; } break;
+ 43996 |             default: break; // every byte outside the set arm stays zero
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:44322:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 44322 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:44509:11: note: in instantiation of function template specialization 'nexuscore::PacketCookExtent<nexuscore::TableRegionCtx>' requested here
+ 44509 |     if ( !PacketCookExtent( ctx, region, at + 80, extent_at, at, value, order ) ) { return false; }
+       |           ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:46699:18: note: in instantiation of function template specialization 'nexuscore::PacketCookNode<nexuscore::TableRegionCtx>' requested here
+ 46699 |             ok = PacketCookNode( ctx, region, region.base, root, order );
+       |                  ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:46769:12: note: in instantiation of function template specialization 'nexuscore::PacketCookFrom<nexuscore::TableRegionCtx>' requested here
+ 46769 |     return PacketCookFrom( ctx, *root, out, capacity, order, allocator );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:44322:14: note: add missing switch cases
+ 44322 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:16554:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 16554 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:16612:11: note: in instantiation of function template specialization 'nexuscore::PacketExtentAt<nexuscore::TableArenaCtx, true>' requested here
+ 16612 |     if ( !PacketExtentAt<Ctx, schema_cook_extent>( ctx, value, at ) ) { return -1; }
+       |           ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:46609:33: note: in instantiation of function template specialization 'nexuscore::PacketExtent<nexuscore::TableArenaCtx, true>' requested here
+ 46609 |     const int64_t root_extent = PacketExtent<Ctx, true>( ctx, root );
+       |                                 ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:46652:54: note: in instantiation of function template specialization 'nexuscore::PacketCookLayout<nexuscore::TableArenaCtx>' requested here
+ 46652 |     if ( PacketNumberFrom( ctx, numbering, root ) && PacketCookLayout( ctx, root, numbering, region ) )
+       |                                                      ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:46779:12: note: in instantiation of function template specialization 'nexuscore::PacketCookMeasureFrom<nexuscore::TableArenaCtx>' requested here
+ 46779 |     return PacketCookMeasureFrom( ctx, *(const Packet *) TableArenaAt( builder.arena, (uint32_t) builder.root_ref.value ), builder.arena.allocator );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:16554:14: note: add missing switch cases
+ 16554 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:43983:18: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 43983 |         switch ( value.body.type )
+       |                  ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:44507:11: note: in instantiation of function template specialization 'nexuscore::PacketCookBody<nexuscore::TableArenaCtx>' requested here
+ 44507 |     if ( !PacketCookBody( ctx, region, at, value, order ) ) { return false; }
+       |           ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:46699:18: note: in instantiation of function template specialization 'nexuscore::PacketCookNode<nexuscore::TableArenaCtx>' requested here
+ 46699 |             ok = PacketCookNode( ctx, region, region.base, root, order );
+       |                  ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:46787:12: note: in instantiation of function template specialization 'nexuscore::PacketCookFrom<nexuscore::TableArenaCtx>' requested here
+ 46787 |     return PacketCookFrom( ctx, *(const Packet *) TableArenaAt( builder.arena, (uint32_t) builder.root_ref.value ), out, capacity, order, builder.arena.allocator );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:43983:18: note: add missing switch cases
+ 43983 |         switch ( value.body.type )
+       |                  ^
+ 43984 |         {
+ 43985 |             case BodyType::Hello: if ( !HelloCookBody( ctx, region, at + 0 + 8, value.body.hello, order ) ) { return false; } break;
+ 43986 |             case BodyType::HelloReply: if ( !HelloReplyCookBody( ctx, region, at + 0 + 8, value.body.hello_reply, order ) ) { return false; } break;
+ 43987 |             case BodyType::Ready: if ( !ReadyCookBody( ctx, region, at + 0 + 8, value.body.ready, order ) ) { return false; } break;
+ 43988 |             case BodyType::Heartbeat: if ( !HeartbeatCookBody( ctx, region, at + 0 + 8, value.body.heartbeat, order ) ) { return false; } break;
+ 43989 |             case BodyType::Handover: if ( !HandoverCookBody( ctx, region, at + 0 + 8, value.body.handover, order ) ) { return false; } break;
+ 43990 |             case BodyType::Channel: if ( !ChannelCookBody( ctx, region, at + 0 + 8, value.body.channel, order ) ) { return false; } break;
+ 43991 |             case BodyType::ProcessRequest: if ( !ProcessRequestCookBody( ctx, region, at + 0 + 8, value.body.process_request, order ) ) { return false; } break;
+ 43992 |             case BodyType::ProcessNotice: if ( !ProcessNoticeCookBody( ctx, region, at + 0 + 8, value.body.process_notice, order ) ) { return false; } break;
+ 43993 |             case BodyType::FrameTick: if ( !FrameTickCookBody( ctx, region, at + 0 + 8, value.body.frame_tick, order ) ) { return false; } break;
+ 43994 |             case BodyType::Surface: if ( !SurfaceCookBody( ctx, region, at + 0 + 8, value.body.surface, order ) ) { return false; } break;
+ 43995 |             case BodyType::Input: if ( !InputCookBody( ctx, region, at + 0 + 8, value.body.input, order ) ) { return false; } break;
+ 43996 |             default: break; // every byte outside the set arm stays zero
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:44322:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 44322 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:44509:11: note: in instantiation of function template specialization 'nexuscore::PacketCookExtent<nexuscore::TableArenaCtx>' requested here
+ 44509 |     if ( !PacketCookExtent( ctx, region, at + 80, extent_at, at, value, order ) ) { return false; }
+       |           ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:46699:18: note: in instantiation of function template specialization 'nexuscore::PacketCookNode<nexuscore::TableArenaCtx>' requested here
+ 46699 |             ok = PacketCookNode( ctx, region, region.base, root, order );
+       |                  ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:46787:12: note: in instantiation of function template specialization 'nexuscore::PacketCookFrom<nexuscore::TableArenaCtx>' requested here
+ 46787 |     return PacketCookFrom( ctx, *(const Packet *) TableArenaAt( builder.arena, (uint32_t) builder.root_ref.value ), out, capacity, order, builder.arena.allocator );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer/src/core/gen/CoreTable.h:44322:14: note: add missing switch cases
+ 44322 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+27 warnings generated.
+[13/24] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer_v2.dir/__/__/app/store/store.cpp.o
+[14/24] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer_v2.dir/__/__/app/sync/wire.cpp.o
+[15/24] Building OBJCXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer_v2.dir/__/__/app/application/surface_bridge_mac.mm.o
+[16/24] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer_v2.dir/__/__/app/sync/window_sync.cpp.o
+[17/24] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer_seam.dir/v2_side.cpp.o
+[18/24] Linking CXX static library tracer/prax_window/libnexus_prax_window_tracer_seam.a
+[19/24] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer_v2.dir/__/__/app/sync/session_cursor.cpp.o
+[20/24] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer_v2.dir/__/__/core/interface/interface.cpp.o
+[21/24] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer_v2.dir/__/__/app/sync/server_sync.cpp.o
+[22/24] Linking CXX static library tracer/prax_window/libnexus_prax_window_tracer_v2.a
+[23/24] Linking CXX shared library tracer/prax_window/prax_window_tracer.dylib
+-rwxr-xr-x  1 glenn  staff  37879080 Dec 22 03:24 /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v1/tracer/prax_window/prax_window_tracer.dylib

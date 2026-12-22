@@ -1,0 +1,107 @@
+run gui-repo-real: started in gui/501; waiting up to 120s for /Users/glenn/rowan-working/nexus-v2-window-tracer/runs/gui-repo-real/out/DONE
+run gui-repo-real: done after 6s
+total 480
+-rw-r--r--  1 glenn  staff  13624 Dec 22 03:19 01-first-frame.png
+-rw-r--r--  1 glenn  staff  10675 Dec 22 03:19 02-ready.png
+-rw-r--r--  1 glenn  staff  14208 Dec 22 03:19 03-typed.png
+-rw-r--r--  1 glenn  staff  13652 Dec 22 03:19 04-bubble.png
+-rw-r--r--  1 glenn  staff  13374 Dec 22 03:19 05-person-entry.png
+-rw-r--r--  1 glenn  staff  11956 Dec 22 03:19 07-reply-complete.png
+-rw-r--r--  1 glenn  staff  13303 Dec 22 03:19 08-idle-end.png
+-rw-r--r--  1 glenn  staff     27 Dec 22 03:19 DONE
+-rw-r--r--  1 glenn  staff  76953 Dec 22 03:20 tracer.log
+--- stderr (first lines)
+objc[65550]: Class NexusWindowCloseDelegate is implemented in both /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/Nexus (0x105dd5738) and /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/application.dylib (0x10e1d96e0). This may cause spurious casting failures and mysterious crashes. One of the duplicates must be removed or renamed.
+objc[65550]: Class NexusHotkeyWindow is implemented in both /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/Nexus (0x105dd5788) and /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/application.dylib (0x10e1d9730). This may cause spurious casting failures and mysterious crashes. One of the duplicates must be removed or renamed.
+objc[65550]: Class NexusDockReopenDelegate is implemented in both /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/Nexus (0x105dd57b0) and /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/application.dylib (0x10e1d9758). This may cause spurious casting failures and mysterious crashes. One of the duplicates must be removed or renamed.
+objc[65550]: Class NexusSurfaceView is implemented in both /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/Nexus (0x105dd5800) and /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/application.dylib (0x10e1d97a8). This may cause spurious casting failures and mysterious crashes. One of the duplicates must be removed or renamed.
+objc[65550]: Class NexusCoreTextInputView is implemented in both /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/Nexus (0x105dd5850) and /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/application.dylib (0x10e1d97f8). This may cause spurious casting failures and mysterious crashes. One of the duplicates must be removed or renamed.
+run gui-stream-real: started in gui/501; waiting up to 120s for /Users/glenn/rowan-working/nexus-v2-window-tracer/runs/gui-stream-real/out/DONE
+run gui-stream-real: done after 13s
+total 712
+-rw-r--r--  1 glenn  staff   13510 Dec 22 03:20 01-first-frame.png
+-rw-r--r--  1 glenn  staff   10716 Dec 22 03:20 02-ready.png
+-rw-r--r--  1 glenn  staff   21244 Dec 22 03:20 03-typed.png
+-rw-r--r--  1 glenn  staff   13714 Dec 22 03:20 04-bubble.png
+-rw-r--r--  1 glenn  staff   13769 Dec 22 03:20 05-person-entry.png
+-rw-r--r--  1 glenn  staff   12061 Dec 22 03:20 06-reply-growing-1.png
+-rw-r--r--  1 glenn  staff   13693 Dec 22 03:20 06-reply-growing-2.png
+-rw-r--r--  1 glenn  staff   13567 Dec 22 03:20 06-reply-growing-3.png
+-rw-r--r--  1 glenn  staff   11666 Dec 22 03:20 07-reply-complete.png
+-rw-r--r--  1 glenn  staff   12388 Dec 22 03:20 08-idle-end.png
+-rw-r--r--  1 glenn  staff      27 Dec 22 03:20 DONE
+-rw-r--r--  1 glenn  staff  138140 Dec 22 03:20 tracer.log
+--- stderr (first lines)
+objc[67122]: Class NexusWindowCloseDelegate is implemented in both /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/Nexus (0x105765738) and /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/application.dylib (0x10de216e0). This may cause spurious casting failures and mysterious crashes. One of the duplicates must be removed or renamed.
+objc[67122]: Class NexusHotkeyWindow is implemented in both /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/Nexus (0x105765788) and /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/application.dylib (0x10de21730). This may cause spurious casting failures and mysterious crashes. One of the duplicates must be removed or renamed.
+objc[67122]: Class NexusDockReopenDelegate is implemented in both /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/Nexus (0x1057657b0) and /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/application.dylib (0x10de21758). This may cause spurious casting failures and mysterious crashes. One of the duplicates must be removed or renamed.
+objc[67122]: Class NexusSurfaceView is implemented in both /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/Nexus (0x105765800) and /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/application.dylib (0x10de217a8). This may cause spurious casting failures and mysterious crashes. One of the duplicates must be removed or renamed.
+objc[67122]: Class NexusCoreTextInputView is implemented in both /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/Nexus (0x105765850) and /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/application.dylib (0x10de217f8). This may cause spurious casting failures and mysterious crashes. One of the duplicates must be removed or renamed.
+run gui-stream-mbp14: started in gui/501; waiting up to 200s for /Users/glenn/rowan-working/nexus-v2-window-tracer/runs/gui-stream-mbp14/out/DONE
+run gui-stream-mbp14: done after 27s
+total 3184
+-rw-r--r--  1 glenn  staff   54502 Dec 22 03:20 01-first-frame.png
+-rw-r--r--  1 glenn  staff   50370 Dec 22 03:20 02-ready.png
+-rw-r--r--  1 glenn  staff   76266 Dec 22 03:20 03-typed.png
+-rw-r--r--  1 glenn  staff   79958 Dec 22 03:20 04-bubble.png
+-rw-r--r--  1 glenn  staff   80058 Dec 22 03:20 05-person-entry.png
+-rw-r--r--  1 glenn  staff   93688 Dec 22 03:20 06-reply-growing-1.png
+-rw-r--r--  1 glenn  staff  180665 Dec 22 03:20 06-reply-growing-2.png
+-rw-r--r--  1 glenn  staff  289414 Dec 22 03:20 06-reply-growing-3.png
+-rw-r--r--  1 glenn  staff  281779 Dec 22 03:20 07-reply-complete.png
+-rw-r--r--  1 glenn  staff  284120 Dec 22 03:20 08-idle-end.png
+-rw-r--r--  1 glenn  staff      27 Dec 22 03:20 DONE
+-rw-r--r--  1 glenn  staff   95282 Dec 22 03:20 tracer.log
+--- stderr (first lines)
+objc[69092]: Class NexusWindowCloseDelegate is implemented in both /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/Nexus (0x103781738) and /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/application.dylib (0x10bbcd6e0). This may cause spurious casting failures and mysterious crashes. One of the duplicates must be removed or renamed.
+objc[69092]: Class NexusHotkeyWindow is implemented in both /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/Nexus (0x103781788) and /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/application.dylib (0x10bbcd730). This may cause spurious casting failures and mysterious crashes. One of the duplicates must be removed or renamed.
+objc[69092]: Class NexusDockReopenDelegate is implemented in both /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/Nexus (0x1037817b0) and /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/application.dylib (0x10bbcd758). This may cause spurious casting failures and mysterious crashes. One of the duplicates must be removed or renamed.
+objc[69092]: Class NexusSurfaceView is implemented in both /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/Nexus (0x103781800) and /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/application.dylib (0x10bbcd7a8). This may cause spurious casting failures and mysterious crashes. One of the duplicates must be removed or renamed.
+objc[69092]: Class NexusCoreTextInputView is implemented in both /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/Nexus (0x103781850) and /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/application.dylib (0x10bbcd7f8). This may cause spurious casting failures and mysterious crashes. One of the duplicates must be removed or renamed.
+prax-window-tracer: write: Broken pipe
+Nexus.app application window: write: Broken pipe
+run gui-stream-5k: started in gui/501; waiting up to 400s for /Users/glenn/rowan-working/nexus-v2-window-tracer/runs/gui-stream-5k/out/DONE
+run gui-stream-5k: done after 51s
+total 4824
+-rw-r--r--  1 glenn  staff   91977 Dec 22 03:20 01-first-frame.png
+-rw-r--r--  1 glenn  staff   85670 Dec 22 03:20 02-ready.png
+-rw-r--r--  1 glenn  staff  111954 Dec 22 03:21 03-typed.png
+-rw-r--r--  1 glenn  staff  119418 Dec 22 03:21 04-bubble.png
+-rw-r--r--  1 glenn  staff  168380 Dec 22 03:21 05-person-entry.png
+-rw-r--r--  1 glenn  staff  168112 Dec 22 03:21 06-reply-growing-1.png
+-rw-r--r--  1 glenn  staff  243474 Dec 22 03:21 06-reply-growing-2.png
+-rw-r--r--  1 glenn  staff  357495 Dec 22 03:21 06-reply-growing-3.png
+-rw-r--r--  1 glenn  staff  477105 Dec 22 03:21 07-reply-complete.png
+-rw-r--r--  1 glenn  staff  481604 Dec 22 03:21 08-idle-end.png
+-rw-r--r--  1 glenn  staff      27 Dec 22 03:21 DONE
+-rw-r--r--  1 glenn  staff   86945 Dec 22 03:21 tracer.log
+--- stderr (first lines)
+objc[75684]: Class NexusWindowCloseDelegate is implemented in both /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/Nexus (0x1038b9738) and /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/application.dylib (0x10bd156e0). This may cause spurious casting failures and mysterious crashes. One of the duplicates must be removed or renamed.
+objc[75684]: Class NexusHotkeyWindow is implemented in both /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/Nexus (0x1038b9788) and /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/application.dylib (0x10bd15730). This may cause spurious casting failures and mysterious crashes. One of the duplicates must be removed or renamed.
+objc[75684]: Class NexusDockReopenDelegate is implemented in both /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/Nexus (0x1038b97b0) and /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/application.dylib (0x10bd15758). This may cause spurious casting failures and mysterious crashes. One of the duplicates must be removed or renamed.
+objc[75684]: Class NexusSurfaceView is implemented in both /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/Nexus (0x1038b9800) and /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/application.dylib (0x10bd157a8). This may cause spurious casting failures and mysterious crashes. One of the duplicates must be removed or renamed.
+objc[75684]: Class NexusCoreTextInputView is implemented in both /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/Nexus (0x1038b9850) and /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/application.dylib (0x10bd157f8). This may cause spurious casting failures and mysterious crashes. One of the duplicates must be removed or renamed.
+prax-window-tracer: write: Broken pipe
+Nexus.app application window: write: Broken pipe
+run gui-stream-1080-rgba: started in gui/501; waiting up to 120s for /Users/glenn/rowan-working/nexus-v2-window-tracer/runs/gui-stream-1080-rgba/out/DONE
+run gui-stream-1080-rgba: done after 14s
+total 1784
+-rw-r--r--  1 glenn  staff   23572 Dec 22 03:21 01-first-frame.png
+-rw-r--r--  1 glenn  staff   21166 Dec 22 03:21 02-ready.png
+-rw-r--r--  1 glenn  staff   34611 Dec 22 03:21 03-typed.png
+-rw-r--r--  1 glenn  staff   34325 Dec 22 03:21 04-bubble.png
+-rw-r--r--  1 glenn  staff   34448 Dec 22 03:21 05-person-entry.png
+-rw-r--r--  1 glenn  staff   56941 Dec 22 03:21 06-reply-growing-1.png
+-rw-r--r--  1 glenn  staff   93224 Dec 22 03:21 06-reply-growing-2.png
+-rw-r--r--  1 glenn  staff  141886 Dec 22 03:21 06-reply-growing-3.png
+-rw-r--r--  1 glenn  staff  157799 Dec 22 03:21 07-reply-complete.png
+-rw-r--r--  1 glenn  staff  159220 Dec 22 03:21 08-idle-end.png
+-rw-r--r--  1 glenn  staff      27 Dec 22 03:21 DONE
+-rw-r--r--  1 glenn  staff  121842 Dec 22 03:21 tracer.log
+--- stderr (first lines)
+objc[1765]: Class NexusWindowCloseDelegate is implemented in both /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/Nexus (0x105f21738) and /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/application.dylib (0x10e4c16e0). This may cause spurious casting failures and mysterious crashes. One of the duplicates must be removed or renamed.
+objc[1765]: Class NexusHotkeyWindow is implemented in both /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/Nexus (0x105f21788) and /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/application.dylib (0x10e4c1730). This may cause spurious casting failures and mysterious crashes. One of the duplicates must be removed or renamed.
+objc[1765]: Class NexusDockReopenDelegate is implemented in both /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/Nexus (0x105f217b0) and /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/application.dylib (0x10e4c1758). This may cause spurious casting failures and mysterious crashes. One of the duplicates must be removed or renamed.
+objc[1765]: Class NexusSurfaceView is implemented in both /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/Nexus (0x105f21800) and /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/application.dylib (0x10e4c17a8). This may cause spurious casting failures and mysterious crashes. One of the duplicates must be removed or renamed.
+objc[1765]: Class NexusCoreTextInputView is implemented in both /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/Nexus (0x105f21850) and /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/application.dylib (0x10e4c17f8). This may cause spurious casting failures and mysterious crashes. One of the duplicates must be removed or renamed.
+BATCH-DONE

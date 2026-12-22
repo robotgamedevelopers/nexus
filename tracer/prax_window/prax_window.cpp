@@ -27,6 +27,7 @@
 #include <string>
 #include <vector>
 
+#include <CoreText/CoreText.h>
 #include <mach/mach.h>
 
 #include "pr/compress_select.h"
@@ -129,6 +130,34 @@ const char* stepName(Step s) {
     return "?";
 }
 
+// What the system would set a cluster in, asked of CoreText directly as Prax's CoreText font system asks it
+// (lib/font/backends/coretext addFallback): the family, and the font's file, which Prax needs (it reads the file itself).
+std::string coreTextFallback(const char* utf8) {
+    std::string out = "?";
+    CFStringRef string = CFStringCreateWithCString(nullptr, utf8, kCFStringEncodingUTF8);
+    if (string == nullptr) return out;
+    CTFontRef base = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, 12, nullptr);
+    CTFontRef font = base != nullptr ? CTFontCreateForString(base, string, CFRangeMake(0, CFStringGetLength(string))) : nullptr;
+    if (font != nullptr) {
+        char name[256] = "", path[1024] = "(no file URL)";
+        if (CFStringRef family = CTFontCopyFamilyName(font)) {
+            CFStringGetCString(family, name, sizeof name, kCFStringEncodingUTF8);
+            CFRelease(family);
+        }
+        CTFontDescriptorRef descriptor = CTFontCopyFontDescriptor(font);
+        if (CFURLRef url = static_cast<CFURLRef>(CTFontDescriptorCopyAttribute(descriptor, kCTFontURLAttribute))) {
+            CFURLGetFileSystemRepresentation(url, true, reinterpret_cast<UInt8*>(path), sizeof path);
+            CFRelease(url);
+        }
+        CFRelease(descriptor);
+        out = std::string("family '") + name + "' file " + path;
+        CFRelease(font);
+    }
+    if (base != nullptr) CFRelease(base);
+    CFRelease(string);
+    return out;
+}
+
 class PraxWindow final : public WindowApp {
 public:
     explicit PraxWindow(V2Side& side);
@@ -151,6 +180,7 @@ private:
     void stepAfterFrame(const V2Slot& slot, double committedAt);
     void dump(const std::string& name, const V2Slot& slot);
     void summary(const char* why);
+    void fontProbe();
     void enter(Step next);
     const Tab* aiTab() const;
 
@@ -707,6 +737,7 @@ void PraxWindow::stepAfterFrame(const V2Slot& slot, double drawnAt) {
             }
             break;
         case Step::Idle:
+            if (stepFrames_ == 119) dump("08-idle-end", slot);
             if (stepFrames_ >= 120) {
                 summary(prompt_.empty() ? "no prompt was given: the window idled" : "the stated end was reached");
                 enter(Step::Done);
@@ -714,6 +745,26 @@ void PraxWindow::stepAfterFrame(const V2Slot& slot, double drawnAt) {
             break;
         case Step::Done:
             break;
+    }
+}
+
+// Which fallback families the window's font set ended with, and what the system says of a few clusters: for the
+// question of whether emoji and CJK drew.
+void PraxWindow::fontProbe() {
+    const std::uint32_t count = prFontSetFallbackCount(fonts_);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const PrFontFallbackFamily f = prFontSetFallbackFamily(fonts_, i);
+        say("SUMMARY fonts: fallback family %u '%.*s' system=%d", i, int(f.family.size), f.family.data, f.system ? 1 : 0);
+    }
+    const struct { const char* what; const char* text; } samples[] = {
+        {"Han U+65E5", "\xE6\x97\xA5"}, {"Han U+4E2D", "\xE4\xB8\xAD"}, {"CJK comma U+3001", "\xE3\x80\x81"},
+        {"kana U+306E", "\xE3\x81\xAE"}, {"hangul U+D55C", "\xED\x95\x9C"}, {"emoji U+1F680", "\xF0\x9F\x9A\x80"},
+    };
+    for (const auto& sample : samples) {
+        const bool added = prFontSetRequestFallback(fonts_, PrStringView{sample.text, std::strlen(sample.text)}, 0,
+                                                    PrFontGeneric_SystemUi);
+        say("SUMMARY fonts: %-18s CoreText: %s; Prax's font set took a new family for it now: %d", sample.what,
+            coreTextFallback(sample.text).c_str(), added ? 1 : 0);
     }
 }
 
@@ -748,6 +799,7 @@ void PraxWindow::summary(const char* why) {
         static_cast<unsigned long long>(gaps_.keySymOutsideBmp), static_cast<unsigned long long>(gaps_.compositionUpdates),
         static_cast<unsigned long long>(gaps_.compositionEnds), static_cast<unsigned long long>(gaps_.pointerEvents),
         static_cast<unsigned long long>(gaps_.scrollEvents), static_cast<unsigned long long>(gaps_.dropped));
+    fontProbe();
     double resident = 0, footprint = 0;
     memoryMb(&resident, &footprint);
     say("SUMMARY memory resident=%.1f MB footprint=%.1f MB", resident, footprint);

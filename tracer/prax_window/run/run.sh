@@ -47,6 +47,10 @@ printf '%s' '{"version":3,"owner":"pat","accounts":[{"name":"claude-fixture","pr
 printf '{"version":2,"ais":[{"name":"%s","accounts":["claude-fixture"],"admin":true}]}' "$ai" > "$state/nexus-config/ais.json"
 printf '{"version":1,"binaries":{"claude":"%s"}}' "$state/nexus-config/claude-fixture.py" > "$state/nexus-config/driver-launch.json"
 
+# TRACER_STOCK=1: v2's own window (no --window-dylib), for a baseline of memory and startup; it says no DONE, so the
+# run ends at the wait.
+window_module="        <string>--window-dylib</string><string>$dylib</string>"
+[ "${TRACER_STOCK:-}" = 1 ] && window_module=""
 extra=""
 for pair in "$@"; do
     extra="$extra        <key>${pair%%=*}</key><string>${pair#*=}</string>
@@ -63,7 +67,7 @@ cat > "$plist" <<PLIST
         <string>$nexus</string>
         <string>--no-overlay</string>
         <string>--state-dir</string><string>$state</string>
-        <string>--window-dylib</string><string>$dylib</string>
+$window_module
     </array>
     <key>EnvironmentVariables</key>
     <dict>

@@ -1,0 +1,417 @@
+nova-reserve: HELD mode=shared slot=2/2 pid=29827
+-- The C compiler identification is AppleClang 21.0.0.21000503
+-- The CXX compiler identification is AppleClang 21.0.0.21000503
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- The OBJCXX compiler identification is AppleClang 21.0.0.21000503
+-- Detecting OBJCXX compiler ABI info
+-- Detecting OBJCXX compiler ABI info - done
+-- Check for working OBJCXX compiler: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang++ - skipped
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Success
+-- Found Threads: TRUE
+-- nexus core: signing ad hoc (NEXUS_MAC_SIGN_IDENTITY=-)
+-- nexus core: signing ad hoc (NEXUS_MAC_SIGN_IDENTITY=-)
+-- Configuring done (0.9s)
+-- Generating done (0.2s)
+-- Build files have been written to: /Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2
+nova-reserve: HELD mode=shared slot=2/2 pid=30759
+[0/2] Re-checking globbed directories...
+[1/228] Building C object core/CMakeFiles/nexus_core_bearssl.dir/vendor/bearssl/src/symcipher/aes_ct64_cbcenc.c.o
+[2/228] Building C object core/CMakeFiles/nexus_core_bearssl.dir/vendor/bearssl/src/codec/enc32le.c.o
+[3/228] Building C object core/CMakeFiles/nexus_core_bearssl.dir/vendor/bearssl/src/codec/dec32le.c.o
+[4/228] Building C object core/CMakeFiles/nexus_core_bearssl.dir/vendor/bearssl/src/symcipher/aes_ct64_enc.c.o
+[5/228] Building C object core/CMakeFiles/nexus_core_bearssl.dir/vendor/bearssl/src/symcipher/aes_ct64_cbcdec.c.o
+[6/228] Building C object core/CMakeFiles/nexus_core_bearssl.dir/vendor/bearssl/src/symcipher/aes_ct64_ctr.c.o
+[7/228] Building C object core/CMakeFiles/nexus_core_bearssl.dir/vendor/bearssl/src/symcipher/aes_ct64_dec.c.o
+[8/228] Building C object core/CMakeFiles/nexus_core_bearssl.dir/vendor/bearssl/src/symcipher/aes_ct64.c.o
+[9/228] Building C object core/CMakeFiles/nexus_core_pqclean.dir/vendor/pqclean/crypto_sign/ml-dsa-65/clean/reduce.c.o
+[10/228] Building C object core/CMakeFiles/nexus_core_bearssl.dir/vendor/bearssl/src/symcipher/aes_ct64_ctrcbc.c.o
+[11/228] Building C object core/CMakeFiles/nexus_core_pqclean.dir/vendor/pqclean/crypto_sign/ml-dsa-65/clean/polyvec.c.o
+[12/228] Building C object core/CMakeFiles/nexus_core_pqclean.dir/vendor/pqclean/crypto_sign/ml-dsa-65/clean/ntt.c.o
+[13/228] Building C object core/CMakeFiles/nexus_core_pqclean.dir/vendor/pqclean/crypto_sign/ml-dsa-65/clean/rounding.c.o
+[14/228] Building C object core/CMakeFiles/nexus_core_monocypher.dir/vendor/monocypher/src/optional/monocypher-ed25519.c.o
+[15/228] Building C object core/CMakeFiles/nexus_core_pqclean.dir/vendor/pqclean/crypto_sign/ml-dsa-65/clean/symmetric-shake.c.o
+[16/228] Building C object core/CMakeFiles/nexus_core_pqclean.dir/vendor/pqclean/crypto_sign/ml-dsa-65/clean/packing.c.o
+[17/228] Building C object core/CMakeFiles/nexus_core_pqclean.dir/vendor/pqclean/crypto_sign/ml-dsa-65/clean/sign.c.o
+[18/228] Linking C static library core/libnexus_core_bearssl.a
+[19/228] Building C object core/CMakeFiles/nexus_core_pqclean.dir/vendor/pqclean/crypto_sign/ml-dsa-65/clean/poly.c.o
+[20/228] Building CXX object core/CMakeFiles/nexus_core_platform.dir/platform/common.cpp.o
+[21/228] Building CXX object core/CMakeFiles/nexus_core_crypto.dir/crypto/aes.cpp.o
+[22/228] Building CXX object core/CMakeFiles/nexus_core_crypto.dir/crypto/ocb.cpp.o
+[23/228] Building C object core/CMakeFiles/nexus_core_pqclean.dir/vendor/pqclean/common/fips202.c.o
+[24/228] Linking C static library core/libnexus_core_pqclean.a
+[25/228] Building CXX object core/CMakeFiles/nexus_core_crypto.dir/crypto/pq_sign.cpp.o
+[26/228] Building C object core/CMakeFiles/nexus_core_monocypher.dir/vendor/monocypher/src/monocypher.c.o
+[27/228] Linking C static library core/libnexus_core_monocypher.a
+[28/228] Building CXX object core/CMakeFiles/nexus_core_boot.dir/boot/boot.cpp.o
+[29/228] Linking CXX static library core/libnexus_core_crypto.a
+[30/228] Building CXX object core/CMakeFiles/nexus_core_schema.dir/gen/NexuscoreView.cpp.o
+[31/228] Building CXX object app/store/CMakeFiles/nexus_app_store.dir/codec.cpp.o
+[32/228] Building CXX object core/CMakeFiles/nexus_core_platform.dir/platform/posix.cpp.o
+[33/228] Linking CXX static library core/libnexus_core_platform.a
+[34/228] Linking CXX static library core/libnexus_core_boot.a
+[35/228] Building CXX object app/store/CMakeFiles/nexus_app_store.dir/schema.cpp.o
+[36/228] Building CXX object core/CMakeFiles/nexus_core_held.dir/held/held.cpp.o
+[37/228] Building CXX object app/store/CMakeFiles/nexus_app_store.dir/mem_fs.cpp.o
+[38/228] Building CXX object app/store/CMakeFiles/nexus_app_store.dir/posix_fs.cpp.o
+[39/228] Linking CXX static library core/libnexus_core_held.a
+[40/228] Building CXX object app/store/CMakeFiles/nexus_app_store.dir/journal.cpp.o
+[41/228] Building CXX object core/CMakeFiles/nexus_core_schema.dir/gen/CoreTable.cpp.o
+[42/228] Linking CXX static library core/libnexus_core_schema.a
+[43/228] Building CXX object core/CMakeFiles/nexus_core_supervisor.dir/supervisor/control.cpp.o
+[44/228] Building CXX object app/CMakeFiles/nexus_app_runtime.dir/runtime/loader.cpp.o
+[45/228] Building CXX object app/store/CMakeFiles/nexus_app_store.dir/store.cpp.o
+[46/228] Building CXX object core/CMakeFiles/nexus_core_supervisor.dir/supervisor/supervisor.cpp.o
+[47/228] Building CXX object core/CMakeFiles/nexus_core_supervisor.dir/supervisor/cli.cpp.o
+[48/228] Linking CXX static library app/store/libnexus_app_store.a
+[49/228] Building CXX object app/CMakeFiles/nexus_app_runtime.dir/runtime/runtime.cpp.o
+[50/228] Building CXX object core/CMakeFiles/nexus_core_record.dir/record/record.cpp.o
+[51/228] Building CXX object app/vault/CMakeFiles/nexus_app_vault.dir/src/crypto_hash.cpp.o
+[52/228] Linking CXX static library core/libnexus_core_record.a
+[53/228] Building CXX object app/vault/CMakeFiles/nexus_app_vault.dir/src/crypto_aead.cpp.o
+[54/228] Building CXX object core/CMakeFiles/nexus_core_supervisor.dir/supervisor/store.cpp.o
+[55/228] Building CXX object app/vault/CMakeFiles/nexus_app_vault.dir/src/crypto_curve25519.cpp.o
+[56/228] Building CXX object app/vault/CMakeFiles/nexus_app_vault.dir/src/crypto_mlkem768.cpp.o
+[57/228] Building CXX object core/CMakeFiles/nexus_core_interface.dir/interface/interface.cpp.o
+[58/228] Building CXX object app/vault/CMakeFiles/nexus_app_vault.dir/src/fs_durable.cpp.o
+[59/228] Linking CXX static library core/libnexus_core_interface.a
+[60/228] Building CXX object app/vault/CMakeFiles/nexus_app_vault.dir/src/crypto_mldsa65.cpp.o
+[61/228] Building CXX object app/vault/CMakeFiles/nexus_app_vault.dir/src/vault_compat.cpp.o
+[62/228] Building CXX object app/vault/CMakeFiles/nexus_app_vault.dir/src/vault_format.cpp.o
+[63/228] Building CXX object app/vault/CMakeFiles/nexus_app_vault.dir/src/redactor.cpp.o
+[64/228] Linking CXX static library core/libnexus_core_supervisor.a
+[65/228] Building CXX object app/sync/CMakeFiles/nexus_app_sync.dir/wire.cpp.o
+[66/228] Building CXX object app/sync/CMakeFiles/nexus_app_sync.dir/prompt_outbox.cpp.o
+[67/228] Building CXX object core/CMakeFiles/nexus_core_window.dir/window/headless.cpp.o
+[68/228] Building CXX object core/CMakeFiles/nexus_core_window.dir/window/presenter.cpp.o
+[69/228] Building C object core/CMakeFiles/nexus_core_rescue_font.dir/vendor/rescue_font/rescue_font.c.o
+[70/228] Linking CXX static library app/libnexus_app_runtime.a
+[71/228] Building CXX object app/vault/CMakeFiles/nexus_app_vault.dir/src/vault_seat.cpp.o
+[72/228] Building CXX object app/CMakeFiles/nexus_app_broker.dir/broker/json.cpp.o
+[73/228] Building CXX object app/sync/CMakeFiles/nexus_app_sync.dir/window_sync.cpp.o
+[74/228] Building OBJCXX object core/CMakeFiles/nexus_core_window.dir/window/apple.mm.o
+[75/228] Building CXX object app/CMakeFiles/nexus_app_broker.dir/broker/confined_io.cpp.o
+[76/228] Building OBJCXX object core/CMakeFiles/nexus_core_window.dir/window/apple_text_input.mm.o
+[77/228] Building CXX object app/sync/CMakeFiles/nexus_app_sync.dir/session_cursor.cpp.o
+[78/228] Building CXX object app/sync/CMakeFiles/nexus_app_sync.dir/server_sync.cpp.o
+[79/228] Building CXX object app/CMakeFiles/nexus_app_broker.dir/broker/status_tools.cpp.o
+[80/228] Building CXX object app/CMakeFiles/nexus_app_broker.dir/broker/timer_tools.cpp.o
+[81/228] Building CXX object app/CMakeFiles/nexus_app_broker.dir/broker/policy.cpp.o
+[82/228] Building CXX object app/CMakeFiles/nexus_app_broker.dir/broker/duty_tool.cpp.o
+[83/228] Linking CXX static library app/vault/libnexus_app_vault.a
+[84/228] Building CXX object app/wall/CMakeFiles/nexus_app_wall.dir/darwin.cpp.o
+[85/228] Building CXX object app/CMakeFiles/nexus_app_broker.dir/broker/ui_tool.cpp.o
+[86/228] Building CXX object app/CMakeFiles/nexus_app_broker.dir/broker/registry_tool.cpp.o
+[87/228] Building CXX object app/CMakeFiles/nexus_app_broker.dir/broker/social_services.cpp.o
+[88/228] Building CXX object app/wall/CMakeFiles/nexus_app_wall.dir/linux.cpp.o
+[89/228] Building CXX object app/CMakeFiles/nexus_app_broker.dir/broker/board_tools.cpp.o
+[90/228] Building CXX object app/CMakeFiles/nexus_app_broker.dir/broker/ssh_github.cpp.o
+[91/228] Building CXX object app/jobs/CMakeFiles/nexus_app_jobs.dir/audit.cpp.o
+[92/228] Building CXX object app/jobs/CMakeFiles/nexus_app_jobs.dir/timers.cpp.o
+[93/228] Building CXX object app/wall/CMakeFiles/nexus_app_wall.dir/wall.cpp.o
+[94/228] Building CXX object app/CMakeFiles/nexus_app_broker.dir/broker/mcp_server.cpp.o
+[95/228] Building CXX object app/jobs/CMakeFiles/nexus_app_jobs.dir/ledger.cpp.o
+[96/228] Building CXX object app/jobs/CMakeFiles/nexus_app_jobs.dir/reserve.cpp.o
+[97/228] Building CXX object app/drivers/CMakeFiles/nexus_app_drivers_base.dir/json.cpp.o
+[98/228] Building CXX object app/jobs/CMakeFiles/nexus_app_jobs.dir/runner.cpp.o
+[99/228] Building CXX object app/wall/CMakeFiles/nexus_app_wall.dir/policy.cpp.o
+[100/228] Building CXX object app/drivers/CMakeFiles/nexus_app_drivers_base.dir/meter.cpp.o
+[101/228] Building CXX object app/jobs/CMakeFiles/nexus_app_jobs.dir/housekeep.cpp.o
+[102/228] Building CXX object app/drivers/CMakeFiles/nexus_app_drivers_base.dir/memory_loader.cpp.o
+[103/228] Building CXX object app/drivers/CMakeFiles/nexus_app_drivers_base.dir/pq_sign.cpp.o
+[104/228] Building CXX object app/drivers/CMakeFiles/nexus_app_drivers_base.dir/codex_images.cpp.o
+[105/228] Building CXX object app/drivers/CMakeFiles/nexus_app_drivers_base.dir/protocol.cpp.o
+[106/228] Building CXX object app/drivers/CMakeFiles/nexus_app_drivers_base.dir/credits.cpp.o
+[107/228] Building CXX object app/drivers/CMakeFiles/nexus_app_drivers_base.dir/process_mock.cpp.o
+[108/228] Building CXX object app/drivers/CMakeFiles/nexus_app_drivers_base.dir/wall_spec.cpp.o
+[109/228] Building CXX object app/drivers/CMakeFiles/nexus_app_drivers_base.dir/process_posix.cpp.o
+[110/228] Building CXX object app/drivers/CMakeFiles/nexus_app_drivers_base.dir/harness_update.cpp.o
+[111/228] Building CXX object app/bus/CMakeFiles/nexus_app_bus.dir/scanner.cpp.o
+[112/228] Linking CXX static library app/sync/libnexus_app_sync.a
+[113/228] Building CXX object app/bus/CMakeFiles/nexus_app_bus.dir/codec.cpp.o
+[114/228] Building CXX object app/bus/CMakeFiles/nexus_app_bus.dir/addressing.cpp.o
+[115/228] Building CXX object app/window/CMakeFiles/nexus_app_window.dir/client_lock.cpp.o
+[116/228] Building CXX object app/bus/CMakeFiles/nexus_app_bus.dir/presence.cpp.o
+[117/228] Building CXX object app/bus/CMakeFiles/nexus_app_bus.dir/scheduler.cpp.o
+[118/228] Building CXX object app/window/CMakeFiles/nexus_app_window.dir/chrome.cpp.o
+[119/228] Building CXX object app/drivers/CMakeFiles/nexus_app_drivers_base.dir/grok_batch.cpp.o
+[120/228] Building CXX object app/window/CMakeFiles/nexus_app_window.dir/secret_dialog.cpp.o
+[121/228] Building CXX object app/window/CMakeFiles/nexus_app_window.dir/terminal_audio.cpp.o
+[122/228] Building CXX object core/CMakeFiles/nexus_core_link.dir/link/socket.cpp.o
+[123/228] Building CXX object app/window/CMakeFiles/nexus_app_window.dir/widget_renderer.cpp.o
+[124/228] Linking CXX static library core/libnexus_core_window.a
+[125/228] Building CXX object core/CMakeFiles/nexus_core_link.dir/link/bootstrap.cpp.o
+[126/228] Linking C static library core/libnexus_core_rescue_font.a
+[127/228] Building CXX object core/CMakeFiles/nexus_core_rescue.dir/rescue/grid.cpp.o
+[128/228] Building CXX object core/CMakeFiles/nexus_core_rescue.dir/rescue/vt.cpp.o
+[129/228] Building CXX object app/window/CMakeFiles/nexus_app_window.dir/transcript.cpp.o
+[130/228] Building CXX object app/drivers/CMakeFiles/nexus_app_drivers_base.dir/adapters.cpp.o
+[131/228] Building CXX object core/CMakeFiles/nexus_core_link.dir/link/session.cpp.o
+[132/228] Linking CXX static library app/libnexus_app_broker.a
+[133/228] Linking CXX static library app/wall/libnexus_app_wall.a
+[134/228] Building CXX object core/CMakeFiles/nexus_core_rescue.dir/rescue/terminal.cpp.o
+[135/228] Building CXX object core/CMakeFiles/nexus_core_rescue.dir/rescue/render.cpp.o
+[136/228] Building CXX object core/CMakeFiles/nexus_core_link.dir/link/codec.cpp.o
+[137/228] Linking CXX static library app/jobs/libnexus_app_jobs.a
+[138/228] Building CXX object app/bus/CMakeFiles/nexus_app_bus.dir/bus.cpp.o
+[139/228] Building CXX object app/users/CMakeFiles/nexus_app_users.dir/backend.cpp.o
+[140/228] Building CXX object app/CMakeFiles/nexus_app_board_host.dir/broker/board_bus_host.cpp.o
+[141/228] Building CXX object app/window/CMakeFiles/nexus_app_window.dir/window_shell.cpp.o
+[142/228] Linking CXX static library app/drivers/libnexus_app_drivers_base.a
+[143/228] Building CXX object app/edges/CMakeFiles/nexus_app_edges.dir/pq.cpp.o
+[144/228] Building CXX object app/edges/CMakeFiles/nexus_app_edges.dir/bench_worker.cpp.o
+[145/228] Linking CXX static library app/bus/libnexus_app_bus.a
+[146/228] Building CXX object app/edges/CMakeFiles/nexus_app_edges.dir/commit_identity.cpp.o
+[147/228] Linking CXX static library app/window/libnexus_app_window.a
+[148/228] Building CXX object app/edges/CMakeFiles/nexus_app_edges.dir/plays_runner.cpp.o
+[149/228] Building CXX object app/edges/CMakeFiles/nexus_app_edges.dir/forge.cpp.o
+[150/228] Building CXX object app/users/CMakeFiles/nexus_app_users.dir/policy.cpp.o
+[151/228] Linking CXX static library core/libnexus_core_link.a
+[152/228] Building CXX object app/edges/CMakeFiles/nexus_app_edges.dir/git.cpp.o
+[153/228] Linking CXX static library core/libnexus_core_rescue.a
+[154/228] Linking CXX static library app/libnexus_app_board_host.a
+[155/228] Building CXX object app/drivers/CMakeFiles/nexus_app_drivers.dir/restart.cpp.o
+[156/228] Copying OS X Content Nexus.app/Contents/Resources/nexus.icns
+[157/228] Linking CXX static library app/users/libnexus_app_users.a
+[158/228] Copying OS X Content Nexus.app/Contents/Resources/scripts/prelude/pins.star
+[159/228] Copying OS X Content Nexus.app/Contents/Resources/scripts/prelude/prelude.star
+[160/228] Linking CXX static library app/edges/libnexus_app_edges.a
+[161/228] Copying OS X Content Nexus.app/Contents/Resources/scripts/prelude/schema.star
+[162/228] Copying OS X Content Nexus.app/Contents/Resources/scripts/prelude/testing.star
+[163/228] Copying OS X Content Nexus.app/Contents/Resources/scripts/prelude/trace.star
+[164/228] Copying OS X Content Nexus.app/Contents/Resources/scripts/prelude/ui.star
+[165/228] Copying OS X Content Nexus.app/Contents/Resources/scripts/policy/credentials.star
+[166/228] Copying OS X Content Nexus.app/Contents/Resources/scripts/policy/housekeeping.star
+[167/228] Copying OS X Content Nexus.app/Contents/Resources/scripts/policy/fleet_hooks.star
+[168/228] Copying OS X Content Nexus.app/Contents/Resources/scripts/policy/wall.star
+[169/228] Copying OS X Content Nexus.app/Contents/Resources/scripts/policy/ssh_github.star
+[170/228] Copying OS X Content Nexus.app/Contents/Resources/scripts/tools/bus_routing.star
+[171/228] Copying OS X Content Nexus.app/Contents/Resources/scripts/tools/cairn.star
+[172/228] Copying OS X Content Nexus.app/Contents/Resources/scripts/tools/mcp_contracts.star
+[173/228] Copying OS X Content Nexus.app/Contents/Resources/scripts/tools/reserve_policy.star
+[174/228] Copying OS X Content Nexus.app/Contents/Resources/scripts/tools/roadmap.star
+[175/228] Copying OS X Content Nexus.app/Contents/Resources/scripts/fleet/guards.star
+[176/228] Copying OS X Content Nexus.app/Contents/Resources/scripts/fleet/hands_capacity.star
+[177/228] Copying OS X Content Nexus.app/Contents/Resources/scripts/fleet/hands_placement.star
+[178/228] Copying OS X Content Nexus.app/Contents/Resources/scripts/fleet/hands_placement_test.star
+[179/228] Copying OS X Content Nexus.app/Contents/Resources/scripts/fleet/inventory.star
+[180/228] Copying OS X Content Nexus.app/Contents/Resources/scripts/fleet/orchestrator.star
+[181/228] Copying OS X Content Nexus.app/Contents/Resources/scripts/fleet/rented.star
+[182/228] Copying OS X Content Nexus.app/Contents/Resources/scripts/sprint/card_machine.star
+[183/228] Copying OS X Content Nexus.app/Contents/Resources/scripts/fleet/records.star
+[184/228] Copying OS X Content Nexus.app/Contents/Resources/scripts/sprint/dashboard.star
+[185/228] Copying OS X Content Nexus.app/Contents/Resources/scripts/sprint/default.star
+[186/228] Copying OS X Content Nexus.app/Contents/Resources/scripts/sprint/mcp_verbs.star
+[187/228] Copying OS X Content Nexus.app/Contents/Resources/scripts/sprint/merge_queue.star
+[188/228] Copying OS X Content Nexus.app/Contents/Resources/scripts/sprint/playbook.star
+[189/228] Copying OS X Content Nexus.app/Contents/Resources/scripts/sprint/run.star
+[190/228] Copying OS X Content Nexus.app/Contents/Resources/scripts/sprint/walk.star
+[191/228] Copying OS X Content Nexus.app/Contents/Resources/scripts/sprint/schema.star
+[192/228] Copying OS X Content Nexus.app/Contents/Resources/scripts/views/fleet_app.star
+[193/228] Copying OS X Content Nexus.app/Contents/Resources/scripts/views/mail_app.star
+[194/228] Copying OS X Content Nexus.app/Contents/Resources/scripts/views/session_labels.star
+[195/228] Copying OS X Content Nexus.app/Contents/Resources/scripts/views/ui_dsl.star
+[196/228] Copying OS X Content Nexus.app/Contents/Resources/scripts/views/theme.star
+[197/228] Copying OS X Content Nexus.app/Contents/Resources/scripts/views/workspace.star
+[198/228] Building CXX object app/migration/CMakeFiles/nexus_app_migration.dir/v1_json.cpp.o
+[199/228] Building CXX object app/migration/CMakeFiles/nexus_app_migration.dir/handover.cpp.o
+[200/228] Building CXX object app/migration/CMakeFiles/nexus_app_migration.dir/v1_parsers.cpp.o
+[201/228] Linking CXX static library app/migration/libnexus_app_migration.a
+[202/228] Building CXX object app/drivers/CMakeFiles/nexus_app_drivers.dir/sessions.cpp.o
+[203/228] Linking CXX static library app/drivers/libnexus_app_drivers.a
+[204/228] Building starlark-rust A13 host staticlib (/Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/app/starlark/cargo-target/release/libnexus_starlark.a)
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling libc v0.2.191
+   Compiling serde_core v1.0.229
+   Compiling cfg-if v1.0.5
+   Compiling memchr v2.8.3
+   Compiling zmij v1.0.23
+   Compiling semver v1.0.28
+   Compiling serde v1.0.229
+   Compiling autocfg v1.5.1
+   Compiling rustc_version v0.4.1
+   Compiling smallvec v1.16.6
+   Compiling aho-corasick v1.1.5
+   Compiling regex-syntax v0.8.12
+   Compiling crossbeam-utils v0.8.23
+   Compiling parking_lot_core v0.9.12
+   Compiling num-traits v0.2.19
+   Compiling scopeguard v1.2.0
+   Compiling syn v3.0.10
+   Compiling syn v2.0.119
+   Compiling crossbeam-epoch v0.9.21
+   Compiling getrandom v0.4.3
+   Compiling lazy_static v1.5.1
+   Compiling typenum v1.20.1
+   Compiling log v0.4.35
+   Compiling regex-automata v0.4.19
+   Compiling hybrid-array v0.4.15
+   Compiling lock_api v0.4.14
+   Compiling byteorder v1.5.0
+   Compiling syn v1.0.109
+   Compiling crossbeam-deque v0.8.8
+   Compiling find-msvc-tools v0.1.15
+   Compiling equivalent v1.0.3
+   Compiling rand_core v0.10.1
+   Compiling serde_json v1.0.154
+   Compiling shlex v2.0.1
+   Compiling rayon-core v1.13.0
+   Compiling thiserror v2.0.21
+   Compiling cc v1.11.3
+   Compiling serde_derive v1.0.229
+   Compiling thiserror-impl v2.0.21
+   Compiling dupe_derive v0.9.1
+   Compiling regex v1.13.2
+   Compiling heapless v0.7.17
+   Compiling either v1.19.0
+   Compiling env_filter v2.1.0
+   Compiling cmov v0.5.4
+   Compiling ref-cast v1.0.27
+   Compiling itoa v1.0.19
+   Compiling stable_deref_trait v1.2.1
+   Compiling typeid v1.0.3
+   Compiling ctutils v0.4.8
+   Compiling env_logger v0.11.12
+   Compiling num-integer v0.1.47
+   Compiling blake3 v1.8.7
+   Compiling rand v0.10.4
+   Compiling ref-cast-impl v1.0.27
+   Compiling hash32 v0.2.1
+   Compiling block-buffer v0.12.1
+   Compiling crypto-common v0.2.2
+   Compiling parking_lot v0.12.5
+   Compiling logos-codegen v0.15.1
+   Compiling linktime-proc-macro v0.2.3
+   Compiling anyhow v1.0.104
+   Compiling crc-catalog v2.5.0
+   Compiling atomic v0.5.3
+   Compiling erased-serde v0.4.11
+   Compiling link-section v0.19.4
+   Compiling bit-vec v0.8.0
+   Compiling allocative v0.3.7
+   Compiling allocator-api2 v0.2.21
+   Compiling foldhash v0.2.0
+   Compiling hashbrown v0.16.1
+   Compiling bit-set v0.8.0
+   Compiling ctor v1.0.14
+   Compiling lock_free_hashtable v0.1.4
+   Compiling digest v0.11.3
+   Compiling crc v3.4.0
+   Compiling quickcheck v1.1.0
+   Compiling num-bigint v0.4.8
+   Compiling cobs v0.3.0
+   Compiling itertools v0.14.0
+   Compiling allocative_derive v0.3.6
+   Compiling strong_hash_derive v0.1.0
+   Compiling serde_repr v0.1.21
+   Compiling bytemuck_derive v1.12.1
+   Compiling once_cell v1.21.4
+   Compiling bumpalo v3.20.4
+   Compiling arrayvec v0.7.8
+   Compiling bitflags v2.13.2
+   Compiling hashbrown v0.17.1
+   Compiling beef v0.5.2
+   Compiling constant_time_eq v0.4.2
+   Compiling cfg_aliases v0.1.1
+   Compiling rustix v1.1.6
+   Compiling unicode-segmentation v1.13.3
+   Compiling hashbrown v0.14.5
+   Compiling fnv v1.0.7
+   Compiling unicode-width v0.1.14
+   Compiling bytemuck v1.25.2
+   Compiling convert_case v0.6.0
+   Compiling indexmap v2.14.2
+   Compiling dashmap v6.2.1
+   Compiling nix v0.28.0
+   Compiling sorted_vector_map v0.2.1
+   Compiling strong_hash v0.1.0
+   Compiling schemafy_core v0.5.2
+   Compiling postcard v1.2.0
+   Compiling Inflector v0.11.4
+   Compiling static_interner v0.1.3
+   Compiling fancy-regex v0.16.2
+   Compiling triomphe v0.1.17
+   Compiling dupe v0.9.1
+   Compiling pagable_derive v0.4.2
+   Compiling async-trait v0.1.92
+   Compiling errno v0.3.15
+   Compiling sequence_trie v0.3.6
+   Compiling starlark_map v0.14.2
+   Compiling unicode-xid v0.2.6
+   Compiling static_assertions v1.1.0
+   Compiling inventory v0.3.25
+   Compiling take_mut v0.2.2
+   Compiling bitflags v1.3.2
+   Compiling derive_more-impl v1.0.0
+   Compiling fluent-uri v0.1.4
+   Compiling logos-derive v0.15.1
+   Compiling schemafy_lib v0.5.2
+   Compiling pagable v0.4.2
+   Compiling fxhash v0.2.1
+   Compiling nibble_vec v0.1.0
+   Compiling memoffset v0.9.1
+   Compiling paste v1.0.15
+   Compiling endian-type v0.1.2
+   Compiling radix_trie v0.2.1
+   Compiling schemafy v0.5.2
+   Compiling fd-lock v4.0.4
+   Compiling logos v0.15.1
+   Compiling lsp-types v0.97.0
+   Compiling annotate-snippets v0.9.2
+   Compiling derivative v2.2.0
+   Compiling home v0.5.12
+   Compiling utf8parse v0.2.2
+   Compiling indenter v0.3.4
+   Compiling starlark v0.14.3
+   Compiling display_container v0.9.0
+   Compiling rustyline v14.0.0
+   Compiling starlark_derive v0.14.2
+   Compiling debugserver-types v0.5.0
+   Compiling derive_more v1.0.0
+   Compiling textwrap v0.11.0
+   Compiling erased-serde v0.3.31
+   Compiling cmp_any v0.8.1
+   Compiling maplit v1.0.2
+   Compiling strsim v0.10.0
+   Compiling starlark_syntax v0.14.2
+   Compiling nexus_starlark v0.1.0 (/Users/glenn/rowan-working/nexus-v2-window-tracer/src/app/starlark/rust)
+    Finished `release` profile [optimized] target(s) in 30.88s
+[205/228] Building CXX object app/application/CMakeFiles/nexus_app_bridge.dir/overlay_controller.cpp.o
+[206/228] Building CXX object app/ui_kit/CMakeFiles/nexus_ui_kit.dir/ui_panel_runtime.cpp.o
+[207/228] Building CXX object app/application/CMakeFiles/nexus_app_bridge.dir/kept_drafts.cpp.o
+[208/228] Building CXX object app/ui_kit/CMakeFiles/nexus_ui_kit.dir/ui_arena.cpp.o
+[209/228] Building CXX object app/ui_kit/CMakeFiles/nexus_ui_kit.dir/ui_reconciler.cpp.o
+[210/228] Building CXX object app/application/CMakeFiles/nexus_app_bridge.dir/frame_rasterizer.cpp.o
+[211/228] Building CXX object app/application/CMakeFiles/nexus_app_bridge.dir/handover_envelope.cpp.o
+[212/228] Building CXX object app/ui_kit/CMakeFiles/nexus_ui_kit.dir/ui_test_harness.cpp.o
+[213/228] Building OBJCXX object app/application/CMakeFiles/nexus_app_bridge.dir/surface_bridge_mac.mm.o
+[214/228] Building OBJCXX object app/application/CMakeFiles/nexus_app_bridge.dir/overlay_mac.mm.o
+[215/228] Building CXX object app/CMakeFiles/nexus_app_engine.dir/engine/wall_enforcer.cpp.o
+[216/228] Building CXX object app/starlark/CMakeFiles/nexus_app_starlark.dir/starlark.cpp.o
+[217/228] Building CXX object app/CMakeFiles/application.dir/engine/engine_entry.cpp.o
+[218/228] Linking CXX static library app/starlark/libnexus_app_starlark.a
+[219/228] Building CXX object app/CMakeFiles/nexus_app_engine.dir/engine/jobs_store.cpp.o
+[220/228] Linking CXX static library app/ui_kit/libnexus_ui_kit.a
+[221/228] Building CXX object app/application/CMakeFiles/nexus_app_bridge.dir/application_module.cpp.o
+[222/228] Linking CXX static library app/application/libnexus_app_bridge.a
+[223/228] Building OBJCXX object app/CMakeFiles/nexus_unified_client_app.dir/engine/macos_client_main.mm.o
+[224/228] Building CXX object app/CMakeFiles/nexus_app_engine.dir/engine/engine.cpp.o
+[225/228] Linking CXX static library app/libnexus_app_engine.a
+[226/228] Linking CXX shared library application.dylib
+/Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/application.dylib: replacing existing signature
+[227/228] Linking CXX executable Nexus.app/Contents/MacOS/Nexus
+/Users/glenn/rowan-working/nexus-v2-window-tracer/build-v2/Nexus.app/Contents/MacOS/Nexus: replacing existing signature
+total 116792
+-rwxr-xr-x  1 glenn  staff  30003888 Dec 22 03:14 Nexus
+-rwxr-xr-x  1 glenn  staff  29789568 Dec 22 03:14 application.dylib
