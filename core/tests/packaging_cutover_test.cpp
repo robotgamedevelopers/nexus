@@ -20,6 +20,13 @@
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
 #endif
+#if !defined(_WIN32)
+#include <signal.h>
+#include <unistd.h>
+#endif
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+#include <libproc.h>
+#endif
 
 #include "boot/boot.h"
 #include "check.h"
@@ -202,11 +209,141 @@ bool stop_boot_graceful(platform::Process& boot_proc, const std::string& core_ho
 #endif
 }
 
+// A run's root is cutover-<pid>-<random> in the test's working directory, beside the lock <root>.lock, which the run
+// holds from before it makes the root until it has removed it. Two runs that share the working directory (two ctest
+// runs of one build tree, or a ctest --repeat) never share a root, an install, a service file or a cleanup, and the
+// random part keeps them apart even when two PID namespaces give both runs one PID.
+constexpr const char* run_prefix = "cutover-";
+constexpr const char* run_lock_suffix = ".lock";
+
+// Whether process `pid` runs a program inside `root`: its executable, as the kernel names it, is under that directory.
+// The PID a lock file holds is text its holder wrote, in the holder's PID namespace; in another namespace (two
+// containers sharing a build tree) the same number can be any process, ctest or the runner among them, and a PID can
+// be reused. Every program a run leaves running (`boot`, `core run`, `core app ...`) was installed inside its root,
+// so a process whose executable is elsewhere is never signalled. Where the kernel does not say (neither Linux nor
+// macOS), no process is. (Windows signals nothing: see stop_dead_run_holders.)
+#if !defined(_WIN32)
+bool runs_program_inside(std::int64_t pid, const std::string& root) {
+    std::string exe;
+#if defined(__linux__)
+    char buf[4096];
+    const ssize_t n = ::readlink(("/proc/" + std::to_string(pid) + "/exe").c_str(), buf, sizeof buf);
+    if (n <= 0 || static_cast<std::size_t>(n) >= sizeof buf) return false;
+    exe.assign(buf, static_cast<std::size_t>(n));
+#elif defined(__APPLE__) && !TARGET_OS_IPHONE
+    char buf[PROC_PIDPATHINFO_MAXSIZE];
+    const int n = ::proc_pidpath(static_cast<int>(pid), buf, sizeof buf);
+    if (n <= 0) return false;
+    exe.assign(buf, static_cast<std::size_t>(n));
+#else
+    (void)pid;
+    (void)root;
+    return false;
+#endif
+    std::error_code ec;
+    const std::string dir = fs::weakly_canonical(fs::path(root), ec).string() + "/";
+    return !ec && exe.compare(0, dir.size(), dir) == 0;
+}
+#endif
+
+// What a run killed part way left running: `boot` (its own process group, so it outlives the run on POSIX) and the
+// `core run` it started, each holding one of the core's locks in the dead run's root. Each holder whose executable is
+// inside the root (runs_program_inside) gets SIGTERM, which `boot` answers by stopping and reaping its `core run`,
+// then SIGKILL if it still holds a lock after 10 s. When any holder is not, none is signalled and the root is left.
+// Windows has nothing to stop: a run's job objects kill what it started when it dies.
+bool stop_dead_run_holders(const std::string& root, const std::string& core_home) {
+#if defined(_WIN32)
+    (void)root;
+    (void)core_home;
+    return true;
+#else
+    std::vector<std::int64_t> live;
+    auto holders = [&]() {
+        live.clear();
+        for (const char* lk : {"/boot.lock", "/service.lock", "/supervisor.lock"}) {
+            bool held = false;
+            std::int64_t pid = 0;
+            if (!platform::read_lock_holder_pid(core_home + lk, held, pid).ok() || !held) continue;
+            live.push_back(pid);
+        }
+        return live.empty();
+    };
+    if (holders()) return true;
+    for (const int sig : {SIGTERM, SIGKILL}) {
+        // Checked before every signal, not once: a holder may have exited and its PID been reused meanwhile.
+        for (const std::int64_t pid : live) {
+            if (pid <= 0 || !runs_program_inside(pid, root)) return false;
+        }
+        for (const std::int64_t pid : live) (void)::kill(static_cast<pid_t>(pid), sig);
+        if (wait_until_ms(10000, holders)) return true;
+    }
+    return false;
+#endif
+}
+
+// Removes the roots of runs that died part way (a crash, a SIGKILL, ctest's timeout). A root is a dead run's when its
+// lock file holds a process id and the lock can be taken: the OS drops a run's lock when the run ends, however it
+// ends, and leaves the id it wrote. A live run's lock is busy. A starting run's lock file is empty (try_acquire makes
+// the file, then locks it, then writes the id), and so is one a run released (release empties it before unlocking):
+// both are passed over, so a sweeper never takes the lock of a run between its open and its flock. Each removal is
+// reported; one that cannot be finished is left, with its lock file and the id in it, for a later run.
+void sweep_dead_runs(const fs::path& dir) {
+    std::vector<std::string> entries;
+    if (!platform::list_directory(dir.string(), entries).ok()) return;
+    const std::string prefix = run_prefix, suffix = run_lock_suffix;
+    for (const std::string& entry : entries) {
+        if (entry.size() <= prefix.size() + suffix.size() || entry.compare(0, prefix.size(), prefix) != 0 ||
+            entry.compare(entry.size() - suffix.size(), suffix.size(), suffix) != 0) {
+            continue;
+        }
+        const fs::path lock_path = dir / entry;
+        std::string holder_id;
+        if (!platform::read_file(lock_path.string(), 64, holder_id).ok() || holder_id.empty()) continue;
+        platform::Lock dead;
+        if (!platform::Lock::try_acquire(lock_path.string(), dead).ok()) continue;
+        const fs::path root = dir / entry.substr(0, entry.size() - suffix.size());
+        // A root left for a later run keeps an id in its lock file: closing without release() leaves this sweeper's
+        // own id there, as a sweeper that died here would.
+        if (!stop_dead_run_holders(root.string(), (root / "home" / ".nexus" / "core").string())) {
+            std::fprintf(stderr, "sweep: %s still has a lock holder that is not its own or that would not stop; left "
+                         "for a later run\n", root.string().c_str());
+            dead.abandon_for_test();
+            continue;
+        }
+        const platform::Status rs = platform::remove_tree(root.string());
+        if (!rs.ok()) {
+            std::fprintf(stderr, "sweep: removing %s: %s; left for a later run\n", root.string().c_str(), rs.what.c_str());
+            dead.abandon_for_test();
+            continue;
+        }
+        dead.release();
+        (void)platform::remove_file(lock_path.string());
+        std::printf("sweep: removed %s, left by a run that died\n", root.string().c_str());
+    }
+}
+
+std::string new_run_name() {
+    unsigned char r[4] = {};
+    CHECK_OK(platform::random_bytes(r, sizeof r));
+    char hex[2 * sizeof r + 1] = {};
+    for (std::size_t i = 0; i < sizeof r; ++i) std::snprintf(hex + 2 * i, 3, "%02x", static_cast<unsigned>(r[i]));
+    return run_prefix + std::to_string(platform::current_process_id()) + "-" + hex;
+}
+
 }  // namespace
 
 int main() {
-    const fs::path work = fs::absolute(fs::current_path() / "cutover_work");
-    (void)platform::remove_tree(work.string());
+    const fs::path here = fs::current_path();
+    const std::string run_name = new_run_name();
+    const fs::path work = here / run_name;
+    const std::string run_lock_path = (here / (run_name + run_lock_suffix)).string();
+    platform::Lock run_lock;
+    if (const platform::Status ls = platform::Lock::try_acquire(run_lock_path, run_lock); !ls.ok()) {
+        std::fprintf(stderr, "packaging_cutover_test: cannot hold %s (%s); not run unlocked\n", run_lock_path.c_str(),
+                     ls.what.c_str());
+        return 1;
+    }
+    sweep_dead_runs(here);
     const std::string temp_home = (work / "home").string();
     const std::string core_home = temp_home + "/.nexus/core";
     CHECK_OK(platform::durable_make_directory(work.string()));
@@ -460,6 +597,13 @@ int main() {
     CmdResult re_bad = run_cmd({cli_bin, "install", "--executable", bad_v201}, clean_env);
     CHECK(!re_bad.status.signaled && re_bad.status.code == 1);
 
-    CHECK(wait_until_ms(2000, [&]() { return platform::remove_tree(work.string()).ok(); }));
+    // The lock goes only with the root: a root left behind keeps its lock file, so a later run's sweep removes it.
+    const bool removed = wait_until_ms(2000, [&]() { return platform::remove_tree(work.string()).ok(); });
+    CHECK(removed);
+    if (removed) {
+        run_lock.release();
+        // On Windows a sweeper reading or holding the file open makes the delete fail; an empty file is never swept.
+        (void)platform::remove_file(run_lock_path);
+    }
     return check::finish("packaging_cutover_test");
 }
