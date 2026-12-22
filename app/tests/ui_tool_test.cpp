@@ -7,6 +7,7 @@
 #include "app/broker/mcp_server.h"
 #include "app/broker/ui_tool.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <fstream>
 #include <sstream>
@@ -344,20 +345,19 @@ void test_theme_star_is_the_validator() {
                         "(docs/ui-configuration.md)"));
     t = text_of(call_tool(srv, emma(), 182, R"({"action":"unset","key":"ui_keys.rescue","who":"Glenn"})"), err);
     CHECK(err && has(t, "ui_keys.rescue is locked: rescue chord cannot be rebound"));
-    // V2 reports the actual theme.star roots. A legacy v1-only key cannot become writable by accident.
-    static const std::string v2Roots =
-        "client_lock, dashboards, hide_mode_keys, hold_on_enter, lock_idle_minutes, model_effort_keys, "
-        "overlay_hotkey, overlay_opacity, reorder_tabs, rescue_chord, tab_groups, tab_labels, tab_reorder, "
-        "tab_style, theme_mode, transcript_style, ui_colors, ui_flags, ui_fonts, ui_keys, ui_palette, "
-        "ui_scroll, ui_style, window_keys";
+    // The refusal names every root theme.star accepts, sorted. A server key is still not one of them.
+    std::vector<std::string> roots = theme_star_settable_roots();
+    std::sort(roots.begin(), roots.end());
+    std::string v2Roots;
+    for (const std::string& r : roots) v2Roots += (v2Roots.empty() ? "" : ", ") + r;
     const std::string refusal = "nexus_ui refused on studio; the window keeps the last good settings: ";
     const std::string unknown = " is not a setting of the window. The window's settings are: " + v2Roots;
     t = text_of(call_tool(srv, emma(), 82, R"({"action":"set","key":"take_queue.join","value":"1","who":"Glenn"})"), err);
     CHECK(err && t == refusal + "\"take_queue\"" + unknown);
     t = text_of(call_tool(srv, emma(), 184, R"({"action":"show","key":"take_queue"})"), err);
     CHECK(err && t == refusal + "\"take_queue\"" + unknown);
-    t = text_of(call_tool(srv, emma(), 185, R"({"action":"set","key":"sounds","value":"{}","who":"Glenn"})"), err);
-    CHECK(err && t == refusal + "\"sounds\"" + unknown);
+    t = text_of(call_tool(srv, emma(), 185, R"({"action":"set","key":"process_wall","value":"{}","who":"Glenn"})"), err);
+    CHECK(err && t == refusal + "\"process_wall\"" + unknown);
     int show_id = 186;
     for (const std::string key : {"transcript_style.scanner_motion", "ui_colors.no_such_ink"}) {
         t = text_of(call_tool(srv, emma(), show_id++, R"({"action":"show","key":")" + key + R"("})"), err);
