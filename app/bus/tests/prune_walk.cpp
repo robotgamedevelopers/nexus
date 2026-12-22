@@ -9,18 +9,24 @@
 // must be rejected (Matches is violated: the code's state leaves the model's).
 //
 // How the code's state reads as the model's. Two AIs, "a" and "b", open three sessions each: model sessions 1 to 3
-// are a's, 4 to 6 b's, in opening order. Mail goes from a live session to the other AI by name (its continuing
-// session). A message is the model's 1..MaxMsgs in sending order; its stage is its stored stage, "pruned" once the
-// store no longer holds it. Each wake is a one-shot an AI sets for itself five minutes out; every tick moves the
-// clock five minutes first, so every set wake is due. A wake reads "none" before it is set, "gone" once the store no
-// longer holds it, "set" while no occurrence of it is stored, else its occurrence's stage (queued: "waiting",
-// TakenPending: "pending", Delivered: "given"); its mark is whether fired_occurrences holds "<id>@...". The sink
-// leaves every delivery waiting for confirmation, so taking and delivering are separate steps.
+// are a's, 4 to 6 b's, in opening order. Mail goes to the other AI by name (its continuing session), from a live
+// session or, one send in four, from no session (from_ai only, as nexus or a bridge sends): model sender 0. A message
+// is the model's 1..MaxMsgs in sending order; its stage is its stored stage, "pruned" once the store no longer holds
+// it. Each wake is a one-shot an AI sets for itself five minutes out, and each timer one it sets every five minutes;
+// every tick moves the clock five minutes first, so every set wake and every timer is due. A wake reads "none" before
+// it is set, "gone" once the store no longer holds it, "set" while no occurrence of it is stored, else its
+// occurrence's stage (queued: "waiting", TakenPending: "pending", Delivered: "given"); its mark is whether
+// fired_occurrences holds "<id>@...". A timer's occurrence index is 1 for its first due time and one more per period:
+// tdue is its wake's due time as an index, tmark the indexes of its marks, tout_idx the last occurrence it fired and
+// tout that occurrence's stage while it waits ("none" once given or pruned). The sink leaves every delivery waiting
+// for confirmation, so taking and delivering are separate steps.
 //
-// An unfaulted walk that never prunes a message or a mark proves nothing; it exits 3.
+// An unfaulted walk that never prunes a message or a mark, or never gives a timer occurrence, proves nothing; it
+// exits 3.
 #include "bus.h"
 #include "walk.h"
 
+#include <cstdlib>
 #include <map>
 #include <set>
 #include <string>
@@ -33,6 +39,7 @@ using namespace nexus::app::bus;
 constexpr int kSessions = 6;
 constexpr std::size_t kMaxMsgs = 40;
 constexpr int kWakes = 4;
+constexpr int kTimers = 2;
 constexpr std::uint64_t kFiveMinutes = 5ull * 60 * 1000;
 
 struct Attempt {
@@ -103,6 +110,11 @@ struct View {
     std::vector<std::string> stage = std::vector<std::string>(kMaxMsgs, "unused");
     std::vector<std::string> wake = std::vector<std::string>(kWakes, "none");
     std::vector<bool> mark = std::vector<bool>(kWakes, false);
+    std::vector<bool> tset = std::vector<bool>(kTimers, false);
+    std::vector<int> tdue = std::vector<int>(kTimers, 1);
+    std::vector<std::string> tout = std::vector<std::string>(kTimers, "none");
+    std::vector<int> tout_idx = std::vector<int>(kTimers, 0);
+    std::vector<std::set<int>> tmark = std::vector<std::set<int>>(kTimers);
 };
 
 } // namespace
@@ -137,8 +149,20 @@ int main(int argc, char** argv) {
 
     std::vector<std::string> msg_ids;   // model message - 1 -> message id
     std::vector<int> last_to;           // the recipient last seen, kept once the message is pruned
+    std::vector<int> msg_from;          // the model's sender: a session, or 0 for none
     std::vector<std::string> wake_ids;  // model wake - 1 -> wake id
-    std::size_t msgs_pruned = 0, marks_pruned = 0;
+    struct Timer {
+        std::string id;
+        std::uint64_t start = 0;
+        std::uint64_t every = 0;
+        int last_idx = 0;  // the last occurrence it fired (the model's toutIdx), kept once its message is pruned
+    };
+    std::vector<Timer> timers;
+    // An occurrence's model index: 1 for the timer's first due time, then one per period.
+    const auto occ_index = [](const Timer& t, std::uint64_t due_ms) {
+        return due_ms < t.start ? 0 : static_cast<int>((due_ms - t.start) / t.every) + 1;
+    };
+    std::size_t msgs_pruned = 0, marks_pruned = 0, timers_given = 0;
 
     const auto observe = [&]() {
         View v;
@@ -176,24 +200,74 @@ int main(int argc, char** argv) {
                 if (m.from_timer && m.id.compare(0, prefix.size(), prefix) == 0) v.wake[w] = wake_name(m.stage);
             }
         }
+        for (std::size_t t = 0; t < timers.size(); ++t) {
+            Timer& tm = timers[t];
+            const std::string prefix = tm.id + "@";
+            for (const auto& wk : st.wakes) {
+                if (wk.id != tm.id) continue;
+                v.tset[t] = true;
+                v.tdue[t] = occ_index(tm, wk.due_at_ms);
+            }
+            for (const auto& occ : st.fired_occurrences) {
+                if (occ.compare(0, prefix.size(), prefix) == 0) {
+                    v.tmark[t].insert(occ_index(tm, std::strtoull(occ.c_str() + prefix.size(), nullptr, 10)));
+                }
+            }
+            const BusMessage* last = nullptr;
+            for (const auto& m : st.messages) {
+                if (!m.from_timer || m.id.compare(0, prefix.size(), prefix) != 0) continue;
+                const int idx = occ_index(tm, std::strtoull(m.id.c_str() + prefix.size(), nullptr, 10));
+                if (idx > tm.last_idx) tm.last_idx = idx;
+                if (idx == tm.last_idx) last = &m;
+            }
+            v.tout_idx[t] = tm.last_idx;
+            if (last != nullptr) {
+                switch (last->stage) {
+                    case MessageStage::Queued: v.tout[t] = "waiting"; break;
+                    case MessageStage::TakenPending: v.tout[t] = "pending"; break;
+                    case MessageStage::Delivered: v.tout[t] = "none"; break;
+                    case MessageStage::Held:
+                    case MessageStage::WakeFailed:
+                    case MessageStage::Unknown:
+                    case MessageStage::Returned:
+                    case MessageStage::Refused:
+                        v.tout[t] = stage_name(last->stage);
+                        break;
+                }
+            }
+        }
         return v;
     };
 
     std::vector<std::string> records;
     const auto record = [&](const std::string& head, const View& v, std::size_t fired) {
+        std::vector<int> from_tuple(kMaxMsgs, 0);
+        for (std::size_t i = 0; i < msg_from.size(); ++i) from_tuple[i] = msg_from[i];
         records.push_back(
             "[" + head + (head.empty() ? "" : ", ") +
             "arch |-> " + tuple(v.arch, [](bool b) { return walk::boolean(b); }) +
             ", msg_count |-> " + std::to_string(msg_ids.size()) +
             ", msg_to |-> " + tuple(v.msg_to, [](int t) { return std::to_string(t); }) +
+            ", msg_from |-> " + tuple(from_tuple, [](int t) { return std::to_string(t); }) +
             ", stage |-> " + tuple(v.stage, quoted) +
             ", wake |-> " + tuple(v.wake, quoted) +
             ", mark |-> " + tuple(v.mark, [](bool b) { return walk::boolean(b); }) +
-            ", fired |-> " + std::to_string(fired) + "]");
+            ", fired |-> " + std::to_string(fired) +
+            ", tset |-> " + tuple(v.tset, [](bool b) { return walk::boolean(b); }) +
+            ", tdue |-> " + tuple(v.tdue, [](int d) { return std::to_string(d); }) +
+            ", tout |-> " + tuple(v.tout, quoted) +
+            ", tout_idx |-> " + tuple(v.tout_idx, [](int d) { return std::to_string(d); }) +
+            ", tmark |-> " + tuple(v.tmark, int_set) + "]");
     };
     // The sets a dispatch or a confirmation moved from one stage to the next.
     const auto moved = [&](const View& before, const View& after, const char* from, const char* to,
-                           const char* wfrom, const char* wto, std::set<int>& msgs, std::set<int>& wakes) {
+                           const char* wfrom, const char* wto, const char* tfrom, const char* tto,
+                           std::set<int>& msgs, std::set<int>& wakes, std::set<int>& tms) {
+        for (std::size_t t = 0; t < static_cast<std::size_t>(kTimers); ++t) {
+            if (before.tout[t] == tfrom && after.tout[t] == tto && before.tout_idx[t] == after.tout_idx[t]) {
+                tms.insert(static_cast<int>(t + 1));
+            }
+        }
         for (std::size_t i = 0; i < kMaxMsgs; ++i) {
             if (before.stage[i] == from && after.stage[i] == to) msgs.insert(static_cast<int>(i + 1));
         }
@@ -206,7 +280,7 @@ int main(int argc, char** argv) {
     record("op |-> \"none\"", now, 0);
     walk::Random rng(args.seed);
     for (int step = 0; step < args.steps; ++step) {
-        const unsigned pick = rng.below(20);
+        const unsigned pick = rng.below(22);
         const View before = now;
         std::vector<int> live;
         for (int s = 1; s <= kSessions; ++s) {
@@ -215,16 +289,21 @@ int main(int argc, char** argv) {
         std::string head = "op |-> \"none\"";
         std::size_t fired = 0;
         if (pick < 6 && msg_ids.size() < kMaxMsgs) {
-            const int f = live[rng.below(static_cast<unsigned>(live.size()))];
+            // One send in four comes from no session (nexus or a bridge names only its AI): model sender 0.
+            const bool from_none = rng.below(4) == 0;
+            const int pick_live = live[rng.below(static_cast<unsigned>(live.size()))];
+            const int f = from_none ? 0 : pick_live;
             SendRequest req;
-            req.from_session = real[static_cast<std::size_t>(f)];
-            req.to = owner(f) == "a" ? "b" : "a";
+            req.from_session = from_none ? 0 : real[static_cast<std::size_t>(f)];
+            if (from_none) req.from_ai = owner(pick_live);
+            req.to = owner(pick_live) == "a" ? "b" : "a";
             req.subject = "walk " + std::to_string(step);
             req.body = "mail";
             const SendReceipt rc = bus.send(req);
             if (rc.status.ok) {
                 msg_ids.push_back(rc.message_id);
                 last_to.push_back(0);
+                msg_from.push_back(f);
                 now = observe();
                 head = "op |-> \"send\", from |-> " + std::to_string(f) +
                        ", to |-> " + std::to_string(now.msg_to[msg_ids.size() - 1]);
@@ -232,10 +311,11 @@ int main(int argc, char** argv) {
         } else if (pick < 10) {
             (void)bus.dispatch_all();
             now = observe();
-            std::set<int> msgs, wakes;
-            moved(before, now, "queued", "pending", "waiting", "pending", msgs, wakes);
-            if (!msgs.empty() || !wakes.empty()) {
-                head = "op |-> \"take\", msgs |-> " + int_set(msgs) + ", wakes |-> " + int_set(wakes);
+            std::set<int> msgs, wakes, tms;
+            moved(before, now, "queued", "pending", "waiting", "pending", "waiting", "pending", msgs, wakes, tms);
+            if (!msgs.empty() || !wakes.empty() || !tms.empty()) {
+                head = "op |-> \"take\", msgs |-> " + int_set(msgs) + ", wakes |-> " + int_set(wakes) +
+                       ", timers |-> " + int_set(tms);
             }
         } else if (pick < 13 && !sink.open.empty()) {
             const std::size_t k = rng.below(static_cast<unsigned>(sink.open.size()));
@@ -243,10 +323,12 @@ int main(int argc, char** argv) {
             sink.open.erase(sink.open.begin() + static_cast<std::ptrdiff_t>(k));
             (void)bus.confirm_vendor_turn(a.session, a.attempt, "vt-walk");
             now = observe();
-            std::set<int> msgs, wakes;
-            moved(before, now, "pending", "delivered", "pending", "given", msgs, wakes);
-            if (!msgs.empty() || !wakes.empty()) {
-                head = "op |-> \"deliver\", msgs |-> " + int_set(msgs) + ", wakes |-> " + int_set(wakes);
+            std::set<int> msgs, wakes, tms;
+            moved(before, now, "pending", "delivered", "pending", "given", "pending", "none", msgs, wakes, tms);
+            if (!msgs.empty() || !wakes.empty() || !tms.empty()) {
+                head = "op |-> \"deliver\", msgs |-> " + int_set(msgs) + ", wakes |-> " + int_set(wakes) +
+                       ", timers |-> " + int_set(tms);
+                timers_given += tms.size();
             }
         } else if (pick < 15) {
             // Archive a live session whose AI keeps another; first one holding taken mail, where the prune's rule
@@ -294,7 +376,22 @@ int main(int argc, char** argv) {
                 wake_ids.push_back(rc.id);
                 head = "op |-> \"schedule\", wnum |-> " + std::to_string(wake_ids.size());
             }
-        } else if (pick >= 16) {
+        } else if (pick == 16 && timers.size() < static_cast<std::size_t>(kTimers)) {
+            const int f = live[rng.below(static_cast<unsigned>(live.size()))];
+            ScheduleRequest req;
+            req.from_session = real[static_cast<std::size_t>(f)];
+            req.author_ai = owner(f);
+            req.to = owner(f);
+            req.subject = "timer";
+            req.body = "every";
+            req.every = "5m";
+            req.key = "r" + std::to_string(timers.size() + 1);
+            const ScheduleReceipt rc = bus.schedule(req);
+            if (rc.status.ok) {
+                timers.push_back(Timer{rc.id, rc.due_at_ms, rc.every_ms, 0});
+                head = "op |-> \"timer\", tnum |-> " + std::to_string(timers.size());
+            }
+        } else if (pick >= 17) {
             clock.advance(kFiveMinutes);
             const BusState pre = bus.snapshot();
             fired = bus.tick();
@@ -308,10 +405,12 @@ int main(int argc, char** argv) {
         now = observe();
         record(head, now, fired);
     }
-    std::printf("pruned %zu messages and %zu fired marks over %d steps\n", msgs_pruned, marks_pruned, args.steps);
+    std::printf("pruned %zu messages and %zu fired marks, gave %zu timer occurrences, over %d steps\n", msgs_pruned,
+                marks_pruned, timers_given, args.steps);
     if (!walk::write(args.out, "AppBusPruneTraceData", records, "")) return 1;
-    if (args.faulty.empty() && (msgs_pruned == 0 || marks_pruned == 0)) {
-        std::fprintf(stderr, "the walk never pruned a message or a mark: it binds nothing\n");
+    if (args.faulty.empty() && (msgs_pruned == 0 || marks_pruned == 0 || timers_given == 0)) {
+        std::fprintf(stderr, "the walk never pruned a message or a mark, or never gave a timer occurrence: it binds "
+                             "nothing\n");
         return 3;
     }
     return 0;

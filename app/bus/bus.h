@@ -72,6 +72,8 @@ public:
     Status mark_session_replied(std::uint64_t session_id);
     // Archiving is one way: no BusEngine call sets archived back to false. A restore, if one is ever
     // wanted, is its own named call outside every close/archive path (AppBus.tla ArchivedStaysArchived).
+    // Any such restore must change the prune rule first (prune.h): the prune forgets a closed conversation's
+    // finished mail because archiving is one way, and v1 can reopen an archived session and still answer for it.
     Status archive_session(std::uint64_t session_id);
 
     // Messaging & bridge (#1016 §3, bridge spec, secret scan)

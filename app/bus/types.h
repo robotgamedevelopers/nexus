@@ -382,9 +382,9 @@ enum class BusFault : std::uint8_t {
     StopNotRecorded = 8,
     TimerBurst = 9, // a timer fires again while its last occurrence still waits (RepeatWakes.tla Bug "burst")
     // A prune takes waiting mail of an archived session: the reversed witness of AppBusPrune.tla NeverPruneUndelivered.
-    PruneLive = 10,
+    PruneLive = 12,
     // A prune drops the fired mark a wake still waits on: the reversed witness of AppBusPrune.tla FiresOnce.
-    PruneCurrent = 11
+    PruneCurrent = 13
 };
 
 // Codec & pure string/time helpers (codec.cpp).

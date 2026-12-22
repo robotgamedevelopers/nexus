@@ -4,6 +4,7 @@
 #include "prune.h"
 
 #include <cstdio>
+#include <map>
 #include <set>
 #include <string>
 #include <vector>
@@ -199,18 +200,43 @@ void test_fired_marks() {
     every.in.clear();
     every.every = "5m";
     every.key = "beat";
-    check(bus.schedule(every).status.ok, "timer set");
+    const ScheduleReceipt timer = bus.schedule(every);
+    check(timer.status.ok, "timer set");
+    // Every occurrence id given to a turn, and how often: none may be given twice, though its mark is forgotten.
+    std::map<std::string, int> given;
     std::size_t fired = 0;
-    for (int i = 0; i < 12; ++i) {
+    std::size_t taken_before = sink.taken.size();
+    for (int i = 0; i < 24; ++i) {
         clock.advance(5 * 60000);
         fired += bus.tick();
+        // Every third period the turn is slow: the occurrence waits across a tick, and the timer moves on.
+        if (i % 3 == 2) continue;
         if (bus.dispatch_all() > 0) {
-            check(bus.confirm_vendor_turn(sink.taken.back().session_id, sink.taken.back().expected_attempt, "vt").ok,
-                  "timer occurrence given");
+            const WakeDeliveryRequest& req = sink.taken.back();
+            check(bus.confirm_vendor_turn(req.session_id, req.expected_attempt, "vt").ok, "timer occurrence given");
+            for (const auto& id : req.message_ids) ++given[id];
         }
-        check(bus.snapshot().fired_occurrences.size() <= 1, "a timer keeps at most the mark it waits on");
+        const BusState now = bus.snapshot();
+        check(now.fired_occurrences.size() <= 1, "a timer keeps at most the mark of its last occurrence");
+        for (const auto& occ : now.fired_occurrences) {
+            check(occ.rfind(timer.id + "@", 0) == 0, "the only mark left is the timer's");
+        }
     }
-    check(fired >= 6, "the timer keeps firing as its marks are forgotten");
+    // The last occurrence may still wait: give it.
+    if (bus.dispatch_all() > 0) {
+        const WakeDeliveryRequest& req = sink.taken.back();
+        check(bus.confirm_vendor_turn(req.session_id, req.expected_attempt, "vt").ok, "last occurrence given");
+        for (const auto& id : req.message_ids) ++given[id];
+    }
+    check(sink.taken.size() > taken_before, "the timer's occurrences reach turns");
+    std::size_t total = 0;
+    for (const auto& [id, n] : given) {
+        check(n == 1, "no occurrence id is given to a turn twice");
+        check(id.rfind(timer.id + "@", 0) == 0, "only the timer's occurrences are given");
+        total += static_cast<std::size_t>(n);
+    }
+    check(total == fired, "every occurrence fired is given exactly once");
+    check(fired >= 12, "the timer keeps firing as its marks are forgotten");
 }
 
 // A record the bus cannot read is never pruned: a prune deletes only what it decoded and named (row 3.5 sets such

@@ -54,6 +54,9 @@ app_bus_tlc(app_bus_tlc_trace_faulty_migratedrop AppBusTrace AppBusTrace.cfg inv
 app_bus_tlc(app_bus_tlc_prune AppBusPrune AppBusPrune.cfg pass)
 app_bus_tlc(app_bus_tlc_prune_live AppBusPrune witnesses/WAppBusPruneLive.cfg invariant PROPERTY NeverPruneUndelivered)
 app_bus_tlc(app_bus_tlc_prune_current AppBusPrune witnesses/WAppBusPruneCurrent.cfg invariant PROPERTY FiresOnce)
+app_bus_tlc(app_bus_tlc_prune_open AppBusPrune witnesses/WAppBusPruneOpen.cfg invariant PROPERTY PrunedOnlyClosed)
+app_bus_tlc(app_bus_tlc_prune_backward AppBusPrune witnesses/WAppBusPruneBackward.cfg invariant
+            PROPERTY OccurrenceGivenOnce)
 foreach(seed 1 2 3)
     app_bus_tlc(app_bus_tlc_prune_trace_${seed} AppBusPruneTrace AppBusPruneTrace.cfg pass
                 WALK app_bus_prune_walk DATA AppBusPruneTraceData SEED ${seed} STEPS 300)

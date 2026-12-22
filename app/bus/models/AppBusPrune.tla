@@ -2,36 +2,50 @@
 (***************************************************************************)
 (* Swap row 3.1, part 3: what the bus forgets (app/bus/prune.h).           *)
 (*                                                                         *)
-(* Two AIs, "a" and "b", each own half of Sess. Mail goes between them;    *)
-(* closing a session archives it, and its waiting mail moves to the AI's   *)
-(* continuing session while mail already taken stays. Each wake is a       *)
-(* one-shot an AI sets for itself; a tick finds every set wake due (the     *)
-(* walk moves the clock a full five minutes before each tick).             *)
+(* Two AIs, "a" and "b", each own half of Sess. Mail goes between them,    *)
+(* from a session or from none (nexus, a bridge: sender 0); closing a      *)
+(* session archives it, and its waiting mail moves to the AI's continuing  *)
+(* session while mail already taken stays. Each wake in Wakes is a         *)
+(* one-shot an AI sets for itself; each timer in Timers repeats every      *)
+(* tick. A tick finds every set wake and every timer due (the walk moves   *)
+(* the clock one period before each tick).                                 *)
 (*                                                                         *)
-(* A tick, as BusEngine::tick: a wake whose occurrence was given is swept;  *)
-(* then the prune: a finished message (delivered) goes once its recipient  *)
-(* session is archived and its sender session is too (or was none), and a  *)
-(* fired mark goes once its wake is gone; then every wake without a mark   *)
-(* fires. Waiting and taken mail are never pruned (NeverPruneUndelivered), *)
-(* and a wake fires once (FiresOnce): its mark stays while it waits.       *)
+(* A tick, as BusEngine::tick: a one-shot whose occurrence was given is    *)
+(* swept; then the prune: a finished message (delivered) goes once its     *)
+(* recipient session is archived and its sender session is too (or was    *)
+(* none), and a fired mark goes unless it is the occurrence its wake now   *)
+(* waits on; then every set wake without a mark fires, and every timer     *)
+(* fires its current occurrence unless one of its occurrences still waits  *)
+(* or that occurrence is marked, and moves on to its next occurrence.      *)
+(*                                                                         *)
+(* Checks: waiting and taken mail is never pruned (NeverPruneUndelivered); *)
+(* only mail whose both ends are closed is gone (PrunedOnlyClosed); a      *)
+(* one-shot fires once (FiresOnce); no timer occurrence is given twice     *)
+(* (OccurrenceGivenOnce).                                                  *)
 (*                                                                         *)
 (* Reversed witnesses: Mode "prunelive" also prunes the taken mail of an   *)
-(* archived session; Mode "prunecurrent" also drops the mark a waiting     *)
-(* wake holds, so it fires again.                                          *)
+(* archived session (NeverPruneUndelivered, PrunedOnlyClosed); Mode        *)
+(* "prunecurrent" also drops the mark a waiting wake holds, so it fires    *)
+(* again (FiresOnce); Mode "backward" sends a timer back to its given      *)
+(* occurrence, whose mark the prune already dropped, so that occurrence is *)
+(* given again (OccurrenceGivenOnce): the prune is safe only because a     *)
+(* timer's due time never moves backward.                                  *)
 (***************************************************************************)
 EXTENDS Integers, FiniteSets
 
-CONSTANTS Sess, MaxMsgs, Wakes, Mode
+CONSTANTS Sess, MaxMsgs, Wakes, Timers, MaxTicks, Mode
 
-Modes == {"ok", "prunelive", "prunecurrent"}
+Modes == {"ok", "prunelive", "prunecurrent", "backward"}
 ASSUME Mode \in Modes
 ASSUME Sess = 1..Cardinality(Sess) /\ Cardinality(Sess) >= 4
-ASSUME MaxMsgs \in Nat
+ASSUME MaxMsgs \in Nat /\ MaxTicks \in Nat
 
 Owner(s) == IF 2 * s <= Cardinality(Sess) THEN "a" ELSE "b"
 Msgs == 1..MaxMsgs
+Occ == 1..(MaxTicks + 1)
 Stages == {"unused", "queued", "pending", "delivered", "pruned"}
 WakeStates == {"none", "set", "waiting", "pending", "given", "gone"}
+OutStates == {"none", "waiting", "pending"}
 
 VARIABLES
     arch,        \* [Sess -> BOOLEAN]: SessionEndpoint.archived
@@ -42,10 +56,20 @@ VARIABLES
     wake,        \* [Wakes -> WakeStates]: its occurrence's stage while the wake is stored
     mark,        \* [Wakes -> BOOLEAN]: its "<id>@<due>" is in fired_occurrences
     fires,       \* ghost [Wakes -> 0..2]: how many times it fired
-    lastFired,   \* how many wakes the last step fired (BusEngine::tick's answer)
+    tset,        \* [Timers -> BOOLEAN]: the repeating timer is stored
+    tdue,        \* [Timers -> Occ]: the occurrence it waits on (1 is its first due time)
+    tout,        \* [Timers -> OutStates]: the stage of its last occurrence, while that still waits
+    toutIdx,     \* [Timers -> 0..] : which occurrence that is (0: none yet)
+    tmark,       \* [Timers -> SUBSET Occ]: its occurrences in fired_occurrences
+    tgiven,      \* ghost [Timers -> SUBSET Occ]: its occurrences given to a turn
+    givenTwice,  \* ghost: some timer occurrence was given to a turn twice
+    ticks,       \* ghost: ticks so far (bounds the timers' occurrences)
+    lastFired,   \* how many occurrences the last step fired (BusEngine::tick's answer)
     prunedLive   \* ghost: a prune took mail that was not finished
 
-vars == <<arch, msgCount, msgTo, msgFrom, stage, wake, mark, fires, lastFired, prunedLive>>
+vars == <<arch, msgCount, msgTo, msgFrom, stage, wake, mark, fires, tset, tdue, tout, toutIdx, tmark, tgiven,
+          givenTwice, ticks, lastFired, prunedLive>>
+timerVars == <<tset, tdue, tout, toutIdx, tmark, tgiven, givenTwice>>
 
 TypeOK ==
     /\ arch \in [Sess -> BOOLEAN]
@@ -56,6 +80,13 @@ TypeOK ==
     /\ wake \in [Wakes -> WakeStates]
     /\ mark \in [Wakes -> BOOLEAN]
     /\ fires \in [Wakes -> 0..2]
+    /\ tset \in [Timers -> BOOLEAN]
+    /\ tdue \in [Timers -> Occ]
+    /\ tout \in [Timers -> OutStates]
+    /\ toutIdx \in [Timers -> 0..(MaxTicks + 1)]
+    /\ \A t \in Timers : tmark[t] \subseteq Occ /\ tgiven[t] \subseteq Occ
+    /\ givenTwice \in BOOLEAN
+    /\ ticks \in 0..MaxTicks
     /\ lastFired \in Nat
     /\ prunedLive \in BOOLEAN
 
@@ -68,40 +99,58 @@ Init ==
     /\ wake = [w \in Wakes |-> "none"]
     /\ mark = [w \in Wakes |-> FALSE]
     /\ fires = [w \in Wakes |-> 0]
+    /\ tset = [t \in Timers |-> FALSE]
+    /\ tdue = [t \in Timers |-> 1]
+    /\ tout = [t \in Timers |-> "none"]
+    /\ toutIdx = [t \in Timers |-> 0]
+    /\ tmark = [t \in Timers |-> {}]
+    /\ tgiven = [t \in Timers |-> {}]
+    /\ givenTwice = FALSE
+    /\ ticks = 0
     /\ lastFired = 0
     /\ prunedLive = FALSE
 
-\* send: from a live session to the other AI's live continuing session.
+\* send: from a live session (f) or from none (f = 0: nexus, a bridge) to the other AI's live continuing session.
 Send(f, t) ==
     /\ msgCount < MaxMsgs
-    /\ ~arch[f] /\ ~arch[t] /\ Owner(f) # Owner(t)
+    /\ ~arch[t]
+    /\ f = 0 \/ (~arch[f] /\ Owner(f) # Owner(t))
     /\ LET m == msgCount + 1
        IN /\ msgCount' = m
           /\ msgTo' = [msgTo EXCEPT ![m] = t]
           /\ msgFrom' = [msgFrom EXCEPT ![m] = f]
           /\ stage' = [stage EXCEPT ![m] = "queued"]
     /\ lastFired' = 0
-    /\ UNCHANGED <<arch, wake, mark, fires, prunedLive>>
+    /\ UNCHANGED <<arch, wake, mark, fires, ticks, prunedLive>>
+    /\ UNCHANGED timerVars
 
-\* dispatch: a batch is taken (TakenPending) from live sessions; a wake's occurrence is taken with it.
-Take(M, W) ==
-    /\ M \cup W # {}
+\* dispatch: a batch is taken (TakenPending) from live sessions; occurrences of wakes and timers with it.
+Take(M, W, R) ==
+    /\ M \cup W # {} \/ R # {}
     /\ \A m \in M : m <= msgCount /\ stage[m] = "queued" /\ ~arch[msgTo[m]]
     /\ \A w \in W : wake[w] = "waiting"
+    /\ \A t \in R : tout[t] = "waiting"
     /\ stage' = [m \in Msgs |-> IF m \in M THEN "pending" ELSE stage[m]]
     /\ wake' = [w \in Wakes |-> IF w \in W THEN "pending" ELSE wake[w]]
+    /\ tout' = [t \in Timers |-> IF t \in R THEN "pending" ELSE tout[t]]
     /\ lastFired' = 0
-    /\ UNCHANGED <<arch, msgCount, msgTo, msgFrom, mark, fires, prunedLive>>
+    /\ UNCHANGED <<arch, msgCount, msgTo, msgFrom, mark, fires, ticks, prunedLive>>
+    /\ UNCHANGED <<tset, tdue, toutIdx, tmark, tgiven, givenTwice>>
 
 \* confirm_vendor_turn: the taken batch is delivered, whether or not its session was archived since.
-Deliver(M, W) ==
-    /\ M \cup W # {}
+Deliver(M, W, R) ==
+    /\ M \cup W # {} \/ R # {}
     /\ \A m \in M : m <= msgCount /\ stage[m] = "pending"
     /\ \A w \in W : wake[w] = "pending"
+    /\ \A t \in R : tout[t] = "pending"
     /\ stage' = [m \in Msgs |-> IF m \in M THEN "delivered" ELSE stage[m]]
     /\ wake' = [w \in Wakes |-> IF w \in W THEN "given" ELSE wake[w]]
+    /\ tout' = [t \in Timers |-> IF t \in R THEN "none" ELSE tout[t]]
+    /\ tgiven' = [t \in Timers |-> IF t \in R THEN tgiven[t] \cup {toutIdx[t]} ELSE tgiven[t]]
+    /\ givenTwice' = (givenTwice \/ \E t \in R : toutIdx[t] \in tgiven[t])
     /\ lastFired' = 0
-    /\ UNCHANGED <<arch, msgCount, msgTo, msgFrom, mark, fires, prunedLive>>
+    /\ UNCHANGED <<arch, msgCount, msgTo, msgFrom, mark, fires, ticks, prunedLive>>
+    /\ UNCHANGED <<tset, tdue, toutIdx, tmark>>
 
 \* archive_session: one way; queued mail moves to the AI's continuing session c, taken mail stays.
 Archive(s, c) ==
@@ -109,52 +158,78 @@ Archive(s, c) ==
     /\ arch' = [arch EXCEPT ![s] = TRUE]
     /\ msgTo' = [m \in Msgs |-> IF msgTo[m] = s /\ stage[m] = "queued" THEN c ELSE msgTo[m]]
     /\ lastFired' = 0
-    /\ UNCHANGED <<msgCount, msgFrom, stage, wake, mark, fires, prunedLive>>
+    /\ UNCHANGED <<msgCount, msgFrom, stage, wake, mark, fires, ticks, prunedLive>>
+    /\ UNCHANGED timerVars
 
-\* schedule: a one-shot wake an AI sets for itself.
+\* schedule: a one-shot an AI sets for itself.
 Schedule(w) ==
     /\ wake[w] = "none"
     /\ wake' = [wake EXCEPT ![w] = "set"]
     /\ lastFired' = 0
-    /\ UNCHANGED <<arch, msgCount, msgTo, msgFrom, stage, mark, fires, prunedLive>>
+    /\ UNCHANGED <<arch, msgCount, msgTo, msgFrom, stage, mark, fires, ticks, prunedLive>>
+    /\ UNCHANGED timerVars
+
+\* schedule with every: a timer an AI sets for itself, first due one period ahead.
+ScheduleTimer(t) ==
+    /\ ~tset[t]
+    /\ tset' = [tset EXCEPT ![t] = TRUE]
+    /\ lastFired' = 0
+    /\ UNCHANGED <<arch, msgCount, msgTo, msgFrom, stage, wake, mark, fires, ticks, prunedLive>>
+    /\ UNCHANGED <<tdue, tout, toutIdx, tmark, tgiven, givenTwice>>
 
 Finished(m) == stage[m] = "delivered"
-Prunable(m) == Finished(m) /\ msgTo[m] # 0 /\ arch[msgTo[m]] /\ (msgFrom[m] = 0 \/ arch[msgFrom[m]])
+Closed(m) == msgTo[m] # 0 /\ arch[msgTo[m]] /\ (msgFrom[m] = 0 \/ arch[msgFrom[m]])
+Prunable(m) == Finished(m) /\ Closed(m)
 PrunedNow(m) ==
     \/ Prunable(m)
     \/ Mode = "prunelive" /\ stage[m] \in {"queued", "pending"} /\ msgTo[m] # 0 /\ arch[msgTo[m]]
 
-\* tick: sweep given wakes, prune, then fire every set wake that holds no mark.
+\* tick: sweep given one-shots, prune, then fire every set wake without a mark and every due timer.
 Tick ==
-    LET swept == [w \in Wakes |-> IF wake[w] = "given" THEN "gone" ELSE wake[w]]
-        kept  == [w \in Wakes |-> mark[w] /\ swept[w] # "gone" /\ Mode # "prunecurrent"]
-        due   == {w \in Wakes : swept[w] \notin {"none", "gone"} /\ ~kept[w]}
-    IN /\ stage' = [m \in Msgs |-> IF PrunedNow(m) THEN "pruned" ELSE stage[m]]
-       /\ prunedLive' = (prunedLive \/ \E m \in Msgs : PrunedNow(m) /\ ~Finished(m))
-       /\ wake' = [w \in Wakes |-> IF w \in due THEN "waiting" ELSE swept[w]]
-       /\ mark' = [w \in Wakes |-> kept[w] \/ w \in due]
-       /\ fires' = [w \in Wakes |-> IF w \in due THEN IF fires[w] < 2 THEN fires[w] + 1 ELSE 2 ELSE fires[w]]
-       /\ lastFired' = Cardinality(due)
-       /\ UNCHANGED <<arch, msgCount, msgTo, msgFrom>>
+    /\ ticks < MaxTicks
+    /\ LET swept == [w \in Wakes |-> IF wake[w] = "given" THEN "gone" ELSE wake[w]]
+           kept  == [w \in Wakes |-> mark[w] /\ swept[w] # "gone" /\ Mode # "prunecurrent"]
+           due   == {w \in Wakes : swept[w] \notin {"none", "gone"} /\ ~kept[w]}
+           \* The occurrence a timer waits on; in Mode "backward" a timer whose last occurrence was given goes back
+           \* to that occurrence (a due time moving backward).
+           cur(t) == IF Mode = "backward" /\ tout[t] = "none" /\ toutIdx[t] # 0 THEN toutIdx[t] ELSE tdue[t]
+           \* A timer keeps only the mark of the occurrence it now waits on.
+           tkept == [t \in Timers |-> tmark[t] \cap {cur(t)}]
+           tfire == {t \in Timers : tset[t] /\ tout[t] = "none" /\ cur(t) \notin tkept[t]}
+       IN /\ stage' = [m \in Msgs |-> IF PrunedNow(m) THEN "pruned" ELSE stage[m]]
+          /\ prunedLive' = (prunedLive \/ \E m \in Msgs : PrunedNow(m) /\ ~Finished(m))
+          /\ wake' = [w \in Wakes |-> IF w \in due THEN "waiting" ELSE swept[w]]
+          /\ mark' = [w \in Wakes |-> kept[w] \/ w \in due]
+          /\ fires' = [w \in Wakes |-> IF w \in due THEN IF fires[w] < 2 THEN fires[w] + 1 ELSE 2 ELSE fires[w]]
+          /\ tmark' = [t \in Timers |-> IF t \in tfire THEN tkept[t] \cup {cur(t)} ELSE tkept[t]]
+          /\ tout' = [t \in Timers |-> IF t \in tfire THEN "waiting" ELSE tout[t]]
+          /\ toutIdx' = [t \in Timers |-> IF t \in tfire THEN cur(t) ELSE toutIdx[t]]
+          /\ tdue' = [t \in Timers |-> IF tset[t] THEN cur(t) + 1 ELSE tdue[t]]
+          /\ ticks' = ticks + 1
+          /\ lastFired' = Cardinality(due) + Cardinality(tfire)
+          /\ UNCHANGED <<arch, msgCount, msgTo, msgFrom, tset, tgiven, givenTwice>>
 
 \* A step that changes nothing the model holds (a dispatch that took nothing, a refused send): it fired nothing.
 Idle ==
     /\ lastFired' = 0
-    /\ UNCHANGED <<arch, msgCount, msgTo, msgFrom, stage, wake, mark, fires, prunedLive>>
+    /\ UNCHANGED <<arch, msgCount, msgTo, msgFrom, stage, wake, mark, fires, ticks, prunedLive>>
+    /\ UNCHANGED timerVars
 
 Next ==
-    \/ \E f, t \in Sess : Send(f, t)
-    \/ \E M \in SUBSET Msgs, W \in SUBSET Wakes : Take(M, W) \/ Deliver(M, W)
+    \/ \E f \in Sess \cup {0}, t \in Sess : Send(f, t)
+    \/ \E M \in SUBSET Msgs, W \in SUBSET Wakes, R \in SUBSET Timers : Take(M, W, R) \/ Deliver(M, W, R)
     \/ \E s, c \in Sess : Archive(s, c)
     \/ \E w \in Wakes : Schedule(w)
+    \/ \E t \in Timers : ScheduleTimer(t)
     \/ Tick
     \/ Idle
 
 Spec == Init /\ [][Next]_vars
 
 NeverPruneUndelivered == ~prunedLive
+\* Only mail whose both ends are closed is ever gone (archiving is one way, so this holds in every later state).
+PrunedOnlyClosed == \A m \in Msgs : stage[m] = "pruned" => Closed(m)
 FiresOnce == \A w \in Wakes : fires[w] <= 1
-\* Nothing pruned comes back, and nothing still waiting is ever gone.
-WaitingStays == \A m \in Msgs : (m <= msgCount) => stage[m] # "unused"
+OccurrenceGivenOnce == ~givenTwice
 
 =============================================================================
