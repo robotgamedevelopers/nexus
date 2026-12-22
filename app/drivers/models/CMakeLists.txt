@@ -82,3 +82,21 @@ foreach(fault no-persist clear-reason no-sweep malformed cancel-unstarted)
                     invariant PROPERTY TraceMatches
                     WALK app_drivers_grok_batch_walk DATA GrokChildBatchTraceData SEED 1 STEPS 300 FAULTY ${fault})
 endforeach()
+
+# Usage per account in the store (app/drivers/usage_book.h; swap row 2.11).
+app_drivers_tlc(app_drivers_tlc_usage_book UsageBook UsageBook.cfg pass)
+foreach(bug KeepMark:MarkGoesOnRelief NoCap:CapRespected RestartWipe:Durable DoubleCount:NoDoubleCount)
+    string(REPLACE ":" ";" parts "${bug}")
+    list(GET parts 0 name)
+    list(GET parts 1 inv)
+    string(TOLOWER "${name}" lower)
+    app_drivers_tlc(app_drivers_tlc_usage_book_${lower} UsageBook witnesses/WUsageBook${name}.cfg invariant PROPERTY ${inv})
+endforeach()
+foreach(seed 1 2 3)
+    app_drivers_tlc(app_drivers_tlc_usage_book_trace_${seed} UsageBookTrace UsageBookTrace.cfg pass
+                    WALK app_drivers_usage_book_walk DATA UsageBookTraceData SEED ${seed} STEPS 200)
+endforeach()
+# A book kept in memory only (v1's): the model refuses its trace.
+app_drivers_tlc(app_drivers_tlc_usage_book_trace_faulty_restartwipe UsageBookTrace UsageBookTrace.cfg invariant
+                PROPERTY TraceMatches WALK app_drivers_usage_book_walk DATA UsageBookTraceData SEED 1 STEPS 200
+                FAULTY restartwipe)

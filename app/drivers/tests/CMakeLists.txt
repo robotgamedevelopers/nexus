@@ -17,6 +17,11 @@ add_executable(app_drivers_grok_batch_walk grok_batch_walk.cpp)
 target_link_libraries(app_drivers_grok_batch_walk PRIVATE nexus_app_drivers)
 target_compile_options(app_drivers_grok_batch_walk PRIVATE ${app_drivers_test_warnings})
 
+# The usage book's trace walk (models/UsageBookTrace.tla).
+add_executable(app_drivers_usage_book_walk usage_book_walk.cpp)
+target_link_libraries(app_drivers_usage_book_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_usage_book_walk PRIVATE ${app_drivers_test_warnings})
+
 if(APP_DRIVERS_TESTS)
     add_executable(muse_terminal_test muse_terminal_test.cpp)
     target_link_libraries(muse_terminal_test PRIVATE nexus_app_drivers)
@@ -72,6 +77,13 @@ if(APP_DRIVERS_TESTS)
     )
     add_test(NAME app_drivers_cases COMMAND app_drivers_cases_test)
     set_tests_properties(app_drivers_cases PROPERTIES LABELS unit TIMEOUT 60)
+
+    # Usage per account in the store (usage_book.h), across restarts; fed by the session manager's Mock driver.
+    add_executable(app_drivers_usage_book_test usage_book_test.cpp)
+    target_link_libraries(app_drivers_usage_book_test PRIVATE nexus_app_drivers_mock_on)
+    target_compile_options(app_drivers_usage_book_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_usage_book COMMAND app_drivers_usage_book_test)
+    set_tests_properties(app_drivers_usage_book PROPERTIES LABELS unit TIMEOUT 60)
 
     # /restart of one AI (restart.cpp): the stop path, then a fresh driver; never refused; a sign-in hold stands.
     add_executable(app_drivers_restart_test restart_test.cpp)

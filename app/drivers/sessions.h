@@ -424,6 +424,8 @@ private:
     // down, so the next start decides again through the gates.
     void stop_for_wall_change(Runtime& rt);
     void update_meter_from_usage(Runtime& rt, const proto::Usage& u, std::optional<double> cost);
+    void record_usage_quota(Runtime& rt, const proto::Quota& q, std::uint64_t now_ms);
+    void record_usage_meter(Runtime& rt, const proto::MeterUpdate& mu, std::uint64_t now_ms);
     // restart.cpp: one poll of a session whose restart waits for its stopped turn; and the old driver's end and the
     // fresh one's start (cut_line, when not empty, goes in the transcript first). why_out: a failed start's reason.
     Status restart_step(Runtime& rt, const std::string& session_id, std::uint64_t now_ms, const ProcessExit& ex,

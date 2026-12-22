@@ -1,5 +1,6 @@
 #include <cstdio>
 #include "sessions.h"
+#include "usage_book.h"
 #if !defined(_WIN32)
 #include <unistd.h>
 #endif
@@ -1994,6 +1995,7 @@ Status DriverSessionManager::clear_session_context(const std::string& session_id
     // running turn and queue intact, and late replies cannot enter the new transcript.
     const auto saved = persist_session(fresh.snap);
     if (!saved.is_ok()) return saved;
+    (void)UsageBook::session_cleared(store_, fresh.snap.global_id); // v1 supervisor.cpp:612-615
     if (current.proc) (void)current.proc->terminate(true);
     current = std::move(fresh);
     return Status::ok();
@@ -2055,6 +2057,24 @@ void DriverSessionManager::update_meter_from_usage(Runtime& rt, const proto::Usa
         if (u.cache_write) m.tokens->cached_write = *u.cache_write;
     }
     if (cost) m.cost_usd = cost;
+}
+
+// The account's usage book (usage_book.h): each window a harness reports, as v1's Hub::reportQuota kept it.
+void DriverSessionManager::record_usage_quota(Runtime& rt, const proto::Quota& q, std::uint64_t now_ms) {
+    if (rt.snap.config.account.empty()) return;
+    (void)UsageBook::report_quota(store_, rt.snap.config.account, q.minutes, q.used_percent, q.model, now_ms);
+    if (q.has_fallback_credits) (void)UsageBook::set_fallback(store_, rt.snap.config.account, true);
+}
+
+// A meter update's session usage and windows, into the usage book.
+void DriverSessionManager::record_usage_meter(Runtime& rt, const proto::MeterUpdate& mu, std::uint64_t now_ms) {
+    proto::Usage u = mu.usage.value_or(proto::Usage{});
+    if (mu.context_used) u.context_used = mu.context_used;
+    if (mu.context_window) u.context_window = mu.context_window;
+    if (mu.usage || mu.context_used || mu.context_window || mu.cost_usd) {
+        (void)UsageBook::session_usage(store_, rt.snap.global_id, rt.snap.config.account, u, mu.cost_usd);
+    }
+    for (const auto& q : mu.quota) record_usage_quota(rt, q, now_ms);
 }
 
 std::vector<std::string> DriverSessionManager::clear_account_credits(std::string_view account,
@@ -2148,6 +2168,7 @@ void DriverSessionManager::mark_turn_answered(Runtime& rt, std::uint64_t now_ms,
     rt.snap.sign_in_held = false;
     rt.snap.credits.answered();
     if (!rt.snap.config.account.empty()) {
+        (void)UsageBook::answered(store_, rt.snap.config.account); // v1 Hub::reportAnswered
         (void)clear_account_credits(rt.snap.config.account, now_ms);
     }
 }
@@ -2265,6 +2286,7 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         if (q->has_fallback_credits) {
             rt.snap.config.account_has_fallback = true;
         }
+        record_usage_quota(rt, *q, now_ms);
         const bool avail_verdict = (q->used_percent < 100) ||
                                    account_has_fallback_credits(rt.snap.config.harness,
                                                                 rt.snap.config.account_has_fallback);
@@ -2288,6 +2310,7 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
     }
     if (const auto* us = std::get_if<proto::Usage>(&msg)) {
         update_meter_from_usage(rt, *us, std::nullopt);
+        (void)UsageBook::session_usage(store_, rt.snap.global_id, rt.snap.config.account, *us, std::nullopt);
         return Status::ok();
     }
     if (const auto* mu = std::get_if<proto::MeterUpdate>(&msg)) {
@@ -2296,6 +2319,7 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         if (mu->context_used) rt.snap.meter->context_used = mu->context_used;
         if (mu->context_window) rt.snap.meter->context_window = mu->context_window;
         if (mu->cost_usd) rt.snap.meter->cost_usd = mu->cost_usd;
+        record_usage_meter(rt, *mu, now_ms);
         if (!mu->quota.empty()) {
             rt.snap.meter->quota.clear();
             for (const auto& qi : mu->quota) {
@@ -2321,6 +2345,9 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
             const bool fallback = account_has_fallback_credits(rt.snap.config.harness,
                                                                rt.snap.config.account_has_fallback);
             rt.snap.wake_pending = true;
+            if (!rt.snap.config.account.empty()) {
+                (void)UsageBook::limit_reached(store_, rt.snap.config.account, now_ms); // v1 drivers.cpp:3316
+            }
             if (!fallback) {
                 rt.snap.credits.limit_reported(er->resets_at, rt.snap.config.account);
                 rt.snap.credits.exhausted();
@@ -2407,6 +2434,8 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         }
         if (dn->usage || dn->session_cost_usd) {
             update_meter_from_usage(rt, dn->usage.value_or(proto::Usage{}), dn->session_cost_usd);
+            (void)UsageBook::turn_done(store_, rt.snap.global_id, rt.snap.config.account, dn->usage,
+                                       dn->session_cost_usd);
         }
         seal_growing_internal(rt, false);
         sync_steer_tracking(rt);
