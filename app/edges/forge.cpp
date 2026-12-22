@@ -435,6 +435,18 @@ bool check_not_verified(const std::string& check_name) {
     return !check_name.empty() && check_name.back() == ')' && check_name.find(" (not verified: ") != std::string::npos;
 }
 
+std::string everywhere_verdict_base(const std::string& check_name) {
+    static const std::string kSuffix = "-everywhere";
+    if (check_name.size() > kSuffix.size() &&
+        check_name.compare(check_name.size() - kSuffix.size(), kSuffix.size(), kSuffix) == 0) {
+        return check_name.substr(0, check_name.size() - kSuffix.size());
+    }
+    if (check_name.empty() || check_name.back() != ')') return {};
+    const std::size_t at = check_name.find(kSuffix + " (");
+    if (at == 0 || at == std::string::npos) return {};
+    return check_name.substr(0, at);
+}
+
 Status ForgeClient::ci_status(const CallerIdentity& caller, const RepoRef& repo, const std::string& head_sha40,
                               CiStatusReport& out) {
     out = CiStatusReport{};
@@ -450,6 +462,7 @@ Status ForgeClient::ci_status(const CallerIdentity& caller, const RepoRef& repo,
     bool any_pending = false;
     bool any_passed = false;
     bool any_unverified = false;
+    std::vector<CheckRunStatus> read;
     const auto unreadable = [&](const std::string& why_unread, Code code = Code::invalid, int os_error = 0) {
         out.overall_state = "unreadable";
         out.all_passed = false;
@@ -489,18 +502,11 @@ Status ForgeClient::ci_status(const CallerIdentity& caller, const RepoRef& repo,
             chk.name = run.get_str("name");
             chk.status = run.get_str("status");
             chk.conclusion = run.get_str("conclusion");
-            if (chk.status != "completed") {
-                any_pending = true;
-            } else if (chk.conclusion != "success" && chk.conclusion != "neutral" && chk.conclusion != "skipped") {
-                any_failed = true;
-            } else if (check_not_verified(chk.name)) {
-                // An -everywhere check whose legs did not all finish (.github/everywhere.py): green, but no verdict on
-                // the code. Never read as passed: it is to be run again.
-                any_unverified = true;
-            } else {
-                any_passed = true;
+            const JsonVal* id = run.get("id");
+            if (id != nullptr && id->kind == JKind::num_v && std::isfinite(id->num) && id->num >= 1) {
+                chk.id = static_cast<long long>(id->num);
             }
-            out.checks.push_back(std::move(chk));
+            read.push_back(std::move(chk));
         }
         runs_read += arr->arr.size();
         if (arr->arr.size() < kPerPage) break;
@@ -509,6 +515,50 @@ Status ForgeClient::ci_status(const CallerIdentity& caller, const RepoRef& repo,
     if (total_count >= 0 && runs_read < static_cast<std::size_t>(total_count)) {
         return unreadable("read " + std::to_string(runs_read) + " of " + std::to_string(total_count));
     }
+
+    // One verdict per workflow: each workflow run on this head adds its own -everywhere check, and a later run's does
+    // not replace an earlier one's (a draft's "core-everywhere (not verified: draft)" stays beside the
+    // "core-everywhere" of the run "ready for review" started; a run cancelled by a newer one on the same head leaves
+    // its verdict cancelled). Only the newest of each workflow, by check run id, is judged; the older ones are
+    // superseded. A group in which any verdict has no id cannot be ordered, so all of its verdicts are judged.
+    std::map<std::string, long long> newest;   // base -> the largest id among its verdicts
+    std::map<std::string, bool> unordered;     // base -> some verdict of it came with no id
+    for (const CheckRunStatus& chk : read) {
+        const std::string base = everywhere_verdict_base(chk.name);
+        if (base.empty()) continue;
+        if (chk.id <= 0) unordered[base] = true;
+        long long& top = newest[base];
+        if (chk.id > top) top = chk.id;
+    }
+    bool any_verdict = false;
+    bool any_skipped = false;
+    for (CheckRunStatus& chk : read) {
+        const std::string base = everywhere_verdict_base(chk.name);
+        if (!base.empty()) {
+            if (!unordered[base] && chk.id != newest[base]) {
+                out.superseded.push_back(std::move(chk));
+                continue;
+            }
+            any_verdict = true;
+        }
+        if (chk.status != "completed") {
+            any_pending = true;
+        } else if (chk.conclusion != "success" && chk.conclusion != "neutral" && chk.conclusion != "skipped") {
+            any_failed = true;
+        } else if (check_not_verified(chk.name)) {
+            // An -everywhere check whose legs did not all finish (.github/everywhere.py), or a draft's: green, but no
+            // verdict on the code. Never read as passed.
+            any_unverified = true;
+        } else if (chk.conclusion == "skipped") {
+            // A job that did not run checked nothing. Beside a verdict it decides nothing (the verdict judges it);
+            // with no verdict on the head it leaves the head not verified (below), never passed.
+            any_skipped = true;
+        } else {
+            any_passed = true;
+        }
+        out.checks.push_back(std::move(chk));
+    }
+    if (any_skipped && !any_verdict) any_unverified = true;
 
     HttpResponse st_resp;
     const std::string st_path = "/repos/" + repo.org + "/" + repo.name + "/commits/" + head_sha40 + "/status";
@@ -570,7 +620,8 @@ Status ForgeClient::merge_pr(const CallerIdentity& caller, const MergePrRequest&
             return Status{Code::invalid, 0,
                           ci.overall_state == "not_verified"
                               ? "forge merge_pr: CI is not verified at " + req.expected_head_sha +
-                                    " (a check's legs did not all finish): run it again"
+                                    " (a verdict whose legs did not all finish, a draft's verdict, or a skipped job"
+                                    " with no verdict)"
                               : "forge merge_pr: CI is not green at " + req.expected_head_sha};
         }
         for (const std::string& req_name : req.required_checks) {

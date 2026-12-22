@@ -375,6 +375,7 @@ struct CheckRunStatus {
     std::string name;
     std::string status;
     std::string conclusion;
+    long long id = 0;  // GitHub's check run id: a later run's check has a larger one; 0 when the answer gave none
 };
 
 // Whether a check run's name carries the not-verified marker the -everywhere checks put in their title when a leg did
@@ -382,10 +383,18 @@ struct CheckRunStatus {
 // green but no verdict on the code; it is never read as passed (or as red): it is to be run again.
 [[nodiscard]] bool check_not_verified(const std::string& check_name);
 
+// The workflow a verdict check belongs to: "core" for "core-everywhere" and for "core-everywhere (not verified:
+// draft)"; empty for any other name ("core-everywhere-legs", "linux"). A head carries one verdict per workflow run on
+// it: a draft's run, then the run "ready for review" started, give "core-everywhere (not verified: draft)" and later
+// "core-everywhere". ci_status judges only the newest verdict of each workflow (the largest check run id) and lists the
+// older ones as superseded. Other names are never grouped: a plain job name ("linux") repeats across workflows.
+[[nodiscard]] std::string everywhere_verdict_base(const std::string& check_name);
+
 struct CiStatusReport {
     std::string head_sha;
     std::string overall_state;  // "success", "pending", "failure", "not_verified", "unreadable"
-    std::vector<CheckRunStatus> checks;
+    std::vector<CheckRunStatus> checks;      // every check judged
+    std::vector<CheckRunStatus> superseded;  // older verdicts of a workflow whose newer verdict is in checks
     bool all_passed = false;
 };
 

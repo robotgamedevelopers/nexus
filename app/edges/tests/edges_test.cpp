@@ -1813,6 +1813,7 @@ public:
         std::string name;
         std::string status;
         std::string conclusion;
+        long long id = 0;  // the check run's id; 0: the answer gives none
     };
     TlsHandshakeInfo tls{"TLSv1.3", "X25519MLKEM768", "TLS_AES_256_GCM_SHA384", true};
     std::string sha = "3333333333333333333333333333333333333333";
@@ -1875,7 +1876,7 @@ protected:
                 comma = true;
                 const Run& r = runs[static_cast<std::size_t>(i)];
                 body += "{\"name\":\"" + r.name + "\",\"status\":\"" + r.status + "\",\"conclusion\":\"" +
-                        r.conclusion + "\"}";
+                        r.conclusion + "\"" + (r.id > 0 ? ",\"id\":" + std::to_string(r.id) : std::string()) + "}";
             }
             body += "]}";
             resp.body = body;
@@ -2013,6 +2014,130 @@ void forge_ci_status_reads_every_page() {
         CHECK(!forge.ci_status(emma, repo, http.sha, ci).ok());
         CHECK(!ci.all_passed);
         CHECK(merge_refused(http));
+    }
+}
+
+// One verdict per workflow: a head marked ready with no new push carries its draft run's verdict beside the ready
+// run's, and a run cancelled on the same head leaves its verdict cancelled. ci_status judges only the newest
+// -everywhere verdict of each workflow, by check run id; plain job names are never grouped; a skipped job with no
+// verdict on the head is not verified.
+void forge_ci_status_newest_verdict() {
+    phase("forge_ci_status_newest_verdict");
+    ManualClock clock{1700036000};
+    MemoryAuditSink sink;
+    AuditLog audit(clock, &sink);
+    StaticCreds creds;
+    CallerIdentity emma{"emma", "EMMA", AiOwner::glenn, "sp", "mas-bandwidth"};
+    RepoRef repo{"mas-bandwidth", "nexus"};
+    using Run = PagedChecksHttp::Run;
+    const std::string draft = "core-everywhere (not verified: draft)";
+    const auto judge = [&](std::vector<Run> runs, CiStatusReport& ci) {
+        PagedChecksHttp http;
+        http.runs = std::move(runs);
+        ForgeClient forge(http, creds, audit);
+        return forge.ci_status(emma, repo, http.sha, ci);
+    };
+    const auto merges = [&](std::vector<Run> runs) {
+        PagedChecksHttp http;
+        http.runs = std::move(runs);
+        ForgeClient forge(http, creds, audit);
+        MergePrRequest m{repo, 7, http.sha, MergeMethod::squash, "merge newest", true, {"core-everywhere"}};
+        MergeResult res;
+        const Status s = forge.merge_pr(emma, m, res);
+        return s.ok() && res.merged && http.merges == 1;
+    };
+
+    // The workflow of a verdict, by name only.
+    CHECK(everywhere_verdict_base("core-everywhere") == "core");
+    CHECK(everywhere_verdict_base(draft) == "core");
+    CHECK(everywhere_verdict_base("app-ui-kit-everywhere (not verified: 1 timed out at 2m)") == "app-ui-kit");
+    CHECK(everywhere_verdict_base("core-everywhere-legs").empty());
+    CHECK(everywhere_verdict_base("core-everywhere-paths").empty());
+    CHECK(everywhere_verdict_base("linux").empty());
+    CHECK(everywhere_verdict_base("-everywhere").empty());
+    CHECK(everywhere_verdict_base("-everywhere (not verified: draft)").empty());
+    CHECK(everywhere_verdict_base("core-everywhere (not verified: draft").empty());
+
+    // 1. The draft's verdict, then the ready run's passed: passes, the draft's listed as superseded; merges.
+    {
+        const std::vector<Run> runs{{draft, "completed", "success", 10},
+                                    {"core (linux-gcc)", "completed", "success", 21},
+                                    {"core-everywhere", "completed", "success", 22}};
+        CiStatusReport ci;
+        CHECK_OK(judge(runs, ci));
+        CHECK(ci.all_passed && ci.overall_state == "success");
+        CHECK(ci.superseded.size() == 1 && ci.superseded[0].name == draft && ci.checks.size() == 2);
+        CHECK(merges(runs));
+    }
+    // 2. A passed verdict, then a draft's on the same head (newer, listed first): not verified, merge refused.
+    {
+        const std::vector<Run> runs{{draft, "completed", "success", 30},
+                                    {"core-everywhere", "completed", "success", 22}};
+        CiStatusReport ci;
+        CHECK_OK(judge(runs, ci));
+        CHECK(!ci.all_passed && ci.overall_state == "not_verified");
+        CHECK(ci.superseded.size() == 1 && ci.superseded[0].name == "core-everywhere");
+        CHECK(!merges(runs));
+    }
+    // 3. A draft's verdict cancelled by the ready run on the same head, then the ready run's passed: passes.
+    {
+        const std::vector<Run> runs{{draft, "completed", "cancelled", 10},
+                                    {"core-everywhere", "completed", "success", 22}};
+        CiStatusReport ci;
+        CHECK_OK(judge(runs, ci));
+        CHECK(ci.all_passed && ci.overall_state == "success");
+        CHECK(merges(runs));
+    }
+    // 4. A newer verdict red over an older passed one: red.
+    {
+        CiStatusReport ci;
+        CHECK_OK(judge({{"core-everywhere", "completed", "success", 10},
+                        {"core-everywhere", "completed", "failure", 20}},
+                       ci));
+        CHECK(!ci.all_passed && ci.overall_state == "failure");
+    }
+    // 5. Grouped per workflow: core's newest passed does not stand for app's draft.
+    {
+        CiStatusReport ci;
+        CHECK_OK(judge({{draft, "completed", "success", 10}, {"core-everywhere", "completed", "success", 22},
+                        {"app-everywhere (not verified: draft)", "completed", "success", 11}},
+                       ci));
+        CHECK(!ci.all_passed && ci.overall_state == "not_verified");
+    }
+    // 6. Plain job names and -legs jobs repeat across workflows and runs: never grouped, an older red is still red.
+    {
+        CiStatusReport ci;
+        CHECK_OK(judge({{"linux", "completed", "failure", 10}, {"linux", "completed", "success", 20},
+                        {"core-everywhere", "completed", "success", 22}},
+                       ci));
+        CHECK(!ci.all_passed && ci.overall_state == "failure");
+        CHECK_OK(judge({{"core-everywhere-legs", "completed", "failure", 10},
+                        {"core-everywhere-legs", "completed", "success", 20},
+                        {"core-everywhere", "completed", "success", 22}},
+                       ci));
+        CHECK(!ci.all_passed && ci.overall_state == "failure");
+    }
+    // 7. A verdict that came with no id cannot be ordered: every verdict of its workflow is judged.
+    {
+        CiStatusReport ci;
+        CHECK_OK(judge({{draft, "completed", "success", 0}, {"core-everywhere", "completed", "success", 22}}, ci));
+        CHECK(!ci.all_passed && ci.overall_state == "not_verified" && ci.superseded.empty());
+    }
+    // 8. Skipped jobs: beside a passed verdict they decide nothing; with no verdict on the head (v2-parity's and
+    //    prax-upstream's jobs on a draft) they are not verified, never passed, even beside a passed plain check.
+    {
+        CiStatusReport ci;
+        CHECK_OK(judge({{"v2-parity (linux-gcc)", "completed", "skipped", 5},
+                        {"core-everywhere", "completed", "success", 22}},
+                       ci));
+        CHECK(ci.all_passed && ci.overall_state == "success");
+        CHECK_OK(judge({{"v2-parity (linux-gcc)", "completed", "skipped", 5},
+                        {"v2-parity inverse (linux-gcc)", "completed", "skipped", 6}},
+                       ci));
+        CHECK(!ci.all_passed && ci.overall_state == "not_verified");
+        CHECK_OK(judge({{"v2-parity (linux-gcc)", "completed", "skipped", 5}, {"ci/linux", "completed", "success", 6}},
+                       ci));
+        CHECK(!ci.all_passed && ci.overall_state == "not_verified");
     }
 }
 
@@ -2360,6 +2485,7 @@ int main(int argc, char** argv) {
         real_git_clone_branch_merge_push_and_push_guard(git_bin, ssh_bin);
         native_forge_pq_tls_ci_and_merge_gate();
         forge_ci_status_reads_every_page();
+        forge_ci_status_newest_verdict();
         headless_bench_worker_reserve_wall_and_paths(git_bin);
         pinned_plays_runner_inventory_check_idempotency_and_cancel(git_bin, ssh_bin);
     }
