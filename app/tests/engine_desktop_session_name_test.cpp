@@ -21,18 +21,19 @@ using nexus::app::test::require;
 using nexus::app::test::write_roster_fixtures;
 
 void test_the_lists() {
-    for (const auto* list : {&engine::local_window_record_kind, &engine::remote_window_record_kind}) {
-        require((*list)(sync::kKindSessionName), "both windows read session_name");
+    using KindList = bool (*)(std::string_view);
+    for (const KindList list : {KindList{&engine::local_window_record_kind}, KindList{&engine::remote_window_record_kind}}) {
+        require(list(sync::kKindSessionName), "both windows read session_name");
         for (std::string_view kind : {"roster", "sprint", sync::kKindSessionCursor, sync::kKindSessionMeter,
                                       sync::kKindSessionAgents, sync::kKindSessionStatus,
                                       sync::kKindSessionTranscript, sync::kKindSessionPromptQueue}) {
-            require((*list)(kind), "both windows read every projected session kind they read before");
+            require(list(kind), "both windows read every projected session kind they read before");
         }
         // Raw driver, bus and outbox records never reach a window.
         for (std::string_view kind : {std::string_view(sync::kKindPromptOutbox), std::string_view(sync::kKindSessionWaits),
                                       drivers::DriverSessionManager::kSessionKind,
                                       std::string_view(engine::ui_layer_store::kHistoryKind)}) {
-            require(!(*list)(kind), "no window reads raw driver, wait, outbox or layer-history records");
+            require(!list(kind), "no window reads raw driver, wait, outbox or layer-history records");
         }
     }
     require(engine::local_window_record_kind(engine::ui_layer_store::kLayerKind) &&
