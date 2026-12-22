@@ -85,4 +85,5 @@ add_test(NAME app_migration_switch_enum_planted
          COMMAND ${CMAKE_COMMAND} "-DCOMMAND=${mig_sw_cmd}" -DEXPECT=${mig_expect_switch_msg} -P ${mig_expect_script})
 set_tests_properties(app_migration_switch_enum_planted PROPERTIES LABELS check TIMEOUT 30)
 
-set_tests_properties(app_migration_nodiscard_planted app_migration_switch_enum_planted PROPERTIES RESOURCE_LOCK app_migration_planted_build)
+# One lock for every test that builds inside the build directory: core/tests/CMakeLists.txt says why.
+set_tests_properties(app_migration_nodiscard_planted app_migration_switch_enum_planted PROPERTIES RESOURCE_LOCK nexus_build_dir)
