@@ -36,9 +36,10 @@ TLA+: models/ClaudeDriver.tla `AnsweredResume`, witness models/witnesses/WDrvAns
 #1841 `drivers/claude/src/project-settings.ts` (1-37) and its test `drivers/claude/test/unit/project-settings.test.ts`
 (1-60); wired at `drivers/claude/src/main.ts` `startHarness` and `drivers/claude/src/wall.ts` `wallOptions`
 (`projectSettings` protects `<cwd>/.claude`); documented in `drivers/claude/drivers.example` 16-20. The check only runs
-when `--setting-sources` selects `project` or `local`; v1's default selects none. v2 has no setting-sources option
-today (its Claude argv never carries `--setting-sources`), so only the default case is observable in v2; the refusal
-cases wait for the option to be ported.
+when `--setting-sources` selects `project` or `local`; v1's default selects none, which the SDK passes as
+`--setting-sources=` with an empty value. Since row 1.13 v2's Claude argv carries that same empty `--setting-sources=`
+(with the flag left out, the CLI would load every source), so no settings file loads; only the default case is
+observable in v2, and the refusal cases wait for the drivers file's own setting sources to be ported (row 1.16).
 
 ## project-folders.json (data only, parked)
 

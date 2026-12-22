@@ -116,6 +116,10 @@ void seed_minimal_v1(const std::string& root, HandoverOptions& opts) {
     opts.v1.server_service_unit_path = root + "/svc/nexus-server.service";
     opts.v2_root_dir = root + "/v2";
     opts.allow_dry_run_controller = true;
+    // The walk's dry-run service controller installs no v2 boot tree (as the rehearsal test's fixture): with the
+    // check on, its default since cutover C1, every cutover here aborts before staging and no walk reaches a
+    // commit, a probe or a fault.
+    opts.verify_v2_boot_target = false;
 }
 
 } // namespace
@@ -163,27 +167,63 @@ int main(int argc, char** argv) {
     HandoverEngine eng(&obs);
     obs.attach(&eng);
 
+    // A faulty walk that never reached its fault proves nothing, whatever TLC then says of its trace: each faulty
+    // cutover below must leave the mark its fault makes in the records it adds, or the walk exits 1 by name.
+    std::size_t fault_from = 0;
+    auto fault_reached = [&](const char* name, bool (*marks)(const TraceRecord&)) -> bool {
+        for (std::size_t i = fault_from; i < obs.records.size(); ++i) {
+            if (marks(obs.records[i])) return true;
+        }
+        std::fprintf(stderr,
+                     "app_migration_walk: seed %lu: --faulty-%s: the fault was never reached (the faulty cutover "
+                     "added %zu records, ending in phase %s, marker %s)\n",
+                     seed, name, obs.records.size() - fault_from, phase_tla_name(eng.phase()),
+                     marker_tla_name(eng.cutover_marker()));
+        return false;
+    };
+
     if (faulty == "--faulty-incomplete") {
         while (obs.records.size() < target_steps) {
             (void)eng.dry_run(opts);
         }
         opts.trace_bug = TraceBug::IncompleteImport;
+        fault_from = obs.records.size();
         (void)eng.execute_cutover(opts, [](const std::string&, std::string&) { return true; });
+        // Reached: probation entered with the import short of every domain.
+        if (!fault_reached("incomplete", [](const TraceRecord& r) {
+                return r.op == "enter_probation" && !r.a2_committed;
+            })) {
+            return 1;
+        }
     } else if (faulty == "--faulty-unhealthy") {
         while (obs.records.size() < target_steps) {
             (void)eng.dry_run(opts);
         }
         opts.trace_bug = TraceBug::PromoteUnhealthy;
+        fault_from = obs.records.size();
         (void)eng.execute_cutover(opts, [](const std::string&, std::string&) { return false; });
+        // Reached: v2 committed without its health probe passing.
+        if (!fault_reached("unhealthy", [](const TraceRecord& r) { return r.op == "faulty_unhealthy"; })) return 1;
     } else if (faulty == "--faulty-early_swap") {
         while (obs.records.size() < target_steps) {
             (void)eng.dry_run(opts);
         }
         opts.trace_bug = TraceBug::EarlyUnitSwap;
+        fault_from = obs.records.size();
         (void)eng.execute_cutover(opts, [](const std::string&, std::string& why) {
             why = "probe failed after early unit swap";
             return false;
         });
+        // Reached: probation entered with the live units already handed to v2.
+        if (!fault_reached("early_swap", [](const TraceRecord& r) {
+                return r.op == "enter_probation" && r.service_owner == "v2_staged";
+            })) {
+            return 1;
+        }
+    } else if (!faulty.empty()) {
+        std::fprintf(stderr, "app_migration_walk: unknown fault %s (incomplete, unhealthy or early_swap)\n",
+                     faulty.c_str());
+        return 2;
     } else {
         while (obs.records.size() + 45 < target_steps) {
             (void)eng.dry_run(opts);
@@ -229,8 +269,18 @@ int main(int argc, char** argv) {
             });
         } else {
             (void)eng.execute_cutover(opts, [](const std::string&, std::string&) { return true; });
+            // A live write v2 refuses records no step: stop by name, never ask again for ever (a cutover that did
+            // not commit left this loop spinning, and the model check with no time limit never ended).
             while (obs.records.size() < target_steps) {
-                (void)eng.accept_v2_live_write(opts.v2_root_dir);
+                const Status wst = eng.accept_v2_live_write(opts.v2_root_dir);
+                if (!wst.ok()) {
+                    std::fprintf(stderr,
+                                 "app_migration_walk: seed %lu: v2 refused a live write after the cutover that was to "
+                                 "commit (phase %s, marker %s, records %zu of %zu): %s\n",
+                                 seed, phase_tla_name(eng.phase()), marker_tla_name(eng.cutover_marker()),
+                                 obs.records.size(), target_steps, wst.message.c_str());
+                    return 1;
+                }
             }
         }
     }
