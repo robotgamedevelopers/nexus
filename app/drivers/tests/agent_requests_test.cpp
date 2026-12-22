@@ -537,7 +537,7 @@ void test_an_answer_too_long_to_write_is_a_refusal() {
     CHECK(out.log.size() == 2 && out.log[0].find("is not sent") != std::string::npos);
     out = {};
     CHECK(ar::answer_claude_control_request(
-        parse(R"({"type":"control_request","request_id":")" + big + R"(","request":{"subtype":"hook_callback"}})"), ctx,
+        parse(R"({"type":"control_request","request_id":")" + big + R"(","request":{"subtype":"mcp_message"}})"), ctx,
         out));
     CHECK(out.replies.empty() && out.log.size() == 2 && out.log[0].find("is not sent") != std::string::npos);
     ctx.claude_bypass = false;

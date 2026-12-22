@@ -314,7 +314,7 @@ int main(int argc, char** argv) {
     for (int k = 1; k <= kApprovals; ++k) f << (k > 1 ? ", " : "") << q(name_of(k));
     f << ">>\nTraceStages == 0.." << kLastStage << "\nTraceCap == " << kCap
       << "\nTraceQuiet == " << ar::MuseApprovals::kQuietMs << "\nTraceSweep == " << ar::MuseApprovals::kSweepMs
-      << "\nTraceMaxStep == 1000000000\nTraceMaxTime == 1000000000000\nTraceMaxN == 1000000000\nTrace == <<\n";
+      << "\nTraceMaxStep == " << kSteps[4] << "\nTraceMaxTime == 2000000000\nTraceMaxN == 1000000000\nTrace == <<\n";
     const auto& recs = walk.records();
     std::map<std::string, int> kinds;
     for (std::size_t i = 0; i < recs.size(); ++i) {

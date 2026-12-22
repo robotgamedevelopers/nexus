@@ -187,10 +187,13 @@ AnswerListing(l) ==
 Next ==
     \/ \E a \in Approvals : Open(a) \/ Ask(a) \/ View(a) \/ Resolved(a)
     \/ \E m \in w.inflight : Accept(m) \/ Refuse(m)
-    \/ \E d \in 1..MaxStep : Tick(d)
     \/ \E l \in listing : AnswerListing(l)
+    \/ \E d \in 1..MaxStep : Tick(d)
 
 Spec == Init /\ [][Next]_vars
+
+\* The pending rows' order in the .cfg files (a .cfg cannot write a sequence): Order <- ModelOrder.
+ModelOrder == <<"a1", "a2", "a3", "a4">>
 
 \* Bounds the state space.
 Bounded == w.n <= MaxN
