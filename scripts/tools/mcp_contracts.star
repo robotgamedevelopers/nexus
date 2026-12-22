@@ -297,23 +297,22 @@ def test_mcp_contracts_r241():
     if decide_secrets_set_prompt(caller, {"action": "set", "name": "ANTHROPIC_API_KEY", "value": "leak"})["ok"]:
         fail("R241 must refuse raw secret in args")
 
-    # Row 3.9: nexus_bus_send's sizes are v1's: subject 4096 characters, body 1 MiB of bytes, to "nexus/" + 128.
-    big = {"to": "nexus/" + "a" * 128, "subject": "s" * 4096, "body": "b" * 1048576}
-    if not validate_mcp_tool_call(caller, "nexus_bus_send", big)["ok"]:
-        fail("nexus_bus_send must take v1's largest to, subject and body")
-    if validate_mcp_tool_call(caller, "nexus_bus_send", {"to": "ada", "subject": "s" * 4097, "body": "b"})["ok"]:
-        fail("nexus_bus_send subject over 4096 must refuse")
-    if validate_mcp_tool_call(caller, "nexus_bus_send", {"to": "ada", "subject": "s", "body": "b" * 1048577})["ok"]:
-        fail("nexus_bus_send body over 1 MiB must refuse")
+    # Row 3.9: nexus_bus_send's sizes are v1's: subject 4096 characters, body 1 MiB of UTF-8 bytes, to
+    # "nexus/" + 128 characters, and an empty body. Sizes, not whole 1 MiB strings, keep the suite fast.
+    props = MCP_TOOL_SCHEMAS["nexus_bus_send"]["props"]
+    if props["body"].get("max_bytes") != 1048576 or props["subject"].get("max_chars") != 4096 or props["to"].get("max_chars") != 134:
+        fail("nexus_bus_send must carry v1's bounds: body 1048576 bytes, subject 4096 characters, to 134 characters")
     e = "é"
-    if not validate_mcp_tool_call(caller, "nexus_bus_send", {"to": "ada", "subject": e * 4096, "body": ""})["ok"]:
-        fail("a 4096-character subject of 2-byte characters (8192 bytes) is v1's and must pass, as must an empty body")
+    if _utf8_over("b" * 8 + e, 10) or not _utf8_over("b" * 9 + e, 10):
+        fail("body bytes: 'b' x 8 + é is 10 bytes (within 10), 'b' x 9 + é is 11 (over)")
+    if _utf8_over(e * 5, 10) or not _utf8_over(e * 6, 10) or _utf8_over("b" * 10, 10) or not _utf8_over("b" * 11, 10):
+        fail("body bytes: é counts 2 bytes, 'b' counts 1")
+    if not validate_mcp_tool_call(caller, "nexus_bus_send", {"to": "nexus/" + "a" * 128, "subject": e * 4096, "body": ""})["ok"]:
+        fail("a 4096-character subject of 2-byte characters (8192 bytes), the longest to and an empty body are v1's")
     if validate_mcp_tool_call(caller, "nexus_bus_send", {"to": "ada", "subject": e * 4097, "body": "b"})["ok"]:
         fail("a 4097-character subject must refuse")
-    if validate_mcp_tool_call(caller, "nexus_bus_send", {"to": "ada", "subject": "s", "body": "b" * 1048575 + e})["ok"]:
-        fail("a body of 1048577 UTF-8 bytes (1048576 characters) must refuse")
-    if not validate_mcp_tool_call(caller, "nexus_bus_send", {"to": "ada", "subject": "s", "body": "b" * 1048574 + e})["ok"]:
-        fail("a body of exactly 1048576 UTF-8 bytes must pass")
+    if validate_mcp_tool_call(caller, "nexus_bus_send", {"to": "a" * 135, "subject": "s", "body": "b"})["ok"]:
+        fail("a 135-character to must refuse")
 
     # Row 3.9: a reserve request may name any slot count up to the host capacity's range (v1: 1..1024), not 64.
     if not validate_mcp_tool_call(caller, "nexus_reserve", {"action": "acquire", "slots": 200})["ok"]:
