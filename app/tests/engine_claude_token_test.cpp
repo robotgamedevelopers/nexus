@@ -563,29 +563,92 @@ void test_token_in_an_unassigned_seat_is_not_used() {
     eng.close();
 }
 
-// Account names the vault name folds together (work.1 and work-1 are both ACCT_WORK_1_OAUTH_TOKEN) are refused at the
-// start while the roster names both, whichever is started, so neither can be handed the other's login.
-void test_colliding_accounts_are_refused() {
+// Account names the vault name folds together (work.1 and work-1 are both ACCT_WORK_1_OAUTH_TOKEN, by the migration's
+// one fold, canonical_vault_secret_name) are refused at the start while the roster names both, whichever is started,
+// so neither can be handed the other's login. The runtime guard is tried on the token source itself, with a roster
+// that no open() validated (a roster check at open may refuse such names first; this guard must hold without it).
+void test_colliding_accounts_are_refused_by_the_source() {
+    Scratch base("nexus-claude-token-collide-source");
+    CHECK(!base.path.empty());
+    CHECK(engine::claude_token_secret_name("work.1") ==
+          nexus::app::migration::canonical_vault_secret_name("work-1", engine::kClaudeTokenFile));
+    vault::PqIdentity noor;
+    {
+        vault::VaultStore pre((base.path / "vault").string());
+        CHECK(pre.load().ok());
+        CHECK(pre.create_seat_identity("noor", "noor", vault::Owner::glenn, noor, false, false).ok());
+        CHECK(pre.accept_secret("noor", engine::claude_token_secret_name("work.1"), secret(kToken), noor).ok());
+    }
+    vault::VaultStore store((base.path / "vault").string());
+    CHECK(store.load().ok());
+    const auto source = engine::make_claude_token_source(
+        store,
+        [](std::string_view) {
+            engine::ClaudeAccountRoster known;
+            known.holders = {"noor"};
+            known.accounts = {"acct-a", "work.1", "work-1"};
+            return known;
+        },
+        nullptr);
+    for (const char* account : {"work.1", "work-1"}) {
+        drv::SessionConfig scfg;
+        scfg.session_id = std::string("s-") + account;
+        scfg.ai_name = "noor";
+        scfg.harness = drv::Harness::Claude;
+        scfg.account = account;
+        int fd = -1;
+        const drv::Status st = source(scfg, fd);
+        CHECK(!st.is_ok());
+        CHECK(fd == -1);
+        CHECK(st.message().find("shares its vault name ACCT_WORK_1_OAUTH_TOKEN") != std::string::npos);
+        CHECK(st.message().find("made-up") == std::string::npos);
+    }
+    // The same source hands the token once the roster names only one of them.
+    const auto single = engine::make_claude_token_source(
+        store,
+        [](std::string_view) {
+            engine::ClaudeAccountRoster known;
+            known.holders = {"noor"};
+            known.accounts = {"acct-a", "work.1"};
+            return known;
+        },
+        nullptr);
+    drv::SessionConfig scfg;
+    scfg.session_id = "s-single";
+    scfg.ai_name = "noor";
+    scfg.harness = drv::Harness::Claude;
+    scfg.account = "work.1";
+    int fd = -1;
+    CHECK(single(scfg, fd).is_ok());
+    CHECK(fd >= 3);
+    if (fd >= 0) ::close(fd);
+    CHECK(engine::colliding_accounts("work.1", {"acct-a", "work.1", "work-1", "WORK_1"}) ==
+          std::vector<std::string>({"work-1", "WORK_1"}));
+    CHECK(engine::colliding_accounts("acct-a", {"acct-a", "work.1", "work-1"}).empty());
+}
+
+// Through the engine: a roster naming both work.1 and work-1 is refused, at open (a roster check) or at the start;
+// either way nothing is spawned and no token is handed.
+void test_colliding_accounts_never_start() {
     Scratch base("nexus-claude-token-collide");
     CHECK(!base.path.empty());
     const auto ids = make_seats(base.path, {{"emma", true, {"acct-a"}}, {"noor", false, {"work.1", "work-1"}}});
-    CHECK(engine::claude_token_secret_name("work.1") == engine::claude_token_secret_name("work-1"));
     store_token(base.path, "noor", ids[1], "work.1", kToken);
     HandingHost host;
     engine::UnifiedServerEngine eng(engine_config(base.path, host));
-    CHECK(eng.open().ok());
+    if (!eng.open().ok()) {
+        CHECK(host.spawned_specs().empty());
+        return;
+    }
     unsigned freed = 0;
     for (const char* account : {"work.1", "work-1"}) {
         const std::string id = std::string("s-") + account;
         const drv::Status st =
             start(eng, host, session(base.path, id.c_str(), "noor", drv::Harness::Claude, account), kToken, freed);
         CHECK(!st.is_ok());
-        CHECK(st.message().find("shares its vault name ACCT_WORK_1_OAUTH_TOKEN") != std::string::npos);
         CHECK(!host.last.spawned);
     }
-    CHECK(engine::colliding_accounts("work.1", {"acct-a", "work.1", "work-1", "WORK_1"}) ==
-          std::vector<std::string>({"work-1", "WORK_1"}));
-    CHECK(engine::colliding_accounts("acct-a", {"acct-a", "work.1", "work-1"}).empty());
+    CHECK(host.spawned_specs().empty());
     eng.close();
 }
 
@@ -723,7 +786,8 @@ int main() {
     test_padded_token_is_handed_trimmed();
     test_no_token_refuses_the_start();
     test_token_in_an_unassigned_seat_is_not_used();
-    test_colliding_accounts_are_refused();
+    test_colliding_accounts_are_refused_by_the_source();
+    test_colliding_accounts_never_start();
     test_migration_refuses_colliding_names();
     test_malformed_token_refuses_the_start();
     test_failed_spawn_closes_the_descriptor();
