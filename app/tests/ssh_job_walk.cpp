@@ -132,7 +132,7 @@ public:
         for (const auto& j : kJobs) write_file(home_ + "/release-" + j, "1\n");
         for (auto& [j, pid] : attached_) {
             if (pid > 0) {
-                ::kill(-pid, SIGKILL);
+                kill_started(pid);
                 int status = 0;
                 ::waitpid(pid, &status, 0);
                 pid = -1;
@@ -373,7 +373,7 @@ private:
         if (faulty_ == "attached") {
             const pid_t pid = attached_[j];
             if (pid > 0) {
-                ::kill(-pid, SIGKILL);
+                kill_started(pid);
                 int status = 0;
                 ::waitpid(pid, &status, 0);
                 attached_code_[j] = 128 + SIGKILL;
@@ -384,7 +384,7 @@ private:
         }
         const pid_t call = ssh_job_sh::start(line("wait", j, 30), env_, home_, -1);
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
-        ::kill(-call, SIGKILL);
+        kill_started(call);
         int status = 0;
         ::waitpid(call, &status, 0);
         // Had the call ended the job, its exit would be written now.

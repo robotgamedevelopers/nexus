@@ -55,6 +55,13 @@ inline pid_t start(const std::string& line, const std::map<std::string, std::str
     ::_exit(127);
 }
 
+// Ends what start() started: its session's group, and the process itself in case it has not yet made its own session
+// (a kill of the group then finds none).
+inline void kill_started(pid_t pid) {
+    ::kill(-pid, SIGKILL);
+    ::kill(pid, SIGKILL);
+}
+
 // Runs `line` to its end, at most `bound_seconds`; at the bound its process group is killed and code is nothing.
 inline Ran run(const std::string& line, const std::map<std::string, std::string>& env, const std::string& cwd,
                int bound_seconds) {
@@ -69,7 +76,7 @@ inline Ran run(const std::string& line, const std::map<std::string, std::string>
         const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline -
                                                                                std::chrono::steady_clock::now());
         if (left.count() <= 0) {
-            ::kill(-pid, SIGKILL);
+            kill_started(pid);
             killed = true;
             break;
         }
