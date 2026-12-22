@@ -123,9 +123,17 @@ bool BusBoardHost::post(const std::string& ai, const std::string& to, const std:
         req.files.push_back(bus::NoteAttachment{f.name, {}, f.bytes.size(), sha256_hex_of(f.bytes)});
     const bus::BoardPostReceipt rc = bus_.board_post(req, with_files);
     if (!rc.status.ok) {
-        why = rc.status.code == "store_io" && !files.empty()
-                  ? "Nothing was posted: the files could not be kept (" + rc.status.message + ")."
-                  : refusal_text(rc.status);
+        // A failed or refused store write left nothing (the note and its files were one commit). An uncertain one may
+        // be durable (bus::kStoreUncertain): the poster is told so, never that nothing was posted, so it does not post
+        // the note a second time.
+        if (rc.status.code == bus::kStoreUncertain)
+            why = "It is not known whether the note was posted: the store could not confirm the write (" +
+                  rc.status.message + "). Look at the board before posting it again.";
+        else if (rc.status.code == bus::kStoreFailed || rc.status.code == "store_io")
+            why = std::string("Nothing was posted: the store could not keep the note") +
+                  (files.empty() ? "" : " and its files") + " (" + rc.status.message + ").";
+        else
+            why = refusal_text(rc.status);
         return false;
     }
     id = rc.id;

@@ -1,6 +1,7 @@
 // Roadmap row 3.8, area bus: what the bus has told a driver or a caller must match what its store committed.
-// Sweep of row 3.8 (its pull request lists every site): BUS-1, BUS-2. Every check asserts the right outcome; both failed
-// on v2 before row 3.8's bus fix (a refused finish is kept and recorded later; a note and its files are one commit).
+// Sweep of row 3.8 (its pull request lists every site): BUS-1, BUS-2. Every check asserts the right outcome; both
+// failed on v2 before row 3.8's bus fix (a refused finish is kept and recorded later; a note and its files are one
+// commit).
 // No real time (ManualClock), no sockets, no network; the store is MemoryStoreBackend or an A2 Store on MemFs.
 // Every name here is made up.
 #include "tests/behaviour/v1-parity/after-commit/check.h"
@@ -58,8 +59,8 @@ private:
 };
 
 // A live driver that accepts every turn. On the first delivery it arms the store, so the bus's next commit (the
-// finish that records the delivery, app/bus/bus.cpp:1763) is refused. Its probe says StillPending: the driver lives on
-// (app/engine/engine.cpp:134-141 answers the same for an adopted, live driver).
+// finish that records the delivery, BusEngine::record_finish_locked) is refused. Its probe says StillPending: the
+// driver lives on (app/engine/engine.cpp's EngineBusWakeSink::probe_attempt answers the same for a live driver).
 class AcceptingDriver final : public bus::WakeSink {
 public:
     explicit AcceptingDriver(FailNextCommitStore& s) : store_(s) {}
@@ -79,15 +80,17 @@ private:
     FailNextCommitStore& store_;
 };
 
-// BUS-1 (audit 06 M1). Site: app/bus/bus.cpp:1755 `sink_.deliver(scratch.req)` between the take commit (:1553, which
-// marks TakenPending at :1706) and the finish commit (:1763; on failure :1821-1827).
-// Applied early: the driver is given the prompt before the bus commits the delivery. A refused finish leaves the
-// message TakenPending, and the take guard (:1587-1592) holds every later message to that tab until the driver exits.
+// BUS-1 (audit 06 M1). Site (at a172a85b1): app/bus/bus.cpp:1755 `sink_.deliver(scratch.req)` between the take
+// commit (:1553, which marks TakenPending at :1706) and the finish commit (:1763; on failure :1821-1827).
+// The flaw: the driver is given the prompt before the bus commits the delivery. A refused finish left the message
+// TakenPending, and the take guard (:1587-1592) held every later message to that tab until the driver exited.
+// The fix (row 3.8 part 2): the bus keeps the driver's answer and records it with the tab's next commit
+// (BusEngine::record_unrecorded_finish_locked), before anything else is taken.
 // Right outcome: m1, which the driver has, was given exactly once and reads DELIVERED (the delivery is on record), and
 // once the store writes again the tab's next message (m2) is given, once. Dropping the take guard alone does not pass:
 // m1 would not read DELIVERED, or would be given again.
-// Model: AppBus.tla DispatchSet/DeliverSet are separate steps with no FinishFails; a variant with FinishFails and the
-// code's "no batch while one is pending" guard must violate PendingResolves (pending ~> not pending).
+// Model: AppBus.tla FinishFailsSet / RecordFinishSet (AppBusFinish.cfg); witness finishforget (the answer forgotten)
+// violates OneTurnPerMessage.
 void bus1_failed_finish_holds_the_tab() {
     FailNextCommitStore st;
     bus::ManualClock clock(1'796'000'000'000ull);
@@ -133,14 +136,16 @@ void bus1_failed_finish_holds_the_tab() {
                             m1_status + "\"");
 }
 
-// BUS-2. Site: app/broker/board_bus_host.cpp:148-150 `(void)bus_.board_take(ai, id); unstage();` after the file move
-// (:138-147) fails. Applied early: the note is committed to the board (:130) before its files are under its id, and
-// the undo's result is ignored. A failed write leaves the store refusing every commit (journal.cpp:166-167), so the
-// undo always fails.
-// Right outcome: the answer matches the board. Told "Nothing was posted" means no open note by the poster; posted means
-// the note is open and its file is readable.
-// Model: AppBus.tla BoardPost(n) is one atomic step; a variant that opens the note before its files are under its id,
-// with MoveFails, must violate OpenNoteHasFiles.
+// BUS-2. Site (at a172a85b1): app/broker/board_bus_host.cpp:148-150 `(void)bus_.board_take(ai, id); unstage();` after
+// the file move (:138-147) failed. The flaw: the note was committed to the board (:130) before its files were under its
+// id, and the undo's result was ignored; a failed write leaves the store refusing every commit, so the undo always
+// failed and the note stayed on the board without its files after the poster was told nothing was posted.
+// The fix (row 3.8 part 2): the note and its files are one store commit (BusBoardHost::post with
+// BusEngine::board_post's BoardCommit). This check refuses that one commit.
+// Right outcome: the answer says nothing was posted, and the store holds neither an open note by the poster nor any
+// file record.
+// Model: AppBus.tla BoardPost(n) is one step; witness postbeforefiles (the note first, its files moved by a later step
+// that may be refused) violates OpenNoteHasFiles.
 void bus2_failed_file_move_leaves_the_note() {
     store::MemFs fs;
     after_commit::require(fs.make_dir("/after-commit-bus").is_ok(), "BUS-2", "MemFs make_dir");
@@ -156,25 +161,23 @@ void bus2_failed_file_move_leaves_the_note() {
     after_commit::require(b.add_ai("ada").ok, "BUS-2", "add_ai ada");
     broker::BusBoardHost host(b, *st);
 
-    // Each Store commit publishes its floor with one rename (app/store/journal.cpp:461). Inside post() the first commit
-    // stages the files and the second is the note (board_post). From then on every write fails, so the move and the
-    // undo that follows it are both refused.
+    // Every write from here on fails, so the first commit inside post() is refused. post() is the only thing that runs,
+    // so a failed store afterwards means the fault fired there. (A fault armed from the step observer cannot do this:
+    // MemFs calls it after a step succeeds, and after the one commit's rename only its directory sync is left.)
     int renames = 0;
-    bool fault_armed = false;
-    fs.set_step_observer([&fs, &renames, &fault_armed](const char* what, const std::string&) {
-        if (std::string(what) == "rename" && ++renames == 2) {
-            fs.fail_next_write(1000);
-            fault_armed = true;
-        }
+    fs.set_step_observer([&renames](const char* what, const std::string&) {
+        if (std::string(what) == "rename") ++renames;
     });
+    fs.fail_next_write(1000);
 
     std::string id;
     std::string why;
     const bool posted = host.post("ada", "", "plan for the week",
                                   {broker::BoardUpload{"notes.txt", "hello"}}, id, why);
     fs.set_step_observer({});
-    after_commit::require(fault_armed && st->failed(), "BUS-2",
-                          "the injected write fault never fired inside post() (renames=" + std::to_string(renames) + ")");
+    after_commit::require(st->failed() && renames == 0, "BUS-2",
+                          "the injected write fault never refused post()'s commit (renames=" + std::to_string(renames) +
+                              ", store failed=" + std::string(st->failed() ? "yes" : "no") + ")");
 
     bus::BusState state;
     after_commit::require(b.snapshot_checked(state).ok, "BUS-2", "bus state readable after post");
@@ -182,22 +185,16 @@ void bus2_failed_file_move_leaves_the_note() {
     for (const bus::BoardNote& n : state.board) {
         if (n.author_ai == "ada" && n.taken_by.empty()) open_ids.push_back(n.id);
     }
-    bool file_readable = false;
-    if (posted && open_ids.size() == 1) {
-        std::string bytes;
-        std::string file_why;
-        file_readable = host.file(open_ids.front(), "notes.txt", bytes, file_why) && bytes == "hello";
-    }
-    const bool ok = posted ? (open_ids.size() == 1 && file_readable) : open_ids.empty();
-    std::string got = std::string(posted ? "post answered ok" : "post answered \"" + why + "\"") + "; " +
-                      std::to_string(open_ids.size()) + " open note(s) by ada on the board";
-    if (!open_ids.empty()) {
-        std::string bytes;
-        std::string file_why;
-        if (!host.file(open_ids.front(), "notes.txt", bytes, file_why)) got += " (" + open_ids.front() + "'s notes.txt: " + file_why + ")";
-    }
+    const std::size_t records = st->list(broker::BusBoardHost::kAttachmentKind).size();
+    const bool told_nothing = !posted && why.find("Nothing was posted") != std::string::npos;
+    const bool ok = told_nothing && open_ids.empty() && records == 0;
+    const std::string got = std::string(posted ? "post answered ok" : "post answered \"" + why + "\"") + "; " +
+                            std::to_string(open_ids.size()) + " open note(s) by ada on the board; " +
+                            std::to_string(records) + " attachment record(s) in the store";
     after_commit::check("BUS-2 app/broker/board_bus_host.cpp:149", ok,
-                        "told nothing was posted, and no open note by ada is on the board", got);
+                        "told nothing was posted, no open note by ada is on the board, and no attachment record is "
+                        "kept",
+                        got);
 }
 
 }  // namespace
