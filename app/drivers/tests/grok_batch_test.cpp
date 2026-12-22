@@ -621,6 +621,29 @@ void test_permission_only_served_tools_on_own_session() {
     CHECK(grok_permission_outcome(task, "w-1", tools).get_str("optionId") == std::optional<std::string>("n"));
 }
 
+// v1 99989672d (test_grok_worker_turn.py test_a_served_tools_bare_name_is_let_through_and_grok_or_other_server_tools_
+// are_refused): 64 of 182 workers were cancelled for use_tool "project_shell" without the nexus_project__ prefix. Grok
+// fails a bare name itself and the turn goes on; refusing it ended the turn.
+void test_permission_lets_a_served_tools_bare_name_through() {
+    auto ask = [](const std::string& tool, const std::set<std::string>& tools) {
+        JsonValue p = parse(R"({"sessionId":"child-1","toolCall":{"rawInput":{"variant":"UseTool","tool_name":")" +
+                            tool + R"("},"_meta":{"x.ai/tool":{"name":"use_tool"}}},)"
+                            R"("options":[{"kind":"allow_once","optionId":"y"},{"kind":"reject_once","optionId":"n"}]})");
+        return grok_permission_outcome(p, "child-1", tools).get_str("optionId").value_or("");
+    };
+    const std::set<std::string> tools = {"project_shell"};
+    CHECK(ask("project_shell", tools) == "y");
+    // Any other bare name may be one of Grok's own tools (open_page, bash): refused, as is another server's tool.
+    for (const char* name : {"bash", "search_tool", "open_page", "tasks__list", "other__project_shell",
+                             "Project_shell", "project_shell ", "nexus_project__", "nexus_project__bash"}) {
+        CHECK(ask(name, tools) == "n");
+    }
+    CHECK(ask("nexus_project__project_shell", tools) == "y");
+    // No tools served (no project): nothing is let through, bare or not.
+    CHECK(ask("project_shell", {}) == "n");
+    CHECK(ask("nexus_project__project_shell", {}) == "n");
+}
+
 } // namespace
 
 int main() {
@@ -649,6 +672,7 @@ int main() {
     test_worker_session_new_is_the_parents();
     test_malformed_session_new_is_refused_with_the_harness_cause();
     test_permission_only_served_tools_on_own_session();
+    test_permission_lets_a_served_tools_bare_name_through();
     if (g_failed) {
         std::printf("FAILED %d of %d checks\n", g_failed, g_checks);
         return 1;

@@ -925,6 +925,11 @@ JsonValue grok_permission_outcome(const JsonValue& params, std::string_view sess
         bool served = false;
         if (tool_name) {
             for (const auto& t : tools) served = served || *tool_name == "nexus_project__" + t;
+            // A served tool's bare name (use_tool "project_shell", no nexus_project__ prefix) is let through, as on
+            // v1 since 99989672d: Grok has no tool of that name and fails the call itself, a result the model reads
+            // and goes on from; refused here, Grok cancels the worker's whole turn. Any other bare name stays
+            // refused: use_tool also reaches Grok's own tools by name (open_page), and another server's tools.
+            served = served || tools.count(*tool_name) > 0;
         }
         registered = xtool && xtool->is_object() &&
                      xtool->get_str("name") == std::optional<std::string>("use_tool") && served;
