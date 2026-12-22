@@ -363,7 +363,7 @@ void test_control_reconnect() {
             CHECK(elapsed_ms >= 80 && elapsed_ms < 5000);
         }
 
-        // 3a) Multi-line daemon reply > 64 KiB across <= 4096-byte lines (including an exact 4096-byte line) succeeds.
+        // 3a) Multi-line daemon reply > 64 KiB succeeds.
         {
             std::string multiline = "ok " + std::string(4093, 'x') + "\n";
             const std::string one_line = "line " + std::string(1000, 'm') + "\n";
@@ -384,19 +384,19 @@ void test_control_reconnect() {
             CHECK(reply == expected);
         }
 
-        // 3b) Single line > 4096 bytes without '\n' is refused as closed (never too_long, which via_daemon reserves for socket paths).
+        // 3b) Single-line daemon reply > 4096 bytes succeeds (bounded by the request deadline, not a per-line cap).
         {
+            const std::string expected = "ok " + std::string(8192, 'a');
+            const std::string wire = expected + "\n";
             std::thread peer([&] {
                 platform::Handle conn;
                 if (!accept_and_read_status(conn)) return;
-                const std::string over_line(4097, 'a');
-                (void)platform::write_all_timeout(conn, over_line.data(), over_line.size(), 2000);
+                (void)platform::write_all_timeout(conn, wire.data(), wire.size(), 5000);
             });
-            reply = "stale";
-            const auto st = supervisor::control_request_timeout(root, "status", reply, 3000);
+            reply.clear();
+            CHECK_OK(supervisor::control_request_timeout(root, "status", reply, 5000));
             peer.join();
-            CHECK_REFUSED(st, platform::Code::closed);
-            CHECK(reply.empty());
+            CHECK(reply == expected);
         }
 
         listener.close();
