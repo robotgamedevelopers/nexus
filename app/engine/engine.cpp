@@ -2110,7 +2110,8 @@ Status UnifiedServerEngine::open_components(
     if (!s_root.empty()) {
         script_reloader_ = std::make_unique<ScriptReloader>(
             *starlark_, s_root, created_jobs,
-            [this](const ScriptReloadAnswer& a) { note_starlark_reload(a.result, a.changed); });
+            [this](const ScriptReloadAnswer& a) { note_starlark_reload(a.result, a.changed); },
+            [this]() { return bus_clock_ ? bus_clock_->now_ms() : 0ULL; });
     }
 
     bcfg.child_batch_visible = [this](const broker::CallerContext& caller) {

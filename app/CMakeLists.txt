@@ -556,6 +556,13 @@ if(NEXUS_UNIFIED_ENGINE)
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_script_reload_walk)
         set_tests_properties(app_engine_script_reload_walk_test PROPERTIES LABELS unit TIMEOUT 60)
 
+        add_executable(app_engine_script_compile_bench tests/engine_script_compile_bench.cpp)
+        target_link_libraries(app_engine_script_compile_bench PRIVATE nexus_app_script_reload)
+        target_compile_definitions(app_engine_script_compile_bench PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        target_compile_options(app_engine_script_compile_bench PRIVATE ${app_warnings})
+        add_test(NAME app_engine_script_compile_bench COMMAND app_engine_script_compile_bench)
+        set_tests_properties(app_engine_script_compile_bench PROPERTIES LABELS "functional;bench" TIMEOUT 120)
+
         add_executable(app_engine_script_reload_test tests/engine_script_reload_test.cpp)
         target_link_libraries(app_engine_script_reload_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_script_reload_test PRIVATE ${app_warnings})

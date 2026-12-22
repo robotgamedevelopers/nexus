@@ -19,11 +19,12 @@ struct ScriptReloader::Slot {
 };
 
 ScriptReloader::ScriptReloader(starlark::StarlarkHost& host, std::string root,
-                               std::shared_ptr<AsyncJobCoordinator> jobs, Answer on_installed)
+                               std::shared_ptr<AsyncJobCoordinator> jobs, Answer on_installed, Clock now_ms)
     : host_(host),
       root_(std::move(root)),
       jobs_(std::move(jobs)),
       on_installed_(std::move(on_installed)),
+      now_ms_(std::move(now_ms)),
       alive_(std::make_shared<char>(0)) {
     if (jobs_) own_conn_ = jobs_->ensure_connection(kScriptReloadConnectionId);
 }
@@ -76,6 +77,7 @@ bool ScriptReloader::start(std::vector<Waiter>& refused) {
     spec.session_id = "0";
     spec.conn = own_conn_;
     spec.tool_name = kJobTool;
+    spec.started_at_ms = now_ms_ ? now_ms_() : 0;
     spec.work = [host = &host_, root = root_, slot](const std::atomic<bool>&) -> std::string {
         slot->prepared = host->prepare_game_tree_reload(root);
         return kPrepared;

@@ -39,11 +39,13 @@ class ScriptReloader {
 public:
     enum class Phase : std::uint8_t { idle = 0, compiling = 1 };
     using Answer = std::function<void(const ScriptReloadAnswer&)>;
+    using Clock = std::function<std::uint64_t()>;
 
     // on_installed runs on the loop after every reload the host took (a new bundle, an unchanged tree, a
     // refused one), before any request is answered: the engine keeps its counters and error there.
+    // now_ms (when given) stamps each compile job's start, as the coordinator's drain refusal shows it.
     ScriptReloader(starlark::StarlarkHost& host, std::string root, std::shared_ptr<AsyncJobCoordinator> jobs,
-                   Answer on_installed = {});
+                   Answer on_installed = {}, Clock now_ms = {});
     ~ScriptReloader();
 
     ScriptReloader(const ScriptReloader&) = delete;
@@ -84,6 +86,7 @@ private:
     const std::string root_;
     std::shared_ptr<AsyncJobCoordinator> jobs_;
     Answer on_installed_;
+    Clock now_ms_;
     AsyncConnectionTag own_conn_;
     std::shared_ptr<char> alive_;
 
