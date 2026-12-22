@@ -2602,13 +2602,13 @@ void test_codex_boot_timeout_preserves_queued_prompt() {
         std::uint64_t phase_start = 100;
         if (wait_for_thread) {
             host.answer(R"({"userAgent":"fixture"})");
-            phase_start += 29'999;
+            phase_start += 44'999;
             CHECK(mgr->poll_session("42", 5000, phase_start).is_ok());
         }
         CHECK(host.writes.size() == (wait_for_thread ? 3u : 1u));
-        CHECK(mgr->poll_session("42", 5000, phase_start + 29'999).is_ok());
+        CHECK(mgr->poll_session("42", 5000, phase_start + 44'999).is_ok());
         CHECK(host.terminated == 0);
-        CHECK(!mgr->poll_session("42", 5000, phase_start + 30'000).is_ok());
+        CHECK(!mgr->poll_session("42", 5000, phase_start + 45'000).is_ok());
         CHECK(host.terminated == 1);
         const auto* snap = mgr->session("42");
         CHECK(snap->driver_down);
@@ -2621,17 +2621,17 @@ void test_codex_boot_timeout_preserves_queued_prompt() {
 
         CHECK(host.destroyed == 0);
         const auto reads_at_timeout = host.read_timeouts.size();
-        CHECK(mgr->poll_session("42", 5000, phase_start + 30'001).is_ok());
+        CHECK(mgr->poll_session("42", 5000, phase_start + 45'001).is_ok());
         CHECK(host.read_timeouts.size() == reads_at_timeout);
         CHECK(host.destroyed == 0);
         host.exit_ready = true;
-        CHECK(mgr->poll_session("42", 5000, phase_start + 30'001).is_ok());
+        CHECK(mgr->poll_session("42", 5000, phase_start + 45'001).is_ok());
         CHECK(host.destroyed == 1);
-        CHECK(mgr->admin_start("42", true, phase_start + 30'001).is_ok());
+        CHECK(mgr->admin_start("42", true, phase_start + 45'001).is_ok());
         host.answer(R"({"userAgent":"fixture"})");
-        CHECK(mgr->poll_session("42", 5000, phase_start + 30'002).is_ok());
+        CHECK(mgr->poll_session("42", 5000, phase_start + 45'002).is_ok());
         host.answer(R"({"thread":{"id":"retry-th"}})");
-        CHECK(mgr->poll_session("42", 5000, phase_start + 30'003).is_ok());
+        CHECK(mgr->poll_session("42", 5000, phase_start + 45'003).is_ok());
         CHECK(snap->queue.empty());
         CHECK(snap->open_turn == 1);
         unsigned turns = 0;
