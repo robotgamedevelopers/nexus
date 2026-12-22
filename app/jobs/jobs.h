@@ -283,6 +283,13 @@ enum class JobState { running = 1, exited, cancelled, lost, starting };
 const char* job_state_name(JobState state);
 bool read_process_start_time(std::int64_t pid, std::uint64_t& out) noexcept;
 bool read_process_pgid(std::int64_t pid, std::int64_t& out) noexcept;
+// What the bytes of a Linux /proc/<pid>/environ (NUL-separated "NAME=value" entries) say about a held token:
+// `present` (an entry is exactly NEXUS_CORE_HELD=<token>), `absent` (there are entries and none is; or no token was
+// recorded), or `no_environment` (zero bytes: the process is still inside execve, whose new image has no environment
+// block yet, or it has ended). Restart recovery kills an unadopted job's process only on `present`: what cannot be
+// verified is left alone.
+enum class HeldTokenInEnviron { present = 1, absent, no_environment };
+HeldTokenInEnviron held_token_in_environ(const std::string& environ_bytes, const std::string& token) noexcept;
 
 struct JobSpec {
     std::string principal;

@@ -317,7 +317,15 @@ const std::vector<std::string>& theme_star_settable_roots() {
         "theme_mode", "tab_style", "ui_colors", "ui_palette", "ui_style", "ui_flags", "ui_fonts", "ui_keys",
         "window_keys", "tab_labels", "overlay_opacity", "lock_idle_minutes", "client_lock", "rescue_chord",
         "overlay_hotkey", "hold_on_enter", "model_effort_keys", "hide_mode_keys", "tab_groups", "tab_reorder",
-        "reorder_tabs", "ui_scroll", "transcript_style", "dashboards",
+        "reorder_tabs", "ui_scroll", "transcript_style", "dashboards", "account_auto_label", "account_menu",
+        "account_picker_keys", "account_picker_shortcuts", "account_shortcuts", "account_switch_keys",
+        "centered_account_menu", "clear_draft_keys", "clock", "close_session", "command_help",
+        "copy_message_keys", "find_bar_keys", "find_keys", "help", "hide_when_apps_open", "limit_choice_keys",
+        "message_card", "modals", "notification_quiet_ais", "output_selection_keys", "phone", "prompt_commands",
+        "prompt_selection_shortcuts", "prompt_style", "quote_style", "reload_dashboard_keys", "repeating_keys",
+        "session_menu_passes", "show_tabs", "sign_in_on_select", "sounds", "tab_navigation",
+        "tab_navigation_wrap", "tab_types", "terminal_undo_close_kept", "terminal_undo_close_seconds",
+        "transcript_scroll_keys", "ui_text",
     };
     return kRoots;
 }
@@ -631,9 +639,26 @@ std::string ThemeStarUiLayer::call(const std::string& request_json) {
     if (verb == "set" || verb == "unset") {
         if (!field("key", key)) return refused_json(why);
         if (!key_path(key, path, why)) return refused_json(why);
+        // A lock is permanent. "Not applied yet" is not, so set checks the lock
+        // before window_applies. ui_keys holds ui_keys.dismiss and matches v1.
+        // An unlocked key still meets window_applies before the value is kept.
         if (!locked(key, lk)) return refused_json(why);
         if (lk.is_string()) return refused_json(lk.string_val);
         if (verb == "set") {
+            JsonValue wargs = JsonValue::make_array();
+            wargs.array_val.push_back(JsonValue::make_string(path[0]));
+            JsonValue applied;
+            if (!star("window_applies", wargs, applied)) return refused_json(why);
+            bool applies = false;
+            if (!applied.get_bool("applies", applies)) {
+                return refused_json("the window's rules (theme.star window_applies) gave no answer");
+            }
+            if (!applies) {
+                std::string sentence;
+                applied.get_string("error", sentence);
+                if (sentence.empty()) sentence = "v2's window does not apply " + path[0] + " yet.";
+                return refused_json(sentence);
+            }
             after = req.find("value");
             if (after == nullptr) return refused_json("set needs a value");
         }
