@@ -35,7 +35,8 @@ Bytes sha3_256(const std::uint8_t* data, std::size_t len);
 Bytes sha3_512(const std::uint8_t* data, std::size_t len);
 
 // SHAKE128 or SHAKE256 (FIPS 202) absorbed and squeezed in pieces. The first squeeze finalizes; an absorb after it is
-// ignored. Squeezes continue the output stream. The sponge state is wiped before it is freed.
+// ignored. Squeezes continue the output stream. The sponge state is wiped before it is freed. PQClean allocates the
+// state on the heap and exits the process (status 111) if that allocation fails.
 class Shake {
 public:
     enum class Kind : std::uint8_t { Shake128, Shake256 };
@@ -72,12 +73,17 @@ bool ed25519_verify(const std::uint8_t* msg, std::size_t msg_len, const std::uin
                     const std::uint8_t* pk, std::size_t pk_len);
 
 platform::Status mldsa65_keypair_from_seed(const std::array<std::uint8_t, kMlDsa65SeedBytes>& xi, Bytes& pk_out, Bytes& sk_out);
-platform::Status mldsa65_sign(const std::uint8_t* msg, std::size_t msg_len,
+// FIPS 204 deterministic signing (rnd all zero): the same signature every time, for build signatures and vectors.
+platform::Status mldsa65_sign_deterministic(const std::uint8_t* msg, std::size_t msg_len,
                     const std::uint8_t* sk, std::size_t sk_len, Bytes& sig_out);
 bool mldsa65_verify(const std::uint8_t* msg, std::size_t msg_len, const std::uint8_t* sig, std::size_t sig_len,
                     const std::uint8_t* pk, std::size_t pk_len);
-// ML-DSA-65 signing with the caller's 32 random bytes (FIPS 204 hedged signing, empty context); mldsa65_sign is the
-// same with rnd all zero (the deterministic variant).
+// FIPS 204 hedged signing: 32 fresh bytes from the platform's random source, wiped after use; fails closed when the
+// source fails. What a signer that is not reproducing a build should use.
+platform::Status mldsa65_sign_hedged(const std::uint8_t* msg, std::size_t msg_len, const std::uint8_t* sk,
+                                     std::size_t sk_len, Bytes& sig_out);
+// ML-DSA-65 signing with the caller's 32 random bytes (empty context), for vectors and callers that draw their own;
+// rnd all zero is mldsa65_sign_deterministic.
 platform::Status mldsa65_sign_with_rnd(const std::uint8_t* msg, std::size_t msg_len, const std::uint8_t* sk,
                                        std::size_t sk_len, const std::array<std::uint8_t, kMlDsa65SeedBytes>& rnd,
                                        Bytes& sig_out);
