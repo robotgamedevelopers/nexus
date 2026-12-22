@@ -52,6 +52,12 @@ namespace nexus::app::store { class Reader; }
 
 namespace nexus::app::engine {
 
+// The server GUID every install shipped with before per-install server ids existed (row 3.2).
+// EngineConfig keeps it as its default value for source compatibility, but the engine treats it
+// as "no id configured": a first start mints a fresh random id and persists it, later starts
+// read the stored id back, and a state store already holding this value is refused at open.
+inline constexpr std::string_view kBuiltinDefaultServerGuid = "0193a2b4-7c8d-7000-8000-000000000001";
+
 struct AsyncMcpToolPlan {
     std::uint64_t timeout_ms = 0;
     std::function<broker::BrokerInfraResult(const std::atomic<bool>& cancel_requested)> work;
@@ -70,7 +76,9 @@ struct EngineConfig {
     [[nodiscard]] const std::string& game_root() const noexcept {
         return game_dir.empty() ? repo_root : game_dir;
     }
-    std::string server_guid = "0193a2b4-7c8d-7000-8000-000000000001";
+    // Explicit server id for a fresh store. The built-in default (kBuiltinDefaultServerGuid)
+    // means "no id configured": the engine mints a random one at first start instead.
+    std::string server_guid = std::string(kBuiltinDefaultServerGuid);
     std::string build_tag = "v2.0.0";
     // Day-1 Cutover Bridge: keep nova-tools & nova-sprint bridged to host CLIs/services
     // without forcing a live Postgres/Redis store migration, keeping 1.0.x rollback instant & lossless.
@@ -199,6 +207,10 @@ public:
 
     [[nodiscard]] bool is_open() const noexcept { return open_; }
     [[nodiscard]] const EngineConfig& config() const noexcept { return cfg_; }
+    // The effective server id of this open engine: the stored id read back, the explicit
+    // EngineConfig id a fresh store was seeded with, or the random id minted at first start.
+    // Empty before open().
+    [[nodiscard]] const std::string& server_guid() const noexcept { return server_guid_; }
     [[nodiscard]] const wall::WallPlan& active_wall_plan() const noexcept { return wall_plan_; }
     [[nodiscard]] std::size_t loaded_starlark_modules() const;
     [[nodiscard]] std::size_t passed_starlark_tests() const;
@@ -336,6 +348,7 @@ private:
 
     EngineConfig cfg_;
     bool open_ = false;
+    std::string server_guid_;
     [[nodiscard]] std::string handle_rpc_inner(const std::string& caller_ai, std::string_view request_json,
                                                AsyncConnectionTag conn, broker::McpServer::Reply on_reply);
 

@@ -359,6 +359,7 @@ void set_or_replace_env(std::vector<std::string>& env, std::string_view name, st
     env.push_back(std::move(kv));
 }
 
+#if !defined(_WIN32)
 struct EnvBufferWiper {
     std::vector<std::string>& env;
     ~EnvBufferWiper() {
@@ -370,6 +371,7 @@ struct EnvBufferWiper {
         }
     }
 };
+#endif
 
 struct PreparedFdCloser {
     std::vector<int> fds;

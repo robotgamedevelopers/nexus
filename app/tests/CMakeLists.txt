@@ -220,7 +220,8 @@ app_check_test(app_nodiscard_planted "nodiscard"
     ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target app_nodiscard_planted_obj ${app_planted_config_arg})
 app_check_test(app_switch_enum_planted "${app_expect_switch_msg}"
     ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target app_switch_enum_planted_obj ${app_planted_config_arg})
-set_tests_properties(app_nodiscard_planted app_switch_enum_planted PROPERTIES RESOURCE_LOCK app_planted_build)
+# One lock for every test that builds inside the build directory: core/tests/CMakeLists.txt says why.
+set_tests_properties(app_nodiscard_planted app_switch_enum_planted PROPERTIES RESOURCE_LOCK nexus_build_dir)
 
 if(EXISTS "${PROJECT_SOURCE_DIR}/store/CMakeLists.txt" AND
    EXISTS "${PROJECT_SOURCE_DIR}/vault/CMakeLists.txt" AND

@@ -1,0 +1,168 @@
+{
+  "about": "Deliberate v2 differences from cases.json. v1_parity_ui applies each patch and reports it.",
+  "overrides": [
+    {
+      "case": "T01-tools-list",
+      "reason": "The layer lives in the store, so the tool says to use unset or undo rather than delete ui-layer.json, row 4.16.",
+      "patch": {
+        "tool": {
+          "description": "Change how the person's nexus window looks and behaves, live, only when they asked in this session in their own words. Edits their own layer of the window on the server's machine, checked by the window's validator (a refusal says why; locked rules are refused): show [key], set key value who, unset key who, undo who, history. key is a dotted path (ui_colors.clock_ink); value is JSON or a bare word. Use unset to restore a setting to its default, or undo to revert the last change."
+        }
+      }
+    },
+    {
+      "case": "C03-show-key-not-in-config",
+      "reason": "A field the shipped theme leaves unset notes that the rules give its default, and those rules are scripts/views/theme.star, row 4.16.",
+      "patch": {
+        "expect": {
+          "text": "The window on {HOST} ({DIR}): {\"ok\":true,\"show\":{\"key\":\"transcript_style.scanner_motion\",\"locked\":null,\"note\":\"not in the config: the window's rules (scripts/views/theme.star) give its default\"}}"
+        }
+      }
+    },
+    {
+      "case": "C13-server-key",
+      "reason": "An unknown root lists v1's 60 client settings plus client_lock, rescue_chord, and theme_mode, row 4.16.",
+      "patch": {
+        "expect": {
+          "text": "nexus_ui refused on {HOST}; the window keeps the last good settings: \"take_queue\" is not a setting of the window. The window's settings are: account_auto_label, account_menu, account_picker_keys, account_picker_shortcuts, account_shortcuts, account_switch_keys, centered_account_menu, clear_draft_keys, client_lock, clock, close_session, command_help, copy_message_keys, dashboards, find_bar_keys, find_keys, help, hide_mode_keys, hide_when_apps_open, hold_on_enter, limit_choice_keys, lock_idle_minutes, message_card, modals, model_effort_keys, notification_quiet_ais, output_selection_keys, overlay_hotkey, overlay_opacity, phone, prompt_commands, prompt_selection_shortcuts, prompt_style, quote_style, reload_dashboard_keys, reorder_tabs, repeating_keys, rescue_chord, session_menu_passes, show_tabs, sign_in_on_select, sounds, tab_groups, tab_labels, tab_navigation, tab_navigation_wrap, tab_reorder, tab_style, tab_types, terminal_undo_close_kept, terminal_undo_close_seconds, theme_mode, transcript_scroll_keys, transcript_style, ui_colors, ui_flags, ui_fonts, ui_keys, ui_palette, ui_scroll, ui_style, ui_text, window_keys"
+        }
+      }
+    },
+    {
+      "case": "C20-show-unknown-field",
+      "reason": "An unknown field uses the theme.star note. origin/main still says client/window.star, row 4.16.",
+      "patch": {
+        "expect": {
+          "text": "The window on {HOST} ({DIR}): {\"ok\":true,\"show\":{\"key\":\"ui_colors.no_such_ink\",\"locked\":null,\"note\":\"not in the config: the window's rules (scripts/views/theme.star) give its default\"}}"
+        }
+      }
+    },
+    {
+      "case": "C21-show-server-key",
+      "reason": "Show of an unknown root lists the same 63 names as set does, row 4.16.",
+      "patch": {
+        "expect": {
+          "text": "nexus_ui refused on {HOST}; the window keeps the last good settings: \"take_queue\" is not a setting of the window. The window's settings are: account_auto_label, account_menu, account_picker_keys, account_picker_shortcuts, account_shortcuts, account_switch_keys, centered_account_menu, clear_draft_keys, client_lock, clock, close_session, command_help, copy_message_keys, dashboards, find_bar_keys, find_keys, help, hide_mode_keys, hide_when_apps_open, hold_on_enter, limit_choice_keys, lock_idle_minutes, message_card, modals, model_effort_keys, notification_quiet_ais, output_selection_keys, overlay_hotkey, overlay_opacity, phone, prompt_commands, prompt_selection_shortcuts, prompt_style, quote_style, reload_dashboard_keys, reorder_tabs, repeating_keys, rescue_chord, session_menu_passes, show_tabs, sign_in_on_select, sounds, tab_groups, tab_labels, tab_navigation, tab_navigation_wrap, tab_reorder, tab_style, tab_types, terminal_undo_close_kept, terminal_undo_close_seconds, theme_mode, transcript_scroll_keys, transcript_style, ui_colors, ui_flags, ui_fonts, ui_keys, ui_palette, ui_scroll, ui_style, ui_text, window_keys"
+        }
+      }
+    },
+    {
+      "case": "D02-show-all",
+      "reason": "v2 keeps v1's fifteen locks and adds eleven, so show lists 26, row 4.16.",
+      "patch": {
+        "expect": {
+          "json": {
+            "show": {
+              "locked": [
+                {
+                  "key": "dashboards",
+                  "why": "dashboard scripts and styles belong to the trusted client profile (docs/ui-configuration.md)"
+                },
+                {
+                  "key": "overlay_hotkey",
+                  "why": "the hotkey is Command-backtick (AGENTS.md, \"Launch and the overlay\")"
+                },
+                {
+                  "key": "ui_flags.overlay_accessory",
+                  "why": "nexus runs as an Accessory app with no Dock icon (AGENTS.md, \"Launch and the overlay\")"
+                },
+                {
+                  "key": "ui_keys.dismiss",
+                  "why": "Escape backs out one context and hides the overlay (AGENTS.md, \"Launch and the overlay\")"
+                },
+                {
+                  "key": "ui_keys.submit",
+                  "why": "Enter holds the message, and an empty Enter releases (AGENTS.md, \"AI tabs\")"
+                },
+                {
+                  "key": "ui_keys.queue",
+                  "why": "Command-Enter sends the held messages with the draft (AGENTS.md, \"AI tabs\")"
+                },
+                {
+                  "key": "hold_on_enter",
+                  "why": "Enter holds the message in its AI tab (AGENTS.md, \"AI tabs\")"
+                },
+                {
+                  "key": "model_effort_keys",
+                  "why": "Command-M and Command-E open the model and effort pickers (AGENTS.md, \"AI tabs\")"
+                },
+                {
+                  "key": "hide_mode_keys",
+                  "why": "Command-H toggles hide mode (AGENTS.md, \"AI tabs\")"
+                },
+                {
+                  "key": "tab_groups",
+                  "why": "the strip holds the sprint tab, then the AIs, then the terminals (AGENTS.md, \"Tabs\")"
+                },
+                {
+                  "key": "tab_reorder",
+                  "why": "Command-Shift-PageUp and PageDown reorder a tab within its group (AGENTS.md, \"Tabs\")"
+                },
+                {
+                  "key": "reorder_tabs",
+                  "why": "click-drag reorders a tab within its group (AGENTS.md, \"Tabs\")"
+                },
+                {
+                  "key": "ui_style.zoom_step",
+                  "why": "the text scale moves in steps of 0.1 (AGENTS.md, \"Tabs\")"
+                },
+                {
+                  "key": "ui_style.zoom_min",
+                  "why": "the text scale goes from 0.5 upward (AGENTS.md, \"Tabs\")"
+                },
+                {
+                  "key": "ui_scroll",
+                  "why": "scrolling is like Safari on macOS, with the owner's tuning (AGENTS.md, \"Scrolling\")"
+                },
+                {
+                  "key": "rescue_chord",
+                  "why": "rescue chord cannot be rebound"
+                },
+                {
+                  "key": "ui_keys.rescue",
+                  "why": "rescue chord cannot be rebound"
+                },
+                {
+                  "key": "window_keys.rescue",
+                  "why": "rescue chord cannot be rebound"
+                },
+                {
+                  "key": "client_lock",
+                  "why": "client_lock cannot be disabled or bypassed"
+                },
+                {
+                  "key": "client_lock.enabled",
+                  "why": "client_lock cannot be disabled"
+                },
+                {
+                  "key": "ui_flags.protect_overlay_focus",
+                  "why": "overlay focus protection is locked"
+                },
+                {
+                  "key": "ui_flags.show_security_banner",
+                  "why": "security banners cannot be hidden"
+                },
+                {
+                  "key": "ui_flags.show_permission_banner",
+                  "why": "permission banners cannot be hidden"
+                },
+                {
+                  "key": "ui_flags.hide_security_banners",
+                  "why": "security banners cannot be hidden"
+                },
+                {
+                  "key": "ui_style.scanner_share_percent",
+                  "why": "R246: knight_rider max width share is locked at 2/3 (66.666667%)"
+                },
+                {
+                  "key": "ui_style.knight_rider_max_width_fraction",
+                  "why": "R246: knight_rider max_width_fraction is locked at 2/3"
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  ]
+}
