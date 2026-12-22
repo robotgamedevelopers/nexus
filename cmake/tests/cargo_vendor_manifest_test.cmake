@@ -185,9 +185,16 @@ endif()
 message(STATUS "PASS (pointer or archive): told apart")
 
 # 2j. Configure's unpacking, on made-up .crate files.
+# Its Cargo.toml declares licence MIT, or holds crate_toml_extra after its [package] lines when that is set.
 function(make_crate dir name version out_file)
     file(MAKE_DIRECTORY "${dir}/src/${name}-${version}/src")
-    file(WRITE "${dir}/src/${name}-${version}/Cargo.toml" "[package]\nname = \"${name}\"\nversion = \"${version}\"\n")
+    if(DEFINED crate_toml_extra)
+        set(toml_rest "${crate_toml_extra}")
+    else()
+        set(toml_rest "license = \"MIT\"\n")
+    endif()
+    file(WRITE "${dir}/src/${name}-${version}/Cargo.toml"
+        "[package]\nname = \"${name}\"\nversion = \"${version}\"\n${toml_rest}")
     file(WRITE "${dir}/src/${name}-${version}/src/lib.rs" "// made up\n")
     foreach(extra IN LISTS ARGN)
         file(WRITE "${dir}/src/${extra}" "outside\n")
@@ -232,7 +239,7 @@ make_crate("${scratch}/u-good" fictional-dep 1.2.3 good_crate)
 file(SHA256 "${good_crate}" good_crate_sum)
 make_outer("${scratch}/u-good" "${good_crate}")
 nexus_cargo_vendor_unpack("${scratch}/u-good/crates.tar" "${scratch}/u-good/unpacked" err
-    "fictional-dep\t1.2.3\t${good_crate_sum}")
+    "fictional-dep\t1.2.3\t${good_crate_sum}\tMIT")
 if(NOT err STREQUAL "")
     fail("planted good .crate: refused:\n${err}")
 endif()
@@ -246,7 +253,7 @@ message(STATUS "PASS (planted good .crate): unpacked, with the checksum from Car
 # A .crate whose bytes are not the ones Cargo.lock locks (altered sources, a rebuilt archive).
 make_crate("${scratch}/u-sum" fictional-dep 1.2.3 sum_crate)
 make_outer("${scratch}/u-sum" "${sum_crate}")
-expect_unpack_refused(altered-crate "${scratch}/u-sum" "the .crate has SHA-256" "fictional-dep\t1.2.3\t${other_sum}")
+expect_unpack_refused(altered-crate "${scratch}/u-sum" "the .crate has SHA-256" "fictional-dep\t1.2.3\t${other_sum}\tMIT")
 
 # An archive holding a file the manifest does not name.
 make_crate("${scratch}/u-extra" fictional-dep 1.2.3 extra_crate)
@@ -254,14 +261,14 @@ file(SHA256 "${extra_crate}" extra_sum)
 make_crate("${scratch}/u-extra" fictional-stowaway 0.1.0 stowaway_crate)
 make_outer("${scratch}/u-extra" "${extra_crate}" "${stowaway_crate}")
 expect_unpack_refused(extra-entry "${scratch}/u-extra" "the manifest does not name: crates/fictional-stowaway-0.1.0.crate"
-    "fictional-dep\t1.2.3\t${extra_sum}")
+    "fictional-dep\t1.2.3\t${extra_sum}\tMIT")
 
 # A .crate with an entry outside its own directory.
 make_crate("${scratch}/u-out" fictional-dep 1.2.3 out_crate stray.txt)
 file(SHA256 "${out_crate}" out_sum)
 make_outer("${scratch}/u-out" "${out_crate}")
 expect_unpack_refused(outside-entry "${scratch}/u-out" "an entry outside fictional-dep-1.2.3/: stray.txt"
-    "fictional-dep\t1.2.3\t${out_sum}")
+    "fictional-dep\t1.2.3\t${out_sum}\tMIT")
 
 # A .crate holding a symbolic link (where the system can make one).
 file(MAKE_DIRECTORY "${scratch}/u-link/src/fictional-dep-1.2.3")
@@ -270,10 +277,97 @@ if(link_rc EQUAL 0)
     make_crate("${scratch}/u-link" fictional-dep 1.2.3 link_crate)
     file(SHA256 "${link_crate}" link_sum)
     make_outer("${scratch}/u-link" "${link_crate}")
-    expect_unpack_refused(symlink "${scratch}/u-link" "not a plain file or directory" "fictional-dep\t1.2.3\t${link_sum}")
+    expect_unpack_refused(symlink "${scratch}/u-link" "not a plain file or directory" "fictional-dep\t1.2.3\t${link_sum}\tMIT")
 else()
     message(STATUS "planted symlink: this system made no symbolic link (${link_rc}), so that case did not run")
 endif()
 
+# A .crate with an entry that climbs out of its directory: <name>-<version>/../<file>. Without the ".." check,
+# file(ARCHIVE_EXTRACT) writes it above the directory it unpacks into.
+file(MAKE_DIRECTORY "${scratch}/u-dots/src")
+file(WRITE "${scratch}/u-dots/src/climbed.txt" "outside\n")
+make_crate("${scratch}/u-dots" fictional-dep 1.2.3 dots_crate "fictional-dep-1.2.3/../climbed.txt")
+execute_process(COMMAND "${CMAKE_COMMAND}" -E tar tf "${dots_crate}" OUTPUT_VARIABLE dots_names RESULT_VARIABLE dots_rc)
+string(FIND "${dots_names}" "fictional-dep-1.2.3/../climbed.txt" dots_at)
+if(NOT dots_rc EQUAL 0 OR dots_at EQUAL -1)
+    fail("planted ..: the made-up .crate does not hold the entry fictional-dep-1.2.3/../climbed.txt:\n${dots_names}")
+endif()
+file(SHA256 "${dots_crate}" dots_sum)
+make_outer("${scratch}/u-dots" "${dots_crate}")
+expect_unpack_refused(dot-dot-entry "${scratch}/u-dots" "an entry with an absolute name or a .. part: fictional-dep-1.2.3/../climbed.txt"
+    "fictional-dep\t1.2.3\t${dots_sum}\tMIT")
+if(EXISTS "${scratch}/u-dots/unpacked/climbed.txt" OR EXISTS "${scratch}/u-dots/unpacked/partial/climbed.txt")
+    fail("planted ..: refused, but the climbing entry was written")
+endif()
+
+# A crate the manifest names that the archive does not hold.
+make_crate("${scratch}/u-missing" fictional-dep 1.2.3 missing_crate)
+file(SHA256 "${missing_crate}" missing_sum)
+make_outer("${scratch}/u-missing" "${missing_crate}")
+expect_unpack_refused(not-in-archive "${scratch}/u-missing" "fictional-absent 0.4.0: not in the archive"
+    "fictional-dep\t1.2.3\t${missing_sum}\tMIT" "fictional-absent\t0.4.0\t${good_sum}\tMIT")
+
+# A .crate with the right checksum whose own Cargo.toml declares another licence than the manifest's column.
+set(crate_toml_extra "license = \"GPL-3.0-only\"\n")
+make_crate("${scratch}/u-gpl" fictional-dep 1.2.3 gpl_crate)
+unset(crate_toml_extra)
+file(SHA256 "${gpl_crate}" gpl_sum)
+make_outer("${scratch}/u-gpl" "${gpl_crate}")
+expect_unpack_refused(licence-differs "${scratch}/u-gpl"
+    "fictional-dep 1.2.3: its Cargo.toml declares licence \"GPL-3.0-only\"; the manifest says \"MIT\""
+    "fictional-dep\t1.2.3\t${gpl_sum}\tMIT")
+
+# A .crate whose Cargo.toml names a license-file, on no allow list.
+set(crate_toml_extra "license = \"MIT\"\nlicense-file = \"LICENCE.txt\"\n")
+make_crate("${scratch}/u-lfile" fictional-dep 1.2.3 lfile_crate)
+unset(crate_toml_extra)
+file(SHA256 "${lfile_crate}" lfile_sum)
+make_outer("${scratch}/u-lfile" "${lfile_crate}")
+expect_unpack_refused(licence-file "${scratch}/u-lfile" "fictional-dep-1.2.3: its Cargo.toml names a license-file"
+    "fictional-dep\t1.2.3\t${lfile_sum}\tMIT")
+
+# 2k. The licence a Cargo.toml declares is its [package] table's, as cargo reads it (configure and the pack both read
+# it with this): never another table's, never one inside a multi-line string, and two are refused.
+function(expect_toml case_name text want_license want_error)
+    file(WRITE "${scratch}/toml/${case_name}.toml" "${text}")
+    nexus_cargo_vendor_toml_license("${scratch}/toml/${case_name}.toml" "fictional-${case_name}" got err)
+    if(want_error STREQUAL "")
+        if(NOT err STREQUAL "" OR NOT got STREQUAL want_license)
+            fail("toml ${case_name}: read '${got}' (error '${err}'), want '${want_license}'")
+        endif()
+    else()
+        string(FIND "${err}" "${want_error}" at)
+        if(at EQUAL -1)
+            fail("toml ${case_name}: not refused with '${want_error}': read '${got}', error '${err}'")
+        endif()
+    endif()
+    message(STATUS "PASS (toml ${case_name})")
+endfunction()
+file(MAKE_DIRECTORY "${scratch}/toml")
+expect_toml(plain "[package]\nname = \"a\"\nlicense = \"MIT OR Apache-2.0\"\n\n[dependencies]\nb = \"1\"\n"
+    "MIT OR Apache-2.0" "")
+expect_toml(literal-and-strings
+    "[package]\nname = \"a\"\ndescription = '''\nsays; [x] and \\ too\n'''\nlicense = 'Zlib' # a comment\nreadme = \"\"\"\none\n\"\"\"\n\n[[bin]]\nname = \"b\"\n"
+    "Zlib" "")
+expect_toml(package-after-other-table "[dependencies]\nb = \"1\"\n\n[package]\nname = \"a\"\nlicense = \"MIT\"\n" "MIT" "")
+# The pack took the last `license =` of any table: a later table's licence is never the crate's.
+expect_toml(second-table-licence
+    "[package]\nname = \"a\"\nlicense = \"MIT\"\n\n[package.metadata.fictional]\nlicense = \"GPL-3.0-only\"\n" ""
+    "2 licence lines, not one")
+expect_toml(hidden-in-string
+    "[package]\nname = \"a\"\ndescription = \"\"\"\nlicense = \"MIT\"\n\"\"\"\nlicense = \"GPL-3.0-only\"\n" ""
+    "2 licence lines, not one")
+expect_toml(only-in-string "[package]\nname = \"a\"\ndescription = \"\"\"\nlicense = \"MIT\"\n\"\"\"\n" "" "")
+expect_toml(other-table-only "[package]\nname = \"a\"\n\n[badges]\nlicense = \"MIT\"\n" "" "")
+expect_toml(two-package-tables "[package]\nname = \"a\"\nlicense = \"MIT\"\n[package]\nname = \"b\"\n" ""
+    "2 [package] tables, not one")
+expect_toml(dotted-package "package.license = \"MIT\"\n[package]\nname = \"a\"\n" ""
+    "sets package keys outside a [package] table")
+expect_toml(licence-file "[package]\nname = \"a\"\nlicense-file = \"LICENCE\"\n" "" "names a license-file")
+set(NEXUS_CARGO_VENDOR_LICENSE_FILES_ALLOWED fictional-licence-file-allowed)
+expect_toml(licence-file-allowed "[package]\nname = \"a\"\nlicense-file = \"LICENCE\"\n" "" "")
+set(NEXUS_CARGO_VENDOR_LICENSE_FILES_ALLOWED)
+expect_toml(unreadable "[package]\nname = \"a\"\nlicense = [\"MIT\"]\n" "" "licence line cannot be read")
+
 file(REMOVE_RECURSE "${scratch}")
-message(STATUS "cargo_vendor_manifest_test: all checks passed (1 real + 9 planted + 5 unpacking)")
+message(STATUS "cargo_vendor_manifest_test: all checks passed (1 real + 9 planted + 9 unpacking + 12 Cargo.toml licence reads)")

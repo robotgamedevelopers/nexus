@@ -7,13 +7,15 @@
 # Runs when a lock file, a manifest, the archive or this machinery changes, on push to v2, and by hand.
 # What persists, per machine (the nexus-ci cache, shared by its runners, one job at a time by a lock): the archive, one
 # file per SHA-256, checked against the pointer's SHA-256 on every use (.github/crates-archive.sh), and one cargo target
-# directory. The unpacked crates are not trusted from an earlier job: each job removes them, and configure checks every
+# directory per archive SHA-256 and per kind of run (pull request; v2 and by hand): cargo does not rebuild a
+# directory-source crate whose bytes changed under the same version, so compiled crates are never shared between two
+# archives. The unpacked crates are not trusted from an earlier job: each job removes them, and configure checks every
 # .crate against its Cargo.lock checksum and unpacks it again, at the same path, so cargo's fingerprints (which name
-# the source path) still hold and only changed crates compile.
-# The builds use cargo's dev profile: the sources are what is checked. A machine's first run compiles every crate
-# (measured: 80 s on a hulk bench slot and 62 s on a vision runner in dev; 189 s in release); a first run that passes
-# its 2 minutes is reported as timed out, "not verified", never as failed, and re-running it on that machine is warm
-# (6 s on the bench).
+# the source path) hold within one archive's target directory.
+# The builds use cargo's dev profile: the sources are what is checked. A machine's first run for an archive compiles
+# every crate (measured: 63 s in all on hetzner-1's runner, 152 s on a loaded vision bench slot; 189 s in release); a
+# first run that passes its 2 minutes is reported as timed out, "not verified", never as failed, and re-running it on
+# that machine is warm.
 
 name: crates-offline
 
@@ -79,6 +81,8 @@ jobs:
           cargo_bin=$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)")
           # An empty cargo home: no registry index, no crate cache. The toolchain stays in RUSTUP_HOME.
           home=$(mktemp -d "$RUNNER_TEMP/cargo-home.XXXXXX")
+          # Pull requests and pushes to v2 keep separate target directories.
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then run_kind=pr; else run_kind=v2; fi
           cat > "$RUNNER_TEMP/crates-offline.sh" <<'EOF'
           set -euo pipefail
           export PATH="$1:$PATH" CARGO_HOME="$2" CARGO_NET_OFFLINE=true
@@ -89,7 +93,15 @@ jobs:
           exec 9> "$NEXUS_CACHES/crates-offline/lock"
           flock 9
           vendor="$NEXUS_CACHES/crates-offline/vendor"
-          target="$NEXUS_CACHES/crates-offline/target"
+          # One target directory per archive and per kind of run: cargo does not rebuild a directory-source crate
+          # whose bytes changed under the same version, so a new archive starts cold (one cold build per archive),
+          # and a pull request's archive never shares compiled crates with v2's. Unused for a week, one is removed.
+          archive_sha=$(sha256sum vendor/crates/crates.tar | cut -d' ' -f1)
+          target="$NEXUS_CACHES/crates-offline/target-$3-$archive_sha"
+          find "$NEXUS_CACHES/crates-offline" -mindepth 1 -maxdepth 1 -type d -name 'target-*' -mtime +7 \
+            ! -path "$target" -exec rm -rf {} +
+          mkdir -p "$target"
+          touch "$target"
           # Unpacked afresh by configure, every .crate checked against Cargo.lock: nothing from an earlier job is trusted.
           rm -rf "$vendor"
           # The two configures that build Rust (scripts/ holds the game's, fleet's, sprint's and views' crates):
@@ -120,10 +132,10 @@ jobs:
           EOF
           if unshare --user --map-root-user --net true 2>/dev/null; then
             echo "crates-offline: no network (a network namespace of its own, unshare -rn)"
-            unshare --user --map-root-user --net bash "$RUNNER_TEMP/crates-offline.sh" "$cargo_bin" "$home"
+            unshare --user --map-root-user --net bash "$RUNNER_TEMP/crates-offline.sh" "$cargo_bin" "$home" "$run_kind"
           else
             echo "crates-offline: this runner refuses unshare -rn; offline by CARGO_NET_OFFLINE, an empty CARGO_HOME and a dead proxy"
-            bash "$RUNNER_TEMP/crates-offline.sh" "$cargo_bin" "$home"
+            bash "$RUNNER_TEMP/crates-offline.sh" "$cargo_bin" "$home" "$run_kind"
           fi
           # Cargo keeps its own lock and usage files in CARGO_HOME, and may make an empty registry directory; a crate
           # file or an unpacked source there would mean a crate came from somewhere other than the archive.

@@ -10,8 +10,9 @@
 # At configure, when the archive is checked out (not an LFS pointer): the manifest is checked against the lock files
 # and the archive against the manifest's SHA-256; the archive's entries are listed and anything but the manifest's
 # .crate files (an extra file, a link, an absolute name, a ..) is refused; each .crate's SHA-256 is checked against
-# the checksum in Cargo.lock; each .crate's own entries are checked the same way; then they are unpacked into the
-# build directory and ${CMAKE_BINARY_DIR}/.cargo/config.toml replaces crates.io with them. The SHA-256 check against
+# the checksum in Cargo.lock; each .crate's own entries are checked the same way; each is unpacked and the licence
+# its own Cargo.toml declares must be the manifest's (the manifest test checks that column against the list); then
+# they are moved into the build directory and ${CMAKE_BINARY_DIR}/.cargo/config.toml replaces crates.io with them. The SHA-256 check against
 # Cargo.lock is what ties the sources to the lock files: cargo's own check of a directory source compares Cargo.lock
 # with the .cargo-checksum.json beside the sources, which configure writes from Cargo.lock, so it adds nothing.
 # A clone does not download the archive (.lfsconfig excludes it), so getting it overrides that exclusion, once, from
@@ -37,6 +38,9 @@ set(NEXUS_CARGO_VENDOR_LICENSES
     0BSD Apache-2.0 BSD-2-Clause BSD-3-Clause BSL-1.0 CC0-1.0 ISC MIT MIT-0 Unicode-3.0 Unicode-DFS-2016 Unlicense
     Zlib)
 set(NEXUS_CARGO_VENDOR_CRATES_IO "registry+https://github.com/rust-lang/crates.io-index")
+# Crates allowed to name a licence file (Cargo.toml's license-file) instead of, or beside, an SPDX licence, as
+# "<name>-<version>", each after someone has read that file. None today: every locked crate has an SPDX licence.
+set(NEXUS_CARGO_VENDOR_LICENSE_FILES_ALLOWED)
 
 get_filename_component(NEXUS_CARGO_VENDOR_REPO_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 
@@ -343,10 +347,109 @@ function(nexus_cargo_vendor_check_entries archive prefix out_error)
     set(${out_error} "${problems}" PARENT_SCOPE)
 endfunction()
 
+# The licence a crate's own Cargo.toml declares: the [package] table's `license`, never a key of another table. Sets
+# out_license (empty when there is none) and out_error (empty when the file reads plainly). Refused, so that the
+# licence read is the one cargo and crates.io read: a license-file (unless "<name>-<version>" is on
+# NEXUS_CARGO_VENDOR_LICENSE_FILES_ALLOWED); other than one [package] table; more than one `license` line anywhere in
+# the file (one could hide another inside a multi-line string); a top-level dotted package.<key> or package table.
+function(nexus_cargo_vendor_toml_license toml crate out_license out_error)
+    set(license "")
+    set(problems)
+    if(NOT EXISTS "${toml}")
+        set(${out_license} "" PARENT_SCOPE)
+        set(${out_error} "${crate}: no Cargo.toml" PARENT_SCOPE)
+        return()
+    endif()
+    file(READ "${toml}" text)
+    # One list element per line, whatever the line holds: \ ; [ ] mean something to CMake lists.
+    string(REPLACE "\r" "" text "${text}")
+    string(REPLACE "\\" "<BS>" text "${text}")
+    string(REPLACE ";" "<SC>" text "${text}")
+    string(REPLACE "[" "<LB>" text "${text}")
+    string(REPLACE "]" "<RB>" text "${text}")
+    string(REPLACE "\n" ";" lines "${text}")
+    set(table "")
+    set(in_string "")
+    set(package_tables 0)
+    set(license_lines 0)
+    foreach(line IN LISTS lines)
+        # These count every line, inside a multi-line string or not.
+        if(line MATCHES "^[ \t]*\"?license\"?[ \t]*=")
+            math(EXPR license_lines "${license_lines} + 1")
+        endif()
+        if(line MATCHES "^[ \t]*\"?license-file\"?[ \t]*=" AND NOT crate IN_LIST NEXUS_CARGO_VENDOR_LICENSE_FILES_ALLOWED)
+            list(APPEND problems "${crate}: its Cargo.toml names a license-file (read it, then add ${crate} to NEXUS_CARGO_VENDOR_LICENSE_FILES_ALLOWED)")
+        endif()
+        if(NOT in_string STREQUAL "")
+            # Inside a multi-line string until its closing quotes.
+            string(FIND "${line}" "${in_string}" at)
+            if(NOT at EQUAL -1)
+                set(in_string "")
+            endif()
+            continue()
+        endif()
+        if(line MATCHES "^[ \t]*<LB>[ \t]*([^<]*[^< \t])[ \t]*<RB>[ \t]*(#.*)?$")
+            set(table "${CMAKE_MATCH_1}")
+            if(table STREQUAL "package")
+                math(EXPR package_tables "${package_tables} + 1")
+            endif()
+        elseif(line MATCHES "^[ \t]*<LB><LB>")
+            set(table "<array>")
+        elseif(table STREQUAL "" AND line MATCHES "^[ \t]*\"?package\"?[ \t]*[.=]")
+            list(APPEND problems "${crate}: its Cargo.toml sets package keys outside a [package] table")
+        elseif(table STREQUAL "package" AND line MATCHES "^[ \t]*\"?license\"?[ \t]*=[ \t]*\"([^\"]*)\"[ \t]*(#.*)?$")
+            set(license "${CMAKE_MATCH_1}")
+        elseif(table STREQUAL "package" AND line MATCHES "^[ \t]*\"?license\"?[ \t]*=[ \t]*'([^']*)'[ \t]*(#.*)?$")
+            set(license "${CMAKE_MATCH_1}")
+        elseif(table STREQUAL "package" AND line MATCHES "^[ \t]*\"?license\"?[ \t]*=")
+            list(APPEND problems "${crate}: its Cargo.toml's licence line cannot be read")
+        endif()
+        # A line that opens a multi-line string and does not close it.
+        foreach(quotes "\"\"\"" "'''")
+            string(REGEX MATCHALL "${quotes}" found "${line}")
+            list(LENGTH found count)
+            math(EXPR odd "${count} % 2")
+            if(odd)
+                set(in_string "${quotes}")
+                break()
+            endif()
+        endforeach()
+    endforeach()
+    if(NOT package_tables EQUAL 1)
+        list(APPEND problems "${crate}: its Cargo.toml has ${package_tables} [package] tables, not one")
+    endif()
+    if(license_lines GREATER 1)
+        list(APPEND problems "${crate}: its Cargo.toml has ${license_lines} licence lines, not one")
+    endif()
+    if(license MATCHES "<(BS|SC|LB|RB)>")
+        list(APPEND problems "${crate}: its licence holds a character no licence expression holds")
+    endif()
+    set(${out_license} "${license}" PARENT_SCOPE)
+    string(REPLACE ";" "\n" problems "${problems}")
+    set(${out_error} "${problems}" PARENT_SCOPE)
+endfunction()
+
+# The manifest's crate lines as "name<TAB>version<TAB>checksum<TAB>licence", in the manifest's order.
+function(nexus_cargo_vendor_manifest_rows manifest out_var)
+    set(rows)
+    if(EXISTS "${manifest}")
+        file(STRINGS "${manifest}" lines REGEX "^crate\t")
+        foreach(line IN LISTS lines)
+            if(line MATCHES "^crate\t([^\t]+\t[^\t]+\t[0-9a-f]+\t[^\t]+)$")
+                list(APPEND rows "${CMAKE_MATCH_1}")
+            endif()
+        endforeach()
+    endif()
+    set(${out_var} "${rows}" PARENT_SCOPE)
+endfunction()
+
 # Unpacks the archive's .crate files into <dir>/crates, each checked first: the archive holds exactly the manifest's
 # crates/<name>-<version>.crate files; each .crate's SHA-256 is its Cargo.lock checksum; each .crate holds only
-# <name>-<version>/ entries, plain files and directories. Each crate gets the .cargo-checksum.json a directory source
-# needs, written from that checksum. Nothing is left in <dir>/crates when a check fails.
+# <name>-<version>/ entries, plain files and directories, with no absolute name and no ".." part; the licence its
+# own Cargo.toml declares (the one cargo reads, nexus_cargo_vendor_toml_license) is the manifest's. Each crate gets the
+# .cargo-checksum.json a directory source needs, written from that checksum. The crates are
+# "name<TAB>version<TAB>checksum<TAB>licence" (nexus_cargo_vendor_manifest_rows). Nothing is left in <dir>/crates when
+# a check fails.
 function(nexus_cargo_vendor_unpack archive dir out_error)
     set(crates ${ARGN})
     set(entries crates/)
@@ -371,6 +474,12 @@ function(nexus_cargo_vendor_unpack archive dir out_error)
         list(GET parts 0 name)
         list(GET parts 1 version)
         list(GET parts 2 checksum)
+        list(LENGTH parts part_count)
+        if(NOT part_count EQUAL 4)
+            list(APPEND problems "${name} ${version}: no licence given to compare with its Cargo.toml")
+            continue()
+        endif()
+        list(GET parts 3 manifest_license)
         set(file "${partial}/files/crates/${name}-${version}.crate")
         if(NOT EXISTS "${file}")
             list(APPEND problems "${name} ${version}: not in the archive")
@@ -387,6 +496,16 @@ function(nexus_cargo_vendor_unpack archive dir out_error)
             continue()
         endif()
         file(ARCHIVE_EXTRACT INPUT "${file}" DESTINATION "${partial}/crates")
+        nexus_cargo_vendor_toml_license("${partial}/crates/${name}-${version}/Cargo.toml" "${name}-${version}"
+            license problem)
+        if(NOT problem STREQUAL "")
+            list(APPEND problems "${problem}")
+            continue()
+        endif()
+        if(NOT license STREQUAL manifest_license)
+            list(APPEND problems "${name} ${version}: its Cargo.toml declares licence \"${license}\"; the manifest says \"${manifest_license}\"")
+            continue()
+        endif()
         file(WRITE "${partial}/crates/${name}-${version}/.cargo-checksum.json"
             "{\"files\":{},\"package\":\"${checksum}\"}")
     endforeach()
@@ -477,7 +596,8 @@ function(nexus_cargo_vendor_setup)
         string(STRIP "${extracted}" extracted)
     endif()
     if(NOT extracted STREQUAL sha OR NOT IS_DIRECTORY "${dir}")
-        nexus_cargo_vendor_unpack("${NEXUS_CARGO_VENDOR_ARCHIVE}" "${NEXUS_CARGO_VENDOR_DIR}" unpack_error ${crates})
+        nexus_cargo_vendor_manifest_rows("${manifest}" rows)
+        nexus_cargo_vendor_unpack("${NEXUS_CARGO_VENDOR_ARCHIVE}" "${NEXUS_CARGO_VENDOR_DIR}" unpack_error ${rows})
         if(NOT unpack_error STREQUAL "")
             message(FATAL_ERROR "nexus: ${NEXUS_CARGO_VENDOR_ARCHIVE} refused:\n${unpack_error}")
         endif()
