@@ -658,16 +658,31 @@ int main(int argc, char** argv) {
         }
     }
 
-    // A clean walk that never met its failed commit has not shown the fail-stop.
+    // A clean walk that never met its failed commit has not shown the fail-stop, unless the AI it drives is stuck: its
+    // driver down with no turn and no wake owed, and either out of credits with no reset time or holding a 0% meter
+    // reading. No step of the walk wakes it there, nor does the engine's credit-reset tick (no reset time is due); only
+    // another AI's reply on the account or the person's /restart would. A liveness hole: the person's prompt is
+    // refused there by admin start's gate (credits.cpp can_admin_start), while v1 holds an AI out of credits only for a
+    // reset time still to come (src/server/supervisor.cpp:533-547).
+    // Such a walk ends in ticks, as it did before row 3.8; it says so, and TLC still checks every record of it.
     if (faulty.empty() && commit_fault.empty()) {
         const SessionSnapshot* last = mgr->session("s1");
+        const bool zero_reading =
+            last->meter.has_value() && !zero_quota_window(last->config.harness, last->config.account_has_fallback,
+                                                          last->meter->quota, last->config.model)
+                                            .empty();
+        const bool no_reset = last->credits.out() && last->credits.reset_at() == 0 && !has_fallback;
+        const bool stuck = last->driver_down && last->open_turn == 0 && !last->wake_pending && last->queue.empty() &&
+                           (no_reset || zero_reading);
         std::fprintf(stderr,
                      "app_drivers_walk: no step could take the failed commit in %zu records (open_turn %llu, alive %d, "
-                     "down %d, credits out %d, wake pending %d, queue %zu, last op %s)\n",
+                     "down %d, credits out %d, reset at %llu, 0%% reading %d, wake pending %d, queue %zu, last op %s)%s\n",
                      trace.size(), static_cast<unsigned long long>(last->open_turn), last->driver_alive ? 1 : 0,
-                     last->driver_down ? 1 : 0, last->credits.out() ? 1 : 0, last->wake_pending ? 1 : 0,
-                     last->queue.size(), trace.empty() ? "-" : trace.back().op.c_str());
-        return 1;
+                     last->driver_down ? 1 : 0, last->credits.out() ? 1 : 0,
+                     static_cast<unsigned long long>(last->credits.reset_at()), zero_reading ? 1 : 0,
+                     last->wake_pending ? 1 : 0, last->queue.size(), trace.empty() ? "-" : trace.back().op.c_str(),
+                     stuck ? ": stuck, nothing wakes this AI again" : "");
+        if (!stuck || trace.size() < min_steps) return 1;
     }
 
     // A faulty walk that never reached its fault proves nothing, whatever TLC then says of its trace.
