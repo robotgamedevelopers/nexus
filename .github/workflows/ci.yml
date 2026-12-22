@@ -1,8 +1,9 @@
 # Every job here runs on the fleet's own runners, never GitHub-hosted ones (Glenn, 2026-10-18: "all CI runs on our
-# fleet's self-hosted runners"; restored for this workflow 2026-11-26: "Yes, fleet runners"), for every pull request and
+# fleet's self-hosted runners"; restored for this workflow 2026-11-26: "Yes, fleet runners"), for every pull request
+# that changes anything outside v2's own trees (pull_request's paths-ignore below says which, and why) and
 # every push to main; no job needs a secret. .github/hosted-runners-check.sh refuses a GitHub-hosted runs-on in every
 # workflow under .github/workflows, the nightly's included. The runners are nexus's own (registered to this repository only,
-# label nexus-pr, from the fleet's machine records): Linux on amd-3 and intel, macOS on the macbook, Windows on captain.
+# label nexus-pr, from the fleet's machine records): Linux on amd-1 to amd-3 and hetzner-1 to hetzner-3, macOS on the Mac mini, Windows on captain.
 # A pull request from a fork runs only after a maintainer approves it (the repository's Actions setting), since it runs
 # on our machines. The nightly (.github/workflows/nightly.yml) runs from main on its own runner group.
 #
@@ -34,6 +35,30 @@ on:
   push:
     branches: [main]
   pull_request:
+    # A pull request that changes only v2's own trees starts none of this workflow. Every job here builds or checks the
+    # v1 tree (NEXUS_V1_LEGACY=ON), whose builds and tests read nothing under these directories, so such a pull request
+    # cannot change a result here: its own tests run in the v2 workflows (core.yml, app*.yml, game*.yml,
+    # v2-unified.yml). On 2026-12-22 these jobs were five of the nine macOS jobs of every v2 pull request head, on a
+    # fleet with two macOS runners for pull requests, and a head's macOS legs waited over half an hour
+    # (docs/ci-tiers.md, "A pull request that changes only v2's trees").
+    # What holds the claim up:
+    #  - Each job below that checks out the tree to build, test or check it removes exactly these directories first
+    #    (.github/v1-alone.sh, which reads this list and takes only DIR/** items; after the build-directory step where a
+    #    job has one). `runners` does so after the one self-test that needs them. A read that fails when the directory
+    #    is absent is therefore red on the pull request that introduces it, which changes a v1 file and so starts here.
+    #  - A read that tolerates absence (a glob, a walk, an if-exists) is not caught that way; it is found by reading.
+    #    One exists: the display-guard scan walks every test file under tests/. v2-unified.yml runs it over the whole
+    #    tree on every pull request, so tests/behaviour and tests/fixtures/v1-parity stay covered.
+    #  - tailscale's two jobs do not remove anything: they check out the head themselves and build src/tailscale alone.
+    # GitHub reads at most 300 changed files for this filter: a pull request that changes more than that, with every
+    # one of the first 300 under these directories and a v1 file after them, is skipped though it should run. Run it
+    # by hand then (gh workflow run ci.yml --ref <branch>).
+    paths-ignore:
+      - app/**
+      - core/**
+      - scripts/**
+      - tests/behaviour/**
+      - tests/fixtures/v1-parity/**
   workflow_dispatch:
 
 permissions:
@@ -69,6 +94,13 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      # pull_request's paths-ignore above is a list of directories the v1 jobs can remove, and do (tests/ci/v1-alone).
+      # The self-test needs the listed directories to be there, so it comes first; then this job removes them like
+      # the others, and every check below runs without them.
+      - name: The v1 tree alone, as planted
+        run: bash .github/v1-alone.sh --selftest
+      - name: Without v2's trees
+        run: bash .github/v1-alone.sh
       - name: The check refuses a GitHub-hosted runner, as planted
         run: bash .github/hosted-runners-check.sh --selftest
       - name: Only fleet runners
@@ -123,6 +155,12 @@ jobs:
         uses: ./.github/actions/fleet-build
         with:
           name: mac-debug
+      # v1 alone: the directories pull_request's paths-ignore names are removed, so this job proves it reads none
+      # of them (.github/v1-alone.sh). Every job below that builds, tests or checks the tree has the same step:
+      # after "Build directory and caches" where there is one (it sets the time of every tracked file, so each
+      # must still be there), right after the checkout otherwise.
+      - name: Without v2's trees
+        run: bash .github/v1-alone.sh
       # What this job's tests run and nothing else: every tier_pr test but the real-server ones (NEXUS_MAC_LINK, macos-link).
       - name: Configure and build
         uses: ./.github/actions/nexus-build
@@ -149,6 +187,8 @@ jobs:
         uses: ./.github/actions/fleet-build
         with:
           name: mac-debug
+      - name: Without v2's trees
+        run: bash .github/v1-alone.sh
       - name: Configure and build
         uses: ./.github/actions/nexus-build
         with:
@@ -189,6 +229,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - name: Without v2's trees
+        run: bash .github/v1-alone.sh
       - name: The Python runner fails on a skip, as planted
         run: bash .github/python-tests-selftest.sh
       # .github/python-tests.py fails on any skip, an empty run or a test the tier list names but cannot find. The tests
@@ -234,6 +276,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - name: Without v2's trees
+        run: bash .github/v1-alone.sh
       - name: Exercise the driver launcher and the rpc drivers
         shell: bash
         run: |
@@ -268,6 +312,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - name: Without v2's trees
+        run: bash .github/v1-alone.sh
       - name: The Mac's Python tests
         shell: bash
         run: |
@@ -295,6 +341,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - name: Without v2's trees
+        run: bash .github/v1-alone.sh
       - name: The Go runner fails a skip and an empty run, as planted
         run: bash .github/go-tests.sh --selftest
       - name: The toolkit's unit tests
@@ -325,6 +373,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - name: Without v2's trees
+        run: bash .github/v1-alone.sh
       - name: The sandbox's functional tests
         run: bash .github/go-tests.sh tools/sandbox -tags functional ./...
       - name: nexus_reserve run through the packaged wall
@@ -345,6 +395,8 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
+      - name: Without v2's trees
+        run: bash .github/v1-alone.sh
       - name: Node from the runner's machine
         shell: bash
         run: |
@@ -396,6 +448,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - name: Without v2's trees
+        run: bash .github/v1-alone.sh
       - name: The checker's unit tests
         run: bash .github/go-tests.sh tools/schemacheck ./...
       - name: The drivers' listings
@@ -447,6 +501,8 @@ jobs:
         uses: ./.github/actions/fleet-build
         with:
           name: linux-release
+      - name: Without v2's trees
+        run: bash .github/v1-alone.sh
       # A plain configure (the step "Configure with the defaults" checks it) runs beside the build: it needs nothing the
       # build makes, and serially it took 8 s of the job's 2 minutes (run 47249788595).
       - name: Configure with the defaults, started
@@ -562,6 +618,8 @@ jobs:
         uses: ./.github/actions/fleet-build
         with:
           name: linux-window
+      - name: Without v2's trees
+        run: bash .github/v1-alone.sh
       - name: Configure and build
         uses: ./.github/actions/nexus-build
         with:
@@ -625,6 +683,8 @@ jobs:
         uses: ./.github/actions/fleet-build
         with:
           name: linux-window
+      - name: Without v2's trees
+        run: bash .github/v1-alone.sh
       - name: Configure and build
         uses: ./.github/actions/nexus-build
         with:
@@ -670,6 +730,8 @@ jobs:
         uses: ./.github/actions/fleet-build
         with:
           name: android
+      - name: Without v2's trees
+        run: bash .github/v1-alone.sh
       - name: The NDK, Rust's Android target and qemu
         run: |
           set -euo pipefail
@@ -711,6 +773,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - name: Without v2's trees
+        run: bash .github/v1-alone.sh
       - name: Build the roadmap tool
         shell: bash
         run: |
@@ -789,6 +853,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - name: Without v2's trees
+        run: bash .github/v1-alone.sh
       - name: Reject changed fleet staging tools before execution
         run: python3 -IB tests/driver/test_fleet_stage.py
       - name: The pinned nova-tools commit
@@ -823,6 +889,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - name: Without v2's trees
+        run: bash .github/v1-alone.sh
       - name: Regenerate at the pin
         shell: bash
         run: cmake "-DSCHEMA_CACHE=$HOME/.cache/nexus-ci/$RUNNER_NAME/schema" -P cmake/schema.cmake
@@ -841,7 +909,9 @@ jobs:
   # The Tailscale shim built alone on macOS and Linux, with its unit tests (.github/workflows/tailscale.yml, which says
   # how its caches are kept so that only a pin change is cold; its functional tests and Windows, tailscale-windows.yml,
   # run in the nightly). On a pull request it builds the head, not the merge commit, and each OS's verdict is the commit
-  # status tailscale-<os> on that head, which a lander waits for; statuses: write sets it. A pull request from a fork has
+  # status tailscale-<os> on that head, which a lander waits for; statuses: write sets it. A pull request that changes
+  # only v2's trees starts none of this workflow and so has no such status: there is nothing for a lander to wait for
+  # (docs/tailscale.md). A pull request from a fork has
   # a read-only token, so its jobs build and test but set no status (a lander of a fork's pull request reads the jobs).
   tailscale:
     uses: ./.github/workflows/tailscale.yml
