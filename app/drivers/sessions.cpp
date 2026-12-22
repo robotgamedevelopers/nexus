@@ -920,8 +920,9 @@ Status DriverSessionManager::detach_session_for_handover(const std::string& sess
         // Held since a poll kStderrHoldHandoverMs or more before the last one (the clock is the polls' now_ms): the
         // driver is stopped, its redactor finishing what it held, never handed on mid-block. The successor starts a
         // new driver and is owed the stopped turn's return, as after any driver that dies mid-turn.
+        // Added, never subtracted: a clock that steps back mid-hold reads as not overdue, as the close grace does.
         const bool overdue = rt.stderr_holding_since_ms &&
-                             rt.stderr_seen_ms - *rt.stderr_holding_since_ms >= kStderrHoldHandoverMs;
+                             rt.stderr_seen_ms >= *rt.stderr_holding_since_ms + kStderrHoldHandoverMs;
         if (!overdue) {
             return Status::refused(
                 "cannot detach while the driver's stderr redactor holds part of a block; retry when it ends");

@@ -6912,6 +6912,12 @@ void test_driver_stderr_handover_inside_long_key_and_hold_deadline() {
         CHECK(mgr->poll_session("s-cert", 0, held_from + DriverSessionManager::kStderrHoldHandoverMs - 1).is_ok());
         CHECK(mgr->detach_session_for_handover("s-cert", held).code() == st::Status::Code::Refused);
         CHECK(mgr->session("s-cert")->driver_alive);  // refused, still running
+        // A clock that steps back mid-hold (the polls' now_ms below where the hold began) is never overdue: the driver
+        // is not stopped, and the deadline still runs from where the hold began.
+        CHECK(mgr->poll_session("s-cert", 0, held_from - 500).is_ok());
+        CHECK(mgr->detach_session_for_handover("s-cert", held).code() == st::Status::Code::Refused);
+        CHECK(mgr->session("s-cert")->driver_alive);
+        CHECK(held.pid <= 0 && !held.continuation);
         CHECK(mgr->poll_session("s-cert", 0, held_from + DriverSessionManager::kStderrHoldHandoverMs).is_ok());
         const Status past = mgr->detach_session_for_handover("s-cert", held);
         CHECK(past.code() == st::Status::Code::Refused);
