@@ -1698,7 +1698,7 @@ Status UnifiedServerEngine::open_components(
     }
     if (const auto gs = resolve_server_guid(*store_, cfg_, server_guid_); !gs.ok()) return gs;
     for (const auto& [actor, grant] : cfg_.initial_grants) {
-        if (Status gs = grant_capability(actor, grant); !gs.ok()) return gs;
+        if (Status gs = seed_initial_grant(actor, grant); !gs.ok()) return gs;
     }
     if (loaded.files_present) {
         const store::Status roster_put = store_->transact([&](store::Transaction& tx) -> store::Status {

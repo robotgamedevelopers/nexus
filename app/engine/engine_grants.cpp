@@ -6,9 +6,16 @@
 //
 //   - The owner may change anyone's grant on the roster, its own too: that is how the owner comes to hold
 //     sprint.coordinate or a registry.<kind>.<op> grant.
-//   - The AI marked admin in ais.json may change another AI's grant, never its own, never the owner's, and never the
-//     "admin" grant, which covers every other.
+//   - An AI marked admin in ais.json may change the grant of an AI not marked admin: never its own, never another
+//     admin's (two admins would otherwise grant each other what neither may grant itself), never the owner's, and
+//     never the "admin" grant, which covers every other.
 //   - Any other caller may change none.
+//   - A name no longer on the roster keeps its rows (security records are never deleted silently); only the owner
+//     may revoke them, nobody may grant to such a name, and capability.list marks them "on_roster": false.
+//
+// These limits bind requests through the engine. The admin AI runs unwalled as the server's own login, so at the
+// level of the operating system it can do whatever the owner can; the limits keep an admin AI's ordinary requests
+// honest, they are not a wall against it.
 //
 // Grants are rows of the store kind "engine_grant", key "<actor>:<grant>", value "1 <by>" (held) or "0 <by>"
 // (revoked), where <by> is the caller that wrote it. The store gives each write of a row the next sequence number
@@ -22,7 +29,9 @@
 // Nothing caches a grant: has_grant reads the row each time a script is entered and again at each privileged write
 // (host_store_commit, sprint_store_cas_tx), all on the engine's one loop. A revoke is refused to every call that
 // checks after it commits; a call that checked before it has already finished, because no grant check spans a turn
-// of the loop. The model is app/engine/models/EngineGrantPath.tla, bound to this code by
+// of the loop. The grants the server's configuration names (EngineConfig::initial_grants) are written at open only
+// where their row is missing, so a restart never undoes a revoke. Every applied grant and revoke is audited
+// (capability_changed), as every refusal is (capability_refused). The model is app/engine/models/EngineGrantPath.tla, bound to this code by
 // app/tests/engine_grant_path_walk.cpp.
 #include "app/engine/engine.h"
 #include "app/starlark/json_lite.h"
@@ -86,20 +95,48 @@ bool grant_row_held(const store::Bytes& value) {
 }
 
 bool UnifiedServerEngine::may_change_grant(const std::string& caller_ai, const std::string& actor,
-                                           const std::string& grant) const {
+                                           const std::string& grant, bool revoke) const {
     if (caller_ai.empty() || roster_owner_.empty()) return false;
     const bool actor_is_owner = actor == roster_owner_;
     bool actor_is_ai = false;
-    for (const std::string& name : roster_ais_) {
-        if (name == actor) actor_is_ai = true;
-    }
-    if (!actor_is_owner && !actor_is_ai) return false;
-    if (caller_ai == roster_owner_) return true;
+    bool actor_is_admin_ai = false;
     bool caller_is_admin_ai = false;
     for (std::size_t i = 0; i < roster_ais_.size(); ++i) {
-        if (roster_ais_[i] == caller_ai) caller_is_admin_ai = i < roster_is_admin_.size() && roster_is_admin_[i];
+        const bool admin = i < roster_is_admin_.size() && roster_is_admin_[i];
+        if (roster_ais_[i] == actor) {
+            actor_is_ai = true;
+            actor_is_admin_ai = admin;
+        }
+        if (roster_ais_[i] == caller_ai) caller_is_admin_ai = admin;
     }
-    return caller_is_admin_ai && actor_is_ai && actor != caller_ai && grant != kAdminGrant;
+    if (caller_ai == roster_owner_) return actor_is_owner || actor_is_ai || revoke;
+    return caller_is_admin_ai && actor_is_ai && !actor_is_admin_ai && actor != caller_ai && grant != kAdminGrant;
+}
+
+bool UnifiedServerEngine::grant_actor_on_roster(const std::string& actor) const {
+    if (!roster_owner_.empty() && actor == roster_owner_) return true;
+    for (const std::string& name : roster_ais_) {
+        if (name == actor) return true;
+    }
+    return false;
+}
+
+core::platform::Status UnifiedServerEngine::seed_initial_grant(const std::string& actor, const std::string& grant) {
+    using core::platform::Code;
+    if (!store_) return core::platform::Status{Code::closed, 0, "grant_capability: store not open"};
+    if (actor.empty() || grant.empty() || actor.find(':') != std::string::npos) {
+        return core::platform::Status{Code::invalid, 0, "grant_capability: invalid actor or grant"};
+    }
+    const std::string key = actor + ":" + grant;
+    const store::Status st = store_->transact([&](store::Transaction& tx) -> store::Status {
+        if (auto es = tx.expect_version(std::string(kGrantKind), key, 0); !es.is_ok()) return es;
+        return tx.put(std::string(kGrantKind), key, row_value(true, "initial_grants"));
+    });
+    // A row already there, held or revoked, is the owner's word since: it is left as it is.
+    if (!st.is_ok() && st.code() != store::Status::Code::Conflict) {
+        return core::platform::Status{Code::os, 0, "grant_capability: " + st.message()};
+    }
+    return core::platform::Status{};
 }
 
 std::string UnifiedServerEngine::handle_capability_rpc(const std::string& caller_ai, std::string_view request_json) {
@@ -128,10 +165,12 @@ std::string UnifiedServerEngine::handle_capability_rpc(const std::string& caller
             const std::string by = space == std::string::npos ? std::string() : value.substr(space + 1);
             if (!first) rows += ",";
             first = false;
-            rows += "{\"actor\":" + jl::json_escape(rec.key.substr(0, colon)) +
+            const std::string actor = rec.key.substr(0, colon);
+            rows += "{\"actor\":" + jl::json_escape(actor) +
                     ",\"grant\":" + jl::json_escape(rec.key.substr(colon + 1)) +
                     ",\"held\":" + (grant_row_held(rec.value) ? "true" : "false") +
-                    ",\"version\":" + std::to_string(rec.version) + ",\"by\":" + jl::json_escape(by) + "}";
+                    ",\"version\":" + std::to_string(rec.version) + ",\"by\":" + jl::json_escape(by) +
+                    ",\"on_roster\":" + (grant_actor_on_roster(actor) ? "true" : "false") + "}";
         }
         return "{\"ok\":true,\"grants\":" + rows + "]}";
     }
@@ -143,13 +182,14 @@ std::string UnifiedServerEngine::handle_capability_rpc(const std::string& caller
     if (!grant_identifier(actor) || !grant_identifier(grant)) {
         return refused(op + " needs actor and grant, each 1 to 128 of a-z, A-Z, 0-9, '.', '_' and '-'");
     }
-    if (!may_change_grant(caller_ai, actor, grant)) {
+    if (!may_change_grant(caller_ai, actor, grant, !grant_op)) {
         if (jobs_audit_ != nullptr) {
             (void)jobs_audit_->record(jobs::AuditKind::capability_refused, caller_ai.empty() ? "-" : caller_ai, op,
                                       "refused", actor + ":" + grant);
         }
-        return refused(op + ": the owner changes any grant; the AI marked admin changes another AI's, never its "
-                            "own, the owner's or admin; " + caller_ai + " may not change " + actor + "'s " + grant);
+        return refused(op + ": the owner changes any grant on the roster and revokes one off it; an AI marked admin "
+                            "changes the grant of an AI not marked admin, never its own, the owner's or admin; " +
+                       caller_ai + " may not change " + actor + "'s " + grant);
     }
 
     const auto expect = field_version(obj, "expect");
@@ -172,6 +212,10 @@ std::string UnifiedServerEngine::handle_capability_rpc(const std::string& caller
                ",\"version\":" + std::to_string(at) + "}";
     }
     if (!st.is_ok()) return "{\"ok\":false,\"error\":" + jl::json_escape(op + ": " + st.message()) + "}";
+    if (jobs_audit_ != nullptr) {
+        (void)jobs_audit_->record(jobs::AuditKind::capability_changed, caller_ai, op, grant_op ? "granted" : "revoked",
+                                  key + "@" + std::to_string(committed));
+    }
     return "{\"ok\":true,\"actor\":" + jl::json_escape(actor) + ",\"grant\":" + jl::json_escape(grant) +
            ",\"held\":" + (grant_op ? "true" : "false") + ",\"version\":" + std::to_string(committed) + "}";
 }

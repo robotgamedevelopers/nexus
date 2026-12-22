@@ -25,7 +25,7 @@ namespace platform = nexus::core::platform;
 namespace {
 
 constexpr const char* kGrant = "registry.machine.add";
-constexpr std::array<const char*, 3> kPrincipals = {"pat", "ada", "mallory"};
+constexpr std::array<const char*, 4> kPrincipals = {"pat", "ada", "bea", "mallory"};
 
 struct Request {
     std::string op;
@@ -57,6 +57,7 @@ int main(int argc, char** argv) {
     const std::string ais =
         "{\"version\":2,\"ais\":["
         "{\"name\":\"ada\",\"accounts\":[\"pat-work\"],\"admin\":true},"
+        "{\"name\":\"bea\",\"accounts\":[\"pat-work\"],\"admin\":true},"
         "{\"name\":\"mallory\",\"accounts\":[\"pat-work\"],\"admin\":false}]}";
     if (!platform::durable_replace(dir + "/nexus-config/accounts.json", accounts.data(), accounts.size()).ok() ||
         !platform::durable_replace(dir + "/nexus-config/ais.json", ais.data(), ais.size()).ok()) {
@@ -67,6 +68,8 @@ int main(int argc, char** argv) {
     engine::EngineConfig cfg;
     cfg.state_dir = dir;
     cfg.repo_root = NEXUS_REPO_ROOT;
+    // The model's Seeded: the configuration names bea's grant, written at the first open and never again.
+    cfg.initial_grants = {{"bea", kGrant}};
     auto eng = std::make_unique<engine::UnifiedServerEngine>(cfg);
     if (!eng->open().ok()) {
         std::fprintf(stderr, "engine_grant_path_walk: engine open failed\n");
@@ -179,16 +182,26 @@ int main(int argc, char** argv) {
     deliver("mallory", 6);
     deliver("pat", 6);
     use("ada");
+    // The configured grant: two admins cannot grant each other; the owner's revoke of it survives a restart.
+    use("bea");
+    issue("grant", "ada");       // 7
+    deliver("bea", 7);
+    issue("revoke", "bea");      // 8
+    deliver("ada", 8);
+    deliver("pat", 8);
+    use("bea");
+    restart();
+    use("bea");
 
     walk::Random rnd(args.seed);
     for (int step = 0; step < args.steps && !failed; ++step) {
         const unsigned act = rnd.below(16);
         if (act < 4) {
-            issue(rnd.below(2) == 0 ? "grant" : "revoke", kPrincipals[rnd.below(3)]);
+            issue(rnd.below(2) == 0 ? "grant" : "revoke", kPrincipals[rnd.below(4)]);
         } else if (act < 10) {
-            deliver(kPrincipals[rnd.below(3)], 1 + rnd.below(static_cast<unsigned>(reqs.size())));
+            deliver(kPrincipals[rnd.below(4)], 1 + rnd.below(static_cast<unsigned>(reqs.size())));
         } else if (act < 15) {
-            use(kPrincipals[rnd.below(3)]);
+            use(kPrincipals[rnd.below(4)]);
         } else {
             restart();
         }

@@ -71,6 +71,7 @@ enum class AuditKind {
     capability_refused,
     ended_notice,
     engine_restart,
+    capability_changed,
 };
 
 const char* audit_kind_name(AuditKind kind);

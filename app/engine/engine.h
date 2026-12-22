@@ -355,7 +355,10 @@ private:
     // capability.grant, capability.revoke and capability.list for the caller the connection bound (engine_grants.cpp).
     [[nodiscard]] std::string handle_capability_rpc(const std::string& caller_ai, std::string_view request_json);
     [[nodiscard]] bool may_change_grant(const std::string& caller_ai, const std::string& actor,
-                                        const std::string& grant) const;
+                                        const std::string& grant, bool revoke) const;
+    [[nodiscard]] bool grant_actor_on_roster(const std::string& actor) const;
+    // An EngineConfig::initial_grants entry, written at open only where its row is missing (never over a revoke).
+    [[nodiscard]] core::platform::Status seed_initial_grant(const std::string& actor, const std::string& grant);
 
     mutable std::mutex starlark_state_mu_;
     std::size_t starlark_modules_ = 0;

@@ -653,6 +653,10 @@ if(NEXUS_UNIFIED_ENGINE)
                        invariant PROPERTY NoUnrightfulHold NODEADLOCK)
             engine_tlc(app_engine_tlc_grant_path_member EngineGrantPath witnesses/WEngineGrantPathMember.cfg
                        invariant PROPERTY NoUnrightfulHold NODEADLOCK)
+            engine_tlc(app_engine_tlc_grant_path_adminpair EngineGrantPath witnesses/WEngineGrantPathAdminPair.cfg
+                       invariant PROPERTY NoUnrightfulHold NODEADLOCK)
+            engine_tlc(app_engine_tlc_grant_path_reseed EngineGrantPath witnesses/WEngineGrantPathReseed.cfg
+                       invariant PROPERTY NoRevokeUndone NODEADLOCK)
             engine_tlc(app_engine_tlc_grant_path_cached EngineGrantPath witnesses/WEngineGrantPathCached.cfg
                        invariant PROPERTY NoUseAfterRevoke NODEADLOCK)
             engine_tlc(app_engine_tlc_grant_path_erase EngineGrantPath witnesses/WEngineGrantPathErase.cfg

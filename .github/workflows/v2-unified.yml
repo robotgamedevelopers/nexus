@@ -252,8 +252,8 @@ jobs:
             -DNEXUS_ENGINE_MODELS=ON
           cmake --build "$NEXUS_BUILD" --parallel "$JOBS" --target app_engine_grant_walk app_engine_grant_path_walk
           n=$(ctest --test-dir "$NEXUS_BUILD" -N -R '^app_engine_tlc_grant' | sed -n 's/^Total Tests: //p')
-          if [ "$n" != 14 ]; then
-            echo "::error::expected 14 EngineGrant and EngineGrantPath TLC checks, ctest lists ${n:-none}"
+          if [ "$n" != 16 ]; then
+            echo "::error::expected 16 EngineGrant and EngineGrantPath TLC checks, ctest lists ${n:-none}"
             exit 1
           fi
           bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -j "$TEST_JOBS" --output-on-failure -R "^app_engine_tlc_grant"
