@@ -10,8 +10,8 @@ Step(r) ==
       [] r.op = "toggle_guard"  -> ToggleGuard(r.guard_flag)
       [] r.op = "apply"         -> ApplyPlay(r.actor, r.run)
       [] r.op = "retry"         -> RetryPlay(r.run)
-      [] r.op = "finish"        -> FinishPlay(r.run)
-      [] r.op = "cancel"        -> CancelPlay(r.run)
+      [] r.op = "finish"        -> FinishPlay(r.actor, r.run)
+      [] r.op = "cancel"        -> CancelPlay(r.actor, r.run)
       [] r.op = "set_overdue"   -> SetRentedOverdue
       [] r.op = "clear_overdue" -> ClearRentedOverdue
       [] r.op = "stutter"       -> Stutter

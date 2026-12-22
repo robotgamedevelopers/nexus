@@ -718,19 +718,24 @@ fn run_walk(dir: &Path, seed: u64, steps: usize, out_path: &Path, faulty: &str) 
                 continue;
             }
         } else if pick == 4 && run_state == "active" {
+            // Ending a run needs the play grant, as starting one does: a refused end leaves the run as it was and the
+            // step records a stutter below.
             let cancel = rng.below(2) == 0;
+            let actor = ["admin", "ai_plain"][rng.below(2) as usize];
             let op_name = if cancel { "cancel" } else { "finish" };
-            if cancel {
-                let _ = call_star(orch_mod, "api_cancel", &[json!({"actor": "admin", "run_id": "r1"})], &host)?;
-                run_state = "cancelled".to_owned();
+            let res = if cancel {
+                call_star(orch_mod, "api_cancel", &[json!({"actor": actor, "run_id": "r1"})], &host)?
             } else {
-                let _ = call_star(orch_mod, "api_finish", &[json!({"run_id": "r1", "exit_code": 0})], &host)?;
-                run_state = "done".to_owned();
+                call_star(orch_mod, "api_finish", &[json!({"actor": actor, "run_id": "r1", "exit_code": 0})], &host)?
+            };
+            if res["ok"].as_bool() == Some(true) {
+                run_state = if cancel { "cancelled" } else { "done" }.to_owned();
+                if actor != "admin" { non_admin_plays += 1; }
+                let st = host.0.lock().unwrap();
+                let app = approved_digest == format!("m-{mach_rev}");
+                trace_lines.push(emit(op_name, true, actor, "machine", "r1", guard_ok, &st, mach_rev, rent_rev, app, guard_ok, unauth_writes, run_exec, &run_state, unapproved_applies, non_admin_plays, overdue, overdue_reported));
+                continue;
             }
-            let st = host.0.lock().unwrap();
-            let app = approved_digest == format!("m-{mach_rev}");
-            trace_lines.push(emit(op_name, true, "admin", "machine", "r1", guard_ok, &st, mach_rev, rent_rev, app, guard_ok, unauth_writes, run_exec, &run_state, unapproved_applies, non_admin_plays, overdue, overdue_reported));
-            continue;
         } else if pick == 5 {
             overdue = !overdue;
             overdue_reported = call_star(rented_mod, "walk_is_overdue_reported", &[json!(overdue)], &host)?["reported"].as_bool().unwrap_or(false);

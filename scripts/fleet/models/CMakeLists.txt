@@ -34,6 +34,7 @@ game_fleet_tlc(game_fleet_tlc_duplicaterunid GameFleet witnesses/WGameFleetDupli
 game_fleet_tlc(game_fleet_tlc_unapprovedapply GameFleet witnesses/WGameFleetUnapprovedApply.cfg invariant PROPERTY ApprovedAndGuardedApply)
 game_fleet_tlc(game_fleet_tlc_overdueignored GameFleet witnesses/WGameFleetOverdueIgnored.cfg invariant PROPERTY OverdueAlerted)
 game_fleet_tlc(game_fleet_tlc_nonadminplay GameFleet witnesses/WGameFleetNonAdminPlay.cfg invariant PROPERTY AuthorizedPlayOnly)
+game_fleet_tlc(game_fleet_tlc_nonadminend GameFleet witnesses/WGameFleetNonAdminEnd.cfg invariant PROPERTY AuthorizedPlayOnly)
 
 foreach(seed 1 2 3)
     game_fleet_tlc(game_fleet_tlc_trace_${seed} GameFleetTrace GameFleetTrace.cfg pass

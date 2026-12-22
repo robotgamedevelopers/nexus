@@ -7,7 +7,8 @@ EXTENDS Integers, FiniteSets
 
 CONSTANTS Actors, Kinds, Names, Runs, MaxRev, Mode
 
-Modes == {"ok", "unauthwrite", "unhistoredmutation", "duplicaterunid", "unapprovedapply", "overdueignored", "nonadminplay"}
+Modes == {"ok", "unauthwrite", "unhistoredmutation", "duplicaterunid", "unapprovedapply", "overdueignored", "nonadminplay",
+          "nonadminend"}
 ASSUME Mode \in Modes
 ASSUME MaxRev \in Nat
 
@@ -107,17 +108,20 @@ RetryPlay(r) ==
     /\ runState[r] # "idle"
     /\ UNCHANGED vars
 
-FinishPlay(r) ==
+\* Ending a run (finished or cancelled) needs the play grant, as starting one does. An end by an actor without it
+\* counts as a non-admin play; Mode "nonadminend" drops the guard (reversed witness).
+EndPlay(a, r, to) ==
     /\ runState[r] = "active"
-    /\ runState' = [runState EXCEPT ![r] = "done"]
+    /\ LET playAuth == HasPlayGrant(a) IN
+       /\ (playAuth \/ Mode = "nonadminend")
+       /\ runState' = [runState EXCEPT ![r] = to]
+       /\ nonAdminPlays' = IF playAuth THEN nonAdminPlays ELSE IF nonAdminPlays < 2 THEN nonAdminPlays + 1 ELSE 2
     /\ UNCHANGED <<records, invDigest, approvedDigest, guardOk, rev, historyCount, unauthWrites,
-                 runExecCount, unapprovedApplies, nonAdminPlays, rentedOverdue, overdueReported>>
+                 runExecCount, unapprovedApplies, rentedOverdue, overdueReported>>
 
-CancelPlay(r) ==
-    /\ runState[r] = "active"
-    /\ runState' = [runState EXCEPT ![r] = "cancelled"]
-    /\ UNCHANGED <<records, invDigest, approvedDigest, guardOk, rev, historyCount, unauthWrites,
-                 runExecCount, unapprovedApplies, nonAdminPlays, rentedOverdue, overdueReported>>
+FinishPlay(a, r) == EndPlay(a, r, "done")
+
+CancelPlay(a, r) == EndPlay(a, r, "cancelled")
 
 SetRentedOverdue ==
     /\ ~rentedOverdue
@@ -140,7 +144,8 @@ Next ==
     \/ ApproveDigest
     \/ ToggleGuard(FALSE) \/ ToggleGuard(TRUE)
     \/ \E a \in Actors, r \in Runs : ApplyPlay(a, r)
-    \/ \E r \in Runs : RetryPlay(r) \/ FinishPlay(r) \/ CancelPlay(r)
+    \/ \E r \in Runs : RetryPlay(r)
+    \/ \E a \in Actors, r \in Runs : FinishPlay(a, r) \/ CancelPlay(a, r)
     \/ SetRentedOverdue \/ ClearRentedOverdue
     \/ Stutter
 

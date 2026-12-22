@@ -147,6 +147,13 @@ def api_cancel(req):
     return ok_res({"run": upd})
 
 def api_finish(req):
+    # Recording a play's end is as guarded as cancelling it: the caller is the transport's, with the play grant.
+    rc = _resolve_orch_caller(req)
+    if not rc["ok"]:
+        return rc["err"]
+    auth = _require_play_auth(rc["actor"], "finish")
+    if not auth["ok"]:
+        return auth
     run_id = req.get("run_id", "")
     code = int(req.get("exit_code", 0))
     state = "finished" if code == 0 else "failed"
@@ -228,6 +235,22 @@ def test_orchestrator():
     r1_dup = api_apply({"actor": "admin", "profile": "up", "run_id": "run-1", "approved_targets": tgt, "project": "nexus", "rev": "HEAD"})
     _assert(r1_dup["ok"] and r1_dup["reused"], "duplicate runId safely returns existing run")
     _assert(api_cancel({"actor": "admin", "run_id": "run-1"})["run"]["state"] == "cancelled", "cancel marks cancelled")
+
+    # Finishing a run is refused without the play grant, and to a payload actor that is not the caller
+    r2 = api_apply({"actor": "admin", "profile": "up", "run_id": "run-2", "approved_targets": tgt, "project": "nexus", "rev": "HEAD"})
+    _assert(r2["ok"] and r2["run"]["state"] == "active", "second run starts")
+    host_caller_set("worker")
+    worker_finish = api_finish({"actor": "worker", "run_id": "run-2", "exit_code": 0})
+    _assert(not worker_finish["ok"] and worker_finish["code"] == "forbidden", "worker finish refused")
+    spoof_finish = api_finish({"actor": "admin", "run_id": "run-2", "exit_code": 0})
+    _assert(not spoof_finish["ok"] and spoof_finish["code"] == "forbidden", "worker spoofing admin finish refused")
+    _assert(api_status("run-2")["run"]["state"] == "active", "refused finish leaves the run active")
+    host_caller_set("")
+    no_caller = api_finish({"run_id": "run-2", "exit_code": 0})
+    _assert(not no_caller["ok"] and no_caller["code"] == "forbidden", "finish without a transport caller refused")
+    host_caller_set("admin")
+    done = api_finish({"actor": "admin", "run_id": "run-2", "exit_code": 0})
+    _assert(done["ok"] and done["run"]["state"] == "finished", "admin finish marks finished")
 
     # Rented teardown workflow clears handles and removes record cleanly
     _assert(api_write({"actor": "admin", "kind": "rented", "op": "add", "name": "box-tmp", "reason": "rent",
