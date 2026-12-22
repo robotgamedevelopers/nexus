@@ -40,7 +40,8 @@ Every line cites main `01058c7a`.
    `kMaxOpenPerAuthor` (`src/sync/notes.h:35`), refusal text at `src/sync/notes.cpp:510-512`, a taken note is not
    open (`tests/server/notes_test.cpp:222-227`); `kTakenKeptMs = 30 d` (`src/sync/notes.h:42-43`), dropped when
    `takenAt + kTakenKeptMs < now` (`src/sync/notes.cpp:542-544`), tested at `tests/server/notes_test.cpp:219-221`.
-   Case B1.
+   Case B1. v2 has no open-notes cap (row 3.9; v1 main removed it too, 984a1acd4): `overrides.json` turns each
+   refused post into an accepted one and raises the record counts to match.
 
 ## Size bound
 
@@ -66,7 +67,8 @@ the bound at every checkpoint: M1 at 100, 500 and 1000 messages over 100 minutes
   (`src/server/drivers.cpp:3765-3766`); v2 does it in its tick (`app/bus/bus.cpp:1629`). Both drop at the same instant
   boundary (strictly after 30 days); the fixture ticks after each take so either placement passes. v1's quirk that an
   old taken note lingers until somebody takes another is not asserted.
-- **Refusal wording at the board bound is asserted exactly** (B1). W1 records v1.0.80's refusal of the 51st wake. `overrides.json` names the row 3.9 difference: v2 accepts it.
+- **The board bound and its refusal wording are recorded** (B1), as is v1.0.80's refusal of the 51st wake (W1).
+  `overrides.json` names the row 3.9 difference for both: v2 accepts them.
 - **Unknown-recipient wording is recorded above, not asserted**: it belongs to the send/addressing card; M3 checks
   only that nothing is kept.
 - **Receipt allowance 256 bytes** is about three times v1's receipt, so a v2 receipt with an id, stage, times and

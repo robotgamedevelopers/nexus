@@ -5,6 +5,7 @@
 #include "app/engine/composer_checkpoint.h"
 #include "app/engine/driver_holds_feed.h"
 #include "app/engine/roster_selection.h"
+#include "app/engine/session_facts.h"
 #include "app/engine/ui_layer_store.h"
 #include "app/application/surface_bridge.h"
 #include "app/bus/addressing.h"
@@ -1478,6 +1479,7 @@ public:
     std::string finish() override { return stream_.finish(); }
     bool mark_cut() override { return stream_.mark_cut(); }
     std::vector<std::size_t> take_cuts() override { return stream_.take_cuts(); }
+    bool holds_input() const override { return stream_.holds_input(); }
 
 private:
     vault::StreamRedactor stream_;
@@ -3074,6 +3076,7 @@ store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot
             return store::Status::failed("cursor registration failed");
         published_activity_.erase(sid);
     }
+    if (const auto facts = publish_session_facts(*cursor_, snap, sid); !facts.is_ok()) return facts;
     sync::SessionActivityInputs activity;
     activity.session_id = sid;
     activity.ai = snap.config.ai_name;
