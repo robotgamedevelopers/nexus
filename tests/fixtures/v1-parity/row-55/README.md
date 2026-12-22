@@ -39,6 +39,7 @@ Everything here is synthetic (invented AI names `wren`, `moss`, `ada@example.inv
   (`app/sync/session_cursor.cpp:1276-1294`, version byte 1, session 7, two sealed entries): the "older store" that
   must still load after v2 adds the stamp.
 - `gen_fixture.py`: regenerates both (`python3 -I gen_fixture.py <this dir>`); its `put_entry` is a line-for-line
-  transcription of v1's.
+  transcription of v1's, and `src/store/store.cpp` is the same at v1.0.80. Run again on 2026-12-22 (hulk), it wrote both files byte
+  for byte the same.
 
 Driven by `tests/behaviour/v1-parity/row-55/row55_entry_time_test.cpp`.
