@@ -6,27 +6,47 @@ namespace nexus::app::store {
 
 namespace {
 
-struct CrcTable {
-    std::uint32_t entry[256]{};
-    constexpr CrcTable() {
+// Slicing-by-8 tables: t[0] is the byte-at-a-time table; t[k][i] is the CRC of byte i followed by k zero bytes. Eight
+// bytes are folded per step, three to four times the byte loop's speed (a multi-GiB snapshot is summed twice on
+// writing and twice on opening, journal.h).
+struct CrcTables {
+    std::uint32_t t[8][256]{};
+    constexpr CrcTables() {
         for (std::uint32_t i = 0; i < 256; ++i) {
             std::uint32_t c = i;
             for (int k = 0; k < 8; ++k) {
                 c = (c & 1u) != 0 ? ((c >> 1) ^ 0x82F63B78u) : (c >> 1);
             }
-            entry[i] = c;
+            t[0][i] = c;
+        }
+        for (std::uint32_t i = 0; i < 256; ++i) {
+            for (int k = 1; k < 8; ++k) {
+                t[k][i] = (t[k - 1][i] >> 8) ^ t[0][t[k - 1][i] & 0xFFu];
+            }
         }
     }
 };
 
-constexpr CrcTable kCrcTable{};
+constexpr CrcTables kCrc{};
 
 } // namespace
 
 std::uint32_t crc32c(ByteSpan data, std::uint32_t init) {
     std::uint32_t c = ~init;
-    for (std::uint8_t b : data) {
-        c = (c >> 8) ^ kCrcTable.entry[(c ^ b) & 0xFFu];
+    const std::uint8_t* p = data.data();
+    std::size_t n = data.size();
+    while (n >= 8) {
+        const std::uint32_t lo = c ^ (static_cast<std::uint32_t>(p[0]) | (static_cast<std::uint32_t>(p[1]) << 8) |
+                                      (static_cast<std::uint32_t>(p[2]) << 16) | (static_cast<std::uint32_t>(p[3]) << 24));
+        const std::uint32_t hi = static_cast<std::uint32_t>(p[4]) | (static_cast<std::uint32_t>(p[5]) << 8) |
+                                 (static_cast<std::uint32_t>(p[6]) << 16) | (static_cast<std::uint32_t>(p[7]) << 24);
+        c = kCrc.t[7][lo & 0xFFu] ^ kCrc.t[6][(lo >> 8) & 0xFFu] ^ kCrc.t[5][(lo >> 16) & 0xFFu] ^ kCrc.t[4][lo >> 24] ^
+            kCrc.t[3][hi & 0xFFu] ^ kCrc.t[2][(hi >> 8) & 0xFFu] ^ kCrc.t[1][(hi >> 16) & 0xFFu] ^ kCrc.t[0][hi >> 24];
+        p += 8;
+        n -= 8;
+    }
+    for (; n != 0; --n, ++p) {
+        c = (c >> 8) ^ kCrc.t[0][(c ^ *p) & 0xFFu];
     }
     return ~c;
 }

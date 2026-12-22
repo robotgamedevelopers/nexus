@@ -1,7 +1,8 @@
 // app_store_snapshot_stream_*: a store snapshot is written and read a piece at a time, whatever its size (audit
 // 2026-12-22 06-engine-bus-starlark M9, swap row 3.6).
 //
-//   --unit        StreamWriter and StreamReader against Writer and Reader, byte for byte, at every piece size and
+//   --unit        CRC-32C (eight bytes at a time) against its bitwise definition; StreamWriter and StreamReader against
+//                 Writer and Reader, byte for byte, at every piece size and
 //                 short read; the snapshot header at the old boundaries (2^31-1, 2^31, 2^32-1, 2^32); a store on
 //                 MemFs compacted to SNA3 and SNA2 on either side of the SNA2 limit and opened again; a damaged SNA3
 //                 refused. No time, no files.
@@ -166,6 +167,37 @@ void test_reader_refuses_a_short_or_failing_source() {
         (void)r.u64();
         CHECK(!r.ok());
         CHECK(r.status().message() == "disk said no");
+    }
+}
+
+// ---- CRC-32C, eight bytes at a time ----
+
+std::uint32_t crc32c_bitwise(const std::uint8_t* p, std::size_t n, std::uint32_t init) {
+    std::uint32_t c = ~init;
+    for (std::size_t i = 0; i < n; ++i) {
+        c ^= p[i];
+        for (int k = 0; k < 8; ++k) c = (c & 1u) != 0 ? ((c >> 1) ^ 0x82F63B78u) : (c >> 1);
+    }
+    return ~c;
+}
+
+void test_crc32c_matches_the_bitwise_definition() {
+    const std::string check = "123456789";
+    CHECK(crc32c(ByteSpan(reinterpret_cast<const std::uint8_t*>(check.data()), check.size())) == 0xE3069283u);
+    CHECK(crc32c(ByteSpan()) == 0);
+    Rng rng(11);
+    Bytes buf(300);
+    for (auto& b : buf) b = static_cast<std::uint8_t>(rng.next());
+    for (std::size_t off = 0; off < 9; ++off) {
+        for (std::size_t len = 0; off + len <= buf.size(); len += 1 + len / 9) {
+            const std::uint32_t init = static_cast<std::uint32_t>(rng.next());
+            const ByteSpan part(buf.data() + off, len);
+            CHECK(crc32c(part, init) == crc32c_bitwise(buf.data() + off, len, init));
+            // Pieces of any length chain to the whole.
+            const std::size_t cut = len == 0 ? 0 : static_cast<std::size_t>(rng.below(len + 1));
+            CHECK(crc32c(ByteSpan(buf.data() + off + cut, len - cut), crc32c(ByteSpan(buf.data() + off, cut))) ==
+                  crc32c(part));
+        }
     }
 }
 
@@ -448,6 +480,7 @@ void test_store_round_trip_on_the_real_filesystem() {
 int main(int argc, char** argv) {
     const std::string mode = argc > 1 ? argv[1] : "--unit";
     if (mode == "--unit") {
+        test_crc32c_matches_the_bitwise_definition();
         test_writer_and_reader_match_the_whole_buffer_codec();
         test_reader_refuses_a_short_or_failing_source();
         test_header_round_trip_at_the_old_boundaries();
