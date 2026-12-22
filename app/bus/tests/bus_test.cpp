@@ -1356,8 +1356,38 @@ void test_return_summary_says_how_many_more() {
         for (std::size_t at = summary.find(needle); at != std::string::npos; at = summary.find(needle, at + 1)) ++n;
         return n;
     };
-    check(count("- and 5 more") == 2, "more: both lists say 5 more");
+    check(count("- and 5 more") == 1, "more: the waiting list says 5 more");
+    check(count("- 5 older, not named here") == 1, "more: the sent list counts its 5 oldest");
     check(count(": to-rowan-") == 20 && count(": to-emma-") == 20, "more: 20 named in each list");
+    check(summary.find(": to-emma-24") != std::string::npos && summary.find(": to-emma-4\n") == std::string::npos &&
+              summary.find(": to-emma-5") != std::string::npos,
+          "more: the sent list names the newest 20, as v1 names the newest");
+}
+
+// A message is bounded as v1.0.80 bounds it (drivers/rpc/nexus_rpc/bus_tool.py:253): subject at most 4096
+// characters (not bytes), body at most 1 MiB of UTF-8, and an empty body is a message.
+void test_send_bounds_are_v1s() {
+    std::printf("-- send_bounds_are_v1s\n");
+    MemoryStoreBackend store;
+    ManualClock clock(1'796'000'000'000ull);
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    BusEngine bus(store, clock, scanner, sink);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "bounds: init_home");
+    check(bus.add_ai("emma").ok && bus.add_ai("rowan").ok, "bounds: add AIs");
+    std::uint64_t e1 = 0;
+    check(bus.open_session("emma", e1).ok, "bounds: open session");
+    std::string e4096;
+    for (int i = 0; i < 4096; ++i) e4096 += "\xc3\xa9";  // 4096 characters, 8192 bytes
+    check(bus.send(SendRequest{e1, {}, "rowan", e4096, "b", {}, {}}).status.ok, "bounds: 4096-character subject sent");
+    check(bus.send(SendRequest{e1, {}, "rowan", e4096 + "a", "b", {}, {}}).status.code == "bad_subject",
+          "bounds: 4097-character subject refused");
+    check(bus.send(SendRequest{e1, {}, "rowan", "s", std::string(1048576, 'b'), {}, {}}).status.ok,
+          "bounds: 1 MiB body sent");
+    check(bus.send(SendRequest{e1, {}, "rowan", "s", std::string(1048575, 'b') + "\xc3\xa9", {}, {}}).status.code ==
+              "body_too_long",
+          "bounds: 1 MiB plus one byte refused, counted in bytes");
+    check(bus.send(SendRequest{e1, {}, "rowan", "s", "", {}, {}}).status.ok, "bounds: empty body sent");
 }
 
 void test_store_refusals_cas_and_corruption() {
@@ -2065,6 +2095,7 @@ int main() {
     test_board_cas_and_concurrency(false);
     test_board_cas_and_concurrency(true);
     test_return_summary_says_how_many_more();
+    test_send_bounds_are_v1s();
     test_store_refusals_cas_and_corruption();
     test_a9_bus_hardening_scanner_cas_relay_confirm_corrupt_fifo_lease_and_sender();
     {

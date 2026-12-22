@@ -77,10 +77,12 @@ MCP_TOOL_SCHEMAS = {
     "nexus_bus_send": {
         "required": ["to", "subject", "body"],
         "props": {
-            # v1.0.80 tools.json nexus_bus_send: to is "nexus/" and 128 characters at most, subject 4096, body 1 MiB.
-            "to": {"type": "string", "min_len": 1, "max_len": 134},
-            "subject": {"type": "string", "min_len": 1, "max_len": 4096},
-            "body": {"type": "string", "min_len": 1, "max_len": 1048576},
+            # v1.0.80 (tools.json nexus_bus_send, nexus_rpc/bus_tool.py:253): to is "nexus/" and 128 characters
+            # at most, the subject 4096 characters (Python len: code points), the body 1 MiB of UTF-8 bytes,
+            # and an empty body is a message.
+            "to": {"type": "string", "min_len": 1, "max_chars": 134},
+            "subject": {"type": "string", "min_len": 1, "max_chars": 4096},
+            "body": {"type": "string", "max_bytes": 1048576},
             "re": {"type": "string", "min_len": 1, "max_len": 128},
         },
     },
@@ -88,6 +90,35 @@ MCP_TOOL_SCHEMAS = {
 
 def _has_nul(s):
     return "\x00" in s
+
+# What len counts on a string here: UTF-8 bytes or code points. Bounds below say which they mean.
+_LEN_IS_BYTES = len("é") == 2
+_ASCII = [chr(i) for i in range(128)]
+
+def _chars(s):
+    return len(list(s.codepoints())) if _LEN_IS_BYTES else len(s)
+
+def _utf8_over(s, most):
+    """Whether s is more than `most` bytes of UTF-8, without walking an ASCII-heavy string in Starlark."""
+    if _LEN_IS_BYTES:
+        return len(s) > most
+    if len(s) > most:
+        return True
+    if len(s) * 4 <= most:
+        return False
+    rest = s
+    for c in _ASCII:
+        rest = rest.replace(c, "")
+    ascii_n = len(s) - len(rest)
+    if ascii_n + 2 * len(rest) > most:
+        return True
+    if ascii_n + 4 * len(rest) <= most:
+        return False
+    n = ascii_n
+    for c in rest.codepoints():
+        o = ord(c)
+        n += 2 if o < 0x800 else (3 if o < 0x10000 else 4)
+    return n > most
 
 def _valid_token(tok, max_len = 64):
     if type(tok) != "string" or len(tok) == 0 or len(tok) > max_len or _has_nul(tok):
@@ -155,6 +186,10 @@ def validate_mcp_tool_call(caller, tool, args):
             if "min_len" in spec and len(v) < spec["min_len"]:
                 return {"ok": False, "refused": True, "reason": "MCP REFUSED: '" + k + "' shorter than minimum length"}
             if "max_len" in spec and len(v) > spec["max_len"]:
+                return {"ok": False, "refused": True, "reason": "MCP REFUSED: '" + k + "' exceeds maximum length"}
+            if "max_chars" in spec and _chars(v) > spec["max_chars"]:
+                return {"ok": False, "refused": True, "reason": "MCP REFUSED: '" + k + "' exceeds maximum length"}
+            if "max_bytes" in spec and _utf8_over(v, spec["max_bytes"]):
                 return {"ok": False, "refused": True, "reason": "MCP REFUSED: '" + k + "' exceeds maximum length"}
             if "enum" in spec and v not in spec["enum"]:
                 return {"ok": False, "refused": True, "reason": "MCP REFUSED: unsupported '" + k + "' value '" + v + "'"}
@@ -262,7 +297,7 @@ def test_mcp_contracts_r241():
     if decide_secrets_set_prompt(caller, {"action": "set", "name": "ANTHROPIC_API_KEY", "value": "leak"})["ok"]:
         fail("R241 must refuse raw secret in args")
 
-    # Row 3.9: nexus_bus_send's sizes are v1's (subject 4096, body 1 MiB, to "nexus/" + 128), not smaller.
+    # Row 3.9: nexus_bus_send's sizes are v1's: subject 4096 characters, body 1 MiB of bytes, to "nexus/" + 128.
     big = {"to": "nexus/" + "a" * 128, "subject": "s" * 4096, "body": "b" * 1048576}
     if not validate_mcp_tool_call(caller, "nexus_bus_send", big)["ok"]:
         fail("nexus_bus_send must take v1's largest to, subject and body")
@@ -270,6 +305,15 @@ def test_mcp_contracts_r241():
         fail("nexus_bus_send subject over 4096 must refuse")
     if validate_mcp_tool_call(caller, "nexus_bus_send", {"to": "ada", "subject": "s", "body": "b" * 1048577})["ok"]:
         fail("nexus_bus_send body over 1 MiB must refuse")
+    e = "é"
+    if not validate_mcp_tool_call(caller, "nexus_bus_send", {"to": "ada", "subject": e * 4096, "body": ""})["ok"]:
+        fail("a 4096-character subject of 2-byte characters (8192 bytes) is v1's and must pass, as must an empty body")
+    if validate_mcp_tool_call(caller, "nexus_bus_send", {"to": "ada", "subject": e * 4097, "body": "b"})["ok"]:
+        fail("a 4097-character subject must refuse")
+    if validate_mcp_tool_call(caller, "nexus_bus_send", {"to": "ada", "subject": "s", "body": "b" * 1048575 + e})["ok"]:
+        fail("a body of 1048577 UTF-8 bytes (1048576 characters) must refuse")
+    if not validate_mcp_tool_call(caller, "nexus_bus_send", {"to": "ada", "subject": "s", "body": "b" * 1048574 + e})["ok"]:
+        fail("a body of exactly 1048576 UTF-8 bytes must pass")
 
     # Row 3.9: a reserve request may name any slot count up to the host capacity's range (v1: 1..1024), not 64.
     if not validate_mcp_tool_call(caller, "nexus_reserve", {"action": "acquire", "slots": 200})["ok"]:

@@ -129,11 +129,51 @@ std::string ssh_job_key(const std::string& ai, const std::string& host, const st
 // nexus_ssh and nexus_github answer with at most v1's 131,072 bytes of output (src/server/ssh_call.h:52
 // kSshOutputLimit), and a cut answer ends "[output truncated]" as v1's does (nexus_rpc/broker_tools.py:156).
 constexpr std::size_t kV1OutputLimit = 131072;
+// v1 decodes the kept bytes with errors="replace": each maximal invalid subpart (a cut-off tail too) is one U+FFFD.
+std::string utf8_replace_invalid(const std::string& in) {
+    std::string out;
+    out.reserve(in.size());
+    const auto byte = [&](std::size_t i) { return static_cast<unsigned char>(in[i]); };
+    std::size_t i = 0;
+    while (i < in.size()) {
+        const unsigned char b = byte(i);
+        if (b < 0x80) { out.push_back(static_cast<char>(b)); ++i; continue; }
+        std::size_t need = 0;
+        unsigned char lo = 0x80, hi = 0xBF;  // the allowed range of the first continuation byte
+        if (b >= 0xC2 && b <= 0xDF) need = 1;
+        else if (b == 0xE0) { need = 2; lo = 0xA0; }
+        else if (b >= 0xE1 && b <= 0xEC) need = 2;
+        else if (b == 0xED) { need = 2; hi = 0x9F; }
+        else if (b >= 0xEE && b <= 0xEF) need = 2;
+        else if (b == 0xF0) { need = 3; lo = 0x90; }
+        else if (b >= 0xF1 && b <= 0xF3) need = 3;
+        else if (b == 0xF4) { need = 3; hi = 0x8F; }
+        std::size_t got = 0;
+        if (need != 0) {
+            for (std::size_t k = 1; k <= need && i + k < in.size(); ++k) {
+                const unsigned char c = byte(i + k);
+                const unsigned char l = k == 1 ? lo : 0x80, h = k == 1 ? hi : 0xBF;
+                if (c < l || c > h) break;
+                ++got;
+            }
+        }
+        if (need != 0 && got == need) {
+            out.append(in, i, need + 1);
+            i += need + 1;
+        } else {
+            out += "\xEF\xBF\xBD";
+            i += 1 + got;
+        }
+    }
+    return out;
+}
+
 void cut_as_v1(std::string& text, bool truncated) {
     if (text.size() > kV1OutputLimit) {
         text.resize(kV1OutputLimit);
         truncated = true;
     }
+    text = utf8_replace_invalid(text);
     if (truncated) text += "\n[output truncated]";
 }
 

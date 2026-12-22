@@ -711,12 +711,13 @@ SendReceipt BusEngine::send(const SendRequest& req) {
     if (!utf8_valid(req.subject) || !utf8_valid(req.body)) {
         return fail(Status::Refused("bad_utf8", "subject and body must be valid UTF-8", "encode text as UTF-8"));
     }
-    if (!bus_subject_one_line(req.subject) || req.subject.empty() || req.subject.size() > kMaxSubjectBytes) {
-        return fail(Status::Refused("bad_subject", "subject must be non-empty single-line text <= 4096 bytes",
+    if (!bus_subject_one_line(req.subject) || req.subject.empty() || utf8_chars(req.subject) > kMaxSubjectChars) {
+        return fail(Status::Refused("bad_subject", "subject must be non-empty single-line text <= 4096 characters",
                                     "remove newlines and control characters from subject"));
     }
-    if (req.body.empty()) {
-        return fail(Status::Refused("empty_body", "message body cannot be empty", "provide non-empty body"));
+    if (req.body.size() > kMaxBodyBytes) {
+        return fail(Status::Refused("body_too_long", "message body exceeds 1 MiB (1048576 bytes)",
+                                    "shorten the body or attach the text as a board note file"));
     }
 
     std::string subj = req.subject;

@@ -14,7 +14,10 @@
 
 namespace nexus::app::bus {
 
-inline constexpr std::size_t kMaxSubjectBytes = 4096;
+// A message's subject and body, as v1.0.80 bounds them (drivers/rpc/nexus_rpc/bus_tool.py:253): the subject
+// is at most 4096 characters (Python len, code points), the body at most 1 MiB of UTF-8 and may be empty.
+inline constexpr std::size_t kMaxSubjectChars = 4096;
+inline constexpr std::size_t kMaxBodyBytes = 1024u * 1024u;
 inline constexpr std::size_t kMaxReplyToBytes = 256;
 inline constexpr std::size_t kMaxNoteChars = 4000;
 inline constexpr std::size_t kMaxSlugBytes = 128;

@@ -438,6 +438,18 @@ void test_ssh_and_github_output_cut_as_v1() {
     CHECK(gh.find(std::string(131072, 'a') + "\n[output truncated]") != std::string::npos);
     CHECK(gh.find(std::string(131073, 'a')) == std::string::npos);
 
+    // The cut lands inside a character: its broken tail is one U+FFFD, as v1's errors="replace" gives.
+    runner.next_output.stdout_text = std::string(131071, 'a') + "\xc3\xa9";
+    const std::string split = extract_text(
+        call_tool_json(srv, emma, 5, "nexus_ssh", R"({"action":"run","host":"vision","command":"cat"})"), is_err);
+    CHECK(split.find(std::string(131071, 'a') + "\xef\xbf\xbd\n[output truncated]") != std::string::npos);
+    CHECK(split.find("\xc3\n") == std::string::npos);
+    // An invalid byte inside the output is replaced too, and a whole character is kept.
+    runner.next_output.stdout_text = "x\xffy\xc3\xa9";
+    const std::string bad = extract_text(
+        call_tool_json(srv, emma, 6, "nexus_ssh", R"({"action":"run","host":"vision","command":"cat"})"), is_err);
+    CHECK(bad.find("x\xef\xbf\xbdy\xc3\xa9") != std::string::npos);
+
     runner.next_output.stdout_text = "short";
     runner.next_output.truncated = true;
     const std::string cut = extract_text(
