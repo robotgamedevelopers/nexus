@@ -536,6 +536,12 @@ bool CapabilityHost::dispatch(
             if (!policy_.store_get) return deny("capability 'host_store_list' is disabled");
             if (!check_key_field(*args_obj, "prefix", true)) return false;
             if (!check_kind_name(*args_obj, false)) return false;
+        } else if (capability == "sync_facts") {
+            if (!policy_.store_get) return deny("capability 'sync_facts' is disabled");
+            auto kit = args_obj->find("kind");
+            const std::string* kind = (kit != args_obj->end()) ? kit->second.as_string() : nullptr;
+            if (!kind || kind->empty()) return deny("sync_facts requires non-empty string 'kind'");
+            if (!check_key_field(*args_obj, "key", true)) return false;
         } else if (capability == "host_store_history") {
             if (!policy_.store_get) return deny("capability 'host_store_history' is disabled");
             auto kit = args_obj->find("kind");

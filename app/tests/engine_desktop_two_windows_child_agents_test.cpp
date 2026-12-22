@@ -307,18 +307,17 @@ void test_two_windows_child_agents(const char* repo_root) {
                       }),
                       "both windows retained only the surviving child");
 
-        // The last child finishes and Turn 1 settles on both windows.
+        // The last child finishes and Turn 1 settles on both windows. The server publishes the agents from
+        // the driver (row t-sp-window-data): with the turn closed and no child at work, nothing is at work,
+        // and the record goes (v1: activeAgents is the children plus the open turn; Hub::setChildren keeps
+        // no children for a count of 0).
         test::enqueue_completion(host, "alpha", kTurn1Tail, kTurn1Answer);
-        put_session_agents(server.store(), make_agents_rec(alpha_id, {}));
         test::require(pump_until([&] {
                           const auto* va = win_a.transcript(alpha_id);
                           const auto* vb = win_b.transcript(alpha_id);
-                          const auto* aga = win_a.agents(alpha_id);
-                          const auto* agb = win_b.agents(alpha_id);
                           return va && va->streaming_text().empty() && va->committed_entries().size() == 2 &&
                                  vb && vb->streaming_text().empty() && vb->committed_entries().size() == 2 &&
-                                 aga && aga->child_count == 0u && aga->children.empty() && aga->total_agents == 1u &&
-                                 agb && agb->child_count == 0u && agb->children.empty() && agb->total_agents == 1u;
+                                 win_a.agents(alpha_id) == nullptr && win_b.agents(alpha_id) == nullptr;
                       }),
                       "both windows converged to settled Turn 1 and 0 active child agents");
         win_a.verify_render_clean();
@@ -402,10 +401,7 @@ void test_two_windows_child_agents(const char* repo_root) {
                           "reopened Window A preserved both turns verbatim");
         require_two_turns(win_b, alpha_id, kTurn1Prompt, kTurn1Answer, kTurn2Prompt, kTurn2Answer,
                           "reopened Window B preserved both turns verbatim");
-        const auto* aga = win_a.agents(alpha_id);
-        const auto* agb = win_b.agents(alpha_id);
-        test::require(aga && aga->child_count == 0u && aga->children.empty() && aga->total_agents == 1u &&
-                          agb && agb->child_count == 0u && agb->children.empty() && agb->total_agents == 1u,
+        test::require(win_a.agents(alpha_id) == nullptr && win_b.agents(alpha_id) == nullptr,
                       "both reopened windows preserved completed child-agent state (0 children)");
         test::require(reopen_host.spawned_specs().empty() && sends == 2u,
                       "reopen caused zero driver spawns or duplicate sends");

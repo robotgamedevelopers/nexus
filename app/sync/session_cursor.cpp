@@ -395,7 +395,7 @@ bool decode_session_agents_record(store::ByteSpan data, SessionAgentsRecord& out
 
 store::Bytes encode_session_meter_record(const SessionMeter& meter) {
     store::Writer w;
-    w.u8(1);
+    w.u8(2);
     w.u64(meter.session_id);
     w.str(meter.harness);
     w.str(meter.account);
@@ -412,12 +412,15 @@ store::Bytes encode_session_meter_record(const SessionMeter& meter) {
         w.u32(static_cast<std::uint32_t>(static_cast<std::int32_t>(qw.remaining_percent)));
         w.u64(qw.resets_in_sec);
     }
+    w.u8(meter.has_cost ? 1u : 0u);
+    w.u64(meter.has_cost ? meter.cost_ten_thousandths : 0u);
     return w.take();
 }
 
 bool decode_session_meter_record(store::ByteSpan data, SessionMeter& out) {
     store::Reader r(data);
-    if (r.u8() != 1) return false;
+    const std::uint8_t format = r.u8();
+    if (format != 1 && format != 2) return false;
     SessionMeter m;
     m.session_id = r.u64();
     m.harness = r.str();
@@ -430,7 +433,10 @@ bool decode_session_meter_record(store::ByteSpan data, SessionMeter& out) {
     m.cached_read_tokens = r.u64();
     m.cached_write_tokens = r.u64();
     const std::uint32_t qw_cnt = r.u32();
-    if (!r.ok() || qw_cnt > 128) return false;
+    // No count cap (v1 has none): only a count the record's bytes cannot hold is refused, each window
+    // being at least its label's length, its percent and its reset (16 bytes), so a forged count never
+    // reserves memory the record does not back.
+    if (!r.ok() || qw_cnt > r.remaining() / 16u) return false;
     m.quota_windows.reserve(qw_cnt);
     for (std::uint32_t i = 0; i < qw_cnt; ++i) {
         QuotaWindow qw;
@@ -440,6 +446,13 @@ bool decode_session_meter_record(store::ByteSpan data, SessionMeter& out) {
         qw.remaining_percent = static_cast<int>(pct);
         qw.resets_in_sec = r.u64();
         m.quota_windows.push_back(std::move(qw));
+    }
+    if (format >= 2) {
+        const std::uint8_t has_cost = r.u8();
+        if (has_cost > 1u) return false;
+        m.has_cost = has_cost == 1u;
+        m.cost_ten_thousandths = r.u64();
+        if (!m.has_cost && m.cost_ten_thousandths != 0) return false;
     }
     if (!r.ok() || !r.done()) return false;
     out = std::move(m);
@@ -819,9 +832,13 @@ Status SessionCursorEngine::close_session(std::uint64_t session_id) {
     const auto agents_it = agents_.find(session_id);
     const std::optional<SessionAgentsRecord> saved_agents =
         agents_it == agents_.end() ? std::nullopt : std::optional<SessionAgentsRecord>(agents_it->second);
+    const auto meter_it = meters_.find(session_id);
+    const std::optional<SessionMeter> saved_meter =
+        meter_it == meters_.end() ? std::nullopt : std::optional<SessionMeter>(meter_it->second);
     const auto saved_primaries = ledger_.primary_sessions;
     sessions_.erase(it);
     agents_.erase(session_id);
+    meters_.erase(session_id);  // v1 Hub drops a closed session's usage (src/sync/hub.cpp:719)
     ledger_.open_sessions.erase(session_id);
     // The primary never names a closed session: re-pick the AI's lowest open session, or none.
     bool primary_moved = false;
@@ -854,11 +871,14 @@ Status SessionCursorEngine::close_session(std::uint64_t session_id) {
         if (!dc.is_ok()) return dc;
         auto da = tx.erase(kKindSessionAgents, std::to_string(session_id));
         if (!da.is_ok()) return da;
+        auto dm = tx.erase(kKindSessionMeter, std::to_string(session_id));
+        if (!dm.is_ok()) return dm;
         return flush_ai_cursors_unlocked(tx, ai);
     });
     if (!st.is_ok()) {
         sessions_[session_id] = saved_session;
         if (saved_agents) agents_[session_id] = *saved_agents;
+        if (saved_meter) meters_[session_id] = *saved_meter;
         ledger_.open_sessions.insert(session_id);
         ledger_.primary_sessions = saved_primaries;
         return Status::make(Code::Failed, st.message());
@@ -1072,6 +1092,30 @@ Status SessionCursorEngine::set_session_agents(const SessionAgentsRecord& rec) {
         return tx.put(kKindSessionAgents, std::to_string(norm.session_id), encode_session_agents_record(norm));
     });
     return st.is_ok() ? Status::ok() : Status::make(Code::Failed, st.message());
+}
+
+Status SessionCursorEngine::clear_session_meter(std::uint64_t session_id) {
+    if (session_id == 0) return Status::make(Code::Refused, "invalid session_id for meter");
+    std::lock_guard<std::mutex> g(mu_);
+    auto st = store_.transact([&](store::Transaction& tx) {
+        if (!tx.get(kKindSessionMeter, std::to_string(session_id))) return store::Status::ok();
+        return tx.erase(kKindSessionMeter, std::to_string(session_id));
+    });
+    if (!st.is_ok()) return Status::make(Code::Failed, st.message());
+    meters_.erase(session_id);
+    return Status::ok();
+}
+
+Status SessionCursorEngine::clear_session_agents(std::uint64_t session_id) {
+    if (session_id == 0) return Status::make(Code::Refused, "invalid session_id");
+    std::lock_guard<std::mutex> g(mu_);
+    auto st = store_.transact([&](store::Transaction& tx) {
+        if (!tx.get(kKindSessionAgents, std::to_string(session_id))) return store::Status::ok();
+        return tx.erase(kKindSessionAgents, std::to_string(session_id));
+    });
+    if (!st.is_ok()) return Status::make(Code::Failed, st.message());
+    agents_.erase(session_id);
+    return Status::ok();
 }
 
 std::optional<SessionAgentsRecord> SessionCursorEngine::agents_for(std::uint64_t session_id) const {

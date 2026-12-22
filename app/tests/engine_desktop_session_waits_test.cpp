@@ -88,13 +88,14 @@ void test_session_waits_lifecycle_reconnect_and_reopen(const char* repo_root) {
                         sync::SshJobRecord{"ssh-job-1", alpha_id, false, false}).is_ok(),
                     "start_ssh_job on alpha");
             require(desktop.pump_until([&] {
-                        const auto waits = desktop.window_sync()->list(sync::kKindSessionWaits);
+                        const auto waits = server.store().list(sync::kKindSessionWaits);
                         const auto a_cs = desktop.shell().cursor_for_session(alpha_id).state();
                         const auto b_cs = desktop.shell().cursor_for_session(beta_id).state();
-                        return !waits.empty() && a_cs.cursor_state == sync::CursorState::Working &&
+                        return !waits.empty() && desktop.window_sync()->list(sync::kKindSessionWaits).empty() &&
+                               a_cs.cursor_state == sync::CursorState::Working &&
                                b_cs.cursor_state == sync::CursorState::Idle;
                     }),
-                    "active SSH wait replicated to WindowSync and moved alpha to Working while beta stayed Idle");
+                    "the server's active SSH wait moved alpha to Working in the window (which holds no raw waits) while beta stayed Idle");
             desktop.verify_render_clean();
 
             // Update waits: mark SSH job finished (still uncollected) and add ownership wait,
@@ -136,11 +137,12 @@ void test_session_waits_lifecycle_reconnect_and_reopen(const char* repo_root) {
             desktop.select(alpha);
 
             require(desktop.pump_until([&] {
-                        const auto waits = desktop.window_sync()->list(sync::kKindSessionWaits);
+                        const auto waits = server.store().list(sync::kKindSessionWaits);
                         const auto a_cs = desktop.shell().cursor_for_session(alpha_id).state();
                         const auto b_cs = desktop.shell().cursor_for_session(beta_id).state();
                         const auto* view = desktop.transcript(alpha_id);
-                        return !waits.empty() && a_cs.cursor_state == sync::CursorState::Working &&
+                        return !waits.empty() && desktop.window_sync()->list(sync::kKindSessionWaits).empty() &&
+                               a_cs.cursor_state == sync::CursorState::Working &&
                                b_cs.cursor_state == sync::CursorState::Idle &&
                                view && view->streaming_text().empty() && view->committed_entries().size() == 2 &&
                                view->committed_entries()[1].text == kTurn1Answer;
