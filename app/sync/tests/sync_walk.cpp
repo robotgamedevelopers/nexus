@@ -1,3 +1,4 @@
+#include "journal.h"
 #include "wire.h"
 
 #include <cstdio>
@@ -71,7 +72,9 @@ bool write_trace(const std::string& path, const std::string& mod_name, const std
 
 int run_cursor_walk(std::uint32_t seed, int steps, const std::string& out_path, const std::string& faulty) {
     bool faulty_pending_grey = faulty == "pendinggrey";
-    if (!faulty.empty() && !faulty_pending_grey) return 2;
+    // phantom: the walk expects a refused edit to have applied (apply-first), which the trace must refuse.
+    bool faulty_phantom = faulty == "phantom";
+    if (!faulty.empty() && !faulty_pending_grey && !faulty_phantom) return 2;
 
     Rng rng(seed);
     store_ns::MemFs fs;
@@ -108,6 +111,25 @@ int run_cursor_walk(std::uint32_t seed, int steps, const std::string& out_path, 
     int ssh_stage = 0;         // 0=none, 1=running, 2=uncollected
     bool link_drop = false;
 
+    // Row 3.8 (commit first): memory is what the store holds. A fresh engine opened on the same store must read
+    // back what this engine serves: open sessions, primary, stop, and each session's activity and cursor record
+    // (activity covers the wakes, declarations and ssh jobs that the ledger holds).
+    auto memory_matches_store = [&]() -> bool {
+        sync_ns::SessionCursorEngine fresh(*store);
+        if (!fresh.open(false).is_ok()) return false;
+        if (fresh.primary_of("stella") != engine->primary_of("stella")) return false;
+        if (fresh.stopped("stella") != engine->stopped("stella")) return false;
+        for (std::uint64_t sid : {std::uint64_t{1}, std::uint64_t{2}}) {
+            if (fresh.is_open(sid) != engine->is_open(sid)) return false;
+            if (fresh.activity_for(sid) != engine->activity_for(sid)) return false;
+            const auto a = fresh.record_for(sid);
+            const auto b = engine->record_for(sid);
+            if (a.has_value() != b.has_value()) return false;
+            if (a && (a->active_agents != b->active_agents || a->credits_out != b->credits_out)) return false;
+        }
+        return true;
+    };
+
     std::vector<std::string> records;
     auto emit_cursor = [&](const std::string& op, bool force_fault_grey = false) -> bool {
         if (!link_drop && !pump()) return false;
@@ -136,6 +158,7 @@ int run_cursor_walk(std::uint32_t seed, int steps, const std::string& out_path, 
             ", linkLost |-> " + bstr(link_drop) + ", eagerLoaded |-> " + bstr(engine->eager_notes_loaded()) +
             ", closedOpen |-> " + bstr(!sec_open && engine->is_open(2)) +
             ", primaryOpen |-> " + bstr(engine->is_open(engine->primary_of("stella"))) +
+            ", memDisk |-> " + bstr(memory_matches_store()) +
             ", act |-> \"" + sync_ns::activity_name(act) + "\", srvLook |-> \"" +
             sync_ns::cursor_look_name(srv_look) + "\", winLook |-> \"" + sync_ns::cursor_look_name(win_look) + "\"]");
         return true;
@@ -143,7 +166,78 @@ int run_cursor_walk(std::uint32_t seed, int steps, const std::string& out_path, 
 
     if (!emit_cursor("start")) return 1;
 
+    // A refused commit (the store's payload cap, not sticky) for one of the cursor's edits. Commit first: the edit
+    // is told failed and memory, and so the walk's expectations, stay as they were.
+    auto refuse = [&](unsigned which, std::string& op) -> int {
+        store->set_max_payload_for_test(1);
+        bool ok = true;
+        if (which == 0 || faulty_phantom) {
+            sync_ns::SessionActivityInputs in = s1;
+            in.open_turn = !in.open_turn;
+            ok = engine->set_session_state(in).is_ok();
+            op = "refused_state";
+            if (faulty_phantom) s1 = in;
+        } else if (which == 1) {
+            ok = engine->schedule_wake({"wk-refused", "stella", "stella", 0, 0, false, false}).is_ok();
+            op = "refused_wake";
+        } else if (which == 2) {
+            ok = engine->blank_slate("stella").is_ok();
+            op = "refused_stop";
+        } else if (which == 3 && !sec_open) {
+            ok = engine->register_session("stella", 2, false).is_ok();
+            op = "refused_open";
+        } else {
+            ok = engine->declare_ownership({"own-refused", "stella", 0, "inky-bench", false}).is_ok();
+            op = "refused_own";
+        }
+        store->set_max_payload_for_test(store_ns::Journal::kMaxPayloadBytes);
+        return ok ? 1 : 0;  // the injected refusal must fire
+    };
+
     for (int s = 0; s < steps; ++s) {
+        if (faulty_phantom && s == 0) {
+            std::string op;
+            if (refuse(0, op) != 0) return 1;
+            if (!emit_cursor(op)) return 1;
+            break;
+        }
+        if (!faulty_pending_grey && rng.below(5) == 0) {
+            const unsigned which = rng.below(6);
+            if (which == 5) {
+                // A failed I/O write: the store refuses every later write until it is reopened, so the engine fails
+                // stop (row 3.8 decision A) and comes back from the store, as a restart.
+                fs.fail_next_write(16);
+                sync_ns::SessionActivityInputs in = s1;
+                in.goal = in.goal.empty() ? "benchmark-run" : "";
+                const bool ok = engine->set_session_state(in).is_ok();
+                fs.clear_faults();
+                if (ok || !store->failed()) return 1;
+                srv->stop();
+                srv.reset();
+                engine.reset();
+                (void)store->close();
+                store.reset();
+                fs.clean_reboot();
+                if (!store_ns::Store::open(fs, "cursor-walk", store_ns::OpenOptions{}, store).is_ok()) return 1;
+                engine = std::make_unique<sync_ns::SessionCursorEngine>(*store);
+                if (!engine->open(true).is_ok()) return 1;
+                srv = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side());
+                if (!srv->start().is_ok()) return 1;
+                win->on_link_reconnected();
+                s1.open_turn = false;
+                s1.driver_starting = false;
+                s1.harness_busy = false;
+                s1.child_agents = 0;
+                s1.turn_errored = false;
+                s1.crashed = false;
+                if (!emit_cursor("failstop")) return 1;
+                continue;
+            }
+            std::string op;
+            if (refuse(which, op) != 0) return 1;
+            if (!emit_cursor(op)) return 1;
+            continue;
+        }
         if (faulty_pending_grey && s == 0) {
             self_wake_target = 1;
             if (!engine->schedule_wake({"wk-fault", "stella", "stella", 0, 0, false, false}).is_ok()) return 1;

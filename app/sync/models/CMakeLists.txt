@@ -85,6 +85,14 @@ app_sync_tlc(app_sync_cursor_tlc_passiveout AppSyncCursor witnesses/WAppSyncCurs
 app_sync_tlc(app_sync_cursor_tlc_latereopen AppSyncCursor witnesses/WAppSyncCursorLateReopen.cfg invariant PROPERTY ClosedStaysClosed)
 app_sync_tlc(app_sync_cursor_tlc_staleprimary AppSyncCursor witnesses/WAppSyncCursorStalePrimary.cfg invariant PROPERTY PrimaryIsOpen)
 app_sync_tlc(app_sync_cursor_tlc_splitclose AppSyncCursor witnesses/WAppSyncCursorSplitClose.cfg invariant PROPERTY MemoryMatchesDisk)
+# Row 3.8 (commit first): a refused registration, state edit, stop or wake that memory keeps, a handover that adopts the
+# old memory, and an engine that goes on serving after an uncertain commit each break MemoryMatchesDisk.
+app_sync_tlc(app_sync_cursor_tlc_splitopen AppSyncCursor witnesses/WAppSyncCursorSplitOpen.cfg invariant PROPERTY MemoryMatchesDisk)
+app_sync_tlc(app_sync_cursor_tlc_splitgoal AppSyncCursor witnesses/WAppSyncCursorSplitGoal.cfg invariant PROPERTY MemoryMatchesDisk)
+app_sync_tlc(app_sync_cursor_tlc_splitstop AppSyncCursor witnesses/WAppSyncCursorSplitStop.cfg invariant PROPERTY MemoryMatchesDisk)
+app_sync_tlc(app_sync_cursor_tlc_splitwake AppSyncCursor witnesses/WAppSyncCursorSplitWake.cfg invariant PROPERTY MemoryMatchesDisk)
+app_sync_tlc(app_sync_cursor_tlc_handovermemory AppSyncCursor witnesses/WAppSyncCursorHandoverMemory.cfg invariant PROPERTY MemoryMatchesDisk)
+app_sync_tlc(app_sync_cursor_tlc_nofailstop AppSyncCursor witnesses/WAppSyncCursorNoFailStop.cfg invariant PROPERTY MemoryMatchesDisk)
 
 foreach(seed 1 2 3)
     app_sync_tlc(app_sync_tlc_trace_${seed} AppSyncTrace AppSyncTrace.cfg pass
@@ -99,3 +107,5 @@ app_sync_tlc(app_sync_tlc_trace_faulty_wedge AppSyncTrace AppSyncTrace.cfg invar
              WALK app_sync_walk DATA AppSyncTraceData SEED 1 STEPS 1 FAULTY wedge)
 app_sync_tlc(app_sync_cursor_trace_faulty AppSyncCursorTrace AppSyncCursorTrace.cfg invariant PROPERTY Matches NODEADLOCK
              WALK app_sync_walk DATA AppSyncCursorTraceData SEED 1 STEPS 1 FAULTY pendinggrey MODE --cursor)
+app_sync_tlc(app_sync_cursor_trace_phantom AppSyncCursorTrace AppSyncCursorTrace.cfg invariant PROPERTY Matches NODEADLOCK
+             WALK app_sync_walk DATA AppSyncCursorTraceData SEED 1 STEPS 1 FAULTY phantom MODE --cursor)

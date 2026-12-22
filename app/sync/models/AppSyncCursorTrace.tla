@@ -1,7 +1,9 @@
 ------------------------ MODULE AppSyncCursorTrace ------------------------
 (* Trace validation over real SessionCursorEngine + Store + ServerSync + WindowSync runs
    (app/sync/tests/sync_walk.cpp --cursor). Verifies every step maintains R239 (waiting never
-   grey, grey iff stopped and waiting on nothing, eager durable load on restart, handover, link). *)
+   grey, grey iff stopped and waiting on nothing, eager durable load on restart, handover, link). The walk refuses
+   commits at seeded steps (the store's payload cap, and a failed write followed by a fail stop) and records whether
+   memory still matches the store (row 3.8). *)
 EXTENDS Sequences, Integers, TLC, AppSyncCursorTraceData
 
 VARIABLES cursor, stepValid
@@ -20,6 +22,8 @@ ValidRecord(r) ==
     /\ r.eagerLoaded
     /\ ~r.closedOpen      \* ClosedStaysClosed: a closed session is not open again until register_session
     /\ r.primaryOpen     \* PrimaryIsOpen: the primary is an open session
+    /\ r.memDisk         \* MemoryMatchesDisk (row 3.8): a fresh engine on the store reads back what memory serves,
+                         \* after every refused edit (refused_*) and after a fail stop (failstop)
     /\ r.act \in {"idle", "busy", "working", "down"}
     /\ r.winLook = ExpectedLook(r.pending, r.trying, r.broken, r.liveWork, r.credits, r.linkLost)
     /\ (r.winLook = "grey") => (~r.pending /\ ~r.broken /\ ~r.credits /\ ~r.linkLost)
