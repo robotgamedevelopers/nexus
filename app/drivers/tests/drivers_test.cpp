@@ -8490,11 +8490,15 @@ void test_no_credential_sign_in_hold_clears_and_resumes() {
     // Admin start by another AI must still be refused while sign_in_held is active.
     CHECK(!mgr->admin_start("s-signin", true, 1000ULL).is_ok());
 
-    // Path 1: Person runs /signin user command -> sign_in_held clears and subsequent prompt succeeds!
+    // Path 1: /signin never lifts the hold by itself (v1 has no /signin; it starts the vendor's login, row 2.5
+    // part 4): the login landing does (v1 Hub::signInEnrolled, then Drivers::signedIn = clear_account_sign_in_hold),
+    // and the subsequent prompt succeeds.
     std::string notice;
-    CHECK(mgr->submit_user_command("s-signin", "/signin", &notice).is_ok());
+    CHECK(!mgr->submit_user_command("s-signin", "/signin", &notice).is_ok());
+    CHECK(mgr->session("s-signin")->sign_in_held);
+    CHECK(mgr->clear_account_sign_in_hold("acct-1", 1500ULL).size() == 1);
     CHECK(!mgr->session("s-signin")->sign_in_held);
-    CHECK(mgr->submit_prompt("s-signin", "prompt after /signin").is_ok());
+    CHECK(mgr->submit_prompt("s-signin", "prompt after the sign-in").is_ok());
     {
         proto::Done d;
         d.turn = mgr->session("s-signin")->open_turn;
