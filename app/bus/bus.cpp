@@ -1486,6 +1486,7 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
     scratch.req.is_turn_open_steer = false;
     scratch.req.expected_attempt = 0;
     scratch.req.new_mail = false;
+    scratch.req.peer_mail = false;
     std::uint64_t attempt_id = 0;
     // MSVC allocates a sentinel even for an empty set. Keep idle dispatch allocation-free.
     std::optional<std::set<std::uint64_t>> included_unknown;
@@ -1603,6 +1604,7 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
             // Never submit a request assembled from a previous, uncommitted snapshot.
             scratch.req.message_ids.clear();
             scratch.req.new_mail = false;
+            scratch.req.peer_mail = false;
             if (st.read_only) return Status::Refused("read_only", "read-only store refuses dispatch", "open writable store");
             release_held_if_ready_locked(st, now_ms);
             const auto* sess = find_session(st, session_id);
@@ -1751,6 +1753,7 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
                     append_delivery_prompt(scratch.combined, *m, now_ms, batch.size() == 1);
                 }
                 if (m->turn == 0) scratch.req.new_mail = true;  // never given to the sink before
+                if (!m->from_timer) scratch.req.peer_mail = true;
                 m->stage = MessageStage::TakenPending;
                 m->origin_session = session_id;
                 m->attempt = attempt_id;

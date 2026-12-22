@@ -285,6 +285,9 @@ struct WakeDeliveryRequest {
     // The batch holds a message never given to the sink before (BusMessage::turn == 0): a new prompt, which may try a
     // driver whose starts are held again (v1 supervisor.cpp:927-932). A retry of one tried before is not.
     bool new_mail = false;
+    // The batch holds a message from another AI, not only timed notes: only that starts a driver that is not running
+    // (row 2.6). What a wake alone may start is row 2.7's (t-sp-wakes).
+    bool peer_mail = false;
 };
 
 // WakeDeliveryOutcome::retry_at_ms: not again until new mail for the session, or a change of its AI's holds.
