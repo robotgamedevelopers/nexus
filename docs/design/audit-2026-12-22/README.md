@@ -24,6 +24,9 @@ Two more documents came out of the same night:
 
 - [08-nightly.md](08-nightly.md): why every nightly job has failed since 2026-12-18, which is why v2's model checks have not run.
 - [10-prax-window-tracer.md](10-prax-window-tracer.md): a design study for carrying v1's Prax window into v2, with the tracer's steps.
+- [11-core-all-layers-flake.md](11-core-all-layers-flake.md): why core's all-layers test failed now and then on macOS (the test allowed 5 s for a mark core promises within 60 s), and what core does on disk before the window opens.
+- [12-parity-inventory.md](12-parity-inventory.md): the 66 v1 parity suites as they stood at `e78f32ba9`: which pass, which fail, which are marked expected to fail and never run, and the swap gate each belongs to.
+- [14-link-e2e-hang.md](14-link-e2e-hang.md): why two v1 link tests hung on every v2 pull request (v2 had missed an install fix main took in v1.0.77), which is how it was found that v2 last merged main at v1.0.73.
 
 ## What the audit found, in one paragraph
 

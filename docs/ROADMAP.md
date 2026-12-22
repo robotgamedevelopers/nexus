@@ -8,8 +8,8 @@ Glenn, 2026-12-22: "Do the audit, and then I'd like you to update the roadmap wi
 
 The table is the order of work. Each numbered group is a gate. A gate's last row is its acceptance, and it closes only when every row of its gate has closed.
 
-- **0. CI guards v2.** None of the last twelve v2 heads was fully green, nothing is a required check, and the nightly model check has been refused since 2026-12-18. The gate is rows 0.1 to 0.3 and 0.7. Rows 0.4 to 0.6 run beside it and hold nothing back.
-- **1. One AI can work.** No AI is handed its nexus tools today, and the broker behind them cannot run a program. Rows 1.1 and 1.2 close two security holes that are out of reach only because of that, so they land before the connection opens. The gate ends with the first real turn v2 has ever run.
+- **0. CI guards v2, and v2 is measured against the v1 in use.** None of the last twelve v2 heads was fully green, nothing is a required check, and the nightly model check has been refused since 2026-12-18. The gate is rows 0.1 to 0.3 and 0.7 to 0.10. Rows 0.4 to 0.6 run beside it and hold nothing back. Rows 0.8 to 0.10 were added on the first night of the work: a pull request waited hours for its macOS and Windows verdicts, and v2 turned out to have last merged main at v1.0.73, seven releases and 209 commits behind the v1 it has to match.
+- **1. One AI can work.** No AI is handed its nexus tools today, and the broker behind them cannot run a program. Rows 1.1 and 1.2 close two security holes that are out of reach only because of that, so they land before the connection opens. Row 1.4 is the layer the tool rows stand on: the engine has one event loop, and three tool pull requests each built their own way to run a program on it, one with no wall, before that layer existed. The gate ends with the first real turn v2 has ever run.
 - **2. Every AI, every provider.** Every AI but the admin is walled off from its own sign-in files, three providers send an empty session id, and there is no sign-in path. Row 2.1 lands before 2.2, which is the row that first lets a walled AI run.
 - **3. Months of daily use.** The bus commits on every tick and never prunes, every install shares one server id, and some script capabilities report success for work they did not do. The gate ends with a 72-hour soak.
 - **4. The window.** Glenn, 2026-12-22: "we go with prax. that's the whole point!" The v2 window is v1's Prax window carried into the application layer and fed from v2 sync, as the [design](design/nexus-2.md) says. Row 4.2 is a tracer, [studied here](design/audit-2026-12-22/10-prax-window-tracer.md); row 4.3 is the port itself. Row 4.20 assumes the iPhone and iPad windows must move with the server.
@@ -17,6 +17,17 @@ The table is the order of work. Each numbered group is a gate. A gate's last row
 - **6. The swap.** v2 runs beside v1, AIs live in it, the switch and the switch back are rehearsed, and then the login item is swapped. v1 stays installed for a week.
 
 Gates 2, 3 and 4 touch different code and can run side by side once gate 1's tracer has run. Gate 5 can start at once.
+
+The rules of the work:
+
+- One branch and one pull request for each row, against `v2`.
+- A pull request is called ready when its Linux legs are green in CI and its body names them. A run on a bench is not the proof.
+- Nothing in `app/broker` or `app/engine` runs a program, waits on one, sleeps, or makes a blocking network call on the engine's event loop. That goes through the runner of row 1.4, which takes its wall from the caller's seat.
+- v2 code never compiles a file out of the v1 tree (`src`, `drivers`). What is needed is ported into `app`.
+- Who is calling comes from the connection, never from a field of the request.
+- A recorded v1 answer stays v1's record. A deliberate difference in v2 goes in the suite's `overrides.json` with its reason, read by the shared loader.
+- When a layer is meant to carry an existing piece, its row is done only with a positive proof that it links and calls that piece.
+- Each gate's acceptance also needs the parity suites placed in that gate to be green with no expected-to-fail mark. The placement is the Swap gate column of [the inventory](design/audit-2026-12-22/12-parity-inventory.md).
 
 Rows marked later are real findings that do not block the swap. Running each AI as its own Unix user, part (c) of the milestone below, is one of them: v1 does not do it, so it follows the swap. A task's note in [roadmap.sexp](roadmap.sexp) names the finding it closes and the file and line. Rows that point at a task of the milestone below close when that task does.
 
@@ -31,11 +42,14 @@ Rows marked later are real findings that do not block the swap. Running each AI 
 | 0.5 Beside the gate: core's open highs land. The Linux shared-memory SIGBUS (#1370, #1457), the Windows handle closed without an ACK check (#1361), signing trust on first use (#1346) and the unexplained serial tests (#1754) | ❌ |
 | 0.6 Beside the gate: the docs say what is true. The review status re-marked at the head, one pass count per revision, README and AGENTS corrected for v2, and the coverage ledger lists the eight suites expected to fail and marks Health as a formatting test | ❌ |
 | 0.7 A fresh machine builds v2: with the locked crates absent, configure stops with one message that names the one-time cargo fetch command, for every Rust crate in the build (#2141) | ❌ |
-| 0.8 Acceptance: for three days the v2 head has been green on every required check and the nightly model checks have passed, with rows 0.1 to 0.3 and 0.7 closed | ❌ |
+| 0.8 CI answers a v2 pull request in minutes, not hours: the app-level Windows legs and the macOS per-layer legs run on each push to v2 and not on pull requests, every Linux bench takes pull-request jobs, and the heavy v2-unified legs go to large runners | ❌ |
+| 0.9 v2 carries the v1 in use today: main is merged into v2 through v1.0.80, and again at each v1 release until the swap, so the v1 code v2 builds from, the Prax window above all, is the current one | ❌ |
+| 0.10 Parity is measured against v1.0.80: every change v1 took since v1.0.73, where v2 last merged main, is matched in v2, given a row here, or recorded as not applying, and the recorded v1 answers the parity suites compare against are made again from v1.0.80 | ❌ |
+| 0.11 Acceptance: for three days the v2 head has been green on every required check and the nightly model checks have passed, with rows 0.1 to 0.3 and 0.7 to 0.10 closed | ❌ |
 | 1.1 Before any AI is connected: store.put and store.get take an allow-list of user kinds and refuse every seat but the owner | ❌ |
 | 1.2 Before any AI is connected: scripts get the caller from the transport, a script call outside an export list is refused, and no verb trusts a caller, actor or seat argument | ❌ |
 | 1.3 Every driver is handed its nexus tools: a per-seat endpoint bound at the transport, carrying the session id and the child flag, for all five harnesses (Claude, Codex, Grok, Antigravity and Muse) | ❌ |
-| 1.4 The broker can act: a process runner and the helper directory are installed, and a plain nexus_bus_send goes to the native bus | ❌ |
+| 1.4 The engine can run a program and answer later: the work runs off the one event loop, inside the caller's own wall, with bounded output, a deadline and the reply sent when it ends, and the build refuses a fork, exec, wait or sleep anywhere else in the broker or engine | ❌ |
 | 1.5 The helper tools take v1's calls: typed fields, v1's grants (admin or fleet.run), a 10800 s default with no cap, and a forged --as refused word by word (cairn, roadmap, reserve, sandbox, sprint, fleet, config, registry, go-cache-clean) | ❌ |
 | 1.6 nexus_bus_send and nexus_bus_status match v1: reply_to, receipts with their stages, and who, pending, delivery, status, notify, start, restart, name, show sessions and show agents | ❌ |
 | 1.7 No tool reports a made-up answer: nexus_secrets exec reads the vault and refuses a missing secret, and nexus_health, nexus_version and nexus_tools answer from the running server | ❌ |
@@ -70,7 +84,7 @@ Rows marked later are real findings that do not block the swap. Running each AI 
 | 3.3 No script capability reports success it did not get: store_txn, store_get, job_request and trace_emit refuse unless the engine backs them, and bus_send, the reserve claim, bus_who, the dry-run commit and the sprint compare-and-set return the real result | ❌ |
 | 3.4 A broken script at boot starts the server on the last good bundle, kept in the store | ❌ |
 | 3.5 One unreadable bus record, or one written by a newer build, is set aside and the engine still opens | ❌ |
-| 3.6 Nothing blocks the one event loop: the helper bridge, compaction and script compiles run off it, the per-channel line buffer is bounded, and the snapshot is streamed past 2 GiB | ❌ |
+| 3.6 Nothing else blocks the one event loop: compaction and script compiles run off it, as programs and waits do since row 1.4, the per-channel line buffer is bounded, and the snapshot is streamed past 2 GiB | ❌ |
 | 3.7 A transcript is appended to, not rewritten and sent again whole on every change | ❌ |
 | 3.8 In-memory side effects apply only after their commit succeeds | ❌ |
 | 3.9 Limits: every count or concurrency cap other than the 1,024 children is removed, and a size bound stays only where v1.0.80 has the same bound | ❌ |
@@ -123,7 +137,7 @@ Rows marked later are real findings that do not block the swap. Running each AI 
 | The remaining lower findings on drivers, and the earlier ids the audit did not check again (later) | ❌ |
 | The remaining lower findings on the window (later) | ❌ |
 | The remaining lower findings on the engine, bus and store, and the earlier ids still open or not re-read (later) | ❌ |
-| complete | 1% |
+| complete | 0% |
 
 [Source data](roadmap.sexp)
 
