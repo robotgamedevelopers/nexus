@@ -1,6 +1,7 @@
 // nexus core, layer 8: Linux Wayland (dlopen libwayland-client + libxkbcommon) & POSIX memfd/shm presenter.
 #if defined(__linux__) && !defined(__ANDROID__)
 #include "window/internal.h"
+#include "window/shared_scratch.h"
 
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -61,7 +62,6 @@ struct LinuxBacking final : public SurfaceBacking {
     int fd = -1; std::uint8_t* mapped = nullptr; std::size_t mapped_bytes = 0;
     std::uint32_t width_px = 0, height_px = 0, stride = 0;
     interface::SurfaceKind kind = interface::SurfaceKind::shm; platform::Handle external_handle;
-    std::vector<std::uint8_t> ext_scratch;
     ~LinuxBacking() override { release_map(); }
     void release_map() noexcept {
         if (mapped && mapped_bytes > 0) { ::munmap(mapped, mapped_bytes); mapped = nullptr; }
@@ -165,6 +165,7 @@ public: BackendKind kind() const noexcept override { return wl_display_ ? Backen
         const std::uint8_t* src_px = rgba_pixels;
         std::uint32_t src_stride = desc.stride;
         const int ext_fd = native_handle.valid() ? static_cast<int>(native_handle.get()) : (b->external_handle.valid() ? static_cast<int>(b->external_handle.get()) : -1);
+        SharedScratch::Lease scratch;  // held until the pixels are copied into the slot's own buffer, below
         if (!src_px && ext_fd >= 0) {
             // core.md H10: read untrusted external shm via pread() rather than MAP_SHARED mmap() so a broken
             // or malicious app that ftruncate()s the fd concurrently returns EOF instead of delivering SIGBUS.
@@ -193,22 +194,19 @@ public: BackendKind kind() const noexcept override { return wl_display_ ? Backen
                 !S_ISREG(st.st_mode) || st.st_size < 0 || static_cast<std::uint64_t>(st.st_size) < span_bytes) {
                 return Status{Code::invalid, 0, "linux surface: invalid external shm size"};
             }
-            // Allocate only the dense row_bytes * height_px scratch buffer (never stride * height_px).
-            try {
-                b->ext_scratch.resize(need);
-            } catch (const std::bad_alloc&) {
-                return Status{Code::invalid, 0, "linux surface: external shm scratch alloc failed"};
-            }
+            // Read into the host's one scratch buffer, dense row_bytes * height_px (never stride * height_px): one for
+            // every slot, not one per slot, so a child's frames make core hold at most one frame's worth of scratch.
+            if (Status ss = scratch_.acquire(reinterpret_cast<SharedScratch::SlotId>(b), need, scratch); !ss.ok()) return ss;
             if (desc.stride == row_bytes) {
-                if (Status ps = pread_exact(ext_fd, b->ext_scratch.data(), need, 0); !ps.ok()) return ps;
+                if (Status ps = pread_exact(ext_fd, scratch.data(), need, 0); !ps.ok()) return ps;
             } else {
                 for (std::uint32_t y = 0; y < desc.height_px; ++y) {
                     const off_t row_off = static_cast<off_t>(static_cast<std::uint64_t>(y) * stride64);
-                    std::uint8_t* dst_row = b->ext_scratch.data() + static_cast<std::size_t>(y) * row_bytes;
+                    std::uint8_t* dst_row = scratch.data() + static_cast<std::size_t>(y) * row_bytes;
                     if (Status ps = pread_exact(ext_fd, dst_row, row_bytes, row_off); !ps.ok()) return ps;
                 }
             }
-            src_px = b->ext_scratch.data();
+            src_px = scratch.data();
             src_stride = row_bytes;
         }
         if (b->width_px != desc.width_px || b->height_px != desc.height_px || b->kind != desc.kind || !b->mapped || b->mapped_bytes < need) {
@@ -272,6 +270,7 @@ private: WaylandApi api_{}; RegistryState reg_state_{};
     wl_display* wl_display_ = nullptr;
     wl_proxy *wl_registry_ = nullptr, *wl_surface_ = nullptr, *wl_buffer_ = nullptr;
     void* xkb_ctx_ = nullptr; bool has_presented_ = false;
+    SharedScratch scratch_{};
 };
 
 }  // namespace

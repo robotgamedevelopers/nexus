@@ -252,6 +252,17 @@ endforeach()
 core_tlc(core_tlc_window_trace_faulty WindowPresenterTrace WindowPresenterTrace.cfg invariant PROPERTY Matches NODEADLOCK
          WALK core_window_walk DATA WindowPresenterTraceData SEED 1 STEPS 10 FAULTY blankswap)
 
+# The window host's one scratch buffer (WindowScratch.tla, layer 8: window/shared_scratch.h, used by linux.cpp).
+core_tlc(core_tlc_window_scratch WindowScratch WindowScratch.cfg pass)
+core_tlc(core_tlc_window_scratch_racy WindowScratch witnesses/WScratchRacy.cfg invariant PROPERTY Exclusive)
+core_tlc(core_tlc_window_scratch_perslot WindowScratch witnesses/WScratchPerSlot.cfg invariant PROPERTY Bounded)
+foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
+    core_tlc(core_tlc_window_scratch_trace_${seed} WindowScratchTrace WindowScratchTrace.cfg pass
+             WALK core_window_scratch_walk DATA WindowScratchTraceData SEED ${seed} STEPS 300)
+endforeach()
+core_tlc(core_tlc_window_scratch_trace_faulty WindowScratchTrace WindowScratchTrace.cfg invariant PROPERTY Matches
+         WALK core_window_scratch_walk DATA WindowScratchTraceData SEED 1 STEPS 300 FAULTY nocas)
+
 # Rescue view (RescueView.tla, layer 9).
 core_tlc(core_tlc_rescue RescueView RescueView.cfg pass)
 core_tlc(core_tlc_rescue_chordleak RescueView witnesses/WRescueChordLeak.cfg invariant PROPERTY ChordNeverLeaks)

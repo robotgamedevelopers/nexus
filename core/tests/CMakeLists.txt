@@ -43,6 +43,13 @@ core_test(core_supervisor_functional_test supervisor_functional_test.cpp functio
 core_test(core_survival_test survival_test.cpp functional nexus_core_supervisor)
 core_test(core_window_test window_test.cpp functional nexus_core_window)
 target_link_libraries(core_window_test PRIVATE Threads::Threads)
+# The window host's one scratch buffer (window/shared_scratch.h): its holder rule, bound, and a two-thread race that
+# must see both orders; and core's peak memory with every external-surface slot in use (Linux, where it is read).
+core_test(core_window_scratch_test window_scratch_test.cpp unit nexus_core_window)
+target_link_libraries(core_window_scratch_test PRIVATE Threads::Threads)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    core_test(core_window_scratch_peak window_scratch_peak.cpp functional nexus_core_window)
+endif()
 core_test(core_win32_text_input_test win32_text_input_test.cpp unit nexus_core_window)
 core_test(core_overlay_hotkey_test overlay_hotkey_test.cpp unit nexus_core_window)
 if(APPLE AND NOT IOS)
@@ -222,7 +229,7 @@ target_include_directories(core_fuzz_corpus_test PRIVATE ${PROJECT_SOURCE_DIR}/f
 target_compile_definitions(core_fuzz_corpus_test PRIVATE NEXUS_FUZZ_CORPUS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fuzz_corpus")
 
 # The model walks (core/models runs them).
-foreach(walk lock_walk durable_walk reap_walk boot_walk record_walk link_walk link_epoch_walk held_walk interface_walk supervisor_walk window_walk rescue_walk)
+foreach(walk lock_walk durable_walk reap_walk boot_walk record_walk link_walk link_epoch_walk held_walk interface_walk supervisor_walk window_walk window_scratch_walk rescue_walk)
     add_executable(core_${walk} ${walk}.cpp)
     target_compile_definitions(core_${walk} PRIVATE ${test_definitions})
     target_link_libraries(core_${walk} PRIVATE nexus_core_boot nexus_core_record nexus_core_link nexus_core_held nexus_core_interface nexus_core_supervisor nexus_core_window nexus_core_rescue nexus_core_daemon)

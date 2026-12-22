@@ -193,7 +193,7 @@ target_compile_options(nexus_core_supervisor PRIVATE ${core_warnings})
 
 # ---- Layer 8: OS window, input, surface presenter & frame-boundary switch ----
 
-set(window_sources window/window.h window/internal.h window/presenter.cpp window/headless.cpp)
+set(window_sources window/window.h window/internal.h window/shared_scratch.h window/presenter.cpp window/headless.cpp)
 if(APPLE)
     list(APPEND window_sources window/apple.mm)
     if(NOT IOS)
