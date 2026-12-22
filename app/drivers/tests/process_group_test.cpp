@@ -1,6 +1,6 @@
-// The parent's half of a POSIX driver spawn's process-group handshake (process_group.h): which answers
-// of setpgid(pid, pid) mean the child leads its own group. setpgid and getpgid are stand-ins that play
-// a fixed list of answers, so nothing is forked and nothing waits.
+// Both halves of a POSIX driver spawn's process-group handshake (process_group.h): which answers of
+// setpgid(pid, pid), from the parent or from the child itself, mean the child leads its own group.
+// setpgid and getpgid are stand-ins that play a fixed list of answers, so nothing is forked and nothing waits.
 #include "process_group.h"
 
 #include <cstdio>
@@ -77,8 +77,9 @@ void test_child_already_grouped_before_exec_or_exit() {
     CHECK(g_set_calls == 1);
 }
 
-// macOS: EPERM while the child's own setpgid(0, 0) is in the kernel. The flake in app_engine_bridge_test
-// ("POSIX driver did not establish its process group") was this answer taken as final.
+// macOS: EPERM while the other side's setpgid is in the kernel. The flakes in app_engine_bridge_test were
+// this answer taken as final: by the parent ("POSIX driver did not establish its process group"), and by the
+// child, which exited 126 before exec, so the first prompt met a closed stdin (EPIPE).
 void test_passing_eperm_is_asked_again() {
     CHECK(run({EPERM, 0}) == 0);
     CHECK(g_set_calls == 2 && g_group_of_calls == 1);

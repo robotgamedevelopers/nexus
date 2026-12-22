@@ -372,6 +372,11 @@ private:
     proto::LineReader reader_;
 };
 
+// The group the calling process leads, for the child between fork and exec: getpgrp is async-signal-safe.
+pid_t own_group(pid_t) {
+    return ::getpgrp();
+}
+
 Status set_nonblocking(int fd) {
     const int flags = ::fcntl(fd, F_GETFL);
     if (flags < 0 || ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
@@ -451,8 +456,8 @@ public:
             return Status::failed("fork failed");
         }
         if (pid == 0) {
-            // EACCES: the parent already put this child in its own group. Either call is enough.
-            if (::setpgid(0, 0) != 0 && errno != EACCES) ::_exit(126);
+            // Either side's setpgid is enough; process_group.h says which answers mean it is done.
+            if (establish_child_group(::getpid(), ::setpgid, own_group) != 0) ::_exit(126);
             (void)::signal(SIGPIPE, SIG_DFL);
             ::dup2(in_pipe[0], STDIN_FILENO);
             ::dup2(out_pipe[1], STDOUT_FILENO);

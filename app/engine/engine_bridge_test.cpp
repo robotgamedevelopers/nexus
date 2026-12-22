@@ -229,14 +229,11 @@ done
         };
         const auto submitted = manager.submit_prompt(session.session_id, prompt, nullptr, false);
         if (!submitted.is_ok()) return said("submit refused", submitted.message());
-        // Bounded by time, not by polls: a freshly written script's first exec on a loaded Mac took longer than
-        // the 50 polls of 50 ms this loop once allowed. A healthy driver answers in milliseconds.
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
-        while (snapshot->open_turn != 0 && std::chrono::steady_clock::now() < deadline) {
+        for (int i = 0; i < 50 && snapshot->open_turn != 0; ++i) {
             const auto polled = manager.poll_session(session.session_id, 50, clock.now_ms());
             if (!polled.is_ok()) return said("poll refused", polled.message());
         }
-        if (snapshot->open_turn != 0) return said("no answer in 30 s", "");
+        if (snapshot->open_turn != 0) return said("no answer in 50 polls", "");
         if (std::count_if(snapshot->transcript.begin(), snapshot->transcript.end(),
                           [&](const auto& item) { return item.text == reply; }) != 1) {
             return said("reply not once in the transcript", reply);

@@ -73,7 +73,7 @@ if(APP_DRIVERS_TESTS)
     add_test(NAME app_drivers_cases COMMAND app_drivers_cases_test)
     set_tests_properties(app_drivers_cases PROPERTIES LABELS unit TIMEOUT 60)
 
-    # The parent's half of a POSIX spawn's process-group handshake (process_group.h), with stand-ins for setpgid.
+    # Both halves of a POSIX spawn's process-group handshake (process_group.h), with stand-ins for setpgid.
     add_executable(app_drivers_process_group_test process_group_test.cpp)
     target_link_libraries(app_drivers_process_group_test PRIVATE nexus_app_drivers_base)
     target_compile_options(app_drivers_process_group_test PRIVATE ${app_drivers_test_warnings})
