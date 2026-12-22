@@ -76,7 +76,7 @@ void test_loop_answers_while_the_compaction_is_out() {
     // A long compaction: the worker has not run. The loop goes on answering, and begins no second one.
     for (int k = 0; k < 50; ++k) {
         CHECK(commit(*h.s, ++h.next));
-        CHECK(h.s->get("k", "key-" + std::to_string(k % 17)).has_value());
+        CHECK(h.s->get("k", "key-" + std::to_string(h.next % 17)).has_value());
     }
     CHECK(h.s->current_compaction() == job && h.jobs->running_job_count() == 1);
 
