@@ -1,4 +1,5 @@
 #include "wire.h"
+#include "session_info.h"
 
 #include <atomic>
 #include <cstdio>
@@ -1123,10 +1124,20 @@ void test_session_meter_replication() {
     pump(srv, win);
     CHECK(!sync_ns::read_replicated_session_meter(win, 77).has_value());
 
-    // A closed session's meter goes too (v1 Hub drops a closed session's usage, src/sync/hub.cpp:719).
+    // A closed session's meter and info go too (v1 Hub drops a closed session, src/sync/hub.cpp:719).
     CHECK(engine.set_session_meter(meter).is_ok());
+    {
+        sync_ns::SessionInfoRecord info;
+        info.session_id = 77;
+        info.ai = "emma";
+        info.harness = "antigravity";
+        CHECK(store->transact([&](store_ns::Transaction& tx) {
+            return tx.put(sync_ns::kKindSessionInfo, "77", sync_ns::encode_session_info_record(info));
+        }).is_ok());
+    }
     CHECK(store->get(sync_ns::kKindSessionMeter, "77").has_value());
     CHECK(engine.close_session(77).is_ok());
+    CHECK(!store->get(sync_ns::kKindSessionInfo, "77").has_value());
     CHECK(!engine.meter_for(77).has_value());
     CHECK(!store->get(sync_ns::kKindSessionMeter, "77").has_value());
     pump(srv, win);
