@@ -2,6 +2,7 @@
 #include "app/outbound/connection.h"
 
 #include <algorithm>
+#include <cctype>
 #include <string_view>
 
 #include "app/broker/policy.h"
@@ -102,6 +103,23 @@ void Connection::step(const char* name, Phase phase) {
 
 bool is_loopback(std::string_view host) { return host == "127.0.0.1" || host == "::1"; }
 
+namespace {
+bool same_host(std::string_view a, std::string_view b) {
+    if (a.size() != b.size() || a.empty()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (std::tolower(static_cast<unsigned char>(a[i])) != std::tolower(static_cast<unsigned char>(b[i]))) return false;
+    }
+    return true;
+}
+}  // namespace
+
+bool is_offered_group(std::string_view kex) {
+    for (const auto& g : offered_groups()) {
+        if (same_host(g, kex)) return true;
+    }
+    return false;
+}
+
 std::optional<Stop> Connection::open(const std::string& host, std::uint16_t port, const std::string& host_label,
                                      BeforeTls before_tls, bool plaintext) {
     if (plaintext && !is_loopback(host)) {
@@ -117,6 +135,7 @@ std::optional<Stop> Connection::open(const std::string& host, std::uint16_t port
     dial.groups = offered_groups();
     dial.ciphers = offered_ciphers();
     dial.deadline_ms = deadline_;
+    dial.budget_ms = timeout_ms_;
     dial.cancel = &cancel_;
     dial.before_tls = std::move(before_tls);
     std::string why;
@@ -131,6 +150,14 @@ std::optional<Stop> Connection::open(const std::string& host, std::uint16_t port
     } else {
         tls_ = stream_->negotiated();
         state_.pq_ok = broker::verify_pq_tls(tls_, pq_why);
+        if (state_.pq_ok && !is_offered_group(tls_.kex)) {
+            state_.pq_ok = false;
+            pq_why = "PQ-TLS refused: key exchange '" + tls_.kex + "' was not offered (offered: hybrid only)";
+        }
+        if (state_.pq_ok && !same_host(tls_.verified_name, host)) {
+            state_.pq_ok = false;
+            pq_why = "PQ-TLS refused: the certificate was verified for '" + tls_.verified_name + "', not '" + host + "'";
+        }
     }
     state_.handshook = true;
     if (!state_.pq_ok) {

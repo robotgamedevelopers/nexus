@@ -149,6 +149,9 @@ private:
 struct PqTlsSessionInfo {
     std::string tls_version, kex, cipher;
     bool peer_verified = false;
+    // The name the peer's certificate was verified for (empty when unverified); the outbound client requires it to be
+    // the host it dialled.
+    std::string verified_name;
 };
 
 using PqVerifyFn = std::function<bool(const PqTlsSessionInfo&, std::string&)>;

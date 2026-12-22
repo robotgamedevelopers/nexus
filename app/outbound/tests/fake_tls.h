@@ -23,7 +23,11 @@ using nexus::app::outbound::TlsBackend;
 using nexus::app::outbound::TlsDial;
 using nexus::app::outbound::TlsStream;
 
-inline PqTlsSessionInfo hybrid_tls() { return PqTlsSessionInfo{"TLSv1.3", "X25519MLKEM768", "TLS_AES_256_GCM_SHA384", true}; }
+// verified_name "=" stands for the host the client dialled (as a real backend reports it); a test sets another to
+// make the certificate name someone else.
+inline PqTlsSessionInfo hybrid_tls() {
+    return PqTlsSessionInfo{"TLSv1.3", "X25519MLKEM768", "TLS_AES_256_GCM_SHA384", true, "="};
+}
 
 struct Script {
     bool connect_ok = true;
@@ -64,10 +68,14 @@ private:
 
 class Stream final : public TlsStream {
 public:
-    Stream(Script& script, const std::string& response, Sent& sent, int& reads)
-        : script_(script), response_(response), sent_(sent), reads_(reads) {}
+    Stream(Script& script, const std::string& response, Sent& sent, int& reads, std::string host = {})
+        : script_(script), response_(response), sent_(sent), reads_(reads), host_(std::move(host)) {}
 
-    PqTlsSessionInfo negotiated() const override { return script_.tls; }
+    PqTlsSessionInfo negotiated() const override {
+        PqTlsSessionInfo t = script_.tls;
+        if (t.verified_name == "=") t.verified_name = t.peer_verified ? host_ : std::string();
+        return t;
+    }
 
     IoResult write(const std::uint8_t* data, std::size_t size, std::uint64_t, const std::atomic<bool>&) override {
         if (script_.on_op) script_.on_op("write");
@@ -97,6 +105,7 @@ private:
     const std::string& response_;
     Sent& sent_;
     int& reads_;
+    std::string host_;
     std::size_t at_ = 0;
     std::size_t next_ = 0;
 };
@@ -147,7 +156,7 @@ public:
             Plain plain(script.plain_response, plain_sent);
             if (!dial.before_tls(plain, dial.deadline_ms, *dial.cancel, why)) return nullptr;
         }
-        return stream(false);
+        return stream(false, dial.host);
     }
 
     std::unique_ptr<TlsStream> connect_plain(const TlsDial& dial, std::string& why) override {
@@ -159,16 +168,16 @@ public:
             why = script.connect_error;
             return nullptr;
         }
-        return stream(true);
+        return stream(true, dial.host);
     }
 
     int plain_connects = 0;
 
 private:
-    std::unique_ptr<TlsStream> stream(bool) {
+    std::unique_ptr<TlsStream> stream(bool, const std::string& host) {
         const std::size_t index = static_cast<std::size_t>(connects - 1);
         const std::string& response = index < script.responses.size() ? script.responses[index] : script.response;
-        return std::make_unique<Stream>(script, response, sent, reads);
+        return std::make_unique<Stream>(script, response, sent, reads, host);
     }
 };
 

@@ -615,6 +615,7 @@ ProbeResult HttpsClient::probe(const std::string& host, std::uint16_t port, std:
     dial.groups = offered_groups();
     dial.ciphers = offered_ciphers();
     dial.deadline_ms = start + timeout_ms;
+    dial.budget_ms = timeout_ms;
     dial.cancel = &cancel;
     std::unique_ptr<TlsStream> stream = backend_.connect(dial, why);
     if (cancel.load(std::memory_order_acquire)) {
@@ -630,7 +631,14 @@ ProbeResult HttpsClient::probe(const std::string& host, std::uint16_t port, std:
         return out;
     }
     out.tls = stream->negotiated();
-    if (!broker::verify_pq_tls(out.tls, why)) out.error = why + " (" + target.host_header + ")";
+    if (!broker::verify_pq_tls(out.tls, why)) {
+        out.error = why + " (" + target.host_header + ")";
+    } else if (!is_offered_group(out.tls.kex)) {
+        out.error = "PQ-TLS refused: key exchange '" + out.tls.kex + "' was not offered (" + target.host_header + ")";
+    } else if (lower(out.tls.verified_name) != lower(target.host)) {
+        out.error = "PQ-TLS refused: the certificate was verified for '" + out.tls.verified_name + "', not '" +
+                    target.host + "'";
+    }
     return out;
 }
 
