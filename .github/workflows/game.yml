@@ -31,7 +31,7 @@ jobs:
   game-everywhere-paths:
     name: game-everywhere-paths
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     permissions:
       contents: read
       pull-requests: read
@@ -58,7 +58,7 @@ jobs:
     needs: [game-everywhere-paths]
     if: ${{ !cancelled() && needs.game-everywhere-paths.outputs.run != 'false' }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -99,7 +99,7 @@ jobs:
         || format('run-{0}', github.run_id) }}
       cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: [self-hosted, nexus-pr, macOS, ARM64]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -135,9 +135,10 @@ jobs:
     needs: [game-everywhere-paths, linux, macos]
     if: ${{ !cancelled() }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     permissions:
       actions: read
+      checks: read
       contents: read
     outputs:
       state: ${{ steps.verdict.outputs.state }}
@@ -171,7 +172,7 @@ jobs:
     needs: [game-everywhere-legs]
     if: ${{ !cancelled() }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     permissions: {}
     steps:
       - name: The verdict

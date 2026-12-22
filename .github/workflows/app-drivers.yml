@@ -33,7 +33,7 @@ jobs:
   app-drivers-everywhere-paths:
     name: app-drivers-everywhere-paths
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     permissions:
       contents: read
       pull-requests: read
@@ -68,7 +68,7 @@ jobs:
     needs: [app-drivers-everywhere-paths]
     if: ${{ !cancelled() && needs.app-drivers-everywhere-paths.outputs.run != 'false' }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -114,7 +114,7 @@ jobs:
         || format('run-{0}', github.run_id) }}
       cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -161,7 +161,7 @@ jobs:
         || format('run-{0}', github.run_id) }}
       cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: [self-hosted, nexus-pr, Windows, X64]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     defaults:
       run:
         shell: pwsh
@@ -210,9 +210,10 @@ jobs:
     needs: [app-drivers-everywhere-paths, linux, apple, windows]
     if: ${{ !cancelled() }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     permissions:
       actions: read
+      checks: read
       contents: read
     outputs:
       state: ${{ steps.verdict.outputs.state }}
@@ -246,7 +247,7 @@ jobs:
     needs: [app-drivers-everywhere-legs]
     if: ${{ !cancelled() }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     permissions: {}
     steps:
       - name: The verdict

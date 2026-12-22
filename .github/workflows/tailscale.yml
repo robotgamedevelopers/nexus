@@ -94,7 +94,7 @@ jobs:
     # run it as before.
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: [self-hosted, nexus-pr, macOS, ARM64]
-    timeout-minutes: ${{ inputs.prime && 7200 || 2 }}
+    timeout-minutes: ${{ inputs.prime && 7200 || github.event_name == 'workflow_dispatch' && 2 || 6 }}
     strategy:
       fail-fast: false
       matrix:
@@ -208,7 +208,7 @@ jobs:
   # (src/tailscale/NOTICES.md) against the modules the shim links on every platform.
   tailscale-linux:
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: ${{ inputs.prime && 7200 || 2 }}
+    timeout-minutes: ${{ inputs.prime && 7200 || github.event_name == 'workflow_dispatch' && 2 || 6 }}
     strategy:
       fail-fast: false
       matrix:

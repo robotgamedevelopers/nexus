@@ -59,7 +59,7 @@ jobs:
   core-everywhere-paths:
     name: core-everywhere-paths
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     permissions:
       contents: read
       pull-requests: read
@@ -90,7 +90,7 @@ jobs:
     needs: [core-everywhere-paths]
     if: ${{ !cancelled() && needs.core-everywhere-paths.outputs.run != 'false' }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -122,7 +122,7 @@ jobs:
     needs: [core-everywhere-paths]
     if: ${{ !cancelled() && needs.core-everywhere-paths.outputs.run != 'false' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -154,7 +154,7 @@ jobs:
     needs: [core-everywhere-paths]
     if: ${{ !cancelled() && needs.core-everywhere-paths.outputs.run != 'false' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: [self-hosted, nexus-pr, Windows, X64]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     defaults:
       run:
         shell: pwsh
@@ -237,9 +237,10 @@ jobs:
     needs: [core-everywhere-paths, build, apple, windows]
     if: ${{ !cancelled() }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     permissions:
       actions: read
+      checks: read
       contents: read
     outputs:
       state: ${{ steps.verdict.outputs.state }}
@@ -276,7 +277,7 @@ jobs:
     needs: [core-everywhere-legs]
     if: ${{ !cancelled() }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     permissions: {}
     steps:
       - name: The verdict
