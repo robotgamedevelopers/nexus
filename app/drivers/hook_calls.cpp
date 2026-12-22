@@ -29,11 +29,9 @@ bool claude_holds_guard_hooks(std::string_view version) {
 bool take_claude_hook_callback(const JsonValue& doc, HookCall& out) {
     if (doc.get_str("type") != "control_request") return false;
     const JsonValue* req = doc.get("request");
-    if (req == nullptr || !req->is_object() || req->get_str("subtype") != "hook_callback" ||
-        req->get_str("callback_id") != kGuardHookCallbackId) {
-        return false;
-    }
+    if (req == nullptr || !req->is_object() || req->get_str("subtype") != "hook_callback") return false;
     HookCall call;
+    call.foreign = req->get_str("callback_id") != kGuardHookCallbackId;
     call.request_id = doc.get_str("request_id").value_or("");
     if (const JsonValue* input = req->get("input"); input != nullptr && input->is_object()) {
         call.tool_name = input->get_str("tool_name").value_or("");

@@ -43,7 +43,13 @@ struct HookCall {
     std::string tool_name;
     std::optional<std::string> command;  // tool_input.command when it is text
     std::string cwd;
+    // The call names another callback id than nexus's: nexus registered no such hook and nothing else answers it,
+    // so it is refused at once, never judged and never left waiting (fail closed).
+    bool foreign = false;
 };
+
+// The deny reason of a foreign call (a cause code; no Starlark is reached for it).
+inline constexpr std::string_view kForeignHookReason = "foreign_hook_callback";
 
 // What the engine judges: the call, and whose and which launch's it is.
 struct GuardCall {
@@ -63,8 +69,8 @@ using GuardJudge = std::function<void(GuardCall)>;
 // matcher, and read only a shell's command), failing closed (onFailure "block") after kGuardHookTimeoutSeconds.
 JsonValue claude_guard_hooks();
 
-// A Claude control_request of subtype hook_callback naming nexus's callback: read into out, and true. False for any
-// other line (the line is then read as it was before).
+// A Claude control_request of subtype hook_callback: read into out, and true; one naming another callback id than
+// nexus's is marked foreign. False for any other line (the line is then read as it was before).
 bool take_claude_hook_callback(const JsonValue& doc, HookCall& out);
 
 // The control_response to a hook call: an empty hook answer (the call goes on) or PreToolUse's deny with its reason.

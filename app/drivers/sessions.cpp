@@ -2724,6 +2724,12 @@ void DriverSessionManager::dispatch_hook_calls(const std::string& session_id, Ru
     }
     for (auto& call : rt.adapter->take_hook_calls()) {
         if (!rt.hook_calls.receive(call.request_id)) continue;
+        if (call.foreign) {
+            std::fprintf(stderr, "nexus drivers[%s]: refused hook call %s: it names no hook nexus registered\n",
+                         session_id.c_str(), call.request_id.c_str());
+            (void)answer_hook_call(session_id, rt.hook_calls.launch(), call.request_id, std::string(kForeignHookReason));
+            continue;
+        }
         if (rt.guard_version_refused) {
             (void)answer_hook_call(session_id, rt.hook_calls.launch(), call.request_id, std::string("guard_claude_version"));
             continue;

@@ -51,9 +51,10 @@ void test_wire() {
     CHECK(call.request_id == "req-7" && call.tool_name == "Bash" && call.cwd == "/w/rowan");
     CHECK(call.command.has_value() && *call.command == "ssh root@h");
 
-    // Another callback, another subtype, another type: not nexus's, read on as before.
+    CHECK(!call.foreign);
+    // Another callback: taken, foreign (nothing else answers it; it is refused). Another subtype or type: read on.
     CHECK(parse_json(hook_line("req-8", "ls", "hook_0"), doc).is_ok());
-    CHECK(!take_claude_hook_callback(doc, call));
+    CHECK(take_claude_hook_callback(doc, call) && call.foreign && call.request_id == "req-8");
     CHECK(parse_json(R"({"type":"control_request","request_id":"r","request":{"subtype":"can_use_tool","tool_name":"Bash"}})", doc).is_ok());
     CHECK(!take_claude_hook_callback(doc, call));
     CHECK(parse_json(R"({"type":"assistant","message":{}})", doc).is_ok());
@@ -207,10 +208,13 @@ void test_session_admin() {
     CHECK(r.mgr->answer_hook_call("adm", 2, "req-2", std::nullopt).is_ok());
     CHECK(r.written.size() == before + 1 && r.written.back() == claude_hook_answer_line("req-2", std::nullopt));
 
-    // A hook_callback naming another callback is not nexus's: never judged.
+    // A hook_callback naming another callback: never judged, refused at once (fail closed), once.
+    r.written.clear();
+    r.host.enqueue_stdout_all(hook_line("req-3", "ls", "hook_0"));
     r.host.enqueue_stdout_all(hook_line("req-3", "ls", "hook_0"));
     CHECK(r.mgr->poll_session("adm", 0, ++now).is_ok());
     CHECK(r.judged.size() == 3);
+    CHECK(r.written.size() == 1 && r.written[0] == claude_hook_answer_line("req-3", std::string(kForeignHookReason)));
 }
 
 void test_session_walled_and_unguarded() {
