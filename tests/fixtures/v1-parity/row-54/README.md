@@ -2,14 +2,15 @@
 
 Row: PORTS 54. v1.0.21, PR #1043 (merge 7183679d6: ad3c6f88d test first, then 09c04468f the rule). The row says
 "Housekeeping runs at most once across swaps; the swapped-to image adopts the running pass by its status". The v2 home
-is `app/jobs/housekeep.cpp`. Every expected value below is v1 at main `01058c7a`, read with `git show 01058c7a:<path>`.
+is `app/jobs/housekeep.cpp`. Every expected value below is v1 at release v1.0.80 (`6f6b54693`), the same as at main `01058c7a`, read with
+`git show 01058c7a:<path>`.
 That includes the later start-time guard (`housePidMatches`, v1.0.27, 61ed6c625), which v1's adoption path runs. All
 data is invented: pids 4242 and 4243, the path `/Volumes/work`, and times on 2026-12-05 UTC.
 
 Fields are tab-separated. Lines starting with `#` are comments. In text fields, `\n` is a newline, `\t` a tab and `\\`
 a backslash. `-` means an empty field.
 
-| file | cases | v1 source (01058c7a) |
+| file | cases | v1 source (01058c7a; the same at v1.0.80) |
 |---|---|---|
 | `settings.tsv` | 6 v1 defaults the schedule assumes | `src/server/housekeeping.h:58-64` (`Settings`) |
 | `spaces.tsv` | 2 volumes: `full` (8 GiB of 1800 GiB, low) and `roomy` | `housekeeping.cpp:394-398` (`low`), `:562-570` (`sizeText`) |

@@ -71,6 +71,7 @@ struct SessionSnapshot {
     bool driver_alive = false;
     bool durable_live = false; // A2 persisted EndedWork mark
     bool driver_down = false;
+    std::int64_t last_driver_pid = 0;
     std::optional<int> last_exit_status;
     bool sign_in_held = false;
     bool stopped_by_person = false; // the person's stop (app/common/stop_rule.h): only the person opens a turn
@@ -224,6 +225,7 @@ public:
     Status reattach_held_driver(const std::string& session_id, const HandoverProcessState& state,
                                 std::uint64_t now_ms = 0);
     std::int64_t driver_pid(const std::string& session_id) const;
+    std::set<std::string> seats_with_live_processes() const;
 
     Status create_or_update_session(const SessionConfig& cfg);
     const SessionSnapshot* session(const std::string& session_id) const;
