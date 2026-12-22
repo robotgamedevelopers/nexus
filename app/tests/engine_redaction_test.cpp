@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
@@ -22,6 +23,7 @@
 #if defined(_WIN32)
 #include <process.h>
 #else
+#include <pwd.h>
 #include <unistd.h>
 #endif
 
@@ -706,15 +708,24 @@ void test_driver_turn_stream_redaction() {
 }
 
 
-// Row 1.14, the engine's half: a driver's environment takes PATH, USER, SHELL and TERM from the engine's own, by name,
-// and nothing else. The engine's environment here (EngineConfig::driver_env_override) also holds a planted token, an
-// API key, an ssh agent and a setting of the engine's own; none reaches the child. The admin seat (emma) gets the
-// engine's PATH as it is. The names the child gets are exactly these, so a new one cannot slip in unnoticed.
+// Row 1.14, the engine's half. A Claude driver's environment takes PATH, USER, LOGNAME, SHELL and TERM from the
+// engine's own, by name, and nothing else; a Codex driver takes none of them, only v1's fixed PATH. The engine's
+// environment here (EngineConfig::driver_env_override) also holds a planted token, an API key, an ssh agent and a
+// setting of the engine's own; none reaches either child. The names each child gets are pinned, so a new one cannot
+// slip in unnoticed. The walled reach the engine hands the driver manager is the platform wall's system roots.
+std::set<std::string> env_names(const std::map<std::string, std::string>& env) {
+    std::set<std::string> names;
+    for (const auto& kv : env) names.insert(kv.first);
+    return names;
+}
+
 void test_driver_env_allow_list_from_engine() {
     const ScopedUniqueTempDir tmp_guard("nexus_engine_redaction_test_driver_env");
     const fs::path base = tmp_guard.path;
     std::error_code ec;
     fs::create_directories(base, ec);
+    const std::string acct = (base / "acct").string();
+    fs::create_directories(acct, ec);
 
     vault::PqIdentity emma_id;
     {
@@ -726,6 +737,7 @@ void test_driver_env_allow_list_from_engine() {
     const std::map<std::string, std::string> engine_env = {
         {"PATH", "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"},
         {"USER", "person"},
+        {"LOGNAME", "person"},
         {"SHELL", "/bin/zsh"},
         {"TERM", "xterm-256color"},
         {"GH_TOKEN", planted},
@@ -733,7 +745,6 @@ void test_driver_env_allow_list_from_engine() {
         {"SSH_AUTH_SOCK", "/private/tmp/planted-agent.sock"},
         {"NEXUS_ENGINE_STATE_DIR", "/planted/engine/state"},
         {"HOME", "/Users/person"},
-        {"LOGNAME", "person"},
     };
 
     engine::EngineConfig cfg;
@@ -745,34 +756,127 @@ void test_driver_env_allow_list_from_engine() {
     CHECK(eng.open().ok());
 
     namespace drv = nexus::app::drivers;
-    drv::SessionConfig scfg;
-    scfg.session_id = "s-env";
-    scfg.ai_name = "emma";
-    scfg.harness = drv::Harness::Mock;
-    scfg.binary = "/bin/mock";
-    CHECK(eng.drivers().create_or_update_session(scfg).is_ok());
-    const std::size_t before = mock_host.spawned_specs().size();
-    CHECK(eng.drivers().start_driver("s-env").is_ok());
-    CHECK(mock_host.spawned_specs().size() == before + 1);
-    if (mock_host.spawned_specs().size() == before + 1) {
+#if defined(__APPLE__)
+    CHECK(eng.drivers().walled_system_reach() == nexus::app::wall::darwin_system_roots());
+#elif defined(__linux__)
+    CHECK(eng.drivers().walled_system_reach() == nexus::app::wall::linux_system_roots());
+#endif
+    const std::set<std::string> common = {
+        "BROWSER", "GOCACHE", "HOME", "LANG", "PATH", "PYTHONPYCACHEPREFIX", "TMPDIR", "TMPPREFIX",
+        "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "npm_config_cache",
+    };
+    auto start = [&](const char* id, drv::Harness h) -> const std::map<std::string, std::string>* {
+        drv::SessionConfig scfg;
+        scfg.session_id = id;
+        scfg.ai_name = "emma";
+        scfg.harness = h;
+        scfg.binary = std::string("/opt/vendor/bin/") + id;
+        scfg.account_home = acct + "/" + id;
+        fs::create_directories(scfg.account_home, ec);
+        CHECK(eng.drivers().create_or_update_session(scfg).is_ok());
+        const std::size_t before = mock_host.spawned_specs().size();
+        CHECK(eng.drivers().start_driver(id).is_ok());
+        CHECK(mock_host.spawned_specs().size() == before + 1);
+        if (mock_host.spawned_specs().size() != before + 1) return nullptr;
         const auto& env = mock_host.spawned_specs().back().env;
-        std::set<std::string> names;
         for (const auto& [k, v] : env) {
-            names.insert(k);
             CHECK(v.find("planted") == std::string::npos);
             CHECK(v.find(planted) == std::string::npos);
         }
-        // A Mock session with no account home: the four from the engine, and LANG and BROWSER, which every driver gets.
-        const std::set<std::string> expected = {"BROWSER", "LANG", "PATH", "SHELL", "TERM", "USER"};
-        CHECK(names == expected);
-        CHECK(env.count("PATH") == 1 && env.at("PATH") == "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin");
-        CHECK(env.count("USER") == 1 && env.at("USER") == "person");
-        CHECK(env.count("SHELL") == 1 && env.at("SHELL") == "/bin/zsh");
-        CHECK(env.count("TERM") == 1 && env.at("TERM") == "xterm-256color");
+        return &env;
+    };
+    if (const auto* env = start("claude", drv::Harness::Claude)) {
+        std::set<std::string> expected = common;
+        expected.insert({"CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", "CLAUDE_CONFIG_DIR", "LOGNAME", "SHELL", "TERM", "USER"});
+        CHECK(env_names(*env) == expected);
+        CHECK(env->count("PATH") == 1 && env->at("PATH") == "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin");
+        CHECK(env->count("USER") == 1 && env->at("USER") == "person");
+        CHECK(env->count("LOGNAME") == 1 && env->at("LOGNAME") == "person");
+        CHECK(env->count("SHELL") == 1 && env->at("SHELL") == "/bin/zsh");
+        CHECK(env->count("TERM") == 1 && env->at("TERM") == "xterm-256color");
+    }
+    if (const auto* env = start("codex", drv::Harness::Codex)) {
+        std::set<std::string> expected = common;
+        expected.insert("CODEX_HOME");
+        CHECK(env_names(*env) == expected);
+#if !defined(_WIN32)
+        CHECK(env->count("PATH") == 1 && env->at("PATH") == "/bin:/usr/bin");
+#endif
     }
     eng.close();
     fs::remove_all(base, ec);
 }
+
+#if !defined(_WIN32)
+// Row 1.14 with no override: the engine reads its own process environment by name. A token planted in the process
+// environment does not reach a Claude child; PATH is the process's own; and with USER and LOGNAME unset, both are the
+// effective user's name from the password database (the getenv and getpwuid branch of the engine).
+void test_driver_env_from_real_process_env() {
+    const ScopedUniqueTempDir tmp_guard("nexus_engine_redaction_test_driver_env_real");
+    const fs::path base = tmp_guard.path;
+    std::error_code ec;
+    fs::create_directories(base, ec);
+    vault::PqIdentity emma_id;
+    {
+        vault::VaultStore pre((base / "vault").string());
+        CHECK(pre.load().ok());
+        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner::glenn, emma_id, true, true).ok());
+    }
+    auto saved = [](const char* name) -> std::optional<std::string> {
+        const char* v = std::getenv(name);
+        return v == nullptr ? std::nullopt : std::optional<std::string>(v);
+    };
+    const std::optional<std::string> old_user = saved("USER");
+    const std::optional<std::string> old_logname = saved("LOGNAME");
+    const std::optional<std::string> old_gh = saved("GH_TOKEN");
+    const std::string planted = "ghp_plantedProcessToken0123456789abcdef";
+    CHECK(::setenv("GH_TOKEN", planted.c_str(), 1) == 0);
+    CHECK(::unsetenv("USER") == 0);
+    CHECK(::unsetenv("LOGNAME") == 0);
+    const passwd* pw = ::getpwuid(::geteuid());
+    const std::string pw_name = (pw != nullptr && pw->pw_name != nullptr) ? pw->pw_name : "";
+    const std::optional<std::string> path = saved("PATH");
+
+    engine::EngineConfig cfg;
+    cfg.state_dir = base.string();
+    nexus::app::drivers::MockProcessHost mock_host;
+    cfg.driver_process_host_override = &mock_host;
+    {
+        engine::UnifiedServerEngine eng(cfg);
+        CHECK(eng.open().ok());
+        namespace drv = nexus::app::drivers;
+        drv::SessionConfig scfg;
+        scfg.session_id = "claude-real";
+        scfg.ai_name = "emma";
+        scfg.harness = drv::Harness::Claude;
+        scfg.binary = "/opt/vendor/bin/claude";
+        scfg.account_home = (base / "acct").string();
+        fs::create_directories(scfg.account_home, ec);
+        CHECK(eng.drivers().create_or_update_session(scfg).is_ok());
+        const std::size_t before = mock_host.spawned_specs().size();
+        CHECK(eng.drivers().start_driver("claude-real").is_ok());
+        CHECK(mock_host.spawned_specs().size() == before + 1);
+        if (mock_host.spawned_specs().size() == before + 1) {
+            const auto& env = mock_host.spawned_specs().back().env;
+            CHECK(env.count("GH_TOKEN") == 0);
+            for (const auto& [k, v] : env) CHECK(v.find(planted) == std::string::npos);
+            if (path.has_value() && !path->empty()) CHECK(env.count("PATH") == 1 && env.at("PATH") == *path);
+            CHECK(!pw_name.empty());
+            CHECK(env.count("USER") == 1 && env.at("USER") == pw_name);
+            CHECK(env.count("LOGNAME") == 1 && env.at("LOGNAME") == pw_name);
+        }
+        eng.close();
+    }
+    auto restore = [](const char* name, const std::optional<std::string>& v) {
+        if (v.has_value()) (void)::setenv(name, v->c_str(), 1);
+        else (void)::unsetenv(name);
+    };
+    restore("USER", old_user);
+    restore("LOGNAME", old_logname);
+    restore("GH_TOKEN", old_gh);
+    fs::remove_all(base, ec);
+}
+#endif
 
 void test_driver_prompts_metadata_notices_and_cut_seal() {
     const ScopedUniqueTempDir tmp_guard("nexus_engine_redaction_test_1266_all");
@@ -1026,6 +1130,9 @@ int main() {
     test_bus_engine_exit_redaction();
     test_driver_turn_stream_redaction();
     test_driver_env_allow_list_from_engine();
+#if !defined(_WIN32)
+    test_driver_env_from_real_process_env();
+#endif
     test_driver_prompts_metadata_notices_and_cut_seal();
     // Parity check: vault::Redactor, edges::Redactor, and drivers' structural fallback must agree on borderline ghp_!
     {

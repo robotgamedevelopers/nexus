@@ -6228,7 +6228,8 @@ void test_h20_corrupt_session_quarantined_without_bricking_open() {
 }
 
 // Row 1.14: driver_base_env's rules, value by value. The engine's environment is a map read only through the lookup,
-// which records every name it is asked for: never one outside PATH, USER, SHELL and TERM.
+// which records every name it is asked for: never one outside PATH, USER, LOGNAME, SHELL and TERM, and for the rpc
+// harnesses none at all.
 void test_driver_base_env_rules() {
     std::vector<std::string> asked;
     auto lookup_over = [&asked](std::map<std::string, std::string> engine) {
@@ -6245,96 +6246,118 @@ void test_driver_base_env_rules() {
         return out;
     };
     const std::vector<std::string> reach = {"/usr", "/bin", "/opt/homebrew", "/work/ai"};
+    const std::map<std::string, std::string> full = {
+        {"PATH", "/usr/bin:/bin"}, {"USER", "person"}, {"LOGNAME", "person"}, {"SHELL", "/bin/zsh"},
+        {"TERM", "xterm-256color"}, {"GH_TOKEN", "ghp_planted0123456789"}, {"AWS_SECRET_ACCESS_KEY", "planted"}};
 
-    // A secret-looking name in the engine's environment is never asked for, so it is never given.
+    // Claude: the five names are asked for, one time each, and a secret-looking name never is.
     {
         asked.clear();
-        const auto env = driver_base_env(lookup_over({{"PATH", "/usr/bin:/bin"}, {"USER", "person"},
-                                                      {"SHELL", "/bin/zsh"}, {"TERM", "xterm-256color"},
-                                                      {"GH_TOKEN", "ghp_planted0123456789"},
-                                                      {"AWS_SECRET_ACCESS_KEY", "planted"}}),
-                                         false, reach);
-        CHECK((names_of(env) == std::set<std::string>{"PATH", "SHELL", "TERM", "USER"}));
+        const auto env = driver_base_env(Harness::Claude, lookup_over(full), false, reach);
+        CHECK((names_of(env) == std::set<std::string>{"LOGNAME", "PATH", "SHELL", "TERM", "USER"}));
         std::set<std::string> asked_set(asked.begin(), asked.end());
-        CHECK((asked_set == std::set<std::string>{"PATH", "SHELL", "TERM", "USER"}));
-        CHECK(asked.size() == 4);
+        CHECK((asked_set == std::set<std::string>{"LOGNAME", "PATH", "SHELL", "TERM", "USER"}));
+        CHECK(asked.size() == 5);
+    }
+    // Codex, Grok, Antigravity and Muse, admin or walled: v1's fixed PATH, nothing else, and the engine not asked.
+    for (const Harness h : {Harness::Codex, Harness::Grok, Harness::Antigravity, Harness::Muse}) {
+        for (const bool admin : {true, false}) {
+            asked.clear();
+            const auto env = driver_base_env(h, lookup_over(full), admin, reach);
+            CHECK(asked.empty());
+#if !defined(_WIN32)
+            CHECK((names_of(env) == std::set<std::string>{"PATH"}));
+            CHECK(env.at("PATH") == std::string(kRpcHarnessPath));
+            CHECK(env.at("PATH") == "/bin:/usr/bin");
+#else
+            CHECK(env.empty());
+#endif
+        }
     }
 #if !defined(_WIN32)
-    // No lookup at all: the fallbacks, and no USER.
+    // No lookup at all: the PATH fallback alone; no USER, LOGNAME, SHELL or TERM made up.
     {
-        const auto env = driver_base_env(EngineEnvLookup{}, false, reach);
-        CHECK((names_of(env) == std::set<std::string>{"PATH", "SHELL", "TERM"}));
+        const auto env = driver_base_env(Harness::Claude, EngineEnvLookup{}, false, reach);
+        CHECK((names_of(env) == std::set<std::string>{"PATH"}));
         CHECK(env.at("PATH") == std::string(kDriverFallbackPath));
-        CHECK(env.at("SHELL") == std::string(kDriverFallbackShell));
-        CHECK(env.at("TERM") == std::string(kDriverFallbackTerm));
         CHECK(env.at("PATH") == "/usr/bin:/bin");
-        CHECK(env.at("SHELL") == "/bin/sh");
-        CHECK(env.at("TERM") == "dumb");
+        const auto just_path = driver_base_env(Harness::Claude, lookup_over({{"PATH", "/usr/bin"}}), true, reach);
+        CHECK((names_of(just_path) == std::set<std::string>{"PATH"}));
     }
     // A walled PATH keeps only absolute, clean entries its wall reads, in order, once each, without trailing slashes.
     {
         const std::string path =
             "/opt/homebrew/bin:/Users/person/.cargo/bin::relative/bin:/usr/local/bin/:/usr/../etc:/work/ai/./x:"
             "/work/ai/node_modules/.bin:/usr/bin:/bin:/opt/homebrew/bin:/usr2/bin";
-        const auto walled = driver_base_env(lookup_over({{"PATH", path}}), false, reach);
+        const auto walled = driver_base_env(Harness::Claude, lookup_over({{"PATH", path}}), false, reach);
         CHECK(walled.at("PATH") == "/opt/homebrew/bin:/usr/local/bin:/work/ai/node_modules/.bin:/usr/bin:/bin");
         // The admin seat (unwalled) gets the engine's PATH as it is.
-        const auto admin = driver_base_env(lookup_over({{"PATH", path}}), true, reach);
+        const auto admin = driver_base_env(Harness::Claude, lookup_over({{"PATH", path}}), true, reach);
         CHECK(admin.at("PATH") == path);
         // Nothing reachable, or a control byte anywhere: the fallback.
-        CHECK(driver_base_env(lookup_over({{"PATH", "/Users/person/bin:/nix/store/x/bin"}}), false, reach).at("PATH") ==
-              "/usr/bin:/bin");
-        CHECK(driver_base_env(lookup_over({{"PATH", std::string("/usr/bin\n:/bin")}}), true, reach).at("PATH") ==
-              "/usr/bin:/bin");
-        CHECK(driver_base_env(lookup_over({{"PATH", ""}}), true, reach).at("PATH") == "/usr/bin:/bin");
+        CHECK(driver_base_env(Harness::Claude, lookup_over({{"PATH", "/Users/person/bin:/nix/store/x/bin"}}), false, reach)
+                  .at("PATH") == "/usr/bin:/bin");
+        CHECK(driver_base_env(Harness::Claude, lookup_over({{"PATH", std::string("/usr/bin\n:/bin")}}), true, reach)
+                  .at("PATH") == "/usr/bin:/bin");
+        CHECK(driver_base_env(Harness::Claude, lookup_over({{"PATH", ""}}), true, reach).at("PATH") == "/usr/bin:/bin");
     }
-    // SHELL: a walled seat's must be inside its wall's reach, else /bin/sh; the admin's any absolute path.
+    // SHELL: a walled seat's must be inside its wall's reach, the admin's any absolute path; otherwise none at all.
     {
-        CHECK(driver_base_env(lookup_over({{"SHELL", "/bin/zsh"}}), false, reach).at("SHELL") == "/bin/zsh");
-        CHECK(driver_base_env(lookup_over({{"SHELL", "/opt/homebrew/bin/fish"}}), false, reach).at("SHELL") ==
-              "/opt/homebrew/bin/fish");
-        CHECK(driver_base_env(lookup_over({{"SHELL", "/Users/person/bin/myshell"}}), false, reach).at("SHELL") ==
-              "/bin/sh");
-        CHECK(driver_base_env(lookup_over({{"SHELL", "/Users/person/bin/myshell"}}), true, reach).at("SHELL") ==
-              "/Users/person/bin/myshell");
-        CHECK(driver_base_env(lookup_over({{"SHELL", "zsh"}}), true, reach).at("SHELL") == "/bin/sh");
-        CHECK(driver_base_env(lookup_over({{"SHELL", "/usr/../tmp/sh"}}), false, reach).at("SHELL") == "/bin/sh");
+        auto shell_of = [&](const std::string& v, bool admin) {
+            const auto env = driver_base_env(Harness::Claude, lookup_over({{"SHELL", v}}), admin, reach);
+            const auto it = env.find("SHELL");
+            return it == env.end() ? std::string("<none>") : it->second;
+        };
+        CHECK(shell_of("/bin/zsh", false) == "/bin/zsh");
+        CHECK(shell_of("/opt/homebrew/bin/fish", false) == "/opt/homebrew/bin/fish");
+        CHECK(shell_of("/Users/person/bin/myshell", false) == "<none>");
+        CHECK(shell_of("/Users/person/bin/myshell", true) == "/Users/person/bin/myshell");
+        CHECK(shell_of("zsh", true) == "<none>");
+        CHECK(shell_of("/usr/../tmp/sh", false) == "<none>");
     }
 #endif
-    // USER: a plain name, or left out.
-    {
-        CHECK(driver_base_env(lookup_over({{"USER", "person"}}), false, reach).at("USER") == "person");
-        CHECK(driver_base_env(lookup_over({{"USER", "first.last-2"}}), true, reach).at("USER") == "first.last-2");
-        CHECK(driver_base_env(lookup_over({{"USER", "../../etc"}}), false, reach).count("USER") == 0);
-        CHECK(driver_base_env(lookup_over({{"USER", "a b"}}), false, reach).count("USER") == 0);
-        CHECK(driver_base_env(lookup_over({{"USER", "x=y"}}), false, reach).count("USER") == 0);
-        CHECK(driver_base_env(lookup_over({{"USER", std::string("per\x1bson")}}), true, reach).count("USER") == 0);
-        CHECK(driver_base_env(lookup_over({{"USER", std::string(257, 'a')}}), true, reach).count("USER") == 0);
+    // USER and LOGNAME: each a plain name, or left out.
+    for (const char* name : {"USER", "LOGNAME"}) {
+        auto value_of = [&](const std::string& v, bool admin) {
+            const auto env = driver_base_env(Harness::Claude, lookup_over({{name, v}}), admin, reach);
+            const auto it = env.find(name);
+            return it == env.end() ? std::string("<none>") : it->second;
+        };
+        CHECK(value_of("person", false) == "person");
+        CHECK(value_of("first.last-2", true) == "first.last-2");
+        CHECK(value_of("../../etc", false) == "<none>");
+        CHECK(value_of("a b", false) == "<none>");
+        CHECK(value_of("x=y", false) == "<none>");
+        CHECK(value_of(std::string("per\x1bson"), true) == "<none>");
+        CHECK(value_of(std::string(257, 'a'), true) == "<none>");
     }
-    // TERM: a plain terminal name, or dumb.
+    // TERM: a plain terminal name, or none at all (never one made up).
     {
-        CHECK(driver_base_env(lookup_over({{"TERM", "xterm-256color"}}), false, reach).at("TERM") == "xterm-256color");
-        CHECK(driver_base_env(lookup_over({{"TERM", "screen.xterm+x_1"}}), true, reach).at("TERM") ==
-              "screen.xterm+x_1");
-        CHECK(driver_base_env(lookup_over({{"TERM", "xterm\x1b[31m"}}), true, reach).at("TERM") == "dumb");
-        CHECK(driver_base_env(lookup_over({{"TERM", "../../x"}}), false, reach).at("TERM") == "dumb");
-        CHECK(driver_base_env(lookup_over({{"TERM", std::string(65, 'x')}}), false, reach).at("TERM") == "dumb");
+        auto term_of = [&](const std::string& v, bool admin) {
+            const auto env = driver_base_env(Harness::Claude, lookup_over({{"TERM", v}}), admin, reach);
+            const auto it = env.find("TERM");
+            return it == env.end() ? std::string("<none>") : it->second;
+        };
+        CHECK(term_of("xterm-256color", false) == "xterm-256color");
+        CHECK(term_of("screen.xterm+x_1", true) == "screen.xterm+x_1");
+        CHECK(term_of("xterm\x1b[31m", true) == "<none>");
+        CHECK(term_of("../../x", false) == "<none>");
+        CHECK(term_of(std::string(65, 'x'), false) == "<none>");
     }
 #if defined(_WIN32)
-    // Windows runs no walled driver: the engine's ';'-separated PATH as it is, and no PATH or SHELL made up.
+    // Windows runs no walled driver: the engine's ';'-separated PATH as it is, and no PATH made up.
     {
-        CHECK(driver_base_env(lookup_over({{"PATH", "C:\\Windows\\system32;C:\\Tools"}}), true, reach).at("PATH") ==
-              "C:\\Windows\\system32;C:\\Tools");
-        const auto env = driver_base_env(EngineEnvLookup{}, true, reach);
-        CHECK((names_of(env) == std::set<std::string>{"TERM"}));
+        CHECK(driver_base_env(Harness::Claude, lookup_over({{"PATH", "C:\\Windows\\system32;C:\\Tools"}}), true, reach)
+                  .at("PATH") == "C:\\Windows\\system32;C:\\Tools");
+        CHECK(driver_base_env(Harness::Claude, EngineEnvLookup{}, true, reach).empty());
     }
 #endif
     std::printf("  PASS test_driver_base_env_rules\n");
 }
 
 // Row 1.14 through start_driver: for each of the five harnesses, as the admin seat and as a walled seat, the exact
-// names of the environment the child is spawned with, so a new variable cannot slip in unnoticed; PATH, USER, SHELL
-// and TERM with the values driver_base_env gives; and the engine's planted secrets in none of it.
+// names of the environment the child is spawned with, so a new variable cannot slip in unnoticed; the base values
+// driver_base_env gives (v1's per harness); and the engine's planted secrets in none of it.
 void test_driver_env_allow_list_per_harness_and_seat() {
 #if defined(_WIN32)
     std::printf("  SKIP test_driver_env_allow_list_per_harness_and_seat (no walled driver on Windows)\n");
@@ -6348,6 +6371,7 @@ void test_driver_env_allow_list_per_harness_and_seat() {
     const std::map<std::string, std::string> engine = {
         {"PATH", engine_path},
         {"USER", "person"},
+        {"LOGNAME", "person"},
         {"SHELL", "/bin/zsh"},
         {"TERM", "xterm-256color"},
         {"GH_TOKEN", planted_token},
@@ -6358,10 +6382,9 @@ void test_driver_env_allow_list_per_harness_and_seat() {
         {"SSH_AUTH_SOCK", "/private/tmp/planted-agent.sock"},
         {"NEXUS_ENGINE_STATE_DIR", "/planted/engine/state"},
         {"HOME", "/Users/person"},
-        {"LOGNAME", "person"},
         {"TMPDIR", "/var/folders/planted/T"},
     };
-    std::set<std::string> asked;
+    std::vector<std::string> asked;
     st::MemFs mem;
     std::unique_ptr<st::Store> store;
     CHECK(st::Store::open(mem, "drvenv", st::OpenOptions{}, store).is_ok());
@@ -6371,18 +6394,18 @@ void test_driver_env_allow_list_per_harness_and_seat() {
     mgr->set_admin_authority([](const std::string& ai) { return ai == "admin-ai"; });
     mgr->set_engine_env(
         [&](std::string_view name) -> std::optional<std::string> {
-            asked.emplace(name);
+            asked.emplace_back(name);
             const auto it = engine.find(std::string(name));
             if (it == engine.end()) return std::nullopt;
             return it->second;
         },
         {"/usr", "/bin", "/sbin", "/opt/homebrew"});
 
-    // What every driver with an account home gets, whatever its harness: the four from the engine, then HOME and XDG
-    // under the account home, LANG, BROWSER, and the temporary and cache directories.
+    // What every driver with an account home gets, whatever its harness: PATH, then HOME and XDG under the account
+    // home, LANG, BROWSER, and the temporary and cache directories.
     const std::set<std::string> common = {
-        "BROWSER", "GOCACHE", "HOME", "LANG", "PATH", "PYTHONPYCACHEPREFIX", "SHELL", "TERM", "TMPDIR", "TMPPREFIX",
-        "USER", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "npm_config_cache",
+        "BROWSER", "GOCACHE", "HOME", "LANG", "PATH", "PYTHONPYCACHEPREFIX", "TMPDIR", "TMPPREFIX",
+        "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "npm_config_cache",
     };
     struct Case {
         Harness harness;
@@ -6390,7 +6413,8 @@ void test_driver_env_allow_list_per_harness_and_seat() {
         std::set<std::string> own;
     };
     const std::vector<Case> cases = {
-        {Harness::Claude, "claude", {"CLAUDE_CONFIG_DIR", "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS"}},
+        {Harness::Claude, "claude",
+         {"CLAUDE_CONFIG_DIR", "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", "LOGNAME", "SHELL", "TERM", "USER"}},
         {Harness::Codex, "codex", {"CODEX_HOME"}},
         {Harness::Antigravity, "antigravity", {"AGY_CLI_FORCE_FILE_TOKEN_STORAGE"}},
         {Harness::Grok, "grok", {"GROK_HOME", "GROK_MAX_CONCURRENT_SUBAGENTS"}},
@@ -6410,6 +6434,7 @@ void test_driver_env_allow_list_per_harness_and_seat() {
             cfg.project_dir = proj;
             CHECK(mgr->create_or_update_session(cfg).is_ok());
             const std::size_t before = host.spawned_specs().size();
+            asked.clear();
             const Status started = mgr->start_driver(cfg.session_id);
             if (!started.is_ok()) std::fprintf(stderr, "%s: %s\n", cfg.session_id.c_str(), started.message().c_str());
             CHECK(started.is_ok());
@@ -6434,20 +6459,30 @@ void test_driver_env_allow_list_per_harness_and_seat() {
                 }
             }
             CHECK(names == expected);
-            // The admin seat gets the engine's PATH as it is; a walled seat only the entries its wall reads (the
-            // system roots it was given and its own project directory).
-            CHECK(env.at("PATH") == (admin ? engine_path
-                                           : "/opt/homebrew/bin:/usr/local/bin:" + proj + "/node_modules/.bin:/usr/bin:/bin"));
-            CHECK(env.at("USER") == "person");
-            CHECK(env.at("SHELL") == "/bin/zsh");
-            CHECK(env.at("TERM") == "xterm-256color");
+            const std::set<std::string> asked_set(asked.begin(), asked.end());
+            if (c.harness == Harness::Claude) {
+                // The engine was asked for these five names, one time each, and no other.
+                CHECK((asked_set == std::set<std::string>{"LOGNAME", "PATH", "SHELL", "TERM", "USER"}));
+                CHECK(asked.size() == 5);
+                // The admin seat gets the engine's PATH as it is; a walled seat only the entries its wall reads (the
+                // system roots it was given and its own project directory).
+                CHECK(env.at("PATH") ==
+                      (admin ? engine_path
+                             : "/opt/homebrew/bin:/usr/local/bin:" + proj + "/node_modules/.bin:/usr/bin:/bin"));
+                CHECK(env.at("USER") == "person");
+                CHECK(env.at("LOGNAME") == "person");
+                CHECK(env.at("SHELL") == "/bin/zsh");
+                CHECK(env.at("TERM") == "xterm-256color");
+            } else {
+                // v1's rpc harnesses: a fixed PATH, and the engine not asked at all.
+                CHECK(asked.empty());
+                CHECK(env.at("PATH") == "/bin:/usr/bin");
+            }
             // HOME and TMPDIR stay the account's, never the engine's.
             CHECK(env.at("HOME") == account_home);
             CHECK(env.at("TMPDIR").rfind(account_home + "/", 0) == 0);
         }
     }
-    // The engine's environment was asked for these four names and no other.
-    CHECK((asked == std::set<std::string>{"PATH", "SHELL", "TERM", "USER"}));
     std::printf("  PASS test_driver_env_allow_list_per_harness_and_seat\n");
 #endif
 }
