@@ -6,7 +6,8 @@ Each grant is judged as it resolves. The floor is never granted, whatever root w
 is `app/wall/policy.cpp` (`wall_floor`, `add_dir_checked`'s `realpath` walk). The test that drives it is
 `tests/behaviour/v1-parity/row-68/`.
 
-v1 source: PR #1861, squash-merged as `a4e97a45b`, read at main `01058c7a` (`git show 01058c7a:<path>`).
+v1 source: PR #1861, squash-merged as `a4e97a45b`, read at main `01058c7a` (`git show 01058c7a:<path>`),
+the same at release v1.0.80 (`6f6b54693`).
 
 ## Files
 

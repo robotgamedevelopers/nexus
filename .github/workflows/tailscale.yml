@@ -2,8 +2,10 @@
 # which no per-commit workflow calls): src/tailscale/CMakeLists.txt builds it alone, without Prax, so a job is the
 # shim's Go build (nexus's and the test program's), its test program and `ctest -L tailscale` (no test here reaches
 # another machine). Called by ci.yml for every pull request and push to main, with the 2-minute limit of those events,
-# and by cache-warm.yml and nightly.yml, without it. Every job here runs in every call: a call that does not want one
-# does not call this workflow.
+# and by cache-warm.yml and nightly.yml, without it. Every job here runs in every call (a call that does not want one
+# does not call this workflow), but for one case: in ci.yml's call for a draft pull request tailscale-macos does not
+# run, and that head has no tailscale-macos status until the pull request is marked ready for review (docs/ci-tiers.md,
+# "A draft pull request").
 #
 # The verdict is a commit status. Each OS's result for a commit is the status tailscale-<os> (tailscale-macos,
 # tailscale-linux, tailscale-windows) on that exact commit: on a pull request its head, which is what these jobs check
@@ -87,6 +89,10 @@ jobs:
   # macOS builds arm64 and x86_64 (joined by lipo) and runs both, the second under Rosetta; with rosetta false (ci.yml),
   # arm64 alone.
   tailscale-macos:
+    # Not on a draft pull request (docs/ci-tiers.md, "A draft pull request"): in a called workflow github.event is the
+    # caller's, so this is ci.yml's pull request. cache-warm.yml's and nightly.yml's calls are no pull request's and
+    # run it as before.
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: [self-hosted, nexus-pr, macOS, ARM64]
     timeout-minutes: ${{ inputs.prime && 7200 || 2 }}
     strategy:
