@@ -22,7 +22,7 @@
 // merged), twice (every spawn that fails with the conflict owes the line again), unseen (a new host owes the line at
 // its start). --reach exits 1 unless the walk reached each case the passing trace must hold (a tied call's failure, a
 // failure that stalls its child, an unchanged report of a stalled child, a child's item late in a later turn, a call
-// tied by a pending name alone, the stuck line said, a host ended after it was stuck).
+// tied by a pending name alone, the stuck line said, a conflict after it was said, a host ended after it was stuck).
 
 #include "adapters.h"
 
@@ -205,10 +205,10 @@ private:
         if (!open_ && !in_turn_) choices.push_back({"send", "", 3});
         if (in_turn_) choices.push_back({"call", "", 3});
         if (!makers_open.empty()) choices.push_back({"item", "open", 5});
-        if (!makers_late.empty()) choices.push_back({"item", "late", 0.5});
+        if (!makers_late.empty()) choices.push_back({"item", "late", 0.15});  // lingers: often into a later turn
         choices.push_back({"item", "root", 0.3});
         if (!open_made.empty()) choices.push_back({"callend", "made", 4});
-        if (!open_bare.empty()) choices.push_back({"callend", "bare", 0.5});
+        if (!open_bare.empty()) choices.push_back({"callend", "bare", 0.6});
         if (!runnable.empty()) choices.push_back({"run", "", 1});
         if (!waiting_kids.empty()) choices.push_back({"same", "", 1.5});
         if (!alive.empty()) choices.push_back({"end", "", 0.6});
@@ -216,7 +216,7 @@ private:
         if (in_turn_) choices.push_back({"done", "", open_made.empty() && open_bare.empty() ? 1.2 : 0.1});
         if (!hq_.empty()) choices.push_back({"read", "", 6});
         if (open_ && adapter_->muse_stuck_owed()) choices.push_back({"tell", "", 2});
-        choices.push_back({"restart", "", faulty_ == "unseen" ? 0.6 : 0.25});
+        choices.push_back({"restart", "", faulty_ == "unseen" ? 0.6 : faulty_ == "twice" ? 0.05 : 0.25});
         double total = 0;
         for (const auto& c : choices) total += c.weight;
         double x = std::uniform_real_distribution<double>(0, total)(rng_);
@@ -268,7 +268,7 @@ private:
                 if (m == c && life_[a] != "wait") may_fail = false;
             }
             const bool ok = !may_fail || chance(0.4);
-            const bool conflict = !ok && chance(0.6);
+            const bool conflict = !ok && chance(faulty_ == "twice" ? 0.95 : 0.6);
             call.state = made(c) ? "over" : "late";
             call.failed = !ok;
             std::string extra;
@@ -345,7 +345,7 @@ private:
         if (m.kind == "callfail" && after.stalled().size() > stalled_before) ++reached_["stall"];
         if (m.kind == "wait" && was_stalled && after.is_stalled(m.who)) ++reached_["same-stalled"];
         if (m.kind == "call" && after.tied().count(m.who) != 0 && !open_same) ++reached_["pending-tie"];
-        if (m.kind == "callfail" && m.conflict && stuck_before != MuseSpawns::Stuck::No) ++reached_["conflict-again"];
+        if (m.kind == "callfail" && m.conflict && stuck_before == MuseSpawns::Stuck::Said) ++reached_["conflict-after-said"];
     }
 
     void snapshot(Record& r) const {
@@ -453,7 +453,7 @@ int main(int argc, char** argv) {
     if (reach) {
         int missing = 0;
         for (const char* want : {"tied-fail", "stall", "same-stalled", "late-next-turn", "pending-tie", "said",
-                                 "restart-after-stuck"}) {
+                                 "conflict-after-said", "restart-after-stuck"}) {
             if (walk.reached().count(want) == 0) {
                 std::fprintf(stderr, "muse_spawns_walk: seed %llu did not reach %s\n",
                              static_cast<unsigned long long>(seed), want);

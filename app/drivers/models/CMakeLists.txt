@@ -87,6 +87,8 @@ endforeach()
 # child is no running child, a failed call stalls only its own, and the stuck line is said once a host on a failure seen.
 app_drivers_tlc(app_drivers_tlc_muse_spawns MuseSpawns MuseSpawns.cfg pass)
 app_drivers_tlc(app_drivers_tlc_muse_spawns_pair MuseSpawns MuseSpawnsPair.cfg pass)
+# 29,689,548 states, 8 min 33 s on eight workers (hulk, 2026-12-22): the nightly's.
+set_property(TEST app_drivers_tlc_muse_spawns_pair APPEND PROPERTY LABELS nightly)
 app_drivers_tlc(app_drivers_tlc_muse_spawns_untied MuseSpawns witnesses/WMuseSpawnsUntied.cfg invariant PROPERTY OwnChildOnly)
 app_drivers_tlc(app_drivers_tlc_muse_spawns_forgot MuseSpawns witnesses/WMuseSpawnsForgot.cfg invariant PROPERTY OwnChildOnly)
 app_drivers_tlc(app_drivers_tlc_muse_spawns_crossed MuseSpawns witnesses/WMuseSpawnsCrossed.cfg invariant PROPERTY OwnChildOnly)
