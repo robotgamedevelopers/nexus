@@ -25,7 +25,7 @@ v1_parity_row13	6	Codex cases the suite expects to pass on v2 fail with turn 1 w
 v1_parity_row14	1	The server still writes into a conversation.	3.7 (sp-transcript-append)
 v1_parity_row16	1	Grok and Antigravity are not walled on Linux as v1 walls them.	2.1 (sp-wall-tmp-proc) and 2.2 (sp-account-home)
 v1_parity_row17	0	/agents and the post-switch go on are not v1's.	2.11 (sp-children-usage)
-v1_parity_row18	11	A Muse wonder sub-agent is not medium effort.	2.11 (sp-children-usage)
+v1_parity_row18	17	Muse's sub-agent instructions lack v1's line that a child may run on any model at any effort (836949580): v2 cannot choose a child's model and effort yet.	2.11 (sp-children-usage)
 v1_parity_row23_test	21	Stopped kinds still include human.	2.9 (sp-stop-restart)
 v1_parity_row26	5	A cut turn's messages are not returned.	2.10 (sp-exactly-once)
 v1_parity_row30	4	The UI does not come from the server.	4.4 (sp-window-data)
