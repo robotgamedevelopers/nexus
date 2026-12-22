@@ -1095,7 +1095,7 @@ void test_audit_starlark_and_forge_redaction() {
                 const std::string&, const nexus::app::edges::PqTlsPolicy&,
                 nexus::app::edges::TlsHandshakeInfo& out_tls,
                 std::unique_ptr<Session>& out_session) override {
-                out_tls = {"TLSv1.3", "X25519MLKEM768", "TLS_AES_256_GCM_SHA384", true};
+                out_tls = {"TLSv1.3", "X25519MLKEM768", "TLS_AES_256_GCM_SHA384", true, ""};
                 out_session = std::make_unique<FakeSession>();
                 return nexus::core::platform::Status{};
             }

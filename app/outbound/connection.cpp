@@ -145,7 +145,7 @@ std::optional<Stop> Connection::open(const std::string& host, std::uint16_t port
 
     std::string pq_why;
     if (plaintext) {
-        tls_ = PqTlsSessionInfo{"none", "none", "none", false};
+        tls_ = PqTlsSessionInfo{"none", "none", "none", false, ""};
         state_.pq_ok = true;  // the loopback, checked above
     } else {
         tls_ = stream_->negotiated();

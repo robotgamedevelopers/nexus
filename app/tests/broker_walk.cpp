@@ -72,7 +72,7 @@ public:
 
     bool mail_session(const std::string&, const std::string&, std::uint16_t, const std::vector<std::string>&,
                       PqTlsSessionInfo& out_tls, std::vector<std::string>& out_resps, std::string&) override {
-        out_tls = {"TLSv1.3", "X25519MLKEM768", "TLS_AES_256_GCM_SHA384", true};
+        out_tls = {"TLSv1.3", "X25519MLKEM768", "TLS_AES_256_GCM_SHA384", true, ""};
         out_resps = {"OK"};
         return true;
     }
