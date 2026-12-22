@@ -101,8 +101,10 @@ app_sync_tlc(app_sync_cursor_trace_faulty AppSyncCursorTrace AppSyncCursorTrace.
              WALK app_sync_walk DATA AppSyncCursorTraceData SEED 1 STEPS 1 FAULTY pendinggrey MODE --cursor)
 
 # Row 3.7, the transcript's append-only layout and its record-by-record sync (AppTranscript.tla):
-# capacity 3, two transactions, both views, per PR; each reversed witness refused by its invariant;
-# the trace walk over the real TranscriptLog, Store, ServerSync and WindowSync at capacity 4.
+# capacity 3, two transactions, both views; each reversed witness refused by its invariant; the
+# trace walk over the real TranscriptLog, Store, ServerSync and WindowSync at capacity 4. These run
+# wherever APP_SYNC_MODELS is ON (the nightly); app-sync.yml's pull-request legs pass it OFF, so a
+# pull request that changes them names its own run in its body.
 app_sync_tlc(app_transcript_tlc_model AppTranscript AppTranscript.cfg pass)
 app_sync_tlc(app_transcript_tlc_noerase AppTranscript witnesses/WAppTranscriptNoErase.cfg invariant
              PROPERTY StoreHoldsPublished)

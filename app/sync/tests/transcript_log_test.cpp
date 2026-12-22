@@ -318,6 +318,41 @@ void test_log_memory_follows_the_store() {
     CHECK(same_entries(got, whole_of(in)));
 }
 
+// A head written between the plan and its commit (another writer, or another publish of the same
+// session) fails the commit instead of being overwritten by a plan made against older records; the
+// next publish reads the store again and writes what is missing.
+void test_head_written_between_plan_and_commit() {
+    store_ns::MemFs fs;
+    auto store = open_store(fs, "race");
+    sync_ns::TranscriptLog log;
+    auto in = input_of(9, {make(1, Kind::Person, "p1"), make(1, Kind::Ai, "a1")});
+    CHECK(sync_ns::publish_session_projection(*store, in, nullptr, &log).is_ok());
+
+    in.transcript_entries.push_back(make(2, Kind::Person, "p2"));
+    sync_ns::TranscriptWrites writes;
+    CHECK(log.plan(*store, 9, 0, in.transcript_entries, {}, writes).is_ok());
+    CHECK(writes.puts.size() == 1 && writes.expected_head_version != 0);
+
+    // Meanwhile another writer publishes a longer transcript (a reply after p2), and its head.
+    auto other = in;
+    other.transcript_entries.push_back(make(2, Kind::Ai, "a2"));
+    sync_ns::TranscriptLog other_log;
+    CHECK(sync_ns::publish_session_projection(*store, other, nullptr, &other_log).is_ok());
+    const auto seq = store->seq();
+    const auto st = store->transact([&](store_ns::Transaction& tx) {
+        return sync_ns::TranscriptLog::stage(tx, 9, writes);
+    });
+    CHECK(st.code() == store_ns::Status::Code::Conflict);
+    CHECK(store->seq() == seq);
+    log.settle(*store, 9, false);
+
+    CHECK(sync_ns::publish_session_projection(*store, in, nullptr, &log).is_ok());
+    std::uint64_t open = 0;
+    std::vector<Entry> got;
+    CHECK(sync_ns::read_session_transcript(*store, 9, open, got));
+    CHECK(same_entries(got, whole_of(in)));
+}
+
 void test_records_refuse_what_they_do_not_hold() {
     Entry e = make(3, Kind::Ai, "sealed");
     e.entry_seq = 2;
@@ -518,6 +553,7 @@ int main() {
     test_session_keys_do_not_overlap();
     test_legacy_whole_record_is_read_and_rewritten();
     test_log_memory_follows_the_store();
+    test_head_written_between_plan_and_commit();
     test_records_refuse_what_they_do_not_hold();
     test_window_gets_the_change_and_resumes_from_its_position();
     test_views_match_the_whole_record_projection();

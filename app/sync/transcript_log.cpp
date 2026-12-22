@@ -275,6 +275,7 @@ store::Status TranscriptLog::plan(const store::Store& store, std::uint64_t sessi
     // What the store holds: the memory of it if the head is the one this log last wrote.
     std::vector<std::string> stray;
     const auto head_rec = store.get(kKindSessionTranscript, std::to_string(session_id));
+    out.expected_head_version = head_rec.has_value() ? head_rec->version : 0;
     auto known_it = known_.find(session_id);
     const bool fresh = known_it != known_.end() && head_rec.has_value() &&
                        head_rec->version == known_it->second.head_version && head_rec->value == known_it->second.head;
@@ -352,7 +353,10 @@ store::Status TranscriptLog::plan(const store::Store& store, std::uint64_t sessi
 }
 
 store::Status TranscriptLog::stage(store::Transaction& tx, std::uint64_t session_id, const TranscriptWrites& writes) {
-    (void)session_id;
+    // The head this plan was made against is still the store's at commit, or nothing is written.
+    store::Status held = tx.expect_version(kKindSessionTranscript, std::to_string(session_id),
+                                           writes.expected_head_version);
+    if (!held.is_ok()) return held;
     for (const auto& [key, value] : writes.puts) {
         store::Status st = tx.put(kKindSessionTranscriptEntry, key, value);
         if (!st.is_ok()) return st;

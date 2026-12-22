@@ -15,6 +15,11 @@
 // Sync carries records, so a window gets the same small change, and a window that reconnects
 // catches up from its applied position (ServerSync::send_delta_range) with nothing resent whole.
 //
+// The rule every writer keeps: a transaction that puts or erases an entry record also puts the
+// head, whose revision moves. A window compares heads to know its transcript changed, and the
+// publisher's memory is checked against the head's record version, so an entry written without its
+// head would be seen by neither.
+//
 // Head format 1 (a whole transcript in one record) is what a store written before this layout
 // holds. Readers read both; the first publish of such a session rewrites it in format 2, from the
 // driver's transcript, in one transaction. Models: app/sync/models/AppTranscript.tla.
@@ -139,7 +144,11 @@ std::optional<store::Record> whole_transcript_record(const Source& src, const st
 }
 
 // What the publisher writes for one session: entry puts and erases, and the head when it changed.
+// The plan was made against the head at expected_head_version (0: no head); stage() makes that a
+// precondition of the transaction, so a head written between plan and commit fails the commit
+// instead of being overwritten by a plan made against older records.
 struct TranscriptWrites {
+    std::uint64_t expected_head_version = 0;
     std::vector<std::pair<std::string, store::Bytes>> puts;
     std::vector<std::string> erases;
     std::optional<store::Bytes> head;
