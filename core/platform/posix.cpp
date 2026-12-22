@@ -1,6 +1,7 @@
 // nexus core, layer 1: the platform on POSIX (Linux, macOS, iOS, FreeBSD, Android). platform.h says what each call
 // promises; the comments here say how.
 #include "internal.h"
+#include "platform/local_timeout.h"
 
 #include <algorithm>
 #include <cassert>
@@ -13,6 +14,7 @@
 #include <ctime>
 #include <memory>
 #include <new>
+#include <thread>
 
 #include <dirent.h>
 #include <dlfcn.h>
@@ -1232,22 +1234,70 @@ void Listener::close() {
     name_.clear();
 }
 
-Status connect_local(const std::string& name, Handle& out) {
+Status connect_local_timeout(const std::string& name, int timeout_ms, Handle& out) {
+    constexpr int kDefaultConnectTimeoutMs = 5000;
+    const int limit_ms = timeout_ms < 0 ? kDefaultConnectTimeoutMs : timeout_ms;
     const std::string call = "connect " + name;
     sockaddr_un addr;
     if (Status s = address(call, name, addr); !s.ok()) return s;
     Handle socket(make_socket(SOCK_STREAM));
     if (!socket.valid()) return from_errno(call + ": socket");
-    int r;
-    while ((r = ::connect(static_cast<int>(socket.get()), reinterpret_cast<const sockaddr*>(&addr), sizeof addr)) != 0 &&
-           errno == EINTR) {
-    }
-    if (r != 0) {
+    const int fd = static_cast<int>(socket.get());
+    const int orig_flags = ::fcntl(fd, F_GETFL, 0);
+    if (orig_flags >= 0) (void)::fcntl(fd, F_SETFL, orig_flags | O_NONBLOCK);
+    const auto start = std::chrono::steady_clock::now();
+    for (;;) {
+        int r = ::connect(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof addr);
+        if (r == 0) {
+            if (orig_flags >= 0) (void)::fcntl(fd, F_SETFL, orig_flags);
+            out = std::move(socket);
+            return Status{};
+        }
         int err = errno;
-        if (err == ECONNREFUSED) return refuse(Code::not_found, err, call + ": nobody listens there");
-        return refuse(code_for(err), err, call);
+        if (err == EINTR) continue;
+        if (err == ECONNREFUSED || err == ENOENT) {
+            return refuse(Code::not_found, err, call + ": nobody listens there");
+        }
+        if (err != EINPROGRESS && err != EAGAIN && err != EWOULDBLOCK) {
+            return refuse(code_for(err), err, call);
+        }
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - start).count();
+        if (limit_ms == 0 || elapsed >= limit_ms) {
+            return limit_ms == 0 ? Status{Code::busy, EAGAIN, "busy"}
+                                 : refuse(Code::busy, EAGAIN, call + ": timed out");
+        }
+        const int rem = static_cast<int>(std::max<std::int64_t>(1, limit_ms - elapsed));
+        if (err == EINPROGRESS) {
+            struct pollfd pfd{fd, POLLOUT, 0};
+            int pr = ::poll(&pfd, 1, rem);
+            if (pr < 0) {
+                if (errno == EINTR) continue;
+                return from_errno(call + ": poll");
+            }
+            if (pr == 0) return refuse(Code::busy, EAGAIN, call + ": timed out");
+            int so_err = 0;
+            socklen_t slen = sizeof so_err;
+            if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &slen) != 0) return from_errno(call + ": getsockopt");
+            if (so_err == 0) {
+                if (orig_flags >= 0) (void)::fcntl(fd, F_SETFL, orig_flags);
+                out = std::move(socket);
+                return Status{};
+            }
+            if (so_err == ECONNREFUSED || so_err == ENOENT) {
+                return refuse(Code::not_found, so_err, call + ": nobody listens there");
+            }
+            if (so_err != EAGAIN && so_err != EWOULDBLOCK && so_err != EINPROGRESS) {
+                return refuse(code_for(so_err), so_err, call);
+            }
+        } else {
+            std::this_thread::sleep_for(std::chrono::milliseconds(std::min(rem, 5)));
+        }
     }
-    out = std::move(socket); return Status{};
+}
+
+Status connect_local(const std::string& name, Handle& out) {
+    return connect_local_timeout(name, -1, out);
 }
 
 Status local_pair(Handle& a, Handle& b) {

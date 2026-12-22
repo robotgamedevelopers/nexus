@@ -12,6 +12,7 @@
 #include "check.h"
 #include "children.h"
 #include "platform/internal.h"
+#include "platform/local_timeout.h"
 
 #if !defined(_WIN32)
 #include <sys/socket.h>
@@ -531,6 +532,53 @@ void pass_to_child() {
     CHECK(!status.signaled && status.code == 0);
 }
 
+void connect_timeout() {
+    Handle missing;
+    CHECK_REFUSED(connect_local_timeout(endpoint("nobody_timeout"), 50, missing), Code::not_found);
+    CHECK_REFUSED(connect_local_timeout("", 50, missing), Code::invalid);
+
+    const std::string name = endpoint("conn_timeout");
+    Listener listener;
+    CHECK_OK(Listener::listen(name, listener));
+    {
+        Handle client, server;
+        CHECK_OK(connect_local_timeout(name, 1000, client));
+        CHECK_OK(listener.accept(server));
+        CHECK_OK(write_all_timeout(client, "ping", 4, 1000));
+        CHECK(receive(server, 4) == "ping");
+    }
+#if defined(_WIN32)
+    // A freshly opened Windows Listener starts with two pipe instances waiting (handle_ + spare_); connecting two
+    // clients before any accept() exhausts both instances so a third client hits ERROR_PIPE_BUSY.
+    {
+        const std::string busy_name = endpoint("conn_busy");
+        Listener busy_listener;
+        CHECK_OK(Listener::listen(busy_name, busy_listener));
+        Handle c1, c2, c3;
+        CHECK_OK(connect_local_timeout(busy_name, 1000, c1));
+        CHECK_OK(connect_local_timeout(busy_name, 1000, c2));
+        CHECK_REFUSED(connect_local_timeout(busy_name, 0, c3), Code::busy);
+        const auto t0 = std::chrono::steady_clock::now();
+        CHECK_REFUSED(connect_local_timeout(busy_name, 80, c3), Code::busy);
+        const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - t0).count();
+        CHECK(elapsed_ms >= 40 && elapsed_ms < 3000);
+
+        Handle s1, s2, s3;
+        bool got1 = false, got2 = false, got3 = false;
+        CHECK_OK(busy_listener.accept_ready(s1, got1));
+        CHECK(got1);
+        CHECK_OK(connect_local_timeout(busy_name, 1000, c3));
+        CHECK_OK(busy_listener.accept_ready(s2, got2));
+        CHECK(got2);
+        if (c3.valid()) {
+            CHECK_OK(busy_listener.accept_ready(s3, got3));
+            CHECK(got3);
+        }
+    }
+#endif
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -559,6 +607,8 @@ int main(int argc, char** argv) {
     pass_refusals();
     phase("timed_io");
     timed_io();
+    phase("connect_timeout");
+    connect_timeout();
     phase("pass_from_child");
     pass_from_child();
     phase("pass_to_child");

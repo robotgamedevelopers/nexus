@@ -3,6 +3,7 @@
 // input. Real processes, real files, a little real time; no network.
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -27,6 +28,7 @@
 #include "platform/platform.h"
 #include "record/record.h"
 #include "rescue/terminal.h"
+#include "supervisor/control_timeout.h"
 #include "supervisor/daemon.h"
 
 using namespace nexus::core;
@@ -71,10 +73,22 @@ Ran run_cli(const std::vector<std::string>& args, const std::vector<std::string>
     if (!platform::Process::spawn(sp, proc).ok()) return ran;
     theirs.reset();
     char buf[1024];
+    bool eof = false;
+    const auto cli_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(20000);
     for (;;) {
+        const auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(
+            cli_deadline - std::chrono::steady_clock::now()).count();
+        if (rem <= 0) break;
         std::size_t got = 0;
-        if (!platform::read_some_timeout(mine, buf, sizeof buf, 20000, got).ok() || got == 0) break;
+        if (!platform::read_some_timeout(mine, buf, sizeof buf, static_cast<int>(rem), got).ok()) break;
+        if (got == 0) {
+            eof = true;
+            break;
+        }
         ran.out.append(buf, got);
+    }
+    if (!eof && proc.running()) {
+        (void)proc.kill_group();
     }
     platform::ExitStatus ex{};
     if (proc.wait(ex).ok() && !ex.signaled) ran.code = ex.code;
@@ -282,6 +296,88 @@ void test_control_reconnect() {
         CHECK(reply.empty());
         CHECK_OK(request("ok phase=running\n", reply));
         CHECK(reply == "ok phase=running");
+
+        auto accept_and_read_status = [&](platform::Handle& conn) -> bool {
+            bool accepted = false;
+            const bool ready = wait_for(5000, [&] {
+                const auto status = listener.accept_ready(conn, accepted);
+                return !status.ok() || accepted;
+            });
+            CHECK(ready && accepted);
+            if (!ready || !accepted) return false;
+            const std::string expected = "status\n";
+            std::string command;
+            while (command.size() < expected.size()) {
+                char bytes[16];
+                std::size_t got = 0;
+                const auto status = platform::read_some_timeout(conn, bytes, sizeof bytes, 5000, got);
+                if (!status.ok() || got == 0) return false;
+                command.append(bytes, got);
+            }
+            CHECK(command == expected);
+            return command == expected;
+        };
+
+        // 1) Silent control peer: control_request gives up at timeout_ms instead of hanging.
+        {
+            std::atomic<bool> done{false};
+            std::thread peer([&] {
+                platform::Handle conn;
+                if (!accept_and_read_status(conn)) return;
+                while (!done.load(std::memory_order_acquire)) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                }
+            });
+            reply = "stale";
+            const auto t0 = std::chrono::steady_clock::now();
+            const auto st = supervisor::control_request_timeout(root, "status", reply, 120);
+            const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - t0).count();
+            done.store(true, std::memory_order_release);
+            peer.join();
+            CHECK_REFUSED(st, platform::Code::busy);
+            CHECK(reply.empty());
+            CHECK(elapsed_ms >= 60 && elapsed_ms < 5000);
+        }
+
+        // 2) Trickling control peer: total monotonic deadline bounds multi-chunk reads.
+        {
+            std::atomic<bool> done{false};
+            std::thread peer([&] {
+                platform::Handle conn;
+                if (!accept_and_read_status(conn)) return;
+                while (!done.load(std::memory_order_acquire)) {
+                    if (!platform::write_all_timeout(conn, "o", 1, 200).ok()) break;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+                }
+            });
+            reply = "stale";
+            const auto t0 = std::chrono::steady_clock::now();
+            const auto st = supervisor::control_request_timeout(root, "status", reply, 160);
+            const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - t0).count();
+            done.store(true, std::memory_order_release);
+            peer.join();
+            CHECK_REFUSED(st, platform::Code::busy);
+            CHECK(reply.empty());
+            CHECK(elapsed_ms >= 80 && elapsed_ms < 5000);
+        }
+
+        // 3) Oversized daemon reply (> 64 KiB) is refused as closed (never too_long, which via_daemon reserves for socket paths).
+        {
+            std::thread peer([&] {
+                platform::Handle conn;
+                if (!accept_and_read_status(conn)) return;
+                const std::string huge(70 * 1024, 'a');
+                (void)platform::write_all_timeout(conn, huge.data(), huge.size(), 2000);
+            });
+            reply = "stale";
+            const auto st = supervisor::control_request_timeout(root, "status", reply, 3000);
+            peer.join();
+            CHECK_REFUSED(st, platform::Code::closed);
+            CHECK(reply.empty());
+        }
+
         listener.close();
     }
     fs::remove_all(root);
@@ -573,6 +669,47 @@ void test_held_swap() {
     fs::remove_all(home);
 }
 
+void test_status_cli_timeout() {
+    const std::string root = control_test_directory("nxst-");
+    fs::remove_all(root);
+    const bool created = fs::create_directory(root);
+    CHECK(created);
+    if (!created) return;
+
+    platform::Listener listener;
+    const auto listening = platform::Listener::listen(supervisor::control_endpoint(root), listener);
+    CHECK_OK(listening);
+    if (listening.ok()) {
+        std::atomic<bool> done{false};
+        std::thread peer([&] {
+            platform::Handle conn;
+            bool accepted = false;
+            const bool ready = wait_for(5000, [&] {
+                const auto status = listener.accept_ready(conn, accepted);
+                return !status.ok() || accepted;
+            });
+            if (!ready || !accepted) return;
+            char bytes[32];
+            std::size_t got = 0;
+            (void)platform::read_some_timeout(conn, bytes, sizeof bytes, 5000, got);
+            while (!done.load(std::memory_order_acquire)) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+        });
+        const auto t0 = std::chrono::steady_clock::now();
+        const Ran ran = run_cli({"status", root}, clean_env(root));
+        const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - t0).count();
+        done.store(true, std::memory_order_release);
+        peer.join();
+        CHECK(ran.code == 0);
+        CHECK(field(ran.out, "daemon") == "(not running)");
+        CHECK(elapsed_ms >= 2000 && elapsed_ms < 15000);
+        listener.close();
+    }
+    fs::remove_all(root);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -592,7 +729,10 @@ int main(int argc, char** argv) {
         test_control_reconnect();
         test_swap_over_control();
     }
-    if (which == "reset") test_reset_record();
+    if (which == "reset") {
+        test_reset_record();
+        test_status_cli_timeout();
+    }
     if (which == "lifeline") test_lifeline_and_lock();
     if (which == "held_swap") test_held_swap();
     return check::finish("core_daemon_functional_test");

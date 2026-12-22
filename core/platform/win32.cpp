@@ -9,6 +9,7 @@
 #include <windows.h>
 
 #include "internal.h"
+#include "platform/local_timeout.h"
 
 #include <algorithm>
 #include <atomic>
@@ -1076,7 +1077,12 @@ bool connect_instance(HANDLE h) {
     DWORD err = GetLastError(); return err == ERROR_PIPE_CONNECTED || err == ERROR_NO_DATA;
 }
 
-Status open_client(const std::string& call, const std::wstring& full, bool overlapped_end, Handle& out) {
+constexpr int kDefaultConnectTimeoutMs = 5000;
+
+Status open_client(const std::string& call, const std::wstring& full, bool overlapped_end, int timeout_ms, Handle& out) {
+    const int limit_ms = timeout_ms < 0 ? kDefaultConnectTimeoutMs : timeout_ms;
+    const auto start = std::chrono::steady_clock::now();
+    int retries = 0;
     for (;;) {
         HANDLE h = CreateFileW(full.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
                                (overlapped_end ? FILE_FLAG_OVERLAPPED : 0) | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
@@ -1087,12 +1093,31 @@ Status open_client(const std::string& call, const std::wstring& full, bool overl
         DWORD err = GetLastError();
         if (err == ERROR_FILE_NOT_FOUND) return refuse(Code::not_found, err, call + ": nobody listens there");
         if (err != ERROR_PIPE_BUSY) return refuse(code_for(err), err, call);
-        // Every instance is taken this moment: wait for one to come free (no clock: until the OS says so).
-        if (!WaitNamedPipeW(full.c_str(), NMPWAIT_WAIT_FOREVER)) {
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - start).count();
+        if (limit_ms == 0 || elapsed >= limit_ms) {
+            return limit_ms == 0
+                       ? Status{Code::busy, ERROR_TIMEOUT, "busy"}
+                       : refuse(Code::busy, ERROR_TIMEOUT, call + ": timed out waiting for pipe instance");
+        }
+        // WaitNamedPipeW interprets 0 as NMPWAIT_USE_DEFAULT_WAIT and 0xffffffff as NMPWAIT_WAIT_FOREVER:
+        // clamp strictly to [1, 60000] so every wait is bounded by our monotonic deadline.
+        const std::int64_t rem = limit_ms - elapsed;
+        const DWORD wait_ms = static_cast<DWORD>(std::max<std::int64_t>(1, std::min<std::int64_t>(rem, 60000)));
+        if (!WaitNamedPipeW(full.c_str(), wait_ms)) {
             DWORD e = GetLastError();
             if (e == ERROR_FILE_NOT_FOUND) return refuse(Code::not_found, e, call + ": nobody listens there");
+            if (e == ERROR_SEM_TIMEOUT || e == WAIT_TIMEOUT || e == ERROR_TIMEOUT) {
+                const auto after = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - start).count();
+                if (after >= limit_ms) {
+                    return refuse(Code::busy, e, call + ": timed out waiting for pipe instance");
+                }
+                continue;
+            }
             return refuse(code_for(e), e, call + ": WaitNamedPipe");
         }
+        if (retries++ > 0) Sleep(1);
     }
 }
 
@@ -1183,6 +1208,10 @@ Status Listener::accept_pipe(Handle& out, bool wait, bool& got) {
     }
     out = std::move(handle_);
     handle_ = std::move(spare_);
+    if (!spare_.valid()) {
+        HANDLE h = make_instance(full, false);
+        if (h != INVALID_HANDLE_VALUE) spare_ = Handle(as_native(h));
+    }
     got = true;
     return Status{};
 }
@@ -1204,12 +1233,12 @@ void Listener::close() {
 
 // The pipe namespace is the machine's: anyone can create a name first. So the server at the other end must run as the
 // same user, or the connection is refused (exists: something not ours is in the way).
-Status connect_local(const std::string& name, Handle& out) {
+Status connect_local_timeout(const std::string& name, int timeout_ms, Handle& out) {
     const std::string call = "connect " + name;
     std::wstring full;
     Status s = pipe_name(call, name, full); if (!s.ok()) return s;
     Handle client;
-    if (!(s = open_client(call, full, true, client)).ok()) return s;
+    if (!(s = open_client(call, full, true, timeout_ms, client)).ok()) return s;
     ULONG server = 0;
     if (!GetNamedPipeServerProcessId(as_handle(client.get()), &server)) return from_last(call + ": the server's process");
     Handle process(as_native(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, server)));
@@ -1222,6 +1251,10 @@ Status connect_local(const std::string& name, Handle& out) {
     if (!token_user(GetCurrentProcess(), ours)) return from_last(call + ": our user");
     if (!EqualSid(user_sid(theirs), user_sid(ours))) return refuse(Code::exists, 0, call + ": the server runs as another user");
     out = std::move(client); return Status{};
+}
+
+Status connect_local(const std::string& name, Handle& out) {
+    return connect_local_timeout(name, -1, out);
 }
 
 // A pipe of a name no one else has (FILE_FLAG_FIRST_PIPE_INSTANCE refuses a name already taken: then the next one),
@@ -1239,7 +1272,7 @@ Status local_pair(Handle& a, Handle& b) {
         }
         Handle first(as_native(server));
         Handle second;
-        if (Status s = open_client("local_pair", full, false, second); !s.ok()) return s;
+        if (Status s = open_client("local_pair", full, false, kDefaultConnectTimeoutMs, second); !s.ok()) return s;
         if (!connect_instance(server)) return from_last("local_pair: connect");
         a = std::move(first);
         b = std::move(second);
