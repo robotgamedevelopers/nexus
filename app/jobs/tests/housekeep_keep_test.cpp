@@ -64,27 +64,38 @@ public:
         f.exists = children.count(path) > 0;
         return f;
     }
-    bool set_aside(const std::string& path, const std::string& aside, std::string&) override {
-        facts_of[aside] = facts_of[path];
-        aside_of[aside] = path;
+    // Paths whose set-aside copy gains a mark as it is set aside (a mark made between the claim's search and the erase).
+    std::set<std::string> mark_while_aside;
+
+    bool set_aside(const std::string& path, const std::string& to, std::string&) override {
+        const auto it = facts_of.find(path);
+        if (it == facts_of.end()) return false;
+        facts_of[to] = it->second;
+        facts_of.erase(path);
+        const std::string first = origin.count(path) ? origin[path] : path;
+        origin.erase(path);
+        if (to != first) origin[to] = first;
+        if (mark_while_aside.count(path)) facts_of[to].keep_inside = true;
         return true;
     }
     bool erase(const std::string& path, std::string&) override {
-        const auto it = aside_of.find(path);
-        removed.insert(it == aside_of.end() ? path : it->second);
+        removed.insert(origin.count(path) ? origin[path] : path);
+        facts_of.erase(path);
         return true;
     }
 
 private:
-    std::map<std::string, std::string> aside_of;
+    std::map<std::string, std::string> origin;  // a set-aside path's first name
 };
 
-// A build tree a week quiet whose source is elsewhere: removable unless something keeps it.
-HkFacts build_tree() {
+// A build tree a week quiet, at `path`, whose source is its parent (proj/build with source proj, v1.0.80's rule):
+// removable unless something keeps it.
+HkFacts build_tree(const std::string& path) {
     HkFacts f;
     f.exists = true;
     f.cmake_cache = true;
-    f.cmake_home = "/src/elsewhere";
+    f.resolved = path;
+    f.cmake_home = path.substr(0, path.rfind('/'));
     f.newest_mtime = kNow - 7 * kDay;
     return f;
 }
@@ -93,18 +104,18 @@ void scripted_deep_mark_and_inner_pin() {
     std::printf("-- scripted_deep_mark_and_inner_pin\n");
     const std::string root = "/work/root";
     ScriptedFs sfs;
-    sfs.add(root + "/ada/proj/build", build_tree());
+    sfs.add(root + "/ada/proj/build", build_tree(root + "/ada/proj/build"));
     // build/sub/.nexus-keep: the facts' deep search found a mark below the top.
-    HkFacts deep = build_tree();
+    HkFacts deep = build_tree(root + "/ada/w/build");
     deep.keep_inside = true;
     sfs.add(root + "/ada/w/build", deep);
     // A keep pin below a build tree's top: the tree is not a candidate. Nor is any directory the pin sits in walked
     // (v1.0.80's managed(): a path is managed only when no kept path is within it), so bob's other tree stays too;
     // the root itself is walked whatever it holds.
-    sfs.add(root + "/bob/v/build", build_tree());
+    sfs.add(root + "/bob/v/build", build_tree(root + "/bob/v/build"));
     sfs.add(root + "/bob/v/build/important", HkFacts{});
-    sfs.add(root + "/bob/other/build", build_tree());
-    sfs.add(root + "/cy/build", build_tree());
+    sfs.add(root + "/bob/other/build", build_tree(root + "/bob/other/build"));
+    sfs.add(root + "/cy/build", build_tree(root + "/cy/build"));
 
     ManualClock clock(kNow);
     MemoryAuditSink sink;
@@ -140,6 +151,57 @@ void scripted_deep_mark_and_inner_pin() {
     CHECK(sfs.removed.empty());
 }
 
+// A mark made after the claim's search, while the tree is set aside: the second search finds it and the tree goes back.
+void scripted_mark_made_while_set_aside() {
+    std::printf("-- scripted_mark_made_while_set_aside\n");
+    const std::string root = "/work/root";
+    ScriptedFs sfs;
+    sfs.add(root + "/ada/late/build", build_tree(root + "/ada/late/build"));
+    sfs.add(root + "/ada/plain/build", build_tree(root + "/ada/plain/build"));
+    sfs.mark_while_aside.insert(root + "/ada/late/build");
+    ManualClock clock(kNow);
+    MemoryAuditSink sink;
+    AuditLog audit(clock, &sink);
+    Housekeeper hk(clock, audit, sfs);
+    HkSettings st;
+    st.home = "/nonexistent-home";
+    st.roots = {root};
+    std::vector<HkEntryResult> res;
+    CHECK_OK(hk.run(st, "timer", res));
+    CHECK(sfs.removed.count(root + "/ada/plain/build") == 1);
+    CHECK(sfs.removed.count(root + "/ada/late/build") == 0);
+    CHECK(sfs.facts_of.count(root + "/ada/late/build") == 1);  // put back under its own name
+    const HkEntryResult* late = result_for(res, root + "/ada/late/build");
+    CHECK(late != nullptr && late->outcome == "kept");
+    CHECK(late != nullptr && late->reason.find("appeared in it while it was set aside") != std::string::npos);
+}
+
+// The build-tree rule, as v1.0.80 (housekeeping.cpp:204): a tree is a build tree when its source is not inside it.
+void scripted_build_tree_rule() {
+    std::printf("-- scripted_build_tree_rule\n");
+    const std::string root = "/work/root";
+    ScriptedFs sfs;
+    sfs.add(root + "/ada/proj/build", build_tree(root + "/ada/proj/build"));  // source is its parent: removed
+    HkFacts self = build_tree(root + "/ada/self/build");
+    self.cmake_home = root + "/ada/self/build";  // in-source: its source is itself
+    sfs.add(root + "/ada/self/build", self);
+    HkFacts holds = build_tree(root + "/ada/holds/build");
+    holds.cmake_home = root + "/ada/holds/build/src";  // its source is inside it
+    sfs.add(root + "/ada/holds/build", holds);
+    ManualClock clock(kNow);
+    MemoryAuditSink sink;
+    AuditLog audit(clock, &sink);
+    Housekeeper hk(clock, audit, sfs);
+    HkSettings st;
+    st.home = "/nonexistent-home";
+    st.roots = {root};
+    std::vector<HkEntryResult> res;
+    CHECK_OK(hk.run(st, "timer", res));
+    CHECK(sfs.removed.count(root + "/ada/proj/build") == 1);
+    CHECK(sfs.removed.count(root + "/ada/self/build") == 0);
+    CHECK(sfs.removed.count(root + "/ada/holds/build") == 0);
+}
+
 #if !defined(_WIN32)
 void posix_deep_mark_inner_pin_link_and_unreadable() {
     std::printf("-- posix_deep_mark_inner_pin_link_and_unreadable\n");
@@ -155,15 +217,27 @@ void posix_deep_mark_inner_pin_link_and_unreadable() {
     fs::create_directories(base / "root/ada/l/build");
     // A directory in a build tree that cannot be read: a mark in it could not be seen, so the tree is kept.
     fs::create_directories(base / "root/ada/u/build/locked");
+    // A 0400 directory in a build tree: its names list, but nothing in it can be examined, and a mark sits two levels
+    // below the build tree's top (erase would fchmod it open and delete the mark).
+    fs::create_directories(base / "root/ada/r/build/sub/sub2");
+    // In-source builds are never build trees: one whose source is the folder itself, one whose source is inside it.
+    fs::create_directories(base / "root/ada/ins/build");
+    fs::create_directories(base / "root/ada/ins2/build/src");
     auto write = [](const fs::path& p, const std::string& text) { std::ofstream(p) << text; };
     const std::string root = (base / "root").string();
-    for (const char* proj : {"ada/proj", "ada/k", "bob/p", "ada/l", "ada/u"}) {
+    // proj/build with its source at proj, the usual layout (v1.0.80's rule: the source is not inside the build tree).
+    for (const char* proj : {"ada/proj", "ada/k", "bob/p", "ada/l", "ada/u", "ada/r"}) {
         const fs::path b = base / "root" / proj / "build";
-        // The source is outside the build tree (and outside the root), so the tree is a build tree whichever way the
-        // classification reads CMAKE_HOME_DIRECTORY.
-        write(b / "CMakeCache.txt", "# cache\nCMAKE_HOME_DIRECTORY:INTERNAL=" + (base / "src" / proj).string() + "\n");
+        write(b / "CMakeCache.txt", "# cache\nCMAKE_HOME_DIRECTORY:INTERNAL=" + (base / "root" / proj).string() + "\n");
         write(b / "big.o", std::string(8192, 'x'));
     }
+    write(base / "root/ada/ins/build/CMakeCache.txt",
+          "CMAKE_HOME_DIRECTORY:INTERNAL=" + (base / "root/ada/ins/build").string() + "\n");
+    write(base / "root/ada/ins/build/main.cpp", "int main() {}\n");
+    write(base / "root/ada/ins2/build/CMakeCache.txt",
+          "CMAKE_HOME_DIRECTORY:INTERNAL=" + (base / "root/ada/ins2/build/src").string() + "\n");
+    write(base / "root/ada/ins2/build/src/main.cpp", "int main() {}\n");
+    write(base / "root/ada/r/build/sub/sub2/.nexus-keep", "");
     write(base / "root/ada/k/build/sub/deeper/a.o", "x");
     write(base / "root/ada/k/build/sub/.nexus-keep", "");
     write(base / "root/bob/p/build/important/result.txt", "keep me");
@@ -179,6 +253,7 @@ void posix_deep_mark_inner_pin_link_and_unreadable() {
     const struct utimbuf old_times{static_cast<time_t>(kNow - 7 * kDay), static_cast<time_t>(kNow - 7 * kDay)};
     for (const fs::path& p : all) CHECK(::utime(p.c_str(), &old_times) == 0);
     CHECK(::chmod((base / "root/ada/u/build/locked").c_str(), 0) == 0);
+    CHECK(::chmod((base / "root/ada/r/build/sub").c_str(), 0400) == 0);
 
     ManualClock clock(kNow);
     MemoryAuditSink sink;
@@ -209,6 +284,18 @@ void posix_deep_mark_inner_pin_link_and_unreadable() {
         CHECK(u != nullptr && u->outcome == "kept");
     }
 
+    // A 0400 directory you own that the search cannot examine keeps its tree (as root it can, and finds the mark).
+    const HkEntryResult* r = result_for(res, root + "/ada/r/build");
+    CHECK(r != nullptr && r->outcome == "kept");
+    CHECK(fs::exists(base / "root/ada/r/build/CMakeCache.txt"));
+    // In-source builds stay: never classified as build trees, so never candidates.
+    CHECK(fs::exists(base / "root/ada/ins/build/main.cpp"));
+    CHECK(fs::exists(base / "root/ada/ins2/build/src/main.cpp"));
+    CHECK(result_for(res, root + "/ada/ins/build") == nullptr);
+    CHECK(result_for(res, root + "/ada/ins2/build") == nullptr);
+
+    ::chmod((base / "root/ada/r/build/sub").c_str(), 0755);
+    CHECK(fs::exists(base / "root/ada/r/build/sub/sub2/.nexus-keep"));
     if (fs::exists(base / "root/ada/u/build/locked")) ::chmod((base / "root/ada/u/build/locked").c_str(), 0755);
     fs::remove_all(base);
 }
@@ -220,6 +307,8 @@ int main() {
     fs::remove_all("work");
     fs::create_directories("work");
     scripted_deep_mark_and_inner_pin();
+    scripted_mark_made_while_set_aside();
+    scripted_build_tree_rule();
 #if !defined(_WIN32)
     posix_deep_mark_inner_pin_link_and_unreadable();
 #endif
