@@ -56,7 +56,7 @@ struct SshRefusal {
 const std::vector<std::string>& default_ssh_allow();
 
 /**
- * The server's own allow list, replacing the default: the text of {"allow": ["rowan-pq", "nexus-git-mas/*", ...]}.
+ * The server's own allow list, replacing the default: the text of {"allow": ["rowan-pq", "nexus-git-mas/<ai>", ...]}.
  * False, with why the code `allow_list_shape`, for text that is not that (v1: a file that does not read is an error,
  * and the call is refused).
  * Each entry is a non-empty path under ~/.ssh: not absolute, no `..` segment.
