@@ -62,13 +62,13 @@ jobs:
             cc: clang
             cxx: clang++
     name: v2-unified (${{ matrix.target }})
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     # The heavy legs ask for the large machines (label nexus-pr-large; docs/ci-tiers.md, "The large runners"): on amd-1
     # (8C/16T) the build took 45 s and the tests 68 s or more, and 3 of its 6 runs were cut at 2 minutes (2026-12-22).
     # A label every listed runner must carry: with no runner carrying nexus-pr-large these legs queue and never run.
     # A priming dispatch (inputs above) puts the runner's name in place of nexus-pr and nexus-pr-large, so it runs on
     # that runner alone, whatever its pull-request labels, with no time limit (7200 minutes, the most a self-hosted job
     # may have); on every other event the labels and the 2 minutes are as they were.
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     runs-on: [self-hosted, "${{ inputs.prime && inputs.runner || 'nexus-pr' }}", "${{ inputs.prime && inputs.runner || 'nexus-pr-large' }}", Linux, X64]
     timeout-minutes: ${{ inputs.prime && 7200 || 2 }}
     steps:
