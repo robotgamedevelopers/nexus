@@ -530,6 +530,15 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_channel_lines_test COMMAND app_engine_channel_lines_test)
         set_tests_properties(app_engine_channel_lines_test PROPERTIES LABELS unit TIMEOUT 60)
 
+        add_executable(app_engine_channel_lines_walk tests/engine_channel_lines_walk.cpp)
+        target_link_libraries(app_engine_channel_lines_walk PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_channel_lines_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
+        target_compile_options(app_engine_channel_lines_walk PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_engine_channel_lines_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+
         add_executable(app_engine_async_jobs_walk tests/engine_async_jobs_walk.cpp)
         target_link_libraries(app_engine_async_jobs_walk PRIVATE nexus_app_async_jobs)
         target_include_directories(app_engine_async_jobs_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core
@@ -599,7 +608,7 @@ if(NEXUS_UNIFIED_ENGINE)
         set_tests_properties(app_engine_no_loop_spawn_or_sleep_stale PROPERTIES LABELS unit TIMEOUT 30
             PASS_REGULAR_EXPRESSION "no_loop_spawn_or_sleep:STALE")
 
-        option(NEXUS_ENGINE_MODELS "Run EngineGrant and EngineAsyncJobs TLC models, witnesses, and trace walks" OFF)
+        option(NEXUS_ENGINE_MODELS "Run EngineGrant, EngineAsyncJobs and EngineChannelLines TLC models, witnesses, and trace walks" OFF)
         if(NEXUS_ENGINE_MODELS)
             if("$ENV{TLA2TOOLS_JAR}" STREQUAL "" OR NOT EXISTS "$ENV{TLA2TOOLS_JAR}")
                 message(FATAL_ERROR "NEXUS_ENGINE_MODELS is ON but TLA2TOOLS_JAR is not set")
@@ -649,6 +658,19 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_async_trace_deadlock EngineAsyncJobsTrace EngineAsyncJobsTrace.cfg
                        deadlock
                        WALK app_engine_async_jobs_walk DATA EngineAsyncJobsTraceData SEED 1 STEPS 48 FAULTY disabled-step)
+
+            engine_tlc(app_engine_tlc_channel_lines EngineChannelLines EngineChannelLines.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_channel_lines_unbounded EngineChannelLines
+                       witnesses/WEngineChannelLinesUnbounded.cfg invariant PROPERTY BufferBounded NODEADLOCK)
+            engine_tlc(app_engine_tlc_channel_lines_off_by_one EngineChannelLines
+                       witnesses/WEngineChannelLinesOffByOne.cfg invariant PROPERTY ClosedIffPassed NODEADLOCK)
+            engine_tlc(app_engine_tlc_channel_lines_after_close EngineChannelLines
+                       witnesses/WEngineChannelLinesAfterClose.cfg invariant PROPERTY LinesWhole NODEADLOCK)
+            engine_tlc(app_engine_tlc_channel_lines_trace EngineChannelLinesTrace EngineChannelLinesTrace.cfg pass
+                       WALK app_engine_channel_lines_walk DATA EngineChannelLinesTraceData SEED 1 STEPS 64)
+            engine_tlc(app_engine_tlc_channel_lines_trace_bad EngineChannelLinesTrace EngineChannelLinesTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_channel_lines_walk DATA EngineChannelLinesTraceData SEED 1 STEPS 64 FAULTY count)
         endif()
 
         add_executable(app_engine_wall_test tests/engine_wall_test.cpp)

@@ -1,6 +1,9 @@
 // The engine's reader of a peer's line channel (the link's "nexus.mcp"): every line a peer sends is cut out of the
 // bytes its channel gives, and a line that passes the limit closes the channel with a named error. The engine never
 // holds more of one line than the limit, whatever the peer sends.
+//
+// The model is app/engine/models/EngineChannelLines.tla; app/tests/engine_channel_lines_walk.cpp walks ChannelLines and
+// TLC checks its states against the model (app_engine_tlc_channel_lines_*, with NEXUS_ENGINE_MODELS).
 #pragma once
 
 #include "app/drivers/protocol.h"
