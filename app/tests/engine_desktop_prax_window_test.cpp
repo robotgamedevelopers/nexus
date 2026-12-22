@@ -153,7 +153,9 @@ void test_prax_header(const char* repo_root) {
                     .ok(),
                 "render a frame");
     };
-    const auto click_at = [&](float x) {
+    // A click, after a frame as the window draws one between any two of the person's clicks (fresh = false: none).
+    const auto click_at = [&](float x, bool fresh = true) {
+        if (fresh) render_at(1004);
         ci::Input down;
         down.kind = ci::InputKind::pointer_down;
         down.x = x;
@@ -277,8 +279,8 @@ void test_prax_header(const char* repo_root) {
         click_at(beta_x);
         require(lock.draws_content() && desktop.shell().tab_strip().active_tab_id() == beta.tab_id,
                 "the click was the window's activity: at 1090 s it is still unlocked, and beta is selected");
-        g_now = 1200.0;   // 110 s idle: past the lock's 60
-        click_at(alpha_x);
+        g_now = 1200.0;   // 110 s idle: past the lock's 60; no frame since, so the band is still drawn
+        click_at(alpha_x, false);
         require(!lock.draws_content(), "idle past its time, the window locks on the next click");
         require(desktop.shell().tab_strip().active_tab_id() == beta.tab_id, "and the refused click selects no tab");
         desktop.shell().client_lock() = window::ClientLock(600.0, false);

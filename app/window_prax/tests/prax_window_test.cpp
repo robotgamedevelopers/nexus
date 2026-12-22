@@ -466,7 +466,7 @@ int main() {
         // The band is the box of the game's node wherever the game puts it, here below a line of its own: the pixels
         // above it are the frame's, and a press there is not the painter's.
         write_file(game_dir / "scripts" / "views" / "window_low_entry.star",
-                   "load(\"scripts/views/window.star\", \"frame_of_window\" = \"frame\", \"with_error\")\n"
+                   "load(\"scripts/views/window.star\", \"with_error\", frame_of_window = \"frame\")\n"
                    "def frame(state, layer = {}):\n"
                    "    out = frame_of_window(state, layer)\n"
                    "    view = dict(out[\"view\"])\n"
