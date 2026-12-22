@@ -8,7 +8,7 @@ Glenn, 2026-12-22: "Do the audit, and then I'd like you to update the roadmap wi
 
 The table is the order of work. Each numbered group is a gate. Each gate has an acceptance row, and it closes only when every other row of its gate has closed.
 
-- **0. CI guards v2, and v2 is measured against the v1 in use.** None of the last twelve v2 heads was fully green, nothing is a required check, and the nightly model check has been refused since 2026-12-18. The gate is rows 0.1 to 0.3 and 0.7 to 0.10. Rows 0.4 to 0.6 run beside it and hold nothing back. Rows 0.8 to 0.10 were added on the first night of the work: a pull request waited hours for its macOS and Windows verdicts, and v2 turned out to have last merged main at v1.0.73, seven releases behind the v1 it has to match: 66 merged changes, of which 39 change what a person or an AI can see.
+- **0. CI guards v2, and v2 is measured against the v1 in use.** None of the last twelve v2 heads was fully green, nothing is a required check, and the nightly model check has been refused since 2026-12-18. The gate is rows 0.1 to 0.3, 0.7 to 0.10 and 0.12. Rows 0.4 to 0.6 and 0.13 to 0.15 run beside it and hold nothing back. Rows 0.8 to 0.10 were added on the first night of the work: a pull request waited hours for its macOS and Windows verdicts, and v2 turned out to have last merged main at v1.0.73, seven releases behind the v1 it has to match: 66 merged changes, of which 39 change what a person or an AI can see. Rows 0.12 to 0.15 were added on 2026-12-22: v2's nightly turned out to run on no schedule, drafts filled the runners, a bench took more than its wrapper from a child, and the owner's login path was found in a test.
 - **1. One AI can work.** No AI is handed its nexus tools today, and the broker behind them cannot run a program. Rows 1.1 and 1.2 close two security holes that are out of reach only because of that, so they land before the connection opens. Row 1.4 is the layer the tool rows stand on: the engine has one event loop, and three tool pull requests each built their own way to run a program on it, one with no wall, before that layer existed. The gate ends with the first real turn v2 has ever run.
 - **2. Every AI, every provider.** Every AI but the admin is walled off from its own sign-in files, three providers send an empty session id, and there is no sign-in path. Row 2.1 lands before 2.2, which is the row that first lets a walled AI run.
 - **3. Months of daily use.** The bus commits on every tick and never prunes, every install shares one server id, and some script capabilities report success for work they did not do. The gate ends with a 72-hour soak.
@@ -49,7 +49,11 @@ Rows marked later are real findings that do not block the swap. Running each AI 
 | 0.8 CI answers a v2 pull request in minutes, not hours: the app-level Windows legs and the macOS per-layer legs run on each push to v2 and not on pull requests, every Linux bench takes pull-request jobs, and the heavy v2-unified legs go to large runners | ❌ |
 | 0.9 v2 carries the v1 in use today: main is merged into v2 through v1.0.80, and a nightly check on v2 fails when main has a release tag v2 has not merged | ❌ |
 | 0.10 Parity is measured against the v1 in use: each change v1 took after v1.0.73, where v2 last merged main, is placed in a gate of this table or recorded as not applying, and the recorded v1 answers the parity suites compare against are made again from v1.0.80 | ❌ |
-| 0.11 Acceptance: for three days the v2 head has been green on every required check and the nightly model checks have passed, with rows 0.1 to 0.3 and 0.7 to 0.10 closed | ❌ |
+| 0.11 Acceptance: for three days the v2 head has been green on every required check and the nightly model checks have passed, with rows 0.1 to 0.3, 0.7 to 0.10 and 0.12 closed | ❌ |
+| 0.12 CI: v2's nightly tier runs every night from a schedule, can be started by hand on v2, and a failed night is read and placed the next morning | ❌ |
+| 0.13 Beside the gate: a draft pull request runs no leg. Its verdict alone says not verified: draft, and marking it ready starts the legs | ❌ |
+| 0.14 Beside the gate: a bench takes only v2p's verbs from a child: a login key of its own whose forced command is the wrapper, so nothing else a child sends runs on the bench | ❌ |
+| 0.15 Beside the gate: no real person's name or home path in the public tree. The owner's real login path in a wall test is replaced by made-up paths, and the tree is swept for the same | ❌ |
 | 1.1 Before any AI is connected: store.put and store.get take an allow-list of user kinds and refuse every seat but the owner | ✅ |
 | 1.2 Before any AI is connected: scripts get the caller from the transport, a script call outside an export list is refused, and no verb trusts a caller, actor or seat argument | ❌ |
 | 1.3 Every driver is handed its nexus tools: a per-seat endpoint bound at the transport, carrying the session id and the child flag, for all five harnesses (Claude, Codex, Grok, Antigravity and Muse) | ❌ |
@@ -59,10 +63,10 @@ Rows marked later are real findings that do not block the swap. Running each AI 
 | 1.7 No tool reports a made-up answer: nexus_secrets exec reads the vault and refuses a missing secret, and nexus_health, nexus_version and nexus_tools answer from the running server | ❌ |
 | 1.8 The missing tools are ported: nexus_asked, nexus_rough_edge, nexus_source, nexus_ask_secret and project_shell, and child batches are switched on in production | ❌ |
 | 1.9 nexus_own keeps its ledger in the store across restarts, releases ended-work ids, and lists conversations, waiting messages and presence as v1 does | ❌ |
-| 1.10 nexus_session_open leaves the tool list: only the person creates sessions, as in v1.0.52 (Audit 04 M3: advertised and always refused today) | ❌ |
+| 1.10 nexus_session_open leaves the tool list: only the person creates sessions, as in v1.0.52 (Audit 04 M3: advertised and always refused today) | ✅ |
 | 1.11 Mail, Bluesky and Discord work: a real post-quantum TLS transport, credentials from the vault, and accounts from the registry | ❌ |
 | 1.12 nexus_ssh and nexus_github work: hosts from the registry, the broker's own ssh agent, the GitHub token injected by the broker, and no 3600 s cap | ❌ |
-| 1.13 Claude runs as in v1: permission prompts bypassed with the wall as the guard, so file edits and shell work, and partial messages, so replies stream | ❌ |
+| 1.13 Claude runs as in v1: permission prompts bypassed with the wall as the guard, so file edits and shell work, and partial messages, so replies stream | ✅ |
 | 1.14 Drivers start with v1's environment for each harness: Claude gets PATH, USER, LOGNAME, SHELL and TERM from the engine, with a walled seat's PATH and SHELL kept to what its wall can read; Codex, Grok, Antigravity and Muse get PATH=/bin:/usr/bin and nothing else | ✅ |
 | 1.15 A vendor line up to 64 MiB is read whole, and a longer one ends the turn with v1's error and stops the driver | ✅ |
 | 1.16 Each AI starts with its standing instructions and memory index, the Grok profile and the Antigravity room are written, the git read on that path runs inside the wall, and the roster's per-AI settings apply (model, effort, max sub-agents, memory directory, keep-out and read directories) | ❌ |
@@ -70,7 +74,10 @@ Rows marked later are real findings that do not block the swap. Running each AI 
 | 1.18 Acceptance, the tracer: with every row of this gate closed, the admin AI, beside v1 on a Mac, completes a real Claude turn that calls nexus_bus_send and one helper tool, then a real Codex turn, and the same runs every night on a signed-in bench | ❌ |
 | 1.19 What v1 gained after v1.0.73, the tools: the board from a running session, fleet records through the installed broker, the newer fleet plays and their scoped inputs, remote jobs settled when an AI returns and their output bounded, deploy logins, the person's git and ssh identities kept out of every harness, and the admin AI's two shell guards | ❌ |
 | 1.20 Drivers get the rest of v1's start environment: git's no-prompt names for all five harnesses, Grok's three variables, and, once v2 has the stand-ins, the nova stand-ins first on PATH, the AI's git identity and Claude's environment file | ❌ |
-| 2.1 Before any walled AI runs: each seat has its own tmp directory, and the Linux wall grants /proc/self and a short list, not all of /proc | ❌ |
+| 1.21 A child agent's tool calls come in marked as a child's on every harness that has child agents, from the engine's own start path | ❌ |
+| 1.22 nexus_secrets set refuses the ACCT_ names the server keeps for account sign-ins, so no AI can write what the server reads as an account's credential | ❌ |
+| 1.23 The async queue is fair between AIs: queued jobs start AI by AI in turn, so one AI's many jobs never hold another's back | ❌ |
+| 2.1 Before any walled AI runs: each seat has its own tmp directory, and the Linux wall grants /proc/self and a short list, not all of /proc | ✅ |
 | 2.2 A walled AI reaches its own account home (never its ssh or secrets directories), with TMPDIR inside the wall | ❌ |
 | 2.3 Grok, Antigravity and Muse wait for their session id before the first prompt, and history replayed on a session load is dropped | ❌ |
 | 2.4 Requests from the agent are answered: permission and approval by policy, anything else refused, so a turn cannot hang on one | ❌ |
@@ -88,8 +95,10 @@ Rows marked later are real findings that do not block the swap. Running each AI 
 | 2.16 What v1 gained after v1.0.73, the providers: Grok workers keep their results, have their tools and report a cancel truthfully, a failed Codex turn says why and keeps its host and children, Antigravity sees one project server, close and clear win over work in flight, a quiet turn with mail waiting is shown as stalled and receipts say what happened, driver processes survive cleanup, and Claude's sign-in is renewed | ❌ |
 | 2.17 A walled AI cannot write core's root: the list of trusted signing keys, the pointer to the running core, and the placed builds | ❌ |
 | 2.18 The vendor reader matches v1 at its edges and bounds what a line may cost: a last line with no newline at exit is read, the parser has a limit on the number of values in one line, and the redactor sees the whole of what the log quotes | ❌ |
+| 2.19 Claude's token counts add up across turns as in v1, where v2 replaces them with each turn's | ❌ |
+| 2.20 A tool link dropped for any cause is repaired at a turn's start, as v1's fa-reconnect does, for all five harnesses | ❌ |
 | 3.1 The bus writes only when something changed, prunes delivered mail, fired timers and archived sessions, and finds a message by id without reading every message | ❌ |
-| 3.2 A server id is generated at first start and kept, and the built-in default is refused | ❌ |
+| 3.2 A server id is generated at first start and kept, and the built-in default is refused | ✅ |
 | 3.3 No script capability reports success it did not get: store_txn, store_get, job_request and trace_emit refuse unless the engine backs them, and bus_send, the reserve claim, bus_who, the dry-run commit and the sprint compare-and-set return the real result | ❌ |
 | 3.4 A broken script at boot starts the server on the last good bundle, kept in the store | ❌ |
 | 3.5 One unreadable bus record, or one written by a newer build, is set aside and the engine still opens | ❌ |
@@ -100,6 +109,7 @@ Rows marked later are real findings that do not block the swap. Running each AI 
 | 3.10 An application upgrade does not wait for ever: it stops idle drivers, which start again on the next prompt, and waits only for open turns | ❌ |
 | 3.11 Acceptance: a soak. With every row of this gate closed, ten AIs with timers and mail run for 72 hours on a bench: the store's size and the bytes written in an idle hour stay flat, a restart in the middle loses nothing, and a rollback to the previous build still opens | ❌ |
 | 3.12 What v1 gained after v1.0.73, daily use: the whole config history is kept, a keep mark anywhere inside a folder spares it from housekeeping, unfinished fleet nightlies are recovered, and v1's supervisor, policy, routing and board regression checks are carried over | ❌ |
+| 3.13 A driver held across a live swap keeps its nexus tools at the address its harness holds, with the same transport-bound identity, and the old engine's credential is dead | ❌ |
 | 4.1 Decided: the v2 window is v1's Prax window carried into the application layer, never the Prax-free window of 2026-12-06 (Glenn, 2026-12-22: "we go with prax. that's the whole point!") | ✅ |
 | 4.2 Tracer: v1's view code, on Prax, draws one AI tab inside v2's application window process from v2 sync. It ends when a typed prompt and its streamed reply are on screen in core's window, the frame times are measured, and the adapter's shape is written down | ✅ |
 | 4.3 Nexus.app's window is v1's Prax view code fed by v2 sync. The hand-drawn window and its 8x16 bitmap font are gone from the app, the link check that forbids Prax in the window layer is gone, and a check proves the window links Prax and calls it | ❌ |
@@ -122,7 +132,8 @@ Rows marked later are real findings that do not block the swap. Running each AI 
 | 4.20 The iPhone and iPad windows work against the v2 server as they do against v1 today | ❌ |
 | 4.21 Acceptance: with every row of this gate closed and the UI parity suite green, the live desktop checks of docs/v2-desktop-acceptance.md pass three times on a Mac beside v1, extended to the composer table row by row, sounds, keys, pips, quit and the idle frame cost | ❌ |
 | 4.22 What v1 gained after v1.0.73, the window: tabs switch once per press, the scroll, sign-in and notification fixes, reply images by a path inside the workspace, and a shortcut, layout or view changed live through the AI | ❌ |
-| 5.1 A read-only importer: from a v1 server directory into a separate v2 state directory, touching no launch unit and leaving v1's files byte for byte as they were | ❌ |
+| 4.23 The desktop test harness reads the server's own list of what a window may read, so no test passes on a record production never sends | ❌ |
+| 5.1 A read-only importer: from a v1 server directory into a separate v2 state directory, touching no launch unit and leaving v1's files byte for byte as they were | ✅ |
 | 5.2 The importer accepts a real v1.0.80 directory: the current symlink, the house directory, large files read as streams, and a v1 server that is still running | ❌ |
 | 5.3 The importer writes what v2 reads: the roster files, sessions and transcripts with their times, bus messages, board notes and attachments, timers, duty, the own-work ledger, the credits book and the settings layer, with v1's server id carried as the predecessor. A test imports, opens the engine, counts each, and shows a reply_to and a timer resolve | ❌ |
 | 5.4 Every other kind of v1 data has a decision, import, share or drop: the v1 vault, the provider homes (sign-ins and CLI transcripts), AI memory, cairns, reserve, both policy bundles, tool grants, services and fleet config, kept drafts and composers | ❌ |
@@ -151,7 +162,10 @@ Rows marked later are real findings that do not block the swap. Running each AI 
 | The remaining lower findings on drivers, and the earlier ids the audit did not check again (later) | ❌ |
 | The remaining lower findings on the window (later) | ❌ |
 | The remaining lower findings on the engine, bus and store, and the earlier ids still open or not re-read (later) | ❌ |
-| complete | 5% |
+| The admin's two shell guards close the gaps v1's guards share, or each gap is written down as accepted (later) | ❌ |
+| An admin AI on Codex or Muse is guarded as a Claude admin is: v1's two guards were Claude's alone (later) | ❌ |
+| Each paired client has a link key of its own, so two clients no longer share one pairing key kept apart only by a 32-bit salt (Audit 01 L-7) (later) | ❌ |
+| complete | 8% |
 
 [Source data](roadmap.sexp)
 
@@ -240,7 +254,7 @@ The percentage below counts fully closed milestone rows. A group such as core or
 | (b) deny_write that hostile names and symlink swaps cannot fool: a safe Linux design replacing the refusal at start that #1270 added (merged into v2, 2026-12-10), and the macOS rename-an-ancestor gap v1 shares closed or documented (A5) (#1270) | ❌ |
 | (d) 1.0 store and schema migration through v1.0.35 (A1, A2, A10): read 1.0 stores cleanly including tags 0xA9-0xAE, Nexus.schema kSchemaBuild (0x39584af31757bb13), credits book, and ui-layer.json | ❌ |
 | (d) Quote displayed reply images by double-click, copy images at original resolution across remote windows (Copy Image over A10 sync.blob), and copy paragraph-image-paragraph selections cleanly to rich and plain clipboard targets (GitHub #1098, #1075, #1076; A10, A11, S3 — exact behaviour follows v1 #1298, which adds a 1 s long press to copy on touch screens and a copy that plays the tab bloop and flashes the image white) (v1 #1298) | ❌ |
-| (d) v1.0.52 parity: only the person creates sessions; retire nexus_session_open from the broker, drivers and window (A7, A8, A11; UI R267) | ❌ |
+| (d) v1.0.52 parity: only the person creates sessions; retire nexus_session_open from the broker, drivers and window (A7, A8, A11; UI R267) | ✅ |
 | (d) v1.0.45 parity: nexus_ssh runs an operator-approved process with one named vault secret on any registered fleet member (A3, A7) | ❌ |
 | (d) v1.0.46 and v1.0.49 parity: Antigravity account sentences are a usage limit, and Codex's revoked network permission is its own cause (A8) | ❌ |
 | (d) v1.0.47 parity: person corrections keep their order across turn boundaries, and no delivery notice is drawn before late reply text, v1 having removed it at Glenn's word (A8, A11; UI R265) (v1 #1131, #1154; the person's newest message never answered a turn late is v1 proposal #1127) | ❌ |
