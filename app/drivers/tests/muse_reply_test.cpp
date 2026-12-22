@@ -5,9 +5,9 @@
 //         if item.get("turnId") == tid and item.get("kind") == "agentMessage":
 //             turn.block(item["text"])
 //
-// tid is the id the turn/start answer gave (muse_prompt, 2930: tid = result["turnId"]), and muse_turn reads only
+// tid is the id the turn/start answer gave (muse_prompt, 3021: tid = result["turnId"]), and muse_turn reads only
 // frames of its own session (2935). Turn.block (driver.py:1569-1571) is one text block: the text, then its end; an
-// empty text writes nothing. item/delta is never reply text in v1 (it only ends a retry sequence, 2957-2961).
+// empty text writes nothing. item/delta is never reply text in v1 (it only ends a retry sequence, 2954-2958).
 // v1's own test: test_driver.py test_roundtrip (372) expects the reply "Reply ✅" for muse, from the fake harness's
 // item/completed agentMessage (fake_harness.py:595-599).
 //
