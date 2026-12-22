@@ -128,13 +128,6 @@ Status OwnedLedger::declare(const std::string& owner, const std::string& what, c
     if (how_to_stop.size() > kMaxOwnedHowToStopBytes || !single_line(how_to_stop)) {
         return Status{Code::invalid, 0, "nexus_own declare: invalid how_to_stop (1 line, <=400 bytes)"};
     }
-    std::size_t count = 0;
-    for (const OwnedEntry& e : entries_) {
-        if (e.owner == owner) ++count;
-    }
-    if (count >= kMaxOwnedDeclarations) {
-        return Status{Code::busy, 0, "nexus_own declare: maximum 32 active declarations reached"};
-    }
     const std::int64_t now = clock_.now_seconds();
     std::int64_t until_unix = 0;
     Status ps = parse_until_spec(until_spec, now, until_unix);

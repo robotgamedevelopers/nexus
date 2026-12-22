@@ -81,6 +81,8 @@ runs:
           exit 1
         fi
         echo "$RUNNER_NAME" > "$build/.nexus-ci-runner"
+        # One build directory per job name, kept: the other names' directories unused for NEXUS_BUILD_KEEP_DAYS (2) go.
+        bash .github/build-prune.sh "$root" "$NAME"
         # A macOS Xcode update removes the prior versioned MacOSX*.sdk path; drop stale CMake caches (root or nested subdirs) so configure re-detects the live SDK.
         if [ "$RUNNER_OS" = macOS ]; then
           for cache in "$build/CMakeCache.txt" "$build"/*/CMakeCache.txt "$build"/*/*/CMakeCache.txt; do
