@@ -77,9 +77,10 @@ MCP_TOOL_SCHEMAS = {
     "nexus_bus_send": {
         "required": ["to", "subject", "body"],
         "props": {
-            "to": {"type": "string", "min_len": 1, "max_len": 64},
-            "subject": {"type": "string", "min_len": 1, "max_len": 256},
-            "body": {"type": "string", "min_len": 1, "max_len": 65536},
+            # v1.0.80 tools.json nexus_bus_send: to is "nexus/" and 128 characters at most, subject 4096, body 1 MiB.
+            "to": {"type": "string", "min_len": 1, "max_len": 134},
+            "subject": {"type": "string", "min_len": 1, "max_len": 4096},
+            "body": {"type": "string", "min_len": 1, "max_len": 1048576},
             "re": {"type": "string", "min_len": 1, "max_len": 128},
         },
     },
@@ -260,6 +261,15 @@ def test_mcp_contracts_r241():
         fail("R241 must refuse child subagent")
     if decide_secrets_set_prompt(caller, {"action": "set", "name": "ANTHROPIC_API_KEY", "value": "leak"})["ok"]:
         fail("R241 must refuse raw secret in args")
+
+    # Row 3.9: nexus_bus_send's sizes are v1's (subject 4096, body 1 MiB, to "nexus/" + 128), not smaller.
+    big = {"to": "nexus/" + "a" * 128, "subject": "s" * 4096, "body": "b" * 1048576}
+    if not validate_mcp_tool_call(caller, "nexus_bus_send", big)["ok"]:
+        fail("nexus_bus_send must take v1's largest to, subject and body")
+    if validate_mcp_tool_call(caller, "nexus_bus_send", {"to": "ada", "subject": "s" * 4097, "body": "b"})["ok"]:
+        fail("nexus_bus_send subject over 4096 must refuse")
+    if validate_mcp_tool_call(caller, "nexus_bus_send", {"to": "ada", "subject": "s", "body": "b" * 1048577})["ok"]:
+        fail("nexus_bus_send body over 1 MiB must refuse")
 
     # nexus_session_open is retired: absent from the schema, so the call is an unknown tool.
     retired = validate_mcp_tool_call(caller, "nexus_session_open", {"name": "hydrogen pro", "brief": "Audit cold-path memory bounds"})

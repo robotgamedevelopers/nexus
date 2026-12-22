@@ -557,12 +557,16 @@ std::string build_return_summary(const BusState& state, std::uint64_t session_id
         for (std::size_t i = 0; i < sent_pending.size() && i < kMaxReturnMail; ++i) {
             out += "\n- " + sent_pending[i];
         }
+        if (sent_pending.size() > kMaxReturnMail)
+            out += "\n- and " + std::to_string(sent_pending.size() - kMaxReturnMail) + " more";
     }
     if (!waiting_lines.empty() || person_q > 0) {
         out += "\nWaiting for you:";
         for (std::size_t i = 0; i < waiting_lines.size() && i < kMaxReturnMail; ++i) {
             out += "\n- " + waiting_lines[i];
         }
+        if (waiting_lines.size() > kMaxReturnMail)   // as v1: src/sync/ledger.cpp:258-259
+            out += "\n- and " + std::to_string(waiting_lines.size() - kMaxReturnMail) + " more";
         if (person_q > 0) out += "\n- " + std::to_string(person_q) + " queued person prompt(s).";
     }
     out += "\nYour presence: " + presence_line(p, now_ms);

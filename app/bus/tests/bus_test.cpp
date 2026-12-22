@@ -1322,6 +1322,44 @@ void test_board_cas_and_concurrency(bool legacy) {
 }
 
 
+// The return summary names at most 20 waiting and 20 sent messages, and says how many more there are (v1:
+// src/sync/ledger.cpp:258-259 "- and N more"); it never cuts a list silently.
+void test_return_summary_says_how_many_more() {
+    std::printf("-- return_summary_says_how_many_more\n");
+    MemoryStoreBackend store;
+    ManualClock clock(1'796'000'000'000ull);
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    BusEngine bus(store, clock, scanner, sink);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "more: init_home");
+    check(bus.add_ai("emma").ok && bus.add_ai("rowan").ok, "more: add AIs");
+    std::uint64_t e1 = 0, r1 = 0;
+    check(bus.open_session("emma", e1, {}, "local", true).ok && bus.open_session("rowan", r1, {}, "local", true).ok,
+          "more: open sessions");
+    // rowan replies once, so its later return summary is not suppressed as a fresh session's.
+    check(bus.send(SendRequest{e1, {}, "rowan", "hello", "hi", {}, {}}).status.ok, "more: first mail");
+    check(bus.dispatch_session(r1).delivered_messages == 1, "more: first mail delivered");
+
+    check(bus.set_duty("rowan", Duty::Off, "+2h", "away", r1).ok, "more: rowan off duty");
+    check(bus.set_duty("emma", Duty::Off, "+2h", "away", e1).ok, "more: emma off duty");
+    for (int i = 0; i < 25; ++i) {
+        clock.advance(1000);
+        check(bus.send(SendRequest{e1, {}, "rowan", "to-rowan-" + std::to_string(i), "body", {}, {}}).status.ok,
+              "more: emma's mail held");
+        check(bus.send(SendRequest{r1, {}, "emma", "to-emma-" + std::to_string(i), "body", {}, {}}).status.ok,
+              "more: rowan's mail held");
+    }
+    std::string summary;
+    check(bus.set_duty("rowan", Duty::Available, {}, {}, r1, &summary).ok, "more: rowan back");
+    const auto count = [&](const std::string& needle) {
+        std::size_t n = 0;
+        for (std::size_t at = summary.find(needle); at != std::string::npos; at = summary.find(needle, at + 1)) ++n;
+        return n;
+    };
+    check(count("- and 5 more") == 2, "more: both lists say 5 more");
+    check(count(": to-rowan-") == 20 && count(": to-emma-") == 20, "more: 20 named in each list");
+}
+
 void test_store_refusals_cas_and_corruption() {
     std::printf("-- store_refusals_cas_and_corruption\n");
     MemoryStoreBackend store;
@@ -2026,6 +2064,7 @@ int main() {
     test_newest_open_notes();
     test_board_cas_and_concurrency(false);
     test_board_cas_and_concurrency(true);
+    test_return_summary_says_how_many_more();
     test_store_refusals_cas_and_corruption();
     test_a9_bus_hardening_scanner_cas_relay_confirm_corrupt_fifo_lease_and_sender();
     {

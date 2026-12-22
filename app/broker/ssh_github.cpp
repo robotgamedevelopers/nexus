@@ -126,6 +126,17 @@ std::string ssh_job_key(const std::string& ai, const std::string& host, const st
     return ai + "|" + host + "|" + job;
 }
 
+// nexus_ssh and nexus_github answer with at most v1's 131,072 bytes of output (src/server/ssh_call.h:52
+// kSshOutputLimit), and a cut answer ends "[output truncated]" as v1's does (nexus_rpc/broker_tools.py:156).
+constexpr std::size_t kV1OutputLimit = 131072;
+void cut_as_v1(std::string& text, bool truncated) {
+    if (text.size() > kV1OutputLimit) {
+        text.resize(kV1OutputLimit);
+        truncated = true;
+    }
+    if (truncated) text += "\n[output truncated]";
+}
+
 std::string extract_job_id(std::string_view out_text) {
     const std::size_t at = out_text.find("JOB_ID:");
     if (at == std::string_view::npos) return {};
@@ -404,12 +415,14 @@ CommandOutput HostProcessRunner::run(const CommandSpec& spec, int timeout_second
     in_a.reset();
 
     constexpr std::size_t kMaxCapture = 4u * 1024u * 1024u;
-    auto read_chunk = [](const core::platform::Handle& h, std::string& dst, std::size_t cap, bool& open_f) {
+    auto read_chunk = [&out](const core::platform::Handle& h, std::string& dst, std::size_t cap, bool& open_f) {
         if (!open_f) return;
         char buf[4096]; std::size_t got = 0;
         const auto rs = core::platform::read_some(h, buf, std::min<std::size_t>(sizeof buf, cap), got);
         if (!rs.ok() || got == 0) { open_f = false; return; }
-        if (dst.size() < kMaxCapture) dst.append(buf, std::min<std::size_t>(got, kMaxCapture - dst.size()));
+        const std::size_t keep = dst.size() < kMaxCapture ? std::min<std::size_t>(got, kMaxCapture - dst.size()) : 0;
+        dst.append(buf, keep);
+        if (keep < got) out.truncated = true;
     };
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeout_seconds <= 0 ? 120 : timeout_seconds);
     core::platform::ExitStatus es{};
@@ -772,9 +785,11 @@ BrokerInfraResult handle_ssh(const CallerContext& caller, const JsonValue& args,
         if (!body.empty() && body.back() != '\n') body.push_back('\n');
         body += out.stderr_text;
     }
+    const std::string detected_in = action == "run" ? body : std::string();
+    cut_as_v1(body, out.truncated);
 
     if (action == "run") {
-        std::string detected_job = extract_job_id(body);
+        std::string detected_job = extract_job_id(detected_in);
         if (out.timed_out && detected_job.empty()) detected_job = "ssh-" + host + "-bg";
         if (!detected_job.empty()) {
             std::string own_id, own_err;
@@ -860,6 +875,7 @@ BrokerInfraResult handle_github(const CallerContext& caller, const JsonValue& ar
     }
     std::string text = out.stdout_text;
     if (!out.stderr_text.empty()) { if (!text.empty() && text.back() != '\n') text.push_back('\n'); text += out.stderr_text; }
+    cut_as_v1(text, out.truncated);
     return BrokerInfraResult{!out.timed_out && out.exit_code == 0, false,
                              text.empty() ? ("Exit " + std::to_string(out.exit_code)) : text,
                              dec.capability, repo, gh_args[0], dec.domain, dec.key_names};

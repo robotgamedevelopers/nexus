@@ -203,6 +203,7 @@ struct CommandSpec {
 struct CommandOutput {
     int exit_code = -1;
     bool timed_out = false;
+    bool truncated = false;  // the runner kept less than the program wrote
     std::string stdout_text, stderr_text, spawn_error;
 };
 

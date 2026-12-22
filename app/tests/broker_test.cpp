@@ -407,6 +407,49 @@ void test_ssh_owner_domains_pq_flags_and_auto_ledger() {
     CHECK(recs.back().key_names.size() == 2 && recs.back().key_names[1] == "ID_EMMA_MAS");
 }
 
+// nexus_ssh and nexus_github answer with v1's 131,072 bytes at most, and say so: "[output truncated]"
+// (v1 src/server/ssh_call.h:52, nexus_rpc/broker_tools.py:156). A short answer the runner itself cut says so too.
+void test_ssh_and_github_output_cut_as_v1() {
+    MemoryAuditSink audit;
+    RecordingProcessRunner runner;
+    BrokerConfig cfg;
+    cfg.directory = sample_directory();
+    cfg.audit_sink = &audit;
+    cfg.process_runner = &runner;
+    cfg.inherited_env = {"PATH=/usr/bin"};
+    McpServer srv(std::move(cfg));
+    CallerContext emma{"emma", "glenn", "robotgamedevelopers", false, "s-cut", false, {}, {}, ""};
+    CallerContext emma_mas{"emma", "glenn", "mas-bandwidth", false, "s-cut-mas", false, {}, {}, ""};
+    bool is_err = false;
+
+    runner.next_output = CommandOutput{};
+    runner.next_output.exit_code = 0;
+    runner.next_output.stdout_text = std::string(200000, 'a');
+    const std::string ssh = extract_text(
+        call_tool_json(srv, emma, 1, "nexus_ssh", R"({"action":"run","host":"vision","command":"cat big"})"), is_err);
+    CHECK(!is_err);
+    CHECK(ssh.find(std::string(131072, 'a') + "\n[output truncated]") != std::string::npos);
+    CHECK(ssh.find(std::string(131073, 'a')) == std::string::npos);
+
+    const std::string gh = extract_text(
+        call_tool_json(srv, emma_mas, 2, "nexus_github", R"({"args":["pr","view","42","--repo","mas-bandwidth/nexus"]})"),
+        is_err);
+    CHECK(!is_err);
+    CHECK(gh.find(std::string(131072, 'a') + "\n[output truncated]") != std::string::npos);
+    CHECK(gh.find(std::string(131073, 'a')) == std::string::npos);
+
+    runner.next_output.stdout_text = "short";
+    runner.next_output.truncated = true;
+    const std::string cut = extract_text(
+        call_tool_json(srv, emma, 3, "nexus_ssh", R"({"action":"run","host":"vision","command":"cat"})"), is_err);
+    CHECK(cut.find("short\n[output truncated]") != std::string::npos);
+
+    runner.next_output.truncated = false;
+    const std::string whole = extract_text(
+        call_tool_json(srv, emma, 4, "nexus_ssh", R"({"action":"run","host":"vision","command":"cat"})"), is_err);
+    CHECK(whole.find("short") != std::string::npos && whole.find("[output truncated]") == std::string::npos);
+}
+
 void test_github_sec02_and_social_pq_tls_enforcement() {
     MemoryAuditSink audit;
     RecordingProcessRunner runner;
@@ -2779,6 +2822,7 @@ int main() {
     test_json_and_mcp_stringified_args_re_fc59146b();
     test_caller_spoofing_and_secrets_exec_scope();
     test_ssh_owner_domains_pq_flags_and_auto_ledger();
+    test_ssh_and_github_output_cut_as_v1();
     test_github_sec02_and_social_pq_tls_enforcement();
     test_dial_fd_socket_stream_parity();
     test_r241_nexus_secrets_live_vault_prompt();
