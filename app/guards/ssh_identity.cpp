@@ -37,11 +37,7 @@ struct Ctx {
     int& depth;  // how deep line_refusal is in substitutions, shells and ProxyCommands
 };
 
-/**
- * How deep a line nests commands (substitutions, `sh -c`, eval, ProxyCommand) before the guard stops reading it and
- * refuses it. v1 has the same end: past its stack, JavaScript throws and the call is refused ("could not check").
- */
-constexpr int kMaxDepth = 64;
+constexpr int kMaxDepth = kMaxNestingDepth;
 
 Why step(std::string code, std::vector<std::pair<std::string, std::string>> fields = {}) {
     return Why{{Step{std::move(code), std::move(fields)}}, {}};
@@ -195,7 +191,10 @@ MaybeWhy key_refusal(const std::string& raw, const Shell& sh, const Ctx& ctx) {
             break;
         }
     }
-    if (rest.find('$') != std::string::npos) return step("key_variable", {{"key", raw}});
+    // ssh's own tokens (%d the home, %u the login, ...) are expanded by ssh, so such a key cannot be proven either.
+    if (rest.find('$') != std::string::npos || raw.find('%') != std::string::npos) {
+        return step("key_variable", {{"key", raw}});
+    }
     const std::string spelled = landing(raw, sh.here, ctx.home, spelled_realpath());
     const std::string real = landing(raw, sh.here, ctx.home, ctx.realpath);
     for (const auto& to : {spelled, real}) {
@@ -428,10 +427,6 @@ bool is_prefix(const std::string& name) {
                          "ionice", "chronic"};
     return std::find(k.begin(), k.end(), name) != k.end();
 }
-bool is_prefix_valued(const std::string& w) {
-    static const Words k{"-n", "-u", "-g", "-I", "-L", "-P", "-U", "-C", "-D", "-t", "-c", "-s"};
-    return std::find(k.begin(), k.end(), w) != k.end();
-}
 
 /** v1 splitCommand: a simple command split into its environment assignments and its argv, past keywords and prefixes. */
 void split_command(const Words& words, std::vector<std::pair<std::string, std::string>>& assigns, Words& argv) {
@@ -453,7 +448,8 @@ void split_command(const Words& words, std::vector<std::pair<std::string, std::s
         if (is_prefix(base)) {
             ++i;
             while (i < words.size() && starts_with(words[i], "-")) {
-                if (is_prefix_valued(words[i])) ++i;
+                // v1 took -s and -c as valued for every prefix, so `sudo -s ssh root@h` hid its ssh.
+                if (prefix_option_takes_value(base, words[i])) ++i;
                 ++i;
             }
             continue;
@@ -711,11 +707,18 @@ MaybeFrames line_refusal(const std::string& line, Shell& sh, const Ctx& ctx) {
             continue;
         }
         const std::string name0 = basename_posix(raw[0]);
-        bool lookup = false;  // `command -v ssh`: a lookup
+        // `command -v ssh`: a lookup. Only where `command` is the command run (v1 took it anywhere in the words, so
+        // `ssh root@h command -v` went through).
+        bool looked_up = false;
         for (size_t k = 0; k < words.size(); ++k) {
-            if (words[k] == "command" && (at_or_empty(words, k + 1) == "-v" || at_or_empty(words, k + 1) == "-V")) lookup = true;
+            std::string n;
+            std::string v;
+            if (assignment(words[k], n, v) || is_keyword(words[k])) continue;
+            looked_up = basename_posix(words[k]) == "command" &&
+                        (at_or_empty(words, k + 1) == "-v" || at_or_empty(words, k + 1) == "-V");
+            break;
         }
-        if (lookup) continue;
+        if (looked_up) continue;
         if (name0 == "for" && at_or_empty(raw, 2) == "in") {
             // A loop's variable: its first value stands for them all (hosts, branches).
             const Words first = expand(Words(raw.begin() + 3, raw.begin() + std::min<std::ptrdiff_t>(4, static_cast<std::ptrdiff_t>(raw.size()))), sh).argv;
@@ -756,7 +759,10 @@ MaybeFrames line_refusal(const std::string& line, Shell& sh, const Ctx& ctx) {
         Env env = sh.exported;
         for (const auto& [k, v] : assigns) env[k] = v;
         if (in(name0, {"sh", "bash", "zsh", "dash", "ksh"})) {
-            const auto c = std::find(raw.begin(), raw.end(), "-c");
+            // -c alone or in a cluster (`bash -lc`, `zsh -ec`; v1 read only a lone -c).
+            const auto c = std::find_if(raw.begin() + 1, raw.end(), [](const std::string& w) {
+                return w.size() >= 2 && w[0] == '-' && w[1] != '-' && w.find('c') != std::string::npos;
+            });
             if (c != raw.end() && c + 1 != raw.end()) {
                 Shell inner{sh.here, {}, env};
                 if (auto why = line_refusal(*(c + 1), inner, ctx)) return why;

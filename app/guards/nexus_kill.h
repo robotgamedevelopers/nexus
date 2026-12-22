@@ -21,6 +21,8 @@
 #include <string>
 #include <vector>
 
+#include "shell_words.h"
+
 namespace nexus::guards {
 
 /** One process: `name` is the one pkill and killall match (ucomm on macOS, comm on Linux), `args` its command line. */
@@ -35,8 +37,9 @@ struct ProcRow {
 std::set<std::int64_t> nexus_own_pids(const std::vector<ProcRow>& table, std::int64_t server, std::int64_t harness);
 
 struct KillRefusal {
-    std::vector<std::string> shown;  // the kill's words
+    std::vector<std::string> shown;  // the kill's words (too_deep: the whole command)
     std::vector<ProcRow> hits;       // the nexus processes it would end, in table order
+    bool too_deep = false;           // its substitutions nest past kMaxNestingDepth: refused unread, no table read
 };
 
 /**
@@ -45,7 +48,8 @@ struct KillRefusal {
  */
 std::optional<KillRefusal> nexus_kill_refusal(const std::string& command,
                                               const std::function<std::vector<ProcRow>()>& table,
-                                              std::int64_t server, std::int64_t harness);
+                                              std::int64_t server, std::int64_t harness,
+                                              int max_depth = kMaxNestingDepth);
 
 /** The refusal as JSON for scripts/policy/admin_guards.star kill_words(): {"shown": [...], "hits": [{pid, args}]}. */
 std::string to_json(const KillRefusal& refusal);

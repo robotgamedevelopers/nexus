@@ -164,9 +164,14 @@ std::optional<Selects> kill_selects(const Words& words) {
     std::vector<std::int64_t> pids;
     for (size_t k = i; k < words.size(); ++k) {
         if (!is_pid_word(words[k])) continue;
-        // A pid too long to be one names no process (v1's Number() of such a word matches none either).
-        if (words[k].size() > 18) continue;
-        pids.push_back(std::stoll(words[k]));
+        // The number the word spells, leading zeros dropped (kill reads -0000000000000000001 as -1, as v1's Number()).
+        const bool negative = words[k][0] == '-';
+        std::string digits = words[k].substr(negative ? 1 : 0);
+        digits.erase(0, std::min(digits.find_first_not_of('0'), digits.size() - 1));
+        // A number too long to be a pid names no process (v1's Number() of such a word matches none either).
+        if (digits.size() > 18) continue;
+        const std::int64_t n = std::stoll(digits);
+        pids.push_back(negative ? -n : n);
     }
     if (std::find(pids.begin(), pids.end(), -1) != pids.end()) return Selects([](const ProcRow&) { return true; });
     if (pids.empty()) return std::nullopt;
@@ -176,16 +181,24 @@ std::optional<Selects> kill_selects(const Words& words) {
     });
 }
 
-/** v1 commandWords: the words after a prefix that runs the next word (sudo, env, nice, nohup, command, exec, ...). */
-Words command_words(const Words& words) {
+/**
+ * v1 commandWords: the words after a prefix that runs the next word (sudo, env, nice, nohup, command, exec, ...).
+ * `via_xargs`: one of the prefixes is xargs, whose input adds to the words.
+ */
+Words command_words(const Words& words, bool* via_xargs = nullptr) {
     static const Words kPrefixes{"sudo", "env", "nice", "nohup", "command", "exec", "time", "xargs"};
     size_t i = 0;
     while (i < words.size()) {
         const std::string name = basename_posix(words[i]);
         if (std::find(kPrefixes.begin(), kPrefixes.end(), name) != kPrefixes.end()) {
+            if (name == "xargs" && via_xargs != nullptr) *via_xargs = true;
             ++i;
-            // v1: /^-|=/
-            while (i < words.size() && (starts_with(words[i], "-") || words[i].find('=') != std::string::npos)) ++i;
+            // v1: /^-|=/. An option's separate value is skipped with it (v1 took `nova` of `sudo -u nova` as the
+            // command, so `sudo -u nova pkill ...` went through).
+            while (i < words.size() && (starts_with(words[i], "-") || words[i].find('=') != std::string::npos)) {
+                if (prefix_option_takes_value(name, words[i])) ++i;
+                ++i;
+            }
             continue;
         }
         if (name == "timeout") {
@@ -211,24 +224,27 @@ std::optional<Selects> selects_of(const Words& words) {
  * unquoted $( is split by the tokenizer already). v1 read the line's own simple commands only, so it let a kill fed
  * by a pgrep in backquotes, or in a quoted "$(pgrep -f p)", through; here they are the kills fed by pgrep they are.
  */
-void commands_of(const std::string& text, int depth, std::vector<SimpleCommand>& out) {
-    constexpr int kMaxDepth = 64;  // past this the ssh rule refuses the line whole (ssh_identity.cpp kMaxDepth)
+void commands_of(const std::string& text, int depth, int max_depth, bool& too_deep, std::vector<SimpleCommand>& out) {
     for (auto& s : simple_commands(text)) {
         out.push_back(s);
-        if (depth >= kMaxDepth) continue;
+        if (depth >= max_depth) {
+            // Past the bound, a substitution still to read is refused whole, never let through unread.
+            for (const auto& w : s.words) too_deep = too_deep || w.find('`') != std::string::npos || w.find("$(") != std::string::npos;
+            continue;
+        }
         std::string joined;
         for (const auto& w : s.words) joined += (joined.empty() ? "" : " ") + w;
         for (size_t b = joined.find('`'); b != std::string::npos;) {
             const size_t e = joined.find('`', b + 1);
             if (e == std::string::npos) break;
-            commands_of(joined.substr(b + 1, e - b - 1), depth + 1, out);
+            commands_of(joined.substr(b + 1, e - b - 1), depth + 1, max_depth, too_deep, out);
             b = joined.find('`', e + 1);
         }
         for (const auto& w : s.words) {
             const size_t open = w.find("$(");
             const size_t close = w.rfind(')');
             if (open != std::string::npos && close != std::string::npos && close >= open + 2) {
-                commands_of(w.substr(open + 2, close - open - 2), depth + 1, out);
+                commands_of(w.substr(open + 2, close - open - 2), depth + 1, max_depth, too_deep, out);
             }
         }
     }
@@ -268,13 +284,22 @@ std::set<std::int64_t> nexus_own_pids(const std::vector<ProcRow>& table, std::in
 
 std::optional<KillRefusal> nexus_kill_refusal(const std::string& command,
                                               const std::function<std::vector<ProcRow>()>& table,
-                                              std::int64_t server, std::int64_t harness) {
+                                              std::int64_t server, std::int64_t harness, int max_depth) {
     std::vector<SimpleCommand> simple;
-    commands_of(command, 0, simple);
-    // A kill fed by pgrep (`kill $(pgrep -f p)`, `pgrep -f p | xargs kill`): the pgrep selects what the kill ends.
+    bool too_deep = false;
+    commands_of(command, 0, max_depth, too_deep, simple);
+    if (too_deep) return KillRefusal{{command}, {}, true};
+    // A kill fed by pgrep (`kill $(pgrep -f p)`, `pgrep -f p | xargs kill`): the pgrep selects what the kill ends. A
+    // kill with a substitution or under xargs is fed whatever pids it also names (v1: only one that named none, so
+    // `kill 1234 $(pgrep -f p)` went through).
     const bool fed = std::any_of(simple.begin(), simple.end(), [](const SimpleCommand& s) {
-        const Words rest = command_words(s.words);
-        return basename_posix(at_or_empty(rest, 0)) == "kill" && !kill_selects(rest).has_value();
+        bool via_xargs = false;
+        const Words rest = command_words(s.words, &via_xargs);
+        if (basename_posix(at_or_empty(rest, 0)) != "kill") return false;
+        const bool substituted = std::any_of(rest.begin(), rest.end(), [](const std::string& w) {
+            return w == "$" || w.find('`') != std::string::npos || w.find("$(") != std::string::npos;
+        });
+        return via_xargs || substituted || !kill_selects(rest).has_value();
     });
     std::vector<std::pair<Words, Selects>> kills;
     for (const auto& s : simple) {
@@ -296,7 +321,7 @@ std::optional<KillRefusal> nexus_kill_refusal(const std::string& command,
 }
 
 std::string to_json(const KillRefusal& refusal) {
-    std::string out = "{\"shown\":[";
+    std::string out = refusal.too_deep ? "{\"too_deep\":true,\"shown\":[" : "{\"shown\":[";
     for (size_t i = 0; i < refusal.shown.size(); ++i) out += (i > 0 ? "," : "") + json_quote(refusal.shown[i]);
     out += "],\"hits\":[";
     for (size_t i = 0; i < refusal.hits.size(); ++i) {

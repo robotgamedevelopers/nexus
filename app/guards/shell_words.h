@@ -37,6 +37,18 @@ std::string resolve_posix(const std::string& cwd, const std::string& p);
 /** posix.basename. */
 std::string basename_posix(std::string_view p);
 
+/**
+ * How deep a line nests commands (substitutions, `sh -c`, eval, ProxyCommand) before a guard stops reading it and
+ * refuses it whole. v1 has the same end: past its stack, JavaScript threw and the call was refused ("could not check").
+ */
+inline constexpr int kMaxNestingDepth = 64;
+
+/**
+ * Whether `option` of the prefix command `prefix` (sudo, env, nice, xargs, ...) takes the next word as its value, so
+ * that word is not the command it runs: `sudo -u nova pkill ...` runs pkill, `sudo -s pkill ...` too (-s takes none).
+ */
+bool prefix_option_takes_value(std::string_view prefix, std::string_view option);
+
 /** Where a path spelling lands from `cwd`: ~ and $HOME expanded, `..` taken, the firmlink folded, a link resolved. */
 std::string landing(const std::string& raw, const std::string& cwd, const std::string& home, const RealPath& realpath);
 
