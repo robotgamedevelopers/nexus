@@ -18,6 +18,7 @@
 //      spawned_specs == 1, verify_render_clean() on both). Full server + both-window
 //      reopen preserves all 4 entries verbatim on BOTH windows with zero spawns/replay.
 #include "desktop_test_harness.h"
+#include "app/engine/engine_clock.h"
 
 #include <chrono>
 #include <cstddef>
@@ -41,8 +42,12 @@ void check(bool ok, const char* message) {
     test::require(ok, message);
 }
 
+// The test's times come from the engine's own injected clock (engine_clock.h), the one the window stamps input
+// with, never from real time.
+const bus::Clock* g_clock = nullptr;
+
 double steady_now_sec() noexcept {
-    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    return std::chrono::duration<double>(engine::engine_steady_now(g_clock).time_since_epoch()).count();
 }
 
 bool frame_contains_text(const window::RenderedFrame& frame, std::string_view needle) noexcept {
@@ -214,6 +219,7 @@ void run_two_windows_client_lock_test(const char* repo_root) {
     });
 
     bus::ManualClock clock;
+    g_clock = &clock;
     engine::EngineConfig server_cfg;
     server_cfg.state_dir = state.path.string();
     server_cfg.game_dir = repo_root;
