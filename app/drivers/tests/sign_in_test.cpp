@@ -166,6 +166,9 @@ struct Rig {
         cfg.harness = h;
         cfg.binary = "/bin/driver";
         cfg.project_dir = "/srv/project";
+        // Grok and Antigravity refuse to start without an account home (wall_spec.cpp); a path only, never made.
+        // Muse's would be written to (its room), so it has none.
+        if (h == Harness::Grok || h == Harness::Antigravity) cfg.account_home = "/srv/accounts/acct-a";
         cfg.include_project_tools = false;
         REQUIRE(mgr->create_or_update_session(cfg).is_ok());
     }
