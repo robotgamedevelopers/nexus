@@ -20,8 +20,6 @@ inline constexpr std::size_t kMaxNoteChars = 4000;
 inline constexpr std::size_t kMaxSlugBytes = 128;
 inline constexpr std::size_t kMaxWakeKeyBytes = 64;
 inline constexpr std::size_t kMaxDutyNoteBytes = 200;
-inline constexpr std::size_t kMaxOpenWakesPerAuthor = 50;
-inline constexpr std::size_t kMaxOpenBoardPerAuthor = 50;
 inline constexpr std::size_t kBoardShown = 20;
 inline constexpr std::size_t kMaxFilesPerNote = 20;
 inline constexpr std::uint64_t kMaxFileBytes = 10ull * 1024 * 1024;
@@ -240,7 +238,7 @@ struct BridgeReceiveRequest {
     std::string sender_name;   // e.g., "rowan-code"
     std::string subject;
     std::string body;
-    std::string reply_to;
+    std::string reply_to;      // the outside bus's id of the message it answers: shown to the AI, never resolved
 };
 
 struct ScheduleRequest {
