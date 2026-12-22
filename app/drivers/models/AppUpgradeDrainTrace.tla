@@ -31,7 +31,7 @@ Step(r) ==
       [] r.op = "endagent" -> M!EndTurn(r.s, TRUE)
       [] r.op = "agentend" -> M!AgentEnds(r.s)
       [] r.op = "tick"     -> M!Tick
-      [] r.op = "ask"      -> M!Ask
+      [] r.op = "ask"      -> M!AskWith({})
       [] r.op = "exit"     -> M!Exits(r.s)
       [] r.op = "l6refuse" -> M!HandoverLost
       [] OTHER             -> FALSE

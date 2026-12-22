@@ -122,8 +122,9 @@ HandoverLost ==
 
 Busy(s) == work[s] \in {"turn", "agent"}
 
-\* One ask of the drain (UpgradeDrain::ask).
-Ask ==
+\* One ask of the drain (UpgradeDrain::ask), in which the record writes of the drivers in failed fail (a failed write
+\* stops nothing). A trace names failed (the walk fails none), so a trace check takes one branch.
+AskWith(failed) ==
     LET stale == deadline # 0 /\ clock >= deadline /\ clock - lastAsk >= Limit
         d == IF deadline = 0 \/ stale THEN clock + Limit ELSE deadline
         cutSet == IF Fault = "stopsbusy" THEN {s \in Sessions : Busy(s)} ELSE {}
@@ -134,13 +135,13 @@ Ask ==
                    ELSE {}
     IN
     /\ ~Handed
-    /\ \E failed \in SUBSET toClose :
-        LET closed == toClose \ failed
-            crashed == cutSet \cup (IF Fault = "marksdown" THEN closed ELSE {})
-            nowEnding == closed \ crashed
-            v == IF busy # {} THEN (IF Fault # "nodeadline" /\ clock >= d THEN "withdrawn" ELSE "wait")
-                 ELSE IF failed # {} \/ nowEnding # {} \/ \E s \in Sessions : work[s] = "ending" THEN "wait"
-                 ELSE "handover"
+    /\ failed \subseteq toClose
+    /\ LET closed == toClose \ failed
+           crashed == cutSet \cup (IF Fault = "marksdown" THEN closed ELSE {})
+           nowEnding == closed \ crashed
+           v == IF busy # {} THEN (IF Fault # "nodeadline" /\ clock >= d THEN "withdrawn" ELSE "wait")
+                ELSE IF failed # {} \/ nowEnding # {} \/ \E s \in Sessions : work[s] = "ending" THEN "wait"
+                ELSE "handover"
         IN
         /\ alive' = [s \in Sessions |-> alive[s] /\ s \notin crashed]
         /\ work' = [s \in Sessions |-> IF s \in crashed THEN "none" ELSE IF s \in nowEnding THEN "ending" ELSE work[s]]
@@ -156,6 +157,9 @@ Ask ==
         /\ lateWait' = (lateWait \/ (v = "wait" /\ busy # {} /\ clock >= d))
         /\ earlyStop' = (earlyStop \/ (busy # {} /\ closed # {}))
         /\ UNCHANGED clock
+
+\* Any ask: any of the quiet stops it would make may fail.
+Ask == \E failed \in SUBSET Sessions : AskWith(failed)
 
 Next ==
     \/ \E s \in Sessions : Prompt(s) \/ EndTurn(s, FALSE) \/ EndTurn(s, TRUE) \/ AgentEnds(s) \/ Exits(s)
