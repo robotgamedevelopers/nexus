@@ -350,8 +350,8 @@ jobs:
           grep -n '"conn_closed"' "$trace_data"
 
   # Row 1.3: a seat endpoint's connections (app/engine/seat_streams): EngineSeatStreams at the pull-request size with its
-  # deadlock check (about 25 s on two workers), its five reversed witnesses (a few seconds each), and the trace walk over
-  # the real SeatStreams with its reversed walk. The four-byte check (EngineSeatStreamsWide.cfg, about 3 minutes on six
+  # deadlock check, at a budget of 2, and its liveness; its seven reversed witnesses; and the trace walk over the real
+  # SeatStreams with its reversed walk. The four-byte check (EngineSeatStreamsWide.cfg, about 3 minutes on six
   # workers) is labelled nightly and runs in nightly.yml's v2-models.
   seat-streams-models:
     name: v2-unified (seat-streams models)
@@ -395,7 +395,7 @@ jobs:
         with:
           name: v2-unified-seat-streams-models
           rust: "true"
-      - name: Build app_engine_seat_streams_walk and run EngineSeatStreams TLC model, 5 witnesses and trace walks
+      - name: Build app_engine_seat_streams_walk and run EngineSeatStreams TLC models, 7 witnesses and trace walks
         shell: bash
         run: |
           set -euo pipefail
@@ -419,8 +419,8 @@ jobs:
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
           cmake --build "$NEXUS_BUILD" --parallel "$JOBS" --target app_engine_seat_streams_walk
           n=$(ctest --test-dir "$NEXUS_BUILD" -N -R '^app_engine_tlc_seat_' -LE '^nightly$' | sed -n 's/^Total Tests: //p')
-          if [ "$n" != 8 ]; then
-            echo "::error::expected 8 EngineSeatStreams TLC checks out of the nightly tier, ctest lists ${n:-none}"
+          if [ "$n" != 12 ]; then
+            echo "::error::expected 12 EngineSeatStreams TLC checks out of the nightly tier, ctest lists ${n:-none}"
             exit 1
           fi
           bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -R '^app_engine_tlc_seat_' -LE '^nightly$' -j 4 --output-on-failure

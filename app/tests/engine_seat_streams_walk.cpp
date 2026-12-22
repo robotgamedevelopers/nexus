@@ -320,10 +320,11 @@ int main(int argc, char** argv) {
                  "end-of-stream closes after waiting on calls %zu, steps with an ended stream waiting on calls %zu\n",
                  n_skip_limit, n_skip_budget, n_refused_at_dispatch, n_replaced, n_small_past, n_stall_close,
                  n_abandoned, n_eof_close_after_calls, n_eof_waited);
-    if (n_skip_limit == 0 || n_skip_budget == 0 || n_stall_close == 0 || n_eof_close_after_calls == 0 ||
-        n_eof_waited == 0) {
+    if (n_skip_limit == 0 || n_skip_budget == 0 || n_stall_close == 0 || n_abandoned == 0 ||
+        n_eof_close_after_calls == 0 || n_eof_waited == 0) {
         std::fprintf(stderr, "walk: this seed did not reach a refusal past the limit, one at the budget, a stalled "
-                             "close, an end-of-stream close after waiting on calls, and an ended stream waiting on its "
+                             "close, an ended stream abandoned with its calls, an end-of-stream close after waiting on calls, and an ended "
+                             "stream waiting on its "
                              "calls; choose another\n");
         return 1;
     }
