@@ -1,4 +1,5 @@
 #include "starlark.h"
+#include "json_lite.h"
 
 #include <algorithm>
 #include <atomic>
@@ -2070,6 +2071,23 @@ void test_c3_empty_dir_sentinel_and_concurrent_reload() {
     std::printf("[PASS] test_c3_empty_dir_sentinel_and_concurrent_reload\n");
 }
 
+// The C++ side of the Starlark bridge (json_lite) keeps an int over 32 bits exact both ways: a whole number above
+// INT64_MAX was parsed as a double, so 18446744073709551615 went back to Starlark as 1.8446744073709552e+19.
+void test_json_lite_ints_over_32_bits_stay_exact() {
+    const std::string xs = "[1800000006000,-1800000006000,9223372036854775807,9223372036854775808,"
+                           "18446744073709551615,9007199254740993]";
+    detail::JsonValue v;
+    std::string err;
+    CHECK(detail::parse_json(xs, v, err));
+    CHECK(v.as_array() != nullptr && v.as_array()->size() == 6u);
+    for (const auto& item : *v.as_array()) {
+        CHECK(std::get_if<double>(&item.data) == nullptr);
+    }
+    CHECK(std::get_if<int64_t>(&(*v.as_array())[0].data) != nullptr);
+    CHECK(std::get_if<int64_t>(&(*v.as_array())[2].data) != nullptr);
+    CHECK(detail::json_dump(v) == xs);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -2101,6 +2119,7 @@ int main(int argc, char** argv) {
     test_game_tree_dotfiles_and_live_reload_c3();
     test_game_tree_reload_after_other_loaders();
     test_c3_empty_dir_sentinel_and_concurrent_reload();
+    test_json_lite_ints_over_32_bits_stay_exact();
     std::printf("ALL A13+S1 STARLARK TESTS PASSED\n");
     return 0;
 }
