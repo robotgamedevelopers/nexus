@@ -278,8 +278,11 @@ public:
     // Answers a request awaiting a resolver with a refusal: the window learns the reason (a code).
     // Does nothing for a blob no request awaits (no answer is sent twice, or unasked).
     [[nodiscard]] Status refuse_blob(const std::string& blob_id, const std::string& reason);
-    // Blob ids whose answer the resolver still owes.
+    // Blob ids whose answer the resolver still owes; whether it owes one for this id; whether the server
+    // holds this blob's bytes (the trace walk reads both).
     std::size_t blobs_awaited() const;
+    bool blob_awaited(const std::string& blob_id) const;
+    bool holds_blob(const std::string& blob_id) const;
     [[nodiscard]] Status save_handover(store::Bytes& out) const;
     [[nodiscard]] Status restore_handover(store::ByteSpan data);
 

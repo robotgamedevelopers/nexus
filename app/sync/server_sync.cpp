@@ -96,6 +96,16 @@ std::size_t ServerSync::blobs_awaited() const {
     return blobs_awaited_.size();
 }
 
+bool ServerSync::blob_awaited(const std::string& blob_id) const {
+    std::lock_guard<std::mutex> g(mu_);
+    return blobs_awaited_.count(blob_id) != 0;
+}
+
+bool ServerSync::holds_blob(const std::string& blob_id) const {
+    std::lock_guard<std::mutex> g(mu_);
+    return blobs_.count(blob_id) != 0;
+}
+
 Status ServerSync::bind_connection(std::uint64_t conn_id, const std::string& client_id) {
     if (conn_id == 0 || client_id.empty()) {
         return Status::make(Code::Refused, "invalid connection binding");
