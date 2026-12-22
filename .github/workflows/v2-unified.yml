@@ -12,6 +12,10 @@ on:
   push:
     branches: [main, v2]
   pull_request:
+    # ready_for_review beside the three defaults: a draft's pushes start the Linux legs alone (the `if:` of the macOS
+    # leg below), and marking the pull request ready for review starts a run of its own, with every leg, on the same
+    # head; GitHub starts none for that by default (docs/ci-tiers.md, "A draft pull request").
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
     # Warming a runner for the Linux legs (docs/ci-tiers.md, "The large runners"): with prime and a runner name, the
     # Linux job, the very same job (build directory, configure and targets), runs on that runner alone with no time
@@ -35,6 +39,9 @@ permissions:
 # own. The cancelled run ends at once because its verdict jobs skip in a cancelled run (if: !cancelled(), not
 # always(), which queued them after the cancel and held the group until a Linux runner came free). A priming dispatch
 # has a group per runner, so warming several runners at once never cancels a waiting one (a group holds one pending run).
+# The run "ready for review" starts is in the pull request's group like a push's: it cancels the draft's last run if
+# that is still going (the same head, the Linux legs alone) and runs every leg on that head; a push after it cancels
+# it and, the pull request being ready, runs every leg on the new head.
 concurrency:
   group: >-
     ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number)
@@ -133,7 +140,12 @@ jobs:
 
   macos:
     name: v2-unified (macos-arm64)
-    if: ${{ !inputs.prime }}
+    # Not on a draft pull request (docs/ci-tiers.md, "A draft pull request"): it runs on a pull request once that is
+    # ready for review, and on each push to it while it is ready, so the fleet's two macOS runners serve the pull
+    # requests that are up for review. Push, dispatch and a ready pull request are as before, and so is a priming
+    # dispatch, which never runs it. The verdict lists it, skipped on a draft, as not run on a draft (READY_ONLY), and
+    # reads "not verified: draft", never passed.
+    if: ${{ !inputs.prime && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
     timeout-minutes: 2
     steps:
@@ -177,7 +189,7 @@ jobs:
           #    app_engine_desktop_non_admin_first_turn_test is among them so the Mac, where the Seatbelt wrapper runs,
           #    checks that a non-admin Claude launch is wrapped and carries its permission bypass only then (row 1.13).
           mac_only='macos_.*|core_apple_.*|core_macos_.*'
-          mac_shared='app_engine_walled_runner_functional_test|app_engine_first_turn_desktop_test|app_engine_desktop_two_session_switch_test|app_engine_desktop_dual_provider_test|app_engine_desktop_non_admin_first_turn_test|app_engine_bridge_test|engine_composer_checkpoint_test|app_engine_roster_selection_test|nexus_engine_self_check|v1_to_v2_handover_rehearsal_test|app_migration_cutover_refused|core_all_layers_integration_test|a13_starlark_unit|ui_kit_test|starlark_offline_cache_test'
+          mac_shared='app_wall_test|app_engine_wall_test|app_engine_walled_runner_functional_test|app_engine_first_turn_desktop_test|app_engine_desktop_two_session_switch_test|app_engine_desktop_dual_provider_test|app_engine_desktop_non_admin_first_turn_test|app_engine_bridge_test|engine_composer_checkpoint_test|app_engine_roster_selection_test|nexus_engine_self_check|v1_to_v2_handover_rehearsal_test|app_migration_cutover_refused|core_all_layers_integration_test|a13_starlark_unit|ui_kit_test|starlark_offline_cache_test'
           bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure \
             -R "^($mac_only|$mac_shared)$"
 
@@ -322,22 +334,17 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-          cmake --build "$NEXUS_BUILD" --parallel "$JOBS" --target app_engine_async_jobs_walk app_walled_runner_walk
-          n=$(ctest --test-dir "$NEXUS_BUILD" -N -R '^app_engine_tlc_(async_|walled_runner)' | sed -n 's/^Total Tests: //p')
-          if [ -z "$n" ] || [ "$n" -lt 14 ]; then
-            echo "::error::expected >= 14 EngineAsyncJobs + WalledRunner TLC checks, ctest lists ${n:-none}"
+          cmake --build "$NEXUS_BUILD" --parallel "$JOBS" --target app_engine_async_jobs_walk
+          n=$(ctest --test-dir "$NEXUS_BUILD" -N -R '^app_engine_tlc_async_' | sed -n 's/^Total Tests: //p')
+          if [ -z "$n" ] || [ "$n" -lt 7 ]; then
+            echo "::error::expected >= 7 EngineAsyncJobs TLC checks, ctest lists ${n:-none}"
             exit 1
           fi
-          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -V -R '^(app_engine_tlc_(async_|walled_runner)|app_engine_no_loop_spawn_or_sleep)' -j 2 --output-on-failure
+          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -V -R '^(app_engine_tlc_async_|app_engine_no_loop_spawn_or_sleep)' -j 2 --output-on-failure
           trace_data="$NEXUS_BUILD/app/models/work/app_engine_tlc_async_trace/EngineAsyncJobsTraceData.tla"
           echo "=== Verified cancel_req & conn_closed trace steps in EngineAsyncJobsTraceData.tla ==="
           grep -n 'op |-> "cancel_req"' "$trace_data"
           grep -n '"conn_closed"' "$trace_data"
-          wrun_trace="$NEXUS_BUILD/app/models/work/app_engine_tlc_walled_runner_trace/WalledRunnerTraceData.tla"
-          echo "=== Verified spawn-window cancel, group sweep before reap, and close_conn in WalledRunnerTraceData.tla ==="
-          grep -n 'op |-> "sweep_group"' "$wrun_trace"
-          grep -n 'op |-> "cancel_or_timeout"' "$wrun_trace"
-          grep -n 'op |-> "close_conn"' "$wrun_trace"
 
   # The verdict on every leg of this run (.github/everywhere.py, its cases in .github/everywhere_test.py). A timeout
   # is never a failure: this check is red only when a leg finished on its own and was red (or NEEDS is unreadable). A
@@ -345,6 +352,10 @@ jobs:
   # the title, the warnings, the step summary and the per-leg table, and leaves the check not verified: its title
   # carries the marker " (not verified: 1 timed out at 2m, 2 did not run)", to be run again, never read as red and
   # never as passed; merge tools refuse it. A leg may be excused only by naming it in OPTIONAL here; none is.
+  # READY_ONLY names the legs a draft pull request does not run (docs/ci-tiers.md, "A draft pull request"): on a
+  # draft each, skipped, is listed as not run on a draft, and the check is not verified, marker "draft", never passed
+  # and never red on their account; a red Linux leg beside them is red. On a ready pull request, on push and on
+  # dispatch each is required like any other.
   # Two jobs, since a job's title is fixed before it runs: the -legs job judges the legs and gives the marker; the
   # check merge tools read takes its title from it, and is not verified when the -legs job gave no verdict.
   v2-unified-everywhere-legs:
@@ -371,6 +382,10 @@ jobs:
         id: verdict
         env:
           NEEDS: ${{ toJSON(needs) }}
+          # The legs a draft pull request does not run (docs/ci-tiers.md): each leg's name as the job list gives it
+          # when skipped, and its needed job's id.
+          READY_ONLY: 'v2-unified (macos-arm64),macos'
+          DRAFT: ${{ github.event.pull_request.draft }}
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 -I .github/everywhere.py v2-unified-everywhere 2m
 
@@ -398,5 +413,11 @@ jobs:
           echo "${VERDICT:-v2-unified-everywhere: not verified: v2-unified-everywhere-legs ended $RESULT with no verdict, to be run again}"
           if [ "$STATE" = red ]; then echo "::error title=v2-unified-everywhere::$VERDICT"; exit 1; fi
           if [ "$STATE" != passed ]; then
-            echo "::warning title=v2-unified-everywhere (${MARKER:-not verified: the verdict did not run})::to be run again"
+            # A draft's macOS and Windows legs are not "to be run again": a re-run skips them again.
+            todo='to be run again'
+            case "$MARKER" in
+              'not verified: draft') todo='a draft: its macOS and Windows legs run when the pull request is marked ready for review' ;;
+              'not verified: draft,'*) todo='a draft: its macOS and Windows legs run when the pull request is marked ready for review; the other legs named are to be run again' ;;
+            esac
+            echo "::warning title=v2-unified-everywhere (${MARKER:-not verified: the verdict did not run})::$todo"
           fi

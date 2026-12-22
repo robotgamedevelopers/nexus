@@ -1804,6 +1804,16 @@ Status UnifiedServerEngine::open_components(
         return Status{Code::os, 0, "A8 DriverSessionManager::open failed: " + drv_st.message()};
     }
     if (live_drivers == nullptr) drivers_->set_admin_authority(admin_authority);
+    {
+        std::set<std::string> live_seats = drivers_->seats_with_live_processes();
+        for (const auto& jrec : job_mgr_->list()) {
+            if (jrec.state == jobs::JobState::running || jrec.state == jobs::JobState::starting) {
+                if (!jrec.wall.profile_id.empty()) live_seats.insert(jrec.wall.profile_id);
+                if (!jrec.principal.empty()) live_seats.insert(jrec.principal);
+            }
+        }
+        platform_wall_ptr->schedule_tmp_cleanup(live_seats);
+    }
     drivers_->set_wall_wrapper(
         [platform_wall_ptr](const drivers::SessionConfig& scfg, const drivers::HarnessLaunchOptions& lopts,
                             std::vector<std::string>& argv, std::vector<int>& preserve_fds) {
