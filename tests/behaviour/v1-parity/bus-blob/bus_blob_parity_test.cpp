@@ -8,10 +8,10 @@
 // so there is no MCP path to this feature to drive. Sizes are the durable bus bytes in A9's store (MemoryStoreBackend,
 // the keyed records A2 holds: meta plus each message, wake and board record). No real time, sockets or network.
 //
-// W1 in cases.txt is v1.0.80's refusal of the 51st wake (kMaxOpenPerAuthor = 50,
-// src/sync/notes.cpp:283-284). overrides.json is the row 3.9 difference: v2 accepts it.
-// This suite has no generator. M1 and M2 stay the honest failures: delivered records keep
-// their body (app/bus/bus.cpp:1355-1360). B1 still asserts the board bound.
+// W1 and B1 in cases.txt are v1.0.80's refusals of the 51st wake and the 51st open board note
+// (kMaxOpenPerAuthor = 50, src/sync/notes.cpp:283-284 and :510-512). overrides.json is the row 3.9
+// difference: v2 accepts both. This suite has no generator. M1 and M2 stay the honest failures:
+// delivered records keep their body (app/bus/bus.cpp:1355-1360).
 //
 // Usage: bus_blob_parity_test [cases.txt]   (default: the path compiled in as BUS_BLOB_CASES)
 
@@ -405,6 +405,36 @@ bool recorded_w1(const std::vector<std::pair<int, std::string>>& lines, W1Record
     return saw_wake && saw_expect && out.expect_wakes >= 0 && out.growth_max >= 0 && !out.refusal.empty();
 }
 
+struct B1Recorded {
+    std::string refusal;
+    std::vector<std::int64_t> board_records;
+    int growth_max = -1;
+};
+
+// B1's refusal text, its "expect board-records" counts in order and its growth bound, as recorded.
+bool recorded_b1(const std::vector<std::pair<int, std::string>>& lines, B1Recorded& out) {
+    bool in = false;
+    for (const auto& item : lines) {
+        std::string id;
+        if (line_case_id(item.second, id)) {
+            if (in) break;
+            in = id == "B1";
+            continue;
+        }
+        if (!in) continue;
+        const auto w = words(item.second);
+        if (w.empty()) continue;
+        if (out.refusal.empty() && w[0] == "post-refused") {
+            out.refusal = rest_after(item.second, 3);
+        } else if (w[0] == "expect" && w.size() >= 3 && w[1] == "board-records") {
+            out.board_records.push_back(std::stoll(w[2]));
+        } else if (out.growth_max < 0 && w[0] == "expect" && w.size() >= 3 && w[1] == "growth-max") {
+            out.growth_max = std::stoi(w[2]);
+        }
+    }
+    return !out.refusal.empty() && !out.board_records.empty() && out.growth_max >= 0;
+}
+
 bool w1_id_does_not_match_w10() {
     if (!case_line_is("case W1 one-shot wakes", "W1")) return false;
     if (case_line_is("case W10 one-shot wakes", "W1")) return false;
@@ -480,9 +510,12 @@ bool refused_override_fails_load() {
 } // namespace
 
 #include "../common/parity_line.h"
-// cases.txt keeps v1.0.80's W1. The loader is JSON, so this builds one case object from
-// W1's recorded lines (not a second copy of those numbers), applies overrides.json, and
-// rewrites those lines from the patched object. The case id is the whole second word.
+// cases.txt keeps v1.0.80's W1 and B1. The loader is JSON, so this builds one case object for each
+// from its recorded lines (not a second copy of those numbers), applies overrides.json to both in one
+// call (an entry naming a case not given is refused), and rewrites those lines from the patched
+// objects. The case id is the whole second word.
+bool apply_b1_override(std::vector<std::pair<int, std::string>>& lines, const B1Recorded& start,
+                       const nexus::app::broker::JsonValue& got);
 bool apply_w1_override(std::vector<std::pair<int, std::string>>& lines, const std::string& cases_path, int& named) {
     using nexus::app::broker::JsonValue;
     W1Recorded start;
@@ -498,6 +531,19 @@ bool apply_w1_override(std::vector<std::pair<int, std::string>>& lines, const st
     w1.set("expect_wakes", JsonValue::make_int(start.expect_wakes));
     w1.set("growth_max", JsonValue::make_int(start.growth_max));
     cases.array_val.push_back(std::move(w1));
+    B1Recorded b1_start;
+    if (!recorded_b1(lines, b1_start)) {
+        std::cerr << "B1 recorded start is missing from the fixture" << std::endl;
+        return false;
+    }
+    JsonValue b1 = JsonValue::make_object();
+    b1.set("id", JsonValue::make_string("B1"));
+    b1.set("refusal", JsonValue::make_string(b1_start.refusal));
+    JsonValue records = JsonValue::make_array();
+    for (const std::int64_t n : b1_start.board_records) records.array_val.push_back(JsonValue::make_int(n));
+    b1.set("board_records", std::move(records));
+    b1.set("growth_max", JsonValue::make_int(b1_start.growth_max));
+    cases.array_val.push_back(std::move(b1));
     std::string err;
     const auto ov = std::filesystem::path(cases_path).parent_path() / "overrides.json";
     if (!nexus::v1_parity::apply_case_overrides(cases, ov, "v1-parity bus-blob", err, named)) {
@@ -549,8 +595,60 @@ bool apply_w1_override(std::vector<std::pair<int, std::string>>& lines, const st
         out.push_back(item);
     }
     lines.swap(out);
+    return apply_b1_override(lines, b1_start, cases.array_val[1]);
+}
+
+// B1: with the patched refusal deleted, each post-refused line is one more accepted post (in its own
+// group, so the takes stay on b1), and the board-records and growth-max lines take the patched counts.
+bool apply_b1_override(std::vector<std::pair<int, std::string>>& lines, const B1Recorded& start,
+                       const nexus::app::broker::JsonValue& got) {
+    const bool drop_refusal = got.find("refusal") == nullptr;
+    std::vector<std::int64_t> want_records = start.board_records;
+    if (const auto* r = got.find("board_records"); r != nullptr && r->is_array()) {
+        if (r->array_val.size() != want_records.size()) {
+            std::cerr << "overrides.json: B1 board_records needs " << want_records.size() << " counts" << std::endl;
+            return false;
+        }
+        for (std::size_t i = 0; i < want_records.size(); ++i) want_records[i] = r->array_val[i].int_val;
+    }
+    std::int64_t growth_max = start.growth_max;
+    got.get_int("growth_max", growth_max);
+    const std::string from_growth = "expect growth-max " + std::to_string(start.growth_max);
+    bool in_b1 = false;
+    std::size_t records_seen = 0;
+    int extra = 0;
+    std::vector<std::pair<int, std::string>> out;
+    for (const auto& item : lines) {
+        const std::string& line = item.second;
+        std::string id;
+        if (line_case_id(line, id)) {
+            in_b1 = id == "B1";
+            out.push_back(item);
+            continue;
+        }
+        if (!in_b1) {
+            out.push_back(item);
+            continue;
+        }
+        if (drop_refusal && line.rfind("post-refused ", 0) == 0) {
+            const auto w = words(line);
+            out.emplace_back(item.first, "post " + w.at(1) + " 1 as b1r" + std::to_string(++extra));
+            continue;
+        }
+        if (line.rfind("expect board-records ", 0) == 0 && records_seen < want_records.size()) {
+            out.emplace_back(item.first, "expect board-records " + std::to_string(want_records[records_seen++]));
+            continue;
+        }
+        if (line == from_growth) {
+            out.emplace_back(item.first, "expect growth-max " + std::to_string(growth_max));
+            continue;
+        }
+        out.push_back(item);
+    }
+    lines.swap(out);
     return true;
 }
+
 int main(int argc, char** argv) {
     if (!w1_id_does_not_match_w10()) {
         std::cerr << "case W1 selected W10" << std::endl;
