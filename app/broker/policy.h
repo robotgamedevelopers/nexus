@@ -78,6 +78,9 @@ struct BrokerDirectory {
     // Optional absolute path to the local nexus-config helper. Requires server_dir.
     std::string config_sidecar;
     bool enable_host_nova_bridge = true;
+    // Host nova-bus CLI bridge for nexus_bus_send / nexus_bus_status. False routes plain sends and peer status
+    // to native peer_bus_host while keeping non-bus nova helper tools bridged.
+    bool enable_host_nova_bus_bridge = true;
     std::map<std::string, SshHostEntry> ssh_hosts;
     // Optional override of `/usr/bin/ssh -Q key` supported key types (empty = auto-detect & cache).
     std::set<std::string> supported_ssh_key_algorithms;

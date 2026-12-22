@@ -463,6 +463,25 @@ CommandOutput HostProcessRunner::run(const CommandSpec& spec, int timeout_second
     core::platform::ExitStatus es{};
     bool ended = false, out_open = true, err_open = true;
     while (!ended) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) {
+            out.timed_out = true;
+            (void)proc.soft_terminate();
+            const auto grace_end = now + std::chrono::milliseconds(50);
+            while (!ended && std::chrono::steady_clock::now() < grace_end) {
+                if (const auto ps = proc.poll(ended, es); !ps.ok() || ended) break;
+#if defined(_WIN32)
+                ::Sleep(5);
+#else
+                (void)::poll(nullptr, 0, 5);
+#endif
+            }
+            if (!ended) {
+                (void)proc.kill_group();
+                (void)proc.wait(es);
+            }
+            break;
+        }
 #if defined(_WIN32)
         bool prog = false;
         for (int idx = 0; idx < 2; ++idx) {
@@ -474,22 +493,36 @@ CommandOutput HostProcessRunner::run(const CommandSpec& spec, int timeout_second
             else if (avail > 0) { read_chunk(h, idx == 0 ? out.stdout_text : out.stderr_text, avail, op); prog = true; }
         }
 #else
+        const auto rem_ms = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+        const int wait_ms = static_cast<int>(rem_ms <= 0 ? 0 : (rem_ms < 10 ? rem_ms : 10));
         struct pollfd pfds[2] = {{out_open ? static_cast<int>(out_a.get()) : -1, POLLIN, 0},
                                  {err_open ? static_cast<int>(err_a.get()) : -1, POLLIN, 0}};
-        if (out_open || err_open) (void)::poll(pfds, 2, 10);
+        (void)::poll(pfds, 2, wait_ms);
         if (out_open && (pfds[0].revents & (POLLIN | POLLHUP | POLLERR)) != 0) read_chunk(out_a, out.stdout_text, 4096, out_open);
         if (err_open && (pfds[1].revents & (POLLIN | POLLHUP | POLLERR)) != 0) read_chunk(err_a, out.stderr_text, 4096, err_open);
 #endif
         if (const auto ps = proc.poll(ended, es); !ps.ok() || ended) break;
-        if (std::chrono::steady_clock::now() >= deadline) {
-            out.timed_out = true; (void)proc.kill_group(); (void)proc.wait(es); break;
-        }
 #if defined(_WIN32)
         if (!prog) ::Sleep(5);
 #endif
     }
-    while (out_open) read_chunk(out_a, out.stdout_text, 4096, out_open);
-    while (err_open) read_chunk(err_a, out.stderr_text, 4096, err_open);
+    if (out.timed_out) {
+#if !defined(_WIN32)
+        while (out_open) {
+            struct pollfd pfd = {static_cast<int>(out_a.get()), POLLIN, 0};
+            if (::poll(&pfd, 1, 0) <= 0 || (pfd.revents & (POLLIN | POLLHUP | POLLERR)) == 0) break;
+            read_chunk(out_a, out.stdout_text, 4096, out_open);
+        }
+        while (err_open) {
+            struct pollfd pfd = {static_cast<int>(err_a.get()), POLLIN, 0};
+            if (::poll(&pfd, 1, 0) <= 0 || (pfd.revents & (POLLIN | POLLHUP | POLLERR)) == 0) break;
+            read_chunk(err_a, out.stderr_text, 4096, err_open);
+        }
+#endif
+    } else {
+        while (out_open) read_chunk(out_a, out.stdout_text, 4096, out_open);
+        while (err_open) read_chunk(err_a, out.stderr_text, 4096, err_open);
+    }
     out.exit_code = out.timed_out ? -1 : (es.signaled ? (128 + es.code) : es.code);
     return out;
 }

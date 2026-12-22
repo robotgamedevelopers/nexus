@@ -69,6 +69,8 @@ struct EngineConfig {
     std::string wall_exec_bin;
     // Optional ProcessHost override for deterministic tests; nullptr uses real drivers::make_os_process_host().
     drivers::ProcessHost* driver_process_host_override = nullptr;
+    // Optional ProcessRunner override for deterministic broker unit tests; nullptr installs broker::HostProcessRunner.
+    broker::ProcessRunner* broker_process_runner_override = nullptr;
     // Optional CapabilityChecker for JobManager (jobs.unwalled / jobs.network); nullptr denies privileged jobs.
     jobs::CapabilityChecker* jobs_caps = nullptr;
     std::string fault_mode;
@@ -330,6 +332,7 @@ private:
     std::unique_ptr<broker::TimerPort> broker_timer_port_;
     std::unique_ptr<broker::DutyHost> duty_host_;
     std::unique_ptr<broker::ThemeStarUiLayer> ui_layer_host_;
+    std::unique_ptr<broker::ProcessRunner> broker_process_runner_;
     std::unique_ptr<broker::McpServer> broker_;
 
     mutable std::mutex game_mu_;

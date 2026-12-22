@@ -183,7 +183,7 @@ bool has_caller_spoof_key(const JsonValue& params) {
 }  // namespace
 
 std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge, bool include_timers, bool include_board,
-                                                 bool include_peer_bus) {
+                                                 bool include_peer_bus, bool include_nova_bus_bridge) {
     std::vector<ToolSpec> tools;
     tools.push_back(make_tool("nexus_health", "Check before long work, in one short answer: tools status, bus delivery, sub-agent slots, and session meter (context, tokens, cost, quota).", R"({"type":"object","properties":{},"additionalProperties":false})"));
     tools.push_back(make_tool("nexus_version", "Show the running nexus server and connected client build versions.", R"({"type":"object","properties":{},"additionalProperties":false})"));
@@ -196,25 +196,8 @@ std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge, bool 
     tools.push_back(make_tool("nexus_discord", "Use this AI's own server-held Discord bot over PQ-TLS.", R"({"type":"object","properties":{"action":{"type":"string","enum":["guilds","channels","read","send","reply","react"]},"guild_id":{"type":"string"},"channel_id":{"type":"string"},"message_id":{"type":"string"},"text":{"type":"string"},"emoji":{"type":"string"},"limit":{"type":"integer"}},"required":["action"],"additionalProperties":false})"));
     tools.push_back(make_tool("nexus_ui", "Change how the person's nexus window looks and behaves, live, only when they asked in this session in their own words. Edits their own layer of the window on the server's machine, checked by the window's validator (a refusal says why; locked rules are refused): show [key], set key value who, unset key who, undo who, history. key is a dotted path (ui_colors.clock_ink); value is JSON or a bare word. Use unset to restore a setting to its default, or undo to revert the last change.", R"({"type":"object","properties":{"action":{"type":"string","enum":["show","set","unset","undo","history"]},"key":{"type":"string","maxLength":256},"value":{"type":"string","maxLength":16384},"who":{"type":"string","maxLength":256}},"required":["action"],"additionalProperties":false})"));
     tools.push_back(make_tool("nexus_session_open", "Open a visible named secondary session for this AI without stealing user focus, and start its turn on brief.", R"({"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":64},"brief":{"type":"string","minLength":1}},"required":["name","brief"],"additionalProperties":false})"));
-    if (include_nova_bridge) {
-        static constexpr const char* kBridgeSchema = R"({"type":"object","properties":{"action":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"timeoutSeconds":{"type":"integer"}},"additionalProperties":false})";
-        tools.push_back(make_tool("nexus_tools", "Inspect Day-1 bridged nova-tools and nova-sprint verbs.", R"({"type":"object","properties":{"action":{"type":"string"},"tool":{"type":"string"},"name":{"type":"string"},"full":{"type":"boolean"}},"additionalProperties":false})"));
-        if (include_timers) {
-            tools.push_back(make_tool("nexus_bus_send", kTimedSendDesc, kTimedSendSchemaBridge));
-        } else {
-            tools.push_back(make_tool("nexus_bus_send", "Send a nova-bus message with server-pinned --as identity.", R"({"type":"object","properties":{"to":{"oneOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"subject":{"type":"string"},"body":{"type":"string"},"re":{"type":"string"}},"required":["to","subject","body"],"additionalProperties":false})"));
-        }
-        tools.push_back(bus_status_tool(true, include_timers, include_board));
-        tools.push_back(make_tool("nexus_cairn", "Run nova-cairn session cairn and memory index operations.", kBridgeSchema));
-        tools.push_back(make_tool("nexus_config", "Watch nexus friend configuration changes via nova-config.", R"({"type":"object","properties":{"action":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"waitSeconds":{"type":"integer"}},"additionalProperties":false})"));
-        tools.push_back(make_tool("nexus_registry", "nova-config: the fleet's registry of machines, services, friends, harnesses, providers, models and rented machines, and its history. Give nova-config's arguments in args, e.g. [\"machine\", \"list\", \"--json\"], [\"rented\", \"set\", \"box\", \"--return_by\", \"2026-12-01T00:00:00Z\"] or [\"history\", \"--max\", \"20\"]; [\"help\"] lists every verb. Every AI may read: help, schema, inventory, history, <kind> list, <kind> show (friend watch streams, so it is refused: list again instead). inventory alone answers a small summary (each group and its hosts); [\"inventory\", \"--group\", <group>] or [\"inventory\", \"--hosts\", \"a,b\"] answers with just those hosts' variables, [\"inventory\", \"--host\", <name>] is one host's, and [\"inventory\", \"--list\"] is the whole inventory (over 100 KB). A write (add, set, remove) needs the admin mark or the registry.<kind>.<op> capability, and is recorded under your name; --pg, --actor and --output are set by nexus. The output and exit status are nova-config's own.", R"J({"type":"object","required":["args"],"properties":{"args":{"type":"array","items":{"type":"string"},"minItems":1},"timeoutSeconds":{"type":"integer","minimum":1,"description":"How long nova-config may run before it is stopped (default 120; no upper limit)"}},"additionalProperties":false})J"));
-        tools.push_back(make_tool("nexus_sprint", "Run nova-sprint v2 coordinator and worker verbs with server-pinned --as identity.", kBridgeSchema));
-        tools.push_back(make_tool("nexus_fleet", "Run nova-fleet inventory, health, and play operations.", kBridgeSchema));
-        tools.push_back(make_tool("nexus_reserve", "Manage fleet machine reservations via nova-reserve.", kBridgeSchema));
-        tools.push_back(make_tool("nexus_sandbox", "Check, probe, or run nova-sandbox confinement.", kBridgeSchema));
-        tools.push_back(make_tool("nexus_roadmap", "Check or render ROADMAP.md tables via nova-roadmap.", kBridgeSchema));
-        tools.push_back(make_tool("nexus_go_cache_clean", "Clean or dry-run Go build caches via nova-go-cache-clean.", kBridgeSchema));
-    } else if (include_timers || include_board || include_peer_bus) {
+    const bool use_bus_bridge = include_nova_bridge && include_nova_bus_bridge;
+    auto add_native_bus_tools = [&]() {
         if (include_timers || include_peer_bus) {
             ToolSpec send = make_tool("nexus_bus_send", include_timers ? kTimedSendDesc : "", include_timers
                                           ? kTimedSendSchema
@@ -228,6 +211,31 @@ std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge, bool 
             tools.push_back(std::move(send));
         }
         tools.push_back(bus_status_tool(false, include_timers, include_board, include_peer_bus));
+    };
+    if (include_nova_bridge) {
+        static constexpr const char* kBridgeSchema = R"({"type":"object","properties":{"action":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"timeoutSeconds":{"type":"integer"}},"additionalProperties":false})";
+        tools.push_back(make_tool("nexus_tools", "Inspect Day-1 bridged nova-tools and nova-sprint verbs.", R"({"type":"object","properties":{"action":{"type":"string"},"tool":{"type":"string"},"name":{"type":"string"},"full":{"type":"boolean"}},"additionalProperties":false})"));
+        if (use_bus_bridge) {
+            if (include_timers) {
+                tools.push_back(make_tool("nexus_bus_send", kTimedSendDesc, kTimedSendSchemaBridge));
+            } else {
+                tools.push_back(make_tool("nexus_bus_send", "Send a nova-bus message with server-pinned --as identity.", R"({"type":"object","properties":{"to":{"oneOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"subject":{"type":"string"},"body":{"type":"string"},"re":{"type":"string"}},"required":["to","subject","body"],"additionalProperties":false})"));
+            }
+            tools.push_back(bus_status_tool(true, include_timers, include_board));
+        } else if (include_timers || include_board || include_peer_bus) {
+            add_native_bus_tools();
+        }
+        tools.push_back(make_tool("nexus_cairn", "Run nova-cairn session cairn and memory index operations.", kBridgeSchema));
+        tools.push_back(make_tool("nexus_config", "Watch nexus friend configuration changes via nova-config.", R"({"type":"object","properties":{"action":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"waitSeconds":{"type":"integer"}},"additionalProperties":false})"));
+        tools.push_back(make_tool("nexus_registry", "nova-config: the fleet's registry of machines, services, friends, harnesses, providers, models and rented machines, and its history. Give nova-config's arguments in args, e.g. [\"machine\", \"list\", \"--json\"], [\"rented\", \"set\", \"box\", \"--return_by\", \"2026-12-01T00:00:00Z\"] or [\"history\", \"--max\", \"20\"]; [\"help\"] lists every verb. Every AI may read: help, schema, inventory, history, <kind> list, <kind> show (friend watch streams, so it is refused: list again instead). inventory alone answers a small summary (each group and its hosts); [\"inventory\", \"--group\", <group>] or [\"inventory\", \"--hosts\", \"a,b\"] answers with just those hosts' variables, [\"inventory\", \"--host\", <name>] is one host's, and [\"inventory\", \"--list\"] is the whole inventory (over 100 KB). A write (add, set, remove) needs the admin mark or the registry.<kind>.<op> capability, and is recorded under your name; --pg, --actor and --output are set by nexus. The output and exit status are nova-config's own.", R"J({"type":"object","required":["args"],"properties":{"args":{"type":"array","items":{"type":"string"},"minItems":1},"timeoutSeconds":{"type":"integer","minimum":1,"description":"How long nova-config may run before it is stopped (default 120; no upper limit)"}},"additionalProperties":false})J"));
+        tools.push_back(make_tool("nexus_sprint", "Run nova-sprint v2 coordinator and worker verbs with server-pinned --as identity.", kBridgeSchema));
+        tools.push_back(make_tool("nexus_fleet", "Run nova-fleet inventory, health, and play operations.", kBridgeSchema));
+        tools.push_back(make_tool("nexus_reserve", "Manage fleet machine reservations via nova-reserve.", kBridgeSchema));
+        tools.push_back(make_tool("nexus_sandbox", "Check, probe, or run nova-sandbox confinement.", kBridgeSchema));
+        tools.push_back(make_tool("nexus_roadmap", "Check or render ROADMAP.md tables via nova-roadmap.", kBridgeSchema));
+        tools.push_back(make_tool("nexus_go_cache_clean", "Clean or dry-run Go build caches via nova-go-cache-clean.", kBridgeSchema));
+    } else if (include_timers || include_board || include_peer_bus) {
+        add_native_bus_tools();
     }
     return tools;
 }
@@ -236,7 +244,8 @@ McpServer::McpServer(BrokerConfig config)
     : config_(std::move(config)),
       default_policy_(config_.directory),
       tools_(build_broker_tool_registry(config_.directory.enable_host_nova_bridge, config_.timer_port != nullptr,
-                                        config_.board_host != nullptr, config_.peer_bus_host != nullptr)) {
+                                        config_.board_host != nullptr, config_.peer_bus_host != nullptr,
+                                        config_.directory.enable_host_nova_bus_bridge)) {
     if (!config_.directory.config_sidecar.empty()) {
         const auto tool = std::find_if(tools_.begin(), tools_.end(),
                                        [](const ToolSpec& t) { return t.name == "nexus_config"; });
@@ -545,8 +554,10 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
         result = handle_version(caller, tool_args);
     } else if (tool_name == "nexus_own") {
         result = handle_own(caller, tool_args, ledger_);
+        const bool use_bus_bridge =
+            config_.directory.enable_host_nova_bridge && config_.directory.enable_host_nova_bus_bridge;
         if (result.ok && result.action == "list" && config_.peer_bus_host != nullptr &&
-            !config_.directory.enable_host_nova_bridge && !caller.is_child) {
+            !use_bus_bridge && !caller.is_child) {
             const PolicyDecision decision = policy.evaluate(PolicyQuery{caller, tool_name, "list", "", false, tool_args});
             if (!decision.allowed) {
                 result = BrokerInfraResult{false, true, decision.reason, decision.capability, "", "list",
@@ -591,16 +602,22 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
             result = BrokerInfraResult{false, true, decision.reason, decision.capability, "", action,
                                        decision.domain, {}};
         }
-    } else if (tool_name == "nexus_bus_send" && (config_.timer_port != nullptr || config_.directory.enable_host_nova_bridge) &&
+    } else if (tool_name == "nexus_bus_send" &&
+               (config_.timer_port != nullptr ||
+                (config_.directory.enable_host_nova_bridge && config_.directory.enable_host_nova_bus_bridge)) &&
                is_timer_send(tool_args)) {
         result = handle_timer_send(caller, tool_args, policy, config_.timer_port);
-    } else if (tool_name == "nexus_bus_status" && (config_.timer_port != nullptr || config_.directory.enable_host_nova_bridge) &&
+    } else if (tool_name == "nexus_bus_status" &&
+               (config_.timer_port != nullptr ||
+                (config_.directory.enable_host_nova_bridge && config_.directory.enable_host_nova_bus_bridge)) &&
                is_timer_status(tool_args)) {
         result = handle_timer_status(caller, tool_args, policy, config_.timer_port);
-    } else if (config_.peer_bus_host != nullptr && !config_.directory.enable_host_nova_bridge &&
+    } else if (config_.peer_bus_host != nullptr &&
+               !(config_.directory.enable_host_nova_bridge && config_.directory.enable_host_nova_bus_bridge) &&
                (tool_name == "nexus_bus_send" || tool_name == "nexus_bus_status")) {
         result = handle_peer_bus(caller, tool_name, tool_args, policy, *config_.peer_bus_host);
-    } else if (config_.timer_port != nullptr && !config_.directory.enable_host_nova_bridge &&
+    } else if (config_.timer_port != nullptr &&
+               !(config_.directory.enable_host_nova_bridge && config_.directory.enable_host_nova_bus_bridge) &&
                (tool_name == "nexus_bus_send" || tool_name == "nexus_bus_status")) {
         result = BrokerInfraResult{false, true,
                                    tool_name == "nexus_bus_send"
@@ -608,7 +625,9 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
                                          "(with a key) to set one."
                                        : "Unknown bus action. For timers, use scheduled or cancel.",
                                    "bus.timer", "bus.timers", "", caller.access_domain(), {}};
-    } else if (config_.directory.enable_host_nova_bridge && is_nova_bridge_tool_name(tool_name)) {
+    } else if (config_.directory.enable_host_nova_bridge && is_nova_bridge_tool_name(tool_name) &&
+               (config_.directory.enable_host_nova_bus_bridge ||
+                (tool_name != "nexus_bus_send" && tool_name != "nexus_bus_status"))) {
         result = handle_nova_bridge(caller, tool_name, tool_args, policy, config_.directory, runner, config_.inherited_env);
     } else {
         audit_raw(tool_name, "call", "mcp.tool.unknown", "error", "unknown tool " + tool_name);

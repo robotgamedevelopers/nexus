@@ -562,6 +562,15 @@ if(NEXUS_UNIFIED_ENGINE)
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_board_mcp_test)
         set_tests_properties(app_engine_board_mcp_test PROPERTIES LABELS unit TIMEOUT 60)
 
+        # Swap Gate 1.4: Engine installs ProcessRunner + helper nova_bin_dir, and plain nexus_bus_send routes natively.
+        add_executable(app_engine_broker_runner_test tests/engine_broker_runner_test.cpp)
+        target_link_libraries(app_engine_broker_runner_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_broker_runner_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_broker_runner_test)
+        add_test(NAME app_engine_broker_runner_test COMMAND app_engine_broker_runner_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_broker_runner_test)
+        set_tests_properties(app_engine_broker_runner_test PROPERTIES LABELS unit TIMEOUT 60)
+
         add_executable(app_engine_copy_roots_test tests/engine_copy_roots_test.cpp)
         target_link_libraries(app_engine_copy_roots_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_copy_roots_test PRIVATE ${app_warnings})

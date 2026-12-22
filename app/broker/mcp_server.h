@@ -79,6 +79,8 @@ public:
     const SecretRedactor& redactor() const;
     // The directory this server was built with (read-only): what its tools check callers against.
     const BrokerDirectory& directory() const { return config_.directory; }
+    bool has_process_runner() const { return config_.process_runner != nullptr; }
+    const PeerBusHost* peer_bus_host() const { return config_.peer_bus_host; }
 
     // Handles one raw JSON-RPC 2.0 request bound strictly to server-verified `caller`.
     // Returns serialized JSON-RPC 2.0, or an empty string for a notification or accepted deferred reply.
@@ -117,6 +119,7 @@ private:
 };
 
 std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge = true, bool include_timers = false,
-                                                 bool include_board = false, bool include_peer_bus = false);
+                                                 bool include_board = false, bool include_peer_bus = false,
+                                                 bool include_nova_bus_bridge = true);
 
 }  // namespace nexus::app::broker

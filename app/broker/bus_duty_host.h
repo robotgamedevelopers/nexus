@@ -80,8 +80,9 @@ public:
 
     DutyAnswer peer_send(const CallerContext& caller, const std::string& to,
                          const std::string& subject, const std::string& body, const std::string& reply_to) override {
-        const std::uint64_t session = session_of(caller.session_id);
-        if (caller.is_child || !session || !configured(caller.ai_name)) return {false, kDutyCallerRefusal};
+        const bus::BusState st = bus_.snapshot();
+        const std::uint64_t session = resolve_sender_session(caller, st);
+        if (caller.is_child || !session || !configured(caller.ai_name, st)) return {false, kDutyCallerRefusal};
         bus::SendRequest ask;
         ask.from_session = session;
         ask.from_ai = caller.ai_name;
@@ -243,6 +244,28 @@ private:
         const char* end = id.data() + id.size();
         const auto r = std::from_chars(id.data(), end, n);
         return (r.ec == std::errc{} && r.ptr == end) ? n : 0;
+    }
+
+    // Seat-authenticated engine RPCs without an originating tab pass session_id "0"; bind them to the AI's live
+    // continuing conversation (or active non-archived session) while keeping malformed non-"0" ids refused.
+    static std::uint64_t resolve_sender_session(const CallerContext& caller, const bus::BusState& st) {
+        const std::uint64_t explicit_sid = session_of(caller.session_id);
+        if (explicit_sid != 0) return explicit_sid;
+        if (caller.session_id != "0") return 0;
+        for (const auto& ai : st.ais) {
+            if (ai.removed || !same_ai(ai.name, caller.ai_name)) continue;
+            if (const auto cit = st.continuing_sessions.find(ai.uid); cit != st.continuing_sessions.end()) {
+                for (const auto& sess : st.sessions) {
+                    if (sess.id == cit->second && !sess.archived) return sess.id;
+                }
+            }
+            for (const auto& sess : st.sessions) {
+                if (!sess.archived && (sess.ai_uid == ai.uid || same_ai(sess.ai_name, caller.ai_name))) {
+                    return sess.id;
+                }
+            }
+        }
+        return 0;
     }
 
     std::mutex mu_;

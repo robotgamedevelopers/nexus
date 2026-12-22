@@ -1657,13 +1657,88 @@ Status UnifiedServerEngine::open_components(
             });
         bcfg.ui_layer_host = ui_layer_host_.get();
     }
+    auto resolve_broker_nova_bin_dir = [](const std::string& configured) -> std::string {
+        auto trim_slash = [](std::string dir) {
+            while (dir.size() > 1 && dir.back() == '/') dir.pop_back();
+            return dir;
+        };
+        if (!configured.empty()) return trim_slash(configured);
+        if (const char* env_dir = std::getenv("NEXUS_NOVA_BIN_DIR"); env_dir != nullptr && env_dir[0] != '\0') {
+            return trim_slash(env_dir);
+        }
+        std::string self;
+        std::string exe_helper_dir;
+        if (core::platform::self_path(self).ok() && !self.empty() && self.front() == '/') {
+            constexpr std::string_view kAppTail = "/Nexus.app/Contents/MacOS/Nexus";
+            const auto same_ci = [](char a, char b) {
+                const auto lo = [](char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; };
+                return lo(a) == lo(b);
+            };
+            if (self.size() > kAppTail.size() &&
+                std::equal(kAppTail.begin(), kAppTail.end(),
+                           self.end() - static_cast<std::ptrdiff_t>(kAppTail.size()), same_ci)) {
+                exe_helper_dir = self.substr(0, self.size() - kAppTail.size()) + "/bin";
+            } else if (const auto slash = self.rfind('/'); slash != std::string::npos && slash > 0) {
+                exe_helper_dir = self.substr(0, slash);
+            }
+            if (!exe_helper_dir.empty()) {
+                std::error_code ec;
+                for (const char* helper : {"nova-cairn", "nova-roadmap", "nova-config", "nexus-reserve"}) {
+                    const auto cand = std::filesystem::path(exe_helper_dir) / helper;
+                    if (std::filesystem::exists(cand, ec) && std::filesystem::is_regular_file(cand, ec)) {
+                        return trim_slash(exe_helper_dir);
+                    }
+                }
+            }
+        }
+#if defined(_WIN32)
+        char* up = nullptr;
+        std::size_t up_len = 0;
+        if (_dupenv_s(&up, &up_len, "USERPROFILE") == 0 && up != nullptr) {
+            std::string home(up);
+            std::free(up);
+            if (!home.empty()) return trim_slash(home) + "/.local/bin";
+        }
+#else
+        if (const char* home = std::getenv("HOME"); home != nullptr && home[0] != '\0') {
+            return trim_slash(home) + "/.local/bin";
+        }
+#endif
+        if (!exe_helper_dir.empty()) return trim_slash(exe_helper_dir);
+        return "/usr/local/bin";
+    };
+    bcfg.directory.nova_bin_dir = resolve_broker_nova_bin_dir(cfg_.nova_bin_dir);
+    bcfg.directory.enable_host_nova_bus_bridge = false;
+    for (const char* key : {"PATH", "HOME", "LANG", "TMPDIR", "NOVA_SPRINT_ADDR", "NOVA_CONFIG_DB"}) {
+#if defined(_WIN32)
+        char* val = nullptr;
+        std::size_t len = 0;
+        if (_dupenv_s(&val, &len, key) == 0 && val != nullptr) {
+            if (val[0] != '\0') bcfg.inherited_env.push_back(std::string(key) + "=" + val);
+            std::free(val);
+        }
+#else
+        if (const char* val = std::getenv(key); val != nullptr && val[0] != '\0') {
+            bcfg.inherited_env.push_back(std::string(key) + "=" + val);
+        }
+#endif
+    }
+    if (cfg_.broker_process_runner_override != nullptr) {
+        bcfg.process_runner = cfg_.broker_process_runner_override;
+        broker_process_runner_.reset();
+    } else {
+        broker_process_runner_ = std::make_unique<broker::HostProcessRunner>();
+        bcfg.process_runner = broker_process_runner_.get();
+    }
     board_host_ = std::make_unique<broker::BusBoardHost>(*bus_, *store_);
     bcfg.board_host = board_host_.get();
     bcfg.redactor_override = broker_redactor_.get();
     broker_timer_port_ = std::make_unique<broker::BusTimerPort>(*bus_);
     bcfg.timer_port = broker_timer_port_.get();
-    duty_host_ = std::make_unique<broker::BusDutyHost>(*bus_, *bus_clock_);
-    bcfg.duty_host = duty_host_.get();
+    auto duty_host = std::make_unique<broker::BusDutyHost>(*bus_, *bus_clock_);
+    bcfg.duty_host = duty_host.get();
+    bcfg.peer_bus_host = duty_host.get();
+    duty_host_ = std::move(duty_host);
     broker_ = std::make_unique<broker::McpServer>(std::move(bcfg));
 
     open_ = true;
@@ -1721,6 +1796,7 @@ void UnifiedServerEngine::close() {
     open_ = false;
     stop_sync_channel();
     broker_.reset();
+    broker_process_runner_.reset();
     ui_layer_host_.reset();
     duty_host_.reset();
     broker_timer_port_.reset();
