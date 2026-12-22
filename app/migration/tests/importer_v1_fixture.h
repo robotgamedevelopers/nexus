@@ -11,6 +11,10 @@
 //   notes          the epoch v1's server id is made from, and the next id; alder's timer, set in session 1, every
 //                  hour, next due two hours in; birch's one-shot wake for alder; a shared note of alder's with a
 //                  file, and a note birch posted to alder that alder took
+//
+// For the gate (row 5.3), make_v1_for_gate adds to it: mail birch sent alder that v1 holds and has not given (its entry
+// in session 1's transcript, nexus:held:1:<id> and no nexus:mail), and, before birch's waiting prompt, a pending goal
+// clear and alder's message v1 had given birch's driver; and one prompt the person queued for birch.
 #pragma once
 
 #include "../v1_parsers.h"
@@ -164,11 +168,43 @@ inline V1NotesState fixture_notes() {
     return notes;
 }
 
-// The v1 directory: the roster, the store (a snapshot and one log record after it), the notes and a note's file.
-inline void make_v1_with_sessions(const std::string& v1) {
+inline constexpr const char* kHeldMessageId = "nx-2-fedcba9876543210fedcba9876543210";
+inline constexpr const char* kWaitingPeerId = "nx-1-00112233445566778899aabbccddeeff";
+inline constexpr const char* kGoalClearText = "Paint the whole fence.";
+
+// The mail birch sent alder that v1 holds (Hub::deliverBus wrote its entry and nexus:held, and has not given it).
+inline V1Entry fixture_held_entry() {
+    V1Entry e = fixture_entry(5, "nexus/birch\nThe gate\n\nThe gate hinge squeaks.", kT0 + 5500);
+    e.bus_prompt = std::string("Nexus message from birch (id ") + kHeldMessageId +
+                   ")\nSent: 2026-09-21T13:47:00Z\n\nThe gate\n\nThe gate hinge squeaks.";
+    e.peer = true;
+    return e;
+}
+
+// alder's message v1 had given birch's driver, waiting for it (its entry is in the transcript: v1 wrote it then).
+inline std::string fixture_waiting_peer_prompt() {
+    return std::string("Nexus message from alder (id ") + kWaitingPeerId +
+           ")\nSent: 2026-09-21T13:46:50Z\n\nThe shed\n\nThe shed door sticks.";
+}
+
+inline V1StoreState fixture_store_for_gate() {
+    V1StoreState st = fixture_store();
+    st.sessions[1].transcript.push_back(fixture_held_entry());
+    V1Session& b = st.sessions[2];
+    b.driver.waiting.insert(b.driver.waiting.begin(),
+                            {std::string("[nexus: the person's stop ends the goal] ") + kGoalClearText,
+                             fixture_waiting_peer_prompt()});
+    b.queue.push_back("Then the hedge.");
+    st.raw_applied[std::string("nexus:held:1:") + kHeldMessageId] = 1;
+    return st;
+}
+
+// The v1 directory: the roster, the store (a snapshot of `st` and one log record after it), the notes and a note's
+// file.
+inline void make_v1_from(const std::string& v1, const V1StoreState& st) {
     fixture_put(v1 + "/nexus-config/accounts.json", fixture_accounts());
     fixture_put(v1 + "/nexus-config/ais.json", fixture_ais());
-    const auto snap = encode_v1_snapshot_file(1, encode_v1_snapshot_payload(fixture_store()));
+    const auto snap = encode_v1_snapshot_file(1, encode_v1_snapshot_payload(st));
     fixture_put(v1 + "/store/snapshot", std::string(snap.begin(), snap.end()));
     V1Change append;
     append.kind = V1Change::Kind::Append;
@@ -183,5 +219,9 @@ inline void make_v1_with_sessions(const std::string& v1) {
     std::filesystem::create_directories(v1 + "/builds/active/current", ec);
     std::filesystem::create_symlink("builds/active/current", v1 + "/current", ec);
 }
+
+inline void make_v1_with_sessions(const std::string& v1) { make_v1_from(v1, fixture_store()); }
+
+inline void make_v1_for_gate(const std::string& v1) { make_v1_from(v1, fixture_store_for_gate()); }
 
 }  // namespace nexus::app::migration::testing

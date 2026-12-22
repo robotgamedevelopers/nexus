@@ -82,6 +82,9 @@ struct SessionSnapshot {
         std::string text;
         bool is_peer = false;
         bool is_wake = false;
+        // Its transcript entry is written already (row 5.3: a prompt v1 had given its driver, or mail v1 held, which
+        // the importer's gate gives this driver once v1 is stopped): its turn opens with no second entry.
+        bool shown = false;
     };
     std::deque<QueuedPrompt> queue;
     std::uint32_t return_owed = 0; // unconfirmed cut-turn RETURNED / ended-work notices
@@ -409,7 +412,7 @@ private:
     bool apply_credits_book_if_idle(SessionSnapshot& s, std::uint64_t now_ms);
     void mark_turn_answered(Runtime& rt, std::uint64_t now_ms = 0, bool force = false);
     Status open_turn_internal(Runtime& rt, std::string prompt, bool is_wake, std::uint64_t now_ms,
-                              std::uint64_t* turn_out, bool is_peer = false);
+                              std::uint64_t* turn_out, bool is_peer = false, bool shown = false);
     Status drain_queue_internal(Runtime& rt, std::uint64_t now_ms, std::uint64_t* turn_out = nullptr);
     bool reap_failed_codex_boot(Runtime& rt);
     Status fail_codex_boot(Runtime& rt, std::string reason);

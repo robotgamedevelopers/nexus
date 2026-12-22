@@ -384,6 +384,15 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_import_native_test COMMAND app_engine_import_native_test
                  WORKING_DIRECTORY "${import_native_dir}")
         set_tests_properties(app_engine_import_native_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+        # Row 5.3: the gate's release, opened by the engine: held mail given with one transcript entry, a timer fires.
+        add_executable(app_engine_import_release_test engine/engine_import_release_test.cpp)
+        target_link_libraries(app_engine_import_release_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_import_release_test PRIVATE ${app_warnings})
+        set(import_release_dir "${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_import_release_test")
+        file(MAKE_DIRECTORY "${import_release_dir}")
+        add_test(NAME app_engine_import_release_test COMMAND app_engine_import_release_test
+                 WORKING_DIRECTORY "${import_release_dir}")
+        set_tests_properties(app_engine_import_release_test PROPERTIES LABELS "functional" TIMEOUT 60)
         # Row 5.1: `nexus-engine import` end to end: a made-up v1 directory, a run, a refused second run.
         add_test(NAME nexus_engine_import_cli
                  COMMAND ${CMAKE_COMMAND} "-DENGINE=$<TARGET_FILE:nexus-engine>"

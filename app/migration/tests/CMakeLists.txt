@@ -142,6 +142,25 @@ add_test(NAME app_migration_importer_walk
          WORKING_DIRECTORY ${run_dir}/app_migration_importer_walk)
 set_tests_properties(app_migration_importer_walk PROPERTIES LABELS unit TIMEOUT 60)
 
+# Row 5.3: the gate that releases what the import held back, once v1 is confirmed stopped.
+add_executable(app_migration_importer_gate_test importer_gate_test.cpp)
+target_link_libraries(app_migration_importer_gate_test PRIVATE nexus_app_importer)
+target_compile_options(app_migration_importer_gate_test PRIVATE ${app_migration_warnings})
+file(MAKE_DIRECTORY ${run_dir}/app_migration_importer_gate_test)
+add_test(NAME app_migration_importer_gate_test COMMAND app_migration_importer_gate_test
+         WORKING_DIRECTORY ${run_dir}/app_migration_importer_gate_test)
+set_tests_properties(app_migration_importer_gate_test PROPERTIES LABELS unit TIMEOUT 60)
+
+add_executable(app_migration_importer_gate_walk importer_gate_walk.cpp)
+target_link_libraries(app_migration_importer_gate_walk PRIVATE nexus_app_importer)
+target_compile_options(app_migration_importer_gate_walk PRIVATE ${app_migration_warnings})
+# The walk on its own, outside TLC: it must run and write its records (the model checks need java).
+file(MAKE_DIRECTORY ${run_dir}/app_migration_importer_gate_walk)
+add_test(NAME app_migration_importer_gate_walk
+         COMMAND app_migration_importer_gate_walk 7 120 ${run_dir}/app_migration_importer_gate_walk/V1GateTraceData.tla
+         WORKING_DIRECTORY ${run_dir}/app_migration_importer_gate_walk)
+set_tests_properties(app_migration_importer_gate_walk PROPERTIES LABELS unit TIMEOUT 60)
+
 set(importer_sources
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer.h
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer.cpp
@@ -156,6 +175,8 @@ set(importer_sources
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_board.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_timers.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_dashboards.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_gate.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_gate.cpp
     # and the v1 readers it links (nexus_app_migration_v1)
     ${CMAKE_CURRENT_SOURCE_DIR}/../v1_types.h
     ${CMAKE_CURRENT_SOURCE_DIR}/../v1_json.h

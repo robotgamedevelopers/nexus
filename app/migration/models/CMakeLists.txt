@@ -68,3 +68,15 @@ foreach(seed 1 2 3)
 endforeach()
 app_migration_tlc(app_migration_tlc_import_trace_faulty_open V1ImportTrace V1ImportTrace.cfg deadlock
                   WALK app_migration_importer_walk DATA V1ImportTraceData SEED 1 STEPS 40 FAULTY open-incomplete)
+
+# The importer's gate (row 5.3): released only under v1's own store lock; its reversed witnesses and its trace walk.
+app_migration_tlc(app_migration_tlc_import_gate V1Gate V1Gate.cfg pass)
+app_migration_tlc(app_migration_tlc_import_gate_no_lock V1Gate witnesses/WGateNoLock.cfg invariant PROPERTY NoBothRun)
+app_migration_tlc(app_migration_tlc_import_gate_unlock_first V1Gate witnesses/WGateUnlockFirst.cfg invariant
+                  PROPERTY ReleaseUnderLock)
+foreach(seed 1 2 3)
+    app_migration_tlc(app_migration_tlc_import_gate_trace_${seed} V1GateTrace V1GateTrace.cfg pass
+                      WALK app_migration_importer_gate_walk DATA V1GateTraceData SEED ${seed} STEPS 120)
+endforeach()
+app_migration_tlc(app_migration_tlc_import_gate_trace_faulty_no_lock V1GateTrace V1GateTrace.cfg deadlock
+                  WALK app_migration_importer_gate_walk DATA V1GateTraceData SEED 1 STEPS 30 FAULTY no-lock)

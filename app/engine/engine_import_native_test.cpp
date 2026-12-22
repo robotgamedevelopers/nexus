@@ -10,7 +10,7 @@
 // - the board lists the imported notes and reads the imported file whole
 // - while v1 may still be running, what v1 itself still does stays out of v2: alder's timer does not fire at its time
 //   (the clock is an argument), the person's queued prompt is not in the driver's queue, and nothing is given to a
-//   driver from v1's held mail (the gate that releases them, once v1 is confirmed stopped, is the next part)
+//   driver from v1's held mail (the gate releases them once v1 is confirmed stopped: engine_import_release_test.cpp)
 // - a second open keeps the same server id
 #include "app/engine/engine.h"
 #include "app/broker/board_bus_host.h"

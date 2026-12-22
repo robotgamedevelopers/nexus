@@ -50,8 +50,8 @@ inline constexpr const char* kImportMarkerName = "import-incomplete";
 inline constexpr const char* kImportReceiptName = "import-receipt";
 
 // What v1 would still do itself while it runs beside v2, kept out of v2's live records until v1 is confirmed stopped
-// (row 5.3), so that nothing runs in both servers. The importer writes them to the v2 store under these kinds; until a
-// gate releases them, nothing in v2 reads them:
+// (row 5.3), so that nothing runs in both servers. The importer writes them to the v2 store under these kinds; until the
+// gate (importer_gate.h) releases them, nothing in v2 reads them:
 //   kV1GatedWakeKind     v1's pending wakes and timers, each a bus wake record (bus codec), keyed by its id: v1 sends
 //                        them while it runs.
 //   kV1PendingKind       per session (keyed by its id), what v1's driver had not yet given its harness: the open turn,
