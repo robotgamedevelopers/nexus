@@ -6,8 +6,7 @@ if(NOT DEFINED REPO_ROOT OR REPO_ROOT STREQUAL "")
 endif()
 find_program(STARLARK_OFFLINE_CARGO NAMES cargo
     HINTS "$ENV{CARGO_HOME}/bin" "$ENV{HOME}/sdk/bin" "$ENV{USERPROFILE}/sdk/bin"
-          "$ENV{HOME}/.cargo/bin" "$ENV{USERPROFILE}/.cargo/bin"
-          /home/glenn/sdk/bin /Users/glenn/sdk/bin)
+          "$ENV{HOME}/.cargo/bin" "$ENV{USERPROFILE}/.cargo/bin")
 if(NOT STARLARK_OFFLINE_CARGO)
     message(FATAL_ERROR "starlark_offline_cache_test: cargo not found")
 endif()

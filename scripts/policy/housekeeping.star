@@ -24,7 +24,7 @@ def _safe_root(path, home):
     return True
 
 def plan_housekeeping(context, config = {}):
-    home = context.get("home", "/Users/person").rstrip("/")
+    home = context["home"].rstrip("/")
     free_pct = context.get("free_percent", 100)
     free_gib = context.get("free_gib", 1000)
     keep_pins = list(context.get("keep_pins", [])) + list(config.get("keep", []))

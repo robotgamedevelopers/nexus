@@ -77,7 +77,7 @@ def _filter_paths(paths, home):
 
 def resolve_wall(context, config = {}):
     """Computes safe read/write/egress wall for an AI seat (1st admin seat vs non-admin vs child)."""
-    home = _norm(context.get("home", "/Users/person"))
+    home = _norm(context["home"])
     is_admin = bool(context.get("is_admin", False))
     is_child = bool(context.get("is_child", False))
     ai_dirs = context.get("ai_dirs", [])
