@@ -593,8 +593,9 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
     }
 
     // ---- (i) The endpoint's memory budget (made small here): at it, an unfinished request is passed over and
-    //          refused, an answer that does not fit is replaced by its error, a new request waits in the kernel,
-    //          and everything moves again once the held bytes are taken ----
+    //          refused (its id found even when it began short), a large answer that does not fit is replaced by its
+    //          error while a small one is delivered (the call ran), a new request waits in the kernel, and
+    //          everything moves again once the held bytes are taken ----
     {
         constexpr std::size_t kBudget = 2u * 1024u * 1024u;
         seps->set_endpoint_memory_budget_for_test(kBudget);
@@ -602,10 +603,11 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         const int p1 = connect_unix_stream(mcp_a->mcp_socket);
         const int p2 = connect_unix_stream(mcp_a->mcp_socket);
         const int p4 = connect_unix_stream(mcp_a->mcp_socket);
-        CHECK(s_fd >= 0 && p1 >= 0 && p2 >= 0 && p4 >= 0);
-        if (s_fd >= 0 && p1 >= 0 && p2 >= 0 && p4 >= 0) {
+        const int p5 = connect_unix_stream(mcp_a->mcp_socket);
+        CHECK(s_fd >= 0 && p1 >= 0 && p2 >= 0 && p4 >= 0 && p5 >= 0);
+        if (s_fd >= 0 && p1 >= 0 && p2 >= 0 && p4 >= 0 && p5 >= 0) {
             for (int p = 0; p < 4; ++p) eng.pump_seat_endpoints();
-            CHECK(clients_a() == 4u);
+            CHECK(clients_a() == 5u);
 
             // S is answered 1.9 MiB it does not read: the kernel takes some, the rest is held.
             answer_bytes = 1900u * 1024u;
@@ -635,13 +637,19 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
                   p2_lines[0].find("-32603") != std::string::npos &&
                   p2_lines[0].find("The request was not run: nexus already holds") != std::string::npos);
 
-            // S asks again: no room for the answer, so its error is held for S instead, which puts the endpoint at
-            // its budget.
-            answer_bytes = 64u * 1024u;
+            // P5 begins a request with only its first bytes, before its id.
+            const std::string p5_start = R"({"jsonrpc":"2.0",)";
+            CHECK(write_raw_nonblocking_all(p5, p5_start, eng));
+            for (int p = 0; p < 4; ++p) eng.pump_seat_endpoints();
+            CHECK(seps->endpoint_held_bytes("51", false) == kBudget - 100u + p5_start.size());
+
+            // S asks again for a small answer: there is no room for it, but the call ran, so it is delivered all the
+            // same (held for S, who is not reading), which puts the endpoint at its budget.
+            answer_bytes = 200u;
             CHECK(write_line_fd(s_fd, batch_call(903)));
             for (int p = 0; p < 4; ++p) eng.pump_seat_endpoints();
             CHECK(seps->endpoint_held_bytes("51", false) >= kBudget);
-            CHECK(seps->endpoint_held_bytes("51", false) <= kBudget + 4096u);
+            CHECK(seps->endpoint_held_bytes("51", false) <= kBudget + SEM::kAlwaysQueuedAnswerBytes);
 
             // At the budget a new request is not read: P4's waits in the kernel.
             const std::size_t calls_before = big_sync_calls;
@@ -652,10 +660,23 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
             read_available_lines(p4, p4_rx, p4_lines);
             CHECK(p4_lines.empty());
             CHECK(big_sync_calls == calls_before);
-            CHECK(clients_a() == 4u);
+            CHECK(clients_a() == 5u);
+
+            // The rest of P5's request comes at the budget: passed over and refused, its kept head topped up from
+            // the bytes that followed, so its id is found.
+            CHECK(write_line_fd(p5, R"("id":"p5-id","method":"tools/list"})"));
+            std::string p5_rx;
+            std::vector<std::string> p5_lines;
+            pump_until_lines(eng, p5, p5_rx, p5_lines, 1, 200);
+            CHECK(p5_lines.size() == 1u && p5_lines[0].find("\"id\":\"p5-id\"") != std::string::npos &&
+                  p5_lines[0].find("The request was not run: nexus already holds") != std::string::npos);
+            read_available_lines(p4, p4_rx, p4_lines);
+            CHECK(p4_lines.empty());
 
             // More of P1's unfinished request comes while the endpoint is at its budget: it is passed over (its
-            // bytes given back) and refused at its end, and with the room that frees, P4's request is read and run.
+            // bytes given back) and refused at its end, and with the room that frees, P4's request is read and run;
+            // its answer (1 MiB) is larger than the room left, so its error stands in for it.
+            answer_bytes = 1024u * 1024u;
             CHECK(write_raw_nonblocking_all(p1, p1_req.substr(room - 100u) + "\n", eng));
             std::string p1_rx;
             std::vector<std::string> p1_lines;
@@ -664,10 +685,10 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
                   p1_lines[0].find("The request was not run: nexus already holds") != std::string::npos);
             pump_until_lines(eng, p4, p4_rx, p4_lines, 1, 400);
             CHECK(p4_lines.size() == 1u && p4_lines[0].find("\"id\":904,") != std::string::npos &&
-                  p4_lines[0].find("batch:seat_a:51:parent:") != std::string::npos);
+                  p4_lines[0].find("so it was not sent") != std::string::npos);
             CHECK(seps->endpoint_held_bytes("51", false) < kBudget);
 
-            // S reads at last: its whole first answer, then the error that stood in for the second.
+            // S reads at last: its whole first answer, then its small second one.
             std::string s_rx;
             std::vector<std::string> s_lines;
             pump_until_lines(eng, s_fd, s_rx, s_lines, 2, 4000);
@@ -675,14 +696,75 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
             CHECK(!s_lines.empty() && s_lines[0].find("\"id\":900,") != std::string::npos &&
                   s_lines[0].size() > 1900u * 1024u);
             CHECK(s_lines.size() == 2u && s_lines[1].find("\"id\":903,") != std::string::npos &&
-                  s_lines[1].find("so it was not sent") != std::string::npos);
-            CHECK(clients_a() == 4u);
+                  s_lines[1].find("batch:seat_a:51:parent:") != std::string::npos);
+            CHECK(clients_a() == 5u);
         }
-        for (int fd : {s_fd, p1, p2, p4}) {
+        for (int fd : {s_fd, p1, p2, p4, p5}) {
             if (fd >= 0) ::close(fd);
         }
         for (int p = 0; p < 8 && clients_a() > 0u; ++p) eng.pump_seat_endpoints();
         seps->set_endpoint_memory_budget_for_test(SEM::kEndpointMemoryBudgetBytes);
+    }
+
+    // ---- (j) Descriptors: the server raised its open-file limit at start; a connection that would take one of the
+    //          reserved descriptors (a small limit injected here) is closed at once, the others are served ----
+    {
+        struct rlimit now_rl{};
+        CHECK(::getrlimit(RLIMIT_NOFILE, &now_rl) == 0);
+        CHECK(seps->fd_soft_limit() == static_cast<std::uint64_t>(now_rl.rlim_cur));
+        CHECK(now_rl.rlim_cur > 256u);  // raised past macOS's 256 at start
+        const std::uint64_t real_limit = seps->fd_soft_limit();
+        std::vector<int> fds;
+        for (int i = 0; i < 8; ++i) fds.push_back(connect_unix_stream(mcp_a->mcp_socket));
+        const int probe = ::dup(STDERR_FILENO);  // the lowest free descriptor
+        CHECK(probe >= 0);
+        if (probe >= 0) ::close(probe);
+        seps->set_fd_limit_for_test(static_cast<std::uint64_t>(probe) + 5u, 2u);  // three free above the reserve
+        for (int p = 0; p < 8; ++p) eng.pump_seat_endpoints();
+        CHECK(clients_a() == 3u);
+        std::size_t ended = 0;
+        for (int fd : fds) {
+            char c = 0;
+            if (fd >= 0 && ::recv(fd, &c, 1, MSG_DONTWAIT) == 0) ++ended;
+        }
+        CHECK(ended == 5u);  // closed at once, never left queued
+        CHECK(!seps->wait_for_io(5));  // and nothing is left for the loop to spin on
+        for (int fd : fds) {
+            if (fd >= 0) ::close(fd);
+        }
+        for (int p = 0; p < 8 && clients_a() > 0u; ++p) eng.pump_seat_endpoints();
+        CHECK(clients_a() == 0u);
+        seps->set_fd_limit_for_test(real_limit, SEM::kFdReserve);
+    }
+
+    // ---- (k) Out of descriptors: accept fails, and the listener is not polled again for kAcceptPauseMs of loop
+    //          time (no spin); then the waiting connections are taken ----
+    {
+        const int c1 = connect_unix_stream(mcp_a->mcp_socket);
+        const int c2 = connect_unix_stream(mcp_a->mcp_socket);
+        CHECK(c1 >= 0 && c2 >= 0);
+        struct rlimit saved{};
+        CHECK(::getrlimit(RLIMIT_NOFILE, &saved) == 0);
+        const int probe = ::dup(STDERR_FILENO);
+        CHECK(probe >= 0);
+        if (probe >= 0) ::close(probe);
+        struct rlimit low = saved;
+        low.rlim_cur = static_cast<rlim_t>(probe);  // not one descriptor free
+        CHECK(::setrlimit(RLIMIT_NOFILE, &low) == 0);
+        eng.pump_seat_endpoints();
+        const bool woke = seps->wait_for_io(5);
+        CHECK(::setrlimit(RLIMIT_NOFILE, &saved) == 0);
+        CHECK(clients_a() == 0u);
+        CHECK(!woke);
+        eng.pump_seat_endpoints();
+        CHECK(clients_a() == 0u);  // still paused on the loop clock
+        clock.advance_ms(SEM::kAcceptPauseMs);
+        for (int p = 0; p < 4 && clients_a() < 2u; ++p) eng.pump_seat_endpoints();
+        CHECK(clients_a() == 2u);
+        for (int fd : {c1, c2}) {
+            if (fd >= 0) ::close(fd);
+        }
+        for (int p = 0; p < 8 && clients_a() > 0u; ++p) eng.pump_seat_endpoints();
     }
 
     // ---- (e) Live Antigravity room/.agents/mcp_config.json points to is_child=true Unix socket ----

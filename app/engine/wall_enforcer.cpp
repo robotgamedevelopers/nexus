@@ -970,6 +970,20 @@ std::string PlatformWallEnforcer::resolve_wall_exec_bin(std::string* refusal_rea
     return {};
 }
 
+// Whether `dir` is exactly one of the seat's own MCP endpoint directories, <state_dir>/mcp/<seat>/ep-<...> (row 1.3),
+// after symlinks are resolved and the case and the macOS firmlink folded. The state allow-list holds no mcp rule:
+// this exact place is the only way into <state_dir>/mcp, for the driver's mcp_config_dir alone.
+static bool is_own_mcp_endpoint_dir(const std::string& c_state, bool fold, const std::string& seat_name,
+                                    const std::string& dir) {
+    if (c_state.empty() || dir.empty() || !is_valid_single_segment(seat_name)) return false;
+    const std::string f_dir = fold_wall_path(canonical_clean(dir), fold);
+    const std::string f_own = fold_wall_path(c_state, fold) + "/mcp/" + (fold ? ascii_lower(seat_name) : seat_name);
+    const std::size_t slash = f_dir.rfind('/');
+    if (slash == std::string::npos || slash != f_own.size() || f_dir.compare(0, slash, f_own) != 0) return false;
+    const std::string leaf = f_dir.substr(slash + 1);
+    return is_valid_single_segment(leaf) && leaf.size() > 3u && leaf.compare(0, 3, "ep-") == 0;
+}
+
 Status PlatformWallEnforcer::check_state_dir_allowlist(const std::string& seat_name,
                                                        const std::string& c_path,
                                                        const std::string& raw_label,
@@ -993,8 +1007,7 @@ Status PlatformWallEnforcer::check_state_dir_allowlist(const std::string& seat_n
         bool ok = is_same_or_under_raw(f_path, f_state + "/work/" + f_seat) ||
                   is_same_or_under_raw(f_path, f_state + "/tmp/" + f_seat) ||
                   is_same_or_under_raw(f_path, f_state + "/ais/" + f_seat) ||
-                  is_same_or_under_raw(f_path, f_state + "/server/ais/" + f_seat + "/memory") ||
-                  (!is_write && is_same_or_under_raw(f_path, f_state + "/mcp/" + f_seat));
+                  is_same_or_under_raw(f_path, f_state + "/server/ais/" + f_seat + "/memory");
         if (!ok && !own_account.empty() && is_valid_single_segment(own_account)) {
             const std::string f_acct = case_fold ? ascii_lower(own_account) : own_account;
             ok = is_same_or_under_raw(f_path, f_state + "/accounts/" + f_acct);
@@ -1132,19 +1145,12 @@ Status PlatformWallEnforcer::validate_policy_paths(const wall::WallPolicySpec& p
     // to that exact place rather than passed through wall_floor: the floor refuses all of ~/.nexus but a short list
     // and has no seat to narrow by, so an exception there would open every seat's endpoints to any read grant.
     if (!pspec.mcp_config_dir.empty()) {
-        if (Status s = check_path(pspec.mcp_config_dir, false, false); !s.ok()) return s;
         const bool fold = state_case_fold_ || detect_path_case_fold(c_state);
-        const std::string f_dir = fold_wall_path(canonical_clean(pspec.mcp_config_dir), fold);
-        const std::string f_own = fold_wall_path(c_state, fold) + "/mcp/" +
-                                  (fold ? ascii_lower(pspec.seat_name) : pspec.seat_name);
-        const std::size_t slash = f_dir.rfind('/');
-        const bool own_endpoint = !c_state.empty() && is_valid_single_segment(pspec.seat_name) &&
-                                  slash != std::string::npos && f_dir.compare(0, slash, f_own) == 0 &&
-                                  slash == f_own.size() && is_valid_single_segment(f_dir.substr(slash + 1));
-        if (!own_endpoint) {
+        if (has_sensitive_cred_segment(pspec.mcp_config_dir) ||
+            !is_own_mcp_endpoint_dir(c_state, fold, pspec.seat_name, pspec.mcp_config_dir)) {
             return Status{Code::invalid, 0,
                           "wall refused: MCP config directory is not one of the seat's own endpoints under "
-                          "state_dir/mcp/<seat>: " + pspec.mcp_config_dir};
+                          "state_dir/mcp/<seat>/ep-*: " + pspec.mcp_config_dir};
         }
     }
     return Status{};
@@ -1190,7 +1196,14 @@ Status PlatformWallEnforcer::wrap_with_plan(const wall::WallPolicySpec& pspec,
             return sas;
         }
     }
+    const std::string c_state_post = canonical_clean(state_dir_);
+    const bool fold_post = state_case_fold_ || detect_path_case_fold(c_state_post);
     for (const std::string& rd : plan.read_dirs) {
+        // The driver's own MCP endpoint directory, held to its exact place in validate_policy_paths.
+        if (!pspec.mcp_config_dir.empty() && canonical_clean(rd) == canonical_clean(pspec.mcp_config_dir) &&
+            is_own_mcp_endpoint_dir(c_state_post, fold_post, pspec.seat_name, rd)) {
+            continue;
+        }
         if (Status sas = check_state_dir_allowlist(pspec.seat_name, rd, rd, own_account, state_case_fold_, false); !sas.ok()) return sas;
         if (Status sas = check_state_dir_allowlist(pspec.seat_name, canonical_clean(rd), rd, own_account, state_case_fold_, false); !sas.ok()) {
             return sas;

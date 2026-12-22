@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <climits>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -19,6 +20,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -113,6 +115,27 @@ bool verify_unix_stream_fd(int fd) {
     return true;
 }
 #endif
+
+// Raises the soft open-file limit to the hard one (macOS: at most OPEN_MAX when the hard limit is unlimited, which
+// setrlimit refuses past) and returns the soft limit in force; 0 when it cannot be read.
+std::uint64_t raise_open_file_limit() {
+    struct rlimit rl{};
+    if (::getrlimit(RLIMIT_NOFILE, &rl) != 0) return 0;
+    if (rl.rlim_cur < rl.rlim_max) {
+        struct rlimit want = rl;
+        want.rlim_cur = rl.rlim_max;
+        if (::setrlimit(RLIMIT_NOFILE, &want) != 0) {
+#if defined(OPEN_MAX)
+            want.rlim_cur = rl.rlim_max < static_cast<rlim_t>(OPEN_MAX) ? rl.rlim_max : static_cast<rlim_t>(OPEN_MAX);
+            if (want.rlim_cur > rl.rlim_cur) (void)::setrlimit(RLIMIT_NOFILE, &want);
+#endif
+        }
+        if (::getrlimit(RLIMIT_NOFILE, &rl) != 0) return 0;
+    }
+    return rl.rlim_cur == RLIM_INFINITY ? static_cast<std::uint64_t>(-1) : static_cast<std::uint64_t>(rl.rlim_cur);
+}
+
+bool out_of_descriptors(int err) { return err == EMFILE || err == ENFILE || err == ENOBUFS || err == ENOMEM; }
 
 // Creates (if absent) and opens a single directory component with O_DIRECTORY | O_NOFOLLOW,
 // verifying non-symlink, UID == geteuid(), and exact 0700 permissions (re-fstat'ing after fchmod).
@@ -348,6 +371,9 @@ SeatEndpointManager::SeatEndpointManager(UnifiedServerEngine& engine,
       deferred_inbox_(std::make_shared<DeferredQueue>()) {
     (void)wall_enforcer_;
     (void)deferred_inbox_;
+#if !defined(_WIN32)
+    if (!synthetic_only_) fd_soft_limit_ = raise_open_file_limit();
+#endif
 }
 
 SeatEndpointManager::~SeatEndpointManager() { shutdown(); }
@@ -693,9 +719,10 @@ bool SeatEndpointManager::wait_for_io(int timeout_ms) {
         if (!deferred_inbox_->items.empty()) return true;
     }
     std::vector<struct pollfd> pfds;
+    const std::uint64_t poll_now_ms = engine_.engine_now_ms();
     for (const auto& [key, ep] : endpoints_) {
         (void)key;
-        if (ep.listen_fd >= 0) {
+        if (ep.listen_fd >= 0 && poll_now_ms >= ep.accept_paused_until_ms) {
             pfds.push_back(pollfd{ep.listen_fd, POLLIN, 0});
         }
         if (ep.server_dial_fd >= 0) {
@@ -771,7 +798,7 @@ std::size_t SeatEndpointManager::pump_nonblocking() {
         const std::size_t need = payload.size() + add_nl;
         const std::size_t conn_room = kMaxClientTxBufBytes - std::min(pending_tx(cl), kMaxClientTxBufBytes);
         const std::size_t ep_room = endpoint_budget_bytes_ - std::min(held_now, endpoint_budget_bytes_);
-        if (need <= conn_room && need <= ep_room) {
+        if (need <= kAlwaysQueuedAnswerBytes || (need <= conn_room && need <= ep_room)) {
             compact_tx(cl);
             cl.tx_buf.append(payload.data(), payload.size());
             if (add_nl != 0u) cl.tx_buf.push_back('\n');
@@ -802,8 +829,12 @@ std::size_t SeatEndpointManager::pump_nonblocking() {
         while (n > 0) {
             if (cl.skipping) {
                 const void* nl = std::memchr(p, '\n', n);
+                const std::size_t upto = nl == nullptr ? n : static_cast<std::size_t>(static_cast<const char*>(nl) - p);
+                if (cl.skip_head.size() < kOversizeLineHeadBytes) {  // a head begun short is topped up, for the id
+                    cl.skip_head.append(p, std::min(upto, kOversizeLineHeadBytes - cl.skip_head.size()));
+                }
                 if (nl == nullptr) return;
-                const std::size_t used = static_cast<std::size_t>(static_cast<const char*>(nl) - p) + 1u;
+                const std::size_t used = upto + 1u;
                 finish_skip(cl);
                 p += used;
                 n -= used;
@@ -883,21 +914,32 @@ std::size_t SeatEndpointManager::pump_nonblocking() {
     for (auto& ep_entry : endpoints_) {
         EndpointRecord& ep = ep_entry.second;  // a reference, not a structured binding: the lambdas below capture it
         // 2a. Non-blocking accept on the Unix socket listener (shedding connections past kMaxClientsPerEndpoint).
-        if (ep.listen_fd >= 0) {
+        // A connection that would take one of the reserved descriptors is closed at once.
+        auto past_reserve = [&](int fd) {
+            return fd_soft_limit_ != 0 && static_cast<std::uint64_t>(fd) + fd_reserve_ >= fd_soft_limit_;
+        };
+        if (ep.listen_fd >= 0 && now_ms >= ep.accept_paused_until_ms) {
             for (int budget = 0; budget < 16; ++budget) {
 #if defined(__linux__)
                 const int afd = ::accept4(ep.listen_fd, nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK);
-                if (afd < 0) break;
+#else
+                const int afd = ::accept(ep.listen_fd, nullptr, nullptr);
+#endif
+                if (afd < 0) {
+                    // Out of descriptors: the connection stays queued and the listener readable, so it is not
+                    // polled for a while rather than spun on.
+                    if (out_of_descriptors(errno)) ep.accept_paused_until_ms = now_ms + kAcceptPauseMs;
+                    break;
+                }
+#if defined(__linux__)
                 apply_nosigpipe(afd);
-                if (ep.clients.size() >= kMaxClientsPerEndpoint || !verify_same_uid_peer(afd)) {
+                if (ep.clients.size() >= kMaxClientsPerEndpoint || past_reserve(afd) || !verify_same_uid_peer(afd)) {
                     ::close(afd);
                     ++progressed;
                     continue;
                 }
 #else
-                const int afd = ::accept(ep.listen_fd, nullptr, nullptr);
-                if (afd < 0) break;
-                if (ep.clients.size() >= kMaxClientsPerEndpoint || !verify_same_uid_peer(afd) ||
+                if (ep.clients.size() >= kMaxClientsPerEndpoint || past_reserve(afd) || !verify_same_uid_peer(afd) ||
                     !set_nonblock_cloexec(afd)) {
                     ::close(afd);
                     ++progressed;
@@ -945,7 +987,7 @@ std::size_t SeatEndpointManager::pump_nonblocking() {
                     }
                 }
                 if (ep.clients.size() >= kMaxClientsPerEndpoint || fds.size() != 1 ||
-                    (msg.msg_flags & MSG_CTRUNC) != 0 || !verify_unix_stream_fd(fds[0]) ||
+                    (msg.msg_flags & MSG_CTRUNC) != 0 || past_reserve(fds[0]) || !verify_unix_stream_fd(fds[0]) ||
                     !set_nonblock_cloexec(fds[0])) {
                     for (int bad : fds) ::close(bad);
                     ++progressed;
@@ -1025,10 +1067,11 @@ std::size_t SeatEndpointManager::pump_nonblocking() {
                     continue;
                 }
                 const std::string_view line(cl.rx_buf.data() + scan_off, line_len);
+                const std::size_t measured = nl - scan_off;  // as v1 counts it: a \r before the newline included
                 scan_off = nl + 1;
                 ++dispatched_lines;
                 ++progressed;
-                if (line_len > kMaxSeatRpcLineBytes) {
+                if (measured > kMaxSeatRpcLineBytes) {
                     // A line finished in the same read that took it past the limit: refused as one passed over.
                     queue_owed(cl, refused_request_line(line.substr(0, kOversizeLineHeadBytes), false,
                                                         kMaxSeatRpcLineBytes, endpoint_budget_bytes_));
