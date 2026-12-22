@@ -383,8 +383,18 @@ int main() {
             if (painter->pointer({Kind::Move, x, cy}, 9.0 + step * 0.01, drag) && drag.moved_tab) moved = drag.moved_tab;
         }
         if (painter->pointer({Kind::Up, sx, cy}, 9.2, drag) && drag.moved_tab) moved = drag.moved_tab;
-        check(moved && moved->first == "2" && moved->second == 1,
-              "dragging the first tab past the second moves it to second place: " +
+        // Two tabs swapped read the same either way (the first to second place, or the second to first): the order
+        // the move makes is what counts.
+        std::vector<std::string> order{"2", "3"};
+        if (moved && moved->second < order.size()) {
+            const auto at = std::find(order.begin(), order.end(), moved->first);
+            if (at != order.end()) {
+                order.erase(at);
+                order.insert(order.begin() + static_cast<std::ptrdiff_t>(moved->second), moved->first);
+            }
+        }
+        check(moved && order == std::vector<std::string>{"3", "2"},
+              "dragging the first tab past the second swaps them: " +
                   (moved ? moved->first + "@" + std::to_string(moved->second) : std::string("(none)")));
 
         // Dropped: no input is taken until it draws again.

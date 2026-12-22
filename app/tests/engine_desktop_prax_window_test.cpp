@@ -158,12 +158,16 @@ void test_prax_header(const char* repo_root) {
     (void)desktop.shell().cancel_secret_dialog();
 
     // Over the lock screen the same.
-    desktop.shell().relock(window::LockReason::Sleep);
+    // Locked as the idle timer locks it (app/tests/engine_desktop_client_lock_test.cpp).
+    desktop.shell().record_user_input(1000.0);
+    desktop.shell().tick_lock(1065.0);
+    require(!desktop.shell().client_lock().draws_content(), "the idle lock blanks the window");
     require(desktop.window()
                 .render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard", "", 1003, kW, kH, rgba,
                                      1.0f, nullptr, true)
                 .ok(),
             "render the locked window");
+    require(!desktop.shell().client_lock().draws_content(), "the window stays locked through the frame");
     require(count_near(rgba, kW, band, 99, 145, 188, 8) == 0, "over the lock screen no tab names are painted");
     sweep();
     require(desktop.shell().tab_strip().active_tab_id() == beta.tab_id, "a locked window's header takes no click");
