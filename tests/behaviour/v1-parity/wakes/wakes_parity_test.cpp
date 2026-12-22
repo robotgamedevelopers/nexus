@@ -693,7 +693,9 @@ void wake_for_another_starts_its_driver() {
     g.advance_minutes(31);
     CHECK_V1(!g.logs(bo).empty(), "bo's driver is started for it");
     CHECK_V1(count(g.to_driver(bo), "Please look at the build.") == 1, "delivered once");
-    g.done(bo);
+    // Ending bo's turn is the rig's step, and only a driver that was started has a turn to end; the check after it is
+    // made either way.
+    if (!g.logs(bo).empty()) g.done(bo);
     g.advance_minutes(60);
     CHECK_V1(count(g.to_driver(bo), "Please look at the build.") == 1, "and never again");
 }
