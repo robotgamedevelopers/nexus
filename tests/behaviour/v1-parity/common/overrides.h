@@ -28,11 +28,15 @@ using nexus::app::broker::JsonKind;
 using nexus::app::broker::JsonValue;
 
 inline bool overrides_equal(const JsonValue& a, const JsonValue& b) {
-    if (a.is_number() && b.is_number()) return a.as_double() == b.as_double();
-    if (a.kind != b.kind) return false;
+    if (a.kind != b.kind) {
+        if (a.is_number() && b.is_number()) return a.as_double() == b.as_double();
+        return false;
+    }
     switch (a.kind) {
         case JsonKind::null_v: return true;
         case JsonKind::bool_v: return a.bool_val == b.bool_val;
+        case JsonKind::int_v: return a.int_val == b.int_val;
+        case JsonKind::double_v: return a.double_val == b.double_val;
         case JsonKind::string_v: return a.string_val == b.string_val;
         case JsonKind::array_v:
             if (a.array_val.size() != b.array_val.size()) return false;
