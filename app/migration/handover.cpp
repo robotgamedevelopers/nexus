@@ -1460,7 +1460,7 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
         rep.v2_fenced = v2_fenced_;
     };
 
-    if (!dry_run_controller_allowed(opts) && dynamic_cast<DryRunServiceController*>(opts.service_controller) != nullptr) { rep.status = Status::Refused("live cutover refuses DryRunServiceController unless allow_dry_run_controller is set"); fill_rep(); return rep; }
+    if (!dry_run_controller_allowed(opts) && dynamic_cast<DryRunServiceController*>(opts.service_controller) != nullptr) { rep.status = Status::Refused("live cutover refuses DryRunServiceController (a test stand-in that runs nothing)"); fill_rep(); return rep; }
     // A failed or interrupted switch must be recovered before staging can replace its stores.
     if (!opts.v2_root_dir.empty()) {
         const auto path = opts.v2_root_dir + "/cutover.marker";
@@ -1844,7 +1844,7 @@ Status HandoverEngine::rollback_to_v1(const HandoverOptions& opts, std::string_v
                                "/cutover.marker does not say this host cut over (staged, probation, or committed); nothing was touched");
     }
     if (!dry_run_controller_allowed(opts) && dynamic_cast<DryRunServiceController*>(opts.service_controller) != nullptr) {
-        return Status::Refused("live rollback refuses DryRunServiceController unless allow_dry_run_controller is set");
+        return Status::Refused("live rollback refuses DryRunServiceController (a test stand-in that runs nothing)");
     }
     std::vector<std::string> actions;
     std::string banner;
