@@ -19,6 +19,8 @@ set(app_drivers_limits_credits_cases
     reset_lifts_hold_bubble_stays
     kept_wake_goes_at_reset
     held_peer_goes_after_reset
+    person_prompt_goes_past_held_wake
+    limit_wake_owed_only_with_a_reset
     no_reset_peer_is_the_check
     no_reset_wake_is_the_check
     no_reset_person_prompt_goes

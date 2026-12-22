@@ -339,6 +339,50 @@ void held_peer_goes_after_reset() {
     V1(delivered);
 }
 
+// v1: supervisor.cpp:867 (the person's prompt is never held), 1489-1497 (a wake kept through the hold is not in the
+// line the person's prompt joins) and 2441-2444 (writeNext: a turn written settles the kept wake).
+// v1 test: supervisor_test.cpp testCreditsAtStart ("The person's own prompt goes"), testCreditsResetAutoWake part 2.
+void person_prompt_goes_past_held_wake() {
+    Rig r;
+    r.add("ada");
+    r.limit("ada", r.first_turn("ada", kT0), kReset, kT0 + 1);
+    r.say(proto::Wake{"kept sub-agent results"});
+    r.poll("ada", kT0 + 2);
+    SETUP(!r.reached_driver("kept sub-agent results"));
+    const auto turn = r.person("ada", "mine", kT0 + 3);
+    V1(turn.has_value());
+    V1(r.snap("ada").open_turn != 0);
+    V1(r.reached_driver("mine"));
+    // The person's turn took the kept wake with it: it never goes after, nor at the reset.
+    r.answer("ada", kT0 + 4);
+    (void)r.mgr->check_reset_auto_wakes(ms(kReset));
+    r.poll("ada", kReset);
+    if (r.snap("ada").open_turn != 0) r.answer("ada", kReset + 1);
+    V1(!r.reached_driver("kept sub-agent results"));
+}
+
+// v1: supervisor.cpp:549-552 (rotationExhausted arms the limit's wake only with a reset time ahead) and
+// credits.h:15-18. A limit with no reset time leaves no wake owed, fallback credits or not; one with a reset ahead
+// owes the wake for that reset, and it goes then whatever became of the fallback credits.
+// v1 test: supervisor_test.cpp testCreditsHeld (no reset time: nothing held), testCreditsResetAutoWake part 1.
+void limit_wake_owed_only_with_a_reset() {
+    {
+        Rig r;
+        r.add("ada", "acct", /*fallback=*/true);
+        r.limit("ada", r.first_turn("ada", kT0), std::nullopt, kT0 + 1);
+        V1(!r.snap("ada").wake_pending);
+    }
+    Rig r;
+    SessionConfig cfg = r.add("ada", "acct", /*fallback=*/true);
+    r.limit("ada", r.first_turn("ada", kT0), kReset, kT0 + 1);
+    V1(r.snap("ada").wake_pending);
+    cfg.account_has_fallback = false;
+    SETUP(r.mgr->create_or_update_session(cfg).is_ok());
+    (void)r.mgr->check_reset_auto_wakes(ms(kReset));
+    V1(r.snap("ada").open_turn != 0);
+    V1(!r.snap("ada").wake_pending);
+}
+
 // ---- No reset time: nothing is held, each prompt or wake is the check. ----
 
 // v1: credits.h:15-18 and 88-90 (heldOut needs a reset time), supervisor.cpp:867 and 545-548.
@@ -643,6 +687,8 @@ const Case kCases[] = {
     {"reset_lifts_hold_bubble_stays", reset_lifts_hold_bubble_stays},
     {"kept_wake_goes_at_reset", kept_wake_goes_at_reset},
     {"held_peer_goes_after_reset", held_peer_goes_after_reset},
+    {"person_prompt_goes_past_held_wake", person_prompt_goes_past_held_wake},
+    {"limit_wake_owed_only_with_a_reset", limit_wake_owed_only_with_a_reset},
     {"no_reset_peer_is_the_check", no_reset_peer_is_the_check},
     {"no_reset_wake_is_the_check", no_reset_wake_is_the_check},
     {"no_reset_person_prompt_goes", no_reset_person_prompt_goes},

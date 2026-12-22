@@ -1512,13 +1512,20 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
             rt.snap.driver_down || rt.snap.sign_in_held || !stop_rule::opensByItself(rt.snap.stopped_by_person)) {
             return Status::ok();
         }
-        const SessionSnapshot::QueuedPrompt& front = rt.snap.queue.front();
         // Only automated/peer sends are gated by can_auto_send; a person's prompt is never blocked by it, out of
         // credits or not (v1 supervisor.cpp:867). Out with no reset time holds nothing: what goes is the check.
-        if ((front.is_peer || front.is_wake) &&
-            !rt.snap.credits.can_auto_send(effective_now, rt.snap.config.harness,
-                                           rt.snap.config.account_has_fallback)) {
-            return Status::ok();
+        // Nor does it wait behind what the hold keeps: in v1 a held message or wake is never in the line the
+        // person's prompt joins (supervisor.cpp:867, 1489-1497), so the first of the person's prompts goes now.
+        bool persons = !rt.snap.queue.front().is_peer && !rt.snap.queue.front().is_wake;
+        if (!persons && !rt.snap.credits.can_auto_send(effective_now, rt.snap.config.harness,
+                                                       rt.snap.config.account_has_fallback)) {
+            const auto first = std::find_if(rt.snap.queue.begin(), rt.snap.queue.end(),
+                                            [](const SessionSnapshot::QueuedPrompt& q) { return !q.is_peer && !q.is_wake; });
+            if (first == rt.snap.queue.end()) return Status::ok();
+            SessionSnapshot::QueuedPrompt mine = std::move(*first);
+            rt.snap.queue.erase(first);
+            rt.snap.queue.push_front(std::move(mine));
+            persons = true;
         }
         if (rt.snap.config.harness == Harness::Codex) {
             Status ss = start_driver(rt.snap.config.session_id);
@@ -1532,6 +1539,7 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
         const auto next_turn = rt.snap.next_turn;
         Status os =
             open_turn_internal(rt, next_p.text, next_p.is_wake, effective_now, turn_out, next_p.is_peer);
+        if (os.is_ok() && persons) settle_held_wakes(rt, effective_now);
         // A throw during the write consumes this turn even if its error cannot be stored.
         if (os.is_ok() || rt.snap.next_turn != next_turn) return os;
         if (os.message() == kPromptLineTooLarge || os.message() == kSessionRecordTooLarge) {
@@ -1655,6 +1663,7 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
     const auto previous_turn = rt.snap.next_turn;
     if (person_first) rt.snap.stopped_by_person = false;
     Status os = open_turn_internal(rt, std::move(prompt), false, effective_now, turn_out, is_peer);
+    if (os.is_ok() && !is_peer) settle_held_wakes(rt, effective_now);
     if (person_first && !os.is_ok() && rt.snap.next_turn == previous_turn) {
         rt.snap.stopped_by_person = true;
         if (cleared_down) rt.snap.driver_down = true;
@@ -2122,6 +2131,17 @@ std::vector<std::string> DriverSessionManager::clear_account_sign_in_hold(std::s
     return resumed;
 }
 
+// A turn of the person's that opens while the credits hold takes the wakes kept in the queue with it: they do not go
+// after it (v1 writeNext settles a held wake when any turn is written, supervisor.cpp:2441-2444).
+void DriverSessionManager::settle_held_wakes(Runtime& rt, std::uint64_t now_ms) {
+    if (!rt.snap.credits.holds(now_ms)) return;
+    const std::size_t before = rt.snap.queue.size();
+    rt.snap.queue.erase(std::remove_if(rt.snap.queue.begin(), rt.snap.queue.end(),
+                                       [](const SessionSnapshot::QueuedPrompt& q) { return q.is_wake; }),
+                        rt.snap.queue.end());
+    if (before != rt.snap.queue.size()) (void)persist_session(rt.snap);
+}
+
 void DriverSessionManager::mark_turn_answered(Runtime& rt, std::uint64_t now_ms, bool force) {
     if (!force && rt.snap.turn_answered && !rt.snap.credits.out() && rt.snap.credits.wait_until() == 0) {
         return;
@@ -2289,13 +2309,18 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
             // ahead the start is held (driver_down, v1 held_): what waits goes at the reset, or behind the person's
             // next prompt, which is never refused for credits. With no reset time nothing is held: a prompt or a
             // wake is the check (v1 Supervisor::rotationExhausted, supervisor.cpp:527-554; credits.h:15-18).
-            rt.snap.wake_pending = true;
+            // The limit's own wake ("go on" at the reset) is owed only when there is a reset ahead to wake at (v1
+            // rotationExhausted arms limitWake_ only with futureReset, supervisor.cpp:549-552): with none, or with
+            // fallback credits as before, nothing is left pending that no reset would ever send.
             rt.snap.credits.limit_reported(er->resets_at, rt.snap.config.account);
             rt.snap.credits.exhausted();
             if (er->resets_at && !rt.snap.config.account.empty()) {
                 (void)CreditsBook::record_out(store_, rt.snap.config.account, *er->resets_at);
             }
-            if (rt.snap.credits.held_out(now_ms != 0 ? now_ms : last_now_ms_)) rt.snap.driver_down = true;
+            if (rt.snap.credits.held_out(now_ms != 0 ? now_ms : last_now_ms_)) {
+                rt.snap.driver_down = true;
+                rt.snap.wake_pending = true;
+            }
         } else if (er->code == proto::ErrorCode::RateLimit) {
             rt.snap.credits.throttled(er->resets_at);
             if (failed_turn != 0) {

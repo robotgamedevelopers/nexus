@@ -295,7 +295,8 @@ CompleteTurnOk(s) ==
 
 \* The open turn's usage limit, with a reset time ahead (timed) or none: out of credits, fallback credits or not. A
 \* report with no time keeps the time already known (v1 Credits::limitReported, ResetKept). With the reset ahead the
-\* start is held (driverDown, v1 held_); with none nothing is held (v1 Supervisor::rotationExhausted).
+\* start is held (driverDown, v1 held_) and the limit's own wake is owed for the reset; with none nothing is held and
+\* no wake is owed that no reset would send (v1 Supervisor::rotationExhausted, supervisor.cpp:549-552).
 HitQuotaLimit(s, timed) ==
     /\ openTurns[s] = 1
     /\ clock < MaxTime
@@ -303,7 +304,7 @@ HitQuotaLimit(s, timed) ==
     /\ creditsOut' = [creditsOut EXCEPT ![s] = TRUE]
     /\ UNCHANGED quotaZero
     /\ resetAt' = [resetAt EXCEPT ![s] = IF timed THEN clock + 1 ELSE @]
-    /\ wakePending' = [wakePending EXCEPT ![s] = TRUE]
+    /\ wakePending' = [wakePending EXCEPT ![s] = IF resetAt'[s] > clock THEN TRUE ELSE @]
     /\ driverDown' = [driverDown EXCEPT ![s] = IF resetAt'[s] > clock THEN TRUE ELSE @]
     /\ returnCarried' = [returnCarried EXCEPT ![s] = FALSE]
     /\ mcpWait' = [mcpWait EXCEPT ![s] = FALSE]
