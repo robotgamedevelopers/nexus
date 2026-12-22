@@ -5,6 +5,7 @@
 #include <cstring>
 #include <limits>
 #include <mutex>
+#include <vector>
 
 #if !defined(_WIN32)
 #include <errno.h>
@@ -48,6 +49,57 @@ int child_wait_error(pid_t pid) {
     return result == 0 ? 0 : errno;
 }
 
+// waitpid has no timeout. After SIGKILL, reap once with WNOHANG. A child that has not
+// exited is remembered so a later poll_exit can reap it. The destructor must not block.
+struct UnreapedChildren {
+    std::mutex mu;
+    std::vector<pid_t> pids;
+};
+
+UnreapedChildren& unreaped_children() {
+    static UnreapedChildren slot;
+    return slot;
+}
+
+bool reap_pid_nonblocking(pid_t pid) {
+    if (pid <= 0) return true;
+    pid_t got;
+    do {
+        got = ::waitpid(pid, nullptr, WNOHANG);
+    } while (got < 0 && errno == EINTR);
+    return got == pid || (got < 0 && errno == ECHILD);
+}
+
+void remember_unreaped_child(pid_t pid) noexcept {
+    if (pid <= 0) return;
+    try {
+        auto& slot = unreaped_children();
+        std::lock_guard<std::mutex> lock(slot.mu);
+        for (pid_t have : slot.pids) {
+            if (have == pid) return;
+        }
+        slot.pids.push_back(pid);
+    } catch (...) {
+        // ~PosixHandle is noexcept. Losing the note is a leaked zombie, not a thrown destructor.
+    }
+}
+
+void reap_remembered_children() noexcept {
+    try {
+        auto& slot = unreaped_children();
+        std::lock_guard<std::mutex> lock(slot.mu);
+        if (slot.pids.empty()) return;
+        std::vector<pid_t> kept;
+        kept.reserve(slot.pids.size());
+        for (pid_t pid : slot.pids) {
+            if (!reap_pid_nonblocking(pid)) kept.push_back(pid);
+        }
+        slot.pids.swap(kept);
+    } catch (...) {
+        // Leave the list for the next poll_exit. A lock or allocation failure must not escape.
+    }
+}
+
 class PosixHandle final : public ProcessHandle {
 public:
     PosixHandle(pid_t pid, int in_fd, int out_fd)
@@ -58,9 +110,7 @@ public:
         if (out_fd_ >= 0) ::close(out_fd_);
         if (pid_ > 0 && !reaped_ && child_wait_error(pid_) == 0) {
             signal_group(SIGKILL);
-            int st = 0;
-            while (::waitpid(pid_, &st, 0) < 0 && errno == EINTR) {}
-            reaped_ = true;
+            if (!reap_pid_nonblocking(pid_)) remember_unreaped_child(pid_);
         }
     }
 
@@ -141,6 +191,7 @@ public:
     bool read_slice_full() const override { return read_slice_full_; }
 
     ProcessExit poll_exit() override {
+        reap_remembered_children();
         if (pid_ <= 0) return {};
         if (!reaped_) {
             int st = 0;
@@ -271,8 +322,11 @@ bool is_forbidden_child_env_var(std::string_view key) noexcept {
 
 class PosixProcessHost final : public ProcessHost {
 public:
+    ~PosixProcessHost() override { reap_remembered_children(); }
+
     Status spawn(const HarnessLaunchSpec& spec, const std::vector<int>& preserve_fds,
                  std::unique_ptr<ProcessHandle>& out) override {
+        reap_remembered_children();
         out.reset();
         if (Status sig_st = ignore_sigpipe_once(); !sig_st.is_ok()) return sig_st;
         if (spec.argv.empty()) return Status::refused("empty launch argv");
@@ -369,7 +423,8 @@ public:
             if (child_wait_error(pid) == 0) {
                 if (::kill(-pid, SIGKILL) != 0 && errno == ESRCH) (void)::kill(pid, SIGKILL);
             }
-            while (::waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {}
+            // One WNOHANG. ECHILD is reaped; a child still alive is remembered. Same failure status.
+            if (!reap_pid_nonblocking(pid)) remember_unreaped_child(pid);
             return Status::failed("POSIX driver did not establish its process group");
         }
         (void)::fcntl(in_pipe[1], F_SETFD, FD_CLOEXEC);
@@ -379,6 +434,7 @@ public:
     }
 
     Status adopt(const HandoverProcessState& state, std::unique_ptr<ProcessHandle>& out) override {
+        reap_remembered_children();
         if (!state.held_process || !*state.held_process) {
             return Status::refused("POSIX driver handover is missing or already adopted");
         }
