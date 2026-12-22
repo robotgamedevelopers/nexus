@@ -4472,6 +4472,13 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
             host.enqueue_stdout_all(proto::encode_driver_message(er));
             CHECK(mgr->poll_session(cfg.session_id, 0, 1000ULL).is_ok());
 
+            if (kind == 0) {
+                // A person's prompt on a session held for its login starts a driver again, as v1's does
+                // (supervisor.cpp:927-932; sign_in_test.cpp person_prompt_after_hold_starts_again).
+                CHECK(mgr->submit_prompt(cfg.session_id, "retry-person", nullptr, false).is_ok());
+                CHECK(!mgr->session(cfg.session_id)->sign_in_held);
+                continue;
+            }
             CHECK(mgr->submit_prompt(cfg.session_id, "blocked-person", nullptr, false).code() == st::Status::Code::Refused);
             CHECK(mgr->session(cfg.session_id)->open_turn == 0);
             CHECK(mgr->session(cfg.session_id)->driver_down);
@@ -7793,15 +7800,19 @@ void test_no_credential_sign_in_hold_clears_and_resumes() {
     }
     CHECK(mgr->poll_session("s-signin", 0, 1000ULL).is_ok());
     CHECK(mgr->session("s-signin")->sign_in_held);
-    CHECK(!mgr->submit_prompt("s-signin", "blocked while signed out").is_ok());
     // Admin start by another AI must still be refused while sign_in_held is active.
     CHECK(!mgr->admin_start("s-signin", true, 1000ULL).is_ok());
 
-    // Path 1: Person runs /signin user command -> sign_in_held clears and subsequent prompt succeeds!
+    // Path 1: /signin never lifts the hold by itself; the login landing does (v1 has no /signin: Hub::signInEnrolled,
+    // then Drivers::signedIn). The person's own prompt starts a driver again (v1 supervisor.cpp:927-932): queued
+    // while the refused driver is reaped, it opens on a fresh one.
     std::string notice;
-    CHECK(mgr->submit_user_command("s-signin", "/signin", &notice).is_ok());
+    CHECK(!mgr->submit_user_command("s-signin", "/signin", &notice).is_ok());
+    CHECK(mgr->session("s-signin")->sign_in_held);
+    CHECK(mgr->submit_prompt("s-signin", "prompt after the hold").is_ok());
     CHECK(!mgr->session("s-signin")->sign_in_held);
-    CHECK(mgr->submit_prompt("s-signin", "prompt after /signin").is_ok());
+    CHECK(mgr->poll_session("s-signin", 0, 1500ULL).is_ok());
+    CHECK(mgr->session("s-signin")->open_turn != 0);
     {
         proto::Done d;
         d.turn = mgr->session("s-signin")->open_turn;

@@ -214,6 +214,9 @@ private:
 
     Harness harness_;
     std::string vendor_sid_;
+    // The requests whose refusal can mean a lost login (login_words.h), by id, until they are answered. Written by
+    // encode_session_open, which is const because the encoders are; read and cleared by feed_vendor_line.
+    mutable std::map<std::uint64_t, std::string> login_requests_;
     bool codex_thread_bound_ = false;
     std::map<std::string, std::string> active_children_; // call/session id -> sanitized label
     std::map<std::string, std::pair<std::string, std::string>> child_runs_; // id -> {model, effort}

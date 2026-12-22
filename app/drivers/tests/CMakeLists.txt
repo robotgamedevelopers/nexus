@@ -121,39 +121,13 @@ if(APP_DRIVERS_TESTS)
         antigravity_free_tier
         paid_tiers_are_signed_in
         antigravity_verification_is_not_sign_in)
-    # What v2 does not do yet, each case with why (audit 2026-12-22 02-drivers F-H7, fable M17 / drivers L10).
+    # What v2 does not do yet, each case with why.
     set(app_drivers_sign_in_expected_fail
-        # The held driver is left running; v1 ends it at the turn's done, or at once with no turn open.
-        held_driver_is_ended
-        # A person's prompt is refused while held; v1's starts a driver again.
-        person_prompt_after_hold_starts_again
-        # Mail to a held session with nothing queued is refused, not kept.
-        peer_prompt_while_held_is_kept
-        # A wake to a held session is refused and not kept.
-        wake_while_held_waits
-        # The hold is per session; v1's is the account's.
-        hold_covers_every_session_on_the_account
-        sign_in_releases_every_session_on_the_account
-        output_never_lifts_the_account_hold
-        # Nothing is owed for a turn the missing login cut.
-        cut_turn_gets_one_go_on_after_sign_in
-        # The hold is stored and outlives a server restart; v1 keeps it for the run only.
-        restart_forgets_the_hold
-        # /signin lifts the hold with no login.
-        signin_command_does_not_lift_the_hold
-        # No adapter makes NoCredential: Claude's typed auth errors are not read.
-        claude_authentication_failed
-        claude_account_refusals
-        # An ACP or Muse session refusal for auth is a harness failure.
-        rpc_session_refusal_grok
-        rpc_session_refusal_antigravity
-        rpc_session_refusal_muse
-        # Codex and Muse never send account/read (nor Muse usage/refresh), Grok never _x.ai/billing, and Antigravity's
-        # tier is not read.
+        # Codex and Muse never send account/read (nor Muse usage/refresh), and Grok never _x.ai/billing: the
+        # account checks v1 makes before a turn (backends.py:1736-1745, muse_account.py:444-457, backends.py:2250).
         codex_account_read_signed_out
         muse_account_read_signed_out
-        grok_free_tier
-        antigravity_free_tier)
+        grok_free_tier)
     foreach(case IN LISTS app_drivers_sign_in_cases)
         add_test(NAME app_drivers_sign_in_${case} COMMAND app_drivers_sign_in_test ${case})
         set_tests_properties(app_drivers_sign_in_${case} PROPERTIES LABELS unit TIMEOUT 60)
