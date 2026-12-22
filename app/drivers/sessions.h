@@ -32,6 +32,8 @@ struct DriverFaultToggles {
     bool allow_unsealed_notice_order = false;
     bool ignore_manage_subagents_kill = false;
     bool unbounded_queue_steers = false;
+    // Reversed witness (AppDriversTrace, faulty walk strandchildwake): the children's wake only marks wake_pending.
+    bool strand_child_wake = false;
 };
 
 struct SessionConfig {
@@ -72,6 +74,9 @@ struct SessionSnapshot {
     bool sign_in_held = false;
     bool stopped_by_person = false; // the person's stop (app/common/stop_rule.h): only the person opens a turn
     bool wake_pending = false;
+    // The driver's own wake (a Wake, or its children ending with wakeRequired) kept through a credits hold, its
+    // prompt; sent as that wake once the hold ends, taken by any turn that opens first (v1 Supervisor heldWake_).
+    std::string held_wake;
     std::uint32_t child_count = 0; // active background subagents (does NOT make turn_open == true)
     std::vector<std::string> child_labels;
     std::vector<std::string> child_models;
@@ -385,6 +390,12 @@ private:
     Status open_turn_internal(Runtime& rt, std::string prompt, bool is_wake, std::uint64_t now_ms,
                               std::uint64_t* turn_out, bool is_peer = false);
     Status drain_queue_internal(Runtime& rt, std::uint64_t now_ms, std::uint64_t* turn_out = nullptr);
+    // The driver's wake, as v1's Supervisor takes it (src/server/supervisor.cpp:1475-1498, wakeable :1933-1939):
+    // opened as a wake turn when the AI is at rest; kept as held_wake through a credits hold; otherwise dropped (a
+    // turn open or prompts waiting: the driver gives that turn what it held; stopped by the person; signed out).
+    Status take_driver_wake(Runtime& rt, std::string prompt, std::uint64_t now_ms);
+    // A held_wake goes once nothing holds it (v1 Supervisor::tick, supervisor.cpp:1962-1975).
+    Status send_held_wake(Runtime& rt, std::uint64_t now_ms);
     bool reap_failed_codex_boot(Runtime& rt);
     Status fail_codex_boot(Runtime& rt, std::string reason);
     Status advance_codex_boot(Runtime& rt, std::string_view line, std::uint64_t now_ms);

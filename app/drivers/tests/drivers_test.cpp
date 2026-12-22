@@ -3650,12 +3650,14 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         CHECK(mgr->session("s1")->child_count == 0);
         CHECK(!mgr->session("s1")->wake_pending);
 
-        // Now spawn child and finish with wake_required = true -> wake_pending becomes true!
+        // Now spawn child and finish with wake_required = true, no turn open and nothing holding the account: the
+        // driver's wake opens a wake turn at once (v1 drivers write `wake` here; supervisor.cpp:1475-1498).
         host.enqueue_stdout_all(proto::encode_driver_message(proto::ChildAgents{1, {"w2"}, false, {}, {}}));
         CHECK(mgr->poll_session("s1", 0, 7400).is_ok());
         host.enqueue_stdout_all(proto::encode_driver_message(proto::ChildAgents{0, {}, true, {}, {}}));
         CHECK(mgr->poll_session("s1", 0, 7500).is_ok());
-        CHECK(mgr->session("s1")->wake_pending);
+        CHECK(mgr->session("s1")->open_turn != 0 && mgr->session("s1")->open_turn_is_wake);
+        CHECK(!mgr->session("s1")->wake_pending);
     }
 
     // 3. v1.0.39 (24b480cb): steered pasted images attached on Antigravity session/prompt!
@@ -4808,7 +4810,8 @@ void test_h10_ratelimit_drain_wake_preserve_and_peer_flag() {
         CHECK(sent.size() == 2 && sent[1].find("peer-B") != std::string::npos);
     }
 
-    // 2. proto::Wake with non-empty queue preserves wake text behind queued prompts (never drops it).
+    // 2. proto::Wake that crosses a send (a turn open, prompts queued) is dropped, as v1 drops it: the driver gives
+    // that turn what it held (src/server/supervisor.cpp:1476-1478; tests/server/supervisor_test.cpp:756-760).
     {
         st::MemFs mem;
         std::unique_ptr<st::Store> store;
@@ -4837,20 +4840,20 @@ void test_h10_ratelimit_drain_wake_preserve_and_peer_flag() {
         host.enqueue_stdout_all(proto::encode_driver_message(wk));
         CHECK(mgr->poll_session("s-wk", 0, 1000ULL).is_ok());
 
-        // Finish turn 1 -> prompt-B drains as turn 2; wake-payload-42 stays queued behind it.
+        // Finish turn 1 -> prompt-B drains as turn 2; the wake was dropped, never queued.
         proto::Done d1; d1.turn = 1; d1.outcome = proto::Outcome::Ok;
         host.enqueue_stdout_all(proto::encode_driver_message(d1));
         CHECK(mgr->poll_session("s-wk", 0, 2000ULL).is_ok());
         CHECK(mgr->session("s-wk")->open_turn == 2);
         CHECK(sent.size() == 2 && sent[1].find("prompt-B") != std::string::npos);
 
-        // Finish turn 2 -> wake-payload-42 drains as turn 3!
+        // Finish turn 2 -> nothing more opens: no turn for the dropped wake.
         proto::Done d2; d2.turn = 2; d2.outcome = proto::Outcome::Ok;
         host.enqueue_stdout_all(proto::encode_driver_message(d2));
         CHECK(mgr->poll_session("s-wk", 0, 3000ULL).is_ok());
-        CHECK(mgr->session("s-wk")->open_turn == 3);
-        CHECK(mgr->session("s-wk")->open_turn_is_wake);
-        CHECK(sent.size() == 3 && sent[2].find("wake-payload-42") != std::string::npos);
+        CHECK(mgr->session("s-wk")->open_turn == 0);
+        CHECK(mgr->session("s-wk")->queue.empty() && !mgr->session("s-wk")->wake_pending);
+        CHECK(sent.size() == 2);
     }
 
 
@@ -5614,7 +5617,7 @@ void test_pr1280_record_cap_steer_escape_and_wake() {
         CHECK(r.host.last->written.size() == writes + 1);
     }
 
-    // Wake whose write fails: one try this event, then it waits in the queue as a wake; the next event sends it.
+    // Wake whose write fails: one try this event, then it is kept as the held wake; the next poll sends it.
     {
         Rig r("/1280-wake-fail", Harness::Mock);
         CHECK(r.mgr->submit_prompt("s", "first").is_ok());
@@ -5625,8 +5628,7 @@ void test_pr1280_record_cap_steer_escape_and_wake() {
         CHECK(!r.feed(proto::encode_driver_message(proto::Wake{"wake-x"}) + "\n", 2000).is_ok());
         CHECK(r.host.write_attempts == tries + 1);
         CHECK(r.snap().open_turn == 0);
-        CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == "wake-x" && r.snap().queue.front().is_wake);
-        CHECK(r.stored_queue().size() == 1);
+        CHECK(r.snap().queue.empty() && r.snap().held_wake == "wake-x" && r.snap().wake_pending);
         r.host.fail_writes = false;
         CHECK(r.feed(pr1280::mock_hello(), 3000).is_ok());
         CHECK(r.snap().open_turn == 2 && r.snap().open_turn_is_wake);

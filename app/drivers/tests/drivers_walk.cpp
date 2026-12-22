@@ -150,6 +150,7 @@ int main(int argc, char** argv) {
     if (faulty == "cancelonpreempt") faults.send_cancel_on_person_preempt = true;
     if (faulty == "ignorekillsubagent") faults.ignore_manage_subagents_kill = true;
     if (faulty == "concurrentsteer") faults.unbounded_queue_steers = true;
+    if (faulty == "strandchildwake") faults.strand_child_wake = true;
 
     std::unique_ptr<DriverSessionManager> mgr;
     if (!DriverSessionManager::open(*store, host, "srv-guid-walk", "/srv", mgr, faults).is_ok()) return 1;
@@ -420,6 +421,37 @@ int main(int argc, char** argv) {
                     if (children_shadow > 0) --children_shadow;
                     fault_fired = true;
                     trace.push_back(emit_state("kill_child"));
+                    break;
+                }
+            } else if (faulty == "strandchildwake") {
+                // A child that ends with no turn open and nothing holding the account: the model opens its wake turn
+                // in that step; the faulty code only marks wake_pending, so the trace's Matches refuses it.
+                if (drain_and_switch(false, Harness::Mock)) continue;
+                if (snap->open_turn == 0 && children_shadow == 0 && !snap->driver_down && !snap->credits.out()) {
+                    if (mgr->submit_prompt("s1", "spawn-then-rest", nullptr, false).is_ok()) {
+                        trace.push_back(emit_state("open"));
+                        continue;
+                    }
+                }
+                if (snap->open_turn != 0 && children_shadow == 0) {
+                    children_shadow = 1;
+                    host.enqueue_stdout_all(make_child_msg_json(cfg.harness, 1, "sub-1", true));
+                    if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
+                    trace.push_back(emit_state("spawn_child"));
+                    continue;
+                }
+                if (snap->open_turn != 0) {
+                    host.enqueue_stdout_all(make_done_ok_json(cfg.harness, snap->open_turn));
+                    if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
+                    trace.push_back(emit_state("complete_ok"));
+                    continue;
+                }
+                if (children_shadow == 1 && !is_held && !snap->driver_down && snap->queue.empty()) {
+                    children_shadow = 0;
+                    host.enqueue_stdout_all(make_child_msg_json(cfg.harness, 0, "sub-1", false));
+                    if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
+                    fault_fired = true;
+                    trace.push_back(emit_state("finish_child"));
                     break;
                 }
             } else if (faulty == "concurrentsteer") {

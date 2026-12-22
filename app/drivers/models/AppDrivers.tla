@@ -256,16 +256,37 @@ SpawnChild(s) ==
                  cliCanaryOk, cliUpdating, mcpWait, inFlightSteers>>
     /\ UNCHANGED steerVars
 
+\* The last child ending with no turn open is the driver's wake (v1 src/server/supervisor.cpp:1475-1498, wakeable
+\* :1933-1939; DriverSessionManager::take_driver_wake): dropped while prompts wait or the account is signed out (the
+\* driver gives the next turn what it held); kept through a credits hold (wakePending, held_wake); dropped with the
+\* driver down; otherwise it opens a wake turn in the same step. The faulty walk strandchildwake (only wakePending, no
+\* turn: v2 before this row, audit F-H9) is refused by the trace's Matches.
 FinishChild(s) ==
     /\ driverAlive[s]
     /\ children[s] > 0
     /\ children' = [children EXCEPT ![s] = @ - 1]
-    /\ wakePending' = [wakePending EXCEPT ![s] = IF children'[s] = 0 /\ openTurns[s] = 0 THEN TRUE ELSE @]
-    /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
+    /\ LET wake  == children[s] = 1 /\ openTurns[s] = 0
+           drop  == queueLen[s] > 0 \/ signInHeld[s]
+           kept  == wake /\ ~drop /\ IsHeld(s)
+           opens == wake /\ ~drop /\ ~IsHeld(s) /\ ~driverDown[s]
+       IN /\ opens => turnsTotal < MaxTurns
+          /\ wakePending' = [wakePending EXCEPT ![s] = IF opens THEN FALSE ELSE IF kept THEN TRUE ELSE @]
+          /\ IF opens
+             THEN /\ turnsTotal' = turnsTotal + 1
+                  /\ openTurns' = [openTurns EXCEPT ![s] = 1]
+                  /\ turnSeq' = [turnSeq EXCEPT ![s] = @ + 1]
+                  /\ durableLive' = [durableLive EXCEPT ![s] = TRUE]
+                  /\ returnCarried' = [returnCarried EXCEPT ![s] = (returnOwed[s] > 0)]
+                  /\ inFlightSteers' = [inFlightSteers EXCEPT ![s] = 0]
+                  /\ OpenClearsSteers(s)
+                  /\ UNCHANGED <<queuedTotal, fromQueue>>
+                  /\ UNCHANGED qVars
+             ELSE /\ UNCHANGED <<turnsTotal, openTurns, turnSeq, durableLive, returnCarried, inFlightSteers>>
+                  /\ UNCHANGED steerVars
+    /\ UNCHANGED <<clock, crashes, driverAlive, queueLen,
                  creditsOut, quotaZero, hasFallback, resetAt, driverDown,
-                 signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
-                 cliCanaryOk, cliUpdating, mcpWait, inFlightSteers>>
-    /\ UNCHANGED steerVars
+                 signInHeld, returnOwed, cliActive, cliPrev, cliVerified,
+                 cliCanaryOk, cliUpdating, mcpWait>>
 
 CompleteTurnOk(s) ==
     /\ openTurns[s] = 1
