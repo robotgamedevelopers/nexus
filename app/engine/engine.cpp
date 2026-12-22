@@ -2302,6 +2302,9 @@ Status UnifiedServerEngine::open_components(
     bcfg.duty_host = duty.get();
     bcfg.peer_bus_host = duty.get();
     duty_host_ = std::move(duty);
+    // start and restart are not served here. They land with #2144, once a person-stopped AI stays
+    // stopped and any other stop ends. Empty callbacks answer that; this tool does not call admin_start
+    // or restart_driver.
     session_tools_ = std::make_unique<broker::BusSessionTools>(
         *bus_,
         [this](std::uint64_t id) -> std::optional<std::pair<std::string, std::string>> {
@@ -2310,52 +2313,8 @@ Status UnifiedServerEngine::open_components(
             if (snap == nullptr) return std::nullopt;
             return std::make_pair(snap->config.model, snap->config.effort);
         },
-        [this](const broker::CallerContext&, const std::string& name) -> broker::DutyAnswer {
-            if (drivers_ == nullptr || bus_ == nullptr) return {false, broker::kSessionStartMissing};
-            bus::BusState st;
-            if (const auto loaded = bus_->snapshot_checked(st); !loaded.ok) return {false, loaded.message};
-            const std::string want = bus::ascii_lower(name);
-            const std::uint64_t now = bus_clock_ != nullptr ? bus_clock_->now_ms() : 0;
-            std::string joined;
-            for (const auto& session : st.sessions) {
-                if (session.archived || bus::ascii_lower(session.ai_name) != want) continue;
-                const std::string sid = std::to_string(session.id);
-                const auto started = drivers_->admin_start(sid, true, now);
-                const std::string line =
-                    started.is_ok()
-                        ? "session " + sid + ": the session manager cleared the down hold and started the driver for what waits."
-                        : "session " + sid + ": " + started.message();
-                if (!joined.empty()) joined.push_back('\n');
-                joined += line;
-                if (!started.is_ok()) return {false, joined};
-            }
-            if (joined.empty()) {
-                return {false, name + " has no session on this server: nothing to start. Its first prompt or message starts one."};
-            }
-            return {true, joined};
-        },
-        [this](const broker::CallerContext&, const std::string& name) -> broker::DutyAnswer {
-            if (drivers_ == nullptr || bus_ == nullptr) return {false, broker::kSessionRestartMissing};
-            bus::BusState st;
-            if (const auto loaded = bus_->snapshot_checked(st); !loaded.ok) return {false, loaded.message};
-            const std::string want = bus::ascii_lower(name);
-            std::string sid;
-            for (const auto& session : st.sessions) {
-                if (!session.archived && bus::ascii_lower(session.ai_name) == want) {
-                    sid = std::to_string(session.id);
-                    break;
-                }
-            }
-            if (sid.empty()) {
-                return {false, name + " has no session on this server: nothing to restart. Its first prompt or message starts one."};
-            }
-            std::string answer;
-            const std::uint64_t now = bus_clock_ != nullptr ? bus_clock_->now_ms() : 0;
-            const auto restarted = drivers_->restart_driver(sid, false, now, &answer);
-            if (!restarted.is_ok()) return {false, answer.empty() ? restarted.message() : answer};
-            if (!answer.empty()) return {true, answer};
-            return {true, "session " + sid + ": the session manager restarted the driver."};
-        });
+        {},
+        {});
     bcfg.session_tools = session_tools_.get();
     broker_ = std::make_unique<broker::McpServer>(std::move(bcfg));
 

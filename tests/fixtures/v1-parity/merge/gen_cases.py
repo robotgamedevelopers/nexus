@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Writes cases.json: v1's /merge behaviour (main 01058c7a) as data, for the v2 parity test.
+"""Writes cases.json: v1's /merge behaviour as data, for the v2 parity test.
 
 Every expected value is v1's: copied from v1's own unit-test assertions (tests/sync/merge_test.cpp) or composed
 from v1's source text, line for line (src/sync/merge.cpp, src/sync/hub_merge.cpp, src/sync/hub.cpp,
 policy/rules/server/conversation.star, drivers/rpc/nexus_rpc/bus_tool.py). Each case names the lines it comes from.
 The pure cases (format, choice, run) were checked against v1's real code by verify_v1_pure.cpp (README).
+
+The merge words are the 01058c7a transcription. The nexus_bus_status action list is v1.0.80
+(6f6b54693, drivers/rpc/nexus_rpc/bus_tool.py), which lists restart beside start.
 
 Run: python3 -I gen_cases.py > cases.json   (deterministic; no clock, no network)
 """
@@ -134,8 +137,9 @@ def note_model(model, lab, h):                           # merge.cpp:388-389
 
 
 # bus_tool.py:77-91: the refusal of an invalid nexus_bus_status query (isError true, driver.py:1016-1021).
+# v1.0.80 bus_tool.py ACTIONS: restart sits beside start. The rest of this file stays the 01058c7a transcription.
 ACTIONS = ["show sessions", "who", "pending", "show agents", "show codex-agents", "show codex-wake", "delivery",
-           "status", "notify", "start", "name", "scheduled", "cancel", "board", "board all", "board post",
+           "status", "notify", "start", "restart", "name", "scheduled", "cancel", "board", "board all", "board post",
            "board read", "board save", "board take"]
 STATUS_REFUSAL = ("Invalid status query: action is one of " + ", ".join(ACTIONS) + "; delivery also takes id, the "
                   "nx-... id its send receipt gave; who may take a name; start takes the name of the AI to start; "
@@ -589,7 +593,8 @@ doc = {
     "v1_commit": "01058c7aa",
     "about": "v1's /merge and /close all as data: the words (format), the model and effort chosen (choice), the state "
              "machine (run), the server's handling of the person's command over sessions (hub), and the AI's MCP "
-             "calls (mcp). README.md says what each kind means and how the v2 test drives it.",
+             "calls (mcp). The merge words are from 01058c7a. The status action list, including restart, is v1.0.80 "
+             "(6f6b54693). README.md says what each kind means and how the v2 test drives it.",
     "time_zero_ms": T0,
     "cases": cases,
 }

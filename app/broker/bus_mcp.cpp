@@ -2,6 +2,7 @@
 // (drivers/rpc/nexus_rpc/bus_tool.py native_message, status_line, status_query). No bus types: the host answers.
 #include "app/broker/bus_mcp.h"
 
+#include <cstdint>
 #include <set>
 #include <string_view>
 
@@ -43,12 +44,13 @@ bool is_ascii_name(std::string_view s, std::size_t max_len) {
 bool is_name(std::string_view s) { return is_ascii_name(s, 64); }
 bool is_name_128(std::string_view s) { return is_ascii_name(s, 128); }
 
+// nexus-<ai>-* is every tab of that AI. It is not served; the caller hears that, not the generic name refusal.
+bool all_tabs_to(std::string_view s) {
+    return s.size() >= 7 && s.compare(0, 6, "nexus-") == 0 && s.substr(s.size() - 2) == "-*";
+}
+
+// A name, nexus/<name>, or a tab address the bus resolves (nexus-<ai>-<digits>). is_name_128 accepts the tab form.
 bool match_native_to(std::string_view s) {
-    if (s.size() >= 6 && s.compare(0, 6, "nexus-") == 0) {
-        if (s.size() < 8 || s.substr(s.size() - 2) != "-*") return false;
-        const auto mid = s.substr(6, s.size() - 8);
-        return mid.size() <= 64 && is_name_128(mid);
-    }
     std::string_view body = s;
     if (body.size() >= 6 && body.compare(0, 6, "nexus/") == 0) body.remove_prefix(6);
     return is_name_128(body);
@@ -85,10 +87,41 @@ bool one_line_subject(std::string_view text) {
     bool blank = true;
     for (const char ch : text) {
         const auto c = static_cast<unsigned char>(ch);
-        if (c < 0x20 || (c >= 0x7f && c <= 0x9f)) return false;
+        // Bytes 0x80-0x9f are UTF-8 continuation bytes (an en dash, curly quotes). Real C1 is
+        // 0xC2 0x80-0x9f, which bus_subject_one_line already refuses.
+        if (c < 0x20 || c == 0x7f) return false;
         if (c != ' ') blank = false;
     }
     return !blank;
+}
+
+bool blank_text(std::string_view text) {
+    for (const unsigned char c : text) {
+        if (c != ' ' && c != '\t' && c != '\n' && c != '\v' && c != '\f' && c != '\r') return false;
+    }
+    return true;
+}
+
+bool utf8_text(std::string_view s) {
+    for (std::size_t i = 0; i < s.size();) {
+        const auto b0 = static_cast<unsigned char>(s[i]);
+        if (b0 < 0x80) { ++i; continue; }
+        std::size_t len = 0;
+        std::uint32_t cp = 0, min_cp = 0;
+        if ((b0 & 0xe0) == 0xc0) { len = 2; cp = b0 & 0x1f; min_cp = 0x80; }
+        else if ((b0 & 0xf0) == 0xe0) { len = 3; cp = b0 & 0x0f; min_cp = 0x800; }
+        else if ((b0 & 0xf8) == 0xf0) { len = 4; cp = b0 & 0x07; min_cp = 0x10000; }
+        else return false;
+        if (i + len > s.size()) return false;
+        for (std::size_t j = 1; j < len; ++j) {
+            const auto bx = static_cast<unsigned char>(s[i + j]);
+            if ((bx & 0xc0) != 0x80) return false;
+            cp = (cp << 6) | (bx & 0x3f);
+        }
+        if (cp < min_cp || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return false;
+        i += len;
+    }
+    return true;
 }
 
 bool kinds_pattern(std::string_view s) {
@@ -158,29 +191,31 @@ BrokerInfraResult handle_send(const CallerContext& caller, const JsonValue& args
     if (const JsonValue* to = args.find("to"); to != nullptr && to->is_array()) {
         return answer(caller, false, kArrayToRefusal, cap, "", "send");
     }
-    if (!only_keys(args, {"to", "subject", "body", "reply_to", "re"})) {
+    if (!only_keys(args, {"to", "subject", "body", "reply_to"})) {
         return answer(caller, false, "Give to, subject and body. reply_to is a nexus message id or a message bus id.",
                       cap, "", "send");
     }
-    std::string to, subject, body, reply, re;
+    std::string to, subject, body, reply;
     if (!args.get_string("to", to) || !args.get_string("subject", subject) || !args.get_string("body", body)) {
         return answer(caller, false, "Give to, subject and body for the message.", cap, "", "send");
     }
-    const bool has_reply = args.get_string("reply_to", reply);
-    const bool has_re = args.get_string("re", re);
-    if (has_reply && has_re && reply != re) {
-        return answer(caller, false, "Give reply_to once.", cap, to, "send");
+    (void)args.get_string("reply_to", reply);
+    if (all_tabs_to(to)) {
+        return answer(caller, false, kAllTabsNotServed, cap, to, "send");
     }
-    if (!has_reply) reply = re;
     if (!match_native_to(to)) {
-        return answer(caller, false, "Give to as one name: an AI of this nexus, nexus/<name>, or nexus-<ai>-*.",
+        return answer(caller, false, "Give to as one name: an AI of this nexus, nexus/<name>, or a tab nexus-<ai>-<id>.",
                       cap, to, "send");
     }
     if (!one_line_subject(subject)) {
         return answer(caller, false, "Give a single-line subject.", cap, to, "send");
     }
-    if (body.size() > 1048576) {
-        return answer(caller, false, "Give a body of at most 1048576 bytes.", cap, to, "send");
+    // v1 Hub::deliverBus (src/sync/hub.cpp, v1.0.80): 32 KiB, then nonempty UTF-8 (blankText refuses empty).
+    if (body.size() > kBusPromptBytes) {
+        return answer(caller, false, kBodyPromptLimit, cap, to, "send");
+    }
+    if (blank_text(body) || !utf8_text(body)) {
+        return answer(caller, false, kBodyNeedsText, cap, to, "send");
     }
     if (!reply.empty() && !is_nx_reply(reply) && !is_nova_reply(reply)) {
         return answer(caller, false, "Give reply_to as a nexus message id (nx-...) or a message bus id.", cap, to,

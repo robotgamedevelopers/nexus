@@ -1,7 +1,7 @@
 {
  "feature": "merge",
  "v1_commit": "01058c7aa",
- "about": "v1's /merge and /close all as data: the words (format), the model and effort chosen (choice), the state machine (run), the server's handling of the person's command over sessions (hub), and the AI's MCP calls (mcp). README.md says what each kind means and how the v2 test drives it.",
+ "about": "v1's /merge and /close all as data: the words (format), the model and effort chosen (choice), the state machine (run), the server's handling of the person's command over sessions (hub), and the AI's MCP calls (mcp). The merge words are from 01058c7a. The status action list, including restart, is v1.0.80 (6f6b54693). README.md says what each kind means and how the v2 test drives it.",
  "time_zero_ms": 1796762460000,
  "cases": [
   {

@@ -91,6 +91,25 @@ inline std::string v1_stage_line(const bus::BusState& st, const bus::BusMessage&
     return "UNKNOWN";
 }
 
+// Session "0" is the unbound seat (row 1.3). Any other id must be a live session of this caller.
+inline std::optional<DutyAnswer> bus_session_gate(const CallerContext& caller, const bus::BusState& st,
+                                                 std::uint64_t session) {
+    if (caller.session_id == "0") return DutyAnswer{false, kSeatUnbound};
+    if (session == 0) return DutyAnswer{false, "This conversation is not a live session."};
+    const bus::SessionEndpoint* found = nullptr;
+    for (const auto& sess : st.sessions) {
+        if (!sess.archived && sess.id == session) {
+            found = &sess;
+            break;
+        }
+    }
+    if (found == nullptr) return DutyAnswer{false, "This conversation is not a live session."};
+    if (bus::ascii_lower(found->ai_name) != bus::ascii_lower(caller.ai_name)) {
+        return DutyAnswer{false, kSessionNotCallers};
+    }
+    return std::nullopt;
+}
+
 class BusDutyHost final : public DutyHost, public PeerBusHost {
 public:
     BusDutyHost(bus::BusEngine& bus, const bus::Clock& clock) : bus_(bus), clock_(clock) {}
@@ -134,7 +153,11 @@ public:
     DutyAnswer peer_send(const CallerContext& caller, const std::string& to,
                          const std::string& subject, const std::string& body, const std::string& reply_to) override {
         const std::uint64_t session = session_of(caller.session_id);
-        if (caller.is_child || !session || !configured(caller.ai_name)) return {false, kDutyCallerRefusal};
+        if (caller.is_child || !configured(caller.ai_name)) return {false, kDutyCallerRefusal};
+        if (caller.session_id == "0") return {false, kSeatUnbound};
+        bus::BusState gate_state;
+        if (const auto loaded = bus_.snapshot_checked(gate_state); !loaded.ok) return {false, loaded.message};
+        if (const auto refused = bus_session_gate(caller, gate_state, session)) return *refused;
         bus::SendRequest ask;
         ask.from_session = session;
         ask.from_ai = caller.ai_name;
@@ -156,42 +179,6 @@ public:
             return {true, receipt.message_id + "\n" + receipt.status_line};
         }
         return {true, receipt.message_id + "\n" + v1_stage_line(sent_state, *sent_msg)};
-    }
-
-    DutyAnswer peer_status(const CallerContext& caller, const std::string& action, const std::string& id) override {
-        if (caller.is_child || !configured(caller.ai_name)) return {false, kDutyCallerRefusal};
-        if (action == "delivery") {
-            const std::string status = bus_.delivery_status(caller.ai_name, id);
-            if (status.empty()) return {false, "No message you sent has id '" + id + "'."};
-            return {status.rfind("ERROR [", 0) != 0, status};
-        }
-        const std::string roster = bus_.who();
-        if (roster.rfind("ERROR [", 0) == 0) return {false, roster};
-        // The native roster always has a presence field on its AI rows. The v1 MCP roster
-        // omits default presence while still giving a status field on every AI row.
-        std::string text;
-        std::size_t start = 0;
-        while (start < roster.size()) {
-            const std::size_t end = roster.find('\n', start);
-            const std::string_view row = std::string_view(roster).substr(start, end - start);
-            const std::size_t tab = row.find('\t');
-            if (tab != std::string_view::npos) {
-                const auto field = row.substr(tab + 1);
-                if (field == "on duty" || field.rfind("on duty\t", 0) == 0) {
-                    text += row.substr(0, tab + 1);
-                    text += "configured";
-                    text += field.substr(std::string_view("on duty").size());
-                } else {
-                    text += row;
-                }
-            } else {
-                text += row;
-            }
-            if (end == std::string::npos) break;
-            text += '\n';
-            start = end + 1;
-        }
-        return {true, std::move(text)};
     }
 
     DutyAnswer peer_query(const CallerContext& caller, const PeerBusQuery& query) override;

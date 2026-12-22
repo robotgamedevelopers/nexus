@@ -2,6 +2,7 @@
 #include "app/broker/bus_duty_host.h"
 #include "app/broker/bus_mcp.h"
 #include "app/broker/mcp_server.h"
+#include "app/broker/policy.h"
 
 #include <cstdio>
 #include <string>
@@ -57,6 +58,14 @@ struct World {
         bus::BusState st;
         CHECK(engine.snapshot_checked(st).ok);
         return st.messages.empty() ? std::string{} : st.messages.back().body;
+    }
+    std::string reply_of(const std::string& id) {
+        bus::BusState st;
+        CHECK(engine.snapshot_checked(st).ok);
+        for (const auto& message : st.messages) {
+            if (message.id == id) return message.reply_to;
+        }
+        return {};
     }
 };
 
@@ -277,14 +286,14 @@ void test_native_bus_tools() {
     auto reply = call(srv, rowan, "nexus_bus_send",
                       obj4("to", "emma", "subject", "back", "body", "got it", "reply_to", sent_id));
     CHECK(!reply.first && has(reply.second, "QUEUED at "));
+    const auto reply_cut = reply.second.find(nl[0]);
+    const std::string reply_id = reply_cut == std::string::npos ? std::string() : reply.second.substr(0, reply_cut);
+    CHECK(world.reply_of(reply_id) == sent_id);
+    const std::size_t before_alias = world.messages();
     auto alias = call(srv, rowan, "nexus_bus_send",
                       obj4("to", "emma", "subject", "alias", "body", "via re", "re", sent_id));
-    CHECK(!alias.first && has(alias.second, "QUEUED at "));
-    const std::string other = std::string("nx-9-") + std::string(32, 'a');
-    std::string both_args = obj4("to", "emma", "subject", "both", "body", "x", "reply_to", sent_id);
-    both_args.insert(both_args.size() - 1, std::string(",") + J("re") + ":" + J(other));
-    auto both = call(srv, rowan, "nexus_bus_send", both_args);
-    CHECK(both.first && both.second == "Give reply_to once.");
+    CHECK(alias.first && has(alias.second, "Give to, subject and body"));
+    CHECK(world.messages() == before_alias);
 
     auto nova = call(srv, emma, "nexus_bus_send",
                      obj4("to", "rowan", "subject", "nova", "body", "hello", "reply_to", "1796-0"));
@@ -324,8 +333,9 @@ void test_native_bus_tools() {
     auto cleared = call(srv, emma, "nexus_bus_status", obj2("action", "name", "text", "clear"));
     CHECK(cleared.first && cleared.second == "Give the name as some words.");
     auto menu = call(srv, emma, "nexus_bus_status", obj2("action", "name", "text", "Design Review"));
-    const std::string menu_line = std::string("This session is named ") + quote + "design review" + quote +
-                                  ": its AI's session menu shows it.";
+    const std::string menu_line =
+        std::string("This session is named ") + quote + "design review" + quote +
+        ". show sessions lists it. The window's session menu does not read this name, and it is lost when the server restarts.";
     CHECK(!menu.first && menu.second == menu_line);
     auto shown = call(srv, emma, "nexus_bus_status", obj1("action", "show sessions"));
     const std::string header = std::string("ID") + tab + "AI" + tab + "Tab name" + tab + "Address" + tab + "Model" +
@@ -334,14 +344,92 @@ void test_native_bus_tools() {
     CHECK(has(shown.second, tab + "design review" + tab));
     CHECK(has(shown.second, tab + "not recorded" + tab + "not recorded"));
 
+    const std::size_t before_admin = world.messages();
     auto start_row = call(srv, emma, "nexus_bus_status", obj2("action", "start", "name", "rowan"));
     CHECK(start_row.first && start_row.second == broker::kSessionStartMissing);
     auto restart_row = call(srv, emma, "nexus_bus_status", obj2("action", "restart", "name", "rowan"));
     CHECK(restart_row.first && restart_row.second == broker::kSessionRestartMissing);
+    CHECK(world.messages() == before_admin);
     auto self = call(srv, emma, "nexus_bus_status", obj2("action", "restart", "name", "emma"));
     CHECK(self.first && has(self.second, "You cannot restart yourself"));
     auto user = call(srv, person, "nexus_bus_status", obj2("action", "start", "name", "rowan"));
     CHECK(user.first && has(user.second, "Only an AI with fleet admin"));
+    auto user_restart = call(srv, person, "nexus_bus_status", obj2("action", "restart", "name", "rowan"));
+    CHECK(user_restart.first && has(user_restart.second, "Only an AI with fleet admin"));
+
+    const std::string endash({static_cast<char>(0xE2), static_cast<char>(0x80), static_cast<char>(0x93)});
+    auto dashed = call(srv, emma, "nexus_bus_send",
+                       obj3("to", "rowan", "subject", std::string("Review ") + endash + " part 2", "body", "ok"));
+    CHECK(!dashed.first && has(dashed.second, "QUEUED at "));
+
+    const std::string tab_to = std::string("nexus-rowan-") + std::to_string(world.rowan_sid);
+    auto tabbed = call(srv, emma, "nexus_bus_send", obj3("to", tab_to, "subject", "tab", "body", "there"));
+    CHECK(!tabbed.first && has(tabbed.second, "QUEUED at "));
+    const std::size_t before_all = world.messages();
+    auto all_tabs = call(srv, emma, "nexus_bus_send",
+                         obj3("to", "nexus-rowan-*", "subject", "all", "body", "no"));
+    CHECK(all_tabs.first && all_tabs.second == broker::kAllTabsNotServed);
+    CHECK(world.messages() == before_all);
+
+    auto empty_body = call(srv, emma, "nexus_bus_send", obj3("to", "rowan", "subject", "empty", "body", ""));
+    CHECK(empty_body.first && empty_body.second == broker::kBodyNeedsText);
+    auto blank_body = call(srv, emma, "nexus_bus_send", obj3("to", "rowan", "subject", "blank", "body", "   "));
+    CHECK(blank_body.first && blank_body.second == broker::kBodyNeedsText);
+    const std::string big(32769, 'x');
+    auto over = call(srv, emma, "nexus_bus_send", obj3("to", "rowan", "subject", "big", "body", big));
+    CHECK(over.first && over.second == broker::kBodyPromptLimit);
+    CHECK(world.messages() == before_all);
+
+    auto rowan_said = call(srv, rowan, "nexus_bus_status", obj2("action", "status", "text", "charting"));
+    CHECK(!rowan_said.first);
+    auto who_emma = call(srv, emma, "nexus_bus_status", obj2("action", "who", "name", "emma"));
+    const std::string emma_says = std::string("emma") + tab + "says" + tab + "reading the card" + tab;
+    CHECK(!who_emma.first && has(who_emma.second, emma_says));
+    CHECK(!has(who_emma.second, std::string("emma") + tab + "says" + tab + "charting"));
+
+    const auto thief = world.caller("rowan", world.emma_sid, false);
+    auto stolen_name = call(srv, thief, "nexus_bus_status", obj2("action", "name", "text", "stolen"));
+    CHECK(stolen_name.first && stolen_name.second == broker::kSessionNotCallers);
+    auto still = call(srv, emma, "nexus_bus_status", obj1("action", "show sessions"));
+    CHECK(!still.first && has(still.second, "design review") && !has(still.second, "stolen"));
+    auto stolen_pending = call(srv, thief, "nexus_bus_status", obj1("action", "pending"));
+    CHECK(stolen_pending.first && stolen_pending.second == broker::kSessionNotCallers);
+    auto stolen_delivery = call(srv, rowan, "nexus_bus_status", obj2("action", "delivery", "id", sent_id));
+    CHECK(!stolen_delivery.first &&
+          stolen_delivery.second == "No message with that id was sent from this conversation's AI.");
+
+    const auto unbound = world.caller("emma", 0, true);
+    const std::size_t before_unbound = world.messages();
+    auto send0 = call(srv, unbound, "nexus_bus_send", obj3("to", "rowan", "subject", "seat", "body", "no"));
+    CHECK(send0.first && send0.second == broker::kSeatUnbound);
+    CHECK(world.messages() == before_unbound);
+    auto name0 = call(srv, unbound, "nexus_bus_status", obj2("action", "name", "text", "seat"));
+    CHECK(name0.first && name0.second == broker::kSeatUnbound);
+    auto pending0 = call(srv, unbound, "nexus_bus_status", obj1("action", "pending"));
+    CHECK(pending0.first && pending0.second == broker::kSeatUnbound);
+    auto agents0 = call(srv, unbound, "nexus_bus_status", obj1("action", "show agents"));
+    CHECK(agents0.first && agents0.second == broker::kSeatUnbound);
+    auto who0 = call(srv, unbound, "nexus_bus_status", obj2("action", "who", "name", "emma"));
+    CHECK(!who0.first && has(who0.second, "reading the card"));
+}
+
+void test_native_send_stays_off_the_bridge_label() {
+    broker::BrokerDirectory dir;
+    dir.owner = "glenn";
+    dir.enable_host_nova_bridge = true;
+    broker::DefaultPolicyEvaluator pol(dir);
+    broker::CallerContext emma{"emma", "glenn", "robotgamedevelopers", false, "1", false, {}, {}, ""};
+    broker::PolicyQuery query{emma, "nexus_bus_send", "send", "rowan", true, {}};
+    broker::PolicyDecision decision = pol.evaluate(query);
+    CHECK(decision.allowed && decision.capability == "bus.peer.send");
+    query.tool = "nexus_bus_status";
+    query.action = "who";
+    query.writes = false;
+    decision = pol.evaluate(query);
+    CHECK(decision.allowed && decision.capability == "bus.peer.who");
+    query.action = "delivery";
+    decision = pol.evaluate(query);
+    CHECK(decision.allowed && decision.capability == "bus.peer.delivery");
 }
 
 }  // namespace
@@ -349,6 +437,7 @@ void test_native_bus_tools() {
 int main() {
     test_bridge_only_schema_and_missing_bus();
     test_native_bus_tools();
+    test_native_send_stays_off_the_bridge_label();
     std::printf("broker_bus_tools_test: %d checks, %d failed%c", g_checks, g_failed, static_cast<char>(10));
     return g_failed == 0 ? 0 : 1;
 }

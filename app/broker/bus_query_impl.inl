@@ -143,10 +143,12 @@ inline DutyAnswer BusDutyHost::peer_query(const CallerContext& caller, const Pee
         return {true, bus_roster_v1(roster)};
     }
     if (query.action == "pending") {
+        if (const auto refused = bus_session_gate(caller, st, session)) return *refused;
         if (mine == nullptr) return not_live();
         return {true, bus_pending_list(st, mine->id)};
     }
     if (query.action == "show agents" || query.action == "show codex-agents") {
+        if (const auto refused = bus_session_gate(caller, st, session)) return *refused;
         if (mine == nullptr) return not_live();
         const auto continuing = bus::continuing_session_id(st, mine->ai_uid);
         if (continuing && *continuing != 0 && *continuing != mine->id) {
@@ -158,6 +160,7 @@ inline DutyAnswer BusDutyHost::peer_query(const CallerContext& caller, const Pee
         return {true, std::string("nexus delivers incoming peer messages to this conversation. Send with nexus_bus_send, to another nexus AI or to an AI outside nexus in your message bus roster. Set reply_to to the received message ID when replying. In a turn another AI") + "'s message opens (peer talk), hide mode hides incoming bus messages and tool calls while showing any text you write to the person: answer that AI with nexus_bus_send, write text when the person should see what you are doing or asking, and you may end a routine peer turn with no text when nothing needs to be reported to the person."};
     }
     if (query.action == "show codex-wake") {
+        if (const auto refused = bus_session_gate(caller, st, session)) return *refused;
         if (mine == nullptr) return not_live();
         const auto reported = bus_.driver_state(mine->id);
         if (!reported) {
@@ -277,7 +280,7 @@ inline std::string bus_shown_setting(const std::string& value) {
     return value.empty() ? std::string("default") : bus_cell(value);
 }
 
-// name, show sessions, start and restart. An empty start or restart callback names the missing manager.
+// name and show sessions. An empty start or restart callback says those actions are not served yet.
 class BusSessionTools final : public SessionToolsHost {
 public:
     using ModelFn = std::function<std::optional<std::pair<std::string, std::string>>(std::uint64_t)>;
@@ -291,10 +294,15 @@ public:
         if (name.empty() || name == "clear") return {false, "Give the name as some words."};
         bool parsed = false;
         const std::uint64_t session = bus_parse_u64(caller.session_id, parsed);
+        if (caller.session_id == "0") return {false, kSeatUnbound};
         if (!parsed || session == 0) return {false, "This conversation is not a live session."};
+        bus::BusState st;
+        if (const auto loaded = bus_.snapshot_checked(st); !loaded.ok) return {false, loaded.message};
+        if (const auto refused = bus_session_gate(caller, st, session)) return *refused;
         const auto kept = bus_.set_menu_name(session, name);
         if (!kept.ok) return {false, kept.message};
-        return {true, "This session is named \"" + name + "\": its AI's session menu shows it."};
+        return {true, "This session is named \"" + name +
+                          "\". show sessions lists it. The window's session menu does not read this name, and it is lost when the server restarts."};
     }
 
     DutyAnswer show_sessions(const CallerContext&, const std::string& name, const std::string& after) override {
