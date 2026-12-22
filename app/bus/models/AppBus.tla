@@ -45,15 +45,14 @@ VARIABLES
     \* Set aside (row 3.5): a message record this build cannot read (damaged, or written by a newer build) is
     \* moved, bytes untouched, into bus.quarantine by a commit, and the person is told (BusEngine::settle_set_aside,
     \* take_set_aside_moves; the engine's announce_bus_set_aside).
-    asides,                 \* 0..MaxAsides: set-asides so far (bounded, as Crash is)
     asideFrom,              \* [1..MaxMsgs -> MsgStates]: the stage its stored record holds while set aside
     asideOwed,              \* SUBSET 1..MaxMsgs: moved by a commit, the person not yet told
     asideNotice             \* SUBSET 1..MaxMsgs: set aside, and the person told
 
 vars == <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns,
           schedCount, boardOpen, boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff,
-          archived, closed, legacyBlob, lostOnMigrate, asides, asideFrom, asideOwed, asideNotice>>
-asideVars == <<asides, asideFrom, asideOwed, asideNotice>>
+          archived, closed, legacyBlob, lostOnMigrate, asideFrom, asideOwed, asideNotice>>
+asideVars == <<asideFrom, asideOwed, asideNotice>>
 tabVars == <<archived, closed, legacyBlob, lostOnMigrate>>
 migVars == <<legacyBlob, lostOnMigrate>>
 
@@ -75,7 +74,6 @@ TypeOK ==
     /\ closed \subseteq Tabs
     /\ legacyBlob \in BOOLEAN
     /\ lostOnMigrate \in BOOLEAN
-    /\ asides \in 0..MaxAsides
     /\ asideFrom \in [1..MaxMsgs -> MsgStates]
     /\ asideOwed \subseteq 1..MaxMsgs
     /\ asideNotice \subseteq 1..MaxMsgs
@@ -99,7 +97,6 @@ Init ==
     /\ closed = {}
     /\ legacyBlob = TRUE
     /\ lostOnMigrate = FALSE
-    /\ asides = 0
     /\ asideFrom = [m \in 1..MaxMsgs |-> "unused"]
     /\ asideOwed = {}
     /\ asideNotice = {}
@@ -314,13 +311,13 @@ Stutter == UNCHANGED vars
 \* A sent message's record becomes unreadable to this build (disk damage, or a newer build wrote it): the load
 \* sets it aside and the commit after it moves it into bus.quarantine, bytes untouched. It leaves delivery from
 \* whatever stage it was in and keeps that stage in its bytes; the move is owed a notice to the person. Bounded
-\* by MaxAsides, as Crash is by MaxCrashes.
+\* by MaxAsides, as Crash is by MaxCrashes: at most that many messages set aside at once (a bound with no history,
+\* so a set-aside and its revival bring the state back rather than doubling the state space).
 SetAside(m) ==
-    /\ asides < MaxAsides
+    /\ Cardinality({k \in 1..MaxMsgs : msgState[k] = "set_aside"}) < MaxAsides
     /\ ~legacyBlob
     /\ m <= msgCount
     /\ msgState[m] \notin {"unused", "lost", "set_aside"}
-    /\ asides' = asides + 1
     /\ msgState' = [msgState EXCEPT ![m] = "set_aside"]
     /\ asideFrom' = [asideFrom EXCEPT ![m] = msgState[m]]
     /\ asideOwed' = asideOwed \cup {m}
@@ -335,7 +332,7 @@ NoticeAside ==
     /\ asideOwed # {}
     /\ asideNotice' = IF Mode = "skipnotice" THEN asideNotice ELSE asideNotice \cup asideOwed
     /\ asideOwed' = {}
-    /\ UNCHANGED <<asides, asideFrom>>
+    /\ UNCHANGED asideFrom
     /\ UNCHANGED tabVars
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns, schedCount,
                    boardOpen, boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
@@ -348,7 +345,6 @@ Revive(m) ==
     /\ asideFrom' = [asideFrom EXCEPT ![m] = "unused"]
     /\ asideOwed' = asideOwed \ {m}
     /\ asideNotice' = asideNotice \ {m}
-    /\ UNCHANGED asides
     /\ UNCHANGED tabVars
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgClean, msgTurns, schedCount,
                    boardOpen, boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
