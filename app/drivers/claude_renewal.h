@@ -51,9 +51,14 @@ inline constexpr std::string_view kKnownClientId = "9d1c250a-e61b-44d9-88ed-5944
 // user part), or none.
 std::optional<OAuthSettings> read_claude_oauth_settings(std::string_view cli_file);
 
-// The same, of the file at `program` (links followed, as the CLI is run). A missing, unreadable or non-regular file
-// gives none. Blocking file I/O: see the top of this file.
-std::optional<OAuthSettings> read_claude_oauth_settings_at(const std::string& program);
+// The largest CLI file read: Claude Code's single binary is some hundreds of megabytes. Over it, refused.
+inline constexpr std::uint64_t kMaxCliBytes = 1ULL << 30;
+
+// The same, of the file at `program`: opened once (links followed, as the CLI is run, and never waiting on a FIFO),
+// and that open file is what is checked and read: a regular file of 1 to `max_bytes` bytes. Anything else (missing,
+// unreadable, a directory, a FIFO or device, empty, over the bound) gives none. Blocking file I/O: see the top.
+std::optional<OAuthSettings> read_claude_oauth_settings_at(const std::string& program,
+                                                           std::uint64_t max_bytes = kMaxCliBytes);
 
 // Whether `url` is an https URL on Claude's own hosts (v1 on_claude_hosts).
 bool on_claude_hosts(std::string_view url);
@@ -86,6 +91,8 @@ std::string_view answer_name(Answer a);
 // said and even when no AI row came back. v2 holds no separate helper to look for: the check reads the program it is
 // handed, through its links (the updater relinks `program` to the staged binary), so it cannot miss the way v1's
 // did, looking beside a program inside Nexus.app. Other harnesses' canaries are left exactly as they were.
+// The ports returned carry the seal (UpdatePorts::claude_renewal_checked) without which the updater refuses to update
+// Claude at all, so the check cannot be left out.
 UpdatePorts with_claude_renewal_check(UpdatePorts ports);
 
 } // namespace nexus::app::drivers::claude_renewal

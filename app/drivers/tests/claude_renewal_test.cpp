@@ -27,6 +27,7 @@
 #if defined(_WIN32)
 #include <process.h>
 #else
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -204,6 +205,11 @@ void test_on_claude_hosts() {
     CHECK(!on_claude_hosts("https://user@platform.claude.com/v1/oauth/token"));
     CHECK(!on_claude_hosts("http://platform.claude.com/v1/oauth/token"));
     CHECK(!on_claude_hosts(""));
+    // A trailing dot is another name to this check (v1's urlsplit keeps it too): refused, never read as claude.com.
+    CHECK(!on_claude_hosts("https://platform.claude.com./v1/oauth/token"));
+    // A look-alike in another script (Cyrillic U+0435 for the "e" of claude): refused; so is its punycode form.
+    CHECK(!on_claude_hosts("https://platform.claud\xd0\xb5.com/v1/oauth/token"));
+    CHECK(!on_claude_hosts("https://platform.xn--claud-8ve.com/v1/oauth/token"));
 }
 
 void test_a_missing_or_unreadable_cli_is_refused() {
@@ -224,7 +230,22 @@ void test_a_missing_or_unreadable_cli_is_refused() {
     fs::create_symlink(w.path / "gone", w.path / "dangling", ec);
     CHECK(!ec);
     CHECK(!read_claude_oauth_settings_at((w.path / "dangling").string()));
+    // A FIFO with no writer, and a link to one: refused at once, never waiting for a writer (the cold read of #2214:
+    // a path checked and then opened again could be swapped for one and block for ever; ctest's 60 s bound catches
+    // a wait).
+    const fs::path fifo = w.path / "fifo";
+    CHECK(::mkfifo(fifo.c_str(), 0600) == 0);
+    CHECK(!read_claude_oauth_settings_at(fifo.string()));
+    fs::create_symlink(fifo, w.path / "claude-fifo", ec);
+    CHECK(!ec);
+    CHECK(!read_claude_oauth_settings_at((w.path / "claude-fifo").string()));
 #endif
+    // Over the bound: refused, never read. At it: read.
+    const std::string bounded = pooled_form();
+    const std::string at_bound = w.file("bounded", bounded);
+    CHECK(read_claude_oauth_settings_at(at_bound, bounded.size()).has_value());
+    CHECK(!read_claude_oauth_settings_at(at_bound, bounded.size() - 1));
+    CHECK(kMaxCliBytes == (1ULL << 30));
 }
 
 // tests/server/claude_auth_renewal_test.py's clock: T0 and an eight-hour access token.
@@ -424,11 +445,32 @@ void test_the_updater_rolls_back_a_claude_the_renewal_cannot_run_on() {
     CHECK(r2.end == UpdateResult::End::Updated);
     CHECK(eng.book("claude")->installed_version == "2.1.353");
 
-    // Without the check, the broken release would have been kept: the test above is what refuses it.
+    // Without the check the broken release would have been kept, so the updater never updates Claude through ports
+    // that lack it: refused before anything is fetched, the installed CLI untouched (the cold read of #2214).
     HarnessUpdaterEngine bare;
     bare.use("claude", program, "2.1.350");
-    CHECK(bare.apply_verified_update("claude", 3000, "2.1.352", keys, UpdatePolicy{}, true, ports).end ==
-          UpdateResult::End::Updated);
+    int fetched = 0;
+    UpdatePorts unchecked = ports;
+    unchecked.fetch_release = [&](const std::string& h, const std::string& v, Bytes& bin, SignedReleaseManifest& mf) {
+        ++fetched;
+        return ports.fetch_release(h, v, bin, mf);
+    };
+    const UpdateResult r3 = bare.apply_verified_update("claude", 3000, "2.1.352", keys, UpdatePolicy{}, true, unchecked);
+    CHECK(r3.end == UpdateResult::End::Failed);
+    CHECK(r3.why.find("claude-renewal-settings check missing") != std::string::npos);
+    CHECK(fetched == 0);
+    CHECK(bare.book("claude")->installed_version == "2.1.350");
+    CHECK(bare.book("claude")->refused_versions.empty());
+    CHECK(read_claude_oauth_settings_at(program).has_value());
+    // The seal is the wrapper's alone, and it travels with the ports it made.
+    CHECK(!ports.claude_renewal_checked && checked.claude_renewal_checked);
+    const UpdatePorts copied = checked;
+    CHECK(copied.claude_renewal_checked.has_value());
+    // Other harnesses need no seal: codex goes past it to the manifest check (these manifests are Claude's).
+    HarnessUpdaterEngine other;
+    other.use("codex", program, "2.1.350");
+    CHECK(other.apply_verified_update("codex", 4000, "2.1.352", keys, UpdatePolicy{}, true, ports).end ==
+          UpdateResult::End::RefusedSignature);
 }
 
 } // namespace

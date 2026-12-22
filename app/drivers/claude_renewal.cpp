@@ -6,10 +6,16 @@
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
-#include <iterator>
 #include <system_error>
 #include <utility>
 #include <vector>
+
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace nexus::app::drivers::claude_renewal {
 
@@ -140,17 +146,38 @@ std::optional<OAuthSettings> read_claude_oauth_settings(std::string_view m) {
     return OAuthSettings{std::string(pair->first), std::string(pair->second)};
 }
 
-std::optional<OAuthSettings> read_claude_oauth_settings_at(const std::string& program) {
-    std::error_code ec;
-    const fs::path real = fs::canonical(fs::path(program), ec);
-    if (ec || !fs::is_regular_file(real, ec) || ec) return std::nullopt;
-    std::ifstream in(real, std::ios::binary);
+std::optional<OAuthSettings> read_claude_oauth_settings_at(const std::string& program, std::uint64_t max_bytes) {
+#if defined(_WIN32)
+    // One open; the size the open file has, never a path checked and then opened again.
+    std::ifstream in(fs::path(program), std::ios::binary | std::ios::ate);
     if (!in) return std::nullopt;
-    const std::string file((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    if (in.bad()) return std::nullopt;
-    // v1 maps the file, and an empty file cannot be mapped: refused, as the read of no bytes refuses anyway.
-    if (file.empty()) return std::nullopt;
+    const std::streamoff size = in.tellg();
+    if (size <= 0 || static_cast<std::uint64_t>(size) > max_bytes) return std::nullopt;
+    std::string file(static_cast<std::size_t>(size), '\0');
+    in.seekg(0);
+    if (!in.read(file.data(), size) || in.gcount() != size) return std::nullopt;
     return read_claude_oauth_settings(file);
+#else
+    // One open (links followed, as the CLI is run), non-blocking so that a FIFO or a device never waits for a writer;
+    // then what that very descriptor is: a regular file of 1 to max_bytes bytes, mapped as v1 maps it. An empty file
+    // cannot be mapped (v1 refuses it too).
+    const int fd = ::open(program.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return std::nullopt;
+    struct stat st {};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
+        static_cast<std::uint64_t>(st.st_size) > max_bytes) {
+        ::close(fd);
+        return std::nullopt;
+    }
+    const std::size_t size = static_cast<std::size_t>(st.st_size);
+    void* map = ::mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0);
+    ::close(fd);
+    if (map == MAP_FAILED) return std::nullopt;
+    std::optional<OAuthSettings> settings =
+        read_claude_oauth_settings(std::string_view(static_cast<const char*>(map), size));
+    ::munmap(map, size);
+    return settings;
+#endif
 }
 
 bool renewal_due(const DueInput& in) {
@@ -168,6 +195,9 @@ bool renewal_due(const DueInput& in) {
 
 Answer classify_token_answer(int status, std::string_view body) {
     if (status == 200) return Answer::Granted;
+    // The JSON parser here is strict (RFC 8259: no duplicate keys, no NaN): a body v1's json.loads takes, such as an
+    // invalid_grant answer with a key twice, is no reply here, so a 400 or 401 that v1 called Revoked is Refused. That
+    // is the safe side: refused spends nothing and asks no sign-in; the next run sends the request again.
     JsonValue reply;
     const bool parsed = parse_json(body, reply).is_ok() && reply.is_object();
     std::optional<std::string> error;
@@ -210,6 +240,7 @@ UpdatePorts with_claude_renewal_check(UpdatePorts ports) {
         }
         return rows;
     };
+    ports.claude_renewal_checked = ClaudeRenewalSeal(0);
     return ports;
 }
 
