@@ -52,6 +52,7 @@ app_bus_tlc(app_bus_tlc_trace_faulty_migratedrop AppBusTrace AppBusTrace.cfg inv
 
 # Swap row 3.1: what the bus forgets (app/bus/prune.h), its two reversed witnesses, and the walk of the real code.
 app_bus_tlc(app_bus_tlc_prune AppBusPrune AppBusPrune.cfg pass)
+app_bus_tlc(app_bus_tlc_prune_timers AppBusPrune AppBusPruneTimers.cfg pass)
 app_bus_tlc(app_bus_tlc_prune_live AppBusPrune witnesses/WAppBusPruneLive.cfg invariant PROPERTY NeverPruneUndelivered)
 app_bus_tlc(app_bus_tlc_prune_current AppBusPrune witnesses/WAppBusPruneCurrent.cfg invariant PROPERTY FiresOnce)
 app_bus_tlc(app_bus_tlc_prune_open AppBusPrune witnesses/WAppBusPruneOpen.cfg invariant PROPERTY PrunedOnlyClosed)
