@@ -286,6 +286,8 @@ void test_prax_header(const char* repo_root) {
         require(desktop.shell().tab_strip().active_tab_id() == beta.tab_id, "and the refused click selects no tab");
         desktop.shell().client_lock() = window::ClientLock(600.0, false);
         g_now = 0.0;
+    }
+
     // The strip's keys (v1.0.80 src/view.cpp, the strip): a click gives beta's tab the keyboard; Left steps to alpha,
     // and Left on the first tab steps round to the last (window.star strip_key); another key takes the keyboard back.
     {
