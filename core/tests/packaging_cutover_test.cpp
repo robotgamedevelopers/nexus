@@ -204,7 +204,8 @@ bool stop_boot_graceful(platform::Process& boot_proc, const std::string& core_ho
 }  // namespace
 
 int main() {
-    const fs::path work = fs::absolute(fs::current_path() / "cutover_work");
+    // Concurrent runs can share a working directory. Keep their installs, service files and cleanup disjoint.
+    const fs::path work = fs::current_path() / ("cutover-" + std::to_string(platform::current_process_id()));
     (void)platform::remove_tree(work.string());
     const std::string temp_home = (work / "home").string();
     const std::string core_home = temp_home + "/.nexus/core";
