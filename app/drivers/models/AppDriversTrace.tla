@@ -49,6 +49,8 @@ TraceInit == M!Init /\ cursor = 1
 TraceNext == IF cursor < Len(Trace)
     THEN /\ cursor' = cursor + 1
          /\ TraceStep(Trace[cursor'])
+         \* A crash commits or fails (CrashOrCutDriver): the store's state the walk read decides which.
+         /\ storeOk' = Trace[cursor'].storeOk
     ELSE UNCHANGED allTraceVars
 TraceSpec == TraceInit /\ [][TraceNext]_allTraceVars
 
