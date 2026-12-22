@@ -15,7 +15,7 @@
 //   real-wall   Linux only: the real wall and a real driver process (this binary, started as Grok). It reads a file in
 //               one of its old homes, and is refused a file in a keep-out; an AI with an old home inside a keep-out
 //               does not start (the plan refuses a grant inside a denied directory).
-//   agent ...   (internal) the probe driver real-wall starts.
+//   agent ...   (internal) the probe driver real-wall starts: it reads the two start lines, probes, and exits.
 #include "app/engine/engine.h"
 #include "app/wall/wall.h"
 
@@ -25,6 +25,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <optional>
 #include <string>
 #include <thread>
@@ -480,6 +481,12 @@ std::string g_self_exe;
 // The probe driver (started as Grok: argv[1] == "agent"). Its orders are in probe.txt in its working directory:
 // "<a file in an old home> <a file in a keep-out> <result file>".
 int probe_driver_main() {
+    // First the two lines the engine writes as it starts a Grok driver (initialize, session/new): exiting before
+    // them makes start_driver's write fail (EPIPE), which is the race this avoids. Bounded: SIGALRM after 20 s.
+    ::alarm(20);
+    std::string line;
+    for (int i = 0; i < 2 && std::getline(std::cin, line); ++i) {
+    }
     std::ifstream in("probe.txt");
     std::string visible, kept, result;
     if (!(in >> visible >> kept >> result)) return 90;
