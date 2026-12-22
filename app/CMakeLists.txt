@@ -190,6 +190,8 @@ if(NEXUS_UNIFIED_ENGINE)
     add_library(nexus_app_engine STATIC
         engine/engine.h
         engine/engine.cpp
+        engine/channel_lines.h
+        engine/line_buffer.h
         engine/composer_checkpoint.h
         engine/roster_selection.h
         engine/session_facts.h
@@ -624,6 +626,34 @@ if(NEXUS_UNIFIED_ENGINE)
             target_compile_definitions(app_engine_grant_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
         endif()
 
+        # The link's line channels: the limit a line may reach, a longer line answered with -32600 and passed over, and
+        # the channel kept open for the next. A link::Session pair joined in memory with a clock the test advances: no
+        # socket, no real time.
+        add_executable(app_engine_channel_lines_test tests/engine_channel_lines_test.cpp)
+        target_link_libraries(app_engine_channel_lines_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_channel_lines_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
+        target_compile_options(app_engine_channel_lines_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_channel_lines_test COMMAND app_engine_channel_lines_test)
+        set_tests_properties(app_engine_channel_lines_test PROPERTIES LABELS unit TIMEOUT 60)
+
+        # The line buffer itself: v1.0.80's 1 MiB line one byte under, at and over, every chunking at a limit of 3, a
+        # peer with no newline, and the -32600 answer with the id v1 reads from the head.
+        add_executable(engine_line_buffer_test engine/line_buffer_test.cpp)
+        target_link_libraries(engine_line_buffer_test PRIVATE nexus_app_engine)
+        target_compile_options(engine_line_buffer_test PRIVATE ${app_warnings})
+        add_test(NAME engine_line_buffer_test COMMAND engine_line_buffer_test)
+        set_tests_properties(engine_line_buffer_test PROPERTIES LABELS "unit" TIMEOUT 60)
+
+        add_executable(app_engine_line_buffer_walk tests/engine_line_buffer_walk.cpp)
+        target_link_libraries(app_engine_line_buffer_walk PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_line_buffer_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
+        target_compile_options(app_engine_line_buffer_walk PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_engine_line_buffer_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+
         add_executable(app_engine_async_jobs_walk tests/engine_async_jobs_walk.cpp)
         target_link_libraries(app_engine_async_jobs_walk PRIVATE nexus_app_async_jobs)
         target_include_directories(app_engine_async_jobs_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core
@@ -720,7 +750,7 @@ if(NEXUS_UNIFIED_ENGINE)
         set_tests_properties(app_engine_no_loop_spawn_or_sleep_stale PROPERTIES LABELS unit TIMEOUT 30
             PASS_REGULAR_EXPRESSION "no_loop_spawn_or_sleep:STALE")
 
-        option(NEXUS_ENGINE_MODELS "Run EngineGrant and EngineAsyncJobs TLC models, witnesses, and trace walks" OFF)
+        option(NEXUS_ENGINE_MODELS "Run EngineGrant, EngineAsyncJobs and EngineLineBuffer TLC models, witnesses, and trace walks" OFF)
         if(NEXUS_ENGINE_MODELS)
             if("$ENV{TLA2TOOLS_JAR}" STREQUAL "" OR NOT EXISTS "$ENV{TLA2TOOLS_JAR}")
                 message(FATAL_ERROR "NEXUS_ENGINE_MODELS is ON but TLA2TOOLS_JAR is not set")
@@ -771,6 +801,20 @@ if(NEXUS_UNIFIED_ENGINE)
                        deadlock
                        WALK app_engine_async_jobs_walk DATA EngineAsyncJobsTraceData SEED 1 STEPS 48 FAULTY disabled-step)
 
+            engine_tlc(app_engine_tlc_line_buffer EngineLineBuffer EngineLineBuffer.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_line_buffer_unbounded EngineLineBuffer witnesses/WEngineLineUnbounded.cfg
+                       invariant PROPERTY BufferBounded NODEADLOCK)
+            engine_tlc(app_engine_tlc_line_buffer_tail EngineLineBuffer witnesses/WEngineLineTail.cfg
+                       invariant PROPERTY EventPerNewline NODEADLOCK)
+            engine_tlc(app_engine_tlc_line_buffer_off_by_one EngineLineBuffer witnesses/WEngineLineOffByOne.cfg
+                       invariant PROPERTY LongLinesRefused NODEADLOCK)
+            engine_tlc(app_engine_tlc_line_buffer_close EngineLineBuffer witnesses/WEngineLineClose.cfg
+                       invariant PROPERTY EventPerNewline NODEADLOCK)
+            engine_tlc(app_engine_tlc_line_buffer_trace EngineLineBufferTrace EngineLineBufferTrace.cfg pass
+                       WALK app_engine_line_buffer_walk DATA EngineLineBufferTraceData SEED 1 STEPS 64)
+            engine_tlc(app_engine_tlc_line_buffer_trace_bad EngineLineBufferTrace EngineLineBufferTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_line_buffer_walk DATA EngineLineBufferTraceData SEED 1 STEPS 64 FAULTY count)
             engine_tlc(app_engine_tlc_walled_runner WalledRunner WalledRunner.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_walled_runner_reap WalledRunner witnesses/WWalledRunnerReapBeforeSweep.cfg
                        invariant PROPERTY NoReapWhileGroupAlive NODEADLOCK)
