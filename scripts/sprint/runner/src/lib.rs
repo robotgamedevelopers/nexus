@@ -8,6 +8,7 @@ use starlark::eval::{Evaluator, ReturnFileLoader};
 use starlark::starlark_module;
 use starlark::syntax::{AstModule, Dialect};
 use starlark::values::dict::Dict;
+use starlark::values::none::NoneType;
 use starlark::values::{FrozenHeapName, Heap, Value};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -58,12 +59,17 @@ struct BusState {
     messages: Vec<JsonValue>,
 }
 
+thread_local! {
+    static TL_SPRINT_SIM_CALLER: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
 #[derive(Default)]
 struct HostInner {
     store: StoreState,
     edges: EdgesState,
     jobs: JobsState,
     bus: BusState,
+    grants: BTreeMap<String, BTreeSet<String>>,
     traces: Vec<JsonValue>,
 }
 
@@ -214,7 +220,35 @@ fn nexus_builtins(builder: &mut GlobalsBuilder) {
 
     fn store_reset(eval: &mut Evaluator<'_, '_, '_>) -> anyhow::Result<bool> {
         host_of(eval)?.reset();
+        TL_SPRINT_SIM_CALLER.with(|c| c.borrow_mut().clear());
         Ok(true)
+    }
+
+    fn host_caller_set(actor: &str) -> anyhow::Result<NoneType> {
+        TL_SPRINT_SIM_CALLER.with(|c| *c.borrow_mut() = actor.to_owned());
+        Ok(NoneType)
+    }
+
+    fn host_caller() -> anyhow::Result<String> {
+        Ok(TL_SPRINT_SIM_CALLER.with(|c| c.borrow().clone()))
+    }
+
+    fn host_grants_set(actor: &str, grants: Value<'_>, eval: &mut Evaluator<'_, '_, '_>) -> anyhow::Result<NoneType> {
+        let jv = to_json(grants)?;
+        let arr = jv.as_array().ok_or_else(|| anyhow!("grants must be list"))?;
+        let set: BTreeSet<String> = arr.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect();
+        host_of(eval)?.lock_inner().grants.insert(actor.to_owned(), set);
+        Ok(NoneType)
+    }
+
+    fn host_has_grant(actor: &str, grant: &str, eval: &mut Evaluator<'_, '_, '_>) -> anyhow::Result<bool> {
+        let tc = TL_SPRINT_SIM_CALLER.with(|c| c.borrow().clone());
+        if !tc.is_empty() && !actor.is_empty() && actor != tc {
+            return Ok(false);
+        }
+        let who = if !tc.is_empty() { tc.as_str() } else { actor };
+        let h = host_of(eval)?.lock_inner();
+        Ok(h.grants.get(who).is_some_and(|g| g.contains("admin") || g.contains(grant)))
     }
 
     fn store_get<'v>(key: &str, eval: &mut Evaluator<'v, '_, '_>) -> anyhow::Result<Value<'v>> {
@@ -1104,6 +1138,20 @@ pub unsafe extern "C" fn nexus_sprint_call_slice(
         } else {
             max_callstack_depth
         };
+
+        {
+            let mut h = b.extra.lock_inner();
+            h.grants.entry("emma".to_owned()).or_default().insert("admin".to_owned());
+            h.grants.entry("coord".to_owned()).or_default().insert("admin".to_owned());
+        }
+        let sim_caller = match fn_name {
+            "dispatch" | "dispatch_dashboard_action" => args.get(2).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("emma"),
+            "verb_next" | "hook_seat" | "rehook_seat" | "unhook_seat" | "hold_target" | "unhold_target" | "release_consumer" | "replace_card" | "judge_decision" | "retry_judgement" => args.first().and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("emma"),
+            "take_consumer" | "finish_work" | "submit_read" => args.get(2).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("emma"),
+            "land_card" => args.get(1).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("emma"),
+            _ => "emma",
+        };
+        TL_SPRINT_SIM_CALLER.with(|c| *c.borrow_mut() = sim_caller.to_owned());
 
         Module::with_temp_heap(|m| -> Result<String, String> {
             let func = m

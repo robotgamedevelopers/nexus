@@ -1,5 +1,7 @@
 """Game Layer S4: bus roles, duty (on/available/off), relies_on routing, 0%/blocked wakes, and quiet peer turns."""
 
+__exports__ = ("route_bus_message", "finish_turn_visibility")
+
 VALID_ROLES = ["coordinator", "worker", "reviewer", "judge"]
 VALID_DUTY = ["on", "available", "off"]
 

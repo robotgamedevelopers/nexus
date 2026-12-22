@@ -1,5 +1,7 @@
 """Scripting Layer S9 UI: Interactive Sprint Dashboard over S7/S8 Records (non-UI verbs live in mcp_verbs.star)."""
 
+__exports__ = ("dispatch_dashboard_action",)
+
 load("scripts/views/ui_dsl.star", "ui")
 load(
     "scripts/sprint/schema.star",
@@ -273,6 +275,19 @@ def build_sprint_dashboard(state_filter = "all", search_query = "", selected_car
     return ui.surface("sprint.dashboard", "Dashboard", icon = "activity", watches = DASHBOARD_WATCHES, commands = DASHBOARD_COMMANDS, root = body)
 
 def dispatch_dashboard_action(command_id, args = {}, caller = "", now_ms = 0):
+    if type(command_id) != "string" or type(args) != "dict" or type(caller) != "string":
+        return {"ok": False, "code": "bad_request", "why": "invalid dashboard action arguments"}
+    tc = host_caller()
+    if not tc or not tc.strip():
+        return {"ok": False, "code": "refused", "why": "missing authenticated transport caller"}
+    if caller != "" and caller != tc:
+        return {"ok": False, "code": "refused", "why": "caller argument does not match transport caller"}
+    for who_key in ["caller", "actor", "seat"]:
+        if who_key in args and args[who_key] != "" and args[who_key] != tc:
+            return {"ok": False, "code": "refused", "why": "payload " + who_key + " does not match transport caller"}
+    if not host_has_grant(tc, "sprint.coordinate"):
+        return {"ok": False, "code": "forbidden", "why": tc + " lacks capability 'sprint.coordinate'"}
+    caller = tc
     if command_id == "sprint.land":
         return land_card(args.get("card", ""), caller, True, args.get("head", ""), args.get("reason", "dashboard land"), now_ms)
     if command_id == "sprint.release":
@@ -325,6 +340,8 @@ def test_sprint_dashboard_r239_and_post_done_guard():
         fail("idle w2 expected grey")
 
     # Stream s1 has active=0 (only failed c1) -> sprint.retry_card on land-rate judge j1 MUST be refused!
+    host_grants_set("emma", ["admin"])
+    host_caller_set("emma")
     bad = dispatch_dashboard_action("sprint.retry_card", {"judge": "j1", "card": "c1"}, "emma", 1000)
     if bad["ok"] or bad["code"] != "post_done_retry_refused":
         fail("expected post_done_retry_refused when active=0, got " + str(bad))
@@ -394,6 +411,8 @@ def test_sprint_dashboard_judge_drawer_filtering():
         fail("expected Retry button targeting j2_open_retry, got " + str(retry_btns))
 
     # Closed or non-retryable judgements must be refused by dispatch_dashboard_action too
+    host_grants_set("emma", ["admin"])
+    host_caller_set("emma")
     bad_closed = dispatch_dashboard_action("sprint.retry_card", {"judge": "j0_closed", "card": "c_open"}, "emma", 100)
     if bad_closed["ok"] or bad_closed["code"] != "judgement_not_retry_eligible":
         fail("expected refusal when retrying closed judgement, got " + str(bad_closed))

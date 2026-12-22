@@ -123,6 +123,19 @@ void nexus_a13_bundle_call_slice(
     void* out_ctx,
     NexusA13SliceResultFn out_cb);
 
+void nexus_a13_bundle_call_exported_slice(
+    const NexusA13Bundle* bundle,
+    const char* module_ptr,
+    size_t module_len,
+    const char* fn_ptr,
+    size_t fn_len,
+    const char* args_json_ptr,
+    size_t args_json_len,
+    NexusA13EvalLimits limits,
+    NexusA13HostCallbacks callbacks,
+    void* out_ctx,
+    NexusA13SliceResultFn out_cb);
+
 size_t nexus_a13_bundle_frozen_heap_bytes(const NexusA13Bundle* bundle);
 
 NexusA13UiEvalResult nexus_a13_bundle_eval_ui(

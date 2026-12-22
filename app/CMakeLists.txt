@@ -204,6 +204,9 @@ if(NEXUS_UNIFIED_ENGINE)
         nexus_core_platform
         ${CMAKE_DL_LIBS})
     target_compile_options(nexus_app_engine PRIVATE ${app_warnings})
+    if(NEXUS_APP_TESTS)
+        target_compile_definitions(nexus_app_engine PUBLIC NEXUS_APP_ENGINE_TESTS=1)
+    endif()
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_compile_definitions(nexus_app_engine PRIVATE
             NEXUS_WALL_EXEC_BIN="$<TARGET_FILE:nexus-wall-exec>")
@@ -476,6 +479,19 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_host_grant_test COMMAND app_engine_host_grant_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_host_grant_test)
         set_tests_properties(app_engine_host_grant_test PROPERTIES LABELS unit TIMEOUT 60)
+
+        add_executable(app_engine_script_caller_test tests/engine_script_caller_test.cpp)
+        target_link_libraries(app_engine_script_caller_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_script_caller_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_definitions(app_engine_script_caller_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        target_compile_options(app_engine_script_caller_test PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_engine_script_caller_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_script_caller_test)
+        add_test(NAME app_engine_script_caller_test COMMAND app_engine_script_caller_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_script_caller_test)
+        set_tests_properties(app_engine_script_caller_test PROPERTIES LABELS unit TIMEOUT 60)
 
         add_executable(app_engine_grant_walk tests/engine_grant_walk.cpp)
         target_link_libraries(app_engine_grant_walk PRIVATE nexus_app_engine)

@@ -128,6 +128,11 @@ std::string json_to_tla_literal(const detail::JsonValue& v) {
     return "\"null\"";
 }
 
+struct HostCallScope {
+    CapabilityHost* host = nullptr;
+    CapabilityHost::CallContext call_ctx{};
+};
+
 extern "C" void host_invoke_trampoline(
     void* host_ctx,
     const char* cap_ptr,
@@ -136,16 +141,16 @@ extern "C" void host_invoke_trampoline(
     size_t args_json_len,
     NexusA13RespBuf* resp) {
     try {
-        if (!host_ctx || !cap_ptr) {
+        auto* scope = static_cast<HostCallScope*>(host_ctx);
+        if (!scope || !scope->host || !cap_ptr) {
             const std::string err = "null host context";
             nexus_a13_resp_set(resp, err.data(), err.size(), 0);
             return;
         }
-        auto* host = static_cast<CapabilityHost*>(host_ctx);
         std::string cap(cap_ptr, cap_len);
         std::string args = args_json_ptr ? std::string(args_json_ptr, args_json_len) : "{}";
         std::string out;
-        bool ok = host->dispatch(cap, args, out);
+        bool ok = scope->host->dispatch(cap, args, out, scope->call_ctx);
         nexus_a13_resp_set(resp, out.data(), out.size(), ok ? 1 : 0);
     } catch (const std::exception& ex) {
         std::string msg = std::string("host exception: ") + ex.what();
@@ -157,11 +162,12 @@ extern "C" void host_invoke_trampoline(
 }
 
 extern "C" void host_test_reset_trampoline(void* host_ctx) {
-    if (!host_ctx) {
+    auto* scope = static_cast<HostCallScope*>(host_ctx);
+    if (!scope || !scope->host) {
         return;
     }
     try {
-        static_cast<CapabilityHost*>(host_ctx)->reset_dry_run_state();
+        scope->host->reset_dry_run_state();
     } catch (...) {
     }
 }
@@ -386,6 +392,13 @@ void CapabilityHost::set_trace_sink(std::function<void(const TraceRecord&)> sink
 void CapabilityHost::set_custom_dispatcher(CustomDispatcher dispatcher) {
     std::lock_guard<std::mutex> lock(mu_);
     custom_dispatcher_ = std::move(dispatcher);
+    contextual_dispatcher_ = nullptr;
+}
+
+void CapabilityHost::set_contextual_dispatcher(ContextualDispatcher dispatcher) {
+    std::lock_guard<std::mutex> lock(mu_);
+    contextual_dispatcher_ = std::move(dispatcher);
+    custom_dispatcher_ = nullptr;
 }
 
 void CapabilityHost::set_scrubber(ScrubFn fn) {
@@ -431,7 +444,10 @@ void CapabilityHost::record_audit_locked(
 }
 
 bool CapabilityHost::dispatch(
-    const std::string& capability, const std::string& args_json, std::string& out) {
+    const std::string& capability,
+    const std::string& args_json,
+    std::string& out,
+    const CallContext& call_ctx) {
     detail::JsonValue args;
     std::string parse_err;
     if (!detail::parse_json(args_json, args, parse_err)) {
@@ -453,6 +469,7 @@ bool CapabilityHost::dispatch(
     bool emit_sink = false;
 
     CustomDispatcher custom_copy;
+    ContextualDispatcher contextual_copy;
     {
         std::lock_guard<std::mutex> lock(mu_);
         // Strict default-deny CapabilitySet allowlist enforced BEFORE custom_dispatcher_ runs:
@@ -578,8 +595,8 @@ bool CapabilityHost::dispatch(
             if (!policy_.job_request) return deny("capability '" + capability + "' is disabled");
         } else if (capability == "bus_send" || capability == "bus_who") {
             if (!policy_.bus_access) return deny("capability '" + capability + "' is disabled");
-        } else if (capability == "host_has_grant") {
-            if (!policy_.host_grants) return deny("capability 'host_has_grant' is disabled");
+        } else if (capability == "host_has_grant" || capability == "host_caller") {
+            if (!policy_.host_grants) return deny("capability '" + capability + "' is disabled");
         } else if (capability == "trace_emit") {
             if (!policy_.trace_emit) return deny("capability 'trace_emit' is disabled");
         } else if (capability == "config_pin" || capability == "host_fault_mode") {
@@ -589,10 +606,19 @@ bool CapabilityHost::dispatch(
         }
 
         if (!dry_run_) {
+            contextual_copy = contextual_dispatcher_;
             custom_copy = custom_dispatcher_;
         }
     }
-    if (custom_copy) {
+    if (contextual_copy) {
+        bool handled = false;
+        const bool ok = contextual_copy(capability, args_json, call_ctx, out, handled);
+        if (handled) {
+            std::lock_guard<std::mutex> lock(mu_);
+            record_audit_locked(capability, ok, ok ? "engine" : out);
+            return ok;
+        }
+    } else if (custom_copy) {
         bool handled = false;
         const bool ok = custom_copy(capability, args_json, out, handled);
         if (handled) {
@@ -1005,8 +1031,9 @@ ReloadResult StarlarkHost::load_modules_locked(
     uint64_t prev_gen = prev ? prev->generation() : 0;
 
     std::unique_ptr<CapabilityHost> sandbox = host_.make_dry_run_sandbox();
+    HostCallScope compile_scope{sandbox.get(), {}};
     NexusA13HostCallbacks callbacks{};
-    callbacks.host_ctx = sandbox.get();
+    callbacks.host_ctx = &compile_scope;
     callbacks.host_invoke = host_invoke_trampoline;
     callbacks.test_reset = host_test_reset_trampoline;
 
@@ -1450,7 +1477,8 @@ bool StarlarkHost::call_into(
     std::string& out_result_json,
     std::string& out_error,
     EvalStats* out_stats,
-    std::optional<EvalLimits> limits) const {
+    std::optional<EvalLimits> limits,
+    const CapabilityHost::CallContext& call_ctx) const {
     const CompiledBundle* bundle_ptr = nullptr;
     std::shared_ptr<const CompiledBundle> snap_keepalive;
     {
@@ -1467,8 +1495,9 @@ bool StarlarkHost::call_into(
         return false;
     }
 
+    HostCallScope call_scope{&host_, call_ctx};
     NexusA13HostCallbacks callbacks{};
-    callbacks.host_ctx = &host_;
+    callbacks.host_ctx = &call_scope;
     callbacks.host_invoke = host_invoke_trampoline;
     callbacks.test_reset = nullptr;
 
@@ -1493,10 +1522,71 @@ CallResult StarlarkHost::call(
     const std::string& module_name,
     const std::string& fn_name,
     const std::string& args_json,
-    std::optional<EvalLimits> limits) const {
+    std::optional<EvalLimits> limits,
+    const CapabilityHost::CallContext& call_ctx) const {
     CallResult out{};
     out.ok = call_into(
-        module_name, fn_name, args_json, out.result_json, out.error, &out.stats, limits);
+        module_name, fn_name, args_json, out.result_json, out.error, &out.stats, limits, call_ctx);
+    return out;
+}
+
+bool StarlarkHost::call_exported_into(
+    std::string_view module_name,
+    std::string_view fn_name,
+    std::string_view args_json,
+    std::string& out_result_json,
+    std::string& out_error,
+    EvalStats* out_stats,
+    std::optional<EvalLimits> limits,
+    const CapabilityHost::CallContext& call_ctx) const {
+    const CompiledBundle* bundle_ptr = nullptr;
+    std::shared_ptr<const CompiledBundle> snap_keepalive;
+    {
+        std::lock_guard<std::mutex> lock(live_mu_);
+        snap_keepalive = live_;
+        bundle_ptr = snap_keepalive.get();
+    }
+    if (!bundle_ptr) {
+        out_result_json.clear();
+        out_error.assign("no active Starlark bundle loaded");
+        if (out_stats) {
+            *out_stats = EvalStats{};
+        }
+        return false;
+    }
+
+    HostCallScope call_scope{&host_, call_ctx};
+    NexusA13HostCallbacks callbacks{};
+    callbacks.host_ctx = &call_scope;
+    callbacks.host_invoke = host_invoke_trampoline;
+    callbacks.test_reset = nullptr;
+
+    const EvalLimits eff = limits.value_or(default_limits_);
+    SliceSinkCtx sink{&out_result_json, &out_error, out_stats, false};
+    nexus_a13_bundle_call_exported_slice(
+        bundle_ptr->raw(),
+        module_name.data(),
+        module_name.size(),
+        fn_name.data(),
+        fn_name.size(),
+        args_json.data(),
+        args_json.size(),
+        to_ffi_limits(eff),
+        callbacks,
+        &sink,
+        slice_result_trampoline);
+    return sink.ok;
+}
+
+CallResult StarlarkHost::call_exported(
+    const std::string& module_name,
+    const std::string& fn_name,
+    const std::string& args_json,
+    std::optional<EvalLimits> limits,
+    const CapabilityHost::CallContext& call_ctx) const {
+    CallResult out{};
+    out.ok = call_exported_into(
+        module_name, fn_name, args_json, out.result_json, out.error, &out.stats, limits, call_ctx);
     return out;
 }
 
@@ -1530,8 +1620,9 @@ UiEvalResult StarlarkHost::eval_ui(
         return out;
     }
 
+    HostCallScope ui_scope{&host_, {}};
     NexusA13HostCallbacks callbacks{};
-    callbacks.host_ctx = &host_;
+    callbacks.host_ctx = &ui_scope;
     callbacks.host_invoke = host_invoke_trampoline;
     callbacks.test_reset = nullptr;
 

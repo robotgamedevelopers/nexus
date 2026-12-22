@@ -2231,9 +2231,29 @@ fn bundle_call_impl(
     limits_raw: NexusA13EvalLimits,
     callbacks: NexusA13HostCallbacks,
 ) -> (Result<String, String>, NexusA13EvalStats) {
+    bundle_call_checked_impl(bundle, module_name, fn_name, args_json_str, limits_raw, callbacks, false)
+}
+
+fn bundle_call_checked_impl(
+    bundle: &NexusA13Bundle,
+    module_name: &str,
+    fn_name: &str,
+    args_json_str: Option<&str>,
+    limits_raw: NexusA13EvalLimits,
+    callbacks: NexusA13HostCallbacks,
+    require_exported: bool,
+) -> (Result<String, String>, NexusA13EvalStats) {
     let stack_size = eval_stack_size_for_heap(ResolvedLimits::from_ffi(&limits_raw).max_heap_bytes);
     match run_on_eval_stack(stack_size, || {
-        bundle_call_impl_inner(bundle, module_name, fn_name, args_json_str, limits_raw, callbacks)
+        bundle_call_impl_inner(
+            bundle,
+            module_name,
+            fn_name,
+            args_json_str,
+            limits_raw,
+            callbacks,
+            require_exported,
+        )
     }) {
         Ok(r) => r,
         Err(e) => (Err(e.to_string()), NexusA13EvalStats::default()),
@@ -2247,6 +2267,7 @@ fn bundle_call_impl_inner(
     args_json_str: Option<&str>,
     limits_raw: NexusA13EvalLimits,
     callbacks: NexusA13HostCallbacks,
+    require_exported: bool,
 ) -> (Result<String, String>, NexusA13EvalStats) {
     let resolved_limits = ResolvedLimits::from_ffi(&limits_raw);
     let limiter = Arc::new(EvalLimiter::new(resolved_limits));
@@ -2256,6 +2277,29 @@ fn bundle_call_impl_inner(
             .modules
             .get(module_name)
             .ok_or_else(|| format!("unknown module '{}'", module_name))?;
+        if require_exported {
+            let (exports_owned, _vis) = frozen
+                .get_any_visibility("__exports__")
+                .map_err(|_| format!("REFUSED: module '{}' exports no RPC functions", module_name))?;
+            let allowed = Module::with_temp_heap(|chk_mod| -> Result<bool, String> {
+                let exp_val = unsafe { exports_owned.owned_frozen_value(chk_mod.frozen_heap()).to_value() };
+                let exp_json = starlark_to_plain_json(exp_val, 0)
+                    .map_err(|e| format!("invalid __exports__ in '{}': {}", module_name, e))?;
+                let arr = exp_json.as_array().ok_or_else(|| {
+                    format!(
+                        "__exports__ in '{}' must be a tuple or list of function names",
+                        module_name
+                    )
+                })?;
+                Ok(arr.iter().any(|item| item.as_str() == Some(fn_name)))
+            })?;
+            if !allowed {
+                return Err(format!(
+                    "REFUSED: function '{}' is not exported by module '{}'",
+                    fn_name, module_name
+                ));
+            }
+        }
         let owned = frozen
             .get_option(fn_name)
             .map_err(|e| format!("lookup '{}' in '{}' failed: {}", fn_name, module_name, e))?
@@ -2818,6 +2862,84 @@ pub unsafe extern "C" fn nexus_a13_bundle_call_slice(
 
     if outcome.is_err() {
         let msg = b"panic inside nexus_a13_bundle_call_slice";
+        cb(out_ctx, 0, msg.as_ptr() as *const c_char, msg.len(), zero_stats);
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nexus_a13_bundle_call_exported_slice(
+    bundle: *const NexusA13Bundle,
+    module_ptr: *const c_char,
+    module_len: usize,
+    fn_ptr: *const c_char,
+    fn_len: usize,
+    args_json_ptr: *const c_char,
+    args_json_len: usize,
+    limits: NexusA13EvalLimits,
+    callbacks: NexusA13HostCallbacks,
+    out_ctx: *mut c_void,
+    out_cb: Option<NexusA13SliceResultFn>,
+) {
+    let Some(cb) = out_cb else {
+        return;
+    };
+    let zero_stats = NexusA13EvalStats {
+        steps: 0,
+        duration_us: 0,
+    };
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        if bundle.is_null() {
+            let msg = b"null bundle pointer";
+            cb(out_ctx, 0, msg.as_ptr() as *const c_char, msg.len(), zero_stats);
+            return;
+        }
+        let mod_str = match slice_to_checked_str(module_ptr, module_len, "module_name", 1024) {
+            Ok(s) if !s.is_empty() => s,
+            Ok(_) => {
+                let msg = b"empty module_name";
+                cb(out_ctx, 0, msg.as_ptr() as *const c_char, msg.len(), zero_stats);
+                return;
+            }
+            Err(e) => {
+                cb(out_ctx, 0, e.as_ptr() as *const c_char, e.len(), zero_stats);
+                return;
+            }
+        };
+        let fn_str = match slice_to_checked_str(fn_ptr, fn_len, "fn_name", 1024) {
+            Ok(s) if !s.is_empty() => s,
+            Ok(_) => {
+                let msg = b"empty fn_name";
+                cb(out_ctx, 0, msg.as_ptr() as *const c_char, msg.len(), zero_stats);
+                return;
+            }
+            Err(e) => {
+                cb(out_ctx, 0, e.as_ptr() as *const c_char, e.len(), zero_stats);
+                return;
+            }
+        };
+        let args_opt = match slice_to_checked_str(
+            args_json_ptr,
+            args_json_len,
+            "args_json",
+            4 * 1024 * 1024,
+        ) {
+            Ok("") => None,
+            Ok(s) => Some(s),
+            Err(e) => {
+                cb(out_ctx, 0, e.as_ptr() as *const c_char, e.len(), zero_stats);
+                return;
+            }
+        };
+
+        let (res, stats) = bundle_call_checked_impl(&*bundle, mod_str, fn_str, args_opt, limits, callbacks, true);
+        match res {
+            Ok(json) => cb(out_ctx, 1, json.as_ptr() as *const c_char, json.len(), stats),
+            Err(err) => cb(out_ctx, 0, err.as_ptr() as *const c_char, err.len(), stats),
+        }
+    }));
+
+    if outcome.is_err() {
+        let msg = b"panic inside nexus_a13_bundle_call_exported_slice";
         cb(out_ctx, 0, msg.as_ptr() as *const c_char, msg.len(), zero_stats);
     }
 }
