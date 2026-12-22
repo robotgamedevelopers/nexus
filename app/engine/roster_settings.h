@@ -100,12 +100,19 @@ struct RosterContext {
     std::string login_home;              // the person's login home (EngineConfig::login_home)
     std::string machine;                 // server_machine(): the configured name, else the short host name
     std::string host_name;               // the whole host name
-    std::vector<std::string> writers;    // every directory an AI writes: each AI's home, and the temporary ones
+    // Every directory an AI writes: each AI's home, every stored session's directory, each AI's memory directory
+    // (memory on), the wall's tmp and the login's temporary directories.
+    std::vector<std::string> writers;
 };
 
 // The AI's home from its roster entry: its default instance's "dir" when that instance is on this machine, else
 // empty (the caller's place for it, <state>/work/<AI>).
 [[nodiscard]] std::string roster_home(const RosterAiSettings& s, const RosterContext& ctx);
+
+// The AI's memory directory from its roster entry: the one ais.json names, else nexus's own place under
+// `login_home`; empty with memory off (or no login home and none named).
+[[nodiscard]] std::string roster_memory_dir(const RosterAiSettings& s, std::string_view ai_name,
+                                            std::string_view login_home);
 
 // The login's temporary directories, as v1's wall counts them among the places an AI writes (src/server/drivers.cpp
 // wallTemp): $TMPDIR as given and resolved (with its parent when it is a macOS per-login .../T), /tmp, /private/tmp.
@@ -118,6 +125,11 @@ struct RosterContext {
 // and the process wall's roots, are the v2 wall's own (PlatformWallEnforcer::validate_policy_paths and the plan).
 [[nodiscard]] std::string old_home_refusal(const std::string& path, std::string_view login_home,
                                            const std::vector<std::string>& writers);
+// The place checks of old_home_refusal alone (the home, the login's stores, the writers), with no file system read
+// but the home's and writers' resolved spellings. Each of the path, the home and the writers is compared with macOS's
+// /System/Volumes/Data prefix taken off, so the data volume's second spelling cannot slip past a check.
+[[nodiscard]] std::string old_home_place_refusal(const std::string& path, std::string_view login_home,
+                                                 const std::vector<std::string>& writers);
 
 // Sets cfg's limited, max_subagents, memory_dir, memory_off, read_dirs, keep_out and (when the AI's default instance
 // is on this machine) project_dir from `s` for `ai_name`, as v1's driver would start with them.

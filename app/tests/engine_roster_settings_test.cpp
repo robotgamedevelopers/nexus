@@ -207,7 +207,10 @@ std::string old_home(const Scratch& s, const char* ai) { return (s.home / (std::
 std::string done_home(const Scratch& s, const char* ai) { return (s.home / (std::string("done-") + ai)).string(); }
 
 // accounts.json, ais.json and driver-launch.json for every seat, an admin, and "cx3", whose old home is in a keep-out.
-void write_roster(const Scratch& s, const std::string& binary, unsigned cx1_max) {
+// With `extras`: mu1's memory is a directory of its own (<root>/notes-mu1), and ag1 also names as old homes a
+// directory inside mu1's memory and one inside the stored session "extra"'s directory: both refused, since an AI
+// writes them (v1 drivers.cpp:866-870, 900-916).
+void write_roster(const Scratch& s, const std::string& binary, unsigned cx1_max, bool extras = false) {
     std::string accounts = R"({"version":3,"owner":"pat","accounts":[)";
     const char* providers[] = {"claude", "codex", "grok", "antigravity", "muse"};
     for (std::size_t i = 0; i < 5; ++i) {
@@ -228,7 +231,18 @@ void write_roster(const Scratch& s, const std::string& binary, unsigned cx1_max)
         fs::create_directories(s.home / "nexus" / seat.name, ec);
         write_file(s.home / "nexus" / seat.name / ".old-homes-done", done_home(s, seat.name) + "\n");
         ais += R"(,{"name":")" + std::string(seat.name) + R"(","accounts":[")" + seat.provider + R"(-sub"])";
-        ais += R"(,"old_homes":[")" + old_home(s, seat.name) + R"(",")" + done_home(s, seat.name) + R"("])";
+        ais += R"(,"old_homes":[")" + old_home(s, seat.name) + R"(",")" + done_home(s, seat.name) + "\"";
+        if (extras && std::string(seat.name) == "ag1") {
+            fs::create_directories(s.root / "notes-mu1" / "inner", ec);
+            fs::create_directories(s.root / "extra-proj" / "inner", ec);
+            ais += R"(,")" + (s.root / "notes-mu1" / "inner").string() + R"(",")" +
+                   (s.root / "extra-proj" / "inner").string() + "\"";
+        }
+        ais += "]";
+        if (extras && std::string(seat.name) == "mu1") {
+            fs::create_directories(s.root / "notes-mu1", ec);
+            ais += R"(,"memory":")" + (s.root / "notes-mu1").string() + "\"";
+        }
         if (seat.memory_on) {
             const unsigned max = std::string(seat.name) == "cx1" ? cx1_max : 7u;
             ais += R"(,"max_subagents":)" + std::to_string(max);
@@ -399,6 +413,16 @@ void every_setting_every_harness() {
 #endif
         }
 
+        // A stored session that is no AI's primary, with a directory of its own: an AI writes it.
+        {
+            drv::SessionConfig extra = eng.drivers().session(session_of(eng, "boss"))->config;
+            extra.session_id = "extra-1";
+            extra.project_dir = (s.root / "extra-proj").string();
+            std::error_code ec;
+            fs::create_directories(extra.project_dir, ec);
+            CHECK(eng.drivers().create_or_update_session(extra).is_ok());
+        }
+
         // An old home inside a keep-out: the wall refuses the grant, and the driver does not start.
         const std::string cx3 = session_of(eng, "cx3");
         CHECK(!cx3.empty());
@@ -414,7 +438,7 @@ void every_setting_every_harness() {
     }
 
     // Reopen with a changed roster: the session keeps its model and effort, and takes the roster's new value.
-    write_roster(s, binary, 4);
+    write_roster(s, binary, 4, true);
     RecordingHost host2;
     auto config2 = config_for(s, clock, &host2, config.wall_exec_bin);
     engine::UnifiedServerEngine eng(config2);
@@ -428,6 +452,14 @@ void every_setting_every_harness() {
         CHECK(!host2.launches.empty() &&
               has_arg(host2.launches.back().spec.argv, "agents.max_concurrent_threads_per_session=4") &&
               has_arg(host2.launches.back().spec.argv, "model=\"model-cx1\""));
+    }
+    if (reopened.ok()) {
+        // Old homes inside another AI's memory directory or a stored session's directory are not granted.
+        const std::string ag1 = session_of(eng, "ag1");
+        CHECK(!ag1.empty() && eng.drivers().session(ag1)->config.read_dirs ==
+                                  std::vector<std::string>{old_home(s, "ag1")});
+        const std::string mu1 = session_of(eng, "mu1");
+        CHECK(!mu1.empty() && eng.drivers().session(mu1)->config.memory_dir == (s.root / "notes-mu1").string());
     }
     eng.close();
 }

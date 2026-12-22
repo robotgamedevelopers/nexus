@@ -105,6 +105,39 @@ void same_machine_as_v1() {
     CHECK(engine::is_machine_name("a-b.c") && !engine::is_machine_name("-a") && !engine::is_machine_name(".a"));
 }
 
+// The data volume's second spelling on macOS (/System/Volumes/Data/...) is compared as the first: a path, a home or
+// a writer so spelled is checked as if it were not. Pure: no file system read for these made-up paths.
+void firmlink_spelling_folded() {
+    const std::string home = "/Users/pat";
+    const std::vector<std::string> writers = {"/Users/pat/NexusWorkspaces/other",
+                                              "/System/Volumes/Data/Users/pat/NexusWorkspaces/third"};
+    const std::string fl = "/System/Volumes/Data";
+    CHECK(engine::old_home_place_refusal(fl + "/Users/pat/NexusWorkspaces/other/x", home, writers)
+              .find("a directory an AI writes") != std::string::npos);
+    CHECK(engine::old_home_place_refusal("/Users/pat/NexusWorkspaces/third/x", home, writers)
+              .find("a directory an AI writes") != std::string::npos);
+    CHECK(engine::old_home_place_refusal(fl + "/Users/pat/.ssh/keys", home, writers).find("~/.ssh") !=
+          std::string::npos);
+    CHECK(engine::old_home_place_refusal(fl + "/Users", home, writers).find("holds it") != std::string::npos);
+    CHECK(engine::old_home_place_refusal("/Users/pat/old", fl + "/Users/pat", writers).empty());
+    CHECK(engine::old_home_place_refusal("/Users/pat/.ssh", fl + "/Users/pat", writers).find("~/.ssh") !=
+          std::string::npos);
+    CHECK(engine::old_home_place_refusal("/Users/pat/old", home, writers).empty());
+    // Only the whole prefix: /System/Volumes/DataX is another place.
+    CHECK(engine::old_home_place_refusal("/System/Volumes/DataX/Users/pat/NexusWorkspaces/other/x", home, writers)
+              .empty());
+}
+
+// roster_memory_dir: the named directory, else nexus's own place; none with memory off.
+void memory_dir_of_roster() {
+    engine::RosterAiSettings s;
+    CHECK(engine::roster_memory_dir(s, "ivy", "/home/pat") == "/home/pat/.nexus/server/ais/ivy/memory");
+    s.memory_dir = "/notes/ivy";
+    CHECK(engine::roster_memory_dir(s, "ivy", "/home/pat") == "/notes/ivy");
+    s.memory_on = false;
+    CHECK(engine::roster_memory_dir(s, "ivy", "/home/pat").empty());
+}
+
 // Every level made for a new directory is owner only, not just the last (ai_health.cpp:396-406).
 bool private_levels(const fs::path& top, const fs::path& dir) {
 #if defined(_WIN32)
@@ -229,6 +262,8 @@ int main() {
     memory_as_v1();
     old_homes_granted_as_v1();
     same_machine_as_v1();
+    firmlink_spelling_folded();
+    memory_dir_of_roster();
     apply_in_a_directory();
     std::printf("app_engine_roster_settings_unit_test: %d checks, %d failed\n", g_checks, g_fails);
     return g_fails == 0 ? 0 : 1;

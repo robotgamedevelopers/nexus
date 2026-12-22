@@ -8,7 +8,9 @@
 #include <system_error>
 
 #if !defined(_WIN32)
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 namespace nexus::app::engine {
@@ -45,6 +47,17 @@ std::string fold_case(std::string_view s) {
     for (char& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
 #endif
     return out;
+}
+
+// macOS's firmlink spelling of the data volume: /System/Volumes/Data/Users/x is /Users/x (as the wall folds it,
+// app/wall/policy.cpp fold_firmlink). Without this, an old home spelled so would pass every place check below.
+std::string fold_firmlink(std::string p) {
+    static const std::string kFirmlink = "/System/Volumes/Data";
+    if (p == kFirmlink) return "/";
+    if (p.size() > kFirmlink.size() && p.compare(0, kFirmlink.size(), kFirmlink) == 0 && p[kFirmlink.size()] == '/') {
+        return p.substr(kFirmlink.size());
+    }
+    return p;
 }
 
 // v1's under (host.cpp:674-678): `path` is `root` or inside it.
@@ -89,7 +102,13 @@ bool make_private_dirs(const std::string& dir, std::string& why) {
         if (i != dir.size() && dir[i] != '/') continue;
         const std::string level = dir.substr(0, i);
         if (::mkdir(level.c_str(), 0700) == 0) {
-            (void)::chmod(level.c_str(), 0700);  // the umask may have taken bits off; never adds any to an old one
+            // The umask may have taken bits off the one just made; never through a link put in its place, and
+            // never to a directory that was already there.
+            const int fd = ::open(level.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+            if (fd >= 0) {
+                (void)::fchmod(fd, 0700);
+                ::close(fd);
+            }
         } else if (errno != EEXIST) {
             why = level + ": " + std::generic_category().message(errno);
             return false;
@@ -200,6 +219,11 @@ std::string roster_home(const RosterAiSettings& s, const RosterContext& ctx) {
     return in.dir;
 }
 
+std::string roster_memory_dir(const RosterAiSettings& s, std::string_view ai_name, std::string_view login_home) {
+    if (!s.memory_on) return {};
+    return s.memory_dir.empty() ? default_memory_dir(login_home, ai_name) : s.memory_dir;
+}
+
 std::vector<std::string> login_temp_dirs(const char* tmpdir) {
     std::vector<std::string> out;
     auto add = [&](std::string p) {
@@ -222,6 +246,32 @@ std::vector<std::string> login_temp_dirs(const char* tmpdir) {
     return out;
 }
 
+std::string old_home_place_refusal(const std::string& path, std::string_view login_home,
+                                   const std::vector<std::string>& writers) {
+    const std::string p = fold_firmlink(path);
+    const std::string home = fold_firmlink(trim_slashes(std::string(login_home)));
+    if (!plain(home)) return "has no home directory to be checked against";
+    for (const std::string& h : {home, fold_firmlink(canonical_or_plain(home))}) {
+        if (under(h, p)) return "is the home directory or holds it";
+        for (const std::string_view store : kOldHomeFloorStores) {
+            const std::string place = h + "/" + std::string(store);
+            if (under(p, place) || under(place, p)) {
+                return "is, holds or is inside ~/" + std::string(store) + ", which no AI's wall reaches";
+            }
+        }
+    }
+    for (const std::string& w : writers) {
+        if (!plain(w)) continue;
+        for (const std::string& form : {fold_firmlink(w), fold_firmlink(canonical_or_plain(w))}) {
+            if (fold_case(form) != fold_case(p) && under(p, form)) {
+                return "is inside " + form + ", a directory an AI writes, which could rename it and put a link in "
+                       "its place; give a directory no AI writes the parent of";
+            }
+        }
+    }
+    return {};
+}
+
 std::string old_home_refusal(const std::string& path, std::string_view login_home,
                              const std::vector<std::string>& writers) {
     if (!plain(path) || path.find(':') != std::string::npos) return "is not a plain absolute path";
@@ -237,27 +287,7 @@ std::string old_home_refusal(const std::string& path, std::string_view login_hom
         return "is not its own real path (it resolves to " + real.string() +
                "): a link in it would grant whatever it names; name the directory itself, by its real path";
     }
-    const std::string home = trim_slashes(std::string(login_home));
-    if (!plain(home)) return "has no home directory to be checked against";
-    for (const std::string& h : {home, canonical_or_plain(home)}) {
-        if (under(h, path)) return "is the home directory or holds it";
-        for (const std::string_view store : kOldHomeFloorStores) {
-            const std::string place = h + "/" + std::string(store);
-            if (under(path, place) || under(place, path)) {
-                return "is, holds or is inside ~/" + std::string(store) + ", which no AI's wall reaches";
-            }
-        }
-    }
-    for (const std::string& w : writers) {
-        if (!plain(w)) continue;
-        for (const std::string& form : {w, canonical_or_plain(w)}) {
-            if (fold_case(form) != fold_case(path) && under(path, form)) {
-                return "is inside " + form + ", a directory an AI writes, which could rename it and put a link in "
-                       "its place; give a directory no AI writes the parent of";
-            }
-        }
-    }
-    return {};
+    return old_home_place_refusal(path, login_home, writers);
 #endif
 }
 
@@ -299,10 +329,8 @@ void apply_roster_settings(const RosterAiSettings& s, std::string_view ai_name, 
     cfg.memory_off = !s.memory_on;
     cfg.memory_dir.clear();
     if (s.memory_on) {
-        if (!s.memory_dir.empty()) {
-            cfg.memory_dir = s.memory_dir;
-        } else {
-            cfg.memory_dir = default_memory_dir(ctx.login_home, ai);
+        cfg.memory_dir = roster_memory_dir(s, ai, ctx.login_home);
+        if (s.memory_dir.empty()) {
             std::error_code ec;
             if (!cfg.memory_dir.empty() && !fs::is_directory(cfg.memory_dir, ec)) {
                 std::string why;

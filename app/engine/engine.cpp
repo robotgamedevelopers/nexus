@@ -1000,10 +1000,21 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
     roster_ctx.login_home = login_home;
     roster_ctx.host_name = local_host_name();
     roster_ctx.machine = server_machine(machine_name, roster_ctx.host_name);
-    // Every place an AI writes (v1 drivers.cpp:866-870): each AI's home, the wall's shared tmp, the login's temp.
+    // Every place an AI writes (v1 drivers.cpp:866-870, 900-916): each AI's home and memory directory, every stored
+    // session's directory, the wall's shared tmp, the login's temp.
     for (std::size_t i = 0; i < roster.ais.size(); ++i) {
         const std::string here = i < roster.settings.size() ? roster_home(roster.settings[i], roster_ctx) : "";
         roster_ctx.writers.push_back(here.empty() ? (root / "work" / roster.ais[i]).string() : here);
+        if (i < roster.settings.size()) {
+            const std::string memory = roster_memory_dir(roster.settings[i], roster.ais[i], login_home);
+            if (!memory.empty()) roster_ctx.writers.push_back(memory);
+        }
+    }
+    for (const std::string& id : manager.session_ids()) {
+        const auto* stored = manager.session(id);
+        if (stored != nullptr && !stored->config.project_dir.empty()) {
+            roster_ctx.writers.push_back(stored->config.project_dir);
+        }
     }
     roster_ctx.writers.push_back((root / "tmp").string());
     for (std::string& t : login_temp_dirs(std::getenv("TMPDIR"))) roster_ctx.writers.push_back(std::move(t));
