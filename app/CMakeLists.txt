@@ -758,7 +758,7 @@ if(NEXUS_UNIFIED_ENGINE)
         target_compile_options(app_engine_roster_settings_test PRIVATE ${app_warnings})
         # Each mode in its own working directory: the scratch state, homes and old homes are made there, never in
         # the login's temporary directories (where v1 refuses an old home).
-        foreach(roster_mode IN ITEMS settings acp_model keep_out_wall)
+        foreach(roster_mode IN ITEMS settings acp_model keep_out_wall startup_text)
             file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_${roster_mode}_test)
         endforeach()
         add_test(NAME app_engine_roster_settings_test COMMAND app_engine_roster_settings_test
@@ -768,6 +768,10 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_roster_acp_model_test COMMAND app_engine_roster_settings_test acp-model
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_acp_model_test)
         set_tests_properties(app_engine_roster_acp_model_test PROPERTIES LABELS functional TIMEOUT 60)
+        # Row 1.16 part 2: the standing instructions and memory index handed to each harness as v1 does.
+        add_test(NAME app_engine_roster_startup_text_test COMMAND app_engine_roster_settings_test startup-text
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_startup_text_test)
+        set_tests_properties(app_engine_roster_startup_text_test PROPERTIES LABELS functional TIMEOUT 60)
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             add_test(NAME app_engine_roster_keep_out_wall_test COMMAND app_engine_roster_settings_test real-wall
                      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_keep_out_wall_test)

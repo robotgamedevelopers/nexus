@@ -1853,12 +1853,15 @@ Status UnifiedServerEngine::open_components(
         const vault::SeatRecord* rec = v->find_seat(ai_name);
         return rec != nullptr && rec->ai_name == ai_name && rec->is_admin;
     };
+    // Row 1.16: the drivers' server home is the person's login home (v1's HOME: where each AI's memory lives and
+    // what a memory directory is checked against, memory.ts memoryDirRefusal); the state directory when none is known.
+    const std::string driver_home = cfg_.login_home.empty() ? cfg_.state_dir : cfg_.login_home;
     const auto drv_st = live_drivers != nullptr
         ? drivers::DriverSessionManager::open_for_swap(
-            *store_, *driver_proc_host_, server_guid_, cfg_.state_dir,
+            *store_, *driver_proc_host_, server_guid_, driver_home,
             *live_drivers, drivers_, {}, bus_clock_->now_ms(), admin_authority)
         : drivers::DriverSessionManager::open(
-            *store_, *driver_proc_host_, server_guid_, cfg_.state_dir, drivers_, {}, bus_clock_->now_ms());
+            *store_, *driver_proc_host_, server_guid_, driver_home, drivers_, {}, bus_clock_->now_ms());
     if (!drv_st.is_ok()) {
         return Status{Code::os, 0, "A8 DriverSessionManager::open failed: " + drv_st.message()};
     }

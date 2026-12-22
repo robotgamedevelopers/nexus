@@ -353,6 +353,10 @@ private:
         };
         std::deque<NoticeCut> notice_cuts;
         std::string startup_context;
+        // Row 1.16: the AI's committed startup definition (load_instructions_and_room), the base of startup_context.
+        std::string committed_prompt;
+        // Grok and Muse: the standing instructions ride the first prompt of a conversation the driver began.
+        bool instructions_owed = false;
         enum class CodexBoot { Ready, Initialize, OpenThread };
         CodexBoot codex_boot = CodexBoot::Ready;
         std::uint64_t codex_boot_req_id = 0;
@@ -422,6 +426,9 @@ private:
     void seal_growing_internal(Runtime& rt, bool cut = false);
     void reset_dead_driver(Runtime& rt);
     // Everything the wall decision for a start depends on, admin from the authority included, as one string.
+    // Row 1.16: the AI's startup text as v1 composes it (app/drivers/startup_text.h), from its committed definition,
+    // its project's AGENTS.md and (Codex, Grok, Antigravity, Muse) its memory and index.
+    std::string compose_startup_text(const Runtime& rt, bool admin) const;
     std::string launch_key(const SessionConfig& cfg) const;
     // A spawn records the same authority decision it used to build the launch.
     std::string launch_key(const SessionConfig& cfg, bool admin) const;
