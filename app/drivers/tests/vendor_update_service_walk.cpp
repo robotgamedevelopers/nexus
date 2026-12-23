@@ -128,6 +128,7 @@ public:
     }
 
     std::size_t records() const { return trace_.size(); }
+    std::size_t firedAt() const { return firedAt_; }
 
     bool fired() const {
         switch (fault_) {
@@ -328,6 +329,7 @@ private:
             }
             const bool changing = pc_.k == "update" || pc_.k == "recover";
             if (fault_ == Fault::SubmitFirst && deferred_) {
+                if (!deferredSubmitted_) firedAt_ = trace_.size() + 1;
                 deferredSubmitted_ = true;
                 pc_.s = "tosave";
                 record("submit");
@@ -340,6 +342,7 @@ private:
             pc_ = PC{};
             record("submit");
             if (frozen_) {
+                if (changing && !lateChanging_) firedAt_ = trace_.size();
                 if (changing) lateChanging_ = true;
                 frozen_.reset();
                 record("pin");
@@ -367,6 +370,7 @@ private:
                 if (fault_ == Fault::PinLate && (pc_.k == "update" || pc_.k == "recover")) frozen_ = gates_;
                 if (fault_ == Fault::InPlacePin && pc_.h == kAgy && pc_.k == "update") {
                     const StartGate g = svc_->start(kAgy, agyProgram_);
+                    if (g.held.empty() && g.program != agyProgram_ && !agyPinned_) firedAt_ = trace_.size() + 1;
                     if (g.held.empty() && g.program != agyProgram_) agyPinned_ = true;
                 }
                 record("begin");
@@ -408,6 +412,7 @@ private:
         Note why;
         if (svc_->open(&why)) {
             state_ = "up";
+            if (corrupt_ && !freshOpen_) firedAt_ = trace_.size() + 1;
             if (corrupt_) freshOpen_ = true;
         } else {
             state_ = "broken";
@@ -644,6 +649,7 @@ private:
     bool deferredSubmitted_ = false, lateChanging_ = false, agyPinned_ = false, freshOpen_ = false;
 
     std::string last_;
+    std::size_t firedAt_ = 0;   // a faulty walk: the record (from 1) its fault first shows in
     std::vector<std::string> trace_;
 };
 
@@ -678,6 +684,8 @@ int main(int argc, char** argv) {
             std::printf("vendor_update_service_walk: seed %llu attempt %llu records %zu\n",
                         static_cast<unsigned long long>(seed), static_cast<unsigned long long>(attempt),
                         walk.records());
+            if (fault != Fault::None) std::printf("vendor_update_service_walk: the fault first shows in record %zu\n",
+                                                  walk.firedAt());
             return 0;
         }
     }

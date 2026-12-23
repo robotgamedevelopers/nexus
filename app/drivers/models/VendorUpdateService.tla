@@ -164,22 +164,24 @@ Begin(x, k) ==
     /\ UNCHANGED <<svc, stored, overwrote, saved, probe, running, jobs, machine>>
 
 \* A step that never ran (its book not saved, or its job refused): the pin or hold lifts. An update changed nothing:
-\* it failed. A way back did not go back: its book stays read back in the middle of the step (abortlifts: failed).
+\* it failed. A way back did not go back: its book stays read back in the middle of the step, its probe read again
+\* (abortlifts: failed).
 FailPath(x, k) ==
     /\ mem' = [mem EXCEPT ![x] = IF k = "recover" /\ Fault # "abortlifts" THEN "interrupted" ELSE "idle"]
     /\ pin' = [pin EXCEPT ![x] = "none"]
     /\ held' = [held EXCEPT ![x] = FALSE]
+    /\ probe' = IF k = "recover" /\ Fault # "abortlifts" THEN [probe EXCEPT ![x] = "none"] ELSE probe
 
 \* The book saved as in the step, before the job is submitted; or not saved: the step ends (its own save fails too).
 SaveStep ==
     /\ svc = "up" /\ pc.s = "begun" /\ Fault # "submitfirst"
     /\ \/ /\ Save(mem)
           /\ pc' = [pc EXCEPT !.s = "saved"]
-          /\ UNCHANGED <<mem, pin, held>>
+          /\ UNCHANGED <<mem, probe, pin, held>>
        \/ /\ NoSave
           /\ FailPath(pc.h, pc.k)
           /\ pc' = Free
-    /\ UNCHANGED <<svc, probe, running, jobs, machine>>
+    /\ UNCHANGED <<svc, running, jobs, machine>>
 
 \* The job submitted; or refused: the step ends, its book saved (or not).
 Submit ==
@@ -190,13 +192,13 @@ Submit ==
           /\ pc' = CASE Fault = "submitfirst" -> [pc EXCEPT !.s = "tosave"]
                      [] Fault = "pinlate" /\ pc.k \in Changing -> [pc EXCEPT !.s = "topin"]
                      [] OTHER -> Free
-          /\ UNCHANGED <<mem, pin, held, saved, stored, overwrote>>
+          /\ UNCHANGED <<mem, probe, pin, held, saved, stored, overwrote>>
        \/ /\ Fault # "submitfirst"
           /\ FailPath(pc.h, pc.k)
           /\ MaySave(mem')
           /\ pc' = Free
           /\ UNCHANGED <<jobs, running>>
-    /\ UNCHANGED <<svc, probe, machine>>
+    /\ UNCHANGED <<svc, machine>>
 
 \* submitfirst: the book saved after the job is out.
 SaveLate ==
