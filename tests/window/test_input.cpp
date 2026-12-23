@@ -7621,8 +7621,8 @@ int promptQuoteFuzz(uint32_t seed, int frames) {
     const PrAppModifierFlags modifiers[] = {0, 0, 0, PrAppModifierFlag_Shift, style::kCommand, PrAppModifierFlag_Alt,
         PrAppModifierFlags(style::kCommand | PrAppModifierFlag_Shift)};
     const char* const pastes[] = {"> one quote\n\n", "words *cursive* and **bold** `code`",
-        "> a quote long enough to wrap over more than one line of the prompt, so that its lines are several and the keys "
-        "that move by a line have lines to move by, and more words after that for a third line\n\nunder it"};
+        ("> a quote long enough to wrap over several lines of the prompt, for the keys that move by a line\n> "
+        "and a second line of it with more words, which wrap too when the window is narrow\n\nunder it")};
     for (int i = 0; i < frames; ++i) {
         std::printf("frame %d:", i);
         const uint32_t events = 1 + pick(5);
