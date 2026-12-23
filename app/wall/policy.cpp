@@ -2142,6 +2142,17 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         }
         return false;
     };
+    auto is_builds_carveout = [&](const std::string& path) -> bool {
+        if (path.empty()) return false;
+        const std::string cand = normalize_login_home_dot_nexus_prefix(path);
+        for (const std::string& lh : login_home_forms) {
+            if (lh.empty()) continue;
+            for (const std::string& br : {lh + "/.nexus/server/builds", lh + "/.nexus/builds"}) {
+                if (under_os_path(cand, br)) return true;
+            }
+        }
+        return false;
+    };
     auto violates_account_or_harness_isolation = [&](const std::string& path) -> bool {
         if (path.empty()) return false;
         const std::string cand = normalize_login_home_dot_nexus_prefix(path);
@@ -2320,6 +2331,98 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         if (!spec.ssh_stand_in_dir.empty()) {
             add_dir_checked("read", spec.ssh_stand_in_dir, plan.read_dirs, true, nullptr);
         }
+        if (!spec.extra_exec_files.empty()) {
+            std::vector<std::string> dropped;
+            const std::string ai_ref = spec.ai_home.empty() ? "/" : real_if_exists(spec.ai_home);
+            auto kept = wall_floor(spec.extra_exec_files, ai_ref, spec.login_home, floor_protected, &dropped);
+            for (const std::string& d : dropped) {
+                plan.refusals.push_back({"wall_floor_exec_file", "extra exec file rejected by wallFloor: " + d});
+            }
+            const std::vector<std::string>* outer_ro =
+                (spec.role == SeatRole::child && !spec.outer_read_dirs.empty()) ? &spec.outer_read_dirs : nullptr;
+            for (const std::string& raw : kept) {
+                if (raw.empty()) continue;
+                if (!is_abs(raw)) {
+                    plan.refusals.push_back({"bad_exec_file", "exec file must be absolute: " + raw});
+                    continue;
+                }
+#if !defined(_WIN32)
+                struct stat ef_st{};
+                if (!cached_stat(raw.c_str(), ef_st) || !S_ISREG(ef_st.st_mode)) {
+                    plan.refusals.push_back({"bad_exec_file", "exec file is not an existing regular file: " + raw});
+                    continue;
+                }
+#endif
+                const std::string clean = trim_trailing_slashes(lexically_clean_posix(raw));
+                const std::string real = real_if_exists(raw);
+                if (clean.empty() || clean == "/" || real.empty() || real == "/") {
+                    plan.refusals.push_back({"bad_exec_file", "exec file cannot be root: " + raw});
+                    continue;
+                }
+                bool bad_chars = false;
+                for (const std::string& form : {clean, real}) {
+                    const std::string bp = bad_path_chars(host.os, form);
+                    if (!bp.empty()) {
+                        plan.refusals.push_back({"bad_exec_file", "exec file " + form + " " + bp});
+                        bad_chars = true;
+                        break;
+                    }
+                }
+                if (bad_chars) continue;
+                if (match_os_under(clean, "/proc") || match_os_under(real, "/proc")) {
+                    plan.refusals.push_back({"wall_floor_exec_file", "exec file grant " + real + " cannot cover /proc"});
+                    continue;
+                }
+                if (violates_account_or_harness_isolation(clean) || violates_account_or_harness_isolation(real)) {
+                    plan.refusals.push_back({"grant_inside_deny",
+                                             "exec file grant " + real + " is outside this seat's own account/harness home"});
+                    continue;
+                }
+                if (is_builds_carveout(clean) || is_builds_carveout(real)) {
+                    plan.refusals.push_back({"grant_inside_deny",
+                                             "exec file grant " + real + " cannot target static builds/ tree"});
+                    continue;
+                }
+                bool hit_deny = false;
+                for (const std::string& d : plan.deny_dirs) {
+                    if (is_implicit_nexus_server_deny(d) &&
+                        is_nexus_server_carveout(clean, true) && is_nexus_server_carveout(real, true)) {
+                        continue;
+                    }
+                    if (match_os_under(clean, d) || match_os_under(real, d)) {
+                        plan.refusals.push_back({"grant_inside_deny",
+                                                 "exec file grant " + real + " resolves inside denied path " + d});
+                        hit_deny = true;
+                        break;
+                    }
+                }
+                if (hit_deny) continue;
+                std::vector<std::string> post_dropped;
+                (void)wall_floor({real}, ai_ref, spec.login_home, floor_protected, &post_dropped);
+                if (!post_dropped.empty()) {
+                    plan.refusals.push_back({"wall_floor_exec_file",
+                                             "canonicalized exec file rejected by wallFloor: " + real});
+                    continue;
+                }
+                if (outer_ro != nullptr) {
+                    bool contained = false;
+                    for (const std::string& og : *outer_ro) {
+                        const std::string rog = real_if_exists(og);
+                        if (under_path(real, rog) || (clean == real && under_path(clean, trim_trailing_slashes(og)))) {
+                            contained = true;
+                            break;
+                        }
+                    }
+                    if (!contained) {
+                        plan.refusals.push_back({"outside_outer_wall",
+                                                 "exec file " + real + " escapes parent AI outer wall"});
+                        continue;
+                    }
+                }
+                push_unique(plan.exec_files, real);
+                if (clean != real) push_unique(plan.link_spellings, clean);
+            }
+        }
     }
 
     // 6. Build sanitized allow-listed environment.
@@ -2485,7 +2588,9 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
                 reach.insert(reach.end(), host.darwin_opt_roots.begin(), host.darwin_opt_roots.end());
                 reach.insert(reach.end(), plan.read_dirs.begin(), plan.read_dirs.end());
                 reach.insert(reach.end(), plan.write_dirs.begin(), plan.write_dirs.end());
-                if (!under_any(target, reach)) {
+                const bool in_exec_files =
+                    std::find(plan.exec_files.begin(), plan.exec_files.end(), target) != plan.exec_files.end();
+                if (!under_any(target, reach) && !in_exec_files) {
                     plan.refusals.push_back({"bad_read", target + " is outside system roots and granted read/write dirs"});
                 }
                 if (!under_any(plan.resolved_cwd, reach)) {
@@ -2548,7 +2653,7 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
     if (!plan.unwalled && host.os == TargetOS::macos) {
         std::ostringstream sb;
         sb << "(version 1)\n(deny default (with no-report))\n"
-           << "(allow process-exec* process-fork)\n"
+           << "(allow process-fork)\n"
            << "(allow signal (target self) (target children))\n"
            << "(allow sysctl-read)\n"
            << "(allow mach-lookup\n"
@@ -2569,7 +2674,7 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         };
         for (const std::string& sr : darwin_system_roots()) {
             if (sbpl_path_ok(sr, "darwin system root")) {
-                sb << "(allow file-read* (subpath \"" << sr << "\"))\n";
+                sb << "(allow file-read* process-exec* (subpath \"" << sr << "\"))\n";
             }
         }
         sb << "(allow file-read-metadata (literal \"/System\") (literal \"/System/Volumes\") "
@@ -2577,12 +2682,13 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
               "(literal \"/private\") (literal \"/private/var\") (literal \"/private/var/db\"))\n";
         for (const std::string& opt : host.darwin_opt_roots) {
             if (sbpl_path_ok(opt, "darwin opt root")) {
-                sb << "(allow file-read* (subpath \"" << opt << "\"))\n";
+                sb << "(allow file-read* process-exec* (subpath \"" << opt << "\"))\n";
             }
         }
         const std::vector<std::string> link_lits = link_literals_for(plan.link_spellings);
         std::vector<std::string> all_granted = host.darwin_opt_roots;
         all_granted.insert(all_granted.end(), plan.read_dirs.begin(), plan.read_dirs.end());
+        all_granted.insert(all_granted.end(), plan.exec_files.begin(), plan.exec_files.end());
         all_granted.insert(all_granted.end(), plan.write_dirs.begin(), plan.write_dirs.end());
         all_granted.insert(all_granted.end(), link_lits.begin(), link_lits.end());
         for (const std::string& anc : ancestors_sorted(all_granted)) {
@@ -2593,7 +2699,16 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         for (std::size_t i = 0; i < plan.read_dirs.size(); ++i) {
             if (sbpl_path_ok(plan.read_dirs[i], "read dir")) {
                 sb << "(allow file-read* (subpath (param \"READ" << i << "\")))\n";
+                if (!is_builds_carveout(plan.read_dirs[i])) {
+                    sb << "(allow process-exec* (subpath (param \"READ" << i << "\")))\n";
+                }
                 plan.darwin.params.push_back("READ" + std::to_string(i) + "=" + plan.read_dirs[i]);
+            }
+        }
+        for (std::size_t i = 0; i < plan.exec_files.size(); ++i) {
+            if (sbpl_path_ok(plan.exec_files[i], "exec file")) {
+                sb << "(allow file-read* process-exec* (literal (param \"EXECFILE" << i << "\")))\n";
+                plan.darwin.params.push_back("EXECFILE" + std::to_string(i) + "=" + plan.exec_files[i]);
             }
         }
         for (const std::string& lk : link_lits) {
@@ -2611,19 +2726,22 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
             if (!sbpl_path_ok(plan.write_dirs[i], "write dir")) continue;
             plan.darwin.params.push_back("WRITE" + std::to_string(i) + "=" + plan.write_dirs[i]);
             if (is_protected_driver_home(plan.write_dirs[i])) {
-                sb << "(allow file-read* (subpath (param \"WRITE" << i << "\")))\n";
+                sb << "(allow file-read* (subpath (param \"WRITE" << i << "\")))\n"
+                   << "(allow process-exec* (subpath (param \"WRITE" << i << "\")))\n";
                 for (const std::string& sub : collect_driver_home_writable_subdirs(plan.write_dirs[i])) {
                     if (!sbpl_path_ok(sub, "driver home write subdir")) continue;
                     const std::size_t k = darwin_home_subs.size();
                     darwin_home_subs.push_back({k, i, sub});
                     plan.darwin.params.push_back("HOMESUB" + std::to_string(k) + "=" + sub);
-                    sb << "(allow file-read* file-write* (subpath (param \"HOMESUB" << k << "\")))\n";
+                    sb << "(allow file-read* file-write* (subpath (param \"HOMESUB" << k << "\")))\n"
+                       << "(allow process-exec* (subpath (param \"HOMESUB" << k << "\")))\n";
                     if (!plan.no_unix_in_writes) {
                         sb << "(allow network-outbound (subpath (param \"HOMESUB" << k << "\")))\n";
                     }
                 }
             } else {
-                sb << "(allow file-read* file-write* (subpath (param \"WRITE" << i << "\")))\n";
+                sb << "(allow file-read* file-write* (subpath (param \"WRITE" << i << "\")))\n"
+                   << "(allow process-exec* (subpath (param \"WRITE" << i << "\")))\n";
                 if (!plan.no_unix_in_writes) {
                     sb << "(allow network-outbound (subpath (param \"WRITE" << i << "\")))\n";
                 }
@@ -2679,6 +2797,12 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
                 carved_for_ancestors.push_back(plan.read_dirs[i]);
             }
         }
+        for (std::size_t i = 0; i < plan.exec_files.size(); ++i) {
+            if (is_nexus_server_carveout(plan.exec_files[i], true) && !is_builds_carveout(plan.exec_files[i]) &&
+                !under_non_implicit_deny(plan.exec_files[i])) {
+                carved_for_ancestors.push_back(plan.exec_files[i]);
+            }
+        }
         for (std::size_t i = 0; i < plan.write_dirs.size(); ++i) {
             if (is_nexus_server_carveout(plan.write_dirs[i], false) && !under_non_implicit_deny(plan.write_dirs[i])) {
                 carved_for_ancestors.push_back(plan.write_dirs[i]);
@@ -2702,23 +2826,34 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         }
         for (std::size_t i = 0; i < plan.read_dirs.size(); ++i) {
             if (is_nexus_server_carveout(plan.read_dirs[i], true) && !under_non_implicit_deny(plan.read_dirs[i])) {
-                sb << "(allow file-read* (subpath (param \"READ" << i << "\")))\n"
-                   << "(allow process-exec* (subpath (param \"READ" << i << "\")))\n";
+                sb << "(allow file-read* (subpath (param \"READ" << i << "\")))\n";
+                if (!is_builds_carveout(plan.read_dirs[i])) {
+                    sb << "(allow process-exec* (subpath (param \"READ" << i << "\")))\n";
+                }
+            }
+        }
+        for (std::size_t i = 0; i < plan.exec_files.size(); ++i) {
+            if (is_nexus_server_carveout(plan.exec_files[i], true) && !is_builds_carveout(plan.exec_files[i]) &&
+                !under_non_implicit_deny(plan.exec_files[i])) {
+                sb << "(allow file-read* process-exec* (literal (param \"EXECFILE" << i << "\")))\n";
             }
         }
         for (std::size_t i = 0; i < plan.write_dirs.size(); ++i) {
             if (is_nexus_server_carveout(plan.write_dirs[i], false) && !under_non_implicit_deny(plan.write_dirs[i])) {
                 if (is_protected_driver_home(plan.write_dirs[i])) {
-                    sb << "(allow file-read* process-exec* (subpath (param \"WRITE" << i << "\")))\n";
+                    sb << "(allow file-read* (subpath (param \"WRITE" << i << "\")))\n"
+                   << "(allow process-exec* (subpath (param \"WRITE" << i << "\")))\n";
                     for (const DarwinHomeSub& hs : darwin_home_subs) {
                         if (hs.parent_write_idx != i || under_non_implicit_deny(hs.path)) continue;
-                        sb << "(allow file-read* file-write* process-exec* (subpath (param \"HOMESUB" << hs.idx << "\")))\n";
+                        sb << "(allow file-read* file-write* (subpath (param \"HOMESUB" << hs.idx << "\")))\n"
+                           << "(allow process-exec* (subpath (param \"HOMESUB" << hs.idx << "\")))\n";
                         if (!plan.no_unix_in_writes) {
                             sb << "(allow network-outbound (subpath (param \"HOMESUB" << hs.idx << "\")))\n";
                         }
                     }
                 } else {
-                    sb << "(allow file-read* file-write* process-exec* (subpath (param \"WRITE" << i << "\")))\n";
+                    sb << "(allow file-read* file-write* (subpath (param \"WRITE" << i << "\")))\n"
+                   << "(allow process-exec* (subpath (param \"WRITE" << i << "\")))\n";
                     if (!plan.no_unix_in_writes) {
                         sb << "(allow network-outbound (subpath (param \"WRITE" << i << "\")))\n";
                     }
@@ -2861,6 +2996,11 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         for (const std::string& rd : plan.read_dirs) {
             if (std::find(plan.write_dirs.begin(), plan.write_dirs.end(), rd) == plan.write_dirs.end()) {
                 plan.linux_plan.rules.push_back({rd, read_mask, true});
+            }
+        }
+        for (const std::string& ef : plan.exec_files) {
+            if (!under_any(ef, plan.read_dirs) && !under_any(ef, plan.write_dirs)) {
+                plan.linux_plan.rules.push_back({ef, kFsExecute | kFsReadFile, true});
             }
         }
         for (const std::string& wd : plan.write_dirs) {

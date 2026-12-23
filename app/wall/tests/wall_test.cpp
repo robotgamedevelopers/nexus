@@ -2127,18 +2127,108 @@ int main(int argc, char** argv) {
                 const WallPlan pl_sym = build_plan(s_sym, lin);
                 CHECK(pm_sym.ok());
                 CHECK(pl_sym.ok());
+                CHECK(pm_sym.darwin.profile_text.find("(allow process-fork)\n") != std::string::npos);
+                CHECK(pm_sym.darwin.profile_text.find("(allow process-exec* process-fork)") == std::string::npos);
                 const auto deny_pos = pm_sym.darwin.profile_text.find("(deny file-read* file-write* process-exec* network-outbound (subpath (param \"DENY");
-                const auto exec_reallow_pos = pm_sym.darwin.profile_text.find("(allow process-exec* (subpath (param \"READ");
+                const auto exec_reallow_pos = pm_sym.darwin.profile_text.rfind("(allow process-exec* (subpath (param \"READ");
                 const auto cur_link_pos = pm_sym.darwin.profile_text.rfind(".nexus/server/current\"))");
                 CHECK(deny_pos != std::string::npos);
                 CHECK(exec_reallow_pos != std::string::npos && exec_reallow_pos > deny_pos);
                 CHECK(cur_link_pos != std::string::npos && cur_link_pos > deny_pos);
             }
 
+            // Static builds/<child> carve-out gets file-read* ONLY (never process-exec*), and cannot be an exec_file!
+            {
+                const fs::path bdir = mroot / ".nexus/server/builds/v2";
+                fs::create_directories(bdir);
+                const fs::path bfile = bdir / "artefact";
+                {
+                    FILE* fp = std::fopen(bfile.c_str(), "wb");
+                    CHECK(fp != nullptr);
+                    if (fp != nullptr) {
+                        std::fwrite("#!/bin/sh\n", 1, 10, fp);
+                        std::fclose(fp);
+                    }
+                    ::chmod(bfile.c_str(), 0755);
+                }
+                WallPolicySpec s_b = make_base_spec();
+                s_b.extra_read_dirs = {bdir.string()};
+                const WallPlan pm_b = build_plan(s_b, mac);
+                CHECK(pm_b.ok());
+                CHECK(pm_b.darwin.profile_text.find("(allow file-read* (subpath (param \"READ0\")))") != std::string::npos);
+                CHECK(pm_b.darwin.profile_text.find("(allow process-exec* (subpath (param \"READ0\")))") == std::string::npos);
+
+                WallPolicySpec s_bef = make_base_spec();
+                s_bef.extra_exec_files = {bfile.string()};
+                CHECK(!build_plan(s_bef, mac).ok());
+                CHECK(!build_plan(s_bef, lin).ok());
+            }
+
+            // F3 single-file EXECFILE: ~/.local/bin/muse-standalone produces EXECFILE0 literal and NO READ dir for ~/.local/bin;
+            // ~/.nexus/server/harness-binaries/codex also re-emits EXECFILE0 after the implicit .nexus/server DENY!
+            {
+                const fs::path local_muse = local_bin / "muse-standalone";
+                {
+                    FILE* fp = std::fopen(local_muse.c_str(), "wb");
+                    CHECK(fp != nullptr);
+                    if (fp != nullptr) {
+                        std::fwrite("#!/bin/sh\nexit 0\n", 1, 17, fp);
+                        std::fclose(fp);
+                    }
+                    ::chmod(local_muse.c_str(), 0755);
+                }
+                WallPolicySpec s_ef = make_base_spec();
+                s_ef.argv = {local_muse.string()};
+                s_ef.extra_exec_files = {local_muse.string()};
+                const WallPlan pm_ef = build_plan(s_ef, mac);
+                const WallPlan pl_ef = build_plan(s_ef, lin);
+                CHECK(pm_ef.ok());
+                CHECK(pl_ef.ok());
+                CHECK(std::find(pm_ef.read_dirs.begin(), pm_ef.read_dirs.end(), local_bin.string()) ==
+                      pm_ef.read_dirs.end());
+                CHECK(pm_ef.exec_files.size() == 1);
+                CHECK(pm_ef.darwin.profile_text.find("(allow process-fork)\n") != std::string::npos);
+                CHECK(pm_ef.darwin.profile_text.find("(allow process-exec* process-fork)") == std::string::npos);
+                CHECK(pm_ef.darwin.profile_text.find("(allow file-read* process-exec* (literal (param \"EXECFILE0\")))") !=
+                      std::string::npos);
+                for (const std::string& dp : pm_ef.darwin.params) {
+                    CHECK(dp.rfind("READ", 0) != 0 || dp.find(local_bin.string()) == std::string::npos);
+                }
+
+                const fs::path hbin_cx = hbins / "codex-bin";
+                {
+                    FILE* fp = std::fopen(hbin_cx.c_str(), "wb");
+                    CHECK(fp != nullptr);
+                    if (fp != nullptr) {
+                        std::fwrite("#!/bin/sh\nexit 0\n", 1, 17, fp);
+                        std::fclose(fp);
+                    }
+                    ::chmod(hbin_cx.c_str(), 0755);
+                }
+                WallPolicySpec s_hb = make_base_spec();
+                s_hb.argv = {hbin_cx.string()};
+                s_hb.extra_exec_files = {hbin_cx.string()};
+                const WallPlan pm_hb = build_plan(s_hb, mac);
+                CHECK(pm_hb.ok());
+                const auto hb_deny_pos = pm_hb.darwin.profile_text.find(
+                    "(deny file-read* file-write* process-exec* network-outbound (subpath (param \"DENY");
+                const auto hb_ef_reallow = pm_hb.darwin.profile_text.rfind(
+                    "(allow file-read* process-exec* (literal (param \"EXECFILE0\")))");
+                CHECK(hb_deny_pos != std::string::npos && hb_ef_reallow != std::string::npos && hb_ef_reallow > hb_deny_pos);
+
+                // Directory passed as extra_exec_files is refused:
+                WallPolicySpec s_dir_ef = make_base_spec();
+                s_dir_ef.extra_exec_files = {local_bin.string()};
+                CHECK(!build_plan(s_dir_ef, mac).ok());
+                CHECK(!build_plan(s_dir_ef, lin).ok());
+            }
+
             // Forbidden .nexus/server roots & sibling subtrees remain refused even for read!
             for (const fs::path& bad_srv : {mroot / ".nexus/server",
                                             mroot / ".nexus/server/releases",
                                             mroot / ".nexus/server/releases/1.0.80",
+                                            mroot / ".nexus/server/releases/1.0.80/secrets",
+                                            mroot / ".nexus/server/releases/1.0.80/bin",
                                             mroot / ".nexus/server/current",
                                             mroot / ".nexus/server/drivers",
                                             mroot / ".nexus/server/secrets",
@@ -2153,6 +2243,23 @@ int main(int argc, char** argv) {
                 CHECK(!fl_drop.empty());
                 CHECK(!build_plan(s_bad_r, mac).ok());
                 CHECK(!build_plan(s_bad_r, lin).ok());
+            }
+
+            // Item 5(a): Another AI's harness home (<lh>/.nexus/server/harness/claude/other and
+            // <lh>/.nexus/harness/claude/other) is refused for both read and write grants!
+            for (const fs::path& other_harn : {mroot / ".nexus/server/harness/claude/other",
+                                               mroot / ".nexus/harness/claude/other"}) {
+                std::error_code oec;
+                fs::create_directories(other_harn, oec);
+                WallPolicySpec s_or = make_base_spec();
+                s_or.extra_read_dirs = {other_harn.string()};
+                CHECK(!build_plan(s_or, mac).ok());
+                CHECK(!build_plan(s_or, lin).ok());
+
+                WallPolicySpec s_ow = make_base_spec();
+                s_ow.extra_write_dirs = {other_harn.string()};
+                CHECK(!build_plan(s_ow, mac).ok());
+                CHECK(!build_plan(s_ow, lin).ok());
             }
         }
 

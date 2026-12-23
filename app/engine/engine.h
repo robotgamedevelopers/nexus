@@ -424,6 +424,8 @@ private:
     std::unique_ptr<bus::WakeSink> bus_wake_sink_;
     std::unique_ptr<bus::BusEngine> bus_;
     bool set_aside_words_missing_ = false;
+    bool pending_failed_login_seeds_ = true;
+    std::set<std::pair<std::string, std::string>> logged_failed_seed_notices_;
 
     std::unique_ptr<sync::SessionCursorEngine> cursor_;
     std::unique_ptr<sync::ServerSync> server_sync_;

@@ -1999,13 +1999,14 @@ Status UnifiedServerEngine::open_components(
                 migration::designated_login_seed_recipient(acct, roster_ais_, roster_accounts_);
             return !winner.empty() && winner == ai_name;
         });
+    platform_wall_ptr->set_on_login_seed_failed([this]() {
+        pending_failed_login_seeds_ = true;
+    });
     drivers_->set_wall_env_wrapper(
-        [this, platform_wall_ptr](const drivers::SessionConfig& scfg, const drivers::HarnessLaunchOptions& lopts,
-                                  std::vector<std::string>& argv, std::vector<int>& preserve_fds,
-                                  std::map<std::string, std::string>& env) {
-            const auto st = platform_wall_ptr->wrap_driver(scfg, lopts, argv, preserve_fds, &env);
-            (void)announce_failed_login_seeds();
-            return st;
+        [platform_wall_ptr](const drivers::SessionConfig& scfg, const drivers::HarnessLaunchOptions& lopts,
+                            std::vector<std::string>& argv, std::vector<int>& preserve_fds,
+                            std::map<std::string, std::string>& env) {
+            return platform_wall_ptr->wrap_driver(scfg, lopts, argv, preserve_fds, &env);
         });
     drivers_->set_engine_env(
         [env = engine_env_for_drivers(cfg_.driver_env_override)](std::string_view name) -> std::optional<std::string> {
@@ -2156,6 +2157,8 @@ Status UnifiedServerEngine::open_components(
             starlark_tests_ = rep.test_count;
         }
     }
+    pending_failed_login_seeds_ = true;
+    logged_failed_seed_notices_.clear();
     (void)announce_failed_login_seeds();
 
     (void)announce_bus_set_aside();
@@ -2582,6 +2585,7 @@ std::size_t UnifiedServerEngine::announce_failed_login_seeds() {
     std::error_code ec;
     if (!std::filesystem::exists(ls_dir, ec) || std::filesystem::is_symlink(ls_dir, ec) ||
         !std::filesystem::is_directory(ls_dir, ec)) {
+        pending_failed_login_seeds_ = false;
         return 0;
     }
     struct FailedSeed {
@@ -2609,9 +2613,13 @@ std::size_t UnifiedServerEngine::announce_failed_login_seeds() {
         const std::string prov = (tab == std::string::npos) ? std::string("vendor") : rest.substr(tab + 1);
         if (!ai.empty()) pending.push_back({acct, ai, prov});
     }
-    if (pending.empty()) return 0;
+    if (pending.empty()) {
+        pending_failed_login_seeds_ = false;
+        return 0;
+    }
     std::sort(pending.begin(), pending.end(), [](const FailedSeed& a, const FailedSeed& b) {
-        return a.account < b.account;
+        if (a.account != b.account) return a.account < b.account;
+        return a.ai < b.ai;
     });
 
     auto json_escape = [](std::string_view sv) {
@@ -2627,71 +2635,110 @@ std::size_t UnifiedServerEngine::announce_failed_login_seeds() {
         out.push_back('\"');
         return out;
     };
-    std::string args = "[[";
-    for (std::size_t i = 0; i < pending.size(); ++i) {
-        if (i > 0) args += ",";
-        args += "{\"account\":" + json_escape(pending[i].account) +
-                ",\"provider\":" + json_escape(pending[i].provider) +
-                ",\"ai\":" + json_escape(pending[i].ai) + "}";
-    }
-    args += "]]";
+    auto render_notice_text = [&](const std::vector<FailedSeed>& items) -> std::string {
+        if (items.empty()) return {};
+        std::string args = "[[";
+        for (std::size_t i = 0; i < items.size(); ++i) {
+            if (i > 0) args += ",";
+            args += "{\"account\":" + json_escape(items[i].account) +
+                    ",\"provider\":" + json_escape(items[i].provider) +
+                    ",\"ai\":" + json_escape(items[i].ai) + "}";
+        }
+        args += "]]";
+        const auto words = starlark_->call("scripts/views/session_labels.star", "login_seed_failed_notice", args);
+        starlark::detail::JsonValue val;
+        std::string why;
+        if (words.ok && starlark::detail::parse_json(words.result_json, val, why)) {
+            if (const auto* s = val.as_string()) return *s;
+        }
+        return {};
+    };
 
-    const auto words = starlark_->call("scripts/views/session_labels.star", "login_seed_failed_notice", args);
-    std::string text;
-    starlark::detail::JsonValue val;
-    std::string why;
-    if (words.ok && starlark::detail::parse_json(words.result_json, val, why)) {
-        if (const auto* s = val.as_string()) text = *s;
+    // 1) Record each failed seed into <state_dir>/migration/login-seed-notices.txt AT MOST ONCE, deduped by
+    //    (account, ai) both in memory and durably in store_, even if no eligible session is live yet.
+    const std::filesystem::path receipt_path =
+        std::filesystem::path(cfg_.state_dir) / "migration" / "login-seed-notices.txt";
+    std::vector<std::string> newly_logged_keys;
+    for (const auto& f : pending) {
+        const std::pair<std::string, std::string> mem_key{f.account, f.ai};
+        const std::string store_key = f.account + "\t" + f.ai;
+        if (logged_failed_seed_notices_.count(mem_key) > 0 ||
+            store_->get("migration.seed_notice_logged", store_key).has_value()) {
+            logged_failed_seed_notices_.insert(mem_key);
+            continue;
+        }
+        const std::string one_text = render_notice_text({f});
+        if (one_text.empty()) continue;
+        if (!std::filesystem::is_symlink(receipt_path, ec)) {
+            std::ofstream rout(receipt_path, std::ios::out | std::ios::app | std::ios::binary);
+            if (rout) {
+                rout << one_text << "\n";
+                rout.close();
+#if !defined(_WIN32)
+                (void)::chmod(receipt_path.c_str(), 0600);
+#endif
+                logged_failed_seed_notices_.insert(mem_key);
+                newly_logged_keys.push_back(store_key);
+            }
+        }
     }
-    if (text.empty()) return 0;
+    if (!newly_logged_keys.empty()) {
+        (void)store_->transact([&](store::Transaction& tx) -> store::Status {
+            for (const std::string& k : newly_logged_keys) {
+                if (auto ps = tx.put("migration.seed_notice_logged", k, str_to_bytes("1")); !ps.is_ok()) return ps;
+            }
+            return store::Status::ok();
+        });
+    }
 
-    std::vector<std::string> targets;
-    std::vector<std::string> all_live;
+    // 2) Deliver ONLY to the failed AI's own session or an admin session — NEVER to other non-admin AIs.
+    //    If neither the failed AI nor an admin is live, hold pending_failed_login_seeds_ = true until one opens.
+    std::vector<std::pair<std::string, std::vector<std::size_t>>> session_deliveries;
     for (const std::string& sid : drivers_->session_ids()) {
         const auto* snap = drivers_->session(sid);
         if (snap == nullptr) continue;
-        all_live.push_back(sid);
-        bool match_failed_ai = false;
-        for (const auto& f : pending) {
-            if (snap->config.ai_name == f.ai) {
-                match_failed_ai = true;
-                break;
+        const bool is_adm = seat_is_admin(snap->config.ai_name);
+        std::vector<std::size_t> matched_idxs;
+        for (std::size_t i = 0; i < pending.size(); ++i) {
+            if (is_adm || snap->config.ai_name == pending[i].ai) {
+                matched_idxs.push_back(i);
             }
         }
-        if (match_failed_ai || seat_is_admin(snap->config.ai_name)) {
-            targets.push_back(sid);
+        if (!matched_idxs.empty()) {
+            session_deliveries.emplace_back(sid, std::move(matched_idxs));
         }
     }
-    if (targets.empty()) targets = std::move(all_live);
+    if (session_deliveries.empty()) {
+        pending_failed_login_seeds_ = true;
+        return 0;
+    }
 
     std::size_t told = 0;
-    for (const std::string& sid : targets) {
-        if (drivers_->append_mid_turn_notice(sid, text).is_ok()) ++told;
-    }
-
-    const std::filesystem::path receipt_path =
-        std::filesystem::path(cfg_.state_dir) / "migration" / "login-seed-notices.txt";
-    if (!std::filesystem::is_symlink(receipt_path, ec)) {
-        std::ofstream rout(receipt_path, std::ios::out | std::ios::app | std::ios::binary);
-        if (rout) {
-            rout << text << "\n";
-            rout.close();
-#if !defined(_WIN32)
-            (void)::chmod(receipt_path.c_str(), 0600);
-#endif
+    std::set<std::size_t> delivered_idxs;
+    for (const auto& [sid, idxs] : session_deliveries) {
+        std::vector<FailedSeed> items;
+        items.reserve(idxs.size());
+        for (std::size_t idx : idxs) items.push_back(pending[idx]);
+        const std::string text = render_notice_text(items);
+        if (text.empty()) continue;
+        if (drivers_->append_mid_turn_notice(sid, text).is_ok()) {
+            ++told;
+            for (std::size_t idx : idxs) delivered_idxs.insert(idx);
         }
     }
 
-    if (told > 0) {
+    if (!delivered_idxs.empty()) {
         (void)store_->transact([&](store::Transaction& tx) -> store::Status {
-            for (const auto& f : pending) {
-                if (auto ps = tx.put("migration.seed_notice_told", f.account, str_to_bytes("1")); !ps.is_ok()) {
+            for (std::size_t idx : delivered_idxs) {
+                if (auto ps = tx.put("migration.seed_notice_told", pending[idx].account, str_to_bytes("1"));
+                    !ps.is_ok()) {
                     return ps;
                 }
             }
             return store::Status::ok();
         });
     }
+    pending_failed_login_seeds_ = (delivered_idxs.size() < pending.size());
     return told;
 }
 
@@ -3153,6 +3200,9 @@ store::Status UnifiedServerEngine::provision_window_sessions() {
         const auto finished = finish_session_create(record, row.allocated_id, row.ai, {});
         if (!finished.is_ok()) return finished;
     }
+    if (pending_failed_login_seeds_) {
+        (void)announce_failed_login_seeds();
+    }
     return store::Status::ok();
 }
 
@@ -3524,6 +3574,9 @@ std::size_t UnifiedServerEngine::tick_bus() {
                 }
             },
             [] { return std::chrono::steady_clock::now(); });
+    }
+    if (pending_failed_login_seeds_) {
+        (void)announce_failed_login_seeds();
     }
     (void)announce_bus_set_aside();
     std::size_t progressed = bus_->tick();

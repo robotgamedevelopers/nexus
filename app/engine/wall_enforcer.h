@@ -53,6 +53,9 @@ public:
         std::function<bool(std::string_view account, std::string_view ai_name, std::vector<std::string>& out_all_ais)>;
     void set_login_seed_policy(LoginSeedPolicy fn);
 
+    using OnLoginSeedFailed = std::function<void()>;
+    void set_on_login_seed_failed(OnLoginSeedFailed fn);
+
     // Operator-configured parent directories under which dedicated per-AI external account_home
     // directories may live (default empty: only managed harness/<driver>/<seat> homes are accepted).
     void set_allowed_external_account_roots(std::vector<std::string> roots);
@@ -116,7 +119,8 @@ public:
                                         const std::string& account,
                                         const std::string& target_ai,
                                         const std::string& dst_account_home,
-                                        const std::vector<std::string>& all_configured_ais = {});
+                                        const std::vector<std::string>& all_configured_ais = {},
+                                        bool* out_seed_failed = nullptr);
 
 private:
     [[nodiscard]] core::platform::Status check_policy_state_dir_allowlist(const wall::WallPolicySpec& pspec,
@@ -159,6 +163,7 @@ private:
     mutable std::mutex config_mu_;
     SiblingHomesProvider sibling_homes_provider_;
     LoginSeedPolicy login_seed_policy_;
+    OnLoginSeedFailed on_login_seed_failed_;
     std::vector<std::string> allowed_external_account_roots_;
 };
 

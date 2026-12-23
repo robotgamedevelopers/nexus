@@ -8,6 +8,7 @@
 //  6. Jobs allow_network=true gated on explicit jobs.network capability
 //  7. Production UnifiedServerEngine defaults to real make_os_process_host() (MockProcessHost opt-in)
 #include "app/engine/engine.h"
+#include "app/migration/v1_json.h"
 #include "app/engine/wall_enforcer.h"
 
 #include <chrono>
@@ -2425,6 +2426,89 @@ done
                             CHECK(f3_out.find("F3_BIN_WALL_OK") != std::string::npos);
                         }
 
+                        // F3 single-file EXECFILE live kernel wall probe:
+                        // A regular executable at <pat_home>/.local/bin/muse-standalone executes and reads itself,
+                        // while ls <pat_home>/.local/bin, executing/reading sibling <pat_home>/.local/bin/sibling-tool,
+                        // and executing ungranted <pat_home>/ungranted/tool ALL FAIL inside the live OS wall!
+                        {
+                            const fs::path local_bin_dir = pat_home / ".local/bin";
+                            const fs::path ungranted_dir = pat_home / "ungranted";
+                            fs::create_directories(local_bin_dir, ec);
+                            fs::create_directories(ungranted_dir, ec);
+                            const fs::path sib_tool = local_bin_dir / "sibling-tool";
+                            const fs::path ung_tool = ungranted_dir / "tool";
+                            const fs::path muse_solo = local_bin_dir / "muse-standalone";
+                            write_file(sib_tool, "#!/bin/sh\necho LEAK_SIBLING_EXEC\nexit 0\n");
+                            ::chmod(sib_tool.c_str(), 0755);
+                            write_file(ung_tool, "#!/bin/sh\necho LEAK_UNGRANTED_EXEC\nexit 0\n");
+                            ::chmod(ung_tool.c_str(), 0755);
+                            write_file(
+                                muse_solo,
+                                "#!/bin/sh\nset -e\n"
+                                "cat \"$0\" >/dev/null\n"
+                                "if ls \"" + fs::canonical(local_bin_dir).string() +
+                                    "\" >/dev/null 2>&1; then echo LEAK_LOCAL_BIN_LS; exit 51; fi\n"
+                                "if (exec 3<\"" + fs::canonical(sib_tool).string() +
+                                    "\") 2>/dev/null; then echo LEAK_SIBLING_READ; exit 52; fi\n"
+                                "if \"" + fs::canonical(sib_tool).string() +
+                                    "\" >/dev/null 2>&1; then echo LEAK_SIBLING_RUN; exit 53; fi\n"
+                                "if \"" + fs::canonical(ung_tool).string() +
+                                    "\" >/dev/null 2>&1; then echo LEAK_UNGRANTED_RUN; exit 54; fi\n"
+                                "echo F3_EXECFILE_WALL_OK\n");
+                            ::chmod(muse_solo.c_str(), 0755);
+
+                            const fs::path solo_home = prod_state / "harness/muse/ada";
+                            fs::create_directories(solo_home, ec);
+                            ::chmod(solo_home.c_str(), 0700);
+                            CHECK(drv::write_muse_room(solo_home.string(), false).is_ok());
+
+                            drv::SessionConfig solo_cfg;
+                            solo_cfg.session_id = "f3-solo-muse";
+                            solo_cfg.ai_name = "ada";
+                            solo_cfg.account = "acct1";
+                            solo_cfg.harness = drv::Harness::Muse;
+                            solo_cfg.binary = muse_solo.string();
+                            solo_cfg.account_home = solo_home.string();
+                            solo_cfg.project_dir = ada_work.string();
+                            solo_cfg.memory_dir = ada_mem.string();
+                            solo_cfg.read_dirs.clear();
+
+                            drv::HarnessLaunchOptions solo_lo;
+                            solo_lo.harness = drv::Harness::Muse;
+                            solo_lo.binary = muse_solo.string();
+                            solo_lo.account_home = solo_cfg.account_home;
+                            solo_lo.wall.admin = false;
+                            solo_lo.wall.cwd = solo_cfg.project_dir;
+                            solo_lo.wall.memory_dir = solo_cfg.memory_dir;
+                            solo_lo.base_env = {{"PATH", "/usr/bin:/bin"}};
+
+                            drv::HarnessLaunchSpec solo_spec;
+                            CHECK(drv::build_launch_spec(solo_lo, solo_spec).is_ok());
+                            std::vector<int> solo_pfds;
+                            const auto solo_wst =
+                                custom_enf.wrap_driver(solo_cfg, solo_lo, solo_spec.argv, solo_pfds, &solo_spec.env);
+                            CHECK(solo_wst.is_ok());
+                            if (solo_wst.is_ok()) {
+                                core::held::SpawnRequest solo_sreq;
+                                solo_sreq.directory = solo_cfg.project_dir;
+                                solo_sreq.argv = solo_spec.argv;
+                                solo_sreq.inherit_environment = false;
+                                for (const auto& [k, v] : solo_spec.env) solo_sreq.environment.push_back(k + "=" + v);
+                                for (int pfd : solo_pfds) {
+                                    solo_sreq.channels.push_back(
+                                        {{pfd}, "plan", core::platform::Handle(::dup(pfd)), core::platform::Handle(pfd)});
+                                }
+                                std::string solo_out;
+                                const int solo_rc = run_wrapped_spawn(solo_sreq, solo_out);
+                                if (solo_rc != 0) {
+                                    std::fprintf(stderr, "F3 single-file probe failed rc=%d: %s\n",
+                                                 solo_rc, solo_out.c_str());
+                                }
+                                CHECK(solo_rc == 0);
+                                CHECK(solo_out.find("F3_EXECFILE_WALL_OK") != std::string::npos);
+                            }
+                        }
+
                         // Negative: binaries placed directly in login_home, ~/.ssh, ~/Documents, or ~/.nexus/server/secrets
                         // are NEVER auto-granted and wrap_driver refuses them with bad_read!
                         for (const fs::path& bad_bin : {pat_home / "direct_root_bin",
@@ -2645,6 +2729,8 @@ done
                                 R"({"name":"aurora","provider":"codex","billing":"subscription"},)"
                                 R"({"name":"primary-p","provider":"grok","billing":"subscription"},)"
                                 R"({"name":"shared-s","provider":"grok","billing":"subscription"},)"
+                                R"({"name":"orphan-acct","provider":"codex","billing":"subscription"},)"
+                                R"({"name":"preheld-cx","provider":"codex","billing":"subscription"},)"
                                 R"({"name":"broken-cx","provider":"codex","billing":"subscription"}]})");
                             write_file(
                                 eng_st / "nexus-config/ais.json",
@@ -2652,13 +2738,25 @@ done
                                 R"({"name":"rowan","accounts":["claude-adm"],"admin":true},)"
                                 R"({"name":"stella","accounts":["aurora"],"admin":false},)"
                                 R"({"name":"aurora","accounts":["aurora"],"admin":false},)"
-                                R"({"name":"alice","accounts":["primary-p","shared-s"],"admin":false},)"
+                                R"({"name":"alice","accounts":["primary-p","shared-s","orphan-acct"],"admin":false},)"
                                 R"({"name":"bob","accounts":["shared-s"],"admin":false},)"
+                                R"({"name":"preheld","accounts":["preheld-cx"],"admin":false},)"
                                 R"({"name":"iris","accounts":["broken-cx"],"admin":false}]})");
                             fs::create_directories(eng_st / "accounts/aurora/.codex", ec);
                             write_file(eng_st / "accounts/aurora/.codex/auth.json", R"({"tok":"for-aurora-only"})");
                             fs::create_directories(eng_st / "accounts/shared-s/.grok", ec);
                             write_file(eng_st / "accounts/shared-s/.grok/auth.json", R"({"oidc":"for-bob-only"})");
+                            // Item 2: orphan-acct has a ready v1 login, but NO AI has orphan-acct as primary!
+                            fs::create_directories(eng_st / "accounts/orphan-acct/.codex", ec);
+                            write_file(eng_st / "accounts/orphan-acct/.codex/auth.json", R"({"tok":"no-winner-never-seed"})");
+                            // Item 3: preheld already holds its own .codex/auth.json in its destination home!
+                            fs::create_directories(eng_st / "accounts/preheld-cx/.codex", ec);
+                            write_file(eng_st / "accounts/preheld-cx/.codex/auth.json", R"({"tok":"old-v1-ignored"})");
+                            fs::create_directories(eng_st / "harness/codex/preheld/.codex", ec);
+                            ::chmod((eng_st / "harness/codex/preheld").c_str(), 0700);
+                            ::chmod((eng_st / "harness/codex/preheld/.codex").c_str(), 0700);
+                            write_file(eng_st / "harness/codex/preheld/.codex/auth.json", R"({"tok":"already-signed-in"})");
+                            ::chmod((eng_st / "harness/codex/preheld/.codex/auth.json").c_str(), 0600);
                             fs::create_directories(eng_st / "accounts/broken-cx/.codex", ec);
                             write_file(eng_st / "accounts/broken-cx/.codex/auth.json", R"({"tok":"cannot-copy"})");
                             // Pre-plant a regular file where iris's .codex directory must be created so copy fails
@@ -2695,20 +2793,6 @@ done
                                 return ueng.drivers().start_driver(sid);
                             };
 
-                            // Register admin session first so person notices have an active admin conversation too.
-                            {
-                                drv::SessionConfig adm_sc;
-                                adm_sc.session_id = "s-rowan";
-                                adm_sc.ai_name = "rowan";
-                                adm_sc.account = "claude-adm";
-                                adm_sc.harness = drv::Harness::Claude;
-                                adm_sc.binary = "/bin/sh";
-                                adm_sc.account_home = (eng_st / "harness/claude/rowan").string();
-                                adm_sc.project_dir = (eng_st / "work/rowan").string();
-                                fs::create_directories(adm_sc.project_dir, ec);
-                                CHECK(ueng.drivers().create_or_update_session(adm_sc).is_ok());
-                            }
-
                             // 1) stella starts FIRST (not name-matching), aurora starts SECOND (name-matching):
                             CHECK(start_seat("s-stella", "stella", "aurora", drv::Harness::Codex).is_ok());
                             CHECK(!fs::exists(eng_st / "harness/codex/stella/.codex/auth.json"));
@@ -2730,40 +2814,95 @@ done
                             CHECK(start_seat("s-bob", "bob", "shared-s", drv::Harness::Grok).is_ok());
                             CHECK(fs::exists(eng_st / "harness/grok/bob/.grok/auth.json"));
 
-                            // 3) Copy failure on iris ("broken-cx"): seed_harness_login_once records failure in marker,
-                            //    and announce_failed_login_seeds renders Starlark words into transcript & receipt!
+                            // Item 2: Account with NO primary winner ("orphan-acct") gets NO seed and NO marker!
+                            CHECK(nexus::app::migration::designated_login_seed_recipient(
+                                      "orphan-acct",
+                                      {"rowan", "stella", "aurora", "alice", "bob", "preheld", "iris"},
+                                      {"claude-adm", "aurora", "aurora", "primary-p", "shared-s", "preheld-cx", "broken-cx"})
+                                      .empty());
+                            CHECK(start_seat("s-alice-orphan", "alice", "orphan-acct", drv::Harness::Codex).is_ok());
+                            CHECK(!fs::exists(eng_st / "harness/codex/alice/.codex/auth.json"));
+                            CHECK(!fs::exists(eng_st / "migration/login-seeded/orphan-acct"));
+
+                            // Item 3: AI ("preheld") that ALREADY holds its own login preserves it intact, creates NO
+                            // "failed" marker, and emits ZERO failure notice!
+                            CHECK(start_seat("s-preheld", "preheld", "preheld-cx", drv::Harness::Codex).is_ok());
+                            {
+                                std::ifstream pin(eng_st / "harness/codex/preheld/.codex/auth.json");
+                                std::string pgot((std::istreambuf_iterator<char>(pin)), std::istreambuf_iterator<char>());
+                                CHECK(pgot == R"({"tok":"already-signed-in"})");
+                            }
+                            CHECK(!fs::exists(eng_st / "migration/login-seeded/preheld-cx"));
+                            CHECK(ueng.announce_failed_login_seeds() == 0);
+                            CHECK(!fs::exists(eng_st / "migration/login-seed-notices.txt"));
+
+                            // Item 4: Copy failure on iris ("broken-cx") while NEITHER iris NOR admin ("rowan") is live:
+                            //   (i) login-seed-notices.txt records the notice ONCE (no duplicate appends across starts/calls);
+                            //   (ii) live non-admin AIs (bob, aurora, preheld) receive ZERO notice of iris's failure;
+                            //   (iii) once admin ("s-rowan") opens, tick_bus() delivers the notice ONCE and stays quiet!
+                            bool iris_failed_flag = false;
                             engine::PlatformWallEnforcer::seed_harness_login_once(
                                 eng_st.string(), {}, drv::Harness::Codex, "broken-cx", "iris",
                                 (eng_st / "harness/codex/iris").string(),
-                                {"rowan", "stella", "aurora", "alice", "bob", "iris"});
+                                {"rowan", "stella", "aurora", "alice", "bob", "preheld", "iris"}, &iris_failed_flag);
+                            CHECK(iris_failed_flag);
                             {
                                 std::ifstream in(eng_st / "migration/login-seeded/broken-cx");
                                 std::string m((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
                                 CHECK(m == "failed\tiris\tcodex\n");
                             }
-                            const std::size_t told_cnt = ueng.announce_failed_login_seeds();
-                            CHECK(told_cnt >= 1);
-                            {
-                                std::ifstream rin(eng_st / "migration/login-seed-notices.txt");
-                                std::string rtxt((std::istreambuf_iterator<char>(rin)),
-                                                 std::istreambuf_iterator<char>());
-                                CHECK(rtxt.find("nexus could not copy the saved codex sign-in for account broken-cx into iris's home") !=
-                                      std::string::npos);
+                            // Neither iris nor rowan is live yet: 0 sessions told even across repeated checks & starts!
+                            CHECK(ueng.announce_failed_login_seeds() == 0);
+                            CHECK(ueng.announce_failed_login_seeds() == 0);
+                            CHECK(start_seat("s-bob-2", "bob", "shared-s", drv::Harness::Grok).is_ok());
+                            for (const char* non_adm_sid : {"s-bob", "s-bob-2", "s-aurora", "s-preheld"}) {
+                                const auto* s = ueng.drivers().session(non_adm_sid);
+                                CHECK(s != nullptr && s->transcript.empty());
                             }
+                            auto count_lines_with = [](const fs::path& p, std::string_view needle) {
+                                std::ifstream in(p);
+                                std::string line;
+                                std::size_t n = 0;
+                                while (std::getline(in, line)) {
+                                    if (line.find(needle) != std::string::npos) ++n;
+                                }
+                                return n;
+                            };
+                            CHECK(count_lines_with(
+                                      eng_st / "migration/login-seed-notices.txt",
+                                      "nexus could not copy the saved codex sign-in for account broken-cx into iris's home") == 1);
+
+                            // Now admin session "s-rowan" becomes live: tick_bus() delivers the waiting notice ONCE!
+                            {
+                                drv::SessionConfig adm_sc;
+                                adm_sc.session_id = "s-rowan";
+                                adm_sc.ai_name = "rowan";
+                                adm_sc.account = "claude-adm";
+                                adm_sc.harness = drv::Harness::Claude;
+                                adm_sc.binary = "/bin/sh";
+                                adm_sc.account_home = (eng_st / "harness/claude/rowan").string();
+                                adm_sc.project_dir = (eng_st / "work/rowan").string();
+                                fs::create_directories(adm_sc.project_dir, ec);
+                                CHECK(ueng.drivers().create_or_update_session(adm_sc).is_ok());
+                            }
+                            (void)ueng.tick_bus();
                             const auto* adm_snap = ueng.drivers().session("s-rowan");
                             CHECK(adm_snap != nullptr);
                             if (adm_snap != nullptr) {
-                                bool found_star_notice = false;
+                                std::size_t star_hits = 0;
                                 for (const auto& tr : adm_snap->transcript) {
                                     if (tr.text.find("nexus could not copy the saved codex sign-in for account broken-cx into iris's home") !=
                                         std::string::npos) {
-                                        found_star_notice = true;
-                                        break;
+                                        ++star_hits;
                                     }
                                 }
-                                CHECK(found_star_notice);
+                                CHECK(star_hits == 1);
                             }
-                            // Second call is idempotent (already marked told in store):
+                            // Non-admin bob STILL received zero notice, receipt file STILL has 1 line, and re-running is 0:
+                            CHECK(ueng.drivers().session("s-bob")->transcript.empty());
+                            CHECK(count_lines_with(
+                                      eng_st / "migration/login-seed-notices.txt",
+                                      "nexus could not copy the saved codex sign-in for account broken-cx into iris's home") == 1);
                             CHECK(ueng.announce_failed_login_seeds() == 0);
                             ueng.close();
                         }
