@@ -365,7 +365,8 @@ if(NEXUS_UNIFIED_ENGINE)
             target_link_libraries(engine_composer_checkpoint_test PRIVATE nexus_app_engine)
             target_compile_options(engine_composer_checkpoint_test PRIVATE ${app_warnings})
             add_test(NAME engine_composer_checkpoint_test COMMAND engine_composer_checkpoint_test "${CMAKE_CURRENT_BINARY_DIR}")
-            set_tests_properties(engine_composer_checkpoint_test PROPERTIES LABELS "unit" TIMEOUT 15)
+            # functional, not unit: a forked child polls the checkpoint file every 5 ms in real time (up to 5 s).
+            set_tests_properties(engine_composer_checkpoint_test PROPERTIES LABELS "functional" TIMEOUT 15)
         endif()
 
         # resolve_state_dir on strings, POSIX- and Windows-shaped: portable.
@@ -957,7 +958,8 @@ if(NEXUS_UNIFIED_ENGINE)
         file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_redaction_test)
         add_test(NAME app_engine_redaction_test COMMAND app_engine_redaction_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_redaction_test)
-        set_tests_properties(app_engine_redaction_test PROPERTIES LABELS unit TIMEOUT 60)
+        # functional, not unit: it runs a real job process and polls it every 10 ms in real time.
+        set_tests_properties(app_engine_redaction_test PROPERTIES LABELS functional TIMEOUT 60)
 
         # The board's MCP verbs end to end: McpServer -> handle_board -> BusBoardHost -> BusEngine over the engine's
         # A2StoreBusBackend and a real A2 store on disk, callers bound as the server binds them.
@@ -996,7 +998,8 @@ if(NEXUS_UNIFIED_ENGINE)
         file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_jobs_persist_test)
         add_test(NAME app_engine_jobs_persist_test COMMAND app_engine_jobs_persist_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_jobs_persist_test)
-        set_tests_properties(app_engine_jobs_persist_test PROPERTIES LABELS unit TIMEOUT 60)
+        # functional, not unit: real child processes (each sleeps 10 s in real time until it is killed).
+        set_tests_properties(app_engine_jobs_persist_test PROPERTIES LABELS functional TIMEOUT 60)
 
         add_executable(app_engine_jobs_walk tests/engine_jobs_walk.cpp)
         target_link_libraries(app_engine_jobs_walk PRIVATE nexus_app_engine)
@@ -1024,7 +1027,8 @@ if(NEXUS_UNIFIED_ENGINE)
         file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_starlark_live_test)
         add_test(NAME app_engine_starlark_live_test COMMAND app_engine_starlark_live_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_starlark_live_test)
-        set_tests_properties(app_engine_starlark_live_test PROPERTIES LABELS "unit;functional" TIMEOUT 90)
+        # functional only: it sleeps 15 ms in real time so the live host clock moves between two records.
+        set_tests_properties(app_engine_starlark_live_test PROPERTIES LABELS functional TIMEOUT 90)
         if(NOT WIN32)
             add_executable(app_engine_no_debug_crash_test tests/engine_no_debug_crash_test.cpp)
             target_link_libraries(app_engine_no_debug_crash_test PRIVATE nexus_core_interface nexus_core_platform)

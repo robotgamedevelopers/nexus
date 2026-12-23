@@ -10,8 +10,8 @@ app_ui_tool_test's Starlark half ran in no pull-request job because v2-unified r
 
 Two more holes are closed by .github/unified-tests.txt, beside this script:
   nightly NAME   the tests that may carry the label nightly, by name. A test labelled nightly that is not listed is
-                 refused: the label is not a way out of the pull request (v2's nightly runs on no schedule), and adding
-                 one is a visible change to that file.
+                 refused: the label is not a way out of the pull request, and adding one is a visible change to that
+                 file.
   floor N        the fewest tests not labelled nightly the build may register. The guard compares the build with
                  itself, so it cannot see a test the configure did not register (a layer's <LAYER>_TESTS left OFF in a
                  persistent build directory's cache, say); below the floor is refused. Raising it is a one-line change.
