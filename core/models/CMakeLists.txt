@@ -241,6 +241,18 @@ endforeach()
 core_tlc(core_tlc_supervisor_trace_faulty CoreSupervisorTrace CoreSupervisorTrace.cfg invariant PROPERTY Matches
          WALK core_supervisor_walk DATA CoreSupervisorTraceData SEED 1 STEPS 1 FAULTY earlygood)
 
+# The daemon's queued swap (CoreQueuedSwap.tla, swap row 3.10: core/supervisor/daemon.cpp take_queued_swap): a server
+# refusing its drain holds a claimed swap for at most the wait, and a withdrawn drain gives it up at once.
+core_tlc(core_tlc_queued_swap CoreQueuedSwap CoreQueuedSwap.cfg pass)
+core_tlc(core_tlc_queued_swap_retryforever CoreQueuedSwap witnesses/WQueuedSwapRetryforever.cfg invariant PROPERTY WaitBounded)
+core_tlc(core_tlc_queued_swap_nowithdraw CoreQueuedSwap witnesses/WQueuedSwapNowithdraw.cfg invariant PROPERTY WithdrawnDefers)
+foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
+    core_tlc(core_tlc_queued_swap_trace_${seed} CoreQueuedSwapTrace CoreQueuedSwapTrace.cfg pass
+             WALK core_queued_swap_walk DATA CoreQueuedSwapTraceData SEED ${seed} STEPS 2000)
+endforeach()
+core_tlc(core_tlc_queued_swap_trace_retryforever CoreQueuedSwapTrace CoreQueuedSwapTrace.cfg deadlock
+         WALK core_queued_swap_walk DATA CoreQueuedSwapTraceData SEED 1 STEPS 700 FAULTY retryforever)
+
 # Composed cross-layer system (CoreSystem.tla, Pillar 2: Boot + Record + Link + Held + Interface + Supervisor).
 core_tlc(core_tlc_system CoreSystem CoreSystem.cfg pass)
 core_tlc(core_tlc_system_shun_last_good CoreSystem witnesses/WSystemShunLastGood.cfg invariant PROPERTY LastGoodNotShunned)

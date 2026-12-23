@@ -91,6 +91,10 @@ private:
     // When the server first refused the claimed swap's drain as busy (-1: not refused). Swap row 3.10: the claim is
     // given up once refused past kDrainWaitMs, or at once when the server withdraws its drain.
     std::int64_t queue_refused_since_ms_ = -1;
+    // The queued swap's trace walk (core/tests/queued_swap_walk.cpp, CoreQueuedSwapTrace.tla) reads the claim's state
+    // through DaemonWalkAccess, and its --faulty-retryforever plants the daemon before row 3.10: never deferred.
+    friend struct DaemonWalkAccess;
+    bool fault_retry_forever_ = false;
 };
 
 // The daemon's control channel (supervisor.h, control_endpoint): `core swap`, `core rollback` and the other verbs

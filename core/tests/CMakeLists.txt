@@ -65,14 +65,15 @@ endif()
 core_test(core_rescue_test rescue_test.cpp unit nexus_core_rescue)
 core_test(core_daemon_test daemon_test.cpp unit nexus_core_daemon)
 # Swap row 3.10 (t-sp-upgrade-keeps): a queued swap is given up, not asked again for ever, when the server withdraws
-# its drain or has refused it past v1.0.80's handover wait. Two cases of one program, chosen by its argument.
+# its drain or has refused it past v1.0.80's handover wait; a later swap gets a wait of its own. Four cases of one
+# program, chosen by its argument.
 add_executable(core_daemon_drain_test daemon_drain_test.cpp)
 target_compile_definitions(core_daemon_drain_test PRIVATE ${test_definitions})
 target_link_libraries(core_daemon_drain_test PRIVATE nexus_core_boot nexus_core_record nexus_core_link
                       nexus_core_supervisor nexus_core_daemon)
 target_include_directories(core_daemon_drain_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(core_daemon_drain_test PRIVATE ${core_warnings})
-foreach(drain_case IN ITEMS withdrawn refused-wait)
+foreach(drain_case IN ITEMS withdrawn refused-wait fresh-wait handover)
     set(dir ${CMAKE_CURRENT_BINARY_DIR}/run/core_daemon_drain_${drain_case})
     file(MAKE_DIRECTORY ${dir})
     add_test(NAME core_daemon_drain_${drain_case} COMMAND core_daemon_drain_test ${drain_case} WORKING_DIRECTORY ${dir})
@@ -248,7 +249,8 @@ target_include_directories(core_fuzz_corpus_test PRIVATE ${PROJECT_SOURCE_DIR}/f
 target_compile_definitions(core_fuzz_corpus_test PRIVATE NEXUS_FUZZ_CORPUS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fuzz_corpus")
 
 # The model walks (core/models runs them).
-foreach(walk lock_walk durable_walk reap_walk boot_walk record_walk link_walk link_epoch_walk held_walk interface_walk supervisor_walk window_walk rescue_walk handoff_walk)
+foreach(walk lock_walk durable_walk reap_walk boot_walk record_walk link_walk link_epoch_walk held_walk interface_walk supervisor_walk window_walk rescue_walk handoff_walk
+             queued_swap_walk)
     add_executable(core_${walk} ${walk}.cpp)
     target_compile_definitions(core_${walk} PRIVATE ${test_definitions})
     target_link_libraries(core_${walk} PRIVATE nexus_core_boot nexus_core_record nexus_core_link nexus_core_held nexus_core_interface nexus_core_supervisor nexus_core_window nexus_core_rescue nexus_core_daemon)

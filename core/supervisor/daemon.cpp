@@ -205,7 +205,7 @@ void Daemon::take_queued_swap(std::int64_t now) {
         if (s.code == platform::Code::busy && !withdrawn && queue_refused_since_ms_ < 0) queue_refused_since_ms_ = now;
         const bool waited_out = s.code == platform::Code::busy && queue_refused_since_ms_ >= 0 &&
                                 now - queue_refused_since_ms_ >= kDrainWaitMs;
-        if (withdrawn || waited_out) {
+        if ((withdrawn || waited_out) && !fault_retry_forever_) {
             note("queued swap deferred, nothing cut",
                  {s.code, s.os_error, withdrawn ? s.what : "the server refused its drain for " +
                                                                std::to_string(kDrainWaitMs / 1000) + " s: " + s.what});
