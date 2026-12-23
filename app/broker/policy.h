@@ -23,6 +23,9 @@ inline constexpr const char* kPqSshHostKeys =
     "ssh-mldsa44-ed25519@openssh.com,ssh-mldsa44-ed25519-cert-v01@openssh.com,"
     "ssh-mldsa65-ed25519,ssh-mldsa65-ed25519@openssh.com,"
     "ssh-ed25519-cert-v01@openssh.com,ssh-ed25519";
+// A broker nexus_ssh run's key file, before the walled runner fills it in (row 1.12 part 5, ssh_github.h). It holds
+// spaces so that shell_quote quotes it wherever a plan puts it in a script.
+inline constexpr const char* kBrokerKeyFileToken = "@NEXUS KEY FILE@";
 inline constexpr const char* kFallbackSshHostKeys = "ssh-ed25519-cert-v01@openssh.com,ssh-ed25519";
 
 struct SshHostEntry {
