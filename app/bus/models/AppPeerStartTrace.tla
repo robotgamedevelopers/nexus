@@ -5,8 +5,13 @@
 (* settle, the state the code holds).                                         *)
 (*                                                                            *)
 (* Record by record, the model takes the AppPeerStart action the record's op  *)
-(* names from its own state, then the bus's passes (Dispatch) one by one      *)
-(* while one is enabled, as the engine's settle does. Its state after must be *)
+(* names from its own state, then the engine's ticks as the walk's settle     *)
+(* runs them, until a tick does nothing: each tick is the poll (Reap, when a  *)
+(* driver ended at its start) and two passes of the bus (Dispatch, when one   *)
+(* is enabled: BusEngine::tick ends with dispatch_all, and                    *)
+(* UnifiedServerEngine::tick_bus calls it again). Another AI's message makes  *)
+(* one pass of its own first (BusEngine::send's auto-dispatch) before the    *)
+(* rpc's tick. Its state after must be                                       *)
 (* the recorded one, field for field, and its passes and starts must be as    *)
 (* many as the code's (the bus's delivery attempts, the host's spawns). A     *)
 (* record the model cannot reach that way is rejected, and TLC prints which   *)
@@ -14,12 +19,13 @@
 EXTENDS AppPeerStart, AppPeerStartTraceData, Sequences, TLC
 
 VARIABLES cursor,   \* the record the model is at
-          phase,    \* "op": the record's state is reached; "settle": the bus's passes after the op
+          phase,    \* "op": the record's state is reached; "send", "reap", "passA", "passB": the settle after it
+          moved,    \* something happened in this tick of the settle
           tries,    \* the bus's passes since the op
           spawned,  \* the starts since the op
           bad       \* the record's op was not possible in the model's state before it
 
-traceVars == <<vars, cursor, phase, tries, spawned, bad>>
+traceVars == <<vars, cursor, phase, moved, tries, spawned, bad>>
 
 \* Whether the op is possible in the model's state (the guard of its action).
 Can(r) ==
@@ -36,7 +42,7 @@ Can(r) ==
       [] r.op = "fix"        -> failing
       [] OTHER               -> FALSE
 
-Step(r) ==
+Step0(r) ==
     CASE r.op = "send"       -> Send
       [] r.op = "done"       -> TurnDone
       [] r.op = "exit"       -> DriverEnds
@@ -48,25 +54,42 @@ Step(r) ==
       [] r.op = "tick"       -> Tick
       [] r.op \in {"break", "fix"} -> Breaks
       [] OTHER               -> FALSE
+Step(r) == ~dead /\ UNCHANGED dead /\ Step0(r)
 
 \* The engine's settle ends; a model that passes this often has not settled.
 MaxPasses == 64
 
-TraceInit == Init /\ cursor = 1 /\ phase = "op" /\ tries = 0 /\ spawned = 0 /\ bad = FALSE
+TraceInit == Init /\ cursor = 1 /\ phase = "op" /\ moved = FALSE /\ tries = 0 /\ spawned = 0 /\ bad = FALSE
+
+\* One pass of the bus, if one is enabled; the next phase is p.
+Pass(p) ==
+    /\ phase' = p /\ UNCHANGED <<cursor, bad>>
+    /\ IF DispatchEnabled /\ tries < MaxPasses
+         THEN Dispatch /\ tries' = tries + 1 /\ spawned' = spawned + (IF started' THEN 1 ELSE 0) /\ moved' = TRUE
+         ELSE UNCHANGED <<vars, tries, spawned, moved>>
 
 TraceNext ==
     \/ /\ phase = "op" /\ ~bad /\ cursor < Len(Trace)
        /\ LET r == Trace[cursor + 1] IN
-          /\ cursor' = cursor + 1 /\ phase' = "settle" /\ tries' = 0
-          /\ IF Can(r)
+          /\ cursor' = cursor + 1 /\ tries' = 0 /\ moved' = FALSE
+          /\ phase' = IF r.op = "send" THEN "send" ELSE "reap"
+          /\ IF Can(r) /\ ~dead
                THEN Step(r) /\ bad' = FALSE /\ spawned' = IF started' THEN 1 ELSE 0
                ELSE UNCHANGED vars /\ bad' = TRUE /\ spawned' = 0
-    \/ /\ phase = "settle" /\ ~bad
-       /\ IF DispatchEnabled /\ tries < MaxPasses
-            THEN /\ Dispatch /\ tries' = tries + 1 /\ spawned' = spawned + (IF started' THEN 1 ELSE 0)
-                 /\ UNCHANGED <<cursor, phase, bad>>
-            ELSE /\ phase' = "op"
-                 /\ UNCHANGED <<vars, cursor, tries, spawned, bad>>
+    \/ /\ phase = "send" /\ ~bad /\ Pass("reap")
+    \/ /\ phase = "reap" /\ ~bad
+       /\ phase' = "passA" /\ UNCHANGED <<cursor, bad, tries, spawned>>
+       /\ IF dead THEN Reap /\ moved' = TRUE ELSE UNCHANGED <<vars, moved>>
+    \/ /\ phase = "passA" /\ ~bad /\ Pass("passB")
+    \/ /\ phase = "passB" /\ ~bad
+       \* The tick's second pass; a tick that did something is followed by another, one that did nothing ends the settle.
+       /\ LET can == DispatchEnabled /\ tries < MaxPasses IN
+          /\ UNCHANGED <<cursor, bad>>
+          /\ moved' = FALSE
+          /\ phase' = IF moved \/ can THEN "reap" ELSE "op"
+          /\ IF can
+               THEN Dispatch /\ tries' = tries + 1 /\ spawned' = spawned + (IF started' THEN 1 ELSE 0)
+               ELSE UNCHANGED <<vars, tries, spawned>>
     \/ /\ (bad \/ (phase = "op" /\ cursor = Len(Trace)))
        /\ UNCHANGED traceVars
 

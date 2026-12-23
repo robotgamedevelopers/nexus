@@ -21,10 +21,13 @@
 (*                                                                            *)
 (* The walk (app/tests/peer_start_walk.cpp, AppPeerStartTrace.tla) binds this *)
 (* module to the code: each recorded step is one action below, followed by   *)
-(* the bus's passes (Dispatch) until none is enabled, as the engine settles.  *)
+(* the engine's ticks until one does nothing, each a poll (Reap) and two      *)
+(* passes of the bus (Dispatch), as the engine settles.                       *)
 (* Every action is what the code does in one engine settle after that event:  *)
-(* a start that fails is the start and its reap; the person's stop is the     *)
-(* stop and the turn's end the driver reports for it.                         *)
+(* the person's stop is the stop and the turn's end the driver reports for    *)
+(* it. A start the bus makes that fails is two steps, as in the code: the     *)
+(* start, whose write fails, and the next poll's reap (Reap); a pass between  *)
+(* them finds the driver still held alive and is answered busy.               *)
 (*                                                                            *)
 (* Fault names one wrong thing the code could do; each must break the        *)
 (* invariant its witness names (witnesses/WAppPeerStart*.cfg). Defects names   *)
@@ -60,6 +63,7 @@ Stages == {"unused", "queued", "held", "wake_failed", "delivered"}
 VARIABLES
     clock,          \* the bus clock (ManualClock in the walk)
     running,        \* SessionSnapshot::driver_alive /\ ~driver_down
+    dead,           \* the driver started last has already ended, and is reaped at the next poll (Reap)
     turn,           \* SessionSnapshot::open_turn # 0
     finished,       \* Runtime::finished_since_start
     stopped,        \* SessionSnapshot::stopped_by_person (BusState.stopped)
@@ -79,7 +83,7 @@ VARIABLES
     attemptedWhileHeld,  \* history: a dispatch attempt while a hold held
     attemptedEarly       \* history: a dispatch attempt before retryAt
 
-vars == <<clock, running, turn, finished, stopped, signedOut, creditsUntil, wakeOwed, failing, failedStarts, startsHeld,
+vars == <<clock, running, dead, turn, finished, stopped, signedOut, creditsUntil, wakeOwed, failing, failedStarts, startsHeld,
           stage, tried, given, retryAt, started, startsSinceMail, startedWhileHeld, attemptedWhileHeld, attemptedEarly>>
 hist == <<startsSinceMail, startedWhileHeld, attemptedWhileHeld, attemptedEarly>>
 
@@ -101,7 +105,7 @@ Count(counted) ==
        /\ startsHeld' = (startsHeld \/ (counted /\ Fault # "endlessstarts" /\ n >= MaxFailedStarts))
 
 TypeOK ==
-    /\ clock \in 0..MaxTime /\ running \in BOOLEAN /\ turn \in BOOLEAN /\ finished \in BOOLEAN
+    /\ clock \in 0..MaxTime /\ running \in BOOLEAN /\ dead \in BOOLEAN /\ turn \in BOOLEAN /\ finished \in BOOLEAN
     /\ stopped \in BOOLEAN /\ signedOut \in BOOLEAN /\ creditsUntil \in 0..MaxTime /\ wakeOwed \in BOOLEAN
     /\ failing \in BOOLEAN /\ failedStarts \in 0..MaxFailedStarts /\ startsHeld \in BOOLEAN
     /\ stage \in [Msgs -> Stages] /\ tried \in [Msgs -> BOOLEAN] /\ given \in [Msgs -> 0..2] /\ retryAt \in 0..Never
@@ -109,7 +113,7 @@ TypeOK ==
     /\ attemptedEarly \in BOOLEAN
 
 Init ==
-    /\ clock = 0 /\ running = FALSE /\ turn = FALSE /\ finished = FALSE
+    /\ clock = 0 /\ running = FALSE /\ dead = FALSE /\ turn = FALSE /\ finished = FALSE
     /\ stopped = FALSE /\ signedOut = FALSE /\ creditsUntil = 0 /\ wakeOwed = FALSE /\ failing = FALSE
     /\ failedStarts = 0 /\ startsHeld = FALSE
     /\ stage = [m \in Msgs |-> "unused"] /\ tried = [m \in Msgs |-> FALSE] /\ given = [m \in Msgs |-> 0] /\ retryAt = 0
@@ -147,39 +151,58 @@ Dispatch ==
             /\ stage' = [m \in Msgs |-> IF m \in batch THEN "queued" ELSE stage[m]]
             /\ retryAt' = IF creditsUntil > clock THEN creditsUntil ELSE Never
             /\ started' = FALSE
-            /\ UNCHANGED <<running, turn, finished, failedStarts, startsHeld, given, startsSinceMail, startedWhileHeld>>
+            /\ UNCHANGED <<running, dead, turn, finished, failedStarts, startsHeld, given, startsSinceMail,
+                           startedWhileHeld>>
+       ELSE IF running /\ dead
+       THEN \* The driver just started has ended and is not reaped yet: the session manager holds it alive, the turn's
+            \* write fails, and the sink answers busy (BusyRetryLater): tried again at the next pass.
+            /\ stage' = [m \in Msgs |-> IF m \in batch THEN "queued" ELSE stage[m]]
+            /\ retryAt' = 0
+            /\ started' = FALSE
+            /\ UNCHANGED <<running, dead, turn, finished, failedStarts, startsHeld, given, startsSinceMail,
+                           startedWhileHeld>>
        ELSE IF running
        THEN \* Into the open turn (steer_open_turn), or a turn of its own.
             /\ stage' = [m \in Msgs |-> IF m \in batch THEN "delivered" ELSE stage[m]]
             /\ given' = [m \in Msgs |-> IF m \in batch THEN given[m] + 1 ELSE given[m]]
             /\ turn' = TRUE /\ retryAt' = 0
             /\ started' = FALSE
-            /\ UNCHANGED <<running, finished, failedStarts, startsHeld, startsSinceMail, startedWhileHeld>>
+            /\ UNCHANGED <<running, dead, finished, failedStarts, startsHeld, startsSinceMail, startedWhileHeld>>
        ELSE IF startsHeld /\ ~isNew
        THEN \* Starts held, and no new mail: a failed wake, not again until new mail.
             /\ stage' = [m \in Msgs |-> IF m \in batch THEN "wake_failed" ELSE stage[m]]
             /\ retryAt' = Never
             /\ started' = FALSE
-            /\ UNCHANGED <<running, turn, finished, failedStarts, startsHeld, given, startsSinceMail, startedWhileHeld>>
+            /\ UNCHANGED <<running, dead, turn, finished, failedStarts, startsHeld, given, startsSinceMail,
+                           startedWhileHeld>>
        ELSE \* A start (submit_prompt; any prompt lifts a held start and its count).
             /\ startsSinceMail' = startsSinceMail + 1
             /\ startedWhileHeld' = (startedWhileHeld \/ held)
             /\ started' = TRUE
+            /\ failedStarts' = IF startsHeld THEN 0 ELSE failedStarts
+            /\ startsHeld' = FALSE
+            /\ running' = TRUE /\ finished' = FALSE
             /\ IF failing
-               THEN \* It ends before it finishes a turn: one more failed start (sessions.cpp, the reap).
-                    LET n == IF startsHeld THEN 1 ELSE failedStarts + 1
-                    IN /\ failedStarts' = IF Fault = "endlessstarts" THEN 0 ELSE n
-                       /\ startsHeld' = (Fault # "endlessstarts" /\ n >= MaxFailedStarts)
-                       /\ stage' = [m \in Msgs |-> IF m \in batch THEN "wake_failed" ELSE stage[m]]
-                       /\ retryAt' = 0
-                       /\ UNCHANGED <<running, turn, finished, given>>
-               ELSE /\ running' = TRUE /\ finished' = FALSE /\ turn' = TRUE
-                    /\ failedStarts' = IF startsHeld THEN 0 ELSE failedStarts
-                    /\ startsHeld' = FALSE
+               THEN \* It ends before it reads the turn: the write fails, a failed wake, tried again at the next pass;
+                    \* the next poll reaps it as a failed start (Reap).
+                    /\ dead' = TRUE
+                    /\ stage' = [m \in Msgs |-> IF m \in batch THEN "wake_failed" ELSE stage[m]]
+                    /\ retryAt' = 0
+                    /\ UNCHANGED <<turn, given>>
+               ELSE /\ turn' = TRUE /\ dead' = FALSE
                     /\ stage' = [m \in Msgs |-> IF m \in batch THEN "delivered" ELSE stage[m]]
                     /\ given' = [m \in Msgs |-> IF m \in batch THEN given[m] + 1 ELSE given[m]]
                     /\ retryAt' = 0
     /\ UNCHANGED <<clock, stopped, signedOut, creditsUntil, wakeOwed, failing>>
+
+\* The poll that reaps the driver that ended at its start (sessions.cpp poll_session): a failed start, the
+\* MaxFailedStarts-th in a row holds the starts.
+Reap ==
+    /\ dead /\ dead' = FALSE /\ running' = FALSE /\ started' = FALSE
+    /\ Count(~finished /\ ~signedOut)
+    /\ UNCHANGED <<clock, turn, finished, stopped, signedOut, creditsUntil, wakeOwed, failing, stage, tried, given,
+                   retryAt>>
+    /\ UNCHANGED hist
 
 \* The turn finishes (Done): the driver's end is no failed start now, and the count starts again.
 TurnDone ==
@@ -292,8 +315,12 @@ Breaks == /\ failing' = ~failing /\ started' = FALSE
                          startsHeld, stage, tried, given, retryAt>>
           /\ UNCHANGED hist
 
-Next == Send \/ Dispatch \/ TurnDone \/ DriverEnds \/ PersonStops \/ PersonPrompts \/ SignOut \/ SignIn
-        \/ (\E t \in 1..MaxTime : CreditsOut(t)) \/ Tick \/ Breaks
+\* The outside world and the person act once the engine has reaped a driver that ended at its start: its next poll
+\* comes before the next event is taken (as in the walk, where each event follows the engine's settle).
+Event(A) == ~dead /\ A /\ UNCHANGED dead
+
+Next == Dispatch \/ Reap \/ Event(Send \/ TurnDone \/ DriverEnds \/ PersonStops \/ PersonPrompts \/ SignOut \/ SignIn
+                                \/ (\E t \in 1..MaxTime : CreditsOut(t)) \/ Tick \/ Breaks)
 
 Spec == Init /\ [][Next]_vars
 
