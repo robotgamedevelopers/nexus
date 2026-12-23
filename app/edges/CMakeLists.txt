@@ -54,7 +54,8 @@ if(NEXUS_APP_EDGES_TESTS OR NEXUS_APP_EDGES_MODELS)
     target_compile_options(app_edges_test PRIVATE ${edges_warnings})
     file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_edges_test")
     add_test(NAME app_edges_test COMMAND app_edges_test WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_edges_test")
-    set_tests_properties(app_edges_test PROPERTIES TIMEOUT 60)
+    # functional: real walled commands held to real deadlines (a 4 s sleep cut at its 1 s deadline).
+    set_tests_properties(app_edges_test PROPERTIES LABELS functional TIMEOUT 60)
 
     # Commit identities from raw object bytes: SHA-1 vectors, a seeded property test of the header parser, and
     # real-git reversed witnesses (IBM037, 64 KiB+ ident, 1100 commits, duplicate author, non-commit, bad hash).

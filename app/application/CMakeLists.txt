@@ -150,5 +150,6 @@ if(APP_BRIDGE_TESTS)
         nexus_core_platform)
     target_compile_options(application_bridge_test PRIVATE ${bridge_warnings})
     add_test(NAME application_bridge_test COMMAND application_bridge_test)
-    set_tests_properties(application_bridge_test PROPERTIES TIMEOUT 30)
+    # functional: a real host connection, polled every 5 ms in real time (each wait bounded at 10 s).
+    set_tests_properties(application_bridge_test PROPERTIES LABELS functional TIMEOUT 30)
 endif()
