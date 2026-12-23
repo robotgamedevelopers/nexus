@@ -36,6 +36,8 @@ int failures = 0;
 bool starts(const std::string& s, const std::string& p) { return s.compare(0, p.size(), p) == 0; }
 
 constexpr std::uint64_t kHour = 3'600'000;
+// Claude Code's program on macOS since 2.1.353 (bundleMachine below).
+const std::string kBundleProgram = "/home/.local/bin/claude";
 
 // A table like the real one, with the checks and installs pointing nowhere real.
 std::vector<Updater> table(const std::string& claudeCeiling = {}) {
@@ -234,7 +236,6 @@ Machine claudeMachine(const std::string& installed) {
 // Claude Code's native install on macOS since 2.1.353: two links. ~/.local/bin/claude links to versions/<version>, and
 // that links to the program inside its app bundle, bundles/<version>@<build>/claude.app/Contents/MacOS/claude. Its
 // updater adds a version (its link and its bundle) and switches the FIRST link; it leaves the version before in place.
-const std::string kBundleProgram = "/home/.local/bin/claude";
 std::string bundleOf(const std::string& v) {
     return "/home/.local/share/claude/bundles/" + v + "@b1/claude.app/Contents/MacOS/claude";
 }
