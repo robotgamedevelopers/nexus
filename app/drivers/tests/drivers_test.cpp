@@ -1502,7 +1502,10 @@ void test_one_turn_child_separation_and_ended_work_return() {
     CHECK(mgr2->session("42")->open_turn == 0);
     CHECK(mgr2->session("42")->child_count == 1);
     CHECK(mgr2->session("42")->return_owed == 0);
-    CHECK(mgr2->all_turns_quiet(Harness::Mock)); // Background child does NOT block quiet check!
+    // A background child is not a turn, but it is work a safe moment for a CLI update waits for: v1.0.80's
+    // Drivers::harnessQuiet (src/server/drivers.cpp:670) refuses while any session holds work (driver_jobs.h holdsWork:
+    // an open turn, a starting driver, or a background task such as a sub-agent).
+    CHECK(!mgr2->all_turns_quiet(Harness::Mock));
 
     std::printf("  PASS test_one_turn_child_separation_and_ended_work_return\n");
 }
