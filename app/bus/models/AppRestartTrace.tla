@@ -39,12 +39,39 @@ RecOut(r) == [spawned |-> r.spawned, gave |-> r.gave, again |-> r.again, pre |->
 
 TraceInit == Init /\ cursor = 1 /\ bad = FALSE
 
+\* The engine's driver poll stops a tick once 2 ms of real time have passed (app/engine/driver_polling.h
+\* kTimePerTick, steady_clock at engine.cpp tick_bus), and the tabs it did not reach are polled at the next tick. On a
+\* loaded machine most walks have such ticks. The model polls every tab each tick (Round), and a step comes out the
+\* same either way but in one thing: under QueuedIsBusy each dispatch of a message the booting driver only queued puts
+\* another copy of it in the queue, so a tab polled a tick late takes more copies (seed 147 on hulk: two). How many
+\* is a matter of real time; which messages, in which order, is not. So, with QueuedIsBusy only, the model takes the
+\* code's count of copies when the code's queue is its own with some run of one message's copies longer, and holds
+\* the code to everything else. With QueuedIsBusy fixed (out of Defects) the count is compared exactly again.
+RECURSIVE Runs(_)
+Runs(q) == IF Len(q) <= 1 THEN q
+           ELSE IF q[1] # {} /\ q[1] = q[2] THEN Runs(Tail(q)) ELSE <<q[1]>> \o Runs(Tail(q))
+LateQ(mq, cq) == IF Is("QueuedIsBusy") /\ Len(cq) > Len(mq) /\ Runs(cq) = Runs(mq) THEN cq ELSE mq
+Late(N, r) == [N EXCEPT !.s["a1"].q = LateQ(N.s["a1"].q, r.s["a1"].q),
+                        !.s["a2"].q = LateQ(N.s["a2"].q, r.s["a2"].q),
+                        !.s["b1"].q = LateQ(N.s["b1"].q, r.s["b1"].q)]
+
+\* Step (AppRestart.tla), with the code's count of copies as Late gives it.
+TraceStep(op, t, r) ==
+    \E N0 \in {After(Cur, op, t)} : \E N \in {Late(N0, r)} :
+        /\ tab' = N.s
+        /\ busStop' = N.busStop
+        /\ busAwait' = N.busAwait
+        /\ curStop' = N.curStop
+        /\ out' = N.o
+        /\ last' = [op |-> op, tab |-> t]
+        /\ ghost' = GhostNext(ghost, op, t, Cur, N)
+
 TraceNext ==
     IF cursor < Len(Trace)
       THEN LET r == Trace[cursor + 1] IN
            /\ cursor' = cursor + 1
            /\ IF Can(Cur, r.op, r.tab)
-                THEN Step(r.op, r.tab) /\ bad' = FALSE
+                THEN TraceStep(r.op, r.tab, r) /\ bad' = FALSE
                 ELSE UNCHANGED vars /\ bad' = TRUE
       ELSE UNCHANGED traceVars
 

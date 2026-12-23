@@ -800,8 +800,8 @@ if(NEXUS_UNIFIED_ENGINE)
             endfunction()
             # An odd seed gives the AI with two tabs the Codex harness, an even one the AI with one tab; seeds 2, 3,
             # 6 and 7 give the other AI Claude, the rest Mock. 300 steps a seed: the walk keeps the engine's state in
-            # the temporary directory (a tmpfs on CI), so a check takes seconds (6-12 s at 100 steps with 4 at once
-            # on hulk, 12-22 s at 300 steps).
+            # the temporary directory (a tmpfs on CI), so a check takes seconds, not minutes (on a build directory's
+            # disk the store's syncs made 100 steps pass the cap).
             foreach(seed 1 2 3 4 5 6 7 8)
                 restart_trace_tlc(app_engine_tlc_restart_trace_${seed} pass ${seed} 300)
             endforeach()
