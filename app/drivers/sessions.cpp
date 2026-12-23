@@ -70,6 +70,7 @@ Bytes serialize_session(const SessionSnapshot& s) {
     o["account_home"] = s.config.account_home;
     o["project_dir"] = s.config.project_dir;
     o["memory_dir"] = s.config.memory_dir;
+    o["memory_off"] = s.config.memory_off;
     o["model"] = s.config.model;
     o["effort"] = s.config.effort;
     o["limited"] = s.config.limited;
@@ -189,6 +190,7 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
     out.config.account_home = doc.get_str("account_home").value_or("");
     out.config.project_dir = doc.get_str("project_dir").value_or("");
     out.config.memory_dir = doc.get_str("memory_dir").value_or("");
+    out.config.memory_off = doc.get_bool("memory_off").value_or(false);
     out.config.model = doc.get_str("model").value_or("");
     out.config.effort = doc.get_str("effort").value_or("");
     // A stored "admin" (records written before this field was dropped) is ignored: admin is the authority's answer.
@@ -422,6 +424,24 @@ const char* terminal_error_code(proto::ErrorCode code) {
         case proto::ErrorCode::Other: return "other";
     }
     return "other";
+}
+
+// The harness's own requests, answered by its adapter as it read them (swap row 2.4): written at once, so no turn
+// waits on an answer that never comes. A failed write is said; the driver's end is found as it always is.
+void write_agent_replies(const std::string& session_id, HarnessAdapter& adapter, ProcessHandle* proc) {
+    if (!adapter.has_agent_replies()) return;
+    for (const auto& said : adapter.take_agent_request_log()) {
+        std::fprintf(stderr, "nexus drivers[%s]: %s\n", session_id.c_str(), said.c_str());
+    }
+    for (const auto& reply : adapter.take_agent_replies()) {
+        if (!proc) return;
+        Status ws = proc->write_line(reply);
+        if (!ws.is_ok()) {
+            std::fprintf(stderr, "nexus drivers[%s]: could not answer the harness's request: %s\n",
+                         session_id.c_str(), ws.message().c_str());
+            return;
+        }
+    }
 }
 
 } // namespace
@@ -1291,6 +1311,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     lopts.effort = rt.snap.config.effort;
     lopts.include_project_tools = rt.snap.config.include_project_tools;
     lopts.max_subagents = rt.snap.config.max_subagents;
+    lopts.memory_off = rt.snap.config.memory_off;
     lopts.wall.admin = admin;
     // Every non-admin seat that reaches here is wrapped by the engine's wall below, or does not start: with no
     // wrapper it was refused above, and a wrapper that fails returns before the spawn. (A non-admin Mock in a test
@@ -1454,6 +1475,10 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     rt.child_seat_mcp = std::move(acquired_child_mcp);
 
     rt.proc = std::move(proc);
+    // Claude's can_use_tool is answered as this launch's permission mode was given (row 2.4): allowed only with the
+    // bypass, which an admin_seat or engine_wall launch carries (claude_turn_flags), else denied.
+    rt.adapter->set_claude_permission_bypass(rt.snap.config.harness == Harness::Claude &&
+                                             (admin || lopts.walled_by_engine));
     rt.stopped_for_oversized_line = false;  // a new driver: its lines are read
     rt.stderr_tail.reset();                 // and its stderr is its own (row 2.12)
     rt.stderr_holding_since_ms.reset();
@@ -2798,6 +2823,7 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         }
         std::vector<proto::DriverMessage> evs;
         Status fs = rt.adapter->feed_vendor_line(ln, rt.snap.open_turn, evs, now_ms);
+        write_agent_replies(session_id, *rt.adapter, rt.proc.get());
         if (!fs.is_ok()) {
             std::fprintf(stderr, "nexus drivers[%s]: skipped unparseable stdout line: %s\n",
                          session_id.c_str(), fs.message().c_str());
@@ -2940,6 +2966,7 @@ std::string DriverSessionManager::launch_key(const SessionConfig& c, bool admin)
     add(c.account_home);
     add(c.project_dir);
     add(c.memory_dir);
+    add(c.memory_off ? "1" : "0");
     add(c.limited ? "1" : "0");
     add(c.include_project_tools ? "1" : "0");
     add_list(c.read_dirs);
@@ -3281,6 +3308,7 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
         }
         evs.clear();
         Status fs = rt.adapter->feed_vendor_line(line, rt.snap.open_turn, evs, now_ms);
+        write_agent_replies(session_id, *rt.adapter, rt.proc.get());
         if (!fs.is_ok()) {
             std::fprintf(stderr, "nexus drivers[%s]: skipped unparseable stdout line: %s\n",
                          session_id.c_str(), fs.message().c_str());
