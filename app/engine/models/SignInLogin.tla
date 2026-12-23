@@ -7,7 +7,7 @@
 \* but never signs the account in (supervisor.cpp:927-932; the hub keeps refused_).
 \*
 \* Per account a: the phase of its latest login run (none, started, output, landed, failed, cancelled), the count of
-\* its runs the job coordinator holds running (live), how many runs it has had (bounded by MaxRuns), whether it is
+\* its runs the job coordinator holds whose end it has not yet handed back to the loop (live), how many runs it has had (bounded by MaxRuns), whether it is
 \* signed out (DriverSessionManager::account_signed_out), whether its session is held for its login (sign_in_held), and
 \* what last signed it in (cause). Bound to the code by app/tests/sign_in_login_walk.cpp (SignInLoginTrace).
 EXTENDS Naturals

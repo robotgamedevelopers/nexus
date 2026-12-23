@@ -2,7 +2,8 @@
 // and SignInLogins over the real WalledProcessRunner and AsyncJobCoordinator (manual executor, a scripted process
 // backend: no OS process, no clock, no thread, no sleep) and the real DriverSessionManager (in-memory store, mock
 // drivers). After every step it records the code's own state, read back from the objects: each account's latest run's
-// phase (SignInLogins::run), the runs the coordinator holds running for it (AsyncJobCoordinator::snapshot_jobs), whether
+// phase (SignInLogins::run), the runs the coordinator holds for it whose end it has not handed back yet
+// (AsyncJobCoordinator::snapshot_jobs), whether
 // the account is signed out (DriverSessionManager::account_signed_out) and whether its session is held (sign_in_held).
 // TLC checks the trace against the model (SignInLoginTrace).
 //
@@ -213,10 +214,17 @@ int main(int argc, char** argv) {
         const eng::LoginRun* run = route.logins().run(acct.account);
         return run == nullptr ? "none" : eng::login_phase_name(run->phase);
     };
+    // A run the coordinator still holds for the account: its end not yet handed back to the loop (running, or ended
+    // off the loop with its completion still queued).
     auto live_of = [&](const Account& acct) {
         int n = 0;
         for (const auto& job : coord.snapshot_jobs()) {
-            if (job.session_id == acct.session && job.state == eng::AsyncJobState::running) ++n;
+            if (job.session_id != acct.session || job.replies_delivered != 0) continue;
+            if (job.state == eng::AsyncJobState::conn_closed || job.state == eng::AsyncJobState::ai_stopped ||
+                job.state == eng::AsyncJobState::engine_closed) {
+                continue;
+            }
+            ++n;
         }
         return n;
     };
