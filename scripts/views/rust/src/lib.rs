@@ -344,16 +344,18 @@ fn alloc_json<'v>(heap: Heap<'v>, v: &JsonValue) -> Value<'v> {
         JsonValue::Bool(b) => Value::new_bool(*b),
         JsonValue::Number(n) => {
             if let Some(i) = n.as_i64() {
+                // An integer stays an int at any width (as app/starlark/rust/src/value.rs does): over 32 bits
+                // it was made a float, so jobs_now_ms answered 1800000006000.0.
                 if let Ok(i32_v) = i32::try_from(i) {
                     heap.alloc(i32_v)
                 } else {
-                    heap.alloc(i as f64)
+                    heap.alloc(i)
                 }
             } else if let Some(u) = n.as_u64() {
                 if let Ok(i32_v) = i32::try_from(u) {
                     heap.alloc(i32_v)
                 } else {
-                    heap.alloc(u as f64)
+                    heap.alloc(u)
                 }
             } else if let Some(f) = n.as_f64() {
                 heap.alloc(f)
@@ -512,7 +514,7 @@ fn register_builtins(globals: &mut GlobalsBuilder) {
         invoke_cap(eval, "jobs_now_ms", json!({}))
     }
 
-    fn jobs_set_now_ms<'v>(ms: i32, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<Value<'v>> {
+    fn jobs_set_now_ms<'v>(ms: i64, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<Value<'v>> {
         invoke_cap(eval, "jobs_set_now_ms", json!({"ms": ms}))
     }
 
