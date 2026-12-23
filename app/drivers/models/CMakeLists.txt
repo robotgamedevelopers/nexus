@@ -92,7 +92,7 @@ endforeach()
 # Reversed witnesses: each planted fault must be refused by the invariant it breaks.
 foreach(pair Busy:NeverCut Keep:NoBreakerKept NoBack:AlwaysAVersion Retry:BrokenOnce RetryLatest:BrokenOnce
              Rate:NotEarly NoPin:TurnsOnGood CrashPin:TurnsOnGood Ceiling:UnderCeiling
-             InPlaceBusy:TurnsKeepTheirFile)
+             InPlaceBusy:TurnsKeepTheirFile NoRestore:TurnsKeepTheirFile)
     string(REPLACE ":" ";" parts ${pair})
     list(GET parts 0 fault)
     list(GET parts 1 invariant)
@@ -101,12 +101,14 @@ foreach(pair Busy:NeverCut Keep:NoBreakerKept NoBack:AlwaysAVersion Retry:Broken
                     invariant PROPERTY ${invariant})
 endforeach()
 # Seeds 37 and 52: Claude's two links on macOS (seed 1 mod 3, the walk's bundle shape) with a stop mid-step (2 mod 5).
-foreach(seed 1 2 3 4 5 6 7 8 37 52)
+# Seeds 2 and 26: an updater that installs beside on a program outside its own directory (2 mod 3, 2 or 3 mod 4): its
+# own file (2), behind another installer's link (26).
+foreach(seed 1 2 3 4 5 6 7 8 26 37 52)
     app_drivers_tlc(app_drivers_tlc_vendor_update_trace_${seed} VendorUpdateTrace VendorUpdateTrace.cfg pass
                     WALK app_drivers_vendor_update_walk DATA VendorUpdateTraceData SEED ${seed} STEPS 200)
 endforeach()
 # Faulty C++ walks: the un-faulted model must reject each (a step it cannot take to the code's state).
-foreach(fault busy keep nopin rate crashpin)
+foreach(fault busy keep nopin rate crashpin anylink)
     app_drivers_tlc(app_drivers_tlc_vendor_update_trace_faulty_${fault} VendorUpdateTrace VendorUpdateTrace.cfg deadlock
                     WALK app_drivers_vendor_update_walk DATA VendorUpdateTraceData SEED 1 STEPS 200 FAULTY ${fault})
 endforeach()

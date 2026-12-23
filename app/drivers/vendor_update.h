@@ -8,10 +8,14 @@
 // before (the program pinned to its file), never the version being tried. A safe moment, as v1.0.80: no turn open and
 // no background work on any AI of that harness. v2 adds one (2026-12-22: v1 waited from 08:30 on a fleet never idle):
 // a harness whose updater puts the new version beside the old one and switches a link (Updater::beside: Claude Code,
-// Codex, Grok) installs while turns run, where the program resolves through a link it switches (Engine::use's
-// `linked`, as v1's besideInstall). A running turn keeps the file it started on (the old version is not
-// touched), new starts stay on the old version during the trial, and move once the readiness checks pass. A harness
-// updated in place (Antigravity) still waits for no turn, and its starts are held while it installs. After the install it runs every AI's no-provider check (the canary) on the new version; an AI
+// Codex, Grok) installs while turns run, where the program resolves through the updater's own directory
+// (Updater::beside_dir; through_own_dir()). update() is the authority: told turns are running, it installs only then,
+// and refuses otherwise (Engine::use's `linked` is the book's view of it, to wait for a safe moment). A running turn
+// keeps the file it started on: the old version is not touched, and if the installer removes it anyway it is put
+// back from the copy kept before the canary runs. New starts stay on the old version during the trial, and move once
+// the readiness checks pass. A harness updated in place (Antigravity, or a program outside its updater's own
+// directory) still waits for no turn, and its starts are held while it installs. After the install it runs every AI's
+// no-provider check (the canary) on the new version; an AI
 // that was ready and is not, or a program that answers no version at all, sends the harness back to the version before
 // (its links flipped back, or the copy kept put back), and the version is refused and never installed again. Nothing
 // past a ceiling a driver declares is installed, and a harness the person pins is never updated. After a stop in the
@@ -78,6 +82,9 @@ struct Updater {
     // The install the updater can update: a link of the program's chain must pass through this (Codex's standalone
     // install). Empty: any. Another install (a copy placed by hand) is never handed to it: it is updated by hand.
     std::string installed_by;
+    // The directory (a part of a path) its updater installs each version in and switches a link into: a program whose
+    // chain passes through it is updated beside its old version (through_own_dir()). Empty: none.
+    std::string beside_dir;
     bool automatic() const { return !install.empty(); }
     bool can_check() const { return !check.empty(); }
     bool named() const;                 // install names {version}
@@ -142,8 +149,13 @@ struct Book {
     // Its updater cannot update this install (Updater::installed_by): the version it was found on. While installed,
     // its version is read, nothing installed; another version (other hands) lifts it.
     std::string foreign;
-    // The program resolves through a link (use()'s `linked`): an updater that installs beside may begin while turns run.
+    // The program resolves through its updater's own directory (use()'s `linked`): an updater that installs beside may
+    // begin while turns run (update() checks it again, as the authority).
     bool linked = false;
+    // The chain recorded at the step's start passes through its updater's own directory (begin_step() and read(), from
+    // before_chain; not written): the real file before stays where it is, so starts are pinned to it, and the way
+    // back after a stop may run while turns run (it only switches links back).
+    bool before_beside = false;
     Outcome outcome = Outcome::None;
     Note check_note;                    // what the last check or look said
     Note update_note;                   // the last update, refusal or failure
@@ -210,9 +222,9 @@ public:
     const Updater* updater(const std::string& harness) const;
     // A harness an AI uses and the program its sessions run: a new one gets a book. A book read back in the middle of
     // a step for another program is stranded: the note that says so (empty otherwise, and once a change). `linked`:
-    // the program resolves through a symbolic link (Ports::chain is not empty), the link its updater switches; only
-    // then may an updater that installs beside (Updater::beside) begin while turns run, as v1's besideInstall: a
-    // program that is its own file waits for a quiet moment.
+    // the program resolves through its updater's own directory (through_own_dir() of its chain, read by the server);
+    // only then may an updater that installs beside (Updater::beside) begin while turns run, as v1's besideInstall: any
+    // other program (its own file, or a link of npm's or brew's) waits for a quiet moment. update() checks it again.
     Note use(const std::string& harness, const std::string& program, bool linked = false);
     // The step the last next() took has begun: where its copy of the version before is kept, the chain the program
     // resolves through and its real file (kept_paths(), read before anything is changed).
@@ -287,6 +299,10 @@ struct Ports {
     std::function<bool(const std::string& harness, std::vector<Ready>* ais, Note* why)> canary;
 };
 
+// The program's chain passes through its updater's own directory, with an updater that installs beside (a link of
+// it, or what a link names, holds Updater::beside_dir): only then is the old version left as it is by the install.
+bool through_own_dir(const Updater& u, const std::vector<Link>& chain);
+
 // Where a step on `program` keeps its copy of version `from` in `keep_dir`: the unit (keep_dir/from/<the name of the
 // file or directory the program's last link names, or of the program>) and the program file inside it. Empty when
 // the program does not resolve to a file inside the unit. The step's keep() writes exactly there.
@@ -308,9 +324,12 @@ CheckResult look(const std::string& program, Ports& ports);
 CheckResult check(const Updater& u, const std::string& program, Ports& ports);
 // The update at a safe moment: the AIs checked, a copy of the version kept in `keep_dir`, the install (of `target`
 // where the updater names one), the AIs checked again, and the way back if one that was ready is not, the program
-// answers no version, or the version is refused or past the ceiling.
+// answers no version, or the version is refused or past the ceiling. `turns_running`: a turn is open on an AI of the
+// harness now; then nothing is installed (a failure, why busy-not-beside) unless the updater installs beside and the
+// program's chain, read now, passes through its own directory (through_own_dir()). After the install, a version
+// before that the installer removed is put back from the copy before the canary runs: running turns keep their files.
 Result update(const Updater& u, const std::string& program, const std::string& target, const std::string& keep_dir,
-              const std::set<std::string>& refused, Ports& ports);
+              const std::set<std::string>& refused, Ports& ports, bool turns_running);
 // After a stop in the middle of an update: back to `from` if another version is installed (the version tried was
 // never judged, and the one before was). With the chain the book recorded at the step's start (`before_real` not
 // empty), that chain is put back, each link that names something else flipped back, innermost first, the version
@@ -324,8 +343,8 @@ Result recover(const std::string& program, const std::string& from, const std::s
 // file it ran before the step, while it is there (an updater that installs beside leaves it, in its bundle); else the
 // copy the book names, when it is under keep_dir/from and whole. "" when there is none: no copy was kept yet, so the
 // program was never changed and runs as it is; or the book is stranded or names a copy elsewhere, and no start may
-// be pinned to it (part 2's server holds starts then). A program that is its own file (replaced in place) is never
-// pinned to itself.
+// be pinned to it (part 2's server holds starts then). The real file before is taken only when the recorded chain
+// passes through the updater's own directory (Book::before_beside): any other may be rewritten in place.
 std::string pin_for(const Book& b, const std::string& keep_dir, Ports& ports);
 
 } // namespace nexus::app::drivers::vendor_update

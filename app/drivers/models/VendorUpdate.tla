@@ -54,6 +54,9 @@
 (*   inplacebusy  an in-place install (Antigravity) begun while a turn     *)
 (*             runs, as if it were installed beside: its file is replaced  *)
 (*             under the turn                                              *)
+(*   norestore an install beside that removed the version before is not    *)
+(*             put back from the copy before the canary: a running turn's  *)
+(*             file is gone                                                *)
 (*                                                                         *)
 (* v2's one change of v1's rule (2026-12-22, a fleet never idle waited     *)
 (* hours): a harness updated beside its old version (Beside: Claude Code,  *)
@@ -78,7 +81,8 @@ CONSTANTS MaxVersion,   \* versions 1..MaxVersion; the vendor publishes them in 
                         \* Grok); FALSE: it replaces the file in place (Antigravity)
           Fault
 
-ASSUME Fault \in {"none", "busy", "keep", "noback", "retry", "rate", "nopin", "crashpin", "ceiling", "inplacebusy"}
+ASSUME Fault \in {"none", "busy", "keep", "noback", "retry", "rate", "nopin", "crashpin", "ceiling", "inplacebusy",
+                  "norestore"}
 ASSUME Initial \in 1..MaxVersion /\ Initial \notin Breaks /\ Breaks \subseteq 1..MaxVersion
 
 Versions == 1..MaxVersion
@@ -267,16 +271,22 @@ Begin == /\ phase = "waiting"
 
 \* The install: the version the check found (a harness that checks names it), else the newest. It may leave the
 \* program answering no version. Nothing newer, or an install that failed with nothing changed, ends the step.
+\* Beside, the vendor's installer may remove the version before (del: whether `codex update` keeps earlier releases is
+\* not established); the step puts it back from the copy before the canary runs (update(): old_gone), so what is on
+\* disk after the install is as before. The fault norestore leaves it removed.
+AfterInstall(del) == IF del /\ Fault = "norestore" THEN onDisk \ {installed} ELSE onDisk
+
 Install == /\ phase = "updating"
            /\ LET v == IF CanCheck THEN target ELSE latest IN
                  \/ /\ v > installed
                     /\ installed' = v
                     /\ installs' = [installs EXCEPT ![v] = @ + 1]
-                    /\ onDisk' = IF Beside THEN onDisk \cup {v} ELSE (onDisk \ {installed}) \cup {v}
+                    /\ \E del \in BOOLEAN :
+                          onDisk' = IF Beside THEN AfterInstall(del) \cup {v} ELSE (onDisk \ {installed}) \cup {v}
                     /\ phase' = "canary"
                     /\ UNCHANGED <<target, keep, outcome, held>>
                  \/ /\ installed' = NoVersion
-                    /\ onDisk' = IF Beside THEN onDisk ELSE onDisk \ {installed}
+                    /\ \E del \in BOOLEAN : onDisk' = IF Beside THEN AfterInstall(del) ELSE onDisk \ {installed}
                     /\ phase' = "canary"
                     /\ UNCHANGED <<installs, target, keep, outcome, held>>
                  \/ /\ phase' = "idle" /\ target' = 0 /\ keep' = 0
@@ -305,8 +315,10 @@ Canary == /\ phase = "canary"
           /\ UNCHANGED <<now, latest, known, lastCheck, never, tooOld, tooOldSeen, crashes, turns, installs, cut, early>>
 
 \* Read back in the middle of a step: at a safe moment, the way back begins.
+\* v2, as v1's sibling (rowan/harness-update-busy-fleet): beside, while turns run too; the way back only switches links
+\* back and puts back a version before that is gone, never a file a turn runs.
 ResumeBegin == /\ phase = "interrupted"
-               /\ Quiet
+               /\ Quiet \/ Beside
                /\ phase' = "recovering"
                /\ UNCHANGED <<onDisk, now, latest, installed, known, target, lastCheck, never, refused, held, tooOld,
                               tooOldSeen, keep, outcome, crashes, turns, installs, cut, early>>

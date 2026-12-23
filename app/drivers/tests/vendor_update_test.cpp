@@ -41,10 +41,10 @@ constexpr std::uint64_t kHour = 3'600'000;
 std::vector<Updater> table(const std::string& claudeCeiling = {}) {
     return {
         {"claude", "claude", {"fake-check", "claude"}, "", {"{program}", "install", "{version}"}, claudeCeiling, true,
-         ""},
-        {"grok", "grok", {}, "", {"{program}", "update"}, "", true, ""},
-        {"antigravity", "agy", {}, "", {"{program}", "update"}, "", false, ""},
-        {"muse", "muse", {}, "", {}, "", false, ""},
+         "", "/.local/share/claude/versions/"},
+        {"grok", "grok", {}, "", {"{program}", "update"}, "", true, "", "/.grok/downloads/"},
+        {"antigravity", "agy", {}, "", {"{program}", "update"}, "", false, "", ""},
+        {"muse", "muse", {}, "", {}, "", false, "", ""},
     };
 }
 
@@ -393,6 +393,48 @@ void testEngine() {
         const auto a = e.next("antigravity", 2, daily, true);
         CHECK(a && a->kind == StepKind::Update);
     }
+    // The `newer` line says when it is installed: beside running turns (an updater that installs beside, on a program
+    // through its own directory), else when no AI works.
+    {
+        Engine e(table());
+        begin(e, "claude", "/home/bin/claude", "2.1.289");
+        e.next("claude", 0, daily, true);
+        CHECK(e.checked("claude", 0, answer("2.1.289", "2.1.333")).get("beside") == "no");
+        Engine b(table());
+        begin(b, "claude", "/home/bin/claude", "2.1.289");
+        b.use("claude", "/home/bin/claude", true);
+        b.next("claude", 0, daily, true);
+        const Note n = b.checked("claude", 0, answer("2.1.289", "2.1.333"));
+        CHECK(n.kind == "newer" && n.get("beside") == "yes" && n.get("harness") == "claude");
+        Engine a(table());
+        begin(a, "antigravity", "/opt/agy", "1.4.0");
+        a.use("antigravity", "/opt/agy", true);                 // in place, whatever the link: not beside
+        CHECK(!a.next("antigravity", 0, daily, true));
+        CHECK(a.book("antigravity")->phase == Phase::Waiting);
+    }
+    // Read back mid-step: one whose recorded chain passes through its updater's own directory goes back while turns
+    // run (ResumeBegin: Quiet \/ Beside); one in place, or behind another installer's link, waits for no turn.
+    {
+        const std::string head = "nexus-harness-updates 1\nharness claude\nprogram /h/.local/bin/claude\n"
+                                 "installed 2.1.289\nupdating 2.1.289\n";
+        Engine beside(table());
+        Note why;
+        CHECK(beside.read(head + "before-link /h/.local/bin/claude\t/h/.local/share/claude/versions/2.1.289\n"
+                                 "before-real /h/.local/share/claude/versions/2.1.289\nend\n", &why));
+        CHECK(beside.book("claude")->before_beside);
+        const auto s = beside.next("claude", 1, daily, false);
+        CHECK(s && s->kind == StepKind::Recover);
+        Engine npm(table());
+        CHECK(npm.read(head + "before-link /h/.local/bin/claude\t/h/npm/claude/cli\nbefore-real /h/npm/claude/cli\n"
+                              "end\n", &why));
+        CHECK(!npm.book("claude")->before_beside && !npm.book("claude")->before_real.empty());
+        CHECK(!npm.next("claude", 1, daily, false));
+        const auto q = npm.next("claude", 1, daily, true);
+        CHECK(q && q->kind == StepKind::Recover);
+        Engine v1(table());   // no chain recorded: a quiet moment
+        CHECK(v1.read(head + "end\n", &why));
+        CHECK(!v1.next("claude", 1, daily, false));
+    }
     // Refused once, never again (BrokenOnce): a check that finds it again stays.
     {
         Engine e(table());
@@ -560,7 +602,7 @@ void testSteps() {
         m.latest = "2.1.333";
         m.kept["/keep/2.1.220/2.1.220"] = "2.1.220";
         Ports p = m.ports();
-        const Result r = update(claude, "/home/bin/claude", "2.1.333", "/keep", {}, p);
+        const Result r = update(claude, "/home/bin/claude", "2.1.333", "/keep", {}, p, false);
         CHECK(r.end == Result::End::Kept && r.from == "2.1.289" && r.to == "2.1.333");
         CHECK(m.installArgs == (std::vector<std::string>{"install", "2.1.333"}));
         CHECK(m.version("/home/bin/claude") == "2.1.333");
@@ -572,7 +614,7 @@ void testSteps() {
         Machine m = claudeMachine("2.1.289");
         m.breaks = {"2.1.333"};
         Ports p = m.ports();
-        const Result r = update(claude, "/home/bin/claude", "2.1.333", "/keep", {}, p);
+        const Result r = update(claude, "/home/bin/claude", "2.1.333", "/keep", {}, p, false);
         CHECK(r.end == Result::End::RolledBack && !r.back_failed);
         CHECK(r.why.kind == "not-ready-after" && r.why.get("ai") == "ai1" && r.why.get("from") == "2.1.289" &&
               r.why.get("to") == "2.1.333" && r.why.get("reason") == "its tools step failed");
@@ -589,7 +631,7 @@ void testSteps() {
             if (++calls == 2) ais->clear();
             return true;
         };
-        const Result r = update(claude, "/home/bin/claude", "2.1.333", "/keep", {}, p);
+        const Result r = update(claude, "/home/bin/claude", "2.1.333", "/keep", {}, p, false);
         CHECK(r.end == Result::End::RolledBack && r.why.get("missing") == "yes");
     }
     // An AI not ready before is no reason to go back.
@@ -597,7 +639,7 @@ void testSteps() {
         Machine m = claudeMachine("2.1.289");
         m.breaks = {"2.1.289", "2.1.333"};
         Ports p = m.ports();
-        CHECK(update(claude, "/home/bin/claude", "2.1.333", "/keep", {}, p).end == Result::End::Kept);
+        CHECK(update(claude, "/home/bin/claude", "2.1.333", "/keep", {}, p, false).end == Result::End::Kept);
     }
     // A refused version an updater installs anyway, and one past the ceiling, go back before any canary.
     {
@@ -607,12 +649,12 @@ void testSteps() {
             self.links["/home/bin/claude"] = "/home/versions/2.1.333";
         };
         Ports p = m.ports();
-        Result r = update(grok, "/home/bin/claude", "", "/keep", {"2.1.333"}, p);
+        Result r = update(grok, "/home/bin/claude", "", "/keep", {"2.1.333"}, p, false);
         CHECK(r.end == Result::End::RolledBack && r.why.kind == "refused-before");
         CHECK(m.version("/home/bin/claude") == "2.1.289" && m.canaries == 1);
         Updater capped = claude;
         capped.ceiling = "2.1.300";
-        r = update(capped, "/home/bin/claude", "2.1.333", "/keep", {}, p);
+        r = update(capped, "/home/bin/claude", "2.1.333", "/keep", {}, p, false);
         CHECK(r.end == Result::End::RolledBack && r.why.kind == "past-ceiling" && r.why.get("ceiling") == "2.1.300");
         CHECK(m.version("/home/bin/claude") == "2.1.289");
     }
@@ -626,7 +668,7 @@ void testSteps() {
             *ais = {Ready{"ai3", m.files["/opt/agy"] != "1.5.0", "it does not start"}};
             return true;
         };
-        const Result r = update(grok, "/opt/agy", "", "/keep", {}, p);
+        const Result r = update(grok, "/opt/agy", "", "/keep", {}, p, false);
         CHECK(r.end == Result::End::RolledBack && !r.back_failed);
         CHECK(m.files["/opt/agy"] == "1.4.0");
     }
@@ -639,7 +681,7 @@ void testSteps() {
             self.links["/home/bin/claude"] = "/home/versions/broken";
         };
         Ports p = m.ports();
-        const Result r = update(claude, "/home/bin/claude", "2.1.333", "/keep", {}, p);
+        const Result r = update(claude, "/home/bin/claude", "2.1.333", "/keep", {}, p, false);
         CHECK(r.end == Result::End::RolledBack && !r.back_failed && r.why.kind == "no-answer-after");
         CHECK(r.why.get("why") == "command" && r.why.get("why.end") == "not-found");
         CHECK(m.version("/home/bin/claude") == "2.1.289");
@@ -654,7 +696,7 @@ void testSteps() {
         Machine m = claudeMachine("1.0.92");
         m.updater = [](Machine&, const std::vector<std::string>&) {};
         Ports p = m.ports();
-        const Result r = update(grok, "/home/bin/claude", "", "/keep", {}, p);
+        const Result r = update(grok, "/home/bin/claude", "", "/keep", {}, p, false);
         CHECK(r.end == Result::End::Nothing && r.from == "1.0.92" && m.canaries == 1);
     }
     // An install that fails with nothing changed: a failure, with its command and the first line it said.
@@ -662,7 +704,7 @@ void testSteps() {
         Machine m = claudeMachine("2.1.289");
         m.installFails = true;
         Ports p = m.ports();
-        const Result r = update(claude, "/home/bin/claude", "2.1.333", "/keep", {}, p);
+        const Result r = update(claude, "/home/bin/claude", "2.1.333", "/keep", {}, p, false);
         CHECK(r.end == Result::End::Failed && r.why.kind == "command" && r.why.get("said") == "download failed");
         CHECK(r.why.get("command") == "/home/bin/claude install 2.1.333");
         CHECK(m.version("/home/bin/claude") == "2.1.289");
@@ -672,11 +714,11 @@ void testSteps() {
         Machine m = claudeMachine("2.1.289");
         m.keepFails = true;
         Ports p = m.ports();
-        Result r = update(claude, "/home/bin/claude", "2.1.333", "/keep", {}, p);
+        Result r = update(claude, "/home/bin/claude", "2.1.333", "/keep", {}, p, false);
         CHECK(r.end == Result::End::Failed && r.why.kind == "no-keep" && m.installs == 0);
         m.keepFails = false;
         m.canaryFails = true;
-        r = update(claude, "/home/bin/claude", "2.1.333", "/keep", {}, p);
+        r = update(claude, "/home/bin/claude", "2.1.333", "/keep", {}, p, false);
         CHECK(r.end == Result::End::Failed && r.why.kind == "canary-before" && m.installs == 0);
     }
     // Going back that fails is said.
@@ -685,7 +727,7 @@ void testSteps() {
         m.breaks = {"2.1.333"};
         m.relinkFails = true;
         Ports p = m.ports();
-        const Result r = update(claude, "/home/bin/claude", "2.1.333", "/keep", {}, p);
+        const Result r = update(claude, "/home/bin/claude", "2.1.333", "/keep", {}, p, false);
         CHECK(r.end == Result::End::RolledBack && r.back_failed && r.back_why.kind == "back-detail" &&
               r.back_why.get("detail") == "read-only");
     }
@@ -777,7 +819,7 @@ void testSteps() {
             *ais = {Ready{"ai1", ok, ok ? "" : "it does not start"}};
             return true;
         };
-        const Result r = update(codex, program, "", "/keep", {}, p);
+        const Result r = update(codex, program, "", "/keep", {}, p, false);
         CHECK(r.end == Result::End::RolledBack && !r.back_failed && r.to == "0.154.0");
         CHECK(m.links["/home/.codex/packages/standalone/current"] == "/home/.codex/packages/standalone/releases/0.153.4-x" && m.version(program) == "0.153.4");
         CHECK(m.kept.count(k.program) == 1 && m.kept.count(k.unit + "/lib/helper") == 1);
@@ -807,7 +849,7 @@ void testSteps() {
             return true;
         };
         const Updater codex = *Engine().updater("codex");
-        const Result r = update(codex, "/srv/harness-binaries/codex", "0.154.0", "/keep", {}, p);
+        const Result r = update(codex, "/srv/harness-binaries/codex", "0.154.0", "/keep", {}, p, false);
         CHECK(r.end == Result::End::Failed && r.why.kind == "foreign-install" && m.installs == 0 && m.kept.empty());
         Engine book;
         Policy daily;
@@ -820,6 +862,23 @@ void testSteps() {
         book.updated("codex", 2, r);
         CHECK(book.book("codex")->foreign == "0.153.4" && book.rows(daily)[0].state.kind == "foreign");
         CHECK(!book.next("codex", 3, daily, true));            // not due: nothing
+        {
+            Engine same = book;                                  // a look that reads the same version keeps it
+            const auto l = same.next("codex", 2 + kDayMs, daily, true);
+            CHECK(l && l->kind == StepKind::Look);
+            same.checked("codex", 2 + kDayMs, answer("0.153.4", ""));
+            CHECK(same.book("codex")->foreign == "0.153.4" && same.rows(daily)[0].state.kind == "foreign");
+            const auto again = same.next("codex", 2 + 2 * kDayMs, daily, true);
+            CHECK(again && again->kind == StepKind::Look);     // still read only, never installed
+            Engine moved = book;                                 // another program is another install: judged afresh
+            moved.use("codex", "/home/.local/bin/codex", true);
+            CHECK(moved.book("codex")->foreign.empty() && moved.book("codex")->installed.empty());
+            const auto first = moved.next("codex", 3, daily, true);
+            CHECK(first && first->kind == StepKind::Look);
+            moved.checked("codex", 3, answer("0.153.4", ""));
+            const auto c = moved.next("codex", 3, daily, true, true);
+            CHECK(c && c->kind == StepKind::Check);
+        }
         const auto look_step = book.next("codex", 2 + kDayMs, daily, true);
         CHECK(look_step && look_step->kind == StepKind::Look); // due: its version read, nothing installed
         book.checked("codex", 2 + kDayMs, answer("0.155.0", ""));
@@ -889,7 +948,7 @@ void testSteps() {
         Machine m = bundleMachine("2.1.353");
         m.breaks = {"2.1.360"};
         Ports p = m.ports();
-        const Result r = update(claude, kBundleProgram, "2.1.360", "/keep", {}, p);
+        const Result r = update(claude, kBundleProgram, "2.1.360", "/keep", {}, p, false);
         CHECK(r.end == Result::End::RolledBack && !r.back_failed && r.to == "2.1.360");
         CHECK(m.links[kBundleProgram] == versionLink("2.1.353") && m.version(kBundleProgram) == "2.1.353");
     }
@@ -914,6 +973,125 @@ void testSteps() {
         const Result r = recover("/opt/agy", "1.4.0", b.kept_unit, "/keep", p, b.before_chain, b.before_real);
         CHECK(r.end == Result::End::RolledBack && !r.back_failed && m.files["/opt/agy"] == "1.4.0");
     }
+    // Turns running: only an updater that installs beside, on a program whose chain passes through its own directory,
+    // installs (update() is the authority; the book's `linked` only its view). A link elsewhere (npm's, brew's) or a
+    // program that is its own file: nothing runs, said.
+    {
+        Machine own = bundleMachine("2.1.353");
+        own.latest = "2.1.360";
+        Ports p = own.ports();
+        Result r = update(claude, kBundleProgram, "2.1.360", "/keep", {}, p, true);
+        CHECK(r.end == Result::End::Kept && own.version(kBundleProgram) == "2.1.360");
+        Machine npm = claudeMachine("2.1.289");                // /home/bin/claude -> /home/versions/: not its own
+        Ports q = npm.ports();
+        r = update(claude, "/home/bin/claude", "2.1.333", "/keep", {}, q, true);
+        CHECK(r.end == Result::End::Failed && r.why.kind == "busy-not-beside" && npm.installs == 0 && npm.kept.empty());
+        CHECK(r.why.get("program") == "/home/bin/claude" && r.why.get("dir") == "/.local/share/claude/versions/");
+        Machine plain;
+        plain.files["/opt/agy"] = "1.4.0";
+        Ports a = plain.ports();
+        const Engine t(table());
+        r = update(*t.updater("antigravity"), "/opt/agy", "", "/keep", {}, a, true);
+        CHECK(r.end == Result::End::Failed && r.why.kind == "busy-not-beside" && plain.installs == 0);
+        r = update(claude, "/home/bin/claude", "2.1.333", "/keep", {}, q, false);   // quiet: it installs
+        CHECK(r.end == Result::End::Kept && npm.installs == 1);
+    }
+    // The installer removes the version running turns use: it is put back from the copy before the canary runs, and
+    // stays when the new version is kept (Claude's bundle; Codex's release directory with its helpers).
+    {
+        Machine m = bundleMachine("2.1.353");
+        const auto installs = m.updater;
+        m.updater = [installs](Machine& self, const std::vector<std::string>& args) {
+            installs(self, args);
+            self.files.erase(bundleOf("2.1.353"));
+        };
+        Ports p = m.ports();
+        bool there = false;
+        const auto canary = p.canary;
+        p.canary = [&](const std::string& h, std::vector<Ready>* ais, Note* why) {
+            there = m.files.count(bundleOf("2.1.353")) == 1;
+            return canary(h, ais, why);
+        };
+        const Result r = update(claude, kBundleProgram, "2.1.360", "/keep", {}, p, true);
+        CHECK(r.end == Result::End::Kept && there && m.files[bundleOf("2.1.353")] == "2.1.353");
+        CHECK(m.version(kBundleProgram) == "2.1.360");
+        Machine gone = bundleMachine("2.1.353");                // and when it cannot be put back: back, loudly
+        gone.updater = [installs](Machine& self, const std::vector<std::string>& args) {
+            installs(self, args);
+            self.files.erase(bundleOf("2.1.353"));
+            self.kept.clear();
+        };
+        Ports g = gone.ports();
+        const Result lost = update(claude, kBundleProgram, "2.1.360", "/keep", {}, g, true);
+        CHECK(lost.end == Result::End::RolledBack && lost.why.kind == "old-gone" && lost.back_failed);
+        CHECK(lost.why.get("version") == "2.1.353" && gone.canaries == 1);
+    }
+    {
+        Machine m;
+        const std::string program = "/home/.local/bin/codex";
+        const std::string releases = "/home/.codex/packages/standalone/releases/";
+        m.links[program] = "/home/.codex/packages/standalone/current/bin/codex";
+        m.links["/home/.codex/packages/standalone/current"] = releases + "0.153.4-x";
+        m.files[releases + "0.153.4-x/bin/codex"] = "0.153.4";
+        m.files[releases + "0.153.4-x/bin/codex-code-mode-host"] = "0.153.4";
+        m.files[releases + "0.153.4-x/bin/rg"] = "0.153.4";
+        m.latest = "0.154.0";
+        m.updater = [releases](Machine& self, const std::vector<std::string>&) {
+            // A `codex update` that keeps no release before.
+            for (auto it = self.files.begin(); it != self.files.end();)
+                it = starts(it->first, releases) ? self.files.erase(it) : std::next(it);
+            self.files[releases + self.latest + "-x/bin/codex"] = self.latest;
+            self.links["/home/.codex/packages/standalone/current"] = releases + self.latest + "-x";
+        };
+        Ports p = m.ports();
+        int helpers = 0;
+        p.canary = [&](const std::string&, std::vector<Ready>* ais, Note*) {
+            helpers = static_cast<int>(m.files.count(releases + "0.153.4-x/bin/codex-code-mode-host") +
+                                       m.files.count(releases + "0.153.4-x/bin/rg"));
+            *ais = {Ready{"ai1", true, ""}};
+            return true;
+        };
+        const Result r = update(*Engine().updater("codex"), program, "", "/keep", {}, p, true);
+        CHECK(r.end == Result::End::Kept && r.to == "0.154.0" && helpers == 2);
+        CHECK(m.files.count(releases + "0.153.4-x/bin/codex") == 1 && m.version(program) == "0.154.0");
+    }
+    // A program behind another installer's link, its file rewritten in place by the updater: the links are as they
+    // were, so the copy goes back over the file.
+    {
+        Machine m;
+        m.links["/usr/local/bin/claude"] = "/opt/npm/claude/cli";
+        m.files["/opt/npm/claude/cli"] = "2.1.289";
+        m.updater = [](Machine& self, const std::vector<std::string>&) {
+            self.files["/opt/npm/claude/cli"] = "2.1.333";
+        };
+        m.breaks = {"2.1.333"};
+        Ports p = m.ports();
+        p.canary = [&](const std::string&, std::vector<Ready>* ais, Note*) {
+            const bool ok = m.version("/usr/local/bin/claude") != "2.1.333";
+            *ais = {Ready{"ai1", ok, ok ? "" : "it does not start"}};
+            return true;
+        };
+        const Result r = update(claude, "/usr/local/bin/claude", "2.1.333", "/keep", {}, p, false);
+        CHECK(r.end == Result::End::RolledBack && !r.back_failed && m.files["/opt/npm/claude/cli"] == "2.1.289");
+        // A stop after its install: the way back too, and no start is pinned to the file before (it was rewritten).
+        const Kept k = kept_paths("/usr/local/bin/claude", "2.1.289", "/keep", p);
+        Engine e(table());
+        begin(e, "claude", "/usr/local/bin/claude", "2.1.289");
+        e.next("claude", 0, Policy{}, true);
+        e.checked("claude", 0, answer("2.1.289", "2.1.333"));
+        e.next("claude", 0, Policy{}, true);
+        e.begin_step("claude", k);
+        m.kept.clear();                                           // the copy the step above kept: none yet for this one
+        CHECK(!e.book("claude")->before_beside && e.book("claude")->before_real == "/opt/npm/claude/cli");
+        CHECK(pin_for(*e.book("claude"), "/keep", p).empty());   // no whole copy yet, and never the file itself
+        m.kept[k.unit] = "2.1.289";
+        CHECK(pin_for(*e.book("claude"), "/keep", p) == k.program);
+        m.files["/opt/npm/claude/cli"] = "2.1.333";
+        const Book& b = *e.book("claude");
+        const Result back = recover("/usr/local/bin/claude", "2.1.289", b.kept_unit, "/keep", p, b.before_chain,
+                                    b.before_real);
+        CHECK(back.end == Result::End::RolledBack && !back.back_failed && m.files["/opt/npm/claude/cli"] == "2.1.289");
+    }
     // No AI ready before the install: nothing is installed (the check after could catch nothing), unless each was
     // refused only for a version too old, which is what the update is for.
     {
@@ -923,13 +1101,13 @@ void testSteps() {
             *ais = {Ready{"ai1", false, "not signed in"}, Ready{"ai2", false, "not signed in"}};
             return true;
         };
-        Result r = update(claude, "/home/bin/claude", "2.1.333", "/keep", {}, p);
+        Result r = update(claude, "/home/bin/claude", "2.1.333", "/keep", {}, p, false);
         CHECK(r.end == Result::End::Failed && r.why.kind == "none-ready" && r.why.get("ai") == "ai1" && m.installs == 0);
         p.canary = [](const std::string&, std::vector<Ready>* ais, Note*) {
             ais->clear();
             return true;
         };
-        r = update(claude, "/home/bin/claude", "2.1.333", "/keep", {}, p);
+        r = update(claude, "/home/bin/claude", "2.1.333", "/keep", {}, p, false);
         CHECK(r.end == Result::End::Failed && r.why.kind == "none-ready" && r.why.get("ai").empty() &&
               m.installs == 0);
         p.canary = [&](const std::string&, std::vector<Ready>* ais, Note*) {
@@ -937,7 +1115,7 @@ void testSteps() {
             *ais = {Ready{"ai1", !old, old ? "ai1: /x/claude is Claude Code 2.1.289, older than 2.1.322" : ""}};
             return true;
         };
-        r = update(claude, "/home/bin/claude", "2.1.333", "/keep", {}, p);
+        r = update(claude, "/home/bin/claude", "2.1.333", "/keep", {}, p, false);
         CHECK(r.end == Result::End::Kept && m.version("/home/bin/claude") == "2.1.333");
     }
 }
