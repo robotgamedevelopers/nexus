@@ -112,8 +112,9 @@ inline constexpr const char* kScratchCopyFile = "payload";
 
 // Part 5 (row 1.12): v1's own login key for the caller (<ai_login_key_dir>/<ai>-pq, v1 policy/ai_login.py
 // pq_key_path), given to ssh as a key file it inherits: `IdentityFile=<kBrokerKeyFileToken>` in the plan, which the
-// walled runner turns into the run's key file (on Linux /dev/fd/<n>, a sealed 0600 memfd; elsewhere a 0600 file in
-// the run's scratch directory) once it holds the key, read on its worker. IdentitiesOnly=yes, IdentityAgent=none.
+// key shell (kBrokerKeyScript) turns into the run's key file (on Linux /proc/<the shell>/fd/<n>, a sealed 0600 memfd;
+// elsewhere a 0600 file in the run's scratch directory) once the runner holds the key, read on its worker.
+// IdentitiesOnly=yes, IdentityAgent=none.
 // (kBrokerKeyFileToken is in policy.h, which verify_pq_ssh_argv checks it with.)
 // The wrapper that puts the key file in place of the token: a shell that holds the run's key descriptor and runs ssh
 // or scp (never exec, so the descriptor stays open while they read it; ssh itself closes every inherited descriptor
