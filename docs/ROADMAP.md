@@ -97,6 +97,7 @@ Rows marked later are real findings that do not block the swap. Running each AI 
 | 2.18 The vendor reader matches v1 at its edges and bounds what a line may cost: a last line with no newline at exit is read, the parser has a limit on the number of values in one line, and the redactor sees the whole of what the log quotes | ❌ |
 | 2.19 Claude's token counts add up across turns as in v1, where v2 replaces them with each turn's | ❌ |
 | 2.20 A tool link dropped for any cause is repaired at a turn's start, as v1's fa-reconnect does, for all five harnesses | ❌ |
+| 2.21 The model list is read again after every harness update, whoever installed it, so the picker, the tab and show sessions name the model that really runs, with no restart, no /update and no day's wait | ❌ |
 | 3.1 The bus writes only when something changed, prunes delivered mail, fired timers and archived sessions, and finds a message by id without reading every message | ❌ |
 | 3.2 A server id is generated at first start and kept, and the built-in default is refused | ✅ |
 | 3.3 No script capability reports success it did not get: store_txn, store_get, job_request and trace_emit refuse unless the engine backs them, and bus_send, the reserve claim, bus_who, the dry-run commit and the sprint compare-and-set return the real result | ❌ |
