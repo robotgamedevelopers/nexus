@@ -7668,6 +7668,12 @@ int promptQuoteFuzz(uint32_t seed, int frames) {
     return 0;
 }
 
+// Three short runs that ended the window before Prax's 6235d93c: a quote taken in, undone or cut, then a line asked for
+// (Up, Down) or a deletion in the same frame, before the layout that follows the edit.
+void promptQuoteEditsBeforeALayout() {
+    for (const uint32_t seed : {35u, 18u, 279u}) CHECK(promptQuoteFuzz(seed, 40) == 0);
+}
+
 // The arrows step over a quote as over one character, and a selection holds a quote whole or not at all; its copy is
 // the Markdown.
 void promptArrowsStepOverAQuote() {
@@ -15767,6 +15773,7 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--prompt-quotes") {
         promptQuoteRendersAsAQuote();
         promptQuoteDeletesWhole();
+        promptQuoteEditsBeforeALayout();
         promptArrowsStepOverAQuote();
         promptQuoteSendsTheSameBytes();
         promptQuotesKeepTheirOrder();
