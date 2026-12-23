@@ -8,11 +8,13 @@
 #include "status.h"
 
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <optional>
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace nexus::app::drivers {
@@ -114,6 +116,17 @@ public:
                             std::vector<proto::DriverMessage>& events_out,
                             std::uint64_t now_ms = 0);
 
+    // Requests the harness sends mid-turn and waits on (swap row 2.4, agent_requests.h): feed_vendor_line answers
+    // each as it reads it. The answers wait here, in order, for the session manager to write to the harness's stdin;
+    // the log lines that go with them, for the server's log. A permission or approval is allowed only for a tool in
+    // served_tools (none until set) and a Claude can_use_tool only with claude_permission_bypass.
+    void set_served_tools(std::set<std::string> tools) { served_tools_ = std::move(tools); }
+    const std::set<std::string>& served_tools() const { return served_tools_; }
+    void set_claude_permission_bypass(bool v) { claude_permission_bypass_ = v; }
+    bool has_agent_replies() const { return !agent_replies_.empty() || !agent_request_log_.empty(); }
+    std::vector<std::string> take_agent_replies() { return std::exchange(agent_replies_, {}); }
+    std::vector<std::string> take_agent_request_log() { return std::exchange(agent_request_log_, {}); }
+
     // R249 / R250: Turn & foreground-generation lifecycle for Antigravity ACP turns and steers.
     // What begin_turn_context changes, so a turn that fails to open can be rolled back (defined below the class).
     struct TurnContextSnapshot;
@@ -177,6 +190,8 @@ public:
     std::string effective_parent_model() const;
     std::string effective_parent_effort() const;
     std::size_t active_child_count() const { return active_children_.size(); }
+    // tool_use_id entries for counted Claude tasks. Uncounted foreground bash is absent.
+    std::size_t claude_tool_task_count() const { return claude_tool_to_task_.size(); }
     std::size_t claude_bg_tool_use_count() const { return claude_bg_tool_uses_.size(); }
     std::vector<std::string> active_child_labels() const;
     std::vector<std::pair<std::string, std::string>> active_child_runs() const;
@@ -192,6 +207,8 @@ private:
         std::string type_name;
     };
 
+    // A request the harness waits on, or an answer to nexus's own approval/decide: answered or taken, and true.
+    bool answer_agent_request(const JsonValue& doc, std::uint64_t now_ms);
     proto::ChildAgents make_child_agents_msg(bool wake_required = false) const;
     void record_child_start(const std::string& id, std::string_view label,
                             std::string_view model = {}, std::string_view effort = {});
@@ -226,6 +243,12 @@ private:
     std::set<std::string> claude_commands_;                  // shell/Monitor Claude task_ids
     std::set<std::string> claude_bg_tool_uses_;              // pending background launch tool_use_ids
     std::map<std::string, std::string> claude_fg_tool_to_task_; // foreground Agent tool_use_id -> task_id
+    // Every task_started tool_use_id, including background. parent_tool_use_id on a
+    // sub-agent message is the tool id; the child key is the task id after task_started.
+    std::map<std::string, std::string> claude_tool_to_task_;
+    // Model learned from a sub-agent message, keyed by tool id, even before a child matches.
+    std::map<std::string, std::string> claude_tool_models_;
+    std::deque<std::string> claude_tool_model_order_; // oldest insertion first, v1 Map order
     std::map<std::string, AgyInvokeMeta> agy_invoked_;   // invoke_subagent toolCallId -> {Role, Model, TypeName}
     std::map<std::string, std::string> agy_roles_;       // subagent cid -> Role (running or idle)
     std::map<std::string, std::pair<std::string, std::string>> agy_models_; // subagent cid -> {model, effort}
@@ -292,6 +315,13 @@ private:
     CodexGoalTracker goal_;
     CodexImageScope image_scope_;
     CodexTurnImages codex_images_;
+
+    // Requests from the harness (swap row 2.4).
+    std::set<std::string> served_tools_;
+    bool claude_permission_bypass_ = false;
+    std::uint64_t muse_decisions_ = 0;
+    std::vector<std::string> agent_replies_;
+    std::vector<std::string> agent_request_log_;
 };
 
 struct HarnessAdapter::TurnContextSnapshot {
