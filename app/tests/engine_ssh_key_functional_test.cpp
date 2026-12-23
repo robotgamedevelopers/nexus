@@ -1,10 +1,11 @@
-// Functional (real OS wall, real ssh-agent and ssh-add, no network, no ssh to anywhere): row 1.12 part 5, a broker
-// nexus_ssh run's own ssh-agent. Through the engine's walled runner, a BrokerOwned run wrapped by broker::ssh_agent_run
-// gets its key on standard input (WalledRunRequest::broker_stdin_secret), and its command (here `ssh-add -l`, where
-// nexus_ssh runs ssh or scp) sees exactly that one key through an agent whose socket lies in the run's scratch
-// directory. Once the run ends the agent is gone and so is the socket. A key ssh-add cannot load fails the run with
-// exit 255 and the wrapper's words. The key is made here with ssh-keygen in the test's own directory; every wait is
-// bounded. POSIX only (registered so in CMake). Names and paths are made up.
+// Functional (real OS wall, real ssh and ssh-keygen, no network): row 1.12 part 5, a broker nexus_ssh run's key. Through
+// the engine's walled runner, a BrokerOwned run wrapped by broker::with_broker_key gets the caller's key as a file only
+// its own processes read: on Linux a sealed 0600 memfd it inherits, opened again by ssh as /proc/<shell>/fd/<n> (ssh
+// closes every inherited descriptor above 2 when it starts); elsewhere a 0600 file in the run's scratch directory.
+// ssh-keygen -y reads the key twice through that path, as ssh does (its public half, then the private key), and
+// passes OpenSSH's key-file permission check; ssh -v is given it as its identity file, then fails to connect (the
+// wall gives the run no network). The key is made here with ssh-keygen in the test's own directory; every wait is bounded.
+// POSIX only (registered so in CMake). Names and paths are made up.
 #include "app/broker/ssh_github.h"
 #include "app/engine/engine.h"
 #include "app/engine/walled_runner.h"
@@ -94,13 +95,11 @@ std::string line_value(const std::string& text, const std::string& key) {
 }
 
 engine::WalledRunResult run_with_key(engine::UnifiedServerEngine& eng, engine::AsyncConnectionTag conn,
-                                     const std::string& key_text) {
+                                     const std::string& key_text, std::vector<std::string> inner_argv) {
     broker::CommandSpec inner;
-    inner.program = "/bin/sh";
-    inner.argv = {"/bin/sh", "-c",
-                  "echo \"sock=$SSH_AUTH_SOCK\"; echo \"pwd=$(pwd)\"; echo \"pid=$SSH_AGENT_PID\"; "
-                  "if [ -t 0 ] || read -r _; then echo STDIN_NOT_EOF; fi; /usr/bin/ssh-add -l"};
-    const broker::CommandSpec wrapped = broker::ssh_agent_run(inner);
+    inner.program = inner_argv.front();
+    inner.argv = std::move(inner_argv);
+    const broker::CommandSpec wrapped = broker::with_broker_key(inner);
 
     engine::WalledRunRequest req;
     req.caller_ai = "bo";
@@ -109,7 +108,7 @@ engine::WalledRunResult run_with_key(engine::UnifiedServerEngine& eng, engine::A
     req.mode = engine::WalledRunMode::BrokerOwned;
     req.argv = wrapped.argv;
     req.server_env = {"PATH=/usr/bin:/bin", "LANG=C"};
-    req.broker_stdin_secret = [key_text](nexus::app::vault::SecretBytes& out) {
+    req.broker_key_secret = [key_text](nexus::app::vault::SecretBytes& out) {
         out.assign_utf8(key_text);
         return cp::Status{};
     };
@@ -123,14 +122,25 @@ engine::WalledRunResult run_with_key(engine::UnifiedServerEngine& eng, engine::A
     return *res;
 }
 
+std::size_t count_of(const std::string& hay, const std::string& needle) {
+    std::size_t n = 0;
+    for (std::size_t at = hay.find(needle); at != std::string::npos; at = hay.find(needle, at + 1)) ++n;
+    return n;
+}
+
+void dump(const char* what, const engine::WalledRunResult& r) {
+    std::fprintf(stderr, "%s: ok=%d exit=%d err=%s\nstdout:\n%s\nstderr:\n%s\n", what, r.ok ? 1 : 0, r.exit_code,
+                 r.error.c_str(), r.stdout_text.c_str(), r.stderr_text.c_str());
+}
+
 void run_suite() {
-    for (const char* tool : {"/usr/bin/ssh-agent", "/usr/bin/ssh-add", "/usr/bin/ssh-keygen"}) {
+    for (const char* tool : {"/usr/bin/ssh", "/usr/bin/ssh-keygen"}) {
         if (::access(tool, X_OK) != 0) {
             std::fprintf(stderr, "%s is not on this machine: this functional test needs OpenSSH's client tools\n", tool);
             std::abort();
         }
     }
-    const fs::path base = fs::current_path() / ("sag_" + std::to_string(cp::current_process_id()));
+    const fs::path base = fs::current_path() / ("skf_" + std::to_string(cp::current_process_id()));
     (void)cp::remove_tree(base.string());
     std::error_code ec;
     fs::create_directories(base, ec);
@@ -140,7 +150,7 @@ void run_suite() {
         ~Cleanup() { (void)cp::remove_tree(p.string()); }
     } cleanup{base};
 
-    // A made-up key, made here (ed25519 stands in for the fleet's PQ type: the agent path is the same).
+    // A made-up key, made here (ed25519 stands in for the fleet's PQ type: the key file path is the same).
     const fs::path key = base / "keys" / "bo-pq";
     fs::create_directories(key.parent_path(), ec);
     const std::string keygen = "/usr/bin/ssh-keygen -q -t ed25519 -N '' -C nexus-fixture-key -f '" + key.string() +
@@ -162,53 +172,54 @@ void run_suite() {
     CHECK_F(eng.walled_runner() != nullptr);
     const engine::AsyncConnectionTag conn = eng.open_async_connection(302);
 
-    // The key loads into the run's own agent; the command sees it alone, on a socket in the scratch directory.
-    engine::WalledRunResult res = run_with_key(eng, conn, key_text);
-    // Expected to fail until the broker wall admits the run's own unix socket: its seccomp program refuses
-    // socket(AF_UNIX) (app/wall/policy.cpp build_seccomp) for every walled run, so ssh-agent cannot listen and ssh
-    // cannot reach it. Only that refusal, at this one point, prints the expected line; anything else fails plainly.
-    if (!res.ok && res.exit_code == 1 && res.stdout_text.empty() &&
-        res.stderr_text.find("unix_listener: socket: Operation not permitted") != std::string::npos) {
-        eng.close();
-        std::printf("APP_ENGINE_SSH_AGENT agent_in_broker_wall V1-NOT-MET\n");
-        std::exit(1);
-    }
-    if (!res.ok || res.exit_code != 0) {
-        std::fprintf(stderr, "run failed: exit=%d err=%s\nstdout:\n%s\nstderr:\n%s\n", res.exit_code,
-                     res.error.c_str(), res.stdout_text.c_str(), res.stderr_text.c_str());
-    }
+    const std::string token = nexus::app::broker::kBrokerKeyFileToken;
+    // 1. ssh-keygen reads the key file twice, as ssh does, and OpenSSH's permission check passes on it.
+    const std::string twice =
+        "f=${1#\\\"}; f=${f%\\\"}; echo \"path=$f\"; "
+        "for i in 1 2; do /usr/bin/ssh-keygen -y -f \"$f\" </dev/null || exit 3; done";
+    engine::WalledRunResult res = run_with_key(eng, conn, key_text, {"/bin/sh", "-c", twice, "x", token});
+    if (!res.ok) dump("ssh-keygen", res);
     CHECK_F(res.ok && res.exit_code == 0);
-    const std::string& out = res.stdout_text;
-    // The socket is agent.sock in the run's scratch directory (its working directory), named relative to it.
-    CHECK_F(line_value(out, "sock") == "agent.sock");
-    const std::string scratch = line_value(out, "pwd");
-    CHECK_F(scratch.find("/broker/runs/bo-") != std::string::npos);
-    const fs::path sock = fs::path(scratch) / "agent.sock";
-    CHECK_F(out.find("nexus-fixture-key") != std::string::npos);
-    CHECK_F(out.find("STDIN_NOT_EOF") == std::string::npos);
-    // ssh-add -l prints one line per key: exactly one.
-    std::size_t key_lines = 0;
-    for (std::size_t at = out.find("(ED25519)"); at != std::string::npos; at = out.find("(ED25519)", at + 1)) ++key_lines;
-    CHECK_F(key_lines == 1);
-    // No key bytes came back.
-    CHECK_F(out.find("PRIVATE KEY") == std::string::npos && res.stderr_text.find("PRIVATE KEY") == std::string::npos);
-    // The agent is gone (bounded), and its socket with the scratch directory.
-    const long pid = std::strtol(line_value(out, "pid").c_str(), nullptr, 10);
-    CHECK_F(pid > 1);
-    bool gone = false;
-    for (int i = 0; i < 100 && !gone; ++i) {
-        gone = ::kill(static_cast<pid_t>(pid), 0) != 0;
-        if (!gone) std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
-    CHECK_F(gone);
-    CHECK_F(!fs::exists(sock, ec));
-    CHECK_F(!fs::exists(fs::path(scratch), ec));
+    const std::string path = line_value(res.stdout_text, "path");
+#if defined(__linux__)
+    // /proc/<the key shell>/fd/<n>: no file on disk holds the key.
+    CHECK_F(path.rfind("/proc/", 0) == 0 && path.find("/fd/") != std::string::npos);
+#else
+    CHECK_F(path.find("/broker/runs/bo-") != std::string::npos);
+#endif
+    CHECK_F(count_of(res.stdout_text, "ssh-ed25519 ") == 2);
+    CHECK_F(res.stdout_text.find("PRIVATE KEY") == std::string::npos &&
+            res.stderr_text.find("PRIVATE KEY") == std::string::npos);
+    CHECK_F(res.stderr_text.find("UNPROTECTED") == std::string::npos);
 
-    // A key ssh-add cannot load: the command never runs, exit 255 with the wrapper's words.
-    res = run_with_key(eng, conn, "-----BEGIN OPENSSH PRIVATE KEY-----\nnot-a-key-at-all-fixture\n-----END OPENSSH PRIVATE KEY-----\n");
-    CHECK_F(res.launched && res.exit_code == 255);
-    CHECK_F(res.stdout_text.find("sock=") == std::string::npos);
-    CHECK_F(res.stderr_text.find("the login key could not be loaded") != std::string::npos);
+    // 2. ssh itself, past its own close of inherited descriptors, is given it as its identity file (then the wall's
+    //    closed network stops the connection).
+    res = run_with_key(eng, conn, key_text,
+                       {"/usr/bin/ssh", "-v", "-F", "/dev/null", "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
+                        "-o", "IdentityFile=" + token, "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o",
+                        "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=/dev/null", "-p", "1", "127.0.0.1",
+                        "true"});
+    const std::size_t id_at = res.stderr_text.find("identity file ");
+    if (id_at == std::string::npos) dump("ssh", res);
+    CHECK_F(id_at != std::string::npos);
+    // ssh names the key file it was given (the token replaced): a private key with no .pub beside it reads as
+    // "type -1" here, as v1's -i file did; ssh reads it again at authentication, as ssh-keygen did twice above.
+    const std::string id_line = res.stderr_text.substr(id_at, res.stderr_text.find('\n', id_at) - id_at);
+#if defined(__linux__)
+    CHECK_F(id_line.find("identity file /proc/") == 0 && id_line.find("/fd/") != std::string::npos);
+#else
+    CHECK_F(id_line.find("/broker/runs/bo-") != std::string::npos);
+#endif
+    CHECK_F(res.exit_code == 255);
+    CHECK_F(res.stderr_text.find("PRIVATE KEY") == std::string::npos);
+
+    // 3. A key ssh-keygen cannot load: exit 3, nothing of it printed.
+    res = run_with_key(eng, conn,
+                       "-----BEGIN OPENSSH PRIVATE KEY-----\nnot-a-key-at-all-fixture\n-----END OPENSSH PRIVATE KEY-----\n",
+                       {"/bin/sh", "-c", twice, "x", token});
+    CHECK_F(res.launched && res.exit_code == 3);
+    CHECK_F(res.stdout_text.find("ssh-ed25519") == std::string::npos);
+    CHECK_F(res.stderr_text.find("not-a-key-at-all") == std::string::npos);
     eng.close();
 }
 
@@ -216,6 +227,6 @@ void run_suite() {
 
 int main() {
     run_suite();
-    std::printf("app_engine_ssh_agent_functional_test: ALL PASSED\n");
+    std::printf("app_engine_ssh_key_functional_test: ALL PASSED\n");
     return 0;
 }

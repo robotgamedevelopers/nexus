@@ -102,10 +102,10 @@ struct BrokerRunPlan {
     // A copy planned to stage in the run's scratch directory (its working directory): scp names the relative
     // kScratchCopyFile, filled by stage_copy_into before the run and read by commit_copy_from after it.
     bool copy_in_scratch = false;
-    // Part 5: the caller's login key, <login_key_root>/<login_key_name>, read off the loop by the runner's worker and
-    // given to the run's ssh-agent on its standard input. Empty: no agent.
     // Part 6: a copy_to's remote path when its run makes a missing folder (copy_to_making_folder); else empty.
     std::string ssh_remote;
+    // Part 5: the caller's login key, <login_key_root>/<login_key_name>, read off the loop by the runner's worker and
+    // given to ssh as the inherited key file kBrokerKeyFileToken stands for. Empty: no key (IdentityFile=none).
     std::string login_key_root;
     std::string login_key_name;
 };
@@ -113,16 +113,24 @@ struct BrokerRunPlan {
 inline constexpr const char* kScratchCopyFile = "payload";
 
 // Part 5 (row 1.12): v1's own login key for the caller (<ai_login_key_dir>/<ai>-pq, v1 policy/ai_login.py
-// pq_key_path), served by an ssh-agent of the run's own. ssh names the agent through SSH_AUTH_SOCK. The socket is
-// named relative to the run's working directory (its scratch directory), so no path length limit of a unix socket
-// is ever met however deep the state directory lies.
-inline constexpr const char* kRunAgentEnv = "SSH_AUTH_SOCK";
-inline constexpr const char* kRunAgentOuterScript =
-    "inner=$1; shift; exec /usr/bin/ssh-agent -a agent.sock /bin/sh -c \"$inner\" nexus-ssh \"$@\"";
-inline constexpr const char* kRunAgentInnerScript =
-    "/usr/bin/ssh-add -q - >/dev/null || { /usr/bin/ssh-agent -k >/dev/null 2>&1; "
-    "echo 'nexus_ssh: the login key could not be loaded into the run agent' >&2; exit 255; }; "
-    "\"$@\" </dev/null; rc=$?; /usr/bin/ssh-agent -k >/dev/null 2>&1; exit $rc";
+// pq_key_path), given to ssh as a key file it inherits: `IdentityFile=<kBrokerKeyFileToken>` in the plan, which the
+// key shell (kBrokerKeyScript) turns into the run's key file (on Linux /proc/<the shell>/fd/<n>, a sealed 0600 memfd;
+// elsewhere a 0600 file in the run's scratch directory) once the runner holds the key, read on its worker.
+// IdentitiesOnly=yes, IdentityAgent=none.
+// (kBrokerKeyFileToken is in policy.h, which verify_pq_ssh_argv checks it with.)
+// The wrapper that puts the key file in place of the token: a shell that holds the run's key descriptor and runs ssh
+// or scp (never exec, so the descriptor stays open while they read it; ssh itself closes every inherited descriptor
+// above 2 on start, so it opens the key again as /proc/<this shell>/fd/<n>). Elsewhere the key is the quoted scratch
+// file the runner names.
+inline constexpr const char* kBrokerKeyScript =
+    "t=$1; shift; "
+    "if [ -n \"${NEXUS_BROKER_KEY_FD-}\" ]; then k=/proc/$$/fd/$NEXUS_BROKER_KEY_FD; else k=${NEXUS_BROKER_KEY_FILE-}; fi; "
+    "[ -n \"$k\" ] || { echo 'nexus_ssh: the run has no key file' >&2; exit 255; }; "
+    "for a do shift; case $a in *\"$t\"*) a=${a%%\"$t\"*}$k${a#*\"$t\"};; esac; set -- \"$@\" \"$a\"; done; "
+    "\"$@\"";
+
+// `inner` (ssh or scp, or the copy shell) run by kBrokerKeyScript.
+CommandSpec with_broker_key(CommandSpec inner);
 
 // Part 6: a copy_to whose remote folder is missing (v1 _call: scp said "No such file or directory") makes it with
 // `mkdir -p` over the same ssh options and copies once more, in the same run. A folder that cannot be made is said on
@@ -136,8 +144,6 @@ CommandSpec copy_to_making_folder(CommandSpec scp, const std::vector<std::string
 // v1 AI_LOGIN_NAME ([a-z][a-z0-9-]{0,62}).
 bool valid_ai_login_name(std::string_view ai);
 
-// `inner` (ssh or scp) wrapped to run under the run's own ssh-agent (kRunAgentOuterScript, kRunAgentInnerScript).
-CommandSpec ssh_agent_run(CommandSpec inner);
 
 // copy_to: the checked local file, copied into <scratch_dir>/payload through descriptors (confined_io.h). copy_from:
 // <scratch_dir>/payload written into the checked local place the same way. Run off the loop (the runner's worker),

@@ -42,9 +42,10 @@ WalledRunRequest broker_run_request(const broker::CallerContext& caller, AsyncCo
     }
     if (!plan.login_key_name.empty()) {
         // Part 5: the caller's v1 login key, read here on the runner's worker (never on the loop), from beneath its
-        // directory with no link followed, and given to the run's ssh-agent on its standard input only. Its name is
-        // the connection's caller's (plan_ssh); nothing in the call's arguments names it.
-        req.broker_stdin_secret = [root = plan.login_key_root, rel = plan.login_key_name](vault::SecretBytes& out) {
+        // directory with no link followed, and given to ssh only as the run's key file
+        // (WalledRunRequest::broker_key_secret). Its name is the connection's caller's (plan_ssh); nothing in the
+        // call's arguments names it.
+        req.broker_key_secret = [root = plan.login_key_root, rel = plan.login_key_name](vault::SecretBytes& out) {
             std::string bytes;
             bool too_large = false;
             std::string why;

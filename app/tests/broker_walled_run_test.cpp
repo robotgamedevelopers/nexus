@@ -22,7 +22,9 @@
 #include <vector>
 
 #if !defined(_WIN32)
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 namespace fs = std::filesystem;
@@ -110,6 +112,9 @@ public:
     std::uint64_t last_deadline_ms = 0;
     std::string staged_seen;           // what a copy_to's scratch payload held while the program ran
     std::string write_payload;         // what a copy_from's "scp" leaves in the scratch payload
+    std::string key_seen;              // the run's key file as the program would read it (part 5)
+    unsigned key_mode = 0;
+    bool key_sealed = false;
 
     Status execute(const WalledPreparedSpawn& prepared,
                    const std::vector<std::pair<std::string, vault::SecretBytes>>& secrets, std::uint64_t deadline_ms,
@@ -120,6 +125,27 @@ public:
         last_secrets.clear();
         for (const auto& [k, v] : secrets) last_secrets[k] = std::string(v.view_utf8());
         staged_seen.clear();
+        key_seen.clear();
+        key_mode = 0;
+        key_sealed = false;
+#if defined(__linux__)
+        if (prepared.key_parent_fd >= 0) {
+            char buf[4096];
+            const ssize_t n = ::pread(prepared.key_parent_fd, buf, sizeof buf, 0);
+            if (n > 0) key_seen.assign(buf, static_cast<std::size_t>(n));
+            struct stat st{};
+            if (::fstat(prepared.key_parent_fd, &st) == 0) key_mode = st.st_mode & 0777;
+            const int seals = ::fcntl(prepared.key_parent_fd, F_GET_SEALS);
+            key_sealed = seals >= 0 && (seals & F_SEAL_WRITE) && (seals & F_SEAL_SEAL);
+        }
+#elif !defined(_WIN32)
+        if (!prepared.key_file.empty()) {
+            std::ifstream in(prepared.key_file, std::ios::binary);
+            key_seen.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+            struct stat st{};
+            if (::stat(prepared.key_file.c_str(), &st) == 0) key_mode = st.st_mode & 0777;
+        }
+#endif
         if (!prepared.scratch_dir.empty()) {
             std::ifstream in(fs::path(prepared.scratch_dir) / "payload");
             std::getline(in, staged_seen);
@@ -973,15 +999,15 @@ void test_ssh_logins_by_machine_and_registry_failure() {
     CHECK(rig.backend->calls == 2);
 }
 
-// ---- Part 5: each broker nexus_ssh run's own ssh-agent, holding only the caller's v1 login key ----
+// ---- Part 5: each broker nexus_ssh run gets the caller's v1 login key as a key file only ssh reads ----
 
 const char* const kBoKey = "-----BEGIN OPENSSH PRIVATE KEY-----\nfixture-login-key-of-bo-5c1e0a77\n-----END OPENSSH PRIVATE KEY-----\n";
 const char* const kAdaKey = "-----BEGIN OPENSSH PRIVATE KEY-----\nfixture-login-key-of-ada-91d3b2e4\n-----END OPENSSH PRIVATE KEY-----\n";
 
-struct AgentRig {
+struct KeyRig {
     std::string key_dir;
     std::unique_ptr<Rig> rig;
-    AgentRig() {
+    KeyRig() {
         rig = std::make_unique<Rig>([this](Rig& r, BrokerConfig& cfg) {
             key_dir = (r.tmp.path / "home" / ".ssh" / "nexus-ai-login").string();
             std::error_code ec;
@@ -993,9 +1019,16 @@ struct AgentRig {
     }
 };
 
-void test_ssh_run_agent_holds_callers_key_only() {
-    AgentRig a;
-    Rig& rig = *a.rig;
+bool env_has(const std::vector<std::string>& env, const std::string& prefix) {
+    for (const std::string& e : env) {
+        if (e.rfind(prefix, 0) == 0) return true;
+    }
+    return false;
+}
+
+void test_ssh_run_key_is_callers_only() {
+    KeyRig k;
+    Rig& rig = *k.rig;
     rig.backend->next.chunks = {{WalledStreamKind::Stdout, std::string("echoed ") + kBoKey}};
     bool deferred = false, is_err = false;
     const std::string text = reply_text(
@@ -1004,23 +1037,28 @@ void test_ssh_run_agent_holds_callers_key_only() {
     CHECK(deferred);
     CHECK(rig.backend->calls == 1);
     const auto& argv = rig.backend->last.argv;
-    // The broker wall wraps /bin/sh, which starts ssh-agent on a socket in the scratch dir, then ssh.
-    CHECK(argv.size() > 6 && argv[0] == "/fake/broker-wall" && argv[1] == "/bin/sh" && argv[2] == "-c");
-    CHECK(argv[3] == kRunAgentOuterScript && argv[5] == kRunAgentInnerScript);
-    CHECK(contains(argv[3], "/usr/bin/ssh-agent -a agent.sock "));
+    // The broker wall wraps the key shell, which runs ssh with the token in IdentityFile replaced by the key file.
+    CHECK(argv.size() > 7 && argv[0] == "/fake/broker-wall" && argv[1] == "/bin/sh" && argv[2] == "-c");
+    CHECK(argv[3] == kBrokerKeyScript && argv[4] == "nexus-ssh-key" && argv[5] == kBrokerKeyFileToken);
     // The remote command is the job script (part 6) running `uptime`.
     CHECK(argv[6] == "/usr/bin/ssh" && contains(argv.back(), " nexus-job run ") &&
           argv.back().size() > 7 && argv.back().substr(argv.back().size() - 7) == " uptime");
-    CHECK(any_holds(argv, "IdentityAgent=SSH_AUTH_SOCK") && any_holds(argv, "IdentitiesOnly=no") &&
-          any_holds(argv, "IdentityFile=none"));
-    CHECK(!any_holds(argv, "IdentitiesOnly=yes"));
+    CHECK(any_holds(argv, std::string("IdentityFile=") + kBrokerKeyFileToken) && any_holds(argv, "IdentitiesOnly=yes") &&
+          any_holds(argv, "IdentityAgent=none"));
+    CHECK(!any_holds(argv, "IdentitiesOnly=no") && !any_holds(argv, "ssh-agent"));
     const std::vector<std::string> inner(argv.begin() + 6, argv.end());
     std::string why;
     CHECK(verify_pq_ssh_argv(inner, why));
-    CHECK(contains(rig.backend->last.working_directory, "/broker/runs/bo-"));
-    // The key goes to standard input only: the caller's own, never another AI's, never in argv or the environment.
-    CHECK(rig.backend->last.stdin_secret_name == engine::kBrokerStdinSecretName);
-    CHECK(rig.backend->last_secrets.size() == 1 && rig.backend->last_secrets[engine::kBrokerStdinSecretName] == kBoKey);
+    // The key went where the run reads it, and nowhere else: the caller's own, 0600 and (Linux) sealed.
+    CHECK(rig.backend->key_seen == kBoKey);
+#if defined(__linux__)
+    CHECK(rig.backend->last.key_fd >= 3 && rig.backend->key_mode == 0600 && rig.backend->key_sealed);
+    CHECK(env_has(rig.backend->last.base_environment, "NEXUS_BROKER_KEY_FD=" + std::to_string(rig.backend->last.key_fd)));
+#elif !defined(_WIN32)
+    CHECK(contains(rig.backend->last.key_file, "/broker/runs/bo-") && rig.backend->key_mode == 0600);
+    CHECK(env_has(rig.backend->last.base_environment, "NEXUS_BROKER_KEY_FILE=\""));
+#endif
+    CHECK(rig.backend->last_secrets.empty());
     CHECK(!any_holds(argv, "fixture-login-key") && !any_holds(rig.backend->last.base_environment, "fixture-login-key"));
     CHECK(!any_holds(rig.backend->last.base_environment, "SSH_AUTH_SOCK=/x/agent"));
     // The broker wall grants no key directory: only scratch and known_hosts.
@@ -1030,25 +1068,25 @@ void test_ssh_run_agent_holds_callers_key_only() {
 
     // The admin gets its own key, from the connection: never one an argument names.
     (void)rig.call(caller_named("ada"), 2, "nexus_ssh", R"({"action":"run","host":"bench1","command":"true"})", deferred);
-    CHECK(rig.backend->calls == 2 && rig.backend->last_secrets[engine::kBrokerStdinSecretName] == kAdaKey);
+    CHECK(rig.backend->calls == 2 && rig.backend->key_seen == kAdaKey);
     const std::string spoof = reply_text(
         rig.call(caller_named("bo"), 3, "nexus_ssh", R"({"action":"run","host":"bench1","command":"true","key":"ada-pq"})",
                  deferred),
         is_err);
     CHECK(!deferred && is_err && !spoof.empty() && rig.backend->calls == 2);
-    // A copy runs under the agent too (scp passes the options to its ssh).
+    // A copy reads it too (scp passes the options to its ssh).
     (void)rig.call(caller_named("bo"), 4, "nexus_ssh", R"({"action":"copy_from","host":"bench1","path":"got.txt","remote":"r"})",
                    deferred);
     CHECK(rig.backend->calls == 3 && rig.backend->last.argv.size() > 6 && rig.backend->last.argv[6] == "/usr/bin/scp");
-    CHECK(rig.backend->last_secrets[engine::kBrokerStdinSecretName] == kBoKey);
+    CHECK(rig.backend->key_seen == kBoKey);
 }
 
-void test_ssh_run_agent_key_refusals() {
-    AgentRig a;
-    Rig& rig = *a.rig;
+void test_ssh_run_key_refusals() {
+    KeyRig k;
+    Rig& rig = *k.rig;
     bool deferred = false, is_err = false;
     // No key on disk: refused with its words, nothing spawned.
-    fs::remove(fs::path(a.key_dir) / "bo-pq");
+    fs::remove(fs::path(k.key_dir) / "bo-pq");
     std::string text = reply_text(
         rig.call(caller_named("bo"), 1, "nexus_ssh", R"({"action":"run","host":"bench1","command":"true"})", deferred),
         is_err);
@@ -1057,7 +1095,7 @@ void test_ssh_run_agent_key_refusals() {
 #if !defined(_WIN32)
     // A link in its place (to another AI's key) is never followed.
     std::error_code ec;
-    fs::create_symlink(fs::path(a.key_dir) / "ada-pq", fs::path(a.key_dir) / "bo-pq", ec);
+    fs::create_symlink(fs::path(k.key_dir) / "ada-pq", fs::path(k.key_dir) / "bo-pq", ec);
     CHECK(!ec);
     text = reply_text(
         rig.call(caller_named("bo"), 2, "nexus_ssh", R"({"action":"run","host":"bench1","command":"true"})", deferred),
@@ -1068,37 +1106,38 @@ void test_ssh_run_agent_key_refusals() {
     CHECK(valid_ai_login_name("bo") && valid_ai_login_name("a-1"));
     CHECK(!valid_ai_login_name("Bo") && !valid_ai_login_name("1a") && !valid_ai_login_name("a/b") &&
           !valid_ai_login_name("a.b") && !valid_ai_login_name("") && !valid_ai_login_name(std::string(64, 'a')));
-    // IdentitiesOnly=no passes the PQ check only together with the run's agent.
-    std::vector<std::string> argv = {"/usr/bin/ssh", "-F", "/dev/null", "-o", "IdentitiesOnly=no", "-o",
-                                     "IdentityFile=none", "-o", "IdentityAgent=/somewhere/else"};
+    // The PQ check: IdentitiesOnly=yes always; the key file only with no agent; no other file.
+    const std::vector<std::string> base = {"/usr/bin/ssh", "-F", "/dev/null", "-o", "BatchMode=yes", "-o",
+                                           "StrictHostKeyChecking=yes", "-o", "ForwardAgent=no", "-o",
+                                           "ClearAllForwardings=yes"};
+    auto with = [&](std::vector<std::string> extra) {
+        std::vector<std::string> a = base;
+        a.insert(a.end(), extra.begin(), extra.end());
+        return a;
+    };
     std::string why;
-    CHECK(!verify_pq_ssh_argv(argv, why));
+    CHECK(!verify_pq_ssh_argv(with({"IdentitiesOnly=no", std::string("IdentityFile=") + kBrokerKeyFileToken,
+                                    "IdentityAgent=none"}), why));
+    CHECK(!verify_pq_ssh_argv(with({"IdentitiesOnly=yes", std::string("IdentityFile=") + kBrokerKeyFileToken,
+                                    "IdentityAgent=/somewhere"}), why));
+    CHECK(!verify_pq_ssh_argv(with({"IdentitiesOnly=yes", "IdentityFile=/home/x/.ssh/id", "IdentityAgent=none"}), why));
+    CHECK(!verify_pq_ssh_argv(with({"IdentitiesOnly=no", "IdentityFile=none", "IdentityAgent=SSH_AUTH_SOCK"}), why));
 }
 
-void test_runner_stdin_secret_rules() {
+void test_runner_key_rules() {
     Rig rig;
-    // Only a BrokerOwned run takes a standard-input secret.
+    // Only a BrokerOwned run takes a key.
     engine::WalledRunRequest req;
     req.caller_ai = "bo";
     req.conn = rig.conn;
     req.tool_name = "nexus_ssh";
     req.mode = engine::WalledRunMode::SeatWorkspace;
     req.argv = {"/bin/true"};
-    req.broker_stdin_secret = [](vault::SecretBytes& out) {
-        out.assign_utf8("fixture-stdin-secret-0123456789");
+    req.broker_key_secret = [](vault::SecretBytes& out) {
+        out.assign_utf8("fixture-key-secret-0123456789");
         return Status{};
     };
     CHECK(!rig.runner->submit(std::move(req), [](WalledRunResult) {}).ok());
-    // Its reserved name is not an environment secret anyone may give.
-    engine::WalledRunRequest named;
-    named.caller_ai = "bo";
-    named.conn = rig.conn;
-    named.tool_name = "nexus_ssh";
-    named.mode = engine::WalledRunMode::BrokerOwned;
-    named.argv = {"/bin/true"};
-    named.injected_secrets.emplace_back(engine::kBrokerStdinSecretName,
-                                        vault::SecretBytes(std::string_view("fixture-stdin-secret-0123456789")));
-    CHECK(!rig.runner->submit(std::move(named), [](WalledRunResult) {}).ok());
     // A failing source fails the run with its words, before anything is spawned.
     engine::WalledRunRequest failing;
     failing.caller_ai = "bo";
@@ -1106,7 +1145,7 @@ void test_runner_stdin_secret_rules() {
     failing.tool_name = "nexus_ssh";
     failing.mode = engine::WalledRunMode::BrokerOwned;
     failing.argv = {"/bin/true"};
-    failing.broker_stdin_secret = [](vault::SecretBytes&) {
+    failing.broker_key_secret = [](vault::SecretBytes&) {
         return Status{nexus::core::platform::Code::invalid, 0, "fixture key unreadable"};
     };
     std::optional<WalledRunResult> got;
@@ -1252,9 +1291,9 @@ int main() {
     test_read_fleet_for();
     test_ssh_hosts_from_registry();
     test_ssh_logins_by_machine_and_registry_failure();
-    test_ssh_run_agent_holds_callers_key_only();
-    test_ssh_run_agent_key_refusals();
-    test_runner_stdin_secret_rules();
+    test_ssh_run_key_is_callers_only();
+    test_ssh_run_key_refusals();
+    test_runner_key_rules();
     test_job_script_is_v1s();
     test_job_words_as_v1();
     test_copy_to_makes_missing_folder();
