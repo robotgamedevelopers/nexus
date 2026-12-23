@@ -100,7 +100,8 @@ foreach(pair Busy:NeverCut Keep:NoBreakerKept NoBack:AlwaysAVersion Retry:Broken
     app_drivers_tlc(app_drivers_tlc_vendor_update_witness_${lower} VendorUpdate witnesses/WVendorUpdate${fault}.cfg
                     invariant PROPERTY ${invariant})
 endforeach()
-foreach(seed 1 2 3 4 5 6 7 8)
+# Seeds 37 and 52: Claude's two links on macOS (seed 1 mod 3, the walk's bundle shape) with a stop mid-step (2 mod 5).
+foreach(seed 1 2 3 4 5 6 7 8 37 52)
     app_drivers_tlc(app_drivers_tlc_vendor_update_trace_${seed} VendorUpdateTrace VendorUpdateTrace.cfg pass
                     WALK app_drivers_vendor_update_walk DATA VendorUpdateTraceData SEED ${seed} STEPS 200)
 endforeach()

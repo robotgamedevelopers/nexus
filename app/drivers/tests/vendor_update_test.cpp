@@ -206,7 +206,7 @@ struct Machine {
                 *why = Note{"detail", {{"text", "the sessions could not be read"}}};
                 return false;
             }
-            const std::string v = version("/home/bin/claude");
+            const std::string v = version(links.count(kBundleProgram) != 0 ? kBundleProgram : "/home/bin/claude");
             ais->clear();
             const bool broken = breaks.count(v) != 0;
             ais->push_back(Ready{"ai1", !broken, broken ? "its tools step failed" : ""});
@@ -227,6 +227,29 @@ Machine claudeMachine(const std::string& installed) {
         const std::string v = args.size() >= 2 && args[0] == "install" ? args[1] : self.latest;
         self.files["/home/versions/" + v] = v;
         self.links["/home/bin/claude"] = "/home/versions/" + v;
+    };
+    return m;
+}
+
+// Claude Code's native install on macOS since 2.1.353: two links. ~/.local/bin/claude links to versions/<version>, and
+// that links to the program inside its app bundle, bundles/<version>@<build>/claude.app/Contents/MacOS/claude. Its
+// updater adds a version (its link and its bundle) and switches the FIRST link; it leaves the version before in place.
+const std::string kBundleProgram = "/home/.local/bin/claude";
+std::string bundleOf(const std::string& v) {
+    return "/home/.local/share/claude/bundles/" + v + "@b1/claude.app/Contents/MacOS/claude";
+}
+std::string versionLink(const std::string& v) { return "/home/.local/share/claude/versions/" + v; }
+Machine bundleMachine(const std::string& installed) {
+    Machine m;
+    auto place = [](Machine& self, const std::string& v) {
+        self.files[bundleOf(v)] = v;
+        self.files[bundleOf(v) + "-resources"] = v;   // the bundle's other files, beside its program
+        self.links[versionLink(v)] = bundleOf(v);
+        self.links[kBundleProgram] = versionLink(v);
+    };
+    place(m, installed);
+    m.updater = [place](Machine& self, const std::vector<std::string>& args) {
+        place(self, args.size() >= 2 && args[0] == "install" ? args[1] : self.latest);
     };
     return m;
 }
@@ -806,6 +829,91 @@ void testSteps() {
         book.book("codex")->foreign = "0.155.0";
         CHECK(again.read(book.text(), &why) && again.book("codex")->foreign == "0.155.0");
     }
+    // Claude's two links on macOS (bundleMachine). The step records the chain and the real file at its start; starts
+    // run the version before in its bundle (never a bare copy of its program outside it, never "" while the copy is
+    // not whole); after a stop past the install, the way back puts the FIRST link back, the one the updater switched.
+    {
+        Machine m = bundleMachine("2.1.353");
+        m.latest = "2.1.360";
+        Ports p = m.ports();
+        Engine book(table());
+        begin(book, "claude", kBundleProgram, "2.1.353");
+        book.next("claude", 0, Policy{}, true);
+        book.checked("claude", 0, answer("2.1.353", "2.1.360"));
+        const auto s = book.next("claude", 0, Policy{}, true);
+        CHECK(s && s->kind == StepKind::Update);
+        const Kept k = kept_paths(kBundleProgram, "2.1.353", "/keep", p);
+        CHECK(k.real == bundleOf("2.1.353") && k.chain.size() == 2);
+        CHECK((k.chain[0] == Link{kBundleProgram, versionLink("2.1.353")}));
+        CHECK((k.chain[1] == Link{versionLink("2.1.353"), bundleOf("2.1.353")}));
+        book.begin_step("claude", k);
+        // No copy kept yet: the start is pinned all the same, to the version before in its bundle.
+        CHECK(pin_for(*book.book("claude"), "/keep", p) == bundleOf("2.1.353"));
+        // The step runs to the install and the server stops: the book read back, the machine as it is.
+        m.kept[k.unit] = "2.1.353";
+        m.updater(m, {"install", "2.1.360"});
+        CHECK(m.version(kBundleProgram) == "2.1.360");
+        Engine again(table());
+        Note why;
+        CHECK(again.read(book.text(), &why));
+        const Book b = *again.book("claude");   // as read back (updated() below clears the book's)
+        CHECK(b.interrupted && b.before_real == k.real && b.before_chain == k.chain);
+        CHECK(pin_for(b, "/keep", p) == bundleOf("2.1.353") && m.version(pin_for(b, "/keep", p)) == "2.1.353");
+        const auto rs = again.next("claude", 1, Policy{}, true);
+        CHECK(rs && rs->kind == StepKind::Recover);
+        Result r = recover(kBundleProgram, b.from, b.kept_unit, "/keep", p, b.before_chain, b.before_real);
+        CHECK(r.end == Result::End::RolledBack && !r.back_failed && r.to == "2.1.360");
+        CHECK(m.links[kBundleProgram] == versionLink("2.1.353") && m.version(kBundleProgram) == "2.1.353");
+        CHECK(m.links[versionLink("2.1.360")] == bundleOf("2.1.360"));   // the version tried is left as it was
+        CHECK(again.updated("claude", 2, r).kind == "recovered-back");
+        CHECK(again.book("claude")->before_chain.empty() && again.book("claude")->before_real.empty());
+        // The updater removed the version before (its bundle gone): starts run the copy, and the way back puts the
+        // copy back where it was, then the link.
+        m.updater(m, {"install", "2.1.360"});
+        m.files.erase(bundleOf("2.1.353"));
+        m.files.erase(bundleOf("2.1.353") + "-resources");
+        CHECK(pin_for(b, "/keep", p) == k.program && m.version(k.program) == "2.1.353");
+        r = recover(kBundleProgram, b.from, b.kept_unit, "/keep", p, b.before_chain, b.before_real);
+        CHECK(r.end == Result::End::RolledBack && !r.back_failed && m.version(kBundleProgram) == "2.1.353");
+        CHECK(m.files[bundleOf("2.1.353")] == "2.1.353");
+        // Gone and no whole copy: said, nothing changed.
+        m.updater(m, {"install", "2.1.360"});
+        m.files.erase(bundleOf("2.1.353"));
+        m.kept.clear();
+        CHECK(pin_for(b, "/keep", p).empty());
+        r = recover(kBundleProgram, b.from, b.kept_unit, "/keep", p, b.before_chain, b.before_real);
+        CHECK(r.back_failed && r.back_why.kind == "no-copy" && m.version(kBundleProgram) == "2.1.360");
+    }
+    // The same shape through a whole update: a version that stops an AI goes back by the first link.
+    {
+        Machine m = bundleMachine("2.1.353");
+        m.breaks = {"2.1.360"};
+        Ports p = m.ports();
+        const Result r = update(claude, kBundleProgram, "2.1.360", "/keep", {}, p);
+        CHECK(r.end == Result::End::RolledBack && !r.back_failed && r.to == "2.1.360");
+        CHECK(m.links[kBundleProgram] == versionLink("2.1.353") && m.version(kBundleProgram) == "2.1.353");
+    }
+    // A program that is its own file (replaced in place) is never pinned to itself: only to the whole copy.
+    {
+        Machine m;
+        m.files["/opt/agy"] = "1.4.0";
+        Ports p = m.ports();
+        const Kept k = kept_paths("/opt/agy", "1.4.0", "/keep", p);
+        CHECK(k.real == "/opt/agy" && k.chain.empty() && k.program == "/keep/1.4.0/agy");
+        Book b;
+        b.program = "/opt/agy";
+        b.from = "1.4.0";
+        b.kept_unit = k.unit;
+        b.kept_program = k.program;
+        b.before_chain = k.chain;
+        b.before_real = k.real;
+        CHECK(pin_for(b, "/keep", p).empty());
+        m.kept[k.unit] = "1.4.0";
+        CHECK(pin_for(b, "/keep", p) == k.program);
+        m.files["/opt/agy"] = "1.5.0";   // stopped after the install: the copy goes back over it
+        const Result r = recover("/opt/agy", "1.4.0", b.kept_unit, "/keep", p, b.before_chain, b.before_real);
+        CHECK(r.end == Result::End::RolledBack && !r.back_failed && m.files["/opt/agy"] == "1.4.0");
+    }
     // No AI ready before the install: nothing is installed (the check after could catch nothing), unless each was
     // refused only for a version too old, which is what the update is for.
     {
@@ -899,6 +1007,31 @@ void testText() {
           hc->kept_program.empty());
     CHECK(strict.book("evil") == nullptr);
     CHECK(strict.book("grok") != nullptr && strict.book("grok")->program.empty() && strict.book("grok")->interrupted);
+    // A recorded chain is taken whole or not at all: a line that is not a clean path, or a chain that is not the
+    // program's (it does not resolve the program to the real file it names), and none of it is.
+    {
+        const std::string head = "nexus-harness-updates 1\nharness claude\nprogram /home/bin/claude\n"
+                                 "installed 2.1.289\nupdating 2.1.289\n";
+        const std::string good = "before-link /home/bin/claude\t/home/v/2.1.289\nbefore-real /home/v/2.1.289\n";
+        Engine ok(table());
+        CHECK(ok.read(head + good + "end\n", &why));
+        CHECK(ok.book("claude")->before_real == "/home/v/2.1.289" && ok.book("claude")->before_chain.size() == 1);
+        for (const std::string& bad : {
+                 std::string("before-link /home/bin/claude\t../v/2.1.289\nbefore-real /home/v/2.1.289\n"),
+                 std::string("before-link /home/bin/claude\t/home/v/2.1.289\nbefore-real /etc/other\n"),
+                 std::string("before-link /etc/x\t/home/v/2.1.289\nbefore-real /home/v/2.1.289\n"),
+                 std::string("before-link /home/bin/claude\nbefore-real /home/v/2.1.289\n"),
+                 good + "before-link /home/v/../x\t/y\n",
+             }) {
+            Engine e3(table());
+            CHECK(e3.read(head + bad + "end\n", &why));
+            CHECK(e3.book("claude")->interrupted && e3.book("claude")->before_real.empty() &&
+                  e3.book("claude")->before_chain.empty());
+        }
+        Engine idle(table());   // a chain is a step's: a book not in one keeps none
+        CHECK(idle.read("nexus-harness-updates 1\nharness claude\nprogram /home/bin/claude\n" + good + "end\n", &why));
+        CHECK(idle.book("claude")->before_real.empty());
+    }
     // Read back mid-step for another program than its sessions now run: stranded, said loudly; nothing goes back and
     // no start is pinned, until its sessions run the book's program again.
     {
@@ -928,7 +1061,7 @@ void testText() {
         e2.next("claude", 0, daily, true);
         e2.checked("claude", 0, answer("2.1.289", "2.1.333"));
         e2.next("claude", 0, daily, true);
-        e2.begin_step("claude", "/keep/2.1.289/2.1.289", "/keep/2.1.289/2.1.289");
+        e2.begin_step("claude", Kept{"/keep/2.1.289/2.1.289", "/keep/2.1.289/2.1.289", {}, {}});
         Engine again(table());
         CHECK(again.read(e2.text(), &why));
         CHECK(again.book("claude")->kept_program == "/keep/2.1.289/2.1.289" && again.book("claude")->interrupted);

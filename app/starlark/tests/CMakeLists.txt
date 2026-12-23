@@ -17,7 +17,8 @@ if(NEXUS_STARLARK_TESTS)
     target_compile_definitions(nexus_a13_starlark_test PRIVATE
         NEXUS_S1_PRELUDE_DIR="${NEXUS_S1_PRELUDE_DIR}")
     add_test(NAME a13_starlark_unit COMMAND nexus_a13_starlark_test)
-    set_tests_properties(a13_starlark_unit PROPERTIES TIMEOUT 120)
+    # functional: its reload races pace the writer with real-time sleeps (2 ms and 5 ms) while reader threads run.
+    set_tests_properties(a13_starlark_unit PROPERTIES TIMEOUT 120 LABELS functional)
     # The 100 ms reload budget is a wall-clock measurement, not a per-commit gate: label nightly, so per-commit CI
     # (-LE '^nightly$') leaves it to the nightly's v2-nightly-tier. a13_starlark_unit holds the reload by count.
     add_test(NAME a13_starlark_reload_bench COMMAND nexus_a13_starlark_test --reload-bench)

@@ -7,7 +7,9 @@
 // The world: the vendor publishes versions 1.0.1 to 1.0.<MaxVersion> in order; the harness's program links to its
 // versions/ file, flipped by a fake updater (`install <version>` for a harness that can check, `update` for its newest
 // for one that cannot), which may fail or leave a broken link (no version at all); on some seeds the install has
-// Codex's shape (the program links to current/bin/h, and current to a release directory, kept whole); the clock
+// Codex's shape (the program links to current/bin/h, and current to a release directory, kept whole), on others
+// Claude's on macOS since 2.1.353 (two links: the program to versions/<v>, that to the program inside its bundle,
+// bundles/<v>/h.app/Contents/MacOS/h; the updater switches the first); the clock
 // ticks; two AIs start and end turns, on the version their start ran; an AI's start is refused as too old; the fake
 // canary says the AIs are not ready on the versions in Breaks; the server may stop in the middle of a step: while
 // the copy is kept (a half-written copy is left under its temporary name), in the install (before or after it flips
@@ -123,6 +125,8 @@ public:
         // beside its old version may begin while turns run); else beside, Codex's shape on some seeds.
         beside_ = seed % 3 != 2 && fault_ != Fault::Busy;
         codex_ = beside_ && (seed / 2) % 2 == 1;
+        // Residues kept across the attempts (4620 = 4 * 3 * 5 * 7 * 11): Claude's bundle on seeds 1 mod 3.
+        bundle_ = beside_ && !codex_ && seed % 3 == 1;
         harness_ = canCheck_ ? "claude" : "grok";
         Updater u;
         u.harness = harness_;
@@ -190,11 +194,21 @@ public:
 
 private:
     // Where version v's program file is, and the link the updater flips to it.
-    std::string unitOf(int v) const { return codex_ ? "/h/releases/" + ver(v) : "/h/versions/" + ver(v); }
+    std::string unitOf(int v) const {
+        if (bundle_) return "/h/bundles/" + ver(v) + "/h.app/Contents/MacOS/h";
+        return codex_ ? "/h/releases/" + ver(v) : "/h/versions/" + ver(v);
+    }
     std::string flipped() const { return codex_ ? "/h/current" : kProgram; }
     void place(int v) {
         if (!beside_) {
             files_[kProgram] = v;   // replaced in place
+            return;
+        }
+        if (bundle_) {
+            files_[unitOf(v)] = v;
+            files_["/h/bundles/" + ver(v) + "/h.app/Contents/Resources/h.dat"] = v;
+            links_["/h/versions/" + ver(v)] = unitOf(v);
+            links_[kProgram] = "/h/versions/" + ver(v);
             return;
         }
         if (codex_) {
@@ -461,9 +475,10 @@ private:
                 if (!quiet() && (!beside_ || s->kind == StepKind::Recover)) cut_ = true;
                 if (s->kind == StepKind::Update) {
                     Ports q = ports();
-                    const Kept k = kept_paths(kProgram, b.from, kKeep, q);
-                    engine_.begin_step(harness_, k.unit, k.program);
-                    if (fault_ != Fault::NoPin) pins_[kProgram] = end(kProgram);   // its real file, as now
+                    engine_.begin_step(harness_, kept_paths(kProgram, b.from, kKeep, q));
+                    // Its real file before the step (pin_for); none recorded: the program as it is now.
+                    const std::string pin = pin_for(b, kKeep, q);
+                    if (fault_ != Fault::NoPin) pins_[kProgram] = pin.empty() ? end(kProgram) : pin;
                 }
                 pending_ = true;
                 target_ = s->target;
@@ -478,8 +493,10 @@ private:
         Ports p = ports();
         Book& b = *engine_.book(harness_);
         if (b.interrupted) {
-            const Result r = recover(kProgram, b.from, b.kept_unit, kKeep, p);
-            if (r.end == Result::End::RolledBack || r.end == Result::End::Nothing) recovered_ = !r.back_failed;
+            const Result r = recover(kProgram, b.from, b.kept_unit, kKeep, p, b.before_chain, b.before_real);
+            // A stop after the install, gone back from: what a seed that wants a stop asks for (a stop before the
+            // install leaves nothing to go back from, and would not try the way back at all).
+            if (r.end == Result::End::RolledBack) recovered_ = recovered_ || !r.back_failed;
             engine_.updated(harness_, now_ * kTick, r);
             pins_.clear();
             record("recover");
@@ -568,6 +585,7 @@ private:
     int latest_ = 1;
     bool beside_ = true;             // its updater installs beside the old version (else in place)
     bool codex_ = false;             // the install has Codex's shape
+    bool bundle_ = false;            // ... Claude's on macOS: two links, the program inside its bundle
     std::map<std::string, std::string> links_;
     std::map<std::string, int> files_;
     std::map<std::string, int> kept_;

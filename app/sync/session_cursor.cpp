@@ -876,6 +876,8 @@ Status SessionCursorEngine::close_session(std::uint64_t session_id) {
         if (!dm.is_ok()) return dm;
         auto di = tx.erase(kKindSessionInfo, std::to_string(session_id));
         if (!di.is_ok()) return di;
+        auto dcr = tx.erase(kKindSessionCredits, std::to_string(session_id));
+        if (!dcr.is_ok()) return dcr;
         return flush_ai_cursors_unlocked(tx, ai);
     });
     if (!st.is_ok()) {
