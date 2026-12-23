@@ -114,6 +114,70 @@ bool clean_path(const std::string& p) {
     return true;
 }
 
+// An absolute path with its `.` and `..` parts taken out by their names (the way a link's target is read beside it);
+// "" for a path that is not absolute.
+std::string normal(const std::string& p) {
+    if (p.empty() || p[0] != '/') return {};
+    std::vector<std::string> parts;
+    std::size_t at = 1;
+    while (at <= p.size()) {
+        const std::size_t slash = p.find('/', at);
+        const std::string part = p.substr(at, slash == std::string::npos ? std::string::npos : slash - at);
+        if (part == "..") {
+            if (!parts.empty()) parts.pop_back();
+        } else if (!part.empty() && part != ".") {
+            parts.push_back(part);
+        }
+        if (slash == std::string::npos) break;
+        at = slash + 1;
+    }
+    std::string out;
+    for (const std::string& part : parts) out += "/" + part;
+    return out.empty() ? std::string("/") : out;
+}
+
+// A path a book's line can hold as it is: clean, with no tab or line break.
+bool book_path(const std::string& p) {
+    return clean_path(p) && p.find_first_of("\t\n\r") == std::string::npos;
+}
+
+// Each link met resolving `path` through `links` alone (each target absolute), as Ports::chain meets them, and the path
+// it ends at: how a recorded chain is checked to be the chain of its program.
+std::vector<Link> chain_through(const std::vector<Link>& links, const std::string& path, std::string* end) {
+    std::vector<Link> out;
+    std::string cur = path;
+    for (std::size_t hop = 0; hop <= links.size(); ++hop) {
+        bool met = false;
+        for (std::size_t at = 1; at <= cur.size();) {
+            const std::size_t slash = cur.find('/', at);
+            const std::string prefix = cur.substr(0, slash);
+            const auto l = std::find_if(links.begin(), links.end(), [&](const Link& x) { return x.path == prefix; });
+            if (l != links.end()) {
+                out.push_back(*l);
+                cur = l->target + (slash == std::string::npos ? std::string() : cur.substr(slash));
+                met = true;
+                break;
+            }
+            if (slash == std::string::npos) break;
+            at = slash + 1;
+        }
+        if (!met) break;
+    }
+    *end = cur;
+    return out;
+}
+
+// A recorded chain and real file are the program's: every path a book can hold, and resolving the program through the
+// chain's links alone meets exactly them and ends at the real file. Anything else is no record.
+bool chain_is_programs(const std::string& program, const std::vector<Link>& chain, const std::string& real) {
+    if (!book_path(program) || !book_path(real)) return false;
+    for (const Link& l : chain) {
+        if (!book_path(l.path) || !book_path(l.target)) return false;
+    }
+    std::string end;
+    return chain_through(chain, program, &end) == chain && end == real;
+}
+
 // `path` is `dir`/<one name, never a temporary copy's>/... (a kept copy of version `from` under the keep directory).
 bool kept_under(const std::string& path, const std::string& dir) {
     if (!clean_path(path) || !starts_with(path, dir + "/")) return false;
@@ -313,11 +377,15 @@ Note Engine::use(const std::string& harness, const std::string& program) {
     return {};
 }
 
-void Engine::begin_step(const std::string& harness, const std::string& kept_unit, const std::string& kept_program) {
+void Engine::begin_step(const std::string& harness, const Kept& kept) {
     Book* b = book(harness);
     if (b == nullptr || b->phase != Phase::Updating || b->interrupted) return;
-    b->kept_unit = kept_unit;
-    b->kept_program = kept_program;
+    b->kept_unit = kept.unit;
+    b->kept_program = kept.program;
+    // Only a chain that is the book's program's (kept_paths() records nothing else; read() takes nothing else).
+    const bool ok = !kept.real.empty() && chain_is_programs(b->program, kept.chain, kept.real);
+    b->before_chain = ok ? kept.chain : std::vector<Link>{};
+    b->before_real = ok ? kept.real : std::string();
 }
 
 bool Engine::installable(const Book& b, const Updater& u, const std::string& v) const {
@@ -428,6 +496,8 @@ Note Engine::updated(const std::string& harness, std::uint64_t now, const Result
     b->from.clear();
     b->kept_unit.clear();
     b->kept_program.clear();
+    b->before_chain.clear();
+    b->before_real.clear();
     Note line;
     const std::map<std::string, std::string> fromTo = {{"from", r.from}, {"to", r.to}};
     switch (r.end) {
@@ -497,6 +567,10 @@ std::string Engine::text() const {
         // v2's keys (v1.0.80 skips them).
         if (!b.kept_unit.empty()) out += "kept-unit " + one_line(b.kept_unit) + "\n";
         if (!b.kept_program.empty()) out += "kept-program " + one_line(b.kept_program) + "\n";
+        if (!b.before_real.empty()) {
+            for (const Link& l : b.before_chain) out += "before-link " + l.path + "\t" + l.target + "\n";
+            out += "before-real " + b.before_real + "\n";
+        }
         if (b.outcome != Outcome::None) out += "outcome " + std::string(outcome_name(b.outcome)) + "\n";
         if (!b.check_note.empty()) out += "check-note " + note_text(b.check_note) + "\n";
         if (!b.update_note.empty()) out += "update-note " + note_text(b.update_note) + "\n";
@@ -512,7 +586,9 @@ bool Engine::read(const std::string& text, Note* why) {
         return false;
     }
     std::map<std::string, Book> books;
+    std::map<std::string, bool> chain_bad;   // a book with a before-link line that does not read
     Book* b = nullptr;
+    bool* bad = nullptr;
     bool ended_ok = false;
     while (std::getline(in, line)) {
         if (line == "end") {
@@ -524,6 +600,7 @@ bool Engine::read(const std::string& text, Note* why) {
         const std::string value = space == std::string::npos ? std::string() : line.substr(space + 1);
         if (key == "harness") {
             b = &books[value];
+            bad = &chain_bad[value];
             continue;
         }
         if (b == nullptr) {
@@ -542,6 +619,16 @@ bool Engine::read(const std::string& text, Note* why) {
         else if (key == "updating" && version) { b->from = value; b->interrupted = true; }
         else if (key == "kept-unit" && clean_path(value)) b->kept_unit = value;
         else if (key == "kept-program" && clean_path(value)) b->kept_program = value;
+        else if (key == "before-link") {
+            const auto tab = value.find('\t');
+            const Link l{value.substr(0, tab), tab == std::string::npos ? std::string() : value.substr(tab + 1)};
+            if (book_path(l.path) && book_path(l.target)) b->before_chain.push_back(l);
+            else *bad = true;
+        }
+        else if (key == "before-real") {
+            if (book_path(value)) b->before_real = value;
+            else *bad = true;
+        }
         else if (key == "updated" && read_ms(value, &ms)) b->updated_at = ms;
         else if (key == "outcome") {
             for (Outcome o : {Outcome::Applied, Outcome::Back, Outcome::Failed, Outcome::Same}) {
@@ -555,6 +642,14 @@ bool Engine::read(const std::string& text, Note* why) {
     if (!ended_ok) {
         *why = note("book-unended");
         return false;
+    }
+    // A recorded chain is taken whole or not at all: every line of it read, and it is the program's chain.
+    for (auto& [name, book] : books) {
+        if (chain_bad[name] || !book.interrupted || book.before_real.empty() ||
+            !chain_is_programs(book.program, book.before_chain, book.before_real)) {
+            book.before_chain.clear();
+            book.before_real.clear();
+        }
     }
     // A harness the table does not know is left out.
     for (auto it = books.begin(); it != books.end();) it = updater(it->first) == nullptr ? books.erase(it) : std::next(it);
@@ -663,7 +758,9 @@ bool go_back(const std::string& program, const std::vector<Link>& chain, const s
     if (!ports.exists(unit) && !ports.restore(kept, unit, detail)) return false;
     const std::vector<Link> now = ports.chain(program);
     for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
-        const bool same = std::any_of(now.begin(), now.end(), [&](const Link& l) { return l == *it; });
+        const bool same = std::any_of(now.begin(), now.end(), [&](const Link& l) {
+            return l.path == it->path && normal(resolved(l)) == normal(resolved(*it));
+        });
         if (!same && !ports.relink(it->path, it->target, detail)) return false;
     }
     return true;
@@ -779,11 +876,25 @@ Kept kept_paths(const std::string& program, const std::string& from, const std::
     if (real == unit) k.program = k.unit;
     else if (!real.empty() && starts_with(real, unit + "/")) k.program = k.unit + real.substr(unit.size());
     else k = Kept{};   // the program is not inside what would be kept: nothing to pin to
+    // The chain as it is before the step, each target as an absolute path, and the real file: recorded only whole.
+    std::vector<Link> before;
+    for (const Link& l : chain) before.push_back(Link{l.path, normal(resolved(l))});
+    if (chain_is_programs(program, before, real)) {
+        k.chain = std::move(before);
+        k.real = real;
+    }
     return k;
 }
 
 std::string pin_for(const Book& b, const std::string& keep_dir, Ports& ports) {
-    if (b.stranded || b.from.empty() || b.kept_program.empty()) return {};
+    if (b.stranded || b.from.empty()) return {};
+    // The file it ran before the step, in its place (a bundle's program in its bundle), while the updater leaves it:
+    // one that installs beside switches a link and leaves it. A program that is its own file is replaced in place:
+    // never that.
+    if (!b.before_real.empty() && !b.before_chain.empty() && b.before_real != b.program &&
+        ports.exists(b.before_real))
+        return b.before_real;
+    if (b.kept_program.empty()) return {};
     const std::string dir = keep_dir + "/" + b.from;
     if (!kept_under(b.kept_program, dir) || !kept_under(b.kept_unit, dir)) return {};
     if (!starts_with(b.kept_program, b.kept_unit) ||
@@ -793,7 +904,8 @@ std::string pin_for(const Book& b, const std::string& keep_dir, Ports& ports) {
 }
 
 Result recover(const std::string& program, const std::string& from, const std::string& kept_unit_path,
-               const std::string& keep_dir, Ports& ports) {
+               const std::string& keep_dir, Ports& ports, const std::vector<Link>& before_chain,
+               const std::string& before_real) {
     Result r;
     r.from = from;
     Note why;
@@ -818,16 +930,34 @@ Result recover(const std::string& program, const std::string& from, const std::s
             }
         }
     }
+    std::string detail;
+    bool back = false;
+    if (!before_real.empty()) {
+        // The chain recorded at the step's start goes back as update() puts it back: the version before from the
+        // copy where it is gone, then each link the updater switched flipped back (Claude on macOS switches the first
+        // of two).
+        const std::string unit = kept_unit(program, before_chain);
+        if ((before_chain.empty() || !ports.exists(unit)) && kept.empty()) {
+            r.back_failed = true;
+            r.back_why = note("no-copy", {{"version", from}});
+            return r;
+        }
+        back = go_back(program, before_chain, unit, kept, ports, &detail);
+        if (!back || installed_version(program, ports, &why) != from) {
+            r.back_failed = true;
+            r.back_why = detail.empty() ? note("back-not", {{"version", from}}) : note("detail", {{"text", detail}});
+        }
+        return r;
+    }
     if (kept.empty()) {
         r.back_failed = true;
         r.back_why = note("no-copy", {{"version", from}});
         return r;
     }
-    // The chain as it is now names the new version; the kept copy goes back where the last link names, or over the
-    // program. A step stopped before its install changed nothing, and was caught above.
+    // A v1.0.80 book, which records no chain: the chain as it is now names the new version; the kept copy goes back
+    // where the last link names, or over the program. A step stopped before its install changed nothing, and was
+    // caught above.
     const std::vector<Link> chain = ports.chain(program);
-    std::string detail;
-    bool back = false;
     if (chain.empty()) {
         back = ports.restore(kept, program, &detail);
     } else {
