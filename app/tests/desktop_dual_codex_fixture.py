@@ -54,7 +54,7 @@ def main():
         if phase != "ready":
             error = f"Expected {phase} before {method}"
         elif method == "account/read":
-            # Signed in with a paid ChatGPT plan, as nexus reads it before the thread (v1 backends.py:1743-1752).
+            # Signed in with a paid ChatGPT plan, as nexus reads it before the thread (v1 backends.py:1736-1745).
             send(id=request_id, result={"account": {"type": "chatgpt", "email": "fixture@example.com",
                                                     "planType": "plus"}})
             continue

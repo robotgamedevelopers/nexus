@@ -107,7 +107,7 @@ public:
                              std::string_view vendor_sid, std::string_view text);
     std::string encode_stop(std::uint64_t req_id, std::uint64_t turn, std::string_view vendor_sid) const;
     std::string encode_catalog_query(std::uint64_t req_id) const;
-    // Codex's account/read with refreshToken false (v1 backends.py:1743), the step of its boot between initialize and
+    // Codex's account/read with refreshToken false (v1 backends.py:1736), the step of its boot between initialize and
     // the thread (sessions.cpp advance_codex_boot; its answer is read by codex_account_answer, login_words.h).
     std::string encode_account_read(std::uint64_t req_id) const;
 
@@ -239,7 +239,7 @@ private:
     mutable std::map<std::uint64_t, std::string> login_requests_;
     // The account checks v1 makes before a turn, the adapter's own requests (row 2.5 part 3): Muse's account/read
     // after initialize's answer, then usage/refresh (v1 muse_account.py:444-457); Grok's _x.ai/billing after the
-    // session's answer (v1 backends.py:2250-2253). By id: the request this adapter waits on and the step it is
+    // session's answer (v1 backends.py:2252-2253). By id: the request this adapter waits on and the step it is
     // (initialize, session/new and session/load are written by encode_initialize and encode_session_open, which are
     // const). The adapter's own requests take ids from kAccountCheckFirstId up, a range the session manager's ids
     // (1 up, one per request of one driver) never reach, so neither answer is taken for the other's.

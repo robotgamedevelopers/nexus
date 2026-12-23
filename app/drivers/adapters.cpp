@@ -2743,7 +2743,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
     const JsonValue* result = doc.get("result");
     const JsonValue* error_obj = doc.get("error");
 
-    // The account checks before a turn (v1 backends.py:2250-2253, muse_account.py:444-457).
+    // The account checks before a turn (v1 backends.py:2252-2253, muse_account.py:444-457).
     if (account_check_answered(doc, active_turn, events_out)) return Status::ok();
 
     if (error_obj && error_obj->is_object()) {
