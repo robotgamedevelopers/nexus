@@ -1,11 +1,12 @@
 // Seeded trace walk of an upgrade's drain (swap row 3.10): the real DriverSessionManager and UpgradeDrain
 // (app/drivers/upgrade_drain.h) over an in-memory store and a fake process host, two sessions on the Mock harness.
-// Each step is a prompt, a turn's end (with or without a background agent left running), an agent's end, a tick of the
-// clock, or an ask of the drain; the code's own state is recorded after each, and TLC checks the trace against
+// Each step is a prompt, a turn's end (with or without a background agent left running), an agent's end, the driver's
+// busy line (true with no turn open, or false), a tick of the clock, or an ask of the drain; the code's own state is recorded after each, and TLC checks the trace against
 // models/AppUpgradeDrain.tla through models/AppUpgradeDrainTrace.tla.
 //
 // Usage: app_drivers_upgrade_drain_walk SEED STEPS OUT.tla [--faulty-KIND]
-//   KIND: waitsonidle, nodeadline, stopsbusy, marksdown, stopsearly (UpgradeDrainFaults); the un-faulted model must refuse each.
+//   KIND: waitsonidle, nodeadline, stopsbusy, marksdown, stopsearly (UpgradeDrainFaults), ignoresbusy
+//   (DriverFaultToggles::upgrade_ignores_harness_busy); the un-faulted model must refuse each.
 //
 // The seam: the fake host (which driver a line goes to, a stop's exit) and the clock are the walk's.
 #include "upgrade_drain.h"
@@ -50,10 +51,13 @@ std::string agents_line(std::uint32_t count) {
     return proto::encode_driver_message(ca);
 }
 
+std::string busy_line(bool busy) { return proto::encode_driver_message(proto::Busy{busy}); }
+
 const char* work_of(const DriverSessionManager& mgr, const std::string& id, const SessionSnapshot& s) {
     if (s.open_turn != 0) return "turn";
     if (s.child_count > 0) return "agent";
     if (mgr.upgrade_work(id) == DriverSessionManager::kUpgradeWorkEnding) return "ending";
+    if (s.harness_busy) return "busy";
     return "none";
 }
 
@@ -92,6 +96,7 @@ int main(int argc, char** argv) {
     const std::uint64_t steps = std::strtoull(argv[2], nullptr, 10);
     const std::string out_path = argv[3];
     UpgradeDrainFaults faults;
+    DriverFaultToggles driver_faults;
     std::string faulty;
     if (argc >= 5) {
         if (std::strncmp(argv[4], "--faulty-", 9) != 0) {
@@ -104,6 +109,7 @@ int main(int argc, char** argv) {
         else if (faulty == "stopsbusy") faults.stops_busy = true;
         else if (faulty == "marksdown") faults.marks_down = true;
         else if (faulty == "stopsearly") faults.stops_early = true;
+        else if (faulty == "ignoresbusy") driver_faults.upgrade_ignores_harness_busy = true;
         else {
             std::fprintf(stderr, "upgrade_drain_walk: unknown fault %s\n", faulty.c_str());
             return 2;
@@ -119,7 +125,7 @@ int main(int argc, char** argv) {
     if (!st::Store::open(fs, "upgrade-drain-walk", st::OpenOptions{}, store).is_ok()) return 1;
     SeatHost host;
     std::unique_ptr<DriverSessionManager> mgr;
-    if (!DriverSessionManager::open(*store, host, "srv-guid-upgrade-walk", "/srv", mgr).is_ok()) return 1;
+    if (!DriverSessionManager::open(*store, host, "srv-guid-upgrade-walk", "/srv", mgr, driver_faults).is_ok()) return 1;
     // Both AIs are admin, so the shipped library starts their Mock drivers unwalled; the wall is not this walk's.
     mgr->set_admin_authority([](const std::string&) { return true; });
     mgr->set_wall_wrapper([](const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>&,
@@ -177,9 +183,11 @@ int main(int argc, char** argv) {
         record("exit", id);
         return true;
     };
+    // A harness busy with no turn open is work (as upgrade_work counts it), named from the snapshot so that a walk
+    // whose drain ignores it still asks.
     auto any_work = [&] {
         for (const char* id : kSessions) {
-            if (!mgr->upgrade_work(id).empty()) return true;
+            if (!mgr->upgrade_work(id).empty() || mgr->session(id)->harness_busy) return true;
         }
         return false;
     };
@@ -193,22 +201,34 @@ int main(int argc, char** argv) {
         const SessionSnapshot* snap = mgr->session(s);
         const std::uint64_t now = clock * kTickMs;
         if (roll < 30) {
-            if (!mgr->upgrade_work(s).empty() || snap->driver_down) continue;
+            if (!mgr->upgrade_work(s).empty() || snap->harness_busy || snap->driver_down) continue;
             if (!mgr->submit_prompt(s, "walk prompt", nullptr, false).is_ok()) return 1;
             record("prompt", s);
-        } else if (roll < 50) {
+        } else if (roll < 45) {
             if (snap->open_turn == 0) continue;
             const bool agent = (next_rand() % 3) == 0;
             if (agent) host.say(s, agents_line(1));
             host.say(s, done_line(snap->open_turn));
             if (!mgr->poll_session(s, 0, now).is_ok()) return 1;
             record(agent ? "endagent" : "end", s);
-        } else if (roll < 60) {
+        } else if (roll < 53) {
             if (snap->open_turn != 0 || snap->child_count == 0) continue;
             host.say(s, agents_line(0));
             if (!mgr->poll_session(s, 0, now).is_ok()) return 1;
             record("agentend", s);
-        } else if (roll < 66) {
+        } else if (roll < 58) {
+            // The driver's busy line with no turn open: only on a running idle driver (not one the drain is ending).
+            if (std::string(work_of(*mgr, s, *snap)) != "none" || !snap->driver_alive || host.find(s) == nullptr)
+                continue;
+            host.say(s, busy_line(true));
+            if (!mgr->poll_session(s, 0, now).is_ok()) return 1;
+            record("busy", s);
+        } else if (roll < 63) {
+            if (std::string(work_of(*mgr, s, *snap)) != "busy") continue;
+            host.say(s, busy_line(false));
+            if (!mgr->poll_session(s, 0, now).is_ok()) return 1;
+            record("busyend", s);
+        } else if (roll < 68) {
             if (!exit_ended(s)) continue;
         } else if (roll < 75) {
             // The clock runs once the drain may be asked, so its deadline comes within the walk.
@@ -234,6 +254,11 @@ int main(int argc, char** argv) {
             host.say(id, agents_line(0));
             if (!mgr->poll_session(id, 0, now).is_ok()) return 1;
             record("agentend", id);
+        }
+        if (snap->harness_busy && std::string(work_of(*mgr, id, *snap)) == "busy") {
+            host.say(id, busy_line(false));
+            if (!mgr->poll_session(id, 0, now).is_ok()) return 1;
+            record("busyend", id);
         }
     }
     // At the quiet point the first ask ends the idle drivers; each exits, and an ask after hands over.

@@ -33,6 +33,7 @@ struct DriverFaultToggles {
     bool allow_unsealed_notice_order = false;
     bool ignore_manage_subagents_kill = false;
     bool unbounded_queue_steers = false;
+    bool upgrade_ignores_harness_busy = false;  // reversed witness: an upgrade's drain takes a busy harness for idle
 };
 
 struct SessionConfig {
@@ -78,6 +79,9 @@ struct SessionSnapshot {
     std::vector<std::string> child_labels;
     std::vector<std::string> child_models;
     std::vector<std::string> child_efforts;
+    // The driver's last busy line (proto::Busy): its harness does work of its own with no turn open, or will wake the
+    // AI. In memory only, as child_count; cleared when the driver exits (v1.0.80 supervisor.h:884-886 harnessBusy_).
+    bool harness_busy = false;
     struct QueuedPrompt {
         std::string text;
         bool is_peer = false;
@@ -343,14 +347,15 @@ public:
 
     // Swap row 3.10 (app/drivers/upgrade_drain.cpp), as v1.0.80's drain (src/server/drain.h): what an upgrade waits
     // for, and the quiet stop of a driver it need not wait for. upgrade_work names the work a session holds, or is
-    // empty: an open turn, a background agent, a driver starting or restarting (v1 Supervisor::holdsWork), or
-    // kUpgradeWorkEnding for a driver on its way out. stop_idle_for_upgrade ends a live driver whose session holds
-    // none as v1's endQuietly does: it first writes the session's record as the next build should find it (not live,
-    // not down, nothing owed; a failed write stops nothing, so the next ask tries again), then closes the driver's
-    // input; the exit path reaps it when it exits, or after kUpgradeEndGraceMs (v1's endGrace) ends it, with nothing
-    // in the transcript and no error. Its next prompt starts it again on the same vendor session. A session that
-    // holds work is refused.
+    // empty: an open turn, a background agent, its harness busy, a driver starting or restarting (v1
+    // Supervisor::holdsWork), or kUpgradeWorkEnding for a driver on its way out. stop_idle_for_upgrade ends a live
+    // driver whose session holds none as v1's endQuietly does: it first writes the session's record as the next build
+    // should find it (not live, not down, nothing owed; a failed write stops nothing, so the next ask tries again),
+    // then closes the driver's input; the exit path reaps it when it exits, or after kUpgradeEndGraceMs (v1's endGrace)
+    // ends it, with nothing in the transcript and no error. Its next prompt starts it again on the same vendor session.
+    // A session that holds work is refused.
     static inline constexpr char kUpgradeWorkEnding[] = "a driver ending";
+    static inline constexpr char kUpgradeWorkHarnessBusy[] = "its harness at work";
     static inline constexpr std::uint64_t kUpgradeEndGraceMs = 2'000;  // v1.0.80 src/server/supervisor.h:81 endGrace
     std::string upgrade_work(const std::string& session_id) const;
     Status stop_idle_for_upgrade(const std::string& session_id, std::uint64_t now_ms);

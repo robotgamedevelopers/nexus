@@ -723,12 +723,73 @@ void case_background(const char* repo_root) {
     step(name, "agent ended, drain answered");
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// harness-busy: the driver's busy line with no turn open is work (v1.0.80 harnessBusy_, set at supervisor.cpp:1452,
+// counted by holdsWork, supervisor.h:629-633). The window's cursor is fed it (v1 activity, supervisor.cpp:710), the
+// drain waits for it and keeps the driver, and its busy line false lets the quiet point end the driver.
+
+void case_harness_busy(const char* repo_root) {
+    const char* name = "harness-busy";
+    LocalState state(name);
+    write_roster_fixtures(state.path, kOneAi);
+    bus::ManualClock clock;
+    const auto base = make_config(state, clock, repo_root, "0193a6f2-4c1e-7d3b-9a52-61f0c8e2c307");
+
+    Script before;
+    PerSessionMockHost host1(before.fn());
+    auto cfg1 = base;
+    cfg1.driver_process_host_override = &host1;
+    std::vector<std::uint8_t> payload;
+    engine::UnifiedServerEngine server(cfg1);
+    const auto opened = server.open();
+    if (!opened.ok()) throw std::runtime_error("open: " + opened.what);
+    Desktop desktop(server, cfg1);
+    const auto alpha = desktop.tab("alpha");
+    const std::string alpha_sid = sid_of(alpha);
+    // The Mock harness speaks the driver protocol itself, busy line included (alpha is admin, so Mock may start).
+    auto driver_config = snap(server, alpha_sid).config;
+    driver_config.harness = drivers::Harness::Mock;
+    require(server.drivers().create_or_update_session(std::move(driver_config)).is_ok(), "alpha runs on Mock");
+    desktop.type_and_submit(alpha, "Busy prompt.");
+    require(settle(desktop, server, [&] { return snap(server, alpha_sid).open_turn != 0; }), "alpha's turn opened");
+    drivers::proto::Done done;
+    done.turn = snap(server, alpha_sid).open_turn;
+    done.outcome = drivers::proto::Outcome::Ok;
+    host1.enqueue_stdout("alpha", drivers::proto::encode_driver_message(done));
+    require(settle(desktop, server, [&] { return snap(server, alpha_sid).open_turn == 0; }), "alpha's turn ended");
+
+    host1.enqueue_stdout("alpha", drivers::proto::encode_driver_message(drivers::proto::Busy{true}));
+    require(settle(desktop, server, [&] {
+                const auto in = server.cursor_engine().inputs_for(alpha.session_id);
+                return snap(server, alpha_sid).harness_busy && in.has_value() && in->harness_busy && !in->open_turn;
+            }),
+            "the busy line, with no turn open, reached the session and the window's cursor");
+    step(name, "harness busy, no turn open");
+
+    const auto first = drain_once(server, payload);
+    require(!first.ok() && first.code == cp::Code::busy, "the drain waits for the busy harness");
+    require(host1.seat_alive("alpha") &&
+                server.drivers().upgrade_work(alpha_sid) == drivers::DriverSessionManager::kUpgradeWorkHarnessBusy,
+            "a busy harness is not idle: its driver is kept");
+
+    host1.enqueue_stdout("alpha", drivers::proto::encode_driver_message(drivers::proto::Busy{false}));
+    require(settle(desktop, server, [&] {
+                const auto in = server.cursor_engine().inputs_for(alpha.session_id);
+                return !snap(server, alpha_sid).harness_busy && in.has_value() && !in->harness_busy;
+            }),
+            "the busy line false reached the session and the cursor");
+    const auto drained = drain_at_quiet_point(desktop, server, clock, payload);
+    require(drained.ok() && !payload.empty(), "with the harness idle the drain hands over");
+    require(!host1.seat_alive("alpha") && !snap(server, alpha_sid).driver_down, "alpha was stopped quietly");
+    step(name, "busy ended, drain answered");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     if (argc != 3) {
         std::cerr << "usage: app_engine_upgrade_keeps_test <nexus source root> "
-                     "<rig|idle|open-turn|endless|queued-mail|background>\n";
+                     "<rig|idle|open-turn|endless|queued-mail|background|harness-busy>\n";
         return 2;
     }
     const std::string which = argv[2];
@@ -739,6 +800,7 @@ int main(int argc, char** argv) {
         else if (which == "endless") case_endless(argv[1]);
         else if (which == "queued-mail") case_queued_mail(argv[1]);
         else if (which == "background") case_background(argv[1]);
+        else if (which == "harness-busy") case_harness_busy(argv[1]);
         else {
             std::cerr << "unknown case\n";
             return 2;

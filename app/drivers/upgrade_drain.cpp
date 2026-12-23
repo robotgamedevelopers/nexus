@@ -1,11 +1,11 @@
 // Swap row 3.10 (t-sp-upgrade-keeps): the drivers' half of an upgrade's drain, as v1.0.80's drain
-// (src/server/drain.h:3-10). A draining build waits only for work: an open turn, a background agent its driver
-// reports, or a driver starting, ending or restarting (v1 Supervisor::holdsWork, supervisor.h:629-631, and
-// Drivers::busy, drivers.cpp:1813-1816). A drain only sets a deadline (v1 server.cpp:1591-1598): every driver runs on
-// until the quiet point, when every one is stopped quietly, as v1 ends a driver with no turn open
-// (Supervisor::endQuietly through shutdown, supervisor.cpp:2023-2040): nothing in the transcript, no RETURNED owed,
-// not down. Its next prompt starts it again (open_turn_internal starts a driver that is not alive), on the same
-// vendor session (the launch's --resume, as v1 supervisor.cpp:2234).
+// (src/server/drain.h:3-10). A draining build waits only for work: an open turn, a background agent its driver reports,
+// its harness's own work (a busy line), or a driver starting, ending or restarting (v1 Supervisor::holdsWork,
+// supervisor.h:629-633, and Drivers::busy, drivers.cpp:1813-1816). A drain only sets a deadline (v1
+// server.cpp:1591-1598): every driver runs on until the quiet point, when every one is stopped quietly, as v1 ends a
+// driver with no turn open (Supervisor::endQuietly through shutdown, supervisor.cpp:2023-2040): nothing in the
+// transcript, no RETURNED owed, not down. Its next prompt starts it again (open_turn_internal starts a driver that is
+// not alive), on the same vendor session (the launch's --resume, as v1 supervisor.cpp:2234).
 #include "upgrade_drain.h"
 
 #include <vector>
@@ -18,6 +18,7 @@ std::string DriverSessionManager::upgrade_work(const std::string& session_id) co
     const Runtime& rt = it->second;
     if (rt.snap.open_turn != 0) return "an open turn";
     if (rt.snap.child_count > 0) return "a background agent";
+    if (rt.snap.harness_busy && !faults_.upgrade_ignores_harness_busy) return kUpgradeWorkHarnessBusy;
     if (rt.restart_pending) return "a driver restarting";
     if (rt.closing_since_ms) return kUpgradeWorkEnding;
     if (rt.proc != nullptr && rt.codex_boot != Runtime::CodexBoot::Ready) return "a driver starting";

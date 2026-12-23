@@ -88,7 +88,7 @@ endforeach()
 app_drivers_tlc(app_drivers_tlc_upgrade_drain AppUpgradeDrain AppUpgradeDrain.cfg pass NODEADLOCK)
 foreach(w WaitsOnIdle:WaitsOnlyForWork NoDeadline:WithdrawnAtDeadline StopsBusy:NeverCutsWork MarksDown:QuietStop
           KeepsLive:HandoverClean StopsEarly:StopsOnlyAtQuietPoint
-          KeepsDeadline:DeadlineClearedOnHandover)
+          KeepsDeadline:DeadlineClearedOnHandover IgnoresBusy:NeverCutsWork)
     string(REPLACE ":" ";" parts "${w}")
     list(GET parts 0 witness)
     list(GET parts 1 property)
@@ -99,7 +99,7 @@ foreach(seed 1 2 3 4 5)
     app_drivers_tlc(app_drivers_tlc_upgrade_drain_trace_${seed} AppUpgradeDrainTrace AppUpgradeDrainTrace.cfg pass
                     WALK app_drivers_upgrade_drain_walk DATA AppUpgradeDrainTraceData SEED ${seed} STEPS 60)
 endforeach()
-foreach(fault waitsonidle nodeadline marksdown stopsearly)
+foreach(fault waitsonidle nodeadline marksdown stopsearly ignoresbusy)
     app_drivers_tlc(app_drivers_tlc_upgrade_drain_trace_faulty_${fault} AppUpgradeDrainTrace AppUpgradeDrainTrace.cfg
                     invariant PROPERTY TraceMatches NODEADLOCK
                     WALK app_drivers_upgrade_drain_walk DATA AppUpgradeDrainTraceData SEED 1 STEPS 60 FAULTY ${fault})

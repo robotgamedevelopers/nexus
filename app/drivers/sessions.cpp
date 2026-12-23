@@ -449,6 +449,7 @@ struct DriverContinuation {
         dst.child_labels = src.child_labels;
         dst.child_models = src.child_models;
         dst.child_efforts = src.child_efforts;
+        dst.harness_busy = src.harness_busy;
         dst.loaded_from_dirty_tree = src.loaded_from_dirty_tree;
         dst.open_turn_is_wake = src.open_turn_is_wake;
         dst.turn_errored = src.turn_errored;
@@ -726,7 +727,7 @@ bool DriverSessionManager::apply_credits_book_if_idle(SessionSnapshot& s, std::u
         account_has_fallback_credits(s.config.harness, s.config.account_has_fallback)) {
         return false;
     }
-    if (s.open_turn != 0 || s.child_count != 0) return false;
+    if (s.open_turn != 0 || s.child_count != 0 || s.harness_busy) return false;
     const std::uint64_t book_reset = CreditsBook::until(store_, s.config.account, now_ms / 1000ULL);
     if (book_reset == 0) return false;
     s.credits.limit_reported(book_reset, s.config.account);
@@ -2042,8 +2043,10 @@ Status DriverSessionManager::blank_slate(const std::string& session_id, DriverBl
     // What runs: the open turn, and the sub-agents it started, are stopped at the harness (its interrupt). The
     // harness reports the turn's end and its children's count, as for any stop.
     Status ws = Status::ok();
-    if ((rt.snap.open_turn != 0 || rt.snap.child_count > 0) && rt.proc && rt.adapter && !rt.closing_since_ms) {
-        // Background children can outlive the turn. The Mock protocol requires a positive turn ID.
+    if ((rt.snap.open_turn != 0 || rt.snap.child_count > 0 || rt.snap.harness_busy) && rt.proc && rt.adapter &&
+        !rt.closing_since_ms) {
+        // Background children, and the harness's own work (busy), can outlive the turn (v1 blankSlate). The Mock
+        // protocol requires a positive turn ID.
         auto turn = rt.snap.open_turn;
         if (turn == 0 && rt.snap.config.harness == Harness::Mock && rt.snap.next_turn > 1)
             turn = rt.snap.next_turn - 1;
@@ -2353,6 +2356,10 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         if (ca->wake_required && prev_count > 0 && ca->count == 0 && rt.snap.open_turn == 0) {
             rt.snap.wake_pending = true;
         }
+        return Status::ok();
+    }
+    if (const auto* bs = std::get_if<proto::Busy>(&msg)) {
+        rt.snap.harness_busy = bs->busy;  // v1.0.80 supervisor.cpp:1451-1452
         return Status::ok();
     }
     if (const auto* q = std::get_if<proto::Quota>(&msg)) {
@@ -2779,6 +2786,7 @@ void DriverSessionManager::reset_dead_driver(Runtime& rt) {
     rt.snap.child_labels.clear();
     rt.snap.child_models.clear();
     rt.snap.child_efforts.clear();
+    rt.snap.harness_busy = false;  // v1.0.80 supervisor.cpp:1871, 2180
     rt.adapter = std::make_unique<HarnessAdapter>(rt.snap.config.harness);
     configure_adapter_context(rt);
 }
@@ -3110,7 +3118,7 @@ SessionActivity DriverSessionManager::session_activity(const std::string& sessio
     if (it == sessions_.end()) return SessionActivity::Down;
     const SessionSnapshot& s = it->second.snap;
     if (s.child_count > 0) return SessionActivity::Working;
-    if (s.open_turn != 0) return SessionActivity::Busy;
+    if (s.open_turn != 0 || s.harness_busy) return SessionActivity::Busy;  // v1.0.80 supervisor.cpp:710
     const bool fallback = account_has_fallback_credits(s.config.harness, s.config.account_has_fallback);
     const bool credits_out = s.credits.out() && !fallback;
     // v1.0.44 (453d6804): passive wakes held behind Out of credits MUST NOT report Busy! Nor while stopped by the

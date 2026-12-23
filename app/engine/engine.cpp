@@ -3149,8 +3149,9 @@ store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot
     activity.open_turn = snap.open_turn != 0;
     activity.stopped = snap.stopped_by_person;
     activity.child_agents = snap.child_count;
+    activity.harness_busy = snap.harness_busy;
     const bool ready = drivers_->session_activity(input.session_id_str, bus_clock_->now_ms()) ==
-                       drivers::SessionActivity::Busy && !activity.open_turn;
+                       drivers::SessionActivity::Busy && !activity.open_turn && !activity.harness_busy;
     activity.queued_prompts = ready && !snap.queue.empty();
     activity.queued_wakeable_bus = ready && snap.wake_pending;
     activity.held = snap.sign_in_held;
@@ -3160,8 +3161,8 @@ store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot
     activity.account = snap.config.account;
     // Child and queue activity can change without a transcript or status update.
     const auto fields = [](const sync::SessionActivityInputs& a) {
-        return std::tie(a.ai, a.open_turn, a.child_agents, a.queued_prompts, a.queued_wakeable_bus, a.held,
-                        a.crashed, a.turn_errored, a.credits_out, a.account, a.stopped);
+        return std::tie(a.ai, a.open_turn, a.harness_busy, a.child_agents, a.queued_prompts, a.queued_wakeable_bus,
+                        a.held, a.crashed, a.turn_errored, a.credits_out, a.account, a.stopped);
     };
     const auto prev = published_activity_.find(sid);
     if (prev != published_activity_.end() && fields(prev->second) == fields(activity)) return store::Status::ok();

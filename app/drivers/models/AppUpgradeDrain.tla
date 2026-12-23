@@ -5,7 +5,9 @@
 (* save_handover each time core asks for the build's handover), as         *)
 (* v1.0.80's drain (src/server/drain.h).                                   *)
 (*                                                                         *)
-(* A session holds work while a turn is open or a background agent runs    *)
+(* A session holds work while a turn is open, a background agent runs or   *)
+(* its harness said it is busy with no turn open (the driver's busy line,  *)
+(* SessionSnapshot::harness_busy; v1 harnessBusy_ in holdsWork)            *)
 (* (DriverSessionManager::upgrade_work). A drain only sets a deadline (v1  *)
 (* server.cpp:1591-1598): while work is held an ask stops nothing and      *)
 (* answers wait, or withdrawn at or past the deadline, which ends the      *)
@@ -26,21 +28,24 @@
 (* "keepslive" (a driver that exits keeps its live mark, for the next      *)
 (* build to read as a crash), "stopsearly" (idle drivers ended at every    *)
 (* ask, before the quiet point), "keepsdeadline" (a handover leaves the    *)
-(* drain's deadline for the next drain to inherit).                        *)
+(* drain's deadline for the next drain to inherit), "ignoresbusy" (a       *)
+(* harness busy with no turn open taken for idle, and ended at the quiet   *)
+(* point: its work cut).                                                   *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS Sessions, MaxTime, Limit, Fault
 
 ASSUME Fault \in {"none", "waitsonidle", "nodeadline", "stopsbusy", "marksdown", "keepslive", "stopsearly",
-                  "keepsdeadline"}
+                  "keepsdeadline", "ignoresbusy"}
 ASSUME MaxTime \in Nat /\ Limit \in Nat /\ Limit >= 1
 
 VARIABLES
     clock,      \* the engine's bus clock, in the walk's ticks
     alive,      \* [s -> BOOLEAN]: a driver process runs (SessionSnapshot::driver_alive)
-    work,       \* [s -> {"none", "turn", "agent", "ending"}]: open_turn != 0, else child_count > 0, else its input closed
-                \* by the drain and not yet reaped (upgrade_work kUpgradeWorkEnding), else none
+    work,       \* [s -> {"none", "turn", "agent", "busy", "ending"}]: open_turn != 0, else child_count > 0, else its
+                \* input closed by the drain and not yet reaped (upgrade_work kUpgradeWorkEnding), else harness_busy,
+                \* else none
     live,       \* [s -> BOOLEAN]: the durable live mark (SessionSnapshot::durable_live)
     down,       \* [s -> BOOLEAN]: SessionSnapshot::driver_down
     owed,       \* [s -> 0..1]: SessionSnapshot::return_owed != 0
@@ -60,7 +65,7 @@ Idle(s) == work[s] = "none"
 TypeOK ==
     /\ clock \in 0..MaxTime
     /\ alive \in [Sessions -> BOOLEAN]
-    /\ work \in [Sessions -> {"none", "turn", "agent", "ending"}]
+    /\ work \in [Sessions -> {"none", "turn", "agent", "busy", "ending"}]
     /\ live \in [Sessions -> BOOLEAN]
     /\ down \in [Sessions -> BOOLEAN]
     /\ owed \in [Sessions -> 0..1]
@@ -100,6 +105,18 @@ AgentEnds(s) ==
     /\ work' = [work EXCEPT ![s] = "none"]
     /\ UNCHANGED <<clock, alive, live, down, owed, deadline, verdict, cut, idleWait, lateWait, earlyStop, lastAsk>>
 
+\* The driver's busy line with no turn open (proto::Busy true): its harness works on of its own.
+BusyLine(s) ==
+    /\ ~Handed /\ alive[s] /\ Idle(s)
+    /\ work' = [work EXCEPT ![s] = "busy"]
+    /\ UNCHANGED <<clock, alive, live, down, owed, deadline, verdict, cut, idleWait, lateWait, earlyStop, lastAsk>>
+
+\* Its busy line false: the harness's own work is over.
+BusyEnds(s) ==
+    /\ ~Handed /\ work[s] = "busy"
+    /\ work' = [work EXCEPT ![s] = "none"]
+    /\ UNCHANGED <<clock, alive, live, down, owed, deadline, verdict, cut, idleWait, lateWait, earlyStop, lastAsk>>
+
 Tick ==
     /\ ~Handed /\ clock < MaxTime
     /\ clock' = clock + 1
@@ -120,7 +137,7 @@ HandoverLost ==
     /\ verdict' = "none"
     /\ UNCHANGED <<clock, alive, work, live, down, owed, deadline, lastAsk, cut, idleWait, lateWait, earlyStop>>
 
-Busy(s) == work[s] \in {"turn", "agent"}
+Busy(s) == work[s] \in {"turn", "agent", "busy"}
 
 \* One ask of the drain (UpgradeDrain::ask), in which the record writes of the drivers in failed fail (a failed write
 \* stops nothing). A trace names failed (the walk fails none), so a trace check takes one branch.
@@ -128,8 +145,10 @@ AskWith(failed) ==
     LET stale == deadline # 0 /\ clock >= deadline /\ clock - lastAsk >= Limit
         d == IF deadline = 0 \/ stale THEN clock + Limit ELSE deadline
         cutSet == IF Fault = "stopsbusy" THEN {s \in Sessions : Busy(s)} ELSE {}
-        idleAlive == {s \in Sessions : alive[s] /\ Idle(s)}
-        busy == ({s \in Sessions : Busy(s)} \ cutSet) \cup (IF Fault = "waitsonidle" THEN idleAlive ELSE {})
+        ignored == IF Fault = "ignoresbusy" THEN {s \in Sessions : work[s] = "busy"} ELSE {}
+        idleAlive == {s \in Sessions : alive[s] /\ (Idle(s) \/ s \in ignored)}
+        busy == ({s \in Sessions : Busy(s)} \ (cutSet \cup ignored)) \cup
+                (IF Fault = "waitsonidle" THEN idleAlive ELSE {})
         toClose == IF Fault = "waitsonidle" THEN {}
                    ELSE IF busy = {} \/ Fault = "stopsearly" THEN idleAlive
                    ELSE {}
@@ -151,7 +170,7 @@ AskWith(failed) ==
         /\ verdict' = v
         /\ deadline' = IF v = "withdrawn" \/ (v = "handover" /\ Fault # "keepsdeadline") THEN 0 ELSE d
         /\ lastAsk' = clock
-        /\ cut' = (cut \/ cutSet # {})
+        /\ cut' = (cut \/ cutSet # {} \/ (closed \cap ignored) # {})
         /\ idleWait' = (idleWait \/ (v \in {"wait", "withdrawn"} /\ \A s \in Sessions : ~Busy(s) /\
                                      (idleAlive \ toClose) # {}))
         /\ lateWait' = (lateWait \/ (v = "wait" /\ busy # {} /\ clock >= d))
@@ -163,6 +182,7 @@ Ask == \E failed \in SUBSET Sessions : AskWith(failed)
 
 Next ==
     \/ \E s \in Sessions : Prompt(s) \/ EndTurn(s, FALSE) \/ EndTurn(s, TRUE) \/ AgentEnds(s) \/ Exits(s)
+    \/ \E s \in Sessions : BusyLine(s) \/ BusyEnds(s)
     \/ Tick
     \/ Ask
     \/ HandoverLost

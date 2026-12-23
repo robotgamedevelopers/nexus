@@ -27,8 +27,10 @@ public:
             auto it = host_.handles_.find(seat_);
             if (it != host_.handles_.end() && it->second == this) host_.handles_.erase(it);
         }
-        Status write_line(std::string_view) override {
-            return exited ? Status::failed("fake driver exited") : Status::ok();
+        Status write_line(std::string_view line) override {
+            if (exited) return Status::failed("fake driver exited");
+            written.emplace_back(line);
+            return Status::ok();
         }
         Status close_stdin() override {
             input_closed = true;
@@ -47,6 +49,7 @@ public:
         }
         std::int64_t pid() const override { return pid_; }
         std::deque<std::string> lines;
+        std::vector<std::string> written;  // every line nexus wrote to this driver
         bool exited = false;
         bool input_closed = false;
 

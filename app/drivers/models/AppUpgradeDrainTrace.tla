@@ -30,6 +30,8 @@ Step(r) ==
       [] r.op = "end"      -> M!EndTurn(r.s, FALSE)
       [] r.op = "endagent" -> M!EndTurn(r.s, TRUE)
       [] r.op = "agentend" -> M!AgentEnds(r.s)
+      [] r.op = "busy"     -> M!BusyLine(r.s)
+      [] r.op = "busyend"  -> M!BusyEnds(r.s)
       [] r.op = "tick"     -> M!Tick
       [] r.op = "ask"      -> M!AskWith({})
       [] r.op = "exit"     -> M!Exits(r.s)

@@ -28,7 +28,7 @@ public:
     enum class Verdict { hand_over, wait, withdrawn };
     struct Answer {
         Verdict verdict = Verdict::wait;
-        // Work was held: an open turn, a background agent, a driver starting or restarting.
+        // Work was held: an open turn, a background agent, its harness busy, a driver starting or restarting.
         bool work = false;
         // A quiet stop's record could not be written; that driver runs on, and the next ask tries again.
         bool stop_failed = false;

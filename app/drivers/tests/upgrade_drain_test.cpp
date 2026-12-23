@@ -149,6 +149,69 @@ void test_unasked_expired_drain_is_new() {
          "hours later the ask is a new drain with its own deadline, not withdrawn");
 }
 
+std::string busy_line(bool busy) { return proto::encode_driver_message(proto::Busy{busy}); }
+
+// The driver's busy line with no turn open (v1.0.80 supervisor.cpp:1451-1452 harnessBusy_): its harness works on of
+// its own, so the session holds work (v1 holdsWork, supervisor.h:629-633). The drain waits for it and stops nothing;
+// the session shows at work (v1 activity, supervisor.cpp:710); its busy line false releases it.
+void test_harness_busy_holds_drain() {
+    Rig r;
+    r.answered("s1", 1000);
+    r.answered("s2", 1000);
+    r.host.say("s1", busy_line(true));
+    need(r.mgr->poll_session("s1", 0, 1500).is_ok(), "poll the busy line");
+    need(r.mgr->session("s1")->open_turn == 0 && r.mgr->session("s1")->harness_busy, "s1's harness is busy, no turn");
+    need(r.mgr->upgrade_work("s1") == DriverSessionManager::kUpgradeWorkHarnessBusy, "a busy harness is work");
+    need(r.mgr->session_activity("s1", 1500) == SessionActivity::Busy, "a busy harness shows at work, as v1");
+    need(r.mgr->session_activity("s2", 1500) == SessionActivity::Idle, "the idle session beside it shows idle");
+    UpgradeDrain drain(kLimit);
+    auto a = drain.ask(*r.mgr, 2000);
+    need(a.verdict == UpgradeDrain::Verdict::wait && a.work, "the drain waits for the busy harness");
+    need(!r.host.find("s1")->input_closed && !r.host.find("s2")->input_closed,
+         "before the quiet point nothing is stopped, the busy driver least of all");
+    need(r.mgr->stop_idle_for_upgrade("s1", 2000).code() == Status::Code::Conflict, "a busy harness is never stopped");
+    a = drain.ask(*r.mgr, 2000 + kLimit);
+    need(a.verdict == UpgradeDrain::Verdict::withdrawn && r.mgr->driver_pid("s1") > 0,
+         "at the deadline the drain is withdrawn, the busy driver running on");
+    // Its busy line false: the session is idle again, and a new drain ends it at its quiet point.
+    r.host.say("s1", busy_line(false));
+    need(r.mgr->poll_session("s1", 0, 3000 + kLimit).is_ok(), "poll the busy line's end");
+    need(!r.mgr->session("s1")->harness_busy && r.mgr->upgrade_work("s1").empty() &&
+             r.mgr->session_activity("s1", 3000 + kLimit) == SessionActivity::Idle,
+         "busy false releases it: no work, shown idle");
+    a = drain.ask(*r.mgr, 4000 + kLimit);
+    need(a.verdict == UpgradeDrain::Verdict::wait && !a.work && r.host.find("s1")->input_closed &&
+             r.host.find("s2")->input_closed,
+         "with the harness idle the quiet point ends both drivers");
+}
+
+// The driver's exit clears its busy line (v1.0.80 supervisor.cpp:1871): a fresh driver owes nothing of the old one's.
+void test_driver_exit_clears_busy() {
+    Rig r;
+    r.answered("s1", 1000);
+    r.host.say("s1", busy_line(true));
+    need(r.mgr->poll_session("s1", 0, 1500).is_ok() && r.mgr->session("s1")->harness_busy, "s1's harness is busy");
+    r.host.exit("s1");
+    need(r.mgr->poll_session("s1", 0, 2000).is_ok(), "reap the exited driver");
+    need(r.mgr->driver_pid("s1") <= 0 && !r.mgr->session("s1")->harness_busy, "the exit cleared the busy line");
+    need(r.mgr->upgrade_work("s1").empty(), "a driver gone holds no harness work");
+    UpgradeDrain drain(kLimit);
+    need(drain.ask(*r.mgr, 3000).verdict == UpgradeDrain::Verdict::hand_over, "the drain hands over");
+}
+
+// The person's stop with no turn open stops the harness's own work too (v1 blankSlate, supervisor.cpp:1112-1115).
+void test_blank_slate_stops_busy_harness() {
+    Rig r;
+    r.answered("s1", 1000);
+    r.host.say("s1", busy_line(true));
+    need(r.mgr->poll_session("s1", 0, 1500).is_ok() && r.mgr->session("s1")->harness_busy, "s1's harness is busy");
+    const std::size_t before = r.host.find("s1")->written.size();
+    DriverBlankSlate rep;
+    need(r.mgr->blank_slate("s1", &rep).is_ok(), "the person's stop");
+    need(rep.turn_stopped && r.host.find("s1")->written.size() == before + 1,
+         "a stop was written to the busy harness with no turn open");
+}
+
 }  // namespace
 
 int main() {
@@ -157,10 +220,13 @@ int main() {
         test_failed_write_stops_nothing();
         test_work_waits_then_withdraws();
         test_unasked_expired_drain_is_new();
+        test_harness_busy_holds_drain();
+        test_driver_exit_clears_busy();
+        test_blank_slate_stops_busy_harness();
     } catch (const std::exception& ex) {
         std::fprintf(stderr, "app_drivers_upgrade_drain_test: FAIL: %s\n", ex.what());
         return 1;
     }
-    std::printf("app_drivers_upgrade_drain_test: 4 cases passed\n");
+    std::printf("app_drivers_upgrade_drain_test: 7 cases passed\n");
     return 0;
 }

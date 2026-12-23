@@ -527,7 +527,7 @@ if(NEXUS_UNIFIED_ENGINE)
         target_link_libraries(app_engine_upgrade_keeps_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_upgrade_keeps_test PRIVATE ${app_warnings})
         file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_upgrade_keeps_test)
-        foreach(upgrade_case IN ITEMS rig idle open-turn endless queued-mail background)
+        foreach(upgrade_case IN ITEMS rig idle open-turn endless queued-mail background harness-busy)
             add_test(NAME app_engine_upgrade_keeps_${upgrade_case}
                      COMMAND app_engine_upgrade_keeps_test "${CMAKE_CURRENT_SOURCE_DIR}/.." ${upgrade_case}
                      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_upgrade_keeps_test)
