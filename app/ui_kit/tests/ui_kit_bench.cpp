@@ -8,7 +8,21 @@
 #include <iterator>
 #include <new>
 #include <string>
+#include <thread>
 #include <vector>
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <sys/resource.h>
+#include <time.h>
+#endif
 
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
 #define NEXUS_BENCH_SANITIZER 1
@@ -63,6 +77,77 @@ void operator delete[](void* p, std::size_t) noexcept {
 #endif
 
 namespace {
+
+// What the machine was doing while the bench timed itself, printed beside the wall-clock figures so a reader can tell
+// the pipeline's cost from time its threads spent not running. Each evaluation hands its Starlark work to the eval
+// worker thread (app/starlark/rust/src/lib.rs, run_on_eval_stack) and waits on a condition variable, so every run
+// includes two thread wake-ups, and a loaded machine delays them. On a bench slot pinned to one CPU (hetzner-3,
+// 2026-12-22) the 1,000-run p99 was 0.93 ms against a 0.895 ms median; unpinned on the same slot, 1.0 to 1.7 ms; on
+// loaded CI runners the same build read p99 6.0 to 7.3 ms against 3.0 to 3.5 ms medians. The budget is held on
+// wall-clock time either way; this only reports.
+struct MachineLoad {
+#if defined(_WIN32)
+    ULARGE_INTEGER idle{}, kernel{}, user{};
+#else
+    long involuntary_switches = 0;
+#endif
+};
+
+MachineLoad read_machine_load() {
+    MachineLoad m;
+#if defined(_WIN32)
+    FILETIME idle, kernel, user;
+    if (GetSystemTimes(&idle, &kernel, &user)) {
+        m.idle.LowPart = idle.dwLowDateTime; m.idle.HighPart = idle.dwHighDateTime;
+        m.kernel.LowPart = kernel.dwLowDateTime; m.kernel.HighPart = kernel.dwHighDateTime;
+        m.user.LowPart = user.dwLowDateTime; m.user.HighPart = user.dwHighDateTime;
+    }
+#else
+    struct rusage ru {};
+    if (getrusage(RUSAGE_SELF, &ru) == 0) m.involuntary_switches = ru.ru_nivcsw;
+#endif
+    return m;
+}
+
+// The process's CPU time in milliseconds (every thread, the eval worker's included: the caller only waits), or a
+// negative number where the platform has no fine-grained clock for it (Windows: GetProcessTimes counts in scheduler
+// ticks of about 15.6 ms, coarser than one evaluation).
+double process_cpu_ms() {
+#if defined(_WIN32)
+    return -1.0;
+#else
+    struct timespec ts {};
+    if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts) != 0) return -1.0;
+    return static_cast<double>(ts.tv_sec) * 1000.0 + static_cast<double>(ts.tv_nsec) / 1.0e6;
+#endif
+}
+
+void print_machine_load(const MachineLoad& before, const MachineLoad& after, std::vector<double>& cpu_ms) {
+    const unsigned cpus = std::thread::hardware_concurrency();
+#if defined(_WIN32)
+    (void)cpu_ms;
+    const double idle = static_cast<double>(after.idle.QuadPart - before.idle.QuadPart);
+    // GetSystemTimes' kernel time includes idle time.
+    const double total = static_cast<double>((after.kernel.QuadPart - before.kernel.QuadPart) +
+                                             (after.user.QuadPart - before.user.QuadPart));
+    const double busy_pct = total > 0.0 ? 100.0 * (1.0 - idle / total) : -1.0;
+    std::printf("[LOAD] cpus=%u system_busy_during_runs=%.1f%% cpu_per_run=unavailable on Windows\n", cpus,
+                busy_pct);
+#else
+    double load1 = -1.0;
+    double loads[1];
+    if (getloadavg(loads, 1) == 1) load1 = loads[0];
+    double cpu_median = -1.0, cpu_p99 = -1.0;
+    if (!cpu_ms.empty() && cpu_ms.front() >= 0.0) {
+        std::sort(cpu_ms.begin(), cpu_ms.end());
+        cpu_median = cpu_ms[cpu_ms.size() / 2u];
+        cpu_p99 = cpu_ms[(cpu_ms.size() * 99u) / 100u];
+    }
+    std::printf("[LOAD] cpus=%u loadavg_1m=%.2f involuntary_switches_during_runs=%ld cpu_median=%.3f ms "
+                "cpu_p99=%.3f ms\n",
+                cpus, load1, after.involuntary_switches - before.involuntary_switches, cpu_median, cpu_p99);
+#endif
+}
 
 using namespace nexus::ui_kit;
 using namespace nexus::starlark;
@@ -166,17 +251,26 @@ def sprint_dashboard(ctx):
     const size_t bytes_cap_before = panel.staging_bytes_capacity();
     const size_t rendered_cap_before = panel.reconciler().rendered_capacity();
 
-    constexpr int kIters = 50;
+    // 1,000 evaluations, so p99 is a 99th percentile: of 50, index (50 * 99) / 100 = 49 was the slowest single run,
+    // which one lost time slice on a shared runner decides (Windows msvc, 2026-12-22: median 4.416 ms, slowest
+    // 8.440 ms). The budget is unchanged: median and p99 under 5.0 ms.
+    constexpr int kIters = 1000;
     std::vector<double> durations_ms;
     durations_ms.reserve(kIters);
+    std::vector<double> cpu_ms;
+    cpu_ms.reserve(kIters);
 
+    const MachineLoad load_before = read_machine_load();
     g_cpp_alloc_count = 0;
     g_count_cpp_allocs = true;
 
     for (int i = 0; i < kIters; ++i) {
+        const double c0 = process_cpu_ms();
         const auto t0 = std::chrono::steady_clock::now();
         const PanelEvalOutcome ev = panel.evaluate(host, ctx_json, policy, 900.0f);
         const auto t1 = std::chrono::steady_clock::now();
+        const double c1 = process_cpu_ms();
+        cpu_ms.push_back(c0 >= 0.0 && c1 >= 0.0 ? c1 - c0 : -1.0);
         if (!ev.ok) {
             g_count_cpp_allocs = false;
             std::fprintf(stderr, "bench eval failed: %s\n", ev.error.c_str());
@@ -187,6 +281,7 @@ def sprint_dashboard(ctx):
     }
 
     g_count_cpp_allocs = false;
+    const MachineLoad load_after = read_machine_load();
 
     const ArenaCapacitySnapshot snap_after = panel.staging_capacity();
     if (snap_before != snap_after ||
@@ -207,17 +302,22 @@ def sprint_dashboard(ctx):
     std::sort(durations_ms.begin(), durations_ms.end());
     const double median_ms = durations_ms[durations_ms.size() / 2u];
     const double p99_ms = durations_ms[(durations_ms.size() * 99u) / 100u];
+    const double max_ms = durations_ms.back();
     double sum_ms = 0.0;
     for (double d : durations_ms) sum_ms += d;
     const double avg_ms = sum_ms / static_cast<double>(durations_ms.size());
 
     std::printf(
-        "[BENCH] nodes=%zu median=%.3f ms avg=%.3f ms p99=%.3f ms steady_state_cpp_allocs=%llu\n",
+        "[BENCH] nodes=%zu runs=%zu median=%.3f ms avg=%.3f ms p99=%.3f ms max=%.3f ms steady_state_cpp_allocs=%llu\n",
         panel.last_good().nodes().size(),
+        durations_ms.size(),
         median_ms,
         avg_ms,
         p99_ms,
+        max_ms,
         static_cast<unsigned long long>(g_cpp_alloc_count));
+    print_machine_load(load_before, load_after, cpu_ms);
+    std::fflush(stdout);
 
 #if !NEXUS_BENCH_SANITIZER
     if (median_ms >= 5.0 || p99_ms >= 5.0) {

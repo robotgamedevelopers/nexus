@@ -7,11 +7,11 @@
 //   B. write_antigravity_room() writes that same settings.json under <home>/.gemini/antigravity-cli/.
 //   C. agy's rule order (deny before ask) over the v2 rules gives each rule case its v1 verdict: every mcp(...) call
 //      "ask", agy's own tools "deny".
-//   D. nexus's answer to each recorded session/request_permission (v1 project_tools.permission) - only when v2 has
-//      an answerer: build with -DROW02_ACP_PERMISSION_HEADER="<header>" declaring
+//   D. nexus's answer to each recorded session/request_permission (v1.0.80 project_tools.permission): the build
+//      names v2's answerer with -DROW02_ACP_PERMISSION_HEADER="<header>" (agent_requests.h, swap row 2.4), declaring
 //        nexus::app::drivers::JsonValue nexus::app::drivers::answer_acp_permission(
 //            const JsonValue& params, std::string_view session, const std::vector<std::string>& tools);
-//      Without it D reports MISSING and counts as a failure (v2 at 2542e007f has no ACP permission answerer).
+//      Without it D reports MISSING and counts as a failure.
 #include "json.h"
 #include "wall_spec.h"
 
