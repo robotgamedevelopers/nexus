@@ -1,7 +1,7 @@
 ------------------------------ MODULE CodexBoot ------------------------------
 (* A Codex session's start (roadmap row 2.5 part 3, t-sp-sign-in): sessions.cpp start_driver, advance_codex_boot and
    poll_session's step deadline, with sign_in.cpp codex_account_answered, as v1.0.80 starts a Codex turn
-   (drivers/rpc/nexus_rpc/backends.py:1736-1752): initialize, then account/read, then the thread, and only then a
+   (drivers/rpc/nexus_rpc/backends.py:1728-1745): initialize, then account/read, then the thread, and only then a
    prompt. Every variable is a field of the real code, but for the history variables (given, taken, inOrder, checked)
    that say what happened so the invariants can be stated.
 

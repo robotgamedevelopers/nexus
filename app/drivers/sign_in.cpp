@@ -16,11 +16,11 @@
 // The model is models/AppDriversSignIn.tla, bound to this code by tests/sign_in_walk.cpp.
 //
 // The account checks v1 makes before a turn (row 2.5 part 3; login_words.h says each answer's meaning):
-//   - Codex reads its account in its boot, after initialize and before the thread (v1 backends.py:1743-1752):
+//   - Codex reads its account in its boot, after initialize and before the thread (v1 backends.py:1736-1745):
 //     codex_account_answered below. Signed out, the driver is ended and the session held, its queued prompts kept:
 //     the login landing starts a new driver, which reads the account again. The boot is models/CodexBoot.tla, bound to
 //     this code by tests/codex_boot_walk.cpp.
-//   - Muse's account/read and usage/refresh (muse_account.py:444-457) and Grok's _x.ai/billing (backends.py:2250-2253)
+//   - Muse's account/read and usage/refresh (muse_account.py:444-457) and Grok's _x.ai/billing (backends.py:2252-2253)
 //     are the adapter's (adapters.cpp, account checks): their refusal is a NoCredential like any other.
 #include "sessions.h"
 

@@ -49,10 +49,10 @@ std::optional<proto::Error> login_subscription(std::string_view provider, std::i
 // `error`). Nothing: signed in, go on. NoCredential: the login cannot be used. Unreachable or Harness: the turn fails
 // and the login is kept. An error answer is rpc_login_refusal's when it is one of its refusals, else a harness failure
 // in v1's words (driver.py:272-276, refused).
-//   Codex, account/read: backends.py:1743-1752 (no account or an API key account: NoCredential; any type but
+//   Codex, account/read: backends.py:1736-1745 (no account or an API key account: NoCredential; any type but
 //     "chatgpt": a harness failure; then its planType through login_subscription("codex")).
 //   Muse, account/read then usage/refresh: muse_account.py:444-457 (subscription_tier).
-//   Grok, _x.ai/billing after session/new or session/load: backends.py:2250-2253 (subscription_tier through
+//   Grok, _x.ai/billing after session/new or session/load: backends.py:2252-2253 (subscription_tier through
 //     login_subscription("grok")).
 std::optional<proto::Error> codex_account_answer(const JsonValue& reply, std::optional<std::uint64_t> turn);
 std::optional<proto::Error> muse_account_answer(std::string_view method, const JsonValue& reply,

@@ -374,7 +374,7 @@ private:
         };
         std::deque<NoticeCut> notice_cuts;
         std::string startup_context;
-        // Initialize, then ReadAccount (v1 backends.py:1743-1752: account/read before the thread; sign_in.cpp), then
+        // Initialize, then ReadAccount (v1 backends.py:1736-1745: account/read before the thread; sign_in.cpp), then
         // OpenThread. models/CodexBoot.tla.
         enum class CodexBoot { Ready, Initialize, ReadAccount, OpenThread };
         CodexBoot codex_boot = CodexBoot::Ready;

@@ -953,7 +953,7 @@ void muse_uncertain_subscription_keeps_the_login() {
     failed_keeping_the_login(r, "Muse could not verify an active subscription.");
 }
 
-// backends.py:2250-2253 and :380-392 (Grok: _x.ai/billing after session/new; a free tier is no-credential, revoked).
+// backends.py:2252-2253 and :380-392 (Grok: _x.ai/billing after session/new; a free tier is no-credential, revoked).
 // v1 test: test_driver.py:607 (grok: subscription_tier "free").
 void grok_free_tier() {
     Rig r;
@@ -1022,7 +1022,7 @@ void codex_boot_failed_keeping_the_login(Rig& r, std::string_view words) {
     CHECK(r.s("v1").queue.size() == 1 && r.s("v1").queue.front().text == "hi");
 }
 
-// backends.py:1743 with driver.py:553-576 (account/read's error: a login refusal only for -32000/-32001 and one of the
+// backends.py:1736 with driver.py:553-576 (account/read's error: a login refusal only for -32000/-32001 and one of the
 // seven words; any other error is "harness", in refused()'s words, driver.py:272-276). v1 test: test_driver.py:1394
 // (test_temporary_provider_failure_keeps_enrollment: an error that is no refusal keeps the receipt).
 void codex_account_read_error_keeps_the_login() {
@@ -1044,9 +1044,9 @@ void codex_account_read_unreachable_keeps_the_login() {
     codex_boot_failed_keeping_the_login(r, "could not be checked");
 }
 
-// backends.py:1747-1748 (an account whose type is not "chatgpt": "Codex did not confirm a ChatGPT account.", a harness
-// failure) and :390-391 (a ChatGPT plan v1 does not know: "The provider did not identify a supported paid
-// subscription", a harness failure); :386-388 (an unpaid plan: no-credential, revoked). v1 tests: test_driver.py:607
+// backends.py:1739-1740 (an account whose type is not "chatgpt": "Codex did not confirm a ChatGPT account.", a harness
+// failure) and :392 (a ChatGPT plan v1 does not know: "The provider did not identify a supported paid
+// subscription", a harness failure); :387-388 (an unpaid plan: no-credential, revoked). v1 tests: test_driver.py:607
 // states only the apiKey and chatgpt answers; these branches are stated from the code.
 void codex_account_kinds() {
     {
@@ -1115,7 +1115,7 @@ void codex_account_answer_by_its_id_only() {
     CHECK(r.host.wrote("\"turn/start\"") == 1);
 }
 
-// drivers.cpp:1678-1688 (signedIn) and backends.py:1743 (every turn's driver reads the account): after the login
+// drivers.cpp:1678-1688 (signedIn) and backends.py:1736 (every turn's driver reads the account): after the login
 // lands the session's new driver reads the account again, and its oldest waiting prompt, and only it, goes first.
 // v1 test: supervisor_test.cpp:1653-1668 with test_driver.py:607 (the good receipt's turn is ok).
 void codex_sign_in_reads_the_account_again() {
@@ -1224,7 +1224,7 @@ void muse_account_read_answers() {
     }
 }
 
-// backends.py:2250-2253 with :380-392 (a tier Grok names that v1 does not know, or none: a harness failure, the login
+// backends.py:2252-2253 with :380-392 (:392, a tier Grok names that v1 does not know, or none: a harness failure, the login
 // kept), driver.py:553-558 (_x.ai/billing's refusal: no-credential), and the billing asked only once the session is
 // answered (v1: after session/new or session/load returns; a failed open asks nothing). v1 test: test_driver.py:607
 // (grok "free" and "SuperGrok"), :1222 (the refusal).

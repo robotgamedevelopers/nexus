@@ -2483,7 +2483,7 @@ void test_codex_boot_waits_for_thread_before_first_prompt() {
     CHECK(writes.size() == 3);
     CHECK(writes[1].get_str("method") == "initialized");
     CHECK(writes[1].get("id") == nullptr);
-    // The account before the thread (v1 backends.py:1743-1752).
+    // The account before the thread (v1 backends.py:1736-1745).
     CHECK(writes[2].get_str("method") == "account/read");
     CHECK(writes[2].get("params")->get_bool("refreshToken") == false);
     const auto account_id = writes[2].get_u64("id");
