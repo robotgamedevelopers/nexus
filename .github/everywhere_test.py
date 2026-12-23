@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from datetime import datetime, timedelta
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -514,6 +515,60 @@ class PushOnly(unittest.TestCase):
         self.assertTrue(any("PUSH_ONLY names 'app-store (freebsd)'" in n for n in v.notes))
 
 
+class AreaPaths(unittest.TestCase):
+    """AREA_RUN=false: a pull request that changes no path of the area skips its legs, and the verdict says so."""
+    SKIPPED = [leg("app-store (linux-gcc)", "skipped", runner=None, took=0, steps=False),
+               leg("app-store (linux-clang)", "skipped", runner=None, took=0, steps=False)] + STORE_SKIPPED
+    NEEDS = needs(**{"app-store-everywhere-paths": "success", "linux": "skipped", "apple": "skipped",
+                     "windows": "skipped"})
+    WHY = "none of the 2 changed files is a path app-store builds from (.github/areas.txt): app/engine/a.cpp, docs/x.md"
+
+    def judge(self, legs, need_results, event="pull_request", area_run="false"):
+        return everywhere.judge(STORE, "2m", need_results, legs, [], STORE_PUSH_ONLY, event, area_run=area_run,
+                               area_why=self.WHY)
+
+    def test_untouched_area_passes_and_says_why(self):
+        v = self.judge(self.SKIPPED, self.NEEDS)
+        self.assertEqual((v.state, v.marker, v.title), ("passed", "", STORE))
+        self.assertTrue(v.line.startswith(f"{STORE}: no leg needed on this pull request; not run on this pull request, "
+                                          "as it changes no path the area builds from (none of the 2 changed files"))
+        self.assertEqual(len(v.not_needed), 4)
+        self.assertNotIn("needed job", " ".join(r["name"] for r in v.rows))
+
+    def test_a_leg_that_ran_red_is_still_red(self):
+        legs = [leg("app-store (linux-gcc)", "failure")] + self.SKIPPED[1:]
+        v = self.judge(legs, dict(self.NEEDS, linux={"result": "failure", "outputs": {}}))
+        self.assertEqual(v.state, "red")
+
+    def test_area_run_true_is_as_before(self):
+        v = self.judge(self.SKIPPED, self.NEEDS, area_run="true")
+        self.assertEqual(v.state, "not-verified")
+        self.assertEqual(v.not_needed, [])
+
+    def test_push_ignores_area_run(self):
+        v = self.judge(self.SKIPPED, self.NEEDS, event="push")
+        self.assertEqual(v.state, "not-verified")
+
+    def test_paths_job_failed_is_red(self):
+        # The paths job failed: its needed result is failure, so the verdict is red, never a quiet pass.
+        v = self.judge(self.SKIPPED, dict(self.NEEDS, **{"app-store-everywhere-paths": {"result": "failure",
+                                                                                         "outputs": {}}}))
+        self.assertEqual(v.state, "red")
+
+    def test_main_prints_the_why(self):
+        d = tempfile.mkdtemp()
+        env = {"NEEDS": json.dumps(self.NEEDS), "GITHUB_STEP_SUMMARY": os.path.join(d, "s"),
+               "GITHUB_OUTPUT": os.path.join(d, "o"), "GITHUB_EVENT_NAME": "pull_request", "AREA_RUN": "false",
+               "AREA_WHY": self.WHY, "PUSH_ONLY": ",".join(STORE_PUSH_ONLY), "OPTIONAL": ""}
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, env), mock.patch.object(everywhere, "legs_from_api",
+                                                                return_value=self.SKIPPED), redirect_stdout(out):
+            code = everywhere.main(["everywhere.py", STORE, "2m"])
+        self.assertEqual(code, 0)
+        self.assertIn("::notice title=app-store-everywhere::not run on this pull request", out.getvalue())
+        self.assertIn("| app-store (linux-gcc) | not run: this pull request changes no path the area builds from | "
+                      "not needed |", read(os.path.join(d, "s")))
+        self.assertNotIn("::warning", out.getvalue())
 # core.yml on a pull request: its macOS and Windows legs run once the pull request is ready for review (READY_ONLY). A
 # draft's run skips them: the two matrix jobs, each one job named by its unfilled template. The macOS one's template is
 # also the Linux matrix's, so its item names it ("core ($*)=core (macos and ios)").
@@ -720,6 +775,46 @@ class Draft(unittest.TestCase):
         self.assertEqual(v.line, "ci-everywhere: every leg passed (8)")
 
 
+class DraftAndAreaPaths(unittest.TestCase):
+    """A draft pull request whose area is untouched: every leg, the macOS and Windows ones the draft skips among them,
+    was skipped because nothing it builds from changed, so each reads NOT_NEEDED, never DRAFT, and the check passes.
+    A draft that touches the area is judged as any draft (the area's paths excuse nothing then)."""
+    PATHS = "core-everywhere-paths"
+    WHY = "none of the 1 changed files is a path core builds from (.github/areas.txt): app/engine/engine.cpp"
+    LINUX_SKIPPED = [leg("core (${{ matrix.target }})", "skipped", runner=None, took=0, steps=False)]
+
+    def judge(self, legs, need_results, area_run, draft=True):
+        return everywhere.judge(CORE, "2m", need_results, legs, [], [], "pull_request", CORE_READY_ONLY, draft,
+                                area_run=area_run, area_why=self.WHY)
+
+    def test_draft_untouched_area_passes_not_needed_not_draft(self):
+        legs = self.LINUX_SKIPPED + CORE_DRAFT_SKIPPED[1:]
+        v = self.judge(legs, needs(**{self.PATHS: "success", "build": "skipped", "apple": "skipped",
+                                       "windows": "skipped"}), area_run="false")
+        self.assertEqual((v.state, v.marker, v.title), ("passed", "", CORE))
+        self.assertEqual(v.draft, [])
+        self.assertTrue(v.not_needed)
+        self.assertEqual({r["kind"] for r in v.rows}, {everywhere.NOT_NEEDED})
+        self.assertTrue(v.line.startswith(f"{CORE}: no leg needed on this pull request; not run on this pull request, "
+                                          "as it changes no path the area builds from (none of the 1 changed files"))
+        self.assertNotIn("draft", v.line)
+
+    def test_draft_touched_area_is_not_verified_draft(self):
+        v = self.judge(CORE_LINUX + CORE_DRAFT_SKIPPED,
+                       needs(**{self.PATHS: "success", "build": "success", "apple": "skipped", "windows": "skipped"}),
+                       area_run="true")
+        self.assertEqual((v.state, v.title), ("not-verified", f"{CORE} (not verified: draft)"))
+        self.assertEqual([r["name"] for r in v.draft], DRAFT_NAMES)
+        self.assertEqual(v.not_needed, [])
+
+    def test_ready_untouched_area_passes(self):
+        legs = self.LINUX_SKIPPED + CORE_DRAFT_SKIPPED[1:]
+        v = self.judge(legs, needs(**{self.PATHS: "success", "build": "skipped", "apple": "skipped",
+                                       "windows": "skipped"}), area_run="false", draft=False)
+        self.assertEqual((v.state, v.title), ("passed", CORE))
+        self.assertEqual(v.draft, [])
+
+
 class Main(unittest.TestCase):
     """main() end to end, with the API planted: exit status, outputs, the per-leg table and the step summary."""
 
@@ -888,6 +983,331 @@ class Main(unittest.TestCase):
             env_extra={"PUSH_ONLY": "app-ui-kit (macos),macos", "GITHUB_EVENT_NAME": "push"})
         self.assertEqual((code, o["state"], o["marker"]), (0, "not-verified", "not verified: 1 did not run"))
         self.assertNotIn("not run on a pull request", md)
+
+
+
+def step(n, name, conclusion, start, end):
+    return {"name": name, "number": n, "status": "completed", "conclusion": conclusion,
+            "started_at": f"2026-12-22T{start}Z", "completed_at": f"2026-12-22T{end}Z"}
+
+
+def job_at(name, conclusion, start, end, steps, runner="mini-m5-1"):
+    return {"name": name, "status": "completed", "conclusion": conclusion, "runner_name": runner,
+            "started_at": f"2026-12-22T{start}Z", "completed_at": f"2026-12-22T{end}Z", "steps": steps}
+
+
+CHECKOUT = "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262"
+
+
+class SlotWait(unittest.TestCase):
+    """Where the 2 minutes are counted. The fleet's job-started hook ("Set up runner") may wait for one of the machine's
+    build slots, then arms the fleet's 2-minute watchdog, counted from its end; GitHub counts a job's own
+    timeout-minutes from the job's start. So a per-commit job's timeout-minutes is JOB_LIMIT_MINUTES on push and pull
+    request (2 on a manual dispatch, which the fleet does not time), and the verdict reads each limit from its own
+    start: the watchdog's cut is timed out at 2m, the job's own limit reached while it waited is timed out waiting for
+    a build slot, and neither is ever red or passed."""
+
+    # Job 157566947503, cache-warm android on hetzner-1-2, a push to main with timeout-minutes 60: the fleet's
+    # watchdog alone stopped it. The step it killed ended red (exit code 137) 120 s after the job-started hook ended,
+    # "Complete runner" failed the job ("CI rule: per-commit jobs finish in 2m"), and GitHub concluded it failure,
+    # not cancelled. With timeout-minutes above 2 this is what every cut per-commit job looks like.
+    FLEET_CUT = job_at("android (hetzner-1-2)", "failure", "10:33:47", "10:35:55", [
+        step(1, "Set up job", "success", "10:33:48", "10:33:49"),
+        step(2, "Set up runner", "success", "10:33:49", "10:33:50"),
+        step(3, CHECKOUT, "success", "10:33:50", "10:33:53"),
+        step(4, "The runner this entry names", "success", "10:33:53", "10:33:53"),
+        step(5, "Build directory and caches", "success", "10:33:53", "10:33:53"),
+        step(6, "The NDK and Rust's Android target", "success", "10:33:53", "10:33:53"),
+        step(7, "Configure and build", "failure", "10:33:53", "10:35:50"),
+        step(13, f"Post Run {CHECKOUT}", "success", "10:35:50", "10:35:51"),
+        step(14, "Complete runner", "failure", "10:35:51", "10:35:51"),
+        step(15, "Complete job", "success", "10:35:51", "10:35:51"),
+    ], runner="hetzner-1-2")
+    # Its annotations, as the checks API gives them.
+    FLEET_CUT_NOTES = [
+        "Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: "
+        "actions/checkout@11d5960a326750d5838078e36cf38b85af677262.",
+        "Process completed with exit code 1.",
+        "CI rule: per-commit jobs finish in 2m; move longer work to a nightly (schedule) workflow",
+        "Process completed with exit code 137.",
+    ]
+
+    # Job 157425671479, ci macos on mini-m5-1 (#2155's night, three runners for two build slots): the job-started hook
+    # waited 167 s for a slot ("CI rule: holds a build slot after 167s"), the longest wait seen, and the job's own
+    # timeout-minutes of 2 cancelled it as soon as the hook let go, before its first step. That is the 2-minute job
+    # limit a manual dispatch keeps; it was every job's before this change, and read then as "timed out at 2m".
+    SLOT_CUT = job_at("macos", "cancelled", "06:58:42", "07:01:37", [
+        step(1, "Set up job", "success", "06:58:44", "06:58:45"),
+        step(2, "Set up runner", "success", "06:58:45", "07:01:32"),
+        step(3, CHECKOUT, "skipped", "07:01:32", "07:01:32"),
+        step(4, "Build directory and caches", "skipped", "07:01:32", "07:01:32"),
+        step(5, "Configure and build", "skipped", "07:01:32", "07:01:32"),
+        step(6, "The tier_pr tests", "skipped", "07:01:32", "07:01:32"),
+        step(12, "Complete runner", "success", "07:01:32", "07:01:32"),
+        step(13, "Complete job", "success", "07:01:32", "07:01:32"),
+    ])
+
+    @staticmethod
+    def waited(job, seconds):
+        """The same record with the job-started hook lasting `seconds` longer, every later time moved with it."""
+        def later(t):
+            d = datetime.fromisoformat(t.replace("Z", "+00:00")) + timedelta(seconds=seconds)
+            return d.strftime("%Y-%m-%dT%H:%M:%SZ")
+        hook = next(st["number"] for st in job["steps"] if st["name"] == everywhere.FLEET_START_STEP)
+        steps = []
+        for st in job["steps"]:
+            st = dict(st)
+            if st["number"] > hook:
+                st["started_at"] = later(st["started_at"])
+            if st["number"] >= hook:
+                st["completed_at"] = later(st["completed_at"])
+            steps.append(st)
+        return dict(job, completed_at=later(job["completed_at"]), steps=steps)
+
+    @staticmethod
+    def with_step(job, name, **changes):
+        return dict(job, steps=[dict(st, **changes) if st["name"] == name else st for st in job["steps"]])
+
+    def verdict(self, job, event, result="cancelled"):
+        return everywhere.judge("core-everywhere", "2m", needs(macos=result), [job], [], event=event)
+
+    def test_the_fleets_cut_is_timed_out_at_2m_not_red(self):
+        # The cut job concluded failure, so its needed job's result is failure too, as in production.
+        for event in ("pull_request", "push"):
+            v = self.verdict(self.FLEET_CUT, event, "failure")
+            self.assertEqual((v.state, v.marker), ("not-verified", "not verified: 1 timed out at 2m"), event)
+            self.assertEqual(bad(v), [("android (hetzner-1-2)", "timed out (limit 2m)")])
+            self.assertEqual(v.red, [])
+
+    def test_a_failed_need_behind_a_cut_leg_is_not_red(self):
+        # The needed job's failure is the cut leg's: no "(needed job; no leg of it listed)" row turns the check red.
+        v = everywhere.judge("core-everywhere", "2m", needs(build="failure", apple="success"),
+                             [self.FLEET_CUT, leg("core (macos)", "success")], [], event="pull_request")
+        self.assertEqual((v.state, v.marker), ("not-verified", "not verified: 1 timed out at 2m"))
+        self.assertEqual([r["name"] for r in v.rows if "needed job" in r["name"]], [])
+        # Reversed: the same failed need beside a leg that was not cut stays red.
+        v = everywhere.judge("core-everywhere", "2m", needs(build="failure"), [leg("core (macos)", "success")], [],
+                             event="pull_request")
+        self.assertEqual(v.state, "red")
+        # And a red leg beside the cut keeps the check red.
+        v = everywhere.judge("core-everywhere", "2m", needs(build="failure"),
+                             [self.FLEET_CUT, leg("core (linux-gcc)", "failure")], [], event="pull_request")
+        self.assertEqual(v.state, "red")
+
+    def test_the_hooks_annotation_confirms_the_cut(self):
+        # The completed hook writes FLEET_CUT_MESSAGE only when its watchdog fired. Read, it decides; a red
+        # "Complete runner" without it (a chained hook's failure) is no cut, so the killed-looking step is red.
+        v = self.verdict(dict(self.FLEET_CUT, annotations=self.FLEET_CUT_NOTES), "pull_request", "failure")
+        self.assertEqual(bad(v), [("android (hetzner-1-2)", "timed out (limit 2m)")])
+        notes = [m for m in self.FLEET_CUT_NOTES if "CI rule" not in m]
+        v = self.verdict(dict(self.FLEET_CUT, annotations=notes), "pull_request", "failure")
+        self.assertEqual((v.state, bad(v)), ("red", [("android (hetzner-1-2)", "failed")]))
+
+    def test_a_step_red_on_its_own_just_before_the_2_minutes_is_red(self):
+        # Red 117 s after the hook, its post steps killed after 120 s: within 5 s of the limit, but not the kill.
+        job = self.with_step(self.FLEET_CUT, "Configure and build", completed_at="2026-12-22T10:35:47Z")
+        v = self.verdict(dict(job, annotations=self.FLEET_CUT_NOTES), "pull_request", "failure")
+        self.assertEqual((v.state, bad(v)), ("red", [("android (hetzner-1-2)", "failed")]))
+        # 118 s is within KILL_SLACK_S of the limit: the kill, to the second.
+        job = self.with_step(self.FLEET_CUT, "Configure and build", completed_at="2026-12-22T10:35:48Z")
+        self.assertEqual(self.verdict(job, "pull_request", "failure").state, "not-verified")
+
+    def test_the_fleets_cut_after_a_slot_wait_is_timed_out_at_2m(self):
+        # 100 s waiting for a slot, then the watchdog's 2 minutes: 228 s from the job's start, inside its 6 minutes.
+        job = self.waited(self.FLEET_CUT, 100)
+        self.assertEqual(everywhere._seconds(job["started_at"], job["completed_at"]), 228)
+        v = self.verdict(job, "pull_request", "failure")
+        self.assertEqual(bad(v), [("android (hetzner-1-2)", "timed out (limit 2m)")])
+        self.assertEqual(v.state, "not-verified")
+
+    def test_witness_without_the_hooks_timing_a_red_step_is_red(self):
+        # Reversed: the same failure, but the step ended red 60 s after the hook, before the 2 minutes: the code's own
+        # red, which the watchdog's later kill does not excuse. And with no job-started hook in the record, or no
+        # "Complete runner" red, nothing says the fleet stopped it: red, as before.
+        early = self.with_step(self.FLEET_CUT, "Configure and build", completed_at="2026-12-22T10:34:50Z")
+        no_hook = dict(self.FLEET_CUT, steps=[st for st in self.FLEET_CUT["steps"] if st["name"] != "Set up runner"])
+        hook_green = self.with_step(self.FLEET_CUT, "Complete runner", conclusion="success")
+        for job in (early, no_hook, hook_green):
+            v = self.verdict(job, "pull_request", "failure")
+            self.assertEqual((v.state, bad(v)), ("red", [("android (hetzner-1-2)", "failed")]))
+
+    def test_a_step_red_before_the_cut_stays_red(self):
+        # A step red 30 s in, then an always() step killed at the 2 minutes: red, named by the first red step.
+        job = self.with_step(self.FLEET_CUT, "The NDK and Rust's Android target", conclusion="failure",
+                             completed_at="2026-12-22T10:34:20Z")
+        self.assertEqual(everywhere.red_step(job, job["steps"][1]["completed_at"], 120),
+                         "The NDK and Rust's Android target")
+        self.assertEqual(self.verdict(job, "pull_request", "failure").state, "red")
+
+    def test_a_manual_dispatch_is_not_timed_by_the_fleet(self):
+        # On a dispatch the fleet has no watchdog: a step red at 2 minutes there is the code's own red.
+        v = self.verdict(self.FLEET_CUT, "workflow_dispatch", "failure")
+        self.assertEqual((v.state, bad(v)), ("red", [("android (hetzner-1-2)", "failed")]))
+
+    def test_the_job_limit_reached_waiting_for_a_slot_is_named_so(self):
+        # The 2-minute job limit (a dispatch's, and every job's before this change): 167 s in the hook, cut after it.
+        v = self.verdict(self.SLOT_CUT, "workflow_dispatch")
+        self.assertEqual(bad(v), [("macos", "timed out waiting for a build slot (167s in the job-started hook; "
+                                            "job limit 2m)")])
+        self.assertEqual((v.state, v.marker), ("not-verified", "not verified: 1 timed out waiting for a build slot"))
+        self.assertEqual(v.title, "core-everywhere (not verified: 1 timed out waiting for a build slot)")
+        self.assertRegex(v.title, MARKER_RE)
+        self.assertNotIn("at 2m", v.title)
+        self.assertNotIn("failed", v.line)
+        # On a pull request the job's own limit is 6 minutes: a wait of 355 s in the hook reaches it.
+        job = self.waited(self.SLOT_CUT, 355 - 167)
+        self.assertEqual(everywhere._seconds(job["started_at"], job["completed_at"]), 363)
+        v = self.verdict(job, "pull_request")
+        self.assertEqual(bad(v), [("macos", "timed out waiting for a build slot (355s in the job-started hook; "
+                                            "job limit 6m)")])
+        self.assertEqual(v.marker, "not verified: 1 timed out waiting for a build slot")
+
+    def test_a_dispatch_cut_after_a_short_wait_is_timed_out_at_2m(self):
+        # A dispatch's 2 minutes count from the job's start: 10 s in the hook, then cut at 2 minutes while working.
+        job = job_at("macos", "cancelled", "06:58:42", "07:00:43", [
+            step(1, "Set up job", "success", "06:58:43", "06:58:44"),
+            step(2, "Set up runner", "success", "06:58:44", "06:58:54"),
+            step(3, CHECKOUT, "success", "06:58:54", "06:58:57"),
+            step(4, "The tier_pr tests", "cancelled", "06:58:57", "07:00:42"),
+            step(12, "Complete runner", "success", "07:00:42", "07:00:43"),
+        ])
+        v = self.verdict(job, "workflow_dispatch")
+        self.assertEqual(bad(v), [("macos", "timed out (job limit 2m, 10s of it waiting for a build slot)")])
+        self.assertEqual(v.marker, "not verified: 1 timed out at 2m")
+
+    def test_the_6_minute_limit_after_a_short_wait_is_not_a_slot_wait(self):
+        # Reached only if the watchdog did not act: 30 s in the hook, then cancelled at 6 minutes, 330 s after the
+        # hook ended. The 2 minutes were spent working: timed out at 2m, never "waiting for a build slot".
+        job = job_at("macos", "cancelled", "06:58:42", "07:04:44", [
+            step(1, "Set up job", "success", "06:58:43", "06:58:44"),
+            step(2, "Set up runner", "success", "06:58:44", "06:59:14"),
+            step(3, CHECKOUT, "success", "06:59:14", "06:59:17"),
+            step(4, "The tier_pr tests", "cancelled", "06:59:17", "07:04:43"),
+            step(12, "Complete runner", "success", "07:04:43", "07:04:44"),
+        ])
+        v = self.verdict(job, "pull_request")
+        self.assertEqual(bad(v), [("macos", "timed out (limit 2m)")])
+
+    def test_a_slot_wait_inside_the_job_limit_is_not_a_timeout(self):
+        # 167 s in the hook and cancelled 8 s later is inside 6 minutes and inside the watchdog's 2: something else
+        # cancelled it (a newer push). Named cancelled, with the wait, never timed out.
+        v = self.verdict(self.SLOT_CUT, "pull_request")
+        self.assertEqual(bad(v), [("macos", "cancelled (after 175s, 167s of it waiting for a build slot)")])
+        self.assertEqual(v.marker, "not verified: 1 cancelled")
+
+    def test_cancelled_after_the_2_minutes_from_the_hook_is_timed_out_at_2m(self):
+        # GitHub's and the fleet's limits meet: cancelled 121 s after the hook ended.
+        job = self.with_step(self.SLOT_CUT, "The tier_pr tests", conclusion="cancelled")
+        job = dict(job, completed_at="2026-12-22T07:03:33Z")
+        self.assertEqual(self.verdict(job, "pull_request").marker, "not verified: 1 timed out at 2m")
+
+    def test_a_long_wait_then_a_pass_is_a_pass(self):
+        job = self.waited(dict(self.FLEET_CUT, conclusion="success"), 150)
+        v = self.verdict(job, "pull_request", "success")
+        self.assertEqual((v.state, v.marker), ("passed", ""))
+
+    def test_the_marker_orders_slot_waits_after_timeouts(self):
+        legs = [dict(self.FLEET_CUT, name="a"), dict(self.waited(self.SLOT_CUT, 188), name="b"),
+                leg("c", "cancelled", runner="")]
+        v = everywhere.judge("core-everywhere", "2m", needs(macos="cancelled"), legs, [], event="pull_request")
+        self.assertEqual(v.marker, "not verified: 1 timed out at 2m, 1 timed out waiting for a build slot, "
+                                   "1 did not run")
+
+
+# The job-level limits every workflow that runs this verdict must say (JOB_LIMIT_MINUTES on push and pull request,
+# LIMIT on a manual dispatch; the nightly's prime 7200 where a workflow is also the nightly's).
+PER_COMMIT = ("${{ github.event_name == 'workflow_dispatch' && %d || %d }}")
+PRIME = ("${{ inputs.prime && 7200 || github.event_name == 'workflow_dispatch' && %d || %d }}")
+
+
+def limit_problems(text, limit_minutes, job_minutes):
+    """Each job-level timeout-minutes in a workflow's text that is not the per-commit limit, as (line, value), and
+    each job that runs steps with no timeout-minutes at all, as (its line, "no timeout-minutes"): GitHub's default is
+    360 minutes. A job that calls a workflow (uses:) takes none; the called workflow is checked itself. A job that runs
+    only on a manual dispatch (`if: github.event_name == 'workflow_dispatch'`) is no per-commit job: the fleet does not
+    time it, and its limit is its own (prax-upstream.yml's build, 7200)."""
+    allowed = {PER_COMMIT % (limit_minutes, job_minutes), PRIME % (limit_minutes, job_minutes)}
+    out, jobs, in_jobs = [], [], False
+    for n, line in enumerate(text.splitlines(), 1):
+        if re.match(r"^\S", line):
+            in_jobs = line.rstrip() == "jobs:"
+            if not in_jobs:
+                jobs.append(None)
+            continue
+        if in_jobs and re.match(r"^  [A-Za-z0-9_-]+:\s*$", line):
+            jobs.append({"line": n, "limits": [], "calls": False, "dispatch": False})
+            continue
+        job = jobs[-1] if jobs else None
+        if job is None:
+            continue
+        if re.match(r"^    uses:", line):
+            job["calls"] = True
+        if re.match(r"^    if:\s*github\.event_name == 'workflow_dispatch'\s*$", line):
+            job["dispatch"] = True
+        m = re.match(r"^    timeout-minutes:\s*(.*?)\s*$", line)
+        if m:
+            job["limits"].append((n, m.group(1)))
+    for job in jobs:
+        if job is None or job["dispatch"]:
+            continue
+        if not job["limits"] and not job["calls"]:
+            out.append((job["line"], "no timeout-minutes"))
+        out.extend((n, v) for n, v in job["limits"] if v not in allowed)
+    return sorted(out)
+
+
+class WorkflowLimits(unittest.TestCase):
+    """Every workflow that runs everywhere.py times its jobs as the verdict reads them: a job limit the verdict does
+    not know would name a slot wait as a 2-minute cut, or a cut as a cancel."""
+    ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "workflows")
+
+    def verdict_workflows(self):
+        out = []
+        for name in sorted(os.listdir(self.ROOT)):
+            text = read(os.path.join(self.ROOT, name))
+            calls = re.findall(r"python3 -I \.github/everywhere\.py \S+ (\S+)", text)
+            if calls:
+                out.append((name, text, calls))
+        return out
+
+    def test_every_verdict_workflow_times_its_jobs_as_the_verdict_reads_them(self):
+        found = self.verdict_workflows()
+        self.assertGreaterEqual(len(found), 19)  # core, app, the app layers', game's, v2-unified and ci
+        names = {name for name, _, _ in found}
+        # The workflows they call (ci.yml calls tailscale.yml), and any other that uses the per-commit form
+        # (models.yml, tailscale-windows.yml, cancel-stale.yml, v2-parity.yml): each held to the same constant.
+        form = re.compile(r"github\.event_name == 'workflow_dispatch' && \d+ \|\| \d+")
+        for name in sorted(os.listdir(self.ROOT)):
+            text = read(os.path.join(self.ROOT, name))
+            if form.search(text):
+                names.add(name)
+            if name in {n for n, _, _ in found}:
+                names.update(re.findall(r"uses: \./\.github/workflows/(\S+\.yml)", text))
+        self.assertTrue({"tailscale.yml", "models.yml", "tailscale-windows.yml"} <= names, names)
+        limit = everywhere.limit_seconds("2m") // 60
+        for name in sorted(names):
+            text = read(os.path.join(self.ROOT, name))
+            with self.subTest(workflow=name):
+                for calls in re.findall(r"python3 -I \.github/everywhere\.py \S+ (\S+)", text):
+                    self.assertEqual(calls, "2m")
+                self.assertEqual(limit_problems(text, limit, everywhere.JOB_LIMIT_MINUTES), [])
+
+    def test_the_job_limit_covers_the_longest_slot_wait_seen(self):
+        # 167 s (SlotWait.SLOT_CUT) plus the 2 minutes and the job's own set-up and post steps (about 15 s).
+        self.assertGreaterEqual(everywhere.JOB_LIMIT_MINUTES * 60, 167 + 120 + 15 + 30)
+
+    def test_witness_a_2_minute_job_limit_is_refused(self):
+        text = "jobs:\n  a:\n    runs-on: [self-hosted]\n    timeout-minutes: 2\n  b:\n    timeout-minutes: " \
+               + PER_COMMIT % (2, 6) + "\n  c:\n    timeout-minutes: " + PER_COMMIT % (2, 9) + "\n"
+        self.assertEqual(limit_problems(text, 2, 6), [(4, "2"), (8, PER_COMMIT % (2, 9))])
+
+    def test_witness_a_job_without_a_limit_is_refused(self):
+        text = ("on:\n  push:\njobs:\n  a:\n    runs-on: [self-hosted]\n    steps:\n      - run: true\n"
+                "  b:\n    uses: ./.github/workflows/x.yml\n  c:\n    runs-on: [self-hosted]\n    timeout-minutes: "
+                + PER_COMMIT % (2, 6) + "\n  d:\n    if: github.event_name == 'workflow_dispatch'\n"
+                "    timeout-minutes: 7200\n  e:\n    if: github.event_name != 'workflow_dispatch'\n"
+                "    timeout-minutes: 7200\n")
+        self.assertEqual(limit_problems(text, 2, 6), [(4, "no timeout-minutes"), (18, "7200")])
 
 
 if __name__ == "__main__":

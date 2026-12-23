@@ -1,3 +1,4 @@
+#include "scanner_detail.h"
 #include "traits.h"
 
 #include <algorithm>
@@ -17,15 +18,44 @@ bool is_ident_boundary_before(std::string_view text, std::size_t pos) {
     return pos == 0 || !is_tok_char(text[pos - 1]);
 }
 
+// The first place at or after `start` that `needle` is found, remembered between calls whose starts only grow,
+// so a scan that asks again from a little further on does not search the same text again (fable H17: a text
+// of many prefixes, or of many "-----BEGIN " on one line, took time in the square of its length).
+class NextFind {
+public:
+    std::size_t get(std::string_view text, std::string_view needle, std::size_t start) {
+        if (!valid_ || start < from_ || (at_ != std::string_view::npos && start > at_)) {
+            from_ = start;
+            at_ = text.find(needle, start);
+            valid_ = true;
+        }
+        return at_;
+    }
+
+private:
+    bool valid_ = false;
+    std::size_t from_ = 0;
+    std::size_t at_ = std::string_view::npos;
+};
+
 void scan_prefix(std::string_view text, std::string_view prefix, std::string_view rule,
                  std::size_t min_tail, bool (*pred)(char), std::vector<ScanFinding>& out) {
     std::size_t pos = 0;
+    // The last run of tail characters measured: every character of [run_from, run_end) passes pred and the one
+    // at run_end does not. A later tail that starts inside it ends where it ends, so no character is read twice.
+    std::size_t run_from = 1, run_end = 0;
     while (pos < text.size()) {
         const auto hit = text.find(prefix, pos);
         if (hit == std::string_view::npos) break;
         const std::size_t tail_start = hit + prefix.size();
         std::size_t end = tail_start;
-        while (end < text.size() && pred(text[end])) ++end;
+        if (run_from <= tail_start && tail_start <= run_end) {
+            end = run_end;
+        } else {
+            while (end < text.size() && pred(text[end])) ++end;
+            run_from = tail_start;
+            run_end = end;
+        }
         if (end - tail_start >= min_tail && is_ident_boundary_before(text, hit)) {
             out.push_back(ScanFinding{std::string(rule), hit, end - hit});
             pos = end;
@@ -59,11 +89,12 @@ void scan_pem_keys(std::string_view text, std::vector<ScanFinding>& out) {
     constexpr std::string_view kBegin = "-----BEGIN ";
     constexpr std::string_view kPriv = "PRIVATE KEY-----";
     constexpr std::string_view kEndPrefix = "-----END ";
+    NextFind next_priv, next_nl;
     while (pos < text.size()) {
         const auto hit = text.find(kBegin, pos);
         if (hit == std::string_view::npos) break;
-        const auto header_end = text.find(kPriv, hit + kBegin.size());
-        const auto nl = text.find('\n', hit);
+        const auto header_end = next_priv.get(text, kPriv, hit + kBegin.size());
+        const auto nl = next_nl.get(text, "\n", hit);
         if (header_end == std::string_view::npos || (nl != std::string_view::npos && header_end > nl)) {
             pos = hit + kBegin.size();
             continue;
@@ -254,5 +285,18 @@ void BuiltinSecretScanner::scan_into(std::string_view text, SecretPolicy policy,
         res.redacted_text.append(text.substr(cursor));
     }
 }
+
+namespace detail {
+
+void scan_prefix(std::string_view text, std::string_view prefix, std::string_view rule, std::size_t min_tail,
+                 bool (*pred)(char), std::vector<ScanFinding>& out) {
+    ::nexus::app::bus::scan_prefix(text, prefix, rule, min_tail, pred, out);
+}
+
+void scan_pem_keys(std::string_view text, std::vector<ScanFinding>& out) {
+    ::nexus::app::bus::scan_pem_keys(text, out);
+}
+
+} // namespace detail
 
 } // namespace nexus::app::bus

@@ -142,7 +142,8 @@ std::map<std::string, std::string> build_process_env(Harness harness, std::strin
 // Validates AI memory dir (matches memory.py / memory.ts): rejects /, home/ancestors, ~/.ssh,
 // ~/.nexus/* except ~/.nexus/server/ais/<AI>/memory, and overlaps with keep_out.
 Status validate_memory_dir(std::string_view memory_dir, std::string_view server_home,
-                           const std::vector<std::string>& keep_out);
+                           const std::vector<std::string>& keep_out,
+                           std::string_view core_root = {});
 
 // Writes Antigravity room configuration to real filesystem via atomic O_NOFOLLOW/renameat or Posix dir creation:
 // - <home>/.gemini/antigravity-cli/settings.json (`"useG1Credits": true` + permission denies)
@@ -185,9 +186,9 @@ std::vector<std::string> codex_config_overrides(const WallOptions& wall, std::st
 // seat starts only inside the engine's wall (start_driver refuses a seat with no wrapper, and refuses a Claude start
 // the wrapper returned without wrapping). The wall's own correctness is other rows' work: 2.1 and #1898 (what the
 // wall grants: the shared tmp directory, /proc, and the findings of 2026-12-22), 2.2 (the AI's own account home),
-// 2.17 (core's root); and the engine's validate_policy_paths (app/engine/wall_enforcer.cpp) forbids the vault, store,
-// audit, link and bus directories but not state_dir/nexus-config (ais.json decides who is admin, driver-launch.json
-// names the binary the admin runs unwalled) nor state_dir/accounts, which is safe only while no grant points there.
+// 2.17 (core's root); and the engine's validate_policy_paths (app/engine/wall_enforcer.cpp) enforces a per-seat
+// allow-list under state_dir (refusing vault, store, audit, link, bus, nexus-config, tmp.stale, and other seats'
+// directories; allowing only the seat's own work/tmp/ais/memory, read-only mcp/<seat>, and driver accounts/<account>).
 enum class ClaudePermissionGuard { none, admin_seat, engine_wall };
 std::vector<std::string> claude_turn_flags(ClaudePermissionGuard guard);
 
@@ -223,6 +224,8 @@ struct HarnessLaunchOptions {
     bool check = false;
     bool include_project_tools = true;
     unsigned max_subagents = kDefaultMaxSubagents;
+    // Row 1.16: ais.json's "memory": false (SessionConfig::memory_off); wall.memory_dir is the AI's memory when on.
+    bool memory_off = false;
     std::optional<int> claude_token_fd;
     // Set by start_driver when the engine's wall wrapper wraps this driver after the spec is built (a non-admin seat:
     // with no wrapper it is refused before this, and a wrapper that fails stops the start). With wall.admin, the only
@@ -231,6 +234,20 @@ struct HarnessLaunchOptions {
     WallOptions wall;
     std::map<std::string, std::string> base_env;
 };
+
+// Row 1.16: the roster's memory and the session's effort, as each harness takes them in v1.0.80.
+//
+// Claude: v1's driver gives the Agent SDK flag settings with the AI's memory as Claude's auto-memory directory
+// (drivers/claude/src/memory.ts withMemory, {autoMemoryDirectory: dir}), or, with memory off, {autoMemoryEnabled:
+// false}; the SDK hands flag settings to the CLI as --settings <json>. No memory directory and memory not off: none.
+std::vector<std::string> claude_memory_settings_args(std::string_view memory_dir, bool memory_off);
+// Claude: the session's effort as the Agent SDK 0.3.322 passes it (sdk.mjs: `--effort=<level>`, one argument, so a
+// value can never be read as a flag of its own). None when the session has no effort.
+std::vector<std::string> claude_effort_args(std::string_view effort);
+// Codex with memory off: its own memories off, neither written from its threads nor read into them
+// (drivers/rpc/nexus_rpc/codex_account.py MEMORY_OFF), each a `-c` override.
+inline constexpr std::array<std::string_view, 3> kCodexMemoryOff = {
+    "features.memories=false", "memories.generate_memories=false", "memories.use_memories=false"};
 
 // Pure launch builder producing sanitized env + walled argv for all 5 harnesses + Mock.
 Status build_launch_spec(const HarnessLaunchOptions& opts, HarnessLaunchSpec& out);
