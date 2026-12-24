@@ -81,9 +81,10 @@ ReplyNotReached(d) ==
     /\ remote' = Set(remote, d, "never")
     /\ UNCHANGED <<up, ask, said, let, crashes>>
 
-\* The connection was lost once ssh was logged in.
+\* What came back does not say: the connection was lost, or ssh was killed, with the job in any state (even never asked
+\* for: the server cannot tell).
 ReplyCut(d) ==
-    /\ up /\ call[d] = "open" /\ remote[d] # "none"
+    /\ up /\ call[d] = "open"
     /\ Closed(d) /\ row' = Set(row, d, Fault # "cutForgets")
     /\ let' = Set(let, d, FALSE)
     /\ UNCHANGED <<up, remote, ask, said, crashes>>

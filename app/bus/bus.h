@@ -203,7 +203,11 @@ private:
         std::uint64_t since_ms = 0;
         std::string why;
     };
-    [[nodiscard]] std::vector<std::string> left_running_locked(const BusState& st, std::uint64_t session_id) const;
+    // The return summary, with what the AI left running: each line whole in the first summary of the session that names
+    // it, counted in later ones while it does not change (kept in memory: a restarted server names each once more).
+    std::string return_summary_locked(const BusState& st, std::uint64_t session_id, const ReliesOnFn& relies,
+                                      bool woke_from_off_duty, std::uint64_t now_ms);
+    std::map<std::uint64_t, std::set<std::string>> told_running_;
     mutable std::map<std::uint64_t, PipState> pips_;
     std::set<std::uint64_t> woke_from_off_;
     std::set<std::uint64_t> active_deliveries_;

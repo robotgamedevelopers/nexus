@@ -1042,6 +1042,14 @@ bool commit_copy_from(const BrokerRunPlan& plan, const std::string& scratch_dir,
                                      plan.stage->target.rel, why, cancel);
 }
 
+// The job of a run that may still go is on the caller's ledger: declared again, for one the ledger did not take before ssh
+// started. What the reply adds: nothing, or that it is still not there.
+static std::string keep_ssh_job(OwnedWorkLedger& ledger, const CallerContext& caller, const BrokerRunPlan& plan) {
+    std::string why;
+    if (ledger.ssh_job_started(caller.ai_name, plan.target, plan.ssh_job, plan.ssh_command, why)) return {};
+    return "\n[nexus: the job is not on your ledger: " + why + "]";
+}
+
 BrokerInfraResult finish_ssh(const CallerContext& caller, const BrokerRunPlan& plan, const CommandOutput& out,
                              OwnedWorkLedger& ledger) {
     const std::string& action = plan.action;
@@ -1055,6 +1063,7 @@ BrokerInfraResult finish_ssh(const CallerContext& caller, const BrokerRunPlan& p
             // v1's interrupted reply names the job: it runs on, or was never begun, and a look says which.
             text += "\nThe job is " + plan.ssh_job + " on " + host + "; it may still be running there. " +
                     ssh_job::wait_again_words(host, plan.ssh_job);
+            if (action == "run") text += keep_ssh_job(ledger, caller, plan);
         }
         return BrokerInfraResult{false, false, std::move(text), plan.capability, host, action, plan.domain, plan.key_names};
     }
@@ -1079,29 +1088,33 @@ BrokerInfraResult finish_ssh(const CallerContext& caller, const BrokerRunPlan& p
     }
     std::string body = joined_output(out);
     if (action == "run" || action == "wait") {
-        // v1 job_reply. The ledger (v1 _record_ssh_ledger): a run's job is on it since before ssh started, and stays while
-        // it runs or may run; it comes off when the machine says it ended or never began, or ssh never got a session.
+        // v1 job_reply. The ledger (v1 _record_ssh_ledger): a run's job is on it since before ssh started, and comes off only
+        // on the word that it ended or never began: the script's, ssh's that it never logged in, or a login shell's end
+        // with no word of the script's. Whatever else came back, the job may run: it stays, it is named, and the sweep
+        // settles it.
         ssh_job::JobReply r = ssh_job::job_reply(
             host, plan.ssh_job, plan.timeout_seconds,
             out.timed_out ? std::optional<int>() : std::optional<int>(out.exit_code), body, out.truncated);
-        const bool no_word = action == "run" && !r.completed && r.said != "running" && r.said != "timeout" &&
-                             r.said != "refused";
-        const bool began = no_word && ssh_job::said_started(body, plan.ssh_job);
-        const bool cut_off = began || (no_word && ssh_job::session_was_cut(body));
-        if (cut_off) {
-            r.text += (r.text.empty() || r.text.back() == '\n' ? "" : "\n");
-            r.text += (began ? "The connection was cut after the command started on "
-                             : "The connection was cut before the machine said whether the command started on ") +
-                      host + " as job " + plan.ssh_job + ". " + ssh_job::wait_again_words(host, plan.ssh_job);
-        }
-        if (action == "run" && (r.said == "running" || cut_off)) {
-            // Again, for a sweep that asked before the script had made the job and was told there is none.
-            std::string why;
-            if (!ledger.ssh_job_started(caller.ai_name, host, plan.ssh_job, plan.ssh_command, why)) {
-                r.text += "\n[nexus: the job is not on your ledger: " + why + "]";
+        if (action == "wait") {
+            if (r.completed) ledger.ssh_job_finished(caller.ai_name, host, plan.ssh_job);
+        } else {
+            const bool began = r.said == "running" || ssh_job::said_started(body, plan.ssh_job);
+            const bool never = r.said == "refused" ||
+                               (!began && !out.timed_out && !out.truncated &&
+                                ((out.exit_code == 255 && ssh_job::never_logged_in(body)) ||
+                                 (out.exit_code >= 0 && out.exit_code < 128)));
+            if (r.completed || never) {
+                ledger.ssh_job_finished(caller.ai_name, host, plan.ssh_job);
+            } else {
+                if (r.said != "running" && r.said != "timeout") {
+                    r.is_error = true;
+                    r.text += (r.text.empty() || r.text.back() == '\n' ? "" : "\n");
+                    r.text += (began ? "The connection was cut after the command started on "
+                                     : "The connection ended before the machine said whether the command started on ") +
+                              host + " as job " + plan.ssh_job + ". " + ssh_job::wait_again_words(host, plan.ssh_job);
+                }
+                r.text += keep_ssh_job(ledger, caller, plan);
             }
-        } else if (r.completed || (action == "run" && r.said != "timeout")) {
-            ledger.ssh_job_finished(caller.ai_name, host, plan.ssh_job);
         }
         return BrokerInfraResult{!r.is_error, false, r.text, plan.capability, host, action, plan.domain, plan.key_names};
     }

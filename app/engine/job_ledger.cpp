@@ -139,13 +139,27 @@ broker::ssh_job::JobSweeper& JobSweeps::for_ai(const std::string& ai) {
 }
 
 void JobSweeps::tick() {
+    using broker::ssh_job::SweepPhase;
     const std::int64_t now = now_();
-    for (const std::string& ai : std::exchange(kicked_, {})) for_ai(ai).kick(now);
+    if (now < paused_until_) return;
+    for (auto it = kicked_.begin(); it != kicked_.end();) {
+        broker::ssh_job::JobSweeper& sweeper = for_ai(it->first);
+        if (sweeper.phase() == SweepPhase::asking && now - it->second < kAskMost) {
+            ++it;
+            continue;
+        }
+        it = kicked_.erase(it);
+        sweeper.kick(now);
+    }
     for (auto& [ai, sweeper] : sweepers_) (void)sweeper->tick(now);
 }
 
-void JobSweeps::close() {
-    kicked_.clear();
+void JobSweeps::pause(std::int64_t seconds) {
+    const std::int64_t now = now_();
+    paused_until_ = now + seconds;
+    for (const auto& [ai, sweeper] : sweepers_) {
+        if (sweeper->phase() != broker::ssh_job::SweepPhase::idle) (void)kicked_.try_emplace(ai, now);
+    }
     sweepers_.clear();
 }
 

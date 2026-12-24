@@ -41,6 +41,7 @@ class Machine final : public engine::WalledProcessBackend {
 public:
     std::map<std::string, bool> ended;
     std::vector<std::string> ran, looked;  // job ids
+    std::vector<std::string> logins;       // of every ssh
 
     cp::Status execute(const engine::WalledPreparedSpawn& prepared,
                        const std::vector<std::pair<std::string, vault::SecretBytes>>&, std::uint64_t,
@@ -54,6 +55,9 @@ public:
         out.launched = true;
         out.exit_code = 0;
         (run ? ran : looked).push_back(job);
+        for (const std::string& a : prepared.argv) {
+            if (a.rfind("User=", 0) == 0) logins.push_back(a.substr(5));
+        }
         std::string said = run ? "nexus-job-started " + job + "\n" : std::string();
         said += ended[job] ? "nexus-job-exit " + job + " 0 0\n" : "nexus-job-running " + job + " 0\n";
         if (cb.on_raw_chunk) cb.on_raw_chunk(engine::WalledStreamKind::Stdout, said);
@@ -146,6 +150,12 @@ void run_suite(const char* repo_root) {
             }
             require(listed.find("on bench1: ninja -C build") != std::string::npos,
                     "the job is on the ledger before ssh starts");
+            if (machine->ran.empty()) {  // the only job: its machine is not asked about it while its call is open
+                server.job_sweeps()->turn_edge(ai);
+                server.job_sweeps()->tick();
+                require(server.job_sweeps()->sweeper(ai)->phase() == broker::ssh_job::SweepPhase::waiting,
+                        "a job whose call is open is not asked about");
+            }
             if (!to_its_end) return;
             require(server.async_jobs().run_next_manual_work(), "ssh runs");
             (void)server.drain_async_completions();
@@ -191,6 +201,9 @@ void run_suite(const char* repo_root) {
     }
     require(asked, "bo's turn asks about each of bo's jobs");
     (void)server.drain_async_completions();
+    // Each ask is bo's own ssh, by bo's login.
+    require(machine->logins.size() == 3 + machine->looked.size(), "every ssh names its login");
+    for (std::size_t i = 3; i < machine->logins.size(); ++i) require(machine->logins[i] == "bo", "a sweep asks as its AI");
     for (const std::string& job : machine->looked) require(job != machine->ran[2], "ada's job is not asked about");
     const std::string after = own_list(server, "bo");
     require(after.find(machine->ran[0]) == std::string::npos, "the job that ended came off");

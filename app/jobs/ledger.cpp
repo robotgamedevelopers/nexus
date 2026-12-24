@@ -160,7 +160,10 @@ Status OwnedLedger::declare_entry(const std::string& owner, const std::string& w
     entry.past_until = (until_unix > 0 && now >= until_unix);
     if (!(ss = store_->upsert(entry)).ok()) return ss;
     ++next_id_;
-    if (Status as = audit_.record(AuditKind::own_declare, owner, id, "ok", what); !as.ok()) {
+    if (Status as = audit_.record(AuditKind::own_declare, owner, id, "ok",
+                                 // A job's command text stays out of the log, as v1's log never holds one.
+                                 job_id.empty() ? what : "nexus_ssh job " + job_id + " on " + host);
+        !as.ok()) {
         const auto undo = store_->remove(owner, id);
         // If the undo was refused, keep the persisted job visible for release.
         if (!undo.ok()) entries_.push_back(entry);

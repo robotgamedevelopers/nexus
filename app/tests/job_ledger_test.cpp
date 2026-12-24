@@ -98,15 +98,22 @@ void test_what_each_end_of_a_run_does() {
     broker::CommandOutput unspawned;
     unspawned.spawn_error = "the program did not start";
     const std::string started = "nexus-job-started " + kJob + "\n";
+    const std::string noise = "1\n2\n3\n4\n5\n6\n7\n8\n9\n";
     const std::vector<Case> cases = {
         {"running", ssh_said(0, started + "nexus-job-running " + kJob + " 0\n"), true, "Still running on bench1"},
         {"ended", ssh_said(0, started + "nexus-job-exit " + kJob + " 0 0\n"), false, "Exit 0"},
         {"refused", ssh_said(1, "nexus-job-refused " + kJob + " no room\n"), false, "could not start"},
         {"no route", ssh_said(255, "ssh: connect to host 192.0.2.9 port 22: No route to host\n"), false, "No route"},
         {"host key", ssh_said(255, "Host key verification failed.\n"), false, "Host key"},
-        {"closed before login", ssh_said(255, "Connection closed by 192.0.2.9 port 22\n"), false, "Exit 255"},
+        {"no login", ssh_said(255, "bo@192.0.2.9: Permission denied (publickey).\n"), false, "Permission denied"},
+        {"no shell", ssh_said(1, "This account is currently not available.\n"), false, "not available"},
+        {"closed, before the login or after it", ssh_said(255, "Connection closed by 192.0.2.9 port 22\n"), true, "ended before"},
+        {"ssh killed here", ssh_said(137, ""), true, "ended before"},
+        {"noisy shell, running", ssh_said(0, noise + started + "nexus-job-running " + kJob + " 0\n"), true, "Still running on bench1"},
+        {"noisy shell, ended", ssh_said(0, noise + started + "nexus-job-exit " + kJob + " 4 2\nhi"), false, "Exit 4"},
+        {"noisy shell, cut", ssh_said(255, noise + started), true, "cut after"},
         {"cut after it began", ssh_said(255, started + "client_loop: send disconnect: Broken pipe\n"), true, "cut after"},
-        {"cut with no word", ssh_said(255, "Connection to 192.0.2.9 closed by remote host.\n"), true, "cut before"},
+        {"cut with no word", ssh_said(255, "Connection to 192.0.2.9 closed by remote host.\n"), true, "ended before"},
         {"time ran out", late, true, kJob.c_str()},
         {"stopped", stopped, true, kJob.c_str()},
         {"not spawned", unspawned, false, "did not start"},
@@ -135,7 +142,11 @@ void test_a_refused_declaration_does_not_fail_the_run_and_is_said() {
     CHECK(!r.declare());
     const std::string running = "nexus-job-started " + kJob + "\nnexus-job-running " + kJob + " 0\n";
     CHECK(r.finish(ssh_said(0, running)).find("not on your ledger: the disk is full") != std::string::npos);
+    broker::CommandOutput late;
+    late.timed_out = true;
+    CHECK(r.finish(late).find("not on your ledger") != std::string::npos);
     store.refuse = false;
+    CHECK(r.finish(late).find("not on your ledger") == std::string::npos && r.held() == 1);  // tried again
     CHECK(r.finish(ssh_said(0, running)).find("not on your ledger") == std::string::npos && r.held() == 1);
 }
 
@@ -236,21 +247,61 @@ void test_every_turn_edge_is_seen() {
     CHECK(r.asked.size() == 1);
 }
 
-void test_an_answer_after_the_sweeps_ended_does_nothing() {
+void test_a_pause_drops_answers_and_ends_by_itself() {
     jobs::ManualClock clock;
     Store store;
     Rig r(clock, store);
     CHECK(r.declare());
     r.sweep();
     CHECK(r.asked.size() == 1);
-    r.sweeps.close();
+    r.sweeps.pause(60);
     r.say(MachineSays::exited);
     CHECK(r.held() == 1);
-    r.sweeps.tick();
-    CHECK(r.asked.empty());
+    clock.advance(59);
+    r.sweeps.pause(60);  // an upgrade tried again
+    clock.advance(59);
     r.sweep();
+    CHECK(r.asked.empty());
+    clock.advance(1);
+    r.sweeps.tick();  // with no new turn
     r.say(MachineSays::exited);
     CHECK(r.held() == 0);
+}
+
+void test_an_edge_waits_for_the_ask_under_way() {
+    jobs::ManualClock clock;
+    Store store;
+    Rig r(clock, store);
+    CHECK(r.declare());
+    r.sweep();
+    r.sweep();
+    CHECK(r.asked.size() == 1);
+    r.say(MachineSays::running);
+    CHECK(r.asked.empty());
+    r.sweeps.tick();
+    CHECK(r.asked.size() == 1);  // the edge's own
+    r.sweeps.turn_edge("bo");
+    clock.advance(120);
+    r.sweeps.tick();
+    CHECK(r.asked.size() == 2);  // one never answered holds up no other for ever
+}
+
+void test_a_noisy_shell_does_not_hide_a_jobs_state() {
+    const std::string noise = "1\n2\n3\n4\n5\n6\n7\n8\n9\n";
+    using broker::ssh_job::read_machine_answer;
+    CHECK(read_machine_answer(0, noise + "nexus-job-exit " + kJob + " 7 0\n", kJob).exit == "7");
+    CHECK(read_machine_answer(0, noise + "nexus-job-unknown " + kJob + "\n", kJob).says == MachineSays::unknown);
+    CHECK(read_machine_answer(0, noise + "nexus-job-exit 00000000000000ff 0 0\n", kJob).says == MachineSays::unreached);
+    CHECK(read_machine_answer(0, noise + "nexus-job-exit " + kJob + " 7 0\n").says == MachineSays::unreached);
+}
+
+void test_the_audit_log_holds_no_command() {
+    jobs::ManualClock clock;
+    Store store;
+    Rig r(clock, store);
+    CHECK(r.declare());
+    CHECK(!r.audit.entries().empty());
+    for (const auto& e : r.audit.entries()) CHECK(e.detail.find("ninja") == std::string::npos);
 }
 
 }  // namespace
@@ -262,6 +313,9 @@ int main() {
     test_a_sweep_settles_what_ended_and_doubts_an_early_no_record();
     test_a_job_whose_call_is_open_is_not_asked();
     test_every_turn_edge_is_seen();
-    test_an_answer_after_the_sweeps_ended_does_nothing();
+    test_a_pause_drops_answers_and_ends_by_itself();
+    test_an_edge_waits_for_the_ask_under_way();
+    test_a_noisy_shell_does_not_hide_a_jobs_state();
+    test_the_audit_log_holds_no_command();
     return check::finish("app_job_ledger_test");
 }

@@ -92,8 +92,10 @@ public:
           started_(now_()),
           believed_after_(believed_after) {}
 
-    // A turn of `ai` began or ended: its sweep starts at the next tick (never inside the caller).
-    void turn_edge(const std::string& ai) { kicked_.insert(ai); }
+    // A turn of `ai` began or ended: its sweep starts at the next tick (never inside the caller), or once the ask under
+    // way is answered, so that no ssh is left behind and no job loses its place; an ask that takes over kAskMost is
+    // dropped.
+    void turn_edge(const std::string& ai) { (void)kicked_.try_emplace(ai, now_()); }
     // Where a session of `ai`'s stands, at each poll: a turn_edge when it is not where it was, whatever moved it (a
     // prompt or a message opens a turn outside the poll). A session first seen is one only with a turn open.
     void turn_seen(const std::string& ai, const std::string& session, std::uint64_t open_turn, std::uint64_t next_turn) {
@@ -103,8 +105,9 @@ public:
         it->second = now;
     }
     void tick();
-    // No sweep until the next turn edge; answers still on their way are dropped.
-    void close();
+    // No sweep for `seconds`, then again for every AI whose jobs were being asked about; answers still on their way are
+    // dropped (an upgrade that finds other work, and may be tried again soon).
+    void pause(std::int64_t seconds);
     [[nodiscard]] const broker::ssh_job::JobSweeper* sweeper(const std::string& ai) const;
 
 private:
@@ -117,9 +120,11 @@ private:
     std::function<std::int64_t()> now_;
     std::int64_t started_;
     std::int64_t believed_after_;
-    std::set<std::string> kicked_;
+    static constexpr std::int64_t kAskMost = 120;
+    std::map<std::string, std::int64_t> kicked_;  // when
+    std::int64_t paused_until_ = 0;
     std::map<std::string, std::pair<std::uint64_t, std::uint64_t>> turns_;  // per session: its open turn, its next
-    // Shared so that an answer that comes after close() or a removal finds nothing.
+    // Shared so that an answer that comes after pause() or a removal finds nothing.
     std::map<std::string, std::shared_ptr<broker::ssh_job::JobSweeper>> sweepers_;
 };
 
