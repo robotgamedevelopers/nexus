@@ -4,6 +4,7 @@
 // carries nexus across network roams and Tailscale restarts without redialling ssh or reloading the window.
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
