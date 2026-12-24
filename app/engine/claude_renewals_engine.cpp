@@ -130,7 +130,7 @@ void UnifiedServerEngine::tick_claude_renewals(std::uint64_t now_ms) {
             return std::string("ok");
         };
         spec.on_reply = [this, account = run.account, result](std::string) { finish_claude_renewal(account, *result); };
-        if (const Status st = jobs->submit(std::move(spec)); !st.ok()) {
+        if (const core::platform::Status st = jobs->submit(std::move(spec)); !st.ok()) {
             result->why = "its job did not start: " + st.what;
             finish_claude_renewal(run.account, *result);
         }
