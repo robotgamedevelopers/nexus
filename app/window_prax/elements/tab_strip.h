@@ -39,6 +39,8 @@ public:
     virtual PrLayoutNode selected_node() const = 0;           // the last round's
     virtual bool holds(PrLayoutNode tab) const = 0;
     virtual const std::string& chosen_id() const = 0;         // the tab last chosen in the strip itself
+    // Whether no press is held on it and it said nothing this frame: only then may the keyboard be passed on from it.
+    virtual bool settled(const Frame& f) const = 0;
     virtual void set_quiet(bool quiet) = 0;                   // tabs that are not selected show no hover
 };
 

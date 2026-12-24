@@ -207,7 +207,9 @@ private:
             if (tabs == nullptr) continue;
             const PrLayoutNode its = tabs->selected_node();
             if (its != kPrLayoutNodeNone) selected = its;
-            astray = astray || (its == kPrLayoutNodeNone && tabs->holds(focus));
+            if (its != kPrLayoutNodeNone || !tabs->holds(focus)) continue;
+            if (!tabs->settled(f)) return;   // the tab pressed is being chosen: the game's next tree judges that
+            astray = true;
         }
         if (!astray || selected == kPrLayoutNodeNone) return;
         prUiSetFocus(f.ui, selected);
