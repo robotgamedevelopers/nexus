@@ -3803,7 +3803,8 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
             const bool is_prompt = route && route->op == "prompt";
             const bool is_goal = route && !is_action && route->op == "goal" && route->args.size() == 1;
             bool goal_set = false;
-            if (is_prompt && ai_facts_) {
+            const bool sets_goal = is_goal && !route->args[0].empty() && route->args[0] != "clear";
+            if ((is_prompt || sets_goal) && ai_facts_) {
                 if (const auto* asked = drivers_->session(row.session_id)) ai_facts_->prompted(asked->config.ai_name);
             }
             // A typed /effort, or /model with one, is judged as the named command is.
@@ -3836,7 +3837,7 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
                 : route && route->op == "name"
                 ? drivers_->append_answer(row.session_id, session_name_answer(row.session_id))
                 : apply_slash_command(*drivers_, *bus_, row.session_id, route, now_ms);
-            if (is_prompt && secrets_) secrets_->prompted(row.session_id);
+            if ((is_prompt || goal_set) && secrets_) secrets_->prompted(row.session_id);
             if (!is_prompt) {
                 if (submitted.is_ok()) {
                     if (const auto* post_sess = drivers_->session(row.session_id)) {

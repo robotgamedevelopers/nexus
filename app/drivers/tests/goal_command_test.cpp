@@ -387,7 +387,25 @@ void test_a_kept_goal_is_sent_again() {
 
 } // namespace
 
+// Ready after a restart, the AI waits for the person's prompt, and "/goal clear" is none: another AI's message still waits.
+void test_a_clear_is_no_prompt() {
+    Rig r(Harness::Claude);
+    r.send("one");
+    r.say(kResult);
+    CHECK(r.mgr->restart_driver("1", ++r.now).is_ok());
+    for (int i = 0; i < 4 && !r.snap().await_person; ++i)
+        r.say(R"({"type":"control_response","response":{"subtype":"success","request_id":"init-1","response":{}}})");
+    CHECK(r.snap().await_person && !r.snap().stopped_by_person);
+    CHECK(r.mgr->submit_prompt("1", "bob's message", nullptr, true, ++r.now).is_ok());
+    CHECK(r.snap().open_turn == 0 && r.snap().queue.size() == 1);
+    r.goal("");
+    r.poll();
+    CHECK(r.snap().await_person && r.snap().open_turn == 0 && r.snap().queue.size() == 1);
+    CHECK(r.count("/goal clear") == 0);
+}
+
 int main() {
+    test_a_clear_is_no_prompt();
     test_claude_is_given_the_command();
     test_nothing_goes_before_a_command();
     test_a_stop_ends_it();

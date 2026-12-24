@@ -238,9 +238,14 @@ Status DriverSessionManager::set_aside_session(const std::string& session_id, st
             ++carried;
         }
     };
+    const bool person_said = std::any_of(snap.transcript.begin(), snap.transcript.end(),
+                                         [](const Item& i) { return i.kind == Item::Kind::UserPrompt; });
     for (auto& steer : snap.pending_steers) leave(std::move(steer.text), steer.person, std::move(steer.bus_shown));
     for (auto& prompt : snap.queue) {
-        if (!prompt.is_wake) leave(std::move(prompt.text), !prompt.is_peer, std::move(prompt.bus_shown));
+        // nexus's own words are nobody's to send again: a goal's clear, and what a new session opens with, which has no
+        // entry (an import's prompt that is shown already has one, and is the person's).
+        const bool nexus_own = (prompt.command && prompt.text == kGoalClear) || (prompt.shown && !prompt.command && !person_said);
+        if (!prompt.is_wake && !nexus_own) leave(std::move(prompt.text), !prompt.is_peer, std::move(prompt.bus_shown));
     }
     snap.pending_steers.clear();
     snap.queue.clear();

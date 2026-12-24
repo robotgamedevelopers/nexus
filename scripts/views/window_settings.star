@@ -736,7 +736,7 @@ NOT_YET = {
     "the transcript's goal, flash and offline state (W1b)": [
         "output_selection_keys", "ui_colors.connecting_ink", "ui_style.connecting_text_size",
         "ui_text.close_needs_ai", "ui_text.connecting_label", "ui_text.help_failed",
-        "ui_text.help_missing", "ui_text.image_copy_failed", "ui_text.session_new_prompt",
+        "ui_text.help_missing", "ui_text.image_copy_failed", 
         "ui_text.stop_needs_ai",
     ],
     "dashboards (W9)": [

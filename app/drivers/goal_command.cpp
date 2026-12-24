@@ -38,8 +38,9 @@ Status DriverSessionManager::set_goal(const std::string& session_id, std::string
 
     if (harness_holds_goals(snap.config.harness)) {
         const bool clear = text.empty();
-        // Stopped, its goal is ended already, and its clear waits for the person's prompt.
-        if (clear && snap.stopped_by_person) return Status::ok();
+        // Stopped, or ready after a restart, its goal is ended already, and its clear waits for the person's prompt: this is
+        // none, and what other AIs sent goes on waiting for one.
+        if (clear && (snap.stopped_by_person || snap.await_person)) return Status::ok();
         const std::string command = clear ? std::string(kGoalClear) : "/goal " + text;
         const bool in_turn = snap.open_turn != 0 && rt.proc && !rt.closing_since_ms && !snap.stopped_by_person &&
                              !turn_stopping(rt);

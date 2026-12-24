@@ -3,6 +3,7 @@ app/window_prax/tests/settings_test.cpp): in the states where the parts of the w
 app/engine: window_host.cpp, window_key_rules.cpp, prompt_keys.cpp, window_sounds.cpp, window_overlay.cpp."""
 
 load("scripts/views/window.star", "event", "frame")
+load("scripts/views/session_labels.star", "opening_prompt")
 load("scripts/views/window_config.star", "WINDOW_KEYS", "client_config")
 load("scripts/views/window_prompt.star", "prompt_actions", "prompt_chords")
 load("scripts/views/window_overlay.star", overlay_settings = "settings")
@@ -164,5 +165,5 @@ def ask(name, layer):
         ] + [event(_PICKERS[p], press, layer) for p in ["the models", "the archived sessions", "the accounts"]]
     return [
         prompt_chords(layer, "linux"), prompt_chords(layer, "macos"), [prompt_actions(p, layer) for p in _PRESSES],
-        [cue(c, layer) for c in _CUES], overlay_settings(layer),
+        [cue(c, layer) for c in _CUES], overlay_settings(layer), opening_prompt(layer),
     ]
