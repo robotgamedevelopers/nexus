@@ -50,6 +50,8 @@ Status DriverSessionManager::write_muse_boot_call(Runtime& rt, std::string_view 
     rt.adapter->set_command_clock(now_ms);
     std::string line;
     if (rt.codex_boot == Runtime::CodexBoot::OpenThread) {
+        // What the open names is what the host runs, so that the choice put back to none is seen (session_settings.cpp).
+        if (!rt.snap.config.model.empty()) rt.settings.model = rt.snap.config.model;
         const grok_batch::McpCommand* mcp_cmd = rt.seat_mcp.has_value() ? &rt.seat_mcp->mcp_command : nullptr;
         line = with_session_open_instructions(
             Harness::Muse,
@@ -112,6 +114,7 @@ Status DriverSessionManager::settle_muse_boot(Runtime& rt, const JsonValue& open
     rt.muse_settle = MuseBoot(open, rt.snap.vendor_session_id, rt.snap.config.model,
                               rt.snap.last_exit_status ? "its process had ended by itself" : "");
     rt.muse_model = rt.snap.config.model;
+    if (!rt.muse_model.empty()) rt.settings.model = rt.muse_model;  // none: what the open named is still there to be seen
     rt.codex_boot = Runtime::CodexBoot::Settle;
     return write_muse_boot_call(rt, rt.muse_settle.method(), now_ms);
 }
