@@ -802,7 +802,7 @@ void test_stream_redactor_never_cuts_a_whole_secret() {
         Redactor red;
         red.add_secret_view("HELD", end + held);
         StreamRedactor sr(red);
-        CHECK(sr.feed("hello alpha" + end) == "hello alpha");
+        CHECK(sr.feed("hello there" + end) == "hello there");
         CHECK(sr.feed("beta ") == end + "beta" + (end == " " ? "" : " "));
         CHECK(sr.finish() == (end == " " ? " " : ""));
     }

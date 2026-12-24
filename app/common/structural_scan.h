@@ -303,7 +303,8 @@ private:
         const auto skip = [&](std::size_t n) {
             i += n;
             shown = i;
-            if (n > 0) before_ = buf_[i - 1];
+            if (n > 1) before_ = buf_[i - 2];
+            if (n > 0) passed(buf_[i - 1]);
             scheme_ = 0;
         };
         for (;;) {
@@ -357,7 +358,7 @@ private:
             }
             if (scheme_ > 0 && (is_alnum(static_cast<unsigned char>(c)) || c == '+' || c == '-' || c == '.')) ++scheme_;
             else scheme_ = boundary && is_alnum(static_cast<unsigned char>(c)) && !(c >= '0' && c <= '9') ? 1 : 0;
-            before_ = c;
+            passed(c);
             ++i;
         }
         show();
@@ -365,6 +366,14 @@ private:
         cuts_.consumed(i);
         drop_front(i);
         return out;
+    }
+
+    // The last character read is `c`. The letter of an escaped line break or tab (backslash-n in JSON) is no part of the
+    // word after it.
+    void passed(char c) noexcept {
+        const bool escaped = before_ == '\\' && (c == 'n' || c == 'r' || c == 't' || c == 'f' || c == 'b');
+        if (escaped) scheme_ = 0;
+        before_ = escaped ? ' ' : c;
     }
 
     bool may_begin(char c, bool boundary) const noexcept {

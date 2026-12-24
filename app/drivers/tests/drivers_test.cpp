@@ -6861,8 +6861,8 @@ void test_driver_stderr_handover_waits_for_block_end() {
 
 // Row 2.12 (second review of #2199): a private key block longer than the redactor's hold window is swallowed line by
 // line with an empty buffer; the redactor still holds input (holds_input), so no handover happens inside it and no
-// body line reaches the log. Past kStderrHoldHandoverMs of a hold (a certificate-style block holds all after it, and
-// the vendor may go quiet), the handover stops the driver instead, on the polls' clock: never handed on mid-block.
+// body line reaches the log. Past kStderrHoldHandoverMs of a hold (a key whose end does not come: the
+// vendor may go quiet), the handover stops the driver instead, on the polls' clock: never handed on mid-block.
 void test_driver_stderr_handover_inside_long_key_and_hold_deadline() {
     std::printf("  [drivers] test_driver_stderr_handover_inside_long_key_and_hold_deadline\n");
     st::MemFs fs;
@@ -6913,7 +6913,11 @@ void test_driver_stderr_handover_inside_long_key_and_hold_deadline() {
         cfg.session_id = "s-cert";
         CHECK(mgr->create_or_update_session(cfg).is_ok());
         CHECK(mgr->submit_prompt("s-cert", "start", nullptr, false).is_ok());
-        host.enqueue_stderr_bytes_all("-----BEGIN CERTIFICATE-----\nMIIBcertificatebodyline\n");
+        // A certificate is no secret: it holds nothing back.
+        host.enqueue_stderr_bytes_all("-----BEGIN CERTIFICATE-----\nMIIBcertificatebodyline\n-----END CERTIFICATE-----\n");
+        CHECK(mgr->poll_session("s-cert", 0, ++now).is_ok());
+        CHECK(!no_body_logged("MIIBcertificatebodyline"));
+        host.enqueue_stderr_bytes_all("-----BEGIN PRIVATE KEY-----\nMIIBkeybodyline\n");
         const std::uint64_t held_from = ++now;
         CHECK(mgr->poll_session("s-cert", 0, held_from).is_ok());
         HandoverProcessState held;
