@@ -259,6 +259,12 @@ public:
         // The place the column takes its anchor at (scrolled), and what the person scrolls before the next round is
         // measured from.
         read_place(f, shown_);
+        if (const float left = std::exchange(glide_left_, 0.0f); left != 0) {
+            // The rest of the glide, over the range there is now.
+            PrLayoutVec to = prLayoutNodeScroll(f.tree, scroller_);
+            to.y = prLayoutUnitFromPx(prLayoutUnitToPx(to.y) + left);
+            prUiScrollTo(f.ui, scroller_, to, PrUiScrollBehavior_Smooth);
+        }
         const auto kept = places_->offsets.find(shown_);
         laid_at_ = kept == places_->offsets.end() ? std::nullopt : std::optional<float>(kept->second);
         now_ = f.time_s;
@@ -360,18 +366,21 @@ private:
         }
         kept->second = std::max(0.0f, kept->second + travelled);
         scroll_to(f, kept->second);
-        if (std::fabs(left) > 0.5f) {
-            const PrLayoutVec on{prLayoutUnitFromPx(0), prLayoutUnitFromPx(std::max(0.0f, kept->second + left))};
-            prUiScrollTo(f.ui, scroller_, on, PrUiScrollBehavior_Smooth);
-        }
+        glide_left_ = std::fabs(left) > 0.5f ? left : 0.0f;
         return {false, kept->second};
     }
 
-    // At once, and with it any glide under way ends: what is asked for last is where the view goes.
-    void scroll_to(Frame& f, float offset) {
-        prUiScrollTo(f.ui, scroller_, PrLayoutVec{prLayoutUnitFromPx(0), prLayoutUnitFromPx(offset)}, PrUiScrollBehavior_Instant);
+    // At once, and any glide under way ends: what is asked for last is where the view goes. The offset is of what this
+    // round makes, so it goes to the layout as it is: prUiScrollTo would hold it within the last layout's range.
+    void set_scroll(Frame& f, PrLayoutVec offset) {
+        prUiScrollTo(f.ui, scroller_, prLayoutNodeScroll(f.tree, scroller_), PrUiScrollBehavior_Instant);
+        glide_left_ = 0;
+        prLayoutNodeSetScroll(f.tree, scroller_, offset);
     }
-    void to_end(Frame& f) { prUiScrollTo(f.ui, scroller_, kPastTheEnd, PrUiScrollBehavior_Instant); }
+    void scroll_to(Frame& f, float offset) {
+        set_scroll(f, PrLayoutVec{prLayoutUnitFromPx(0), prLayoutUnitFromPx(offset)});
+    }
+    void to_end(Frame& f) { set_scroll(f, kPastTheEnd); }
 
     void carry_out(Frame& f, const TranscriptColumn& column, const std::string& what, TranscriptPlace& at) {
         if (what == "page_up" || what == "page_down" || what == "top" || what == "bottom") {
@@ -691,6 +700,7 @@ private:
     std::shared_ptr<ScrollPlaces> places_ = std::make_shared<ScrollPlaces>();
     std::uint64_t shown_ = 0;
     bool moved_ = false;
+    float glide_left_ = 0;                  // px of a wheel's glide to go on with once this frame is laid out
     std::optional<float> laid_at_;          // where the last layout left the shown session, none at its end
     PrLayoutNode scroller_ = kPrLayoutNodeNone;
     double now_ = 0;
