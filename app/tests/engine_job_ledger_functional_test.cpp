@@ -184,6 +184,10 @@ void run_suite(const char* repo_root) {
         std::cerr << "looked " << machine->looked.size() << ", sweeper "
                   << (sweeper ? broker::ssh_job::sweep_phase_name(sweeper->phase()) : "none") << ", unreached "
                   << (sweeper ? sweeper->unreached().size() : 0) << ", in flight: " << server.async_drain_refusal() << '\n';
+        const auto* driver = server.drivers().session(std::to_string(bo.session_id));
+        std::cerr << "session " << bo.session_id << ", driver "
+                  << (driver == nullptr ? "none" : driver->config.ai_name + (driver->driver_alive ? " alive" : " not alive"))
+                  << ", open turn " << (driver ? driver->open_turn : 0) << ", spawned " << host.spawned_specs().size() << '\n';
     }
     require(asked, "bo's turn asks about each of bo's jobs");
     (void)server.drain_async_completions();
