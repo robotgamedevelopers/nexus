@@ -682,6 +682,15 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_import_release_test COMMAND app_engine_import_release_test
                  WORKING_DIRECTORY "${import_release_dir}")
         set_tests_properties(app_engine_import_release_test PROPERTIES LABELS "functional" TIMEOUT 60)
+        # Row 5.4: a Claude sign-in as v1's own helper leaves it, imported, is the one v2's start takes its token from.
+        add_executable(app_engine_import_sign_in_test engine/engine_import_sign_in_test.cpp)
+        target_link_libraries(app_engine_import_sign_in_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_import_sign_in_test PRIVATE ${app_warnings})
+        set(import_sign_in_dir "${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_import_sign_in_test")
+        file(MAKE_DIRECTORY "${import_sign_in_dir}")
+        add_test(NAME app_engine_import_sign_in_test COMMAND app_engine_import_sign_in_test
+                 WORKING_DIRECTORY "${import_sign_in_dir}")
+        set_tests_properties(app_engine_import_sign_in_test PROPERTIES LABELS "functional" TIMEOUT 60)
         # Row 5.1: `nexus-engine import` end to end: a made-up v1 directory, a run, a refused second run.
         add_test(NAME nexus_engine_import_cli
                  COMMAND ${CMAKE_COMMAND} "-DENGINE=$<TARGET_FILE:nexus-engine>"

@@ -178,7 +178,7 @@ std::string tree_hash(const std::string& root) {
 }
 
 constexpr const char* kOauth = "made-up-claude-oauth-token-0005";
-constexpr const char* kVerified = "{\"accessToken\":\"made-up-access-0006\",\"refreshToken\":\"made-up-refresh-0007\"}";
+constexpr const char* kVerified = fx::kVerifiedSignIn;
 constexpr const char* kUnusedOauth = "made-up-unused-oauth-token-0010";
 constexpr const char* kCodexLogin = "{\"tokens\":\"made-up-codex-login-0008\"}";
 
@@ -231,6 +231,8 @@ void make_v1(const std::string& v1) {
     put(v1 + "/accounts/acct-south/verified-claude.json", kVerified);
     put(v1 + "/accounts/acct-south/oauth-token", std::string(kUnusedOauth) + "\n");
     put_journal(v1, "acct-south", "\"guard\"");
+    put(v1 + "/accounts/acct-south/.verified-claude-renew/source.json", fx::kVerifiedJournalAtRest);
+    put(v1 + "/accounts/acct-south/verified-claude.lock", "");
     put(v1 + "/harness/codex/codex-main/.codex/auth.json", kCodexLogin);
 }
 
@@ -338,7 +340,8 @@ void carried() {
     check(noticed(rep, "birch's discord entry names no secret of that kind") && !noticed(rep, "DISCORD_BIRCH"),
           "as is a bot with no secret, the text in its place not repeated");
     check(noticed(rep, "birch's bsky entry names no secret of that kind"), "and an entry that names another kind of secret");
-    check(noticed(rep, "acct-south: its sign-in is carried, and v2 does not read this kind yet"), "and a sign-in v2 cannot use yet");
+    check(!noticed(rep, "acct-south: a renewal") && !noticed(rep, "acct-south is not signed in"),
+          "a sign-in with v1's journal at rest beside it is carried with nothing to say");
     check(noticed(rep, "wrapping key is in " + to + "-vault-wrap"), "and where the wrapping key is");
     check(birch.size() == 3 && birch.at("MOX_BIRCH") == fx::kMailboxPassword && birch.at("BEAN_TOKEN") == fx::kBeanToken && birch.at("PEA_TOKEN") == fx::kPeaToken,
           "birch's seat has its mailbox's secret and its two vaults, the first account's value of the name both have");

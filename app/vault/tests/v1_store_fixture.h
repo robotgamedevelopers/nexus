@@ -190,4 +190,12 @@ inline constexpr const char* kOtherFile =
     "    unencrypted_suffix: _unencrypted\n"
     "    version: 3.13.3\n";
 
+// An account's directory as v1.0.80's own sign-in helper leaves it: written by src/server/nexus-claude-auth keep_sign_in, run
+// on a made-up grant. The journal beside the sign-in is there at rest (its phase "guard"), after every sign-in and renewal.
+// Beside these two: .verified-claude-renew/config/.credentials.json ("{}") and an empty verified-claude.lock, all 0600.
+inline constexpr const char* kVerifiedSignIn =
+    R"({"version":1,"email":"casey@mail.example","credential":{"accessToken":"made-up-access-0006","refreshToken":"made-up-refresh-0007","expiresAt":1890000000000,"scopes":["user:inference","user:profile"],"subscriptionType":"max"},"obtainedAt":1790000000000})";
+inline constexpr const char* kVerifiedJournalAtRest =
+    R"({"version":2,"sha256":"559c9bc45d68a7df5cd674fba231af198371df962c2d2fe6237a54c9a37eca60","phase":"guard"})";
+
 }  // namespace nexus::app::vault::testing
