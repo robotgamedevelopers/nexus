@@ -5862,7 +5862,7 @@ void test_pr1280_record_cap_steer_escape_and_wake() {
         int queued = 0;
         Status st = Status::ok();
         while (queued < 8 && (st = r.mgr->submit_prompt("s", big)).is_ok()) ++queued;
-        std::printf("  %d prompts of 15 MiB queued; then: %s\n", queued, st.message().c_str());
+        std::fprintf(stderr, "  %d prompts of 15 MiB queued; then: %.200s\n", queued, st.message().c_str());
         CHECK(queued >= 3 && queued < 5 && st.message().find("max value bytes") != std::string::npos);
         CHECK(r.snap().queue.size() == static_cast<std::size_t>(queued));
         CHECK(r.stored_queue().size() == static_cast<std::size_t>(queued));

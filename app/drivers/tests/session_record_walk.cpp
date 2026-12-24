@@ -113,7 +113,9 @@ int main(int argc, char** argv) {
         trace.push_back("[op |-> \"" + op + "\", k |-> " + std::to_string(k) + ", x |-> " + std::to_string(x) + ", mem |-> " +
                         says(w.snap) + ", reads |-> " + now.reads + ", gen |-> " + std::to_string(now.generation) + "]");
     };
-    while (trace.size() < steps) {
+    const auto enough = [&] { return faulty || (whole >= 5 && cut_whole != 0 && joined != 0); };
+    // Longer than asked when it has not yet done what its check is about.
+    while (trace.size() < steps || (!enough() && trace.size() < 20 * steps)) {
         auto& list = w.snap.transcript;
         const std::size_t len = list.size();
         const int x = 1 + static_cast<int>(rng() % 2);
@@ -179,7 +181,7 @@ int main(int argc, char** argv) {
             w.open(true);
             now = look(w.disk);
             record("open");
-        } else if (pick == 18 && now.reads != "<<>>") {
+        } else if (pick >= 18 && now.reads != "<<>>") {
             // An older build's server: it knows the session's record alone, and keeps the whole in it.
             const auto rec = w.store->get(DriverSessionManager::kSessionKind, "7");
             SessionSnapshot old;
@@ -199,7 +201,7 @@ int main(int argc, char** argv) {
             record("older", 0, x);
         }
     }
-    if (!faulty && (whole < 5 || cut_whole == 0 || joined == 0)) fail("a walk that writes nothing whole, cuts none or meets no older build checks too little");
+    if (!enough()) fail("a walk that writes nothing whole, cuts none or meets no older build checks too little");
     std::ofstream out(argv[3]);
     out << "---- MODULE AppSessionRecordTraceData ----\n\\* Written by app/drivers/tests/session_record_walk.cpp.\nEXTENDS Naturals, Sequences\n"
         << "TraceMaxGen == " << most + 1 << "\nTrace == <<\n";

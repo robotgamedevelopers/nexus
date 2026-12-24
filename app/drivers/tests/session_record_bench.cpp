@@ -106,6 +106,10 @@ void run(const std::string& dir, unsigned mb) {
     opening.time([&] { mgr = manager(*store, host); });
     opening.say("open the store's sessions");
     std::printf("  held: %zu entries\n", mgr->session("7")->transcript.size());
+    mgr.reset();
+    Cost again;
+    again.time([&] { mgr = manager(*store, host); });
+    again.say("open them again");
     Cost first, notice, prompt, chunk, end;
     first.time([&] { need(mgr->append_mid_turn_notice("7", "a first line"), "first notice"); });
     first.say("the first change");
