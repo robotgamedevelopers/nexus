@@ -86,7 +86,7 @@ public:
         } else if (req.url.find("/users/@me") != std::string::npos) {
             r.body = R"({"id":"999","username":"emma-bot","bot":true})";
         } else if (req.url.find("/channels/555/messages") != std::string::npos && req.method == "GET") {
-            r.body = R"([{"id":"888","timestamp":"2026-12-06T00:00:00Z","author":{"global_name":"Glenn"},"content":"discord-bot-secret-88 hi"}])";
+            r.body = R"([{"id":"888","timestamp":"2026-12-06T00:00:00Z","author":{"global_name":"Person"},"content":"discord-bot-secret-88 hi"}])";
         } else if (req.url.find("/messages") != std::string::npos && req.method == "POST") {
             r.body = R"({"id":"7777"})";
         } else if (req.url.find("/reactions/") != std::string::npos) {
@@ -103,7 +103,7 @@ public:
         out_tls = next_tls;
         if (proto == "IMAP") {
             if (!cmds.empty() && cmds[2].find("BODY.PEEK[HEADER]") != std::string::npos) {
-                out_resps = {"From: glenn@mas-bandwidth.com", "Subject: Kernel Review", "Message-ID: <orig-1@mas>"};
+                out_resps = {"From: person@example.com", "Subject: Kernel Review", "Message-ID: <orig-1@mas>"};
             } else {
                 out_resps = {"UID 101 Subject: Hello from mail-secret-pass"};
             }
@@ -138,6 +138,7 @@ std::filesystem::path make_unique_temp_dir(const char* prefix) {
 BrokerDirectory sample_directory() {
     BrokerDirectory d;
     d.owner = "glenn";
+    d.mas_owner = "glenn";
     d.known_hosts_path = "/var/nexus/known_hosts";
     d.broker_agent_socket = "/var/nexus/agent.sock";
     struct ScopedGhDir {
@@ -166,7 +167,7 @@ BrokerDirectory sample_directory() {
     d.ssh_hosts["vision"] = {"vision", "100.64.0.10", "vision", "", AccessDomain::robotgamedevelopers};
     d.ssh_hosts["space"] = {"space", "100.64.0.20", "space", "", AccessDomain::mas_bandwidth};
     d.bsky_accounts["emma"] = {"emma.mas.social", "https://bsky.social", "BSKY_EMMA"};
-    d.mail_accounts["emma"] = {"emma@mas-bandwidth.com", "mail.mas-bandwidth.com", 993, 587, "MOX_EMMA"};
+    d.mail_accounts["emma"] = {"emma@example.com", "mail.example.com", 993, 587, "MOX_EMMA"};
     d.discord_accounts["emma"] = {"emma-bot", "https://discord.com/api/v10", "DISCORD_EMMA"};
     d.raw_secrets_for_tests["BSKY_EMMA"] = "bsky-secret-pw";
     d.raw_secrets_for_tests["MOX_EMMA"] = "mail-secret-pass";
@@ -343,7 +344,7 @@ void test_ssh_owner_domains_pq_flags_and_auto_ledger() {
     cfg.directory = sample_directory();
     cfg.audit_sink = &audit;
     cfg.process_runner = &runner;
-    cfg.inherited_env = {"PATH=/usr/bin", "SSH_AUTH_SOCK=/Users/glenn/.ssh/evil.sock", "SSH_AGENT_PID=123"};
+    cfg.inherited_env = {"PATH=/usr/bin", "SSH_AUTH_SOCK=/Users/person/.ssh/evil.sock", "SSH_AGENT_PID=123"};
     McpServer srv(std::move(cfg));
 
     // 1. glenn + unknown/mixed org falls back to robotgamedevelopers: ONLY ID_EMMA, no ID_EMMA_MAS, refuses mas host.
@@ -372,7 +373,7 @@ void test_ssh_owner_domains_pq_flags_and_auto_ledger() {
         bool saw_mas_key = false, saw_bad_agent = false, saw_good_agent = false;
         for (const auto& e : runner.specs[0].env) {
             if (e.find("ID_EMMA_MAS") != std::string::npos) saw_mas_key = true;
-            if (e.find("/Users/glenn/.ssh") != std::string::npos) saw_bad_agent = true;
+            if (e.find("/Users/person/.ssh") != std::string::npos) saw_bad_agent = true;
             if (e == "SSH_AUTH_SOCK=/var/nexus/agent.sock") saw_good_agent = true;
         }
         CHECK(!saw_mas_key && !saw_bad_agent && saw_good_agent);
@@ -389,7 +390,7 @@ void test_ssh_owner_domains_pq_flags_and_auto_ledger() {
     // 2. patrick AI in mas-bandwidth STILL only gets ID_MUSE (never _MAS) and cannot hit mas host.
     CallerContext patrick_ai{"muse", "patrick", "mas-bandwidth", false, "s-pat", false, {}, {}, ""};
     std::vector<std::string> pkeys;
-    CHECK(resolve_ssh_keys(patrick_ai, pkeys, why));
+    CHECK(resolve_ssh_keys(patrick_ai, "glenn", pkeys, why));
     CHECK(pkeys.size() == 1 && pkeys[0] == "ID_MUSE");
     (void)extract_text(call_tool_json(srv, patrick_ai, 4, "nexus_ssh",
                                       R"({"action":"run","host":"space","command":"ls"})"),
@@ -405,6 +406,85 @@ void test_ssh_owner_domains_pq_flags_and_auto_ledger() {
     const auto recs = audit.snapshot();
     CHECK(recs.back().domain == AccessDomain::mas_bandwidth);
     CHECK(recs.back().key_names.size() == 2 && recs.back().key_names[1] == "ID_EMMA_MAS");
+}
+
+// t-sp-owner-config: the mas-bandwidth owner is the directory's configured mas_owner. No name is built in: an
+// install with other owner and AI names behaves the same, and with no mas_owner nobody holds the domain.
+void test_mas_owner_is_configured_never_built_in() {
+    struct Case {
+        const char* mas_owner;
+        const char* ai;
+        const char* owner;
+        const char* org;
+        bool want_mas;
+    };
+    const Case cases[] = {
+        {"orla", "wren", "orla", "mas-bandwidth", true},         // the configured owner, in the domain
+        {"orla", "wren", "ORLA", "mas-bandwidth", true},         // owner names compare without case
+        {"orla", "wren", "orla", "robotgamedevelopers", false},  // the configured owner, outside the domain
+        {"orla", "tarn", "ives", "mas-bandwidth", false},        // another owner, in the domain
+        {"orla", "wren", "glenn", "mas-bandwidth", false},       // the old literal is no longer special
+        {"", "wren", "orla", "mas-bandwidth", false},            // nothing configured: nobody holds it
+        {"", "wren", "glenn", "mas-bandwidth", false},           // nothing configured: no fallback name
+        {"", "wren", "", "mas-bandwidth", false},                // empty never equals empty
+    };
+    int id = 0;
+    for (const Case& c : cases) {
+        MemoryAuditSink audit;
+        RecordingProcessRunner runner;
+        runner.next_output.exit_code = 0;
+        runner.next_output.stdout_text = "ok\n";
+        BrokerConfig cfg;
+        cfg.directory = sample_directory();
+        cfg.directory.owner = "orla";
+        cfg.directory.mas_owner = c.mas_owner;
+        cfg.audit_sink = &audit;
+        cfg.process_runner = &runner;
+        cfg.inherited_env = {"PATH=/usr/bin"};
+        McpServer srv(std::move(cfg));
+
+        const CallerContext caller{c.ai, c.owner, c.org, false, "s-own", false, {}, {}, ""};
+        const std::string upper_ai = std::string(c.ai) == "wren" ? "WREN" : "TARN";
+
+        std::vector<std::string> keys;
+        std::string why;
+        if (caller.is_valid()) {
+            CHECK(resolve_ssh_keys(caller, c.mas_owner, keys, why));
+            CHECK(keys.size() == (c.want_mas ? 2u : 1u));
+            CHECK(!keys.empty() && keys[0] == "ID_" + upper_ai);
+            if (c.want_mas) {
+                CHECK(keys.size() == 2u && keys[1] == "ID_" + upper_ai + "_MAS");
+            }
+        } else {
+            CHECK(!resolve_ssh_keys(caller, c.mas_owner, keys, why));
+            CHECK(keys.empty());
+        }
+        CHECK(holds_mas_domain(caller, c.mas_owner) == c.want_mas);
+        if (!caller.is_valid()) continue;  // the server refuses an invalid caller before any policy
+
+        bool is_err = false;
+        (void)extract_text(call_tool_json(srv, caller, ++id, "nexus_ssh",
+                                          R"({"action":"run","host":"space","command":"uname"})"),
+                           is_err);
+        CHECK(is_err == !c.want_mas);
+        CHECK(runner.specs.size() == (c.want_mas ? 1u : 0u));
+        for (const auto& rec : audit.snapshot()) {
+            for (const std::string& k : rec.key_names) {
+                CHECK(c.want_mas || k.find("_MAS") == std::string::npos);
+            }
+        }
+
+        const std::size_t before = runner.specs.size();
+        is_err = false;
+        const std::string gh = extract_text(
+            call_tool_json(srv, caller, ++id, "nexus_github",
+                           R"({"args":["pr","view","7","--repo","mas-bandwidth/nexus"]})"),
+            is_err);
+        CHECK(is_err == !c.want_mas);
+        CHECK(runner.specs.size() == before + (c.want_mas ? 1u : 0u));
+        // A refusal names no owner: the rule is the config's, not a person's.
+        CHECK(gh.find("glenn") == std::string::npos);
+    }
 }
 
 void test_github_sec02_and_social_pq_tls_enforcement() {
@@ -484,7 +564,7 @@ void test_github_sec02_and_social_pq_tls_enforcement() {
 
     const std::string mail_send = extract_text(
         call_tool_json(srv, emma_mas, 9, "nexus_mail",
-                       R"({"action":"send","to":["glenn@mas-bandwidth.com"],"subject":"Hi","body":"Done"})"),
+                       R"({"action":"send","to":["person@example.com"],"subject":"Hi","body":"Done"})"),
         is_err);
     CHECK(!is_err);
     CHECK(tls.mail_protos.back() == "SMTP");
@@ -585,7 +665,7 @@ void test_r241_nexus_secrets_live_vault_prompt() {
     cfg.vault_store = &store;
     McpServer srv(std::move(cfg));
 
-    CallerContext emma{"emma", "glenn", "mas-bandwidth", false, "tab-emma-1", false, {}, {}, "glenn-work"};
+    CallerContext emma{"emma", "glenn", "mas-bandwidth", false, "tab-emma-1", false, {}, {}, "person-work"};
     bool is_err = false;
 
     // 1. Live prompt returns Stored -> written strictly to vault/<ai>/<account>, response is ONLY "stored", secret redacted everywhere.
@@ -597,12 +677,12 @@ void test_r241_nexus_secrets_live_vault_prompt() {
     CHECK(raw_resp.find("TOP_SECRET_R241_TOKEN_987") == std::string::npos);
     CHECK(prompt.requests.size() == 1);
     CHECK(prompt.requests[0].ai == "emma");
-    CHECK(prompt.requests[0].account == "glenn-work");
+    CHECK(prompt.requests[0].account == "person-work");
     CHECK(prompt.requests[0].session_id == "tab-emma-1");
     CHECK(prompt.requests[0].key_name == "OPENAI_KEY");
-    CHECK(prompt.requests[0].vault_path == "vault/emma/glenn-work");
+    CHECK(prompt.requests[0].vault_path == "vault/emma/person-work");
     CHECK(store.writes.size() == 1);
-    CHECK(store.writes[0].vault_path == "vault/emma/glenn-work");
+    CHECK(store.writes[0].vault_path == "vault/emma/person-work");
     CHECK(store.writes[0].key_name == "OPENAI_KEY");
     CHECK(store.writes[0].plaintext == "TOP_SECRET_R241_TOKEN_987");
 
@@ -650,7 +730,7 @@ void test_retired_nexus_session_open() {
     BrokerConfig bare;
     bare.directory = sample_directory();
     McpServer srv(std::move(bare));
-    CallerContext emma{"emma", "glenn", "robotgamedevelopers", false, "sess-main", false, {}, {}, "glenn-acct"};
+    CallerContext emma{"emma", "glenn", "robotgamedevelopers", false, "sess-main", false, {}, {}, "person-acct"};
     const std::string list = srv.handle_json(emma, R"({"jsonrpc":"2.0","id":197,"method":"tools/list"})");
     CHECK(list.find("nexus_session_open") == std::string::npos);
     const std::string call = call_tool_json(srv, emma, 198, "nexus_session_open",
@@ -764,7 +844,7 @@ void test_nexus_duty_served_and_checked() {
 
 void test_nexus_child_batch_is_scoped_to_the_caller() {
     const CallerContext parent{"rowan", "glenn", "robotgamedevelopers", false, "parent-session", false,
-                               {}, {}, "glenn-acct"};
+                               {}, {}, "person-acct"};
     CallerContext other = parent;
     other.session_id = "other-session";
     CallerContext child = parent;
@@ -976,6 +1056,19 @@ void test_f7_github_write_gate_and_unknown_tool_fail_closed() {
     CHECK(is_err);
 }
 
+// The session token is pinned to the digests the broker's own SHA-256 and HMAC gave before they moved to core/crypto
+// (core_crypto_test holds RFC 4231's vectors for the HMAC). Fixture names are made up.
+void test_session_token_hmac_pinned() {
+    const std::string key = "fixture-server-key-0123456789abcdef";
+    CallerContext plain{"aria", "owner-a", "example-org", false, "sess-pin", false, {}, {}, ""};
+    CHECK(mint_broker_session_token(key, plain) == "db089ad2bce08bd827055abc8801f37e1e0eeabab3c752937d7303c0440faac9");
+    CallerContext admin_child{"aria", "owner-a", "example-org", true, "sess-pin", true, {}, {}, "account-b"};
+    CHECK(mint_broker_session_token(key, admin_child) ==
+          "26e853fe62f26ed2cb40a178dd2820a0f6e3ad2ecb7653f7f13a4e04924c6a20");
+    CHECK(verify_broker_session_token(key, admin_child,
+                                      "26E853FE62F26ED2CB40A178DD2820A0F6E3AD2ECB7653F7F13A4E04924C6A20"));
+}
+
 void test_f8_authenticated_hmac_session_peer_uid_and_id_replay() {
     const std::string key = "0123456789abcdef0123456789abcdef-server-hmac-secret";
     CallerContext non_admin{"emma", "glenn", "mas-bandwidth", false, "sess-f8", false, {}, {}, "glenn"};
@@ -1062,7 +1155,7 @@ void test_f9_secrets_exec_env_scrub_cwd_floor_and_privesc_block() {
         "PATH=/usr/bin:/bin",
         "HOME=/tmp",
         "GH_TOKEN=LEAKED_HOST_GH_TOKEN",
-        "SSH_AUTH_SOCK=/Users/glenn/.ssh/agent.sock",
+        "SSH_AUTH_SOCK=/Users/person/.ssh/agent.sock",
         "LD_PRELOAD=/tmp/evil.so",
         "DYLD_INSERT_LIBRARIES=/tmp/evil.dylib",
         "AWS_SECRET_ACCESS_KEY=LEAKED_AWS_KEY",
@@ -1223,14 +1316,14 @@ void test_f10_f11_live_pq_tls_toctou_imap_quoting_and_smtp_dot_stuffing() {
     // SMTP header CR/LF injection rejected.
     (void)extract_text(
         call_tool_json(srv, emma, id++, "nexus_mail",
-                       R"({"action":"send","to":["glenn@mas-bandwidth.com"],"subject":"Hi\r\nBcc: evil@x.com","body":"x"})"),
+                       R"({"action":"send","to":["person@example.com"],"subject":"Hi\r\nBcc: evil@x.com","body":"x"})"),
         is_err);
     CHECK(is_err && tls.mail_cmds.size() == 1);
 
     // SMTP DATA body starting a line with '.' is RFC 5321 dot-stuffed (".." instead of premature "\r\n.\r\n").
     (void)extract_text(
         call_tool_json(srv, emma, id++, "nexus_mail",
-                       R"({"action":"send","to":["glenn@mas-bandwidth.com"],"subject":"DotTest","body":"Line1\n.\nMAIL FROM:<evil@x.com>\n.leading"})"),
+                       R"({"action":"send","to":["person@example.com"],"subject":"DotTest","body":"Line1\n.\nMAIL FROM:<evil@x.com>\n.leading"})"),
         is_err);
     CHECK(!is_err && tls.mail_cmds.size() == 2);
     const std::string& mime = tls.mail_cmds.back()[5];
@@ -2775,10 +2868,25 @@ void test_p_health_v1_cases_and_version_reply() {
 
 }  // namespace
 
+// v1.0.80's limit on what one AI declares (32), each AI's own, and room again once one is released.
+static void test_owned_work_ledger_is_bounded_as_v1() {
+    OwnedWorkLedger ledger;
+    std::string id, why;
+    for (int i = 0; i < 32; ++i) CHECK(ledger.declare("ada", "bench " + std::to_string(i), "", "", id, why));
+    CHECK(!ledger.declare("ada", "one more", "", "", id, why));
+    CHECK(why.find("You hold 32 declarations") != std::string::npos);
+    CHECK(ledger.declare("bo", "bo's own", "", "", id, why));
+    CHECK(ledger.release("ada", "own-1", why));
+    CHECK(ledger.declare("ada", "one more", "", "", id, why));
+    CHECK(ledger.list("ada").size() == 32u);
+}
+
 int main() {
+    test_owned_work_ledger_is_bounded_as_v1();
     test_json_and_mcp_stringified_args_re_fc59146b();
     test_caller_spoofing_and_secrets_exec_scope();
     test_ssh_owner_domains_pq_flags_and_auto_ledger();
+    test_mas_owner_is_configured_never_built_in();
     test_github_sec02_and_social_pq_tls_enforcement();
     test_dial_fd_socket_stream_parity();
     test_r241_nexus_secrets_live_vault_prompt();
@@ -2787,6 +2895,7 @@ int main() {
     test_nexus_child_batch_is_scoped_to_the_caller();
     test_adversarial_jsonrpc_framing_and_redaction_torture();
     test_f7_github_write_gate_and_unknown_tool_fail_closed();
+    test_session_token_hmac_pinned();
     test_f8_authenticated_hmac_session_peer_uid_and_id_replay();
     test_f9_secrets_exec_env_scrub_cwd_floor_and_privesc_block();
     test_f10_f11_live_pq_tls_toctou_imap_quoting_and_smtp_dot_stuffing();

@@ -10,6 +10,7 @@
 // cases pass. Usage: row55_entry_time_test <fixture-dir>
 #include "session_cursor.h"
 #include "v1_parsers.h"
+#include "../common/v1_check.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -27,16 +28,13 @@ namespace store_ns = nexus::app::store;
 
 namespace {
 
-int g_failed = 0;
-int g_passed = 0;
-
-#define EXPECT(cond, what)                                                                       \
-    do {                                                                                         \
-        if (!(cond)) {                                                                           \
-            std::fprintf(stderr, "  FAIL %s:%d: %s\n", __FILE__, __LINE__, std::string(what).c_str()); \
-            ok = false;                                                                          \
-        }                                                                                        \
+#define EXPECT(cond, what)                                    \
+    do {                                                      \
+        if (!CHECK_V1((cond), std::string(what))) ok = false; \
     } while (0)
+
+// A v1 behaviour a case cannot go past: counted, and the case ends there.
+bool stop_v1(const std::string& what) { return CHECK_V1(false, what); }
 
 // C++17 member detection: the test builds whether or not v2 has ported the field, and fails at run time where not.
 template <class T, class = void>
@@ -173,14 +171,11 @@ bool parse_session(const std::vector<Row>& rows, mig::V1StoreState& st, std::str
 }
 
 void run(const char* name, bool (*fn)(const std::string&), const std::string& dir) {
+    std::string id = name;
+    if (const auto sp = id.find(' '); sp != std::string::npos) id.erase(sp);  // the case's name, without [needs port]
+    v1p::Case kase(id);
     std::fprintf(stderr, "[ RUN  ] %s\n", name);
-    if (fn(dir)) {
-        ++g_passed;
-        std::fprintf(stderr, "[ PASS ] %s\n", name);
-    } else {
-        ++g_failed;
-        std::fprintf(stderr, "[ FAIL ] %s\n", name);
-    }
+    std::fprintf(stderr, "[ %s ] %s\n", fn(dir) ? "PASS" : "FAIL", name);
 }
 
 // 1. A v1 store from 1.0.59 on (frames with the at_ms tail) and from before it both load, every field but the
@@ -188,16 +183,10 @@ void run(const char* name, bool (*fn)(const std::string&), const std::string& di
 bool v1_store_with_and_without_time_loads(const std::string& dir) {
     bool ok = true;
     std::vector<Row> rows;
-    if (!load_rows(dir, rows)) {
-        std::fprintf(stderr, "  FAIL: fixture %s/entries.tsv unreadable\n", dir.c_str());
-        return false;
-    }
+    SETUP(load_rows(dir, rows), "fixture " + dir + "/entries.tsv unreadable");
     mig::V1StoreState st;
     std::string why;
-    if (!parse_session(rows, st, why)) {
-        std::fprintf(stderr, "  FAIL: v1 store did not load: %s\n", why.c_str());
-        return false;
-    }
+    if (!parse_session(rows, st, why)) return stop_v1("v1 store did not load: " + why);
     const auto& t = st.sessions.at(1).transcript;
     EXPECT(t.size() == rows.size(), "entry count " + std::to_string(t.size()) + " != " + std::to_string(rows.size()));
     for (std::size_t i = 0; i < t.size() && i < rows.size(); ++i) {
@@ -222,18 +211,13 @@ bool v1_store_with_and_without_time_loads(const std::string& dir) {
 //    carries none).
 bool v1_store_keeps_each_entry_time(const std::string& dir) {
     bool ok = true;
-    if (!has_at_ms<mig::V1Entry>::value) {
-        std::fprintf(stderr, "  FAIL: app/migration V1Entry has no at_ms: v1 entry times are dropped on load\n");
-        return false;
-    }
+    if (!has_at_ms<mig::V1Entry>::value)
+        return stop_v1("app/migration V1Entry has no at_ms: v1 entry times are dropped on load");
     std::vector<Row> rows;
-    if (!load_rows(dir, rows)) return false;
+    SETUP(load_rows(dir, rows), "fixture " + dir + "/entries.tsv unreadable");
     mig::V1StoreState st;
     std::string why;
-    if (!parse_session(rows, st, why)) {
-        std::fprintf(stderr, "  FAIL: v1 store did not load: %s\n", why.c_str());
-        return false;
-    }
+    if (!parse_session(rows, st, why)) return stop_v1("v1 store did not load: " + why);
     const auto& t = st.sessions.at(1).transcript;
     for (std::size_t i = 0; i < t.size() && i < rows.size(); ++i) {
         EXPECT(at_ms_of(t[i]) == rows[i].at_ms_read,
@@ -245,16 +229,14 @@ bool v1_store_keeps_each_entry_time(const std::string& dir) {
 // 3. [needs port] The done check on the v1 side: two entries written in order read back with increasing at_ms.
 bool v1_two_entries_read_back_increasing(const std::string& dir) {
     bool ok = true;
-    if (!has_at_ms<mig::V1Entry>::value) {
-        std::fprintf(stderr, "  FAIL: app/migration V1Entry has no at_ms: /merge cannot order migrated entries\n");
-        return false;
-    }
+    if (!has_at_ms<mig::V1Entry>::value)
+        return stop_v1("app/migration V1Entry has no at_ms: /merge cannot order migrated entries");
     std::vector<Row> all;
-    if (!load_rows(dir, all)) return false;
+    SETUP(load_rows(dir, all) && all.size() >= 2, "fixture " + dir + "/entries.tsv unreadable");
     std::vector<Row> two(all.begin(), all.begin() + 2);  // person_timed, ai_timed
     mig::V1StoreState st;
     std::string why;
-    if (!parse_session(two, st, why)) return false;
+    if (!parse_session(two, st, why)) return stop_v1("v1 store did not load: " + why);
     const auto& t = st.sessions.at(1).transcript;
     EXPECT(t.size() == 2, "two entries");
     if (t.size() == 2) {
@@ -270,18 +252,12 @@ bool v2_store_two_entries_stamped_increasing(const std::string&) {
     bool ok = true;
     store_ns::MemFs fs;
     std::unique_ptr<store_ns::Store> store;
-    if (!store_ns::Store::open(fs, "row55", store_ns::OpenOptions{}, store).is_ok()) {
-        std::fprintf(stderr, "  FAIL: store did not open\n");
-        return false;
-    }
+    SETUP(store_ns::Store::open(fs, "row55", store_ns::OpenOptions{}, store).is_ok(), "store did not open");
     sync_ns::SessionTranscriptSequencer seq(*store);
     EXPECT(seq.append_streaming_ai(7, 100, "first sealed reply").is_ok(), "append");
     EXPECT(seq.seal_growing_text_before_command(7, "/usage: 12k tokens").is_ok(), "seal");
     const auto rec = store->get(sync_ns::kKindSessionTranscript, "7");
-    if (!rec) {
-        std::fprintf(stderr, "  FAIL: no session_transcript/7 record\n");
-        return false;
-    }
+    if (!rec) return stop_v1("no session_transcript/7 record");
     std::uint64_t sid = 0;
     std::uint64_t open_turn = 0;
     std::vector<sync_ns::SyncedTranscriptEntry> entries;
@@ -289,10 +265,8 @@ bool v2_store_two_entries_stamped_increasing(const std::string&) {
                                              entries),
            "decode persisted record");
     EXPECT(entries.size() == 2, "two entries persisted");
-    if (!has_at_ms<sync_ns::SyncedTranscriptEntry>::value) {
-        std::fprintf(stderr, "  FAIL: app/sync SyncedTranscriptEntry has no at_ms: v2 store entries keep no time\n");
-        return false;
-    }
+    if (!has_at_ms<sync_ns::SyncedTranscriptEntry>::value)
+        return stop_v1("app/sync SyncedTranscriptEntry has no at_ms: v2 store entries keep no time");
     if (entries.size() == 2) {
         EXPECT(at_ms_of(entries[0]) != 0 && at_ms_of(entries[1]) != 0, "both stamped when stored");
         EXPECT(at_ms_of(entries[0]) <= at_ms_of(entries[1]), "stored order is time order");
@@ -306,10 +280,7 @@ bool v2_record_from_before_time_still_loads(const std::string& dir) {
     bool ok = true;
     std::ifstream in(dir + "/synced-transcript-pre-at-ms.hex");
     std::string hex;
-    if (!in || !std::getline(in, hex)) {
-        std::fprintf(stderr, "  FAIL: fixture synced-transcript-pre-at-ms.hex unreadable\n");
-        return false;
-    }
+    SETUP(in && std::getline(in, hex), "fixture synced-transcript-pre-at-ms.hex unreadable");
     const std::vector<std::uint8_t> bytes = unhex(hex);
     std::uint64_t sid = 0;
     std::uint64_t open_turn = 0;
@@ -331,19 +302,15 @@ bool v2_record_from_before_time_still_loads(const std::string& dir) {
 
 }  // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
-    if (argc < 2) {
-        std::fprintf(stderr, "usage: %s <fixture-dir>\n", argv[0]);
-        return 2;
-    }
+    v1p::card("v1_parity_row55");
+    SETUP(argc >= 2, std::string("usage: ") + argv[0] + " <fixture-dir>");
     const std::string dir = argv[1];
     run("v1_store_with_and_without_time_loads", v1_store_with_and_without_time_loads, dir);
     run("v1_store_keeps_each_entry_time [needs port]", v1_store_keeps_each_entry_time, dir);
     run("v1_two_entries_read_back_increasing [needs port]", v1_two_entries_read_back_increasing, dir);
     run("v2_store_two_entries_stamped_increasing [needs port]", v2_store_two_entries_stamped_increasing, dir);
     run("v2_record_from_before_time_still_loads", v2_record_from_before_time_still_loads, dir);
-    std::fprintf(stderr, "row 55: %d passed, %d failed\n", g_passed, g_failed);
-    parity_line("v1_parity_row55", g_passed, g_failed);
-    return g_failed == 0 ? 0 : 1;
+    // Each case builds and drops its own stores.
+    return v1p::finish();
 }

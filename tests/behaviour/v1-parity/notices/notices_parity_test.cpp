@@ -19,6 +19,7 @@
 // must be who, pending, or show"; no notices surface).
 #include "app/broker/json.h"
 #include "app/broker/mcp_server.h"
+#include "../common/v1_check.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -47,12 +48,10 @@ using nexus::app::broker::ProcessRunner;
 using nexus::app::broker::dump_json;
 using nexus::app::broker::parse_json;
 
-int passed = 0, failed = 0;
-
+// Each fixture case is a case of its own: <file>/<id>.
 void verdict(const std::string& file, const std::string& id, bool ok, const std::string& detail = {}) {
-    (ok ? passed : failed)++;
-    std::printf("%s %s/%s%s%s\n", ok ? "PASS" : "FAIL", file.c_str(), id.c_str(), detail.empty() ? "" : ": ",
-                detail.c_str());
+    v1p::Case kase(file + "/" + id);
+    if (CHECK_V1(ok, detail)) std::printf("PASS %s/%s\n", file.c_str(), id.c_str());
 }
 
 // Never runs anything: a notify must be answered by nexus itself, never by a bridged host binary.
@@ -76,16 +75,10 @@ std::vector<JsonValue> read_jsonl(const std::string& path) {
         if (line.empty()) continue;
         JsonValue v;
         std::string why;
-        if (!parse_json(line, v, why, true, 16u * 1024u * 1024u)) {
-            std::fprintf(stderr, "bad fixture line in %s: %s\n", path.c_str(), why.c_str());
-            std::exit(2);
-        }
+        SETUP(parse_json(line, v, why, true, 16u * 1024u * 1024u), "bad fixture line in " + path + ": " + why);
         out.push_back(std::move(v));
     }
-    if (out.empty()) {
-        std::fprintf(stderr, "no cases in %s\n", path.c_str());
-        std::exit(2);
-    }
+    SETUP(!out.empty(), "no cases in " + path);
     return out;
 }
 
@@ -248,22 +241,17 @@ void run_replayed(const std::string& dir, const std::string& file) {
 
 } // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
+    v1p::card("v1_parity_notices");
 #if defined(NEXUS_V1_PARITY_NOTICES_DIR)
     std::string dir = NEXUS_V1_PARITY_NOTICES_DIR;
 #else
     std::string dir;
 #endif
     if (argc > 1) dir = argv[1];
-    if (dir.empty()) {
-        std::fprintf(stderr, "usage: notices_parity_test <tests/fixtures/v1-parity/notices>\n");
-        return 2;
-    }
+    SETUP(!dir.empty(), "usage: notices_parity_test <tests/fixtures/v1-parity/notices>");
     run_notify(dir);
     run_replayed(dir, "notes");
     run_replayed(dir, "prompt");
-    std::printf("notices v1 parity: %d passed, %d failed\n", passed, failed);
-    parity_line("v1_parity_notices", passed, failed);
-    return failed == 0 ? 0 : 1;
+    return v1p::finish();
 }

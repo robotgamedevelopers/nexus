@@ -15,6 +15,9 @@
 #include "app/engine/outbound_tools.h"
 #include "app/starlark/starlark.h"
 #include "fake_tls.h"
+#include "nexus/vault/format.h"
+#include "nexus/vault/vault.h"
+#include "nexus/vault/wrap.h"
 
 namespace eng = nexus::app::engine;
 namespace ob = nexus::app::outbound;
@@ -100,7 +103,9 @@ const char* kFile = R"({
     "ada-box": {"address": "ada@mail.example", "secret": "MOX_ADA", "host": "127.0.0.1", "imap_port": 1143,
                 "smtp_port": 1025, "tls": false}
   },
-  "ais": {"emma": {"mail": "emma-box"}, "ada": {"mail": "ada-box"}, "ivy": {}}
+  "discord": {"emma-bot": {"bot": "emma", "secret": "DISCORD_EMMA"}},
+  "bsky": {"emma-sky": {"handle": "emma.example.com", "secret": "BSKY_EMMA"}},
+  "ais": {"emma": {"mail": "emma-box", "discord": "emma-bot", "bsky": "emma-sky"}, "ada": {"mail": "ada-box"}, "ivy": {}}
 })";
 
 // v1's argument checks and words. Catches an argument naming another AI or credential let through.
@@ -190,15 +195,64 @@ void test_plan(Policy& policy) {
     tools->secrets = std::move(secrets);
     std::atomic<bool> cancel{false};
 
-    CHECK(!eng::plan_outbound_tool(tools, caller("emma"), "nexus_bsky", json(R"({"action":"timeline"})")));
+    CHECK(!eng::plan_outbound_tool(tools, caller("emma"), "nexus_ssh", json(R"({"action":"run"})")));
 
     auto plan = eng::plan_outbound_tool(tools, caller("emma"), "nexus_mail", json(R"({"action":"list"})"));
     CHECK(plan && plan->work && plan->timeout_ms > ob::kMailTimeoutMs);
+    CHECK(plan->holds_descriptor);  // every call that opens a socket waits for a descriptor slot
     CHECK(fake_backend.connects == 0);  // nothing is dialled on the loop
     const broker::BrokerInfraResult r = plan->work(cancel);
     CHECK_MSG(r.ok && r.text == std::string(ob::kMailBanner) + "\n(no messages in INBOX)", r.text);
     CHECK(r.target == "emma@mail.example" && r.capability == "mail.list");
     CHECK(fake_backend.last_dial.host == "mail.example" && fake_backend.last_dial.port == 993);
+
+    // nexus_discord, the same way: planned without a dial, on the connection's own bot; an AI without one is refused.
+    {
+        fake::Backend discord_backend;
+        discord_backend.script.responses = {fake::ok_response(R"({"id":"1","bot":true})"), fake::ok_response("[]")};
+        fake::Secrets token;
+        token.name = "DISCORD_EMMA";
+        token.value = kPassword;
+        tools->discord = std::make_shared<const ob::DiscordClient>(discord_backend, &token, [] { return std::uint64_t{0}; });
+        auto guilds = eng::plan_outbound_tool(tools, caller("emma"), "nexus_discord", json(R"({"action":"guilds"})"));
+        CHECK(guilds && guilds->work && guilds->holds_descriptor && discord_backend.connects == 0);
+        const broker::BrokerInfraResult g = guilds->work(cancel);
+        CHECK_MSG(g.ok && g.text == "No guilds." && g.capability == "discord.guilds", g.text);
+        CHECK(g.key_names == std::vector<std::string>{"DISCORD_EMMA"});
+        CHECK(discord_backend.last_dial.host == "discord.com" && discord_backend.last_dial.port == 443);
+        auto none = eng::plan_outbound_tool(tools, caller("ada"), "nexus_discord", json(R"({"action":"guilds"})"));
+        const broker::BrokerInfraResult rn = none->work(cancel);
+        CHECK_MSG(!rn.ok && rn.refused && rn.text.find("no Discord bot credential for ada") != std::string::npos, rn.text);
+        auto as_other = eng::plan_outbound_tool(tools, caller("ada"), "nexus_discord", json(R"({"action":"guilds","ai":"emma"})"));
+        CHECK(as_other->work(cancel).text == ob::kDiscordCrossAiRefusal);
+        CHECK(discord_backend.connects == 2);
+        tools->discord.reset();
+    }
+
+    // nexus_bsky, the same way.
+    {
+        fake::Backend sky;
+        sky.script.responses = {fake::ok_response(R"({"accessJwt":"a.b.c","refreshJwt":"d.e.f","did":"did:plc:emma"})"),
+                                fake::ok_response(R"({"feed":[]})")};
+        fake::Secrets password;
+        password.name = "BSKY_EMMA";
+        password.value = kPassword;
+        tools->bsky = std::make_shared<const ob::BskyClient>(sky, &password, [] { return std::uint64_t{0}; },
+                                                             [] { return std::int64_t{0}; });
+        auto feed = eng::plan_outbound_tool(tools, caller("emma"), "nexus_bsky", json(R"({"action":"timeline"})"));
+        CHECK(feed && feed->work && feed->holds_descriptor && feed->timeout_ms > ob::kBskyTimeoutMs && sky.connects == 0);
+        const broker::BrokerInfraResult t = feed->work(cancel);
+        CHECK_MSG(t.ok && t.text == std::string(ob::kBskyBanner) + "\n(no timeline posts)", t.text);
+        CHECK(t.capability == "bsky.timeline" && t.target == "emma.example.com" && sky.last_dial.host == "bsky.social");
+        CHECK(t.key_names == std::vector<std::string>{"BSKY_EMMA"});
+        auto none = eng::plan_outbound_tool(tools, caller("ada"), "nexus_bsky", json(R"({"action":"timeline"})"));
+        const broker::BrokerInfraResult rn = none->work(cancel);
+        CHECK_MSG(rn.refused && rn.text.find("no Bluesky credential for ada") != std::string::npos, rn.text);
+        auto as_other = eng::plan_outbound_tool(tools, caller("ada"), "nexus_bsky", json(R"({"action":"timeline","handle":"emma"})"));
+        CHECK(as_other->work(cancel).text == ob::kBskyCrossAiRefusal);
+        CHECK(sky.connects == 2);
+        tools->bsky.reset();
+    }
 
     // Naming another AI's mailbox in the arguments is refused; the connection's AI is the only one.
     auto other = eng::plan_outbound_tool(tools, caller("emma"), "nexus_mail", json(R"({"action":"list","mailbox":"ada"})"));
@@ -226,6 +280,60 @@ void test_plan(Policy& policy) {
     fs::remove_all(dir, ec);
 }
 
+// nexus_mail from the calling AI's connection to the login on the wire, with its password leased from the vault as the
+// engine keeps it: seat keys wrapped, a _MAS key of the configured owner. Catches a lease that opens the vault without
+// the engine's wrapping-key store or owner, which refuses every mail call once the server wraps its seat keys.
+void test_mail_from_the_wrapped_vault(Policy& policy) {
+    namespace v = nexus::app::vault;
+    const fs::path base = fs::current_path() / "outbound-wrapped";
+    std::error_code ec;
+    fs::remove_all(base, ec);
+    fs::create_directories(base / "state" / "nexus-config", ec);
+    const fs::path p = base / "state" / "nexus-config" / "credentials.json";
+    std::ofstream(p) << kFile;
+    ::chmod(p.c_str(), 0600);
+    const auto keys = std::make_shared<v::FileWrapKeyStore>((base / "wrap").string());
+    {
+        v::VaultStore store((base / "state" / "vault").string(), keys, "made-up-owner");
+        v::PqIdentity id;
+        CHECK(store.load().ok() && store.wraps_seat_keys());
+        CHECK(store.create_seat_identity("emma", "emma", v::Owner{"made-up-owner"}, id).ok());
+        CHECK(store.mint_identity_keys("emma", id).ok());
+        CHECK(store.accept_secret("emma", "MOX_EMMA", v::SecretBytes(std::string_view(kPassword)), id).ok());
+    }
+    struct Ran {
+        broker::BrokerInfraResult r;
+        std::string sent;
+    };
+    // The tools as the engine makes them; only the TLS library is the fake.
+    const auto mail = [&](std::shared_ptr<v::WrapKeyStore> wrap, const std::string& owner) {
+        const auto tools = eng::make_outbound_tools((base / "state").string(), std::move(wrap), owner, policy.fn());
+        tools->mail.reset();
+        auto backend = std::make_unique<fake::Backend>();
+        fake::Backend& wire = *backend;
+        backend->script.response = "* OK hi\r\nA1 OK\r\nA2 OK\r\n* SEARCH\r\nA3 OK\r\n";
+        tools->backend = std::move(backend);
+        tools->mail = std::make_shared<const ob::MailClient>(
+            *tools->backend, tools->secrets.get(), [] { return std::uint64_t{0}; },
+            ob::MailEnv{[] { return std::int64_t{0}; }, [] { return std::string("t"); }});
+        std::atomic<bool> cancel{false};
+        auto plan = eng::plan_outbound_tool(tools, caller("emma"), "nexus_mail", json(R"({"action":"list"})"));
+        CHECK(plan && plan->work);
+        Ran out{plan->work(cancel), {}};
+        out.sent = wire.sent.str();
+        return out;
+    };
+    const Ran ok = mail(keys, "made-up-owner");
+    CHECK_MSG(ok.r.ok && ok.r.text == std::string(ob::kMailBanner) + "\n(no messages in INBOX)", ok.r.text);
+    CHECK(ok.sent.find(kPassword) != std::string::npos);
+    CHECK(ok.r.text.find(kPassword) == std::string::npos);
+    for (const Ran& no : {mail(nullptr, "made-up-owner"), mail(keys, "")}) {
+        CHECK_MSG(!no.r.ok && no.r.text.find("unavailable") != std::string::npos, no.r.text);
+        CHECK(no.sent.find(kPassword) == std::string::npos && no.r.text.find(kPassword) == std::string::npos);
+    }
+    fs::remove_all(base, ec);
+}
+
 }  // namespace
 
 int main() {
@@ -234,6 +342,7 @@ int main() {
     test_credentials_file();
     test_resolve(policy);
     test_plan(policy);
+    test_mail_from_the_wrapped_vault(policy);
     std::printf("engine_outbound_tools_test: %d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

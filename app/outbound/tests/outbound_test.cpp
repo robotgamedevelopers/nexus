@@ -15,6 +15,7 @@
 #include "fake_tls.h"
 #include "nexus/vault/format.h"
 #include "nexus/vault/vault.h"
+#include "nexus/vault/wrap.h"
 
 namespace ob = nexus::app::outbound;
 namespace engine = nexus::app::engine;
@@ -523,8 +524,8 @@ void test_vault_source() {
     v::VaultStore store(root.string());
     CHECK(store.load().ok());
     v::PqIdentity emma, ada;
-    CHECK(store.create_seat_identity("emma", "emma", v::Owner::glenn, emma).ok());
-    CHECK(store.create_seat_identity("ada", "ada", v::Owner::glenn, ada).ok());
+    CHECK(store.create_seat_identity("emma", "emma", v::Owner{"made-up-owner"}, emma).ok());
+    CHECK(store.create_seat_identity("ada", "ada", v::Owner{"made-up-owner"}, ada).ok());
     CHECK(store.accept_secret("emma", "DISCORD_TOKEN", v::SecretBytes(std::string_view(kToken)), emma).ok());
     ob::VaultSecretSource source(root.string());
     v::SecretBytes out;
@@ -536,7 +537,62 @@ void test_vault_source() {
     CHECK_MSG(has(why, "DISCORD_TOKEN") && !has(why, kToken), why);
     CHECK(!source.lease("nobody", "DISCORD_TOKEN", out, why));
     CHECK(has(why, "nobody"));
+    // A seat under one AI's name that is another's: never leased from.
+    v::PqIdentity cross;
+    CHECK(store.create_seat_identity("ivy", "bob", v::Owner{"made-up-owner"}, cross).ok());
+    CHECK(store.accept_secret("ivy", "DISCORD_TOKEN", v::SecretBytes(std::string_view(kToken)), cross).ok());
+    CHECK(!source.lease("ivy", "DISCORD_TOKEN", out, why) && out.empty());
+    CHECK_MSG(has(why, "is not that AI's own"), why);
     std::filesystem::remove_all(root, ec);
+}
+
+// A lease from the vault the server keeps: seat keys wrapped, and a _MAS key in the registry. Catches a lease that
+// opens the vault without the engine's wrapping-key store or mas_owner (every nexus_mail refused), one that makes a
+// marker or wraps a seat key beside the engine's store, and one that goes on with another wrapping key.
+void test_vault_source_wrapped() {
+    namespace v = nexus::app::vault;
+    const std::filesystem::path base = std::filesystem::current_path() / "vault-source-wrapped";
+    std::error_code ec;
+    std::filesystem::remove_all(base, ec);
+    std::filesystem::create_directories(base, ec);
+    const std::string root = (base / "vault").string();
+    const std::filesystem::path marker = v::wrap_marker_path(root);
+    const auto keys = std::make_shared<v::FileWrapKeyStore>((base / "wrap").string());
+    v::PqIdentity emma;
+    {
+        v::VaultStore plain(root, "made-up-owner");
+        CHECK(plain.load().ok());
+        CHECK(plain.create_seat_identity("emma", "emma", v::Owner{"made-up-owner"}, emma).ok());
+        CHECK(plain.accept_secret("emma", "MOX_EMMA", v::SecretBytes(std::string_view(kToken)), emma).ok());
+        CHECK(plain.mint_identity_keys("emma", emma).ok());
+    }
+    ob::VaultSecretSource source(root, keys, "made-up-owner");
+    v::SecretBytes out;
+    std::string why;
+    // Before the engine wrapped it: the lease opens it as it is and leaves the wrapping to the engine.
+    CHECK_MSG(source.lease("emma", "MOX_EMMA", out, why), why);
+    CHECK(out.view_utf8() == kToken);
+    CHECK(!std::filesystem::exists(marker) && !std::filesystem::exists(base / "wrap"));
+
+    {
+        v::VaultStore engine_store(root, keys, "made-up-owner");
+        CHECK(engine_store.load().ok() && engine_store.wraps_seat_keys());
+    }
+    CHECK_MSG(source.lease("emma", "MOX_EMMA", out, why), why);
+    CHECK(out.view_utf8() == kToken);
+
+    // Without the store, without the owner, and with a store that lacks the key: refused, and no key is made.
+    ob::VaultSecretSource no_store(root, {}, "made-up-owner");
+    CHECK(!no_store.lease("emma", "MOX_EMMA", out, why) && out.empty());
+    CHECK_MSG(has(why, "wrapped") && !has(why, kToken), why);
+    ob::VaultSecretSource no_owner(root, keys);
+    CHECK(!no_owner.lease("emma", "MOX_EMMA", out, why) && out.empty());
+    CHECK_MSG(has(why, "mas_owner"), why);
+    ob::VaultSecretSource lost(root, std::make_shared<v::FileWrapKeyStore>((base / "empty").string()), "made-up-owner");
+    CHECK(!lost.lease("emma", "MOX_EMMA", out, why) && out.empty());
+    CHECK_MSG(has(why, "missing"), why);
+    CHECK(!std::filesystem::exists(base / "empty"));
+    std::filesystem::remove_all(base, ec);
 }
 
 // The backend this build links: OpenSSL where configure found 3.5 or later, else none, said by name. Catches a
@@ -573,6 +629,7 @@ int main() {
     test_transport_adapter();
     test_async_job();
     test_vault_source();
+    test_vault_source_wrapped();
     test_no_backend_yet();
     return check::finish("outbound_test");
 }

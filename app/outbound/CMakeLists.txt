@@ -13,12 +13,17 @@ add_library(nexus_app_outbound STATIC
     connection.h
     connection.cpp
     https_client.cpp
+    bsky.h
+    bsky.cpp
     cram_md5.h
     cram_md5.cpp
+    discord.h
+    discord.cpp
     mail.h
     mail_session.cpp
     mime.h
     mime.cpp
+    text.h
     transport.cpp
     vault_secrets.cpp
     no_tls_backend.cpp)
@@ -66,6 +71,7 @@ if(NEXUS_OUTBOUND_HAS_OPENSSL)
         target_link_libraries(nexus_app_outbound PUBLIC "-framework Security" "-framework CoreFoundation")
     endif()
 endif()
+set(NEXUS_OUTBOUND_HAS_OPENSSL ${NEXUS_OUTBOUND_HAS_OPENSSL} PARENT_SCOPE)  # what the application module loads
 
 if(NEXUS_APP_TESTS OR NEXUS_OUTBOUND_MODELS)
     enable_testing()

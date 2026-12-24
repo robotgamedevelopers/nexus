@@ -60,8 +60,8 @@ void configure(const fs::path& state, const fs::path& repo, const std::string& p
             "fixture Python path must be absolute and contain no whitespace");
     const auto dir = state / "nexus-config";
     fs::create_directory(dir);
-    fs::create_directories(state / "accounts/claude-fixture");
-    fs::create_directories(state / "accounts/codex-fixture");
+    fs::create_directories(state / "harness/claude/claude-seat");
+    fs::create_directories(state / "harness/codex/codex-seat");
     test::write_fixture(dir / "accounts.json",
         R"({"version":3,"owner":"pat","accounts":[{"name":"claude-fixture","provider":"claude","billing":"subscription"},{"name":"codex-fixture","provider":"codex","billing":"subscription"}]})");
     // Both synthetic seats use direct launch, avoiding a dependency on the platform wall helper.
@@ -72,6 +72,7 @@ void configure(const fs::path& state, const fs::path& repo, const std::string& p
            << std::quoted(install_fixture(dir, repo, python, claude).string())
            << R"(,"codex":)" << std::quoted(install_fixture(dir, repo, python, codex).string()) << "}}";
     test::write_fixture(dir / "driver-launch.json", launch.str());
+    nexus::app::test::store_claude_fixture_tokens(dir);
 }
 
 const drivers::SessionSnapshot& driver_session(engine::UnifiedServerEngine& server, std::uint64_t id) {

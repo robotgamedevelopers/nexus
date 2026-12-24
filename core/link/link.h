@@ -98,6 +98,11 @@ private: std::intptr_t fd_ = -1;
 };
 
 bool udp_address_usable(const std::string& address);
+// What an IPv4 or IPv6 literal names, for the link's bind rule: a loopback address (127.0.0.0/8, ::1), a tailnet address
+// (100.64.0.0/10, fd7a:115c:a1e0::/48), the unspecified address in any spelling (0.0.0.0, ::, ::0, ::ffff:0.0.0.0, ...),
+// or anything else. A v4-mapped IPv6 address (::ffff:a.b.c.d) is judged as its IPv4 address. Not a literal: Unparsed.
+enum class BindScope { Unparsed, Loopback, Tailnet, Unspecified, Other };
+BindScope udp_address_scope(const std::string& address);
 Status resolve_host_address(const std::string& host, std::string& out_ip);
 
 struct ConnectInfo {
@@ -264,11 +269,14 @@ private:
     std::uint64_t floor_ = 0;
 };
 
+// The most a session holds unsent; one write past it is refused (session.cpp write_channel).
+inline constexpr std::size_t kDefaultTxQueueLimit = 262144;
+
 struct SessionOptions {
     Role role = Role::client;
     Endpoint peer;
     std::size_t max_fragment_payload = kDefaultMaxFragmentPayload, max_diff_bytes = 4096;
-    std::size_t tx_queue_limit = 262144, rx_window_bytes = 65536;
+    std::size_t tx_queue_limit = kDefaultTxQueueLimit, rx_window_bytes = 65536;
     std::int64_t initial_rto_ms = 200, max_rto_ms = 3000, pacing_ms = 5, heartbeat_ms = 2500, outage_threshold_ms = 8000;
     EpochStore* epochs = nullptr;  // required: a session without one refuses to run
     unsigned counter_bits = kCounterBits;  // 1..kCounterBits; the walks run small widths, as the model does

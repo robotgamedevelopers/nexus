@@ -19,6 +19,8 @@
 #include <string>
 #include <vector>
 
+#include "../common/v1_check.h"
+
 namespace {
 
 struct Step {
@@ -109,18 +111,12 @@ bool read_cases(const std::string& path, std::vector<Step>* out, std::string* wh
 
 }  // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
-    if (argc != 3) {
-        std::fprintf(stderr, "usage: row52_startup_push_deferral_test <cases.tsv> <scratch dir>\n");
-        return 2;
-    }
+    v1p::card("v1_parity_row52_startup_push_deferral");
+    SETUP(argc == 3, "usage: row52_startup_push_deferral_test <cases.tsv> <scratch dir>");
     std::vector<Step> steps;
     std::string why;
-    if (!read_cases(argv[1], &steps, &why)) {
-        std::fprintf(stderr, "row52: %s\n", why.c_str());
-        return 2;
-    }
+    SETUP(read_cases(argv[1], &steps, &why), "row52: " + why);
     const std::string scratch = argv[2];
     std::map<std::string, std::vector<Step>> cases;
     std::vector<std::string> order;
@@ -131,35 +127,35 @@ int main(int argc, char** argv) {
 
     int failed = 0;
     for (const auto& name : order) {
+        v1p::Case in_case(name);
         const std::string dir = scratch + "/" + name + "/nexus-config";
         const std::string remote = scratch + "/" + name + "/remote.git";
         std::unique_ptr<Row52Repo> repo = make_repo(dir, remote);
-        if (!repo) {
-            std::printf("FAIL row52 case %s: v2 has no config-repository push to drive (no app/edges/config_repo.h); "
-                        "PORTS row 52 is unported\n", name.c_str());
+        if (!CHECK_V1(repo != nullptr, "row52 case " + name + ": v2 has no config-repository push to drive (no "
+                                       "app/edges/config_repo.h); PORTS row 52 is unported")) {
             ++failed;
             continue;
         }
         bool ok = true;
+        std::string detail;
         for (const auto& s : cases[name]) {
             const std::string arg = replace_all(s.arg, "{remote}", remote);
             const std::string want = replace_all(s.expect, "{remote}", remote);
             std::string got = repo->run(s.op, arg);
             if (s.op == "startup" && got == "log") got = kDeferLog;
             if (got != want) {
-                std::printf("FAIL row52 case %s step %d (%s %s): want [%s] got [%s]\n", name.c_str(), s.step,
-                            s.op.c_str(), arg.c_str(), want.c_str(), got.c_str());
+                detail = "row52 case " + name + " step " + std::to_string(s.step) + " (" + s.op + " " + arg +
+                         "): want [" + want + "] got [" + got + "]";
                 ok = false;
                 break;
             }
         }
-        if (ok) {
+        if (CHECK_V1(ok, detail)) {
             std::printf("PASS row52 case %s\n", name.c_str());
         } else {
             ++failed;
         }
     }
     std::printf("row52: %zu cases, %d failed\n", order.size(), failed);
-    parity_line("v1_parity_row52_startup_push_deferral", static_cast<long long>(order.size()) - failed, failed);
-    return failed == 0 ? 0 : 1;
+    return v1p::finish();
 }

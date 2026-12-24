@@ -10,8 +10,6 @@
 namespace nexus::app::broker {
 namespace {
 
-constexpr int kMaxJsonDepth = 64;
-
 void append_utf8(std::string& dst, std::uint32_t cp) {
     if (cp <= 0x7Fu) {
         dst.push_back(static_cast<char>(cp));
@@ -32,7 +30,7 @@ void append_utf8(std::string& dst, std::uint32_t cp) {
 
 class Parser {
 public:
-    Parser(std::string_view s, bool reject_dups) : s_(s), reject_dups_(reject_dups) {}
+    Parser(std::string_view s, bool reject_dups, int max_depth) : s_(s), reject_dups_(reject_dups), max_depth_(max_depth) {}
 
     bool parse(JsonValue& out, std::string& why) {
         skip_ws();
@@ -148,7 +146,7 @@ private:
     }
 
     bool parse_value(JsonValue& out, int depth) {
-        if (depth > kMaxJsonDepth) return fail("JSON exceeds max nesting depth");
+        if (depth > max_depth_) return fail("JSON exceeds max nesting depth");
         skip_ws();
         if (pos_ >= s_.size()) return fail("unexpected end of JSON");
         const char c = s_[pos_];
@@ -207,6 +205,7 @@ private:
 
     std::string_view s_;
     bool reject_dups_ = false;
+    int max_depth_ = 64;
     std::size_t pos_ = 0;
     std::string err_;
 };
@@ -314,11 +313,12 @@ double JsonValue::as_double() const {
     return kind == JsonKind::int_v ? static_cast<double>(int_val) : (kind == JsonKind::double_v ? double_val : 0.0);
 }
 
-bool parse_json(std::string_view text, JsonValue& out, std::string& why, bool reject_duplicate_keys, std::size_t max_bytes) {
+bool parse_json(std::string_view text, JsonValue& out, std::string& why, bool reject_duplicate_keys, std::size_t max_bytes,
+                int max_depth) {
     out = JsonValue::make_null();
     why.clear();
     if (text.size() > max_bytes) { why = "JSON exceeds limit of " + std::to_string(max_bytes) + " bytes"; return false; }
-    return Parser(text, reject_duplicate_keys).parse(out, why);
+    return Parser(text, reject_duplicate_keys, max_depth).parse(out, why);
 }
 
 std::string dump_json(const JsonValue& value) {

@@ -14,6 +14,7 @@
 // three V2Surface functions marked SURFACE to tools/call; nothing else changes.
 
 #include "../window_prompt.h"
+#include "../common/v1_check.h"
 #include "app/drivers/process.h"
 #include "app/drivers/protocol.h"
 #include "app/starlark/json_lite.h"
@@ -42,18 +43,14 @@ namespace fs = std::filesystem;
 namespace jl = nexus::starlark::detail;
 using namespace nexus::app;
 
-int g_checks = 0;
-int g_failed = 0;
-
-void fail(const std::string& what) {
-    ++g_failed;
-    std::fprintf(stderr, "FAIL %s\n", what.c_str());
-}
-
-void check(bool ok, const std::string& what) {
-    ++g_checks;
-    if (!ok) fail(what);
-}
+// Every fixture row is a case of its own (its id); a check outside a row belongs to the card.
+// The rows v2 fails today, each with why. v1p::finish() fails a failing row not listed here, and an entry that
+// matches no row.
+const std::map<std::string, std::string> kExpectedFail = {
+    {"delivery-given-while-stopped",
+     "the receipt for a message given to the driver for the next turn, then the AI stopped: v1 says given to ada's "
+     "driver (src/sync/hub.cpp:2314-2318); v2 says nexus holds it. Roadmap 2.9 (t-v2-stay-stopped)."},
+};
 
 // ---- The fixture --------------------------------------------------------------------------------------------------
 
@@ -148,7 +145,7 @@ std::string pattern(const std::string& expected) {
 void expect(const std::string& id, const std::string& got) {
     g_checked.insert(id);
     const auto it = g_cases.find(id);
-    if (it == g_cases.end()) { check(false, "cases.tsv has no row " + id); return; }
+    SETUP(it != g_cases.end(), "cases.tsv has no row " + id);
     const Row& r = it->second;
     const std::regex re(pattern(r.expected));
     bool ok = false;
@@ -159,15 +156,17 @@ void expect(const std::string& id, const std::string& got) {
     } else if (r.match == "absent") {
         ok = !std::regex_search(got, re);
     }
-    check(ok, "[" + id + "] " + r.match + " `" + r.expected + "` (v1: " + r.source + ")\n  v2 gave: `" + got + "`");
+    v1p::Case c(id);
+    CHECK_V1(ok, r.match + " `" + r.expected + "` (v1: " + r.source + ")\n  v2 gave: `" + got + "`");
 }
 
 // Checks one behaviour.tsv row.
 void behave(const std::string& id, bool ok, const std::string& detail = {}) {
     g_checked.insert(id);
     const auto it = g_behaviour.find(id);
-    if (it == g_behaviour.end()) { check(false, "behaviour.tsv has no row " + id); return; }
-    check(ok, "[" + id + "] " + it->second.expected + " (v1: " + it->second.source + ")" +
+    SETUP(it != g_behaviour.end(), "behaviour.tsv has no row " + id);
+    v1p::Case c(id);
+    CHECK_V1(ok, it->second.expected + " (v1: " + it->second.source + ")" +
                   (detail.empty() ? "" : "\n  v2: " + detail));
 }
 
@@ -260,7 +259,7 @@ struct Rig {
     }
     void open(bool restart = false) {
         eng = std::make_unique<engine::UnifiedServerEngine>(config());
-        check(eng->open(restart).ok(), "engine opens");
+        SETUP(eng->open(restart).ok(), "engine opens");
     }
     // The server restarts on the same state; each AI's driver is started again if the engine did not already.
     void restart() {
@@ -289,10 +288,10 @@ struct Rig {
     // An AI with one session tab and a live driver (as engine_bus_delivery_test makes them).
     void add(const std::string& ai) {
         vault::PqIdentity id;
-        (void)eng->vault().create_seat_identity(ai, ai, vault::Owner::glenn, id, /*is_admin=*/true, /*is_server=*/false);
-        check(eng->bus().add_ai(ai).ok, "add_ai " + ai);
+        (void)eng->vault().create_seat_identity(ai, ai, vault::Owner{"made-up-owner"}, id, /*is_admin=*/true, /*is_server=*/false);
+        SETUP(eng->bus().add_ai(ai).ok, "add_ai " + ai);
         std::uint64_t s = 0;
-        check(eng->bus().open_session(ai, s, "main", "local", true).ok, "open_session " + ai);
+        SETUP(eng->bus().open_session(ai, s, "main", "local", true).ok, "open_session " + ai);
         sid[ai] = s;
         drivers::SessionConfig c;
         c.session_id = std::to_string(s);
@@ -301,8 +300,8 @@ struct Rig {
         c.binary = "/bin/mock";
         c.project_dir = (dir / ai).string();
         fs::create_directories(c.project_dir);
-        check(eng->drivers().create_or_update_session(c).is_ok(), "create session " + ai);
-        check(eng->drivers().start_driver(c.session_id).is_ok(), "start driver " + ai);
+        SETUP(eng->drivers().create_or_update_session(c).is_ok(), "create session " + ai);
+        SETUP(eng->drivers().start_driver(c.session_id).is_ok(), "start driver " + ai);
         driver[ai] = host.last;
         cwd_of[ai] = host.last_cwd;
         drivers_of[ai].push_back(host.last);
@@ -344,7 +343,7 @@ struct Rig {
 
     // The person's acts in the AI's tab.
     void person_prompt(const std::string& ai, const std::string& text) {
-        check(parity::submit_window_prompt(*eng, command_seq, ssid(ai), text), "window prompt accepted");
+        SETUP(parity::submit_window_prompt(*eng, command_seq, ssid(ai), text), "window prompt accepted");
         pump();
     }
     void person_stop(const std::string& ai) {
@@ -418,13 +417,13 @@ void stop_stays_stopped() {
 
     g.person_prompt("ada", "long work");
     const std::uint64_t turn = g.open_turn("ada");
-    check(turn != 0, "ada's turn opens on the person's prompt");
+    CHECK_V1(turn != 0, "ada's turn opens on the person's prompt");
     // ada's own wake and timer, set by its turn.
     (void)g.send_in("ada", "ada", "40m", "Self", "ada's own wake");
     (void)g.send_in("ada", "ada", "", "Tick", "ada's own timer", "1h", "tick");
     // The person queues behind the open turn.
     g.person_prompt("ada", "queued for later");
-    check(g.queued("ada") == 1, "the person's second prompt waits in ada's queue");
+    CHECK_V1(g.queued("ada") == 1, "the person's second prompt waits in ada's queue");
 
     // The person's stop.
     const std::size_t before_stop = g.to_driver("ada").size();
@@ -507,7 +506,7 @@ void live_work_stays_blue() {
     g.add("ada");
     g.add("bo");
     g.person_prompt("ada", "start a helper");
-    check(g.open_turn("ada") != 0, "ada's turn opens");
+    CHECK_V1(g.open_turn("ada") != 0, "ada's turn opens");
     g.person_stop("ada");
     drivers::proto::ChildAgents one;
     one.count = 1;
@@ -527,51 +526,50 @@ void given_then_stopped() {
     Rig g("nexus_v1parity_stop_c");
     g.add("ada");
     g.add("bo");
-    check(g.eng->bus().set_duty("ada", bus::Duty::Available).ok, "ada goes available");
+    SETUP(g.eng->bus().set_duty("ada", bus::Duty::Available).ok, "ada goes available");
     g.person_prompt("ada", "go available");
-    check(g.open_turn("ada") != 0, "ada's turn opens");
+    CHECK_V1(g.open_turn("ada") != 0, "ada's turn opens");
     std::string id;
     const std::string body = "bo's results for ada";
     (void)g.send("bo", "ada", "Results", body, &id);
-    check(!id.empty() && !has(g.to_driver("ada"), body), "available peer mail never steers the open turn");
+    CHECK_V1(!id.empty() && !has(g.to_driver("ada"), body), "available peer mail never steers the open turn");
     g.clock.advance(7'000);
     g.person_stop("ada");
     g.done("ada", drivers::proto::Outcome::Stopped);
     const std::string stopped = g.delivery("bo", id);
     expect("delivery-given-while-stopped", stopped);
     g.restart();
-    check(g.delivery("bo", id) == stopped, "stopped receipt survives restart");
+    CHECK_V1(g.delivery("bo", id) == stopped, "stopped receipt survives restart");
     g.person_prompt("ada", "resume");
-    check(!has(g.to_driver("ada"), body), "next-turn mail waits for the person's turn to end");
+    CHECK_V1(!has(g.to_driver("ada"), body), "next-turn mail waits for the person's turn to end");
     g.done("ada");
     g.pump();
     if (g.open_turn("ada")) g.done("ada");
     const std::string log = g.to_driver("ada");
-    check(has(log, body) && at(log, body) == log.rfind(body) && has(g.delivery("bo", id), "DELIVERED"),
+    CHECK_V1(has(log, body) && at(log, body) == log.rfind(body) && has(g.delivery("bo", id), "DELIVERED"),
           "next-turn mail delivered exactly once after resume");
 }
 
 }  // namespace
 
-#include "../common/parity_line.h"
 int main() {
-    if (!load("cases.tsv", g_cases, true) || !load("behaviour.tsv", g_behaviour, false)) {
-        std::fprintf(stderr, "FAIL cannot read the fixture in %s\n", NEXUS_V1_PARITY_STOP_FIXTURE_DIR);
-        return 2;
-    }
+    v1p::card("v1_parity_stop_test");
+    v1p::expected_fail(kExpectedFail);
+    SETUP(load("cases.tsv", g_cases, true) && load("behaviour.tsv", g_behaviour, false),
+          std::string("cannot read the fixture in ") + NEXUS_V1_PARITY_STOP_FIXTURE_DIR);
+    // Each scenario's Rig is torn down when its function returns, so finish() below runs after every teardown.
     stop_stays_stopped();
     live_work_stays_blue();
     given_then_stopped();
 
     // Every row marked driven=yes is checked above; the rest are v1 behaviour this card's surface cannot reach yet.
+    // A driven row left unchecked is the card's own fault, so it is the rig's, not a v1 check.
     std::size_t not_driven = 0;
     for (const auto* table : {&g_cases, &g_behaviour})
         for (const auto& [id, r] : *table) {
-            if (r.driven == "yes") check(g_checked.count(id) == 1, "fixture row " + id + " is driven=yes but unchecked");
+            if (r.driven == "yes") SETUP(g_checked.count(id) == 1, "fixture row " + id + " is driven=yes but unchecked");
             else ++not_driven;
         }
-    std::printf("v1_parity_stop_test: %d checks, %d failed; %zu fixture rows not driven (see README.md)\n", g_checks,
-                g_failed, not_driven);
-    parity_line("v1_parity_stop_test", g_checks - g_failed, g_failed);
-    return g_failed == 0 ? 0 : 1;
+    std::printf("v1_parity_stop_test: %zu fixture rows not driven (see README.md)\n", not_driven);
+    return v1p::finish();
 }

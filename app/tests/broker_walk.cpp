@@ -130,6 +130,7 @@ int main(int argc, char** argv) {
 
     BrokerDirectory dir;
     dir.owner = "glenn";
+    dir.mas_owner = "glenn";
     dir.known_hosts_path = "/var/nexus/known_hosts";
     dir.broker_agent_socket = "/var/nexus/agent.sock";
     {

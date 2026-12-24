@@ -19,6 +19,7 @@
 // No network, no clock read by the test, no secrets: synthetic names only (the AI "quill", the person "sam").
 #include "app/broker/json.h"
 #include "tests/behaviour/v1-parity/common/overrides.h"
+#include "../common/v1_check.h"
 #include "app/broker/mcp_server.h"
 #include "app/broker/ui_tool.h"
 #include "starlark.h"
@@ -156,7 +157,6 @@ struct Run {
     Places places;
     LayerRecords& records;
     long id = 0;
-    int pass = 0, fail = 0;
 
     JsonValue rpc(const std::string& method, const JsonValue* params) {
         JsonValue req = JsonValue::make_object();
@@ -170,14 +170,10 @@ struct Run {
         return resp;
     }
 
+    // Each fixture id is a case of its own, one check each.
     void verdict(const std::string& id, bool ok, const std::string& why) {
-        if (ok) {
-            ++pass;
-            std::printf("PASS %s\n", id.c_str());
-        } else {
-            ++fail;
-            std::printf("FAIL %s\n%s\n", id.c_str(), why.c_str());
-        }
+        v1p::Case c(id);
+        CHECK_V1(ok, "\n" + why);
     }
 
     void toolsList(const JsonValue& c) {
@@ -277,17 +273,15 @@ struct Run {
 
 }  // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
+    v1p::card("v1_parity_ui");
     const std::string fixture = argc > 1 ? argv[1] : NEXUS_V1_PARITY_UI_FIXTURE;
     bool exists = false;
     const std::string text = readFile(fixture, &exists);
     JsonValue cases;
     std::string why;
-    if (!exists || !parse_json(text, cases, why, false, 16u * 1024u * 1024u) || !cases.is_object()) {
-        std::fprintf(stderr, "cannot read the fixture %s: %s\n", fixture.c_str(), exists ? why.c_str() : "no such file");
-        return 2;
-    }
+    SETUP(exists && parse_json(text, cases, why, false, 16u * 1024u * 1024u) && cases.is_object(),
+          "cannot read the fixture " + fixture + ": " + (exists ? why : std::string("no such file")));
 
     JsonValue bag = JsonValue::make_array();
     JsonValue* tools = cases.mutable_find("tools_list");
@@ -301,10 +295,7 @@ int main(int argc, char** argv) {
     std::string ov_err;
     int named = 0;
     const fs::path overrides_path = fs::path(fixture).parent_path() / "overrides.json";
-    if (!nexus::v1_parity::apply_case_overrides(bag, overrides_path, "v1_parity_ui", ov_err, named)) {
-        std::fprintf(stderr, "%s\n", ov_err.c_str());
-        return 2;
-    }
+    SETUP(nexus::v1_parity::apply_case_overrides(bag, overrides_path, "v1_parity_ui", ov_err, named), ov_err);
     std::size_t at = 0;
     if (had_tools) {
         *tools = std::move(bag.array_val[at]);
@@ -322,14 +313,13 @@ int main(int argc, char** argv) {
     const std::string host = "this server's machine";
 #endif
     const std::string where = "the store's client.ui_layer";
+    {  // the rig, torn down before finish()
 
     // The window's rules, as the engine loads them.
     nexus::starlark::CapabilityHost caps;
     nexus::starlark::StarlarkHost star(caps);
-    if (!star.load_modules({{"scripts/views/theme.star", readFile(NEXUS_V1_PARITY_UI_THEME_STAR)}}).ok) {
-        std::fprintf(stderr, "cannot load %s\n", NEXUS_V1_PARITY_UI_THEME_STAR);
-        return 2;
-    }
+    SETUP(star.load_modules({{"scripts/views/theme.star", readFile(NEXUS_V1_PARITY_UI_THEME_STAR)}}).ok,
+          std::string("cannot load ") + NEXUS_V1_PARITY_UI_THEME_STAR);
     LayerRecords records;
     nexus::app::broker::ThemeStarUiLayer layer(
         nexus::app::broker::UiPlace{host, where},
@@ -387,9 +377,8 @@ int main(int argc, char** argv) {
     locked_undo.set("expect", expect);
     locked_undo.set("after", seeded);
     run.step(locked_undo);
+    }
 
-    const int total = run.pass + run.fail;
-    std::printf("v1_parity_ui: %d cases, %d named differences, %d failed\n", total, named, run.fail);
-    parity_line("v1_parity_ui", run.pass, run.fail);
-    return run.fail == 0 && total > 0 ? 0 : 1;
+    std::printf("v1_parity_ui: %d named differences\n", named);
+    return v1p::finish();
 }

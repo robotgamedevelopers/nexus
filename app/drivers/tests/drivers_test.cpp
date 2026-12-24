@@ -638,7 +638,9 @@ void test_session_manager_ignores_unowned_text_and_preserves_background_activity
         cfg.ai_name = "test-ai";
         cfg.harness = harness;
         cfg.binary = "/bin/fixture";
-        cfg.account_home = "/srv/fixture-account";
+        // A real directory: a Grok or Antigravity start writes its profiles or room there (row 1.16, rooms.h).
+        TempDir fixture_home("idle-text-home");
+        cfg.account_home = (fixture_home.path / "account").string();
         cfg.include_project_tools = false;
         CHECK(mgr->create_or_update_session(cfg).is_ok());
 
@@ -886,33 +888,34 @@ void test_pq_hybrid_ed25519_and_mldsa65() {
     std::printf("  PASS test_pq_hybrid_ed25519_and_mldsa65\n");
 }
 
-void test_antigravity_settings_and_worker_eager_fix() {
+void test_antigravity_settings_and_worker_agent() {
     TempDir tmp("agy");
     const fs::path home = tmp.path / "agy-acct";
     fs::create_directories(home);
 
     AntigravityRoomConfig room;
     room.home_dir = home.string();
-    room.project_dir = "/Users/glenn/NexusWorkspaces/emma";
+    room.project_dir = "/Users/person/NexusWorkspaces/emma";
     room.instructions = "Standing rule: choose kindness.";
     room.dial_fd = 7;
     room.include_project_tools = true;
     CHECK(write_antigravity_room(room).is_ok());
 
-    // Verify settings.json sets "useG1Credits": true + permission denials.
+    // settings.json is v1.0.80's: useG1Credits, agy's own five tools denied, and every MCP call an ask, never a deny
+    // (v1 #1773; the whole text is checked byte for byte in rooms_test.cpp).
     const std::string settings_txt = read_text_file(home / ".gemini/antigravity-cli/settings.json");
     JsonValue sj;
     CHECK(parse_json(settings_txt, sj).is_ok());
     CHECK(sj.get_bool("useG1Credits") == true);
-    CHECK(sj.get("permissions")->get("deny")->as_array()->size() == 6);
+    CHECK(sj.get("permissions")->get("deny")->as_array()->size() == 5);
+    CHECK(*sj.get("permissions")->get("ask") == JsonValue(JsonValue::Array{JsonValue("mcp(*)")}));
 
-    // Verify re-fc59146b fix: nexus-worker has eagerTools: true, object-typed MCP tool defs, and standing instructions.
+    // nexus-worker is v1.0.80's: the parent's served tools through inheritMcp and send_message, nothing of agy's own,
+    // and the standing instructions and the project in its body.
     const std::string worker_md = read_text_file(home / "room/.agents/agents/nexus-worker/agent.md");
     CHECK(worker_md.find("name: nexus-worker") != std::string::npos);
-    CHECK(worker_md.find("eagerTools: true") != std::string::npos);
-    CHECK(worker_md.find("type: mcp") != std::string::npos);
-    CHECK(worker_md.find("eager: true") != std::string::npos);
-    CHECK(worker_md.find("project_shell") != std::string::npos);
+    CHECK(worker_md.find("inheritMcp: true\n") != std::string::npos);
+    CHECK(worker_md.find("tools:\n  - send_message\n---\n") != std::string::npos);
     CHECK(worker_md.find("Standing rule: choose kindness.") != std::string::npos);
     CHECK(worker_md.find(room.project_dir) != std::string::npos);
 
@@ -963,7 +966,7 @@ void test_antigravity_settings_and_worker_eager_fix() {
     CHECK(mspec.argv.front() == "/usr/bin/sandbox-exec");
     CHECK(has_arg(mspec.argv, "--cli_dir_name=."));
 
-    std::printf("  PASS test_antigravity_settings_and_worker_eager_fix\n");
+    std::printf("  PASS test_antigravity_settings_and_worker_agent\n");
 }
 
 void test_all_five_harness_wall_and_launch_specs() {
@@ -984,6 +987,14 @@ void test_all_five_harness_wall_and_launch_specs() {
     CHECK(non_admin_env.find("SSH_AUTH_SOCK") == non_admin_env.end());
     CHECK(non_admin_env.at("CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR") == "3");
     CHECK(non_admin_env.at("CLAUDE_CONFIG_DIR") == "/srv/acct/.claude");
+    CHECK(non_admin_env.at("CLAUDE_CODE_TMPDIR") == "/srv/acct/tmp");
+    {
+        const auto empty_home_claude =
+            build_process_env(Harness::Claude, "", {{"CLAUDE_CODE_TMPDIR", "/tmp/planted"}}, false, std::nullopt, "/wall/tmp/ada");
+        CHECK(empty_home_claude.at("CLAUDE_CODE_TMPDIR") == "/wall/tmp/ada");
+        const auto codex_env_chk = build_process_env(Harness::Codex, "/srv/acct", dirty_env, false);
+        CHECK(codex_env_chk.find("CLAUDE_CODE_TMPDIR") == codex_env_chk.end());
+    }
 
     // Codex wall & config overrides.
     HarnessLaunchOptions codex_opts;
@@ -2864,6 +2875,51 @@ void test_codex_generated_image_staging_and_adapter() {
         CHECK(!handler.handle_item(item_obj("sy3", "completed", "", png_1x1_b64),
                                    CodexImageScope{sym_cwd.string(), home.string(), {}}).has_value());
         CHECK(!fs::exists(outside_inc / "generated"));
+
+        const fs::path outside_sec_dir = tmp.path / "outside-secrets";
+        fs::create_directories(outside_sec_dir);
+        const fs::path outside_sec_img = outside_sec_dir / "secret.png";
+        write_bytes_file(outside_sec_img, png_1x1);
+
+        // Directory symlink at <account_home>/generated_images -> outside_sec_dir must be refused
+        // whether saved_path names the symlinked path or the resolved target path directly.
+        const fs::path bad_home1 = tmp.path / "acct-sym-gen";
+        fs::create_directories(bad_home1);
+        fs::create_symlink(outside_sec_dir, bad_home1 / "generated_images");
+        const CodexImageScope bad_scope1{cwd.string(), bad_home1.string(), {}};
+        CHECK(!handler.handle_item(item_obj("sy4", "completed", (bad_home1 / "generated_images/secret.png").string(), ""),
+                                   bad_scope1).has_value());
+        CHECK(!handler.handle_item(item_obj("sy5", "completed", outside_sec_img.string(), ""),
+                                   bad_scope1).has_value());
+
+        // Directory symlink at <account_home>/.codex/generated_images -> outside_sec_dir must be refused.
+        const fs::path bad_home2 = tmp.path / "acct-sym-codex-gen";
+        fs::create_directories(bad_home2 / ".codex");
+        fs::create_symlink(outside_sec_dir, bad_home2 / ".codex" / "generated_images");
+        const CodexImageScope bad_scope2{cwd.string(), bad_home2.string(), {}};
+        CHECK(!handler.handle_item(item_obj("sy6", "completed",
+                                            (bad_home2 / ".codex/generated_images/secret.png").string(), ""),
+                                   bad_scope2).has_value());
+        CHECK(!handler.handle_item(item_obj("sy7", "completed", outside_sec_img.string(), ""),
+                                   bad_scope2).has_value());
+
+        // Directory symlink at <account_home>/.codex -> outside_dir_with_gen must be refused.
+        const fs::path outside_codex_tree = tmp.path / "outside-codex-tree";
+        fs::create_directories(outside_codex_tree / "generated_images");
+        write_bytes_file(outside_codex_tree / "generated_images" / "secret2.png", png_1x1);
+        const fs::path bad_home3 = tmp.path / "acct-sym-dotcodex";
+        fs::create_directories(bad_home3);
+        fs::create_symlink(outside_codex_tree, bad_home3 / ".codex");
+        const CodexImageScope bad_scope3{cwd.string(), bad_home3.string(), {}};
+        CHECK(!handler.handle_item(item_obj("sy8", "completed",
+                                            (bad_home3 / ".codex/generated_images/secret2.png").string(), ""),
+                                   bad_scope3).has_value());
+
+        // Symlinked account_home leaf itself must be refused.
+        const fs::path sym_acct_leaf = tmp.path / "acct-leaf-link";
+        fs::create_symlink(home, sym_acct_leaf);
+        const CodexImageScope bad_scope4{cwd.string(), sym_acct_leaf.string(), {}};
+        CHECK(!handler.handle_item(item_obj("sy9", "completed", gen_file.string(), ""), bad_scope4).has_value());
     }
 #endif
 
@@ -3039,7 +3095,7 @@ void test_person_steer_preempts_antigravity_mcp_without_cancel() {
     // Live user steer (person == true) MUST preempt immediately with fast yield notice, ZERO session/cancel, preserving child!
     written.clear();
     std::string yield_notice;
-    CHECK(mgr->steer_open_turn("agy-1", "glenn live steer!", /*person=*/true, &yield_notice).is_ok());
+    CHECK(mgr->steer_open_turn("agy-1", "person live steer!", /*person=*/true, &yield_notice).is_ok());
     CHECK(!yield_notice.empty());
     CHECK(yield_notice.find("PREEMPTED") != std::string::npos);
     CHECK(yield_notice.find("peer") != std::string::npos);
@@ -3090,7 +3146,7 @@ void test_r244_antigravity_quota_usage_update_and_usage_report() {
     cfg.session_id = "agy-u1";
     cfg.ai_name = "emma";
     cfg.harness = Harness::Antigravity;
-    cfg.account = "glenn-google";
+    cfg.account = "person-google";
     cfg.binary = "/bin/agy";
     cfg.account_home = tmp.path.string();
     cfg.project_dir = tmp.path.string();
@@ -3189,7 +3245,7 @@ void test_r249_antigravity_silent_empty_output_and_whitespace_reply_filter() {
     cfg.session_id = "agy-silent";
     cfg.ai_name = "emma";
     cfg.harness = Harness::Antigravity;
-    cfg.account = "glenn-google";
+    cfg.account = "person-google";
     cfg.account_has_fallback = true;
     cfg.binary = "/bin/agy";
     cfg.account_home = tmp.path.string();
@@ -3329,7 +3385,7 @@ void test_r250_antigravity_back_to_back_steer_fifo_no_midflight_cancel() {
     agy_mid_generation = false;
     CHECK(mgr->poll_session("agy-fifo", 0, 1300).is_ok());
 
-    // 2. Glenn presses Enter on S1 ("Please give Stella your hydrogen WIP") then S2 ("So she can update the RESULTS.md")
+    // 2. the person presses Enter on S1 ("Please give Stella your hydrogen WIP") then S2 ("So she can update the RESULTS.md")
     //    and S3 ("And ping Rowan") back-to-back while subagent is still running!
     CHECK(mgr->steer_open_turn("agy-fifo", "Please give Stella your hydrogen WIP", true, nullptr, 1310).is_ok());
     CHECK(mgr->steer_open_turn("agy-fifo", "So she can update the RESULTS.md", true, nullptr, 1320).is_ok());
@@ -3645,6 +3701,7 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         CHECK(!cfg_closed.native_bus_sender);
         CHECK(mgr->create_or_update_session(cfg_closed).is_ok());
         CHECK(mgr->load_instructions_and_room("s-closed", ireq).is_ok());
+        CHECK(mgr->start_driver("s-closed").is_ok());  // the start writes the room, from the text it composes
         const std::string worker_closed = read_text_file(room_default / "room/.agents/agents/nexus-worker/agent.md");
         CHECK(worker_closed.find("Use nexus_bus_send") == std::string::npos);
 
@@ -3658,8 +3715,12 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         cfg_open.native_bus_sender = true;
         CHECK(mgr->create_or_update_session(cfg_open).is_ok());
         CHECK(mgr->load_instructions_and_room("s-open", ireq).is_ok());
+        CHECK(mgr->start_driver("s-open").is_ok());
         const std::string worker_open = read_text_file(room_enabled / "room/.agents/agents/nexus-worker/agent.md");
         CHECK(worker_open.find("Use nexus_bus_send") != std::string::npos);
+        // The committed definition and its home line reach the worker; the AI's own sub-agent line does not.
+        CHECK(worker_open.find("Committed README.") != std::string::npos);
+        CHECK(worker_open.find("invoke_subagent") == std::string::npos);
     }
 
     // 2. Inline #2 + #3 + v1.0.38 (5f22e58f): mid-turn progress clears OutOfCredits immediately,
@@ -3838,6 +3899,9 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         CHECK(muse_subagent_instructions().find("muse-spark-1.3, medium effort") != std::string::npos);
         // Chat-only mode removes staged agent files:
         CHECK(write_muse_room(mtmp.path.string(), false).is_ok());
+        CHECK(write_grok_room((mtmp.path / "grok_home").string(), true).is_ok());
+        CHECK(std::filesystem::exists(mtmp.path / "grok_home" / "nexus-bus-agent.md"));
+        CHECK(std::filesystem::exists(mtmp.path / "grok_home" / ".grok" / "agents" / "nexus-worker.md"));
         CHECK(!fs::exists(mtmp.path / "room" / ".agents" / "agents" / "general-purpose.md"));
     }
 
@@ -3886,6 +3950,21 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
             jf << R"({"sequence":1,"recorded_at":100,"payload_type":"subagent.control.spawn_accepted","payload":{"record":{"subagent_id":"sub-done"}}})" << "\n";
             jf << R"({"sequence":2,"recorded_at":101,"payload_type":"subagent.control.result_ready","payload":{"record":{"subagent_id":"sub-done"}}})" << "\n";
             jf << R"({"sequence":3,"recorded_at":102,"payload_type":"subagent.control.recovery_available","payload":{"record":{"subagent_id":"sub-ghost"}}})" << "\n";
+        }
+        // Told to give up at any step (the tree and the log are the AI's to grow): nothing closed, nothing written.
+        {
+            const auto log_size = fs::file_size(sdir / "session.jsonl");
+            unsigned steps = 0;
+            (void)settle_muse_session_subagents(mhome.path.string(), "11111111-89ab-4cde-8f01-23456789abcd",
+                                                [&steps] { ++steps; return false; });
+            CHECK(steps > 3);  // asked while it walks, not once
+            for (unsigned at = 0; at < 12; ++at) {
+                unsigned asked = 0;
+                const auto none = settle_muse_session_subagents(mhome.path.string(), msid,
+                                                                [&asked, at] { return asked++ >= at; });
+                CHECK(none.empty());
+                CHECK(fs::file_size(sdir / "session.jsonl") == log_size);
+            }
         }
         const auto settled = settle_muse_session_subagents(mhome.path.string(), msid);
         CHECK(settled.size() == 1 && settled[0] == "sub-ghost");
@@ -4239,6 +4318,69 @@ void test_v1_0_44_max_subagents_child_models_and_swap_credits() {
             1, evs).is_ok());
         CHECK(agy.active_child_runs()[2] == std::make_pair(std::string("gemini-4-hydrogen"), std::string("medium")));
 
+#if !defined(_WIN32)
+        // Intermediate symlink at <account_home>/.gemini/antigravity-cli (even when brain/ itself is a real directory)
+        // must be refused by O_NOFOLLOW component walk!
+        {
+            const fs::path sym_home = btmp.path / "agy-acct-home";
+            const fs::path outside_cli = btmp.path / "outside-cli";
+            const fs::path outside_logs = outside_cli / "brain" / "cid-sym" / ".system_generated" / "logs";
+            fs::create_directories(sym_home / ".gemini");
+            fs::create_directories(outside_logs);
+            write_text_file(outside_logs / "transcript.jsonl",
+                            R"({"stepIndex":1,"type":"model","model":"gemini-4-neon-tiered-low"})" "\n");
+            fs::create_symlink(outside_cli, sym_home / ".gemini" / "antigravity-cli");
+
+            HarnessAdapter agy_sym(Harness::Antigravity);
+            AgentParentContext sctx;
+            sctx.model = "gemini-4-carbon";
+            sctx.effort = "high";
+            sctx.offered_models = {"gemini-4-neon", "gemini-4-carbon"};
+            sctx.account_home = sym_home.string();
+            sctx.brain_dir = (sym_home / ".gemini" / "antigravity-cli" / "brain").string();
+            agy_sym.set_agent_parent_context(std::move(sctx));
+            std::vector<proto::DriverMessage> sevs;
+            CHECK(agy_sym.feed_vendor_line(R"({"jsonrpc":"2.0","id":2,"result":{"sessionId":"root"}})", 1, sevs).is_ok());
+
+            JsonValue::Object raw_in;
+            raw_in["Role"] = "SymProbe";
+            raw_in["TypeName"] = "nexus-worker";
+            JsonValue::Object u1, p1, r1;
+            u1["sessionUpdate"] = "tool_call";
+            u1["toolCallId"] = "sc1";
+            u1["name"] = "invoke_subagent";
+            u1["rawInput"] = JsonValue(raw_in);
+            u1["status"] = "in_progress";
+            p1["sessionId"] = "root";
+            p1["update"] = JsonValue(u1);
+            r1["jsonrpc"] = "2.0";
+            r1["method"] = "session/update";
+            r1["params"] = JsonValue(p1);
+            CHECK(agy_sym.feed_vendor_line(JsonValue(r1).dump(), 1, sevs).is_ok());
+
+            JsonValue::Object out_o;
+            out_o["conversationId"] = "cid-sym";
+            JsonValue::Object u2, p2, r2;
+            u2["sessionUpdate"] = "tool_call_update";
+            u2["toolCallId"] = "sc1";
+            u2["status"] = "completed";
+            u2["rawOutput"] = JsonValue(out_o).dump();
+            p2["sessionId"] = "root";
+            p2["update"] = JsonValue(u2);
+            r2["jsonrpc"] = "2.0";
+            r2["method"] = "session/update";
+            r2["params"] = JsonValue(p2);
+            CHECK(agy_sym.feed_vendor_line(JsonValue(r2).dump(), 1, sevs).is_ok());
+
+            CHECK(agy_sym.feed_vendor_line(
+                R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":{"sessionUpdate":"usage_update","used":10,"size":100}}})",
+                1, sevs).is_ok());
+            // Transcript under symlinked antigravity-cli was NOT read; run keeps inherited carbon/high!
+            CHECK(agy_sym.active_child_runs().size() == 1);
+            CHECK(agy_sym.active_child_runs()[0] == std::make_pair(std::string("gemini-4-carbon"), std::string("high")));
+        }
+#endif
+
         // manage_subagents(list) marks cid-flash idle & adopts cid-adopted while preserving cid-flash's bound model/effort across parent switch.
         agy.set_parent_model_effort("gemini-4-neon", "low");
         CHECK(agy.feed_vendor_line(
@@ -4571,7 +4713,9 @@ void test_adapter_exception_closes_only_its_turn() {
     cfg.ai_name = "fixture";
     cfg.harness = Harness::Grok;
     cfg.binary = "/bin/mock";
-    cfg.account_home = "/srv/fixture-account";
+    // A real directory: a Grok start writes its profiles there (row 1.16, rooms.h).
+    TempDir fixture_home("driver-exception-home");
+    cfg.account_home = (fixture_home.path / "account").string();
     CHECK(mgr->create_or_update_session(cfg).is_ok());
     CHECK(mgr->submit_prompt(cfg.session_id, "first prompt").is_ok());
     const auto after_first_send = sent.size();
@@ -5336,7 +5480,12 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         CHECK(mgr->adapter("h3-agy")->p0_req_id() == 3);
     }
 
-    // 6. [Item 3] Failed rollback persist_session (after retry) quarantines driver (driver_down == true)!
+    // 6. [Item 3] An open whose commit fails. Row 3.8 (DRV-1) changed this block: the open turn is now stored BEFORE its
+    //    line is written, so (b) no longer writes then quarantines the driver; it writes nothing and the driver runs.
+    //    (a) is a write that fails while the store breaks at the same moment: the record put back after the failed
+    //    write cannot be stored, so the store keeps the open turn it committed first and recovery owes a RETURNED for
+    //    it (the prompt in the transcript), where before nothing of it was stored. The common case, a failed write on
+    //    a healthy store, still leaves the store as it was (block 5 above: reload has next_turn 1).
     {
         class AlwaysFailWriteHandle final : public ProcessHandle {
         public:
@@ -5363,8 +5512,8 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         public:
             st::MemFs* mem_fs = nullptr;
             Status write_line(std::string_view) override {
-                // Arms MemFs write failures as write_line fails. The write-failure path does not persist, so
-                // these armed failures are never reached; (a) shows only that nothing reached the store.
+                // Arms MemFs write failures as write_line fails: the open's own commit has already landed, and the
+                // put-back of the record before it is the write these armed failures refuse.
                 if (mem_fs) mem_fs->fail_next_write(4);
                 return Status::failed("simulated EPIPE");
             }
@@ -5404,7 +5553,8 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         CHECK(mgr->create_or_update_session(cfg).is_ok());
         CHECK(mgr->start_driver("h3-q").is_ok());
 
-        // (a) Failed write_line while store is also failing: store must NEVER hold a phantom open turn on reload!
+        // (a) Failed write_line while the store also starts failing: memory is rolled back; the store keeps the open turn
+        //     it committed before the write, and recovery turns it into a RETURNED owed with the prompt in the transcript.
         const Status wst = mgr->submit_prompt("h3-q", "trigger failed write while store failing");
         CHECK(!wst.is_ok());
         CHECK(mgr->session("h3-q")->open_turn == 0);
@@ -5419,17 +5569,22 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         std::unique_ptr<DriverSessionManager> mgr_reloaded;
         CHECK(open_test_mgr(*store2, reload_host, "srv-h3", "/state", mgr_reloaded).is_ok());
         CHECK(mgr_reloaded->session("h3-q")->open_turn == 0);
-        CHECK(mgr_reloaded->session("h3-q")->next_turn == 1);
-        CHECK(mgr_reloaded->session("h3-q")->transcript.empty());
-        // driver_down here comes from restart recovery (durable_live from start_driver), not a quarantine.
+        CHECK(mgr_reloaded->session("h3-q")->next_turn == 2);
+        CHECK(mgr_reloaded->session("h3-q")->transcript.size() == 1);
+        CHECK(mgr_reloaded->session("h3-q")->return_owed == 1);
+        // driver_down here comes from restart recovery (the stored open turn), not a quarantine.
         CHECK(mgr_reloaded->session("h3-q")->driver_down);
 
-        // (b) Succeeded write_line followed by persist_session failure: driver is terminated & quarantined,
-        //     and reload from store has no phantom open turn and driver_down=true (EndedWork preserved).
+        // (b) The open's commit fails: nothing is written to the driver, which keeps running with no turn open, and
+        //     reload from store has no phantom open turn (driver_down=true there from durable_live, EndedWork).
         st::MemFs mem_p;
         std::unique_ptr<st::Store> store_p;
         CHECK(st::Store::open(mem_p, "/h3-persist-quarantine", st::OpenOptions{}, store_p).is_ok());
-        MockProcessHost host_p;
+        std::vector<std::string> writes_p;
+        MockProcessHost host_p([&](std::string_view line) {
+            writes_p.emplace_back(line);
+            return std::vector<std::string>{};
+        });
         std::unique_ptr<DriverSessionManager> mgr_p;
         CHECK(open_test_mgr(*store_p, host_p, "srv-h3", "/state", mgr_p).is_ok());
         CHECK(mgr_p->create_or_update_session(cfg).is_ok());
@@ -5437,10 +5592,12 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         mem_p.fail_next_write(4);
         const Status pst = mgr_p->submit_prompt("h3-q", "write ok then persist fail");
         CHECK(!pst.is_ok());
-        CHECK(pst.message().find("quarantined") != std::string::npos);
-        CHECK(mgr_p->session("h3-q")->driver_down);
-        CHECK(!mgr_p->session("h3-q")->driver_alive);
+        CHECK(writes_p.empty());
+        CHECK(!mgr_p->session("h3-q")->driver_down);
+        CHECK(mgr_p->session("h3-q")->driver_alive);
         CHECK(mgr_p->session("h3-q")->open_turn == 0);
+        CHECK(mgr_p->session("h3-q")->next_turn == 1);
+        CHECK(mgr_p->session("h3-q")->transcript.empty());
 
         mem_p.fail_next_write(0);
         (void)store_p->close();
@@ -5451,8 +5608,7 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         CHECK(mgr_p2->session("h3-q")->open_turn == 0);
         CHECK(mgr_p2->session("h3-q")->next_turn == 1);
         CHECK(mgr_p2->session("h3-q")->transcript.empty());
-        // As in (a), reload's driver_down comes from durable_live restart recovery; the quarantine itself is
-        // shown in memory above (driver_down, !driver_alive, the "quarantined" status).
+        // Reload's driver_down comes from durable_live restart recovery (the server stopped with the driver up).
         CHECK(mgr_p2->session("h3-q")->driver_down);
     }
     std::printf("  [PASS] test_h3_large_prompt_and_write_failure_rollback\n");
@@ -5905,17 +6061,26 @@ void test_sigpipe_on_exited_driver_does_not_kill_server_c3() {
     }
     std::unique_ptr<ProcessHandle> proc;
     CHECK(host->spawn(spec, {}, proc).is_ok());
-    // Wait deterministically for child to exit and close its pipes (zero sleep).
-    std::vector<std::string> lines;
-    bool eof = false;
-    for (int i = 0; i < 50 && !eof; ++i) {
-        CHECK(proc->read_lines(100, lines, eof).is_ok());
+    // stdout EOF is not the stdin read end closing. Exit is. WNOHANG so a
+    // child that never exits cannot sit here; si_pid == 0 means not yet.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    siginfo_t info{};
+    int observed = -1;
+    while (std::chrono::steady_clock::now() < deadline) {
+        info = {};
+        observed = ::waitid(P_PID, static_cast<id_t>(proc->pid()), &info, WEXITED | WNOHANG | WNOWAIT);
+        if (observed < 0 && errno == EINTR) continue;
+        if (observed == 0 && info.si_pid != 0) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    CHECK(eof);
+    CHECK(observed == 0);
+    CHECK(info.si_pid != 0);
+    CHECK(proc->poll_exit().exited);
     // Writing to the dead child's stdin MUST return Failed (EPIPE), never kill the process with SIGPIPE (141)!
     const Status ws = proc->write_line(R"({"kind":"prompt","text":"after-exit"})");
     CHECK(!ws.is_ok());
     CHECK(ws.code() == Status::Code::Failed);
+    CHECK(ws.message().find("EPIPE") != std::string::npos);
     std::printf("  PASS test_sigpipe_on_exited_driver_does_not_kill_server_c3\n");
 #endif
 }
@@ -7366,7 +7531,8 @@ void test_driver_env_allow_list_per_harness_and_seat() {
     // What every driver with an account home gets, whatever its harness: PATH, then HOME and XDG under the account
     // home, LANG, BROWSER, the temporary and cache directories, and git's and ssh's no-prompt names (row 1.20).
     const std::set<std::string> common = {
-        "BROWSER", "GOCACHE", "HOME", "LANG", "PATH", "PYTHONPYCACHEPREFIX", "TMPDIR", "TMPPREFIX",
+        "BROWSER", "CARGO_HOME", "GOCACHE", "GOENV", "GOMODCACHE", "GOPATH", "HOME", "LANG", "PATH",
+        "PIP_CACHE_DIR", "PYTHONPYCACHEPREFIX", "TMPDIR", "TMPPREFIX",
         "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "npm_config_cache",
         "GIT_ASKPASS", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_TERMINAL_PROMPT", "SSH_ASKPASS",
     };
@@ -7377,7 +7543,7 @@ void test_driver_env_allow_list_per_harness_and_seat() {
     };
     const std::vector<Case> cases = {
         {Harness::Claude, "claude",
-         {"CLAUDE_CONFIG_DIR", "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", "LOGNAME", "SHELL", "TERM", "USER"}},
+         {"CLAUDE_CODE_TMPDIR", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", "LOGNAME", "SHELL", "TERM", "USER"}},
         {Harness::Codex, "codex", {"CODEX_HOME"}},
         {Harness::Antigravity, "antigravity", {"AGY_CLI_FORCE_FILE_TOKEN_STORAGE"}},
         {Harness::Grok, "grok", {"GROK_AGENT", "GROK_HOME", "GROK_MAX_CONCURRENT_SUBAGENTS", "GROK_MAX_MCP_OUTPUT_BYTES"}},
@@ -7440,6 +7606,7 @@ void test_driver_env_allow_list_per_harness_and_seat() {
                 CHECK(env.at("LOGNAME") == "person");
                 CHECK(env.at("SHELL") == "/bin/zsh");
                 CHECK(env.at("TERM") == "xterm-256color");
+                CHECK(env.at("CLAUDE_CODE_TMPDIR") == account_home + "/tmp");
             } else {
                 // v1's rpc harnesses: a fixed PATH, and the engine not asked at all.
                 CHECK(asked.empty());
@@ -7508,6 +7675,57 @@ void test_no_keychain_git_env_rules() {
     const auto mock = build_process_env(Harness::Mock, "/srv/acct", {}, true);
     CHECK(mock.count("GIT_TERMINAL_PROMPT") == 0 && mock.count("GIT_CONFIG_COUNT") == 0);
     std::printf("  PASS test_no_keychain_git_env_rules\n");
+}
+
+// Row 1.19 (v1 a6a3c4b83, drivers/rpc/test_no_keychain_cases.py and test_codex_account.py): Codex's shell drops an
+// inherited GIT_CONFIG_KEY_0 and keeps the count, so its git would stop on every command; the no-keychain names go
+// again, whole, through shell_environment_policy.set, walled and admin. The setting is exact, given once, and names
+// the same pairs and count as the harness's own environment, so the harness and its shell agree.
+void test_codex_shell_gets_no_keychain_names() {
+    std::printf("  [drivers] test_codex_shell_gets_no_keychain_names\n");
+    const std::string want =
+        "shell_environment_policy.set={GIT_ASKPASS=\"/usr/bin/false\", GIT_CONFIG_COUNT=\"1\", "
+        "GIT_CONFIG_KEY_0=\"credential.helper\", GIT_CONFIG_VALUE_0=\"\", GIT_TERMINAL_PROMPT=\"0\", "
+        "SSH_ASKPASS=\"/usr/bin/false\"}";
+    CHECK(codex_shell_no_keychain_setting() == want);
+    auto given_once = [&](const std::vector<std::string>& argv) {
+        std::size_t n = 0;
+        for (std::size_t i = 0; i < argv.size(); ++i) {
+            if (argv[i].rfind("shell_environment_policy", 0) != 0) continue;
+            ++n;
+            CHECK(i > 0 && argv[i - 1] == "-c");
+            CHECK(argv[i] == want);
+        }
+        return n == 1;
+    };
+    WallOptions admin;
+    admin.admin = true;
+    CHECK(given_once(codex_config_overrides(admin, "", "", true)));
+    WallOptions walled;
+    walled.limited = true;
+    walled.cwd = "/srv/work/ai";
+    CHECK(given_once(codex_config_overrides(walled, "", "", false)));
+    WallOptions plain;  // neither admin nor limited
+    plain.limited = false;
+    CHECK(given_once(codex_config_overrides(plain, "", "", false)));
+
+    HarnessLaunchOptions opts;
+    opts.harness = Harness::Codex;
+    opts.binary = "/usr/bin/codex";
+    opts.account_home = "/srv/codex";
+    opts.wall.admin = true;
+    HarnessLaunchSpec spec;
+    CHECK(build_launch_spec(opts, spec).is_ok());
+    CHECK(given_once(spec.argv));
+    // The harness's own environment, as build_process_env gives Codex, carries the same pairs and count.
+    const auto env = build_process_env(Harness::Codex, "/srv/codex", {}, true);
+    CHECK(env.at("GIT_CONFIG_COUNT") == "1");
+    CHECK(env.at("GIT_CONFIG_KEY_0") == "credential.helper" && env.at("GIT_CONFIG_VALUE_0").empty());
+    // Signing in runs no shell: the login command line is left as it was.
+    opts.login = true;
+    CHECK(build_launch_spec(opts, spec).is_ok());
+    for (const auto& a : spec.argv) CHECK(a.rfind("shell_environment_policy", 0) != 0);
+    std::printf("  PASS test_codex_shell_gets_no_keychain_names\n");
 }
 
 // Row 1.13: Claude's permission bypass is given only behind the guard. claude_turn_flags' two lists exactly; the
@@ -8941,7 +9159,7 @@ int main(int argc, char** argv) {
         test_session_manager_ignores_unowned_text_and_preserves_background_activity();
         test_codex_idless_and_partial();
         test_pq_hybrid_ed25519_and_mldsa65();
-        test_antigravity_settings_and_worker_eager_fix();
+        test_antigravity_settings_and_worker_agent();
         test_all_five_harness_wall_and_launch_specs();
         test_harness_adapters_and_catalog_sweep();
         test_session_meter_and_nexus_health();
@@ -9003,8 +9221,41 @@ int main(int argc, char** argv) {
         test_driver_base_env_rules();
         test_driver_env_allow_list_per_harness_and_seat();
         test_no_keychain_git_env_rules();
+        test_codex_shell_gets_no_keychain_names();
         test_claude_bypass_only_behind_the_wall();
         test_claude_partial_messages_stream_through_session();
+        {
+            // Walled non-admin TMPDIR contract across all 5 harnesses:
+            // - With account_home set: TMPDIR is <account_home>/tmp (<account_home>/.grok/tmp for Grok).
+            // - With account_home empty and wall_tmp_dir set: TMPDIR is wall_tmp_dir (never /tmp).
+            // - With account_home empty, wall_tmp_dir empty, and admin=false: TMPDIR is never /tmp.
+            const std::map<std::string, std::string> base = {{"PATH", "/usr/bin:/bin"}};
+            for (const Harness h : {Harness::Claude, Harness::Codex, Harness::Antigravity, Harness::Grok, Harness::Muse}) {
+                const auto env_acct = build_process_env(h, "/srv/accounts/seat1", base, false, std::nullopt, "/srv/state/tmp/seat1");
+                CHECK(env_acct.at("HOME") == "/srv/accounts/seat1");
+                const std::string want_acct_tmp = (h == Harness::Grok) ? "/srv/accounts/seat1/.grok/tmp" : "/srv/accounts/seat1/tmp";
+                CHECK(env_acct.at("TMPDIR") == want_acct_tmp);
+                CHECK(env_acct.at("TMPPREFIX") == want_acct_tmp + "/zsh");
+                CHECK(env_acct.at("PYTHONPYCACHEPREFIX") == want_acct_tmp + "/pycache");
+                CHECK(env_acct.at("GOCACHE") == "/srv/accounts/seat1/.cache/go-build");
+                CHECK(env_acct.at("GOPATH") == "/srv/accounts/seat1/.cache/go");
+                CHECK(env_acct.at("GOMODCACHE") == "/srv/accounts/seat1/.cache/go/pkg/mod");
+                CHECK(env_acct.at("GOENV") == "/srv/accounts/seat1/.cache/go/env");
+                CHECK(env_acct.at("CARGO_HOME") == "/srv/accounts/seat1/.cache/cargo");
+                CHECK(env_acct.at("PIP_CACHE_DIR") == "/srv/accounts/seat1/.cache/pip");
+                CHECK(env_acct.at("npm_config_cache") == "/srv/accounts/seat1/.cache/npm");
+
+                const auto env_wall_tmp = build_process_env(h, "", base, false, std::nullopt, "/srv/state/tmp/seat1");
+                CHECK(env_wall_tmp.at("TMPDIR") == "/srv/state/tmp/seat1");
+                CHECK(env_wall_tmp.at("TMPDIR") != "/tmp");
+
+                const auto env_no_home = build_process_env(h, "", base, false);
+                CHECK(env_no_home.find("TMPDIR") == env_no_home.end());
+            }
+            const auto env_admin = build_process_env(Harness::Claude, "", base, true);
+            CHECK(env_admin.at("TMPDIR") == "/tmp");
+            std::printf("  PASS test_walled_driver_tmpdir_contract\n");
+        }
         test_h5_claude_background_agents_shells_and_monitors();
         test_claude_uncounted_bash_does_not_keep_a_tool_task();
         test_claude_nested_agent_is_not_a_child_of_the_main_ai();

@@ -1,5 +1,7 @@
 # Verifies Engine Layer A11 (app/window) links zero forbidden bloated/scripting dependencies
-# (zero Node, TypeScript, Python, V8, QuickJS, Electron, CEF, WebKit, Prax, PostgreSQL, Redis).
+# (zero Node, TypeScript, Python, V8, QuickJS, Electron, CEF, WebKit, PostgreSQL, Redis). Prax is no longer forbidden:
+# the window is v1's Prax window (roadmap row 4.3), and app/window_prax's app_window_prax_calls_prax check requires the
+# window layer to call it.
 if(WIN32)
     set(app_window_platform windows)
     set(app_window_allowed_libs kernel32 advapi32 user32)
@@ -24,7 +26,7 @@ function(app_window_check_link_libraries target)
         endif()
         foreach(lib IN LISTS libs)
             string(TOLOWER "${lib}" lower)
-            if(lower MATCHES "node|typescript|python|v8|quickjs|electron|cef|webkit|prax|postgres|libpq|hiredis|redis")
+            if(lower MATCHES "node|typescript|python|v8|quickjs|electron|cef|webkit|postgres|libpq|hiredis|redis")
                 message(FATAL_ERROR "build_unit_app_window_inputs: ${target} links forbidden library ${lib}")
             endif()
             if(TARGET ${lib} AND lib MATCHES "^nexus_app_(window|sync|store)$")
@@ -73,6 +75,6 @@ function(app_window_add_inputs_check program)
                 -DTOOL=${app_window_inputs_tool} -DBINARY=$<TARGET_FILE:${program}>
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/app_window_inputs_check.cmake
         DEPENDS ${program}
-        COMMENT "build_unit_app_window_inputs: verifying $<TARGET_FILE_NAME:${program}> links zero Node/TS/Python/Prax"
+        COMMENT "build_unit_app_window_inputs: verifying $<TARGET_FILE_NAME:${program}> links zero Node/TS/Python"
         VERBATIM)
 endfunction()

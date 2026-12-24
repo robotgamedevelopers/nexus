@@ -173,6 +173,34 @@ bool udp_address_usable(const std::string& addr) {
     return fill_sockaddr(addr, 1, ss, len, v6);
 }
 
+namespace {
+BindScope ipv4_scope(const unsigned char* b) {
+    if (b[0] == 0 && b[1] == 0 && b[2] == 0 && b[3] == 0) return BindScope::Unspecified;
+    if (b[0] == 127) return BindScope::Loopback;
+    if (b[0] == 100 && (b[1] & 0xC0) == 64) return BindScope::Tailnet;  // 100.64.0.0/10
+    return BindScope::Other;
+}
+}  // namespace
+
+BindScope udp_address_scope(const std::string& addr) {
+    sockaddr_storage ss = {};
+    sock_len_t len = 0;
+    bool v6 = false;
+    if (!fill_sockaddr(addr, 1, ss, len, v6)) return BindScope::Unparsed;
+    if (!v6) return ipv4_scope(reinterpret_cast<const unsigned char*>(&reinterpret_cast<const sockaddr_in*>(&ss)->sin_addr));
+    const unsigned char* b = reinterpret_cast<const sockaddr_in6*>(&ss)->sin6_addr.s6_addr;
+    bool zero10 = true;
+    for (int i = 0; i < 10; ++i) zero10 = zero10 && b[i] == 0;
+    if (zero10 && b[10] == 0xff && b[11] == 0xff) return ipv4_scope(b + 12);  // ::ffff:a.b.c.d
+    bool zero15 = zero10 && b[10] == 0 && b[11] == 0 && b[12] == 0 && b[13] == 0 && b[14] == 0;
+    if (zero15 && b[15] == 0) return BindScope::Unspecified;
+    if (zero15 && b[15] == 1) return BindScope::Loopback;
+    if (b[0] == 0xfd && b[1] == 0x7a && b[2] == 0x11 && b[3] == 0x5c && b[4] == 0xa1 && b[5] == 0xe0) {
+        return BindScope::Tailnet;  // fd7a:115c:a1e0::/48
+    }
+    return BindScope::Other;
+}
+
 Status resolve_host_address(const std::string& host, std::string& out_ip) {
     out_ip.clear(); if (host.empty() || host.find('\0') != std::string::npos) return Status{Code::invalid, 0, "empty host"};
     if (udp_address_usable(host)) { out_ip = host; return Status{}; }

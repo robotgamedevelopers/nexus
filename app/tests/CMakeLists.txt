@@ -189,6 +189,18 @@ app_check_test(app_inputs_planted_ssl "forbidden in app runtime A1"
 app_check_test(app_inputs_planted_other "not on app A1 list"
     ${CMAKE_COMMAND} -DPLATFORM=linux -DLIBRARIES=libc.so.6,libgtk-4.so.1 -P ${inputs_script})
 
+# ALSO_ALLOWED lets exactly the names it gives through: with the application module's TLS library allowed, a window
+# library, Prax, and another version of the same library are still refused.
+app_check_test(app_inputs_planted_also_window "not on app A1 list"
+    ${CMAKE_COMMAND} -DPLATFORM=linux -DALSO_ALLOWED=libssl.so.3,libcrypto.so.3
+    -DLIBRARIES=libc.so.6,libssl.so.3,libcrypto.so.3,libfontconfig.so.1 -P ${inputs_script})
+app_check_test(app_inputs_planted_also_prax "links no Prax"
+    ${CMAKE_COMMAND} -DPLATFORM=linux -DALSO_ALLOWED=libssl.so.3,libcrypto.so.3
+    -DLIBRARIES=libc.so.6,libssl.so.3,libprax.so -P ${inputs_script})
+app_check_test(app_inputs_planted_also_other_ssl "forbidden in app runtime A1"
+    ${CMAKE_COMMAND} -DPLATFORM=linux -DALSO_ALLOWED=libssl.so.3,libcrypto.so.3
+    -DLIBRARIES=libc.so.6,libssl.so.1.1 -P ${inputs_script})
+
 app_check_test(app_inputs_planted_prax_san "links no Prax"
     ${CMAKE_COMMAND} -DPLATFORM=linux -DSANITIZED=ON -DLIBRARIES=libc.so.6,libasan.so.8,libprax.so -P ${inputs_script})
 app_check_test(app_inputs_planted_san_unflagged "not on app A1 list"

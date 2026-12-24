@@ -276,7 +276,7 @@ void test_pq_verification_and_rotation() {
         // ML-DSA-65: c_tilde flip, out-of-range z >= gamma1 - beta (524092), bad hint ordering, count > omega,
         // non-decreasing boundary failure, and non-zero trailing hint pad.
         crypto::Bytes pq_sig;
-        CHECK_OK(crypto::mldsa65_sign(msg, sizeof msg, k1.pq_sk.data(), k1.pq_sk.size(), pq_sig));
+        CHECK_OK(crypto::mldsa65_sign_deterministic(msg, sizeof msg, k1.pq_sk.data(), k1.pq_sk.size(), pq_sig));
         CHECK(pq_sig.size() == crypto::kMlDsa65SignatureBytes);
         CHECK(crypto::mldsa65_verify(msg, sizeof msg, pq_sig.data(), pq_sig.size(), k1.pq_pk.data(), k1.pq_pk.size()));
 

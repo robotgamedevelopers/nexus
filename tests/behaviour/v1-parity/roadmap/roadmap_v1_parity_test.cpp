@@ -18,6 +18,8 @@
 #include "app/broker/policy.h"
 #include "app/broker/ssh_github.h"
 
+#include "../common/v1_check.h"
+
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -36,17 +38,9 @@ namespace {
 using namespace nexus::app::broker;
 namespace fs = std::filesystem;
 
-int g_pass = 0, g_fail = 0;
-std::vector<std::string> g_failed;
-
+// One counted check, in the case its fixture name gives (the tools/list checks are case tools-list).
 void report(const std::string& name, bool ok, const std::string& detail) {
-    if (ok) {
-        ++g_pass;
-        return;
-    }
-    ++g_fail;
-    g_failed.push_back(name);
-    std::fprintf(stderr, "FAIL %s\n    %s\n", name.c_str(), detail.c_str());
+    CHECK_V1(ok, name + "\n    " + detail);
 }
 
 bool read_file(const fs::path& p, std::string& out) {
@@ -234,12 +228,13 @@ std::map<std::string, std::string> snapshot(const fs::path& root) {
 
 }  // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
 #if defined(_WIN32)
     std::fprintf(stderr, "roadmap_v1_parity_test: POSIX only\n");
     return 0;
 #else
+    v1p::card("roadmap_v1_parity_test");
+    {
 #if defined(NEXUS_V1PARITY_ROADMAP_FIXTURE)
     const std::string default_fixture = NEXUS_V1PARITY_ROADMAP_FIXTURE;
 #else
@@ -249,15 +244,11 @@ int main(int argc, char** argv) {
     fx.dir = argc > 1 ? fs::path(argv[1]) : fs::path(default_fixture);
     std::string cases_text, why;
     JsonValue doc;
-    if (fx.dir.empty() || !read_file(fx.dir / "cases.json", cases_text) || !parse_json(cases_text, doc, why, true, 16u * 1024u * 1024u)) {
-        std::fprintf(stderr, "roadmap_v1_parity_test: cannot load %s/cases.json %s\n", fx.dir.string().c_str(), why.c_str());
-        return 2;
-    }
+    SETUP(!fx.dir.empty() && read_file(fx.dir / "cases.json", cases_text) &&
+              parse_json(cases_text, doc, why, true, 16u * 1024u * 1024u),
+          "cannot load " + fx.dir.string() + "/cases.json " + why);
     const JsonValue* cases = doc.find("cases");
-    if (!cases || !cases->is_array() || cases->array_val.empty()) {
-        std::fprintf(stderr, "roadmap_v1_parity_test: no cases\n");
-        return 2;
-    }
+    SETUP(cases && cases->is_array() && !cases->array_val.empty(), "no cases");
 
     const fs::path scratch = fs::temp_directory_path() / ("nexus-v1parity-roadmap-" + std::to_string(::getpid()));
     std::error_code ec;
@@ -289,9 +280,11 @@ int main(int argc, char** argv) {
 
     // 1. tools/list: nexus_roadmap is listed with v1's description and input schema.
     {
+        v1p::Case tc("tools-list");
         std::string schema_text;
         JsonValue want;
         const bool loaded = read_file(fx.dir / "expected/schema.json", schema_text) && parse_json(schema_text, want, why);
+        SETUP(loaded, "cannot load expected/schema.json " + why);
         const ToolSpec* have = nullptr;
         for (const auto& t : srv.tools())
             if (t.name == "nexus_roadmap") have = &t;
@@ -320,6 +313,7 @@ int main(int argc, char** argv) {
             ++skipped;
             continue;
         }
+        v1p::Case cc(name);
         bool by_schema = false;
         expect->get_bool("refused_by_schema", by_schema);
 
@@ -330,7 +324,7 @@ int main(int argc, char** argv) {
             if (const JsonValue* files = p->find("files"))
                 for (const auto& [path, content] : files->object_val) {
                     JsonValue v;
-                    if (!fx.resolve(content, v, why)) { report(name, false, why); continue; }
+                    SETUP(fx.resolve(content, v, why), name + ": " + why);
                     write_file(project / path, v.string_val);
                 }
             if (const JsonValue* links = p->find("symlinks"))
@@ -342,10 +336,7 @@ int main(int argc, char** argv) {
         const auto before = snapshot(project);
 
         JsonValue args;
-        if (!fx.resolve(*c.find("args"), args, why)) {
-            report(name, false, why);
-            continue;
-        }
+        SETUP(fx.resolve(*c.find("args"), args, why), name + ": " + why);
         const Reply r = call(srv, caller, id++, args);
 
         // The expected text, with {project} as this run's project directory.
@@ -359,7 +350,7 @@ int main(int argc, char** argv) {
                 t->get_string("$regex", want_regex);
             } else if (t) {
                 JsonValue v;
-                if (!fx.resolve(*t, v, why)) { report(name, false, why); continue; }
+                SETUP(fx.resolve(*t, v, why), name + ": " + why);
                 want_text = v.string_val;
                 fx.case_text[name] = want_text;
             }
@@ -390,7 +381,7 @@ int main(int argc, char** argv) {
         if (const JsonValue* ef = c.find("expect_files"))
             for (const auto& [path, content] : ef->object_val) {
                 JsonValue v;
-                if (!fx.resolve(content, v, why)) { ok = false; detail += "\n    " + why; continue; }
+                SETUP(fx.resolve(content, v, why), name + ": " + why);
                 want_files[path] = v.string_val;
             }
         for (const auto& [path, text] : want_files) {
@@ -422,13 +413,8 @@ int main(int argc, char** argv) {
     }
 
     fs::remove_all(scratch, ec);
-    std::fprintf(stderr, "roadmap_v1_parity_test: %d passed, %d failed, %d skipped (v1-only)\n", g_pass, g_fail, skipped);
-    if (g_fail) {
-        std::fprintf(stderr, "failed:");
-        for (const auto& n : g_failed) std::fprintf(stderr, " %s", n.c_str());
-        std::fprintf(stderr, "\n");
+    std::fprintf(stderr, "roadmap_v1_parity_test: %d skipped (v1-only)\n", skipped);
     }
-    parity_line("roadmap_v1_parity_test", g_pass, g_fail);
-    return (g_fail || g_pass == 0) ? 1 : 0;
+    return v1p::finish();
 #endif
 }

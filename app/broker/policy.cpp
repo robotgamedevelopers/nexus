@@ -4,6 +4,7 @@
 #include "app/broker/board_tools.h"
 
 #include "app/common/ai_name.h"
+#include "crypto/pq_sign.h"
 
 #include <algorithm>
 #include <array>
@@ -144,91 +145,22 @@ std::string extract_repo_owner(std::string_view repo) {
     return slash == std::string_view::npos ? std::string() : to_lower(repo.substr(0, slash));
 }
 
-// Pure C++17 FIPS 180-4 SHA-256 + RFC 2104 HMAC-SHA256 for server-minted session authentication (F8).
-constexpr std::uint32_t rotr32(std::uint32_t x, unsigned n) { return (x >> n) | (x << (32u - n)); }
-
-std::array<std::uint8_t, 32> sha256_digest(const std::uint8_t* data, std::size_t len) {
-    static constexpr std::uint32_t k[64] = {
-        0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
-        0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
-        0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
-        0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
-        0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
-        0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
-        0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
-        0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u,
-    };
-    std::uint32_t h[8] = {
-        0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au, 0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u,
-    };
-    std::vector<std::uint8_t> msg(data, data + len);
-    msg.push_back(0x80u);
-    while ((msg.size() % 64u) != 56u) msg.push_back(0x00u);
-    const std::uint64_t bit_len = static_cast<std::uint64_t>(len) * 8u;
-    for (int i = 7; i >= 0; --i) msg.push_back(static_cast<std::uint8_t>((bit_len >> (i * 8)) & 0xFFu));
-
-    for (std::size_t off = 0; off < msg.size(); off += 64u) {
-        std::uint32_t w[64];
-        for (int i = 0; i < 16; ++i) {
-            const std::size_t j = off + static_cast<std::size_t>(i * 4);
-            w[i] = (static_cast<std::uint32_t>(msg[j]) << 24) | (static_cast<std::uint32_t>(msg[j + 1]) << 16) |
-                   (static_cast<std::uint32_t>(msg[j + 2]) << 8) | static_cast<std::uint32_t>(msg[j + 3]);
-        }
-        for (int i = 16; i < 64; ++i) {
-            const std::uint32_t s0 = rotr32(w[i - 15], 7) ^ rotr32(w[i - 15], 18) ^ (w[i - 15] >> 3);
-            const std::uint32_t s1 = rotr32(w[i - 2], 17) ^ rotr32(w[i - 2], 19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
-        }
-        std::uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
-        for (int i = 0; i < 64; ++i) {
-            const std::uint32_t S1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
-            const std::uint32_t ch = (e & f) ^ ((~e) & g);
-            const std::uint32_t t1 = hh + S1 + ch + k[i] + w[i];
-            const std::uint32_t S0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);
-            const std::uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
-            const std::uint32_t t2 = S0 + maj;
-            hh = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
-        }
-        h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
-    }
-    std::array<std::uint8_t, 32> out{};
-    for (int i = 0; i < 8; ++i) {
-        out[static_cast<std::size_t>(i * 4)] = static_cast<std::uint8_t>((h[i] >> 24) & 0xFFu);
-        out[static_cast<std::size_t>(i * 4 + 1)] = static_cast<std::uint8_t>((h[i] >> 16) & 0xFFu);
-        out[static_cast<std::size_t>(i * 4 + 2)] = static_cast<std::uint8_t>((h[i] >> 8) & 0xFFu);
-        out[static_cast<std::size_t>(i * 4 + 3)] = static_cast<std::uint8_t>(h[i] & 0xFFu);
-    }
-    return out;
-}
-
+// HMAC-SHA256 for server-minted session authentication (F8) is core/crypto's, the one copy in nexus; the digest is
+// hex-encoded here and core's buffer wiped. Empty when core answers anything but 32 bytes.
 std::string hmac_sha256_hex(std::string_view key, std::string_view msg) {
-    std::array<std::uint8_t, 64> kblock{};
-    if (key.size() > 64u) {
-        const auto kh = sha256_digest(reinterpret_cast<const std::uint8_t*>(key.data()), key.size());
-        std::copy(kh.begin(), kh.end(), kblock.begin());
-    } else {
-        std::memcpy(kblock.data(), key.data(), key.size());
-    }
-    std::vector<std::uint8_t> inner(64u + msg.size());
-    for (std::size_t i = 0; i < 64u; ++i) inner[i] = static_cast<std::uint8_t>(kblock[i] ^ 0x36u);
-    if (!msg.empty()) std::memcpy(inner.data() + 64u, msg.data(), msg.size());
-    const auto ih = sha256_digest(inner.data(), inner.size());
-
-    std::array<std::uint8_t, 96> outer{};
-    for (std::size_t i = 0; i < 64u; ++i) outer[i] = static_cast<std::uint8_t>(kblock[i] ^ 0x5cu);
-    std::copy(ih.begin(), ih.end(), outer.begin() + 64u);
-    const auto oh = sha256_digest(outer.data(), outer.size());
-
-    volatile std::uint8_t* wk = kblock.data();
-    for (std::size_t i = 0; i < kblock.size(); ++i) wk[i] = 0;
-
-    static constexpr char kHex[] = "0123456789abcdef";
+    ::nexus::core::crypto::Bytes mac = ::nexus::core::crypto::hmac_sha256(
+        reinterpret_cast<const std::uint8_t*>(key.data()), key.size(),
+        reinterpret_cast<const std::uint8_t*>(msg.data()), msg.size());
     std::string hex;
-    hex.reserve(64);
-    for (std::uint8_t b : oh) {
-        hex.push_back(kHex[(b >> 4) & 0x0Fu]);
-        hex.push_back(kHex[b & 0x0Fu]);
+    if (mac.size() == 32u) {
+        static constexpr char kHex[] = "0123456789abcdef";
+        hex.reserve(64);
+        for (std::uint8_t b : mac) {
+            hex.push_back(kHex[(b >> 4) & 0x0Fu]);
+            hex.push_back(kHex[b & 0x0Fu]);
+        }
     }
+    ::nexus::core::crypto::wipe_bytes(mac.data(), mac.size());
     return hex;
 }
 
@@ -333,6 +265,7 @@ std::string mint_broker_session_token(std::string_view secret_key, const CallerC
 bool verify_broker_session_token(std::string_view secret_key, const CallerContext& caller, std::string_view token_hex) {
     if (secret_key.size() < 16u || token_hex.size() != 64u || !caller.is_valid()) return false;
     const std::string expected = hmac_sha256_hex(secret_key, canonical_caller_claim(caller));
+    if (expected.size() != 64u) return false;  // a digest failed: refuse
     unsigned char diff = 0;
     for (std::size_t i = 0; i < 64u; ++i) {
         const unsigned char a = static_cast<unsigned char>(std::tolower(static_cast<unsigned char>(token_hex[i])));
@@ -1045,13 +978,19 @@ bool verify_pq_ssh_argv(const std::vector<std::string>& argv, std::string& why) 
     return true;
 }
 
-bool resolve_ssh_keys(const CallerContext& caller, std::vector<std::string>& out_keys, std::string& why) {
+bool holds_mas_domain(const CallerContext& caller, std::string_view mas_owner) {
+    return !mas_owner.empty() && to_lower(caller.owner) == to_lower(mas_owner) &&
+           caller.access_domain() == AccessDomain::mas_bandwidth;
+}
+
+bool resolve_ssh_keys(const CallerContext& caller, std::string_view mas_owner, std::vector<std::string>& out_keys,
+                      std::string& why) {
     out_keys.clear();
     why.clear();
     if (!caller.is_valid()) { why = "CREDENTIAL REFUSED: invalid server caller identity"; return false; }
     const std::string tag = upper_secret_ai(caller.ai_name);
     out_keys.push_back("ID_" + tag);
-    if (to_lower(caller.owner) == "glenn" && caller.access_domain() == AccessDomain::mas_bandwidth) {
+    if (holds_mas_domain(caller, mas_owner)) {
         out_keys.push_back("ID_" + tag + "_MAS");
     }
     return true;
@@ -1481,6 +1420,12 @@ std::string github_security_floor(const std::vector<std::string>& args, std::str
     return {};
 }
 
+static const char* secrets_exec_scope_refusal() noexcept {
+    return "SEC REFUSED (v2-secrets-exec-scope): nexus_secrets exec is allowed only for "
+           "non-child admin AIs; use brokered tools (nexus_ssh, nexus_github, nexus_bsky, "
+           "nexus_mail, nexus_discord) instead.";
+}
+
 bool is_nova_bridge_tool_name(std::string_view tool_name) {
     static constexpr std::array<const char*, 12> kBridgeTools = {
         "nexus_tools", "nexus_bus_send", "nexus_bus_status", "nexus_cairn",
@@ -1512,9 +1457,7 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
         if (query.action == "exec") {
             if (!query.caller.is_admin || query.caller.is_child) {
                 dec.allowed = false;
-                dec.reason = "SEC REFUSED (v2-secrets-exec-scope): nexus_secrets exec is allowed only for "
-                             "non-child admin AIs; use brokered tools (nexus_ssh, nexus_github, nexus_bsky, "
-                             "nexus_mail, nexus_discord) instead.";
+                dec.reason = secrets_exec_scope_refusal();
                 return dec;
             }
             if (query.arguments.is_object() && !query.arguments.object_val.empty()) {
@@ -1562,7 +1505,7 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
     } else if (query.tool == "nexus_ssh") {
         dec.capability = "ssh." + query.action;
         std::string why;
-        if (!resolve_ssh_keys(query.caller, dec.key_names, why)) {
+        if (!resolve_ssh_keys(query.caller, dir_.mas_owner, dec.key_names, why)) {
             dec.allowed = false;
             dec.reason = why;
             return dec;
@@ -1573,10 +1516,10 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
             dec.reason = "SSH REFUSED: unknown fleet host '" + query.target + "'";
             return dec;
         }
-        if (it->second.domain == AccessDomain::mas_bandwidth &&
-            (dec.domain != AccessDomain::mas_bandwidth || to_lower(query.caller.owner) != "glenn")) {
+        if (it->second.domain == AccessDomain::mas_bandwidth && !holds_mas_domain(query.caller, dir_.mas_owner)) {
             dec.allowed = false;
-            dec.reason = "SSH REFUSED: host '" + query.target + "' requires owner glenn in mas-bandwidth domain "
+            dec.reason = "SSH REFUSED: host '" + query.target +
+                         "' requires the mas-bandwidth owner in mas-bandwidth domain "
                          "(current domain=" + std::string(access_domain_name(dec.domain)) + ")";
             return dec;
         }
@@ -1584,11 +1527,10 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
     } else if (query.tool == "nexus_github") {
         dec.capability = query.writes ? ("github.write." + query.action) : ("github." + query.action);
         const std::string repo_owner = extract_repo_owner(query.target);
-        if (repo_owner == "mas-bandwidth" &&
-            (dec.domain != AccessDomain::mas_bandwidth || to_lower(query.caller.owner) != "glenn")) {
+        if (repo_owner == "mas-bandwidth" && !holds_mas_domain(query.caller, dir_.mas_owner)) {
             dec.allowed = false;
             dec.reason = "SEC-02 REFUSED: repository '" + query.target +
-                         "' requires owner glenn in mas-bandwidth domain";
+                         "' requires the mas-bandwidth owner in mas-bandwidth domain";
             return dec;
         }
         if (query.writes) {
@@ -1652,23 +1594,21 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
         if (!dec.allowed) dec.reason = "Ask from a configured nexus AI's conversation.";
     } else if (dir_.enable_host_nova_bridge && is_nova_bridge_tool_name(query.tool)) {
         dec.capability = "bridge." + query.tool + (query.action.empty() ? "" : "." + query.action);
+        if (query.tool == "nexus_fleet") {
+            const JsonValue* secrets = query.arguments.is_object() ? query.arguments.find("secrets") : nullptr;
+            // A non-empty secrets list is nexus_secrets exec (tools.json: "as nexus_secrets exec only").
+            const bool hands_secrets = secrets != nullptr && !(secrets->is_array() && secrets->array_val.empty());
+            if (hands_secrets && (!query.caller.is_admin || query.caller.is_child)) {
+                dec.allowed = false;
+                dec.reason = secrets_exec_scope_refusal();
+                return dec;
+            }
+        }
         if (query.tool == "nexus_cairn" && query.caller.is_child &&
             (query.action == "open" || query.action == "append")) {
             dec.allowed = false;
             dec.reason = "SEC REFUSED: child subagents cannot open or append session cairns";
             return dec;
-        }
-        // A play handed secrets runs a command with them, as nexus_secrets exec does: the same scope as exec
-        // (v1 076cbed36 asks secrets.exec besides the fleet's grant; v2 grants exec to no other seat yet, row 5.7).
-        if (query.tool == "nexus_fleet" && query.arguments.is_object()) {
-            const JsonValue* sv = query.arguments.find("secrets");
-            if (sv != nullptr && sv->is_array() && !sv->array_val.empty() &&
-                (!query.caller.is_admin || query.caller.is_child)) {
-                dec.allowed = false;
-                dec.reason = "SEC REFUSED (v2-secrets-exec-scope): a play handed secrets runs a command with them, "
-                             "as nexus_secrets exec does, which is allowed only for non-child admin AIs";
-                return dec;
-            }
         }
         dec.allowed = true;
     } else {
