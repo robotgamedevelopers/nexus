@@ -1,0 +1,191 @@
+// The person's empty Enter with prompts queued (app/drivers/take_queue.cpp) and a session's model and effort set without
+// a word (session_settings.cpp): what the conversation shows and what a line's size limit leaves, beside the walk, which
+// checks the order of the prompts. Mock processes only: no real time, sockets or network.
+#include "sessions.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace {
+
+using namespace nexus::app::drivers;
+namespace st = nexus::app::store;
+using Kind = SessionSnapshot::TranscriptItem::Kind;
+
+int g_checks = 0;
+
+[[noreturn]] void fail_at(const char* expr, int line) {
+    std::fprintf(stderr, "CHECK FAILED at line %d: %s\n", line, expr);
+    std::abort();
+}
+
+#define CHECK(x)                          \
+    do {                                  \
+        ++g_checks;                       \
+        if (!(x)) fail_at(#x, __LINE__);  \
+    } while (0)
+
+const char* const kResult = R"({"type":"result","subtype":"success","is_error":false,"result":"r"})";
+
+std::string delta(const std::string& text) {
+    return R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":")" +
+           text + R"("}}})";
+}
+
+struct Rig {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    std::vector<std::string> lines;
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    std::uint64_t now = 1000;
+
+    explicit Rig(Harness harness = Harness::Claude) {
+        host.set_reply_handler([this](std::string_view line) {
+            lines.emplace_back(line);
+            return std::vector<std::string>{};
+        });
+        CHECK(st::Store::open(mem, "take", st::OpenOptions{}, store).is_ok());
+        CHECK(DriverSessionManager::open(*store, host, "srv1", "/srv", mgr).is_ok());
+        mgr->set_wall_wrapper([](const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>& argv,
+                                 std::vector<int>&) {
+            argv.insert(argv.begin(), {"/test/wall-exec", "--"});
+            return Status::ok();
+        });
+        mgr->set_admin_authority([](const std::string&) { return true; });
+        SessionConfig cfg;
+        cfg.session_id = "1";
+        cfg.ai_name = "ada";
+        cfg.harness = harness;
+        cfg.binary = "/bin/driver";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+    }
+
+    const SessionSnapshot& snap() const { return *mgr->session("1"); }
+    void send(const std::string& text) { CHECK(mgr->submit_prompt("1", text, nullptr, false, ++now).is_ok()); }
+    void say(const std::string& line) {
+        host.enqueue_stdout_all(line);
+        CHECK(mgr->poll_session("1", 0, ++now).is_ok());
+    }
+    std::size_t count(std::string_view text) const {
+        std::size_t n = 0;
+        for (const auto& l : lines) n += l.find(text) != std::string::npos ? 1 : 0;
+        return n;
+    }
+    // The conversation, one letter and its text an entry: P the person's, A the AI's, N a notice.
+    std::string shown() const {
+        std::string out;
+        for (const auto& t : snap().transcript) {
+            out += t.kind == Kind::UserPrompt ? "P:" : t.kind == Kind::AiText ? "A:" : "N:";
+            out += t.text + "|";
+        }
+        return out;
+    }
+};
+
+// Into a running turn: one message, nothing stopped, and the person's entry between the reply before it and after.
+void test_written_into_the_turn() {
+    Rig r;
+    r.send("one");
+    r.say(delta("before "));
+    r.send("two");
+    r.send("three");
+    const auto lines = r.lines.size();
+    CHECK(r.mgr->take_queue("1", "\n\n", ++r.now).is_ok());
+    CHECK(r.lines.size() == lines + 1);
+    CHECK(r.lines.back().find(R"(two\n\nthree)") != std::string::npos);
+    CHECK(r.count("\"interrupt\"") == 0);
+    CHECK(r.snap().queue.empty());
+    r.say(delta("after"));
+    CHECK(r.shown() == "P:one|A:before |P:two\n\nthree|");
+    CHECK(r.snap().growing_text == "after");
+    CHECK(r.mgr->take_queue("1", "\n\n", ++r.now).is_ok());     // nothing queued: nothing more
+    CHECK(r.lines.size() == lines + 1);
+}
+
+// Not taken in: it is the next turn's prompt, and its entry is not shown a second time. The same words typed again are.
+void test_given_back_is_shown_once() {
+    Rig r;
+    r.send("one");
+    r.send("two");
+    CHECK(r.mgr->take_queue("1", "\n\n", ++r.now).is_ok());
+    r.say(kResult);
+    CHECK(r.snap().open_turn == 1);     // the harness may still take it in
+    r.say(kResult);
+    CHECK(r.snap().open_turn == 2);
+    CHECK(r.count("two") == 2);
+    CHECK(r.shown() == "P:one|P:two|");
+    r.say(kResult);
+    r.send("two");
+    CHECK(r.shown() == "P:one|P:two|P:two|");
+}
+
+// To a driver whose turn takes no message back: stopped once, and one joined prompt next, whatever was typed meanwhile.
+void test_joined_next_turn() {
+    Rig r(Harness::Codex);
+    // The driver's own handshake is not this test's: a Codex thread is made by app_drivers_unit's cases.
+    CHECK(r.mgr->take_queue("1", "\n\n", ++r.now).is_ok());     // no turn open
+    CHECK(!r.mgr->joins_next_take("1"));
+
+    Rig g(Harness::Grok);
+    g.send("one");
+    g.send("two");
+    CHECK(g.mgr->take_queue("1", " + ", ++g.now).is_ok());
+    CHECK(g.mgr->take_queue("1", " + ", ++g.now).is_ok());
+    CHECK(g.count("session/cancel") == 1);
+    CHECK(g.mgr->joins_next_take("1"));
+    g.send("three");
+    CHECK(g.snap().queue.size() == 2);
+    CHECK(g.count("two") == 0);
+    // The person's stop takes it back.
+    CHECK(g.mgr->blank_slate("1").is_ok());
+    CHECK(!g.mgr->joins_next_take("1"));
+}
+
+// What one line cannot hold goes joined after it: nothing is lost, nothing refused.
+void test_a_join_past_the_line_limit() {
+    Rig r;
+    const std::string big(max_write_line_bytes(Harness::Claude) / 2, 'x');
+    r.send("one");
+    r.send("a" + big);
+    r.send("b" + big);
+    r.send("c");
+    CHECK(r.mgr->take_queue("1", "\n\n", ++r.now).is_ok());
+    CHECK(r.snap().queue.size() == 2);
+    CHECK(r.mgr->joins_next_take("1"));
+    CHECK(r.count("\"interrupt\"") == 0);
+    CHECK(r.snap().transcript.back().text == "a" + big);
+}
+
+void test_settings_say_nothing() {
+    Rig r;
+    r.send("one");
+    CHECK(r.mgr->set_model_or_effort("1", true, "opus").is_ok());
+    CHECK(r.mgr->set_model_or_effort("1", false, "high").is_ok());
+    CHECK(r.snap().config.model == "opus" && r.snap().config.effort == "high");
+    CHECK(r.shown() == "P:one|");
+    CHECK(r.mgr->set_model_or_effort("1", true, "").is_ok());
+    CHECK(r.snap().config.model.empty() && r.snap().config.effort == "high");
+    CHECK(!r.mgr->set_model_or_effort("2", true, "opus").is_ok());
+    // Kept across a server restart.
+    CHECK(r.mgr->set_model_or_effort("1", true, "sonnet").is_ok());
+    r.mgr.reset();
+    CHECK(DriverSessionManager::open(*r.store, r.host, "srv1", "/srv", r.mgr).is_ok());
+    CHECK(r.snap().config.model == "sonnet" && r.snap().config.effort == "high");
+}
+
+} // namespace
+
+int main() {
+    test_written_into_the_turn();
+    test_given_back_is_shown_once();
+    test_joined_next_turn();
+    test_a_join_past_the_line_limit();
+    test_settings_say_nothing();
+    std::printf("app_drivers_take_queue: %d checks passed\n", g_checks);
+    return 0;
+}

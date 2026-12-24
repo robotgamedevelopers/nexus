@@ -456,6 +456,7 @@ struct DriverContinuation {
     std::uint64_t next_req_id;
     std::uint64_t next_steer_id;
     std::uint64_t discard_steers_for_turn;
+    DriverSessionManager::Runtime::TakeQueue take;
     std::unique_ptr<HarnessAdapter> adapter;
     std::unique_ptr<TurnStreamRedactor> redactor;
     std::deque<Runtime::NoticeCut> cuts;
@@ -487,6 +488,7 @@ struct DriverContinuation {
         : global_id(rt.snap.global_id), open_turn(rt.snap.open_turn), next_turn(rt.snap.next_turn),
           pid(process_id), next_req_id(rt.next_req_id), next_steer_id(rt.next_steer_id),
           discard_steers_for_turn(rt.discard_steers_for_turn),
+          take(std::move(rt.take)),
           adapter(std::make_unique<HarnessAdapter>(*rt.adapter)),
           redactor(std::move(rt.turn_redactor)), cuts(std::move(rt.notice_cuts)) {
         if (rt.stderr_tail) stderr_lines = rt.stderr_tail->take_lines();
@@ -517,6 +519,7 @@ struct DriverContinuation {
         rt.next_req_id = next_req_id;
         rt.next_steer_id = next_steer_id;
         rt.discard_steers_for_turn = discard_steers_for_turn;
+        rt.take = std::move(take);
         rt.adapter = std::move(adapter);
         rt.turn_redactor = std::move(redactor);
         rt.notice_cuts = std::move(cuts);
@@ -1552,7 +1555,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     rt.adapter->set_ignore_manage_subagents_kill(faults_.ignore_manage_subagents_kill);
     rt.adapter->set_unbounded_queue_steers(faults_.unbounded_queue_steers);
     rt.adapter->begin_turn_context(p0_req_id, full_prompt, is_wake, is_peer, now_ms);
-    if (!is_wake && !prompt.empty()) {
+    if (!is_wake && !prompt.empty() && !rt.take.entry_shown) {
         rt.snap.transcript.push_back(
             SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::UserPrompt, turn, scrub_text(prompt), is_peer});
     }
@@ -1651,6 +1654,7 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
             if (!ss.is_ok()) return ss;
             if (rt.codex_boot != Runtime::CodexBoot::Ready) return Status::ok();
         }
+        before_queued_open(rt);
         // Pop in memory BEFORE open_turn_internal's single persist_session() so open_turn and the
         // popped queue commit atomically (zero duplicate-send crash window); restore on failure.
         SessionSnapshot::QueuedPrompt next_p = std::move(rt.snap.queue.front());
@@ -1658,6 +1662,7 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
         const auto next_turn = rt.snap.next_turn;
         Status os =
             open_turn_internal(rt, next_p.text, next_p.is_wake, effective_now, turn_out, next_p.is_peer);
+        after_queued_open(rt, os.is_ok());
         // A throw during the write consumes this turn even if its error cannot be stored.
         if (os.is_ok() || rt.snap.next_turn != next_turn) return os;
         if (os.message() == kPromptLineTooLarge || os.message() == kSessionRecordTooLarge) {
@@ -2063,6 +2068,7 @@ Status DriverSessionManager::blank_slate(const std::string& session_id, DriverBl
         return ps;
     }
     if (rt.adapter) rt.adapter->set_has_pending_steers(false);
+    rt.take = {};
     rt.discard_steers_for_turn = rt.snap.open_turn;
     // What runs: the open turn, and the sub-agents it started, are stopped at the harness (its interrupt). The
     // harness reports the turn's end and its children's count, as for any stop.

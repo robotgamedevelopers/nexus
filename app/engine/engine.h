@@ -363,6 +363,9 @@ private:
     store::Status record_prompt_result(const sync::PromptOutboxRecord& row,
                                        const sync::PromptDispatchOutcome* result);
     store::Status dispatch_window_prompts(std::uint64_t now_ms);
+    // The person's acts on a session (session_actions.cpp).
+    drivers::Status carry_out_session_action(const sync::PromptOutboxRecord& row, std::uint64_t now_ms);
+    store::Status record_action_result(const sync::PromptOutboxRecord& row, const sync::PromptDispatchOutcome& result);
     store::Status queue_session_create(const sync::SyncCommand& cmd, store::Transaction& tx, sync::CommandResult& res);
     store::Status provision_window_sessions();
     store::Status publish_roster_sessions();
@@ -513,6 +516,9 @@ public:
     [[nodiscard]] sync::Status submit_session_prompt(const std::string& sid, const std::string& prompt,
                                                      std::uint64_t* out_cmd_seq = nullptr);
     [[nodiscard]] sync::Status create_session_for_ai(const std::string& ai, std::uint64_t* out_cmd_seq = nullptr);
+    // One of the person's acts on a session, by its command's name (app/sync/session_action.h).
+    [[nodiscard]] sync::Status send_session_action(const char* command, std::uint64_t session_id,
+                                                   const std::string& text = {});
     sync::WindowSync* window_sync() noexcept { return win_sync_.get(); }
     // The Prax window's host, null without a painter (its counts of calls to the game are what a test of cost reads).
     const WindowHost* window_host() const noexcept { return window_host_.get(); }
@@ -549,6 +555,10 @@ private:
     core::platform::Status restore_command_recovery(sync::WindowSync& synchronizer, store::Reader& reader);
     // The session menu's keys and the stop, as the game's rules bind them (app/engine/window_key_rules.h).
     bool handle_session_switch_key(const core::interface::Input& input, double now_sec);
+    // session_actions.cpp
+    void apply_session_action_results();
+    bool take_queue_on_empty_enter(bool command_key);
+    std::set<std::uint64_t> session_action_commands_;   // sent, their results not read yet
     void sync_roster_tabs();
     bool dispatch_view_capability(
         const std::string& cap,

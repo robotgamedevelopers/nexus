@@ -6,6 +6,7 @@
 #include "app/engine/composer_caret_channel.h"
 #include "app/engine/composer_checkpoint.h"
 #include "app/engine/roster_selection.h"
+#include "app/sync/session_action.h"
 #include "app/engine/server_dashboards.h"
 #include "app/engine/session_facts.h"
 #include "app/engine/ui_layer_store.h"
@@ -3081,12 +3082,18 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
     auto drained = sync::drain_prompt_outbox(*store_, [this, now_ms](const auto& row) {
         sync::PromptDispatchOutcome result;
         if (window_session_allowed(row.session_id, window_prompt_routes())) {
-            const auto route = route_slash_command(starlark_.get(), row.prompt);
+            const bool is_action = !row.action.empty();
+            const bool takes_queue = row.action == sync::kCmdSessionTakeQueue;
+            const bool is_stop = row.action == sync::kCmdSessionStop;
+            const auto route = is_action ? std::make_optional(SlashRoute{is_stop ? "stop" : "action", {}})
+                                         : route_slash_command(starlark_.get(), row.prompt);
             const bool is_prompt = route && route->op == "prompt";
             const auto* pre_sess = drivers_->session(row.session_id);
             const std::string seat_ai = pre_sess ? bus::ascii_lower(pre_sess->config.ai_name) : std::string{};
             const auto submitted = is_prompt
                 ? drivers_->submit_prompt(row.session_id, row.prompt, &result.turn_id, false, now_ms)
+                : is_action && !is_stop
+                ? carry_out_session_action(row, now_ms)
                 : apply_slash_command(*drivers_, *bus_, row.session_id, route, now_ms);
             if (!is_prompt) {
                 if (submitted.is_ok()) {
@@ -3112,7 +3119,7 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
             result.ok = submitted.is_ok();
             // A failed write or persistence error may follow an actual send.
             if (submitted.code() == drivers::Status::Code::Failed) result.error_code = "dispatch_uncertain";
-            if (is_prompt && submitted.is_ok()) {
+            if ((is_prompt || takes_queue) && submitted.is_ok()) {
                 const auto ai = bus::ascii_lower(drivers_->session(row.session_id)->config.ai_name);
                 // Submit first, so a prompt queued behind the interrupted turn still precedes held mail.
                 resume_ai_async_jobs(ai);
@@ -3141,7 +3148,9 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
             }
         }
         return result;
-    }, [this](const auto& row, const auto& result) { return record_prompt_result(row, &result); });
+    }, [this](const auto& row, const auto& result) {
+        return row.action.empty() ? record_prompt_result(row, &result) : record_action_result(row, result);
+    });
     if (!drained.is_ok()) recover_prompts_ = true;
     return drained;
 }
@@ -3262,16 +3271,18 @@ Status UnifiedServerEngine::start_sync_channel(sync::ChannelTransport& transport
     server_sync_->set_blob_resolver([this](const std::string& blob_id) { return resolve_window_blob(blob_id); });
     server_sync_->set_upload_receiver(
         [this](sync::ServerSync::Upload upload) { return receive_window_upload(std::move(upload)); });
-    server_sync_->set_command_handler(sync::make_submit_prompt_command_handler(
+    const sync::PromptSessionValidator may_act =
         [this](const sync::SyncCommand&, const sync::SubmitPromptRequest& req, store::Transaction& tx) {
             if (!tx.get(drivers::DriverSessionManager::kSessionKind, req.session_id))
                 return sync::Status::make(sync::Code::NotFound, "unknown session");
             if (!window_session_allowed(req.session_id, window_prompt_routes(&tx)))
                 return sync::Status::make(sync::Code::Refused, "window cannot submit to this session");
             return sync::Status::ok();
-        }, {}, [this](const auto& cmd, auto& tx, auto& res) {
+        };
+    server_sync_->set_command_handler(sync::make_submit_prompt_command_handler(
+        may_act, {}, sync::make_session_action_command_handler(may_act, [this](const auto& cmd, auto& tx, auto& res) {
             return queue_session_create(cmd, tx, res);
-        }));
+        })));
     const auto st = server_sync_->start();
     if (!st.is_ok()) {
         stop_sync_channel();
@@ -5299,7 +5310,7 @@ bool UnifiedWindowEngine::handle_session_switch_key(const core::interface::Input
     } else if (action.what == Do::Close) {
         shell_.close_tab_menu(tab_id);
     } else if (action.what == Do::Stop && tab->session_id != 0) {
-        const auto status = submit_session_prompt(std::to_string(tab->session_id), "/stop");
+        const auto status = send_session_action(sync::kCmdSessionStop, tab->session_id);
         if (!status.is_ok()) {
             shell_.append_session_command_notice(tab->session_id, "Could not stop: " + status.message);
         }
@@ -5342,6 +5353,7 @@ sync::Status UnifiedWindowEngine::tick_window_sync() {
     const auto status = win_sync_->tick();
     advance_draft_uploads();
     apply_draft_submission_results();
+    apply_session_action_results();
     checkpoint_composers();
     return status;
 }
@@ -5397,7 +5409,7 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
             (!key.shift || (key.super_or_cmd && !input.repeated && active_draft_is_slash_command()))) {
             if (!input.repeated) {
                 shell_.end_prompt_history();
-                submit_active_draft();
+                if (!take_queue_on_empty_enter(key.super_or_cmd)) submit_active_draft();
             }
         } else {
             (void)shell_.key_press(key, now_sec);

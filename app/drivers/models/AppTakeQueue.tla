@@ -1,0 +1,189 @@
+---------------------------- MODULE AppTakeQueue ----------------------------
+(* The person's empty Enter while the AI works with prompts queued
+   (app/drivers/take_queue.cpp DriverSessionManager::take_queue), over the
+   session manager's one queue and its turn, with the prompts by id. Ported
+   from v1's models/TakeQueue.tla; what differs is this manager's: one queue
+   holds the person's prompts and other AIs' (peer) in the order they came, a
+   turn opens as soon as the driver is free, and a driver that exits under a
+   turn stays down until the person prompts.
+
+   The empty Enter, with a turn open and something of the person's queued:
+     - to a driver that gives back what it did not take in (steers), working,
+       with no peer's prompt waiting and none given back (back), writes the queue into the turn (into) and
+       stops nothing;
+     - otherwise the person's next turn is all of theirs joined (join), and the
+       turn is stopped, once, only when no child agent runs.
+   At the turn's end what was written into it was taken in, or is first in the
+   queue again (back), and then opens a turn of its own before the joined one.
+   The person's stop (Slate) drops theirs and the join, and holds the peers'
+   until the person prompts.
+
+   Not modelled: the size of a line, past which a join leaves the rest for the
+   next (tests/take_queue_test.cpp).
+
+   Fault, for the reversed witnesses:
+     drop        the empty Enter discards the queue
+     single      the turn after it takes one prompt, not all of them
+     stopagents  it stops the turn whatever runs (v1's code of 2026-11-30)
+     keepjoin    the person's stop leaves the join set *)
+EXTENDS Naturals, Sequences, FiniteSets
+
+CONSTANTS Prompts, MaxExits, MaxAgents, Fault
+ASSUME Fault \in {"none", "drop", "single", "stopagents", "keepjoin"}
+
+VARIABLES s,        \* phase, turn (ids), q (entries), join, held, slated, agents, steers, into, exits
+          ids,      \* ids handed out
+          mine,     \* history: the ids the person sent
+          dropped,  \* history: the ids a stop dropped
+          written,  \* history: the ids given to the driver and not given back, in order
+          killed,   \* history: an empty Enter stopped a turn while child agents ran
+          asked,    \* history: an empty Enter asked for the join, and no stop came since
+          split     \* history: an asked join opened a turn with only some of the person's
+
+vars == <<s, ids, mine, dropped, written, killed, asked, split>>
+
+Range(x) == {x[i] : i \in 1..Len(x)}
+RECURSIVE Flat(_)
+Flat(x) == IF x = <<>> THEN <<>> ELSE Head(x) \o Flat(Tail(x))
+Ids(q) == Flat([i \in 1..Len(q) |-> q[i].ids])
+Entry(i, peer) == [ids |-> <<i>>, peer |-> peer, back |-> FALSE]
+IsMine(e) == ~e.peer
+IsPeer(e) == e.peer
+Persons(q) == SelectSeq(q, IsMine)
+Peers(q) == SelectSeq(q, IsPeer)
+Fresh(q) == SelectSeq(q, LAMBDA e : ~e.peer /\ ~e.back)
+
+\* Which harness it is does not change while it runs.
+Init == /\ s \in {[phase |-> "idle", turn |-> <<>>, q |-> <<>>, join |-> FALSE, held |-> FALSE, slated |-> FALSE,
+                   agents |-> 0, steers |-> st, into |-> <<>>, exits |-> 0] : st \in BOOLEAN}
+        /\ ids = 0 /\ mine = {} /\ dropped = {} /\ written = <<>>
+        /\ killed = FALSE /\ asked = FALSE /\ split = FALSE
+
+\* The turn that opens from the queue: its front; or, joined, all of the person's in the front one's place.
+Joins(x) == x.join /\ ~Head(x.q).peer /\ ~Head(x.q).back /\ Fault # "single"
+CanDrain(x) == x.phase = "idle" /\ ~x.held /\ x.q # <<>>
+Taken(x) == IF Joins(x) THEN Ids(Persons(x.q)) ELSE Head(x.q).ids
+Left(x) == IF Joins(x) THEN Peers(x.q) ELSE Tail(x.q)
+Opened(x, turn, q) ==
+    [x EXCEPT !.phase = "working", !.turn = turn, !.q = q, !.slated = FALSE, !.into = <<>>,
+              !.join = x.join /\ Persons(q) # <<>>]
+\* `w` is the history of what was given to the driver before this step's turn.
+Drain(x, w, a) ==
+    IF CanDrain(x)
+    THEN LET y == Opened(x, Taken(x), Left(x)) IN
+         /\ s' = y
+         /\ written' = w \o Taken(x)
+         /\ split' = (split \/ (a /\ ~Head(x.q).peer /\ ~Head(x.q).back /\ Persons(Left(x)) # <<>>))
+         /\ asked' = (a /\ Persons(y.q) # <<>>)
+    ELSE s' = x /\ written' = w /\ split' = split /\ asked' = a
+
+Open(x, i) == /\ s' = Opened([x EXCEPT !.held = FALSE], <<i>>, x.q)
+              /\ written' = Append(written, i)
+              /\ UNCHANGED <<asked, split>>
+
+\* The person's prompt: a turn now if none is open and nothing waits, or if it ends a stop; else behind the queue (or,
+\* ending a stop whose turn has not ended, first of all).
+Send == /\ ids < Prompts /\ ids' = ids + 1 /\ mine' = mine \cup {ids + 1}
+        /\ LET i == ids + 1
+               up == IF s.phase = "down" THEN [s EXCEPT !.phase = "idle"] ELSE s
+           IN CASE up.phase = "idle" /\ (up.held \/ up.q = <<>>) -> Open(up, i)
+                [] up.phase # "idle" /\ up.held ->
+                     /\ s' = [up EXCEPT !.held = FALSE, !.q = <<Entry(i, FALSE)>> \o @]
+                     /\ UNCHANGED <<written, asked, split>>
+                [] OTHER -> Drain([up EXCEPT !.q = Append(@, Entry(i, FALSE))], written, asked)
+        /\ UNCHANGED <<dropped, killed>>
+
+\* Another AI's prompt (never to a down driver with nothing queued: the bus holds that).
+Peer == /\ ids < Prompts /\ (s.phase # "down" \/ s.q # <<>>)
+        /\ ids' = ids + 1
+        /\ LET i == ids + 1 IN
+           IF s.phase = "idle" /\ ~s.held /\ s.q = <<>>
+           THEN Open(s, i)
+           ELSE s' = [s EXCEPT !.q = Append(@, Entry(i, TRUE))] /\ UNCHANGED <<written, asked, split>>
+        /\ UNCHANGED <<mine, dropped, killed>>
+
+Take ==
+    /\ IF s.phase \notin {"working", "stopping"} \/ Persons(s.q) = <<>>
+       THEN UNCHANGED <<s, dropped, written, killed, asked>>
+       ELSE CASE Fault = "drop" ->
+                   s' = [s EXCEPT !.q = Peers(@), !.phase = "stopping"] /\ UNCHANGED <<dropped, written, killed, asked>>
+              [] s.phase = "working" /\ s.steers /\ Fresh(s.q) = s.q ->
+                   /\ s' = [s EXCEPT !.into = Append(@, Ids(s.q)), !.q = <<>>, !.join = FALSE]
+                   /\ written' = written \o Ids(s.q)
+                   /\ asked' = FALSE
+                   /\ UNCHANGED <<dropped, killed>>
+              [] OTHER ->
+                   LET stops == s.phase = "working" /\ (s.agents = 0 \/ Fault = "stopagents") IN
+                   /\ s' = [s EXCEPT !.join = TRUE, !.phase = IF stops THEN "stopping" ELSE @]
+                   /\ killed' = (killed \/ (stops /\ s.agents > 0))
+                   /\ asked' = TRUE
+                   /\ UNCHANGED <<dropped, written>>
+    /\ UNCHANGED <<ids, mine, split>>
+
+\* The person's stop (blank_slate): not taken to a down driver by the walk.
+Slate == /\ s.phase \in {"idle", "working", "stopping"}
+         /\ s' = [s EXCEPT !.q = Peers(@), !.held = TRUE, !.join = IF Fault = "keepjoin" THEN @ ELSE FALSE,
+                           !.phase = IF @ = "working" THEN "stopping" ELSE @, !.slated = (s.phase # "idle")]
+         /\ dropped' = dropped \cup Range(Ids(Persons(s.q)))
+         /\ asked' = FALSE
+         /\ UNCHANGED <<ids, mine, written, killed, split>>
+
+AgentStarts == /\ s.phase \in {"working", "stopping"} /\ s.agents < MaxAgents
+               /\ s' = [s EXCEPT !.agents = @ + 1]
+               /\ UNCHANGED <<ids, mine, dropped, written, killed, asked, split>>
+AgentEnds == /\ s.phase \in {"working", "stopping"} /\ s.agents > 0
+             /\ s' = [s EXCEPT !.agents = @ - 1]
+             /\ UNCHANGED <<ids, mine, dropped, written, killed, asked, split>>
+
+\* The turn ends. What was written into it was taken in, or comes back first; at the end of a turn the person stopped
+\* (slated) it is dropped, as the queue was.
+Done == /\ s.phase \in {"working", "stopping"}
+        /\ \E taken \in BOOLEAN :
+             LET came == IF taken THEN <<>> ELSE s.into
+                 gone == Range(Flat(came))
+                 kept == IF s.slated THEN <<>> ELSE [i \in 1..Len(came) |-> [ids |-> came[i], peer |-> FALSE, back |-> TRUE]]
+             IN /\ dropped' = IF s.slated THEN dropped \cup gone ELSE dropped
+                /\ Drain([s EXCEPT !.phase = "idle", !.turn = <<>>, !.into = <<>>, !.slated = FALSE, !.q = kept \o @],
+                         SelectSeq(written, LAMBDA i : i \notin gone), asked)
+        /\ UNCHANGED <<ids, mine, killed>>
+
+\* The driver exits: the turn is cut with what was written into it, never written again, and the driver stays down.
+Exit == /\ s.phase \in {"working", "stopping"} /\ s.exits < MaxExits
+        /\ s' = [s EXCEPT !.phase = "down", !.turn = <<>>, !.into = <<>>, !.agents = 0, !.slated = FALSE,
+                          !.exits = @ + 1]
+        /\ UNCHANGED <<ids, mine, dropped, written, killed, asked, split>>
+
+Next == Send \/ Peer \/ Take \/ Slate \/ AgentStarts \/ AgentEnds \/ Done \/ Exit
+
+Spec == Init /\ [][Next]_vars
+
+----------------------------------------------------------------------------
+TypeOK == /\ s.phase \in {"idle", "working", "stopping", "down"}
+          /\ s.join \in BOOLEAN /\ s.held \in BOOLEAN /\ s.agents \in 0..MaxAgents /\ s.exits \in 0..MaxExits
+          /\ ids \in 0..Prompts /\ mine \subseteq 1..Prompts
+
+\* Every prompt of the person's is, once and in the order sent, given to the driver or still queued, unless a stop
+\* dropped it.
+OnceInOrder ==
+    LET all == SelectSeq(written \o Ids(s.q), LAMBDA i : i \in mine)
+    IN /\ \A a, b \in 1..Len(all) : a < b => all[a] < all[b]
+       /\ Range(all) = mine \ dropped
+
+\* No other AI's prompt is lost or given twice.
+PeersOnce == LET all == SelectSeq(written \o Ids(s.q), LAMBDA i : i \notin mine)
+             IN Range(all) = (1..ids) \ mine /\ Cardinality(Range(all)) = Len(all)
+
+IntoOpenTurn == s.into # <<>> => s.phase \in {"working", "stopping"} /\ s.steers
+
+\* The empty Enter ends no child agent.
+KeepsAgents == ~killed
+
+\* The turn it asked for has every one of the person's prompts.
+JoinTakesAll == ~split
+
+\* Prompts are joined only when an empty Enter asked, and a stop since takes that back.
+JoinOnlyIfAsked == s.join => asked
+
+\* Nothing of the queue waits while a turn could open.
+NeverStuck == ~CanDrain(s)
+=============================================================================
