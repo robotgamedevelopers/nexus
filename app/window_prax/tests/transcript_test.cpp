@@ -327,7 +327,7 @@ void the_shipped_looks_are_v1s() {
     is_text(look("bus", "label"), "message from {sender}");
     is_text(look("compaction", "words.running"), "Compacting…");
     is_text(look("compaction", "words.closed_all"), "Closed all");
-    const char* node = R"([{"window":{"platform":"linux"},"session":{"id":"7"}}])";
+    const char* node = R"([{"window":{"width":1000,"platform":"linux"},"session":{"id":"7"}}])";
     check(field("transcript_node", node, "column.width_percent") == "98", "the panel is the prompt's width");
     check(field("transcript_node", node, "rules.kinds") == R"(["tool","bus"])", "hide mode's kinds");
 }
@@ -703,7 +703,7 @@ void the_lights_stand_on_the_last_line() {
     check(bar.at.top >= need("hi").bubble.bottom, "a strip too wide goes under the message");
     check(shows("+"), "and says how many more there are");
     // Under the AI's text they always have their own line.
-    r.add(Kind::Ai, "hello");
+    r.add(Kind::Ai, "hello").sealed = true;
     r.cursor = lights("pulse");
     r.look();
     check(bar.at.top >= need("hello").at.bottom && near(bar.at.left, kLeft), "under a reply, on its left edge");

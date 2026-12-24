@@ -250,7 +250,7 @@ int main() {
     const fs::path game = fs::current_path() / "game";
     fs::remove_all(game);
     fs::create_directories(game / "scripts" / "views");
-    for (const char* name : {"theme.star", "window_tabs.star", "window_scanner.star"}) {
+    for (const char* name : {"theme.star", "window_config.star", "window_tabs.star", "window_scanner.star"}) {
         fs::copy_file(fs::path(NEXUS_REPO_ROOT) / "scripts" / "views" / name, game / "scripts" / "views" / name);
     }
     looks(game);
