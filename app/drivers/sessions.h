@@ -8,6 +8,7 @@
 #include "harness_update.h"
 #include "memory_loader.h"
 #include "meter.h"
+#include "muse_boot.h"
 #include "usage_book.h"
 #include "child_process.h"
 #include "protocol.h"
@@ -461,6 +462,9 @@ public:
     // so a server restart forgets it. While it is, no session on the account takes another AI's prompt or a wake (its
     // sender keeps it), and no other AI's prompt queued before the refusal opens a turn; the person's prompts do.
     bool account_signed_out(std::string_view account) const;
+    // sign_in.cpp: where a Codex session's start is (its boot: "ready", "initialize", "account", "thread"), for the
+    // walk that binds models/CodexBoot.tla to the code; "" for an unknown session.
+    std::string_view codex_boot_state(const std::string& session_id) const;
 
     // Formats 4-line nexus_health readout for a session.
     std::string health_report(const std::string& session_id,
@@ -532,11 +536,22 @@ private:
         std::string committed_prompt;
         // startup_context without the lines on the AI's own tools: what Antigravity's nexus-worker definition carries.
         std::string standing_text;
-        enum class CodexBoot { Ready, Initialize, OpenThread };
+        // Initialize, then ReadAccount (Codex and Muse: v1 backends.py:1736-1745, muse_account.py:444-457; sign_in.cpp),
+        // then OpenThread, then for Muse Settle (muse_boot.h). models/CodexBoot.tla, models/MuseHost.tla.
+        enum class CodexBoot { Ready, Initialize, ReadAccount, OpenThread, Settle };
         CodexBoot codex_boot = CodexBoot::Ready;
         std::uint64_t codex_boot_req_id = 0;
         std::optional<std::uint64_t> codex_boot_started_ms;
+        // The account check a Muse or Grok driver owes an answer to, and since when (HarnessAdapter::open_account_check).
+        std::uint64_t account_check = 0;
+        std::uint64_t account_check_since_ms = 0;
         bool codex_boot_reaping = false;
+        // Muse (muse_host.cpp): the check of the account that is asked (account/read, then usage/refresh), what is left to
+        // ask once the session is open, the model the host runs, and the session/setModel a prompt (unsent_prompt) waits for.
+        std::string muse_check;
+        MuseBoot muse_settle;
+        std::string muse_model;
+        std::uint64_t muse_model_req = 0;
         // A /restart whose fresh drivers are not all seen alive yet (restart.cpp; AppRestart.tla pending, seen).
         // Not persisted: a server that ends meanwhile keeps the stop.
         struct PendingRestart {
@@ -638,6 +653,14 @@ private:
     bool login_proved_by(const Runtime& rt, const proto::Done& done) const;
     void end_refused_driver(Runtime& rt);
     Status go_on_if_due(Runtime& rt, std::uint64_t now_ms);
+    // sign_in.cpp: Codex's account/read answered during its boot: signed in opens the thread; NoCredential ends the
+    // driver and holds the session for its login; any other failure fails the boot with the login kept.
+    Status codex_account_answered(Runtime& rt, const JsonValue& reply, std::uint64_t now_ms);
+    // sign_in.cpp: a Muse or Grok driver whose account check failed is ended, as a failed Codex boot is: the next prompt
+    // starts a fresh one, which is checked again. Its failed turn was closed first (apply_driver_message).
+    Status end_unchecked_driver(Runtime& rt, const proto::Error& why, bool had_turn);
+    // The check's deadline: true when it has passed, and the driver was ended.
+    bool account_check_overdue(Runtime& rt, std::uint64_t now_ms);
     Status open_turn_internal(Runtime& rt, std::string prompt, bool is_wake, std::uint64_t now_ms,
                               std::uint64_t* turn_out, bool is_peer = false, bool shown = false, bool adopt = false);
     // Opens the harness's own turn as the wake's and gives it the lines the adapter held.
@@ -665,6 +688,15 @@ private:
     // The harness has lost the session it was asked to resume: a new one is opened (v1 backends.py:578-590).
     Status reopen_lost_session(Runtime& rt, std::uint64_t now_ms);
     Status advance_codex_boot(Runtime& rt, std::string_view line, std::uint64_t now_ms);
+    // muse_host.cpp: a Muse host's start, request by request, and a model chosen since, before the prompt that needs it.
+    Status start_muse_boot(Runtime& rt);
+    Status advance_muse_boot(Runtime& rt, const JsonValue& doc, std::uint64_t now_ms);
+    Status settle_muse_boot(Runtime& rt, const JsonValue& open, std::uint64_t now_ms);
+    Status write_muse_boot_call(Runtime& rt, std::string_view method, std::uint64_t now_ms);
+    std::string boot_method(const Runtime& rt) const;
+    static bool muse_model_changed(const Runtime& rt);
+    Status send_muse_model(Runtime& rt, std::string prompt_line);
+    Status take_muse_model_answer(Runtime& rt, std::string_view line, std::uint64_t now_ms, bool& taken);
     Status apply_driver_message(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
     Status apply_driver_message_unflushed(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
     Status push_pending_steers(Runtime& rt, std::uint64_t now_ms);

@@ -112,7 +112,7 @@ target_link_libraries(nexus_app_drivers_base PUBLIC nexus_app_store nexus_core_c
 target_compile_options(nexus_app_drivers_base PRIVATE ${app_drivers_warnings})
 
 add_library(nexus_app_drivers STATIC sessions.h sessions.cpp restart.cpp session_goal.cpp stderr_tail.h stderr_tail.cpp
-            upgrade_drain.h upgrade_drain.cpp turn_end_undo.h sign_in.cpp muse_stuck_line.cpp)
+            upgrade_drain.h upgrade_drain.cpp turn_end_undo.h sign_in.cpp muse_stuck_line.cpp muse_host.cpp)
 target_link_libraries(nexus_app_drivers PUBLIC nexus_app_drivers_base)
 target_compile_options(nexus_app_drivers PRIVATE ${app_drivers_warnings})
 
@@ -121,7 +121,7 @@ target_compile_options(nexus_app_drivers PRIVATE ${app_drivers_warnings})
 # anyone but the admin seat; only targets that link this variant get NEXUS_DRIVERS_MOCK_HARNESS=1. Nothing at run
 # time, and nothing a session's config or store record carries, can switch it on. Never link both variants.
 add_library(nexus_app_drivers_mock_on STATIC EXCLUDE_FROM_ALL sessions.h sessions.cpp restart.cpp session_goal.cpp stderr_tail.h stderr_tail.cpp
-            upgrade_drain.h upgrade_drain.cpp turn_end_undo.h sign_in.cpp muse_stuck_line.cpp)
+            upgrade_drain.h upgrade_drain.cpp turn_end_undo.h sign_in.cpp muse_stuck_line.cpp muse_host.cpp)
 target_link_libraries(nexus_app_drivers_mock_on PUBLIC nexus_app_drivers_base)
 target_compile_options(nexus_app_drivers_mock_on PRIVATE ${app_drivers_warnings})
 target_compile_definitions(nexus_app_drivers_mock_on PRIVATE NEXUS_DRIVERS_MOCK_HARNESS=1)

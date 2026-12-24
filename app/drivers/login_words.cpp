@@ -108,11 +108,53 @@ std::optional<proto::Error> rpc_login_refusal(std::string_view method, const Jso
     return login_error(proto::ErrorCode::NoCredential, said, turn);
 }
 
-bool login_plan_is_unpaid(std::string_view plan) {
+namespace {
+
+// subscription's key for a plan: lowered, with ' ', '_' and '-' removed.
+std::string plan_key(std::string_view plan) {
     std::string norm;
     for (char c : lowered(plan)) {
         if (c != ' ' && c != '_' && c != '-') norm += c;
     }
+    return norm;
+}
+
+// The answer's error in v1's words when it is no login refusal: a harness failure (driver.py:568-576, refused).
+proto::Error refused_by_harness(std::string_view method, const JsonValue& error, std::optional<std::uint64_t> turn) {
+    std::string words;
+    if (error.is_object()) {
+        // " ".join(message.split()): whitespace runs are one space, none at either end; then at most 300 characters.
+        const std::string message = error.get_str("message").value_or("");
+        bool space = false;
+        for (char c : message) {
+            if (std::isspace(static_cast<unsigned char>(c))) {
+                space = !words.empty();
+            } else {
+                if (space) words += ' ';
+                space = false;
+                words += c;
+            }
+        }
+        if (words.size() > 300) words.resize(300);
+    }
+    return login_error(proto::ErrorCode::Harness,
+                       words.empty() ? "The harness refused " + std::string(method) + "."
+                                     : "The harness refused " + std::string(method) + ": " + words,
+                       turn);
+}
+
+// One answer's error: a login refusal (rpc_login_refusal) or a harness failure.
+proto::Error answer_error(std::string_view method, const JsonValue& error, std::optional<std::uint64_t> turn) {
+    if (error.is_object()) {
+        if (auto login = rpc_login_refusal(method, error, turn)) return std::move(*login);
+    }
+    return refused_by_harness(method, error, turn);
+}
+
+} // namespace
+
+bool login_plan_is_unpaid(std::string_view plan) {
+    const std::string norm = plan_key(plan);
     static constexpr std::array<std::string_view, 8> kUnpaid{
         "free", "freetier", "googleaifree", "none", "api", "apikey", "selfservebusinessusagebased",
         "enterprisecbpusagebased"};
@@ -134,6 +176,98 @@ std::optional<proto::Error> antigravity_tier_refusal(const JsonValue& result, st
         }
     }
     return std::nullopt;
+}
+
+std::optional<proto::Error> login_subscription(std::string_view provider, std::initializer_list<const JsonValue*> plans,
+                                               std::optional<std::uint64_t> turn) {
+    // codex_account.py:16 PERSONAL_PAID_PLANS and backends.py:372-377 PAID_PLANS, as subscription keys.
+    static constexpr std::array<std::string_view, 12> kCodexPaid{
+        "go", "plus", "pro", "prolite", "promax", "team", "selfservebusinessprolite", "business", "enterprise", "edu",
+        "eduplus", "edupro"};
+    static constexpr std::array<std::string_view, 5> kGrokPaid{
+        "supergrok", "supergrokheavy", "supergrokpro", "premium", "xpremium+"};
+    bool unpaid = false;
+    bool paid = false;
+    for (const JsonValue* plan : plans) {
+        const std::string* name = plan ? plan->as_string() : nullptr;
+        if (!name) continue;
+        unpaid = unpaid || login_plan_is_unpaid(*name);
+        const std::string key = plan_key(*name);
+        if (provider == "codex") {
+            for (std::string_view p : kCodexPaid) paid = paid || key == p;
+        } else if (provider == "grok") {
+            for (std::string_view p : kGrokPaid) paid = paid || key == p;
+        }
+    }
+    if (unpaid) {
+        return login_error(proto::ErrorCode::NoCredential,
+                           "This account does not report subscription billing for chat.", turn);
+    }
+    if (paid) return std::nullopt;
+    return login_error(proto::ErrorCode::Harness,
+                       "The provider did not identify a supported paid subscription. Check the account's plan.",
+                       turn);
+}
+
+std::optional<proto::Error> codex_account_answer(const JsonValue& reply, std::optional<std::uint64_t> turn) {
+    if (const JsonValue* error = reply.get("error")) return answer_error("account/read", *error, turn);
+    const JsonValue* result = reply.get("result");
+    const JsonValue* account = result && result->is_object() ? result->get("account") : nullptr;
+    if (!account) {
+        // No result, or a result with no "account": v1's ["account"] raises, a harness failure.
+        return login_error(proto::ErrorCode::Harness, "Codex did not report its account.", turn);
+    }
+    if (account->is_null() || (account->is_object() && account->get_str("type") == "apiKey")) {
+        return login_error(proto::ErrorCode::NoCredential, "Codex requires a ChatGPT subscription login.", turn);
+    }
+    if (!account->is_object() || account->get_str("type") != "chatgpt") {
+        return login_error(proto::ErrorCode::Harness, "Codex did not confirm a ChatGPT account.", turn);
+    }
+    return login_subscription("codex", {account->get("planType")}, turn);
+}
+
+std::optional<proto::Error> muse_account_answer(std::string_view method, const JsonValue& reply,
+                                                std::optional<std::uint64_t> turn) {
+    if (const JsonValue* error = reply.get("error")) return answer_error(method, *error, turn);
+    const JsonValue* result = reply.get("result");
+    if (!result || !result->is_object()) {
+        return login_error(proto::ErrorCode::Harness,
+                           method == "account/read" ? "Muse could not verify the browser-linked account."
+                                                    : "Muse could not verify an active subscription.",
+                           turn);
+    }
+    if (method == "account/read") {
+        const auto state = result->get_str("state");
+        if (state == "loggedOut") {
+            return login_error(proto::ErrorCode::NoCredential, "Muse reports this account is signed out.", turn);
+        }
+        if (state == "envKey" || state == "apiKey") {
+            return login_error(proto::ErrorCode::NoCredential,
+                               "Muse requires a browser-linked account for subscription chat.", turn);
+        }
+        if (state != "accountLogin" || result->get_bool("credentialRequired") != true) {
+            return login_error(proto::ErrorCode::Harness, "Muse could not verify the browser-linked account.", turn);
+        }
+        return std::nullopt;
+    }
+    const JsonValue* active = result->get("subscriptionActive");
+    if (active && active->as_bool() == false) {
+        return login_error(proto::ErrorCode::NoCredential, "Muse reports this account has no active subscription.",
+                           turn);
+    }
+    if (!active || active->as_bool() != true) {
+        return login_error(proto::ErrorCode::Harness, "Muse could not verify an active subscription.", turn);
+    }
+    return std::nullopt;
+}
+
+std::optional<proto::Error> grok_billing_answer(const JsonValue& reply, std::optional<std::uint64_t> turn) {
+    if (const JsonValue* error = reply.get("error")) return answer_error("_x.ai/billing", *error, turn);
+    const JsonValue* result = reply.get("result");
+    if (!result || !result->is_object()) {
+        return login_error(proto::ErrorCode::Harness, "Grok did not report its billing.", turn);
+    }
+    return login_subscription("grok", {result->get("subscription_tier")}, turn);
 }
 
 } // namespace nexus::app::drivers
