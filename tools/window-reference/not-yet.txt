@@ -1,0 +1,5 @@
+# What of the driven scenes (scenes.txt) is not v1.0.80's yet, or is not on purpose: the scenes it is so in, the place in
+# logical px (left,top,right,bottom), and whose it is and why. Outside these places every scene is held to v1.0.80's
+# picture; a place that is v1.0.80's by now fails its scene until its line is taken away (app/tests/window_referee.cpp).
+#
+# scene [scene ...] | left,top,right,bottom | piece: why

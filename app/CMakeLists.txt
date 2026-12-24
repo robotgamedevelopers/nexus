@@ -827,6 +827,38 @@ if(NEXUS_UNIFIED_ENGINE)
             add_test(NAME app_engine_surface_prax_test COMMAND app_engine_surface_prax_test "${CMAKE_CURRENT_SOURCE_DIR}/..")
             set_tests_properties(app_engine_surface_prax_test PROPERTIES LABELS "functional" TIMEOUT 60)
         endif()
+        if(TARGET nexus_app_window_prax)
+            # The referee: every driven scene against v1.0.80's own picture of it (tools/window-reference/README.md).
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+                add_executable(app_window_referee tests/window_referee.cpp)
+                add_library(app_window_referee_png STATIC tests/window_referee_png.cpp)
+                set_target_properties(app_window_referee_png PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+                target_compile_options(app_window_referee_png PRIVATE ${app_warnings})
+                target_link_libraries(app_window_referee_png PRIVATE prax::image prax::image_select prax::compress
+                    prax::compress_select)
+                target_link_libraries(app_window_referee PRIVATE nexus_app_engine nexus_app_window_prax app_window_referee_png)
+                target_compile_options(app_window_referee PRIVATE ${app_warnings})
+                # One test a scene, each in a directory of its own.
+                set(window_reference "${CMAKE_CURRENT_SOURCE_DIR}/../tools/window-reference")
+                set(window_scenes "${CMAKE_CURRENT_SOURCE_DIR}/../tests/fixtures/window-scenes")
+                set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${window_reference}/scenes.txt")
+                file(STRINGS "${window_reference}/scenes.txt" window_scene_lines REGEX "^[a-z0-9-]+ *\\|")
+                foreach(window_scene IN LISTS window_scene_lines)
+                    string(REGEX REPLACE " .*" "" window_scene "${window_scene}")
+                    set(window_scene_run "${CMAKE_CURRENT_BINARY_DIR}/run/window_referee/${window_scene}")
+                    file(MAKE_DIRECTORY "${window_scene_run}/cache")
+                    add_test(NAME app_window_referee_${window_scene}
+                        COMMAND app_window_referee "${CMAKE_CURRENT_SOURCE_DIR}/.." "${window_scenes}/states" "${window_scenes}"
+                                "${window_scene_run}" ${window_scene}
+                        WORKING_DIRECTORY "${window_scene_run}")
+                    set_tests_properties(app_window_referee_${window_scene} PROPERTIES LABELS "unit;functional" TIMEOUT 60
+                        FIXTURES_REQUIRED window_reference_record ENVIRONMENT
+                        "FONTCONFIG_FILE=${CMAKE_CURRENT_SOURCE_DIR}/../tests/fixtures/window-reference/fonts.conf;XDG_CACHE_HOME=${window_scene_run}/cache;TZ=UTC")
+                endforeach()
+                unset(window_scene)
+                unset(window_scene_lines)
+            endif()
+        endif()
         # Swap row 3.10 (t-sp-upgrade-keeps): an upgrade waits only for work, then stops every idle driver, which starts
         # again on its next prompt, as v1.0.80's drain (src/server/drain.h). One test a case, each in its own state
         # directory under one working directory. rig proves the harness. Every case fails on a sanitizer report.

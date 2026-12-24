@@ -1,0 +1,45 @@
+# The text scale: every part of the window, at a few steps of it.
+zoomp1-talk | talk | key:Command+=
+zoomp2-talk | talk | key:Command+= | key:Command+=
+zoomp5-talk | talk | key:Command+= | key:Command+= | key:Command+= | key:Command+= | key:Command+=
+zoomp10-talk | talk | key:Command+= | key:Command+= | key:Command+= | key:Command+= | key:Command+= | key:Command+= | key:Command+= | key:Command+= | key:Command+= | key:Command+=
+zoomm1-talk | talk | key:Command+-
+zoomm5-talk | talk | key:Command+- | key:Command+- | key:Command+- | key:Command+- | key:Command+-
+zoomp3-talk | talk | key:Command+= | key:Command+= | key:Command+=
+zoomp3-work | work | key:Command+= | key:Command+= | key:Command+=
+zoomp3-cards | cards | key:Command+= | key:Command+= | key:Command+=
+zoomp3-table | table-code | key:Command+= | key:Command+= | key:Command+=
+zoomp3-person | person-long | key:Command+= | key:Command+= | key:Command+=
+zoomp3-markdown | markdown | key:Command+= | key:Command+= | key:Command+=
+zoomp3-many | many-ais | key:Command+= | key:Command+= | key:Command+=
+zoomp3-lights | working-40 | key:Command+= | key:Command+= | key:Command+=
+zoomp3-notices | notices | key:Command+= | key:Command+= | key:Command+=
+zoomp3-peers | peers | key:Command+= | key:Command+= | key:Command+=
+zoomp3-credits | credits | key:Command+= | key:Command+= | key:Command+=
+zoomp3-goal | goal | key:Command+= | key:Command+= | key:Command+=
+zoomp3-growing | growing | key:Command+= | key:Command+= | key:Command+=
+zoomp3-find | talk | key:Command+= | key:Command+= | key:Command+= | key:Command+F
+zoomp3-menu | sessions | key:Command+= | key:Command+= | key:Command+= | key:Command+ArrowDown
+zoomp3-ask | sessions | key:Command+= | key:Command+= | key:Command+= | key:Command+W
+zoomp3-help | talk | key:Command+= | key:Command+= | key:Command+= | text:/help | key:Enter
+zoomp3-lock | talk | key:Command+= | key:Command+= | key:Command+= | lock:launch
+zoomp3-secret | secret | key:Command+= | key:Command+= | key:Command+=
+zoomm3-talk | talk | key:Command+- | key:Command+- | key:Command+-
+zoomm3-work | work | key:Command+- | key:Command+- | key:Command+-
+zoomm3-cards | cards | key:Command+- | key:Command+- | key:Command+-
+zoomm3-table | table-code | key:Command+- | key:Command+- | key:Command+-
+zoomm3-person | person-long | key:Command+- | key:Command+- | key:Command+-
+zoomm3-markdown | markdown | key:Command+- | key:Command+- | key:Command+-
+zoomm3-many | many-ais | key:Command+- | key:Command+- | key:Command+-
+zoomm3-lights | working-40 | key:Command+- | key:Command+- | key:Command+-
+zoomm3-notices | notices | key:Command+- | key:Command+- | key:Command+-
+zoomm3-peers | peers | key:Command+- | key:Command+- | key:Command+-
+zoomm3-credits | credits | key:Command+- | key:Command+- | key:Command+-
+zoomm3-goal | goal | key:Command+- | key:Command+- | key:Command+-
+zoomm3-growing | growing | key:Command+- | key:Command+- | key:Command+-
+zoomm3-find | talk | key:Command+- | key:Command+- | key:Command+- | key:Command+F
+zoomm3-menu | sessions | key:Command+- | key:Command+- | key:Command+- | key:Command+ArrowDown
+zoomm3-ask | sessions | key:Command+- | key:Command+- | key:Command+- | key:Command+W
+zoomm3-help | talk | key:Command+- | key:Command+- | key:Command+- | text:/help | key:Enter
+zoomm3-lock | talk | key:Command+- | key:Command+- | key:Command+- | lock:launch
+zoomm3-secret | secret | key:Command+- | key:Command+- | key:Command+-
