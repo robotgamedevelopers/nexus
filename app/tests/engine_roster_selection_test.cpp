@@ -145,6 +145,7 @@ void keep_order() {
         kept.arrange(roster);
         CHECK(strip.add_tab(tab(1, 0, "Dashboard")).is_ok());
         CHECK(strip.reconcile_roster_tabs(roster).is_ok());
+        kept.seen(strip);
         CHECK(kept.save(strip).ok());
         std::string text;
         CHECK(cp::read_file(order, 4096, text).code == cp::Code::not_found);   // nothing moved, nothing to keep
@@ -159,6 +160,7 @@ void keep_order() {
     std::vector<aw::TabState> without{tab(52, 51, "dee"), tab(22, 21, "bo"), tab(12, 11, "ada")};
     kept.arrange(without);
     CHECK(strip.reconcile_roster_tabs(without).is_ok());
+    kept.seen(strip);
     CHECK(names(strip) == "ada bo dee ");
     CHECK(kept.save(strip).ok());
     ae::TabOrder again(order);   // cy is away: its place is still kept

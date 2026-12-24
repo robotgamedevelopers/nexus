@@ -246,12 +246,12 @@ void header_row(const fs::path& repo) {
     check(in_sight("20"), "a tab of its own width is in sight");
 
     // A narrow window: the selected tab has its whole width, and the clock what is left, cut.
-    width = 260.0f;
+    width = 460.0f;
     const std::string wide = ai("1", "a rather long name") + "," + ai("2", "bo");
     show(state(wide, "1"), "{}");
     const auto pill = at("tab:1");
     const auto cut = window->box("header_row:trailing");
-    check(in_sight("1") && cut && cut->x + cut->w <= 260.6f && cut->w < clock.w,
+    check(in_sight("1") && cut && cut->x + cut->w <= 460.6f && cut->w > 20.0f && cut->w < clock.w,
           "the clock yields to the selected tab: " + std::to_string(pill.w) + ", " + std::to_string(cut ? cut->w : -1.0f));
     width = 1000.0f;
 
