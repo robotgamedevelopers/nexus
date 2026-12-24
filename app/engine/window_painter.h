@@ -78,7 +78,9 @@ public:
 
     // The band stays drawn but takes no input for now (the window lost the focus, Escape during a drag, a menu
     // opened over it): any press it held is cancelled (a drag goes back) and its hover leaves. Whether a press was held.
-    virtual bool cancel(double time_s) = 0;
+    // `covered`: something opened over the band, and takes the release of any press that began outside it too, so that
+    // press is forgotten as well.
+    virtual bool cancel(double time_s, bool covered) = 0;
 
     // Whether the painter takes this pointer event: a press that begins in its band, and the moves and release of that
     // press wherever they go; a move over its band with no press held anywhere (its hover). A press that began outside
