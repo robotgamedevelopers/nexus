@@ -292,7 +292,7 @@ Status ProjectShell::start(Shared& shared, Run& run, WalledRunRequest& request, 
         env["PYTHONPYCACHEPREFIX"] = run.tmp + "/pycache";
         env["XDG_CACHE_HOME"] = run.tmp + "/cache";
         env["GOCACHE"] = run.tmp + "/go-build";
-        env["npm_config_cache"] = run.tmp + "/npm";
+        env["NPM_CONFIG_CACHE"] = run.tmp + "/npm";  // npm reads either case; the wall takes npm_ for a token
     }
     drivers::add_no_keychain_git_env(env);
     for (const auto& [name, value] : env) request.server_env.push_back(name + "=" + value);
