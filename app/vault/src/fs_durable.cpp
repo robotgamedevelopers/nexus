@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
+#include <filesystem>
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -158,7 +159,8 @@ Status ensure_private_dir(const std::string& path) {
 #endif
 }
 
-Status durable_replace(const std::string& path, const void* data, std::size_t len) {
+Status durable_replace(const std::string& path, const void* data, std::size_t len, bool* renamed) {
+    if (renamed) *renamed = false;
     if (path.empty() || (!data && len > 0)) {
         return Status::fail(ErrorCode::invalid_argument, "invalid path or buffer for durable write");
     }
@@ -206,6 +208,7 @@ Status durable_replace(const std::string& path, const void* data, std::size_t le
         ::DeleteFileA(tmp.c_str());
         return f.ok() ? Status::fail(ErrorCode::io_error, "MoveFileExA failed", {}, {}, {}, {}, static_cast<int>(e)) : f;
     }
+    if (renamed) *renamed = true;
     const std::string dir = parent_dir(path);
     if (auto f = maybe_fault(FsOp::sync_dir, dir); !f.ok()) return f;
     HANDLE dh = ::CreateFileA(dir.c_str(), GENERIC_READ | GENERIC_WRITE,
@@ -278,6 +281,7 @@ Status durable_replace(const std::string& path, const void* data, std::size_t le
         ::unlink(tmp.c_str());
         return Status::fail(ErrorCode::io_error, "rename failed onto " + path, {}, {}, {}, {}, e);
     }
+    if (renamed) *renamed = true;
     const std::string dir = parent_dir(path);
     if (auto f = maybe_fault(FsOp::sync_dir, dir); !f.ok()) return f;
     ScopedFd dfd(::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
@@ -325,6 +329,37 @@ Status check_private_regular_file(const std::string& path, std::uint64_t expecte
     }
     return Status::success();
 #endif
+}
+
+Status list_dir(const std::string& path, std::vector<std::string>& out) {
+    namespace fs_std = std::filesystem;
+    out.clear();
+    if (auto f = maybe_fault(FsOp::list_dir, path); !f.ok()) return f;
+    const std::string fix = "restore read and search permission on " + path +
+                            " (owner-only, 0700); the vault refuses to load until it can list it";
+    std::error_code ec;
+    const fs_std::file_status st = fs_std::status(path, ec);
+    if (st.type() == fs_std::file_type::not_found) return Status::success();
+    if (ec) {
+        return Status::fail(ErrorCode::io_error, "cannot stat vault directory " + path + ": " + ec.message(), {}, {},
+                            {}, fix, ec.value());
+    }
+    if (st.type() != fs_std::file_type::directory) {
+        return Status::fail(ErrorCode::io_error, "vault path is not a directory: " + path, {}, {}, {}, fix);
+    }
+    fs_std::directory_iterator it(path, ec);
+    const fs_std::directory_iterator end;
+    while (!ec && it != end) {
+        out.push_back(it->path().string());
+        it.increment(ec);
+    }
+    if (ec) {
+        out.clear();
+        return Status::fail(ErrorCode::io_error, "cannot list vault directory " + path + ": " + ec.message(), {}, {},
+                            {}, fix, ec.value());
+    }
+    std::sort(out.begin(), out.end());
+    return Status::success();
 }
 
 Status secure_read_file(const std::string& path, std::size_t max_bytes, SecretBytes& out, bool require_mode_0600) {
