@@ -65,8 +65,18 @@ struct WindowEvent {
     bool focused = false;
     std::uint32_t width_px = 0, height_px = 0;
     float scale = 1.0f;
-    // Owned text for a paste larger than the inline keystroke buffer.
+    // Interface minor 1's: see interface::Input.
+    std::uint32_t clicks = 0;
+    bool scroll_lines = false;
+    std::uint32_t selection_start = 0, selection_end = 0;
+    // A paste's or a drop's text, longer than the inline keystroke buffer holds, and the rest of what it carries.
     std::string paste_text;
+    std::vector<std::string> files = {};
+    std::uint64_t image_bytes = 0;
+    std::shared_ptr<platform::Handle> image;  // the file the PNG is in; sent with the event
+    bool read_failed = false;
+    // Not whole yet: its place among the input is kept, and nothing after it is taken, until it is (0: whole). Never sent.
+    std::uint64_t pending = 0;
 };
 
 // The prompt caret in top-left coordinates of the surface, in pixels.
@@ -115,7 +125,7 @@ const char* backend_name(BackendKind kind) noexcept;
 Status validate_geometry(const WindowGeometry& geom) noexcept;
 bool is_platform_rescue_chord(const WindowEvent& ev, const interface::RescueChord& custom = interface::RescueChord{},
                               bool intercept_platform = true) noexcept;
-// Transfers any owned paste payload into dst.
+// Transfers any owned paste payload into dst. The event's image file goes with the message, not the input (pop_input).
 void to_interface_input(WindowEvent& src, interface::Input& dst);
 std::uint32_t mac_keycode_for_ascii(char ch) noexcept;
 

@@ -423,6 +423,27 @@ void test_input_translation_and_rescue_chord() {
     CHECK(p.pop_input(msg, target, rescue_toggle));
     CHECK(msg.input.text.empty());
 
+    // A paste with everything a clipboard can hold, its image's file sent with the message; the next event carries none.
+    win::WindowEvent whole{};
+    whole.kind = iface::InputKind::paste;
+    whole.paste_text = "words";
+    whole.files = {"/tmp/a b.png"};
+    nexus::core::platform::Handle image, image_far;
+    CHECK_OK(nexus::core::platform::local_pair(image, image_far));
+    whole.image = std::make_shared<nexus::core::platform::Handle>(std::move(image));
+    whole.image_bytes = 3;
+    CHECK_OK(p.inject_event(whole));
+    win::WindowEvent click{};
+    click.kind = iface::InputKind::pointer_down;
+    click.clicks = 2;
+    CHECK_OK(p.inject_event(click));
+    CHECK(p.pop_input(msg, target, rescue_toggle));
+    CHECK(msg.input.kind == iface::InputKind::paste && msg.input.text == "words" && msg.input.files == whole.files &&
+          msg.input.image_bytes == 3 && msg.handle.valid());
+    CHECK(p.pop_input(msg, target, rescue_toggle));
+    CHECK(msg.input.kind == iface::InputKind::pointer_down && msg.input.clicks == 2 && msg.input.files.empty() &&
+          msg.input.image_bytes == 0 && !msg.handle.valid());
+
     // Inject Cmd+Ctrl+Shift+R + trailing Text("R") + KeyUp('R'): ALL MUST BE INTERCEPTED & NEVER REACH APP!
     win::WindowEvent chord_down{};
     chord_down.kind = iface::InputKind::key_down;
