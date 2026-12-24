@@ -221,7 +221,8 @@ public:
             } else {
                 m.id = "nx-0-" + std::to_string(m.seq);
                 m.upstream_id = f.header.id;
-                b.meta.seen_upstream_ids.insert(f.header.id);
+                // A record of its own, as the bus keeps it: the metadata does not hold these (bus.seen).
+                puts.push_back(V2Put{"bus.seen", f.header.id, "1", {}});
             }
             m.from_ai = f.header.sender;
             m.from_address = f.header.sender;
