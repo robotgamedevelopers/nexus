@@ -7,6 +7,7 @@
 
 #include "element.h"
 
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -26,6 +27,7 @@ struct ReplyLook {
     PrColor ink{};                       // the text
     std::optional<PrColor> link_ink;     // unset: the text's
     std::optional<PrColor> code_ink;     // unset: the text's
+    std::map<std::string, PrColor, std::less<>> message_inks;   // the text's, for a message that is just these words
 
     // Where it wraps.
     float width_percent = 100.0f;    // of the column: tables, code and images; and the most prose may take

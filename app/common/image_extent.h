@@ -1,4 +1,4 @@
-// The extent a JPEG's and a WebP's own bytes give: the server checks a reply's image with it before the bytes leave
+// The extent a JPEG's, a WebP's and a GIF's own bytes give, and the bounds on one image: the server checks a reply's image with it before the bytes leave
 // (app/engine/reply_image.cpp), and the window sizes the picture's place by it when they arrive (app/window/transcript.cpp).
 #pragma once
 
@@ -125,5 +125,66 @@ inline bool webp_extent(const Bytes& b, std::uint32_t* w, std::uint32_t* h) {
     *h = max_h;
     return true;
 }
+
+// A GIF's extent: its screen, or any frame reaching past it.
+inline bool gif_extent(const Bytes& b, std::uint32_t* w, std::uint32_t* h) {
+    if (b.size() < 13) return false;
+    std::uint32_t max_w = le16(b, 6);
+    std::uint32_t max_h = le16(b, 8);
+    if (max_w == 0 || max_h == 0) return false;
+    const std::uint8_t packed = b[10];
+    std::size_t at = 13;
+    if ((packed & 0x80u) != 0) {
+        const std::size_t table = std::size_t{3} * (std::size_t{1} << ((packed & 0x07u) + 1));
+        if (table > b.size() - at) return false;
+        at += table;
+    }
+    const auto skip_sub_blocks = [&]() {
+        while (at < b.size()) {
+            const std::size_t len = b[at++];
+            if (len == 0) return true;
+            if (len > b.size() - at) return false;
+            at += len;
+        }
+        return false;
+    };
+    while (at < b.size()) {
+        const std::uint8_t intro = b[at++];
+        if (intro == 0x3b) break;
+        if (intro == 0x00) continue;
+        if (intro == 0x21) {
+            if (at >= b.size()) return false;
+            ++at;
+            if (!skip_sub_blocks()) return false;
+        } else if (intro == 0x2c) {
+            if (at + 9 > b.size()) return false;
+            const std::uint32_t left = le16(b, at), top = le16(b, at + 2);
+            const std::uint32_t fw = le16(b, at + 4), fh = le16(b, at + 6);
+            const std::uint8_t local = b[at + 8];
+            at += 9;
+            if (fw == 0 || fh == 0) return false;
+            if (left + fw > max_w) max_w = left + fw;
+            if (top + fh > max_h) max_h = top + fh;
+            if ((local & 0x80u) != 0) {
+                const std::size_t table = std::size_t{3} * (std::size_t{1} << ((local & 0x07u) + 1));
+                if (table > b.size() - at) return false;
+                at += table;
+            }
+            if (at >= b.size()) return false;
+            ++at;  // LZW minimum code size
+            if (!skip_sub_blocks()) return false;
+        } else {
+            return false;
+        }
+    }
+    *w = max_w;
+    *h = max_h;
+    return true;
+}
+
+// The bounds of one image a reply shows (v1.0.80 src/image_check.h): its bytes, each side, and its pixels.
+inline constexpr std::size_t kMaxImageBytes = 10u * 1024u * 1024u;
+inline constexpr std::uint32_t kMaxImageSide = 8192u;
+inline constexpr std::uint64_t kMaxImagePixels = 32ull * 1024ull * 1024ull;
 
 }  // namespace nexus::app::common::image_extent
