@@ -211,6 +211,9 @@ public:
     Status snapshot_checked(BusState& out) const;
     std::vector<BusMessage> messages_for_session(std::uint64_t session_id) const;
 
+    // What is held for each AI, for the trace walk (app/tests/friend_push_walk.cpp) only.
+    const FriendNotes& friend_notes_for_test() const { return friend_notes_; }
+
     // Test-only fault injection (for TLA+ trace walk rejection witnesses).
     void set_fault_for_test(BusFault fault);
     // The backend this bus commits through, for a caller that adds its own records to a bus commit

@@ -61,8 +61,8 @@ drivers::TurnRider UnifiedServerEngine::friend_rider(const std::string& ai) {
     return rider;
 }
 
-std::size_t UnifiedServerEngine::serve_friends(std::uint64_t now_ms) {
-    if (!friend_facts_ || !drivers_) return 0;
+bool UnifiedServerEngine::read_friends(std::uint64_t now_ms) {
+    if (!friend_facts_ || !drivers_) return false;
     if (!friends_seeded_) {
         // The first reading tells nothing of what it finds, so it must find everyone.
         for (const auto& id : drivers_->session_ids()) {
@@ -74,8 +74,12 @@ std::size_t UnifiedServerEngine::serve_friends(std::uint64_t now_ms) {
         }
         friends_seeded_ = true;
     }
-    if (!bus_->friends_due(friend_facts_->take_changed())) return 0;
+    if (!bus_->friends_due(friend_facts_->take_changed())) return false;
     bus_->update_friends(friend_facts_->read(now_ms));
+    return true;
+}
+
+std::size_t UnifiedServerEngine::wake_friends() {
     std::size_t opened = 0;
     for (const auto& wake : bus_->friend_wakes()) {
         bus::WakeDeliveryRequest req;

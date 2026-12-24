@@ -575,7 +575,8 @@ private:
     void open_friend_facts(const migration::V1Registry& registry, const std::vector<RosterAiSettings>& settings);
     void see_friend(const drivers::SessionSnapshot& snap, std::uint64_t sid, std::uint64_t now_ms);
     drivers::TurnRider friend_rider(const std::string& ai);
-    std::size_t serve_friends(std::uint64_t now_ms);
+    bool read_friends(std::uint64_t now_ms);  // true when a reading was due
+    std::size_t wake_friends();
     std::unique_ptr<AttentionFacts> attention_;
     std::unique_ptr<sync::ServerSync> server_sync_;
     std::uint64_t next_sync_conn_id_ = 1;
