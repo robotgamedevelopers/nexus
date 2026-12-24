@@ -128,7 +128,8 @@ struct Walk {
         unstarted[a] = false;
         record("hear", a);
     }
-    std::map<std::string, bool> unstarted;
+    std::map<std::string, bool> unstarted;              // a start stopped while it waited, not heard yet
+    std::map<std::string, std::uint64_t> claimed_at;
 
     void step(bool deaf) {
         // One account at a time has something for the loop: a tick is one step of the model.
@@ -153,7 +154,7 @@ struct Walk {
                 return record("refuse", a);
             case 1:
                 if (st != "needed") return;
-                ++now;
+                claimed_at[a] = ++now;
                 act(signin::PrivateActionKind::SignInClaim, a);
                 return record("claim", a);
             case 2:
@@ -166,13 +167,9 @@ struct Walk {
                 if (st != "running") return;
                 // Every other running flow is claimed a millisecond apart: only this one's time is up, or none is moved.
                 const std::string& other = a == "a" ? kAccounts[1] : kAccounts[0];
-                const std::uint64_t later = now;
-                now = *hub->sign_ins().deadline();
                 const std::uint64_t mine = flow_of(a);
-                if (state_of(other) == "running" && flow_of(other) < mine) {
-                    now = later;
-                    return;
-                }
+                if (state_of(other) == "running" && claimed_at[other] < claimed_at[a]) return;
+                now = claimed_at[a] + signin::kSignInDeadlineMs;
                 unstarted[a] = unstarted[a] || waiting != 0;
                 hub->expire_sign_ins();
                 if (flow_of(a) == mine) fail("a deadline that did not end its flow");
