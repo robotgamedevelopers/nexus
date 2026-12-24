@@ -1338,21 +1338,23 @@ BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_vi
     if (tool_name == "nexus_registry") {
         return handle_nova_config(caller, tool_name, args, policy, dir, runner, inherited_env);
     }
-    static const std::set<std::string_view> allowed = {
+    static const std::set<std::string_view> allowed_common = {
+        "action", "args", "to", "subject", "body", "re", "id", "tool", "name", "full",
+        "query", "text", "waitSeconds", "timeoutSeconds",
+    };
+    // secrets is nexus_fleet's alone (v1 076cbed36).
+    static const std::set<std::string_view> allowed_fleet = {
         "action", "args", "to", "subject", "body", "re", "id", "tool", "name", "full",
         "query", "text", "waitSeconds", "timeoutSeconds", "secrets",
     };
+    const std::set<std::string_view>& allowed = tool_name == "nexus_fleet" ? allowed_fleet : allowed_common;
     static const std::set<std::string_view> spoof = {
-        "as", "from", "ai", "ai_name", "caller", "caller_ai", "account", "owner", "is_admin", "admin", "session_id",
+        "as", "from", "ai", "ai_name", "caller", "caller_ai", "account", "owner", "is_admin", "admin",
+        "session_id", "is_child",
     };
     std::string why;
     if (!check_unknown_keys(args, allowed, spoof, why)) {
         return make_refusal("", "", "bridge." + std::string(tool_name), caller.access_domain(), {}, why);
-    }
-    // secrets is nexus_fleet's alone (v1 076cbed36).
-    if (tool_name != "nexus_fleet" && args.find("secrets") != nullptr) {
-        return make_refusal("", "", "bridge." + std::string(tool_name), caller.access_domain(), {},
-                            "unknown argument key 'secrets'");
     }
     std::vector<std::string> secret_names;
     if (!parse_fleet_secrets(args, secret_names, why)) {

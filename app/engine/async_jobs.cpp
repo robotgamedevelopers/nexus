@@ -77,6 +77,11 @@ void AsyncJobCoordinator::drain_wake_pipe_nonblocking() {
     }
 }
 
+core::platform::native_handle AsyncJobCoordinator::wakeup_read_handle() {
+    std::lock_guard<std::mutex> lock(wake_read_mu_);
+    return wake_read_.valid() ? wake_read_.get() : core::platform::invalid_handle;
+}
+
 void AsyncJobCoordinator::wait_for_wakeup(int timeout_ms) {
     {
         std::lock_guard<std::mutex> lock(wake_read_mu_);
