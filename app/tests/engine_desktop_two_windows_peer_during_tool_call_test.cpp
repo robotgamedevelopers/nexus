@@ -30,6 +30,8 @@ constexpr char kPeer1ReplyFull[] = "Acknowledged mid-tool peer ping: received.";
 
 constexpr char kPeer2Subject[] = "post-tool-followup";
 constexpr char kPeer2Body[] = "peer-bus-followup-after-turn-one";
+const std::string kPeer1Shown = std::string("nexus/beta\n") + kPeer1Subject + "\n\n" + kPeer1Body;
+const std::string kPeer2Shown = std::string("nexus/beta\n") + kPeer2Subject + "\n\n" + kPeer2Body;
 constexpr char kPeer2Partial[] = "Alpha answered follow-up peer mail: ";
 constexpr char kPeer2Suffix[] = "done.";
 constexpr char kPeer2Full[] = "Alpha answered follow-up peer mail: done.";
@@ -455,9 +457,11 @@ void test_two_windows_peer_during_tool_call(const char* repo_root) {
                                  win_b.cursor_look(alpha_id) == sync::CursorLook::Grey &&
                                  ta && ta->streaming_text().empty() &&
                                  tb && tb->streaming_text().empty() &&
-                                 nexus::app::test::spoken(*ta).size() == 6u &&
-                                 nexus::app::test::spoken(*ta)[5].text == kPeer2Full &&
-                                 nexus::app::test::spoken(*tb).size() == 6u;
+                                 nexus::app::test::spoken(*ta).size() == 5u &&
+                                 nexus::app::test::spoken(*ta)[4].text == kPeer2Full &&
+                                 nexus::app::test::spoken(*tb).size() == 5u &&
+                                 nexus::app::test::shows_message(*ta, kPeer1Shown) && nexus::app::test::shows_message(*ta, kPeer2Shown) &&
+                                 nexus::app::test::shows_message(*tb, kPeer1Shown) && nexus::app::test::shows_message(*tb, kPeer2Shown);
                       }),
                       "Turn 2 settled cleanly on BOTH windows");
 

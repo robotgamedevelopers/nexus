@@ -279,7 +279,8 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
 
     // What the person does through the window is their activity, through the lock as a click is (window_shell.h
     // header_input); a pointer that only passes over it, and a release, are not.
-    const bool key = input.kind == InputKind::key_down || input.kind == InputKind::text || input.kind == InputKind::scroll;
+    const bool key = input.kind == InputKind::key_down || input.kind == InputKind::text || input.kind == InputKind::paste ||
+                     input.kind == InputKind::scroll;
     const auto act_kind = input.kind == InputKind::pointer_down ? HeaderInput::Press : key ? HeaderInput::Key : HeaderInput::Passing;
     WindowPainter::Events events;
     bool taken = painter_->input(input, c.time_s, events);
@@ -293,7 +294,7 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
             return true;
         }
     }
-    if (!taken && (input.kind == InputKind::key_down || input.kind == InputKind::text)) {
+    if (!taken && (input.kind == InputKind::key_down || input.kind == InputKind::text || input.kind == InputKind::paste)) {
         taken = painter_->focused_input(input, c.time_s, events);
     }
     if (!taken) {

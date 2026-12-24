@@ -81,13 +81,15 @@ public:
             if (!taken) window_->push(e);
             return settle(time_s, events);
         case InputKind::key_down:
-        case InputKind::text:
         case InputKind::paste:
-        case InputKind::drop: return taken ? settle(time_s, events) : pass(events);
-        case InputKind::pointer_leave:   // no press is held: the hand-drawn page hears of it too
+        case InputKind::text: return taken ? settle(time_s, events) : pass(events);
+        case InputKind::pointer_leave: {
+            // Nothing is hovered any more; the hand-drawn window hears of it too.
             window_->leave();
             (void)settle(time_s, events);
             return false;
+        }
+        case InputKind::drop:
         case InputKind::focus:
         case InputKind::resize: return false;
         }

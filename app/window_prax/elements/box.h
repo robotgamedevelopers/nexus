@@ -4,6 +4,8 @@
 //   align ("stretch", "start", "center", ...), justify ("start", "space_between", ...)        of its children
 //   overflow ("visible", "clip", "scroll", "scroll_y"), wrap                                  of its content
 //   background (a panel's: one of the kit's, "app", "panel", "raised", ...), fill (#rrggbb[aa]), radius (px)
+//   level: a whole number, its place in the stack where boxes overlap: a higher one is over a lower one, and any over
+//     what gives none
 //   border: {"top": {"width", "color"}, "right", "bottom", "left"}
 //   and where it sits (place.h)
 //

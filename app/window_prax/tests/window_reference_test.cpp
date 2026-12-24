@@ -48,7 +48,7 @@ struct Except {
 };
 constexpr Except kExcept[] = {
     // Under every AI's conversation.
-    {"", 0, 643, kWidth, kHeight, "the prompt is drawn by hand still (piece W3)"},
+    {"", 0, 642, kWidth, kHeight, "the prompt is drawn by hand still (piece W3)"},
     {"", 25, 580, 60, 630, "the state's lights are piece W4's; their room is kept (kLights)"},
     // Pages that are not a conversation at rest.
     {"empty", 0, 0, kWidth, kHeight, "a window with no tab has no header, and its page is drawn by hand still"},
@@ -58,9 +58,10 @@ constexpr Except kExcept[] = {
 };
 
 // Where the prompt begins at v1.0.80's shipped sizes: its height and the footer's padding above and below it.
-constexpr float kPromptTop = 643;
-// The room v1.0.80's state lights take under what stands last: 28 high, and 28 below it, not a whole entry's gap.
-constexpr const char* kLights = R"({"kind":"row","key":"lights","height":28,"margin_top":-16.8,"flex":"fixed"})";
+constexpr float kPromptTop = 642.8f;   // 780 less 28, 81.2 and 28
+// The room v1.0.80's state lights take under what stands last: 28 high, and 28.6 below it (the
+// caret's room in the prompt; src/view.cpp, the strip's `above`), not a whole entry's gap.
+constexpr const char* kLights = R"({"kind":"row","key":"lights","height":28,"margin_top":-16.2,"flex":"fixed"})";
 
 int failures = 0;
 

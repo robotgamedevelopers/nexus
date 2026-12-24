@@ -7,6 +7,8 @@
 #include "app/drivers/sessions.h"
 #include "app/window/transcript.h"
 
+#include <cstddef>
+#include <string>
 #include <vector>
 
 namespace nexus::app::test {
@@ -38,6 +40,16 @@ inline std::vector<drivers::SessionSnapshot::TranscriptItem> spoken(
         }
     }
     return out;
+}
+
+// Whether the transcript holds another AI's message exactly once, as the person reads it: the sender, then the
+// subject and the body, never the envelope the AI was given.
+inline bool shows_message(const window::SessionTranscript& view, const std::string& text) {
+    std::size_t n = 0;
+    for (const auto& e : view.committed_entries()) {
+        n += e.kind == window::TranscriptEntryKind::Bus && e.text == text ? 1u : 0u;
+    }
+    return n == 1;
 }
 
 }  // namespace nexus::app::test
