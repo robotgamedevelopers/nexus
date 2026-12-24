@@ -222,7 +222,7 @@ std::size_t Redactor::max_holdback_len_with(const NeedleTable& tbl, std::string_
 }
 
 // Moves `cut`, the point up to which `text` is let go, back until it falls inside no registered secret that is there
-// whole and inside no token, authorization header or URL: what is held back for one secret must not split another.
+// whole and inside no token, authorization header, URL or private key: what is held back for one secret must not split another.
 std::size_t Redactor::whole_cut_with(const NeedleTable& tbl, std::string_view text, std::size_t cut) const {
     // Each step back can put the cut inside another one, so again until it stands still. A chain this long is one secret
     // repeated over itself; the cut then stands where one begins, as when the whole text is scrubbed from there.
@@ -237,6 +237,9 @@ std::size_t Redactor::whole_cut_with(const NeedleTable& tbl, std::string_view te
             const std::size_t from = end - std::min(end, kMaxTokenHold);
             const std::size_t back = structural_holdback(text.substr(from, end - from));
             if (back > 1 && text.size() - end + back <= kMaxTokenHold) cut = end - back;
+            const std::size_t begin = text.substr(0, cut).rfind("-----BEGIN ");
+            bool closed = false;
+            if (begin != std::string_view::npos && begin + pem_scan::scan_pem_span(text, begin, closed) > cut) cut = begin;
         }
         for (const auto& rule : tbl.rules) {
             const std::size_t reach = rule.needle.size() - 1;
