@@ -23,7 +23,11 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
+#include <map>
 #include <string>
+#include <fcntl.h>
+#include <sys/file.h>
 #include <vector>
 
 #include <limits.h>
@@ -51,21 +55,41 @@ std::size_t items_with(const drivers::SessionSnapshot& s, const std::string& tex
                                                   [&](const auto& it) { return it.text == text; }));
 }
 
-}  // namespace
-
-int main() {
-    std::string base = (fs::current_path() / "engine-import-release-XXXXXX").string();
-    if (::mkdtemp(base.data()) == nullptr) {
-        std::fprintf(stderr, "mkdtemp failed\n");
-        return 1;
+// Row 6.3, offline only. The fixture's store lock stands in for a running v1.
+// Compare every directory, link target and regular file before handing it back.
+using Tree = std::map<std::string, std::string>;
+Tree snapshot(const std::string& root) {
+    Tree tree;
+    for (const auto& entry : fs::recursive_directory_iterator(root)) {
+        const auto& path = entry.path();
+        if (entry.is_symlink()) {
+            tree[path.string()] = "link " + fs::read_symlink(path).string();
+        } else if (entry.is_directory()) {
+            tree[path.string()] = "directory";
+        } else {
+            std::ifstream file(path, std::ios::binary);
+            check(file.good(), "open " + path.string());
+            tree[path.string()] = "file " + std::string(std::istreambuf_iterator<char>(file), {});
+            check(!file.bad(), "read " + path.string());
+        }
     }
-    char resolved[PATH_MAX];
-    if (::realpath(base.c_str(), resolved) != nullptr) base = resolved;
-    const std::string v1 = base + "/v1", to = base + "/v2";
-    mig::testing::make_v1_for_gate(v1);
+    return tree;
+}
+
+int take_lock(const std::string& v1) {
+    const int fd = ::open((v1 + "/store").c_str(), O_RDONLY | O_DIRECTORY);
+    if (fd >= 0 && ::flock(fd, LOCK_EX | LOCK_NB) == 0) return fd;
+    if (fd >= 0) ::close(fd);
+    check(false, "v1 can take its store lock");
+    return -1;
+}
+
+void run_release(const std::string& base, const std::string& v1, const std::string& to, int round) {
     const std::uint64_t t0 = mig::testing::kT0;
 
     {
+        const int fd = round ? take_lock(v1) : -1;
+        if (round && fd < 0) return;
         mig::ImportOptions o;
         o.from = v1;
         o.to = to;
@@ -76,6 +100,11 @@ int main() {
         g.from = v1;
         g.to = to;
         mig::GateReport gate_rep;
+        if (round) {
+            check(mig::release_v1_gate(g, gate_rep).code == mig::StatusCode::Refused,
+                  "no release while v1 holds its lock");
+            ::close(fd);
+        }
         const auto released = mig::release_v1_gate(g, gate_rep);
         check(released.ok(), "the release succeeds: " + released.message);
         check(gate_rep.wakes == 2 && gate_rep.held_messages == 1 && gate_rep.open_turns == 1,
@@ -105,6 +134,7 @@ done
     nexus::app::engine::EngineConfig cfg;
     cfg.state_dir = to;
     cfg.clock_override = &clock;
+    std::string answer;
     nexus::app::engine::UnifiedServerEngine eng(cfg);
     const auto st = eng.open(false);
     check(st.ok(), "the engine opens the release: " + st.what);
@@ -118,6 +148,12 @@ done
         check(held_queued, "the mail v1 held is in the bus, not said to be delivered");
         check(bs.wakes.size() == 2, "both wakes are in the live bus (" + std::to_string(bs.wakes.size()) + ")");
 
+        if (round) {
+            const auto later = std::count_if(bs.messages.begin(), bs.messages.end(), [](const auto& m) {
+                return m.id == "nx-2-00000000000000000000000000000003";
+            });
+            check(later == (round == 2 ? 1 : 0), "only the second import has the message v1 received on return");
+        }
         const auto* birch = eng.drivers().session("2");
         check(birch != nullptr && birch->open_turn == 0 && birch->return_owed >= 1,
               "birch's open v1 turn is cut by the restart recovery, RETURNED owed");
@@ -145,6 +181,7 @@ done
             const auto started = eng.drivers().admin_start("1", true, clock.now_ms());
             check(started.is_ok(), "alder's driver starts: " + started.message());
             const std::uint64_t first = alder->open_turn;
+            answer = "reply " + std::to_string(first);
             check(first != 0 && items_with(*alder, "And the gate?") == 1,
                   "the person's queued prompt opens its turn with its entry");
             // Each poll waits at most 50 ms for the driver's lines; 100 of them bound the wait.
@@ -183,6 +220,50 @@ done
         check(held_copies == 1, "the held message is one message");
     }
     eng.close();
+
+    if (round) {
+        nexus::app::engine::UnifiedServerEngine reopened(cfg);
+        const auto opened = reopened.open(false);
+        check(opened.ok(), "reopen v2 before returning to v1: " + opened.what);
+        if (opened.ok()) {
+            const auto* saved = reopened.drivers().session("1");
+            check(saved && !answer.empty() && items_with(*saved, answer) == 1,
+                  "the queued prompt's answer survives in v2");
+        }
+        reopened.close();
+    }
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    std::string base = (fs::current_path() / "engine-import-release-XXXXXX").string();
+    if (::mkdtemp(base.data()) == nullptr) {
+        std::fprintf(stderr, "mkdtemp failed\n");
+        return 1;
+    }
+    char resolved[PATH_MAX];
+    if (::realpath(base.c_str(), resolved) != nullptr) base = resolved;
+    const std::string v1 = base + "/v1";
+    mig::testing::make_v1_for_gate(v1);
+    if (argc == 2 && std::string(argv[1]) == "--rehearsal") {
+        // No external effects. v1 still owes its original work on return. Never
+        // treat this as a reverse import or replay real work in both servers.
+        for (int round : {1, 2}) {
+            const auto before = snapshot(v1);
+            run_release(base, v1, base + "/v2-" + std::to_string(round), round);
+            const int fd = take_lock(v1);
+            if (fd < 0) break;
+            check(snapshot(v1) == before, "the original v1 tree is unchanged on return");
+            mig::testing::v1_appends_message(v1, round == 1 ? 3 : 4);
+            check(snapshot(v1) != before, "v1 accepts another record on return");
+            ::close(fd);
+            if (failures) break;
+            std::printf("offline round %d: imported, answered in v2, returned to writable v1\n", round);
+        }
+    } else {
+        run_release(base, v1, base + "/v2", 0);
+    }
 
     std::error_code ec;
     fs::remove_all(base, ec);
