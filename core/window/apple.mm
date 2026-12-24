@@ -76,13 +76,63 @@
 #include <cstdio>
 
 #if !TARGET_OS_IPHONE
-@interface NexusSurfaceView : NexusCoreTextInputView
+@interface NexusSurfaceView : NexusCoreTextInputView <NSDraggingDestination>
+- (void)queueClipboard:(const nexus::core::window::MacClipboard&)held as:(nexus::core::interface::InputKind)kind
+                   atX:(float)x y:(float)y;
 - (void)setPresentationStretch:(BOOL)stretch;
 @end
 
 @implementation NexusSurfaceView {
     BOOL trackingResize_;
     BOOL presentationStretch_;
+}
+
+- (instancetype)initWithFrame:(NSRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        // Moves over the window with no button held, and its leaving, for the application's hover.
+        [self addTrackingArea:[[NSTrackingArea alloc]
+            initWithRect:NSZeroRect
+                 options:NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited | NSTrackingActiveInKeyWindow |
+                         NSTrackingInVisibleRect
+                   owner:self
+                userInfo:nil]];
+        [self registerForDraggedTypes:@[NSPasteboardTypeFileURL, NSPasteboardTypeString, NSPasteboardTypePNG,
+                                        NSPasteboardTypeTIFF]];
+    }
+    return self;
+}
+
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+    return (sender.draggingSourceOperationMask & NSDragOperationCopy) != 0 ? NSDragOperationCopy : NSDragOperationNone;
+}
+
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
+    nexus::core::window::WindowEvent at{};
+    (void)nexus::core::window::mac_content_point(self, sender.draggingLocation, at);
+    [self queueClipboard:nexus::core::window::read_mac_pasteboard(sender.draggingPasteboard)
+                      as:nexus::core::interface::InputKind::drop atX:at.x y:at.y];
+    return YES;
+}
+
+// Text and files go in at once, in their place among the keys. An image is written to its file (and made a PNG, if it is
+// not one) off the window's thread, so a large one never holds up a frame, and goes in when it is ready.
+- (void)queueClipboard:(const nexus::core::window::MacClipboard&)held as:(nexus::core::interface::InputKind)kind
+                   atX:(float)x y:(float)y {
+    if (held.png.length == 0 && held.other_image.length == 0) {
+        auto event = nexus::core::window::make_clipboard_event(kind, held);
+        event.x = x; event.y = y;
+        if (nexus::core::window::clipboard_event_holds_anything(event)) [self queueInput:event];
+        return;
+    }
+    const nexus::core::window::MacClipboard kept = held;
+    __weak NexusSurfaceView* weak = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        auto event = std::make_shared<nexus::core::window::WindowEvent>(
+            nexus::core::window::make_clipboard_event(kind, kept));
+        event->x = x; event->y = y;
+        dispatch_async(dispatch_get_main_queue(), ^{ [weak queueInput:*event]; });
+    });
 }
 
 - (void)setPresentationStretch:(BOOL)stretch {
@@ -260,7 +310,7 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
             }
             close_delegate_ = nil;
             for (auto& sl : imported_) { if (sl.second) { CFRelease(sl.second); sl.second = nullptr; } sl.first = 0; }
-            left_pressed_ = false;
+            buttons_ = {};
 #endif
             layer_.contents = nil; layer_ = nil; native_display_ = false; has_presented_ = false; } }
 
@@ -384,7 +434,7 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
             while (out_count < cap) {
                 if (!window_.isKeyWindow) {
                     [input_view cancelComposition];
-                    left_pressed_ = false;
+                    buttons_.held = 0;
                 }
                 if ([input_view popInput:out[out_count]]) {
                     ++out_count;
@@ -411,9 +461,8 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
                     } else if (!input_view.hasMarkedText && is_plain_paste_shortcut(we.modifiers, we.key_sym)) {
                         if (t == NSEventTypeKeyDown && !we.repeated) {
                             [input_view cancelComposition];
-                            NSString* value = [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
-                            WindowEvent paste = make_paste_event(value);
-                            if (!paste.paste_text.empty()) out[out_count++] = std::move(paste);
+                            [input_view queueClipboard:read_mac_pasteboard(NSPasteboard.generalPasteboard)
+                                                    as:interface::InputKind::paste atX:0.0f y:0.0f];
                         }
                     } else if (!input_view.hasMarkedText && clipboard_command(we.modifiers, we.key_sym) != ClipboardCommand::none) {
                         if (t == NSEventTypeKeyDown && !we.repeated) {
@@ -426,18 +475,21 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
                         [NSApp sendEvent:ev];
                     }
                     continue;
-                } else if (t == NSEventTypeLeftMouseDown || t == NSEventTypeLeftMouseUp ||
-                           t == NSEventTypeMouseMoved || t == NSEventTypeLeftMouseDragged) {
+                } else if (is_mac_pointer_event(t)) {
+                    const bool pressed_or_released = is_mac_button_event(t);
+                    const std::uint32_t button =
+                        is_mac_hover_event(t) ? 0u : static_cast<std::uint32_t>(ev.buttonNumber);
                     if (ev.window == window_ &&
-                        translate_mac_pointer(window_.contentView, t, ev.locationInWindow, left_pressed_, we)) {
-                        if (t == NSEventTypeLeftMouseDown) [input_view cancelComposition];
+                        translate_mac_pointer(window_.contentView, t, ev.locationInWindow, button, buttons_, we)) {
+                        if (we.kind == interface::InputKind::pointer_down) [input_view cancelComposition];
                         we.modifiers = map_ns_modifiers(ev.modifierFlags);
-                        we.button = static_cast<std::uint32_t>(ev.buttonNumber);
+                        if (pressed_or_released) we.clicks = static_cast<std::uint32_t>(std::max<NSInteger>(1, ev.clickCount));
                         [input_view queueInput:we];
                     }
                 } else if (t == NSEventTypeScrollWheel && ev.window == window_) {
                     if (translate_mac_scroll(window_.contentView, ev.locationInWindow, ev.scrollingDeltaX,
-                                             ev.scrollingDeltaY, ev.hasPreciseScrollingDeltas, we)) {
+                                             ev.scrollingDeltaY, ev.hasPreciseScrollingDeltas,
+                                             mac_scroll_phase(ev.phase, ev.momentumPhase), we)) {
                         we.modifiers = map_ns_modifiers(ev.modifierFlags);
                         out[out_count++] = we;
                     }
@@ -573,7 +625,7 @@ private: bool native_display_ = false, has_presented_ = false;
     bool reveal_after_present_ = false;
     NSRunningApplication* focus_owner_ = nil;
     std::array<std::pair<std::uint64_t, IOSurfaceRef>, 6> imported_{}; std::size_t import_cursor_ = 0;
-    bool left_pressed_ = false;
+    MacButtons buttons_{};
     NSWindow* window_ = nil;
     NexusDockReopenDelegate* dock_delegate_ = nil;
     NexusWindowCloseDelegate* close_delegate_ = nil;
