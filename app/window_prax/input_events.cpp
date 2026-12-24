@@ -101,8 +101,14 @@ bool prax_event(const core::interface::Input& input, PrAppEvent& out) {
             out.input.selection = PrAppTextRange{std::min(a, b), std::max(a, b)};
         }
         return true;
+    case InputKind::paste:
+        out.kind = PrAppEventKind_Paste;
+        out.input.text = text;
+        return !input.text.empty();
     case InputKind::focus:
-    case InputKind::resize: return false;
+    case InputKind::resize:
+    case InputKind::pointer_leave:   // PraxWindow::leave
+    case InputKind::drop: return false;
     }
     return false;
 }
