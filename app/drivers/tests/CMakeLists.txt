@@ -107,3 +107,13 @@ if(APP_DRIVERS_TESTS)
     # Usage limits as in v1.0.80 (roadmap 2.8): one test per v1 case, those v2 does not meet yet marked with why.
     include(${CMAKE_CURRENT_SOURCE_DIR}/limits_credits.cmake)
 endif()
+
+if(APP_DRIVERS_TESTS)
+    add_executable(meter_done_test meter_done_test.cpp)
+    target_link_libraries(meter_done_test PRIVATE nexus_app_drivers)
+    target_compile_options(meter_done_test PRIVATE ${app_drivers_test_warnings})
+    foreach(mode done cumulative)
+        add_test(NAME drivers_meter_${mode} COMMAND meter_done_test ${mode})
+        set_tests_properties(drivers_meter_${mode} PROPERTIES LABELS unit TIMEOUT 60)
+    endforeach()
+endif()
