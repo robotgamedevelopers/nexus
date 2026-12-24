@@ -74,4 +74,31 @@ std::optional<SessionCreditsRecord> read_replicated_session_credits(const Window
     return out;
 }
 
+store::Bytes encode_session_goal_record(const SessionGoalRecord& rec) {
+    store::Writer w;
+    w.u8(1u);
+    w.u64(rec.session_id);
+    w.str(rec.goal);
+    return w.take();
+}
+
+bool decode_session_goal_record(store::ByteSpan data, SessionGoalRecord& out) {
+    store::Reader r(data);
+    if (r.u8() != 1u) return false;
+    SessionGoalRecord rec;
+    rec.session_id = r.u64();
+    rec.goal = r.str();
+    if (!r.ok() || !r.done() || rec.session_id == 0 || rec.goal.empty()) return false;
+    out = std::move(rec);
+    return true;
+}
+
+std::optional<SessionGoalRecord> read_replicated_session_goal(const WindowSync& win, std::uint64_t session_id) {
+    auto rec = win.get(kKindSessionGoal, std::to_string(session_id));
+    if (!rec.has_value()) return std::nullopt;
+    SessionGoalRecord out;
+    if (!decode_session_goal_record(rec->value, out) || out.session_id != session_id) return std::nullopt;
+    return out;
+}
+
 }  // namespace nexus::app::sync

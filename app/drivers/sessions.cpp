@@ -97,6 +97,7 @@ Bytes serialize_session(const SessionSnapshot& s) {
     o["sign_in_held"] = s.sign_in_held;
     o["stopped_by_person"] = s.stopped_by_person;
     o["wake_pending"] = s.wake_pending;
+    if (!s.goal.empty()) o["goal"] = s.goal;
     o["return_owed"] = JsonValue(static_cast<std::uint64_t>(s.return_owed));
     o["return_carried"] = s.return_carried;
     o["return_sent_count"] = JsonValue(static_cast<std::uint64_t>(s.return_sent_count));
@@ -238,6 +239,7 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
     out.sign_in_held = doc.get_bool("sign_in_held").value_or(false);
     out.stopped_by_person = doc.get_bool("stopped_by_person").value_or(false);
     out.wake_pending = doc.get_bool("wake_pending").value_or(false);
+    out.goal = doc.get_str("goal").value_or("");
     out.return_owed = static_cast<std::uint32_t>(doc.get_u64("return_owed").value_or(0));
     out.return_carried = doc.get_bool("return_carried").value_or(false);
     out.return_sent_count = static_cast<std::uint32_t>(doc.get_u64("return_sent_count").value_or(0));
@@ -933,8 +935,8 @@ Status DriverSessionManager::recover_from_store(
         }
         Runtime rt;
         if (adopted_proc) rt.started_key = live_handovers->at(s.config.session_id).launch_key;
-        if (adopted_proc) rt.settings = {rt.snap.config.model, rt.snap.config.effort, {}};
         rt.snap = std::move(s);
+        if (adopted_proc) rt.settings = {rt.snap.config.model, rt.snap.config.effort, {}, {}};
         rt.proc = std::move(adopted_proc);
         rt.stopped_for_oversized_line = false;  // a new driver: its lines are read
         rt.adapter = std::make_unique<HarnessAdapter>(rt.snap.config.harness);
@@ -1064,7 +1066,7 @@ Status DriverSessionManager::reattach_held_driver(const std::string& session_id,
     }
     rt.snap = std::move(next);
     rt.started_key = state.launch_key;
-    rt.settings = {rt.snap.config.model, rt.snap.config.effort, {}};
+    rt.settings = {rt.snap.config.model, rt.snap.config.effort, {}, {}};
     rt.proc = std::move(adopted);
     rt.stopped_for_oversized_line = false;  // a new driver: its lines are read
     rt.stderr_tail.reset();
@@ -1369,7 +1371,8 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     rt.stderr_tail.reset();                 // and its stderr is its own (row 2.12)
     rt.stderr_holding_since_ms.reset();
     rt.started_key = decision;
-    rt.settings = {rt.snap.config.model, rt.snap.config.effort, {}};
+    ++rt.driver_number;
+    rt.settings = {rt.snap.config.model, rt.snap.config.effort, {}, {}};
     rt.closing_since_ms.reset();
     rt.closing_polls = 0;
     rt.snap.driver_alive = true;
@@ -1467,6 +1470,8 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
     }
     rt.adapter->bind_codex_thread(rt.snap.vendor_session_id);
     rt.codex_boot = Runtime::CodexBoot::Ready;
+    // The goal the thread holds already. One that cannot be asked is not worth the driver (v1 backends.py:1789, optional).
+    (void)rt.proc->write_line(rt.adapter->encode_goal_query());
     return Status::ok();
 }
 
@@ -2226,6 +2231,7 @@ Status DriverSessionManager::clear_session_context(const std::string& session_id
     fresh.adapter = std::make_unique<HarnessAdapter>(fresh.snap.config.harness);
     configure_adapter_context(fresh);
 
+    // The goal is not carried: every goal here is the harness's own, held by the conversation that ends.
     // Commit the fresh context before retiring the old process. A failed write leaves the
     // running turn and queue intact, and late replies cannot enter the new transcript.
     const auto saved = persist_session(fresh.snap);
@@ -2424,6 +2430,7 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         // drain_queue_internal applies the holds and credit gates for the queue's oldest prompt.
         return drain_queue_internal(rt, now_ms);
     }
+    if (const auto* said = std::get_if<proto::Goal>(&msg)) return goal_reported(rt, *said);
     if (const auto* tx = std::get_if<proto::Text>(&msg)) {
         if (rt.snap.open_turn == 0 || tx->turn != rt.snap.open_turn) return Status::ok();
         if (!tx->delta.empty() && !rt.snap.turn_errored) {
@@ -2761,6 +2768,9 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
     const ProcessExit ex = rt.proc->poll_exit();
     if ((eof || ex.exited) && !rt.closing_since_ms) rt.closing_since_ms = now_ms;
 
+    // A line can end the turn, and the next one start a fresh driver (session_settings.cpp): what the old one wrote after
+    // is not the new one's.
+    const std::uint64_t reading = rt.driver_number;
     for (const auto& ln : lines) {
         if (rt.codex_boot != Runtime::CodexBoot::Ready) {
             Status bs = advance_codex_boot(rt, ln, now_ms);
@@ -2779,6 +2789,7 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         for (const auto& ev : evs) {
             Status as = apply_driver_message(rt, ev, now_ms);
             if (!as.is_ok()) return as;
+            if (rt.driver_number != reading) return Status::ok();
         }
         if (rt.snap.open_turn != 0) {
             Status ps = push_pending_steers(rt, now_ms);
