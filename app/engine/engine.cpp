@@ -3436,12 +3436,19 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
             const auto route = is_action ? std::make_optional(SlashRoute{is_stop ? "stop" : "action", {}})
                                          : route_slash_command(starlark_.get(), row.prompt);
             const bool is_prompt = route && route->op == "prompt";
+            // A typed /effort, or /model with one, is judged as the named command is.
+            std::optional<std::string> refusal;
+            if (route && ((route->op == "effort" && route->args.size() == 1) ||
+                          (route->op == "model" && route->args.size() == 2)))
+                refusal = setting_refusal(row.session_id, false, route->args.back());
             const auto* pre_sess = drivers_->session(row.session_id);
             const std::string seat_ai = pre_sess ? bus::ascii_lower(pre_sess->config.ai_name) : std::string{};
             const auto submitted = is_prompt
                 ? drivers_->submit_prompt(row.session_id, row.prompt, &result.turn_id, false, now_ms)
                 : is_action && !is_stop
                 ? carry_out_session_action(row, now_ms)
+                : refusal
+                ? drivers_->append_mid_turn_notice(row.session_id, *refusal)
                 : apply_slash_command(*drivers_, *bus_, row.session_id, route, now_ms);
             if (is_prompt && secrets_) secrets_->prompted(row.session_id);
             if (!is_prompt) {

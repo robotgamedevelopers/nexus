@@ -411,6 +411,8 @@ private:
     store::Status dispatch_window_prompts(std::uint64_t now_ms);
     // The person's acts on a session (session_actions.cpp).
     drivers::Status carry_out_session_action(const sync::PromptOutboxRecord& row, std::uint64_t now_ms);
+    // Why the session's harness has no such model or effort, in the game's words; nullopt when it may be tried.
+    std::optional<std::string> setting_refusal(const std::string& sid, bool model, const std::string& text);
     store::Status record_action_result(const sync::PromptOutboxRecord& row, const sync::PromptDispatchOutcome& result);
     store::Status queue_session_create(const sync::SyncCommand& cmd, store::Transaction& tx, sync::CommandResult& res);
     store::Status provision_window_sessions();
