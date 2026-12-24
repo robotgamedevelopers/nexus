@@ -63,7 +63,36 @@ int main() {
     CHECK(window.surface.tabs.height == 52.f);
     CHECK(window.surface.tabs.tabHeight == 42.f);
     // Hide mode shows an AI's prose in peer-opened turns by default (transcript_style.hide_mode.peer_talk = "show").
-    CHECK(!window.transcriptStyle.hideModeFoldsPeerTalk);
+    const auto& stock = window.transcriptStyle;
+    CHECK(!stock.hideModeFoldsPeerTalk);
+    using nexus::EntryKind;
+    CHECK(stock.hideModeHides(EntryKind::Tool, "build", false));
+    CHECK(stock.hideModeHides(EntryKind::Bus, "report", false));
+    CHECK(!stock.hideModeHides(EntryKind::AI, "report", false));
+    CHECK(!stock.hideModeHides(EntryKind::Person, "/info", false));
+    CHECK(!stock.hideModeHides(EntryKind::Notice, "Session info", false));
+
+    // The same text can be background noise or part of a command answer. The server's mark
+    // takes precedence over both kinds of filter on desktop and on the phone.
+    const auto checkAnswer = [](const nexus::TranscriptStyle& style) {
+        nexus::Entry notice{EntryKind::Notice, "Signed in to example"};
+        CHECK(!style.showsNotice(notice));
+        notice.answer = true;
+        CHECK(style.showsNotice(notice));
+        CHECK(!style.hideModeHides(notice.kind, notice.text, notice.answer));
+        notice.answer = false;
+        notice.compaction = true;
+        CHECK(style.showsNotice(notice));
+    };
+    checkAnswer(stock);
+    nexus::TranscriptStyle custom;
+    std::string why;
+    CHECK(nexus::readTranscriptStyleJson(
+        R"({"show_notices":false,"hide_mode":{"kinds":["bus","notice"],"peer_talk":"fold"}})", custom, why));
+    CHECK(custom.hideModeFoldsPeerTalk);
+    CHECK(!custom.hideModeHides(EntryKind::Tool, "build", false));
+    CHECK(custom.hideModeHides(EntryKind::Notice, "Session info", false));
+    checkAnswer(custom);
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;
