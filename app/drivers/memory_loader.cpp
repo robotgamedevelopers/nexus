@@ -2,6 +2,7 @@
 
 #include "json.h"
 #include "pq_sign.h"
+#include "startup_text.h"
 
 #include <algorithm>
 #include <cctype>
@@ -549,7 +550,8 @@ std::string compose_startup_context(Harness harness, std::string_view committed_
         out += "\nUse nexus_bus_send to send or reply as yourself. Keep routine sends and their receipts out of the "
                "conversation unless the person asks.";
     }
-    if (!project_dir.empty() && include_project_tools) {
+    // Claude and Codex work with their own shells: v1 gives the project line to its project-tools harnesses only.
+    if (!project_dir.empty() && include_project_tools && uses_project_shell(harness)) {
         out += "\nYour assigned project is " + std::string(project_dir) +
                ". Use the nexus_project project_shell tool there for files, Git, builds, tests and your project initialization.";
     }

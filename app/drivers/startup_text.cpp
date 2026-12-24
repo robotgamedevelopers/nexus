@@ -130,6 +130,44 @@ std::pair<std::optional<std::string>, std::uint64_t> read_index(const std::strin
 
 } // namespace
 
+const std::string_view kAiSetupGuide =
+    "When the person asks to create a new nexus AI, offer two ways to begin. They can set up the AI "
+    "directly or start with Nova Seed, a guide to choosing a name, keeping written memory, and shaping a "
+    "working agreement together. Follow their choice.\n\nIf they choose Nova Seed, set up the AI's account "
+    "and workspace as usual. Give the person this opening message for the new AI's tab: “Please read "
+    "https://github.com/mas-bandwidth/nova and its docs/SEED-CORE.md, and let's begin.” Let that "
+    "conversation happen before setting up a private memory home. The full walkthrough is at "
+    "https://github.com/mas-bandwidth/nova/blob/main/docs/GETTING-STARTED.md.";
+
+const std::string_view kFileAccessRule =
+    "File access (nexus, a standing rule): you read and write only your own directory and the temporary "
+    "directory. Never run find, ls -R, du, stat, tree, mdfind, or a recursive glob from /, ~, $HOME, "
+    "/Users, /Volumes, /Library, /System, or any directory above your own (.., ../..), and never cd to "
+    "one of them: such a walk reaches private folders (Music, Photos, Documents, network volumes) and "
+    "puts up macOS privacy prompts on the person's screen. nexus refuses those commands before they run. "
+    "To find a program, use `command -v <name>` or a path you already know; to find a file, search only "
+    "inside your own directory or /tmp. If you need something outside them, ask the person for the exact "
+    "path.";
+
+std::string child_choice_line(Harness harness) {
+    const std::string choice =
+        "Child agents: start each on any model you have, a costlier one than yours included, at any effort you choose "
+        "(the owner, 2026-12-18). Unless you choose otherwise, a child runs at medium effort.";
+    if (harness == Harness::Claude) {
+        return "\n\n" + choice +
+               " Give each Agent call the model you choose, and its effort: medium unless you choose another.";
+    }
+    if (harness == Harness::Codex) return "\n" + choice + " spawn_agent takes model and reasoning_effort.";
+    return {};
+}
+
+std::string extra_dirs_line(const std::vector<std::string>& read_dirs) {
+    if (read_dirs.empty()) return {};
+    std::string out = "\nBeyond your assigned project you may read ";
+    for (std::size_t i = 0; i < read_dirs.size(); ++i) out += (i == 0 ? "" : ", ") + read_dirs[i];
+    return out + ".";
+}
+
 std::string memory_text(const std::string& directory, bool reachable, std::size_t cap) {
     const std::string index(kMemoryIndex);
     std::string out = "\n\nYour memory is the directory " + directory +

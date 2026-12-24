@@ -3,6 +3,8 @@
 // tests/driver/agents_md_cases.json). Files only under its own working directory; no clock, sockets or processes.
 #include "../startup_text.h"
 #include "../json.h"
+#include "../memory_loader.h"
+#include "../pq_sign.h"
 
 #include <cstdio>
 #include <filesystem>
@@ -218,6 +220,26 @@ void handed_over_as_v1() {
     CHECK(!drv::instructions_ride_first_prompt(drv::Harness::Claude) && !drv::instructions_ride_first_prompt(drv::Harness::Codex));
 }
 
+// The words every conversation gets, against v1.0.80's files (their sha256, as v1 strips them), and which harness is
+// told of the project shell: v1's PROJECT_HARNESSES only, never Claude or Codex, which have shells of their own.
+void words_as_v1() {
+    const auto sha = [](std::string_view s) {
+        return drv::sha256_hex(drv::ByteSpan(reinterpret_cast<const std::uint8_t*>(s.data()), s.size()));
+    };
+    CHECK(sha(drv::kAiSetupGuide) == "e1c180bcc39fe11d95f488880b1602118eba366c59303cf0eebca81f08c9ec48");
+    CHECK(sha(drv::kFileAccessRule) == "55068598be7460737a8ee1840d018e7801e686156aa55412b0b307656663c49a");
+    CHECK(drv::extra_dirs_line({}).empty());
+    CHECK(drv::extra_dirs_line({"/a", "/b"}) == "\nBeyond your assigned project you may read /a, /b.");
+    using H = drv::Harness;
+    for (const H h : {H::Claude, H::Codex, H::Grok, H::Antigravity, H::Muse}) {
+        const std::string lines = drv::compose_startup_context(h, "", "", "/work", true, false);
+        const bool shell = h == H::Grok || h == H::Antigravity || h == H::Muse;
+        CHECK(contains(lines, "project_shell tool there") == shell);
+        CHECK(drv::memory_reachable(h, false, true) == (shell || h == H::Codex));
+        CHECK(drv::child_choice_line(h).empty() == shell);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -231,6 +253,7 @@ int main() {
     fs::remove_all(root, ec);
 #endif
     handed_over_as_v1();
+    words_as_v1();
     std::printf("app_drivers_startup_text_test: %d checks, %d failed\n", g_checks, g_fails);
     return g_fails == 0 ? 0 : 1;
 }

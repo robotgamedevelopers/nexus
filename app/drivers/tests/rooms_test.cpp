@@ -12,6 +12,7 @@
 // Files only in a directory of its own in the working directory; no real time, sockets, network or process.
 #include "rooms.h"
 #include "sessions.h"
+#include "startup_text.h"
 #include "wall_spec.h"
 
 #include <cstdio>
@@ -409,6 +410,7 @@ void test_antigravity_start_writes_its_room() {
     const fs::path home = d.path / "account";
     const fs::path project = d.path / "work";
     fs::create_directories(project);
+    write_text(project / "AGENTS.md", "ROOM-RULE-WORD\n");
     fs::create_directory(home);
     fs::permissions(home, fs::perms::owner_all, fs::perm_options::replace);
     // The harness's own config, with a key nexus keeps and the legacy name nexus folds in; its directory 0755.
@@ -427,11 +429,18 @@ void test_antigravity_start_writes_its_room() {
 
     CHECK(read_text(home / ".gemini/antigravity-cli/settings.json") == kV1AgySettings);
     CHECK(read_text(home / "room/.agents/agents/nexus-dialogue/agent.md") == kV1AgyDialogue);
-    // No standing instructions reach a start yet (row 1.16 part 2): the agents are v1's without them.
+    // The very first start already gives both agents the AI's standing instructions, and the worker's carry them whole
+    // as they stand before the lines on the AI's own tools (v1 driver.py:1724, before :1766-1791).
+    const std::string standing = launcher_startup_text("", project.string()) + "\n\n" + std::string(kAiSetupGuide) +
+                                 "\n\n" + std::string(kFileAccessRule);
+    CHECK(standing.find("ROOM-RULE-WORD") != std::string::npos);
     CHECK(read_text(home / "room/.agents/agents/nexus-project/agent.md") ==
-          kV1AgyProject + v1_project_lines(project.string()));
+          kV1AgyProject + v1_project_lines(project.string()) +
+              "\n\nYour standing instructions are appended to this prompt. If they are no longer in your context "
+              "(after a compaction), read those files again before you act.");
     CHECK(read_text(home / "room/.agents/agents/nexus-worker/agent.md") ==
-          kV1AgyWorker + v1_project_lines(project.string()));
+          kV1AgyWorker + v1_project_lines(project.string()) +
+              "\n\nThe standing instructions of the AI you work for, which hold for you too:\n\n" + standing);
     JsonValue cfg;
     CHECK(parse_json(read_text(home / ".gemini/config/config.json"), cfg).is_ok());
     JsonValue want;
@@ -532,6 +541,81 @@ void test_group_writable_room_directory_is_refused() {
     std::printf("  PASS test_group_writable_room_directory_is_refused\n");
 }
 
+// Grok's standing instructions ride the first prompt of the conversation the driver began, once. A driver that stops
+// after opening the conversation and before any prompt still owes them to it, in the process that resumes it.
+void test_owed_instructions_outlive_the_driver() {
+    Dir d("owed");
+    const fs::path home = d.path / "account";
+    const fs::path project = d.path / "work";
+    fs::create_directories(project);
+    write_text(project / "AGENTS.md", "OWED-RULE-WORD\n");
+    Rig rig(d.path);
+    std::vector<std::string> prompts;
+    std::vector<std::string> opens;
+    rig.host.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+        JsonValue doc;
+        if (!parse_json(line, doc).is_ok()) return {};
+        const std::string method = doc.get_str("method").value_or("");
+        if (method == "session/prompt") prompts.emplace_back(line);
+        if (method == "session/new" || method == "session/load") {
+            opens.push_back(method);
+            return {"{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(doc.get_u64("id").value_or(0)) +
+                    ",\"result\":{\"sessionId\":\"grok-conversation-1\"}}"};
+        }
+        return {};
+    });
+    CHECK(rig.start(Harness::Grok, home, project, true).is_ok());
+    std::uint64_t now = 1000;
+    for (int i = 0; i < 4; ++i) (void)rig.mgr->poll_session("s1", 0, now += 10);
+    CHECK(rig.mgr->session("s1")->vendor_session_id == "grok-conversation-1");
+    CHECK(prompts.empty());
+
+    // The server comes back: the conversation is resumed, and has never had them.
+    rig.mgr.reset();
+    CHECK(DriverSessionManager::open(*rig.store, rig.host, "srv-rooms", d.path.string(), rig.mgr).is_ok());
+    rig.mgr->set_wall_wrapper(pass_through_wall);
+    rig.mgr->set_admin_authority([](const std::string&) { return false; });
+    CHECK(rig.mgr->restart_driver("s1", true, now += 10).is_ok());
+    for (int i = 0; i < 4; ++i) (void)rig.mgr->poll_session("s1", 0, now += 10);
+    CHECK(opens.size() == 2 && opens.back() == "session/load");
+    CHECK(rig.mgr->submit_prompt("s1", "first").is_ok());
+    CHECK(prompts.size() == 1);
+    CHECK(prompts.front().find("nexus://ai/startup") != std::string::npos);
+    CHECK(prompts.front().find("OWED-RULE-WORD") != std::string::npos);
+
+    // Once given, never again: not in the process that resumes the conversation after it.
+    CHECK(!rig.mgr->session("s1")->instructions_owed);
+    rig.mgr.reset();
+    CHECK(DriverSessionManager::open(*rig.store, rig.host, "srv-rooms", d.path.string(), rig.mgr).is_ok());
+    CHECK(!rig.mgr->session("s1")->instructions_owed);
+    std::printf("  PASS test_owed_instructions_outlive_the_driver\n");
+}
+
+// v1 memory.py open_memory_dir: a memory directory ais.json names that is not there refuses the start.
+void test_a_missing_memory_directory_refuses_the_start() {
+    Dir d("no-memory");
+    const fs::path project = d.path / "work";
+    fs::create_directories(project);
+    fs::create_directories(d.path / "login");
+    Rig rig(d.path / "login");
+    SessionConfig cfg;
+    cfg.session_id = "s1";
+    cfg.ai_name = "example-ai";
+    cfg.harness = Harness::Codex;
+    cfg.binary = "/bin/example-harness";
+    cfg.account_home = (d.path / "account").string();
+    cfg.project_dir = project.string();
+    cfg.memory_dir = (d.path / "notes").string();
+    CHECK(rig.mgr->create_or_update_session(cfg).is_ok());
+    const Status refused = rig.mgr->start_driver("s1");
+    CHECK(!refused.is_ok() && refused.message().find("does not exist") != std::string::npos);
+    CHECK(rig.host.spawned_specs().empty());
+    fs::create_directory(d.path / "notes");
+    CHECK(rig.mgr->start_driver("s1").is_ok());
+    CHECK(rig.host.spawned_specs().size() == 1);
+    std::printf("  PASS test_a_missing_memory_directory_refuses_the_start\n");
+}
+
 } // namespace
 
 int main() {
@@ -545,6 +629,8 @@ int main() {
     test_antigravity_start_writes_its_room();
     test_links_are_refused_not_followed();
     test_group_writable_room_directory_is_refused();
+    test_owed_instructions_outlive_the_driver();
+    test_a_missing_memory_directory_refuses_the_start();
     std::printf("app_drivers_rooms: %d checks passed\n", g_checks);
     return 0;
 }

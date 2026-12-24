@@ -23,6 +23,7 @@
 #include <cstddef>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace nexus::app::drivers {
 
@@ -51,10 +52,29 @@ std::string project_agents_block(const std::string& project, std::size_t room);
 // text, the block's leading blank lines are dropped.
 std::string launcher_startup_text(std::string_view committed, const std::string& project_dir);
 
+// v1's words for every conversation, whatever the harness, byte for byte (drivers/rpc/nexus_rpc/ai-setup.txt and
+// file-access-rule.txt, stripped; driver.py:2747-2751, driver.ts:1322-1330).
+extern const std::string_view kAiSetupGuide;
+extern const std::string_view kFileAccessRule;
+// driver.py extra_dirs_line: the directories beyond its own the AI may read, or "" with none. (v1's line also names
+// writable ones, which v2's session configuration does not have.)
+std::string extra_dirs_line(const std::vector<std::string>& read_dirs);
+
+// What a Claude or Codex AI is told of its children's model and effort (drivers/rpc/nexus_rpc/child-choice.txt with
+// startup-text.ts kClaudeChildLine, and driver.py codex_child_line); "" for the others, whose lines name the worker
+// types of the account's catalog.
+std::string child_choice_line(Harness harness);
+
+// Whether the harness's AI works through the nexus_project project_shell tool (v1 project_tools.PROJECT_HARNESSES):
+// Claude and Codex have shells of their own and are never told of it.
+inline bool uses_project_shell(Harness harness) {
+    return harness == Harness::Grok || harness == Harness::Antigravity || harness == Harness::Muse;
+}
+
 // Whether the AI's memory text says a tool of its own writes the memory (driver.py:1652): the admin's, Codex's (its
 // profile grants it), and any harness with the project shell.
 inline bool memory_reachable(Harness harness, bool admin, bool include_project_tools) {
-    return admin || harness == Harness::Codex || include_project_tools;
+    return admin || harness == Harness::Codex || (uses_project_shell(harness) && include_project_tools);
 }
 
 // Handing the text over (see the table above). Each takes the harness's encoded JSON-RPC line and returns it with

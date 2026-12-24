@@ -610,6 +610,11 @@ void startup_text_handed_over() {
             }
         }
         CHECK(carried.find(agents_block) != std::string::npos);
+        // nexus's own words for every AI, and the project shell named only to the harnesses that work through it.
+        CHECK(carried.find(drv::kAiSetupGuide) != std::string::npos);
+        CHECK(carried.find(drv::kFileAccessRule) != std::string::npos);
+        CHECK((carried.find("nexus_project project_shell tool there") != std::string::npos) ==
+              drv::uses_project_shell(cfg.harness));
         if (carried.find(agents_block) == std::string::npos) std::fprintf(stderr, "%s carried:\n%s\n", name, carried.c_str());
         if (harness == "claude") {
             CHECK(carried.find("Your memory is the directory") == std::string::npos);  // Claude reads its own

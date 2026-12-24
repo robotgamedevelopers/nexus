@@ -3648,6 +3648,7 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         CHECK(!cfg_closed.native_bus_sender);
         CHECK(mgr->create_or_update_session(cfg_closed).is_ok());
         CHECK(mgr->load_instructions_and_room("s-closed", ireq).is_ok());
+        CHECK(mgr->start_driver("s-closed").is_ok());  // the start writes the room, from the text it composes
         const std::string worker_closed = read_text_file(room_default / "room/.agents/agents/nexus-worker/agent.md");
         CHECK(worker_closed.find("Use nexus_bus_send") == std::string::npos);
 
@@ -3661,8 +3662,12 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         cfg_open.native_bus_sender = true;
         CHECK(mgr->create_or_update_session(cfg_open).is_ok());
         CHECK(mgr->load_instructions_and_room("s-open", ireq).is_ok());
+        CHECK(mgr->start_driver("s-open").is_ok());
         const std::string worker_open = read_text_file(room_enabled / "room/.agents/agents/nexus-worker/agent.md");
         CHECK(worker_open.find("Use nexus_bus_send") != std::string::npos);
+        // The committed definition and its home line reach the worker; the AI's own sub-agent line does not.
+        CHECK(worker_open.find("Committed README.") != std::string::npos);
+        CHECK(worker_open.find("invoke_subagent") == std::string::npos);
     }
 
     // 2. Inline #2 + #3 + v1.0.38 (5f22e58f): mid-turn progress clears OutOfCredits immediately,
