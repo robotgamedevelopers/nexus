@@ -44,6 +44,13 @@ if(APP_DRIVERS_TESTS)
     add_test(NAME app_drivers_functional COMMAND app_drivers_test --functional)
     set_tests_properties(app_drivers_functional PROPERTIES LABELS functional TIMEOUT 60)
 
+    # The entries of a transcript, as v1.0.80 makes them: tool lines, bus messages, answers, compactions (piece D1).
+    add_executable(app_drivers_transcript_entries_test transcript_entries_test.cpp)
+    target_link_libraries(app_drivers_transcript_entries_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_transcript_entries_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_transcript_entries COMMAND app_drivers_transcript_entries_test)
+    set_tests_properties(app_drivers_transcript_entries PROPERTIES LABELS unit TIMEOUT 60)
+
     # The same source against the library as shipped (no NEXUS_DRIVERS_MOCK_HARNESS): a non-admin Mock session is
     # refused at start and nothing is spawned; the admin seat's still starts.
     add_executable(app_drivers_mock_refused_test drivers_test.cpp)
