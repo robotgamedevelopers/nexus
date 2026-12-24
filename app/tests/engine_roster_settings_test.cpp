@@ -223,9 +223,8 @@ void write_roster(const Scratch& s, const std::string& binary, unsigned cx1_max,
         std::error_code ec;
         fs::create_directories(s.state / "accounts" / (std::string(providers[i]) + "-sub"), ec);
     }
-    // Two more Codex accounts: one cx1 may also run on, and an API-billed one of cx2's.
-    accounts += R"(,{"name":"codex-spare","provider":"codex","billing":"subscription"})";
-    accounts += R"(,{"name":"codex-api","provider":"codex","billing":"api"}]})";
+    // Another Codex account, one cx1 may also run on.
+    accounts += R"(,{"name":"codex-spare","provider":"codex","billing":"subscription"}]})";
     write_file(s.state / "nexus-config/accounts.json", accounts);
 
     std::string ais = R"({"version":2,"max_subagents":11,"limit_keeps_out":[")" + s.kept.string() + R"("],"ais":[)";
@@ -238,7 +237,6 @@ void write_roster(const Scratch& s, const std::string& binary, unsigned cx1_max,
         write_file(s.home / "nexus" / seat.name / ".old-homes-done", done_home(s, seat.name) + "\n");
         ais += R"(,{"name":")" + std::string(seat.name) + R"(","accounts":[")" + seat.provider + R"(-sub")";
         if (std::string(seat.name) == "cx1") ais += R"(,"codex-spare")";
-        if (std::string(seat.name) == "cx2") ais += R"(,"codex-api")";
         ais += "]";
         ais += R"(,"old_homes":[")" + old_home(s, seat.name) + R"(",")" + done_home(s, seat.name) + "\"";
         if (extras && std::string(seat.name) == "ag1") {
@@ -542,17 +540,7 @@ void every_tab_is_settled() {
     CHECK(started.is_ok());
     if (!started.is_ok()) std::fprintf(stderr, "second tab: %s\n", started.message().c_str());
     CHECK(host2.launches.size() == 1);
-    // cx2 is not limited on its own account, and limited on an API-billed one (accounts::limitedFor).
-    const std::string cx2 = session_of(eng, "cx2");
-    CHECK(!eng.drivers().session(cx2)->config.limited);
-    auto odd = eng.drivers().session(cx2)->config;
-    odd.account = "codex-api";
-    CHECK(eng.drivers().create_or_update_session(odd).is_ok());
     eng.close();
-    engine::UnifiedServerEngine again(config_for(s, clock, &host2, config.wall_exec_bin));
-    CHECK(again.open().ok());
-    CHECK(again.drivers().session(cx2) != nullptr && again.drivers().session(cx2)->config.limited);
-    again.close();
 }
 
 // Grok and Antigravity are never told the session's model; Muse is (on turn/start). Each AI's answer is checked

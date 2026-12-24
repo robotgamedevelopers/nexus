@@ -49,6 +49,27 @@ void limited_as_v1() {
     CHECK(engine::roster_ai_settings(reg, 0, "gone").limited);   // an account the files do not name: limited
     CHECK(!engine::roster_ai_settings(reg, 0, "").limited);      // no account: the AI's own "limit"
     CHECK(engine::roster_ai_settings(reg, 7, "sub").limited);    // an AI the registry does not hold: limited
+    // A session on another account than the AI's default is decided by its own.
+    const auto open = engine::roster_ai_settings(reg, 0, "sub");
+    CHECK(!engine::roster_limited(open, {"sub", "spare"}, "spare") && !engine::roster_limited(open, {"sub"}, ""));
+    CHECK(engine::roster_limited(open, {"sub", "spare"}, "api") && engine::roster_limited(open, {"sub"}, "gone"));
+    reg.ais[0].limit = true;
+    CHECK(engine::roster_limited(engine::roster_ai_settings(reg, 0, "sub"), {"sub"}, "sub"));
+}
+
+// v1's instanceOf (drivers.cpp:713-726, 768-777): a session on another of the AI's instances works in that directory, when
+// it is on this machine; the default's directory, one of another machine and an unknown one are not "another instance".
+void other_instances_as_v1() {
+    auto reg = registry();
+    reg.ais[0].instances = {{"main", "studio", "/w/ivy"}, {"barn", "Studio", "/w/barn"}, {"far", "tower", "/w/far"}};
+    const auto s = engine::roster_ai_settings(reg, 0, "sub");
+    engine::RosterContext ctx;
+    ctx.machine = "studio";
+    const auto* barn = engine::other_instance_at(s, "/w/barn", ctx);
+    CHECK(barn != nullptr && barn->name == "barn");
+    for (const char* dir : {"/w/ivy", "/w/far", "/w/unknown", "", "w/barn"}) {
+        CHECK(engine::other_instance_at(s, dir, ctx) == nullptr);
+    }
 }
 
 // Registry::maxSubagents (registry.cpp:313-317): the AI's, else the file's, else 1024.
@@ -258,6 +279,7 @@ void apply_in_a_directory() {
 
 int main() {
     limited_as_v1();
+    other_instances_as_v1();
     max_subagents_as_v1();
     memory_as_v1();
     old_homes_granted_as_v1();
