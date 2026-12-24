@@ -736,6 +736,7 @@ void DriverSessionManager::configure_adapter_context(Runtime& rt) {
     if (!rt.adapter) return;
     if (rt.snap.config.harness == Harness::Codex && !rt.snap.vendor_session_id.empty())
         rt.adapter->bind_codex_thread(rt.snap.vendor_session_id);
+    if (!rt.snap.vendor_session_id.empty()) rt.adapter->bind_loaded_session(rt.snap.vendor_session_id);
     rt.adapter->set_image_scope(
         CodexImageScope{rt.snap.config.project_dir, rt.snap.config.account_home, rt.snap.config.keep_out});
     rt.adapter->set_ignore_manage_subagents_kill(faults_.ignore_manage_subagents_kill);

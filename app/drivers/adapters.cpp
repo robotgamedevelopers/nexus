@@ -2080,6 +2080,10 @@ std::string HarnessAdapter::encode_initialize(std::uint64_t req_id, std::string_
     return "{}";
 }
 
+void HarnessAdapter::bind_loaded_session(const std::string& id) {
+    if (harness_ == Harness::Grok) vendor_sid_ = id;
+}
+
 void HarnessAdapter::bind_codex_thread(const std::string& id) {
     vendor_sid_ = id;
     goal_.thread_id = id;
@@ -3617,10 +3621,8 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         }
         // Grok's own goal (v1 backends.py grok_goal): a running or a paused one is held; one that is met or cleared is
         // gone; any other status, budget_limited among them, changes nothing.
-        const auto of = params->get_str("sessionId").value_or("");
-        // A loaded session's answer may not name it, and then any but a child's is this one.
-        if (harness_ == Harness::Grok && u && u->is_object() && su == "goal_updated" && !of.empty() &&
-            (vendor_sid_.empty() ? active_children_.count(of) == 0 : of == vendor_sid_)) {
+        if (harness_ == Harness::Grok && u && u->is_object() && su == "goal_updated" && !vendor_sid_.empty() &&
+            params->get_str("sessionId").value_or("") == vendor_sid_) {
             const auto status = u->get_str("status").value_or("");
             const auto objective = u->get_str("objective").value_or("");
             if ((status == "active" || status == "user_paused") && !objective.empty()) {

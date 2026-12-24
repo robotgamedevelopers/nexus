@@ -6,6 +6,7 @@
 #include "store.h"
 
 #include <cstdio>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -101,9 +102,59 @@ void test_grok() {
     CHECK(said(a, updated("s2", "another's", "active")).empty());
     CHECK(said(a, updated("s1", "", "cleared")) == "cleared");
     CHECK(said(a, updated("s1", "reply done", "complete")) == "cleared");
-    // A loaded session whose answer did not name it.
+    // A loaded session, whose answer does not name it: its own goal alone, never a sub-agent's.
     HarnessAdapter loaded(Harness::Grok);
+    CHECK(said(loaded, updated("s1", "reply done", "active")).empty());
+    loaded.bind_loaded_session("s1");
+    CHECK(said(loaded, R"({"jsonrpc":"2.0","id":2,"result":{}})").empty());
     CHECK(said(loaded, updated("s1", "reply done", "active")) == "set:reply done");
+    CHECK(said(loaded, updated("child", "a child's", "complete")).empty());
+}
+
+// The same through the session manager: after a restart of the server the driver loads the session it had.
+void test_grok_loaded_after_a_restart() {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "goal", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    const auto open = [&] {
+        CHECK(DriverSessionManager::open(*store, host, "srv1", "/srv", mgr).is_ok());
+        mgr->set_admin_authority([](const std::string&) { return true; });
+        if (mgr->session("1") != nullptr) CHECK(mgr->start_driver("1").is_ok());
+    };
+    const auto hear = [&](const std::string& line) {
+        host.enqueue_stdout_all(line);
+        CHECK(mgr->poll_session("1", 0, 5).is_ok());
+    };
+    const auto updated = [](const std::string& sid, const std::string& status) {
+        return "{\"jsonrpc\":\"2.0\",\"method\":\"_x.ai/session_notification\",\"params\":{\"sessionId\":\"" + sid +
+               "\",\"update\":{\"sessionUpdate\":\"goal_updated\",\"objective\":\"reply done\",\"status\":\"" + status + "\"}}}";
+    };
+    open();
+    SessionConfig cfg;
+    cfg.session_id = "1";
+    cfg.ai_name = "ada";
+    cfg.harness = Harness::Grok;
+    cfg.binary = "/bin/grok";
+    // Its room is written in the account's home, inside the test's own directory.
+    const auto home = std::filesystem::current_path() / "session-goal-test-home";
+    std::filesystem::remove_all(home);
+    std::filesystem::create_directories(home);
+    std::filesystem::permissions(home, std::filesystem::perms::owner_all);
+    cfg.account_home = cfg.project_dir = home.string();
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    CHECK(mgr->start_driver("1").is_ok());
+    hear(R"({"jsonrpc":"2.0","id":2,"result":{"sessionId":"p"}})");
+    hear(updated("p", "active"));
+    CHECK(mgr->session("1")->goal == "reply done");
+    mgr.reset();
+    open();
+    hear(updated("child", "complete"));
+    CHECK(mgr->session("1")->goal == "reply done");
+    hear(updated("p", "complete"));
+    CHECK(mgr->session("1")->goal.empty());
+    std::filesystem::remove_all(home);
 }
 
 // The goal is kept with the session, over the driver's end and a restart of the server, until the harness says it is
@@ -159,6 +210,7 @@ int main() {
     test_claude();
     test_codex();
     test_grok();
+    test_grok_loaded_after_a_restart();
     test_kept_with_the_session();
     std::printf("app_drivers_session_goal_test: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;
