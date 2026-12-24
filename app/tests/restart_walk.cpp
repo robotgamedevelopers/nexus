@@ -544,7 +544,10 @@ struct Walk {
                 c.harness = dr::Harness::Mock;
             }
             if (!eng->drivers().create_or_update_session(c).is_ok()) return false;
-            if (!eng->drivers().start_driver(c.session_id).is_ok()) return false;
+            if (const auto started = eng->drivers().start_driver(c.session_id); !started.is_ok()) {
+                std::fprintf(stderr, "restart walk: %s did not start: %s\n", c.ai_name.c_str(), started.message().c_str());
+                return false;
+            }
         }
         settle();
         return true;

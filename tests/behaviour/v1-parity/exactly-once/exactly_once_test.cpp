@@ -52,6 +52,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <deque>
+#include <filesystem>
 #include <functional>
 #include <limits>
 #include <map>
@@ -306,7 +307,11 @@ struct Rig {
         cfg.ai_name = "bo";
         cfg.harness = harness;
         cfg.binary = "/bin/fixture";
-        cfg.account_home = "/srv/fixture-account";
+        // Antigravity's start writes its room here, and is refused where it cannot.
+        const auto home = std::filesystem::current_path() / "exactly-once-account-home";
+        std::error_code ec;
+        std::filesystem::create_directories(home, ec);
+        cfg.account_home = home.string();
         cfg.include_project_tools = false;
         if (!drv->create_or_update_session(cfg).is_ok()) return false;
         if (!drv->start_driver(bo_id).is_ok()) return false;
