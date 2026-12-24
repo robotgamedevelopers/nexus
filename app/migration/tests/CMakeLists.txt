@@ -161,6 +161,15 @@ add_test(NAME app_migration_importer_ai_state_test COMMAND app_migration_importe
          WORKING_DIRECTORY ${run_dir}/app_migration_importer_ai_state_test)
 set_tests_properties(app_migration_importer_ai_state_test PROPERTIES LABELS unit TIMEOUT 60)
 
+# The registry kind: v1's nova-registry.json, byte for byte, where v2 reads it.
+add_executable(app_migration_importer_registry_test importer_registry_test.cpp)
+target_link_libraries(app_migration_importer_registry_test PRIVATE nexus_app_importer)
+target_compile_options(app_migration_importer_registry_test PRIVATE ${app_migration_warnings})
+file(MAKE_DIRECTORY ${run_dir}/app_migration_importer_registry_test)
+add_test(NAME app_migration_importer_registry_test COMMAND app_migration_importer_registry_test
+         WORKING_DIRECTORY ${run_dir}/app_migration_importer_registry_test)
+set_tests_properties(app_migration_importer_registry_test PROPERTIES LABELS unit TIMEOUT 60)
+
 add_executable(app_migration_importer_walk importer_walk.cpp)
 target_link_libraries(app_migration_importer_walk PRIVATE nexus_app_importer)
 target_compile_options(app_migration_importer_walk PRIVATE ${app_migration_warnings})
@@ -213,6 +222,7 @@ set(importer_sources
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_session_facts.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_ui_layer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_window.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_registry.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_gate.h
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_gate.cpp
     # and the v1 readers it links (nexus_app_migration_v1)

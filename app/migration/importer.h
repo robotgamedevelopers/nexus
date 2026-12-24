@@ -81,6 +81,9 @@ struct V1ReadBounds {
     std::uint64_t max_bytes = ~std::uint64_t{0};  // refused when the file is longer
     bool exact = false;                           // refused when the file is not `size` bytes
     std::uint64_t size = 0;
+    // Refused unless it is this login's and writable by no one else (v1 capabilities.ReadOwned): the copy in v2 is a new
+    // file of this login's, so what another login could have written would come out as the server's own word.
+    bool own_only = false;
 };
 
 // One file the importer read from v1, as it was read: the receipt lists these.
@@ -429,6 +432,10 @@ std::unique_ptr<ImportKind> make_ui_layer_kind();
 // (l6-composers.bin, l6-roster-selection.bin, tab-order.txt, text-scale.txt). Needs V1Source::client(). Count: the drafts,
 // and one for each of the other files.
 std::unique_ptr<ImportKind> make_window_kind();
+
+// The fleet registry's address (v1's nova-registry.json) into <to>/nexus-config/nova-registry.json, byte for byte. None in
+// v1: nothing written, and v2 uses the same default as v1. Count: 1 or 0.
+std::unique_ptr<ImportKind> make_registry_kind();
 
 // Every kind, in the order a run writes them.
 std::vector<std::unique_ptr<ImportKind>> default_import_kinds();

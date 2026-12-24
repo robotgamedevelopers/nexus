@@ -180,6 +180,7 @@ add_library(nexus_app_importer STATIC
     importer_session_facts.cpp
     importer_ui_layer.cpp
     importer_window.cpp
+    importer_registry.cpp
     importer_gate.h
     importer_gate.cpp
 )
