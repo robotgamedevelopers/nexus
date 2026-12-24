@@ -16,6 +16,7 @@
 #include "app/engine/driver_polling.h"
 #include "app/engine/jobs_store.h"
 #include "app/engine/roster_settings.h"
+#include "app/engine/window_host.h"
 #include "app/engine/window_key_rules.h"
 #include "app/engine/window_painter.h"
 #include "app/jobs/jobs.h"
@@ -513,6 +514,8 @@ public:
                                                      std::uint64_t* out_cmd_seq = nullptr);
     [[nodiscard]] sync::Status create_session_for_ai(const std::string& ai, std::uint64_t* out_cmd_seq = nullptr);
     sync::WindowSync* window_sync() noexcept { return win_sync_.get(); }
+    // The Prax window's host, null without a painter (its counts of calls to the game are what a test of cost reads).
+    const WindowHost* window_host() const noexcept { return window_host_.get(); }
 
     sync::Status tick_window_sync();
     void route_input(const core::interface::Input& input);
@@ -605,6 +608,10 @@ private:
     std::string unnamed_session_;
     std::optional<std::uint64_t> ui_layer_version_;
     std::uint32_t canvas_rgba_ = 0x13161bffu;
+    WindowHost::Context window_host_context(std::uint64_t frame_seq);
+    std::unique_ptr<WindowHost> window_host_;
+    std::string window_host_error_;       // why the last frame was not the Prax window's, empty when it was
+    std::uint64_t script_changes_ = 0;    // one more each time the scripts in force change
     std::uint64_t input_frame_seq_ = 0;   // the last frame's sequence: input is stamped with its injected time
 };
 

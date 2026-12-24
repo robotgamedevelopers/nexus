@@ -34,4 +34,8 @@ std::string key_name(const core::interface::Input& input, KeyPlatform platform =
 // The key with its modifiers, Command, Option, Control, Shift in that order; caps lock is none. Empty as key_name's.
 std::string key_chord(const core::interface::Input& input, KeyPlatform platform = kHostKeyPlatform);
 
+// The key press as the game's event takes it (scripts/views/window.star): {"kind": "key", "chord", "repeat"}, a held
+// key's repeats marked, for the rules to leave alone.
+std::string window_key_event_json(const core::interface::Input& input);
+
 }  // namespace nexus::app::engine

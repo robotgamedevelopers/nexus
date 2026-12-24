@@ -1,52 +1,73 @@
-"""The window, for the Prax window (app/window_prax): the one module of the game the engine calls by name each frame.
+"""The window (app/window_prax): the one module of the game the engine calls by name.
 
-The engine (app/engine/window_band.cpp) calls frame(state, layer), with_error(view, error, layer) when a script failed,
-and strip_key(state, key, layer) when Left or Right reaches a strip's end, and nothing else of the game's. Everything
-else (which views make the window, their keys, which node is the band the engine draws over its own window) is decided
-here and in the modules this one loads (docs/ui-customization.md).
+The engine (app/engine/window_host.cpp) calls three functions here and nothing else of the game's:
+
+  frame(state, layer)          what the window shows: {"theme", "view"}. Called only when the window's state, the settings
+                               layer or a script changed; never for a still window, nor for an animation's frames.
+  event(state, event, layer)   what an input means: a list of actions ({"do": name, ...}, app/engine/window_actions.h).
+                               Called for what an element says happened, and for a key press no element took
+                               ({"kind": "key", "chord", "repeat"}).
+  with_error(view, error, layer)   the last good view with a line naming a script that failed.
+
+`state` is one section a part of the window (app/engine/window_state.h): window, lock, link, tabs, session, prompt, menu,
+modal, find, terminal. While the window is locked only window, lock and link are there. Long data (a transcript's text,
+an image's bytes) is not in it: its element reads that itself. What frame() shows must come from `state` and `layer`
+alone: a fact read another way (sync_facts) would not have it called again.
+
+This module only composes. Each part of the window is a module of its own, scripts/views/window_<name>.star, with
+view(state, layer), its nodes, and event(state, event, layer), its actions, [] for an event that is not its own.
 """
 
-load("scripts/views/window_tabs.star", "kit_theme", "tab_view", tabs_with_error = "with_error")
+load("scripts/views/window_rules.star", rules_event = "event")
+load("scripts/views/window_tabs.star", "kit_theme", "window_panel", tabs_event = "event", tabs_view = "view", tabs_with_error = "with_error")
 
 # No __exports__: these are the window's own calls (StarlarkHost::call), not functions an AI may call by RPC.
 
-# The node whose box is the band of the window the Prax window draws, for now: the header (window_tabs.star tab_view).
-BAND = "header"
+# What is not ported yet is still drawn by hand: this node shows it, in the room the ported parts leave.
+HAND_DRAWN = {"kind": "legacy", "key": "page", "flex": "fill", "min_height": 0}
+
+# The parts' event functions, asked in this order until one answers.
+_EVENTS = [tabs_event, rules_event]
 
 def frame(state, layer = {}):
-    """The kit theme, the kit tree, and the key of the band, for the window's own `state` over the settings `layer`."""
-    return {"theme": kit_theme(layer), "view": tab_view(state, layer), "band": BAND}
+    """The kit theme and the tree of the whole window."""
+    if state["lock"]["locked"] or state["modal"]["covers"]:
+        # The lock screen and the dialogs are drawn by hand still, over the whole window.
+        return {"theme": kit_theme(layer), "view": window_panel([HAND_DRAWN])}
+    return {"theme": kit_theme(layer), "view": window_panel(tabs_view(state, layer) + [HAND_DRAWN])}
+
+def event(state, event, layer = {}):
+    """The actions an event asks for, [] for none."""
+    for of_part in _EVENTS:
+        actions = of_part(state, event, layer)
+        if actions:
+            return actions
+    return []
 
 def with_error(view, error, layer = {}):
     """`view`, the last good one, with one line naming a script that failed to compile or to run."""
     return tabs_with_error(view, error, layer)
 
-# Left on a strip's first tab and Right on its last step round to the other end, as the window's tab_navigation binding
-# does, unless tab_navigation_wrap is false (v1.0.80: src/view.cpp, the strip's arrows at its ends;
-# policy/rules/client/window.star select_tab, tab_navigation_wrap default true). Where the kit stops, the engine asks here.
-V1_TAB_NAVIGATION_WRAP = True
+_TEST_STATE = {
+    "window": {"width": 1000, "height": 780, "platform": "linux"},
+    "lock": {"locked": False},
+    "link": {"ready": True},
+    "tabs": {"tabs": [{"id": "1", "kind": "ai", "ai": "ada", "title": "ada"}], "selected": "1"},
+    "modal": {"open": "", "covers": False},
+}
 
-def strip_key(state, key, layer = {}):
-    """The tab a strip key chooses at the strip's end ({"select": id}), or None for none."""
-    wrap = layer.get("tab_navigation_wrap", V1_TAB_NAVIGATION_WRAP) if type(layer) == "dict" else V1_TAB_NAVIGATION_WRAP
-    ids = [t["id"] for t in state.get("tabs", [])]
-    selected = state.get("selected", "")
-    if wrap != True or not ids or selected not in ids:
-        return None
-    at = ids.index(selected)
-    if key == "left" and at == 0:
-        return {"select": ids[-1]}
-    if key == "right" and at == len(ids) - 1:
-        return {"select": ids[0]}
-    return None
+def test_frame_shows_the_header_and_the_page():
+    keys = [n["key"] for n in frame(_TEST_STATE)["view"]["children"]]
+    if keys != ["header", "page"]:
+        fail("the window is its header and its page")
 
-def test_strip_key_wraps():
-    state = {"tabs": [{"id": "1"}, {"id": "2"}, {"id": "3"}], "selected": "1"}
-    if strip_key(state, "left") != {"select": "3"}:
-        fail("Left on the first tab steps round to the last")
-    if strip_key(dict(state, selected = "3"), "right") != {"select": "1"}:
-        fail("Right on the last tab steps round to the first")
-    if strip_key(state, "left", {"tab_navigation_wrap": False}) != None:
-        fail("tab_navigation_wrap false stops at the ends")
-    if strip_key(dict(state, selected = "2"), "left") != None:
-        fail("a key in the middle is the kit's")
+def test_a_locked_window_names_nothing():
+    locked = {"window": _TEST_STATE["window"], "lock": {"locked": True}, "link": {"ready": True}}
+    if [n["key"] for n in frame(locked)["view"]["children"]] != ["page"]:
+        fail("a locked window has no header")
+
+def test_events_reach_their_part():
+    if event(_TEST_STATE, {"kind": "tab_clicked", "strip": "ai_tabs", "id": "1"}) != [{"do": "open_session_menu"}]:
+        fail("a click on the selected tab opens its session menu")
+    if event(_TEST_STATE, {"kind": "key", "chord": "A", "repeat": False}) != []:
+        fail("a key nothing binds asks for nothing")

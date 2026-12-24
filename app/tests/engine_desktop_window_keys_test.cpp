@@ -2,18 +2,22 @@
 //   1. as shipped: Command-Down opens the session menu, its own keys move and close it, a held chord opens nothing;
 //   2. the person's layer rebinds them (window_keys), and the next press follows it; the old chord does nothing;
 //   3. a layer whose keys cannot be read leaves the shipped keys standing;
-//   4. a key changed in the script on disk acts at the next press, with no restart; a broken script changes nothing.
+//   4. a key changed in the script on disk acts at the next press, with no restart; a broken script changes nothing;
+//   5. with the Prax window's host in front (a painter that draws and takes nothing), the tab keys and hide mode go
+//      through window.star event: a number selects its tab, a held key does nothing more, the layer rebinds them.
 // It would catch: a chord table left in C++, a layer or a script read once at the start, and a bad layer that takes
 // every key away. Real ServerSync, WindowSync and WindowShell; no driver runs and nothing waits on time.
 #include "desktop_test_harness.h"
 
 #include "app/engine/ui_layer_store.h"
+#include "app/engine/window_painter.h"
 
 #include <chrono>
 #include <cstdint>
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -73,9 +77,25 @@ void edit(const fs::path& path, const std::string& text, int seconds) {
     fs::last_write_time(path, was + std::chrono::seconds(seconds));
 }
 
+// A window that draws the hand-drawn picture and takes no input of its own, so that every key reaches the game.
+class Bystander final : public engine::WindowPainter {
+public:
+    bool show(const std::string&, const std::string&, std::string&) override { return true; }
+    bool paint(const engine::WindowPaint& frame, Events&, std::string&) override {
+        *frame.rgba = std::vector<std::uint8_t>(frame.legacy.rgba,
+                                                frame.legacy.rgba + std::size_t{frame.width_px} * frame.height_px * 4u);
+        return true;
+    }
+    bool input(const ci::Input&, double, Events&) override { return false; }
+    bool focused_input(const ci::Input&, double, Events&) override { return false; }
+    bool cancel(double, bool) override { return false; }
+    bool wants_frame(double) const override { return false; }
+};
+
 void test_live_keys(const char* repo_root) {
     Scratch state("nexus-window-keys");
-    write_roster_fixtures(state.path, R"({"version":2,"ais":[{"name":"alpha","accounts":["fixture"],"admin":true}]})");
+    write_roster_fixtures(state.path, R"({"version":2,"ais":[{"name":"alpha","accounts":["fixture"],"admin":true},)"
+        R"({"name":"beta","accounts":["fixture"]}]})");
     const fs::path game = state.path / "game";
     fs::create_directories(game);
     fs::copy(fs::path(repo_root) / "scripts", game / "scripts", fs::copy_options::recursive);
@@ -90,6 +110,7 @@ void test_live_keys(const char* repo_root) {
     config.clock_override = &clock;
     config.driver_process_host_override = &host;
     config.local_roster_window = true;
+    config.window_painter = std::make_shared<Bystander>();
     engine::UnifiedServerEngine server(config);
     const auto opening = server.open();
     if (!opening.ok()) throw std::runtime_error("fresh server: " + opening.what);
@@ -144,6 +165,34 @@ void test_live_keys(const char* repo_root) {
     require(!desktop.window().reload_starlark_if_changed(&changed).ok, "a broken script is refused");
     press(desktop, 'g', kCommand);
     require(menu_open(desktop), "and the last good keys stand");
+    press(desktop, kEscape);
+    edit(script, text, 6);
+    require(desktop.window().reload_starlark_if_changed(&changed).ok, "the script is whole again");
+
+    // 5. The tab keys and hide mode, through the window's host.
+    const auto selected = [&] { return desktop.shell().tab_strip().active_tab_id(); };
+    const auto& tabs = desktop.shell().tab_strip().tabs();
+    require(tabs.size() >= 2, "the window has two tabs");
+    const auto first = tabs[0].tab_id, second = tabs[1].tab_id;
+    press(desktop, '2', kCommand);
+    require(selected() == second, "Command-2 selects the second tab");
+    press(desktop, '1', kCommand);
+    require(selected() == first, "Command-1 selects the first");
+    press(desktop, '2', kCommand, true);
+    require(selected() == first, "a held key's repeat selects nothing");
+    press(desktop, 0xFF53u, kCommand);
+    require(selected() == second, "Command-Right steps to the next tab");
+    const bool hidden = desktop.shell().hide_mode_config().enabled;
+    press(desktop, 'h', kCommand);
+    require(desktop.shell().hide_mode_config().enabled != hidden, "Command-H turns hide mode");
+    press(desktop, 'h', kCommand, true);
+    require(desktop.shell().hide_mode_config().enabled != hidden, "and once a press");
+    put_layer(server, desktop, R"({"version":1,"settings":{"window_keys":{"Command+9":"tab_1"}}})");
+    desktop.render_once();
+    press(desktop, '1', kCommand);
+    require(selected() == second, "the layer's map has no Command-1");
+    press(desktop, '9', kCommand);
+    require(selected() == first, "and its Command-9 selects the first tab");
 }
 
 }  // namespace

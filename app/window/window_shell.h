@@ -210,6 +210,10 @@ public:
     // Whether the header takes input now, read live (not latched by the last frame): unlocked, and no dialog,
     // question, tab menu or popup is open.
     bool tab_header_input_clear() const noexcept;
+    // Whether the secret dialog is open over the active tab, read live: it covers the whole window, the header too.
+    bool secret_dialog_covers() const noexcept {
+        return secrets_.is_open() && (secrets_.card().tab_id == 0 || secrets_.card().tab_id == tabs_.active_tab_id());
+    }
     // An input of the window's painter goes through the lock as a click does: false when the window is locked or the
     // lock refuses it (idle too long); otherwise it is the window's activity, and the idle time starts again. A
     // refused press asks to unlock, as a click does (click); a refused move or release does not.

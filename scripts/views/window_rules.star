@@ -1,9 +1,11 @@
 """The window's rules: which keys do what, by tab, menu and card, and what the window shows for its state.
 
-Two calls decide keys:
+Three calls decide keys:
   key_action(state, key, config)    a key pressed: the action it runs, [] for a key taken that does nothing, None for
                                     a key that is not the window's and goes to the focused field, page or shell
-  session_key(...)                  the same for the session menu's keys alone, which the engine asks today
+  event(state, event, layer)        key_action for the window's own state: the keys whose action the engine carries out
+                                    (window.star asks it)
+  session_key(...)                  the same for the session menu's keys and the stop, until the menu's piece moves them
 window_answer(state, config) is everything the window shows by rule: the bindings (shortcuts), the panels, the card
 rows, the captions and the settings. The other modules hold the parts: window_config.star (the shipped settings and
 key maps), window_words.star, commands.star (what a send key does), window_help.star, window_accounts.star.
@@ -703,6 +705,59 @@ def key_action(state, key, config):
                 return [] if repeated else [{"do": "prompt_key", "key": sent}]
     return None
 
+# The actions the engine carries out from here today (app/engine/window_actions.cpp). A binding whose action is not here is
+# left to the hand-drawn window, which has its own key for it, until the piece that owns it adds the action and its name.
+_CARRIED_OUT = ["select_tab", "move_tab", "hide_mode"]
+
+def _rules_state(state):
+    """The rules' state from the window's sections (app/engine/window_state.h)."""
+    strip = state.get("tabs", {})
+    tabs = strip.get("tabs", [])
+    ids = [t["id"] for t in tabs]
+    at = ids.index(strip["selected"]) if strip.get("selected") in ids else 0
+    kind = tabs[at]["kind"] if tabs else "empty"
+    return {
+        "tab": kind,
+        "active_tab": at,
+        "tab_count": len(tabs),
+        "prompt_open": kind == "ai" and bool(state.get("session", {}).get("id")),
+        "has_status": False,
+        "platform": state.get("window", {}).get("platform", "macos"),
+        "ui": {
+            # The draft's words are not in the state: whether there are any is.
+            "draft": "" if state.get("prompt", {}).get("empty", True) else "-",
+            "find_open": state.get("find", {}).get("open", False),
+        },
+    }
+
+def event(state, event, layer = {}):
+    """The actions of a key press (window.star event), [] for one that is not this module's."""
+    if event["kind"] != "key" or state.get("menu", {}).get("open") or state.get("modal", {}).get("open"):
+        return []
+    rules = _rules_state(state)
+    config = client_config(layer)
+    chord = event["chord"]
+    binding = _bound(_tab_bindings(rules, config), chord, rules["platform"]) if chord else None
+    if binding == None or binding[1] not in _CARRIED_OUT:
+        return []
+    actions = key_action(rules, {"chord": chord, "repeated": event["repeat"]}, config)
+    if not actions:
+        return [{"do": "none"}]
+    tabs = state["tabs"]["tabs"]
+    action = actions[0]
+    if action["do"] == "select_tab":
+        # A number with no tab does nothing.
+        return [{"do": "select_tab", "id": tabs[action["index"]]["id"]}] if action["index"] < len(tabs) else [{"do": "none"}]
+    if action["do"] == "move_tab":
+        # One place along its group; at the group's end it stays.
+        front = tabs[rules["active_tab"]] if tabs else None
+        group = [t["id"] for t in tabs if t["kind"] == front["kind"]] if front != None else []
+        to = group.index(front["id"]) + action["by"] if group else -1
+        if to < 0 or to >= len(group):
+            return [{"do": "none"}]
+        return [{"do": "move_tab", "id": front["id"], "to": to, "strip": group}]
+    return actions
+
 # ---- The session menu's keys, for the window that is not drawn by these rules yet -------------------------------------
 
 _SESSION_ACTIONS = ["step_session", "menu_step", "menu_pick", "menu_close", "stop"]
@@ -804,6 +859,29 @@ def test_keys_by_state():
         got = key_action(state, {"chord": chord, "repeated": repeated}, config)
         if got != want:
             fail(what + ": " + str(got) + ", not " + str(want))
+
+def test_event():
+    tabs = [{"id": "7", "kind": "dashboard"}, {"id": "8", "kind": "ai"}, {"id": "9", "kind": "ai"}]
+    state = {"window": {"platform": "linux"}, "tabs": {"tabs": tabs, "selected": "8"}, "session": {"id": "31"},
+             "prompt": {"empty": False}, "menu": {"open": ""}, "modal": {"open": ""}, "find": {"open": False}}
+    layer = dict(_TEST_LAYER, tab_reorder = {"Command+Shift+PageUp": -1, "Command+Shift+PageDown": 1}, hide_mode_keys = ["Command+H"])
+    for chord, repeat, want in [
+        ("Command+3", False, [{"do": "select_tab", "id": "9"}]),
+        ("Command+3", True, [{"do": "none"}]),
+        ("Command+ArrowLeft", False, [{"do": "select_tab", "id": "7"}]),
+        ("Command+Shift+PageDown", False, [{"do": "move_tab", "id": "8", "to": 1, "strip": ["8", "9"]}]),
+        ("Command+Shift+PageUp", False, [{"do": "none"}]),
+        ("Command+H", False, [{"do": "hide_mode"}]),
+        ("Command+N", False, []),
+        ("Command+ArrowDown", False, []),
+        ("A", False, []),
+        ("", False, []),
+    ]:
+        got = event(state, {"kind": "key", "chord": chord, "repeat": repeat}, layer)
+        if got != want:
+            fail(chord + ": " + str(got) + ", not " + str(want))
+    if event(dict(state, menu = {"open": "session"}), {"kind": "key", "chord": "Command+3", "repeat": False}, layer) != []:
+        fail("an open menu's keys are not these")
 
 def test_a_card_takes_the_keys():
     config = client_config(_TEST_LAYER)

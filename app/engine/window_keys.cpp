@@ -1,5 +1,7 @@
 #include "app/engine/window_keys.h"
 
+#include "app/starlark/json_lite.h"
+
 namespace nexus::app::engine {
 
 namespace {
@@ -118,6 +120,11 @@ std::string key_chord(const core::interface::Input& input, KeyPlatform platform)
     if ((input.modifiers & mod::control) != 0) chord += "Control+";
     if ((input.modifiers & mod::shift) != 0) chord += "Shift+";
     return chord + key;
+}
+
+std::string window_key_event_json(const core::interface::Input& input) {
+    return "{\"kind\":\"key\",\"chord\":" + nexus::starlark::detail::json_escape(key_chord(input)) +
+           ",\"repeat\":" + (input.repeated ? "true}" : "false}");
 }
 
 }  // namespace nexus::app::engine
