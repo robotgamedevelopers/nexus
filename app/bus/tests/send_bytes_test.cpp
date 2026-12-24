@@ -45,6 +45,12 @@ public:
     bool supports_keyed() const override { return inner.supports_keyed(); }
     bool peek_keyed_version(std::uint64_t& out) const override { return inner.peek_keyed_version(out); }
     Status load_keyed(KeyedSnapshot& out) override { return inner.load_keyed(out); }
+    // The version each commit made, so that the bus keeps what it wrote decoded, as over the engine's store.
+    Status commit_keyed_versioned(std::uint64_t v, const KeyedDelta& d, std::uint64_t& out) override {
+        const Status st = commit_keyed(v, d);
+        if (!st.ok || !inner.peek_keyed_version(out)) out = 0;
+        return st;
+    }
     Status commit_keyed(std::uint64_t v, const KeyedDelta& d) override {
         ++writes;
         bytes += d.meta_bytes.size();
@@ -105,6 +111,7 @@ void cost(const char* what, CountingStore& store, BusEngine& bus, Send&& send) {
         if (i >= kMessages - kSample) last += store.bytes;
     }
     std::printf("%s: a message costs %zu bytes at first and %zu after %d\n", what, first / kSample, last / kSample, kMessages);
+    (void)std::fflush(stdout);
     // Ids and counters grow by a digit or two; nothing else may.
     check(last < first + first / 4, what);
 }
