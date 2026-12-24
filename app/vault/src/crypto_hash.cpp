@@ -153,6 +153,14 @@ void SecretBytes::assign_utf8(std::string_view utf8) {
 
 void SecretBytes::resize(std::size_t new_size) {
     if (new_size < data_.size()) wipe_memory(data_.data() + new_size, data_.size() - new_size);
+    if (new_size > data_.capacity() && !data_.empty()) {
+        // Grown into a buffer of its own, and the old one wiped before it is freed.
+        std::vector<std::uint8_t> grown(new_size, 0);
+        std::memcpy(grown.data(), data_.data(), data_.size());
+        clear();
+        data_ = std::move(grown);
+        return;
+    }
     data_.resize(new_size, 0);
 }
 
@@ -417,13 +425,21 @@ bool bech32_decode(std::string_view encoded, Bech32Decoded& out) {
         if (!p) return false;
         vals.push_back(static_cast<std::uint8_t>(p - kBech32Charset));
     }
-    std::vector<std::uint8_t> chk_in = bech32_hrp_expand(out.hrp);
+    // What is decoded may be a private key: every copy of its digits is wiped, and no vector that holds them grows.
+    const std::vector<std::uint8_t> hrp_part = bech32_hrp_expand(out.hrp);
+    std::vector<std::uint8_t> chk_in;
+    chk_in.reserve(hrp_part.size() + vals.size());
+    chk_in.insert(chk_in.end(), hrp_part.begin(), hrp_part.end());
     chk_in.insert(chk_in.end(), vals.begin(), vals.end());
     const std::uint32_t res = bech32_polymod(chk_in);
+    wipe_memory(chk_in.data(), chk_in.size());
     if (res != kBech32Const && res != kBech32mConst) return false;
     out.is_bech32m = (res == kBech32mConst);
     out.data.clear();
-    return convert_bits(vals.data(), vals.size() - 6, 5, 8, false, out.data);
+    out.data.reserve(vals.size());
+    const bool converted = convert_bits(vals.data(), vals.size() - 6, 5, 8, false, out.data);
+    wipe_memory(vals.data(), vals.size());
+    return converted;
 }
 
 namespace {

@@ -5,6 +5,7 @@
 #include "v1_parsers.h"
 
 #include "../store/fs.h"
+#include "nexus/vault/types.h"
 #include "../../core/crypto/pq_sign.h"
 
 #include <algorithm>
@@ -12,6 +13,7 @@
 #include <cstring>
 #include <functional>
 #include <set>
+#include <tuple>
 #include <utility>
 
 #if !defined(_WIN32)
@@ -19,6 +21,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <stdlib.h>
+#include <sys/file.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -614,6 +617,58 @@ Status V1Source::read_file(std::string_view rel, std::string& out, bool& exists,
         exists, kV1WholeFile, growth, bounds);
 }
 
+Status V1Source::read_secret(std::string_view rel, std::size_t max_bytes, vault::SecretBytes& out, bool& exists) {
+    out.clear();
+    exists = false;
+#if defined(_WIN32)
+    (void)rel;
+    (void)max_bytes;
+    return Status::Refused("import: not built for Windows");
+#else
+    if (sealed_) return Status::Refused("import: v1 file " + std::string(rel) + " holds a secret and is read once, in read()");
+    int raw = -1;
+    if (const Status st = open_leaf(rel, raw, exists); !st.ok()) return st;
+    FileSeen seen;
+    seen.rel = std::string(rel);
+    if (!exists) {
+        files_seen_.push_back(std::move(seen));
+        return Status::Ok();
+    }
+    Fd fd(raw);
+    struct stat st{};
+    if (::fstat(fd.get(), &st) != 0) return Status::IoError("import: fstat " + std::string(rel) + ": " + errno_text(errno));
+    const auto size = static_cast<std::uint64_t>(st.st_size);
+    if (size > max_bytes) {
+        return Status::Refused("import: v1 file " + std::string(rel) + " is " + std::to_string(size) +
+                               " bytes, which exceeds the " + std::to_string(max_bytes) + " it is read within");
+    }
+    vault::SecretBytes bytes(static_cast<std::size_t>(size));  // read in place: no other buffer ever holds it
+    for (std::size_t at = 0; at < bytes.size();) {
+        const ssize_t got = ::read(fd.get(), bytes.data() + at, bytes.size() - at);
+        if (got < 0) {
+            if (errno == EINTR) continue;
+            return Status::IoError("import: read " + std::string(rel) + ": " + errno_text(errno));
+        }
+        if (got == 0) {
+            return Status::ConcurrentV1Mutation("import: v1 file " + std::string(rel) + " was cut while it was read",
+                                                "run the import again");
+        }
+        at += static_cast<std::size_t>(got);
+    }
+    seen.exists = true;
+    seen.dev = static_cast<std::uint64_t>(st.st_dev);
+    seen.ino = static_cast<std::uint64_t>(st.st_ino);
+    seen.size = seen.length = size;
+    seen.mtime_ns = mtime_ns_of(st);
+    seen.ctime_ns = ctime_ns_of(st);
+    seen.pin = fd.release();
+    files_seen_.push_back(std::move(seen));
+    reads_.push_back(V1ReadRecord{std::string(rel), size, "-"});
+    out = std::move(bytes);
+    return Status::Ok();
+#endif
+}
+
 Status V1Source::open_leaf(std::string_view rel, int& fd, bool& exists) const {
     fd = -1;
     exists = false;
@@ -691,7 +746,25 @@ Status V1Source::stream_file(std::string_view rel, const std::function<Status(st
         // From the file held open since it was read: what v1 has done to the path since does not matter.
         std::string sha;
         const std::uint64_t length = std::min(limit, before->length);
-        if (const Status pumped = pump(before->pin, rel, length, piece, sha); !pumped.ok()) return pumped;
+        Fd again;
+        if (before->pin < 0) {  // V1Growth::Still
+            const Status changed = Status::ConcurrentV1Mutation("import: v1 changed " + std::string(rel) +
+                                                                    " during the import", "run the import again");
+            int raw = -1;
+            bool there = false;
+            if (const Status st = open_leaf(rel, raw, there); !st.ok()) {
+                return st.code == StatusCode::Refused ? changed : st;
+            }
+            again = Fd(raw);
+            struct stat st{};
+            if (!there || ::fstat(again.get(), &st) != 0 || static_cast<std::uint64_t>(st.st_dev) != before->dev ||
+                static_cast<std::uint64_t>(st.st_ino) != before->ino ||
+                static_cast<std::uint64_t>(st.st_size) != before->size || mtime_ns_of(st) != before->mtime_ns ||
+                ctime_ns_of(st) != before->ctime_ns) {
+                return changed;
+            }
+        }
+        if (const Status pumped = pump(before->pin < 0 ? again.get() : before->pin, rel, length, piece, sha); !pumped.ok()) return pumped;
         if (length == before->length && sha != before->sha256) {
             return Status::ConcurrentV1Mutation("import: v1 changed " + std::string(rel) + " in place during the import",
                                                 "remove the new directory and run the import again");
@@ -711,6 +784,9 @@ Status V1Source::stream_file(std::string_view rel, const std::function<Status(st
     Fd fd(raw);
     struct stat st{};
     if (::fstat(fd.get(), &st) != 0) return Status::IoError("import: fstat " + std::string(rel) + ": " + errno_text(errno));
+    if (growth == V1Growth::Still && !stopped_) {
+        return Status::Refused("import: v1 file " + std::string(rel) + " is read only once v1 is stopped");
+    }
     // The bounds, on the file as it is open and before a byte of it is read; the read goes no further than this length.
     const auto size = static_cast<std::uint64_t>(st.st_size);
     if (size > bounds.max_bytes) {
@@ -735,7 +811,7 @@ Status V1Source::stream_file(std::string_view rel, const std::function<Status(st
     if (const Status pumped = pump(fd.get(), rel, length, piece, seen.sha256); !pumped.ok()) return pumped;
     seen.length = length;
     reads_.push_back(V1ReadRecord{std::string(rel), length, seen.sha256});
-    seen.pin = fd.release();
+    if (growth != V1Growth::Still) seen.pin = fd.release();
     files_seen_.push_back(std::move(seen));
     return Status::Ok();
 #endif
@@ -765,7 +841,7 @@ Status V1Source::check_file(const FileSeen& seen, bool& same) const {
         return Status::Ok();
     }
     const std::uint64_t size = static_cast<std::uint64_t>(st.st_size);
-    if (seen.growth == V1Growth::Replaced) {
+    if (seen.growth != V1Growth::Appends) {
         same = size == seen.size && mtime_ns_of(st) == seen.mtime_ns && ctime_ns_of(st) == seen.ctime_ns;
         return Status::Ok();
     }
@@ -802,8 +878,44 @@ Status V1Source::prefix_sha256(std::string_view rel, std::uint64_t length, std::
 #endif
 }
 
+void V1Source::set_run(std::unique_ptr<V1Source> client, std::unique_ptr<V1Source> home, bool stopped) {
+    client_ = std::move(client);
+    home_ = std::move(home);
+    stopped_ = stopped;
+    if (client_) client_->stopped_ = stopped;
+    if (home_) home_->stopped_ = stopped;
+}
+
+std::vector<V1ReadRecord> V1Source::all_reads() const {
+    std::vector<V1ReadRecord> all = reads_;
+    for (const auto& [name, other] : {std::pair<const char*, const V1Source*>{"client:", client_.get()},
+                                      std::pair<const char*, const V1Source*>{"home:", home_.get()}}) {
+        if (other == nullptr) continue;
+        for (V1ReadRecord r : other->reads_) {
+            r.rel_path = name + r.rel_path;
+            all.push_back(std::move(r));
+        }
+    }
+    return all;
+}
+
+void V1Source::seal() noexcept {
+    sealed_ = true;
+    if (client_) client_->sealed_ = true;
+    if (home_) home_->sealed_ = true;
+}
+
 Status V1Source::verify(std::string& changed) {
     changed.clear();
+    for (const auto& [name, other] : {std::pair<const char*, V1Source*>{"client:", client_.get()},
+                                      std::pair<const char*, V1Source*>{"home:", home_.get()}}) {
+        if (other == nullptr) continue;
+        if (const Status st = other->verify(changed); !st.ok()) return st;
+        if (!changed.empty()) {
+            changed = name + changed;
+            return Status::Ok();
+        }
+    }
     for (const auto& f : files_seen_) {
         bool same = false;
         if (const Status st = check_file(f, same); !st.ok()) return st;
@@ -1364,6 +1476,44 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
         }
     }
 
+    // The other two directories, opened anew with v1's for each read of it. --to may be in the home (it is by default),
+    // never hold it; and neither may hold the other with the window's.
+    const auto open_others = [&](V1Source& run, bool stopped) {
+        std::unique_ptr<V1Source> client, home;
+        for (const auto& [dir, out, inside_ok] :
+             {std::tuple<const std::string*, std::unique_ptr<V1Source>*, bool>{&opts.client_dir, &client, false},
+              std::tuple<const std::string*, std::unique_ptr<V1Source>*, bool>{&opts.home_dir, &home, true}}) {
+            if (dir->empty()) continue;
+            if (const Status st = V1Source::open(*dir, *out); !st.ok()) return st;
+            struct stat other{};
+            if (::fstat((*out)->root_fd(), &other) != 0) return Status::IoError("import: fstat " + *dir + ": " + errno_text(errno));
+            bool found = false;
+            if (!inside_ok) {
+                if (const Status st = is_self_or_ancestor(parent.get(), other.st_dev, other.st_ino, found); !st.ok()) return st;
+            }
+            struct stat to_st{};
+            if (!found && ::fstatat(parent.get(), to_leaf.c_str(), &to_st, AT_SYMLINK_NOFOLLOW) == 0) {
+                if (const Status st = is_self_or_ancestor((*out)->root_fd(), to_st.st_dev, to_st.st_ino, found); !st.ok()) {
+                    return st;
+                }
+            }
+            if (found) {
+                return Status::Refused("import: --to " + to + " and " + *dir +
+                                       " overlap; the v2 state directory must be separate from v1's");
+            }
+        }
+        run.set_run(std::move(client), std::move(home), stopped);
+        return Status::Ok();
+    };
+    // v1's own store lock, tried once and kept to the end of the run (V1Source::stopped). A v1 with no store directory
+    // cannot be confirmed stopped, and one that holds its lock is running: read as a running one.
+    Fd v1_lock(::openat(v1->root_fd(), "store", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+    const bool stopped = v1_lock.get() >= 0 && ::flock(v1_lock.get(), LOCK_EX | LOCK_NB) == 0;
+    if (const Status st = open_others(*v1, stopped); !st.ok()) {
+        tell(opts.observer, "refuse");
+        return st;
+    }
+
     // Read every kind first: bad v1 data refuses with --to untouched. Then the snapshot: v1 may still be running, so
     // the run checks that v1 still holds everything this read of it read (V1Source::verify). Every item was read
     // before the check began and found unchanged when the check reached it, so at the moment the check began v1 held
@@ -1388,6 +1538,10 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
                                        report.from + " as when the import began");
             }
             v1 = std::move(again);
+            if (const Status st = open_others(*v1, stopped); !st.ok()) {
+                tell(opts.observer, "refuse");
+                return st;
+            }
         }
         std::string changed;
         for (auto& k : *kinds) {
@@ -1470,7 +1624,13 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
 
     // The marker, created O_EXCL: of two runs into one empty --to, only one gets here. From here every failure
     // leaves the marker: the directory is in progress until the marker goes, last.
-    ImportSink sink(*rooted, to);
+    ImportSink sink(*rooted, to, [&to, &pinned_st] {
+        struct stat now{};
+        if (::lstat(to.c_str(), &now) == 0 && now.st_dev == pinned_st.st_dev && now.st_ino == pinned_st.st_ino) {
+            return Status::Ok();
+        }
+        return Status::Refused("import: --to " + to + " is no longer the directory this import opened");
+    });
     if (const Status st = sink.write_file(kImportMarkerName, "nexus-import in progress\n"); !st.ok()) {
         if (st.code == StatusCode::Refused) {
             tell(opts.observer, "refuse");
@@ -1488,7 +1648,7 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
         for (std::string& n : k->notes()) report.notes.push_back(std::move(n));
         tell(opts.observer, "write_kind", k->name());
     }
-    report.v1_reads = v1->reads();
+    report.v1_reads = v1->all_reads();
     report.v1_links = v1->links();
 
     if (const Status st = sink.write_file(kImportReceiptName, receipt_text(report)); !st.ok()) return st;

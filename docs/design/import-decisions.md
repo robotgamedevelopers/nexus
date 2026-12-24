@@ -68,7 +68,7 @@ credits book and the settings layer `ui-layer.json`: they are to be imported, an
   `src/server/discord_call.cpp:513-547`).
 - **Who writes it:** the person, with the nova-secrets command. The server only reads it.
 - **v2 today:** none. `nexus_secrets exec` passes only `raw_secrets_for_tests` (`app/broker/ssh_github.cpp:937-944`).
-  v2 has an importer for these files: `import_sops_classic` and `migrate_entries_to_pq_vault`
+  v2 has an importer for these files: `import_sops` and `migrate_entries_to_pq_vault`
   (`app/vault/include/nexus/vault/compat.h`).
 - **Import:** decrypt with `nexus-server.key` and write each name into a v2 seat. Nothing is lost. The values become
   post-quantum encrypted.

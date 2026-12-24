@@ -75,7 +75,11 @@ std::array<std::uint8_t, 32> hybrid_wrap_key(const std::uint8_t ss_kem[32], cons
 
 void serialize_payload(const VaultPayload& payload, SecretBytes& out) {
     std::vector<std::uint8_t> raw;
-    raw.reserve(512);
+    // Its whole size first: a vector that grew would leave every value it held in freed memory.
+    std::size_t total = 8 + 4 + 4;
+    for (const auto& [name, val] : payload.secrets) total += 2 + name.size() + 4 + val.size();
+    for (const auto& [kname, seed] : payload.key_seeds) total += 2 + kname.size() + 4 + seed.size();
+    raw.reserve(total);
     append_u64(raw, payload.generation);
     append_u32(raw, static_cast<std::uint32_t>(payload.secrets.size()));
     for (const auto& [name, val] : payload.secrets) {

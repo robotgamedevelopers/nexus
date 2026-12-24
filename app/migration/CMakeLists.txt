@@ -160,6 +160,7 @@ add_library(nexus_app_importer STATIC
     importer_board.cpp
     importer_timers.cpp
     importer_dashboards.cpp
+    importer_secrets.cpp
     importer_gate.h
     importer_gate.cpp
 )
