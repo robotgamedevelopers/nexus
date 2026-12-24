@@ -162,7 +162,8 @@ Status v1_as_imported(store::Fs& os, const GateOptions& opts, std::vector<std::s
                                "name the v1 directory that was imported");
     }
     for (const char* rel : {"store/snapshot", "store/log", "notes/notes", "config", "nexus-config/accounts.json",
-                            "nexus-config/ais.json", "nexus-config/friends.json"}) {
+                            "nexus-config/ais.json", "nexus-config/friends.json",
+                            "nexus-config/credentials.json"}) {
         read[rel];  // not read: must not be there
     }
     std::unique_ptr<V1Source> person;

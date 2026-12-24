@@ -150,6 +150,26 @@ inline constexpr const char* kOtherKeyHex = "1aed1c299eae66372a281c32a375583bd9b
 inline constexpr const char* kOtherBeanToken = "made-up-other-bean-token-0003";
 inline constexpr const char* kPeaToken = "made-up-pea-token-0004";
 inline constexpr const char* kMailboxPassword = "made-up-mailbox-password-0011";  // MOX_BIRCH, in kOtherFile
+// Sealed to kOtherKeyHex too: a bot's token and the mailbox password.
+inline constexpr const char* kBotToken = "made-up-bot-token-0012";  // DISCORD_BIRCH
+inline constexpr const char* kBotFile =
+    "DISCORD_BIRCH: ENC[AES256_GCM,data:Y8mWae6qj90mTv8VLqbznxx5XqIypg==,iv:cli6CapuVcGQEN/fd4ck1yZ4fswB8VC+pkrlm3izECM=,tag:t/65xKCundK8IGFcFEArTA==,type:str]\n"
+    "MOX_BIRCH: ENC[AES256_GCM,data:+w8uEcCZuARzZ09VKgepnhHCjnQcoKzIz/4lP1o=,iv:tyGJZuMW8hEJ5eSRrq9IpzPtjuicmsLHrzNoAmamfsc=,tag:pc35/0x1oKAMn9GTawYKCw==,type:str]\n"
+    "sops:\n"
+    "    age:\n"
+    "        - enc: |\n"
+    "            -----BEGIN AGE ENCRYPTED FILE-----\n"
+    "            YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSB5eFJjdUhkeVZETHZhNU5E\n"
+    "            VVBHekVtOE84SnFyTVc5OGJacFRHbVpXNUZnCmVESlFJM3pNWk5qc3JOcmE1cXNY\n"
+    "            ZDVaNWRaTEVBNWFyM0d3UEUyQjc5MEUKLS0tIFRZWDBYUXhLTHpWS0VlaG9CNXJy\n"
+    "            TFBZY3VlUHR4V0VKK2U5WEh0bmE2S1EK3RNYQ1YVKGMAIwViPXEimysJ9W0wiiCA\n"
+    "            2CvACDEMv6sKyEqZfkEs7I2wj3Zh4vrtKJGj5K9ZxPg4fCwV9/HPBw==\n"
+    "            -----END AGE ENCRYPTED FILE-----\n"
+    "          recipient: age1zn4z9xjugl9j6uexa3gqjeyw04s5vn23swhtq2nwyzdvpcex4pms50sj3j\n"
+    "    lastmodified: \"2026-12-24T20:42:22Z\"\n"
+    "    mac: ENC[AES256_GCM,data:dfczFxQYlNw8+rnaYxuObAPLT5OH6IGZQssk/U6fjD4e7Xko8oNIxYkWBHTFM6ZFYD+Y2xxe9ElzWqWcNkakukGEb90ycfxBB4YiAEvz/VzD2jpXC/za87sAfx/Uk7cU2ZrfLsQRRPaMnwx7HVuvv9VjjR0rIEHs5jW0g2AMDnY=,iv:DwmW3mUIjgeS55ZXrqWipnj9ai/y+zuThkzVhXnM2gA=,tag:e3P5yvG5zBiX3afJE2F8sQ==,type:str]\n"
+    "    unencrypted_suffix: _unencrypted\n"
+    "    version: 3.13.3\n";
 inline constexpr const char* kOtherFile =
     "BEAN_TOKEN: ENC[AES256_GCM,data:EnhV0LV2ps957TX3fUGc8bk6NOzFH2w7eZ9JYmA=,iv:h0Zo6siLamuuRayYXlBffBzDR+1rjaxd4dVs5Xcz+q0=,tag:4XcCVd23b5akgYwkYc/tHA==,type:str]\n"
     "MOX_BIRCH: ENC[AES256_GCM,data:L8nr6sX+B8rjlBswGAgI5+J6PS6TkDOw0x6Koes=,iv:2OtWFmUyt19+1eBax18ITg2r3NATL5d9B8O8dzBrzKw=,tag:gs6Ll/cRAHcxtEImKcApGw==,type:str]\n"

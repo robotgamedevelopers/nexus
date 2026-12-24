@@ -13,6 +13,7 @@
 //   refusals           a file its key does not open, a store with no key, several seats and none this machine's, an AI whose
 //                      name no seat can have, a wrapping key that would go in v1's directory or the keychain: refused by
 //                      name before --to is made, no value in the message
+//   no_server_key      without v1's server's own key, a bot's token comes from this machine's seat, a mailbox's does not
 //   damaged_store      a store whose last value is damaged: the values opened before it are not in freed memory either
 //   renewals           a verified sign-in is carried with v1's journal at rest, absent or cut before its record, and not
 //                      with any other: a notice says what to do
@@ -278,7 +279,7 @@ void add_needle(const void* bytes, std::size_t size) {
 // Every value, and every key both as its text (without its prefix) and as its 32 bytes.
 void fill_needles() {
     if (g_needle_count != 0) return;
-    for (const char* v : {fx::kGardenToken, fx::kFencePassword, fx::kBeanToken, fx::kOtherBeanToken, fx::kPeaToken, fx::kMailboxPassword, kOauth, kUnusedOauth,
+    for (const char* v : {fx::kGardenToken, fx::kFencePassword, fx::kBeanToken, fx::kOtherBeanToken, fx::kPeaToken, fx::kMailboxPassword, fx::kBotToken, kOauth, kUnusedOauth,
                           "made-up-access-0006", "made-up-refresh-0007", "made-up-codex-login-0008"}) {
         add_needle(v, std::strlen(v));
     }
@@ -439,6 +440,22 @@ void refusals() {
             "symbolic link", "a key that is a link");
 }
 
+void no_server_key() {
+    TempDir t;
+    const std::string home = t.path + "/home", v1 = home + "/v1", to = home + "/v2";
+    make_v1(v1);
+    put(home + "/.config/nova-secrets/only-seat.key", classic_key(fx::kOtherKeyHex));
+    put(home + "/.config/nova-secrets/store/only-seat.yaml", fx::kBotFile);
+    fs::remove_all(v1 + "/vault");
+    ImportReport rep;
+    const Status st = import(v1, home, to, rep);
+    check(st.ok(), "the import succeeds: " + st.message);
+    const auto birch = seat(to, "birch");
+    check(birch.size() == 1 && birch.count("DISCORD_BIRCH") == 1 && birch.at("DISCORD_BIRCH") == fx::kBotToken,
+          "with no nexus-server key, a bot's token is this machine's seat's, and a mailbox's password is not");
+    check(noticed(rep, "birch's mail entry names no secret of that kind"), "which is a notice");
+}
+
 void damaged_store() {
     TempDir t;
     const std::string home = t.path + "/home", v1 = home + "/v1", to = home + "/v2";
@@ -562,6 +579,15 @@ void release_sees() {
         fs::remove(v1 + "/vault/alder/acct-south");
     }
     {
+        const std::string path = v1 + "/nexus-config/credentials.json", was = slurp(path);
+        fs::remove(path);
+        const std::string to = fresh();
+        put(path, was);
+        const Status st = release(to);
+        check(st.code == StatusCode::Refused && st.message.find("credentials.json is not what this import read") != std::string::npos,
+              "credentials.json made after the import: " + st.message);
+    }
+    {
         const std::string to = home + "/v2-no-home";
         ImportReport rep;
         check(import(v1, {}, to, rep).ok(), "an import with no --home succeeds");
@@ -590,6 +616,7 @@ int main() {
     carried();
     running_v1();
     refusals();
+    no_server_key();
     damaged_store();
     renewals();
     odd_login();

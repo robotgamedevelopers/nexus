@@ -314,6 +314,7 @@ def secrets(v1, home):
     store = os.path.join(home or "", ".config", "nova-secrets")
     admin = next((a["name"] for a in ais if a.get("admin")), None)
     held, servers = set(), set()
+    has_server_key = os.path.exists(os.path.join(store, "nexus-server.key"))
     if home and admin and os.path.isdir(store):
         seats = {f[:-4] for f in os.listdir(store) if f.endswith(".key") and f != "recovery.key"}
         machines, host = seats - {"nexus-server"}, os.uname().nodename.split(".")[0]
@@ -327,7 +328,8 @@ def secrets(v1, home):
         mine = given.get("ais", {}).get(a["name"], {})
         for service, kind in (("discord", b"DISCORD_"), ("mail", b"MOX_"), ("bsky", b"BSKY_")):
             name = given.get(service, {}).get(mine.get(service), {}).get("secret", "").encode()
-            if name in servers and name.startswith(kind):
+            seat = held if service == "discord" and not has_server_key else servers
+            if name in seat and name.startswith(kind):
                 out.add((a["name"].encode(), name))
         vault = os.path.join(v1, "vault", a["name"])
         for account in os.listdir(vault) if os.path.isdir(vault) else []:

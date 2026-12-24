@@ -138,6 +138,7 @@ public:
         mas_owner_.clear();
         machine_.clear();
         server_.clear();
+        has_server_key_ = false;
         notices_.clear();
         if (!v1.stopped()) {
             notices_.push_back("v1 is running (or cannot be confirmed stopped), so no secret and no sign-in is carried: they "
@@ -312,6 +313,7 @@ private:
         // This machine's seat (the one there is, or the host's of several), and v1's server's own.
         const auto own = std::find(seats.begin(), seats.end(), kV1ServerSeat);
         const bool has_own = own != seats.end();
+        has_server_key_ = has_own;
         if (has_own) seats.erase(own);
         const std::string host = short_host_name();
         const bool by_host = std::find(seats.begin(), seats.end(), host) != seats.end();
@@ -365,12 +367,13 @@ private:
                 const std::string secret = one == nullptr ? std::string() : text_of(one->find("secret"));
                 if (secret.empty()) continue;
                 // Only a name v1 would have taken (policy/rules/server/credentials_services.star), only from the seat its
-                // server reads: the admin's token named here by mistake is not handed to another AI. The text is not
+                // server reads, or for Discord this machine's when nexus-server has no key (discord_call.cpp:541): the admin's token named here by mistake is not handed to another AI. The text is not
                 // repeated: it may be the secret itself, put in the wrong field.
-                const auto at = server_.find(secret);
-                if (secret.rfind(prefix, 0) != 0 || at == server_.end()) {
+                const Values& from = !has_server_key_ && std::string_view(service) == "discord" ? machine_ : server_;
+                const auto at = from.find(secret);
+                if (secret.rfind(prefix, 0) != 0 || at == from.end()) {
                     notices_.push_back(who + "'s " + service + " entry names no secret of that kind (" + prefix +
-                                       "...) in the seat " + kV1ServerSeat + " of the login's store: not carried");
+                                       "...) in the seat v1's server reads of the login's store: not carried");
                     continue;
                 }
                 Values single;
@@ -401,7 +404,7 @@ private:
             });
             for (const V1DirEntry& slot : slots) {
                 const std::string rel = "vault/" + dir.name + "/" + slot.name;
-                if (slot.type != V1DirEntry::Type::Dir) continue;
+                if (slot.type != V1DirEntry::Type::Dir || !is_v1_name(slot.name)) continue;
                 Values got;
                 if (const Status st = open_store(v1, rel + "/.config/nova-secrets", "owner", got, notices_); !st.ok()) {
                     return st;
@@ -476,6 +479,7 @@ private:
     std::vector<std::pair<std::string, bool>> ais_;  // in the roster's order; admin
     std::string owner_, mas_owner_;
     Values machine_, server_;  // the login's store, while read() runs
+    bool has_server_key_ = false;
     std::map<std::string, Values> seats_;
     std::vector<std::string> notices_;
     KindTally tally_;
