@@ -23,8 +23,9 @@ def guard_rules_text(people):
         addr = _normalize_email(p)
         if addr.count("@") != 1 or addr.startswith("@") or addr.endswith("@"):
             return None
-        for bad in (" ", "\t", "\n", "\r", "<", ">", ","):
-            if bad in addr:
+        # Printable ASCII only: a NUL or an invisible character would be stored and never match.
+        for ch in addr.elems():
+            if ch <= " " or ch > "~" or ch in ("<", ">", ","):
                 return None
         lines.append("person " + addr)
     for m in GUARD_MARKERS:
@@ -42,7 +43,8 @@ def configured_guard_rules():
     return text, ok_res()
 
 def set_guard_people(actor, people, reason, dry_run):
-    """Writes the commit guard's record: who it guards. Never an empty or malformed list, so the guard is changed, not turned off."""
+    """Writes the commit guard's record: who it guards. An empty or malformed list is refused. Whoever holds the
+    capability decides whom the guard sees; each change is in the history, with the people it replaced."""
     if type(people) != "list" or len(people) == 0:
         return err("no_guarded_person", "people must be a list of at least one address", "pass the owner's own commit addresses")
     if guard_rules_text(people) == None:

@@ -388,25 +388,36 @@ void test_wrapped_key_is_bound_to_its_seat() {
                   ErrorCode::registry_drift);
 }
 
-// A crash at each durable step of the first wrapped open: the next open finishes the pass, one key is stored, every
-// seat has a new identity, and its secrets open with it.
-void test_crash_at_each_step_resumes() {
-    for (int crash_at = 1; crash_at <= 12; ++crash_at) {
-        const fs_std::path dir = fresh_dir("crash" + std::to_string(crash_at));
+// Each durable write of the first wrapped open failing, before its file takes its place or after (the directory's sync
+// fails): the next open finishes the pass, one key is stored, every seat has a new identity, and its secrets open
+// with it.
+void test_failure_at_each_step_resumes() {
+    constexpr int kWrites = 14;
+    for (int fault = 0; fault < 2 * kWrites; ++fault) {
+        const int crash_at = fault % kWrites + 1;
+        const bool after_rename = fault >= kWrites;
+        const fs_std::path dir = fresh_dir("crash" + std::to_string(fault));
         const std::string root = (dir / "vault").string();
         PqIdentity a, b;
         make_unwrapped_vault(root, a, b);
         auto store = std::make_shared<MemoryWrapKeyStore>();
-        // Durable writes of the pass, in order: pending marker (1), active marker (2), then for alpha (3 to 7) and
-        // bravo (8 to 12) the staged seat file, the staged key, the intent, the seat file and the key.
+        // Durable writes of the pass, in order: pending marker (1), active marker (2), then for alpha (3 to 8) and
+        // bravo (9 to 14) the staged seat file, the staged key, the intent, the seat file, the registry and the key.
         int writes = 0;
+        bool fail_sync = false;
         fs::set_fault_hook_for_test([&](fs::FsOp op, const std::string& path) -> Status {
             const bool ours = path.find("wrap.nvmeta") != std::string::npos ||
+                              path.find("registry.nvmeta") != std::string::npos ||
                               path.find("/keys/") != std::string::npos ||
                               path.find("/seats/") != std::string::npos ||
                               path.find("/intents/") != std::string::npos;
             if (op == fs::FsOp::rename_temp && ours && ++writes == crash_at) {
-                return Status::fail(ErrorCode::io_error, "simulated crash");
+                fail_sync = after_rename;
+                if (!after_rename) return Status::fail(ErrorCode::io_error, "simulated crash");
+            }
+            if (op == fs::FsOp::sync_dir && fail_sync) {
+                fail_sync = false;
+                return Status::fail(ErrorCode::io_error, "simulated failed directory sync");
             }
             return Status::success();
         });
@@ -415,6 +426,7 @@ void test_crash_at_each_step_resumes() {
             CHECK_REFUSED(v.load(), ErrorCode::io_error);
         }
         fs::set_fault_hook_for_test({});
+        CHECK(writes == crash_at);
         VaultStore v(root, store);
         CHECK_OK(v.load());
         CHECK(store->items.size() == 1);
@@ -451,6 +463,83 @@ void test_crash_at_each_step_resumes() {
     CHECK_OK(v.load());
     CHECK(store->items.size() == 1);
     CHECK(store->items.count(m.id) == 1);
+}
+
+// The migration stopped with a seat's file already sealed to its new key, and the staged key cannot be read at the next
+// open: that open is refused and deletes nothing; once it can be read, the seat's secrets are there.
+void test_staged_key_that_cannot_be_read_is_kept() {
+    for (const char* which : {"keys/bravo.nxkey.staged", "seats/bravo.nv2.staged"}) {
+        const fs_std::path dir = fresh_dir("staged");
+        const std::string root = (dir / "vault").string();
+        PqIdentity a, b;
+        make_unwrapped_vault(root, a, b);
+        auto store = std::make_shared<MemoryWrapKeyStore>();
+        fs::set_fault_hook_for_test([](fs::FsOp op, const std::string& path) -> Status {
+            if (op == fs::FsOp::rename_temp && path.size() > 11 &&
+                path.compare(path.size() - 11, 11, "bravo.nxkey") == 0) {
+                return Status::fail(ErrorCode::io_error, "simulated crash");
+            }
+            return Status::success();
+        });
+        {
+            VaultStore v(root, store);
+            CHECK_REFUSED(v.load(), ErrorCode::io_error);
+        }
+        fs::set_fault_hook_for_test({});
+        // A directory in its place cannot be read as a file, by any user.
+        const fs_std::path staged = dir / "vault" / which;
+        const fs_std::path aside = dir / "aside";
+        CHECK(fs_std::exists(staged));
+        fs_std::rename(staged, aside);
+        fs_std::create_directory(staged);
+        {
+            VaultStore v(root, store);
+            CHECK_REFUSED(v.load(), ErrorCode::io_error);
+        }
+        CHECK(fs_std::exists(dir / "vault" / "intents" / "bravo.intent"));
+        CHECK(fs_std::exists(dir / "vault" / "keys" / "bravo.nxkey.staged"));
+        fs_std::remove(staged);
+        fs_std::rename(aside, staged);
+        VaultStore v(root, store);
+        CHECK_OK(v.load());
+        PqIdentity rb;
+        SecretBytes got;
+        CHECK_OK(v.load_local_identity("bravo", rb));
+        CHECK(!identity_equal(rb, b));
+        CHECK_OK(v.unwrap_secret("bravo", "bravo", "API_TOKEN", rb, got));
+        CHECK(got.view_utf8() == "wrap-test-secret-value-0001");
+    }
+}
+
+// A seat whose vault file does not open at the first wrapped open (set aside here, as a restore may leave it) is
+// unusable, and its old key is not wrapped and forgotten: once the file is back, the next open gives it a new identity.
+void test_seat_file_that_does_not_open_waits() {
+    const fs_std::path dir = fresh_dir("waits");
+    const std::string root = (dir / "vault").string();
+    PqIdentity a, b;
+    make_unwrapped_vault(root, a, b);
+    const fs_std::path seat_file = dir / "vault" / "seats" / "bravo.nv2";
+    const fs_std::path key = dir / "vault" / "keys" / "bravo.nxkey";
+    fs_std::rename(seat_file, dir / "aside.nv2");
+    auto store = std::make_shared<MemoryWrapKeyStore>();
+    {
+        VaultStore v(root, store);
+        CHECK_OK(v.load());
+        CHECK(v.is_seat_unusable("bravo") && !v.is_seat_unusable("alpha"));
+        CHECK(!is_wrapped_file(key) && is_wrapped_file(dir / "vault" / "keys" / "alpha.nxkey"));
+        PqIdentity got;
+        CHECK_REFUSED(v.load_local_identity("bravo", got), ErrorCode::tampered_or_corrupt);
+    }
+    fs_std::rename(dir / "aside.nv2", seat_file);
+    VaultStore v(root, store);
+    CHECK_OK(v.load());
+    CHECK(!v.is_seat_unusable("bravo") && is_wrapped_file(key));
+    PqIdentity rb;
+    SecretBytes got;
+    CHECK_OK(v.load_local_identity("bravo", rb));
+    CHECK(!identity_equal(rb, b));
+    CHECK_OK(v.unwrap_secret("bravo", "bravo", "API_TOKEN", rb, got));
+    CHECK(got.view_utf8() == "wrap-test-secret-value-0001");
 }
 
 // Rekeying a seat with a new local key writes that key wrapped, and a recovery rekey across a reopen keeps working.
@@ -828,7 +917,9 @@ int main() {
     test_lost_marker_over_wrapped_keys_is_refused();
     test_unwrapped_open_of_wrapped_vault_refuses();
     test_wrapped_key_is_bound_to_its_seat();
-    test_crash_at_each_step_resumes();
+    test_failure_at_each_step_resumes();
+    test_staged_key_that_cannot_be_read_is_kept();
+    test_seat_file_that_does_not_open_waits();
     test_rekey_writes_wrapped_key();
     test_marker_round_trip_and_malformed();
     test_file_store();

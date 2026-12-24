@@ -14,6 +14,9 @@ Step(r) ==
       [] r.op = "add"     -> AddKey(r.storeKey)
       [] r.op = "active"  -> Activate
       [] r.op = "stage"   -> StageRekey(r.seat)
+      [] r.op = "seal"    -> SealSeat(r.seat)
+      [] r.op = "name"    -> NameSeat(r.seat)
+      [] r.op = "unstage" -> Unstage(r.seat)
       [] r.op = "wrap"    -> WrapOne(r.seat)
       [] r.op = "opened"  -> Opened
       [] r.op = "refused" -> Refuse
@@ -42,5 +45,6 @@ Matches == LET r == Trace[cursor] IN
     /\ r.storeKey = StoreAt
     /\ r.files = files
     /\ r.staged = staged
+    /\ r.resealed = resealed
     /\ \A s \in Seats : r.exposed[s] = (s \in exposed)
 =============================================================================

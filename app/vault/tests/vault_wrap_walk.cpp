@@ -1,8 +1,9 @@
 // Trace walk for models/VaultWrap.tla: drives the real VaultStore over a fake wrapping-key store (wrap_fake.h), with
 // injected write failures for crashes, and records after every durable step the code's own state read back from
 // disk and the store: the marker file, the key stored under the marker's id, each seat's key file (absent, plaintext,
-// or wrapped under which key), a new key staged for a seat with its intent, whether the seat's identity is the one that
-// was once in plaintext, and the open phase. VaultWrapTrace.tla checks each record is one VaultWrap step and
+// or wrapped under which key), a new key staged for a seat with its intent, how far the seat's vault file and the registry
+// are given to it, whether the seat's identity is the one that was once in plaintext, and the open phase. A write fails
+// before its file takes its place, or after (its directory's sync). VaultWrapTrace.tla checks each record is one VaultWrap step and
 // that the model's state is the recorded one. --faulty-* mislabel one observation, so the check must fail.
 
 #include "nexus/vault/format.h"
@@ -12,6 +13,8 @@
 #include "walk.h"
 #include "wrap_fake.h"
 
+#include <algorithm>
+#include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -45,7 +48,12 @@ struct Walk {
     std::vector<std::string> records;
     std::string context;        // "wrap" inside load(), "create" inside create_seat_identity
     std::string last_renamed;   // the path of the durable write in flight
-    int crash_countdown = 0;    // > 0: fail that many-th marker or key write from now
+    int crash_countdown = 0;    // > 0: fail that many-th durable write of the vault from now
+    bool fail_after = false;    // and fail it after its file has taken its place
+    struct SeatState {
+        std::string file, staged, resealed;
+    };
+    std::map<std::string, SeatState> last;  // each seat as last recorded
     bool crashed = false;
     std::string fault;          // --faulty-*
     bool fault_done = false;
@@ -82,11 +90,30 @@ struct Walk {
     std::string staged_state(const std::string& seat, const std::string& id) const {
         std::error_code ec;
         if (!fs_std::exists(root / "intents" / (seat + ".intent"), ec) || file_state(seat, id) != "plain") return "none";
+        if (!fs_std::exists(root / "keys" / (seat + ".nxkey.staged"), ec)) return "none";
         const std::string raw = read_all(root / "keys" / (seat + ".nxkey.staged"));
         const SecretBytes bytes(reinterpret_cast<const std::uint8_t*>(raw.data()), raw.size());
         SecretBytes plain;
         if (!k1.empty() && open_seat_key(seat, id, k1, bytes, plain).ok()) return "k1";
         return "unopenable";
+    }
+
+    // "sealed" once the seat's vault file is not sealed to the recipient it had in plaintext, "named" once the registry
+    // does not name that recipient either.
+    std::string resealed_state(const std::string& seat) const {
+        const auto old = plain_recipient.find(seat);
+        if (old == plain_recipient.end()) return "no";
+        const std::string raw = read_all(root / "seats" / (seat + ".nv2"));
+        std::string named;
+        std::uint64_t generation = 0;
+        std::vector<std::string> recipients;
+        if (!inspect_vault_v2_header(std::vector<std::uint8_t>(raw.begin(), raw.end()), named, generation, recipients).ok()) {
+            return "unreadable";
+        }
+        const bool sealed = std::find(recipients.begin(), recipients.end(), old->second) == recipients.end();
+        const bool in_registry = read_all(root / "registry.nvmeta").find(old->second) != std::string::npos;
+        if (!sealed) return in_registry ? "no" : "named before sealed";
+        return in_registry ? "sealed" : "named";
     }
 
     // Whether the identity in the seat's key file is the one it had in plaintext before the first wrapped open.
@@ -121,11 +148,14 @@ struct Walk {
         // files are still wrapped under it: read them back under first_id, not under the absent marker's empty id.
         const std::string& seal_id = m.id.empty() ? first_id : m.id;
         std::string stages[3];
+        std::string reseals[3];
         std::string shown[3];
         for (int i = 0; i < 3; ++i) {
             files[i] = file_state(kSeats[i], seal_id);
             stages[i] = staged_state(kSeats[i], seal_id);
+            reseals[i] = resealed_state(kSeats[i]);
             shown[i] = exposed(kSeats[i], seal_id) ? "TRUE" : "FALSE";
+            last[kSeats[i]] = SeatState{files[i], stages[i], reseals[i]};
         }
         if (fault == "regenerate" && !fault_done && op == "refused" && store_key == "none") {
             check = "k2";
@@ -145,26 +175,42 @@ struct Walk {
                           ", marker |-> " + q(marker) + ", mid |-> " + q(mid) + ", check |-> " + q(check) +
                           ", storeKey |-> " + q(store_key) + ", files |-> [s1 |-> " + q(files[0]) + ", s2 |-> " +
                           q(files[1]) + ", s3 |-> " + q(files[2]) + "], staged |-> [s1 |-> " + q(stages[0]) + ", s2 |-> " +
-                          q(stages[1]) + ", s3 |-> " + q(stages[2]) + "], exposed |-> [s1 |-> " + shown[0] +
+                          q(stages[1]) + ", s3 |-> " + q(stages[2]) + "], resealed |-> [s1 |-> " + q(reseals[0]) + ", s2 |-> " + q(reseals[1]) +
+                          ", s3 |-> " + q(reseals[2]) + "], exposed |-> [s1 |-> " + shown[0] +
                           ", s2 |-> " + shown[1] + ", s3 |-> " + shown[2] + "]]");
     }
 
-    // A marker, a seat's commit intent or a seat key file: the durable writes the model names.
-    static bool tracked(const std::string& path) {
-        return path.find("wrap.nvmeta") != std::string::npos || path.find("/intents/") != std::string::npos ||
-               (path.find("/keys/") != std::string::npos && path.size() > 6 &&
-                path.compare(path.size() - 6, 6, ".nxkey") == 0);
+    // Records the step a durable write or a clean-up made, if any: the seats read back against what was last recorded.
+    // (A write that puts the same state there again, as a finished rekey does, is no step.)
+    void record_seat_steps() {
+        WrapMarker m;
+        (void)marker_state(m);
+        const std::string seal_id = m.id.empty() ? first_id : m.id;
+        for (const char* seat : kSeats) {
+            const SeatState was = last[seat];
+            const std::string resealed = resealed_state(seat);
+            const std::string file = file_state(seat, seal_id);
+            const std::string staged = staged_state(seat, seal_id);
+            if (file != was.file) {
+                record(context, seat);
+            } else if (staged != was.staged) {
+                record(staged == "none" ? "unstage" : "stage", seat);
+            } else if (resealed != was.resealed) {
+                record(resealed == "sealed" ? "seal" : "name", seat);
+            }
+        }
     }
 
     Status hook(fs::FsOp op, const std::string& path) {
         if (op == fs::FsOp::rename_temp) {
-            last_renamed.clear();
-            if (!tracked(path)) return Status::success();
+            last_renamed = path;
             if (crash_countdown > 0 && --crash_countdown == 0) {
                 crashed = true;
-                return Status::fail(ErrorCode::io_error, "walk: simulated crash");
+                if (!fail_after) {
+                    last_renamed.clear();
+                    return Status::fail(ErrorCode::io_error, "walk: simulated crash");
+                }
             }
-            last_renamed = path;
             return Status::success();
         }
         if (op == fs::FsOp::sync_dir && !last_renamed.empty()) {
@@ -175,8 +221,11 @@ struct Walk {
                 WrapMarker m;
                 record(marker_state(m) == "pending" ? "pending" : "active");
             } else {
-                const std::string seat = fs_std::path(path_done).stem().string();
-                record(path_done.find("/intents/") != std::string::npos ? "stage" : context, seat);
+                record_seat_steps();
+            }
+            if (crashed && fail_after) {
+                fail_after = false;
+                return Status::fail(ErrorCode::io_error, "walk: simulated failed directory sync");
             }
         }
         return Status::success();
@@ -232,10 +281,13 @@ int main(int argc, char** argv) {
         w.crashed = false;
         // Crashes are most telling in the first wrapped open (the migration): two in three there, one in three after.
         const bool crash = ever_opened ? rnd.below(3) == 0 : rnd.below(3) != 0;
-        w.crash_countdown = crash ? static_cast<int>(1 + rnd.below(6)) : 0;
+        w.crash_countdown = crash ? static_cast<int>(1 + rnd.below(14)) : 0;
+        w.fail_after = crash && rnd.below(2) == 0;
         auto v = std::make_unique<VaultStore>(w.root.string(), w.store);
         const Status s = v->load();
         w.crash_countdown = 0;
+        w.fail_after = false;
+        w.record_seat_steps();  // a failed write's clean-up
         if (s.ok()) {
             ever_opened = true;
             w.phase = "open";

@@ -16,13 +16,17 @@
 (*   active  -> the store's key must match check, else REFUSE (never make *)
 (*              a new one) -> each seat with a plaintext key file gets a   *)
 (*              new identity: its key staged, wrapped, with a commit       *)
-(*              intent (StageRekey), then the key file replaced by it      *)
-(*              (WrapOne) -> open. An open finishes a staged seat before   *)
-(*              anything else, whatever became of the marker or the key.   *)
+(*              intent (StageRekey); its vault file sealed to it           *)
+(*              (SealSeat); the registry naming it (NameSeat); the key     *)
+(*              file replaced by it (WrapOne) -> open. A write that failed *)
+(*              before SealSeat takes the staged key back (Unstage); after *)
+(*              it nothing may, as only that key opens the vault file. An  *)
+(*              open finishes a staged seat before anything else, whatever *)
+(*              became of the marker or the wrapping key.                  *)
 (* A plaintext key may be in an older backup for ever: exposed is the      *)
-(* seats whose identity now was ever on disk in plaintext. (A seat whose   *)
-(* key does not open its vault file is outside the model: it is wrapped    *)
-(* as it is, and refused when used.)                                       *)
+(* seats whose identity now was ever on disk in plaintext. (Outside the    *)
+(* model: a seat whose key or vault file does not open is unusable while   *)
+(* the vault is open and is left as it is for the next open.)              *)
 (* Once open, a new seat's key file is written wrapped. The environment    *)
 (* can lose the stored key, put a wrong one in its place, or restore it;   *)
 (* and lose the marker file itself (a partial restore), or put it back.    *)
@@ -44,7 +48,7 @@ CONSTANTS
 
 ASSUME InitPlain \subseteq Seats
 ASSUME BadMode \in {"none", "regenerate", "wrapearly", "openplain", "remint", "leaseregenerates",
-                   "keepidentity"}
+                   "keepidentity", "dropstaged"}
 
 NoId == "none"
 NoKey == "none"
@@ -60,6 +64,7 @@ VARIABLES
     store,        \* [Ids -> StoreValues]: what the store outside the state dir holds
     files,        \* [Seats -> FileStates]: each seat's key file, plaintext or wrapped under a key
     staged,       \* [Seats -> Keys \cup {NoKey}]: a new seat key staged with its intent, by the key it is wrapped under
+    resealed,     \* [Seats -> {"no", "sealed", "named"}]: how far a seat is given to the identity staged for it
     exposed,      \* history: seats whose identity now was once on disk in plaintext
     usedIds,      \* history: ids ever chosen (an id is never reused)
     firstCheck,   \* history: [Ids -> Keys \cup {NoKey}], the check each id's marker first became active with
@@ -67,8 +72,8 @@ VARIABLES
     savedId,      \* the environment: the id of a marker it took away (NoId when none was)
     savedCheck    \* the environment: that marker's check
 
-vars == <<phase, marker, markerId, markerCheck, store, files, staged, exposed, usedIds, firstCheck, refusedWith, savedId,
-          savedCheck>>
+vars == <<phase, marker, markerId, markerCheck, store, files, staged, resealed, exposed, usedIds, firstCheck, refusedWith,
+          savedId, savedCheck>>
 
 TypeOK ==
     /\ phase \in {"closed", "opening", "open", "refused"}
@@ -78,6 +83,7 @@ TypeOK ==
     /\ store \in [Ids -> StoreValues]
     /\ files \in [Seats -> FileStates]
     /\ staged \in [Seats -> Keys \cup {NoKey}]
+    /\ resealed \in [Seats -> {"no", "sealed", "named"}]
     /\ exposed \subseteq Seats
     /\ usedIds \subseteq Ids
     /\ firstCheck \in [Ids -> Keys \cup {NoKey}]
@@ -97,6 +103,7 @@ Init ==
     /\ store = [i \in Ids |-> NoKey]
     /\ files = [s \in Seats |-> IF s \in InitPlain THEN "plain" ELSE "absent"]
     /\ staged = [s \in Seats |-> NoKey]
+    /\ resealed = [s \in Seats |-> "no"]
     /\ exposed = InitPlain
     /\ usedIds = {}
     /\ firstCheck = [i \in Ids |-> NoKey]
@@ -110,7 +117,7 @@ AnyStaged == \E s \in Seats : staged[s] # NoKey
 Begin ==
     /\ phase \in {"closed", "refused"}
     /\ phase' = "opening"
-    /\ UNCHANGED <<marker, markerId, markerCheck, store, files, staged, exposed, usedIds, firstCheck, refusedWith, savedId, savedCheck>>
+    /\ UNCHANGED <<marker, markerId, markerCheck, store, files, staged, resealed, exposed, usedIds, firstCheck, refusedWith, savedId, savedCheck>>
 
 WritePending(id) ==
     /\ phase = "opening"
@@ -121,7 +128,7 @@ WritePending(id) ==
     /\ marker' = "pending"
     /\ markerId' = id
     /\ usedIds' = usedIds \cup {id}
-    /\ UNCHANGED <<phase, markerCheck, store, files, staged, exposed, firstCheck, refusedWith, savedId, savedCheck>>
+    /\ UNCHANGED <<phase, markerCheck, store, files, staged, resealed, exposed, firstCheck, refusedWith, savedId, savedCheck>>
 
 \* Pending and the store has nothing under the id: a new key, added (the store never writes over an item).
 AddKey(k) ==
@@ -130,7 +137,7 @@ AddKey(k) ==
     /\ store[markerId] = NoKey
     /\ k \notin UsedKeys
     /\ store' = [store EXCEPT ![markerId] = k]
-    /\ UNCHANGED <<phase, marker, markerId, markerCheck, files, staged, exposed, usedIds, firstCheck, refusedWith, savedId, savedCheck>>
+    /\ UNCHANGED <<phase, marker, markerId, markerCheck, files, staged, resealed, exposed, usedIds, firstCheck, refusedWith, savedId, savedCheck>>
 
 Activate ==
     /\ phase = "opening"
@@ -140,7 +147,7 @@ Activate ==
     /\ markerCheck' = store[markerId]
     /\ firstCheck' = IF firstCheck[markerId] = NoKey THEN [firstCheck EXCEPT ![markerId] = store[markerId]]
                                                 ELSE firstCheck
-    /\ UNCHANGED <<phase, markerId, store, files, staged, exposed, usedIds, refusedWith, savedId, savedCheck>>
+    /\ UNCHANGED <<phase, markerId, store, files, staged, resealed, exposed, usedIds, refusedWith, savedId, savedCheck>>
 
 \* The seat's new identity is durable: its key staged, wrapped, and the commit intent that names it.
 StageRekey(s) ==
@@ -153,7 +160,32 @@ StageRekey(s) ==
     /\ files[s] = "plain"
     /\ staged[s] = NoKey
     /\ staged' = [staged EXCEPT ![s] = StoreAt]
-    /\ UNCHANGED <<phase, marker, markerId, markerCheck, store, files, exposed, usedIds, firstCheck, refusedWith,
+    /\ UNCHANGED <<phase, marker, markerId, markerCheck, store, files, resealed, exposed, usedIds, firstCheck, refusedWith,
+                   savedId, savedCheck>>
+
+SealSeat(s) ==
+    /\ phase = "opening"
+    /\ staged[s] # NoKey
+    /\ resealed[s] = "no"
+    /\ resealed' = [resealed EXCEPT ![s] = "sealed"]
+    /\ UNCHANGED <<phase, marker, markerId, markerCheck, store, files, staged, exposed, usedIds, firstCheck, refusedWith,
+                   savedId, savedCheck>>
+
+NameSeat(s) ==
+    /\ phase = "opening"
+    /\ staged[s] # NoKey
+    /\ resealed[s] = "sealed"
+    /\ resealed' = [resealed EXCEPT ![s] = "named"]
+    /\ UNCHANGED <<phase, marker, markerId, markerCheck, store, files, staged, exposed, usedIds, firstCheck, refusedWith,
+                   savedId, savedCheck>>
+
+\* A failed write takes the staged key back. Reversed witness (dropstaged): also once the vault file is sealed to it.
+Unstage(s) ==
+    /\ phase = "opening"
+    /\ staged[s] # NoKey
+    /\ resealed[s] = "no" \/ BadMode = "dropstaged"
+    /\ staged' = [staged EXCEPT ![s] = NoKey]
+    /\ UNCHANGED <<phase, marker, markerId, markerCheck, store, files, resealed, exposed, usedIds, firstCheck, refusedWith,
                    savedId, savedCheck>>
 
 \* The staged key takes the plaintext key file's place, in the pass that staged it or first thing in a later open.
@@ -162,10 +194,11 @@ WrapOne(s) ==
     /\ phase = "opening"
     /\ files[s] = "plain"
     /\ staged[s] # NoKey
+    /\ resealed[s] = "named"
     /\ files' = [files EXCEPT ![s] = staged[s]]
     /\ staged' = [staged EXCEPT ![s] = NoKey]
     /\ exposed' = IF BadMode = "keepidentity" THEN exposed ELSE exposed \ {s}
-    /\ UNCHANGED <<phase, marker, markerId, markerCheck, store, usedIds, firstCheck, refusedWith, savedId, savedCheck>>
+    /\ UNCHANGED <<phase, marker, markerId, markerCheck, store, resealed, usedIds, firstCheck, refusedWith, savedId, savedCheck>>
 
 Opened ==
     /\ phase = "opening"
@@ -173,7 +206,7 @@ Opened ==
     /\ StoreAt = markerCheck
     /\ BadMode = "openplain" \/ \A s \in Seats : files[s] # "plain"
     /\ phase' = "open"
-    /\ UNCHANGED <<marker, markerId, markerCheck, store, files, staged, exposed, usedIds, firstCheck, refusedWith, savedId, savedCheck>>
+    /\ UNCHANGED <<marker, markerId, markerCheck, store, files, staged, resealed, exposed, usedIds, firstCheck, refusedWith, savedId, savedCheck>>
 
 \* The stored key is missing or is not the one the marker names: refuse, write nothing.
 Refuse ==
@@ -186,7 +219,7 @@ Refuse ==
           /\ BadMode # "remint"
     /\ phase' = "refused"
     /\ refusedWith' = StoreAt
-    /\ UNCHANGED <<marker, markerId, markerCheck, store, files, staged, exposed, usedIds, firstCheck, savedId, savedCheck>>
+    /\ UNCHANGED <<marker, markerId, markerCheck, store, files, staged, resealed, exposed, usedIds, firstCheck, savedId, savedCheck>>
 
 \* Reversed witness: a missing key is silently replaced and the marker rewritten (the seat keys are lost).
 Regenerate(k) ==
@@ -197,38 +230,38 @@ Regenerate(k) ==
     /\ k \notin UsedKeys
     /\ store' = [store EXCEPT ![markerId] = k]
     /\ markerCheck' = k
-    /\ UNCHANGED <<phase, marker, markerId, files, staged, exposed, usedIds, firstCheck, refusedWith, savedId, savedCheck>>
+    /\ UNCHANGED <<phase, marker, markerId, files, staged, resealed, exposed, usedIds, firstCheck, refusedWith, savedId, savedCheck>>
 
 \* A crash, or a failed write that ends the pass (the code returns at once), or an orderly close.
 Close ==
     /\ phase \in {"opening", "open"}
     /\ phase' = "closed"
-    /\ UNCHANGED <<marker, markerId, markerCheck, store, files, staged, exposed, usedIds, firstCheck, refusedWith, savedId, savedCheck>>
+    /\ UNCHANGED <<marker, markerId, markerCheck, store, files, staged, resealed, exposed, usedIds, firstCheck, refusedWith, savedId, savedCheck>>
 
 CreateSeat(s) ==
     /\ phase = "open"
     /\ files[s] = "absent"
     /\ files' = [files EXCEPT ![s] = markerCheck]
-    /\ UNCHANGED <<phase, marker, markerId, markerCheck, store, staged, exposed, usedIds, firstCheck, refusedWith, savedId, savedCheck>>
+    /\ UNCHANGED <<phase, marker, markerId, markerCheck, store, staged, resealed, exposed, usedIds, firstCheck, refusedWith, savedId, savedCheck>>
 
 \* The environment: the stored key is lost, a wrong one put in its place, or the right one restored.
 Lose ==
     /\ marker = "active"
     /\ store[markerId] # NoKey
     /\ store' = [store EXCEPT ![markerId] = NoKey]
-    /\ UNCHANGED <<phase, marker, markerId, markerCheck, files, staged, exposed, usedIds, firstCheck, refusedWith, savedId, savedCheck>>
+    /\ UNCHANGED <<phase, marker, markerId, markerCheck, files, staged, resealed, exposed, usedIds, firstCheck, refusedWith, savedId, savedCheck>>
 
 PutWrong ==
     /\ marker = "active"
     /\ store[markerId] # WrongKey
     /\ store' = [store EXCEPT ![markerId] = WrongKey]
-    /\ UNCHANGED <<phase, marker, markerId, markerCheck, files, staged, exposed, usedIds, firstCheck, refusedWith, savedId, savedCheck>>
+    /\ UNCHANGED <<phase, marker, markerId, markerCheck, files, staged, resealed, exposed, usedIds, firstCheck, refusedWith, savedId, savedCheck>>
 
 Restore ==
     /\ marker = "active"
     /\ store[markerId] # markerCheck
     /\ store' = [store EXCEPT ![markerId] = markerCheck]
-    /\ UNCHANGED <<phase, marker, markerId, markerCheck, files, staged, exposed, usedIds, firstCheck, refusedWith, savedId, savedCheck>>
+    /\ UNCHANGED <<phase, marker, markerId, markerCheck, files, staged, resealed, exposed, usedIds, firstCheck, refusedWith, savedId, savedCheck>>
 
 \* The environment: the marker file is lost while the server is down (a partial restore), or put back.
 LoseMarker ==
@@ -239,7 +272,7 @@ LoseMarker ==
     /\ marker' = "absent"
     /\ markerId' = NoId
     /\ markerCheck' = NoKey
-    /\ UNCHANGED <<phase, store, files, staged, exposed, usedIds, firstCheck, refusedWith>>
+    /\ UNCHANGED <<phase, store, files, staged, resealed, exposed, usedIds, firstCheck, refusedWith>>
 
 RestoreMarker ==
     /\ phase \in {"closed", "refused"}
@@ -250,7 +283,7 @@ RestoreMarker ==
     /\ markerCheck' = savedCheck
     /\ savedId' = NoId
     /\ savedCheck' = NoKey
-    /\ UNCHANGED <<phase, store, files, staged, exposed, usedIds, firstCheck, refusedWith>>
+    /\ UNCHANGED <<phase, store, files, staged, resealed, exposed, usedIds, firstCheck, refusedWith>>
 
 LeaseOutcome == IF marker # "active" THEN "plain" ELSE IF StoreAt = markerCheck THEN "wrapped" ELSE "refused"
 
@@ -266,7 +299,7 @@ LeaseRegenerates(k) ==
     /\ k \notin UsedKeys
     /\ store' = [store EXCEPT ![markerId] = k]
     /\ markerCheck' = k
-    /\ UNCHANGED <<phase, marker, markerId, files, staged, exposed, usedIds, firstCheck, refusedWith, savedId, savedCheck>>
+    /\ UNCHANGED <<phase, marker, markerId, files, staged, resealed, exposed, usedIds, firstCheck, refusedWith, savedId, savedCheck>>
 
 Next ==
     \/ Begin
@@ -276,6 +309,7 @@ Next ==
     \/ \E k \in Keys : AddKey(k)
     \/ Activate
     \/ \E s \in Seats : StageRekey(s)
+    \/ \E s \in Seats : SealSeat(s) \/ NameSeat(s) \/ Unstage(s)
     \/ \E s \in Seats : WrapOne(s)
     \/ Opened
     \/ Refuse
@@ -318,6 +352,11 @@ CheckNeverChanges ==
 \* An open vault has no plaintext seat key left.
 OpenMeansWrapped ==
     phase = "open" => \A s \in Seats : files[s] # "plain"
+
+\* Once a seat's vault file is sealed to its new identity, that identity's key is staged or in the key file: at no
+\* moment does the seat have secrets no key on disk opens.
+SeatAlwaysOpens ==
+    \A s \in Seats : resealed[s] # "no" => staged[s] # NoKey \/ s \notin exposed
 
 \* An open vault has no identity that was ever on disk in plaintext: the key in an old backup opens nothing written
 \* from here on.

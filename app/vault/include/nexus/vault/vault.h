@@ -188,7 +188,8 @@ private:
     Status seat_key_files(std::vector<std::string>& seats) const;
     // One plaintext seat key file (`raw`) of a vault made before keys were wrapped: the seat gets a new identity, its
     // secrets resealed to it and its key written only wrapped, so the plaintext key in an older backup of the state
-    // directory opens nothing written from now on. A key that does not open its seat's vault is wrapped as it is.
+    // directory opens nothing written from now on. A seat whose vault file does not open is unusable, its key left for the next
+    // open; a key that is no registered seat's is wrapped as it is.
     Status wrap_plain_seat_key(const std::string& seat, const SecretBytes& raw);
     Status to_seat_key_file(std::string_view seat, std::string& encoded) const;
     Status from_seat_key_file(std::string_view seat, SecretBytes& file_bytes) const;

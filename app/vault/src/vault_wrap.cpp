@@ -541,14 +541,18 @@ Status VaultStore::open_wrap(bool may_change) {
 
 Status VaultStore::wrap_plain_seat_key(const std::string& seat, const SecretBytes& raw) {
     PqIdentity old_id;
-    Status opens = decode_private_identity(raw.view_utf8(), old_id);
-    if (opens.ok()) {
+    const Status ds = decode_private_identity(raw.view_utf8(), old_id);
+    const SeatRecord* rec = find_seat(seat);
+    if (ds.ok() && rec != nullptr && rec->pq_recipient == old_id.pub.bech32) {
         VaultPayload payload;
-        opens = load_seat_payload({}, seat, old_id, payload, /*allow_uninitialized_empty=*/true);
-    }
-    if (opens.ok()) {
-        // rekey_seat's commit intent makes this one step across a crash: either the plaintext key is still there and
-        // the next open does it again, or recover_intents finishes it with the staged key, which is already wrapped.
+        if (Status opens = load_seat_payload({}, seat, old_id, payload, /*allow_uninitialized_empty=*/true); !opens.ok()) {
+            // Its secrets cannot be resealed now. Wrapped as it is, the key would never be looked at again and would
+            // open the seat's file once that is put right: the seat waits, unusable, for an open that can do it.
+            mark_seat_unusable(seat, "seat vault file does not open, so its plaintext key was not replaced: " + opens.message);
+            return Status::success();
+        }
+        // rekey_seat's commit intent makes this one step across a crash: either the seat's file is still the old one
+        // and the next open does it again, or recover_intents finishes it with the staged key, already wrapped.
         PqIdentity new_id;
         if (Status gs = generate_pq_identity(new_id); !gs.ok()) return gs;
         if (Status rs = rekey_seat(seat, old_id, new_id.pub.bech32, /*update_local_key=*/true, &new_id); !rs.ok()) {
@@ -557,12 +561,11 @@ Status VaultStore::wrap_plain_seat_key(const std::string& seat, const SecretByte
         record_audit({"wrap_seat_key", {}, seat, {}, {}, "ok", "under a new identity"});
         return Status::success();
     }
-    // Not registered, damaged, or not this seat's key: there is nothing to reseal. It is wrapped as it is, and only
-    // its own seat is refused when it is used.
+    // Damaged, or not the key of a registered seat: it opens nothing here. It is wrapped as it is, and refused if used.
     std::vector<std::uint8_t> sealed;
     if (Status ss = seal_seat_key(seat, wrap_id_, wrap_key_, raw.view_utf8(), sealed); !ss.ok()) return ss;
     if (Status ws = fs::durable_replace(key_file_path(seat), sealed.data(), sealed.size()); !ws.ok()) return ws;
-    record_audit({"wrap_seat_key", {}, seat, {}, {}, "ok", "same identity: " + opens.message});
+    record_audit({"wrap_seat_key", {}, seat, {}, {}, "ok", "not the key of a registered seat"});
     return Status::success();
 }
 

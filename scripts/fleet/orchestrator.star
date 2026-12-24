@@ -244,6 +244,8 @@ def test_orchestrator():
     host_caller_set("admin")
     _assert(api_set_guard_people({"people": []})["code"] == "no_guarded_person", "an empty list is refused")
     _assert(api_set_guard_people({"people": ["Person <person@example.com>"]})["code"] == "bad_rules", "a malformed address is refused")
+    for hidden in ["person@example.com\x00", "per\u200bson@example.com"]:
+        _assert(api_set_guard_people({"people": [hidden]})["code"] == "bad_rules", "an address with an invisible character is refused")
     _assert(api_set_guard_people({"people": ["person@example.com"], "dry_run": True})["ok"], "dry run answers")
     _assert(api_read_verb("plan", {"project": "nexus"})["commit_guard"]["code"] == "no_guarded_person", "refused and dry calls wrote nothing")
     _assert(api_set_guard_people({"people": ["Person@Example.com"], "reason": "init"})["people"] == ["person@example.com"], "admin sets guarded people")

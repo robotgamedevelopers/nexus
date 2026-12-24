@@ -58,8 +58,9 @@ vault_tlc(vault_wrap_tlc_lease_regenerates VaultWrap witnesses/WVaultWrapLeaseRe
 vault_tlc(vault_wrap_tlc_wrap_early VaultWrap witnesses/WVaultWrapWrapEarly.cfg invariant PROPERTY WrappedOnlyUnderActive)
 vault_tlc(vault_wrap_tlc_open_plain VaultWrap witnesses/WVaultWrapOpenPlain.cfg invariant PROPERTY OpenMeansWrapped)
 vault_tlc(vault_wrap_tlc_keep_identity VaultWrap witnesses/WVaultWrapKeepIdentity.cfg invariant PROPERTY OpenMeansRekeyed)
+vault_tlc(vault_wrap_tlc_drop_staged VaultWrap witnesses/WVaultWrapDropStaged.cfg invariant PROPERTY SeatAlwaysOpens)
 vault_tlc(vault_wrap_tlc_remint VaultWrap witnesses/WVaultWrapRemint.cfg invariant PROPERTY WrappedOnlyUnderActive)
-foreach(seed 1 2 3)
+foreach(seed 1 2 3 4 5 6)
     vault_tlc(vault_wrap_tlc_trace_${seed} VaultWrapTrace VaultWrapTrace.cfg pass
               WALK vault_wrap_walk DATA VaultWrapTraceData SEED ${seed} STEPS 300)
 endforeach()
