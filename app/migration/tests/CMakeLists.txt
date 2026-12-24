@@ -132,7 +132,8 @@ target_compile_options(app_migration_importer_sessions_test PRIVATE ${app_migrat
 file(MAKE_DIRECTORY ${run_dir}/app_migration_importer_sessions_test)
 add_test(NAME app_migration_importer_sessions_test COMMAND app_migration_importer_sessions_test
          WORKING_DIRECTORY ${run_dir}/app_migration_importer_sessions_test)
-set_tests_properties(app_migration_importer_sessions_test PROPERTIES LABELS unit TIMEOUT 60)
+# One session of 50 MiB is written as v1 and read back: 5 s, and 62 s in a Debug build under the sanitizers.
+set_tests_properties(app_migration_importer_sessions_test PROPERTIES LABELS unit TIMEOUT 180)
 
 # Row 5.3: the bus kinds (messages, board and files, timers), their records read back with the bus's own codec.
 add_executable(app_migration_importer_bus_test importer_bus_test.cpp)
