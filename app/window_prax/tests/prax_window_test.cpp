@@ -545,16 +545,14 @@ int main() {
         (void)send(Kind::pointer_up, 400.0f, 150.0f, 16.4);
 
         // A refused tree or theme: both stay as they were.
+        check(paint(17.0), "drawn as it stands: " + paint_error);
+        const Pixels before_refusal{kW, kH, frame};
         check(!painter->show(R"({"variant":"dark"})", R"({"kind":"panel","children":[{"kind":"sparkle"}]})", paint_error),
               "a tree with an unknown kind is refused");
         check(!painter->show(R"({"variant":"plaid"})", R"({"kind":"panel"})", paint_error), "and an unknown theme");
         check(paint(17.0), "the window goes on: " + paint_error);
         const Pixels still{kW, kH, frame};
-        check(count_near(still, button_box, kRatio, Rgb{0, 0, 0}, 255) > 0 &&
-                  still.rgba == [&] { (void)paint(17.0); return frame; }(),
-              "drawn the same again");
-        check(std::equal(still.rgba.begin() + 200 * kW * 4, still.rgba.end(), over.rgba.begin() + 200 * kW * 4),
-              "with the tree and the theme it had before they were refused");
+        check(still.rgba == before_refusal.rgba, "with the tree and the theme it had before they were refused");
         check(show(state) && paint(17.1), "and takes the next good one: " + paint_error);
 
         // The tab under a layer's button is not pressed through it.
