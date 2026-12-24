@@ -36,10 +36,6 @@ endif()
 
 # The Prax side: C++20, as Prax's headers are. Its header has no Prax in it, so C++17 code holds a PraxWindow.
 # The painter (prax_painter.h) is what the window engine holds (app/engine/window_painter.h): only the window child's
-<<<<<<< HEAD
-# application module links this layer (app/CMakeLists.txt, app_window_prax_module_checks).
-add_library(nexus_app_window_prax STATIC prax_window.h prax_window.cpp prax_painter.h prax_painter.cpp)
-=======
 # application module links this layer (app/CMakeLists.txt, app_check_prax_only_through).
 # One file pair a kind of node under elements/, and its line in elements/registry.cpp (elements/element.h).
 add_library(nexus_app_window_prax STATIC prax_window.h prax_window.cpp prax_painter.h prax_painter.cpp
@@ -55,7 +51,6 @@ add_library(nexus_app_window_prax STATIC prax_window.h prax_window.cpp prax_pain
     elements/legacy.h elements/legacy.cpp)
 # app/sync, app/store and core are here for their types alone (WindowFacts answers with them): nothing of theirs is
 # linked, so the window module holds no second copy of the engine.
->>>>>>> 2a1f3f3e0632cbff1bd640c89f00bbfdd81c6fd9
 target_include_directories(nexus_app_window_prax PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../..
     ${CMAKE_CURRENT_SOURCE_DIR}/../../core ${CMAKE_CURRENT_SOURCE_DIR}/../starlark ${CMAKE_CURRENT_SOURCE_DIR}/../sync
     ${CMAKE_CURRENT_SOURCE_DIR}/../store)

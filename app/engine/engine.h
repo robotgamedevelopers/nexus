@@ -527,13 +527,10 @@ public:
                                                      std::uint64_t* out_cmd_seq = nullptr);
     [[nodiscard]] sync::Status create_session_for_ai(const std::string& ai, std::uint64_t* out_cmd_seq = nullptr);
     sync::WindowSync* window_sync() noexcept { return win_sync_.get(); }
-<<<<<<< HEAD
     // This window's end of the server's terminals; null without a server.
     terminals::TerminalWindowLink* window_terminals() noexcept { return terminal_link_.get(); }
-=======
     // The Prax window's host, null without a painter (its counts of calls to the game are what a test of cost reads).
     const WindowHost* window_host() const noexcept { return window_host_.get(); }
->>>>>>> 2a1f3f3e0632cbff1bd640c89f00bbfdd81c6fd9
 
     sync::Status tick_window_sync();
     void route_input(const core::interface::Input& input);

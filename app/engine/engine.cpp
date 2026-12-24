@@ -5271,25 +5271,6 @@ Status UnifiedWindowEngine::render_surface_rgba(
                                                                  unnamed_session_, true);
     if (text_caret) *text_caret = composer_caret::capture(rf, width_px, height_px, scale);
     rasterize_rendered_frame(rf, width_px, height_px, out_rgba, scale, canvas_rgba_);
-<<<<<<< HEAD
-    if (cfg_.window_painter && starlark_) {
-        // The Prax window draws the header over the hand-drawn one (row 4.3, part 2; app/engine/window_band.h).
-        // Real seconds, on the clock input is stamped with (route_input), or the test's held frame time.
-        const auto at = cfg_.frame_time_override ? cfg_.frame_time_override(frame_seq) : AnimationClock::Clock::now();
-        const double paint_s = std::chrono::duration<double>(at.time_since_epoch()).count();
-        std::string paint_error;
-        const bool drew = paint_window_band(*cfg_.window_painter, shell_, *starlark_, win_sync_.get(),
-                                            starlark_last_error(), paint_s, width_px, height_px, scale, out_rgba,
-                                            paint_error);
-        if (paint_error != window_paint_error_) {   // said once, not on every frame it lasts
-            if (!paint_error.empty()) {
-                std::fprintf(stderr, "nexus window: %s: %s\n",
-                             drew ? "the header's script failed, the last good header is shown"
-                                  : "the Prax window drew nothing",
-                             paint_error.c_str());
-            }
-            window_paint_error_ = paint_error;
-=======
     if (window_host_ && starlark_) {
         if (surface_module.empty()) (void)reload_starlark_if_changed();   // the branch above did not
         // The Prax window draws the whole window, the hand-drawn picture where the game shows it (window_host.h).
@@ -5297,7 +5278,6 @@ Status UnifiedWindowEngine::render_surface_rgba(
         const bool drawn = window_host_->paint(window_host_context(frame_seq), width_px, height_px, scale, out_rgba, why);
         if (!drawn && why != window_host_error_) {
             std::fprintf(stderr, "nexus window: the Prax window drew nothing: %s\n", why.c_str());
->>>>>>> 2a1f3f3e0632cbff1bd640c89f00bbfdd81c6fd9
         }
         window_host_error_ = drawn ? std::string() : why;
     }

@@ -28,39 +28,6 @@ public:
         return true;
     }
 
-<<<<<<< HEAD
-    bool key(const engine::WindowKey& e, double time_s, engine::WindowPointerResult& result) override {
-        result = {};
-        if (!painted_ || !window_ || !window_->focused_tab()) return false;
-        using Kind = engine::WindowKey::Kind;
-        if (e.kind == Kind::Other) return false;
-        if (e.repeated) return true;
-        PraxWindow::Key key = PraxWindow::Key::Left;
-        switch (e.kind) {
-        case Kind::Left: key = PraxWindow::Key::Left; break;
-        case Kind::Right: key = PraxWindow::Key::Right; break;
-        case Kind::Other: break;
-        }
-        window_->key(key);
-        std::string error;
-        if (window_->refresh(time_s, error)) result.chosen_tab = window_->chosen_tab();
-        if (!result.chosen_tab && (e.kind == Kind::Left || e.kind == Kind::Right) && call_view_) {
-            // At the strip's end the kit stops; the game says where the key goes (its tab_navigation_wrap).
-            std::string json;
-            const char* name = e.kind == Kind::Left ? "\"left\"" : "\"right\"";
-            if (call_view_(view_module_, "strip_key", "[" + state_ + "," + name + "," + layer_ + "]", json)) {
-                jl::JsonValue value;
-                std::string why;
-                if (jl::parse_json(json, value, why)) {
-                    if (const auto* object = value.as_object()) {
-                        const auto select = object->find("select");
-                        if (select != object->end() && select->second.as_string() != nullptr) {
-                            result.chosen_tab = *select->second.as_string();
-                        }
-                    }
-                }
-            }
-=======
     bool paint(const engine::WindowPaint& f, Events& events, std::string& error) override {
         if (f.rgba == nullptr || f.width_px == 0 || f.height_px == 0) {
             error = "nothing to paint";
@@ -79,53 +46,14 @@ public:
         if (pixels_.width_px != f.width_px || pixels_.height_px != f.height_px) {
             error = "the frame came out in another size than asked";
             return false;
->>>>>>> 2a1f3f3e0632cbff1bd640c89f00bbfdd81c6fd9
         }
         f.rgba->swap(pixels_.rgba);
         return true;
     }
 
-<<<<<<< HEAD
-    void blur() override {
-        if (window_) window_->blur();
-    }
-
-    void drop(double time_s) override {
-        if (window_ && (owner_ == Owner::Painter || hovering_)) {
-            window_->pointer(owner_ == Owner::Painter ? PraxWindow::Pointer::Cancel : PraxWindow::Pointer::Leave, -1.0f,
-                             -1.0f);
-            std::string error;
-            (void)window_->refresh(time_s, error);
-        }
-        if (window_) window_->blur();
-        owner_ = Owner::None;
-        hovering_ = false;
-        painted_ = false;
-        press_tab_.reset();
-    }
-
-    bool cancel(double time_s, bool covered) override {
-        const bool held = owner_ == Owner::Painter;
-        if (window_ && (held || hovering_)) {
-            window_->pointer(held ? PraxWindow::Pointer::Cancel : PraxWindow::Pointer::Leave, -1.0f, -1.0f);
-            std::string error;
-            (void)window_->refresh(time_s, error);
-        }
-        if (held || covered) owner_ = Owner::None;
-        hovering_ = false;
-        press_tab_.reset();
-        return held;
-    }
-
-    bool pointer(const engine::WindowPointer& e, double time_s, engine::WindowPointerResult& result) override {
-        result = {};
-        using Kind = engine::WindowPointer::Kind;
-        const bool inside = painted_ && e.x >= band_x0_ && e.y >= band_y0_ && e.x < band_x1_ && e.y < band_y1_;
-=======
     bool input(const core::interface::Input& e, double time_s, Events& events) override {
         using core::interface::InputKind;
         const bool taken = window_->offer(e);
->>>>>>> 2a1f3f3e0632cbff1bd640c89f00bbfdd81c6fd9
         switch (e.kind) {
         case InputKind::pointer_down: {
             const bool page = !taken && window_->on_legacy(e.x, e.y);
@@ -192,38 +120,6 @@ public:
     bool wants_frame(double time_s) const override { return window_->wants_frame(time_s); }
 
 private:
-<<<<<<< HEAD
-    enum class Owner : std::uint8_t { None, Painter, Other };
-
-    // The game's frame for this paint. A layer that does not resolve is drawn as the last good layer (never the
-    // defaults); a frame that fails to run is drawn as the last good tree, with its error in the game's words.
-    bool frame_of(const engine::WindowPaint& f, GameFrame& out, std::string& error) {
-        const std::string layer = f.layer_json.empty() ? "{}" : f.layer_json;
-        std::string json;
-        std::string used = layer;
-        bool ok = f.call_view(f.view_module, "frame", "[" + f.state_json + "," + layer + "]", json);
-        if (!ok && !last_layer_.empty() && last_layer_ != layer) {
-            used = last_layer_;
-            ok = f.call_view(f.view_module, "frame", "[" + f.state_json + "," + used + "]", json);
-        }
-        std::string failure;
-        if (!ok) {
-            failure = json;
-        } else if (read_frame(json, out, failure)) {
-            last_layer_ = used;
-            last_ = out;
-            if (!f.script_error.empty()) with_error(f, out, f.script_error, used);
-            return true;
-        }
-        if (last_.view.empty()) {
-            error = failure;
-            return false;
-        }
-        out = last_;
-        error = failure;   // the last good band is drawn, and the caller hears why
-        with_error(f, out, failure, last_layer_.empty() ? "{}" : last_layer_);
-        return true;
-=======
     // Does what the press's owner says (press_owner.h). Whether the window took the input.
     bool carry_out(engine::PressOwner::Route route, const core::interface::Input& e, double time_s, Events& events) {
         if (route.leave) window_->leave();
@@ -231,7 +127,6 @@ private:
         if (route.to != Owner::Page) return settle(time_s, events);
         if (route.leave) (void)settle(time_s, events);
         return pass(events);
->>>>>>> 2a1f3f3e0632cbff1bd640c89f00bbfdd81c6fd9
     }
 
     // An input that holds nothing: another button, or a scroll.

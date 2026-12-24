@@ -337,56 +337,6 @@ bool PraxWindow::run(double time_s, float width, float height, std::string& erro
         error = "the frame's size is not finite or out of its range";
         return false;
     }
-<<<<<<< HEAD
-    jl::JsonValue json;
-    if (!jl::parse_json(view_json, json, error)) return false;
-    Reader r;
-    NodeSpec view;
-    if (!read_node(r, json, view, "tree")) {
-        error = r.error;
-        return false;
-    }
-    if (view.kind != NodeSpec::Kind::Panel) {
-        error = "the tree's root is a panel";
-        return false;
-    }
-    w.view = std::move(view);
-    w.have_view = true;
-    w.width = width;
-    w.height = height;
-    if (!refresh(time_s, error)) return false;
-    // The keyboard never rests on a tab the tree does not select (v1.0.80 src/view.cpp keepFocusOnTheActiveTab): a
-    // step round the strip's end, or a selection the window made, takes it along, so the next key steps from there.
-    if (const auto focus = focused_tab()) {
-        const auto selected = std::find_if(w.tab_nodes.begin(), w.tab_nodes.end(), [](const auto& t) { return t.selected; });
-        if (selected != w.tab_nodes.end() && selected->id != *focus) {
-            // Prax takes a focus asked for at the end of its next round: run that round now, or the next key would
-            // still be routed from the tab before, and the next press's own focus replaced.
-            prUiSetFocus(w.ui, selected->node);
-            return refresh(time_s, error);
-        }
-    }
-    return true;
-}
-
-bool PraxWindow::refresh(double time_s, std::string& error) {
-    Impl& w = *impl_;
-    if (!ready() || !w.have_view) {
-        error = "no kit tree to draw";
-        return false;
-    }
-    // What the person did is this round's: a choice an earlier event made is not reported again.
-    w.chosen.reset();
-    w.moved.reset();
-    w.moved_strip.clear();
-    w.time = time_s;
-    w.extent = PrVec2{w.width, w.height};
-    PrUiFrameDesc desc{};
-    desc.time = time_s;
-    desc.delta = 0.0;
-    desc.extent = w.extent;
-    desc.display = w.display;
-=======
     Frame& f = *w.frame;
     w.time_s = f.time_s = time_s;
     w.extent = PrVec2{width, height};
@@ -400,7 +350,6 @@ bool PraxWindow::refresh(double time_s, std::string& error) {
         desc.delta = 0.0;
         desc.extent = w.extent;
         desc.display = w.display;
->>>>>>> 2a1f3f3e0632cbff1bd640c89f00bbfdd81c6fd9
 #if defined(NEXUS_PRAX_UPSTREAM)
         prUiSetRoundLimit(w.ui, 4);
 #else
