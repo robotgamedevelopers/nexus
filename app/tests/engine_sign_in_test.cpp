@@ -187,7 +187,7 @@ struct Rig {
         const std::uint64_t before = turns_;
         until([&] { return !session("alpha").sign_in_held && !server->drivers().account_signed_out("acct-one"); }, "the release");
         until([&] { return session("alpha").next_turn == before + 1; }, "the one turn that waited");
-        clock.advance_ms(60'000);
+        clock.advance(60'000);
         for (int i = 0; i < 20; ++i) desktop->pump(1);
         require(session("alpha").next_turn == before + 1, "one turn, and no other");
     }
