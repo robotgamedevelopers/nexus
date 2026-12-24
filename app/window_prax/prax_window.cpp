@@ -104,7 +104,8 @@ struct PraxWindow::Impl {
     bool themed = false;                                 // a theme has been set: no frame is drawn before one
     bool ran = false;                                    // a tree has been laid out
     Element* captured = nullptr;                         // the element whose event() took the press being held
-    engine::KeyHolder keys = engine::KeyHolder::Window;  // who has the keys
+    std::optional<engine::KeyHolder> told_keys;          // who has the keys, as the host says; none told: the first of what is open here
+    engine::KeyHolder keys = engine::KeyHolder::Window;  // for the input being offered
     PrLayoutNode kept_focus = kPrLayoutNodeNone;         // the field that had the keyboard before something came over it
     bool stale = false;                                  // the tree in force is newer than the one laid out
     std::string theme_json;                              // the theme in force, as the game wrote it
@@ -436,6 +437,7 @@ bool PraxWindow::offer(const core::interface::Input& input) {
         if (w.frame->press_to_kit) w.captured = nullptr;
         return true;
     }
+    settle_keys();
     const auto& elements = w.elements->elements();
     for (std::size_t i = elements.size(); i-- > 0;) {
         if (!w.hears(*elements[i], input) || !elements[i]->event(*w.frame, event)) continue;
@@ -448,6 +450,11 @@ bool PraxWindow::offer(const core::interface::Input& input) {
 void PraxWindow::let_go() {
     if (!impl_->ran) return;
     for (Element* element : impl_->elements->elements()) element->let_go(*impl_->frame);
+}
+
+// A window with no host to say who has the keys (a test's) goes by its own parts, in the same order.
+void PraxWindow::settle_keys() {
+    impl_->keys = impl_->told_keys ? *impl_->told_keys : keys_open().holder();
 }
 
 engine::KeysOpen PraxWindow::keys_open() {
@@ -463,8 +470,9 @@ engine::KeysOpen PraxWindow::keys_open() {
 
 void PraxWindow::keys_go_to(engine::KeyHolder holder) {
     Impl& w = *impl_;
-    if (holder == w.keys) return;
-    const auto before = std::exchange(w.keys, holder);
+    if (w.told_keys == holder) return;
+    const auto before = std::exchange(w.told_keys, holder).value_or(engine::KeyHolder::Window);
+    w.keys = holder;
     if (!w.ran) return;
     for (Element* element : w.elements->elements()) {
         if (element->key_part() == before) element->let_go(*w.frame);
@@ -487,6 +495,7 @@ bool PraxWindow::typed(const core::interface::Input& input) {
     Impl& w = *impl_;
     PrAppEvent event{};
     if (!w.ran || !prax_event(input, event)) return false;
+    settle_keys();
     const auto& elements = w.elements->elements();
     for (std::size_t i = elements.size(); i-- > 0;) {
         if (w.hears(*elements[i], input) && elements[i]->typed(*w.frame, event)) return true;

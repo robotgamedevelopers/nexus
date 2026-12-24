@@ -219,6 +219,7 @@ public:
     }
 
     engine::KeyHolder key_part() const override { return engine::KeyHolder::Card; }
+    bool keys_open(const Frame&) const override { return true; }
 
     bool event(Frame& f, const PrAppEvent& e) override {
         const float line = plan_.type.line(std::max(plan_.type.text, plan_.type.key), sheet_.layout) +

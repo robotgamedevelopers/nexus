@@ -138,6 +138,7 @@ public:
     std::vector<NodeBox> boxes() const;
 
 private:
+    void settle_keys();
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
