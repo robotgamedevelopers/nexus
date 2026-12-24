@@ -112,7 +112,15 @@ struct FakeVendor {
             const JsonValue* params = doc.get("params");
             const JsonValue* parts = params ? params->get("prompt") : nullptr;
             const auto* arr = parts ? parts->as_array() : nullptr;
-            prompts.push_back(arr && !arr->empty() ? (*arr)[0].get_str("text").value_or("") : "");
+            // The prompt's text part: Grok's first prompt has the standing instructions before it, as a resource
+            // (row 1.16; v1 backends.py:2678-2689).
+            std::string said;
+            for (std::size_t i = 0; arr && i < arr->size(); ++i) {
+                if ((*arr)[i].get_str("type").value_or("") != "text") continue;
+                said = (*arr)[i].get_str("text").value_or("");
+                break;
+            }
+            prompts.push_back(said);
             if (!hold_turn) result(R"({"stopReason":"end_turn"})");
         } else if (method == "turn/start") {
             const JsonValue* params = doc.get("params");

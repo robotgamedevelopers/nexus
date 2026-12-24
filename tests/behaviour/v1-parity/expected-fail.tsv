@@ -14,7 +14,6 @@ v1_parity_own	0	nexus_own does not keep its ledger across restarts as v1 does.	1
 v1_parity_reserve	0	nexus_reserve is not v1's helper. The broker's nova-reserve comes from this suite's directory, not the runner home, and the scripted commands still do not match.	1.5 (sp-helper-tools)
 v1_parity_restart	8	/restart is not v1's stop path then a fresh driver.	2.9 (sp-stop-restart)
 v1_parity_rough_edge_test	0	nexus_rough_edge is not ported.	1.8 (sp-tools-missing)
-v1_parity_row02	18	Antigravity is not answered when it asks nexus for an MCP call (check D: no ACP permission answerer); its settings ask, as v1 (row 1.16 part 3).	1.3 (sp-seat-endpoint)
 v1_parity_row03	1	Claude --resume fallback is not retired after an answered turn.	1.13 (sp-claude-turn)
 v1_parity_row05	8	A toolbox failure during a held call is not shown as v1 shows it.	2.4 (sp-agent-requests)
 v1_parity_row06	10	Catalog refresh is not one rule across the five harnesses.	1.16 (sp-instructions)
@@ -64,4 +63,4 @@ v1parity_row32_views_test	4	A refused live UI edit is not said back as v1 says i
 v1parity_row32_window_test	1	Rig: the window draw fails on unknown host capability sprint_store_prefix, so that behaviour is never reached. One server-applier check passes. Unblock is that capability.	4.16 (sp-ui-keys); rig sprint_store_prefix
 v1parity_row41_mouse_reports	0	v2 has no server terminal tab behind make_row41_terminal, so the mouse-report steps never run.	4.19 (sp-terminals)
 v1parity_row46	1	Output window state does not go with the session.	4.4 (sp-window-data)
-v1_parity_boot_gate	46	Grok, Antigravity and Muse write the first prompt before their session id, have no boot deadline, and show a load's replayed history; Muse's id is never read and it resumes without excludeItems; Codex gives up at 30 s, not 45, and resumes without excludeTurns.	2.3 (sp-boot-gate)
+v1_parity_boot_gate	50	Grok, Antigravity and Muse write the first prompt before their session id, have no boot deadline, and show a load's replayed history; Muse's id is never read and it resumes without excludeItems; Codex gives up at 30 s, not 45, and resumes without excludeTurns.	2.3 (sp-boot-gate)
