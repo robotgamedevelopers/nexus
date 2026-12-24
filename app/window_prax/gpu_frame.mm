@@ -85,6 +85,7 @@ struct GpuFrame::Impl {
     PrDrawFrame* frame = nullptr;
     std::vector<PrGpuTexture> targets;   // by slot, each over that slot's surface, of `generation`
     std::uint64_t generation = 0;
+    PrDrawList* prepared = nullptr;      // the list the frame was last prepared from
     PrDrawStats stats{};
     std::atomic<double> gpu_seconds{0.0};
 
@@ -98,6 +99,7 @@ struct GpuFrame::Impl {
         prGpuDeviceWaitIdle(device);
         drop_targets();
         prDrawFrameDestroy(std::exchange(frame, nullptr));
+        prDrawListRelease(std::exchange(prepared, nullptr));
         prDrawRendererDestroy(std::exchange(renderer, nullptr));
     }
 
@@ -144,7 +146,7 @@ struct GpuFrame::Impl {
 
     // As lib/studio draws its window (studio_window.cpp render), with this texture for the swap chain's drawable and a
     // wait for its present.
-    bool draw_into(const PrDrawList* list, PrGpuTexture into, PrUVec2 extent, bool half_float, std::string& error) {
+    bool draw_into(PrDrawList* list, PrGpuTexture into, PrUVec2 extent, bool half_float, std::string& error) {
         PrGpuCommands* commands = nullptr;
         if (!prGpuCommandsBegin(device, nullptr, &commands)) {
             error = "the Metal device is lost";
@@ -152,6 +154,8 @@ struct GpuFrame::Impl {
         }
         const PrDrawTarget target{.extent = extent, .format = pixel_format(half_float), .commands = commands};
         const PrStatus status = prDrawFramePrepare(frame, list, &target);
+        prDrawListRetain(list);
+        prDrawListRelease(std::exchange(prepared, list));
         if (status != PrStatus_Ok) {
             prGpuCommandsCancel(commands);
             error = "Prax could not prepare the frame (status " + std::to_string(static_cast<int>(status)) + ")";
@@ -246,7 +250,7 @@ bool GpuFrame::warm(bool half_float, std::string& error) {
     }
 }
 
-bool GpuFrame::draw(const PrDrawList* list, const GpuTarget& target, std::string& error) {
+bool GpuFrame::draw(PrDrawList* list, const GpuTarget& target, std::string& error) {
     if (impl_->frame == nullptr || list == nullptr || target.io_surface == nullptr) {
         error = "nothing to draw with, or into";
         return false;

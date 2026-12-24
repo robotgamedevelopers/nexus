@@ -46,6 +46,7 @@ public:
         }
         // The device that draws is part of the window (its fonts' and pictures' textures are on it).
         if (window_->on_gpu() != (f.surface != nullptr)) take_over(std::make_unique<PraxWindow>(1.0f, f.surface != nullptr));
+        if (f.surface != nullptr && !window_->on_gpu()) return lose_gpu("the GPU gave no renderer", error);
         const float scale = f.scale > 0.0f ? f.scale : 1.0f;
         window_->set_display(f.headroom, f.potential_headroom);
         window_->set_scale(scale);
@@ -58,9 +59,7 @@ public:
         take(events);
         if (!ran) return false;
         if (f.surface != nullptr) {
-            if (window_->render_to(*f.surface, error)) return true;
-            gpu_ = false;
-            return false;
+            return window_->render_to(*f.surface, error) || lose_gpu(error, error);
         }
         if (!window_->render(pixels_, error)) return false;
         if (pixels_.width_px != f.width_px || pixels_.height_px != f.height_px) {
@@ -181,6 +180,14 @@ private:
         (void)window_->refresh(time_s, error);
         take(events);
         return true;
+    }
+
+    // From here on the window is drawn on the CPU, starting with this frame (window_host.cpp asks again, for pixels).
+    bool lose_gpu(std::string why, std::string& error) {
+        gpu_ = false;
+        take_over(std::make_unique<PraxWindow>(1.0f, false));
+        error = std::move(why);
+        return false;
     }
 
     // Another window in this one's place, showing what this one was given.

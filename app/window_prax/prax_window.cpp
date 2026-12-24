@@ -503,7 +503,9 @@ bool PraxWindow::wants_frame(double time_s) const {
     for (const Element* element : w.elements->elements()) {
         if (element->wants_frame(time_s)) return true;
     }
-    return prUiOutput(w.ui).wantsFrame;
+    // Prax's own: a frame at once, or one at a time it names, for what changes by itself then.
+    const auto out = prUiOutput(w.ui);
+    return out.wantsFrame || (out.frameTime != 0.0 && time_s >= out.frameTime);
 }
 
 bool PraxWindow::on_legacy(float x, float y) const {

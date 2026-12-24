@@ -59,7 +59,9 @@ target_compile_options(nexus_app_window_prax PRIVATE ${window_prax_warnings})
 if(APPLE)
     # The frame on the GPU (gpu_frame.h): Prax's Metal renderer into the surface core shows.
     target_sources(nexus_app_window_prax PRIVATE gpu_frame.h gpu_frame.mm)
-    set_source_files_properties(gpu_frame.mm tests/gpu_frame_test.mm PROPERTIES LANGUAGE OBJCXX COMPILE_OPTIONS "-fobjc-arc")
+    # A field left out of a designated initializer is Prax's zero, as its headers mean it: some clangs warn of each.
+    set_source_files_properties(gpu_frame.mm tests/gpu_frame_test.mm PROPERTIES LANGUAGE OBJCXX
+        COMPILE_OPTIONS "-fobjc-arc;-Wno-missing-field-initializers")
     set_target_properties(nexus_app_window_prax PROPERTIES OBJCXX_STANDARD 20 OBJCXX_STANDARD_REQUIRED ON OBJCXX_EXTENSIONS OFF)
     target_link_libraries(nexus_app_window_prax PRIVATE "-framework Metal" "-framework IOSurface")
 endif()

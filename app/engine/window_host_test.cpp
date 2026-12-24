@@ -91,7 +91,8 @@ public:
         shown.clear();
     }
     engine::WindowOutput output() const override { return {}; }
-    bool wants_frame(double) const override { return false; }
+    bool wants_frame(double) const override { return moves; }
+    bool moves = false;
 
     std::string shown;
     Events says;
@@ -468,6 +469,11 @@ void targets() {
     check(paint(false) == Drawn::Pixels && rig.rgba[0] == 7, "with no GPU the frame is pixels");
     check(paint(true) == Drawn::Unchanged && rig.painter->paints == 1, "a still window is not drawn again");
     check(paint(false) == Drawn::Pixels && rig.painter->paints == 2, "unless core cannot be told so");
+    rig.painter->moves = true;
+    check(paint(true) == Drawn::Pixels, "an animation's frame is drawn");
+    rig.painter->moves = false;
+    check(paint(true) == Drawn::Pixels, "and the one after its end, its last step");
+    check(paint(true) == Drawn::Unchanged, "and then no more");
     rig.painter->gpu = true;
     (void)rig.press();
     check(paint(true) == Drawn::Surface && rig.painter->drawn_into == 2 && rig.rgba[0] == 0,

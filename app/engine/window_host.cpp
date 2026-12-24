@@ -192,9 +192,9 @@ bool WindowHost::paint(const Context& c, std::uint32_t width_px, std::uint32_t h
     if (!drawable) return false;
     const Drawn now{width_px, height_px, ratio, target != nullptr ? target->headroom : 1.0f,
                     target != nullptr ? target->potential_headroom : 1.0f, frame_calls_,
-                    c.sync != nullptr ? c.sync->applied_seq() : 0};
+                    c.sync != nullptr ? c.sync->applied_seq() : 0, c.sync != nullptr ? c.sync->blob_answers() : 0};
     if (target != nullptr && target->may_skip && shown && !touched_ && now == drawn_ && rgba == drawn_legacy_ &&
-        !painter_->wants_frame(c.time_s)) {
+        !drawn_moving_ && !painter_->wants_frame(c.time_s)) {
         target->drawn = Target::Drawn::Unchanged;
         painted_ = true;
         return true;
@@ -223,6 +223,7 @@ bool WindowHost::paint(const Context& c, std::uint32_t width_px, std::uint32_t h
     }
     if (!painted_ && paint.surface == nullptr) painted_ = painter_->paint(paint, events, error);
     drawn_ = now;
+    drawn_moving_ = painter_->wants_frame(c.time_s);
     touched_ = target == nullptr || !events.empty();   // a picture drawn for something else is not what is on the screen
     if (target != nullptr) drawn_legacy_ = rgba;
     if (painted_ && paint.surface == nullptr) rgba.swap(frame_);

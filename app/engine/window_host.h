@@ -121,14 +121,16 @@ private:
     struct Drawn {
         std::uint32_t width_px = 0, height_px = 0;
         float scale = 0.0f, headroom = 0.0f, potential_headroom = 0.0f;
-        std::uint64_t frame_calls = 0, synced = 0;
+        std::uint64_t frame_calls = 0, synced = 0, blobs = 0;
         bool operator==(const Drawn& o) const noexcept {
             return width_px == o.width_px && height_px == o.height_px && scale == o.scale && headroom == o.headroom &&
-                   potential_headroom == o.potential_headroom && frame_calls == o.frame_calls && synced == o.synced;
+                   potential_headroom == o.potential_headroom && frame_calls == o.frame_calls && synced == o.synced &&
+                   blobs == o.blobs;
         }
     };
     Drawn drawn_{};
     std::vector<std::uint8_t> drawn_legacy_;   // the hand-drawn picture under it
+    bool drawn_moving_ = false;                // an animation was running in it, so its last step may be still to draw
     bool touched_ = true;                      // an input, or something that covers the window, came since
     std::uint64_t frame_calls_ = 0;
     std::uint64_t event_calls_ = 0;

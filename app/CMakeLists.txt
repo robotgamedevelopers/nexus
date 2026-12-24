@@ -1026,6 +1026,8 @@ if(NEXUS_UNIFIED_ENGINE)
                        invariant PROPERTY NeverStale NODEADLOCK)
             engine_tlc(app_engine_tlc_window_still_animation EngineWindowStill witnesses/WEngineWindowStillAnimation.cfg
                        invariant PROPERTY NeverStale NODEADLOCK)
+            engine_tlc(app_engine_tlc_window_still_last_step EngineWindowStill witnesses/WEngineWindowStillLastStep.cfg
+                       invariant PROPERTY NeverStale NODEADLOCK)
             engine_tlc(app_engine_tlc_window_still_always EngineWindowStill witnesses/WEngineWindowStillAlways.cfg
                        invariant PROPERTY StillDrawsNothing NODEADLOCK)
             engine_tlc(app_engine_tlc_window_still_trace_bad EngineWindowStillTrace EngineWindowStillTrace.cfg

@@ -50,7 +50,8 @@ public:
 
     // Draws the list over the whole of the surface and returns once the GPU has finished, so that what core is then
     // told of is whole. False with the reason when nothing was drawn.
-    bool draw(const PrDrawList* list, const GpuTarget& target, std::string& error);
+    // The list is kept until the next draw, as Prax asks (prDrawFramePrepare).
+    bool draw(PrDrawList* list, const GpuTarget& target, std::string& error);
 
     // Of the last draw or warm: what Prax counted, and Metal's own seconds.
     const PrDrawStats& stats() const noexcept;
