@@ -201,6 +201,11 @@ void test_the_settle_fills_the_read_and_writes_nothing_for_it() {
     CHECK(settle_muse_session_subagents(home.string(), kSid, &again).empty());
     CHECK(again.rewound.has_value() && again.dangling == kDangling);
     CHECK(slurp(file) == after);
+    // A line that is JSON and no object is passed over, by the read and by the settle, as in v1: the rest is read.
+    { std::ofstream(file, std::ios::binary) << "null\n" << g.text(); }
+    MuseResumeRead past;
+    CHECK(settle_muse_session_subagents(home.string(), kSid, &past) == closed);
+    CHECK(past.rewound.has_value() && past.dangling == kDangling);
     // The caller that asks for nothing gets the settle as before.
     CHECK(settle_muse_session_subagents(home.string(), kSid).empty());
     fs::remove_all(home);

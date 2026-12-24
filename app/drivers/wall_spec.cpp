@@ -1306,10 +1306,11 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
             const std::string trimmed = trim_copy(raw_line);
             if (trimmed.empty()) continue;
             JsonValue obj;
-            if (!parse_json(trimmed, obj).is_ok() || !obj.is_object()) {
+            if (!parse_json(trimmed, obj).is_ok()) {
                 parse_err = true;
                 break;
             }
+            if (!obj.is_object()) continue;  // passed over, as in v1 (muse_account.py settle_session_subagents)
             if (auto sq = obj.get_u64("sequence"); sq && *sq > last_seq) last_seq = *sq;
             if (auto ts = obj.get_u64("recorded_at"); ts && *ts > last_ts) last_ts = *ts;
             const std::string pt = obj.get_str("payload_type").value_or("");
