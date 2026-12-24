@@ -16,6 +16,14 @@ bool is_name(const std::string& s) {
     });
 }
 
+// What request `id` asked for, from the step's own answers.
+std::string what_of(const SecretEffects& effects, std::uint64_t id) {
+    for (const SecretReply& r : effects.replies) {
+        if (r.id == id) return r.what;
+    }
+    return std::string();
+}
+
 }  // namespace
 
 std::optional<HubAccount> SignInHub::account(const std::string& name) const {
@@ -42,9 +50,6 @@ PrivateState SignInHub::state_for(const std::string& window) const {
         if (const auto it = own_.find(r.id); it != own_.end()) r.own = it->second;
     }
     s.offers = signIns_.offersFor(window);
-    for (const SignInOffer& o : s.offers) {
-        if (!window.empty() && o.opener == window && openedFlows_.count(o.id) != 0) s.opened.push_back(o.id);
-    }
     return s;
 }
 
@@ -81,12 +86,9 @@ std::string SignInHub::act_sign_in(const std::string& window, const PrivateActio
         case PrivateActionKind::SignInCancel:
             do_sign_ins(signIns_.cancel(action.request, window));
             return {};
-        case PrivateActionKind::SignInOpened: {
+        case PrivateActionKind::SignInOpened:
             do_sign_ins(signIns_.opened(action.request, window));
-            const auto state = signIns_.stateOf(action.request);
-            if (state && *state == SignInState::Waiting) openedFlows_.insert(action.request);
             return {};
-        }
         case PrivateActionKind::SignInCode: {
             // models/SignInPaste.tla CodeWith: from the flow's holder alone, once, while its process waits.
             std::string why;
@@ -152,9 +154,6 @@ std::string SignInHub::act_claim(const std::string& window, const PrivateAction&
 }
 
 void SignInHub::window_gone(const std::string& window) {
-    for (const SignInOffer& o : signIns_.offers()) {
-        if (!window.empty() && o.opener == window) openedFlows_.erase(o.id);
-    }
     do_sign_ins(signIns_.windowGone(window));
 }
 
@@ -198,6 +197,7 @@ std::string SignInHub::ask(SecretAsker asker, const std::string& name, const std
     if (a->requires_verified_email() && what == loginFile(a->provider)) return refusal::kVerifiedSignIn;
     const std::vector<std::string> files = secretFiles(a->provider);
     if (std::find(files.begin(), files.end(), what) == files.end()) return refusal::kNoSuchFile;
+    if (!keeper_->takes(name, what, false)) return refusal::kNameTaken;
     if (!isSecretWhy(why)) return refusal::kBadReason;
     return enqueue(asker, name, what, why, own, false);
 }
@@ -211,6 +211,7 @@ std::string SignInHub::ask_vault_secret(const SecretAsker& asker, const std::str
     if (!keeper_->supportsVault()) return refusal::kNoStore;
     if (s->account.empty()) return refusal::kNoAccount;
     if (!s->primary && !(env_.linked && env_.linked(s->ai, s->account))) return refusal::kNotLinked;
+    if (!keeper_->takes(s->account, name, true)) return refusal::kNameTaken;
     SecretAsker known = asker;
     known.name = s->ai;     // the vault entry's AI is the session's own
     return enqueue(known, s->account, name, std::string(), own_words::kVaultEntry, true);
@@ -450,7 +451,7 @@ void SignInHub::do_secrets(const SecretEffects& effects) {
         if (env_.noted) env_.noted(n);
         // Only a value the person gave that was dropped is shown (SecretNote::told); every other note is a log line.
         if (!n.told || !env_.tell) continue;
-        const std::vector<std::string> args{n.what == "refused" ? "dropped" : n.what, n.account};
+        const std::vector<std::string> args{std::to_string(n.id), n.account, what_of(effects, n.id), n.cause};
         if (n.asker != 0) env_.tell(n.asker, "secret_dropped", args);
         if (n.toAccount && env_.sessions_on) {
             for (const SessionId id : env_.sessions_on(n.account)) env_.tell(id, "secret_dropped", args);
@@ -486,13 +487,7 @@ void SignInHub::do_secrets(const SecretEffects& effects) {
 void SignInHub::do_sign_ins(const SignInEffects& effects) {
     for (const SignInEffects::Note& n : effects.notes) note_account(n.account, n.text);
     for (const std::string& l : effects.log) log(l);
-    if (effects.changed) {
-        for (auto it = openedFlows_.begin(); it != openedFlows_.end();) {
-            const auto s = signIns_.stateOf(*it);
-            it = s && signInRunning(*s) ? std::next(it) : openedFlows_.erase(it);
-        }
-        if (env_.changed) env_.changed();
-    }
+    if (effects.changed && env_.changed) env_.changed();
     if (runner_) {
         for (const std::string& a : effects.stop) {
             if (runner_->stop) runner_->stop(a);

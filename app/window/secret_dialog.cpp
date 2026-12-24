@@ -9,6 +9,8 @@ namespace nexus::app::window {
 
 namespace {
 
+constexpr std::size_t kMaxSecretBytes = 16384;
+
 bool is_safe_segment(std::string_view v) noexcept {
     if (v.empty() || v.size() > 128) return false;
     if (v == "." || v == ".." || v.find("..") != std::string_view::npos) return false;
@@ -126,6 +128,9 @@ Status SecretDialogController::open_impl(std::uint64_t tab_id,
     }
 
     secure_wipe_string(card_.pill.secret_bytes);
+    // Room for the longest value from the first: a string that grew as it was typed would free smaller copies of what
+    // was typed so far, unwiped.
+    card_.pill.secret_bytes.reserve(kMaxSecretBytes);
     card_.open = true;
     card_.tab_id = tab_id;
     card_.vault_scope = "vault/" + ai_name + "/" + account;
@@ -147,7 +152,7 @@ Status SecretDialogController::paste(std::string_view text) {
         text.remove_suffix(1);
     }
     if (text.empty()) return Status::refused("pasted secret is empty");
-    if (text.size() > 16384) return Status::refused("pasted secret exceeds 16 KiB");
+    if (text.size() > kMaxSecretBytes) return Status::refused("pasted secret exceeds 16 KiB");
     for (char rc : text) {
         const unsigned char c = static_cast<unsigned char>(rc);
         if (c == '\0' || c == '\r' || c == '\n') {
@@ -166,7 +171,7 @@ Status SecretDialogController::type_char(char ch) {
     if (!card_.open) return Status::refused("secret dialog is not open");
     const unsigned char u = static_cast<unsigned char>(ch);
     if (u < 0x20 || u == 0x7F) return Status::refused("control character rejected in secret input");
-    if (card_.pill.secret_bytes.size() >= 16384) return Status::refused("secret exceeds 16 KiB");
+    if (card_.pill.secret_bytes.size() >= kMaxSecretBytes) return Status::refused("secret exceeds 16 KiB");
     card_.pill.secret_bytes.push_back(ch);
     card_.pill.text_align = TextAlign::Center;
     card_.error_message.clear();

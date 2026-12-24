@@ -139,6 +139,9 @@ constexpr const char* kMalformed = "malformed";
 // or space inside it (the dialog has already cut those at its ends). A paste of a sentence, of two lines or of nothing
 // but spaces is refused at once, "malformed", and asked again, rather than stored and refused later by the harness.
 std::string secretShape(const std::string& what, const SecretValue& value);
+// The same judgement as a code, for the words the person reads: empty, "nothing", "too-long", "not-one-token", or for a
+// vault entry "nothing", "vault-too-long", "not-one-line".
+std::string secretShapeCode(const SecretValue& value, bool vault);
 // Whether `name` is a vault environment variable name (^[A-Za-z_][A-Za-z0-9_]{0,127}$).
 bool isVaultSecretName(std::string_view name);
 // Whether `value` has the shape of a vault entry: non-empty single line up to kVaultValueBytes without NUL/CR/LF.
@@ -173,6 +176,9 @@ struct SecretNote {
     // Shown to the person: a value they gave that was dropped (AGENTS.md "The server writes nothing of its own into a
     // conversation" keeps only these). Every other note is in server.log alone, with its SecretLog.
     bool told = false;
+    // With told, why, as a code the words are chosen by (scripts/views/secret_words.star): secretShapeCode's, or
+    // "retired" or "retired-held" (SecretDesk::retireLogin).
+    std::string cause{};
 };
 
 // A line of server.log: the request id, the account, what happened (one word: "asked", "stored", "holding", "late",
@@ -209,6 +215,9 @@ public:
     virtual ~SecretKeeper() = default;
     virtual Kept keep(const std::string& account, const std::string& what, const SecretValue& value,
                       std::string* why) = 0;
+    // Whether this store can keep `account`'s `what` (with `vault`, the AI's entry `what`) without it taking another's
+    // place: asked before anyone is asked for it.
+    virtual bool takes(const std::string& /*account*/, const std::string& /*what*/, bool /*vault*/) const { return true; }
     virtual bool supportsVault() const { return false; }
     virtual Kept keepVault(const std::string& /*ai*/, const std::string& /*account*/,
                            const std::string& /*name*/, const SecretValue& /*value*/, std::string* why) {

@@ -1,0 +1,274 @@
+#include "app/engine/secret_service.h"
+
+#include "app/drivers/sessions.h"
+#include "app/migration/handover.h"
+#include "app/migration/v1_json.h"
+#include "app/starlark/json_lite.h"
+#include "nexus/vault/vault.h"
+#include "store.h"
+
+#include <algorithm>
+#include <charconv>
+#include <cstdio>
+#include <utility>
+
+namespace nexus::app::engine {
+
+namespace {
+
+namespace jl = nexus::starlark::detail;
+
+// The numbers of secret requests and sign-ins, never given twice: one record each, in a kind no window is shown
+// (window_record_kinds.h lists what one is).
+constexpr const char* kSequenceKind = "secret_sequence";
+
+std::optional<std::uint64_t> number_of(const std::string& text) {
+    std::uint64_t v = 0;
+    const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), v);
+    if (ec != std::errc{} || end != text.data() + text.size() || v == 0) return std::nullopt;
+    return v;
+}
+
+std::optional<std::uint64_t> mint(store::Store& store, const std::string& sequence, std::string* why) {
+    std::uint64_t next = 0;
+    const store::Status st = store.transact([&](store::Transaction& tx) {
+        std::uint64_t last = 0;
+        if (const auto old = tx.get(kSequenceKind, sequence)) {
+            const auto n = number_of(std::string(old->value.begin(), old->value.end()));
+            if (!n) return store::Status::failed("the last number kept is not a number");
+            last = *n;
+        }
+        next = last + 1;
+        const std::string text = std::to_string(next);
+        return tx.put(kSequenceKind, sequence, store::Bytes(text.begin(), text.end()));
+    });
+    if (st.is_ok()) return next;
+    if (why != nullptr) *why = st.message();
+    return std::nullopt;
+}
+
+std::string args_json(const std::vector<std::string>& args) {
+    std::string out = "[";
+    for (const std::string& a : args) out += (out.size() > 1 ? "," : "") + jl::json_escape(a);
+    return out + "]";
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------------------------------------------------------------
+// VaultSecretKeeper
+
+const VaultSecretKeeper::Account* VaultSecretKeeper::find(const std::string& name) const {
+    const auto it = std::find_if(accounts_.begin(), accounts_.end(),
+                                 [&](const Account& a) { return a.facts.name == name; });
+    return it == accounts_.end() ? nullptr : &*it;
+}
+
+bool VaultSecretKeeper::takes(const std::string& account, const std::string& what, bool vault) const {
+    if (vault) {
+        // The accounts' own secrets and the AI's minted keys live in the same seat under these names: an AI's ask for an
+        // entry never takes their place.
+        return what.rfind("ACCT_", 0) != 0 && what.rfind("ID_", 0) != 0;
+    }
+    // The vault's name folds case, '.', '-' and '_': two accounts that meet there would take each other's login.
+    const std::string mine = migration::canonical_vault_secret_name(account, what);
+    return std::none_of(accounts_.begin(), accounts_.end(), [&](const Account& a) {
+        return a.facts.name != account && migration::canonical_vault_secret_name(a.facts.name, what) == mine;
+    });
+}
+
+signin::Kept VaultSecretKeeper::put(const std::string& seat, const std::string& name, const signin::SecretValue& value,
+                                    std::string* why) {
+    const auto fail = [&](const vault::Status& st) {
+        // The vault's words name seats and entries, never a value.
+        if (why != nullptr) *why = std::string(vault::error_name(st.code)) + ": " + st.message;
+        return signin::Kept::Failed;
+    };
+    vault::PqIdentity identity;
+    if (const vault::Status st = vault_.load_local_identity(seat, identity); !st.ok()) return fail(st);
+    const std::string& b = value.bytes();
+    const vault::SecretBytes bytes(reinterpret_cast<const std::uint8_t*>(b.data()), b.size());
+    if (const vault::Status st = vault_.accept_secret(seat, name, bytes, identity); !st.ok()) return fail(st);
+    return signin::Kept::Durable;
+}
+
+signin::Kept VaultSecretKeeper::keep(const std::string& account, const std::string& what,
+                                     const signin::SecretValue& value, std::string* why) {
+    const Account* a = find(account);
+    if (a == nullptr) {
+        if (why != nullptr) *why = "the account is no longer set up";
+        return signin::Kept::Failed;
+    }
+    return put(a->seat, migration::canonical_vault_secret_name(account, what), value, why);
+}
+
+signin::Kept VaultSecretKeeper::keepVault(const std::string& ai, const std::string&, const std::string& name,
+                                          const signin::SecretValue& value, std::string* why) {
+    return put(ai, name, value, why);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// SecretService
+
+SecretService::SecretService(Env env, const std::string& state_dir) : env_(std::move(env)) {
+    migration::V1Registry reg;
+    std::string accounts_text;
+    std::string ais_text;
+    const bool have = core::platform::read_file(state_dir + "/nexus-config/accounts.json", 4u << 20, accounts_text).ok() &&
+                      core::platform::read_file(state_dir + "/nexus-config/ais.json", 4u << 20, ais_text).ok() &&
+                      migration::parse_v1_accounts_json(accounts_text, reg).ok() &&
+                      migration::parse_v1_ais_json(ais_text, reg).ok();
+    if (have) {     // the engine's own read of the same files has refused a bad one, in words, before this
+        for (const migration::V1Account& a : reg.accounts) {
+            VaultSecretKeeper::Account row{{a.name, a.provider, a.email}, "server"};
+            for (const migration::V1Ai& ai : reg.ais) {
+                if (std::find(ai.accounts.begin(), ai.accounts.end(), a.name) != ai.accounts.end()) {
+                    row.seat = ai.name;
+                    break;
+                }
+            }
+            accounts_.push_back(std::move(row));
+        }
+        for (const migration::V1Ai& ai : reg.ais) linked_[ai.name].insert(ai.accounts.begin(), ai.accounts.end());
+    }
+    if (env_.vault != nullptr) keeper_ = std::make_unique<VaultSecretKeeper>(*env_.vault, accounts_);
+
+    signin::SignInHub::Env h;
+    h.mint = [this](const std::string& sequence, std::string* why) { return mint(*env_.store, sequence, why); };
+    h.accounts = [this] {
+        std::vector<signin::HubAccount> out;
+        for (const auto& a : accounts_) out.push_back(a.facts);
+        return out;
+    };
+    h.linked = [this](const std::string& ai, const std::string& account) {
+        const auto it = linked_.find(ai);
+        return it != linked_.end() && it->second.count(account) != 0;
+    };
+    h.session = [this](signin::SessionId id) -> std::optional<signin::HubSession> {
+        const drivers::SessionSnapshot* s = env_.drivers ? env_.drivers->session(session_name(id)) : nullptr;
+        if (s == nullptr) return std::nullopt;
+        return signin::HubSession{s->config.ai_name, s->config.account, false};
+    };
+    h.sessions_on = [this](const std::string& account) {
+        std::vector<signin::SessionId> out;
+        if (env_.drivers == nullptr) return out;
+        for (const std::string& sid : env_.drivers->session_ids()) {
+            const drivers::SessionSnapshot* s = env_.drivers->session(sid);
+            const auto id = number_of(sid);
+            if (s != nullptr && id && s->config.account == account) out.push_back(*id);
+        }
+        return out;
+    };
+    h.switch_account = [this](signin::SessionId id, const std::string& account) {
+        if (env_.switch_account) env_.switch_account(session_name(id), account);
+    };
+    // No session is held for it: its provider's last word was not a refusal.
+    h.probe = [this](const std::string& account) { return held_.count(account) == 0; };
+    h.signed_in = [this](const std::string& account) {
+        if (env_.drivers != nullptr) (void)env_.drivers->clear_account_sign_in_hold(account, env_.now_ms ? env_.now_ms() : 0);
+    };
+    h.tell = [this](signin::SessionId id, const std::string& fn, const std::vector<std::string>& args) {
+        if (!env_.words || env_.drivers == nullptr) return;
+        const std::optional<std::string> text = env_.words(fn, args_json(args));
+        if (text && !text->empty()) (void)env_.drivers->append_mid_turn_notice(session_name(id), *text);
+    };
+    h.answered = [this](const signin::SecretReply& reply) {
+        const auto it = waiting_.find(reply.asker.ask);
+        if (reply.asker.session == 0 || it == waiting_.end()) return;
+        const Answered done = std::move(it->second);
+        waiting_.erase(it);
+        asker_of_.erase(reply.asker.ask);
+        if (done) done(reply);
+    };
+    h.log = [](const std::string& line) { std::fprintf(stderr, "nexus engine: %s\n", line.c_str()); };
+    h.changed = [this] { if (link_) link_->changed(); };
+    h.takers = [this] { return window_linked(); };
+    h.now_ms = [this] { return env_.now_ms ? env_.now_ms() : std::uint64_t{0}; };
+    hub_ = std::make_unique<signin::SignInHub>(std::move(h), keeper_.get());
+}
+
+SecretService::~SecretService() {
+    detach();
+    waiting_.clear();   // the engine is closing: its AIs' calls end with it
+    hub_->drop();
+}
+
+std::string SecretService::session_name(signin::SessionId id) const { return std::to_string(id); }
+
+void SecretService::attach(sync::ChannelTransport& transport) {
+    detach();
+    signin::PrivateServer::Hooks hooks;
+    hooks.state = [this](const std::string& window) { return hub_->state_for(window); };
+    hooks.act = [this](const std::string& window, const signin::PrivateAction& action) { return hub_->act(window, action); };
+    hooks.gone = [this](const std::string& window) { hub_->window_gone(window); };
+    hooks.come = [this] { hub_->windows_changed(); };
+    link_ = std::make_unique<signin::PrivateServer>(transport, std::move(hooks));
+}
+
+void SecretService::detach() {
+    // Moved out first: the link's end lets its window's sign-ins go, which would tell the link that is going.
+    const std::unique_ptr<signin::PrivateServer> going = std::move(link_);
+}
+
+void SecretService::follow_holds() {
+    if (env_.drivers == nullptr) return;
+    std::set<std::string> held;
+    for (const std::string& sid : env_.drivers->session_ids()) {
+        const drivers::SessionSnapshot* s = env_.drivers->session(sid);
+        if (s != nullptr && s->sign_in_held && !s->config.account.empty()) held.insert(s->config.account);
+    }
+    const std::set<std::string> before = std::exchange(held_, held);
+    for (const std::string& a : held) {
+        if (before.count(a) == 0) hub_->report_signed_in(a, false);
+    }
+    for (const std::string& a : before) {
+        if (held.count(a) == 0) hub_->report_signed_in(a, true);
+    }
+}
+
+void SecretService::tick() {
+    follow_holds();
+    if (link_) link_->tick();
+    const auto at = hub_->wake_at();
+    if (at && env_.now_ms && *at <= env_.now_ms()) hub_->tick();
+    if (link_) link_->tick();   // what that changed goes now, not a beat later
+}
+
+std::string SecretService::ask(std::uint64_t session, const std::string& account, const std::string& what,
+                               const std::string& why, Answered done) {
+    const std::uint64_t n = ++next_ask_;
+    waiting_[n] = std::move(done);
+    asker_of_[n] = session;
+    std::string refused = session == 0 ? std::string(signin::refusal::kNoSession)
+                                       : hub_->ask_secret(signin::SecretAsker{session, n, {}}, account, what, why);
+    if (!refused.empty()) {
+        waiting_.erase(n);
+        asker_of_.erase(n);
+    }
+    return refused;
+}
+
+std::string SecretService::ask_vault(std::uint64_t session, const std::string& name, Answered done) {
+    const std::uint64_t n = ++next_ask_;
+    waiting_[n] = std::move(done);
+    asker_of_[n] = session;
+    std::string refused = hub_->ask_vault_secret(signin::SecretAsker{session, n, {}}, name);
+    if (!refused.empty()) {
+        waiting_.erase(n);
+        asker_of_.erase(n);
+    }
+    return refused;
+}
+
+void SecretService::forget_asker(std::uint64_t session) {
+    for (auto it = asker_of_.begin(); it != asker_of_.end();) {
+        if (it->second == session) {
+            waiting_.erase(it->first);
+            it = asker_of_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+}  // namespace nexus::app::engine

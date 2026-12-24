@@ -275,7 +275,7 @@ void own_ask() {
     // An AI's paste of the wrong shape is said in its session.
     CHECK(s.hub->ask_secret(SecretAsker{1, 3, "f"}, "a2", "oauth-token", "").empty());
     s.hub->act(kOne, act(PrivateActionKind::SecretAnswer, s.hub->state_for(kOne).requests[0].id, "two words"));
-    CHECK(s.told == std::vector<std::string>{"1 secret_dropped dropped a2"});
+    CHECK(s.told == std::vector<std::string>{"1 secret_dropped 3 a2 oauth-token not-one-token"});
     s.clean();
 }
 
@@ -290,7 +290,7 @@ void sign_in() {
     s.hub->sign_in_url("a1", 1, SecretValue(kUrl));
     one = s.hub->state_for(kOne);
     PrivateState two = s.hub->state_for(kTwo);
-    CHECK(offer(one, "a1")->opener == kOne && offer(one, "a1")->url.bytes() == kUrl && one.opened.empty());
+    CHECK(offer(one, "a1")->opener == kOne && offer(one, "a1")->url.bytes() == kUrl);
     CHECK(offer(two, "a1")->opener == kSignInHeldBy && offer(two, "a1")->url.empty());
     // A state nobody is named in carries no URL either.
     CHECK(offer(s.hub->state_for(""), "a1")->url.empty());
@@ -298,10 +298,8 @@ void sign_in() {
     s.hub->act(kTwo, act(PrivateActionKind::SignInOpened, 1));
     s.hub->act(kTwo, act(PrivateActionKind::SignInCallback, 1, "code=" + kCode + "&state=" + kState));
     s.hub->act(kTwo, act(PrivateActionKind::SignInCancel, 1));
-    CHECK(s.replayed.empty() && s.stopped.empty() && s.hub->state_for(kOne).opened.empty());
+    CHECK(s.replayed.empty() && s.stopped.empty());
     s.hub->act(kOne, act(PrivateActionKind::SignInOpened, 1));
-    // The holder is told it opened the page: a window's new engine under the same link opens it no second time.
-    CHECK(s.hub->state_for(kOne).opened == std::vector<std::uint64_t>{1} && s.hub->state_for(kTwo).opened.empty());
     s.hub->act(kOne, act(PrivateActionKind::SignInCallback, 1, "code=" + kCode + "&state=wrong"));
     CHECK(s.replayed.empty());
     s.hub->act(kOne, act(PrivateActionKind::SignInCallback, 1, "code=" + kCode + "&state=" + kState));
@@ -312,7 +310,7 @@ void sign_in() {
     s.clean();
 }
 
-// The window that holds a flow goes: another takes it over, and its opened page is its own no longer.
+// The window that holds a flow goes: another takes it over, and nothing starts again.
 void window_goes() {
     Server s;
     s.hub->report_signed_in("a1", false);
@@ -323,7 +321,7 @@ void window_goes() {
     CHECK(offer(s.hub->state_for(kTwo), "a1")->opener.empty() && s.stopped.empty());
     CHECK(s.hub->act(kTwo, claim(1, "a1", 1)).empty() && s.started.size() == 1);
     const PrivateState two = s.hub->state_for(kTwo);
-    CHECK(offer(two, "a1")->url.bytes() == kUrl && two.opened.empty());
+    CHECK(offer(two, "a1")->url.bytes() == kUrl);
     s.clean();
 }
 
@@ -509,11 +507,10 @@ void codec() {
     o.cancelSupported = true;
     o.pasteUrl = SecretValue("https://claude.ai/oauth/authorize?z");
     st.offers.push_back(o);
-    st.opened = {9};
     const PrivateBytes b = encode_state(st);
     PrivateState got;
     CHECK(decode_state(b.data(), b.size(), got));
-    CHECK(got.self == st.self && got.requests == st.requests && got.offers == st.offers && got.opened == st.opened);
+    CHECK(got.self == st.self && got.requests == st.requests && got.offers == st.offers);
     for (std::size_t n = 0; n < b.size(); ++n) CHECK(!decode_state(b.data(), n, got) && got.offers.empty());
     PrivateAction a = act(PrivateActionKind::SignInCode, 5, kPasted);
     a.num = 12;

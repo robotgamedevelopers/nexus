@@ -52,6 +52,7 @@ constexpr const char* kNotLinked = "not-linked";            // the account is no
 constexpr const char* kVerifiedSignIn = "verified-sign-in"; // the account signs in in the browser, not by a paste
 constexpr const char* kNoSuchFile = "no-such-secret";       // its provider documents no such secret
 constexpr const char* kBadReason = "bad-reason";            // the reason is not one plain line (isSecretWhy)
+constexpr const char* kNameTaken = "name-taken";            // the store would put it in another's place
 constexpr const char* kNoSession = "no-session";            // the asker is no session here
 constexpr const char* kNoId = "id-not-kept";                // the request's id could not be made durable
 constexpr const char* kNoSignIn = "no-sign-in";             // this server does not sign the account in
@@ -204,7 +205,6 @@ private:
     std::set<std::string> refused_;     // refused by their provider in this run
     std::map<std::uint64_t, std::string> own_;  // the open requests whose words are nexus's own
     std::uint64_t unkept_ = ~std::uint64_t{0};  // names a captured login whose id could not be kept: each its own
-    std::set<std::uint64_t> openedFlows_;   // the flows whose holder opened their page (PrivateState::opened)
     std::map<std::string, std::set<SessionId>> switchOnSignIn_;     // sessions that move once the account signs in
     std::map<SessionId, std::deque<std::uint64_t>> askTimes_;
     std::deque<std::pair<std::string, std::string>> reask_;

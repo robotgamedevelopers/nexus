@@ -217,6 +217,8 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/roster_settings.cpp
         engine/session_facts.h
         engine/session_facts.cpp
+        engine/secret_service.h
+        engine/secret_service.cpp
         engine/server_dashboards.h
         engine/ui_layer_store.h
         engine/window_facts.h
@@ -226,6 +228,9 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/window_module.cpp
         engine/window_painter.h
         engine/window_record_kinds.h
+        engine/window_secret_card.cpp
+        engine/window_secrets.h
+        engine/window_secrets.cpp
         engine/wall_enforcer.h
         engine/wall_enforcer.cpp
         engine/jobs_store.h
@@ -258,6 +263,7 @@ if(NEXUS_UNIFIED_ENGINE)
     target_link_libraries(nexus_app_engine PUBLIC
         nexus_app_async_jobs
         nexus_app_walled_runner
+        nexus_app_signin
         nexus_app_bridge
         nexus_app_runtime
         nexus_app_broker

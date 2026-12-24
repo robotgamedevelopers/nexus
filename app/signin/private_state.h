@@ -52,7 +52,6 @@ struct PrivateState {
     std::string self;                       // this window's own claim token: what an offer it holds is held by
     std::vector<SecretRequest> requests;    // oldest first
     std::vector<SignInOffer> offers;        // oldest first
-    std::vector<std::uint64_t> opened;      // the offers this window holds whose page it has already opened
 };
 
 enum class PrivateActionKind : std::uint8_t {

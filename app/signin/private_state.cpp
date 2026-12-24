@@ -70,7 +70,7 @@ constexpr std::size_t kRequestLeast = 8 + 4 + 4 + 8 + 4 + 4 + 4;
 constexpr std::size_t kOfferLeast = 8 + 4 * 5 + 2 + 4;
 
 std::size_t state_size(const PrivateState& s) {
-    std::size_t n = 1 + 4 + s.self.size() + 4 + 4 + 4 + 8 * s.opened.size();
+    std::size_t n = 1 + 4 + s.self.size() + 4 + 4;
     for (const SecretRequest& r : s.requests) {
         n += kRequestLeast + r.account.size() + r.what.size() + r.askerName.size() + r.why.size() +
              r.own.size();
@@ -158,8 +158,6 @@ PrivateBytes encode_state(const PrivateState& state) {
         out.u8(o.cancelSupported ? 1 : 0);
         out.text(o.pasteUrl.bytes());
     }
-    out.u32(static_cast<std::uint32_t>(state.opened.size()));
-    for (const std::uint64_t id : state.opened) out.u64(id);
     return out;
 }
 
@@ -197,9 +195,6 @@ bool decode_state(const std::uint8_t* data, std::size_t size, PrivateState& out)
         o.pasteUrl = SecretValue(in.text(kSignInUrlBytes));
         s.offers.push_back(std::move(o));
     }
-    const std::uint32_t opened = in.count(8);
-    s.opened.reserve(opened);
-    for (std::uint32_t i = 0; in.ok() && i < opened; ++i) s.opened.push_back(in.u64());
     if (!in.done()) return false;
     out = std::move(s);
     return true;

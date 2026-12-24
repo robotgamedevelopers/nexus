@@ -170,6 +170,17 @@ std::string secretShape(const std::string& what, const SecretValue& value) {
     return std::string();
 }
 
+std::string secretShapeCode(const SecretValue& value, bool vault) {
+    const std::string& b = value.bytes();
+    if (b.empty()) return "nothing";
+    if (vault) {
+        if (b.size() > kVaultValueBytes) return "vault-too-long";
+        return vaultSecretShape(std::string(), value).empty() ? "" : "not-one-line";
+    }
+    if (b.size() > kSecretValueBytes) return "too-long";
+    return secretShape(std::string(), value).empty() ? "" : "not-one-token";
+}
+
 std::string SecretLog::line() const {
     return "secret request " + std::to_string(id) + " for " + account + ": " + event +
         (detail.empty() ? std::string() : ": " + detail);
@@ -389,7 +400,7 @@ SecretEffects SecretDesk::answer(std::uint64_t id, const SecretValue& value, Sec
         }
         out.replies.push_back(SecretReply{id, asker, false, reason::kMalformed, r.account, r.what});
         out.notes.push_back(SecretNote{id, r.asker, "refused", r.account, note(r, "was not stored: " + problem), false,
-                                       true});
+                                       true, secretShapeCode(value, vault)});
         out.log.push_back(SecretLog{id, r.account, reason::kMalformed, problem});
         end(static_cast<std::size_t>(it - open_.begin()), SecretState::Refused, out);
         return out;
@@ -483,7 +494,7 @@ SecretEffects SecretDesk::retireLogin(const std::string& account, const std::str
             note(r, held ? "that arrived was not stored: this account now requires verified sign-in, so sign it in in "
                            "the browser instead" :
                            "was not asked for any longer: this account now requires verified sign-in, so sign it in "
-                           "in the browser instead"), captured, true});
+                           "in the browser instead"), captured, true, held ? "retired-held" : "retired"});
         out.log.push_back({r.id, account, held ? "discarded" : reason::kCancelled,
             held ? "the held value was not written: this account now requires verified sign-in" :
                    "this account now requires verified sign-in"});
