@@ -21,6 +21,34 @@ namespace fs = std::filesystem;
 using core::platform::Code;
 using core::platform::Status;
 
+namespace {
+
+// The file a path names now: device, inode, size and the times of its last write and change, to the nanosecond.
+std::string file_identity(const std::string& path) {
+#if defined(_WIN32)
+    (void)path;
+    return {};
+#else
+    struct stat st{};
+    if (::lstat(path.c_str(), &st) != 0) return {};
+#if defined(__APPLE__)
+    const struct timespec m = st.st_mtimespec, c = st.st_ctimespec;
+#else
+    const struct timespec m = st.st_mtim, c = st.st_ctim;
+#endif
+    std::string id;
+    for (const long long v : {static_cast<long long>(st.st_dev), static_cast<long long>(st.st_ino),
+                              static_cast<long long>(st.st_size), static_cast<long long>(m.tv_sec),
+                              static_cast<long long>(m.tv_nsec), static_cast<long long>(c.tv_sec),
+                              static_cast<long long>(c.tv_nsec)}) {
+        id += std::to_string(v) + ".";
+    }
+    return id;
+#endif
+}
+
+}  // namespace
+
 Status hash_helper_file(const std::string& path, std::string& out_hex) {
     out_hex.clear();
 #if defined(_WIN32)
@@ -87,12 +115,16 @@ Status HelperPins::verify(const std::string& path) const {
         return Status{Code::invalid, 0,
                       "pinned helper refused: " + name + " was not there when nexus started; restart nexus to take it"};
     }
+    std::lock_guard<std::mutex> lock(mu_);
+    const std::string file = file_identity(path);
+    if (const auto was = checked_.find(path); was != checked_.end() && !file.empty() && was->second == file) return Status{};
     std::string now;
     if (Status st = hash_helper_file(path, now); !st.ok()) return st;
     if (now != it->second) {
         return Status{Code::invalid, 0,
                       "pinned helper refused: " + name + " has changed since nexus started; restart nexus to take it"};
     }
+    if (file == file_identity(path)) checked_[path] = file;
     return Status{};
 }
 

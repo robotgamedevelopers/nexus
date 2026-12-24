@@ -3,9 +3,7 @@
 //  1. `<HOME>/.config/nova-bus` and `<state_dir>/vault` are denied (`EACCES`/`EPERM`) inside every helper's wall.
 //  2. `nexus_cairn` (`nova-cairn`) pipes stdin, writes/reads `<seat_project_dir>/cairns`, receives NO `--as`,
 //     and has `0` TCP egress ports (`connect` blocked).
-//  3. `nexus_sprint` (`nova-sprint`) receives trailing `--as emma`, connects over loopback TCP to `NOVA_SPRINT_ADDR`
-//     (while an unallowed loopback TCP port is blocked!), receives post-plan `NOVA_PG_PASSWORD`/`NOVA_BUS_PASSWORD`,
-//     and has those secrets scrubbed from stdout and stderr by `WalledProcessRunner`'s `StreamRedactor`.
+//  3. `nexus_sprint` needs the server's credentials: refused to a walled AI, and nothing is started or connected to.
 //  4. `nexus_reserve` is refused without a packaged `nexus-reserve`, and never runs `nova-reserve` in its place.
 //  5. Forged `--as` word inside helper arguments is refused before spawning.
 #include "app/broker/json.h"
@@ -302,7 +300,7 @@ void run_helper_bridge_functional_suite() {
     {
         nexus::app::vault::PqIdentity server_id;
         CHECK_HF(eng.vault().load_local_identity("server", server_id).ok());
-        for (const auto& [name, value] : {std::pair{"NOVA_PG_PASSWORD", kPgPw}, std::pair{"NOVA_BUS_PASSWORD", kBusPw}}) {
+        for (const auto& [name, value] : {std::pair{"NOVA_SPRINT_PG_PASSWORD", kPgPw}, std::pair{"NOVA_BUS_PASSWORD", kBusPw}}) {
             CHECK_HF(eng.vault().accept_secret("server", name, nexus::app::vault::SecretBytes(value), server_id).ok());
         }
     }
@@ -330,31 +328,18 @@ void run_helper_bridge_functional_suite() {
         CHECK_HF(saved == "hello_cairn");
     }
 
-    // 2. Non-admin walled `nexus_sprint` (`nova-sprint`): trailing `--as emma`, allowed loopback TCP
-    //    port (`NOVA_SPRINT_ADDR`) succeeds while unallowed port is blocked, `~/.config/nova-bus` & `<state>/vault`
-    //    denied, and injected `NOVA_PG_PASSWORD`/`NOVA_BUS_PASSWORD` scrubbed from stdout and stderr!
+    // 2. `nexus_sprint` needs the server's credentials, so a walled AI is refused before anything starts: no program runs
+    //    and nothing connects.
     {
         broker::JsonValue args = broker::JsonValue::make_object();
         args.set("action", broker::JsonValue::make_string("take"));
         broker::JsonValue arr = broker::JsonValue::make_array();
         arr.array_val.push_back(broker::JsonValue::make_string("card-1"));
-        arr.array_val.push_back(broker::JsonValue::make_string("--note"));
-        arr.array_val.push_back(broker::JsonValue::make_string(probe_context));
         args.set("args", std::move(arr));
-
         const McpReply rep = call_mcp_tool(eng, "emma", conn, 2, "nexus_sprint", args);
-        if (rep.is_error) {
-            std::fprintf(stderr, "nexus_sprint failed: %s\n", rep.raw.c_str());
-        }
-        CHECK_HF(!rep.is_error);
-        CHECK_HF(rep.text.find("SPRINT_PROBE_OK tcp=PONG_SPRINT") != std::string::npos);
-        CHECK_HF(sprint_srv.hits.load() >= 1);
-        CHECK_HF(blocked_srv.hits.load() == 0);
-        CHECK_HF(rep.raw.find(kPgPw) == std::string::npos);
-        CHECK_HF(rep.raw.find(kBusPw) == std::string::npos);
-        CHECK_HF(rep.raw.find("dsn_inline_secret_999") == std::string::npos);
-        CHECK_HF(rep.text.find("<NOVA_PG_PASSWORD>") != std::string::npos);
-        CHECK_HF(rep.text.find("<NOVA_BUS_PASSWORD>") != std::string::npos);
+        CHECK_HF(rep.is_error && rep.text.find("never enters a seat's wall") != std::string::npos);
+        CHECK_HF(sprint_srv.hits.load() == 0 && blocked_srv.hits.load() == 0);
+        CHECK_HF(rep.raw.find(kPgPw) == std::string::npos && rep.raw.find(kBusPw) == std::string::npos);
     }
 
     // 3. No packaged `nexus-reserve`: refused, and nothing reaches the bus's Redis in its place.
@@ -363,7 +348,7 @@ void run_helper_bridge_functional_suite() {
         args.set("action", broker::JsonValue::make_string("release"));
         args.set("lease", broker::JsonValue::make_string("lease-001"));
         const McpReply rep = call_mcp_tool(eng, "emma", conn, 3, "nexus_reserve", args);
-        CHECK_HF(rep.is_error && rep.text.find("no packaged nexus-reserve") != std::string::npos);
+        CHECK_HF(rep.is_error && rep.text.find("not in v2 yet") != std::string::npos);
         CHECK_HF(redis_srv.hits.load() == 0);
     }
 
@@ -371,7 +356,7 @@ void run_helper_bridge_functional_suite() {
     {
         broker::JsonValue args = broker::JsonValue::make_object();
         args.set("action", broker::JsonValue::make_string("search"));
-        args.set("query", broker::JsonValue::make_string("notes --as=rowan"));
+        args.set("query", broker::JsonValue::make_string("--as=rowan"));
 
         const McpReply rep = call_mcp_tool(eng, "emma", conn, 4, "nexus_cairn", args);
         CHECK_HF(rep.is_error);

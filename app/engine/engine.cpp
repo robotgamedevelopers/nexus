@@ -2227,7 +2227,10 @@ Status UnifiedServerEngine::open_components(
     bcfg.service_secret = [this](std::string_view name) -> std::string {
         std::string out;
         if (name == "NOVA_PG_DSN") {
-            (void)core::platform::environment_value("NOVA_PG_DSN", out);
+            // v1's default (tools/capabilities/registry.go): the fleet's control node on this machine.
+            if (!core::platform::environment_value("NOVA_PG_DSN", out) || out.empty()) {
+                out = "postgres://nova_config@127.0.0.1:5432/nova?sslmode=disable";
+            }
             return out;
         }
         vault::SecretBytes value;
@@ -2406,6 +2409,11 @@ Status UnifiedServerEngine::open_components(
         if (!walled_runner_->pinned_helper_dir().empty()) {
             bcfg.directory.nova_bin_dir = walled_runner_->pinned_helper_dir();
         }
+        bcfg.directory.resolve_ai_cairns_dir = [seat_lookup_fn, this](const broker::CallerContext& caller) -> std::string {
+            // Beside the AI's memory (the seat's second root), so its notes are its own and never in a repository.
+            const auto seat = seat_lookup_fn(caller.ai_name, active_async_conn_);
+            return seat.has_value() && seat->rw_roots.size() > 1u ? seat->rw_roots[1] + "/cairns" : std::string();
+        };
         bcfg.directory.resolve_ai_project_dir = [seat_lookup_fn, this](const broker::CallerContext& caller) -> std::string {
             if (auto seat = seat_lookup_fn(caller.ai_name, active_async_conn_);
                 seat.has_value() && !seat->rw_roots.empty()) {
@@ -2621,6 +2629,24 @@ Status UnifiedServerEngine::open_components(
             if (const auto jobs = shared_async_jobs()) jobs->on_ai_stopped(caller.ai_name);
         }
 
+        // No credential of the server's enters a seat's wall: a helper there runs with the seat's own HOME and files, and
+        // those can choose what it starts (nova-fleet looks for programs in ~/.local/bin, git reads ~/.gitconfig). v1
+        // ran such a helper on the host; until the broker's own run is in v2, only the admin's seat, which has no wall,
+        // is served.
+        if (!prep.secret_env.empty() && (!caller.is_admin || caller.is_child)) {
+            for (auto& [k, v] : prep.secret_env) vault::wipe_memory(v.data(), v.size());
+            broker::BrokerInfraResult no;
+            no.refused = true;
+            no.text = tool_name + ": not in v2 yet for an AI other than the admin: it needs a credential of the server's, "
+                                  "which never enters a seat's wall";
+            no.capability = prep.capability;
+            no.target = prep.target;
+            no.action = prep.action;
+            no.domain = prep.domain;
+            answer(no);
+            return true;
+        }
+
         WalledRunRequest wreq;
         wreq.caller_ai = caller.ai_name;
         wreq.conn = active_async_conn_;
@@ -2633,8 +2659,13 @@ Status UnifiedServerEngine::open_components(
         }
         wreq.pinned_helper_net_tcp = prep.net_tcp_ports;
         wreq.stdin_data = std::move(prep.stdin_data);
+        wreq.check_before_start = std::move(prep.check_before_start);
+        if (tool_name == "nexus_fleet" && caller.is_admin && !caller.is_child) {
+            wreq.admin_login_env = {"SSH_AUTH_SOCK"};  // a play reaches its hosts with the login's agent (v1's commandEnv)
+        }
         for (const std::string& kv : prep.clean_env) {
-            if (!caller.is_admin && (kv.rfind("HOME=", 0) == 0 || kv.rfind("TMPDIR=", 0) == 0)) {
+            // Each run has its own: the wall's for a seat, the login's for the admin (the broker knows neither).
+            if (kv.rfind("HOME=", 0) == 0 || kv.rfind("TMPDIR=", 0) == 0) {
                 continue;
             }
             wreq.server_env.push_back(kv);

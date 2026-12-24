@@ -173,7 +173,7 @@ BrokerInfraResult handle_peer_bus(const CallerContext& caller, const std::string
 
 // The credentials one helper is given, and no other: the registry's for nova-config and the plays that read it, the
 // sprint's own store and bus for nova-sprint (v1: NOVA_PG_CONFIG_PASSWORD handed over as NOVA_PG_PASSWORD).
-void add_service_secrets(const std::string& tool, const std::function<std::string(std::string_view)>& secret,
+void add_service_secrets(const std::string& tool, const JsonValue& args, const std::function<std::string(std::string_view)>& secret,
                          std::vector<std::string>& env) {
     if (!secret) return;
     const auto add = [&](const char* as, const char* name) {
@@ -183,12 +183,14 @@ void add_service_secrets(const std::string& tool, const std::function<std::strin
         for (volatile char& ch : value) ch = '\0';
         return found;
     };
-    if (tool == "nexus_registry" || tool == "nexus_config" || tool == "nexus_fleet") {
+    std::string action;
+    (void)args.get_string("action", action);
+    if (tool == "nexus_registry" || (tool == "nexus_fleet" && fleet_reads_record(action))) {
         (void)add("NOVA_PG_DSN", "NOVA_PG_DSN");
         if (!add("NOVA_PG_PASSWORD", "NOVA_PG_CONFIG_PASSWORD")) (void)add("NOVA_PG_PASSWORD", "NOVA_PG_PASSWORD");
     } else if (tool == "nexus_sprint") {
         (void)add("NOVA_PG_DSN", "NOVA_PG_DSN");
-        (void)add("NOVA_PG_PASSWORD", "NOVA_PG_PASSWORD");
+        (void)add("NOVA_SPRINT_PG_PASSWORD", "NOVA_SPRINT_PG_PASSWORD");
         (void)add("NOVA_BUS_PASSWORD", "NOVA_BUS_PASSWORD");
     }
 }
@@ -659,7 +661,7 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
     } else if (config_.directory.enable_host_nova_bridge && is_nova_bridge_tool_name(tool_name)) {
         if (config_.async_nova_bridge) {
             std::vector<std::string> call_env = config_.inherited_env;
-            add_service_secrets(tool_name, config_.service_secret, call_env);
+            add_service_secrets(tool_name, tool_args, config_.service_secret, call_env);
             NovaBridgePreparedCall prep = prepare_nova_bridge_call(
                 caller, tool_name, tool_args, policy, config_.directory, call_env);
             for (std::string& kv : call_env) {

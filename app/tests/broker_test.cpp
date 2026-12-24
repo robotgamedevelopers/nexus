@@ -1313,7 +1313,7 @@ void test_spot5_host_nova_bridge_real_mock_executables() {
     const std::string res_stat = extract_text(
         call_tool_json(srv, emma, id++, "nexus_reserve", R"({"action":"status"})"), is_err);
     // Never nova-reserve in nexus-reserve's place: `run` would start the AI's command beside the bus password.
-    CHECK(is_err && res_stat.find("no packaged nexus-reserve") != std::string::npos);
+    CHECK(is_err && res_stat.find("not in v2 yet") != std::string::npos);
     (void)extract_text(
         call_tool_json(srv, emma, id++, "nexus_reserve", R"({"action":"set","slots":4})"), is_err);
     CHECK(is_err);
@@ -1324,7 +1324,7 @@ void test_spot5_host_nova_bridge_real_mock_executables() {
 
     const std::string rm_out = extract_text(
         call_tool_json(srv, emma, id++, "nexus_roadmap", R"({"action":"check","dataPath":"docs/roadmap.sexp"})"), is_err);
-    CHECK(!is_err && rm_out.find("BIN=nova-roadmap AI=emma LEAK= ARGS=check --data docs/roadmap.sexp\n") != std::string::npos);
+    CHECK(!is_err && rm_out.find("BIN=nova-roadmap AI=emma LEAK= ARGS=check --file docs/roadmap.sexp\n") != std::string::npos);
 
     const std::string gocache_dir = bin_dir + "/gocache";
     ::mkdir(gocache_dir.c_str(), 0700);
@@ -1345,7 +1345,7 @@ void test_spot5_host_nova_bridge_real_mock_executables() {
     admin_emma.session_id = "sess-spot5-adm";
     const std::string res_out = extract_text(
         call_tool_json(srv, admin_emma, id++, "nexus_reserve", R"({"action":"set","slots":8})"), is_err);
-    CHECK(is_err && res_out.find("no packaged nexus-reserve") != std::string::npos);
+    CHECK(is_err && res_out.find("not in v2 yet") != std::string::npos);
     const std::string sec_out = extract_text(
         call_tool_json(srv, admin_emma, 1, "nexus_secrets", R"({"action":"seat list"})"), is_err);
     CHECK(!is_err && sec_out.find("BIN=nova-secrets AI=emma LEAK= ARGS=seat list") != std::string::npos);

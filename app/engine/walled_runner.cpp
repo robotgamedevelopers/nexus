@@ -1421,7 +1421,17 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, WalledP
                 out_prepared.unwalled = true;
                 out_prepared.argv = std::move(full_argv);
                 out_prepared.base_environment = build_scrubbed_unwalled_env(req.server_env);
+                for (const std::string& name : req.admin_login_env) {
+                    std::string value;
+                    if (core::platform::environment_value(name.c_str(), value) && !value.empty() && !has_nul(value)) {
+                        set_or_replace_env(out_prepared.base_environment, name, value);
+                    }
+                }
                 return Status{};
+            }
+
+            if (!req.admin_login_env.empty()) {
+                return Status{Code::invalid, 0, "pinned helper refused: the login's environment is the admin's alone"};
             }
 
             std::vector<std::string> wall_env;
@@ -1543,6 +1553,7 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
     struct RunState {
         WalledPreparedSpawn prepared;
         std::shared_ptr<const HelperPins> helper_pins;
+        std::function<std::string()> check_before_start;
         std::shared_ptr<PreparedFdCloser> fd_owner;
         std::vector<std::pair<std::string, vault::SecretBytes>> injected_secrets;
         std::shared_ptr<vault::Redactor> per_run_redactor;
@@ -1578,6 +1589,7 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
     state->prepared = std::move(prepared);
     state->fd_owner = std::move(fd_owner);
     state->helper_pins = helper_pins_;
+    state->check_before_start = std::move(req.check_before_start);
     state->injected_secrets = std::move(req.injected_secrets);
     state->per_run_redactor = per_run_redactor;
     state->shared_redactor = effective_shared_redactor;
@@ -1687,6 +1699,9 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
         Status exec_st;
         if (!state->prepared.pinned_helper_path.empty()) {
             exec_st = state->helper_pins->verify(state->prepared.pinned_helper_path);
+        }
+        if (exec_st.ok() && state->check_before_start) {
+            if (std::string why = state->check_before_start(); !why.empty()) exec_st = Status{Code::invalid, 0, std::move(why)};
         }
         if (exec_st.ok()) {
             exec_st = state->backend->execute(

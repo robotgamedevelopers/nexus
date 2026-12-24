@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <string>
@@ -95,6 +96,8 @@ struct NovaBridgePreparedCall {
     std::vector<std::pair<std::string, std::string>> secret_env;
     std::vector<std::string> net_tcp_ports;
     std::string stdin_data;
+    // Asked on the worker just before the helper starts, never on the engine loop: "" to go on, else the refusal.
+    std::function<std::string()> check_before_start;
     std::uint64_t timeout_seconds = 10800;
 
     std::string capability;
@@ -105,6 +108,8 @@ struct NovaBridgePreparedCall {
     NovaConfigPlan registry_plan;
 };
 
+// Whether a nova-fleet verb reads the fleet's record, and so is given the registry's password.
+[[nodiscard]] bool fleet_reads_record(std::string_view verb) noexcept;
 [[nodiscard]] bool is_spoof_cli_flag(std::string_view arg) noexcept;
 
 [[nodiscard]] NovaBridgePreparedCall prepare_nova_bridge_call(

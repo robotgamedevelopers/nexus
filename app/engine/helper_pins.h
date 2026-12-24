@@ -10,6 +10,7 @@
 
 #include <future>
 #include <map>
+#include <mutex>
 #include <string>
 
 namespace nexus::app::engine {
@@ -28,6 +29,10 @@ public:
     [[nodiscard]] core::platform::Status verify(const std::string& path) const;
 
 private:
+    // One helper read at a time (they are tens of megabytes), and none again while its file is the one last checked: the
+    // same inode, size and change time, which only root can put back.
+    mutable std::mutex mu_;
+    mutable std::map<std::string, std::string> checked_;  // path -> the file as it was when it last matched
     std::shared_future<std::map<std::string, std::string>> pins_;  // file name -> hex digest
 };
 

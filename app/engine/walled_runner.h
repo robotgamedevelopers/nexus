@@ -215,6 +215,12 @@ struct WalledRunRequest {
     // refused if non-empty on SeatWorkspace or AdminUnwalled.
     std::vector<std::string> pinned_helper_net_tcp;
 
+    // Asked on the worker just before the program starts; a non-empty answer is why it does not.
+    std::function<std::string()> check_before_start;
+
+    // Names copied from the server's own environment for the admin's unwalled helper; refused for a walled run.
+    std::vector<std::string> admin_login_env;
+
     // Optional stdin bytes fed non-blockingly to the child's stdin pipe (empty binds stdin to /dev/null).
     std::string stdin_data;
 

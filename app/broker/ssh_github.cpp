@@ -393,6 +393,15 @@ bool read_only_fleet(std::string_view verb, const std::vector<std::string>& args
 
 }  // namespace
 
+// v1.0.80 tools/nova/record.go readsRecord: rented, up and every play read the fleet's record and get the registry's
+// password; the verbs that read only what nova-fleet carries do not.
+bool fleet_reads_record(std::string_view verb) noexcept {
+    for (std::string_view v : {"plays", "show", "help", "commit-guard", "check"}) {
+        if (verb == v) return false;
+    }
+    return true;
+}
+
 bool is_spoof_cli_flag(std::string_view arg) noexcept {
     std::size_t dash_count = 0;
     while (dash_count < arg.size() && arg[dash_count] == '-') {
@@ -1341,45 +1350,44 @@ bool match_sprint_verb(std::string_view s) noexcept {
     return word_len > 0 && word_len <= 32;
 }
 
-std::string validate_go_build_cache_dir(const std::string& raw_dir, std::string& out_clean) {
+std::string not_a_go_cache(const std::string& raw_dir) {
+    return "nexus-nova: go-cache-clean: cache: \"" + raw_dir +
+           "\" is not a Go build cache (an absolute path holding the README the go command "
+           "writes there); give the directory `go env GOCACHE` prints";
+}
+
+// "" when it is a Go build cache. Reads files the caller named, so never on the engine loop.
+std::string validate_go_build_cache_dir(const std::string& raw_dir) {
     static constexpr std::string_view kGoCacheMark =
         "This directory holds cached build artifacts from the Go build system.\n";
-    const auto refused = [&]() {
-        return "nexus-nova: go-cache-clean: cache: \"" + raw_dir +
-               "\" is not a Go build cache (an absolute path holding the README the go command "
-               "writes there); give the directory `go env GOCACHE` prints";
-    };
-    if (raw_dir.empty() || has_nul(raw_dir) || !std::filesystem::path(raw_dir).is_absolute()) {
-        return refused();
-    }
     std::error_code ec;
-    const std::filesystem::path clean_p = std::filesystem::path(raw_dir).lexically_normal();
-    const std::filesystem::path real_p = std::filesystem::canonical(clean_p, ec);
-    if (ec || real_p.empty() || !std::filesystem::is_directory(real_p, ec)) {
-        return refused();
-    }
-    const std::filesystem::path readme_p = real_p / "README";
-#if !defined(_WIN32)
-    struct stat st{};
-    if (::lstat(readme_p.c_str(), &st) != 0 || S_ISLNK(st.st_mode) || !S_ISREG(st.st_mode)) {
-        return refused();
-    }
-#else
-    const auto fst = std::filesystem::symlink_status(readme_p, ec);
-    if (ec || std::filesystem::is_symlink(fst) || !std::filesystem::is_regular_file(fst)) {
-        return refused();
-    }
-#endif
-    std::ifstream ifs(readme_p, std::ios::binary);
-    if (!ifs) return refused();
+    const std::filesystem::path real_p = std::filesystem::canonical(std::filesystem::path(raw_dir).lexically_normal(), ec);
+    if (ec || real_p.empty() || !std::filesystem::is_directory(real_p, ec)) return not_a_go_cache(raw_dir);
     std::string head(kGoCacheMark.size(), '\0');
-    ifs.read(head.data(), static_cast<std::streamsize>(head.size()));
-    if (ifs.gcount() != static_cast<std::streamsize>(kGoCacheMark.size()) || head != kGoCacheMark) {
-        return refused();
+    std::size_t got = 0;
+#if !defined(_WIN32)
+    // One descriptor, opened without following a link or waiting for a writer, and looked at before it is read.
+    const int fd = ::open((real_p / "README").c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return not_a_go_cache(raw_dir);
+    struct stat st{};
+    if (::fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
+        while (got < head.size()) {
+            const ssize_t n = ::read(fd, head.data() + got, head.size() - got);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) break;
+            got += static_cast<std::size_t>(n);
+        }
     }
-    out_clean = clean_p.generic_string();
-    while (out_clean.size() > 1 && out_clean.back() == '/') out_clean.pop_back();
-    return {};
+    ::close(fd);
+#else
+    if (std::filesystem::is_symlink(std::filesystem::symlink_status(real_p / "README", ec)) || ec) {
+        return not_a_go_cache(raw_dir);
+    }
+    std::ifstream ifs(real_p / "README", std::ios::binary);
+    ifs.read(head.data(), static_cast<std::streamsize>(head.size()));
+    got = static_cast<std::size_t>(ifs.gcount());
+#endif
+    return got == head.size() && head == kGoCacheMark ? std::string() : not_a_go_cache(raw_dir);
 }
 
 JsonValue strip_timeout_seconds_key(const JsonValue& obj) {
@@ -1509,10 +1517,11 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
         if (!dir.config_sidecar.empty() || !legacy_watch) {
             return prepare_local_config_call(caller, args, policy, dir, inherited_env);
         }
-        const auto* wait = args.find("waitSeconds");
-        if (wait && (!wait->is_int() || wait->int_val < 0 || wait->int_val > 8)) {
-            return immediate(make_refusal("friend watch", "nova-config", "bridge.nexus_config",
-                                          caller.access_domain(), {}, "invalid watch cursor"));
+        if (legacy_watch) {
+            // v1 (tools/secrets/registry.go errWatchStreams): the stream never ends, so a call would run to its timeout.
+            return immediate(make_refusal("friend watch", "nova-config", "bridge.nexus_config", caller.access_domain(), {},
+                                          "nexus_config: friend watch streams until its deadline and is not served here; "
+                                          "list the friends again instead (nexus_registry [\"friend\", \"list\"])"));
         }
     }
     if (tool_name == "nexus_registry") {
@@ -1605,7 +1614,7 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
                 err_msg = std::string(tool_name) + ": " + key_name + " elements must be strings <= 64 KiB without NUL";
                 return false;
             }
-            if (check_spoof_flags && (is_spoof_cli_flag(item.string_val) || has_spoof_word_in_text(item.string_val))) {
+            if (check_spoof_flags && is_spoof_cli_flag(item.string_val)) {
                 err_msg = "SEC REFUSED: caller identity flags (--as/--actor/--ai/--from/--caller) are server-pinned";
                 return false;
             }
@@ -1633,6 +1642,7 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
     std::vector<std::string> net_tcp_ports;
     std::string working_dir;
     std::string stdin_payload;
+    std::function<std::string()> check_before_start;
     std::string policy_action = action;
     bool writes = false;
 
@@ -1704,8 +1714,17 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
         }
         std::vector<std::string> extra_args;
         std::string arr_err;
-        if (!parse_checked_string_array("args", extra_args, true, 256, arr_err)) {
+        if (!parse_checked_string_array("args", extra_args, false, 256, arr_err)) {
             return immediate(make_refusal(action, bin_name, "bridge.nexus_sprint", caller.access_domain(), {}, arr_err));
+        }
+        for (const std::string& a : extra_args) {
+            // v1's actingName (tools/sprint/main.go): an argument that is itself --as, in any spelling; not a word in one.
+            const std::size_t dashes = a.find_first_not_of('-');
+            if (dashes != 0 && dashes != std::string::npos && (a.size() == dashes + 2 || a[dashes + 2] == '=') &&
+                (a[dashes] == 'a' || a[dashes] == 'A') && (a[dashes + 1] == 's' || a[dashes + 1] == 'S')) {
+                return immediate(make_refusal(action, bin_name, "bridge.nexus_sprint", caller.access_domain(), {},
+                                              "SEC REFUSED: --as is server-pinned: nexus adds your own name"));
+            }
         }
         for (const std::string& a : extra_args) {
             if (a == "--") {
@@ -1787,8 +1806,9 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
         push_unique_port(net_tcp_ports, sprint_port_from_env(inherited_env));
         push_unique_port(net_tcp_ports, pg_port_from_env(inherited_env));
         push_unique_port(net_tcp_ports, redis_port_from_env(inherited_env));
+        // nova-sprint takes the store's address from NOVA_PG_DSN, puts its own user in it, and its own password.
         push_redactable_env_secret(secret_env, inherited_env, "NOVA_PG_DSN");
-        push_redactable_env_secret(secret_env, inherited_env, "NOVA_PG_PASSWORD");
+        push_redactable_env_secret(secret_env, inherited_env, "NOVA_SPRINT_PG_PASSWORD");
         push_redactable_env_secret(secret_env, inherited_env, "NOVA_BUS_PASSWORD");
     } else if (tool_name == "nexus_cairn") {
         // v1.0.80 tools/cairn/call.go: typed fields, zero network, --as omitted.
@@ -1805,7 +1825,7 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
             const JsonValue* v = args.find(k);
             if (v == nullptr) return true;
             if (!v->is_string() || has_nul(v->string_val) || v->string_val.size() > max_len) return false;
-            if (check_spoof && (is_spoof_cli_flag(v->string_val) || has_spoof_word_in_text(v->string_val))) return false;
+            if (check_spoof && is_spoof_cli_flag(v->string_val)) return false;
             dst = v->string_val;
             return true;
         };
@@ -1830,10 +1850,10 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
         }
         std::vector<std::string> coverage, frontmatter, exclude, exempt;
         std::string arr_err;
-        if (!parse_checked_string_array("coverage", coverage, true, 128, arr_err) ||
-            !parse_checked_string_array("frontmatter", frontmatter, true, 128, arr_err) ||
-            !parse_checked_string_array("exclude", exclude, true, 128, arr_err) ||
-            !parse_checked_string_array("exempt", exempt, true, 128, arr_err)) {
+        if (!parse_checked_string_array("coverage", coverage, true, 0, arr_err) ||
+            !parse_checked_string_array("frontmatter", frontmatter, true, 0, arr_err) ||
+            !parse_checked_string_array("exclude", exclude, true, 0, arr_err) ||
+            !parse_checked_string_array("exempt", exempt, true, 0, arr_err)) {
             return immediate(make_refusal(action, "nova-cairn", "bridge.nexus_cairn", caller.access_domain(), {}, arr_err));
         }
         if (const JsonValue* fv = args.find("files"); fv != nullptr) {
@@ -1851,7 +1871,11 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
         }
 
         std::string store_dir;
-        if (!ai_project_dir.empty()) {
+        // The AI's own store, beside its memory; never in its project when it has a memory of its own.
+        const std::string own_store = dir.resolve_ai_cairns_dir ? dir.resolve_ai_cairns_dir(caller) : std::string();
+        if (!own_store.empty()) {
+            store_dir = own_store;
+        } else if (!ai_project_dir.empty()) {
             store_dir = ai_project_dir + "/cairns";
         } else if (!dir.server_dir.empty()) {
             store_dir = dir.server_dir + "/cairns";
@@ -1860,7 +1884,7 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
             if (h.empty()) h = "/tmp";
             store_dir = h + "/.nexus/cairns";
         }
-        std::string sess_id = caller.session_id.empty() ? std::string("notes") : caller.session_id;
+        std::string sess_id = caller.session_id.empty() ? std::string("notes") : "nexus-" + caller.session_id;
         for (char& ch : sess_id) {
             if (!((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
                   (ch >= '0' && ch <= '9') || ch == '-' || ch == '_')) {
@@ -1970,11 +1994,11 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
         }
         std::vector<std::string> fleet_args;
         std::string arr_err;
-        if (!parse_checked_string_array("args", fleet_args, true, 512, arr_err)) {
+        if (!parse_checked_string_array("args", fleet_args, true, 0, arr_err)) {
             return immediate(make_refusal(action, bin_name, "bridge.nexus_fleet", caller.access_domain(), {}, arr_err));
         }
         std::vector<std::string> raw_secrets, secret_names;
-        if (!parse_checked_string_array("secrets", raw_secrets, true, 64, arr_err)) {
+        if (!parse_checked_string_array("secrets", raw_secrets, true, 0, arr_err)) {
             return immediate(make_refusal(action, bin_name, "bridge.nexus_fleet", caller.access_domain(), {}, arr_err));
         }
         for (const std::string& sn : raw_secrets) {
@@ -2011,9 +2035,11 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
         cli_argv.insert(cli_argv.end(), fleet_args.begin(), fleet_args.end());
         extra_clean_env.emplace_back("TZ=UTC");
         push_unique_port(net_tcp_ports, "443");
-        push_unique_port(net_tcp_ports, pg_port_from_env(inherited_env));
-        push_redactable_env_secret(secret_env, inherited_env, "NOVA_PG_DSN");
-        push_redactable_env_secret(secret_env, inherited_env, "NOVA_PG_PASSWORD");
+        if (fleet_reads_record(action)) {
+            push_unique_port(net_tcp_ports, pg_port_from_env(inherited_env));
+            push_redactable_env_secret(secret_env, inherited_env, "NOVA_PG_DSN");
+            push_redactable_env_secret(secret_env, inherited_env, "NOVA_PG_PASSWORD");
+        }
     } else if (tool_name == "nexus_reserve") {
         // v1.0.80 tools/reserve: status, acquire, renew, release, set, run, sandbox; NO --as.
         static const std::set<std::string_view> kReserveActions = {
@@ -2025,7 +2051,7 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
         }
         std::vector<std::string> run_argv;
         std::string arr_err;
-        if (!parse_checked_string_array("argv", run_argv, true, 512, arr_err)) {
+        if (!parse_checked_string_array("argv", run_argv, false, 0, arr_err)) {
             return immediate(make_refusal(action, "nova-reserve", "bridge.nexus_reserve", caller.access_domain(), {}, arr_err));
         }
         auto read_bounded_int = [&](const char* k, int lo, int hi, std::optional<int>& dst) -> bool {
@@ -2079,29 +2105,11 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
         }
         policy_action = action;
 
-        if (is_regular_executable(resolved_bin_dir + "/nexus-reserve") && !dir.server_dir.empty()) {
-            bin_name = "nexus-reserve";
-            finish_kind = NovaBridgeFinishKind::McpSidecarStderrOnFail;
-            std::string sess_id = caller.session_id.empty() ? std::string("default") : caller.session_id;
-            for (char& ch : sess_id) {
-                if (!((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
-                      (ch >= '0' && ch <= '9') || ch == '-' || ch == '_')) {
-                    ch = '_';
-                }
-            }
-            cli_argv = {"mcp-call", dir.server_dir + "/reservations/" + sess_id};
-            if (!ai_project_dir.empty()) {
-                cli_argv.push_back(ai_project_dir);
-                if (is_effective_admin) cli_argv.emplace_back("--admin");
-            }
-            stdin_payload = dump_json(strip_timeout_seconds_key(args));
-        } else {
-            // Never nova-reserve in its place: it keeps its pool in the fleet's Redis, so `run` would start the AI's own
-            // command as a child of a process holding the bus password, with the bus's port open. v1 runs only its own.
-            return immediate(make_refusal(action, "nexus-reserve", "bridge.nexus_reserve", caller.access_domain(), {},
-                                          "nexus_reserve: this server has no packaged nexus-reserve"));
-        }
-        if (!ai_project_dir.empty()) working_dir = ai_project_dir;
+        // v1 runs its own nexus-reserve on the host, with a pool in the server's directory, which a seat's wall holds
+        // shut: it needs the run the broker owns. Never nova-reserve in its place: that keeps its pool in the fleet's
+        // Redis, so `run` would start the AI's command as a child of a process holding the bus password.
+        return immediate(make_refusal(action, "nexus-reserve", "bridge.nexus_reserve", caller.access_domain(), {},
+                                      "nexus_reserve: not in v2 yet"));
     } else if (tool_name == "nexus_sandbox") {
         // v1.0.80 tools/nova/args.go sandboxCommand: run, check, probe, help; NO --as.
         bin_name = is_regular_executable(resolved_bin_dir + "/nexus-sandbox") ? "nexus-sandbox" : "nova-sandbox";
@@ -2126,11 +2134,11 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
         }
         std::vector<std::string> reads, writes_dirs, net_allow, pass_env, run_argv;
         std::string arr_err;
-        if (!parse_checked_string_array("read", reads, true, 128, arr_err) ||
-            !parse_checked_string_array("write", writes_dirs, true, 128, arr_err) ||
-            !parse_checked_string_array("netAllow", net_allow, true, 128, arr_err) ||
-            !parse_checked_string_array("env", pass_env, true, 128, arr_err) ||
-            !parse_checked_string_array("argv", run_argv, true, 512, arr_err)) {
+        if (!parse_checked_string_array("read", reads, true, 0, arr_err) ||
+            !parse_checked_string_array("write", writes_dirs, true, 0, arr_err) ||
+            !parse_checked_string_array("netAllow", net_allow, true, 0, arr_err) ||
+            !parse_checked_string_array("env", pass_env, true, 0, arr_err) ||
+            !parse_checked_string_array("argv", run_argv, false, 0, arr_err)) {
             return immediate(make_refusal(action, bin_name, "bridge.nexus_sandbox", caller.access_domain(), {}, arr_err));
         }
         const bool has_wall_opts = !reads.empty() || !writes_dirs.empty() || net_deny || !net_allow.empty() || gpu || !pass_env.empty();
@@ -2209,7 +2217,7 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
             const JsonValue* v = args.find(k);
             if (v == nullptr) return true;
             if (!v->is_string() || has_nul(v->string_val) || v->string_val.size() > max_len) return false;
-            if (check_spoof && (is_spoof_cli_flag(v->string_val) || has_spoof_word_in_text(v->string_val))) return false;
+            if (check_spoof && is_spoof_cli_flag(v->string_val)) return false;
             dst = v->string_val;
             present = true;
             return true;
@@ -2269,11 +2277,17 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
                 if (!ai_project_dir.empty()) cli_argv.push_back(ai_project_dir);
                 stdin_payload = dump_json(strip_timeout_seconds_key(args));
             } else {
+                // nova-roadmap works on the project's files: it has no way to answer with the example's or a page's text.
+                if (action == "example" || (action == "render" && page_path.empty()) || !source_s.empty()) {
+                    return immediate(make_refusal(
+                        action, "nova-roadmap", "bridge.nexus_roadmap", caller.access_domain(), {},
+                        "nexus_roadmap: this server has no packaged nexus-roadmap, so it answers only render with pagePath, "
+                        "check, help and version, without source"));
+                }
                 cli_argv.push_back(action);
                 if (!topic.empty()) cli_argv.push_back(topic);
-                if (!data_path.empty()) { cli_argv.emplace_back("--data"); cli_argv.push_back(data_path); }
-                if (!page_path.empty()) { cli_argv.emplace_back("--page"); cli_argv.push_back(page_path); }
-                if (!source_s.empty()) { cli_argv.emplace_back("--source"); cli_argv.push_back(source_s); }
+                if (!data_path.empty()) { cli_argv.emplace_back("--file"); cli_argv.push_back(data_path); }
+                if (!page_path.empty()) { cli_argv.emplace_back("--out"); cli_argv.push_back(page_path); }
             }
         }
         if (!ai_project_dir.empty()) working_dir = ai_project_dir;
@@ -2306,11 +2320,17 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
                                           "SEC REFUSED: invalid or spoofed cache path"));
         }
         std::string clean_cache;
-        const std::string cache_err = validate_go_build_cache_dir(raw_cache, clean_cache);
-        if (!cache_err.empty()) {
+        if (!std::filesystem::path(raw_cache).is_absolute()) {
             return immediate(make_refusal(action, bin_name, "bridge.nexus_go_cache_clean", caller.access_domain(), {},
-                                          "Exit 2\n" + cache_err + "\n"));
+                                          "Exit 2\n" + not_a_go_cache(raw_cache) + "\n"));
         }
+        clean_cache = std::filesystem::path(raw_cache).lexically_normal().generic_string();
+        while (clean_cache.size() > 1 && clean_cache.back() == '/') clean_cache.pop_back();
+        // Whether it is a Go cache is read from files the AI chose, which can block: on the worker, before the start.
+        check_before_start = [raw_cache]() -> std::string {
+            const std::string err = validate_go_build_cache_dir(raw_cache);
+            return err.empty() ? std::string() : "Exit 2\n" + err + "\n";
+        };
         extra_clean_env.push_back("DISK_CLEAN_CACHE=" + clean_cache);
         if (action == "dry-run") {
             extra_clean_env.emplace_back("DISK_CLEAN_DRY=1");
@@ -2363,6 +2383,7 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
     prep.secret_env = std::move(secret_env);
     prep.net_tcp_ports = std::move(net_tcp_ports);
     prep.stdin_data = std::move(stdin_payload);
+    prep.check_before_start = std::move(check_before_start);
     prep.timeout_seconds = timeout_s;
     prep.capability = dec.capability;
     prep.target = bin_name;
@@ -2532,6 +2553,11 @@ BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_vi
     NovaBridgePreparedCall prep = prepare_nova_bridge_call(caller, tool_name, args, policy, dir, inherited_env);
     if (prep.has_immediate) return prep.immediate;
 
+    if (prep.check_before_start) {
+        if (const std::string why = prep.check_before_start(); !why.empty()) {
+            return make_refusal(prep.action, prep.target, prep.capability, prep.domain, prep.key_names, why);
+        }
+    }
     CommandSpec spec;
     spec.program = prep.explicit_program_path;
     spec.cwd = prep.working_directory;
