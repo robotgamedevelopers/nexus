@@ -15,6 +15,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <map>
 #include <memory>
 #include <set>
@@ -338,7 +339,7 @@ void test_an_answer_goes_only_to_the_process_that_asked() {
     cfg.ai_name = "fixture";
     cfg.harness = Harness::Grok;
     cfg.binary = "/bin/grok";
-    cfg.account_home = "/srv/fixture-grok";
+    cfg.account_home = std::filesystem::absolute("fixture-grok").string();  // its start writes there
     cfg.include_project_tools = false;
     CHECK(mgr->create_or_update_session(cfg).is_ok());
     CHECK(mgr->submit_prompt("g", "first").is_ok());
