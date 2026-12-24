@@ -88,7 +88,10 @@ public:
     }
     bool input(const ci::Input&, double, Events&) override { return false; }
     bool focused_input(const ci::Input&, double, Events&) override { return false; }
-    bool cancel(double, bool) override { return false; }
+    bool holds_press() const override { return false; }
+    void cancel(double, bool) override {}
+    void forget() override {}
+    engine::WindowOutput output() const override { return {}; }
     bool wants_frame(double) const override { return false; }
 };
 
@@ -208,10 +211,10 @@ void test_live_keys(const char* repo_root) {
 
     // Typing.
     const auto asked = desktop.window().window_host()->event_calls();
-    ci::Input text;
-    text.kind = ci::InputKind::text;
-    text.text = "word";
-    desktop.window().route_input(text);
+    ci::Input typed;
+    typed.kind = ci::InputKind::text;
+    typed.text = "word";
+    desktop.window().route_input(typed);
     for (const char c : std::string("word")) press(desktop, static_cast<std::uint32_t>(c));
     require(desktop.window().window_host()->event_calls() == asked, "typing asks the game nothing");
 
@@ -222,6 +225,13 @@ void test_live_keys(const char* repo_root) {
     press(desktop, 'h', kCommand);
     press(desktop, 'h', kCommand, true);
     require(desktop.shell().hide_mode_config().enabled == was, "an unbound Command-H does nothing");
+
+    // A session key on that same chord is the session menu's.
+    put_layer(server, desktop, R"({"version":1,"settings":{"window_keys":{"Control+H":"next_session"}}})");
+    desktop.render_once();
+    require(!menu_open(desktop), "no menu yet");
+    press(desktop, 'h', ci::mod::control);
+    require(menu_open(desktop), "a session key on a hand-drawn key's chord opens the menu");
 }
 
 }  // namespace
