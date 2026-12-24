@@ -147,7 +147,10 @@ signin::SignInHub::Runner SignInRunner::hooks() {
     r.start = [this](std::uint64_t id, const std::string& name, bool device) { start(id, name, device); };
     r.signs_in = [this](const std::string& provider) { return env_.providers.count(provider) != 0; };
     r.stop = [this](const std::string& name) {
-        waiting_.erase(name);
+        if (const auto w = waiting_.find(name); w != waiting_.end()) {
+            never_started_.emplace_back(name, w->second.id);
+            waiting_.erase(w);
+        }
         if (const auto it = runs_.find(name); it != runs_.end()) it->second.inbox->stop();
     };
     r.code = [this](std::uint64_t id, const std::string& name, const SecretValue& code) {
@@ -259,7 +262,15 @@ void SignInRunner::start(std::uint64_t id, const std::string& name, bool device)
     runs_[name] = std::move(run);
 }
 
+std::pair<std::uint64_t, std::uint64_t> SignInRunner::state_of(const std::string& name) const {
+    const auto run = runs_.find(name);
+    const auto next = waiting_.find(name);
+    return {run == runs_.end() ? 0 : run->second.id, next == waiting_.end() ? 0 : next->second.id};
+}
+
 void SignInRunner::tick() {
+    // Moved out first: the hub may stop another while it is told.
+    for (const auto& [name, id] : std::exchange(never_started_, {})) hub_.sign_in_exited(name, id, "it was ended");
     std::vector<std::string> names;
     for (const auto& [name, run] : runs_) names.push_back(name);
     for (const std::string& name : names) {

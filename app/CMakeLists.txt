@@ -897,6 +897,11 @@ if(NEXUS_UNIFIED_ENGINE)
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_walled_runner_functional_test)
         set_tests_properties(app_engine_walled_runner_functional_test PROPERTIES LABELS functional TIMEOUT 60)
 
+        # The sign-in runs' trace walk (engine/models/SignInRunTrace.tla).
+        add_executable(app_engine_sign_in_run_walk tests/sign_in_run_walk.cpp)
+        target_link_libraries(app_engine_sign_in_run_walk PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_sign_in_run_walk PRIVATE ${app_warnings})
+
         # Signing an AI in from inside nexus: the real engines and the real wall, made-up vendor programs.
         if(NOT WIN32)
             add_executable(app_engine_sign_in_test tests/engine_sign_in_test.cpp)
@@ -972,6 +977,18 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_grant_store_nonowner EngineGrant witnesses/WEngineGrantStoreNonOwner.cfg invariant PROPERTY StoreAllowListOnly NODEADLOCK)
             engine_tlc(app_engine_tlc_grant_trace EngineGrantTrace EngineGrantTrace.cfg pass
                        WALK app_engine_grant_walk DATA EngineGrantTraceData SEED 1 STEPS 24)
+
+            # The providers' sign-in runs (app/engine/sign_in_runner.h).
+            engine_tlc(app_engine_tlc_sign_in_run SignInRun SignInRun.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_sign_in_run_eager SignInRun witnesses/WSignInRunEager.cfg invariant PROPERTY OneProgram NODEADLOCK)
+            engine_tlc(app_engine_tlc_sign_in_run_forget SignInRun witnesses/WSignInRunForget.cfg invariant PROPERTY NeverStuck NODEADLOCK)
+            engine_tlc(app_engine_tlc_sign_in_run_deaf SignInRun witnesses/WSignInRunDeaf.cfg invariant PROPERTY LoginTold NODEADLOCK)
+            foreach(seed 1 2 3)
+                engine_tlc(app_engine_tlc_sign_in_run_trace_${seed} SignInRunTrace SignInRunTrace.cfg pass
+                           WALK app_engine_sign_in_run_walk DATA SignInRunTraceData SEED ${seed} STEPS 300)
+            endforeach()
+            engine_tlc(app_engine_tlc_sign_in_run_trace_faulty SignInRunTrace SignInRunTrace.cfg deadlock
+                       WALK app_engine_sign_in_run_walk DATA SignInRunTraceData SEED 1 STEPS 300 FAULTY deaf)
 
             engine_tlc(app_engine_tlc_login_seed LoginSeed LoginSeed.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_login_seed_stuck LoginSeed witnesses/WLoginSeedStuck.cfg

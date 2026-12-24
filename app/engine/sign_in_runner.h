@@ -6,7 +6,8 @@
 // tells the hub. Nothing here waits, and nothing of a login is in a job's reply.
 //
 // One run per account. The desk may start the next one while the last, told to stop, is still ending: it waits here for
-// that. A run belongs to no AI: an AI that is stopped does not stop its person's sign-in, and no tool of an AI's reaches
+// that; stopped before it started, it is told to the hub as ended, as any other. models/SignInRun.tla is the model, bound
+// by app/tests/sign_in_run_walk.cpp. A run belongs to no AI: an AI that is stopped does not stop its person's sign-in, and no tool of an AI's reaches
 // one (v1: the sign-in card's claim alone starts one).
 //
 // Whose home: a login is a file in the home of one AI's driver (harness/<provider>/<AI>). Where several sessions are on
@@ -30,6 +31,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace nexus::app::engine {
@@ -80,7 +82,8 @@ public:
     void tick();
     // The provider's word on an account, while it is being told to the hub (SecretService::Env::probe).
     bool confirms(const std::string& account) const { return !confirming_.empty() && confirming_ == account; }
-    std::size_t running() const { return runs_.size(); }
+    // For the walk: the flow an account's run is for and the one waiting to start, 0 for none.
+    std::pair<std::uint64_t, std::uint64_t> state_of(const std::string& account) const;
 
     static constexpr const char* kSeat = "nexus/sign-in";      // no AI's name holds a '/'
     static constexpr const char* kTool = "sign-in";
@@ -112,6 +115,7 @@ private:
     signin::SignInHub& hub_;
     std::map<std::string, Run> runs_;           // by account
     std::map<std::string, Waiting> waiting_;    // the next start of an account whose last run still ends
+    std::vector<std::pair<std::string, std::uint64_t>> never_started_;    // stopped while they waited: told by the next tick
     std::string confirming_;
 };
 
