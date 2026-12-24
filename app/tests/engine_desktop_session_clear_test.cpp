@@ -97,6 +97,7 @@ void test_clear_while_signed_out(const char* repo_root) {
     Desktop reconnected(server, config);
     const auto alpha = reconnected.tab("alpha");
     require(alpha.session_id == session_id, "/clear kept the session identity");
+    reconnected.put_away_login_ask();
     reconnected.select(alpha);
     const auto* status = reconnected.shell().session_status_for(session_id);
     const auto* view = reconnected.transcript(session_id);
