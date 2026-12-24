@@ -371,6 +371,8 @@ public:
     void append_bus_message(std::string text, bool peer = true);
     void append_tool_line(std::string text, bool peer = false);
     void append_peer_ai(std::string text, bool continues = false);
+    // A finished piece of the AI's text, as synced; `continues`: it goes on the block a message cut before it.
+    void append_sealed_ai(std::uint64_t turn_id, std::string text, bool continues);
     void append_command_notice(std::string text,
                                bool is_answer = true,
                                std::string_view harness = {},
