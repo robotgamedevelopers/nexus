@@ -42,6 +42,7 @@
 #include "app/bus/tests/walk.h"
 #include "app/drivers/protocol.h"
 #include "app/drivers/sessions.h"
+#include "app/engine/claude_token.h"
 #include "app/engine/engine.h"
 #include "app/sync/prompt_outbox.h"
 
@@ -512,6 +513,10 @@ struct Walk {
         cfg.driver_process_host_override = &host;
         eng = std::make_unique<engine::UnifiedServerEngine>(cfg);
         if (!eng->open().ok()) return false;
+        // A Claude starts only with a login (claude_token.h): a made-up one, for the walk's answering host.
+        eng->drivers().set_claude_token_source([](const dr::SessionConfig&, int& fd) {
+            return engine::claude_token_pipe("made-up-sign-in-not-real", fd);
+        });
         for (int a = 0; a < 2; ++a) {
             vault::PqIdentity id;
             if (!eng->vault().create_seat_identity(kAiName[a], kAiName[a], vault::Owner{"made-up-owner"}, id, true, false).ok())
