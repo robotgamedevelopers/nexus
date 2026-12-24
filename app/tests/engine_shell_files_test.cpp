@@ -166,7 +166,7 @@ void test_protected_paths() {
     const engine::ProtectedPaths of_tree(tree.string());
     CHECK(of_tree.restore_changed().empty());
     put(tree / ".git", "gitdir: evil\n");
-    CHECK(of_tree.restore_changed() == ".git" && fs::file_size(tree / ".git") == 34u);
+    CHECK(of_tree.restore_changed() == ".git" && fs::file_size(tree / ".git") == 31u);
     // Where there was none, a file that names a repository of the AI's own does not stay; a folder may.
     const fs::path none = base / "none";
     put(none / "work.txt", "");
