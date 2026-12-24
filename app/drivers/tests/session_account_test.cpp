@@ -231,6 +231,20 @@ void test_set_aside() {
     CHECK(!r.mgr->set_aside_session("9", "").is_ok());
 }
 
+// The session that stays cannot start: it keeps the mail, and the close goes on.
+void test_set_aside_beside_one_that_cannot_start() {
+    Rig r;
+    SessionConfig other = r.snap().config;
+    other.session_id = "2";
+    CHECK(r.mgr->create_or_update_session(other).is_ok());
+    r.send("one");
+    CHECK(r.mgr->submit_prompt("1", "mail", nullptr, true, ++r.now).is_ok());
+    r.mgr->set_admin_authority([](const std::string&) { return false; });
+    r.mgr->set_wall_wrapper({});        // no wall: no driver starts
+    CHECK(r.mgr->set_aside_session("1", "Not sent:", "2").is_ok());
+    CHECK(r.snap().closed && r.mgr->session("2")->queue.size() == 1 && r.mgr->session("2")->open_turn == 0);
+}
+
 // Carried out, and the server gone before that was recorded: the same request again is not one step further.
 void test_the_same_request_again() {
     Rig r;
@@ -283,6 +297,7 @@ int main() {
     test_kept_over_a_restart();
     test_another_harness_is_told();
     test_set_aside();
+    test_set_aside_beside_one_that_cannot_start();
     test_the_same_request_again();
     test_a_model_for_the_harness_to_come();
     test_a_limit_does_not_wait_for_agents();

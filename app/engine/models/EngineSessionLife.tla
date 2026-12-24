@@ -14,7 +14,8 @@
      "silent" the prompts that waited in a closed session are not said
      "drop"   another AI's mail that waited goes with the closed session
      "asis"   a close leaves the session's driver and queue as they are
-     "early"  a close whose session is archived already is not done again *)
+     "early"  a close whose session is archived already is not done again
+     "once"   mail handed on opens its turn only in the run that moved it *)
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS MaxId, MaxQueue, MaxTyped, MaxMail, MaxCrashes, Fault
@@ -28,7 +29,8 @@ VARIABLES
               \*   said         how many prompts a notice lists
               \*   stopped      the person stopped the AI
               \*   next         the id the next session made gets
-    job,      \* the act being done: its kind ("none"), session, step, and whether it began with the AI's last session
+    job,      \* the act being done: its kind ("none"), session, step, whether it began with the AI's last session, and
+              \* whether this run of it moved mail
     typed,    \* ghost: the person's prompts given
     mail,     \* ghost: the mail given
     fresh,    \* ghost: the sessions made by closes
@@ -38,7 +40,7 @@ VARIABLES
 vars == <<s, job, typed, mail, fresh, lasts, crashes>>
 
 Ids == 1..MaxId
-None == [kind |-> "none", id |-> 0, step |-> 0, last |-> FALSE]
+None == [kind |-> "none", id |-> 0, step |-> 0, last |-> FALSE, moved |-> FALSE]
 Start == [open |-> {1}, arch |-> {}, listed |-> {1}, turn |-> {}, down |-> {}, q |-> [i \in Ids |-> <<>>],
           said |-> [i \in Ids |-> 0], stopped |-> FALSE, next |-> 2, sent |-> [p |-> 0, m |-> 0]]
 
@@ -59,7 +61,9 @@ Aside(x, i) ==
         moved == IF Fault = "drop" THEN <<>> ELSE Only(x.q[i], "m")
         y == [x EXCEPT !.turn = @ \ {i}, !.down = @ \ {i}, !.said[i] = @ + (IF Fault = "silent" THEN 0 ELSE Count(x.q[i], "p")),
                        !.q = [k \in Ids |-> IF k = i THEN <<>> ELSE IF k = h THEN x.q[k] \o moved ELSE x.q[k]]]
-    IN IF Fault = "asis" \/ h = 0 THEN x ELSE IF moved = <<>> THEN y ELSE Drains(y, h)
+    IN IF Fault = "asis" \/ h = 0 THEN x ELSE y
+\* Then what the session that stays was handed opens its turn there.
+Hand(x, i) == IF Heir(x, i) = 0 THEN x ELSE Drains(x, Heir(x, i))
 Fresh(x) == [x EXCEPT !.open = @ \cup {x.next}, !.listed = @ \cup {x.next}, !.next = @ + 1]
 Archive(x, i) == [x EXCEPT !.open = @ \ {i}, !.arch = @ \cup {i}]
 Unlist(x, i) == [x EXCEPT !.listed = @ \ {i}]
@@ -69,7 +73,7 @@ IsLast(x, i) == x.open \ {i} = {}
 
 \* The whole of an act, for the walk, which sees the store only once an act is done.
 Closed(x, i) == LET y == IF IsLast(x, i) THEN Fresh([x EXCEPT !.stopped = TRUE]) ELSE x
-                IN Unlist(Archive(Aside(y, i), i), i)
+                IN Unlist(Archive(Hand(Aside(y, i), i), i), i)
 Loaded(x, i) == IF i \in x.arch THEN List(Restore(x, i), i) ELSE x
 
 Init ==
@@ -104,7 +108,8 @@ Mail(i) ==
     /\ s' = Mailed(s, i) /\ mail' = mail + 1
     /\ UNCHANGED <<job, typed, fresh, lasts, crashes>>
 
-Begun(kind, i) == [kind |-> kind, id |-> i, step |-> 1, last |-> kind = "close" /\ IsLast(s, i)]
+Begun(kind, i) == [kind |-> kind, id |-> i, step |-> 1, last |-> kind = "close" /\ IsLast(s, i),
+                    moved |-> FALSE]
 AskClose(i) ==
     /\ Idle /\ i \in s.open /\ (IsLast(s, i) => s.next <= MaxId)
     /\ job' = Begun("close", i)
@@ -120,17 +125,19 @@ CloseStep ==
     /\ job.kind = "close"
     /\ LET i == job.id
            makes == job.last \/ (Fault = "again" /\ lasts > 0)
-           order == IF Fault = "bare" THEN <<"stop", "aside", "archive", "fresh", "unlist">>
-                    ELSE <<"stop", "fresh", "aside", "archive", "unlist">>
+           order == IF Fault = "bare" THEN <<"stop", "aside", "hand", "archive", "fresh", "unlist">>
+                    ELSE <<"stop", "fresh", "aside", "hand", "archive", "unlist">>
            now == order[job.step]
        IN
        /\ s' = CASE now = "stop" -> IF job.last THEN [s EXCEPT !.stopped = TRUE] ELSE s
                  [] now = "fresh" -> IF makes /\ s.next <= MaxId THEN Fresh(s) ELSE s
                  [] now = "aside" -> Aside(s, i)
+                 [] now = "hand" -> IF Fault = "once" /\ ~job.moved THEN s ELSE Hand(s, i)
                  [] now = "archive" -> Archive(s, i)
                  [] now = "unlist" -> Unlist(s, i)
        /\ fresh' = IF now = "fresh" /\ makes /\ s.next <= MaxId THEN fresh \cup {s.next} ELSE fresh
-       /\ job' = IF job.step = 5 THEN None ELSE [job EXCEPT !.step = @ + 1]
+       /\ job' = IF job.step = 6 THEN None
+                 ELSE [job EXCEPT !.step = @ + 1, !.moved = @ \/ (now = "aside" /\ Count(s.q[i], "m") # 0)]
     /\ UNCHANGED <<typed, mail, lasts, crashes>>
 
 LoadStep ==
@@ -171,6 +178,9 @@ NothingLost ==
 
 \* An archived session does nothing: no turn runs in it and nothing waits to open one.
 ArchivedIsStill == \A i \in s.arch : i \notin s.turn /\ s.q[i] = <<>>
+
+\* Nothing waits in a session that could take it.
+NothingStuck == Idle /\ ~s.stopped => \A i \in s.open : s.q[i] # <<>> => i \in s.turn \cup s.down
 
 \* Once an act is done, what is shown is what is open.
 ShownIsOpen == Idle => s.listed = s.open

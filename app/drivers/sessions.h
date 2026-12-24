@@ -477,6 +477,9 @@ public:
     };
     Status set_account(const std::string& session_id, AccountChange change, std::uint64_t now_ms = 0);
 
+    // The chosen account taken now when nothing runs, and nothing sent.
+    Status take_chosen_account(const std::string& session_id);
+
     // A session closed: its driver is ended and none starts, no turn, notice or wake is owed, and the person's prompts
     // that waited are listed under `unsent_heading`, never sent. Other AIs' go to the queue of `carry_to` in the same
     // write; with none, they are listed too. Done again, it changes nothing.

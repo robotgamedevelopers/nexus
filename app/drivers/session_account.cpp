@@ -128,7 +128,12 @@ Status DriverSessionManager::apply_next_account(Runtime& rt, std::uint64_t now_m
         rt.codex_boot_reaping) {
         return Status::ok();
     }
-    if (rt.proc && rt.snap.driver_alive && rt.snap.child_count != 0 && !rt.snap.credits.out()) return Status::ok();
+    if (rt.proc && rt.snap.driver_alive && rt.snap.child_count != 0) {
+        // Out of credits, unless the account pays for more by itself: then nothing on it can go on.
+        const bool out = rt.snap.credits.out() &&
+                         !account_has_fallback_credits(rt.snap.config.harness, rt.snap.config.account_has_fallback);
+        if (!out) return Status::ok();
+    }
     if (rt.proc) {
         const bool agents = rt.snap.child_count != 0;
         stop_for_wall_change(rt);
@@ -199,6 +204,12 @@ Status DriverSessionManager::compact_session(const std::string& session_id, std:
     return persist_session(snap);
 }
 
+Status DriverSessionManager::take_chosen_account(const std::string& session_id) {
+    const auto it = sessions_.find(session_id);
+    return it == sessions_.end() ? Status::not_found("unknown session: " + session_id)
+                                 : apply_next_account(it->second, last_now_ms_);
+}
+
 Status DriverSessionManager::take_back_session(const std::string& session_id) {
     const auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
@@ -254,7 +265,19 @@ Status DriverSessionManager::set_aside_session(const std::string& session_id, st
         for (const auto& text : unsent) said += "\n\u2022 " + text;
         snap.transcript.push_back(Item{Item::Kind::Notice, 0, std::move(said)});
     }
-    if (carried == 0) return persist_session(snap);
+    // Done again after a crash, the mail may have been handed on already and not opened a turn yet. A session that cannot
+    // start now keeps what it was given, and holds up nobody's close.
+    const auto hand_on = [&] {
+        if (heir == sessions_.end()) return Status::ok();
+        const Status opened = drain_queue_internal(heir->second, last_now_ms_);
+        if (opened.is_ok() || store_.failed()) return opened;
+        log_line("nexus drivers[" + carry_to + "]: what session " + session_id + " handed on waits: " + opened.message());
+        return Status::ok();
+    };
+    if (carried == 0) {
+        const Status kept = persist_session(snap);
+        return kept.is_ok() ? hand_on() : kept;
+    }
     const Status moved = store_.transact([&](store::Transaction& tx) {
         const auto put = [&](const SessionSnapshot& s) {
             return tx.put(std::string(kSessionKind), s.config.session_id, encode_session_record(s), store::SchemaVersion{1, 1, 1});
@@ -263,7 +286,7 @@ Status DriverSessionManager::set_aside_session(const std::string& session_id, st
         return first.is_ok() ? put(heir->second.snap) : first;
     });
     if (!moved.is_ok()) return moved;       // the store is done for: the server ends, and the next has it as it was
-    return drain_queue_internal(heir->second, last_now_ms_);
+    return hand_on();
 }
 
 } // namespace nexus::app::drivers

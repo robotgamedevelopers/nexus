@@ -155,6 +155,13 @@ void UnifiedServerEngine::settle_accounts() {
     for (const auto& sid : drivers_->session_ids()) {
         const auto* snap = drivers_->session(sid);
         const std::string ai = snap->config.ai_name;
+        // One chosen before the server went is taken here, so that it starts with its AI's settings as they are now.
+        if (snap->next_account && account_linked(ai, snap->shown_account())) {
+            if (const auto taken = drivers_->take_chosen_account(sid); !taken.is_ok()) {
+                std::fprintf(stderr, "nexus-server: session %s: its chosen account waits: %s\n", sid.c_str(),
+                             taken.message().c_str());
+            }
+        }
         const std::string shown = snap->shown_account();
         if (shown.empty() || snap->closed || snap->config.harness == drivers::Harness::Mock ||
             std::find(roster_ais_.begin(), roster_ais_.end(), ai) == roster_ais_.end() ||
