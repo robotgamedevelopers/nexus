@@ -430,8 +430,9 @@ int main() {
     const auto palette_first = game.must("kit_theme", R"([{"ui_palette":{"bg1":"#123456"}}])");
     check(palette_first.find("\"bg1\":\"#123456\"") != std::string::npos,
           "a person's ui_palette slot wins over the surface settings: " + palette_first);
-    // A layer that does not resolve fails the call: the window keeps drawing with the last good one.
-    const auto bad_layer = game.call("kit_theme", R"([{"tab_style":{"tab_height":500,"height":52}}])");
+    // A layer that cannot be put together fails the call: the window keeps drawing with the last good one. One with a value
+    // out of its range never comes here (window_settings.star check_layer, app/engine/window_layer.h).
+    const auto bad_layer = game.call("kit_theme", R"([{"tab_style":5}])");
     check(!bad_layer.ok && bad_layer.error.find("does not resolve") != std::string::npos,
           "a broken settings layer is refused, not replaced by the defaults: " + bad_layer.error);
 

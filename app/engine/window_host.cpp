@@ -49,18 +49,6 @@ bool hand_drawn_covers(const window::WindowShell& shell) {
 
 }  // namespace
 
-std::string window_layer_json(const sync::WindowSync* sync) {
-    if (sync == nullptr) return "{}";
-    const auto record = sync->get(ui_layer_store::kLayerKind, ui_layer_store::kLayerKey);
-    if (!record) return "{}";
-    const auto document = ui_layer_store::record_text(*record);
-    broker::JsonValue layer;
-    std::string why;
-    if (!document || !broker::parse_json(*document, layer, why)) return "{}";
-    const auto* settings = layer.find("settings");
-    return settings != nullptr && settings->is_object() ? broker::ui_json(*settings) : "{}";
-}
-
 bool WindowHost::call(const Context& c, const char* fn, const std::string& args, std::string& out) const {
     const auto result = c.game.call(kWindowViewModule, fn, args);
     out = result.ok ? result.result_json : result.error;
@@ -92,8 +80,6 @@ bool WindowHost::refresh(const Context& c, std::string& error) {
     edits_.set_target(c.shell);
     edits_.set_terminals(c.terminals);
     facts_.set_terminals(c.terminals);
-    const std::uint64_t layer_version =
-        c.sync != nullptr ? c.sync->record_version(ui_layer_store::kLayerKind, ui_layer_store::kLayerKey) : 0;
     const auto* front = c.shell.tab_strip().active_tab();
     c.shell.transcript_control().follow(front != nullptr ? front->tab_id : 0,
                                         front != nullptr && front->group == window::TabGroup::Ai ? front->session_id : 0);
@@ -105,20 +91,14 @@ bool WindowHost::refresh(const Context& c, std::string& error) {
         c.shell, c.sync, width_, height_, c.calendar, c.notch, c.elsewhere,
         c.engine != nullptr ? c.engine->secrets() : nullptr, c.version,
         c.engine != nullptr ? c.engine->shown_sending() : std::vector<std::string>{}, c.terminals});
-    const std::string* const given = c.layer_json;
-    if (called_ && layer_version == layer_version_ && (given == nullptr || *given == layer_) && c.scripts == scripts_ &&
+    if (called_ && (c.layer_json == nullptr || *c.layer_json == layer_) && c.scripts == scripts_ &&
         c.script_error == script_error_ && event_error_ == drawn_event_error_ && state == state_) {
         error = failure_;
         return drawable_;
     }
-    if (given != nullptr) {
-        layer_ = *given;
-    } else if (!called_ || layer_version != layer_version_) {
-        layer_ = layer_version != 0 ? window_layer_json(c.sync) : "{}";
-    }
+    if (c.layer_json != nullptr) layer_ = *c.layer_json;
     if (c.scripts != scripts_) event_error_.clear();   // an edited script is not judged by the last one's failure
     called_ = true;
-    layer_version_ = layer_version;
     scripts_ = c.scripts;
     script_error_ = c.script_error;
     drawn_event_error_ = event_error_;
@@ -293,7 +273,7 @@ bool WindowHost::locked_input(const Context& c, const core::interface::Input& in
 bool WindowHost::rescue_key(const Context& c, const core::interface::Input& input) {
     const std::string chord = key_chord(input);
     if (chord == "Escape" || chord == "Command+Escape") return true;
-    return keys_.session_key(c.game, c.sync, chord, input.repeated, false, false).what == SessionKeyAction::Do::Stop;
+    return keys_.session_key(c.game, layer_, chord, input.repeated, false, false).what == SessionKeyAction::Do::Stop;
 }
 
 bool WindowHost::input(const Context& c, const core::interface::Input& input) {
@@ -356,7 +336,7 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
         std::string actions;
         // A card's keys are the ones its own script knows, not the bindings'; and what is typed for a secret is its
         // field's alone.
-        const bool bound = !card && keys_.window_binds(c.game, c.sync, key_chord(input));   // reads the layer in force too
+        const bool bound = !card && keys_.window_binds(c.game, layer_, key_chord(input));   // reads the layer in force too
         const bool asked = card ? !(c.shell.secret_dialog_covers() && key_may_type(input))
                                 : held || bound;
         if (asked && ask(c, window_key_event_json(input), actions, card ? nullptr : &keys_.layer_json()) &&

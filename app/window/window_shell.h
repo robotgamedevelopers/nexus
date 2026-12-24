@@ -15,6 +15,7 @@
 #include "terminal_audio.h"
 #include "prompt_notes.h"
 #include "sent_pictures.h"
+#include "problem_lines.h"
 #include "transcript_control.h"
 #include "transcript.h"
 #include "widget_renderer.h"
@@ -297,6 +298,10 @@ public:
     }
     ClientLock& client_lock() noexcept { return lock_; }
     const ClientLock& client_lock() const noexcept { return lock_; }
+    ProblemLines& problem_lines() noexcept { return problem_lines_; }
+    const ProblemLines& problem_lines() const noexcept { return problem_lines_; }
+    // The tabs, or their sessions, changed.
+    void keep_problem_lines();
     ReplyImageCache& image_cache() noexcept { return images_; }
     const ReplyImageCache& image_cache() const noexcept { return images_; }
     SoundEvents& sounds() noexcept { return sounds_; }
@@ -358,8 +363,6 @@ public:
     // supplies its UI policy's unnamed label.
     [[nodiscard]] std::string session_menu_label(const sync::WindowSync& win, std::uint64_t session_id,
                                                   std::string_view unnamed) const;
-    void show_session_name_answer(std::uint64_t session_id, const sync::CommandResult& result,
-                                  std::string_view unnamed);
     SessionTranscript& transcript_for_session(std::uint64_t session_id);
     const SessionTranscript* find_transcript_for_session(std::uint64_t session_id) const noexcept;
     const sync::SessionMeter* meter_for_session(std::uint64_t session_id) const noexcept;
@@ -433,6 +436,7 @@ private:
     TranscriptControl transcript_control_;
     PromptNotes prompt_notes_;
     SentPictures sent_pictures_;
+    ProblemLines problem_lines_;
     std::uint64_t transcript_find_tab_ = 0;
     std::uint64_t transcript_find_session_ = 0;
     std::map<std::uint64_t, TranscriptLayoutCache> layout_caches_;

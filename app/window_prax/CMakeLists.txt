@@ -247,6 +247,15 @@ if(NEXUS_APP_TESTS)
     target_compile_definitions(app_window_prax_card_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/../..")
     add_test(NAME app_window_prax_card_test COMMAND app_window_prax_card_test)
     set_tests_properties(app_window_prax_card_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+    # Every value v1 took for a setting, drawn; in six parts side by side.
+    add_executable(app_window_prax_settings_test tests/settings_test.cpp)
+    target_link_libraries(app_window_prax_settings_test PRIVATE nexus_app_window_prax nexus_app_starlark)
+    target_compile_options(app_window_prax_settings_test PRIVATE ${window_prax_warnings})
+    target_compile_definitions(app_window_prax_settings_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/../..")
+    foreach(part RANGE 0 5)
+        add_test(NAME app_window_prax_settings_test_${part} COMMAND app_window_prax_settings_test ${part} 6)
+        set_tests_properties(app_window_prax_settings_test_${part} PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+    endforeach()
 
     # A dashboard's page: its rules alone, and the page over Prax's null network with a made-up clock (v1.0.80's own
     # cases, carried).

@@ -11,9 +11,7 @@ namespace {
 constexpr const char* kOutboxSeqKey = "__meta/seq";
 constexpr const char* kOutboxEntryPrefix = "p/";
 
-constexpr std::uint16_t kSessionNameAnswerFormat = 2;
 constexpr std::size_t kSessionNameChars = 48;
-constexpr std::size_t kMaxSessionNameBytes = kSessionNameChars * 4 + 3;
 constexpr std::string_view kNameSpaces = " \t\n\r\f\v";
 
 std::string_view trim_name_text(std::string_view text) {
@@ -65,16 +63,7 @@ store::Status apply_session_name(const SubmitPromptRequest& req, store::Transact
                                  CommandResult& res) {
     const auto text = trim_name_text(trim_name_text(req.prompt).substr(5));
     const auto own = tx.get(kKindSessionName, req.session_id);
-    if (text.empty()) {
-        std::uint64_t sid = 0;
-        if (!parse_canonical_session_id(req.session_id, sid)) {
-            return store::Status::failed("invalid session id in /name");
-        }
-        store::Writer answer;
-        answer.u16(kSessionNameAnswerFormat);
-        answer.str(effective_session_name(own, tx, sid));
-        res.payload = answer.take();
-    } else if (text == "clear") {
+    if (text == "clear") {
         if (own) return tx.erase(kKindSessionName, req.session_id);
     } else {
         const auto short_name = short_session_name(text);
@@ -165,12 +154,10 @@ std::string make_prompt_request_id(std::string_view client_id,
     return out;
 }
 
-std::optional<std::string> decode_session_name_answer(store::ByteSpan data) {
-    store::Reader reader(data);
-    if (reader.u16() != kSessionNameAnswerFormat) return std::nullopt;
-    auto name = reader.str();
-    if (!reader.ok() || !reader.done() || name.size() > kMaxSessionNameBytes) return std::nullopt;
-    return name;
+std::string read_session_name(const store::Store& store, const std::string& session_id) {
+    std::uint64_t sid = 0;
+    if (!parse_canonical_session_id(session_id, sid)) return {};
+    return effective_session_name(store.get(kKindSessionName, session_id), store, sid);
 }
 
 std::string read_replicated_session_name(const WindowSync& win, std::uint64_t session_id) {
@@ -444,7 +431,10 @@ ServerSync::CommandHandler make_submit_prompt_command_handler(PromptSessionValid
             res.payload.assign(vst.message.begin(), vst.message.end());
             return store::Status::ok();
         }
-        if (is_session_name_command(req.prompt)) return apply_session_name(req, tx, res);
+        // /name with a name, or clear; /name alone is answered in the conversation, as any command is.
+        if (is_session_name_command(req.prompt) && !trim_name_text(trim_name_text(req.prompt).substr(5)).empty()) {
+            return apply_session_name(req, tx, res);
+        }
 
         std::string request_id;
         std::uint64_t enqueue_seq = 0;

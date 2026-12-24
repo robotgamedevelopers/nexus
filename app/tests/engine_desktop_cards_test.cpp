@@ -204,7 +204,7 @@ void run(const std::string& repo_root) {
     newer.min_reader_major = 99;
     // A stop on a key of the person's own, set after the window last read its keys.
     std::string error;
-    require(engine::ui_layer_store::save(server.store(), R"({"settings":{"window_keys":{"Command+K":"stop","Command+1":"tab_1"}}})",
+    require(engine::ui_layer_store::save(server.store(), R"({"version":1,"settings":{"window_keys":{"Command+K":"stop","Command+1":"tab_1"}}})",
                                          "[]", error), error.c_str());
     desktop.pump();
     const auto caret = [&] {

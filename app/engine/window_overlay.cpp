@@ -1,7 +1,6 @@
 #include "app/engine/window_overlay.h"
 
 #include "app/broker/json.h"
-#include "app/engine/ui_layer_store.h"
 #include "app/engine/window_host.h"
 #include "app/engine/window_keys.h"
 #include "app/starlark/json_lite.h"
@@ -93,14 +92,12 @@ const char* WindowOverlay::heard(const core::interface::Channel& channel) {
     return nullptr;
 }
 
-void WindowOverlay::refresh(const starlark::StarlarkHost& game, const sync::WindowSync* win) {
+void WindowOverlay::refresh(const starlark::StarlarkHost& game, const std::string& layer) {
     if (!asked_) return;
-    const std::pair<std::uint64_t, std::uint64_t> now{
-        game.live_generation(),
-        win != nullptr ? win->record_version(ui_layer_store::kLayerKind, ui_layer_store::kLayerKey) : 0};
+    std::pair<std::uint64_t, std::string> now{game.live_generation(), layer};
     if (seen_ && *seen_ == now) return;
-    seen_ = now;
-    const auto answer = game.call(kWindowOverlayModule, "settings", "[" + window_layer_json(win) + "]");
+    seen_ = std::move(now);
+    const auto answer = game.call(kWindowOverlayModule, "settings", "[" + layer + "]");
     overlay_channel::OverlaySettings settings;
     std::string why = answer.error;
     if (!answer.ok || !read_settings(answer.result_json, settings, why)) {
@@ -124,9 +121,9 @@ void WindowOverlay::say(ToCore what) {
 void WindowOverlay::hide(bool hand_off) { say(hand_off ? ToCore::hide_hand_off : ToCore::hide); }
 void WindowOverlay::show() { say(ToCore::show); }
 
-bool WindowOverlay::lock_key(const starlark::StarlarkHost& game, const sync::WindowSync* win, const std::string& chord) {
+bool WindowOverlay::lock_key(const starlark::StarlarkHost& game, const std::string& layer, const std::string& chord) {
     if (!asked_ || chord.empty()) return false;
-    const auto answer = game.call(kWindowOverlayModule, "lock_key", "[" + jl::json_escape(chord) + "," + window_layer_json(win) +
+    const auto answer = game.call(kWindowOverlayModule, "lock_key", "[" + jl::json_escape(chord) + "," + layer +
                                                                       ",\"" + key_platform_name(kHostKeyPlatform) + "\"]");
     if (!answer.ok || answer.result_json != "true") return false;
     hide();

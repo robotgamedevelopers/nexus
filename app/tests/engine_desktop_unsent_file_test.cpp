@@ -36,17 +36,14 @@ std::string read_file(const fs::path& path) {
     return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
 }
 
-// Whether the window said it: remembered from round to round, since the shell's own copy goes with the next change of the
-// conversation.
+// Whether the window said it: remembered from round to round, since a line goes with the next one in its place.
 struct Said {
     Desktop& desk;
     std::uint64_t sid;
     std::string all;
     void look() {
-        const auto* t = desk.transcript(sid);
-        if (t == nullptr) return;
-        for (const auto& e : t->committed_entries())
-            if (e.kind == window::TranscriptEntryKind::Notice && all.find(e.text) == std::string::npos) all += e.text + "\n";
+        const auto line = desk.shell().problem_lines().of(sid);
+        if (all.find(line) == std::string::npos) all += line + "\n";
     }
     bool has(const std::string& words) {
         look();

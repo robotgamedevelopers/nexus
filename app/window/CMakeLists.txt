@@ -72,6 +72,7 @@ add_library(nexus_app_window STATIC
     prompt_history.h
     transcript.h
     transcript.cpp
+    problem_lines.h
     transcript_control.h
     secret_dialog.h
     secret_dialog.cpp

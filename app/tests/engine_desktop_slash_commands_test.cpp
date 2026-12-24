@@ -161,8 +161,7 @@ void test_desktop_slash_command_suite(const char* repo_root) {
             input.kind = ci::InputKind::key_down;
             input.key_sym = 13;
             desktop.window().route_input(input);
-            const auto& said = desktop.transcript(alpha_id)->committed_entries().back();
-            require(said.kind == window::TranscriptEntryKind::Notice && said.text.find("Use /account") != std::string::npos,
+            require(desktop.shell().problem_lines().of(alpha_id).find("Use /account") != std::string::npos,
                     "/select produced account hint notice");
             auto& draft = desktop.shell().draft_for_session(alpha_id);
             require(draft.text == "/select example" && desktop.window_sync()->pending_command_count() == 0, "and was not sent");

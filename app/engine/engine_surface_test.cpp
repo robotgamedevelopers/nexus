@@ -151,15 +151,15 @@ bool live_selected_tab_opacity(const ae::EngineConfig& config) {
     constexpr std::array<std::uint8_t, 4> opaque{134, 197, 255, 255};
     constexpr std::array<std::uint8_t, 4> transparent{0, 0, 0, 255};
     return paint(stock, "use stock selected tab opacity") &&
-           put_layer(R"({"settings":{"tab_style":{"selected_opacity":1}}})") &&
+           put_layer(R"({"version":1,"settings":{"tab_style":{"selected_opacity":1}}})") &&
            paint(opaque, "apply an opaque highlight on the next frame") &&
-           put_layer(R"({"settings":{"tab_style":{"selected_opacity":2}}})") &&
+           put_layer(R"({"version":1,"settings":{"tab_style":{"selected_opacity":2}}})") &&
            paint(opaque, "keep the last good highlight when validation refuses a value") &&
-           put_layer(R"({"settings":{"tab_style":{"selected_opacity":0}}})") &&
+           put_layer(R"({"version":1,"settings":{"tab_style":{"selected_opacity":0}}})") &&
            paint(transparent, "apply a transparent highlight without restarting the window") &&
-           put_layer(R"({"settings":{"tab_style":{}}})") &&
+           put_layer(R"({"version":1,"settings":{"tab_style":{}}})") &&
            paint(stock, "restore stock opacity when the setting is unset") &&
-           put_layer(R"({"settings":{"tab_style":{"selected_opacity":1}}})") &&
+           put_layer(R"({"version":1,"settings":{"tab_style":{"selected_opacity":1}}})") &&
            paint(opaque, "apply a new highlight after resetting") &&
            erase_layer() && paint(stock, "restore stock opacity when the layer is removed");
 }

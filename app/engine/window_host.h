@@ -46,9 +46,6 @@ class UnifiedWindowEngine;
 
 inline constexpr char kWindowViewModule[] = "scripts/views/window.star";
 
-// The settings of the layer this window's sync holds, as JSON; {} for none.
-std::string window_layer_json(const sync::WindowSync* sync);
-
 class WindowHost {
 public:
     explicit WindowHost(std::shared_ptr<WindowPainter> painter) : painter_(std::move(painter)) {}
@@ -64,7 +61,7 @@ public:
         std::string version;                       // this nexus's own, as the window says it
         std::string home;                          // the window's own directory, empty for none
         WindowTerminals* terminals = nullptr;      // null: no server
-        const std::string* layer_json = nullptr;   // the settings layer, for a test; null: the one the sync holds
+        const std::string* layer_json = nullptr;   // the settings layer in force (window_layer.h); null: the shipped settings
         std::string script_error;                  // why the last edit of the scripts was not taken, empty for none
         std::uint64_t scripts = 0;                 // changes whenever the scripts in force do
         double time_s = 0.0;                       // the window's clock, in real seconds
@@ -126,7 +123,6 @@ private:
     bool called_ = false;
     std::string state_, layer_ = "{}", script_error_, event_error_;
     std::uint64_t scripts_ = 0;
-    std::uint64_t layer_version_ = 0;
     std::string drawn_event_error_;
 
     std::string drawn_layer_ = "{}";   // the settings layer the painter's tree was made with, a card's too

@@ -2484,7 +2484,7 @@ Status UnifiedServerEngine::open_components(
             broker::UiPlace{std::move(host), cfg_.state_dir + "/store (client.ui_layer)"},
             [this](const std::string& fn, const std::string& args, std::string& out, std::string& error) {
                 (void)reload_starlark_if_changed();
-                return starlark_->call_into("scripts/views/theme.star", fn, args, out, error);
+                return starlark_->call_into("scripts/views/window_settings.star", fn, args, out, error);
             },
             [this](std::string& doc, bool& exists, std::string& history, bool& has_history, std::string& error) {
                 return ui_layer_store::load(*store_, doc, exists, history, has_history, error);
@@ -3670,6 +3670,21 @@ store::Status UnifiedServerEngine::record_prompt_result(const sync::PromptOutbox
     return sync::write_session_status_record(*store_, status);
 }
 
+// /name alone: the name the session menu shows, as an answer in the conversation (v1.0.80 policy/rules/server/
+// conversation.star:205).
+std::string UnifiedServerEngine::session_name_answer(const std::string& sid) const {
+    const auto name = sync::read_session_name(*store_, sid);
+    if (starlark_) {
+        const auto said = starlark_->call("scripts/views/session_labels.star", "session_name_answer",
+                                          "[" + starlark::detail::json_escape(name) + "]");
+        starlark::detail::JsonValue value;
+        std::string why;
+        if (said.ok && starlark::detail::parse_json(said.result_json, value, why) && value.as_string()) return *value.as_string();
+        std::fprintf(stderr, "nexus engine: no words for /name: %s\n", said.error.c_str());
+    }
+    return "**Name**\n" + name;
+}
+
 store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms) {
     if (recover_prompts_) {
         auto recovered = sync::recover_prompt_outbox(*store_, [this](const auto& row) {
@@ -3712,6 +3727,8 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
                 ? carry_out_session_action(row, now_ms)
                 : refusal
                 ? drivers_->append_mid_turn_notice(row.session_id, *refusal)
+                : route && route->op == "name"
+                ? drivers_->append_answer(row.session_id, session_name_answer(row.session_id))
                 : apply_slash_command(*drivers_, *bus_, row.session_id, route, now_ms);
             if (is_prompt && secrets_) secrets_->prompted(row.session_id);
             if (!is_prompt) {
@@ -5924,7 +5941,7 @@ UnifiedWindowEngine::UnifiedWindowEngine(EngineConfig cfg)
                 out = result.ok ? result.result_json : result.error;
                 return result.ok;
             },
-            [this] { return window_layer_json(win_sync_.get()); },
+            [this] { return window_layer(); },
             [this] { return sound_scope(); },
             [this] { return shell_.client_lock().draws_content(); },
             [this] { return server_identity(); }});
@@ -5971,11 +5988,17 @@ std::string UnifiedWindowEngine::server_identity() const {
     return held ? bytes_to_str(held->value) : std::string{};
 }
 
+const std::string& UnifiedWindowEngine::window_layer() {
+    static const std::string kShipped = "{}";
+    return starlark_ ? window_layer_.json(*starlark_, win_sync_.get()) : kShipped;
+}
+
 WindowHost::Context UnifiedWindowEngine::window_host_context(std::uint64_t frame_seq) {
     // Real seconds, on the clock input is stamped with (route_input), or the test's held frame time.
     const auto at = cfg_.frame_time_override ? cfg_.frame_time_override(frame_seq) : AnimationClock::Clock::now();
     WindowHost::Context context{shell_, *starlark_};
     context.sync = win_sync_.get();
+    context.layer_json = &window_layer();
     context.engine = this;
     context.open_url = &cfg_.open_url;
     context.version = NEXUS_WINDOW_VERSION;
@@ -6119,6 +6142,10 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
                 terminal_tabs_->number_past(tab);
             }
         }
+        hide_mode_file_ = std::make_unique<HideModeFile>((home / "hide-mode.txt").string());
+        core::platform::Status hidden;
+        shell_.hide_mode_config().enabled = hide_mode_file_->load(shell_.hide_mode(), hidden);
+        if (!hidden.ok()) std::fprintf(stderr, "nexus window: %s\n", hidden.what.c_str());
         roster_selection_ = std::make_unique<RosterSelection>(cfg_.roster_selection_path);
         if (const auto status = roster_selection_->load(); !status.ok()) {
             std::fprintf(stderr, "nexus window: roster selection: %s\n", status.what.c_str());
@@ -6395,6 +6422,7 @@ void UnifiedWindowEngine::sync_roster_tabs() {
                          assigned.message().c_str());
         }
     }
+    shell_.keep_problem_lines();
     if (roster_selection_) {
         if (restore_roster_selection_) {
             shell_.sounds().set_held(true);     // the selection the window kept, not a press
@@ -6412,6 +6440,10 @@ void UnifiedWindowEngine::checkpoint_roster_selection() {
         if (const auto status = text_scale_->save(shell_.text_steps()); !status.ok()) {
             std::fprintf(stderr, "nexus window: could not save the text scale: %s\n", status.what.c_str());
         }
+    }
+    if (hide_mode_file_ && !awaiting_window_handover_) {
+        if (const auto kept = hide_mode_file_->save(shell_.hide_mode()); !kept.ok())
+            std::fprintf(stderr, "nexus window: the hide mode could not be saved: %s\n", kept.what.c_str());
     }
     if (!roster_selection_ready_ || awaiting_window_handover_) return;
     const auto status = roster_selection_->save(shell_);
@@ -6542,12 +6574,11 @@ Status UnifiedWindowEngine::render_surface_rgba(
             canvas_rgba_ = ui_layer_store::kDefaultCanvas;
         } else if (record->version != ui_layer_version_ || rules_reloaded) {
             ui_layer_version_ = record->version;
-            const auto document = ui_layer_store::record_text(*record);
             broker::JsonValue layer;
             std::string error;
-            if (document && broker::parse_json(*document, layer, error)) {
-                const auto* settings = layer.find("settings");
-                if (settings && settings->is_object()) {
+            if (broker::parse_json(window_layer(), layer, error)) {
+                const auto* settings = &layer;
+                if (settings->is_object()) {
                     const auto* tab_style = settings->find("tab_style");
                     const auto* opacity = tab_style ? tab_style->find("selected_opacity") : nullptr;
                     const bool has_canvas = settings->find("ui_palette") || settings->find("ui_colors") ||
@@ -6557,7 +6588,7 @@ Status UnifiedWindowEngine::render_surface_rgba(
                         set_selected_alpha(default_alpha);
                     } else {
                         const auto result = starlark_->call(
-                            "scripts/views/theme.star", "resolve_theme", "[" + broker::ui_json(*settings) + "]");
+                            "scripts/views/theme.star", "drawn_theme", "[" + broker::ui_json(*settings) + "]");
                         broker::JsonValue resolved;
                         if (result.ok && broker::parse_json(result.result_json, resolved, error)) {
                             if (const auto* theme = resolved.find("theme")) {
@@ -6625,7 +6656,7 @@ bool UnifiedWindowEngine::handle_session_switch_key(const core::interface::Input
         return false;
     }
     const bool menu_open = shell_.active_tab_menu() == window::TabMenuKind::SessionMenu;
-    const auto action = key_rules_.session_key(*starlark_, win_sync_.get(), key_chord(input), input.repeated, menu_open,
+    const auto action = key_rules_.session_key(*starlark_, window_layer(), key_chord(input), input.repeated, menu_open,
                                                !menu_open && !shell_.disconnected_holds() && shell_.is_prompt_suppressed());
     using Do = SessionKeyAction::Do;
     if (action.what == Do::NotTheirs) return false;
@@ -6645,7 +6676,8 @@ bool UnifiedWindowEngine::handle_session_switch_key(const core::interface::Input
         cancel_uploads();
         const auto status = send_session_action(sync::kCmdSessionStop, tab->session_id);
         if (!status.is_ok()) {
-            shell_.append_session_command_notice(tab->session_id, "Could not stop: " + status.message);
+            shell_.problem_lines().say(
+                tab->session_id, view_words("scripts/views/window_prompt.star", "stop_refused_text", "[" + nexus::starlark::detail::json_escape(status.message) + "]"));
         }
     }
     return true;
@@ -6717,11 +6749,9 @@ void UnifiedWindowEngine::say_window_notices() {
     }
     const auto sid = window_notices_.empty() ? 0 : shown_session();
     if (sid == 0) return;
-    std::string said;
     for (const auto& [fn, args] : std::exchange(window_notices_, {})) {
-        said += (said.empty() ? "" : "\n") + view_words("scripts/views/unsent_words.star", fn.c_str(), args);
+        shell_.problem_lines().say_too(sid, view_words("scripts/views/unsent_words.star", fn.c_str(), args));
     }
-    shell_.append_session_command_notice(sid, said);
 }
 
 sync::Status UnifiedWindowEngine::tick_window_sync() {
@@ -6779,7 +6809,7 @@ void UnifiedWindowEngine::refresh_overlay(bool reload) {
         next_script_look_ = now + std::chrono::seconds(1);
         (void)reload_starlark_if_changed();
     }
-    overlay_.refresh(*starlark_, win_sync_.get());
+    overlay_.refresh(*starlark_, window_layer());
 }
 
 // v1.0.80 src/frame_host.cpp stepDisconnect. Lost, as this window can tell today: its link gives no state, or what it
@@ -6804,9 +6834,14 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
                                                    : AnimationClock::Clock::now();
     const double now_sec = std::chrono::duration<double>(input_at.time_since_epoch()).count();
     shell_.archive_lit_session(0);
+    // The window's own sentence goes at the person's next key in its conversation, a modifier alone being none.
+    if ((input.kind == InputKind::key_down && !modifier_alone(input)) || input.kind == InputKind::paste) {
+        const auto* shown = shell_.tab_strip().active_tab();
+        if (shown != nullptr && shown->group == window::TabGroup::Ai) shell_.problem_lines().person_acted(shown->session_id);
+    }
     // Before the window host: a drawn lock card takes every key there is. Never one that may be of a password.
     if (input.kind == InputKind::key_down && !key_may_type(input) && !shell_.client_lock().draws_content() && starlark_ && !input.composing &&
-        !input.repeated && overlay_.lock_key(*starlark_, win_sync_.get(), key_chord(input))) return;
+        !input.repeated && overlay_.lock_key(*starlark_, window_layer(), key_chord(input))) return;
     if (input.kind == InputKind::key_down && prompt_edit_key(input)) {
         checkpoint_composers();
         return;
@@ -7115,6 +7150,8 @@ Status UnifiedWindowEngine::restore_handover(const std::vector<std::uint8_t>& da
     order_handed_tabs_ = true;
     roster_selection_ready_ = false;
     awaiting_window_handover_ = false;
+    // What this window read at its start may be older than what the one before it did since.
+    checkpoint_roster_selection();
     checkpoint_composers();
     return {};
 }

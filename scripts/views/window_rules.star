@@ -695,6 +695,13 @@ def key_action(state, key, config):
 # left to the hand-drawn window, which has its own key for it, until the piece that owns it adds the action and its name.
 _CARRIED_OUT = ["select_tab", "move_tab", "hide_mode", "reload_dashboard", "zoom", "open_terminal", "reopen_terminal", "close_tab"]
 
+def window_action_acts(action):
+    """Whether a chord bound to this window_keys action does something when it is pressed, or is of none the window knows."""
+    command = _window_command(action)
+    if command == None:
+        return action not in WINDOW_KEYS.values()
+    return command[0] in _CARRIED_OUT + ["step_session", "stop"]
+
 # The hand-drawn window's own fixed keys for an action above. Where the rules bind such a chord to something else, or to
 # nothing, the window takes it, so that an unbound key does not act all the same.
 _HELD = [

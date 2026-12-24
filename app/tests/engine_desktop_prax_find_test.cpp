@@ -224,7 +224,7 @@ void test_moving(const char* repo_root) {
     // The owner's goal: a colour and a word in the settings layer, a layout in the script, each on the next frame.
     const auto layer = [&](const std::string& settings) {
         std::string error;
-        require(engine::ui_layer_store::save(server.store(), "{\"settings\":" + settings + "}", "[]", error), error.c_str());
+        require(engine::ui_layer_store::save(server.store(), "{\"version\":1,\"settings\":" + settings + "}", "[]", error), error.c_str());
         draw();
     };
     const auto one_way = rgba;

@@ -63,6 +63,7 @@ std::string session(const WindowStateInput& in) {
     if (const auto& cut = notes.cut(); cut && cut->session == tab->session_id) {
         out += ",\"cut\":{\"omitted\":" + std::to_string(cut->omitted) + ",\"given\":" + std::to_string(cut->given) + "}";
     }
+    if (const auto said = in.shell.problem_lines().of(tab->session_id); !said.empty()) out += ",\"said\":" + jl::json_escape(said);
     return out + "}";
 }
 

@@ -285,7 +285,8 @@ def grouped(n):
     return out
 
 def foot(state, layer = {}, scale = 1):
-    """What stands under the entries and is none, top to bottom: why a prompt was not sent, that an image was not copied,
+    """What stands under the entries and is none, top to bottom: what the server says of the session, what the
+    window says itself (why a prompt was not sent), that an image was not copied,
     why a sign-in failed, how much was cut from a paste or a quote, and "Out of credits" while it is so."""
     config = client_config(layer)
     session = state.get("session", {})
@@ -293,6 +294,7 @@ def foot(state, layer = {}, scale = 1):
     image, cut = session.get("image_not_copied", ""), session.get("cut")
     for name, text in [
         ("problem", session.get("problem", "")),
+        ("said", session.get("said", "")),
         ("image_not_copied", say(config, "image_copy_failed", image = image) if image else ""),
         ("sign_in", session.get("sign_in", "")),
         ("cut", say(config, "cut_prompt", omitted = grouped(cut["omitted"]), given = grouped(cut["given"])) if cut else ""),

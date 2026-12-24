@@ -137,7 +137,7 @@ void test_conversation(const char* repo_root) {
     // The owner's goal: a word and a layout in the settings layer, then a colour in the script, each on the next frame.
     const auto layer = [&](const std::string& settings) {
         std::string error;
-        require(engine::ui_layer_store::save(server.store(), "{\"settings\":" + settings + "}", "[]", error), error.c_str());
+        require(engine::ui_layer_store::save(server.store(), "{\"version\":1,\"settings\":" + settings + "}", "[]", error), error.c_str());
         draw();
     };
     layer(R"({"transcript_style":{"compaction":{"done":"Compacted, and a good deal more is said"}}})");

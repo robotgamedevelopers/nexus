@@ -23,8 +23,10 @@
 #include "app/engine/jobs_store.h"
 #include "app/engine/roster_settings.h"
 #include "app/engine/window_comfort.h"
+#include "app/engine/hide_mode_file.h"
 #include "app/engine/window_host.h"
 #include "app/engine/window_key_rules.h"
+#include "app/engine/window_layer.h"
 #include "app/engine/window_overlay.h"
 #include "app/engine/window_door.h"
 #include "app/engine/window_terminals.h"
@@ -533,6 +535,7 @@ private:
     store::Status record_prompt_result(const sync::PromptOutboxRecord& row,
                                        const sync::PromptDispatchOutcome* result);
     store::Status dispatch_window_prompts(std::uint64_t now_ms);
+    std::string session_name_answer(const std::string& sid) const;
     // The person's acts on a session (session_actions.cpp).
     drivers::Status carry_out_session_action(const sync::PromptOutboxRecord& row, std::uint64_t now_ms);
     // Why the session's harness has no such model or effort, in the game's words; nullopt when it may be tried.
@@ -785,6 +788,8 @@ public:
     void set_window_notch(float left, float top, float right, float bottom);
     // The Prax window's host, null without a painter (its counts of calls to the game are what a test of cost reads).
     const WindowHost* window_host() const noexcept { return window_host_.get(); }
+    // The settings the window goes by (app/engine/window_layer.h); {} before the scripts are there.
+    const std::string& window_layer();
     // Secrets and sign-ins (app/engine/window_secrets.h); null with no sync transport.
     WindowSecrets* secrets() noexcept { return secrets_.get(); }
 
@@ -848,6 +853,7 @@ private:
     bool open_ = false;
     window::WindowShell shell_;
     WindowKeyRules key_rules_;
+    WindowLayer window_layer_;
     std::unique_ptr<WindowSounds> sounds_;
     WindowOverlay overlay_;
     AnimationClock::Clock::time_point next_script_look_{};
@@ -939,6 +945,7 @@ private:
     std::unique_ptr<TabLayoutFile> tab_layout_;            // beside the selection
     KeptDashboard kept_dashboard_;
     bool order_handed_tabs_ = false;                       // a strip an older window handed over is put in the server's order
+    std::unique_ptr<HideModeFile> hide_mode_file_;         // beside the selection too
     std::unique_ptr<TabOrder> tab_order_;                  // beside the selection
     bool reported_tab_order_write_error_ = false;
     bool restore_roster_selection_ = true;
