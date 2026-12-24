@@ -124,8 +124,7 @@ one slot whatever the surface settings say, set it in `ui_palette`.
 The rules module answers for every key and every card, and is checked against v1.0.80's own recorded answers. Today the
 window's keys that go through it are the tab keys, hide mode, the session menu's keys and the stop; the hand-drawn window
 still decides the rest. A piece that adds an action to `app/engine/window_actions.cpp` adds its name to `_CARRIED_OUT`
-there, and its keys follow the rules from then on. `nexus_ui set` takes `tab_navigation` and
-`tab_navigation_wrap`; it still refuses `repeating_keys`, `sounds` and `ui_keys`: until it takes them, change their shipped values in the script. A key's name is made in one place, `app/engine/window_keys.h`, for macOS, Linux and Windows.
+there, and its keys follow the rules from then on. A key's name is made in one place, `app/engine/window_keys.h`, for macOS, Linux and Windows.
 
 ## What happens on an edit
 
@@ -139,9 +138,16 @@ The window watches `scripts/`. When a `.star` file changes, the window compiles 
 - If it compiles but the view fails when it runs, or the engine refuses the tree it returns, or `event` fails, the last
   good view is drawn with that line too.
 
-A change to the settings layer is drawn on the next frame. If a layer does not resolve (a `tab_style.tab_height` above
-`tab_style.height`), or gives what the engine refuses (a `ui_style.body_size` of 5000), the window goes on with the last
-layer that drew, or with v1's own settings if none has yet.
+A change to the settings layer is drawn on the next frame. A layer is taken whole or not at all, by the check that
+`nexus_ui` makes before it keeps a change (`scripts/views/window_settings.star`, `check_layer`): with a value out of its
+range or of the wrong kind in it, the last good layer stays for the picture, the keys and the sounds alike, and the
+client's log says why. The check and its words are v1.0.80's, setting by setting
+(`tests/fixtures/v1-parity/window-settings`).
+
+`nexus_ui set` takes every setting that something in the window reads. The ones nothing reads yet are in `NOT_YET` in the
+same file, by the part that will read them, and `set` refuses them by name. `app_window_settings_apply_test` asks the
+scripts for everything the window asks them for, with and without each setting, and fails when that list is wrong either
+way: a script that starts to read a setting takes it off the list in the same change.
 
 The script-error line's words are in `window_tabs.star` for the Prax window. The hand-drawn window's panels still have
 their own copy in `app/engine/engine.cpp`. That copy goes when the hand-drawn window does (row 4.3, part 3).

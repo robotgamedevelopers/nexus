@@ -310,8 +310,10 @@ int applies(const std::string& repo, std::size_t first, std::size_t step) {
         }
         if (set != !changed.empty()) {
             ++failures;
-            std::fprintf(stderr, set ? "FAILED: %s can be set and changes nothing the engine asks for\n"
-                                     : "FAILED: %s cannot be set, and it changes something the engine asks for\n", key.c_str());
+            std::fprintf(stderr, set ? "FAILED: %s can be set and changes nothing the engine asks for: read it, or put it on NOT_YET in "
+                               "scripts/views/window_settings.star\n"
+                                     : "FAILED: %s cannot be set, and it changes something the engine asks for: take it off NOT_YET in "
+                                       "scripts/views/window_settings.star\n", key.c_str());
         }
     }
     std::printf("%zu settings asked, %zu change something, %zu failed\n", asked, live, failures);
