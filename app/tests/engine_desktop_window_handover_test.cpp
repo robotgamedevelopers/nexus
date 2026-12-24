@@ -353,7 +353,8 @@ void test_press_over_handover(const char* repo_root) {
     require(window.open(&link.window_side(), /*await_handover=*/true).ok() && window.restore_handover(blob).ok(),
             "the new window takes over");
     const auto look = [&](std::uint64_t id) { return window.shell().cursor_for_session(id).state().look; };
-    require(look(alpha) == sync::CursorLook::Pulse, "alpha is at work before the new window has heard anything");
+    require(!window.shell().pressed_for_session(alpha).empty() && look(alpha) != sync::CursorLook::Grey,
+            "alpha's prompt is on its way in the new window too, before it has heard anything");
     require(window.shell().pressed_for_session(beta).empty(), "beta's command is no press here either");
     std::vector<std::uint8_t> rgba;
     bool ended = false;
@@ -361,8 +362,7 @@ void test_press_over_handover(const char* repo_root) {
         server.pump_sync();
         require(window.render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard", "", frame, 640, 360,
                                            rgba, 1.0f, nullptr, true).ok(), "a frame");
-        const auto shown = look(alpha);
-        require(shown != sync::CursorLook::Grey, "no frame is grey while the prompt is on its way");
+        require(look(alpha) != sync::CursorLook::Grey, "no frame is grey while the prompt is on its way");
         ended = window.shell().pressed_for_session(alpha).empty();
     }
     require(ended && sends == 1, "the prompt was sent once, and the state heard ends the press");
