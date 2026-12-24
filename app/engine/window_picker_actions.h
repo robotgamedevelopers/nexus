@@ -25,4 +25,10 @@ bool load_session(const WindowActionContext& c, const starlark::detail::JsonValu
 // {"do": "set_account", "name"}: the shown session goes on with that account.
 bool set_account(const WindowActionContext& c, const starlark::detail::JsonValue& action, std::string& why);
 
+// {"do": "vault_open", "action": "names", "show" or "set", "name", "typed", "refused"}: a page of the vault of the AI in
+// front. With `typed`, it was a command: it leaves the prompt; where no page opens, `refused` is said and it stays.
+bool vault_open(const WindowActionContext& c, const starlark::detail::JsonValue& action, std::string& why);
+// {"do": "vault_point", "name"}: the name that is lit.
+bool vault_point(const WindowActionContext& c, const starlark::detail::JsonValue& action, std::string& why);
+
 }  // namespace nexus::app::engine

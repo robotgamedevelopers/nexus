@@ -86,6 +86,19 @@ def _account_command(words, state, config):
         return [_notice(fill(NO_SUCH_ACCOUNT, name = words[1], known = known))]
     return [{"do": "command_ran", "remember": True}, {"do": "set_account", "name": name}]
 
+_NAME = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_"
+
+def _is_entry(name):
+    return 0 < len(name) and len(name) <= 128 and not name[0].isdigit() and not [c for c in name.elems() if c not in _NAME]
+
+def _secrets_command(words, config):
+    """/secrets, /secrets NAME and /secrets set NAME open the vault's pages (src/view.cpp promptKey)."""
+    action = "names" if len(words) == 1 else "set" if words[1] == "set" else "show"
+    named = words[2:] if action == "set" else words[1:]
+    if len(named) > 1 or (action != "names" and not (named and _is_entry(named[0]))):
+        return [_notice(config["ui_text"]["secrets_usage"])]
+    return [{"do": "vault_open", "action": action, "name": named[0] if named else "", "typed": True, "refused": config["ui_text"]["secrets_needs_account"]}]
+
 def prompt_actions(state, layer = {}):
     """The actions of one press of a key of prompt_chords."""
     if state["key"] == "clear":
@@ -96,6 +109,8 @@ def prompt_actions(state, layer = {}):
     words = text.split()
     if words in [["/model"], ["/effort"]]:
         return [{"do": "command_ran", "remember": False}] + open_picker(words[0][1:])
+    if words[:1] == ["/secrets"]:
+        return _secrets_command(words, config)
     if words[:1] == ["/account"]:
         return _account_command(words, state, config)
     ops = prompt_key(state, config)
@@ -197,6 +212,19 @@ def test_refusals_and_commands():
     ]:
         if got != want:
             fail(what + ": " + str(got) + ", not " + str(want))
+
+def test_secrets():
+    def do(text):
+        action = prompt_actions({"key": "Enter", "text": text, "held": False, "busy": False, "queued": 0, "waits": True}, {})[0]
+        return (action["action"], action["name"]) if action["do"] == "vault_open" else action["text"]
+    usage = "Use /secrets, /secrets NAME or /secrets set NAME."
+    for text, want in [
+        ("/secrets", ("names", "")), (" /secrets  EXAMPLE_KEY ", ("show", "EXAMPLE_KEY")), ("/secrets set EXAMPLE_KEY", ("set", "EXAMPLE_KEY")),
+        ("/secrets set", usage), ("/secrets A B", usage), ("/secrets set A B", usage), ("/secrets 1A", usage), ("/secrets A-B", usage),
+        ("/secrets " + "A" * 129, usage), ("/secrets " + "A" * 128, ("show", "A" * 128)),
+    ]:
+        if do(text) != want:
+            fail(text + ": " + str(do(text)))
 
 def test_chords_follow_the_layer():
     layer = {"ui_keys": {"submit": "Command+J"}, "clear_draft_keys": ["Command+K"]}

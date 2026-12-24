@@ -598,6 +598,8 @@ public:
     // A command entered for the person, the draft as it was once it went; and a typed one that ran here, out of the prompt.
     void enter_command(const std::string& text, double now_sec);
     void command_ran(bool remember);
+    // /secrets: the names of the vault of the AI in front, an entry of it, or the card that asks for one's value.
+    bool open_vault(const std::string& action, const std::string& name);
     std::uint64_t shown_session() const;     // 0: no AI's tab, or the window is locked
     // What this window sent and the state heard does not show yet.
     const window::SentPrompts& sent_prompts() const noexcept { return sent_prompts_; }
@@ -751,6 +753,8 @@ private:
     // window_secret_card.cpp: what secrets_ asks for, in the shell's own secret dialog.
     void open_window_secrets(sync::ChannelTransport& transport);
     void show_secret_ask();
+    void open_vault_dialog(const std::string& request);
+    bool shown_vault_ = false;      // one of the vault's pages that takes no typing is the shell's card
     std::string shown_secret_;      // the ask the dialog holds, empty for none
     std::optional<std::pair<std::uint64_t, std::uint64_t>> roster_revision_;
     std::size_t roster_visible_tab_count_ = 0;

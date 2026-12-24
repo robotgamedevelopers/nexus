@@ -86,6 +86,8 @@ public:
     // bytes, borrowed until the next edit. Empty while locked, and when no dialog is open. Never copied, logged or given
     // to the game.
     virtual std::string_view secret_text() const { return {}; }
+    // The vault entry the person opened, for the pill that shows it while it is pressed; the same rules.
+    virtual std::string_view vault_text() const { return {}; }
     // The window's own directory on this machine, for what an element keeps there (a page's own storage); empty: it
     // keeps nothing past this run.
     virtual std::string home() const { return {}; }

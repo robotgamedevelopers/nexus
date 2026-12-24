@@ -58,6 +58,11 @@ public:
     signin::Kept keepVault(const std::string& ai, const std::string& account, const std::string& name,
                            const signin::SecretValue& value, std::string* why) override;
 
+    // The entries of an AI's own vault, as the person's pages show them: never an account's login or a minted key, which
+    // live in the same seat (takes). False when the vault could not be read.
+    bool entries(const std::string& ai, const std::string& account, std::vector<std::string>& names) const;
+    bool entry(const std::string& ai, const std::string& account, const std::string& name, signin::SecretValue& value);
+
 private:
     const Account* find(const std::string& name) const;
     signin::Kept put(const std::string& seat, const std::string& name, const signin::SecretValue& value,
@@ -119,6 +124,7 @@ private:
     void ask_again(const std::string& account);
     void follow_holds();
     std::string session_name(signin::SessionId id) const;
+    std::string vault_page(const signin::PrivateAction& action, signin::SecretValue& reply);
 
     Env env_;
     std::vector<VaultSecretKeeper::Account> accounts_;

@@ -8,6 +8,7 @@
 #include "app/engine/secret_service.h"
 #include "app/engine/window_actions.h"
 #include "app/engine/window_host.h"
+#include "app/engine/window_secrets.h"
 #include "app/window_prax/prax_painter.h"
 
 #include <chrono>
@@ -171,6 +172,84 @@ void run(const std::string& repo_root) {
     require(!shell.help_open(), "and it does");
     desktop.pump();
     require(shell.draft_for_session(alpha.session_id).text.empty(), "nothing typed at a card reached the prompt");
+
+    // The vault's own pages, typed as commands.
+    const auto say = [&](const std::string& command) {
+        shell.draft_for_session(alpha.session_id).text.clear();
+        type(command);
+        key(kEnter);
+        desktop.pump();
+        require(shell.draft_for_session(alpha.session_id).text.empty(), "the command leaves the prompt");
+    };
+    using Page = engine::WindowSecrets::VaultPage;
+    auto& secrets = *window.secrets();
+    const auto page = [&] { return secrets.vault().page; };
+    say("/secrets");
+    require(page() == Page::Names && secrets.vault().names.empty() && secrets.vault().why == "vault_empty" && shell.vault_card_open(),
+            "none stored yet, and no login of the account's among them");
+    key(kEscape);
+    desktop.pump();
+    require(page() == Page::None && !shell.vault_card_open(), "Escape closes it");
+    say("/secrets set EXAMPLE_API_KEY");
+    require(page() == Page::Write && shell.secret_dialog().is_open(), "a value is asked for");
+    paste(std::string("  ") + kValue + " ");
+    key(kEnter);
+    require(page() == Page::Saving && shell.secret_dialog().is_open(), "on its way, the card stays");
+    desktop.pump();
+    require(page() == Page::None && !shell.secret_dialog().is_open(), "saved, it goes");
+    say("/secrets set OTHER");
+    type("x");
+    key(kEnter);
+    desktop.pump();
+    say("/secrets set ACCT_FIXTURE_OAUTH_TOKEN");
+    type("fake-other");
+    key(kEnter);
+    desktop.pump();
+    require(page() == Page::Write && secrets.vault().why == "vault_save_failed" &&
+                shell.secret_dialog().card().pill.secret_bytes == "fake-other", "a login's place is refused, and what was typed is kept");
+    key(kEscape);
+    desktop.pump();
+    require(page() == Page::None && !shell.secret_dialog().is_open(), "and Escape gives up");
+    say("/secrets");
+    require(secrets.vault().names == std::vector<std::string>{"EXAMPLE_API_KEY", "OTHER"} && secrets.vault().lit == "EXAMPLE_API_KEY", "the names alone");
+    key(0xFF54u);
+    require(secrets.vault().lit == "OTHER", "Down lights the next");
+    key(0xFF54u);
+    require(secrets.vault().lit == "EXAMPLE_API_KEY", "and round");
+    // An ask of the AI's waits under the person's own page.
+    require(server.secrets()->ask(alpha.session_id, "fixture", "oauth-token", "to sign in", answered).empty(), "alpha asks meanwhile");
+    desktop.pump();
+    require(shell.vault_card_open() && !shell.secret_dialog().is_open(), "the page stays");
+    key(kEnter);
+    desktop.pump();
+    require(page() == Page::Read && secrets.vault_value() == kValue, "Return opens it, its blanks gone as a key's do");
+    require(secrets.facts_json().find(kValue) == std::string::npos, "no fact holds it");
+    // Its pill shows it only while a press holds it.
+    const auto masked = draw();
+    const auto at = [&](ci::InputKind kind, float y) {
+        ci::Input in;
+        in.kind = kind;
+        in.x = 320.0f;
+        in.y = y;
+        window.route_input(in);
+    };
+    bool seen = false;
+    for (float y = 184.0f; y < 260.0f && !seen && page() == Page::Read; y += 6.0f) {
+        at(ci::InputKind::pointer_down, y);
+        (void)draw();
+        seen = draw() != masked;
+        at(ci::InputKind::pointer_up, y);
+        (void)draw();
+    }
+    require(seen && page() == Page::Read && draw() == masked, "a press shows it, and its lift masks it again");
+    // Another tab in front, and all of it goes.
+    require(shell.select_tab(1, g_now).is_ok(), "the dashboard");
+    desktop.pump();
+    require(page() == Page::None && secrets.vault_value().empty() && !shell.vault_card_open(), "closed and wiped");
+    desktop.select(alpha);
+    require(shell.secret_dialog().is_open(), "and the ask that waited is shown");
+    key(kEscape);
+    desktop.pump();
 
     // Prax draws nothing: the same frame has the card, drawn by hand, and its keys are answered there.
     painter->fails = true;

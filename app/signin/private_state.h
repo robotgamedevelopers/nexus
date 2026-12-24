@@ -62,8 +62,14 @@ enum class PrivateActionKind : std::uint8_t {
     SignInCallback = 5, // this window's gate took flow `request`'s callback: its query (`secret`)
     SignInCancel = 6,   // stop flow `request`, which this window holds
     SignInCode = 7,     // the code the vendor's page showed (`secret`), for flow `request`, from the tab of `session`
+    // The person's own pages of an AI's vault (/secrets): of `session`, which must still be `ai`'s, on `account`. The
+    // answer to the first two carries the names, one a line, or the entry's value.
+    VaultNames = 8,
+    VaultShow = 9,      // the entry `name`
+    VaultSet = 10,      // `secret` into the entry `name`
 };
-constexpr PrivateActionKind kLastPrivateActionKind = PrivateActionKind::SignInCode;
+constexpr PrivateActionKind kLastPrivateActionKind = PrivateActionKind::VaultSet;
+constexpr bool asks_vault(PrivateActionKind kind) { return kind >= PrivateActionKind::VaultNames; }
 
 struct PrivateAction {
     std::uint64_t num = 0;          // the window's number for it, from 1, never reused in one window's life
@@ -71,7 +77,8 @@ struct PrivateAction {
     std::uint64_t request = 0;
     SessionId session = 0;
     std::string account;
-    std::string ai;                 // a claim's, when it enrolls an account without moving its session (v1 aiName)
+    std::string ai;                 // a claim's, when it enrolls an account without moving its session (v1 aiName); a vault's
+    std::string name;               // a vault's entry
     bool pastes_code = false;       // a claim's: this window takes a vendor's pasted code
     bool off_machine = false;       // a claim's: this window's browser cannot reach the server's loopback
     SecretValue secret{};
@@ -91,6 +98,6 @@ bool decode_action(const std::uint8_t* data, std::size_t size, PrivateAction& ou
 // offers each with two URLs. What a frame may hold follows from it (private_link.h).
 constexpr std::size_t kPrivateNameBytes = 256;
 constexpr std::size_t kPrivateStateBytes = 4 * 1024 * 1024;
-constexpr std::size_t kPrivateActionBytes = kVaultValueBytes + 4 * kPrivateNameBytes;
+constexpr std::size_t kPrivateActionBytes = kVaultValueBytes + 5 * kPrivateNameBytes;
 
 }  // namespace nexus::app::signin

@@ -20,6 +20,8 @@
 
 namespace nexus::app::engine {
 
+class WindowSecrets;
+
 class WindowFactsReader final : public WindowFacts {
 public:
     // The replica to read (null: none yet), and the window whose drafts, reply images and lock these are, set before each frame and
@@ -33,6 +35,8 @@ public:
     std::string blob_refusal(std::string_view blob_id) const override;
     ReplyImageHeld reply_image(std::uint64_t session_id, std::string_view path, std::string_view alt) const override;
     std::string_view secret_text() const override;
+    std::string_view vault_text() const override;
+    void set_secrets(const WindowSecrets* secrets) { secrets_ = secrets; }
     std::string home() const override { return home_; }
     void set_home(std::string home) { home_ = std::move(home); }
     bool draft(std::uint64_t session_id, WindowDraft& out) const override;
@@ -50,6 +54,7 @@ private:
     mutable std::uint64_t whole_reads_ = 0;             // never starts again: who reads outlives a lock, and compares
     const sync::WindowSync* sync_ = nullptr;            // null while locked
     window::WindowShell* shell_ = nullptr;              // null while locked
+    const WindowSecrets* secrets_ = nullptr;
     std::string home_;
     mutable std::map<std::uint64_t, Decoded> transcripts_;   // by session; dropped when locked or the server changes
 };

@@ -1,6 +1,7 @@
 #include "app/engine/window_picker_actions.h"
 
 #include "app/engine/engine.h"
+#include "app/engine/window_secrets.h"
 
 #include <charconv>
 #include <variant>
@@ -90,6 +91,37 @@ bool set_account(const WindowActionContext& c, const jl::JsonValue& action, std:
     const auto* name = named_text(action, "name", why);
     if (name == nullptr || !on_a_session(c, why)) return false;
     return sent(c.engine->send_session_action(kSetAccount, c.engine->shown_session(), *name), why);
+}
+
+bool vault_open(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
+    const auto* what = named_text(action, "action", why);
+    if (what == nullptr || !on_a_session(c, why)) return false;
+    const auto& object = *action.as_object();
+    const auto text = [&](const char* name) {
+        const auto found = object.find(name);
+        const auto* said = found == object.end() ? nullptr : found->second.as_string();
+        return said != nullptr ? *said : std::string();
+    };
+    const auto typed = object.find("typed");
+    const bool command = typed != object.end() && typed->second == jl::JsonValue(true);
+    if (c.shell.painter_cards() && c.engine->open_vault(*what, text("name"))) {
+        if (command) c.engine->command_ran(true);
+        return true;
+    }
+    if (command && !text("refused").empty()) {
+        c.engine->prompt_notice(text("refused"));
+        return true;
+    }
+    why = "no vault is in front";
+    return false;
+}
+
+bool vault_point(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
+    const auto* name = named_text(action, "name", why);
+    if (name == nullptr) return false;
+    if (c.engine != nullptr && c.engine->secrets() != nullptr && c.engine->secrets()->point_vault(*name)) return true;
+    why = "the vault has no such name";
+    return false;
 }
 
 }  // namespace nexus::app::engine

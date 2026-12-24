@@ -31,6 +31,8 @@ _ROW_ROLE = "caption"
 def _heading(text):
     return {"text": text, "role": "display", "tone": "inverse", "wrap": "auto", "preserve": True, "align": "center"}
 
+row_heading = _heading
+
 def _row_label(role, ink = None):
     label = {"role": role, "tone": "inverse", "wrap": "auto", "preserve": True, "align": "center"}
     if ink:
@@ -75,19 +77,14 @@ def _choices(state, config):
 def _open(state):
     return bool(state.get("picker", {}).get("kind")) and not state.get("modal", {}).get("open")
 
-def view(state, layer = {}):
-    """The picker's card, as a list of one node; [] with none open, or under another card."""
-    if not _open(state):
-        return []
-    config = client_config(layer)
-    message = window_answer(picker_state(state), config)["message_card"]
+def rows_selector(config, message, key, headings, rows):
+    """The rows of a card of rows, `headings` over them; `message` is the message_card in force."""
     pitch = config["ui_style"]["line_pitch"]
     transcript = config["transcript_style"]
     style = config["ui_style"]
-    headings, rows = _choices(state, config)
     selector = {
         "kind": "selector",
-        "key": PICKER,
+        "key": key,
         "headings": [_heading(line) for line in headings],
         "rows": rows,
         "visible_rows": message["visible_rows"],
@@ -108,8 +105,17 @@ def view(state, layer = {}):
         "period": transcript.get("highlight_seconds", 4),
         "flash_seconds": transcript.get("flash_seconds", 0.22),
     }
+    return selector
+
+def view(state, layer = {}):
+    """The picker's card, as a list of one node; [] with none open, or under another card."""
+    if not _open(state):
+        return []
+    config = client_config(layer)
+    message = window_answer(picker_state(state), config)["message_card"]
+    headings, rows = _choices(state, config)
     strip = 0 if state["picker"]["kind"] == "account" else strip_height(layer)
-    return [rows_card(config, PICKER + "_card", state["window"], message, selector, strip)]
+    return [rows_card(config, PICKER + "_card", state["window"], message, rows_selector(config, message, PICKER, headings, rows), strip)]
 
 # What each happening sounds like (window_sounds.star has the cues); the opening's own is with the action that opens it.
 _MOVED = "dialog_moved"

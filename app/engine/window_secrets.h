@@ -28,6 +28,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace nexus::app::engine {
 
@@ -42,6 +43,8 @@ public:
         bool same_machine = false;
         // The session and account of the tab that shows; {0, ""} for a tab with neither.
         std::function<std::pair<std::uint64_t, std::string>()> active;
+        // The AI of the session of the tab that shows; empty for none, or none told of yet.
+        std::function<std::string()> active_ai;
         // The email Claude's page is asked to choose before it authorizes, for a sign-in to `account` beside another
         // signed in already (v1 FrameHost::chooseAccountFirst); empty: the address is opened as it came.
         std::function<std::string(const std::string& account)> choose_email;
@@ -79,6 +82,30 @@ public:
     bool answer(const Ask& ask, signin::SecretValue value);
     void cancel(const Ask& ask);
 
+    // ---- The person's own pages of the vault of the AI in front (v1 LinkSecrets::openVault and on). They close, and
+    // all they hold is wiped, when another tab or account is in front, the link ends or the window locks.
+    enum class VaultPage : std::uint8_t { None, Waiting, Saving, Names, Read, Write, Message };
+    struct Vault {
+        VaultPage page = VaultPage::None;
+        std::uint64_t id = 0;               // another each time one opens
+        std::uint64_t session = 0;
+        std::string ai;
+        std::string account;
+        std::string name;                   // the entry; empty for the names
+        std::string why;                    // the card's words, by their name in the layer's ui_text; empty for none
+        std::vector<std::string> names;
+        std::string lit;                    // the name that is lit
+    };
+    // `action`: names, show or set. False when no AI's session with an account is in front, or no server is heard.
+    bool open_vault(std::string_view action, const std::string& name);
+    void close_vault();
+    const Vault& vault() const { return vault_; }
+    // The entry shown, for the element that draws it alone; empty for none, and while locked.
+    std::string_view vault_value() const { return locked_ ? std::string_view() : std::string_view(vault_value_.bytes()); }
+    bool point_vault(const std::string& name);
+    // Return on the page that asks for a value. False when there is none, or it is on its way already.
+    bool save_vault(signin::SecretValue value);
+
     // ---- Sign-ins.
     // The person pressed Sign in for `account` in the tab of `session` (v1 activateSignIn, startSessionLogin). `ai`
     // non-empty enrolls one of that AI's accounts and moves no session. Pressed again, it opens the page again.
@@ -92,7 +119,7 @@ public:
     // ---- What the game reads.
     // {"linked", "ask": {kind, id, account, what, asker, why, own, provider} or null, "sign_ins": [{id, account,
     //  provider, holder: "none" | "here" | "elsewhere", opened, code_wanted, device}], "notices": {session: {code,
-    //  account, provider, detail}}}; "{}" while locked.
+    //  account, provider, detail}}, "vault": {page, account, name, why, names, lit} or null}; "{}" while locked.
     std::string facts_json() const;
     // Changes when facts_json would.
     std::uint64_t revision() const { return revision_; }
@@ -121,6 +148,9 @@ private:
     void step();
     std::uint64_t send(signin::PrivateActionKind kind, std::uint64_t request, signin::SecretValue value = {});
     void settle_answers();
+    void ask_vault(signin::PrivateActionKind kind, signin::SecretValue value = {});
+    void settle_vault();
+    bool vault_in_front() const;
     void say(std::uint64_t session, bool progress, const Notice& notice);
     void say_for(const std::string& account, bool progress, const std::string& code, const std::string& detail = {});
 
@@ -144,6 +174,10 @@ private:
     std::set<std::uint64_t> codes_put_away_;                        // Escape, until Sign in is pressed again
     std::set<std::uint64_t> device_wait_said_;
     signin::SignInNotices notices_;                                 // each text a Notice as JSON
+    Vault vault_;
+    signin::SecretValue vault_value_;
+    std::uint64_t vault_action_ = 0;    // the one not answered yet
+    std::uint64_t vaults_ = 0;
     std::uint64_t revision_ = 1;
     std::string last_facts_;
 };

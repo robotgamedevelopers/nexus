@@ -239,10 +239,16 @@ void PrivateServer::on_action(const std::vector<std::uint8_t>& body) {
         return;
     }
     last_num_ = action.num;
-    const std::string code = hooks_.act ? hooks_.act(window_, action) : std::string();
-    PrivateBytes answer(8 + 4 + code.size());
+    SecretValue reply;
+    std::string code;
+    if (asks_vault(action.kind)) code = hooks_.vault ? hooks_.vault(window_, action, reply) : std::string(kNoVault);
+    else if (hooks_.act) code = hooks_.act(window_, action);
+    if (reply.size() > kVaultValueBytes) code = kTooLarge;
+    if (!code.empty()) reply.clear();
+    PrivateBytes answer(8 + 4 + code.size() + 4 + reply.size());
     answer.u64(action.num);
     answer.text(code);
+    answer.text(reply.bytes());
     std::vector<std::uint8_t> sealed;
     if (down_.seal(PrivateFrame::Answer, answer, sealed)) frames_.send(PrivateFrame::Answer, sealed);
 }
@@ -304,7 +310,7 @@ void PrivateWindow::restart() {
             it->sent = false;
             ++it;
         } else {
-            answers_[it->action.num] = kLinkLost;
+            if (!it->forgotten) answers_[it->action.num].code = kLinkLost;
             it = pending_.erase(it);
         }
     }
@@ -350,30 +356,53 @@ void PrivateWindow::on_state(const std::vector<std::uint8_t>& body) {
     ++revision_;
 }
 
+namespace {
+
+// An answer's three parts, `code` and `value` still in `plain`; false for one that is not whole, or has more.
+bool read_answer(const vault::SecretBytes& plain, std::uint64_t& num, std::string_view& code, std::string_view& value) {
+    const std::string_view all = plain.view_utf8();
+    const auto number = [&](std::size_t at, std::size_t bytes) {
+        std::uint64_t v = 0;
+        for (std::size_t i = 0; i < bytes; ++i) v |= static_cast<std::uint64_t>(static_cast<unsigned char>(all[at + i])) << (8 * i);
+        return v;
+    };
+    if (all.size() < 16) return false;
+    num = number(0, 8);
+    const std::uint64_t codes = number(8, 4);
+    if (codes > all.size() - 16) return false;
+    code = all.substr(12, static_cast<std::size_t>(codes));
+    const std::size_t at = 12 + code.size();
+    if (number(at, 4) != all.size() - at - 4) return false;
+    value = all.substr(at + 4);
+    return true;
+}
+
+}  // namespace
+
 void PrivateWindow::on_answer(const std::vector<std::uint8_t>& body) {
     vault::SecretBytes plain;
-    if (!down_.open(PrivateFrame::Answer, body.data(), body.size(), plain) || plain.size() < 12) {
+    std::uint64_t num = 0;
+    std::string_view code, value;
+    if (!down_.open(PrivateFrame::Answer, body.data(), body.size(), plain) || !read_answer(plain, num, code, value)) {
         lost();
         return;
     }
-    std::uint64_t num = 0;
-    for (std::size_t i = 0; i < 8; ++i) num |= static_cast<std::uint64_t>(plain.data()[i]) << (8 * i);
-    const std::string code(plain.view_utf8().substr(12));
     const auto it = std::find_if(pending_.begin(), pending_.end(),
                                  [&](const Pending& p) { return p.action.num == num; });
     if (it == pending_.end()) return;
+    const bool forgotten = it->forgotten;
     pending_.erase(it);     // the value goes with it, wiped
-    answers_[num] = code;
+    if (!forgotten) answers_[num] = Said{std::string(code), SecretValue(value)};
 }
 
 std::uint64_t PrivateWindow::send(PrivateAction action) {
     action.num = ++next_num_;
-    if (action.account.size() > kPrivateNameBytes || action.ai.size() > kPrivateNameBytes ||
+    if (action.account.size() > kPrivateNameBytes || action.ai.size() > kPrivateNameBytes || action.name.size() > kPrivateNameBytes ||
         action.secret.size() > kVaultValueBytes) {
-        answers_[next_num_] = kTooLarge;
+        answers_[next_num_].code = kTooLarge;
         return next_num_;
     }
-    pending_.push_back(Pending{std::move(action), false});
+    pending_.push_back(Pending{std::move(action), false, false});
     send_pending();
     return next_num_;
 }
@@ -389,10 +418,20 @@ void PrivateWindow::send_pending() {
     }
 }
 
-std::optional<std::string> PrivateWindow::take_answer(std::uint64_t num) {
+void PrivateWindow::forget(std::uint64_t num) {
+    answers_.erase(num);
+    for (Pending& p : pending_) {
+        if (p.action.num != num) continue;
+        p.forgotten = true;
+        p.action.secret.clear();
+    }
+}
+
+std::optional<std::string> PrivateWindow::take_answer(std::uint64_t num, SecretValue* value) {
     const auto it = answers_.find(num);
     if (it == answers_.end()) return std::nullopt;
-    std::string out = std::move(it->second);
+    std::string out = std::move(it->second.code);
+    if (value != nullptr) *value = std::move(it->second.value);
     answers_.erase(it);
     return out;
 }

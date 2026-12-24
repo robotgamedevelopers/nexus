@@ -59,6 +59,15 @@ def _card(config, key, children, wide = False):
     card["dim"] = {"color": "#000000" + _hex2(int(message["backdrop_opacity"] * 255 + 0.5))}
     return card
 
+def plain_card(config, key, title, lines, field = None):
+    """A modal of a title, lines and a field, or none (src/view.cpp modalCard): wide with one."""
+    children = [_line(title, "display")] + [_line(line, "body") for line in lines if line]
+    return _card(config, key, children + ([field] if field else []), wide = field != None)
+
+def pill(config, kind, key):
+    """The one long pill a value is typed or shown in."""
+    return dict(_pill(config), kind = kind, key = key)
+
 def rows_card(config, key, window, message, child, strip = 0):
     """A card of rows (src/view.cpp selectorModalCard with its face): `child`, a selector, in it. `message` is the
     message_card in force, with what the rows add to it; `window`, the window's size. With `strip`, the height of the tab
@@ -79,6 +88,14 @@ def rows_card(config, key, window, message, child, strip = 0):
 
 def _line(text, role, align = "center"):
     return {"kind": "label", "text": text, "role": role, "tone": "inverse", "wrap": "wrap", "align": align}
+
+def vault_typed_line(account, name, why, layer = {}):
+    """What the card says that asks for an entry's value; `why` is a word's name in ui_text (src/frame_host.cpp openVault,
+    fetchVault; src/view.cpp askLine)."""
+    text = client_config(layer)["ui_text"]
+    if why == "vault_enter_value":
+        return name + ": " + text[why]
+    return text[why] if why else account + ": " + name
 
 def ask_line(ask):
     """What an ask's card says (secret_words.star ask_line); a sign-in's code has its own words."""
@@ -114,6 +131,8 @@ def view(state, layer = {}):
     if not modal.get("open"):
         return []
     config = client_config(layer)
+    if modal["open"] == "vault":
+        return []   # window_vault.star's
     if modal["open"] == "help":
         return [_help(config, state["window"])]
     declared = modals(config)[_NAMES[modal["open"]]]
@@ -122,7 +141,11 @@ def view(state, layer = {}):
         ask = state.get("secrets", {}).get("ask") or {
             "kind": "secret", "account": modal.get("account", ""), "what": modal.get("what", ""), "asker": "", "why": "", "own": "",
         }
-        fields["ask"] = config["ui_text"]["sign_in_code_hint"] if ask["kind"] == "code" else ask_line(ask)
+        vault = state.get("secrets", {}).get("vault")
+        if vault:   # the person's own page, over any ask that waits
+            fields["ask"] = vault_typed_line(vault["account"], vault["name"], vault["why"], layer)
+        else:
+            fields["ask"] = config["ui_text"]["sign_in_code_hint"] if ask["kind"] == "code" else ask_line(ask)
         fields.update({"account": ask["account"], "what": ask["what"], "why": ask["why"]})
     else:
         fields["session"] = modal["session"] or config["ui_text"].get("session_unnamed", "session")

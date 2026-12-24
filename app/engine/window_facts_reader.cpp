@@ -1,5 +1,7 @@
 #include "app/engine/window_facts_reader.h"
 
+#include "app/engine/window_secrets.h"
+
 #include "app/sync/prompt_outbox.h"
 #include "app/sync/reply_image_id.h"
 #include "core/window/clipboard_shortcut.h"
@@ -136,6 +138,10 @@ bool WindowFactsReader::draft(std::uint64_t session_id, WindowDraft& out) const 
     if (held == drafts.end()) return false;
     out = WindowDraft{held->second.text, held->second.caret, held->second.selection_anchor};
     return true;
+}
+
+std::string_view WindowFactsReader::vault_text() const {
+    return shell_ == nullptr || secrets_ == nullptr || !shell_->vault_card_open() ? std::string_view() : secrets_->vault_value();
 }
 
 std::string_view WindowFactsReader::secret_text() const {

@@ -636,7 +636,8 @@ Status WindowShell::open_ai_vault_prompt(std::uint64_t tab_id,
                                          std::string account,
                                          std::string key_name,
                                          std::string request_id,
-                                         std::string line) {
+                                         std::string line,
+                                         std::size_t most_bytes) {
     const TabState* tab = tabs_.find_tab(tab_id);
     if (tab_id != 0 && tab == nullptr) return Status::not_found("unknown tab_id for AI vault prompt");
     if (tab_id != 0 && tab->group != TabGroup::Ai) return Status::refused("AI vault prompt requires an AI tab");
@@ -645,7 +646,7 @@ Status WindowShell::open_ai_vault_prompt(std::uint64_t tab_id,
     }
     Status s = secrets_.open_ai_vault_prompt(
         tab_id, std::move(ai_name), std::move(account), std::move(key_name), std::move(request_id),
-        std::move(line));
+        std::move(line), most_bytes);
     if (!s.is_ok()) return s;
     refresh_secret_overlay();
     return Status::ok();

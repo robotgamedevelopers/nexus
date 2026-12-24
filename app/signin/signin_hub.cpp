@@ -71,6 +71,10 @@ std::string SignInHub::act(const std::string& window, const PrivateAction& actio
         case PrivateActionKind::SignInCancel:
         case PrivateActionKind::SignInCode:
             break;
+        case PrivateActionKind::VaultNames:     // not the hub's (private_link.h Hooks::vault)
+        case PrivateActionKind::VaultShow:
+        case PrivateActionKind::VaultSet:
+            return kNoVault;
     }
     if (!runner_ || !isClaimToken(window)) {
         log(describe(action) + " dropped: this server signs nothing in in the window");

@@ -427,7 +427,75 @@ void nothing_left() {
 
 }  // namespace
 
+// The vault's own pages: a value goes up and comes down, in its action's answer alone, and is left nowhere.
+void vault_pages() {
+    Pair p;
+    p.settle();
+    left_behind = 0;
+    watching = true;
+    {
+        SecretValue stored;
+        bool open = true;
+        p.server.reset();
+        PrivateServer::Hooks h;
+        h.state = [&p](const std::string& w) { PrivateState s = p.show; s.self = w; return s; };
+        h.act = [](const std::string&, const PrivateAction&) { return std::string("not the hub's"); };
+        h.vault = [&](const std::string&, const PrivateAction& a, SecretValue& reply) -> std::string {
+            if (!open) return "vault-failed";
+            if (a.ai != "ada" || a.account != "a1" || a.session != 7) return act_refusal::kSessionChanged;
+            if (a.kind == PrivateActionKind::VaultSet) stored = SecretValue(a.secret.bytes());
+            else reply = a.kind == PrivateActionKind::VaultNames ? SecretValue("EXAMPLE_KEY\n") : SecretValue(stored.bytes());
+            return {};
+        };
+        p.server = std::make_unique<PrivateServer>(p.link.server, std::move(h));
+        p.settle();
+        const auto page = [&](PrivateActionKind kind, const char* value = "") {
+            PrivateAction a;
+            a.kind = kind;
+            a.session = 7;
+            a.ai = "ada";
+            a.account = "a1";
+            a.name = kind == PrivateActionKind::VaultNames ? "" : "EXAMPLE_KEY";
+            a.secret = SecretValue(value);
+            return p.window->send(std::move(a));
+        };
+        SecretValue got;
+        const std::uint64_t set = page(PrivateActionKind::VaultSet, kValue);
+        p.settle();
+        CHECK(p.window->take_answer(set, &got) == std::optional<std::string>("") && got.empty());
+        const std::uint64_t names = page(PrivateActionKind::VaultNames);
+        const std::uint64_t shown = page(PrivateActionKind::VaultShow);
+        p.settle();
+        CHECK(p.window->take_answer(names, &got) == std::optional<std::string>("") && got.bytes() == "EXAMPLE_KEY\n");
+        CHECK(p.window->take_answer(shown, &got) == std::optional<std::string>("") && got.bytes() == kValue);
+        got.clear();
+        // Closed before its answer, and after it came: nobody is given it, and it is wiped.
+        const std::uint64_t late = page(PrivateActionKind::VaultShow);
+        p.window->forget(late);
+        p.settle();
+        CHECK(!p.window->take_answer(late, &got) && got.empty());
+        const std::uint64_t held = page(PrivateActionKind::VaultShow);
+        p.settle();
+        p.window->forget(held);
+        CHECK(!p.window->take_answer(held, &got) && got.empty());
+        // Refused: a code, and nothing with it.
+        open = false;
+        const std::uint64_t no = page(PrivateActionKind::VaultShow);
+        p.settle();
+        CHECK(p.window->take_answer(no, &got) == std::optional<std::string>("vault-failed") && got.empty());
+        // The link ends with one under way: told so, and never sent again.
+        const std::uint64_t cut = page(PrivateActionKind::VaultSet, kValue);
+        p.link.cut();
+        p.window->lost();
+        CHECK(p.window->take_answer(cut, &got) == std::optional<std::string>(kLinkLost) && p.window->unanswered() == 0);
+        p.server.reset();
+    }
+    watching = false;
+    CHECK(left_behind == 0);
+}
+
 int main() {
+    vault_pages();
     exchange();
     new_server();
     hostile();
