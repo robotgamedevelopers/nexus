@@ -30,16 +30,7 @@
     return NO;
 }
 @end
-#import <Carbon/Carbon.h>
-#include "window/overlay_hotkey.h"
-
-@interface NexusHotkeyWindow : NSWindow
-@end
-
-@implementation NexusHotkeyWindow
-- (BOOL)canBecomeKeyWindow { return YES; }
-- (BOOL)canBecomeMainWindow { return YES; }
-@end
+#import "window/apple_overlay.h"
 #include "window/apple_pointer.h"
 #include "window/apple_clipboard.h"
 #import "window/apple_text_input.h"
@@ -200,12 +191,13 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
                 const CGFloat h = static_cast<CGFloat>(opts.initial.height_px) / opts.initial.scale;
                 const NSWindowStyleMask mask = opts.overlay ? NSWindowStyleMaskBorderless
                     : (NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable);
-                overlay_hotkey_enabled_ = opts.overlay && opts.global_overlay_hotkey;
                 rescue_chord_ = opts.interface_rescue;
                 intercept_rescue_ = opts.intercept_platform_rescue;
-                NSWindow* window = overlay_hotkey_enabled_ ? [NexusHotkeyWindow alloc] : [NSWindow alloc];
-                window_ = [window initWithContentRect:NSMakeRect(120.0, 120.0, w, h) styleMask:mask backing:NSBackingStoreBuffered defer:NO];
-                window_.releasedWhenClosed = NO; window_.title = opts.title.empty() ? @"nexus" : [NSString stringWithUTF8String:opts.title.c_str()]; if (opts.overlay) {
+                const NSRect content = NSMakeRect(120.0, 120.0, w, h);
+                const bool hotkey_overlay = opts.overlay && opts.global_overlay_hotkey;
+                window_ = hotkey_overlay ? make_overlay_panel(content)
+                    : [[NSWindow alloc] initWithContentRect:content styleMask:mask backing:NSBackingStoreBuffered defer:NO];
+                window_.releasedWhenClosed = NO; window_.title = opts.title.empty() ? @"nexus" : [NSString stringWithUTF8String:opts.title.c_str()]; if (opts.overlay && !hotkey_overlay) {
                     window_.level = NSStatusWindowLevel;
                     window_.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary; }
                 if (!opts.overlay) {
@@ -233,8 +225,14 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
                     finished_launching = true;
                     if (!app.isRunning) [app finishLaunching];
                 }
-                if (!overlay_hotkey_enabled_ || !register_overlay_hotkey())
+                if (hotkey_overlay) {
+                    overlay_ = std::make_unique<AppleOverlay>(window_, opts.overlay_settings);
+                    overlay_->start();
+                } else {
+                    priority_ = [[NexusForegroundPriority alloc] initWithWindow:window_
+                                                                        enabled:opts.overlay_settings.foreground_priority];
                     [window_ makeKeyAndOrderFront:nil];
+                }
                 read_window_geometry(window_, in_out_geom);
                 layer_.contentsScale = static_cast<CGFloat>(in_out_geom.scale);
                 native_display_ = true; }
@@ -250,9 +248,9 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
                 }
                 dock_delegate_ = nil;
             }
-            unregister_overlay_hotkey();
-            focus_owner_ = nil;
-            overlay_hotkey_enabled_ = false;
+            overlay_.reset();
+            [priority_ stop];
+            priority_ = nil;
             if (window_) {
                 if (close_delegate_) window_.delegate = nil;
                 [window_ close];
@@ -359,11 +357,15 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
 #endif
         }
         has_presented_ = true;
-#if !TARGET_OS_IPHONE
-        if (std::exchange(reveal_after_present_, false)) show_overlay();
-#endif
         return Status{};
     }
+
+#if !TARGET_OS_IPHONE
+    void tick_begins(std::uint64_t tick) noexcept override { if (overlay_) overlay_->tick_begins(tick); }
+    void frame_shown(std::uint64_t answers) override {
+        @autoreleasepool { if (overlay_) overlay_->frame_shown(answers); }
+    }
+#endif
 
     void clear_surface() noexcept override {
         has_presented_ = false;
@@ -407,7 +409,7 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
                     if (is_platform_rescue_chord(we, rescue_chord_, intercept_rescue_)) {
                         [input_view cancelComposition];
                         [input_view queueInput:we];
-                    } else if (!input_view.hasMarkedText && handle_overlay_quit(ev, t)) {
+                    } else if (overlay_ && overlay_->take_quit_key(ev)) {
                     } else if (!input_view.hasMarkedText && is_plain_paste_shortcut(we.modifiers, we.key_sym)) {
                         if (t == NSEventTypeKeyDown && !we.repeated) {
                             [input_view cancelComposition];
@@ -444,6 +446,7 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
                 }
                 [NSApp sendEvent:ev];
             }
+            if (overlay_) overlay_->frame();
             read_window_geometry(window_, in_out_geom);
         }
 #else
@@ -471,107 +474,10 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
 private: bool native_display_ = false, has_presented_ = false;
     CALayer* layer_ = nil;
 #if !TARGET_OS_IPHONE
-    static constexpr EventHotKeyID overlay_hotkey_id{0x4E585648u, 1}; // NXVH
-
-    static OSStatus handle_overlay_hotkey(EventHandlerCallRef, EventRef event, void* context) {
-        EventHotKeyID id{};
-        const OSStatus status = GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID,
-                                                   nullptr, sizeof(id), nullptr, &id);
-        if (status != noErr || id.signature != overlay_hotkey_id.signature || id.id != overlay_hotkey_id.id)
-            return eventNotHandledErr;
-        auto& host = *static_cast<AppleHost*>(context);
-        auto* view = static_cast<NexusSurfaceView*>(host.window_.contentView);
-        if (host.hotkey_press_.update(GetEventKind(event) == kEventHotKeyPressed) && !view.hasMarkedText)
-            host.toggle_overlay();
-        return noErr;
-    }
-
-    bool register_overlay_hotkey() {
-        const EventTypeSpec events[] = {
-            {kEventClassKeyboard, kEventHotKeyPressed},
-            {kEventClassKeyboard, kEventHotKeyReleased},
-        };
-        EventTargetRef target = GetApplicationEventTarget();
-        OSStatus status = InstallEventHandler(target, &AppleHost::handle_overlay_hotkey,
-                                              2, events, this, &hotkey_handler_);
-        if (status == noErr) {
-            status = RegisterEventHotKey(kVK_ANSI_Grave, cmdKey, overlay_hotkey_id, target,
-                                         kEventHotKeyExclusive, &hotkey_registration_);
-            if (status == noErr) return true;
-        }
-        unregister_overlay_hotkey();
-        std::fprintf(stderr, "nexus: could not register Command-backtick (macOS error %d). "
-                            "The overlay opened. Free the shortcut and relaunch Nexus to enable it.\n", status);
-        return false;
-    }
-
-    void unregister_overlay_hotkey() {
-        if (hotkey_registration_) UnregisterEventHotKey(hotkey_registration_);
-        if (hotkey_handler_) RemoveEventHandler(hotkey_handler_);
-        hotkey_registration_ = nullptr;
-        hotkey_handler_ = nullptr;
-        hotkey_press_ = {};
-        reveal_after_present_ = false;
-    }
-
-    bool handle_overlay_quit(NSEvent* ev, NSEventType type) {
-        if (!overlay_hotkey_enabled_ || ev.window != window_ ||
-            (type != NSEventTypeKeyDown && type != NSEventTypeKeyUp) ||
-            (map_ns_modifiers(ev.modifierFlags) & ~interface::mod::caps_lock) != interface::mod::super ||
-            ![ev.charactersIgnoringModifiers.lowercaseString isEqualToString:@"q"])
-            return false;
-        if (type == NSEventTypeKeyDown && !ev.isARepeat) hide_overlay();
-        return true;
-    }
-
-    void hide_overlay() {
-        NSRunningApplication* me = NSRunningApplication.currentApplication;
-        NSRunningApplication* previous = focus_owner_;
-        focus_owner_ = nil;
-        [window_ orderOut:nil];
-        if (!previous || previous.terminated) return;
-        BOOL restored = NO;
-        if (@available(macOS 14.0, *)) {
-            [NSApp yieldActivationToApplication:previous];
-            restored = [previous activateFromApplication:me options:0];
-        } else restored = [previous activateWithOptions:0];
-        if (!restored)
-            std::fputs("nexus: could not restore keyboard focus after hiding the overlay. "
-                       "Click the previous window to resume typing.\n", stderr);
-    }
-
-    void show_overlay() {
-        @autoreleasepool {
-            NSRunningApplication* me = NSRunningApplication.currentApplication;
-            NSRunningApplication* front = NSWorkspace.sharedWorkspace.frontmostApplication;
-            if (front && ![front isEqual:me]) focus_owner_ = front;
-            if (@available(macOS 14.0, *)) [NSApp activate];
-            else [NSApp activateIgnoringOtherApps:YES];
-            [window_ makeKeyAndOrderFront:nil];
-        }
-    }
-
-    void toggle_overlay() {
-        @autoreleasepool {
-            if (overlay_hotkey_hides(window_.isVisible, window_.isKeyWindow && NSApp.isActive)) {
-                hide_overlay();
-            } else if (has_presented_) {
-                show_overlay();
-            } else {
-                // A second press before the first surface cancels the requested reveal.
-                reveal_after_present_ = !reveal_after_present_;
-            }
-        }
-    }
-
-    EventHotKeyRef hotkey_registration_ = nullptr;
-    EventHandlerRef hotkey_handler_ = nullptr;
-    OverlayHotkeyPress hotkey_press_;
-    bool overlay_hotkey_enabled_ = false;
+    std::unique_ptr<AppleOverlay> overlay_;
+    NexusForegroundPriority* priority_ = nil;
     interface::RescueChord rescue_chord_{};
     bool intercept_rescue_ = true;
-    bool reveal_after_present_ = false;
-    NSRunningApplication* focus_owner_ = nil;
     std::array<std::pair<std::uint64_t, IOSurfaceRef>, 6> imported_{}; std::size_t import_cursor_ = 0;
     bool left_pressed_ = false;
     NSWindow* window_ = nil;

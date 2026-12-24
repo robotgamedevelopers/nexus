@@ -193,12 +193,13 @@ target_compile_options(nexus_core_supervisor PRIVATE ${core_warnings})
 
 # ---- Layer 8: OS window, input, surface presenter & frame-boundary switch ----
 
-set(window_sources window/window.h window/internal.h window/shared_scratch.h window/presenter.cpp window/headless.cpp)
+set(window_sources window/window.h window/internal.h window/shared_scratch.h window/presenter.cpp window/headless.cpp
+    window/overlay.h window/overlay.cpp window/overlay_rules.h window/overlay_rules.cpp window/toggle_motion.h window/toggle_motion.cpp)
 if(APPLE)
     list(APPEND window_sources window/apple.mm)
     if(NOT IOS)
-        list(APPEND window_sources window/apple_text_input.h window/apple_text_input.mm)
-        set_source_files_properties(window/apple_text_input.mm PROPERTIES LANGUAGE OBJCXX COMPILE_OPTIONS "-fobjc-arc")
+        list(APPEND window_sources window/apple_text_input.h window/apple_text_input.mm window/apple_overlay.h window/apple_overlay.mm)
+        set_source_files_properties(window/apple_text_input.mm window/apple_overlay.mm PROPERTIES LANGUAGE OBJCXX COMPILE_OPTIONS "-fobjc-arc")
     endif()
 elseif(WIN32)
     list(APPEND window_sources window/win32.cpp)

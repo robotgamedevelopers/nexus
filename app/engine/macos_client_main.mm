@@ -280,7 +280,8 @@ private:
             return {cp::Code::invalid, 0, "application returned an invalid IOSurface frame"};
         }
         const auto format = s.format == 2 ? cw::PixelFormat::bgra8 : cw::PixelFormat::rgba8;
-        const cw::SurfaceDesc desc{s.frame_number, s.width_px, s.height_px, s.scale, s.kind, s.stride, format, window_caret_};
+        const cw::SurfaceDesc desc{s.frame_number, s.width_px, s.height_px, s.scale, s.kind, s.stride, format, window_caret_,
+                                    s.frame_number};
         if (auto st = presenter.submit_surface(kWindowOwner, desc, nullptr, std::move(message.handle)); !st.ok()) {
             return st;
         }
