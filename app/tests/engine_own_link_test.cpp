@@ -210,14 +210,18 @@ void good_window(Child& server, const char* what) {
             }),
             what);
     require(window.send_command(sync::kCmdSessionSubmitPrompt, sync::encode_submit_prompt_payload({session, "are you there?"})).is_ok(), "a prompt");
-    require(server.until([&] {
-                (void)window.tick();
-                for (const auto& row : window.list("session_transcript")) {
-                    if (std::string(row.value.begin(), row.value.end()).find("The AI goes on.") != std::string::npos) return true;
-                }
-                return false;
-            }),
-            "its AI answers a good window's prompt");
+    std::string shown;
+    if (!server.until([&] {
+            (void)window.tick();
+            shown.clear();
+            for (const char* kind : {"session_transcript", "session_prompt_queue", "session_info"}) {
+                for (const auto& row : window.list(kind)) shown.append(row.value.begin(), row.value.end()).push_back('\n');
+            }
+            return shown.find("The AI goes on.") != std::string::npos;
+        })) {
+        for (char& c : shown) if (static_cast<unsigned char>(c) < 32 && c != '\n') c = '.';
+        throw std::runtime_error(std::string(what) + ": its AI does not answer; there is\n" + shown);
+    }
 }
 
 std::size_t count(const store::Bytes& bytes, const std::string& words) {

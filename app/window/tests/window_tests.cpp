@@ -717,7 +717,18 @@ void test_images_are_asked_for_again_on_a_new_link() {
     auto srv = std::make_unique<sync_ns::ServerSync>(*store, ch.server_side());
     srv->set_blob_resolver(later);
     CHECK(srv->start().is_ok());
-    sync_ns::WindowSync win(ch.window_side());
+    struct Port final : sync_ns::ChannelTransport {
+        sync_ns::ChannelTransport& inner;
+        bool down = false;
+        explicit Port(sync_ns::ChannelTransport& t) : inner(t) {}
+        sync_ns::Status send(const std::string& channel, const void* data, std::size_t size) override {
+            return down ? sync_ns::Status::make(sync_ns::Code::Busy, "the link is down") : inner.send(channel, data, size);
+        }
+        sync_ns::Status receive(const std::string& channel, void* data, std::size_t capacity, std::size_t& got) override {
+            return inner.receive(channel, data, capacity, got);
+        }
+    } port(ch.window_side());
+    sync_ns::WindowSync win(port);
     CHECK(win.send_hello().is_ok());
     pump(*srv, win);
 
@@ -733,13 +744,13 @@ void test_images_are_asked_for_again_on_a_new_link() {
     srv->stop();
     srv.reset();
     for (const char* name : {sync_ns::kChannelState, sync_ns::kChannelCmd, sync_ns::kChannelBlob}) ch.drop_channel_queues(name);
-    ch.set_outage(true);
+    port.down = true;
     cache.ask_again();
     want("c.png");
     cache.sync_with_window(win, 2);     // no link takes a request
     CHECK(state("a.png") == ReplyImageState::Wanted && state("c.png") == ReplyImageState::Wanted);
 
-    ch.set_outage(false);
+    port.down = false;
     srv = std::make_unique<sync_ns::ServerSync>(*store, ch.server_side());
     srv->set_blob_resolver(later);
     CHECK(srv->start().is_ok());

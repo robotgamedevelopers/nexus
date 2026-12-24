@@ -120,10 +120,9 @@ void slow() {
     until([&] { return window.ready() && window.get("thing", "first").has_value(); }, "the window is linked");
 
     for (int round = 1; round <= 2; ++round) {
-        for (int i = 0; dropped < round && i < 200; ++i) {
-            put("big" + std::to_string(i % 8), 32u * 1024u);
-            server_turn();      // and the window does nothing
-        }
+        // More than the session and the outbox hold, and the window does nothing.
+        (void)syncer->put_blob("image" + std::to_string(round), store::ByteSpan(store::Bytes(1024u * 1024u, 'x')));
+        for (int i = 0; dropped < round && i < 200; ++i) server_turn();
         require(dropped == round, "the server gives up on a window that does not read");
         const std::string last = "last" + std::to_string(round);
         put(last, 10);
