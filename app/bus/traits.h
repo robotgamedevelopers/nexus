@@ -339,7 +339,8 @@ struct WakeDeliveryOutcome {
 class WakeSink {
 public:
     // MayHaveAccepted: the driver was about to be given the attempt, or had it, and nothing tells which. The message
-    // becomes Unknown: the AI is shown it once more with that said, as v1 gives a cut turn's messages again.
+    // becomes Unknown: never given again as new, never told DELIVERED; the AI is told of it with the tab's next
+    // mail (row 2.10 tells it at once).
     enum class ReconcileProbe { StillPending, ConfirmedAccepted, ConfirmedNotAccepted, MayHaveAccepted };
     virtual ~WakeSink() = default;
     virtual WakeDeliveryOutcome deliver(const WakeDeliveryRequest& req) = 0;
