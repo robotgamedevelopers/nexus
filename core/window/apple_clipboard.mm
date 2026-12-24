@@ -49,7 +49,12 @@ long write_clipboard_to(NSPasteboard* board, const ClipboardContent& content) {
         if (type != nil) {
             [item setData:[NSData dataWithBytes:content.image->data() length:content.image->size()] forType:type];
         }
-        if (item.types.count == 0) return 0;
+        if (item.types.count == 0) {
+            if (!content.text.empty() || !content.html.empty() || content.image != nullptr) {
+                NSLog(@"nexus: nothing of the copy can be put on the clipboard. Try copying it again.");
+            }
+            return 0;
+        }
         const std::lock_guard<std::mutex> hold(write_lock());
         // The count of this copy is what clearing gave: read later, it could be another program's.
         const NSInteger count = [board clearContents];
@@ -76,18 +81,21 @@ bool add_pixels_to(NSPasteboard* board, long count, const std::uint8_t* rgba, st
                                                                          bitsPerPixel:32];
         pixels = [pixels bitmapImageRepByRetaggingWithColorSpace:NSColorSpace.sRGBColorSpace];
         NSData* tiff = pixels.TIFFRepresentation;
-        NSData* png = [pixels representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
-        if (tiff == nil || png == nil) {
+        if (tiff == nil) {
             NSLog(@"nexus: a copied image's pixels could not be written; its own bytes, HTML and words are on the clipboard.");
             return false;
         }
+        // A copy whose own bytes are a PNG has that one already.
+        const auto has_png = [&] {
+            return static_cast<bool>([board.pasteboardItems.firstObject.types containsObject:NSPasteboardTypePNG]);
+        };
+        NSData* png = has_png() ? nil : [pixels representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
         const std::lock_guard<std::mutex> hold(write_lock());
         if (board.changeCount != count) return false;   // another copy came
-        const bool has_png = [board availableTypeFromArray:@[ NSPasteboardTypePNG ]] != nil &&
-                             [board.pasteboardItems.firstObject.types containsObject:NSPasteboardTypePNG];
-        NSArray<NSPasteboardType>* types = has_png ? @[ NSPasteboardTypeTIFF ] : @[ NSPasteboardTypeTIFF, NSPasteboardTypePNG ];
+        const bool with_png = png != nil && !has_png();
+        NSArray<NSPasteboardType>* types = with_png ? @[ NSPasteboardTypeTIFF, NSPasteboardTypePNG ] : @[ NSPasteboardTypeTIFF ];
         const bool added = [board addTypes:types owner:nil] != 0 && [board setData:tiff forType:NSPasteboardTypeTIFF] &&
-                           (has_png || [board setData:png forType:NSPasteboardTypePNG]);
+                           (!with_png || [board setData:png forType:NSPasteboardTypePNG]);
         if (!added) {
             NSLog(@"nexus: the system refused a copied image's pixels; its own bytes, HTML and words stay on the clipboard.");
         }

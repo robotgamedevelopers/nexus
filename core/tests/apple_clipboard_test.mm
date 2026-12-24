@@ -30,9 +30,10 @@ int main() {
     @autoreleasepool {
         NSPasteboard* board = [NSPasteboard pasteboardWithUniqueName];
         const auto bytes = std::make_shared<const std::string>(std::string("\xff\xd8\xff the file's own bytes", 24));
-        // Two pixels by three, the first opaque red.
+        // Two pixels by three: the first opaque red, the second red at half strength, its colour not multiplied by it.
         std::vector<std::uint8_t> rgba(2 * 3 * 4, 0);
-        rgba[0] = rgba[3] = 255;
+        rgba[0] = rgba[3] = rgba[4] = 255;
+        rgba[7] = 128;
 
         check(write_clipboard_to(board, ClipboardContent{}) == 0, "an empty copy writes nothing");
         const long first = write_clipboard_to(board, ClipboardContent{"words", "<p>words</p>", bytes, "image/jpeg"});
@@ -49,6 +50,8 @@ int main() {
             check(pixels.pixelsWide == 2 && pixels.pixelsHigh == 3, "at the image's full size");
             NSColor* red = [pixels colorAtX:0 y:0];
             check(red.redComponent > 0.98 && red.greenComponent < 0.02 && red.alphaComponent > 0.98, "in its colours");
+            NSColor* half = [pixels colorAtX:1 y:0];
+            check(half.redComponent > 0.95 && half.alphaComponent > 0.45 && half.alphaComponent < 0.55, "and its alpha is straight");
         }
 
         const long older = write_clipboard_to(board, ClipboardContent{"image", {}, bytes, "image/jpeg"});
