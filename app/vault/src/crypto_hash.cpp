@@ -431,17 +431,19 @@ namespace {
 namespace core_crypto = ::nexus::core::crypto;
 
 // core/crypto answers in a vector; the bytes may be key material, so they are copied out and wiped before it frees.
+// An answer of another length is core refusing a null pointer with a length: a programming error, never a digest.
 template <std::size_t N>
 std::array<std::uint8_t, N> take_digest(core_crypto::Bytes&& d) {
+    if (d.size() != N) std::abort();
     std::array<std::uint8_t, N> out{};
-    std::memcpy(out.data(), d.data(), std::min(N, d.size()));
+    std::memcpy(out.data(), d.data(), N);
     wipe_memory(d.data(), d.size());
     return out;
 }
 
 const std::uint8_t* bytes_of(const void* data, std::size_t len) {
     static constexpr std::uint8_t kEmpty = 0;
-    return (data != nullptr && len > 0) ? static_cast<const std::uint8_t*>(data) : &kEmpty;
+    return len > 0 ? static_cast<const std::uint8_t*>(data) : &kEmpty;
 }
 
 } // namespace
