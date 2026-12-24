@@ -58,10 +58,11 @@ Kids(n) == /\ alive /\ kids # n /\ kids' = n
            /\ UNCHANGED <<turn, alive, untaken, owed, restarts, clock, cuts>>
 
 \* A message comes into the running turn, taken in by its harness at once or not.
-Message(taken) == /\ turn /\ came < MaxMessages /\ Len(untaken) < MaxMessages
-           /\ untaken' = IF taken THEN untaken ELSE Append(untaken, clock)
-           /\ unanswered' = unanswered + 1 /\ came' = came + 1
-           /\ UNCHANGED <<turn, kids, alive, quiet, owed, restarts, clock, heardAt, cuts>>
+Message(taken) ==
+    /\ turn /\ came < MaxMessages /\ Len(untaken) < MaxMessages
+    /\ untaken' = IF taken THEN untaken ELSE Append(untaken, clock)
+    /\ unanswered' = unanswered + 1 /\ came' = came + 1
+    /\ UNCHANGED <<turn, kids, alive, quiet, owed, restarts, clock, heardAt, cuts>>
 
 \* Its harness takes in the oldest.
 Take == /\ untaken # <<>> /\ untaken' = Tail(untaken)

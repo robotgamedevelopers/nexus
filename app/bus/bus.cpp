@@ -2048,7 +2048,9 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
             rep.status = rs;
             return rep;
         }
-        if (const auto dit = drivers_.find(session_id); dit != drivers_.end() && dit->second.not_ready) {
+        // With the person's prompts queued it is held for them, and its sender told so, whatever the driver is doing.
+        if (const auto dit = drivers_.find(session_id);
+            dit != drivers_.end() && dit->second.not_ready && dit->second.person_queued == 0) {
             rep.status = Status::Ok();
             return rep;  // no take and no commit until the next poll says the driver takes a prompt
         }

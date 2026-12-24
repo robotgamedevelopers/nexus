@@ -2454,6 +2454,7 @@ Status UnifiedServerEngine::open_components(
     duty_host_ = std::make_unique<broker::BusDutyHost>(*bus_, *bus_clock_,
         [this](const std::string& caller, const std::string& asked) { return who(caller, asked); });
     bcfg.duty_host = duty_host_.get();
+    bcfg.peer_bus_host = duty_host_.get();  // the caller's ledger for nexus_own list
 
     auto created_jobs = std::make_shared<AsyncJobCoordinator>(cfg_.async_jobs_manual_executor);
     if (!cfg_.async_jobs_manual_executor) {

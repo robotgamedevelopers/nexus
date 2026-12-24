@@ -6,6 +6,7 @@
 // Before this the engine never read its drivers for the bus: every one of these was silent.
 #include "friends_rig.h"
 
+#include "app/broker/mcp_server.h"
 #include "app/engine/engine.h"
 
 #include <filesystem>
@@ -316,6 +317,29 @@ void the_persons_queue_goes_first() {
           "the person's prompt first, then the message", next);
 }
 
+// nexus_own list is the caller's whole ledger, as v1: its mail on the bus too, not what it declared alone.
+void own_list_is_the_ledger() {
+    World w("friends_own");
+    w.add("ada");
+    w.add("bo");
+    w.run();
+    check(w.eng->bus().set_duty("bo", bus::Duty::Off).ok, "bo goes off duty");
+    bus::SendRequest mail;
+    mail.from_session = w.sid.at("ada");
+    mail.to = "bo";
+    mail.subject = "Results";
+    mail.body = "the numbers";
+    check(w.eng->bus().send(mail).status.ok, "ada's message is taken");
+    broker::CallerContext ada;
+    ada.ai_name = "ada";
+    ada.owner = "made-up-owner";
+    ada.workspace_org = "example-org";
+    ada.session_id = w.id("ada");
+    const std::string list = w.eng->broker().handle_json(
+        ada, R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"nexus_own","arguments":{"action":"list"}}})");
+    check(has(list, "[nexus: your ledger]") && has(list, "Results") && has(list, "bo is off duty"), "the list is v1's ledger", list);
+}
+
 // The server reads its roster when it starts: an AI the bus did not know before is told then, and nothing else is.
 void an_ai_added_while_the_server_was_down() {
     friends_rig::Rig rig;
@@ -483,6 +507,7 @@ int main() {
     a_new_ai_wakes_its_friends();
     who_tells_one_ai_in_full();
     the_persons_queue_goes_first();
+    own_list_is_the_ledger();
     an_ai_added_while_the_server_was_down();
     usage_is_the_accounts_last_report();
     a_failed_health_check();
