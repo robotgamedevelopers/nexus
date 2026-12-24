@@ -12,6 +12,11 @@ add_executable(app_drivers_walk drivers_walk.cpp)
 target_link_libraries(app_drivers_walk PRIVATE nexus_app_drivers_mock_on)
 target_compile_options(app_drivers_walk PRIVATE ${app_drivers_test_warnings})
 
+# Swap row 3.10: the upgrade drain's trace walk (models/AppUpgradeDrainTrace.tla).
+add_executable(app_drivers_upgrade_drain_walk upgrade_drain_walk.cpp)
+target_link_libraries(app_drivers_upgrade_drain_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_upgrade_drain_walk PRIVATE ${app_drivers_test_warnings})
+
 # The Grok child batch's trace walk (models/GrokChildBatchTrace.tla).
 add_executable(app_drivers_grok_batch_walk grok_batch_walk.cpp)
 target_link_libraries(app_drivers_grok_batch_walk PRIVATE nexus_app_drivers)
@@ -49,6 +54,14 @@ if(APP_DRIVERS_TESTS)
 
     add_test(NAME app_drivers_unit COMMAND app_drivers_test --unit)
     set_tests_properties(app_drivers_unit PROPERTIES LABELS unit TIMEOUT 60)
+
+    # Swap row 3.10: an upgrade's drain over the real session manager (upgrade_drain.h).
+    add_executable(app_drivers_upgrade_drain_test upgrade_drain_test.cpp)
+    target_link_libraries(app_drivers_upgrade_drain_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_upgrade_drain_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_upgrade_drain_test COMMAND app_drivers_upgrade_drain_test)
+    set_tests_properties(app_drivers_upgrade_drain_test PROPERTIES LABELS unit TIMEOUT 60
+                         FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
 
     add_test(NAME app_drivers_stop COMMAND app_drivers_test --stop)
     set_tests_properties(app_drivers_stop PROPERTIES LABELS unit TIMEOUT 60)
