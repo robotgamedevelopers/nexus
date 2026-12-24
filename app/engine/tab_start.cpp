@@ -45,7 +45,7 @@ std::string tab_start_refusal(const LaunchRoster& roster, const drivers::Session
                "driver is " + harness + "'s, so the prompt was not sent. Set the session to one of " + tab.ai_name + "'s " +
                harness + " accounts.";
     }
-    if (roster.programs.count(harness) == 0) {
+    if (!roster.programs.empty() && roster.programs.count(harness) == 0) {
         return session + "'s driver is " + harness + "'s, and driver-launch.json names no program for it, so the prompt "
                "was not sent. Add " + harness + "'s program there.";
     }

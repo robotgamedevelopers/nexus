@@ -27,7 +27,8 @@ struct LaunchRoster {
     };
     std::map<std::string, Ai> ais;
     std::map<std::string, std::string> provider_of;   // each account accounts.json names
-    std::map<std::string, std::string> programs;      // the drivers file: a harness's program
+    std::vector<std::string> subscriptions;           // those that are not API-billed (roster_limited)
+    std::map<std::string, std::string> programs;      // the drivers file: a harness's program; none at all: no such file
     std::map<std::string, std::string> home_account;  // home_key(): the account the AI's home for that harness is for
     std::string machine;
     std::string host_name;

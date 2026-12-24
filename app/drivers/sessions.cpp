@@ -1227,6 +1227,23 @@ std::int64_t DriverSessionManager::driver_pid(const std::string& session_id) con
     return it->second.proc->pid();
 }
 
+Status DriverSessionManager::forget_conversations(const std::string& ai_name, Harness harness) {
+    for (auto& [id, rt] : sessions_) {
+        if (rt.snap.config.ai_name != ai_name || rt.snap.config.harness != harness) continue;
+        if (rt.proc != nullptr) return Status::conflict("session " + id + " has a running driver");
+        if (rt.snap.vendor_session_id.empty()) continue;
+        SessionSnapshot next = rt.snap;
+        next.vendor_session_id.clear();
+        next.instructions_owed = false;  // the next start's conversation owes them as a new one does
+        next.instructions_carried = false;
+        if (Status ps = persist_session(next); !ps.is_ok()) return ps;
+        rt.snap = std::move(next);
+        rt.adapter = std::make_unique<HarnessAdapter>(harness);
+        configure_adapter_context(rt);
+    }
+    return Status::ok();
+}
+
 std::set<std::string> DriverSessionManager::seats_with_live_processes() const {
     std::set<std::string> out;
     for (const auto& [sid, rt] : sessions_) {
@@ -1383,7 +1400,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     const bool admin = seat_is_admin(rt.snap.config.ai_name);
     const auto decision = launch_key(rt.snap.config, admin);
     if (rt.snap.driver_alive && rt.proc != nullptr) {
-        if (decision == rt.started_key) return Status::ok();
+        if (decision == rt.started_key && !start_refused(rt.snap.config)) return Status::ok();
         // Running under a decision that no longer holds (the authority demoted its AI, say): stop it, start again.
         stop_for_wall_change(rt);
     }
@@ -1904,7 +1921,9 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         return Status::refused("cannot open turn while driver is down or held for sign-in");
     }
     // start_driver also re-decides a live driver: one started under a decision that no longer holds is restarted.
-    if (!rt.snap.driver_alive || rt.proc == nullptr || launch_key(rt.snap.config) != rt.started_key) {
+    // One that runs and may not start any more (tab_start.h) gets no other turn: start_driver stops it and says why.
+    if (!rt.snap.driver_alive || rt.proc == nullptr || launch_key(rt.snap.config) != rt.started_key ||
+        start_refused(rt.snap.config)) {
         Status ss = start_driver(rt.snap.config.session_id);
         if (!ss.is_ok()) return ss;
     }
@@ -3471,6 +3490,7 @@ std::string DriverSessionManager::launch_key(const SessionConfig& c, bool admin)
     add(c.ai_name);
     add(harness_name(c.harness));
     add(c.binary);
+    add(c.account);  // a driver goes on on the login it was started with
     add(c.account_home);
     add(c.project_dir);
     add(c.memory_dir);

@@ -75,11 +75,12 @@ void setup_roster_dir(const fs::path& state_dir) {
     fs::create_directories(state_dir / "nexus-config", ec);
     write_file(state_dir / "nexus-config" / "accounts.json",
                R"({"version":3,"owner":"pat","workspace_org":"robotgamedevelopers",)"
-               R"("accounts":[{"name":"fixture","provider":"claude","billing":"subscription"}]})");
+               R"("accounts":[{"name":"fixture","provider":"claude","billing":"subscription"})"
+               R"(,{"name":"fixture-codex","provider":"codex","billing":"subscription"},{"name":"fixture-grok","provider":"grok","billing":"subscription"},{"name":"fixture-antigravity","provider":"antigravity","billing":"subscription"},{"name":"fixture-muse","provider":"muse","billing":"subscription"}]})");
     write_file(state_dir / "nexus-config" / "ais.json",
                R"({"version":2,"ais":[)"
-               R"({"name":"emma","accounts":["fixture"],"admin":false},)"
-               R"({"name":"rowan","accounts":["fixture"],"admin":true}]})");
+               R"({"name":"emma","accounts":["fixture","fixture-codex","fixture-grok","fixture-antigravity","fixture-muse"],"admin":false},)"
+               R"({"name":"rowan","accounts":["fixture","fixture-codex","fixture-grok","fixture-antigravity","fixture-muse"],"admin":true}]})");
     nexus::app::test::store_claude_fixture_tokens(state_dir / "nexus-config");
 }
 
@@ -297,12 +298,13 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
     fs::create_directories(state_dir / "nexus-config", ec);
     write_file(state_dir / "nexus-config" / "accounts.json",
                R"({"version":3,"owner":"pat","workspace_org":"robotgamedevelopers",)"
-               R"("accounts":[{"name":"fixture","provider":"claude","billing":"subscription"}]})");
+               R"("accounts":[{"name":"fixture","provider":"claude","billing":"subscription"})"
+               R"(,{"name":"fixture-codex","provider":"codex","billing":"subscription"},{"name":"fixture-grok","provider":"grok","billing":"subscription"},{"name":"fixture-antigravity","provider":"antigravity","billing":"subscription"},{"name":"fixture-muse","provider":"muse","billing":"subscription"}]})");
     // Both seats admin=true so both receive live AF_UNIX listening sockets on Linux and macOS.
     write_file(state_dir / "nexus-config" / "ais.json",
                R"({"version":2,"ais":[)"
-               R"({"name":"seat_a","accounts":["fixture"],"admin":true},)"
-               R"({"name":"seat_b","accounts":["fixture"],"admin":true}]})");
+               R"({"name":"seat_a","accounts":["fixture","fixture-codex","fixture-grok","fixture-antigravity","fixture-muse"],"admin":true},)"
+               R"({"name":"seat_b","accounts":["fixture","fixture-codex","fixture-grok","fixture-antigravity","fixture-muse"],"admin":true}]})");
     nexus::app::test::store_claude_fixture_tokens(state_dir / "nexus-config");
 
     fs::create_directories(root / "work" / "seat_a");
@@ -1378,6 +1380,7 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         s_agy.session_id = "53";
         s_agy.ai_name = "seat_a";
         s_agy.harness = drivers::Harness::Antigravity;
+        s_agy.account = "fixture-antigravity";
         s_agy.binary = "/bin/sh";
         s_agy.account_home = agy_home.string();
         s_agy.project_dir = (root / "work" / "seat_a").string();

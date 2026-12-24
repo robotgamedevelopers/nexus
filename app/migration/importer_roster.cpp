@@ -208,7 +208,7 @@ public:
                 summed += std::string(rel) + "\n" + std::to_string(bytes->size()) + "\n" + *bytes;
             }
             for (const SeededVendorLogin& sl : seeded_logins_) {
-                const std::string home_rel = "harness/" + sl.provider + "/" + sl.ai_name;
+                const std::string home_rel = v2_harness_home(sl.provider, sl.ai_name);
                 const std::string login_dir_rel = home_rel + "/" + sl.dir_rel;
                 const std::string login_file_rel = login_dir_rel + "/" + sl.file_name;
                 const std::string marker_dir_rel = "migration/login-seeded";

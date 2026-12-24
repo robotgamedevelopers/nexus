@@ -82,6 +82,9 @@ int main() {
     auto no_program = r;
     no_program.programs.erase("codex");
     refuses(no_program, tab(H::Codex, "sub"), "names no program for it", __LINE__);
+    no_program.programs.clear();  // no drivers file at all: the tab has the program it was made with
+    starts(no_program, tab(H::Codex, "sub"), __LINE__);
+    refuses(no_program, tab(H::Codex, "spare"), "ivy's codex login is the account sub's", __LINE__);
     auto stranger = tab(H::Codex, "");
     stranger.ai_name = "nobody";
     starts(r, stranger, __LINE__);  // not the roster's to judge

@@ -2953,8 +2953,11 @@ done
                                 CHECK(m == "aurora\n");
                             }
 
-                            // 2) alice starts FIRST (even if attempting secondary account "shared-s"), bob starts SECOND:
-                            CHECK(start_seat("s-alice-sec", "alice", "shared-s", drv::Harness::Grok).is_ok());
+                            // 2) alice FIRST, on her secondary account "shared-s": refused, her Grok home is primary-p's.
+                            //    bob starts SECOND:
+                            const auto second_login = start_seat("s-alice-sec", "alice", "shared-s", drv::Harness::Grok);
+                            CHECK(!second_login.is_ok() &&
+                                  second_login.message().find("login is the account primary-p's") != std::string::npos);
                             CHECK(!fs::exists(eng_st / "harness/grok/alice/.grok/auth.json"));
                             CHECK(!fs::exists(eng_st / "migration/login-seeded/shared-s"));
 
