@@ -22,5 +22,7 @@ bool transcript_selected(const WindowActionContext& c, const starlark::detail::J
 // {"do": "quote", "clip"}: at the end of the shown session's draft, as a quote, the caret on the line under it; an
 // image's clip is attached to the draft instead, as the file it is. Nothing is sent.
 bool quote_clip(const WindowActionContext& c, const starlark::detail::JsonValue& action, std::string& why);
+// {"do": "image_not_copied", "image": its path}: the conversation says so under its entries.
+bool image_not_copied(const WindowActionContext& c, const starlark::detail::JsonValue& action, std::string& why);
 
 }  // namespace nexus::app::engine

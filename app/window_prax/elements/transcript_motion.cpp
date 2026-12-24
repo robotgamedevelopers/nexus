@@ -88,6 +88,7 @@ struct Settings {
     std::uint64_t asked_session = 0;
     std::string what;
     bool find_open = false;
+    bool find_loading = false;            // older entries are still coming
     std::string query;
     std::string find_of;                  // what decides which text shows: another, and it is read again
     PrColor match{}, current{}, selection{};
@@ -144,7 +145,7 @@ public:
             return found != nullptr ? *found : none;
         };
         std::optional<double> serial, fraction, seconds, opacity;
-        std::optional<bool> open, rich, quote;
+        std::optional<bool> open, loading, rich, quote;
         std::optional<PrColor> match, current, selection;
         std::string session;
         const auto& request = part("request");
@@ -153,7 +154,7 @@ public:
         const auto& flash = part("flash");
         if (!r.number(request, "serial", 0, 9e15, serial, at + ".request") ||
             !r.text(request, "session", session, at + ".request") || !r.text(request, "what", next_.what, at + ".request") ||
-            !r.flag(find, "open", open, at + ".find") || !r.text(find, "query", next_.query, at + ".find") ||
+            !r.flag(find, "open", open, at + ".find") || !r.flag(find, "loading", loading, at + ".find") || !r.text(find, "query", next_.query, at + ".find") ||
             !r.text(find, "of", next_.find_of, at + ".find") ||
             !r.color(find, "match", match, at + ".find") || !r.color(find, "current", current, at + ".find") ||
             !r.color(*node, "selection", selection, at) ||
@@ -173,6 +174,7 @@ public:
             next_.asked_session = next_.asked_session * 10 + static_cast<std::uint64_t>(c - '0');
         }
         next_.find_open = open.value_or(false);
+        next_.find_loading = loading.value_or(false);
         if (next_.find_open && (!match || !current)) return r.fail(at + ".find needs match and current colours");
         next_.match = match.value_or(PrColor{});
         next_.current = current.value_or(PrColor{});
@@ -251,6 +253,7 @@ public:
         }
         scroller_ = scroller;
         shown_ = session;
+        if (glide_frame_ != f.serial) glance(f);
         const bool stood = std::exchange(moved_, false) && !came;
         shift_ = 0;
         asides_.clear();
@@ -272,8 +275,8 @@ public:
 
     void laid_out(Frame& f, const TranscriptColumn&) override {
         // One frame brings a match into view; if it did not, or there is none, the view is the person's again: one that
-        // arrives later pulls nothing.
-        if (reveal_ && (find_.current() != nullptr || !find_.pending())) reveal_ = false;
+        // arrives later pulls nothing. While older entries are coming a match may be among them, and is waited for.
+        if (reveal_ && (find_.current() != nullptr || !(find_.pending() || set_.find_loading))) reveal_ = false;
         // The place the column takes its anchor at (scrolled), and what the person scrolls before the next round is
         // measured from.
         read_place(f, shown_);
@@ -288,6 +291,13 @@ public:
                 const PrLayoutVec to{info.offset.x, prLayoutUnitFromPx(*laid_at_)};
                 prUiScrollTo(f.ui, scroller_, to, PrUiScrollBehavior_Instant);
                 places_->offsets[shown_] = *laid_at_;
+            }
+            // What was laid out moved under a glide: a reply above it was not as tall as guessed, or the end it leaves
+            // went on. The glide goes as far from there as it had left to go; it would stop at a place that has moved.
+            const float rest = std::exchange(glide_rest_, 0.0f);
+            if (rest != 0 && left == 0 && std::fabs(*laid_at_ - glide_from_) > 0.5f) {
+                const PrLayoutVec to{info.offset.x, prLayoutUnitFromPx(*laid_at_ + rest)};
+                prUiScrollTo(f.ui, scroller_, to, PrUiScrollBehavior_Smooth);
             }
             if (left != 0) {
                 // The rest of the glide, from where the view was laid out: what was set may be past the end.
@@ -376,6 +386,19 @@ private:
         }
     }
 
+    // Where a glide under way is as the frame begins, and how far it has to go.
+    void glance(Frame& f) {
+        glide_frame_ = f.serial;
+        glide_rest_ = 0;
+        PrLayoutScrollInfo info{};
+        if (scroller_ == kPrLayoutNodeNone || !prLayoutNodeScrollInfo(f.tree, scroller_, &info) || !info.scrollContainer) return;
+        PrLayoutVec target{};
+        prUiScrollTarget(f.ui, scroller_, &target);
+        const std::int32_t to = std::clamp(target.y.raw, info.range.top.raw, std::max(info.range.top.raw, info.range.bottom.raw));
+        glide_from_ = prLayoutUnitToPx(info.offset.y);
+        glide_rest_ = prLayoutUnitToPx(PrLayoutUnit{to}) - glide_from_;
+    }
+
     // The column stood the session somewhere else (stand): the same entry's place, now that entries came before it or
     // hide mode changed. What the person scrolled since the last layout, and what is left of a wheel's glide, go on from
     // there: neither is lost.
@@ -409,7 +432,7 @@ private:
     // round makes, so it goes to the layout as it is: prUiScrollTo would hold it within the last layout's range.
     void set_scroll(Frame& f, PrLayoutVec offset) {
         prUiScrollTo(f.ui, scroller_, prLayoutNodeScroll(f.tree, scroller_), PrUiScrollBehavior_Instant);
-        glide_left_ = travelled_ = 0;
+        glide_left_ = travelled_ = glide_rest_ = 0;
         prLayoutNodeSetScroll(f.tree, scroller_, offset);
     }
     void scroll_to(Frame& f, float offset) {
@@ -443,11 +466,12 @@ private:
         } else if (what == "find_open") {
             find_.refresh({}, ~std::uint64_t(0), {}, true);   // the cursor starts again, on the newest match
             told_.reset();
-            reveal_ = true;
+            reveal_matches(column);
             selection_.clear();
         } else if (what == "find_next" || what == "find_previous") {
             what == "find_next" ? find_.next() : find_.previous();
-            reveal_ = true;
+            reveal_matches(column);   // with none to step to, as a search that begins
+            if (find_.current() != nullptr) reveal_upto_ = ~std::uint64_t(0);
         } else if (what == "copy_selection") {
             if (selection_.pieces().empty()) return;
             auto clip = window::clipOfPieces(selection_.pieces(), set_.image_words);
@@ -464,6 +488,12 @@ private:
         }
     }
 
+    // The newest match among the entries there are now, or among the older ones still coming, is to be brought into view.
+    void reveal_matches(const TranscriptColumn& column) {
+        reveal_ = true;
+        reveal_upto_ = column.entry_count() != 0 ? column.entry(column.entry_count() - 1).entry_seq : ~std::uint64_t(0);
+    }
+
     // Counts the matches, and where the current one is to be brought into view and its item is outside it, stands the
     // view so that the item's top is a third of it down; its very line is revealed once it is lit (light).
     TranscriptPlace find(Frame& f, const TranscriptColumn& column, float viewport, TranscriptPlace at) {
@@ -473,7 +503,7 @@ private:
         const bool new_query = find_.query() != std::string_view(set_.query).substr(0, TranscriptFind::kMaxQueryBytes);
         if (new_query) {
             find_.setQuery(set_.query);
-            if (!stale) reveal_ = true;   // typed; a bar that came back with its session moves nothing
+            if (!stale) reveal_matches(column);   // typed; a bar that came back with its session moves nothing
         }
         if (stale || entries_.size() != column.entry_count() || generation_ != column.generation()) {
             generation_ = column.generation();
@@ -492,6 +522,10 @@ private:
 
         const auto* current = find_.current();
         if (!reveal_ || current == nullptr) return at;
+        if (current->origin > reveal_upto_) {   // said since the search began: it is counted, and pulls nothing
+            reveal_ = false;
+            return at;
+        }
         float top = column.inset(), bottom = top;
         std::uint32_t seen = 0;   // the matches in the entry's pieces so far
         for (std::size_t i = 0; i < column.item_count(); ++i) {
@@ -637,7 +671,10 @@ private:
 
     void pick(Frame& f, const ImageMenuGesture::Step& step) {
         if (!step.chosen) return;
-        if (!copy(f, "image_copied", clip_of(menu_image_, set_.image_words))) return;
+        if (!copy(f, "image_copied", clip_of(menu_image_, set_.image_words))) {
+            f.emit("{\"kind\":\"image_not_copied\",\"image\":" + jl::json_escape(menu_image_.path) + "}");
+            return;
+        }
         flash_box_ = menu_box_;
         flash_start_ = f.time_s;
     }
@@ -739,6 +776,9 @@ private:
     bool moved_ = false;
     float shift_ = 0;                       // px the column moved the view this round, for what came above it
     float travelled_ = 0;                   // px scrolled off an end that only this frame's layout knows
+    float glide_from_ = 0, glide_rest_ = 0; // a glide as the frame began (glance)
+    std::uint64_t glide_frame_ = 0;
+    std::uint64_t reveal_upto_ = ~std::uint64_t(0);   // the newest entry a match may be in and be brought into view
     float glide_left_ = 0;                  // px of a wheel's glide to go on with once this frame is laid out
     std::optional<float> laid_at_;          // where the last layout left the shown session, at its end too
     bool leaving_ = false;                  // at its end, with a glide or a page key off it that has moved nothing yet

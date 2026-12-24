@@ -41,7 +41,11 @@ add_library(nexus_app_window_motion STATIC
     clip_content.h
     clip_content.cpp
     image_menu.h
+    prompt_notes.h
     quote_text.h
+    prompt_quotes.h
+    pending_dash.h
+    prompt_quotes.cpp
     entry_lines.h
     entry_lines.cpp
     transcript_items.h
@@ -64,6 +68,7 @@ add_library(nexus_app_window STATIC
     composer.h
     disconnected.h
     disconnected.cpp
+    prompt_history.h
     transcript.h
     transcript.cpp
     transcript_control.h

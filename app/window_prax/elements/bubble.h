@@ -16,6 +16,10 @@
 //   balanced                 its width is narrowed so its lines are even; `room_inset` px of the column are not its
 //   role, ink                of its one line, where what it shows is a line and not a message
 //   text                     how a message in it is drawn (window_reply.star reply_look)
+//   pending                  it is not sent yet: a dashed outline marches round it and its text breathes (v1:
+//                            pendingBubble, paintBubbleOutline). width, ink; dash and gap, in widths of the line; seconds,
+//                            a dash's step (0: still); breath, how much of its light the text gives up, every
+//                            breath_seconds; still, no motion
 #pragma once
 
 #include "element.h"
@@ -27,6 +31,13 @@
 #include <vector>
 
 namespace nexus::app::window_prax {
+
+struct PendingLook {
+    float width = 0;
+    PrColor ink{};
+    float dash = 0, gap = 0, seconds = 0, breath = 0, breath_seconds = 1;
+    bool still = false;
+};
 
 struct BubbleLook {
     bool at_end = false;
@@ -43,6 +54,7 @@ struct BubbleLook {
     PrKitTextRole role = PrKitTextRole_Body;
     std::optional<PrColor> ink;
     ReplyLook text;
+    std::optional<PendingLook> pending;
 
     bool read(Reader& r, const JsonValue& node, const std::string& where);
 };
@@ -103,7 +115,11 @@ public:
     bool read(Reader& r, const JsonValue& node, const std::string& where) override;
     void commit() override { spec_ = std::move(next_); }
     void declare(Frame& f, PrLayoutNode parent) override;
-    bool wants_frame(double now_s) const override { return own_drawer_ && own_drawer_->wants_frame(now_s); }
+    bool wants_frame(double now_s) const override {
+        const auto& pending = spec_.look.pending;
+        return (own_drawer_ && own_drawer_->wants_frame(now_s)) ||
+               (pending && !pending->still && ((pending->width > 0 && pending->seconds > 0) || pending->breath > 0));
+    }
 
     // For the rounds until the next call.
     void lend(const BubbleHost& host) { host_ = host; }
@@ -119,7 +135,17 @@ private:
         std::string text;
         std::vector<Line> lines;
     };
+    // What the outline's painter reads when the frame is recorded, after the round that asked for it.
+    struct Outline {
+        PendingLook look;
+        float radius = 0;
+        unsigned step = 0;
+    };
+    static void paint_outline(void* context, PrVec2 size, PrDrawList* list);
+    void declare_outline(Frame& f, PrLayoutNode bubble);
+
     Spec spec_, next_;
+    Outline outline_;
     BubbleHost host_;
     std::unique_ptr<ReplyDrawer> own_drawer_;   // for one that stands outside a transcript
     BalancedWidths own_widths_;

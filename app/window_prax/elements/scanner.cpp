@@ -8,6 +8,7 @@
 #include "pr/color_space.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstring>
 #include <set>
@@ -43,7 +44,11 @@ struct Session {
         }
         if (id.empty()) return r.fail(where + " has no session");
         // The game names a session by its id, or by any other name of its own for a page with none.
-        key = prHashString(view_of(id), 0x5363616eu);
+        // By its id the strip is the one the prompt's caret takes its time from (ScannerStrips::session_key).
+        std::uint64_t number = 0;
+        const auto [end, bad] = std::from_chars(id.data(), id.data() + id.size(), number);
+        key = bad == std::errc{} && end == id.data() + id.size() ? w::ScannerStrips::session_key(number)
+                                                                  : prHashString(view_of(id), 0x5363616eu);
         look = shown.value_or(Look::None);
         agents = static_cast<unsigned>(count.value_or(1));
         return true;
@@ -199,7 +204,7 @@ public:
     PrLayoutNode row() const override { return row_; }
 
     double clock(const Frame& f) const override {
-        return f.scanner_strips.clock(spec_.session.key, f.time_s, is_still(f), spec_.style);
+        return f.scanner_strips.clock(spec_.session.key, f.time_s);
     }
 
     void declare(Frame& f, PrLayoutNode parent) override {

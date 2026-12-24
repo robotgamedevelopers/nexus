@@ -16,6 +16,7 @@
 #include <ctime>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace nexus::app::engine {
 
@@ -44,6 +45,7 @@ struct WindowStateInput {
     std::optional<WindowNotch> notch{};         // none: nothing covers the window
     const WindowSecrets* secrets = nullptr;   // null: no server, or a test without one
     std::string version{};                      // this nexus's own
+    std::vector<std::string> sending = {};    // the shown session's messages on their way, oldest first
 };
 
 // Each returns one JSON object.
@@ -57,12 +59,12 @@ std::string link(const WindowStateInput& in);       // {"ready"}: the window hol
 std::string tabs(const WindowStateInput& in);       // {"tabs": [{"id", "kind", "ai", "title"}], "selected": id}; a
                                                     // server's dashboard has its "url" and "profile" too
 std::string dashboard(const WindowStateInput& in);  // {"home", "reload"}: how often each was asked (app/window/dashboard_page.h)
-std::string session(const WindowStateInput& in);    // the selected tab's session: {"id", "ai", "hide", "problem", "credits":
+std::string session(const WindowStateInput& in);    // the selected tab's session: {"id", "ai", "hide", "problem", "goal", "credits":
                                                     // {"account", "resets"} while it is out of them}, {} for none
 // What the state cursor shows: the selected tab's session, {"session", "look": "none"|"grey"|"pulse"|"red"|"outline",
 // "agents", "nudges"}, and "others", every other session of the window's tabs, {"session", "look", "agents"}.
 std::string cursor(const WindowStateInput& in);
-std::string prompt(const WindowStateInput& in);     // {"empty", "held", "focused", "top"}
+std::string prompt(const WindowStateInput& in);     // {"empty", "focused", "held", "sending", "queued", "images"}
 std::string menu(const WindowStateInput& in);       // {"open": "" | "session" | "account" | ..., "sessions": [{"id", "name", "look", "shown"}]}: the selected AI tab's live
                                                     // sessions, newest first; look: "grey" | "pulse" | "red" | "outline"
 // The open picker (scripts/views/window_pickers.star), {} for none: {"kind", "value": the lit row, "" for the one it opens

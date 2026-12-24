@@ -1,4 +1,9 @@
-"""The prompt: which keys send, hold and clear, and what each does, as a list of actions.
+"""The prompt: its box, the bubbles that stand above it, which keys send, hold and clear, and what each does.
+
+The window composes three things from here: view(state, layer), the prompt's box under the conversation; bubbles(state,
+layer), what the person said that the conversation does not show yet, which stand under its last entry; and event(state,
+event, layer). The draft itself never comes here: the engine's prompt (app/window_prax/elements/prompt.h names every field
+of its node) edits it, and draws it, from the look below.
 
 The engine (app/engine/prompt_keys.cpp) calls two functions here, from its key press:
 
@@ -18,15 +23,16 @@ picker_open (kind), set_account (name). v1.0.80: src/view.cpp promptKey, src/fra
 
 load("scripts/views/attachments.star", "attachment_not_loaded_text", "attachment_uploading_text")
 load("scripts/views/commands.star", "PROMPT_SEND_KEYS", "prompt_key", "slash_command")
-load("scripts/views/window_config.star", "CLEAR_DRAFT_KEYS", "client_config", "normal_chord", "send_chords")
-load("scripts/views/window_pickers.star", "shown_as", "usable")
-load("scripts/views/window_rules.star", "open_picker")
+load("scripts/views/window_accounts.star", "open_picker", "shown_as", "usable")
+load("scripts/views/window_config.star", "CLEAR_DRAFT_KEYS", "client_config", "normal_chord", "prompt_style", "send_chords", "ui_keys")
+load("scripts/views/window_reply.star", "IMAGE_CORNER_SHARE", "PROMPT_PADDING_X", "reply_look")
+load("scripts/views/window_transcript.star", "CARET_HEIGHT", "PROMPT_HEIGHT", "entry_look")
 load("scripts/views/window_sounds.star", "EVENT_CUES", sound_event = "event")
 load("scripts/views/window_words.star", "ACCOUNTS_KNOWN", "ACCOUNTS_NONE", "ACT_NEEDS_SERVER", "ACT_REFUSED", "NO_SUCH_ACCOUNT", "fill", "say")
 
 # No __exports__: these are the window's own calls (StarlarkHost::call), not functions an AI may call by RPC.
 
-# What prompt_key may ask for that this window does itself. Its other window commands (/help, /new, ...) go to the
+# What prompt_key may ask for that this window does itself. Its other window commands (/new, ...) go to the
 # server as typed, which says what it can do with each, until the piece that shows them carries them out.
 _CARRIED_OUT = ["load", "hold", "release", "nudge", "take_queue", "interrupt", "send", "queue", "notice"]
 
@@ -40,6 +46,19 @@ def prompt_chords(layer = {}, platform = "macos"):
         out[normal_chord(chord, platform)] = name
     out.pop("", None)
     return out
+
+def edit_chords(layer = {}, platform = "macos"):
+    """The keys that are the prompt's only for the draft it holds, by what they do: "older" and "newer" step through what
+    was sent here, from an empty prompt; "remove_image", at the draft's start, takes away the newest image that goes with
+    it. Anywhere else each is the text's own key. "repeats" lists those a held key goes on with."""
+    config = client_config(layer)
+    keys, flags = ui_keys(config, platform), config["ui_flags"]
+    names = [("remove_attachment", "remove_image")]
+    if flags["prompt_history"]:
+        names += [("history_previous", "older"), ("history_next", "newer")]
+    out = {normal_chord(keys.get(key, ""), platform): name for key, name in names}
+    out.pop("", None)
+    return {"chords": out, "repeats": ["older", "newer"] if flags["prompt_history_repeat"] else []}
 
 def _sound(happened):
     # One a press, first: the cue that window_sounds.star has for what the press did.
@@ -102,13 +121,15 @@ def prompt_actions(state, layer = {}):
     words = text.split()
     # Without the Prax window (a build that has none, or a frame it could not draw) no picker opens: the words go to the
     # server, which answers /model and /effort in the conversation.
-    pickers = state.get("pickers", False)
+    pickers = state.get("cards", True)
     if pickers and words in [["/model"], ["/effort"]]:
         return [{"do": "command_ran", "remember": False}] + open_picker(words[0][1:])
     if pickers and words[:1] == ["/account"]:
         return _account_command(words, state, config)
     ops = prompt_key(state, config)
     names = [op["op"] for op in ops]
+    if names == ["help"] and state.get("cards", True):   # a window that draws no card has no sheet to show
+        return [{"do": "show_help"}, {"do": "clear_draft"}]     # it ran, so it leaves the draft; what is held stays
     if [n for n in names if n not in _CARRIED_OUT or (n == "load" and not pickers)] or (command and words[0] == "/account"):
         ops = [{"op": "send" if command else "hold"}]
         names = [ops[0]["op"]]
@@ -150,6 +171,251 @@ def prompt_actions(state, layer = {}):
             out += (_sound("prompt_sent") if _is_goal(text) or not command else []) + [{"do": "send_draft", "after_files": waits}]
     return out
 
+# ---- The box ----------------------------------------------------------------------------------------------------------
+
+# What v1.0.80 kept in code (src/window_app.h PromptStyle and TranscriptStyle, src/style.h, src/view.cpp), each the default
+# of a setting of the same name.
+MAX_LINES = 8                        # prompt_style.max_lines: it grows this far, then scrolls
+TEXT_LIMIT = 32 * 1024               # bytes of a draft, the server's own limit
+STYLED_SPANS = 64                    # the Markdown spans that take their faces
+BOLD_WEIGHT = 700                    # ui_style.bold_weight
+PENDING_DASH_SECONDS = 2             # transcript_style.pending_dash_seconds: the held bubble's dashes, a step
+PENDING_TEXT_PULSE = 0.10            # how much of its light its text gives up, and how often
+PENDING_TEXT_SECONDS = 2.8
+SCANNER_CURVE = [[0, 0], [0.5, 1], [1, 0]]
+SCANNER_SECONDS = 1.5
+SCANNER_PEAK = 3
+SCANNER_PULSE_FLOOR = 0.12
+
+def _shows(state):
+    return bool(state.get("session", {}).get("id", ""))
+
+def _covered(state):
+    """Whether a menu or a card has the keys: the prompt shows no caret and no selection meanwhile. `link.holds` is the
+    card over a window that lost its server."""
+    return (bool(state.get("menu", {}).get("open")) or bool(state.get("picker", {}).get("kind")) or bool(state.get("modal", {}).get("open")) or
+            bool(state.get("link", {}).get("holds")))
+
+def _chords(config, name, platform):
+    chord = normal_chord(ui_keys(config, platform).get(name, ""), platform)
+    return [chord] if chord else []
+
+def prompt_node(state, layer = {}, scale = 1):
+    """The prompt of the session the window shows."""
+    config = client_config(layer)
+    ui, style, prompt = config["ui_style"], config["transcript_style"], prompt_style(config)
+    platform = state.get("window", {}).get("platform", "macos")
+    caret = prompt.get("caret_height", CARET_HEIGHT) * scale
+    return {
+        "kind": "prompt",
+        "key": "prompt",
+        "session": state["session"]["id"],
+        "active": not _covered(state),
+        # Typing anywhere in an AI's tab types here, but while the find bar or a selected message has the keys.
+        "focus": not state.get("find", {}).get("open", False) and not state.get("transcript", {}).get("selected", False),
+        "animate": style["idle_animations"] == True,
+        "limit": TEXT_LIMIT,
+        "spans": STYLED_SPANS,
+        "width_percent": prompt["width"],
+        "height": prompt.get("height", PROMPT_HEIGHT) * scale,
+        "padding_x": prompt.get("padding_x", PROMPT_PADDING_X) * scale,
+        "line_pitch": ui["line_pitch"] * scale,
+        "max_lines": prompt.get("max_lines", MAX_LINES),
+        "fill": prompt["fill"],
+        "border": prompt["border"],
+        "border_width": ui["prompt_border_width"],
+        "radius": prompt["radius"] * scale,
+        "ink": prompt["ink"],
+        "bold": prompt["bold"],
+        "bold_weight": ui.get("bold_weight", BOLD_WEIGHT),
+        "strong_weight": config.get("message_card", {}).get("email_weight", BOLD_WEIGHT),
+        "normal_weight": ui["normal_weight"],
+        "markup_opacity": ui["prompt_markup_opacity"],
+        "text_peak": prompt["text_peak"],
+        # Its quotes, code and links as the message it will be shows them.
+        "text": reply_look(layer, "person", scale),
+        "copy": _chords(config, "copy", platform),
+        "cut": _chords(config, "cut", platform),
+        "caret": {
+            "ink": prompt["caret_ink"],
+            "off": prompt["fill"],
+            "height": caret,
+            "width": caret * prompt["caret_aspect"],
+            "radius": prompt["caret_radius"] * scale,
+            "offset_y": prompt["caret_offset_y"] * scale,
+            "gap": prompt["caret_gap"] * scale,
+            "thin": ui["insertion_caret_width"] * scale,
+            "thin_min": ui["insertion_caret_min_width"],
+            # Its light is the scanner's one lamp's, in its colours, half a cycle from it on the bar's own clock.
+            "dim": ui["scanner_dim_gain"],
+            "core": ui["scanner_core"],
+            "peak": style.get("scanner_peak", SCANNER_PEAK),
+            "glow_radius": ui["scanner_glow_radius"] * scale,
+            "glow_strength": ui["scanner_glow_strength"],
+            "curve": style.get("scanner_curve", SCANNER_CURVE),
+            "motion": style.get("scanner_motion", "ease"),
+            "seconds": style.get("scanner_seconds", SCANNER_SECONDS),
+            "floor": style.get("scanner_pulse_floor", SCANNER_PULSE_FLOOR),
+        },
+        "selection": {
+            "opacity": ui["selection_opacity"],
+            "floor": ui["caret_floor"],
+            "amplitude": ui["selection_pulse_amplitude"],
+            "peak": prompt["caret_peak"],
+            "curve": prompt["caret_curve"],
+            "motion": prompt["caret_motion"],
+            "seconds": prompt["caret_seconds"],
+        },
+    }
+
+def tray(state, layer = {}, scale = 1):
+    """The images that go with the next message, the newest of them, in the order they came; none when there is none."""
+    count = state.get("prompt", {}).get("images", 0)
+    if not count:
+        return []
+    config = client_config(layer)
+    ui, prompt = config["ui_style"], config["prompt_style"]
+    size = ui["attachment_stamp_size"] * scale
+    room = ui["footer_padding"] * scale
+    first = max(0, count - max(1, int(ui["attachment_stamp_stack"])))
+    stamps = [{
+        "kind": "stamp",
+        "key": "stamp." + str(i),
+        "session": state["session"]["id"],
+        "index": i,
+        "size": size,
+        "radius": min(config["transcript_style"]["radius"] * scale, size * IMAGE_CORNER_SHARE),
+        "fill": prompt["fill"],
+        "outline_ink": prompt["border"],
+        "outline_width": ui["output_border_width"] * scale,
+    } for i in range(first, count)]
+    if first:
+        stamps.append({"kind": "label", "key": "stamps_more", "text": say(config, "attachment_more", count = first),
+                       "role": "meta", "ink": config["transcript_style"]["status_ink"], "wrap": "auto", "preserve": True})
+    # On the prompt's left edge, one room from the conversation above and from the prompt below.
+    return [{"kind": "row", "key": "tray", "flex": "fixed", "align": "center", "wrap": True, "gap": room,
+             "width_percent": prompt["width"], "margin_bottom": room, "children": stamps}]
+
+def view(state, layer = {}):
+    """The foot of the window: the prompt, centred, with its room above and below, and over it what goes with it."""
+    if not _shows(state):
+        return []
+    room = client_config(layer)["ui_style"]["footer_padding"]
+    return [{"kind": "column", "key": "footer", "flex": "fixed", "align": "center", "padding_top": room, "padding_bottom": room,
+             "children": tray(state, layer) + [prompt_node(state, layer)]}]
+
+# ---- The bubbles above it ---------------------------------------------------------------------------------------------
+
+def bubbles(state, layer = {}, scale = 1):
+    """What the person said that the conversation does not show yet, top to bottom: what waits unread on the server and
+    what is on its way, as sent messages, and what is held, dashed, always the lowest."""
+    prompt = state.get("prompt", {})
+    config = client_config(layer)
+    ui, style = config["ui_style"], config["transcript_style"]
+    look = entry_look("person", {}, layer, scale)
+    # A bubble of the foot has no ink of its own for a word that is a whole message (entry_look's inks).
+    look.pop("inks", None)
+    out = []
+    for name in ["queued", "sending"]:
+        for i, text in enumerate(prompt.get(name, [])):
+            out.append({"kind": "bubble", "key": name + "." + str(i), "look": look, "text": text})
+    held = prompt.get("held", "")
+    if held:
+        pending = {
+            "width": style["pending_outline_width"] * scale,
+            "ink": config["prompt_style"]["caret_ink"],
+            "dash": ui["pending_dash_length"],
+            "gap": ui["pending_dash_gap"],
+            "seconds": style.get("pending_dash_seconds", PENDING_DASH_SECONDS),
+            "breath": style.get("pending_text_pulse", PENDING_TEXT_PULSE),
+            "breath_seconds": style.get("pending_text_seconds", PENDING_TEXT_SECONDS),
+            "still": style["idle_animations"] != True,
+        }
+        # Its outline is the dashes: it has none of a sent message's (transcript_style.sent_outline_width).
+        out.append({"kind": "bubble", "key": "held", "look": dict(look, pending = pending, outline_width = 0), "text": held})
+    return out
+
+# ---- Its events -------------------------------------------------------------------------------------------------------
+
+def event(state, event, layer = {}):
+    """The prompt's own keys, and what its box says happened; [] for another's event."""
+    if not _shows(state) or _covered(state):
+        return []
+    kind = event["kind"]
+    if kind == "prompt_cut":
+        return [{"do": "prompt_cut", "given": event["given"], "kept": event["kept"]}]
+    if kind == "prompt_copied":
+        return _sound("copied")
+    if kind != "key" or state.get("find", {}).get("open", False):
+        return []
+    name = prompt_chords(layer, state.get("window", {}).get("platform", "macos")).get(event["chord"])
+    if name == None:
+        return []
+    return [{"do": "none"}] if event["repeat"] else [{"do": "prompt_key", "key": name}]
+
+# ---- Tests ------------------------------------------------------------------------------------------------------------
+
+_STATE = {
+    "window": {"width": 1000, "height": 780, "platform": "linux"},
+    "session": {"id": "7", "ai": "ada"},
+    "prompt": {"empty": True, "held": "one", "sending": ["two"], "queued": ["three", "four"]},
+}
+
+def test_the_box():
+    node = view(_STATE)[0]["children"][0]
+    if node["session"] != "7" or not node["active"] or not node["focus"]:
+        fail("the prompt of the shown session has the keys")
+    if view({"session": {}}) != []:
+        fail("a dashboard has no prompt")
+    covered = prompt_node(dict(_STATE, picker = {"kind": "model"}))
+    if covered != prompt_node(dict(_STATE, menu = {"open": "session"})):
+        fail("a picker covers it as a menu does")
+    if covered["active"] or prompt_node(dict(_STATE, find = {"open": True}))["focus"]:
+        fail("a menu takes the caret, and the find bar the keys")
+    if prompt_node(dict(_STATE, link = {"ready": True, "holds": True}))["active"]:
+        fail("the card of a lost server takes the caret")
+    if prompt_node(_STATE, {"prompt_style": {"fill": "#123456"}})["fill"] != "#123456":
+        fail("the layer's fill")
+
+def test_the_tray():
+    state = dict(_STATE, prompt = {"images": 6})
+    row = view(state)[0]["children"][0]
+    if [n["key"] for n in row["children"]] != ["stamp.2", "stamp.3", "stamp.4", "stamp.5", "stamps_more"]:
+        fail("the newest four, and how many more: " + str([n["key"] for n in row["children"]]))
+    if len(view(_STATE)[0]["children"]) != 1:
+        fail("no image, no row")
+
+def test_edit_chords():
+    said = edit_chords({"ui_keys": {"history_previous": "Command+K", "remove_attachment": ""}, "ui_flags": {"prompt_history_repeat": False}})
+    if said["chords"].get("Command+K") != "older" or "remove_image" in said["chords"].values() or said["repeats"] != []:
+        fail("the layer's keys and flags: " + str(said))
+    if "older" in edit_chords({"ui_flags": {"prompt_history": False}})["chords"].values():
+        fail("history off")
+
+def test_the_bubbles_order():
+    nodes = bubbles(_STATE)
+    if [n["text"] for n in nodes] != ["three", "four", "two", "one"]:
+        fail("unread, then on its way, then held: " + str([n["text"] for n in nodes]))
+    if [n["key"] for n in nodes if "pending" in n["look"]] != ["held"]:
+        fail("only what is held is dashed")
+    outlined = bubbles(_STATE, {"transcript_style": {"sent_outline_width": 3}})
+    if [n["look"].get("outline_width", 0) for n in outlined if n["key"] == "held"] != [0]:
+        fail("what is held has the dashes and no outline besides")
+    if bubbles(dict(_STATE, prompt = {"empty": True})) != []:
+        fail("nothing waits")
+
+def test_events():
+    if event(_STATE, {"kind": "prompt_cut", "given": 40000, "kept": 32768})[0]["do"] != "prompt_cut":
+        fail("a cut is said")
+    layer = {"ui_keys": {"submit": "Command+J"}}
+    press = {"kind": "key", "chord": "Command+J", "repeat": False}
+    if event(_STATE, press, layer) != [{"do": "prompt_key", "key": "Enter"}]:
+        fail("the layer's key sends")
+    if event(_STATE, dict(press, repeat = True), layer) != [{"do": "none"}]:
+        fail("a held key's repeat is taken and does nothing")
+    if event(dict(_STATE, menu = {"open": "session"}), press, layer) != [] or event(_STATE, dict(press, chord = "A"), layer) != []:
+        fail("a key that is not the prompt's")
+
 def _press(key, text = "", held = False, busy = False, queued = 0, **more):
     state = {"key": key, "text": text, "held": held, "busy": busy, "queued": queued, "waits": held or bool(text.strip())}
     state.update(more)
@@ -158,6 +424,10 @@ def _press(key, text = "", held = False, busy = False, queued = 0, **more):
         name = action["do"]
         out.append(action["cue"] if name == "sound" else name + ("+interrupt" if action.get("interrupt") else "") + ("+after" if action.get("after_files") else ""))
     return out
+
+def test_help_opens_its_sheet():
+    if _press("Enter", "/help") != ["show_help", "clear_draft"]:
+        fail("/help is the window's: " + str(_press("Enter", "/help")))
 
 def test_the_locked_table():
     # The cues are read from window_sounds.star, so that changing one fails no test and is taken live.
@@ -217,14 +487,14 @@ def test_the_commands_that_open_a_picker():
     # Each is the draft and leaves it; /load and /account come back with Up, as in v1.
     accounts = [{"name": "auto"}, {"name": "a", "label": "Work", "email": ""}, {"name": "b", "label": "", "email": "b@example.com"}, {"name": "c", "label": "work", "email": ""}]
     def do(key, text, **more):
-        return prompt_actions(dict({"key": key, "text": text, "held": False, "busy": False, "queued": 0, "waits": True, "ai": "ada", "accounts": accounts, "pickers": True}, **more), {})
+        return prompt_actions(dict({"key": key, "text": text, "held": False, "busy": False, "queued": 0, "waits": True, "ai": "ada", "accounts": accounts, "cards": True}, **more), {})
     for key, text, kind, remember in [
         ("Enter", "/model", "model", False), ("Command+Enter", " /effort ", "effort", False),
         ("Enter", "/load", "load", True), ("Enter", "/account", "account", True),
     ]:
         if do(key, text) != [{"do": "command_ran", "remember": remember}] + open_picker(kind):
             fail(text + ": " + str(do(key, text)))
-        if [a["do"] for a in do("Enter", text, pickers = False)] != ["send_draft"]:
+        if [a["do"] for a in do("Enter", text, cards = False)] != ["send_draft"]:
             fail("with no picker to open, " + text + " goes to the server")
     if do("Enter", "/account B@Example.com") != [{"do": "command_ran", "remember": True}, {"do": "set_account", "name": "b"}]:
         fail("/account takes the email in any case")

@@ -3502,7 +3502,8 @@ void test_composer_pointer_selection() {
     CHECK(shell.select_tab(2, 2.0).is_ok());
     shell.move_prompt_selection(x0, y, 2.1);
     CHECK(draft.caret == 4 && draft.selection_anchor == 4);
-    CHECK(shell.draft_for_session(202).caret == 0);
+    // Its own caret is at its draft's end, where coming to a session puts it: the drag left behind moves neither.
+    CHECK(shell.draft_for_session(202).caret == 13 && shell.draft_for_session(202).selection_anchor == 13);
 }
 
 void test_composer_visual_wrapping_preserves_draft_offsets() {

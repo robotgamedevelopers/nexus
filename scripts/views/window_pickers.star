@@ -14,6 +14,7 @@ it closes it. The others leave the strip its presses and its keys (src/view.cpp 
 """
 
 load("scripts/views/session_labels.star", "session_unnamed")
+load("scripts/views/window_accounts.star", "shown_as", "usable")
 load("scripts/views/window_cards.star", "rows_card")
 load("scripts/views/window_config.star", "client_config", "normal_chord", "ui_keys")
 load("scripts/views/window_rules.star", "key_action", "picker_state", "window_answer")
@@ -37,15 +38,6 @@ def _row_label(role, ink = None):
     if ink:
         label["ink"] = ink
     return label
-
-def usable(account):
-    """Whether it is an account a person can pick: not the automatic mode, not a command (src/account_menu.h pickable)."""
-    name = account["name"]
-    return name != "" and name != "auto" and not name.startswith("+")
-
-def shown_as(account):
-    """The name a person knows an account by: its email, else its label, else its name."""
-    return account.get("email") or account.get("label") or account["name"]
 
 def _account_rows(picker, config, ai):
     """/account's rows: every linked account in the server's order, signed in or not; the lit one is `value`, else the one

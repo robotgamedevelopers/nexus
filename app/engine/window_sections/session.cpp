@@ -1,6 +1,8 @@
 #include "app/engine/window_state.h"
 
 #include "app/starlark/json_lite.h"
+#include "app/sync/session_info.h"
+#include "app/sync/sync.h"
 
 #include <ctime>
 
@@ -43,6 +45,17 @@ std::string session(const WindowStateInput& in) {
     const bool credits_alone = status != nullptr && status->credits_out && !status->uncertain_dispatch && !status->sign_in_held;
     if (const auto banner = in.shell.session_status_banner_for(tab->session_id); banner && banner->active && !credits_alone) {
         out += ",\"problem\":" + jl::json_escape(banner->summary);
+    }
+    // The goal its AI works at, while it has one.
+    if (in.sync != nullptr) {
+        if (const auto goal = sync::read_replicated_session_goal(*in.sync, tab->session_id)) {
+            out += ",\"goal\":" + jl::json_escape(goal->goal);
+        }
+    }
+    const auto& notes = in.shell.prompt_notes();
+    if (const auto image = notes.image(tab->session_id); !image.empty()) out += ",\"image_not_copied\":" + jl::json_escape(image);
+    if (const auto& cut = notes.cut(); cut && cut->session == tab->session_id) {
+        out += ",\"cut\":{\"omitted\":" + std::to_string(cut->omitted) + ",\"given\":" + std::to_string(cut->given) + "}";
     }
     return out + "}";
 }

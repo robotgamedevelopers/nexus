@@ -12,9 +12,10 @@ restart (docs/ui-customization.md).
 """
 
 load("scripts/views/theme.star", "resolve_theme")
+load("scripts/views/window_accounts.star", "open_picker")
 load("scripts/views/window_config.star", "TAB_NAVIGATION", "client_config")
 load("scripts/views/window_dashboard.star", "shows_page")
-load("scripts/views/window_rules.star", "clock_text", "open_picker", "tab_groups")
+load("scripts/views/window_rules.star", "clock_text", "tab_groups")
 load("scripts/views/window_words.star", "ACCOUNT_AUTO", "ACCOUNT_AUTO_NAMED", "ACCOUNT_NAMED", "ACCOUNT_NONE", "NEW_TERMINAL_BUTTON", "fill")
 
 # No __exports__: these are the window's own calls (StarlarkHost::call), not functions an AI may call by RPC.
