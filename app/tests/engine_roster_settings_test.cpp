@@ -223,7 +223,9 @@ void write_roster(const Scratch& s, const std::string& binary, unsigned cx1_max,
         std::error_code ec;
         fs::create_directories(s.state / "accounts" / (std::string(providers[i]) + "-sub"), ec);
     }
-    accounts += "]}";
+    // Two more Codex accounts: one cx1 may also run on, and an API-billed one of cx2's.
+    accounts += R"(,{"name":"codex-spare","provider":"codex","billing":"subscription"})";
+    accounts += R"(,{"name":"codex-api","provider":"codex","billing":"api"}]})";
     write_file(s.state / "nexus-config/accounts.json", accounts);
 
     std::string ais = R"({"version":2,"max_subagents":11,"limit_keeps_out":[")" + s.kept.string() + R"("],"ais":[)";
@@ -234,7 +236,10 @@ void write_roster(const Scratch& s, const std::string& binary, unsigned cx1_max,
         fs::create_directories(done_home(s, seat.name), ec);
         fs::create_directories(s.home / "nexus" / seat.name, ec);
         write_file(s.home / "nexus" / seat.name / ".old-homes-done", done_home(s, seat.name) + "\n");
-        ais += R"(,{"name":")" + std::string(seat.name) + R"(","accounts":[")" + seat.provider + R"(-sub"])";
+        ais += R"(,{"name":")" + std::string(seat.name) + R"(","accounts":[")" + seat.provider + R"(-sub")";
+        if (std::string(seat.name) == "cx1") ais += R"(,"codex-spare")";
+        if (std::string(seat.name) == "cx2") ais += R"(,"codex-api")";
+        ais += "]";
         ais += R"(,"old_homes":[")" + old_home(s, seat.name) + R"(",")" + done_home(s, seat.name) + "\"";
         if (extras && std::string(seat.name) == "ag1") {
             fs::create_directories(s.root / "notes-mu1" / "inner", ec);
@@ -492,13 +497,13 @@ void every_tab_is_settled() {
             bare.session_id = *id;
             bare.ai_name = "cx1";
             bare.harness = drv::Harness::Codex;
-            bare.account = id == &second ? "codex-sub" : "codex-gone";
+            bare.account = id == &second ? "codex-sub" : "codex-spare";
             bare.model = "model-of-" + *id;
             CHECK(eng.drivers().create_or_update_session(bare).is_ok());
         }
-        // The main tab is on an account that is no longer the AI's default.
+        // The main tab is on another account of the AI's than its default.
         auto moved = eng.drivers().session(main_tab)->config;
-        moved.account = "codex-old";
+        moved.account = "codex-spare";
         CHECK(eng.drivers().create_or_update_session(moved).is_ok());
         eng.close();
     }
@@ -521,7 +526,7 @@ void every_tab_is_settled() {
     const auto* old = eng.drivers().session(other_account);
     CHECK(main_snap != nullptr && snap != nullptr && old != nullptr);
     if (main_snap == nullptr || snap == nullptr || old == nullptr) return;
-    CHECK(main_snap->config.account == "codex-old" && old->config.account == "codex-gone");  // each keeps its own
+    CHECK(main_snap->config.account == "codex-spare" && old->config.account == "codex-spare");  // each keeps its own
     for (const auto* tab : {main_snap, snap, old}) {
         const auto& c = tab->config;
         CHECK(c.binary == program);
@@ -537,11 +542,11 @@ void every_tab_is_settled() {
     CHECK(started.is_ok());
     if (!started.is_ok()) std::fprintf(stderr, "second tab: %s\n", started.message().c_str());
     CHECK(host2.launches.size() == 1);
-    // cx2 is not limited on its own account, and limited on one accounts.json does not name (accounts::limitedFor).
+    // cx2 is not limited on its own account, and limited on an API-billed one (accounts::limitedFor).
     const std::string cx2 = session_of(eng, "cx2");
     CHECK(!eng.drivers().session(cx2)->config.limited);
     auto odd = eng.drivers().session(cx2)->config;
-    odd.account = "codex-gone";
+    odd.account = "codex-api";
     CHECK(eng.drivers().create_or_update_session(odd).is_ok());
     eng.close();
     engine::UnifiedServerEngine again(config_for(s, clock, &host2, config.wall_exec_bin));

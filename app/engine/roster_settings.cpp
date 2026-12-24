@@ -143,6 +143,7 @@ RosterAiSettings roster_ai_settings(const migration::V1Registry& reg, std::size_
     if (index >= reg.ais.size()) return out;  // an AI the registry does not hold: limited, the safe direction
     const migration::V1Ai& ai = reg.ais[index];
 
+    out.ai_limit = ai.limit;
     // accounts::limitedFor: the AI's "limit"; else an account the files do not name, or an API-billed one.
     if (ai.limit) {
         out.limited = true;
@@ -210,6 +211,20 @@ std::vector<std::string> old_homes_granted(const std::vector<std::string>& old_h
         if (std::find(done.begin(), done.end(), k) == done.end()) out.push_back(d);
     }
     return out;
+}
+
+bool roster_limited(const RosterAiSettings& s, const std::vector<std::string>& subscriptions, std::string_view account) {
+    if (s.ai_limit) return true;
+    return !account.empty() && std::find(subscriptions.begin(), subscriptions.end(), account) == subscriptions.end();
+}
+
+const migration::V1Instance* other_instance_at(const RosterAiSettings& s, std::string_view dir, const RosterContext& ctx) {
+    if (dir.empty() || dir.front() != '/') return nullptr;
+    for (std::size_t i = 1; i < s.instances.size(); ++i) {
+        const migration::V1Instance& in = s.instances[i];
+        if (in.dir == dir && same_machine(in.machine, ctx.machine, ctx.host_name)) return &in;
+    }
+    return nullptr;
 }
 
 std::string roster_home(const RosterAiSettings& s, const RosterContext& ctx) {

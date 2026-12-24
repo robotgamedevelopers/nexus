@@ -7,8 +7,8 @@
 //   a session's id          kept: v1's ids are the bus's ids, and the bus's next id is v1's next. v2 mints its own
 //                           server id at its first open (engine.cpp resolve_server_guid); v1's sessions stay reachable
 //                           as <v1 server id>.<id> through the predecessor, below v1's next id.
-//   info                    the AI, the harness, the account, the model and the effort; the instance (v1's empty is
-//                           the default, "local"); /name as the bus slug; closed or archived as archived. The AI's
+//   info                    the AI, the harness, the account, the model and the effort; every session is
+//                           this server's ("local"), one on another of its AI's instances with that directory; /name as the bus slug; closed or archived as archived. The AI's
 //                           continuing session (its lowest-numbered open one on the default instance, where v1's
 //                           Hub::deliverBus sends its mail) takes the roster's account and harness, the ones the engine
 //                           provisions that AI's driver with (engine.cpp provision_primary_drivers), so that the
@@ -207,6 +207,19 @@ private:
         return false;
     }
 
+    // The instance a v1 session is on, when it is not its AI's default one: v1 writes the default's name into every
+    // session of an AI that has instances (src/sync/hub.cpp:3468-3470), and a session naming one ais.json no longer has
+    // is the default's too (hub.cpp:3486-3488).
+    const V1Instance* other_instance(const V1SessionInfo& info) const {
+        for (const V1Ai& a : roster_.ais) {
+            if (a.name != info.ai_name) continue;
+            for (std::size_t i = 1; i < a.instances.size(); ++i) {
+                if (a.instances[i].name == info.instance) return &a.instances[i];
+            }
+        }
+        return nullptr;
+    }
+
     // What write() puts, from what read() read: the records, what v1 still owes, and the registry.
     void build() {
         auto& records = records_;
@@ -234,13 +247,17 @@ private:
             sep.id = id;
             sep.ai_uid = uid;
             sep.ai_name = s.info.ai_name;
-            sep.instance = v2_instance(s.info.instance);
+            // Every session is this server's ("local"); one on another of its AI's instances keeps that directory, and
+            // the engine starts it there (provision_primary_drivers).
+            const V1Instance* elsewhere = has_roster_ ? other_instance(s.info) : nullptr;
+            sep.instance = has_roster_ ? std::string("local") : v2_instance(s.info.instance);
             sep.slug = s.info.name;
             sep.archived = s.info.closed || s.info.archived;
             sep.authoritative_acceptance = true;
             sep.has_replied = std::any_of(s.transcript.begin(), s.transcript.end(),
                                           [](const V1Entry& e) { return e.kind == 1u; });
-            const bool continuing = !sep.archived && sep.instance == "local" && bs.continuing_sessions.count(uid) == 0;
+            const bool continuing = !sep.archived && sep.instance == "local" && elsewhere == nullptr &&
+                                    bs.continuing_sessions.count(uid) == 0;
             if (continuing) bs.continuing_sessions[uid] = id;
             bs.sessions.push_back(std::move(sep));
 
@@ -251,6 +268,7 @@ private:
             snap.config.account = s.info.account;
             snap.config.model = s.info.model;
             snap.config.effort = s.info.effort;
+            if (elsewhere != nullptr) snap.config.project_dir = elsewhere->dir;
             std::string account, provider;
             if (continuing && roster_primary(s.info.ai_name, account, provider)) {
                 snap.config.account = account;
