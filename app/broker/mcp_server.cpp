@@ -198,7 +198,7 @@ void add_service_secrets(const std::string& tool, const JsonValue& args, const s
     if (tool == "nexus_registry" || (tool == "nexus_fleet" && fleet_reads_record(action))) {
         (void)add("NOVA_PG_DSN", "NOVA_PG_DSN");
         if (!add("NOVA_PG_PASSWORD", "NOVA_PG_CONFIG_PASSWORD")) (void)add("NOVA_PG_PASSWORD", "NOVA_PG_PASSWORD");
-    } else if (tool == "nexus_sprint") {
+    } else if (tool == "nexus_sprint" && action != "help" && action != "version") {
         (void)add("NOVA_PG_DSN", "NOVA_PG_DSN");
         (void)add("NOVA_SPRINT_PG_PASSWORD", "NOVA_SPRINT_PG_PASSWORD");
         (void)add("NOVA_BUS_PASSWORD", "NOVA_BUS_PASSWORD");
@@ -250,6 +250,18 @@ std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge, bool 
         tools.push_back(make_tool("nexus_sandbox", R"J(Run nova-sandbox (this server's packaged build): run one command inside a kernel-enforced wall (only the read and write directories named are reachable; netDeny closes the network), or check the backend, probe the wall, or read help. A run that names no read or write runs in your work directory, read only: uname, ls or a one-line python need nothing else. The result is nova-sandbox's exit (the command's own, 2 malformed, 125 the wall refused, 126 not executable, 127 not found) and its output. The call is ended after timeoutSeconds (any length you want, there is no upper limit); the result then says it timed out, with the limit it had.)J", R"J({"type":"object","required":["action"],"additionalProperties":false,"properties":{"action":{"type":"string","enum":["run","check","probe","help"]},"topic":{"type":"string","description":"help: a verb"},"read":{"type":"array","items":{"type":"string"},"description":"absolute directories, readable"},"write":{"type":"array","items":{"type":"string"},"description":"absolute directories, writable"},"netDeny":{"type":"boolean"},"netAllow":{"type":"array","items":{"type":"string"},"description":"with netDeny: a loopback host:port to reopen; on Linux that port opens on every address"},"gpu":{"type":"boolean"},"env":{"type":"array","items":{"type":"string"},"description":"environment names to pass"},"argv":{"type":"array","items":{"type":"string"},"description":"run: the command and its arguments"},"timeoutSeconds":{"type":"integer","minimum":1,"description":"How long the call may run before it is ended (default 10800; no upper limit)"}}})J"));
         tools.push_back(make_tool("nexus_roadmap", R"J(Generate an example roadmap, render Markdown, or check a page for drift. Without pagePath, render returns the Markdown: save it with your project file tools.)J", R"J({"type":"object","required":["action"],"additionalProperties":false,"properties":{"action":{"enum":["example","render","check","help","version"],"type":"string"},"topic":{"type":"string","enum":["example","render","check","form"]},"data":{"type":"string","description":"Contents of roadmap.sexp for render or check"},"page":{"type":"string","description":"Existing Markdown, including hand-written prose"},"dataPath":{"type":"string","description":"The roadmap data's path in your project, e.g. docs/roadmap.sexp, in place of data"},"pagePath":{"type":"string","description":"The page's path in your project, e.g. ROADMAP.md, in place of page; render writes it"},"source":{"type":"string","description":"Relative link from the page to the source data"},"evidence":{"type":"object","additionalProperties":{"type":"string"},"description":"Evidence filenames mapped to contents, applied in filename order"}}})J"));
         tools.push_back(make_tool("nexus_go_cache_clean", R"J(Run nova-go-cache-clean (macOS): trim a login's Go build cache of files unchanged for the age (DISK_CLEAN_AGE_MIN, default 2880 minutes; DISK_CLEAN_PRESSED_MIN, default 360, on a volume over DISK_WARN_PCT used). action dry-run removes nothing and says WOULD. The call is ended after timeoutSeconds (any length you want, there is no upper limit); the result then says it timed out, with the limit it had.)J", R"J({"type":"object","required":["action","cache"],"additionalProperties":false,"properties":{"action":{"type":"string","enum":["clean","dry-run"]},"cache":{"type":"string","description":"the cache `go env GOCACHE` names"},"ageMinutes":{"type":"integer","minimum":0},"pressedMinutes":{"type":"integer","minimum":0},"warnPercent":{"type":"integer","minimum":0,"maximum":100},"timeoutSeconds":{"type":"integer","minimum":1,"description":"How long the call may run before it is ended (default 10800; no upper limit)"}}})J"));
+        // v1's words, then what this server does not do yet (ssh_github.cpp refuses each): an AI plans by what it reads.
+        for (ToolSpec& tool : tools) {
+            if (tool.name == "nexus_registry" || tool.name == "nexus_sprint") {
+                tool.description += " In v2 this is served to the admin AI alone so far: it needs a credential of the server's.";
+            } else if (tool.name == "nexus_fleet") {
+                tool.description += " In v2 rented and the plays that read the fleet's record are served to the admin AI alone so far.";
+            } else if (tool.name == "nexus_reserve") {
+                tool.description += " Not served in v2 yet: every call is refused.";
+            } else if (tool.name == "nexus_config") {
+                tool.description += " In v2 friend watch is not served.";
+            }
+        }
     }
     if (include_nova_bridge && !include_peer_bus) {
         if (include_timers) {

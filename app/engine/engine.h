@@ -528,6 +528,10 @@ private:
     std::vector<std::string> roster_ais_;
     std::vector<bool> roster_is_admin_;
     std::vector<std::string> roster_accounts_;
+    std::map<std::string, std::string> roster_cairns_;  // by the AI's name in lower case: the "cairns" ais.json gives it
+    void set_roster_cairns(const ConfiguredRoster& roster);
+    // Where a helper that holds a credential of the server's runs: a directory no seat writes.
+    [[nodiscard]] std::string helper_run_dir() const { return cfg_.state_dir + "/helper-run"; }
     [[nodiscard]] bool is_sprint_verb_export(const std::string& mod, const std::string& fn) const;
     [[nodiscard]] bool authorize_starlark_rpc(const std::string& caller_ai, const std::string& mod,
                                               const std::string& fn, std::string& args_json,

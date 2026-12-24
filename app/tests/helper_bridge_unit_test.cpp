@@ -363,6 +363,26 @@ void test_v1_schemas_typed_fields_grants_and_ports(const fs::path& base) {
             non_admin, "nexus_sprint", parse_obj(R"({"action":"wake","stdin":"bus-payload"})"), policy, dir, env);
         HB_CHECK(!sp_wake.has_immediate && sp_wake.stdin_data == "bus-payload", "nexus_sprint wake pipes stdin");
 
+        for (const char* cold : {"help", "version"}) {
+            const auto q = broker::prepare_nova_bridge_call(
+                non_admin, "nexus_sprint", parse_obj(std::string(R"({"action":")") + cold + "\"}"), policy, dir, env);
+            HB_CHECK(!q.has_immediate && q.secret_env.empty(), "sprint help and version open nothing and hold nothing");
+        }
+
+        // The admin's relative files are its own directory's: nova-sprint does not run there.
+        const auto sp_admin = broker::prepare_nova_bridge_call(
+            admin_seat, "nexus_sprint",
+            parse_obj(R"({"action":"work add","args":["--brief-file","a.md","b.md","--out=c.txt","--reason","d.md","--file","/e.md"]})"),
+            policy, dir, env);
+        HB_CHECK(!sp_admin.has_immediate && sp_admin.argv_after_bin.size() == 12u, "the admin's sprint is prepared");
+        if (sp_admin.argv_after_bin.size() == 12u) {
+            const std::string own = fs::path(sp_admin.working_directory).lexically_normal().generic_string();
+            const auto& v = sp_admin.argv_after_bin;
+            HB_CHECK(!own.empty() && v[3] == own + "/a.md" && v[4] == own + "/b.md" && v[5] == "--out=" + own + "/c.txt" &&
+                         v[7] == "d.md" && v[9] == "/e.md",
+                     "the admin's relative paths are its own directory's, and only paths change");
+        }
+
         // Non-admin --brief-file outside workspace refused!
         HB_CHECK(broker::prepare_nova_bridge_call(
                      non_admin, "nexus_sprint", parse_obj(std::string("{\"action\":\"work add\",\"args\":[\"--brief-file\",\"") + (base / "outside_secret.txt").generic_string() + "\"]}"),
@@ -612,6 +632,9 @@ void test_off_loop_mcp_and_walled_runner(const fs::path& base) {
         HB_CHECK(sargv.size() >= 3 && sargv[sargv.size() - 3] == "card-42" && sargv[sargv.size() - 2] == "--as" &&
                      sargv[sargv.size() - 1] == "rowan",
                  "nova-sprint placed --as rowan after card-42");
+        const std::string ran_in = eng_backend->last_prepared.working_directory;
+        HB_CHECK(fs::path(ran_in).filename() == "helper-run" && fs::is_directory(ran_in) && fs::is_empty(ran_in),
+                 "a helper with a credential runs in the server's empty directory, never in a project a sub-agent writes");
         for (const std::string& kv : eng_backend->last_prepared.base_environment) {
             HB_CHECK(kv != "HOME=/nonexistent", "the admin's helper has the login's HOME");
         }
@@ -629,7 +652,8 @@ void test_off_loop_mcp_and_walled_runner(const fs::path& base) {
         HB_CHECK(imm_gc.empty(), "the cache is not looked at on the loop");
         HB_CHECK(eng.shared_async_jobs()->run_next_manual_work(), "the worker looks at it");
         HB_CHECK(eng.drain_async_completions() == 1 && late_gc.has_value() &&
-                     late_gc->find("is not a Go build cache") != std::string::npos,
+                     late_gc->find("is not a Go build cache") != std::string::npos &&
+                     late_gc->find("\"Exit 2") != std::string::npos,
                  "a README that is no file is refused");
 
         eng.close();

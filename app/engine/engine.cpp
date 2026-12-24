@@ -1711,11 +1711,13 @@ Status UnifiedServerEngine::open_components(
     roster_ais_ = loaded.ais;
     roster_is_admin_ = std::move(loaded.is_admin);
     roster_accounts_ = loaded.accounts;
+    set_roster_cairns(loaded);
     std::error_code ec;
     std::filesystem::create_directories(cfg_.state_dir + "/store", ec);
     std::filesystem::create_directories(cfg_.state_dir + "/vault", ec);
     std::filesystem::create_directories(cfg_.state_dir + "/work", ec);
     std::filesystem::create_directories(cfg_.state_dir + "/tmp", ec);
+    std::filesystem::create_directories(helper_run_dir(), ec);
     for (const std::string& ai_name : roster_ais_) {
         std::filesystem::create_directories(cfg_.state_dir + "/work/" + ai_name, ec);
     }
@@ -2405,7 +2407,10 @@ Status UnifiedServerEngine::open_components(
             bcfg.directory.nova_bin_dir = walled_runner_->pinned_helper_dir();
         }
         bcfg.directory.resolve_ai_cairns_dir = [seat_lookup_fn, this](const broker::CallerContext& caller) -> std::string {
-            // Beside the AI's memory (the seat's second root), so its notes are its own and never in a repository.
+            // The store its ais.json entry names (v1's aiCairnsDir), else a folder in its memory (the seat's second
+            // root), so its notes are its own and never in a repository. With memory off the broker uses the project.
+            const auto own = roster_cairns_.find(bus::ascii_lower(caller.ai_name));
+            if (own != roster_cairns_.end()) return own->second;
             const auto seat = seat_lookup_fn(caller.ai_name, active_async_conn_);
             return seat.has_value() && seat->rw_roots.size() > 1u ? seat->rw_roots[1] + "/cairns" : std::string();
         };
@@ -2680,6 +2685,11 @@ Status UnifiedServerEngine::open_components(
         wreq.argv = prep.argv_after_bin;
         if (!prep.working_directory.empty()) {
             wreq.working_directory = prep.working_directory;
+        }
+        if (!prep.secret_env.empty()) {
+            // A helper that holds a credential runs where no seat writes. The admin's sub-agents write in its project,
+            // and git takes programs to run from the .git/config it finds there. v1 ran it in the sprint service's own.
+            wreq.working_directory = helper_run_dir();
         }
         wreq.pinned_helper_net_tcp = prep.net_tcp_ports;
         wreq.stdin_data = std::move(prep.stdin_data);
@@ -3905,6 +3915,14 @@ std::uint64_t UnifiedServerEngine::engine_now_ms() const noexcept {
     return bus_clock_ ? bus_clock_->now_ms() : 0ULL;
 }
 
+void UnifiedServerEngine::set_roster_cairns(const ConfiguredRoster& roster) {
+    roster_cairns_.clear();
+    for (std::size_t i = 0; i < roster.ais.size() && i < roster.settings.size(); ++i) {
+        const std::string& dir = roster.settings[i].cairns_dir;
+        if (!dir.empty()) roster_cairns_[bus::ascii_lower(roster.ais[i])] = dir;
+    }
+}
+
 Status UnifiedServerEngine::reload_configured_roster() {
     if (!open_ || !store_) return Status{Code::closed, 0, "reload_configured_roster: engine not open"};
     ConfiguredRoster loaded;
@@ -3915,6 +3933,7 @@ Status UnifiedServerEngine::reload_configured_roster() {
     roster_owner_ = std::move(loaded.owner);
     roster_org_ = std::move(loaded.workspace_org);
     roster_admin_ = std::move(loaded.admin_name);
+    set_roster_cairns(loaded);
     roster_ais_ = std::move(loaded.ais);
     roster_is_admin_ = std::move(loaded.is_admin);
     roster_accounts_ = std::move(loaded.accounts);
