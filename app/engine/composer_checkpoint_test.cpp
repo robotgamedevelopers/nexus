@@ -47,7 +47,13 @@ static int check_legacy_drafts(const std::string& path) {
         CHECK(draft.quoted_text_blocks == std::vector<std::string>{"old quote"});
         CHECK(snapshot.command_recovery == commands);
 
-        // With nothing held it is written as it was read, for the build before this one.
+        // With nothing held it is written as it was read, for the build before this one: also after a message came back
+        // and was sent again.
+        window::composer::hold_again(snapshot.drafts[31], 8, "refused", {window::QuotedImageRef{}});
+        CHECK(!window::composer::take_images(snapshot.drafts[31]).empty());
+        snapshot.drafts[31].held_text.clear();
+        for (auto& message : snapshot.drafts[31].returned) message.bytes = 0;
+        window::composer::forget_sent(snapshot.drafts[31]);
         const std::string before(reinterpret_cast<const char*>(legacy.out().data()), legacy.out().size());
         checkpoint.save(snapshot);
         CHECK(checkpoint.flush().ok());

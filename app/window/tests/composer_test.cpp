@@ -60,9 +60,10 @@ void what_comes_back_is_held_first() {
     CHECK(d.held_text == "sent\n\nsince");
     // Two that come back stand in the order they were sent, ahead of what was held since, and after a release anew.
     composer::hold_again(d, 8, "sent after");
+    CHECK(d.returned.size() == 2);
     CHECK(d.held_text == "sent\n\nsent after\n\nsince");
     d.text.clear();
-    CHECK(composer::take(d) == "sent\n\nsent after\n\nsince" );
+    CHECK(composer::take(d) == "sent\n\nsent after\n\nsince" && d.returned.empty());
     // They need not come back in that order: an upload can fail before the server refuses what was sent ahead of it.
     d = DraftState{};
     const auto image = [](const char* path) { return std::vector<QuotedImageRef>{{path, "", "", {1}, {}}}; };
@@ -76,7 +77,7 @@ void what_comes_back_is_held_first() {
     std::string images;
     for (const auto& i : d.quoted_images) images += i.path + " ";
     CHECK(images == "a b c d since ");
-    CHECK(composer::take_images(d).size() == 5);
+    CHECK(composer::take_images(d).size() == 5 && d.returned.size() == 3);
     composer::hold_again(d, composer::order_of_command(1), "z", image("z"));
     CHECK(d.held_text == "z\n\na\n\nb\n\nc\n\nsince" && d.quoted_images.size() == 1);
 }

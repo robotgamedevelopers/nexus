@@ -138,6 +138,7 @@ std::optional<UnifiedWindowEngine::DraftUpload> UnifiedWindowEngine::take_draft_
 }
 
 bool UnifiedWindowEngine::start_upload(std::uint64_t sid, DraftUpload upload) {
+    upload.order = pressed_now();   // one that waited for another message comes after it
     const auto& first = upload.files.front();
     if (!win_sync_->send_upload(std::to_string(sid), first.name, first.bytes, &upload.upload_id).is_ok()) {
         const std::string name = first.name;
@@ -250,6 +251,7 @@ void UnifiedWindowEngine::advance_draft_uploads() {
         shell_.own_prompt_sent(sid);
         window::SentPrompt sent{seq, sid, std::move(up.shown)};
         sent.typed = std::move(up.typed);
+        sent.placed = std::move(up.text);
         sent.images = std::move(up.images);
         sent_prompts_.sent(std::move(sent));
         it = draft_uploads_.erase(it);
