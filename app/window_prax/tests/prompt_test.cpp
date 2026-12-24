@@ -317,7 +317,7 @@ void a_paste_is_a_file_a_quote_or_a_link() {
     r.layer = "{}";
     r.look();
     clear();
-    r.type(std::string(32 * 1024 - 9, 'y') + "\nthe end");      // a line of its own, whose start Home goes to
+    r.put(std::string(32 * 1024 - 9, 'y') + "\nthe end");      // a line of its own, whose start Home goes to
     r.key(kHome);
     const std::string full = paste("https://example.com/abcdef\n");
     check(full.size() == 32 * 1024 && full.substr(full.size() - 7) == "the end",
