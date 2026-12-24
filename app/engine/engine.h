@@ -10,6 +10,7 @@
 #include "app/bus/bus.h"
 #include "app/drivers/sessions.h"
 #include "app/edges/edges.h"
+#include "app/engine/ai_facts.h"
 #include "app/engine/animation_clock.h"
 #include "app/engine/async_jobs.h"
 #include "app/engine/walled_runner.h"
@@ -98,6 +99,9 @@ struct EngineConfig {
     std::string machine_name;
     // Optional ProcessHost override for deterministic tests; nullptr uses real drivers::make_os_process_host().
     drivers::ProcessHost* driver_process_host_override = nullptr;
+    // What the AI health check sees of the files (app/engine/ai_checks.h). Unset: the real files, or, with a process
+    // host override (whose programs are not on the disk), one where everything is there.
+    std::shared_ptr<AiFileLook> ai_file_look_override;
     // Optional stand-in for the engine's own environment as drivers see it (row 1.14), for deterministic tests:
     // driver_base_env reads PATH, USER, LOGNAME, SHELL and TERM from it, and nothing else. nullptr reads the process's.
     const std::map<std::string, std::string>* driver_env_override = nullptr;
@@ -166,6 +170,8 @@ struct ConfiguredRoster {
     std::string admin_name;
     // Row 1.16: each AI's settings from ais.json and accounts.json (app/engine/roster_settings.h), by index as ais.
     std::vector<RosterAiSettings> settings;
+    // The two files as parsed, for the AIs' facts (app/engine/ai_facts.h).
+    migration::V1Registry registry;
 };
 
 [[nodiscard]] core::platform::Status load_configured_roster(const std::string& state_dir, ConfiguredRoster& out);
@@ -432,6 +438,7 @@ private:
     bool set_aside_words_missing_ = false;
 
     std::unique_ptr<sync::SessionCursorEngine> cursor_;
+    std::unique_ptr<AiFacts> ai_facts_;
     std::unique_ptr<sync::ServerSync> server_sync_;
     std::uint64_t next_sync_conn_id_ = 1;
     std::uint64_t active_sync_conn_id_ = 0;

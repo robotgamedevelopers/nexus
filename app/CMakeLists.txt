@@ -216,6 +216,11 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/roster_settings.cpp
         engine/session_facts.h
         engine/session_facts.cpp
+        engine/ai_checks.h
+        engine/ai_checks.cpp
+        engine/ai_file_look.cpp
+        engine/ai_facts.h
+        engine/ai_facts.cpp
         engine/server_dashboards.h
         engine/ui_layer_store.h
         engine/window_facts.h
@@ -288,6 +293,10 @@ if(NEXUS_UNIFIED_ENGINE)
         nexus_core_platform
         ${CMAKE_DL_LIBS})
     target_compile_options(nexus_app_engine PRIVATE ${app_warnings})
+    if(APPLE)
+        # ai_file_look.cpp asks macOS privacy's preflight with a CFString.
+        target_link_libraries(nexus_app_engine PRIVATE "-framework CoreFoundation")
+    endif()
     if(NEXUS_APP_TESTS)
         target_compile_definitions(nexus_app_engine PUBLIC NEXUS_APP_ENGINE_TESTS=1)
     endif()
@@ -620,7 +629,7 @@ if(NEXUS_UNIFIED_ENGINE)
                 cursor_meter bus_peer_notice secret_redaction
                 model_effort_switch scheduled_wake slash_commands board_roundtrip
                 repeating_wake_cancel turn_interrupt
-                child_agents tool_call_lifecycle starlark_reload image_sync usage_meter session_facts sync_facts dashboards
+                child_agents tool_call_lifecycle starlark_reload image_sync usage_meter session_facts sync_facts ai_facts dashboards
                 session_name reply_image attachment
                 three_ai_concurrent window_handover resize_keyboard session_waits
                 secret_dialog multiline_composer transcript_scroll client_lock
@@ -990,6 +999,11 @@ if(NEXUS_UNIFIED_ENGINE)
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_wall_test)
         set_tests_properties(app_engine_wall_test PROPERTIES LABELS functional TIMEOUT 60)
         # Row 1.16 part 1: the roster's per-AI settings (app/engine/roster_settings.h), unit and through the start path.
+        add_executable(app_engine_ai_checks_unit_test tests/engine_ai_checks_unit_test.cpp)
+        target_link_libraries(app_engine_ai_checks_unit_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_ai_checks_unit_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_ai_checks_unit_test COMMAND app_engine_ai_checks_unit_test)
+        set_tests_properties(app_engine_ai_checks_unit_test PROPERTIES LABELS unit TIMEOUT 60)
         add_executable(app_engine_roster_settings_unit_test tests/engine_roster_settings_unit_test.cpp)
         target_link_libraries(app_engine_roster_settings_unit_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_roster_settings_unit_test PRIVATE ${app_warnings})

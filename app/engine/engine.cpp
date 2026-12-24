@@ -1136,8 +1136,19 @@ Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& o
     if (!any_admin || out.admin_name.empty()) {
         return Status{Code::invalid, 0, "roster: no seat is marked admin"};
     }
+    out.registry = std::move(reg);
     return Status{};
 }
+
+// Every program and directory there: what a test's mock process host stands for.
+class EverythingThere final : public AiFileLook {
+public:
+    int listable(const std::string&) override { return 0; }
+    int executable(const std::string&) override { return 0; }
+    AiPlace place(const std::string&) override { return AiPlace::Ordinary; }
+    AiGrant privacy(const std::string&, AiPlace) override { return AiGrant::Granted; }
+    bool mac() const override { return false; }
+};
 
 }  // namespace
 
@@ -2057,6 +2068,25 @@ Status UnifiedServerEngine::open_components(
             return Status{Code::os, 0, "could not publish roster sessions: " + published.message()};
         }
     }
+    {
+        AiFactsConfig facts;
+        facts.registry = std::move(loaded.registry);
+        facts.binaries = binaries;
+        facts.state_dir = cfg_.state_dir;
+        facts.roster.login_home = cfg_.login_home;
+        facts.roster.host_name = local_host_name();
+        facts.roster.machine = server_machine(cfg_.machine_name, facts.roster.host_name);
+        facts.look = cfg_.ai_file_look_override;
+        if (!facts.look && cfg_.driver_process_host_override != nullptr) facts.look = std::make_shared<EverythingThere>();
+        ai_facts_ = std::make_unique<AiFacts>(*store_, std::move(facts), [this](AsyncJobSpec spec) {
+            const auto jobs = shared_async_jobs();
+            spec.conn = default_async_conn_;
+            return jobs && jobs->submit(std::move(spec)).ok();
+        });
+        if (const auto published = ai_facts_->open(); !published.is_ok()) {
+            return Status{Code::os, 0, "could not publish the AIs' facts: " + published.message()};
+        }
+    }
 
     // A13 + Game S1-S9: Starlark Host bound to A2 Store, A9 Bus, A6 Jobs
     starlark_caps_ = std::make_unique<starlark::CapabilityHost>();
@@ -2567,6 +2597,7 @@ void UnifiedServerEngine::close() {
     board_host_.reset();
     starlark_.reset();
     starlark_caps_.reset();
+    ai_facts_.reset();
     cursor_.reset();
     bus_.reset();
     bus_wake_sink_.reset();
@@ -3082,6 +3113,9 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
         if (window_session_allowed(row.session_id, window_prompt_routes())) {
             const auto route = route_slash_command(starlark_.get(), row.prompt);
             const bool is_prompt = route && route->op == "prompt";
+            if (is_prompt && ai_facts_) {
+                if (const auto* asked = drivers_->session(row.session_id)) ai_facts_->prompted(asked->config.ai_name);
+            }
             const auto* pre_sess = drivers_->session(row.session_id);
             const std::string seat_ai = pre_sess ? bus::ascii_lower(pre_sess->config.ai_name) : std::string{};
             const auto submitted = is_prompt
@@ -3232,6 +3266,11 @@ store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot
     activity.queued_wakeable_bus = ready && snap.wake_pending;
     activity.held = snap.sign_in_held;
     activity.crashed = snap.driver_down || (!snap.driver_alive && snap.last_exit_status.value_or(0) != 0);
+    // An idle session of an AI the health check found cannot run shows down, not grey (v1 Hub::refresh).
+    if (!activity.open_turn && !activity.queued_prompts && !activity.queued_wakeable_bus && activity.child_agents == 0 &&
+        ai_facts_ && ai_facts_->not_ready(snap.config.ai_name)) {
+        activity.crashed = true;
+    }
     activity.turn_errored = input.last_turn_errored;
     activity.credits_out = input.credits_out;
     activity.account = snap.config.account;
@@ -3326,7 +3365,9 @@ std::size_t UnifiedServerEngine::tick_bus() {
                 if (snap == nullptr) return;
                 const auto bus_sid = numeric_session_id(sid_str);
                 if (bus_sid == 0) return;
-                if (window_session_allowed(sid_str, local_routes) && !project_driver(*snap, bus_sid).is_ok()) {
+                const bool shown = window_session_allowed(sid_str, local_routes);
+                if (ai_facts_) ai_facts_->session_seen(*snap, bus_sid, shown);
+                if (shown && !project_driver(*snap, bus_sid).is_ok()) {
                     std::fprintf(stderr, "nexus engine: session projection failed\n");
                 }
                 bus::DriverSessionState dstate;
@@ -3343,6 +3384,11 @@ std::size_t UnifiedServerEngine::tick_bus() {
                 }
             },
             [] { return std::chrono::steady_clock::now(); });
+        if (ai_facts_) {
+            if (const auto facts = ai_facts_->tick(now_ms); !facts.is_ok()) {
+                std::fprintf(stderr, "nexus engine: the AIs' facts were not written: %s\n", facts.message().c_str());
+            }
+        }
     }
     (void)announce_bus_set_aside();
     std::size_t progressed = bus_->tick();

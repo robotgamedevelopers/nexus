@@ -33,6 +33,18 @@ target_compile_definitions(app_sync_upload_walk PRIVATE ${test_defs})
 target_link_libraries(app_sync_upload_walk PRIVATE nexus_app_sync)
 target_compile_options(app_sync_upload_walk PRIVATE ${app_sync_warnings})
 
+add_executable(app_sync_ai_readiness_walk ai_readiness_walk.cpp)
+target_compile_definitions(app_sync_ai_readiness_walk PRIVATE ${test_defs})
+target_link_libraries(app_sync_ai_readiness_walk PRIVATE nexus_app_sync)
+target_compile_options(app_sync_ai_readiness_walk PRIVATE ${app_sync_warnings})
+
+add_executable(app_sync_ai_info_test ai_info_test.cpp)
+target_compile_definitions(app_sync_ai_info_test PRIVATE ${test_defs})
+target_link_libraries(app_sync_ai_info_test PRIVATE nexus_app_sync)
+target_compile_options(app_sync_ai_info_test PRIVATE ${app_sync_warnings})
+add_test(NAME app_sync_ai_info_test COMMAND app_sync_ai_info_test WORKING_DIRECTORY ${run_dir})
+set_tests_properties(app_sync_ai_info_test PROPERTIES LABELS unit TIMEOUT 60)
+
 add_executable(app_sync_dst sync_dst_test.cpp)
 target_compile_definitions(app_sync_dst PRIVATE ${test_defs})
 target_link_libraries(app_sync_dst PRIVATE nexus_app_sync Threads::Threads)

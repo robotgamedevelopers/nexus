@@ -124,3 +124,23 @@ foreach(seed 1 2 3)
 endforeach()
 app_sync_tlc(app_sync_upload_trace_faulty AppUploadTrace AppUploadTrace.cfg invariant PROPERTY Matches NODEADLOCK
              WALK app_sync_upload_walk DATA AppUploadTraceData SEED 1 STEPS 1 FAULTY twice)
+
+# Whether each AI can run (app/sync/ai_readiness.h), carried from v1.0.80's AIReadiness: the book's rules at one AI with
+# every problem, at two AIs, and at one whose check can reach its provider; its five reversed witnesses; and the trace
+# walk over the real book, with the two broken books TLC must refuse.
+app_sync_tlc(app_sync_ai_readiness_tlc_model MCAppAiReadiness MCAppAiReadiness.cfg pass NODEADLOCK)
+app_sync_tlc(app_sync_ai_readiness_tlc_two MCAppAiReadiness MCAppAiReadinessTwo.cfg pass NODEADLOCK)
+app_sync_tlc(app_sync_ai_readiness_tlc_provider MCAppAiReadiness MCAppAiReadinessProvider.cfg pass NODEADLOCK)
+app_sync_tlc(app_sync_ai_readiness_tlc_broken_default MCAppAiReadiness witnesses/WAppAiReadyBrokenDefault.cfg invariant PROPERTY DefaultsWork NODEADLOCK)
+app_sync_tlc(app_sync_ai_readiness_tlc_silent MCAppAiReadiness witnesses/WAppAiReadySilent.cfg invariant PROPERTY ReadyTruthful NODEADLOCK)
+app_sync_tlc(app_sync_ai_readiness_tlc_stale MCAppAiReadiness witnesses/WAppAiReadyStale.cfg invariant PROPERTY ReadyTruthful NODEADLOCK)
+app_sync_tlc(app_sync_ai_readiness_tlc_timed_session MCAppAiReadiness witnesses/WAppAiReadyTimedSession.cfg invariant PROPERTY ContactsOnEvents NODEADLOCK)
+app_sync_tlc(app_sync_ai_readiness_tlc_no_recheck MCAppAiReadiness witnesses/WAppAiReadyNoRecheck.cfg liveness PROPERTY DriftCaught NODEADLOCK)
+foreach(seed 1 2 3)
+    app_sync_tlc(app_sync_ai_readiness_trace_${seed} AppAiReadinessTrace AppAiReadinessTrace.cfg pass NODEADLOCK
+                 WALK app_sync_ai_readiness_walk DATA AppAiReadinessTraceData SEED ${seed} STEPS 200)
+endforeach()
+app_sync_tlc(app_sync_ai_readiness_trace_stale AppAiReadinessTrace AppAiReadinessTrace.cfg invariant PROPERTY Matches NODEADLOCK
+             WALK app_sync_ai_readiness_walk DATA AppAiReadinessTraceData SEED 1 STEPS 200 FAULTY stale)
+app_sync_tlc(app_sync_ai_readiness_trace_timed AppAiReadinessTrace AppAiReadinessTrace.cfg invariant PROPERTY Matches NODEADLOCK
+             WALK app_sync_ai_readiness_walk DATA AppAiReadinessTraceData SEED 1 STEPS 200 FAULTY timed)
