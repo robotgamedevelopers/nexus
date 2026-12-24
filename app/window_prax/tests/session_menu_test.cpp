@@ -58,7 +58,7 @@ struct Rig {
     nexus::starlark::CapabilityHost capabilities;
     nexus::starlark::StarlarkHost game{capabilities};
     PraxWindow window{1.0f};
-    std::string selected = "2", sessions = kThree, open, layer = "{}";
+    std::string selected = "2", sessions = kThree, open, layer = "{}", link = R"({"ready":true})";
     float width = 640, height = 300;
     double now = 100;
 
@@ -79,7 +79,7 @@ struct Rig {
 #else
                std::string("linux") +
 #endif
-               R"("},"lock":{"locked":false},"link":{"ready":true},"session":{"id":"1","ai":"ada"},)"
+               R"("},"lock":{"locked":false},"link":)" + link + R"(,"session":{"id":"1","ai":"ada"},)"
                R"("prompt":{"empty":true,"focused":true},"find":{"open":false},"terminal":{},)"
                R"("modal":{"open":"","covers":false},"tabs":{"tabs":[{"id":"2","kind":"ai","ai":"ada","title":"ada"},)"
                R"({"id":"3","kind":"ai","ai":"bo","title":"bo"},{"id":"5","kind":"terminal","ai":"","title":"sh"}],)"
@@ -216,6 +216,20 @@ void a_click_opens_it() {
     rig.click_tab();
     rig.click_tab();
     check(!rig.menu(), "and so does a second click on the tab");
+}
+
+// The server is lost: the Disconnected card stands over the tab, so an open menu goes and none opens.
+void none_without_a_server() {
+    Rig rig("menu-lost");
+    check(rig.key(kDown, kCommand) && rig.menu(), "open");
+    rig.link = R"({"ready":false,"holds":true})";
+    rig.show();
+    rig.run();
+    check(!rig.menu(), "it closes when the server is lost");
+    (void)rig.said();
+    check(!rig.key(kEnter) && !has(rig.said(), "menu_picked"), "and has no key");
+    (void)rig.key(kDown, kCommand);
+    check(!rig.menu(), "nor does one open under the card");
 }
 
 void when_none_opens() {
@@ -479,6 +493,7 @@ void refusals() {
 int main() {
     a_click_opens_it();
     when_none_opens();
+    none_without_a_server();
     it_fits();
     sideways_is_the_tabs_drag();
     the_keys();

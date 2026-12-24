@@ -216,6 +216,7 @@ bool present_tick(ci::Session& session, const cp::Handle& connection, cw::Presen
            expect(message.kind == ci::MessageKind::heartbeat && message.heartbeat.round == sequence,
                   "acknowledge frame tick");
 }
+#if !defined(NEXUS_TEST_PRAX_WINDOW)
 // A tick that finds nothing changed is answered so, with no surface, and core goes on showing the last one.
 bool unchanged_tick(ci::Session& session, const cp::Handle& connection, cw::Presenter& presenter, std::uint64_t sequence,
                     std::uint32_t width, std::uint32_t height, float scale) {
@@ -235,6 +236,7 @@ bool unchanged_tick(ci::Session& session, const cp::Handle& connection, cw::Pres
            expect(presenter.tick_frame(presenter_tick).ok() && presenter.readback_presented(w, h, after).ok() &&
                       before == after, "the last frame stays up");
 }
+#endif
 
 // Core could not take the last surface: the window is told so, and answers with a whole one though nothing changed.
 bool must_draw_tick(ci::Session& session, const cp::Handle& connection, std::uint64_t sequence, std::uint32_t width,
@@ -422,7 +424,9 @@ int main(int argc, char** argv) {
         present_tick(session, core_end, presenter, reference, 2, 640, 400, 2.0f) &&
         present_tick(session, core_end, presenter, reference, 3, 640, 400, 1.0f) &&
         present_tick(session, core_end, presenter, reference, 4, 481, 300, 2.0f) &&
+#if !defined(NEXUS_TEST_PRAX_WINDOW)   // the drawn window is never still here: its selected tab breathes, as v1's
         unchanged_tick(session, core_end, presenter, 5, 481, 300, 2.0f) &&
+#endif
         must_draw_tick(session, core_end, 6, 481, 300, 2.0f) &&
         present_tick(session, core_end, presenter, reference, 7, 640, 400, 2.0f) &&
         refused_wire(session, core_end, presenter, reference, reference_link, ready.channel);

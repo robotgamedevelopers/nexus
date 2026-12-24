@@ -274,6 +274,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/window_module.h
         engine/window_module.cpp
         engine/window_painter.h
+        engine/kept_key.h
         engine/press_owner.h
         engine/window_record_kinds.h
         engine/window_sounds.h
@@ -670,6 +671,9 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_window_transcript_actions_test COMMAND app_engine_window_transcript_actions_test)
         set_tests_properties(app_engine_window_transcript_actions_test PROPERTIES LABELS "unit" TIMEOUT 30)
 
+        add_executable(app_engine_window_kept_key_walk engine/window_kept_key_walk.cpp)
+        target_include_directories(app_engine_window_kept_key_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+        target_compile_options(app_engine_window_kept_key_walk PRIVATE ${app_warnings})
         add_executable(app_engine_window_press_walk engine/window_press_walk.cpp)
         target_include_directories(app_engine_window_press_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
         target_compile_options(app_engine_window_press_walk PRIVATE ${app_warnings})
@@ -782,7 +786,7 @@ if(NEXUS_UNIFIED_ENGINE)
         unset(target)
         # The window child's header drawn by the Prax window, and a click on it (row 4.3, part 2).
         if(TARGET nexus_app_window_prax)
-            foreach(scenario prax_window prax_transcript prax_find session_menu cards pickers)
+            foreach(scenario prax_window prax_transcript prax_find session_menu cards page_card pickers)
                 set(target app_engine_desktop_${scenario}_test)
                 add_executable(${target} tests/engine_desktop_${scenario}_test.cpp)
                 target_link_libraries(${target} PRIVATE nexus_app_engine nexus_app_window_prax)
@@ -791,6 +795,7 @@ if(NEXUS_UNIFIED_ENGINE)
                 set_tests_properties(${target} PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
             endforeach()
             unset(target)
+            target_link_libraries(app_engine_desktop_page_card_test PRIVATE nexus_app_window_prax_page_fixture)
             # The window role's own loop with the Prax window in it: a server of another wire leaves it running, its card up.
             add_executable(app_engine_surface_prax_test engine/engine_surface_test.cpp)
             target_link_libraries(app_engine_surface_prax_test PRIVATE nexus_app_engine nexus_app_window_prax)
@@ -1210,6 +1215,14 @@ if(NEXUS_UNIFIED_ENGINE)
                        WALK app_engine_tab_order_walk DATA EngineTabOrderTraceData SEED 1 STEPS 20 FAULTY unread)
             engine_tlc(app_engine_tlc_window_host_unseen_card EngineWindowHost witnesses/WEngineWindowHostUnseenCard.cfg
                        invariant PROPERTY NoUnseenCard NODEADLOCK)
+            engine_tlc(app_engine_tlc_window_kept_key EngineWindowKeptKey EngineWindowKeptKey.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_window_kept_key_any_text EngineWindowKeptKey witnesses/WEngineWindowKeptKeyAnyText.cfg
+                       invariant PROPERTY NothingElseIsLost NODEADLOCK)
+            engine_tlc(app_engine_tlc_window_kept_key_repeats EngineWindowKeptKey witnesses/WEngineWindowKeptKeyRepeats.cfg
+                       invariant PROPERTY ButtonTypesNothing NODEADLOCK)
+            engine_tlc(app_engine_tlc_window_kept_key_trace_bad EngineWindowKeptKeyTrace EngineWindowKeptKeyTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_window_kept_key_walk DATA EngineWindowKeptKeyTraceData SEED 1 STEPS 20 FAULTY held)
             engine_tlc(app_engine_tlc_window_press EngineWindowPress EngineWindowPress.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_window_press_cancel EngineWindowPress witnesses/WEngineWindowPressCancelForgets.cfg
                        invariant PROPERTY HeldWhereItBegan NODEADLOCK)
@@ -1221,6 +1234,8 @@ if(NEXUS_UNIFIED_ENGINE)
                        invariant PROPERTY Matches
                        WALK app_engine_window_press_walk DATA EngineWindowPressTraceData SEED 1 STEPS 20 FAULTY hover)
             foreach(seed 1 2 3 4)
+                engine_tlc(app_engine_tlc_window_kept_key_trace_${seed} EngineWindowKeptKeyTrace EngineWindowKeptKeyTrace.cfg pass
+                           WALK app_engine_window_kept_key_walk DATA EngineWindowKeptKeyTraceData SEED ${seed} STEPS 300)
                 engine_tlc(app_engine_tlc_window_press_trace_${seed} EngineWindowPressTrace EngineWindowPressTrace.cfg pass
                            WALK app_engine_window_press_walk DATA EngineWindowPressTraceData SEED ${seed} STEPS 300)
                 engine_tlc(app_engine_tlc_window_host_trace_${seed} EngineWindowHostTrace EngineWindowHostTrace.cfg pass
