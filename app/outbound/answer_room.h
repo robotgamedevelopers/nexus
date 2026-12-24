@@ -1,8 +1,8 @@
 // nexus application: the memory the answers of outbound calls may take, all calls together. v1 read each answer in a
 // process of its own; v2 reads them in the server, where hundreds of `read` calls on one large mail would take all of
 // it. A call asks for room before it reads or parses a large answer, waits its turn when there is none, and is never
-// refused: an answer larger than the whole room is read alone, and the time a call waits is not counted against it. The
-// AIs take turns: the one that holds the least first, and of those that hold the same the one let in longest ago, so one
+// refused: an answer larger than the whole room is read alone, and the time a call waits is not counted against it.
+// The AIs take turns: the one that holds the least first, and of those that hold the same the one let in longest ago, so one
 // AI's many large answers do not hold up another's, though each fills the room; within an AI, in order. Small answers do not ask. Not in
 // the room: a JSON answer's text before it is parsed, which its client bounds (256 KiB for Bluesky, 1 MiB for Discord).
 #pragma once

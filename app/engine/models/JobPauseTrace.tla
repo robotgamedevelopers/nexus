@@ -1,11 +1,20 @@
 ---------------------------- MODULE JobPauseTrace ----------------------------
-(* Binds JobPause to the code: tests/job_pause_walk.cpp drives a real job of the real AsyncJobCoordinator with a real  *)
-(* JobPause, on one thread, so an end is the model's two writes together and a look its three steps. After each end or  *)
+(* Binds JobPause to the code: tests/job_pause_walk.cpp drives real jobs of the real AsyncJobCoordinator with a real   *)
+(* JobPause each, on one thread, so an end is the model's two writes together and a look its three steps. After each end or  *)
 (* look the job must be timed out exactly when the model's is.                                                          *)
 EXTENDS JobPause, JobPauseTraceData, Sequences, TLC
 
 VARIABLE cursor
 allVars == <<cursor, vars>>
+
+\* The job is timed out and the walk submits the next, with a pause of its own; its clock starts again.
+NewJob ==
+    /\ dead
+    /\ clock' = 0 /\ own' = 0
+    /\ flag' = FALSE /\ total' = 0 /\ since' = 0
+    /\ work' = "working"
+    /\ look' = "idle" /\ at' = 0 /\ ownAt' = 0
+    /\ dead' = FALSE
 
 Step(r) ==
     CASE r.op = "tick"       -> Tick
@@ -15,6 +24,7 @@ Step(r) ==
       [] r.op = "take_time"  -> TakeTime
       [] r.op = "read_flag"  -> ReadFlag
       [] r.op = "read_total" -> ReadTotal
+      [] r.op = "new_job"    -> NewJob
       [] OTHER               -> FALSE
 
 TraceInit == Init /\ cursor = 1

@@ -26,7 +26,7 @@ int main(int argc, char** argv) {
     bool fault_done = false;
     std::vector<std::string> before(kMaxCalls + 1, "unused");
     std::vector<std::string> records;
-    int waited = 0, went_in = 0, gave_up = 0, alone = 0, two_at_once = 0;
+    int waited = 0, went_in = 0, gave_up = 0, alone = 0, two_at_once = 0, passed_an_older = 0;
 
     const auto state = [&](std::uint64_t c) -> std::string {
         if (c > calls) return "unused";
@@ -35,10 +35,13 @@ int main(int argc, char** argv) {
     const auto record = [&](const char* op, const char* ai, std::size_t size, std::uint64_t call) {
         std::string st;
         int now_in = 0;
+        std::uint64_t oldest_waiting = 0;
         for (std::uint64_t c = 1; c <= kMaxCalls; ++c) {
             std::string now = state(c);
+            if (now == "waiting" && oldest_waiting == 0) oldest_waiting = c;
             if (before[c] == "waiting" && now == "in") {
                 ++now_in;
+                if (oldest_waiting != 0) ++passed_an_older;  // its AI's turn, not its age
                 if (args.faulty == "stuck" && !fault_done) {
                     now = "waiting";
                     fault_done = true;
@@ -83,9 +86,10 @@ int main(int argc, char** argv) {
             break;
         }
     }
-    if (waited == 0 || went_in == 0 || gave_up == 0 || alone == 0 || two_at_once == 0) {
+    if (waited == 0 || went_in == 0 || gave_up == 0 || alone == 0 || two_at_once == 0 || passed_an_older == 0) {
         std::fprintf(stderr, "walk: a case was never met: waited %d, went in %d, gave up %d, larger than the room %d, "
-                             "two at once %d\n", waited, went_in, gave_up, alone, two_at_once);
+                             "two at once %d, before an older one %d\n",
+                     waited, went_in, gave_up, alone, two_at_once, passed_an_older);
         return 1;
     }
     if (!args.faulty.empty() && !fault_done) return 1;
