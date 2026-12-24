@@ -41,6 +41,7 @@ public:
 
     // What a frame or an input is of.
     struct Context {
+        Context(window::WindowShell& of_shell, const starlark::StarlarkHost& of_game) : shell(of_shell), game(of_game) {}
         window::WindowShell& shell;
         const starlark::StarlarkHost& game;
         sync::WindowSync* sync = nullptr;          // null: no server yet

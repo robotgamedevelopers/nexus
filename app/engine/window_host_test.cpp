@@ -277,7 +277,7 @@ void locked() {
     (void)rig.shell.select_tab(1, 0.0);
     check(rig.paint(), "painted unlocked");
     rig.shell.client_lock() = window::ClientLock(60.0, true);
-    const std::string state = engine::window_state_json({rig.shell, nullptr, 10.0f, 10.0f});
+    const std::string state = engine::window_state_json(engine::WindowStateInput{rig.shell, nullptr, 10.0f, 10.0f});
     check(has(state, R"("lock":{"locked":true})") && !has(state, "ada") && !has(state, "tabs") && !has(state, "session"),
           "a locked window's state names nothing: " + state);
     check(rig.paint() && has(rig.painter->shown, "locked") && !has(rig.painter->shown, "ada"),

@@ -258,8 +258,9 @@ def window_panel(children):
     }
 
 def view(state, layer = {}):
-    """This view's part of the window: its nodes, for window.star."""
-    return [header(state.get("tabs", {}), layer)]
+    """This view's part of the window: its nodes, for window.star. A window with no tab has no header (v1: strips)."""
+    tabs = state.get("tabs", {})
+    return [header(tabs, layer)] if tabs.get("tabs") else []
 
 def tab_view(state, layer = {}):
     """A window of the header alone."""

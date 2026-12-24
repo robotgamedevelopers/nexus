@@ -24,14 +24,6 @@ struct Input;   // core/interface/interface.h
 
 namespace nexus::app::engine {
 
-// The part of the window that is still drawn by hand (app/window/widget_renderer.*), whole, as RGBA8 in the frame's own
-// size: the game's `legacy` node shows the piece of it that its own box covers. Gone with piece Z.
-struct LegacyPicture {
-    const std::uint8_t* rgba = nullptr;   // width_px * 4 bytes a row; null for none
-    std::uint32_t width_px = 0;
-    std::uint32_t height_px = 0;
-};
-
 struct WindowPaint {
     const WindowFacts* facts = nullptr;   // null: no facts
     LegacyPicture legacy;
