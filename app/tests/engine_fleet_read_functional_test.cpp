@@ -131,8 +131,9 @@ void run_suite() {
     CHECK(replies.empty());
     CHECK(!eng.async_drain_refusal().empty());
     eng.on_async_connection_closed(501);
-    CHECK(eng.async_drain_refusal().empty());
+    // The run was cancelled: the worker drops it unrun, and then nothing is in flight.
     CHECK(!eng.async_jobs().run_next_manual_work() && backend->calls == 0);
+    CHECK(eng.async_drain_refusal().empty());
     (void)eng.drain_async_completions();
     CHECK(replies.empty());
 
