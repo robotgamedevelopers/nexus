@@ -22,9 +22,11 @@
 #include "app/engine/composer_checkpoint.h"
 #include "app/engine/engine.h"
 #include "app/engine/jobs_store.h"
+#include "app/engine/server_dashboards.h"
 #include "app/engine/ui_layer_store.h"
 #include "app/migration/importer.h"
 #include "app/migration/importer_v1_state.h"
+#include "app/migration/v1_json.h"
 #include "app/migration/tests/importer_v1_fixture.h"
 #include "app/store/schema.h"
 #include "app/store/store.h"
@@ -244,6 +246,17 @@ int counts(const std::string& dir) {
                 mig::sha256_hex_str(slurp(dir + "/tab-order.txt")).c_str(),
                 mig::sha256_hex_str(slurp(dir + "/l6-roster-selection.bin")).c_str(),
                 mig::sha256_hex_str(slurp(dir + "/text-scale.txt")).c_str(), lines.size(), sorted_sha(lines).c_str());
+    mig::JsonValue launch;
+    std::string programs;
+    if (const std::string text = slurp(dir + "/nexus-config/driver-launch.json"); !text.empty()) {
+        if (!mig::parse_json(text, launch).ok() || launch.find("binaries") == nullptr) return fail("driver-launch.json does not read");
+        std::map<std::string, std::string> sorted;
+        for (const auto& [harness, program] : launch.find("binaries")->obj) sorted[harness] = program.s;
+        for (const auto& [harness, program] : sorted) programs += harness + " " + program + "\n";
+    }
+    std::printf("driver_launch %lld sha256 %s machine %s\n", static_cast<long long>(std::count(programs.begin(), programs.end(), '\n')),
+                mig::sha256_hex_str(programs).c_str(),
+                mig::sha256_hex_str(nexus::app::engine::configured_machine(dir)).c_str());
     int capacity = 1;
     std::vector<nexus::app::jobs::ReserveLease> leases;
     if (!nexus::app::engine::A2ReserveStore(*st).load(capacity, leases).ok()) return fail("the pool does not load");

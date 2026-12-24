@@ -398,7 +398,7 @@ std::unique_ptr<ImportKind> make_timers_kind();
 
 // Dashboards (row 5.3): the dashboard lines of v1's server config (<v1>/config, `dashboard [id=<id>] <url> <name>`),
 // each read and checked with v1.0.80's rules, into <to>/config in the same form, the one file of v1's config the v2
-// state directory carries. A line those rules refuse is not carried and is a notice. No config, or no dashboard line:
+// state directory carries; and with them its `machine` line, the name this machine has in the roster. A line those rules refuse is not carried and is a notice. No config, or no dashboard line:
 // count 0 and nothing written. Count: the dashboards carried.
 std::unique_ptr<ImportKind> make_dashboards_kind();
 
@@ -446,6 +446,10 @@ bool state_dir_owns_grants(const std::string& state_dir);
 
 // The host's build slots (reserve/capacity). Count: 1 when v1 has set it.
 std::unique_ptr<ImportKind> make_reserve_kind();
+
+// The vendor program of each harness, from v1's drivers (and its config's `claude`), into nexus-config/driver-launch.json,
+// by which v2 starts them. A harness an AI runs that has none is a notice. Count: the harnesses with a program.
+std::unique_ptr<ImportKind> make_driver_launch_kind();
 
 // Every kind, in the order a run writes them.
 std::vector<std::unique_ptr<ImportKind>> default_import_kinds();

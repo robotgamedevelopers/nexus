@@ -334,6 +334,12 @@ inline void make_v1_given(const std::string& v1) {
     fixture_put(v1 + "/cairn/1/entries/nexus-1/beans.json.0a1b.tmp", "{\"id\":");
     fixture_put(v1 + "/cairn/1/log.jsonl", "{\"event\":\"open\"}\n{\"event\":\"append\"}\n");
     fixture_put(v1 + "/nexus-config/credentials.json", "{\"version\":1,\"mail\":{\"birch\":\"BIRCH_MAIL\"}}\n");
+    fixture_put(v1 + "/drivers",
+                "# made up\ndriver claude /made/up/node /made/up/main.js --claude /made/up/claude --account acct-north\n"
+                "driver codex /made/up/python -m nexus_rpc.driver codex --binary /made/up/codex\n"
+                "signin codex /made/up/enroll\nai birch claude ~/birch\nprimary-admin\n");
+    fixture_put(v1 + "/config", "machine shed-1\nclaude /made/up/other-claude\nasked-every 7\n"
+                                "dashboard http://127.0.0.1:8080/ Fences\n");
     fixture_put(v1 + "/reserve/capacity", "8\n");
     fixture_put(v1 + "/reserve/leases.json", "{}\n");
     fixture_put(v1 + "/tool-grants", "# extra powers\nbirch registry.machine.set\nbirch reserve.set\n");

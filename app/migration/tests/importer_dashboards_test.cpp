@@ -126,9 +126,9 @@ void none() {
     check(tally != nullptr && tally->count == 0 && !fs::exists(t.path + "/v2a/config"), "no config: nothing carried");
     fixture_put(v1 + "/config", "machine studio-a\n");
     check(import(v1, t.path + "/v2b", rep).ok(), "a v1 config with no dashboard imports");
-    check(!fs::exists(t.path + "/v2b/config") &&
+    check(slurp(t.path + "/v2b/config") == "machine studio-a\n" &&
               std::none_of(rep.notices.begin(), rep.notices.end(), [](const auto& n) { return n.first == "dashboards"; }),
-          "no dashboard line: nothing carried, no notice");
+          "no dashboard line: the machine's name alone, no notice");
 }
 
 }  // namespace

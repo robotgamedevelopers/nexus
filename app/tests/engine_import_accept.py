@@ -523,6 +523,17 @@ def main():
     print("notes_off ais", len({line.rsplit(b":", 1)[0] for line in lines}), "kinds", len(lines), "sha256",
           sha(b"".join(sorted(lines))))
     window(sys.argv[2] if len(sys.argv) == 3 else None, sessions)
+    programs, settings = {}, (read(os.path.join(v1, "config")) or b"").split(b"\n")
+    for line in (read(os.path.join(v1, "drivers")) or b"").split(b"\n"):
+        words = line.split()
+        flag = next((w for w in (b"--claude", b"--binary") if w in words), None)
+        if words[:1] == [b"driver"] and flag:
+            programs[words[1]] = words[words.index(flag) + 1]
+    for words in map(bytes.split, settings):
+        if words[:1] == [b"claude"]:
+            programs.setdefault(b"claude", words[1])
+    print("driver_launch", len(programs), "sha256", sha(b"".join(b"%s %s\n" % p for p in sorted(programs.items()))),
+          "machine", sha(next((w[1] for w in map(bytes.split, settings) if w[:1] == [b"machine"]), b"")))
     print("reserve capacity", int(read(os.path.join(v1, "reserve", "capacity")) or b"1"), "leases 0")
     for kind in ("cairn", "fleet-config", "nexus-config/credentials.json", "nova-registry.json", "services.json",
                  "tool-grants"):

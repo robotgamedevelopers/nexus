@@ -181,6 +181,7 @@ add_library(nexus_app_importer STATIC
     importer_ui_layer.cpp
     importer_window.cpp
     importer_server_files.cpp
+    importer_driver_launch.cpp
     importer_tool_grants.cpp
     importer_reserve.cpp
     importer_gate.h

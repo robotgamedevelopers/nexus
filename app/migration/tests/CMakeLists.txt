@@ -223,6 +223,7 @@ set(importer_sources
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_ui_layer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_window.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_server_files.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_driver_launch.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_tool_grants.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_reserve.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_gate.h

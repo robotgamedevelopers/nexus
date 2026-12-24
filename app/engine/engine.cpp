@@ -1609,6 +1609,11 @@ Status UnifiedServerEngine::open_components(
     if (const migration::Status gate = migration::check_state_dir_openable(cfg_.state_dir); !gate.ok()) {
         return Status{Code::invalid, 0, gate.message + (gate.fix.empty() ? "" : "; " + gate.fix)};
     }
+    // Row 1.16, as v1's serverMachine (src/server/server.cpp:746-748): the config's machine, else the host name up to its
+    // first dot (server_machine, in provision_primary_drivers), so an instance on "studio" runs on the host "studio.local".
+    if (cfg_.machine_name.empty()) {
+        if (const std::string machine = configured_machine(cfg_.state_dir); is_machine_name(machine)) cfg_.machine_name = machine;
+    }
     ConfiguredRoster loaded;
     if (Status rs = load_configured_roster(cfg_.state_dir, loaded); !rs.ok()) return rs;
     DriverBinaries binaries;
@@ -6391,12 +6396,6 @@ int run_unified_l6_side(
         const char* env_home = std::getenv("HOME");
         if (env_home && env_home[0] == '/') cfg.login_home = env_home;
     }
-    if (cfg.machine_name.empty()) {
-        // Row 1.16: v1's serverMachine with no machine configured (src/server/server.cpp:746-748): the host name up
-        // to its first dot, so an instance on "studio" runs on the host "studio.local".
-        cfg.machine_name = server_machine("", local_host_name());
-    }
-
     runtime::HostConfig hcfg;
     hcfg.side = side;
     if (Status ms = runtime::manifest_from_c(unified_engine_manifest(), hcfg.manifest); !ms.ok()) {

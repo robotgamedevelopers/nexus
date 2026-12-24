@@ -13,11 +13,16 @@
 // <state_dir>/config at open (app/engine/server_dashboards.h, row t-sp-window-data part 7, #2319). v2's policy config
 // (policy/rules/config.json "dashboards") holds something else, each dashboard's profile (its style and script, keyed
 // by the profile id: the id=, else the name), which comes with v2's own policy, not from v1's config. Each line they refuse is not carried and is a notice ("config line <n>: <why>"), as v1
-// itself would have said it. The config's other settings are not carried by this kind.
+// itself would have said it.
+//
+// The `machine` line goes with them, first: the name this machine has in ais.json's instances (src/server/home.h
+// serverMachine), without which an AI placed on it by that name would not work in its own home (app/engine/roster_settings.h).
+// The config's other settings are not carried by this kind.
 #include "importer.h"
 
 #include "../bus/types.h"
 
+#include "v1_json.h"
 #include "v1_parsers.h"
 
 #include <algorithm>
@@ -110,6 +115,7 @@ public:
     Status read(V1Source& v1) override {
         kept_.clear();  // a run may read v1 again (a v1 still running): each read starts over
         notices_.clear();
+        machine_.clear();
         std::string text;
         bool exists = false;
         if (const Status st = v1.read_file("config", text, exists); !st.ok()) return st;
@@ -126,9 +132,13 @@ public:
             if (line.empty() || line.front() == '#') continue;
             std::size_t end = 0;
             while (end < line.size() && !space(line[end])) ++end;
-            if (line.substr(0, end) != "dashboard") continue;
             const std::string where = "config line " + std::to_string(number) + ": ";
             const std::string_view value = trim(line.substr(end));
+            if (line.substr(0, end) == "machine") {
+                if (is_v1_machine(value)) machine_ = std::string(value);
+                else notices_.push_back(where + "`machine` is not a machine's name, so the line is not carried");
+            }
+            if (line.substr(0, end) != "dashboard") continue;
             if (value.empty()) {
                 notices_.push_back(where + "`dashboard` has no value, so the line is not carried");
                 continue;
@@ -164,12 +174,12 @@ public:
     Status write(V1Source&, ImportSink& v2) override {
         // Checksum: SHA-256 over "config\n<length>\n<bytes>" of <to>/config as written (nothing written: of "").
         // Count: the dashboards carried.
-        std::string text;
+        std::string text = machine_.empty() ? std::string() : "machine " + machine_ + "\n";
         for (const Dashboard& d : kept_) {
             text += "dashboard " + (d.id.empty() ? std::string() : "id=" + d.id + " ") + d.url + " " + d.name + "\n";
         }
         std::string summed;
-        if (!kept_.empty()) {
+        if (!text.empty()) {
             if (const Status st = v2.write_file("config", text); !st.ok()) return st;
             summed = "config\n" + std::to_string(text.size()) + "\n" + text;
         }
@@ -183,6 +193,7 @@ public:
 
 private:
     std::vector<Dashboard> kept_;
+    std::string machine_;
     std::vector<std::string> notices_;
     KindTally tally_;
 };

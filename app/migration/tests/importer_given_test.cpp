@@ -117,6 +117,11 @@ void stopped() {
     check(r.count("cairns") == 3 && r.count("credential_names") == 1 && r.count("reserve") == 1 &&
               r.count("tool_grants") == 2 && r.count("fleet_config") == 5 && r.count("services") == 1,
           "the counts are v1's");
+    check(slurp(r.to + "/nexus-config/driver-launch.json") ==
+              "{\"binaries\":{\"claude\":\"/made/up/claude\",\"codex\":\"/made/up/codex\"},\"version\":1}\n",
+          "each harness's program is the one v1's drivers names: " + slurp(r.to + "/nexus-config/driver-launch.json"));
+    check(slurp(r.to + "/config") == "machine shed-1\ndashboard http://127.0.0.1:8080/ Fences\n",
+          "the config has the machine's name and the dashboard, nothing else");
     auto os = store::make_os_fs();
     std::unique_ptr<store::Store> st;
     store::OpenOptions opts;
@@ -186,6 +191,8 @@ void untrusted() {
     fs::create_hard_link(r.v1 + "/cairn/1/log.jsonl", r.v1 + "/cairn/1/log2");
     fixture_put(r.v1 + "/reserve/capacity", "many\n");
     fixture_put(r.v1 + "/nexus-config/credentials.json", "{\"version\":");
+    fixture_put(r.v1 + "/drivers", "driver claude /made/up/node /made/up/main.js\n"
+                                   "primary-driver codex [\"/made/up/python\", \"--binary\", \"/made/up/two words\"]\n");
     r.import();
     const std::string said = r.notices("fleet_config") + r.notices("services") + r.notices("cairns") + r.notices("reserve") +
                              r.notices("credential_names");
@@ -195,6 +202,16 @@ void untrusted() {
               std::string(rel) + " is left and named");
     }
     check(said.find("reserve/capacity is not a number") != std::string::npos, "and so is the capacity");
+    check(slurp(r.to + "/nexus-config/driver-launch.json") ==
+              "{\"binaries\":{\"claude\":\"/made/up/other-claude\",\"codex\":\"/made/up/two words\"},\"version\":1}\n",
+          "a Claude line from before setup takes the config's; the installing AI's own command counts");
+    fs::remove(r.v1 + "/drivers");
+    fs::remove(r.v1 + "/config");
+    fs::remove_all(r.to);
+    r.import();
+    check(!r.has("nexus-config/driver-launch.json") &&
+              r.notices("driver_launch").find("names no program for claude") != std::string::npos,
+          "with none named, the harness the AIs run is named: " + r.notices("driver_launch"));
     check(r.same("fleet-config/history.jsonl") && r.same("nova-registry.json"), "the rest is carried");
 }
 
