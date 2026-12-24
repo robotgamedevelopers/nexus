@@ -6,7 +6,6 @@
 // plan_github plans it, its API calls sent down a unix socket (gh's http_unix_socket) to a stand-in for GitHub here,
 // which keeps every request: a call nexus lets through never asks about the guarded owner, and the same calls given
 // to gh directly do, which shows the stand-in would see it. POSIX; every wait has a bound; the token is made up.
-#include "app/broker/broker.h"
 #include "app/broker/policy.h"
 #include "app/broker/ssh_github.h"
 #include "tests/check.h"
@@ -55,7 +54,87 @@ const std::vector<Case>& cases() {
         {{"repo", "view", "acme/open"}, "acme/open"},
         {{"repo", "view", "https://github.com/acme/open"}, "acme/open"},
         {{"repo", "list", "acme"}, "acme/*"},
-        {{"api", "repos/acme/open/branches/a%2Fb"}, "acme/open"},
+        {{"search", "issues", "crash"}, ""},  // everywhere this caller may look
+        {{"search", "repos", "engine", "--", "-fork:true"}, ""},
+        {{"status", "--org", "acme"}, "acme/*"},
+        {{"repo", "license", "list"}, ""},
+        {{"cache", "list", "-R", "acme/open"}, "acme/open"},
+        {{"release", "verify", "v1", "-R", "acme/open"}, "acme/open"},
+        {{"issue", "transfer", "5", "acme/other", "-R", "acme/open"}, "acme/open"},
+        {{"pr", "review", "5", "--comment", "--body", "x", "-R", "acme/open"}, "acme/open"},
+        {{"pr", "merge", "5", "-R", "acme/open", "-m", "--delete-branch"}, "acme/open"},
+        {{"run", "list", "-R", "acme/open", "--json", "name", "--jq", ".[]|select(.environment)"}, "acme/open"},
+        // gh api: v1's lists.
+        {{"api", "repos/acme/open/pulls/5/files?per_page=9"}, "acme/open"},
+        {{"api", "user"}, ""},
+        {{"api", "rate_limit"}, ""},
+        {{"api", "users/acme/repos"}, "acme/*"},
+        {{"api", "orgs/acme"}, "acme/*"},
+        {{"api", "search/issues?q=crash+repo%3Aacme%2Fopen"}, "acme/open"},
+        {{"api", "-X", "GET", "search/issues", "-f", "q=crash org:acme"}, "acme/*"},
+        {{"api", "repos/acme/open/issues/5/comments", "-f", "body=hi"}, "acme/open"},
+        {{"api", "-XPUT", "repos/acme/open/pulls/5/merge"}, "acme/open"},
+        {{"api", "graphql", "-f", "query=query{viewer{login}}"}, ""},
+        {{"api", "graphql", "-f", "owner=acme", "-f",
+          "query=query($owner:String!){r:repository(owner:$owner,name:\"open\"){pullRequest(number:5){reviewThreads(first:9){"
+          "nodes{id isResolved comments(first:1){nodes{...c}}}}}}} fragment c on PullRequestReviewComment{body author{login}}"},
+         "acme/open"},
+        {{"api", "graphql", "-f", "id=PRRT_x", "-f",
+          "query=mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{id isResolved}}}"}, ""},
+        {{"api", "repos/acme/open/branches/a%2Fb"}, nullptr},
+        {{"api", "-X", "DELETE", "repos/acme/open"}, nullptr},
+        {{"api", "-X", "PATCH", "repos/acme/open", "-f", "private=false"}, nullptr},
+        {{"api", "repos/acme/open/hooks"}, nullptr},
+        {{"api", "repos/acme/open/keys"}, nullptr},
+        {{"api", "repos/acme/open/actions/secrets"}, nullptr},
+        {{"api", "repos/acme/open/actions/variables"}, nullptr},
+        {{"api", "repos/acme/open/collaborators"}, nullptr},
+        {{"api", "repos/acme/open/branches/main/protection"}, nullptr},
+        {{"api", "-X", "PUT", "repos/acme/open/collaborators/x"}, nullptr},
+        {{"api", "-X", "PUT", "repos/acme/open/branches/main/protection"}, nullptr},
+        {{"api", "orgs/acme/hooks"}, nullptr},
+        {{"api", "user/repos"}, nullptr},
+        {{"api", "user/keys"}, nullptr},
+        {{"api", "repositories/5"}, nullptr},
+        {{"api", "repos/{owner}/{repo}/pulls"}, nullptr},
+        {{"api", "https://api.github.com/repos/acme/open/pulls"}, nullptr},
+        {{"api", "repos/acme/open/pulls/5", "-H", "X-HTTP-Method-Override: DELETE"}, nullptr},
+        {{"api", "repos/acme/open/issues", "-F", "body=@/etc/passwd"}, nullptr},
+        {{"api", "search/issues?q=crash"}, nullptr},
+        {{"api", "search/issues?q=repo:acme/open+user%3amas-bandwidth"}, nullptr},
+        {{"api", "graphql", "-f", "query=query{viewer{repositories(first:9){nodes{name}}}}"}, nullptr},
+        {{"api", "graphql", "-f", "query=query{search(type:ISSUE,query:\"user:mas-bandwidth\",first:9){nodes{id}}}"}, nullptr},
+        {{"api", "graphql", "-f", "query=query{organization(login:\"mas-bandwidth\"){id}}"}, nullptr},
+        {{"api", "graphql", "-f", "query=query{node(id:\"R_x\"){id}}"}, nullptr},
+        {{"api", "graphql", "-f", "query=query{a:repository(owner:\"acme\",name:\"open\"){id} "
+          "b:repository(owner:\"mas-bandwidth\",name:\"next\"){id}}"}, nullptr},
+        {{"api", "graphql", "-f", "query=query{repository(owner:\"acme\",name:\"open\"){owner{repositories(first:9){nodes{name}}}}}"}, nullptr},
+        {{"api", "graphql", "-f", "query=query{repository(owner:\"acme\",name:\"open\"){...x}} fragment x on Repository{owner{login}}"}, nullptr},
+        {{"api", "graphql", "-f", "query=query{...x} fragment x on Query{viewer{login}}"}, nullptr},
+        {{"api", "graphql", "-f", "query=query($o:String=\"mas-bandwidth\"){repository(owner:$o,name:\"next\"){id}}"}, nullptr},
+        {{"api", "graphql", "-f", "query=mutation{deleteRepository(input:{repositoryId:\"x\"}){clientMutationId}}"}, nullptr},
+        {{"api", "graphql", "-f", "query=mutation{a:addComment(input:{}){subject{id}} deleteRef(input:{}){clientMutationId}}"}, nullptr},
+        {{"api", "graphql", "-f", "query=query{viewer{login}", "-f", "query=query{viewer{login}}"}, nullptr},
+        {{"api", "graphql", "-f", "query=query{viewer{login}"}, nullptr},
+        {{"api", "graphql", "-f", "query=subscription{x}"}, nullptr},
+        // A flag gh reads as a switch hides no --repo, and one that takes a word takes it.
+        {{"pr", "merge", "5", "-R", "acme/open", "-m", "--repo", "mas-bandwidth/next"}, nullptr},
+        {{"pr", "merge", "5", "-R", "acme/open", "-r", "-R", "mas-bandwidth/next"}, nullptr},
+        {{"pr", "merge", "5", "-R", "acme/open", "-sRmas-bandwidth/next"}, nullptr},
+        {{"pr", "review", "5", "-R", "acme/open", "--comment", "--repo", "mas-bandwidth/next"}, nullptr},
+        {{"pr", "create", "-R", "acme/open", "--title", "t", "--body-file", "/etc/passwd"}, nullptr},
+        {{"pr", "create", "-R", "acme/open", "-T", "/etc/passwd"}, nullptr},
+        {{"run", "list", "-R", "acme/open", "--json", "name", "--jq", "env.GH_TOKEN"}, nullptr},
+        {{"run", "list", "-R", "acme/open", "--json", "name", "--jq", "$ENV"}, nullptr},
+        {{"release", "create", "v1", "notes.zip", "-R", "acme/open"}, nullptr},
+        {{"issue", "transfer", "5", "mas-bandwidth/next", "-R", "acme/open"}, nullptr},
+        {{"status"}, nullptr},
+        {{"auth", "token"}, nullptr},
+        {{"secret", "list", "-R", "acme/open"}, nullptr},
+        {{"repo", "delete", "acme/open"}, nullptr},
+        // The words nexus adds to a search are heard.
+        {{"search", "issues", "crash NOT"}, nullptr},
+        {{"search", "issues", "\"crash"}, nullptr},
         // Two owners, however the second is said.
         {{"search", "issues", "x", "-R", "acme/open", "--owner", "mas-bandwidth"}, nullptr},
         {{"search", "issues", "x", "-R", "acme/open", "--owner=mas-bandwidth"}, nullptr},
@@ -87,9 +166,7 @@ const std::vector<Case>& cases() {
         {{"repo", "list", "mas-bandwidth", "-R", "acme/open"}, nullptr},
         {{"api", "repos/acme/open/%2e%2e/%2E%2e/mas-bandwidth/next"}, nullptr},
         {{"api", "repos/acme/open/.%2e/../mas-bandwidth/next"}, nullptr},
-        // No repository and no owner named.
-        {{"search", "issues", "crash"}, nullptr},
-        {{"search", "repos", "engine"}, nullptr},
+        // No repository named, where one is needed.
         {{"pr", "list"}, nullptr},
     };
     return all;
@@ -139,6 +216,29 @@ void test_the_guarded_owner_is_refused_alone_too() {
         CHECK(github_security_floor(a, repo, writes).empty());
         CHECK(!policy.evaluate(PolicyQuery{caller(), "nexus_github", a[0], repo, writes, call_args(a)}).allowed);
     }
+}
+
+// v1: the work is every AI's, on the closed lists; the guarded owner's stays its own.
+void test_every_ai_does_the_work_when_the_engine_says_so() {
+    BrokerDirectory dir;
+    dir.owner = "pat";
+    const Args create = {"pr", "create", "-R", "acme/open", "--title", "t", "--body", "b", "--head", "bo/x"};
+    const auto allowed = [&](const CallerContext& who, const Args& a) {
+        std::string repo;
+        bool writes = false;
+        return github_security_floor(a, repo, writes).empty() && writes &&
+               DefaultPolicyEvaluator(dir).evaluate(PolicyQuery{who, "nexus_github", a[0], repo, writes, call_args(a)}).allowed;
+    };
+    CHECK(!allowed(caller(), create));
+    dir.github_every_ai_writes = true;
+    for (const Args& a : {create, Args{"pr", "comment", "5", "-R", "acme/open", "-b", "x"}, Args{"pr", "merge", "5", "-R", "acme/open", "-m"},
+                          Args{"issue", "create", "-R", "acme/open", "-t", "x"}, Args{"run", "rerun", "5", "-R", "acme/open"}}) {
+        CHECK(allowed(caller(), a));
+    }
+    CHECK(!allowed(caller(), {"pr", "merge", "5", "-R", "mas-bandwidth/next", "-m"}));
+    CallerContext child = caller();
+    child.is_child = true;
+    CHECK(!allowed(child, create));
 }
 
 #if !defined(_WIN32)
@@ -255,7 +355,10 @@ void test_what_reaches_github() {
         HostProcessRunner runner;
         int through = 0, told = 0;
         for (const Case& c : cases()) {
-            if (c.args[0] == "issue" && c.args[1] == "create") continue;  // a write: bo may not, and its body is text
+            std::string reaches;
+            bool writes = false;
+            if (github_security_floor(c.args, reaches, writes).empty() && writes) continue;  // its body is text
+            if (c.args[0] == "status" || c.args[0] == "release") continue;  // the stand-in's one answer is not theirs
             const BrokerRunPlan plan = plan_github(caller(), call_args(c.args), policy, bd, {"PATH=/usr/bin:/bin"});
             if (plan.ready != (c.target != nullptr)) std::fprintf(stderr, "%s: %s\n", shown(c.args).c_str(), plan.refusal.text.c_str());
             CHECK(plan.ready == (c.target != nullptr));
@@ -269,7 +372,17 @@ void test_what_reaches_github() {
             }
             spec.env.push_back("GH_TOKEN=made-up-token");
             const CommandOutput out = runner.run(spec, 30, {});
-            const std::string asked = plain(github.take());
+            std::string asked = plain(github.take());
+            const bool everywhere = c.target != nullptr && c.args[0] == "search" && *c.target == '\0';
+            if (everywhere) {
+                // Told to leave the guarded owner out, and nothing else about it.
+                const std::string out_of_it = "-user:mas-bandwidth";
+                const std::size_t at = asked.find(out_of_it);
+                CHECK(at != std::string::npos);
+                if (at != std::string::npos) asked.replace(at, out_of_it.size(), "[left out: acme]");
+            }
+            const bool nobody = c.target != nullptr && *c.target == '\0' && !everywhere;  // the account's own, or templates
+            if (nobody) asked += " [acme]";
             const bool guarded = asked.find("mas-bandwidth") != std::string::npos;
             if (!plan.ready) {
                 told += guarded ? 1 : 0;  // what a refusal kept from GitHub
@@ -305,5 +418,6 @@ int main(int argc, char** argv) {
     (void)argv;
     test_the_table();
     test_the_guarded_owner_is_refused_alone_too();
+    test_every_ai_does_the_work_when_the_engine_says_so();
     return check::finish("app_github_reach_test");
 }

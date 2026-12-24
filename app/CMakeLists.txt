@@ -72,6 +72,8 @@ add_library(nexus_app_broker STATIC
     broker/ssh_github.h
     broker/ssh_github.cpp
     broker/ssh_fleet.h
+    broker/github_api_rule.h
+    broker/github_api_rule.cpp
     broker/ssh_fleet.cpp
     broker/ssh_job.h
     broker/ssh_job.cpp

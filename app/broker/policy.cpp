@@ -1,5 +1,6 @@
 // nexus application, layer A7: access domains, PQ-crypto verification, owner key isolation, GitHub floor, auth, redactor.
 #include "app/broker/policy.h"
+#include "app/broker/github_api_rule.h"
 
 #include "app/broker/board_tools.h"
 #include "app/broker/ssh_fleet.h"
@@ -1174,6 +1175,17 @@ bool record_search_targets(const std::string& text, std::string& out_repo, std::
         const unsigned char c = static_cast<unsigned char>(low[i]);
         return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c >= 0x80;
     };
+    // What gh or this broker adds after the words stands on its own: no open quote, no NOT before it.
+    if (std::count(low.begin(), low.end(), '"') % 2 != 0) {
+        err_out = "SEC-02 REFUSED: a gh search's quotes must close in the same argument";
+        return false;
+    }
+    std::size_t last = low.size();
+    while (last > 0 && std::isspace(static_cast<unsigned char>(low[last - 1])) != 0) --last;
+    if (last >= 3 && low.compare(last - 3, 3, "not") == 0 && (last == 3 || !word_char(last - 4))) {
+        err_out = "SEC-02 REFUSED: a gh search does not end in NOT";
+        return false;
+    }
     for (std::size_t i = 0; i < low.size(); ++i) {
         if (low[i] == '(' || low[i] == ')') {
             err_out = "SEC-02 REFUSED: a gh search takes no parentheses";
@@ -1214,6 +1226,38 @@ bool record_search_targets(const std::string& text, std::string& out_repo, std::
         if (!record_repo_target(norm, out_repo, err_out)) return false;
     }
     return true;
+}
+
+std::string percent_decoded(const std::string& s) {
+    std::string out;
+    const auto hex = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        const char l = static_cast<char>(c | 0x20);
+        return l >= 'a' && l <= 'f' ? l - 'a' + 10 : -1;
+    };
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '%' && i + 2 < s.size() && hex(s[i + 1]) >= 0 && hex(s[i + 2]) >= 0) {
+            out.push_back(static_cast<char>(hex(s[i + 1]) * 16 + hex(s[i + 2])));
+            i += 2;
+        } else {
+            out.push_back(s[i] == '+' ? ' ' : s[i]);
+        }
+    }
+    return out;
+}
+
+// v1 jq_reads_the_environment: $ENV, or env as a word of its own (not `.environment`, `$envelope` or `.env`).
+bool reads_environment(const std::string& expression) {
+    const auto word = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_'; };
+    for (const std::string_view name : {std::string_view("$ENV"), std::string_view("env")}) {
+        for (std::size_t at = expression.find(name); at != std::string::npos; at = expression.find(name, at + 1)) {
+            const std::size_t end = at + name.size();
+            if (end < expression.size() && word(expression[end])) continue;
+            if (name == "env" && at > 0 && (word(expression[at - 1]) || expression[at - 1] == '.' || expression[at - 1] == '$')) continue;
+            return true;
+        }
+    }
+    return false;
 }
 
 struct GhFlagSpec {
@@ -1346,9 +1390,94 @@ bool find_gh_flag(std::string_view cmd0, std::string_view sub, std::string_view 
     return false;
 }
 
+// Which flags take the next word, by command and subcommand (v1.0.80 broker_tools.py GH_VALUE_LONG, GH_VALUE_SHORT_ALWAYS,
+// GH_VALUE_SHORT_CONTEXT, GH_BOOL_SHORT_EXCEPTIONS): the reading must be gh's own, or a --repo that gh takes is a value
+// here (`pr merge -m --repo x/y`: -m is a switch there, and the milestone of `pr list -m`).
+bool gh_long_takes_value(std::string_view flag, std::string_view cmd, std::string_view sub) {
+    static const std::set<std::string_view> all = {
+        "--repo", "--jq", "--template", "--body", "--notes", "--raw-field", "--method", "--title", "--base", "--head",
+        "--label", "--milestone", "--project", "--reviewer", "--assignee", "--author", "--author-email", "--subject",
+        "--match-head-commit", "--reason", "--app", "--limit", "--search", "--state", "--color", "--interval",
+        "--add-assignee", "--add-label", "--add-project", "--add-reviewer", "--remove-assignee", "--remove-label",
+        "--remove-project", "--remove-reviewer", "--mention", "--branch", "--commit", "--created", "--event", "--status",
+        "--user", "--workflow", "--job", "--attempt", "--ref", "--discussion-category", "--notes-start-tag", "--target",
+        "--tag", "--order", "--extension", "--filename", "--language", "--match", "--owner", "--size", "--sort", "--topic",
+        "--updated", "--visibility", "--author-date", "--author-name", "--committer", "--committer-date",
+        "--committer-email", "--committer-name", "--hash", "--parent", "--tree", "--closed", "--commenter",
+        "--interactions", "--involves", "--mentions", "--reactions", "--team-mentions", "--checks", "--merged-at",
+        "--review", "--review-requested", "--reviewed-by", "--followers", "--forks", "--good-first-issues",
+        "--help-wanted-issues", "--include-forks", "--license", "--number-topics", "--stars", "--description", "--name",
+        "--key", "--exclude", "--org"};
+    if (flag == "--json") return !(cmd == "workflow" && sub == "run");
+    if (flag == "--comment") return (cmd == "pr" || cmd == "issue") && (sub == "close" || sub == "reopen");
+    if (flag == "--comments") return cmd == "search" && (sub == "issues" || sub == "prs");
+    return all.count(flag) != 0;
+}
+
+bool gh_short_takes_value(char c, std::string_view cmd, std::string_view sub) {
+    const auto at = [cmd, sub](std::string_view want_cmd, std::initializer_list<std::string_view> subs) {
+        return cmd == want_cmd && std::find(subs.begin(), subs.end(), sub) != subs.end();
+    };
+    if (std::string_view("AbBFHjklLnoOqRStTuX").find(c) != std::string_view::npos) return true;
+    switch (c) {
+        case 'a': return at("pr", {"create", "edit", "list"}) || at("issue", {"create", "edit", "list"}) || at("run", {"view"});
+        case 'c':
+            return at("pr", {"close", "reopen"}) || at("issue", {"close", "reopen"}) || at("run", {"list"}) ||
+                   at("label", {"create", "edit"});
+        case 'd': return at("label", {"create", "edit"});
+        case 'f': return cmd == "api" || at("workflow", {"run"});
+        case 'i': return at("pr", {"checks"}) || at("run", {"watch"});
+        case 'm':
+        case 's': return !at("pr", {"merge"});
+        case 'p': return cmd != "release";
+        case 'r': return !at("pr", {"merge", "review"});
+        default: return false;
+    }
+}
+
+// The switches an AI's work needs that the tables above do not name.
+bool gh_more_switch(std::string_view flag, std::string_view cmd) {
+    static const std::set<std::string_view> all = {"--yes", "--compact", "--all", "--force", "--disable-auto", "--draft",
+                                                   "--no-maintainer-edit", "--include-prs", "--locked", "--no-assignee",
+                                                   "--no-label", "--no-milestone", "--no-project"};
+    static const std::set<std::string_view> release = {"--prerelease", "--generate-notes", "--verify-tag", "--notes-from-tag",
+                                                       "--fail-on-no-commits", "--latest", "--clobber"};
+    return all.count(flag) != 0 || (cmd == "release" && release.count(flag) != 0);
+}
+
+// One flag as gh reads it after `cmd sub`. False: not offered (a file's contents, a browser or editor, another host, or
+// not known here).
+bool read_gh_flag(std::string_view cmd, std::string_view sub, const std::string& flag, char letter, GhFlagSpec& out) {
+    if (cmd == "api") {
+        if (flag == "--header" || letter == 'H') {
+            out = {"--header", 'H', true};
+            return true;
+        }
+        return find_gh_flag(cmd, sub, flag, letter, out);
+    }
+    if (letter != 0) {
+        const bool pr_create = cmd == "pr" && sub == "create";
+        if (letter == 'w' || letter == 'e' || letter == 'F' || (letter == 'T' && pr_create)) return false;
+        const bool takes = gh_short_takes_value(letter, cmd, sub);
+        const char* name = letter == 'R' ? "--repo" : letter == 'S' ? "--search" : letter == 'q' ? "--jq"
+                         : letter == 'o' && cmd == "status" ? "--org" : letter == 'f' ? "--raw-field" : nullptr;
+        const bool known = find_gh_flag(cmd, sub, {}, letter, out);
+        if (!known && !takes) return false;
+        out = {takes ? name : nullptr, letter, takes};
+        return true;
+    }
+    static const std::set<std::string_view> refused = {"--input", "--body-file", "--field", "--notes-file", "--recover",
+                                                       "--attach", "--web", "--editor", "--hostname", "--method"};
+    if (refused.count(flag) != 0 || (flag == "--template" && cmd == "pr" && sub == "create")) return false;
+    const bool takes = gh_long_takes_value(flag, cmd, sub);
+    if (!takes && !find_gh_flag(cmd, sub, flag, 0, out) && !gh_more_switch(flag, cmd)) return false;
+    out = {nullptr, 0, takes};
+    return true;
+}
+
 bool is_allowed_top_cmd(std::string_view cmd0) {
-    static constexpr std::array<const char*, 9> kAllowedTop = {
-        "pr", "issue", "run", "workflow", "release", "repo", "label", "search", "api",
+    static constexpr std::array<const char*, 11> kAllowedTop = {
+        "pr", "issue", "run", "workflow", "release", "repo", "label", "search", "api", "cache", "status",
     };
     for (const char* c : kAllowedTop) {
         if (cmd0 == c) return true;
@@ -1372,6 +1501,13 @@ bool lookup_allowed_subcmd(std::string_view cmd0, std::string_view cmd1, bool& o
         {"release", "list", false}, {"release", "view", false},
         {"repo", "list", false}, {"repo", "view", false},
         {"label", "list", false}, {"label", "create", true}, {"label", "edit", true},
+        {"pr", "lock", true}, {"pr", "unlock", true},
+        {"issue", "delete", true}, {"issue", "lock", true}, {"issue", "unlock", true}, {"issue", "pin", true},
+        {"issue", "unpin", true}, {"issue", "transfer", true},
+        {"run", "delete", true}, {"label", "delete", true}, {"label", "clone", true},
+        {"release", "create", true}, {"release", "edit", true}, {"release", "delete-asset", true},
+        {"release", "verify", false}, {"repo", "gitignore", false}, {"repo", "license", false},
+        {"cache", "list", false}, {"cache", "delete", true},
         {"search", "issues", false}, {"search", "prs", false}, {"search", "repos", false},
         {"search", "commits", false}, {"search", "code", false},
     };
@@ -1399,8 +1535,6 @@ std::string github_security_floor(const std::vector<std::string>& args, std::str
         return "SEC-02 REFUSED: gh " + args[0] + " is not in the broker allowlist";
     }
 
-    bool saw_explicit_read_method = false;
-    bool saw_raw_field = false;
     bool after_double_dash = false;
     std::vector<std::string> positionals;
     positionals.push_back(args[0]);
@@ -1410,13 +1544,15 @@ std::string github_security_floor(const std::vector<std::string>& args, std::str
     const auto subcommand = [&]() { return positionals.size() > 1 ? to_lower(positionals[1]) : std::string(); };
     // Before the subcommand is known, whether a flag takes the next word is not, and a word taken for the subcommand here
     // may be a flag's value to gh (`issue -c view close 5` closes an issue): only --repo, one thing everywhere, may come
-    // first. `api` has no subcommand.
-    const bool has_subcommand = cmd0 != "api";
+    // first. `api` and `status` have no subcommand.
+    const bool has_subcommand = cmd0 != "api" && cmd0 != "status";
+    std::string api_method;
+    std::map<std::string, std::string> api_fields;
     const auto early_flag = [&cmd0](const std::string& flag) {
         return "SEC-02 REFUSED: give the gh " + cmd0 + " subcommand before " + flag;
     };
-    auto handle_flag_value = [&](const GhFlagSpec& spec, const std::string& val) -> std::string {
-        const std::string lname = spec.long_name != nullptr ? std::string(spec.long_name) : std::string();
+    auto handle_flag_value = [&](const GhFlagSpec& spec, const std::string& flag, const std::string& val) -> std::string {
+        const std::string lname = !flag.empty() ? flag : spec.long_name != nullptr ? std::string(spec.long_name) : std::string();
         if (lname == "--repo") {
             std::string norm;
             if (!parse_strict_repo_flag(val, norm)) {
@@ -1427,18 +1563,29 @@ std::string github_security_floor(const std::vector<std::string>& args, std::str
         }
         if (lname == "--method") {
             const std::string m = to_lower(val);
-            if (m == "get" || m == "head") {
-                saw_explicit_read_method = true;
-                return {};
-            }
-            if (m == "post" || m == "put" || m == "patch" || m == "delete") {
-                out_writes = true;
+            if (m == "get" || m == "head" || m == "post" || m == "put" || m == "patch" || m == "delete") {
+                api_method = val;
+                for (char& c : api_method) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
                 return {};
             }
             return "SEC-02 REFUSED: unsupported HTTP method '" + val + "' for gh api";
         }
         if (lname == "--raw-field") {
-            saw_raw_field = true;
+            const std::size_t eq = val.find('=');
+            if (cmd0 == "api") {
+                const std::string key = val.substr(0, eq);
+                if (api_fields.count(key) != 0) return "SEC-02 REFUSED: gh api: give " + key + " once";
+                api_fields[key] = eq == std::string::npos ? std::string() : val.substr(eq + 1);
+            }
+            return {};
+        }
+        if (lname == "--header") {
+            // A header may name another method, or another caller.
+            if (to_lower(val).rfind("accept:", 0) == 0) return {};
+            return "SEC-02 REFUSED: gh api: the header offered is Accept";
+        }
+        if (cmd0 == "status" && lname == "--org") {
+            if (!record_owner_target(val, out_repo, repo_err)) return repo_err;
             return {};
         }
         if (cmd0 == "search" && lname == "--owner") {
@@ -1452,7 +1599,7 @@ std::string github_security_floor(const std::vector<std::string>& args, std::str
             return {};
         }
         if (lname == "--jq" || lname == "--template") {
-            if (to_lower(val).find("env") != std::string::npos) {
+            if (reads_environment(val)) {
                 return "SEC-02 REFUSED: " + lname + " expression cannot inspect env";
             }
             return {};
@@ -1475,7 +1622,8 @@ std::string github_security_floor(const std::vector<std::string>& args, std::str
             const bool has_eq = (eq != std::string::npos);
             GhFlagSpec spec{};
             if (has_subcommand && positionals.size() < 2 && flag != "--repo") return early_flag(flag);
-            if (!find_gh_flag(cmd0, subcommand(), flag, 0, spec)) {
+            if (flag == "--latest" && has_eq && cmd0 == "release") continue;
+            if (!read_gh_flag(cmd0, subcommand(), flag, 0, spec)) {
                 return "SEC-02 REFUSED: flag " + flag + " is not allowed for gh " + cmd0;
             }
             if (!spec.takes_value) {
@@ -1493,7 +1641,7 @@ std::string github_security_floor(const std::vector<std::string>& args, std::str
                 }
                 val = args[++i];
             }
-            if (const std::string err = handle_flag_value(spec, val); !err.empty()) return err;
+            if (const std::string err = handle_flag_value(spec, flag, val); !err.empty()) return err;
             continue;
         }
 
@@ -1502,7 +1650,7 @@ std::string github_security_floor(const std::vector<std::string>& args, std::str
                 const char ch = a[j];
                 GhFlagSpec spec{};
                 if (has_subcommand && positionals.size() < 2 && ch != 'R') return early_flag("-" + std::string(1, ch));
-                if (!find_gh_flag(cmd0, subcommand(), {}, ch, spec)) {
+                if (!read_gh_flag(cmd0, subcommand(), {}, ch, spec)) {
                     return "SEC-02 REFUSED: short flag -" + std::string(1, ch) + " is not allowed for gh " + cmd0;
                 }
                 if (!spec.takes_value) continue;
@@ -1515,7 +1663,7 @@ std::string github_security_floor(const std::vector<std::string>& args, std::str
                     }
                     val = args[++i];
                 }
-                if (const std::string err = handle_flag_value(spec, val); !err.empty()) return err;
+                if (const std::string err = handle_flag_value(spec, {}, val); !err.empty()) return err;
                 break;
             }
             continue;
@@ -1528,54 +1676,48 @@ std::string github_security_floor(const std::vector<std::string>& args, std::str
         if (positionals.size() != 2) {
             return "SEC-02 REFUSED: gh api requires exactly one relative endpoint argument";
         }
-        std::string ep = positionals[1];
-        if (ep.find("://") != std::string::npos || ep.rfind("//", 0) == 0) {
-            return "SEC-02 REFUSED: gh api absolute URLs are not allowed (use relative repos/... or orgs/...)";
+        if (after_double_dash) return "SEC-02 REFUSED: gh api: give the endpoint before any '--'";
+        std::vector<std::string> parts;
+        if (!github_api_parts(positionals[1], parts)) {
+            return "SEC-02 REFUSED: gh api: name the endpoint as a path on GitHub's API, such as repos/OWNER/REPO/pulls";
         }
-        while (!ep.empty() && ep.front() == '/') ep.erase(0, 1);
-        const std::size_t q = ep.find_first_of("?#");
-        const std::string ep_path = (q == std::string::npos) ? ep : ep.substr(0, q);
-        if (ep_path.empty() || ep_path == ".." || ep_path.rfind("../", 0) == 0 ||
-            ep_path.find("/../") != std::string::npos ||
-            (ep_path.size() >= 3 && ep_path.compare(ep_path.size() - 3, 3, "/..") == 0)) {
-            return "SEC-02 REFUSED: invalid gh api endpoint path";
-        }
-        // A dot written %2e is a dot to whoever decodes the path (a segment ".." leaves the repository it names).
-        if (to_lower(ep_path).find("%2e%2e") != std::string::npos || to_lower(ep_path).find("%2e.") != std::string::npos ||
-            to_lower(ep_path).find(".%2e") != std::string::npos || ep_path.find("%25") != std::string::npos ||
-            ep_path.find('\\') != std::string::npos) {
-            return "SEC-02 REFUSED: invalid gh api endpoint path";
-        }
-        const std::string ep_low = to_lower(ep_path);
-        if (ep_low == "graphql" || ep_low.rfind("graphql/", 0) == 0) {
-            return "SEC-02 REFUSED: gh api graphql is disallowed in central broker mode";
-        }
-        if (ep_low.rfind("repos/", 0) == 0) {
-            const std::string_view rest(ep_path.data() + 6, ep_path.size() - 6);
-            const std::size_t s1 = rest.find('/');
-            if (s1 == std::string_view::npos) {
-                return "SEC-02 REFUSED: gh api repos/ endpoint must specify <owner>/<repo>";
+        if (parts.size() == 1 && parts[0] == "graphql") {
+            if (!api_method.empty() && api_method != "POST") return "SEC-02 REFUSED: gh api graphql is a POST";
+            const auto query = api_fields.find("query");
+            if (query == api_fields.end()) return "SEC-02 REFUSED: gh api graphql: give the query once, as -f query=...";
+            GraphqlReach reach;
+            if (const std::string why = github_graphql_offered(query->second, api_fields, reach); !why.empty()) return why;
+            out_writes = reach.writes;
+            for (const std::string& repo : reach.repositories) {
+                if (!record_repo_target(repo, out_repo, repo_err)) return repo_err;
             }
-            const std::size_t s2 = rest.find('/', s1 + 1);
-            const std::string owner(rest.substr(0, s1));
-            const std::string repo(s2 == std::string_view::npos ? rest.substr(s1 + 1)
-                                                                : rest.substr(s1 + 1, s2 - s1 - 1));
-            if (!is_valid_gh_slug(owner) || !is_valid_gh_slug(repo)) {
-                return "SEC-02 REFUSED: invalid owner/repo in gh api endpoint";
-            }
-            if (!record_repo_target(owner + "/" + repo, out_repo, repo_err)) return repo_err;
-        } else if (ep_low.rfind("orgs/", 0) == 0) {
-            const std::string_view rest(ep_path.data() + 5, ep_path.size() - 5);
-            const std::size_t s1 = rest.find('/');
-            const std::string org(s1 == std::string_view::npos ? rest : rest.substr(0, s1));
-            if (!is_valid_gh_slug(org)) {
-                return "SEC-02 REFUSED: invalid org in gh api endpoint";
-            }
-            if (!record_repo_target(org + "/*", out_repo, repo_err)) return repo_err;
-        } else {
-            return "SEC-02 REFUSED: gh api endpoint must target repos/<owner>/<repo> or orgs/<org>";
+            return {};
         }
-        if (saw_raw_field && !saw_explicit_read_method) out_writes = true;
+        const std::string method = !api_method.empty() ? api_method : api_fields.empty() ? "GET" : "POST";
+        if (parts[0] == "repos") {
+            if (parts.size() < 3 || !is_valid_gh_slug(parts[1]) || !is_valid_gh_slug(parts[2])) {
+                return "SEC-02 REFUSED: gh api: name the repository in the endpoint, as repos/OWNER/REPO/...";
+            }
+            if (!record_repo_target(parts[1] + "/" + parts[2], out_repo, repo_err)) return repo_err;
+        } else if ((parts[0] == "orgs" || parts[0] == "users") && parts.size() > 1) {
+            if (!record_owner_target(parts[1], out_repo, repo_err)) return repo_err;
+        }
+        if (const std::string why = github_api_offered(method, parts); !why.empty()) return why;
+        out_writes = method != "GET" && method != "HEAD";
+        if (parts[0] == "search") {
+            // The query is q, in the endpoint or a field; it names what it looks in, as gh search does.
+            const std::size_t mark = positionals[1].find('?');
+            std::string text = mark == std::string::npos ? std::string() : percent_decoded(positionals[1].substr(mark + 1));
+            for (const auto& [key, value] : api_fields) text += " " + key + "=" + value;
+            if (!record_search_targets(text, out_repo, repo_err)) return repo_err;
+            if (out_repo.empty()) {
+                return "SEC-02 REFUSED: gh api search: name what it looks in with repo:, user: or org:, or use gh search";
+            }
+        }
+        return {};
+    }
+    if (cmd0 == "status") {
+        if (out_repo.empty()) return "SEC-02 REFUSED: gh status: name the organisation, --org <owner>";
         return {};
     }
 
@@ -1593,12 +1735,10 @@ std::string github_security_floor(const std::vector<std::string>& args, std::str
         for (std::size_t i = 2; i < positionals.size(); ++i) {
             if (!record_search_targets(positionals[i], out_repo, repo_err)) return repo_err;
         }
-        if (out_repo.empty()) {
-            return "SEC-02 REFUSED: name what gh search looks in: --repo <owner>/<repo> or --owner <owner>";
-        }
-        return {};
+        return {};  // none named: everywhere the caller may look (plan_github leaves the rest out of the query)
     }
     if (cmd0 == "repo") {
+        if (cmd1 == "gitignore" || cmd1 == "license") return {};  // GitHub's own templates
         // The repository, or the owner, is the argument: gh repo has no --repo.
         if (positionals.size() != 3) {
             return "SEC-02 REFUSED: gh repo " + cmd1 + " takes one " + (cmd1 == "list" ? "<owner>" : "<owner>/<repo>");
@@ -1621,6 +1761,19 @@ std::string github_security_floor(const std::vector<std::string>& args, std::str
         if (!url_repo.empty()) {
             if (!record_repo_target(url_repo, out_repo, repo_err)) return repo_err;
         }
+    }
+    if (cmd0 == "release" && cmd1 == "create" && positionals.size() > 3) {
+        return "SEC-02 REFUSED: gh release create: files are not offered here yet; give the tag alone";
+    }
+    if ((cmd0 == "issue" && cmd1 == "transfer") || (cmd0 == "label" && cmd1 == "clone")) {
+        // Two repositories: the other one is of the same owner, so that one rule holds for both.
+        std::string norm;
+        const std::size_t at = cmd0 == "issue" ? 3 : 2;
+        if (positionals.size() != at + 1 || !parse_strict_repo_flag(positionals[at], norm)) {
+            return "SEC-02 REFUSED: gh " + cmd0 + " " + cmd1 + ": give the other repository, <owner>/<repo>";
+        }
+        if (!record_owner_target(norm.substr(0, norm.find('/')), out_repo, repo_err)) return repo_err;
+        if (out_repo.back() == '*') out_repo.clear();  // it does not stand for --repo
     }
     if (out_repo.empty()) {
         return "SEC-02 REFUSED: -R/--repo (<owner>/<repo>) is required for gh " + cmd0 + " " + cmd1;
@@ -1744,7 +1897,7 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
             return dec;
         }
         if (query.writes) {
-            const bool admin_ok = query.caller.is_admin && !query.caller.is_child;
+            const bool admin_ok = !query.caller.is_child && (query.caller.is_admin || dir_.github_every_ai_writes);
             const bool ai_grant = !query.caller.is_child && (dir_.github_write_ais.count(query.caller.ai_name) > 0);
             const bool repo_grant = !query.caller.is_child &&
                                     has_github_repo_write_grant(dir_, query.caller.ai_name, query.target);

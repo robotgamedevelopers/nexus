@@ -1139,6 +1139,12 @@ BrokerRunPlan plan_github(const CallerContext& caller, const JsonValue& args, co
         return refused_plan(make_refusal(gh_args[0], repo, "github." + gh_args[0], caller.access_domain(), {}, floor_err));
     }
 
+    if (gh_args[0] == "search" && repo.empty() &&
+        !policy.evaluate(PolicyQuery{caller, "nexus_github", gh_args[0], "mas-bandwidth/*", false, args}).allowed) {
+        // It names no owner: GitHub leaves out the one this caller may not read.
+        if (std::find(gh_args.begin(), gh_args.end(), "--") == gh_args.end()) gh_args.emplace_back("--");
+        gh_args.emplace_back("-user:mas-bandwidth");
+    }
     PolicyQuery pq{caller, "nexus_github", gh_args[0], repo, writes, args};
     const PolicyDecision dec = policy.evaluate(pq);
     if (!dec.allowed) return refused_plan(make_refusal(gh_args[0], repo, dec.capability, dec.domain, dec.key_names, dec.reason));

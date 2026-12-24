@@ -91,6 +91,9 @@ struct BrokerDirectory {
     // The gh nexus_github runs; empty: resolve_github_program's fixed list (ssh_github.h).
     std::string github_program;
     std::vector<std::string> known_secret_names;
+    // v1: every AI does the work of pull requests, issues, reviews and runs, on the closed lists (github_security_floor,
+    // github_api_rule.h). The engine sets it; unset, a write needs the admin or one of the grants below.
+    bool github_every_ai_writes = false;
     std::set<std::string> github_write_ais;
     std::map<std::string, std::set<std::string>> github_write_repos;
     std::vector<std::string> allowed_workspace_roots;
@@ -141,6 +144,8 @@ bool verify_pq_ssh_argv(const std::vector<std::string>& argv, std::string& why);
 bool resolve_ssh_keys(const CallerContext& caller, std::vector<std::string>& out_keys, std::string& why);
 
 // SEC-02 hard GitHub safety floor: never bypassed by Starlark policy.
+// What a nexus_github call may be, for every caller: "" and what it reaches (out_repo: <owner>/<repo>, <owner>/* for an
+// owner's whole, "" for no repository or, for `gh search`, no one owner) and whether it writes; else the refusal.
 std::string github_security_floor(const std::vector<std::string>& args, std::string& out_repo, bool& out_writes);
 
 // Server-minted HMAC-SHA256 session capability binding CallerContext + Unix socket peer UID verification (F8).
