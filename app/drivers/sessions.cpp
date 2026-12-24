@@ -2318,6 +2318,8 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         return ps;
     }
 
+    // Whether the transcript has the prompt's entry already, so that a summary leaves it out.
+    const bool shown = queued != nullptr && (queued->shown || (queued->bus_shown && queued->bus_shown->empty()));
     const std::string full_prompt = turn_prompt(rt, prompt, is_peer, shown);
     const std::uint64_t turn = rt.snap.next_turn;
     const std::uint64_t p0_req_id = (rt.snap.config.harness == Harness::Mock) ? 0ULL : rt.next_req_id;
@@ -2401,7 +2403,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         rt.snap.return_carried = true;
         ++rt.snap.return_sent_count;
     }
-    rt.snap.summary_owed = false;
+    if (!adopt) rt.snap.summary_owed = false;  // the harness's own turn is written nothing
     rt.snap.instructions_carried = rt.snap.instructions_owed;  // they ride this prompt, and its record says so
     rt.snap.instructions_owed = false;
     ++rt.snap.next_turn;
