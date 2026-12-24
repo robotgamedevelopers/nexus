@@ -12,6 +12,8 @@ Step(r) ==
       [] r.op = "deliver"  -> Deliver(r.msgs, r.wakes, r.timers)
       [] r.op = "archive"  -> Archive(r.sess, r.cont)
       [] r.op = "schedule" -> Schedule(r.wnum)
+      [] r.op = "aside"    -> SetAsideWake(r.wnum)
+      [] r.op = "revive"   -> ReviveWake(r.wnum)
       [] r.op = "timer"    -> ScheduleTimer(r.tnum)
       [] r.op = "tick"     -> Tick
       [] r.op = "none"     -> Idle
@@ -32,6 +34,7 @@ Matches == LET r == Trace[cursor] IN
     /\ r.stage = stage
     /\ r.wake = wake
     /\ r.mark = mark
+    /\ r.aside = aside
     /\ r.fired = lastFired
     /\ r.tset = tset
     /\ r.tdue = tdue

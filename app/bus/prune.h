@@ -8,7 +8,9 @@
 //   - A message whose delivery is finished (DELIVERED or REFUSED), once the session it went to is archived and
 //     the session it came from is archived or was none (nexus, a bridge). RETURNED stays: v1 answers it forever
 //     (src/sync/hub.h:767-772). Waiting, taken, failed and unknown mail never goes.
-//   - A timer's fired-occurrence mark, once its wake is gone or has moved past that occurrence. A wake id is never
+//   - A timer's fired-occurrence mark, once its wake is gone or has moved past that occurrence. A wake set aside
+//     (its record one this build cannot read, bus.quarantine) is not gone: a build that can read it brings it back, so
+//     every mark of it stays. A wake id is never
 //     reused ("nw-<epoch>-<counter>", scheduler.cpp) and a timer's due time only moves forward, so that occurrence
 //     can never come due again. The mark of the occurrence a wake now waits on stays.
 // Archived sessions themselves stay, as in v1 (src/store/store.h:21-23: a session is never removed): their ids and
@@ -44,7 +46,9 @@ bool message_prunable(const BusState& state, const BusMessage& m);
 std::size_t prune_finished_messages(BusState& state, bool take_live = false);
 // Forgets every fired-occurrence mark that can never be needed again. take_current is a reversed witness only
 // (BusFault::PruneCurrent): it also drops the mark a wake still waits on, so that occurrence fires again.
-std::size_t prune_spent_occurrences(BusState& state, bool take_current = false);
+// take_aside is another (BusFault::PruneAsideMark): it drops the marks of a wake set aside, which then fires again when
+// it comes back.
+std::size_t prune_spent_occurrences(BusState& state, bool take_current = false, bool take_aside = false);
 // Both, as BusEngine::tick runs them; fault is BusFault::None outside the walks.
 PruneCounts prune_bus(BusState& state, BusFault fault = BusFault::None);
 

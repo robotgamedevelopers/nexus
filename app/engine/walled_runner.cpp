@@ -1099,10 +1099,7 @@ std::uint64_t WalledProcessRunner::now_ms() const {
     return 0ULL;
 }
 
-Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, WalledPreparedSpawn& out_prepared) const {
-    out_prepared = WalledPreparedSpawn{};
-    out_prepared.mode = req.mode;
-
+Status WalledProcessRunner::resolve_seat(const WalledRunRequest& req, WalledSeatConfig& out) const {
     if (req.caller_ai.empty() || has_nul(req.caller_ai) ||
         req.caller_ai == "server" || !is_valid_single_segment(req.caller_ai)) {
         return Status{Code::invalid, 0, "walled runner refused: missing or invalid caller_ai"};
@@ -1110,11 +1107,19 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, WalledP
     if (!cfg_.seat_lookup) {
         return Status{Code::invalid, 0, "wall refused: no server seat lookup installed"};
     }
-    const std::optional<WalledSeatConfig> seat_opt = cfg_.seat_lookup(req.caller_ai, req.conn);
-    if (!seat_opt.has_value() || seat_opt->seat_name != req.caller_ai) {
+    std::optional<WalledSeatConfig> seat = cfg_.seat_lookup(req.caller_ai, req.conn);
+    if (!seat.has_value() || seat->seat_name != req.caller_ai) {
         return Status{Code::invalid, 0, "wall refused: unknown or unbound caller seat/session"};
     }
-    const WalledSeatConfig& seat = *seat_opt;
+    out = std::move(*seat);
+    if (cfg_.wall_builder != nullptr) out.sibling_homes = cfg_.wall_builder->sibling_homes_of(out.seat_name);
+    return Status{};
+}
+
+Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, const WalledSeatConfig& seat,
+                                            WalledPreparedSpawn& out_prepared) const {
+    out_prepared = WalledPreparedSpawn{};
+    out_prepared.mode = req.mode;
     out_prepared.resolved_session_id = seat.session_id.empty() ? std::string("0") : seat.session_id;
 
     for (const std::string& sec_name : req.secret_names) {
@@ -1278,6 +1283,7 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, WalledP
         wreq.ro_paths = std::move(effective_ro);
         wreq.keep_out = seat.keep_out;
         wreq.deny_write = seat.deny_write;
+        wreq.sibling_homes = seat.sibling_homes;
         if (req.inherit_session_net_tcp) {
             wreq.net_tcp = seat.net_tcp;
         }
@@ -1443,9 +1449,12 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
     // A run may wait for a worker (it is queued past 1,024 busy workers) for as long as others run: it must hold
     // no descriptor and no secret meanwhile, so its plan is built again, and its secrets fetched, when it starts.
     std::string resolved_session_id;
+    WalledSeatConfig seat;
     {
         WalledPreparedSpawn checked;
-        if (Status ps = prepare_request(req, checked); !ps.ok()) {
+        Status ps = resolve_seat(req, seat);
+        if (ps.ok()) ps = prepare_request(req, seat, checked);
+        if (!ps.ok()) {
             ps.what = scrub_one_shot(ps.what, nullptr, effective_shared_redactor);
             return ps;
         }
@@ -1469,7 +1478,9 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
 
     struct RunState {
         // What the run's start needs: the request (secret names and their fetch, never values) and the runner.
+        // The seat is the one submit read on the loop: a worker may not read the engine's sessions, vault or roster.
         WalledRunRequest request;
+        WalledSeatConfig seat;
         std::shared_ptr<Link> link;
         // Set at the start, inside the work.
         WalledPreparedSpawn prepared;
@@ -1515,6 +1526,7 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
     state->timeout_ms = req.timeout_ms;
     state->on_output = std::move(req.on_output);
     state->link = link_;
+    state->seat = std::move(seat);
     state->request = req;  // with its fetch_secrets: the start checks the request as submit did
 
     AsyncJobSpec spec;
@@ -1579,7 +1591,7 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
             std::shared_lock<std::shared_mutex> lk(state->link->mu);
             if (state->link->runner == nullptr) return refuse_at_start("walled runner closed before the run started");
             WalledPreparedSpawn prepared;
-            if (Status ps = state->link->runner->prepare_request(state->request, prepared); !ps.ok()) {
+            if (Status ps = state->link->runner->prepare_request(state->request, state->seat, prepared); !ps.ok()) {
                 return refuse_at_start(ps.what);
             }
             state->fd_owner = std::make_shared<PreparedFdCloser>(std::move(prepared.preserve_fds));
