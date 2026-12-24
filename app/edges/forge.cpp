@@ -458,14 +458,11 @@ Status ForgeClient::ci_status(const CallerIdentity& caller, const RepoRef& repo,
                           "): CI not verified, refused"};
     };
     constexpr std::size_t kPerPage = 100;
-    constexpr int kMaxPages = 50;
     const std::string cr_base = "/repos/" + repo.org + "/" + repo.name + "/commits/" + head_sha40 + "/check-runs";
     std::size_t runs_read = 0;
     long long total_count = -1;
+    // Every page is read (row 3.9: no page count). The loop ends at a short page or once total_count is read.
     for (int page = 1;; ++page) {
-        if (page > kMaxPages) {
-            return unreadable("more than " + std::to_string(kMaxPages * kPerPage) + " check runs");
-        }
         HttpResponse cr_resp;
         const std::string cr_path =
             cr_base + "?per_page=" + std::to_string(kPerPage) + "&page=" + std::to_string(page);

@@ -18,6 +18,7 @@
 #include "v1_parsers.h"
 #include "v1_types.h"
 #include "views_host.h"
+#include "../common/v1_check.h"
 
 #include <cstdlib>
 #include <fstream>
@@ -58,31 +59,24 @@ constexpr Entry kPageStyle{"scripts/views/workspace.star", "dashboard_page_style
 // (look, configured_url, document_url) -> bool
 constexpr Entry kApplies{"scripts/views/workspace.star", "dashboard_look_applies"};
 
-int g_pass = 0;
-int g_fail = 0;
-
+// One case per fixture row: <file>/<id>, a space in the id written as '-'.
 void report(bool ok, const std::string& file, const std::string& id, const std::string& detail = {}) {
-    (ok ? g_pass : g_fail)++;
-    std::cout << (ok ? "PASS " : "FAIL ") << file << " " << id;
-    if (!ok && !detail.empty()) std::cout << ": " << detail;
-    std::cout << "\n";
+    std::string name = file + "/" + id;
+    for (char& c : name)
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r') c = '-';
+    v1p::Case kase(name);
+    if (CHECK_V1(ok, detail)) std::cout << "PASS " << file << " " << id << "\n";
 }
 
 JsonValue readFixture(const std::string& root, const std::string& name) {
     const std::string path = root + "/tests/fixtures/v1-parity/row-42/" + name;
     std::ifstream in(path, std::ios::binary);
-    if (!in) {
-        std::cerr << "cannot read fixture " << path << "\n";
-        std::exit(2);
-    }
+    SETUP(static_cast<bool>(in), "cannot read fixture " + path);
     std::ostringstream ss;
     ss << in.rdbuf();
     JsonValue v;
     std::string err;
-    if (!views::detail::parse_json(ss.str(), v, err)) {
-        std::cerr << "fixture " << path << " is not JSON: " << err << "\n";
-        std::exit(2);
-    }
+    if (!views::detail::parse_json(ss.str(), v, err)) SETUP(false, "fixture " + path + " is not JSON: " + err);
     return v;
 }
 
@@ -305,18 +299,16 @@ void migration(const JsonValue& fx) {
 
 } // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
+    v1p::card("v1_parity_row42_dashboard_profiles");
     std::string root = ".";
     for (int i = 1; i + 1 < argc; ++i)
         if (std::string(argv[i]) == "--root") root = argv[i + 1];
 
+    {
     views::ViewsHost host;
     const views::CompileReport rep = host.load_from_directory(root, true);
-    if (!rep.ok) {
-        std::cerr << "FAIL cannot load v2's views: " << rep.error << "\n";
-        return 1;
-    }
+    SETUP(rep.ok, "cannot load v2's views: " + rep.error);
     configLines(host, readFixture(root, "config_lines.json"));
     profiles(host, readFixture(root, "profiles.json"));
     profileValidation(host, readFixture(root, "profile_validation.json"));
@@ -324,8 +316,7 @@ int main(int argc, char** argv) {
     lookApplies(host, readFixture(root, "look_applies.json"));
     uiLock(host, readFixture(root, "ui_lock.json"));
     migration(readFixture(root, "migration.json"));
+    }  // the views host is torn down here, before finish()
 
-    std::cout << "row 42: " << g_pass << " passed, " << g_fail << " failed\n";
-    parity_line("v1_parity_row42_dashboard_profiles", g_pass, g_fail);
-    return g_fail == 0 ? 0 : 1;
+    return v1p::finish();
 }

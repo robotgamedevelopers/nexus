@@ -56,6 +56,11 @@ def _service_secret(op, ai_tag):
         return "DISCORD_" + ai_tag
     return ""
 
+def holds_mas(owner, mas_owner, domain):
+    """True only for the configured mas_owner (config key "mas_owner") in the mas-bandwidth domain; with none configured, nobody."""
+    who = str(mas_owner if mas_owner != None else "").lower()
+    return who != "" and owner == who and domain == "mas-bandwidth"
+
 def resolve_credentials(ask, config = {}):
     """Pure credential resolution from server-bound caller metadata; never trusts caller override fields."""
     ai = ask.get("ai", "")
@@ -103,11 +108,11 @@ def resolve_credentials(ask, config = {}):
     if op == "ssh":
         robot_key = "ID_" + ai_tag
         mas_key = "ID_" + ai_tag + "_MAS"
-        mas_allowed = (owner == "glenn" and domain == "mas-bandwidth")
+        mas_allowed = holds_mas(owner, ask.get("mas_owner", ""), domain)
         if req_key and req_key != robot_key and (req_key != mas_key or not mas_allowed):
             return _fail_msg("requested SSH key '" + req_key + "' forbidden for owner=" + owner + " domain=" + domain)
         if target_domain == "mas-bandwidth" and not mas_allowed:
-            return _fail_msg("mas-bandwidth host '" + target + "' requires owner glenn in mas-bandwidth domain")
+            return _fail_msg("mas-bandwidth host '" + target + "' requires the mas-bandwidth owner in mas-bandwidth domain")
         keys = [robot_key, mas_key] if mas_allowed else [robot_key]
         return _ok_msg(keys, domain, secret = keys[-1], service = "ssh")
 
@@ -121,8 +126,8 @@ def resolve_credentials(ask, config = {}):
         return _ok_msg([expected], domain, secret = expected, service = op)
 
     if op == "github":
-        if target.startswith("mas-bandwidth/") and (owner != "glenn" or domain != "mas-bandwidth"):
-            return _fail_msg("repository '" + target + "' requires owner glenn in mas-bandwidth domain")
+        if target.startswith("mas-bandwidth/") and not holds_mas(owner, ask.get("mas_owner", ""), domain):
+            return _fail_msg("repository '" + target + "' requires the mas-bandwidth owner in mas-bandwidth domain")
         return _ok_msg(["GH_CENTRAL_TOKEN"], domain, secret = "GH_CENTRAL_TOKEN", service = "github")
 
     return _fail_msg("unknown credential operation '" + op + "'")
@@ -131,45 +136,52 @@ def _empty_cairn_store_for_trace():
     return {"sessions": {}, "entries": {}, "log": []}
 
 def test_credentials_policy():
-    # Glenn + mas-bandwidth -> robot + _MAS keys
-    r1 = resolve_credentials({"ai": "emma", "owner": "glenn", "workspace_org": "mas-bandwidth", "op": "ssh", "target": "space", "target_domain": "mas-bandwidth"})
+    # The mas owner + mas-bandwidth -> robot + _MAS keys
+    r1 = resolve_credentials({"ai": "emma", "owner": "quill", "mas_owner": "quill", "workspace_org": "mas-bandwidth", "op": "ssh", "target": "space", "target_domain": "mas-bandwidth"})
     if r1["outcome"] != "allowed" or r1["keys"] != ["ID_EMMA", "ID_EMMA_MAS"]:
-        fail("expected glenn+mas to load ID_EMMA and ID_EMMA_MAS")
+        fail("expected the mas owner in mas to load ID_EMMA and ID_EMMA_MAS")
 
     # Unknown or mixed org falls back to robotgamedevelopers -> ONLY ID_EMMA, refuses _MAS!
-    r2 = resolve_credentials({"ai": "emma", "owner": "glenn", "workspace_org": "mas-bandwidth,robotgamedevelopers", "op": "ssh", "target": "vision"})
+    r2 = resolve_credentials({"ai": "emma", "owner": "quill", "mas_owner": "quill", "workspace_org": "mas-bandwidth,robotgamedevelopers", "op": "ssh", "target": "vision"})
     if r2["keys"] != ["ID_EMMA"] or r2["domain"] != "robotgamedevelopers":
         fail("mixed workspace must drop to robotgamedevelopers")
-    r3 = resolve_credentials({"ai": "emma", "owner": "glenn", "workspace_org": "robotgamedevelopers", "op": "ssh", "target": "space", "target_domain": "mas-bandwidth", "key_requested": "ID_EMMA_MAS"})
+    r3 = resolve_credentials({"ai": "emma", "owner": "quill", "mas_owner": "quill", "workspace_org": "robotgamedevelopers", "op": "ssh", "target": "space", "target_domain": "mas-bandwidth", "key_requested": "ID_EMMA_MAS"})
     if r3["outcome"] != "refused":
         fail("robot workspace must refuse _MAS key")
 
-    # Non-owner (patrick) NEVER gets _MAS even in mas-bandwidth workspace!
-    r4 = resolve_credentials({"ai": "muse", "owner": "patrick", "workspace_org": "mas-bandwidth", "op": "ssh", "target": "space", "key_requested": "ID_MUSE_MAS"})
+    # Non-owner (harbor) NEVER gets _MAS even in mas-bandwidth workspace!
+    r4 = resolve_credentials({"ai": "muse", "owner": "harbor", "mas_owner": "quill", "workspace_org": "mas-bandwidth", "op": "ssh", "target": "space", "key_requested": "ID_MUSE_MAS"})
     if r4["outcome"] != "refused":
         fail("non-owner patrick must never load _MAS key")
-    r5 = resolve_credentials({"ai": "muse", "owner": "patrick", "workspace_org": "mas-bandwidth", "op": "ssh", "target": "bench"})
+    r5 = resolve_credentials({"ai": "muse", "owner": "harbor", "mas_owner": "quill", "workspace_org": "mas-bandwidth", "op": "ssh", "target": "bench"})
     if r5["keys"] != ["ID_MUSE"]:
-        fail("patrick SSH must load ID_MUSE only")
+        fail("a non-owner's SSH must load ID_MUSE only")
+
+    # With no mas_owner configured nobody holds the mas-bandwidth domain, whatever the owner is called.
+    for who in ["quill", "glenn"]:
+        none = resolve_credentials({"ai": "emma", "owner": who, "workspace_org": "mas-bandwidth", "op": "ssh", "target": "space", "target_domain": "mas-bandwidth"})
+        none_gh = resolve_credentials({"ai": "emma", "owner": who, "workspace_org": "mas-bandwidth", "op": "github", "target": "mas-bandwidth/nexus"})
+        if none["outcome"] != "refused" or none_gh["outcome"] != "refused":
+            fail("no mas_owner configured must refuse the mas-bandwidth domain")
 
     # secrets.exec admin-only non-child enforcement
-    e1 = resolve_credentials({"ai": "emma", "owner": "glenn", "is_admin": False, "is_child": False, "op": "secrets.exec"})
-    e2 = resolve_credentials({"ai": "emma", "owner": "glenn", "is_admin": True, "is_child": True, "op": "secrets.exec"})
-    e3 = resolve_credentials({"ai": "emma", "owner": "glenn", "is_admin": True, "is_child": False, "op": "secrets.exec"})
+    e1 = resolve_credentials({"ai": "emma", "owner": "quill", "mas_owner": "quill", "is_admin": False, "is_child": False, "op": "secrets.exec"})
+    e2 = resolve_credentials({"ai": "emma", "owner": "quill", "mas_owner": "quill", "is_admin": True, "is_child": True, "op": "secrets.exec"})
+    e3 = resolve_credentials({"ai": "emma", "owner": "quill", "mas_owner": "quill", "is_admin": True, "is_child": False, "op": "secrets.exec"})
     if e1["outcome"] != "refused" or e2["outcome"] != "refused" or e3["outcome"] != "allowed":
         fail("secrets.exec must allow non-child admin only")
 
     # Service keys + cross-AI refusal
-    s1 = resolve_credentials({"ai": "emma", "owner": "glenn", "op": "bsky"})
-    s2 = resolve_credentials({"ai": "muse", "owner": "patrick", "op": "mail", "requested_ai": "emma"})
+    s1 = resolve_credentials({"ai": "emma", "owner": "quill", "mas_owner": "quill", "op": "bsky"})
+    s2 = resolve_credentials({"ai": "muse", "owner": "harbor", "mas_owner": "quill", "op": "mail", "requested_ai": "emma"})
     if s1["secret"] != "BSKY_EMMA" or s2["outcome"] != "refused":
         fail("service credential isolation failed")
 
     # R241 secrets.set live masked vault prompt binding & child/raw-secret refusal
-    p_ok = resolve_credentials({"ai": "emma", "owner": "glenn", "account": "glenn", "is_child": False, "op": "secrets.set", "target": "OPENAI_API_KEY"})
-    p_ch = resolve_credentials({"ai": "emma", "owner": "glenn", "is_child": True, "op": "secrets.set", "target": "OPENAI_API_KEY"})
-    p_raw = resolve_credentials({"ai": "emma", "owner": "glenn", "is_child": False, "op": "secrets.set", "target": "OPENAI_API_KEY", "value": "sk-secret"})
-    if p_ok["outcome"] != "allowed" or p_ok["vault_path"] != "vault/emma/glenn" or not p_ok["interactive_masked"]:
-        fail("R241 secrets.set should bind live masked prompt to vault/emma/glenn")
+    p_ok = resolve_credentials({"ai": "emma", "owner": "quill", "mas_owner": "quill", "account": "quill", "is_child": False, "op": "secrets.set", "target": "OPENAI_API_KEY"})
+    p_ch = resolve_credentials({"ai": "emma", "owner": "quill", "mas_owner": "quill", "is_child": True, "op": "secrets.set", "target": "OPENAI_API_KEY"})
+    p_raw = resolve_credentials({"ai": "emma", "owner": "quill", "mas_owner": "quill", "is_child": False, "op": "secrets.set", "target": "OPENAI_API_KEY", "value": "sk-secret"})
+    if p_ok["outcome"] != "allowed" or p_ok["vault_path"] != "vault/emma/quill" or not p_ok["interactive_masked"]:
+        fail("R241 secrets.set should bind live masked prompt to vault/emma/quill")
     if p_ch["outcome"] != "refused" or p_raw["outcome"] != "refused":
         fail("R241 secrets.set must refuse child subagent and raw secret values")

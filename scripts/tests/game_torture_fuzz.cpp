@@ -120,7 +120,7 @@ uint64_t run_mcp_and_json_fuzz(const GameHostBridge& bridge) {
                 const bool want_mas = (rng.below(2u) == 1u);
                 std::string call_args =
                     "[{\"ai\":\"emma\",\"owner\":\"" + std::string(is_glenn ? "glenn" : "patrick") +
-                    "\",\"workspace_org\":\"" + std::string(is_mas ? "mas-bandwidth" : "robotgamedevelopers") +
+                    "\",\"mas_owner\":\"glenn\",\"workspace_org\":\"" + std::string(is_mas ? "mas-bandwidth" : "robotgamedevelopers") +
                     "\",\"op\":\"ssh\",\"target\":\"space\",\"key_requested\":\"" +
                     std::string(want_mas ? "ID_EMMA_MAS" : "ID_EMMA") + "\"},{}]";
                 CHECK(bridge.call_into("policy/credentials.star", "resolve_credentials", call_args, res, err));
@@ -149,8 +149,8 @@ uint64_t run_mcp_and_json_fuzz(const GameHostBridge& bridge) {
                 // S2 SEC-02 GitHub credential/env-exfil denial
                 const bool evil = (rng.below(2u) == 1u);
                 std::string call_args = evil
-                    ? "[{\"owner\":\"glenn\",\"workspace_org\":\"mas-bandwidth\",\"args\":[\"api\",\"/user\",\"--jq\",\"env.GH_TOKEN\"]}]"
-                    : "[{\"owner\":\"glenn\",\"workspace_org\":\"robotgamedevelopers\",\"args\":[\"pr\",\"list\",\"--repo\",\"robotgamedevelopers/nexus\"]}]";
+                    ? "[{\"owner\":\"glenn\",\"mas_owner\":\"glenn\",\"workspace_org\":\"mas-bandwidth\",\"args\":[\"api\",\"/user\",\"--jq\",\"env.GH_TOKEN\"]}]"
+                    : "[{\"owner\":\"glenn\",\"mas_owner\":\"glenn\",\"workspace_org\":\"robotgamedevelopers\",\"args\":[\"pr\",\"list\",\"--repo\",\"robotgamedevelopers/nexus\"]}]";
                 CHECK(bridge.call_into("policy/ssh_github.star", "decide_github_call", call_args, res, err));
                 if (evil) {
                     CHECK(res.find("\"allowed\":false") != std::string::npos);

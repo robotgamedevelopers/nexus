@@ -180,6 +180,7 @@ std::string dump_jv(const nexus::starlark::detail::JsonValue& v) {
     if (v.is_null()) return "null";
     if (const bool* b = std::get_if<bool>(&v.data)) return *b ? "true" : "false";
     if (const int64_t* i = std::get_if<int64_t>(&v.data)) return std::to_string(*i);
+    if (const uint64_t* u = std::get_if<uint64_t>(&v.data)) return std::to_string(*u);
     if (const double* d = std::get_if<double>(&v.data)) {
         char buf[64];
         std::snprintf(buf, sizeof(buf), "%.17g", *d);
@@ -6893,6 +6894,14 @@ Status run_ssp_client(
 }
 
 
+core::platform::Status give_handover_owner(migration::HandoverOptions& opts) {
+    if (!opts.owner.empty()) return core::platform::Status{};
+    ConfiguredRoster roster;
+    if (core::platform::Status rs = load_configured_roster(opts.v1.v1_server_dir, roster); !rs.ok()) return rs;
+    opts.owner = std::move(roster.owner);
+    return core::platform::Status{};
+}
+
 core::platform::Status run_unified_cutover(
     const UnifiedCutoverConfig& cfg,
     migration::HandoverReport& out_report) {
@@ -6918,6 +6927,11 @@ core::platform::Status run_unified_cutover(
     migration::HandoverOptions live_opts = cfg.handover;
     if (live_opts.service_controller == nullptr) {
         live_opts.service_controller = &live_ctrl;
+    }
+    if (Status os = give_handover_owner(live_opts); !os.ok()) {
+        out_report = migration::HandoverReport{};
+        out_report.status = migration::Status::Refused("cutover: " + os.what);
+        return os;
     }
     // The handover stages the vault with its seat keys wrapped under the key the v2 server will use (a failure
     // here leaves it unset: the handover then makes the file store itself, or refuses and says why).

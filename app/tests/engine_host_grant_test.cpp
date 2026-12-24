@@ -171,7 +171,17 @@ int main() {
         CHECK(!load_with("\"owner\":\"orla\",\"mas_owner\":\"../ives\",", bad).ok());
         CHECK(!load_with("\"owner\":\"orla\",\"mas_owner\":7,", bad).ok());
 
+        // The cutover records the same owner on the seats it migrates; one already given stays, a bad config refuses.
+        nexus::app::migration::HandoverOptions handover;
+        handover.v1.v1_server_dir = mas_dir;
+        CHECK(!engine::give_handover_owner(handover).ok() && handover.owner.empty());
         CHECK(load_with("\"owner\":\"orla\",\"mas_owner\":\"orla\",", named).ok());
+        CHECK(engine::give_handover_owner(handover).ok() && handover.owner == "orla");
+        handover.owner = "ives";
+        CHECK(engine::give_handover_owner(handover).ok() && handover.owner == "ives");
+        nexus::app::migration::HandoverOptions no_config;
+        no_config.v1.v1_server_dir = mas_dir + "/none";
+        CHECK(engine::give_handover_owner(no_config).ok() && no_config.owner.empty());
         engine::EngineConfig cfg;
         cfg.state_dir = mas_dir;
         cfg.repo_root = NEXUS_REPO_ROOT;

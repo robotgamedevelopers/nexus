@@ -686,6 +686,11 @@ struct UnifiedCutoverConfig {
     migration::PosixSubprocessServiceController::Config subprocess_service_cfg{};
 };
 
+// Sets opts.owner, unless it is set, to the install's owner by the server's own rule (load_configured_roster) on v1's
+// nexus-config: the name the v2 server will use. An install with no nexus-config leaves it empty. A config the server
+// would refuse is refused, and opts is unchanged.
+[[nodiscard]] core::platform::Status give_handover_owner(migration::HandoverOptions& opts);
+
 // Executes a unified v1 -> v2 dry-run (dry_run == true) or live cutover (dry_run == false).
 // Enforces #1120 supervision wiring: any non-`--dry-run` real cutover invocation REFUSES
 // DryRunServiceController (so launchd/systemd and on-disk unit files can never diverge) and

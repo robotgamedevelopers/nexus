@@ -62,12 +62,16 @@ fn json_to_star<'v>(v: &JsonValue, heap: Heap<'v>, depth: usize) -> Result<StarV
         JsonValue::Null => StarValue::new_none(),
         JsonValue::Bool(b) => StarValue::new_bool(*b),
         JsonValue::Number(n) => {
+            // An integer stays an int at any width (as app/starlark/rust/src/value.rs does): over 32 bits it was
+            // made a float, so an argument of 1800000006000 arrived as 1800000006000.0.
             if let Some(i) = n.as_i64() {
                 if let Ok(i32v) = i32::try_from(i) {
                     heap.alloc(i32v)
                 } else {
-                    heap.alloc(i as f64)
+                    heap.alloc(i)
                 }
+            } else if let Some(u) = n.as_u64() {
+                heap.alloc(u)
             } else {
                 let fv = n.as_f64().unwrap_or(0.0);
                 ensure!(fv.is_finite(), "non-finite JSON number");
@@ -438,6 +442,7 @@ fn cmd_trace(
                 let ask = serde_json::json!({
                     "ai": "emma",
                     "owner": owner,
+                    "mas_owner": "glenn",
                     "workspace_org": org,
                     "is_admin": true,
                     "is_child": false,

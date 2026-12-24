@@ -71,6 +71,9 @@ namespace {
     CHECK(bare.load().ok());
     nexus::app::vault::PqIdentity id;
     CHECK(!bare.load_local_identity("server", id).ok());
+    // Every migrated seat records the owner the cutover was given (HandoverOptions::owner).
+    const auto* server_seat = bare.find_seat("server");
+    CHECK(server_seat != nullptr && server_seat->owner == "quill");
 }
 #endif  // NEXUS_MIGRATION_TEST_SEAM
 
@@ -533,6 +536,7 @@ SyntheticFixture build_realistic_v1039_tree(const std::string& root, HostKind ho
     fx.opts.v1.v1_client_dir = cli;
     fx.opts.v1.clock = &rehearsal_clock();
     fx.opts.v2_root_dir = root + "/v2-root";
+    fx.opts.owner = "quill";
 #if defined(NEXUS_MIGRATION_TEST_SEAM) && NEXUS_MIGRATION_TEST_SEAM
     fx.opts.test_faults.allow_dry_run_controller = true;
     fx.opts.test_faults.skip_v2_boot_target_check = true;  // The synthetic service controller has no installed boot tree.
