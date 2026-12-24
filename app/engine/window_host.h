@@ -154,6 +154,7 @@ private:
     Drawn drawn_{};
     std::vector<std::uint8_t> drawn_legacy_;   // the hand-drawn picture under it
     bool drawn_moving_ = false;                // an animation was running in it, so its last step may be still to draw
+    double last_input_s_ = 0.0;                // the person's last key, text or press
     bool touched_ = true;                      // an input, or something that covers the window, came since
     std::uint64_t frame_calls_ = 0;
     std::uint64_t event_calls_ = 0;

@@ -244,6 +244,7 @@ bool WindowHost::paint(const Context& c, std::uint32_t width_px, std::uint32_t h
     paint.headroom = now.headroom;
     paint.potential_headroom = now.potential_headroom;
     paint.system = now.system;
+    paint.last_input_s = last_input_s_;
     WindowPainter::Events events;
     if (target != nullptr && target->surface != nullptr && painter_->draws_on_gpu()) {
         paint.surface = target->surface;
@@ -298,6 +299,8 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
     using core::interface::InputKind;
     using HeaderInput = window::WindowShell::HeaderInput;
     touched_ = true;
+    // As v1 counted them (src/main.cpp lastInput), on a locked window too.
+    if (input.kind == InputKind::key_down || input.kind == InputKind::text || input.kind == InputKind::pointer_down) last_input_s_ = c.time_s;
     // First of all, the lock is asked for its time: a window idle past it locks now, before an element could write what
     // was typed or copy what was selected. Then nothing of the painter's runs with what a locked window could read.
     (void)c.shell.header_input(c.time_s, HeaderInput::Passing);

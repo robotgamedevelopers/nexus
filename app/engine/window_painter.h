@@ -53,6 +53,7 @@ struct WindowPaint {
     std::vector<std::uint8_t>* rgba = nullptr;   // the frame out: RGBA8, width_px * 4 bytes a row, height_px rows
     const FrameSurface* surface = nullptr;       // the frame out is this instead, and `rgba` is left alone
     WindowSystem system;
+    double last_input_s = 0.0;            // when the person last pressed a key or a button, or typed, on time_s's clock
     float headroom = 1.0f, potential_headroom = 1.0f;   // how much brighter than white the display shows now, and could
 };
 

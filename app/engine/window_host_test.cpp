@@ -50,6 +50,7 @@ public:
     bool draws_on_gpu() override { return gpu; }
     bool paint(const engine::WindowPaint& f, Events& events, std::string& error) override {
         ++paints;
+        last_input = f.last_input_s;
         facts = f.facts;
         edits = f.edits;
         if (fails) return false;
@@ -98,6 +99,7 @@ public:
     std::string shown;
     Events says;
     bool gpu = false, loses_gpu = false;
+    double last_input = 0.0;
     std::uint32_t drawn_into = 99;
     bool takes = false, has_keyboard = false, holds = false, fails = false, writes = false;
     bool menus = false;
@@ -668,10 +670,12 @@ void targets() {
     using Drawn = WindowHost::Target::Drawn;
     engine::FrameSurface surface;
     surface.slot = 2;
+    engine::WindowSystem system;
     const auto paint = [&](bool may_skip) {
         WindowHost::Target target;
         target.surface = &surface;
         target.may_skip = may_skip;
+        target.system = system;
         rig.rgba.assign(16 * 8 * 4, 0);
         std::string error;
         check(rig.host.paint(rig.context(), 16, 8, 1.0f, rig.rgba, error, &target), "a frame is drawn: " + error);
@@ -685,6 +689,14 @@ void targets() {
     rig.painter->moves = false;
     check(paint(true) == Drawn::Pixels, "and the one after its end, its last step");
     check(paint(true) == Drawn::Unchanged, "and then no more");
+    system.reduced_motion = true;
+    check(paint(true) == Drawn::Pixels && paint(true) == Drawn::Unchanged, "a system setting that changes is drawn, once");
+    rig.now += 5.0;
+    (void)rig.key('a');
+    const double pressed = rig.now;
+    rig.now += 1.0;
+    (void)paint(false);
+    check(rig.painter->last_input == pressed, "the painter knows when the person last pressed a key");
     rig.painter->gpu = true;
     (void)rig.press();
     check(paint(true) == Drawn::Surface && rig.painter->drawn_into == 2 && rig.rgba[0] == 0,

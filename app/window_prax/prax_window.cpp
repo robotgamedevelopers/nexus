@@ -256,6 +256,8 @@ void PraxWindow::set_system(const engine::WindowSystem& system) {
     impl_->frame->saving_power = system.saving_power;
 }
 
+void PraxWindow::set_last_input(double time_s) { impl_->frame->last_input_s = time_s; }
+
 bool PraxWindow::set_theme(std::string_view theme_json, std::string& error) {
     Impl& w = *impl_;
     if (w.kit == nullptr) {
@@ -469,9 +471,6 @@ bool PraxWindow::offer(const core::interface::Input& input) {
     if (!prax_event(input, event)) return false;
     if (event.kind == PrAppEventKind_KeyDown) w.frame->keys_last = true;
     if (event.kind == PrAppEventKind_PointerMove || event.kind == PrAppEventKind_PointerDown) w.frame->keys_last = false;
-    if (event.kind == PrAppEventKind_KeyDown || event.kind == PrAppEventKind_Text || event.kind == PrAppEventKind_PointerDown) {
-        w.frame->last_input_s = w.time_s;
-    }
     using core::interface::InputKind;
     const bool key = input.kind == InputKind::key_down || input.kind == InputKind::key_up;
     w.frame->chord = key ? engine::key_chord(input) : std::string();

@@ -1177,8 +1177,6 @@ void test_linux_external_shm_no_sigbus() {
 #endif
 }
 
-// The presenter tells the overlay which frame may reveal it: one drawn for a tick from the press on, at the window's
-// size, or the rescue view's. Never one that was already on its way, nor one stretched from the size before.
 // Never two holds of the system's, none without the keyboard, and none left behind.
 void test_secure_input_is_held_once_and_given_back() {
     int holds = 0;
@@ -1201,6 +1199,8 @@ void test_secure_input_is_held_once_and_given_back() {
     CHECK(holds == 0);
 }
 
+// The presenter tells the overlay which frame may reveal it: one drawn for a tick from the press on, at the window's
+// size, or the rescue view's. Never one that was already on its way, nor one stretched from the size before.
 void test_overlay_is_revealed_by_a_fresh_frame() {
     phase("test_overlay_is_revealed_by_a_fresh_frame");
     for (const bool rescue : {false, true}) {

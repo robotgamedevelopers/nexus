@@ -101,6 +101,8 @@ public:
 
     // The person's system settings, from the next frame on.
     void set_system(const engine::WindowSystem& system);
+    // When the person last pressed a key or a button, or typed, on run()'s clock.
+    void set_last_input(double time_s);
 
     // Offers an input to the elements, the topmost first; whether one took it. An element that takes a press of the
     // primary button gets its moves and its end alone. Nothing before the first run.

@@ -50,6 +50,7 @@ public:
         const float scale = f.scale > 0.0f ? f.scale : 1.0f;
         window_->set_display(f.headroom, f.potential_headroom);
         window_->set_system(f.system);
+        window_->set_last_input(f.last_input_s);
         window_->set_scale(scale);
         window_->set_facts(f.facts);
         window_->set_edits(f.edits);

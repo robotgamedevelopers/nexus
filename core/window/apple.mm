@@ -732,7 +732,8 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
 private: bool native_display_ = false, has_presented_ = false;
     CALayer* layer_ = nil;
 #if !TARGET_OS_IPHONE
-    void hold_secure_input() { secure_input_.want(secret_input_, window_ != nil && window_.isKeyWindow && NSApp.isActive); }
+    // The key window, and not whether the application is active: the overlay's panel has the keyboard without that.
+    void hold_secure_input() { secure_input_.want(secret_input_, window_ != nil && window_.isKeyWindow); }
     bool secret_input_ = false;  // the surface shown says so
     SecureInput secure_input_{[] { (void)EnableSecureEventInput(); }, [] { (void)DisableSecureEventInput(); }};
 

@@ -358,9 +358,7 @@ void motion(Game& game) {
     system = {};
     system.saving_power = true;
     window.set_system(system);
-    nexus::core::interface::Input key;
-    key.kind = nexus::core::interface::InputKind::key_down;
-    (void)window.offer(key);   // at 11
+    window.set_last_input(11.0);
     check(fill_at(13.0) != still && window.wants_frame(13.0), "on battery it breathes for a while after a key");
     check(fill_at(21.5) == still && !window.wants_frame(21.5), "and stands still ten seconds after the last one");
     system.saving_power = false;
