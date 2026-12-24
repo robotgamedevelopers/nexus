@@ -34,13 +34,14 @@ public:
     // True when the selection holds the image.
     bool image(PrLayoutNode box, window::ClipImage image);
 
-    std::optional<window::ClipImage> image_at(PrVec2 point, PrLayoutNode viewport, PrLayoutNode* box = nullptr) const;
+    std::optional<window::ClipImage> image_at(const Frame& f, PrVec2 point, PrLayoutNode* box = nullptr) const;
     // The selection in reading order, an image a piece of its own; empty with none.
     const std::vector<window::ClipPiece>& pieces() const noexcept { return pieces_; }
     std::optional<Quote> take_quote() { return std::exchange(quote_, std::nullopt); }
 
-    // Whether the selection takes the input. A scroll never is, and a press outside `viewport` only clears it.
-    bool event(const PrAppEvent& e, PrLayoutNode viewport);
+    // Whether the selection takes the input: a press on `viewport` (then its moves and release are this element's alone).
+    // A scroll never is taken, and a press elsewhere only clears it.
+    bool event(const Frame& f, const PrAppEvent& e, PrLayoutNode viewport);
 
 private:
     struct Range {

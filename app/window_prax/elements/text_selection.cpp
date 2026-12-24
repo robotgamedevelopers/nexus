@@ -9,16 +9,6 @@
 
 namespace nexus::app::window_prax {
 
-namespace {
-
-bool inside(PrLayoutTree* tree, PrLayoutNode node, PrVec2 p) {
-    if (tree == nullptr || node == kPrLayoutNodeNone || !prLayoutNodeIsValid(tree, node)) return false;
-    const auto r = prLayoutRectToPx(prLayoutNodeBounds(tree, node, PrLayoutCoordinates_Viewport));
-    return p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom;
-}
-
-}  // namespace
-
 void TextSelection::clear() {
     ranges_.clear();
     pieces_.clear();
@@ -42,10 +32,11 @@ bool TextSelection::image(PrLayoutNode box, window::ClipImage image) {
     return std::find(selected_images_.begin(), selected_images_.end(), box) != selected_images_.end();
 }
 
-std::optional<window::ClipImage> TextSelection::image_at(PrVec2 point, PrLayoutNode viewport, PrLayoutNode* box) const {
-    if (images_.empty() || !inside(tree_, viewport, point)) return std::nullopt;
+std::optional<window::ClipImage> TextSelection::image_at(const Frame& f, PrVec2 point, PrLayoutNode* box) const {
+    if (images_.empty()) return std::nullopt;
+    const PrLayoutNode top = f.topmost(point);
     for (const auto& im : images_) {
-        if (!inside(tree_, im.node, point)) continue;
+        if (!f.inside(top, im.node)) continue;
         if (box != nullptr) *box = im.node;
         return im.image;
     }
@@ -127,7 +118,7 @@ void TextSelection::select(PrLayoutTextPosition end) {
     }
 }
 
-bool TextSelection::event(const PrAppEvent& e, PrLayoutNode viewport) {
+bool TextSelection::event(const Frame& f, const PrAppEvent& e, PrLayoutNode viewport) {
     if (paragraphs_.empty() && images_.empty()) return false;
     if (e.kind == PrAppEventKind_Text || e.kind == PrAppEventKind_Paste) {
         clear();
@@ -143,9 +134,9 @@ bool TextSelection::event(const PrAppEvent& e, PrLayoutNode viewport) {
     const auto pos = e.pointer.position;
     if (down) {
         clear();
-        if (!inside(tree_, viewport, pos)) return false;
+        if (!f.over(viewport, pos)) return false;   // elsewhere, or on something that lies over the transcript
         if (e.pointer.clicks == 2) {
-            if (auto image = image_at(pos, viewport)) {
+            if (auto image = image_at(f, pos)) {
                 quote_ = Quote{std::nullopt, {}, std::move(*image)};
                 return true;
             }

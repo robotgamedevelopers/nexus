@@ -2,7 +2,6 @@
 
 #include "app/engine/window_facts_reader.h"
 #include "app/window/quote_text.h"
-#include "core/window/clipboard_shortcut.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -54,16 +53,6 @@ bool shown(const WindowActionContext& c, std::string& why) {
 
 // v1.0.80 src/view.h kPromptBytes: what a prompt holds, as much as the server takes.
 constexpr std::size_t kPromptBytes = 32 * 1024;
-
-bool write_native(const WindowClip& clip) {
-#if defined(__APPLE__)
-    return core::window::write_native_clipboard(
-        core::window::ClipboardContent{clip.text, clip.html, clip.image, clip.image_type});
-#else
-    (void)clip;
-    return false;
-#endif
-}
 
 }  // namespace
 
@@ -117,14 +106,6 @@ bool copy_message(const WindowActionContext& c, const JsonValue&, std::string& w
 bool transcript_selected(const WindowActionContext& c, const JsonValue& action, std::string&) {
     c.shell.transcript_control().selected = flag(action, "selected");
     return true;
-}
-
-bool copy_clip(const WindowActionContext& c, const JsonValue& action, std::string& why) {
-    const auto* clip = handed_over(c, action, why);
-    if (clip == nullptr) return false;
-    if (c.write_clip ? c.write_clip(*clip) : write_native(*clip)) return true;
-    why = "the system refused the clipboard";
-    return false;
 }
 
 bool quote_clip(const WindowActionContext& c, const JsonValue& action, std::string& why) {

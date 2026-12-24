@@ -1,6 +1,7 @@
-// What an element of the window hands the engine to put on the clipboard or into the draft: text and an image's bytes,
-// which are long data and so never go through the game's Starlark. The element names it in the event it emits ("clip":
-// id), the game answers with an action that names it again, and the action finds it here (WindowEdits::hand_over).
+// What an element of the window copies, or hands the engine for the draft: text and an image's bytes, which are long data
+// and so never go through the game's Starlark. A copy is written at once (WindowEdits::copy). What is for the draft is the
+// game's to place: the element names it in the event it emits ("clip": id), the game answers with an action that names it
+// again, and the action finds it here (WindowEdits::hand_over).
 #pragma once
 
 #include <memory>

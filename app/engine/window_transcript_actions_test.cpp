@@ -1,6 +1,6 @@
 // The transcript's actions (window_transcript_actions.h) over the real window shell: what the game may ask of the
-// transcript, whose find bar it is as tabs and sessions change (v1.0.80 src/view.cpp followSession), and what a copy and
-// a quote do with what an element handed over. No clock, no sync, no clipboard: a copy goes to the test.
+// transcript, whose find bar it is as tabs and sessions change (v1.0.80 src/view.cpp followSession), and what a
+// quote does with what an element handed over. No clock, no sync.
 #include "app/engine/window_actions.h"
 #include "app/engine/window_clip.h"
 #include "app/engine/window_facts_reader.h"
@@ -26,17 +26,12 @@ void check(bool ok, const std::string& what) {
 struct Rig {
     window::WindowShell shell{window::ChromeConfig{}, window::PlatformAuthKind::LinuxPamPolkit, 600.0, false};
     engine::WindowEditsWriter edits;
-    std::string copied;
     Rig() { edits.set_target(shell); }
-    bool refuse = false;
 
     // The host follows the shell before each call of the game; here, by hand.
     void show(std::uint64_t tab, std::uint64_t session) { shell.transcript_control().follow(tab, session); }
     engine::WindowActionResult run(const std::string& action) {
-        engine::WindowActionContext c{shell, 0.0, nullptr, nullptr, &edits, [this](const engine::WindowClip& clip) {
-            copied = clip.text;
-            return !refuse;
-        }};
+        engine::WindowActionContext c{shell, 0.0, nullptr, nullptr, &edits};
         return engine::run_window_actions(c, "[" + action + "]");
     }
     bool does(const std::string& action) { return run(action).done == 1; }
@@ -83,15 +78,11 @@ void the_find_bar_is_its_sessions() {
     check(r.shell.transcript_control().query.size() == 255, "a query is cut at 256 bytes, before a whole character");
 }
 
-void copies_and_quotes() {
+void quotes() {
     Rig r;
     r.show(1, 10);
-    check(!r.does(R"({"do":"copy","clip":"c1"})"), "nothing was handed over");
+    check(!r.does(R"({"do":"quote","clip":"c1"})"), "nothing was handed over");
     r.edits.hand_over("c1", engine::WindowClip{"words", {}, nullptr, {}, {}, {}});
-    check(r.does(R"({"do":"copy","clip":"c1"})") && r.copied == "words", "a copy writes what was handed over");
-    r.refuse = true;
-    check(!r.does(R"({"do":"copy","clip":"c1"})"), "a clipboard that refuses is said");
-
     auto& draft = r.shell.draft_for_session(10);
     draft.text = "Hi";
     check(r.does(R"({"do":"quote","clip":"c1"})") && draft.text == "Hi\n\n> words\n\n" &&
@@ -112,6 +103,7 @@ void copies_and_quotes() {
     check(r.edits.clip("c1") == nullptr, "the lock lets go of what was handed over");
     r.edits.hand_over("c4", engine::WindowClip{"words", {}, nullptr, {}, {}, {}});
     check(r.edits.clip("c4") == nullptr, "and takes nothing while it holds");
+    check(!r.edits.copy(engine::WindowClip{"words", {}, nullptr, {}, {}, {}}), "nor copies");
 }
 
 }  // namespace
@@ -119,7 +111,7 @@ void copies_and_quotes() {
 int main() {
     requests();
     the_find_bar_is_its_sessions();
-    copies_and_quotes();
+    quotes();
     if (failures == 0) std::printf("app_engine_window_transcript_actions_test: all passed\n");
     return failures == 0 ? 0 : 1;
 }

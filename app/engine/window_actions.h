@@ -11,7 +11,6 @@
 #include "app/window/window_shell.h"
 
 #include <cstddef>
-#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -20,7 +19,6 @@ namespace nexus::app::engine {
 
 class UnifiedWindowEngine;
 class WindowEditsWriter;
-struct WindowClip;
 
 // What an action may act on.
 struct WindowActionContext {
@@ -29,7 +27,6 @@ struct WindowActionContext {
     sync::WindowSync* sync = nullptr;         // null: no server
     UnifiedWindowEngine* engine = nullptr;    // null in a test without one
     const WindowEditsWriter* clips = nullptr;                    // what the elements handed over with this event
-    std::function<bool(const WindowClip&)> write_clip = nullptr; // the clipboard in place of the system's, for a test
 };
 
 struct WindowActionResult {
