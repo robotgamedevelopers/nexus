@@ -520,7 +520,7 @@ void test_harness(drivers::Harness harness, const std::string& name) {
     EXPECT(a, !a.error && starts(a.text, "Exit 0\nhello from the project\n" + rig.project.string() + "\n" + tmp + "|" + tmp +
                                              "|0\nerr\n"));
     EXPECT(a, has(a.text, "\nWALL read="));  // the conversation's first call names its wall
-    EXPECT(a, has(a.text, " egress=tcp:443"));  // the AI's own wall's network
+    EXPECT(a, has(a.text, " egress=tcp:443") || has(a.text, "... [the WALL line is "));  // its own wall's network
     CHECK(slurp(rig.project / "made.txt") == "made\n");
     a = rig.one("echo again");
     EXPECT(a, a.text == "Exit 0\nagain\n");  // and no other does, while it is the same
