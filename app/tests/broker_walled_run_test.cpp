@@ -492,7 +492,7 @@ void test_ssh_admin_plan_and_deadlines() {
     std::string why;
     CHECK(verify_pq_ssh_argv(rig.backend->last.argv, why));
     // The remote command is v1's job script with its words: run, the broker's job id, the seconds and the command.
-    CHECK(rig.backend->last.argv.back() == ssh_job_command("run", "0123456789abcdef", 7200, "make -j8"));
+    CHECK(rig.backend->last.argv.back() == ssh_job::job_command("run", "0123456789abcdef", 7200, "make -j8"));
     CHECK(rig.backend->last_secrets.empty());
     CHECK(!any_holds(rig.backend->last.base_environment, "/x/agent"));
     CHECK(rig.backend->last_deadline_ms == 5000ULL + (7200ULL + 60ULL) * 1000ULL);
@@ -511,7 +511,7 @@ void test_ssh_admin_plan_and_deadlines() {
                  R"({"action":"wait","host":"bench1","job":"0123456789abcdef","timeoutSeconds":0})", deferred),
         is_err);
     CHECK(deferred && !is_err && waited == "Exit 0\nbuilt\n");
-    CHECK(rig.backend->last.argv.back() == ssh_job_command("wait", "0123456789abcdef", 0));
+    CHECK(rig.backend->last.argv.back() == ssh_job::job_command("wait", "0123456789abcdef", 0));
     CHECK(rig.backend->last_deadline_ms == 5000ULL + 60ULL * 1000ULL);
     CHECK(rig.srv->ledger().list("ada").empty());
     // A wait names a job id a run gave: 16 hex digits.
@@ -1160,66 +1160,12 @@ void test_runner_key_rules() {
 
 // ---- Part 6: run and wait as v1's jobs on the machine; copy_to makes a missing remote folder ----
 
-// kSshJobScript is v1.0.80's JOB_SCRIPT byte for byte: read from the v1 tree on this branch as data (never compiled).
-void test_job_script_is_v1s() {
-    std::ifstream in(std::string(NEXUS_REPO_ROOT) + "/drivers/rpc/nexus_rpc/broker_tools.py", std::ios::binary);
-    std::string src((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    const std::string open = "JOB_SCRIPT_TEMPLATE = r\"\"\"";
-    const std::size_t at = src.find(open);
-    CHECK(at != std::string::npos);
-    if (at == std::string::npos) return;
-    const std::size_t end = src.find("\"\"\"", at + open.size());
-    std::string tmpl = src.substr(at + open.size(), end - at - open.size());
-    for (const auto& [k, v] : std::vector<std::pair<std::string, std::string>>{{"@OUT_CAP@", "1073741824"},
-                                                                              {"@DRAIN_SECONDS@", "5"}}) {
-        for (std::size_t p = tmpl.find(k); p != std::string::npos; p = tmpl.find(k)) tmpl.replace(p, k.size(), v);
-    }
-    CHECK(tmpl == kSshJobScript);
-    CHECK(src.find("OUT_CAP = 1 << 30") != std::string::npos && src.find("DRAIN_SECONDS = 5") != std::string::npos);
-}
-
+// The script, its command line and its reading are app/tests/ssh_job_test.cpp's; here, that nexus_ssh uses them.
 void test_job_words_as_v1() {
-    // shlex.quote.
-    CHECK(shell_quote("") == "''");
-    CHECK(shell_quote("make-j8_x/y.z@a%b+c=d:e,f") == "make-j8_x/y.z@a%b+c=d:e,f");
-    CHECK(shell_quote("make -j8") == "'make -j8'");
-    CHECK(shell_quote("it's") == "'it'\"'\"'s'");
-    const std::string cmd = ssh_job_command("run", "0123456789abcdef", 99999999999LL, "echo hi");
-    CHECK(cmd.rfind("sh -c '", 0) == 0);
-    CHECK(contains(cmd, " nexus-job run 0123456789abcdef 2147483647 'echo hi'"));
-    CHECK(ssh_job_command("wait", "0123456789abcdef", 0).size() > 0 &&
-          contains(ssh_job_command("wait", "0123456789abcdef", 0), " nexus-job wait 0123456789abcdef 0"));
-    CHECK(valid_ssh_job_id(new_ssh_job_id()) && new_ssh_job_id() != new_ssh_job_id());
-    CHECK(!valid_ssh_job_id("0123456789ABCDEF") && !valid_ssh_job_id("0123456789abcde") && !valid_ssh_job_id(""));
-
     const std::string j = "00000000000000ab";
-    SshJobReply r = ssh_job_reply("h1", j, 30, false, 0, "nexus-job-started " + j + "\nnexus-job-exit " + j + " 3 4\nout\n");
-    CHECK(r.completed && r.is_error && r.state == "exit" && r.text == "Exit 3\nout\n");
-    r = ssh_job_reply("h1", j, 30, false, 0, "nexus-job-exit " + j + " killed 0\n");
-    CHECK(r.completed && r.is_error &&
-          r.text == "Ended on h1 with no exit code: job " + j +
-                        "'s process is gone (killed, or ended with its session) without writing one.\n");
-    r = ssh_job_reply("h1", j, 30, false, 0, "nexus-job-exit " + j + " 0 900 capped\ntail\n");
-    CHECK(!r.is_error && r.text == "Exit 0\n[earlier output cut: 900 bytes in all, the whole in ~/.nexus-jobs/" + j +
-                                       "/out on h1]\n[the out file reached its cap at 900 bytes; output past it was "
-                                       "dropped, so one job never fills its machine's disk]\ntail\n");
-    r = ssh_job_reply("h1", j, 30, false, 0, "nexus-job-unknown " + j + "\n");
-    CHECK(r.is_error && r.state == "unknown" &&
-          r.text == "h1 has no job " + j +
-                        ": it never started there, or it finished and its exit code was returned more than a day ago.");
-    r = ssh_job_reply("h1", j, 30, false, 0, "nexus-job-refused " + j + " could not make /x\n");
-    CHECK(r.is_error && r.text == "The job could not start on h1: could not make /x.");
-    r = ssh_job_reply("h1", j, 30, true, -1, "nexus-job-started " + j + "\n");
-    CHECK(!r.is_error && r.state == "running" && contains(r.text, "the call stopped waiting before the machine answered"));
-    r = ssh_job_reply("h1", j, 30, false, 255, "Permission denied (publickey).\n");
-    CHECK(r.is_error && r.state == "ssh" && r.text == "Exit 255\nPermission denied (publickey).\n");
-    // A shell's own first words do not hide the script's line (within the first 8).
-    r = ssh_job_reply("h1", j, 30, false, 0, "dash: set -m\nnexus-job-exit " + j + " 0 0\n");
-    CHECK(r.completed && !r.is_error);
-
-    CHECK(ssh_job_what("h1", j, "make\t -j8\n\x01x") == "nexus_ssh job " + j + " on h1: make -j8 x");
-    CHECK(ssh_job_what("h1", j, "") == "nexus_ssh job " + j + " on h1");
-    const std::string long_what = ssh_job_what("h1", j, std::string(400, 'z'));
+    CHECK(ssh_job::job_what("h1", j, "make\t -j8\n\x01x") == "nexus_ssh job " + j + " on h1: make -j8 x");
+    CHECK(ssh_job::job_what("h1", j, "") == "nexus_ssh job " + j + " on h1");
+    const std::string long_what = ssh_job::job_what("h1", j, std::string(400, 'z'));
     CHECK(long_what.size() == 180 && long_what.substr(177) == "...");
     // A blank command and a run's own job id (any "job" given is the broker's, never the AI's).
     Rig rig([](Rig&, BrokerConfig& cfg) { cfg.directory.ssh_job_id = [] { return std::string("00000000000000cd"); }; });
@@ -1231,6 +1177,22 @@ void test_job_words_as_v1() {
                    deferred);
     CHECK(rig.backend->calls == 1 && contains(rig.backend->last.argv.back(), " 00000000000000cd ") &&
           !contains(rig.backend->last.argv.back(), "ffffffffffffffff"));
+}
+
+// A job with more output than the script brings home (its last 131072 bytes) answers with all of those bytes: the
+// runner's own capture holds the script's line as well.
+void test_job_reply_keeps_the_last_byte() {
+    Rig rig([](Rig&, BrokerConfig& cfg) { cfg.directory.ssh_job_id = [] { return std::string("00000000000000cd"); }; });
+    const std::string tail = std::string(131071, 's') + "E";
+    rig.backend->next.chunks = {{WalledStreamKind::Stdout,
+                                 "nexus-job-started 00000000000000cd\nnexus-job-exit 00000000000000cd 0 900000\n" + tail}};
+    bool deferred = false, is_err = true;
+    const std::string text = reply_text(
+        rig.call(caller_named("ada"), 1, "nexus_ssh", R"({"action":"run","host":"bench1","command":"make"})", deferred),
+        is_err);
+    CHECK(deferred && !is_err);
+    CHECK(text == "Exit 0\n[earlier output cut: 900000 bytes in all, the whole in ~/.nexus-jobs/00000000000000cd/out on "
+                  "bench1]\n" + tail);
 }
 
 void test_copy_to_makes_missing_folder() {
@@ -1294,8 +1256,8 @@ int main() {
     test_ssh_run_key_is_callers_only();
     test_ssh_run_key_refusals();
     test_runner_key_rules();
-    test_job_script_is_v1s();
     test_job_words_as_v1();
+    test_job_reply_keeps_the_last_byte();
     test_copy_to_makes_missing_folder();
     if (g_failures != 0) {
         std::fprintf(stderr, "broker_walled_run_test: %d check(s) failed\n", g_failures);

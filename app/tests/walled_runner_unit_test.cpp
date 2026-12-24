@@ -638,6 +638,16 @@ void test_bounded_output_capture_v1_markers() {
         CHECK_TRUE(cap.finish() == "[earlier output cut]\n" + std::string(131072, 'Z'));
     }
 
+    // nexus_ssh: twice v1's reply (LIMIT * 2), so a job's own line and its last 131072 bytes both come through whole
+    {
+        const OutputCapSpec spec = OutputCapSpec::for_tool("nexus_ssh");
+        CHECK_TRUE(spec.head_bytes == 262144 && spec.tail_bytes == 0);
+        BoundedOutputCapture cap(spec);
+        const std::string whole = "nexus-job-exit 00000000000000aa 0 900000\n" + std::string(131071, 'S') + "E";
+        cap.feed(whole);
+        CHECK_TRUE(!cap.truncated() && cap.finish() == whole);
+    }
+
     // 3. Default / nexus_github: 131072 head + 0 tail
     {
         const OutputCapSpec spec = OutputCapSpec::for_tool("nexus_github");

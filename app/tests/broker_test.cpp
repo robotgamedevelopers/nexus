@@ -409,8 +409,9 @@ void test_ssh_owner_domains_pq_flags_and_auto_ledger() {
     CHECK(recs.back().key_names.size() == 2 && recs.back().key_names[1] == "ID_EMMA_MAS");
 }
 
-// nexus_ssh and nexus_github answer with v1's 131,072 bytes at most, and say so: "[output truncated]"
-// (v1 src/server/ssh_call.h:52, nexus_rpc/broker_tools.py:156). A short answer the runner itself cut says so too.
+// nexus_github answers with v1's 131,072 bytes at most, and says so: "[output truncated]" (v1 nexus_rpc/broker_tools.py
+// _call, text). A short answer the runner itself cut says so too. nexus_ssh's run brings home what the job script
+// printed (ssh_job_test.cpp); what is not the script's, ssh's own words, is v1's text too: bytes made whole, the cut said.
 void test_ssh_and_github_output_cut_as_v1() {
     MemoryAuditSink audit;
     RecordingProcessRunner runner;
@@ -423,45 +424,35 @@ void test_ssh_and_github_output_cut_as_v1() {
     CallerContext emma{"emma", "glenn", "robotgamedevelopers", false, "s-cut", false, {}, {}, ""};
     CallerContext emma_mas{"emma", "glenn", "mas-bandwidth", false, "s-cut-mas", false, {}, {}, ""};
     bool is_err = false;
+    int id = 0;
+    const auto gh = [&](std::string out, bool truncated) {
+        runner.next_output = CommandOutput{};
+        runner.next_output.exit_code = 0;
+        runner.next_output.stdout_text = std::move(out);
+        runner.next_output.truncated = truncated;
+        const std::string text = extract_text(
+            call_tool_json(srv, emma_mas, ++id, "nexus_github",
+                           R"({"args":["pr","view","42","--repo","mas-bandwidth/nexus"]})"),
+            is_err);
+        CHECK(!is_err);
+        return text;
+    };
+    CHECK(gh(std::string(200000, 'a'), false) == std::string(131072, 'a') + "\n[output truncated]");
+    // The cut lands inside a character: its broken tail is one U+FFFD, as v1's errors="replace" gives.
+    CHECK(gh(std::string(131071, 'a') + "\xc3\xa9", false) ==
+          std::string(131071, 'a') + "\xef\xbf\xbd\n[output truncated]");
+    // An invalid byte inside the output is replaced too, and a whole character is kept.
+    CHECK(gh("x\xffy\xc3\xa9", false) == "x\xef\xbf\xbdy\xc3\xa9");
+    CHECK(gh("short", true) == "short\n[output truncated]");
+    CHECK(gh("short", false) == "short");
 
     runner.next_output = CommandOutput{};
-    runner.next_output.exit_code = 0;
-    runner.next_output.stdout_text = std::string(200000, 'a');
-    const std::string ssh = extract_text(
-        call_tool_json(srv, emma, 1, "nexus_ssh", R"({"action":"run","host":"vision","command":"cat big"})"), is_err);
-    CHECK(!is_err);
-    CHECK(ssh.find(std::string(131072, 'a') + "\n[output truncated]") != std::string::npos);
-    CHECK(ssh.find(std::string(131073, 'a')) == std::string::npos);
-
-    const std::string gh = extract_text(
-        call_tool_json(srv, emma_mas, 2, "nexus_github", R"({"args":["pr","view","42","--repo","mas-bandwidth/nexus"]})"),
-        is_err);
-    CHECK(!is_err);
-    CHECK(gh.find(std::string(131072, 'a') + "\n[output truncated]") != std::string::npos);
-    CHECK(gh.find(std::string(131073, 'a')) == std::string::npos);
-
-    // The cut lands inside a character: its broken tail is one U+FFFD, as v1's errors="replace" gives.
-    runner.next_output.stdout_text = std::string(131071, 'a') + "\xc3\xa9";
-    const std::string split = extract_text(
-        call_tool_json(srv, emma, 5, "nexus_ssh", R"({"action":"run","host":"vision","command":"cat"})"), is_err);
-    CHECK(split.find(std::string(131071, 'a') + "\xef\xbf\xbd\n[output truncated]") != std::string::npos);
-    CHECK(split.find("\xc3\n") == std::string::npos);
-    // An invalid byte inside the output is replaced too, and a whole character is kept.
-    runner.next_output.stdout_text = "x\xffy\xc3\xa9";
-    const std::string bad = extract_text(
-        call_tool_json(srv, emma, 6, "nexus_ssh", R"({"action":"run","host":"vision","command":"cat"})"), is_err);
-    CHECK(bad.find("x\xef\xbf\xbdy\xc3\xa9") != std::string::npos);
-
-    runner.next_output.stdout_text = "short";
+    runner.next_output.exit_code = 255;
+    runner.next_output.stdout_text = "Connection\xff closed\n";
     runner.next_output.truncated = true;
-    const std::string cut = extract_text(
-        call_tool_json(srv, emma, 3, "nexus_ssh", R"({"action":"run","host":"vision","command":"cat"})"), is_err);
-    CHECK(cut.find("short\n[output truncated]") != std::string::npos);
-
-    runner.next_output.truncated = false;
-    const std::string whole = extract_text(
-        call_tool_json(srv, emma, 4, "nexus_ssh", R"({"action":"run","host":"vision","command":"cat"})"), is_err);
-    CHECK(whole.find("short") != std::string::npos && whole.find("[output truncated]") == std::string::npos);
+    const std::string ssh = extract_text(
+        call_tool_json(srv, emma, ++id, "nexus_ssh", R"({"action":"run","host":"vision","command":"cat"})"), is_err);
+    CHECK(is_err && ssh == "Exit 255\nConnection\xef\xbf\xbd closed\n\n[output truncated]");
 }
 
 void test_github_sec02_and_social_pq_tls_enforcement() {

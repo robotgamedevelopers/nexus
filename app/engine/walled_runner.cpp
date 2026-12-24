@@ -987,6 +987,14 @@ OutputCapSpec OutputCapSpec::for_tool(std::string_view tool_name) noexcept {
         s.tail_cut_marker = true;
         return s;
     }
+    if (tool_name == "nexus_ssh") {
+        // v1 reads twice what it answers with (nexus_rpc/broker_tools.py run: LIMIT * 2): a job's reply is the
+        // script's own line and then the last 131,072 bytes of its output, and none of that may be cut here.
+        OutputCapSpec s;
+        s.head_bytes = 262144;
+        s.tail_bytes = 0;
+        return s;
+    }
     OutputCapSpec s;
     s.head_bytes = 131072;
     s.tail_bytes = 0;

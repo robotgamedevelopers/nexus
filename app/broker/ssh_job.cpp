@@ -1,13 +1,20 @@
-// nexus_ssh jobs on the fleet machine (row 1.12 part 6): see ssh_job.h.
+// Row 1.19: nexus_ssh's remote job script and its reading, ported from v1.0.80 (see ssh_job.h).
 #include "app/broker/ssh_job.h"
 
-#include <cctype>
-#include <random>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
 #include <vector>
 
-namespace nexus::app::broker {
+namespace nexus::app::broker::ssh_job {
+namespace {
 
-const char* const kSshJobScript = R"NEXUSJOB(set -u
+// v1.0.80's JOB_SCRIPT_TEMPLATE (drivers/rpc/nexus_rpc/broker_tools.py:1249-1345), byte for byte: @OUT_CAP@ and
+// @DRAIN_SECONDS@ are filled by job_script. It is POSIX sh, run by the login shell ssh starts; the command itself runs
+// in that login shell ($SHELL -c), in the home directory, as a plain ssh command does. Its arguments: $1 run|wait,
+// $2 the job id, $3 the seconds to wait, $4 a run's command, $5 a private process (never given here), $6 the jobs'
+// directory when it is not ~/.nexus-jobs.
+constexpr const char* kTemplate = R"NEXUSJOB(set -u
 base=${6:-"$HOME/.nexus-jobs"}
 d="$base/$2"
 umask 077
@@ -49,7 +56,7 @@ run)
       if [ $n -ge "$1" ]; then : > "$2.capped"; cat > /dev/null; break; fi; done; : > "$2.done"'
     set -m 2>/dev/null
     $s nohup /bin/sh -c '{ "$1" -c "$2" 2>&1 < /dev/null; echo $? > "$3/exit.tmp"; mv -f "$3/exit.tmp" "$3/exit"; } \
-      | /bin/sh -c "$4" nexus-job-cap 1073741824 "$3/out"' \
+      | /bin/sh -c "$4" nexus-job-cap @OUT_CAP@ "$3/out"' \
       nexus-job "${SHELL:-/bin/sh}" "$4" "$d" "$cap" > /dev/null 2>&1 < /dev/null &
     echo $! > "$d/pid"
     set +m 2>/dev/null
@@ -96,7 +103,7 @@ done
 # The exit is written when the command ends; its last output may still be in the pipe to the capper: a few seconds for
 # its out.done (a daemon the command left holding the pipe keeps it from ending, so never longer).
 k=0
-while [ "$k" -lt 5 ] && draining; do
+while [ "$k" -lt @DRAIN_SECONDS@ ] && draining; do
   sleep 1
   k=$((k + 1))
 done
@@ -105,52 +112,64 @@ echo "nexus-job-exit $2 $(cat "$d/exit") $(wc -c < "$d/out")$(capped)"
 tail -c 131072 "$d/out"
 )NEXUSJOB";
 
-namespace {
-
-constexpr std::int64_t kForever = 2147483647;
-
-bool safe_shell_char(unsigned char c) {
-    return std::isalnum(c) || c == '@' || c == '%' || c == '+' || c == '=' || c == ':' || c == ',' || c == '.' ||
-           c == '/' || c == '-' || c == '_';
+void replace_all(std::string& s, std::string_view from, std::string_view to) {
+    for (std::size_t at = s.find(from); at != std::string::npos; at = s.find(from, at + to.size())) {
+        s.replace(at, from.size(), to);
+    }
 }
 
-bool starts_with(std::string_view s, std::string_view p) { return s.size() >= p.size() && s.substr(0, p.size()) == p; }
+bool ascii_space(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f'; }
+
+bool all_digits(std::string_view s) {
+    if (s.empty()) return false;
+    for (char c : s) {
+        if (c < '0' || c > '9') return false;
+    }
+    return true;
+}
+
+// A run of decimal digits as Python's int() prints it again: no leading zeros.
+std::string decimal(std::string_view digits) {
+    std::size_t i = 0;
+    while (i + 1 < digits.size() && digits[i] == '0') ++i;
+    return std::string(digits.substr(i));
+}
+
+// Whether the decimal number `digits` is more than `n`.
+bool more_than(std::string_view digits, std::size_t n) {
+    const std::string d = decimal(digits);
+    const std::string m = std::to_string(n);
+    return d.size() != m.size() ? d.size() > m.size() : d > m;
+}
 
 std::vector<std::string_view> split_lines(std::string_view s) {
     std::vector<std::string_view> out;
-    std::size_t pos = 0;
+    std::size_t from = 0;
     for (;;) {
-        const std::size_t nl = s.find('\n', pos);
-        if (nl == std::string_view::npos) {
-            out.push_back(s.substr(pos));
-            break;
+        const std::size_t at = s.find('\n', from);
+        if (at == std::string_view::npos) {
+            out.push_back(s.substr(from));
+            return out;
         }
-        out.push_back(s.substr(pos, nl - pos));
-        pos = nl + 1;
+        out.push_back(s.substr(from, at - from));
+        from = at + 1;
     }
-    return out;
 }
 
 std::vector<std::string> split_words(std::string_view s) {
     std::vector<std::string> out;
     std::size_t i = 0;
     while (i < s.size()) {
-        while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
+        while (i < s.size() && ascii_space(s[i])) ++i;
         std::size_t j = i;
-        while (j < s.size() && !std::isspace(static_cast<unsigned char>(s[j]))) ++j;
+        while (j < s.size() && !ascii_space(s[j])) ++j;
         if (j > i) out.emplace_back(s.substr(i, j - i));
         i = j;
     }
     return out;
 }
 
-bool all_digits(std::string_view s) {
-    if (s.empty()) return false;
-    for (const char c : s) {
-        if (c < '0' || c > '9') return false;
-    }
-    return true;
-}
+bool starts_with(std::string_view s, std::string_view prefix) { return s.substr(0, prefix.size()) == prefix; }
 
 // The UTF-8 characters of s (a stray byte counts as one).
 std::vector<std::string_view> utf8_chars(std::string_view s) {
@@ -203,171 +222,306 @@ std::string cap_printable(const std::string& text, std::size_t limit) {
     return kept + suffix;
 }
 
-std::string join_lines_from(const std::vector<std::string_view>& lines, std::size_t from) {
-    std::string out;
-    for (std::size_t i = from; i < lines.size(); ++i) {
-        if (i > from) out.push_back('\n');
-        out.append(lines[i]);
+// Python's repr of a JSON value the AI gave, for the words that say what timeoutSeconds was.
+std::string python_repr(const JsonValue& v) {
+    if (v.is_bool()) return v.bool_val ? "True" : "False";
+    if (v.is_int()) return std::to_string(v.int_val);
+    if (v.is_number()) {
+        char buf[64];
+        for (int precision = 1; precision <= 17; ++precision) {
+            std::snprintf(buf, sizeof buf, "%.*g", precision, v.double_val);
+            if (std::strtod(buf, nullptr) == v.double_val) break;
+        }
+        std::string s = buf;
+        if (s.find_first_of(".eEn") == std::string::npos) s += ".0";
+        return s;
     }
-    return out;
+    if (v.is_string()) {
+        const std::string& t = v.string_val;
+        const char q = (t.find('\'') != std::string::npos && t.find('"') == std::string::npos) ? '"' : '\'';
+        std::string out(1, q);
+        for (unsigned char c : t) {
+            if (c == '\\') out += "\\\\";
+            else if (c == static_cast<unsigned char>(q)) { out += '\\'; out += q; }
+            else if (c == '\n') out += "\\n";
+            else if (c == '\r') out += "\\r";
+            else if (c == '\t') out += "\\t";
+            else if (c < 0x20 || c == 0x7f) {
+                char buf[8];
+                std::snprintf(buf, sizeof buf, "\\x%02x", c);
+                out += buf;
+            } else {
+                out += static_cast<char>(c);
+            }
+        }
+        out += q;
+        return out;
+    }
+    return dump_json(v);
 }
 
 }  // namespace
 
-std::string shell_quote(std::string_view word) {
-    if (word.empty()) return "''";
-    bool safe = true;
-    for (const char c : word) safe = safe && safe_shell_char(static_cast<unsigned char>(c));
-    if (safe) return std::string(word);
-    std::string out = "'";
-    for (const char c : word) {
-        if (c == '\'') out += "'\"'\"'";
-        else out.push_back(c);
-    }
-    out.push_back('\'');
-    return out;
+std::string job_script(std::uint64_t cap, int drain_seconds) {
+    std::string s = kTemplate;
+    replace_all(s, "@OUT_CAP@", std::to_string(cap));
+    replace_all(s, "@DRAIN_SECONDS@", std::to_string(drain_seconds));
+    return s;
 }
 
-std::string new_ssh_job_id() {
-    static const char* const kHex = "0123456789abcdef";
-    std::random_device rd;
-    std::string id;
-    for (int i = 0; i < 4; ++i) {
-        const unsigned int v = rd();
-        for (int k = 0; k < 4; ++k) id.push_back(kHex[(v >> (k * 4)) & 0xf]);
-    }
-    return id;
-}
-
-bool valid_ssh_job_id(std::string_view job) {
-    if (job.size() != 16) return false;
-    for (const char c : job) {
+bool valid_job_id(std::string_view id) {
+    if (id.size() != 16) return false;
+    for (char c : id) {
         if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
     }
     return true;
 }
 
-std::string ssh_job_command(std::string_view verb, std::string_view job, std::int64_t seconds,
-                            std::string_view command) {
-    const std::int64_t s = seconds > kForever ? kForever : seconds;
-    std::vector<std::string> words = {"sh", "-c", kSshJobScript, "nexus-job", std::string(verb), std::string(job),
-                                      std::to_string(s)};
-    if (verb == "run") words.emplace_back(command);
+std::string job_id_from_bytes(const std::array<std::uint8_t, 8>& bytes) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(16);
+    for (std::uint8_t b : bytes) {
+        out += kHex[b >> 4];
+        out += kHex[b & 0xf];
+    }
+    return out;
+}
+
+std::string shell_quote(std::string_view word) {
+    if (word.empty()) return "''";
+    bool safe = true;
+    for (unsigned char c : word) {
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' ||
+                        c == '@' || c == '%' || c == '+' || c == '=' || c == ':' || c == ',' || c == '.' ||
+                        c == '/' || c == '-';
+        if (!ok) {
+            safe = false;
+            break;
+        }
+    }
+    if (safe) return std::string(word);
+    std::string out = "'";
+    for (char c : word) {
+        if (c == '\'') out += "'\"'\"'";
+        else out += c;
+    }
+    out += "'";
+    return out;
+}
+
+bool parse_job_call(const JsonValue& arguments, std::string_view run_job, JobCall& out, std::string& why) {
+    out = JobCall{};
+    std::string action;
+    arguments.get_string("action", action);
+    out.verb = action == "wait" ? "wait" : "run";
+    // v1 served.seconds: the AI's own timeoutSeconds, of any length, 0 or more; the default when it names none.
+    if (const JsonValue* t = arguments.find("timeoutSeconds"); t != nullptr && !t->is_null()) {
+        if (!t->is_int() || t->int_val < 0) {
+            why = "timeoutSeconds is a whole number of seconds, 0 or more (any length you want; there is no upper "
+                  "limit). It was " + python_repr(*t) + ".";
+            return false;
+        }
+        out.seconds = t->int_val;
+    }
+    if (action == "wait") {
+        const JsonValue* j = arguments.find("job");
+        if (j == nullptr || !j->is_string() || !valid_job_id(j->string_val)) {
+            why = "Give the job id a run returned (16 hex digits).";
+            return false;
+        }
+        out.job = j->string_val;
+        return true;
+    }
+    if (!valid_job_id(run_job)) {
+        why = "The run has no job id.";
+        return false;
+    }
+    out.job = std::string(run_job);
+    const JsonValue* c = arguments.find("command");
+    bool blank = true;
+    if (c != nullptr && c->is_string()) {
+        for (char ch : c->string_val) {
+            if (!ascii_space(ch)) blank = false;
+        }
+    }
+    if (blank) {
+        why = "Give the command to run.";
+        return false;
+    }
+    out.command = c->string_val;
+    return true;
+}
+
+std::string job_command(std::string_view verb, std::string_view job, std::int64_t seconds, std::string_view command,
+                        const std::string& script, std::optional<std::string> local_base) {
+    const std::int64_t deadline = seconds < kForever ? seconds : kForever;
+    std::vector<std::string> words = {"sh", "-c", script, "nexus-job", std::string(verb), std::string(job),
+                                      std::to_string(deadline)};
+    if (local_base.has_value()) {
+        words.emplace_back(command);
+        words.emplace_back("");
+        words.push_back(*local_base);
+    } else if (verb == "run") {
+        words.emplace_back(command);
+    }
     std::string out;
     for (const std::string& w : words) {
-        if (!out.empty()) out.push_back(' ');
+        if (!out.empty()) out += ' ';
         out += shell_quote(w);
     }
     return out;
 }
 
-std::string ssh_job_wait_again(std::string_view host, std::string_view job) {
-    return "Wait for it with nexus_ssh action wait, host " + std::string(host) + ", job " + std::string(job) +
-           " (timeoutSeconds 0 only looks; any length, no upper limit). Nothing was stopped.";
+std::string job_command(std::string_view verb, std::string_view job, std::int64_t seconds, std::string_view command) {
+    static const std::string script = job_script();
+    return job_command(verb, job, seconds, command, script);
 }
 
-SshJobReply ssh_job_reply(std::string_view host_v, std::string_view job_v, std::int64_t seconds, bool cut, int code,
-                          std::string_view output) {
-    const std::string host(host_v), job(job_v);
+std::string utf8_replace(std::string_view bytes) {
+    std::string out;
+    out.reserve(bytes.size());
+    const auto* p = reinterpret_cast<const unsigned char*>(bytes.data());
+    const std::size_t n = bytes.size();
+    std::size_t i = 0;
+    while (i < n) {
+        const unsigned char c = p[i];
+        if (c < 0x80) {
+            out += static_cast<char>(c);
+            ++i;
+            continue;
+        }
+        std::size_t need = 0;
+        unsigned char lo = 0x80, hi = 0xbf;  // the second byte's range (Unicode table 3-7)
+        if (c >= 0xc2 && c <= 0xdf) need = 1;
+        else if (c == 0xe0) { need = 2; lo = 0xa0; }
+        else if (c >= 0xe1 && c <= 0xec) need = 2;
+        else if (c == 0xed) { need = 2; hi = 0x9f; }
+        else if (c >= 0xee && c <= 0xef) need = 2;
+        else if (c == 0xf0) { need = 3; lo = 0x90; }
+        else if (c >= 0xf1 && c <= 0xf3) need = 3;
+        else if (c == 0xf4) { need = 3; hi = 0x8f; }
+        std::size_t taken = 1;
+        bool whole = need > 0;
+        for (std::size_t k = 1; whole && k <= need; ++k) {
+            if (i + k >= n) { whole = false; break; }
+            const unsigned char b = p[i + k];
+            const bool fits = k == 1 ? (b >= lo && b <= hi) : (b >= 0x80 && b <= 0xbf);
+            if (!fits) { whole = false; break; }
+            taken = k + 1;
+        }
+        if (whole) {
+            out.append(bytes.substr(i, need + 1));
+            i += need + 1;
+        } else {
+            out += "\xef\xbf\xbd";  // one U+FFFD for the maximal ill-formed subpart
+            i += taken;
+        }
+    }
+    return out;
+}
+
+JobReply job_reply(std::string_view host, std::string_view job, std::int64_t seconds, std::optional<int> code,
+                   std::string_view output, bool truncated) {
+    const std::string h(host), j(job);
     const std::vector<std::string_view> lines = split_lines(output);
+    // The script's own lines come before the command's output; a shell may say something first (dash, set -m).
     const std::size_t first = lines.size() < 8 ? lines.size() : 8;
     bool started = false;
-    std::size_t head = lines.size();
+    std::optional<std::size_t> head;
     for (std::size_t i = 0; i < first; ++i) {
-        if (lines[i] == "nexus-job-started " + job) started = true;
-        if (head == lines.size() &&
+        if (lines[i] == "nexus-job-started " + j) started = true;
+        if (!head.has_value() &&
             (starts_with(lines[i], "nexus-job-exit ") || starts_with(lines[i], "nexus-job-running ") ||
              starts_with(lines[i], "nexus-job-unknown ") || starts_with(lines[i], "nexus-job-refused "))) {
             head = i;
         }
     }
-    const std::string wait_again = ssh_job_wait_again(host, job);
-    SshJobReply r;
-    if (head == lines.size()) {
-        if (cut) {
+    const std::string wait_again = "Wait for it with nexus_ssh action wait, host " + h + ", job " + j +
+                                   " (timeoutSeconds 0 only looks; any length, no upper limit). Nothing was stopped.";
+    if (!head.has_value()) {
+        if (!code.has_value()) {
             if (started) {
-                r.text = "Running on " + host + " as job " + job +
-                         ": the call stopped waiting before the machine answered. " + wait_again;
-                r.state = "running";
-                return r;
+                return {"Running on " + h + " as job " + j + ": the call stopped waiting before the machine answered. " +
+                            wait_again,
+                        false, "running"};
             }
-            r.is_error = true;
-            r.text = "Timed out after " + std::to_string(seconds + 60) + " s (the limit): ssh to " + host +
-                     " did not answer in time. The command may or may not have started there: look with nexus_ssh "
-                     "action wait, host " + host + ", job " + job + ", timeoutSeconds 0.";
-            r.state = "timeout";
-            return r;
+            return {"Timed out after " + std::to_string(seconds + kSlackSeconds) + " s (the limit): ssh to " + h +
+                        " did not answer in time. The command may or may not have started there: look with nexus_ssh "
+                        "action wait, host " + h + ", job " + j + ", timeoutSeconds 0.",
+                    true, "timeout"};
         }
         // ssh's own failure (connection, login), before the script ran: its words, as a plain command's were.
-        r.is_error = code != 0;
-        r.text = "Exit " + std::to_string(code) + "\n" + std::string(output);
-        r.state = "ssh";
-        return r;
+        return {"Exit " + std::to_string(*code) + "\n" + utf8_replace(output) + (truncated ? "\n[output truncated]" : ""),
+                *code != 0, "exit " + std::to_string(*code)};
     }
-    std::vector<std::string> words = split_words(lines[head]);
-    const std::string rest = join_lines_from(lines, head + 1);
+    std::vector<std::string> words = split_words(utf8_replace(lines[*head]));
+    const std::size_t rest_at = static_cast<std::size_t>(lines[*head].data() - output.data()) + lines[*head].size();
+    const std::string_view rest = rest_at < output.size() ? output.substr(rest_at + 1) : std::string_view{};
     if (words[0] == "nexus-job-unknown") {
-        r.is_error = true;
-        r.text = host + " has no job " + job +
-                 ": it never started there, or it finished and its exit code was returned more than a day ago.";
-        r.state = "unknown";
-        return r;
+        return {h + " has no job " + j + ": it never started there, or it finished and its exit code was returned "
+                    "more than a day ago.",
+                true, "refused"};
     }
     if (words[0] == "nexus-job-refused") {
-        std::string why;
-        for (std::size_t i = 2; i < words.size(); ++i) {
-            if (!why.empty()) why.push_back(' ');
-            why += words[i];
-        }
-        r.is_error = true;
-        r.text = "The job could not start on " + host + ": " + why + ".";
-        r.state = "refused";
-        return r;
+        std::string because;
+        for (std::size_t i = 2; i < words.size(); ++i) because += (i > 2 ? " " : "") + words[i];
+        return {"The job could not start on " + h + ": " + because + ".", true, "refused"};
     }
     const bool capped = words.back() == "capped";
     if (capped) words.pop_back();
-    const std::uint64_t total =
-        all_digits(words.back()) && words.back().size() <= 19 ? std::stoull(words.back()) : rest.size();
-    std::string cutline;
-    if (total > rest.size()) {
-        cutline = "[earlier output cut: " + std::to_string(total) + " bytes in all, the whole in ~/.nexus-jobs/" + job +
-                  "/out on " + host + "]\n";
+    std::string total;
+    bool cut_earlier = false;
+    if (!words.empty() && all_digits(words.back())) {
+        total = decimal(words.back());
+        cut_earlier = more_than(words.back(), rest.size());
+    } else {
+        total = std::to_string(rest.size());
+    }
+    std::string body;
+    if (cut_earlier) {
+        body += "[earlier output cut: " + total + " bytes in all, the whole in ~/.nexus-jobs/" + j + "/out on " + h +
+                "]\n";
     }
     if (capped) {
-        cutline += "[the out file reached its cap at " + std::to_string(total) +
-                   " bytes; output past it was dropped, so one job never fills its machine's disk]\n";
+        body += "[the out file reached its cap at " + total +
+                " bytes; output past it was dropped, so one job never fills its machine's disk]\n";
     }
-    const std::string body = cutline + rest;
+    body += utf8_replace(rest);
     if (words[0] == "nexus-job-running") {
-        r.text = "Still running on " + host + " as job " + job + ": the call's timeoutSeconds of " +
-                 std::to_string(seconds) + " s ran out (timed out; the command did not). " + wait_again +
-                 " Its output so far ends:\n" + body;
-        r.state = "running";
-        return r;
+        return {"Still running on " + h + " as job " + j + ": the call's timeoutSeconds of " + std::to_string(seconds) +
+                    " s ran out (timed out; the command did not). " + wait_again + " Its output so far ends:\n" + body,
+                false, "running"};
     }
-    r.completed = true;
-    r.state = "exit";
     if (words.size() > 2 && words[2] == "killed") {
-        r.is_error = true;
-        r.text = "Ended on " + host + " with no exit code: job " + job +
-                 "'s process is gone (killed, or ended with its session) without writing one.\n" + body;
-        return r;
+        // The wrapper died before it wrote the command's exit code: it ended, with none.
+        return {"Ended on " + h + " with no exit code: job " + j + "'s process is gone (killed, or ended with its "
+                    "session) without writing one.\n" + body,
+                true, "exit killed", true};
     }
-    int exit_code = -1;
+    std::string exit_code = "-1";
     if (words.size() > 2) {
         const std::string& w = words[2];
-        const std::string digits = (!w.empty() && w[0] == '-') ? w.substr(1) : w;
-        if (all_digits(digits) && digits.size() < 10) exit_code = std::stoi(w);
+        const bool negative = !w.empty() && w[0] == '-';
+        const std::string digits = negative ? w.substr(1) : w;
+        if (all_digits(digits)) {
+            exit_code = decimal(digits);
+            if (negative && exit_code != "0") exit_code = "-" + exit_code;
+        }
     }
-    r.is_error = exit_code != 0;
-    r.text = "Exit " + std::to_string(exit_code) + "\n" + body;
-    return r;
+    return {"Exit " + exit_code + "\n" + body, exit_code != "0", "exit " + exit_code, true};
 }
 
-std::string ssh_job_what(std::string_view host, std::string_view job, std::string_view command) {
+std::string timed_out_words(std::string_view what, std::int64_t seconds) {
+    return "Timed out after " + std::to_string(seconds) + " s (the limit), killed: " + std::string(what) +
+           " was stopped when its timeoutSeconds ran out. Run it again with a higher timeoutSeconds (any length; "
+           "there is no upper limit).";
+}
+
+std::string job_what(std::string_view host, std::string_view job, std::string_view command) {
     const std::string prefix = "nexus_ssh job " + std::string(job) + " on " + std::string(host);
     const std::string preview = clean_preview(command);
     return cap_printable(preview.empty() ? prefix : (prefix + ": " + preview), 180);
 }
 
-}  // namespace nexus::app::broker
+}  // namespace nexus::app::broker::ssh_job

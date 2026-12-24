@@ -28,6 +28,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <set>
 #if defined(_WIN32)
 #ifndef NOMINMAX
@@ -132,50 +133,12 @@ std::string ssh_job_key(const std::string& ai, const std::string& host, const st
 // kSshOutputLimit), and a cut answer ends "[output truncated]" as v1's does (nexus_rpc/broker_tools.py:156).
 constexpr std::size_t kV1OutputLimit = 131072;
 // v1 decodes the kept bytes with errors="replace": each maximal invalid subpart (a cut-off tail too) is one U+FFFD.
-std::string utf8_replace_invalid(const std::string& in) {
-    std::string out;
-    out.reserve(in.size());
-    const auto byte = [&](std::size_t i) { return static_cast<unsigned char>(in[i]); };
-    std::size_t i = 0;
-    while (i < in.size()) {
-        const unsigned char b = byte(i);
-        if (b < 0x80) { out.push_back(static_cast<char>(b)); ++i; continue; }
-        std::size_t need = 0;
-        unsigned char lo = 0x80, hi = 0xBF;  // the allowed range of the first continuation byte
-        if (b >= 0xC2 && b <= 0xDF) need = 1;
-        else if (b == 0xE0) { need = 2; lo = 0xA0; }
-        else if (b >= 0xE1 && b <= 0xEC) need = 2;
-        else if (b == 0xED) { need = 2; hi = 0x9F; }
-        else if (b >= 0xEE && b <= 0xEF) need = 2;
-        else if (b == 0xF0) { need = 3; lo = 0x90; }
-        else if (b >= 0xF1 && b <= 0xF3) need = 3;
-        else if (b == 0xF4) { need = 3; hi = 0x8F; }
-        std::size_t got = 0;
-        if (need != 0) {
-            for (std::size_t k = 1; k <= need && i + k < in.size(); ++k) {
-                const unsigned char c = byte(i + k);
-                const unsigned char l = k == 1 ? lo : 0x80, h = k == 1 ? hi : 0xBF;
-                if (c < l || c > h) break;
-                ++got;
-            }
-        }
-        if (need != 0 && got == need) {
-            out.append(in, i, need + 1);
-            i += need + 1;
-        } else {
-            out += "\xEF\xBF\xBD";
-            i += 1 + got;
-        }
-    }
-    return out;
-}
-
 void cut_as_v1(std::string& text, bool truncated) {
     if (text.size() > kV1OutputLimit) {
         text.resize(kV1OutputLimit);
         truncated = true;
     }
-    text = utf8_replace_invalid(text);
+    text = ssh_job::utf8_replace(text);
     if (truncated) text += "\n[output truncated]";
 }
 
@@ -718,6 +681,13 @@ BrokerRunPlan refused_plan(BrokerInfraResult r) {
     return p;
 }
 
+// A run's own job id (v1 new_job: secrets.token_hex(8)); empty when the system gives no random bytes.
+std::string new_ssh_job_id() {
+    std::array<std::uint8_t, 8> bytes{};
+    if (!core::platform::random_bytes(bytes.data(), bytes.size()).ok()) return {};
+    return ssh_job::job_id_from_bytes(bytes);
+}
+
 // What the synchronous ProcessRunner takes: whole seconds, at most INT_MAX.
 int sync_seconds(std::uint64_t timeout_ms) {
     const std::uint64_t s = (timeout_ms + 999ULL) / 1000ULL;
@@ -779,7 +749,7 @@ CommandSpec copy_to_making_folder(CommandSpec scp, const std::vector<std::string
         std::string out;
         for (const std::string& a : argv) {
             if (!out.empty()) out.push_back(' ');
-            out += shell_quote(a);
+            out += ssh_job::shell_quote(a);
         }
         return out;
     };
@@ -852,9 +822,9 @@ BrokerRunPlan plan_ssh(const CallerContext& caller, const JsonValue& args, const
         for (const char c : command) blank = blank && std::isspace(static_cast<unsigned char>(c));
         if (blank) return refused_plan(make_refusal(action, host, "ssh.run", caller.access_domain(), {}, "Give the command to run."));
         job = dir.ssh_job_id ? dir.ssh_job_id() : new_ssh_job_id();
-        if (!valid_ssh_job_id(job)) return refused_plan(make_refusal(action, host, "ssh.run", caller.access_domain(), {}, "The run has no job id."));
+        if (!ssh_job::valid_job_id(job)) return refused_plan(make_refusal(action, host, "ssh.run", caller.access_domain(), {}, "The run has no job id."));
     } else if (action == "wait") {
-        if (!valid_ssh_job_id(job)) return refused_plan(make_refusal(action, host, "ssh.wait", caller.access_domain(), {}, "Give the job id a run returned (16 hex digits)."));
+        if (!ssh_job::valid_job_id(job)) return refused_plan(make_refusal(action, host, "ssh.wait", caller.access_domain(), {}, "Give the job id a run returned (16 hex digits)."));
     } else if (is_scp) {
         if (path.empty() || remote.empty() || remote.front() == '-' || has_path_part(path, ".git") || has_path_part(path, "..")) {
             return refused_plan(make_refusal(action, host, "ssh." + action, caller.access_domain(), {}, "nexus_ssh: valid local path and remote path required (outside .git)"));
@@ -946,8 +916,8 @@ BrokerRunPlan plan_ssh(const CallerContext& caller, const JsonValue& args, const
         plan.stage = stage;
     }
     // v1 job_command: the job script, run by the login shell ssh starts on the machine.
-    if (action == "run") { spec.argv.push_back(dest); spec.argv.push_back(ssh_job_command("run", job, seconds, command)); }
-    else if (action == "wait") { spec.argv.push_back(dest); spec.argv.push_back(ssh_job_command("wait", job, seconds)); }
+    if (action == "run") { spec.argv.push_back(dest); spec.argv.push_back(ssh_job::job_command("run", job, seconds, command)); }
+    else if (action == "wait") { spec.argv.push_back(dest); spec.argv.push_back(ssh_job::job_command("wait", job, seconds)); }
     else if (action == "copy_to") { spec.argv.push_back(scp_local_arg); spec.argv.push_back(dest + ":" + remote); }
     else { spec.argv.push_back(dest + ":" + remote); spec.argv.push_back(scp_local_arg); }
 
@@ -964,7 +934,7 @@ BrokerRunPlan plan_ssh(const CallerContext& caller, const JsonValue& args, const
                 mkdir_argv.push_back(spec.argv[i]);
             }
             mkdir_argv.push_back(dest);
-            mkdir_argv.push_back("mkdir -p -- " + shell_quote(folder));
+            mkdir_argv.push_back("mkdir -p -- " + ssh_job::shell_quote(folder));
             if (!verify_pq_ssh_argv(mkdir_argv, why)) return refused_plan(make_refusal(action, host, dec.capability, dec.domain, dec.key_names, why));
             spec = copy_to_making_folder(std::move(spec), mkdir_argv);
             plan.ssh_remote = remote;
@@ -1065,15 +1035,16 @@ BrokerInfraResult finish_ssh(const CallerContext& caller, const BrokerRunPlan& p
     if (action == "run" || action == "wait") {
         // v1 job_reply, and v1 _record_ssh_ledger: a run the machine may still be running is declared in the caller's
         // ledger until a wait finds it ended.
-        const SshJobReply r = ssh_job_reply(host, plan.ssh_job, plan.timeout_seconds, out.timed_out, out.exit_code, body);
-        const std::string wait_again = "Wait for it with nexus_ssh action wait, host " + host + ", job " + plan.ssh_job;
-        if (action == "run" && r.text.find(wait_again) != std::string::npos) {
+        const ssh_job::JobReply r = ssh_job::job_reply(
+            host, plan.ssh_job, plan.timeout_seconds,
+            out.timed_out ? std::optional<int>() : std::optional<int>(out.exit_code), body, out.truncated);
+        if (action == "run" && r.said == "running") {
             std::string own_id, own_err;
-            if (ledger.declare(caller.ai_name, ssh_job_what(host, plan.ssh_job, plan.ssh_command), "",
+            if (ledger.declare(caller.ai_name, ssh_job::job_what(host, plan.ssh_job, plan.ssh_command), "",
                                "nexus_ssh action wait, host " + host + ", job " + plan.ssh_job, own_id, own_err)) {
                 ledger.link_ssh_job(caller.ai_name, host, plan.ssh_job, own_id);
             }
-        } else if (action == "wait" && r.completed && r.text.find("Wait for it with nexus_ssh action wait") == std::string::npos) {
+        } else if (action == "wait" && r.completed) {
             std::string own_id, rel_err;
             if (!ledger.take_ssh_job_own_id(caller.ai_name, host, plan.ssh_job, own_id)) {
                 const std::string prefix = "nexus_ssh job " + plan.ssh_job + " on " + host;

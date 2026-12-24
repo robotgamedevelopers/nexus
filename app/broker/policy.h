@@ -72,7 +72,7 @@ struct BrokerDirectory {
     // ai-logins play). Set: each broker nexus_ssh run gets an ssh-agent of its own holding only the caller's
     // <ai>-pq key (row 1.12 part 5). Empty: no agent.
     std::string ai_login_key_dir;
-    // A nexus_ssh run's job id (v1 new_job: 16 hex digits); unset: new_ssh_job_id. Tests give a fixed one.
+    // A nexus_ssh run's job id (v1 new_job: 16 hex digits); unset: 8 random bytes. Tests give a fixed one.
     std::function<std::string()> ssh_job_id;
     std::string github_config_dir;
     std::string github_secret_name = "GH_TOKEN";
