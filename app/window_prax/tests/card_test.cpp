@@ -125,14 +125,13 @@ void places() {
     check(rig.show(state(R"({"open":"secret"})", kAsk), R"({"message_card":{"ask_width_em":20}})"), "a narrower one");
     const auto narrow = rig.window.box("secret");
     check(narrow && std::fabs(narrow->w - 20 * 28) < 0.5f, "as wide as the layer says");
-    // The question's, which has no field: a field's caret blinks for itself.
-    check(rig.show(state(R"({"open":"archive","session":"tidy up"})", "null"), R"({"transcript_style":{"idle_animations":false}})"),
-          "held lit");
-    // Prax settles what the change itself moved; from then on nothing asks.
-    for (int i = 0; i < 4 && rig.window.wants_frame(rig.now); ++i) {
+    // The question's, which has no field (a caret blinks for itself), over a window with no tab (one that shows pulses).
+    std::string bare = state(R"({"open":"archive","session":"tidy up"})", "null");
+    const std::string one = R"([{"id":"1","kind":"ai","ai":"ada","title":"ada"}],"selected":"1")";
+    bare.replace(bare.find(one), one.size(), R"([],"selected":"")");
+    for (int i = 0; i < 3; ++i) {   // Prax settles what the change itself moved
         rig.now += 1.0;
-        check(rig.show(state(R"({"open":"archive","session":"tidy up"})", "null"), R"({"transcript_style":{"idle_animations":false}})"),
-              "the same again");
+        check(rig.show(bare, R"({"transcript_style":{"idle_animations":false}})"), "held lit");
     }
     check(!rig.window.wants_frame(rig.now), "a still outline asks for no frame");
 }
