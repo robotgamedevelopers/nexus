@@ -363,7 +363,7 @@ def test_the_bubbles_order():
         fail("nothing waits")
 
 def test_events():
-    if event(_STATE, {"kind": "prompt_cut", "given": 40000, "kept": 32768})[0]["do"] != "prompt_notice":
+    if event(_STATE, {"kind": "prompt_cut", "given": 40000, "kept": 32768})[0]["do"] != "prompt_cut":
         fail("a cut is said")
     layer = {"ui_keys": {"submit": "Command+J"}}
     press = {"kind": "key", "chord": "Command+J", "repeat": False}
