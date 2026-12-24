@@ -23,6 +23,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <random>
 #include <set>
 #include <string>
 #include <string_view>
@@ -154,6 +155,13 @@ struct Rig {
     Router host;
     std::unique_ptr<DriverSessionManager> mgr;
 
+    std::string home;
+
+    ~Rig() {
+        mgr.reset();
+        std::error_code ec;
+        if (!home.empty()) std::filesystem::remove_all(home, ec);
+    }
     Rig() {
         REQUIRE(st::Store::open(mem, "sign-in", st::OpenOptions{}, store).is_ok());
         open();
@@ -185,8 +193,9 @@ struct Rig {
         // Grok and Antigravity refuse to start without an account home (wall_spec.cpp); a path only, never made.
         // Muse's would be written to (its room), so it has none.
         if (h == Harness::Grok || h == Harness::Antigravity) {
-            // Their start writes the account's home: one of this test's own.
-            cfg.account_home = std::filesystem::absolute("sign-in-home").string();
+            // Their start writes the account's home: one of this process's own, taken away with the rig.
+            home = std::filesystem::absolute("sign-in-home-" + std::to_string(std::random_device{}())).string();
+            cfg.account_home = home;
         }
         cfg.include_project_tools = false;
         REQUIRE(mgr->create_or_update_session(cfg).is_ok());

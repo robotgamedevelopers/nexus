@@ -297,6 +297,9 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/claude_grant.cpp
         engine/claude_renewer.h
         engine/claude_renewer.cpp
+        engine/claude_renewals.h
+        engine/claude_renewals.cpp
+        engine/claude_renewals_engine.cpp
         engine/engine_grants.cpp
         engine/composer_checkpoint.h
         engine/roster_selection.h

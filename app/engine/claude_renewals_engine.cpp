@@ -1,0 +1,196 @@
+// The engine's side of Claude's sign-ins: what a start is handed (claude_token.h), and the renewal of the verified ones
+// (claude_renewals.h's book on the loop, claude_renewer.h's runs on the job coordinator's workers).
+#include "app/broker/json.h"
+#include "app/engine/claude_renewals.h"
+#include "app/engine/claude_token.h"
+#include "app/engine/engine.h"
+#include "app/starlark/json_lite.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <memory>
+#include <utility>
+
+namespace nexus::app::engine {
+
+struct ClaudeRenewalDesk {
+    ClaudeRenewals book;
+    std::shared_ptr<TokenEndpoint> endpoint;  // the runs' own: each holds it to its end
+    std::uint64_t looked_ms = 0;
+};
+
+namespace {
+// How often the book is asked, when nothing is urgent: its own pace is a minute an account.
+constexpr std::uint64_t kBookMs = 1000;
+
+void log(const std::string& account, const std::string& text) {
+    std::fprintf(stderr, "nexus engine: Claude login of %s: %s\n", account.c_str(), text.c_str());
+}
+}  // namespace
+
+ClaudeAccountRoster UnifiedServerEngine::claude_account_roster(std::string_view account) const {
+    ClaudeAccountRoster known;
+    known.accounts = roster_account_names_;
+    for (std::size_t i = 0; i < roster_ais_.size(); ++i) {
+        const bool runs_on = i < roster_accounts_.size() && roster_accounts_[i] == account;
+        const bool lists = i < roster_account_lists_.size() &&
+                           std::find(roster_account_lists_[i].begin(), roster_account_lists_[i].end(), account) !=
+                               roster_account_lists_[i].end();
+        if (runs_on || lists) known.holders.push_back(roster_ais_[i]);
+    }
+    if (const auto it = roster_account_emails_.find(std::string(account)); it != roster_account_emails_.end()) {
+        known.email = it->second;
+    }
+    return known;
+}
+
+void UnifiedServerEngine::hide_claude_sign_in(std::string_view account, std::string_view access,
+                                              std::string_view refresh) {
+    if (!shared_redactor_) return;
+    const std::string name = verified_claude_secret_name(account);
+    shared_redactor_->add_secret_view(name, access);
+    shared_redactor_->add_secret_view(name, refresh);
+}
+
+void UnifiedServerEngine::open_claude_renewals() {
+    claude_desk_ = std::make_shared<ClaudeRenewalDesk>();
+    claude_desk_->endpoint =
+        cfg_.claude_token_endpoint_override ? cfg_.claude_token_endpoint_override : make_system_token_endpoint();
+    const auto now = [this] { return static_cast<double>(bus_clock_ ? bus_clock_->now_ms() : 0ULL); };
+    // The tokens inside each stored record (the vault feeds the redactor the record whole).
+    for (const auto& [account, email] : roster_account_emails_) {
+        const VerifiedStart stored = verified_start(*vault_, account, claude_account_roster(account), now());
+        if (stored.signed_in.record.empty()) continue;
+        hide_claude_sign_in(account, stored.signed_in.access_token.view_utf8(),
+                            stored.signed_in.refresh_token.view_utf8());
+    }
+    drivers_->set_claude_token_source(make_claude_token_source(
+        *vault_, [this](std::string_view account) { return claude_account_roster(account); },
+        [this](std::string_view name, std::string_view token) {
+            if (shared_redactor_) shared_redactor_->add_secret_view(name, token);
+        },
+        {now, [this](const std::string& account) { claude_desk_->book.ended_token(account); }}));
+    drivers_->set_login_renewer(
+        {[this, now](const drivers::SessionConfig& cfg, bool starting) {
+             if (roster_account_emails_.count(cfg.account) == 0) return true;
+             if (claude_desk_->book.waits(cfg.account)) return false;
+             if (!starting) return true;
+             const VerifiedStart start = verified_start(*vault_, cfg.account, claude_account_roster(cfg.account), now());
+             if (start.is != VerifiedStart::Is::renewing) return true;  // a token, or a start that says what is wrong
+             claude_desk_->book.ended_token(cfg.account);
+             return false;
+         },
+         [this, now](const std::string& account) {
+             // A login that is not stored, or is lost, needs the person at once.
+             if (roster_account_emails_.count(account) == 0) return false;
+             const VerifiedStart stored = verified_start(*vault_, account, claude_account_roster(account), now());
+             if (stored.is != VerifiedStart::Is::token && stored.is != VerifiedStart::Is::renewing) return false;
+             const bool answered = claude_desk_->book.refused(account, static_cast<std::uint64_t>(now()));
+             log(account, answered ? "a driver's token was refused; it is renewed before any sign-in is asked"
+                                   : "refused again after two renewals: the person signs in");
+             return answered;
+         }});
+}
+
+void UnifiedServerEngine::tick_claude_renewals(std::uint64_t now_ms) {
+    if (!claude_desk_ || roster_account_emails_.empty()) return;
+    ClaudeRenewalDesk& desk = *claude_desk_;
+    const bool soon = now_ms >= desk.looked_ms && now_ms - desk.looked_ms < kBookMs;  // a clock set back is not soon
+    if (soon && !desk.book.urgent()) return;
+    desk.looked_ms = now_ms;
+    const auto jobs = shared_async_jobs();
+    if (!jobs) return;
+
+    const auto accounts = drivers_->claude_login_uses();
+    std::vector<ClaudeRenewals::Use> uses;
+    for (const auto& use : accounts) {
+        if (use.alive && roster_account_emails_.count(use.account) != 0) uses.push_back({use.account, use.busy});
+    }
+    for (const ClaudeRenewals::Run& run : desk.book.due(uses, now_ms)) {
+        const ClaudeAccountRoster roster = claude_account_roster(run.account);
+        const auto use = std::find_if(accounts.begin(), accounts.end(),
+                                      [&](const auto& u) { return u.account == run.account; });
+        VaultClaudeSignInStore::Where where{cfg_.state_dir + "/vault", cfg_.vault_wrap_store, roster_mas_owner_,
+                                            run.account, claude_sign_in_seats(roster.holders)};
+        RenewalAsk ask{run.busy, run.forced, static_cast<double>(now_ms), roster.email};
+        auto result = std::make_shared<RenewalResult>();
+        result->outcome = RenewalOutcome::deferred;  // a job that ends before its work does
+        AsyncJobSpec spec;
+        spec.ai_name = "server";
+        spec.conn = default_async_conn_;
+        spec.tool_name = "claude-renewal";
+        spec.started_at_ms = now_ms;
+        spec.holds_descriptor = true;
+        spec.work = [where = std::move(where), ask = std::move(ask), endpoint = desk.endpoint, result,
+                     cli = use != accounts.end() ? use->binary : std::string()](const std::atomic<bool>& cancel) {
+            VaultClaudeSignInStore store(where, renewal_pause);
+            *result = renew_claude_sign_in(
+                {store, *endpoint, [&cli] { return drivers::claude_renewal::read_claude_oauth_settings_at(cli); }, {}},
+                ask, cancel);
+            return std::string("ok");
+        };
+        spec.on_reply = [this, account = run.account, result](std::string) { finish_claude_renewal(account, *result); };
+        if (const Status st = jobs->submit(std::move(spec)); !st.ok()) {
+            result->why = "its job did not start: " + st.what;
+            finish_claude_renewal(run.account, *result);
+        }
+    }
+}
+
+void UnifiedServerEngine::finish_claude_renewal(const std::string& account, RenewalResult& result) {
+    if (!claude_desk_ || !drivers_) return;
+    const std::uint64_t now_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
+    // Before anything runs on the new token.
+    if (result.outcome == RenewalOutcome::renewed) {
+        hide_claude_sign_in(account, result.access_token.view_utf8(), result.refresh_token.view_utf8());
+    }
+    const ClaudeRenewals::Ended end = claude_desk_->book.ended(account, result.outcome, now_ms);
+    if (end.tell) {
+        std::string text(renewal_outcome_name(result.outcome));
+        if (result.outcome == RenewalOutcome::deferred) text = "its renewal has been put off five times; nexus keeps trying";
+        log(account, result.why.empty() ? text : text + " (" + result.why + ")");
+        if (result.outcome == RenewalOutcome::unusable || result.outcome == RenewalOutcome::no_settings) {
+            tell_claude_account(account, std::string(renewal_outcome_name(result.outcome)));
+        }
+    }
+    switch (end.then) {
+        case ClaudeRenewals::Then::nothing: break;
+        case ClaudeRenewals::Then::go_on: drivers_->login_free(account, now_ms); break;
+        case ClaudeRenewals::Then::release:
+            (void)drivers_->login_renewed(account, result.outcome == RenewalOutcome::renewed, now_ms);
+            break;
+        case ClaudeRenewals::Then::sign_in: drivers_->login_lost(account, now_ms); break;
+    }
+}
+
+// What nexus cannot get past alone, said in the account's sessions (v1 Hub::tellAccount) in the scripts' words.
+void UnifiedServerEngine::tell_claude_account(const std::string& account, const std::string& what) {
+    if (!starlark_) return;
+    std::string args = "[" + broker::dump_json(broker::JsonValue::make_string(account)) + "," +
+                       broker::dump_json(broker::JsonValue::make_string(what)) + "]";
+    const auto words = starlark_->call("scripts/views/login_notices.star", "renewal_notice", args);
+    starlark::detail::JsonValue value;
+    std::string why;
+    if (!words.ok || !starlark::detail::parse_json(words.result_json, value, why)) return;
+    const auto* text = value.as_string();
+    if (text == nullptr || text->empty()) return;
+    for (const std::string& sid : drivers_->session_ids()) {
+        const auto* snap = drivers_->session(sid);
+        if (snap != nullptr && snap->config.account == account) (void)drivers_->append_mid_turn_notice(sid, *text);
+    }
+}
+
+void UnifiedServerEngine::claude_sign_in_stored(const std::string& account) {
+    if (!claude_desk_ || !drivers_ || !vault_) return;
+    const std::uint64_t now_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
+    const VerifiedStart stored =
+        verified_start(*vault_, account, claude_account_roster(account), static_cast<double>(now_ms));
+    if (!stored.signed_in.record.empty()) {
+        hide_claude_sign_in(account, stored.signed_in.access_token.view_utf8(),
+                            stored.signed_in.refresh_token.view_utf8());
+    }
+    claude_desk_->book.signed_in(account);
+    (void)drivers_->login_renewed(account, true, now_ms);
+}
+
+}  // namespace nexus::app::engine

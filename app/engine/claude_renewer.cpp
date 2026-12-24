@@ -4,6 +4,8 @@
 #include "app/broker/json.h"
 
 #include <algorithm>
+#include <chrono>
+#include <thread>
 #include <utility>
 
 namespace nexus::app::engine {
@@ -67,7 +69,42 @@ private:
     const std::atomic<bool>& cancel_;
 };
 
+// HttpsTokenEndpoint over the library this build links.
+class SystemTokenEndpoint final : public TokenEndpoint {
+public:
+    SystemTokenEndpoint() : backend_(outbound::make_system_tls_backend(why_)) {}
+    Answer refresh(const renewal::OAuthSettings& settings, const ClaudeSignIn& signed_in,
+                   const std::function<bool()>& commit, const std::atomic<bool>& cancel) override {
+        if (!backend_) {
+            Answer none;
+            none.why = why_;
+            return none;
+        }
+        HttpsTokenEndpoint endpoint(*backend_, [] {
+            return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                  std::chrono::steady_clock::now().time_since_epoch())
+                                                  .count());
+        });
+        return endpoint.refresh(settings, signed_in, commit, cancel);
+    }
+
+private:
+    std::string why_;
+    std::unique_ptr<outbound::TlsBackend> backend_;
+};
+
+char ascii_lower(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c; }
+
 }  // namespace
+
+std::shared_ptr<TokenEndpoint> make_system_token_endpoint() { return std::make_shared<SystemTokenEndpoint>(); }
+
+void renewal_pause() { std::this_thread::sleep_for(std::chrono::milliseconds(100)); }
+
+bool same_email(std::string_view a, std::string_view b) {
+    return std::equal(a.begin(), a.end(), b.begin(), b.end(),
+                      [](char x, char y) { return ascii_lower(x) == ascii_lower(y); });
+}
 
 std::vector<std::string> claude_sign_in_seats(const std::vector<std::string>& holders) {
     std::vector<std::string> seats{"server"};
@@ -250,6 +287,9 @@ RenewalResult renew_claude_sign_in(RenewalPorts ports, const RenewalAsk& ask, co
     }
     ClaudeSignIn signed_in;
     if (!read_claude_sign_in(record, signed_in, why)) return end(RenewalOutcome::unusable, std::move(why));
+    if (!ask.email.empty() && !same_email(signed_in.email, ask.email)) {
+        return end(RenewalOutcome::unusable, "the stored sign-in is of another email than the account's");
+    }
     step("lock");
 
     if (signed_in.phase == RenewalPhase::revoked) return end(RenewalOutcome::revoked);

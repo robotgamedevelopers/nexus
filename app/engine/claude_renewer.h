@@ -148,10 +148,20 @@ private:
     outbound::ClockMsFn clock_;
 };
 
+// The endpoint of this build's TLS library. With none linked every request is one that never left, and says why.
+std::shared_ptr<TokenEndpoint> make_system_token_endpoint();
+
+// 0.1 s on a worker's thread, never on the engine's loop.
+void renewal_pause();
+
+// v1's comparison of an account's configured email with a login's: case of ASCII letters aside, the same bytes.
+bool same_email(std::string_view a, std::string_view b);
+
 struct RenewalAsk {
     bool busy = false;    // work runs on the account's access token: renewed only at the token's end
     bool forced = false;  // a driver's token was refused: renewed though not due (v1 --now)
     double now_ms = 0;    // wall clock, milliseconds since 1970
+    std::string email;    // the account's configured email; a login of another is left alone (v1's exit 11)
 };
 
 struct RenewalPorts {

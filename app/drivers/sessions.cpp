@@ -561,6 +561,7 @@ void DriverSessionManager::shutdown() {
     set_seat_mcp_provider({});
     set_wall_wrapper(nullptr);
     set_claude_token_source(nullptr);
+    set_login_renewer({});
     set_admin_authority(nullptr);
     set_turn_redactor_factory(nullptr);
     sessions_.clear();
@@ -1824,6 +1825,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     if (rt.snap.driver_down || rt.snap.sign_in_held) {
         return Status::refused("cannot open turn while driver is down or held for sign-in");
     }
+    if (waits_for_login(rt)) return Status::refused(std::string(kLoginRenewing));
     end_refused_driver(rt);  // sign_in.cpp: a turn never opens on a driver that holds a refused login
     // start_driver also re-decides a live driver: one started under a decision that no longer holds is restarted.
     if (!rt.snap.driver_alive || rt.proc == nullptr || launch_key(rt.snap.config) != rt.started_key) {
@@ -2047,6 +2049,7 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
                                            rt.snap.config.account_has_fallback)) {
             return Status::ok();
         }
+        if (waits_for_login(rt)) return Status::ok();  // the queue goes on, in its order, with the login's answer
         if (rt.snap.config.harness == Harness::Codex) {
             end_refused_driver(rt);
             Status ss = start_driver(rt.snap.config.session_id);
@@ -2168,7 +2171,8 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
         rt.snap.driver_down = false;
         cleared_down = true;
     }
-    if (!rt.snap.queue.empty() && (!person_first || rt.snap.config.harness == Harness::Codex)) {
+    if (waits_for_login(rt) ||
+        (!rt.snap.queue.empty() && (!person_first || rt.snap.config.harness == Harness::Codex))) {
         // A Codex bootstrap may need to queue this prompt until the thread is ready. Put the
         // person who resumed a stopped session ahead of held work even across that wait.
         std::string scrubbed = scrub_text(prompt);
@@ -2636,7 +2640,7 @@ Status DriverSessionManager::send_automated_wake(const std::string& session_id, 
         if (Status ps = hold_wake(); !ps.is_ok()) return ps;
         return Status::refused("OutOfCredits hold active before reset_at; refusing automated wake");
     }
-    if (rt.snap.open_turn != 0) return hold_wake();
+    if (rt.snap.open_turn != 0 || waits_for_login(rt)) return hold_wake();
     // The wake lifts the credit hold and the down mark with its open, in one commit; an open that fails before or at
     // its commit puts both back, as the store still has them.
     const SessionCredits prev_credits = rt.snap.credits;
@@ -2986,10 +2990,12 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         TurnEndUndo undo(rt.snap, *rt.adapter);
         std::optional<std::uint64_t> book_out;  // the account's book entry, committed with the session (as v1's batch)
         const auto failed_turn = rt.snap.open_turn;
+        bool renewing = false;  // the turn is cut and goes on by itself: no failure the person is shown
         rt.snap.turn_errored = true;
         rt.snap.turn_answered = false;
         if (er->code == proto::ErrorCode::NoCredential) {
-            hold_for_sign_in(rt, failed_turn, now_ms);
+            renewing = hold_for_renewal(rt, failed_turn, now_ms);
+            if (!renewing) hold_for_sign_in(rt, failed_turn, now_ms);
         } else if (er->code == proto::ErrorCode::UsageLimit) {
             if (failed_turn != 0) {
                 rt.snap.last_turn_errored = true;
@@ -3032,7 +3038,7 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         // A harness that answered with an error had the prompt; one that is gone may not have.
         if (!rt.snap.driver_alive) rt.snap.owe_cut_instructions();
         rt.snap.instructions_carried = false;
-        if (failed_turn != 0 && er->code != proto::ErrorCode::UsageLimit &&
+        if (failed_turn != 0 && !renewing && er->code != proto::ErrorCode::UsageLimit &&
             er->code != proto::ErrorCode::RateLimit) {
             rt.snap.last_turn_errored = true;
             rt.snap.last_error_code = terminal_error_code(er->code);
@@ -3060,7 +3066,7 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
             undo.restore(rt.snap, *rt.adapter);
             return ps;
         }
-        if (er->code != proto::ErrorCode::NoCredential && er->code != proto::ErrorCode::RateLimit) {
+        if (renewing || (er->code != proto::ErrorCode::NoCredential && er->code != proto::ErrorCode::RateLimit)) {
             return drain_queue_internal(rt, now_ms);
         }
         return Status::ok();
@@ -3071,7 +3077,7 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         std::optional<Status> open_failed;
         if (rt.snap.credits.can_auto_send(now_ms, rt.snap.config.harness, rt.snap.config.account_has_fallback)) {
             if (!rt.closing_since_ms && rt.snap.open_turn == 0 && !rt.snap.driver_down && rt.snap.queue.empty() &&
-                !held_for_sign_in(rt)) {
+                !held_for_sign_in(rt) && !waits_for_login(rt)) {
                 Status os = open_turn_internal(rt, wk->prompt, true, now_ms, nullptr);
                 if (os.is_ok() || store_.failed()) return os;  // fail-stop: nothing more after a failed commit
                 open_failed = std::move(os);

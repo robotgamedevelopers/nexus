@@ -34,7 +34,9 @@ TraceInit == Init /\ cursor = 1
 \* Stutters only at the end of the trace; a record the model does not allow is a deadlock (never run with -deadlock).
 TraceNext ==
     IF cursor < Len(Trace)
-    THEN cursor' = cursor + 1 /\ Step(Trace[cursor'])
+    THEN /\ cursor' = cursor + 1
+         /\ Step(Trace[cursor'])
+         /\ phase' = Trace[cursor'].phase    \* where the model leaves open whether a write reached the disk
     ELSE UNCHANGED allVars
 TraceSpec == TraceInit /\ [][TraceNext]_allVars
 

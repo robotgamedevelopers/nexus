@@ -46,6 +46,8 @@ set(PINNED_ALLOW_ENTRIES
     "app/engine/engine.cpp=11"
     # Client-side macOS app launcher (Process::spawn, ::poll, sleep_for x2), not the server RPC loop.
     "app/engine/macos_client_main.mm=4"
+    # A renewal's pause between tries for the vault, on its job's worker (sleep_for x1).
+    "app/engine/claude_renewer.cpp=1"
     # Event-loop wakeup multiplexer ::poll on non-blocking per-seat MCP listeners/streams (wait_for_io, <=5ms).
     "app/engine/seat_endpoints.cpp=1"
 )

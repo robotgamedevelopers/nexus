@@ -1,0 +1,28 @@
+"""Words for what the server tells the person about an account's login it renews itself (row 2.5).
+
+The engine calls renewal_notice (app/engine/claude_renewals_engine.cpp) once when an account's Claude login cannot be
+renewed and nexus cannot get past that alone. It gets the account's name and what stands in the way, never a reason
+with a value in it, and puts the answer into the account's sessions.
+"""
+
+_WHY = {
+    "no-settings": "the installed Claude Code does not say how to renew a login. Update or reinstall Claude Code",
+    "unusable": "the stored login cannot be read. Sign in to the account again",
+}
+
+def renewal_notice(account, what):
+    why = _WHY.get(what, "")
+    if not why:
+        return ""
+    return "nexus cannot renew " + account + "'s login: " + why + "."
+
+def test_renewal_notice():
+    said = renewal_notice("work", "no-settings")
+    if said != ("nexus cannot renew work's login: the installed Claude Code does not say how to renew a login. " +
+                "Update or reinstall Claude Code."):
+        fail("no settings: " + said)
+    said = renewal_notice("work", "unusable")
+    if said != "nexus cannot renew work's login: the stored login cannot be read. Sign in to the account again.":
+        fail("unusable: " + said)
+    if renewal_notice("work", "deferred") != "":
+        fail("a renewal put off says nothing")
