@@ -102,6 +102,8 @@ struct BrokerRunPlan {
     // A copy planned to stage in the run's scratch directory (its working directory): scp names the relative
     // kScratchCopyFile, filled by stage_copy_into before the run and read by commit_copy_from after it.
     bool copy_in_scratch = false;
+    // Part 6: a copy_to's remote path when its run makes a missing folder (copy_to_making_folder); else empty.
+    std::string ssh_remote;
     // Part 5: the caller's login key, <login_key_root>/<login_key_name>, read off the loop by the runner's worker and
     // given to ssh as the inherited key file kBrokerKeyFileToken stands for. Empty: no key (IdentityFile=none).
     std::string login_key_root;
@@ -129,6 +131,15 @@ inline constexpr const char* kBrokerKeyScript =
 
 // `inner` (ssh or scp, or the copy shell) run by kBrokerKeyScript.
 CommandSpec with_broker_key(CommandSpec inner);
+
+// Part 6: a copy_to whose remote folder is missing (v1 _call: scp said "No such file or directory") makes it with
+// `mkdir -p` over the same ssh options and copies once more, in the same run. A folder that cannot be made is said on
+// the first line kCopyFolderFailed, then what mkdir said.
+inline constexpr const char* kCopyFolderFailed = "nexus-copy-folder-not-made";
+// v1 remote_folder: the folder `remote` puts the file in ("" for none to make).
+std::string copy_remote_folder(const std::string& remote);
+// `scp` as a shell that runs it, and on a missing folder `mkdir_argv` and `scp` once more.
+CommandSpec copy_to_making_folder(CommandSpec scp, const std::vector<std::string>& mkdir_argv);
 
 // v1 AI_LOGIN_NAME ([a-z][a-z0-9-]{0,62}).
 bool valid_ai_login_name(std::string_view ai);
