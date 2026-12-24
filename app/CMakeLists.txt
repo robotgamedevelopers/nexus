@@ -706,6 +706,14 @@ if(NEXUS_UNIFIED_ENGINE)
                                    ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
         target_compile_options(app_committed_definition_walk PRIVATE ${app_warnings})
 
+        add_executable(app_start_definition_walk tests/start_definition_walk.cpp)
+        target_link_libraries(app_start_definition_walk PRIVATE nexus_app_drivers)
+        target_include_directories(app_start_definition_walk PRIVATE
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/..
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../core
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
+        target_compile_options(app_start_definition_walk PRIVATE ${app_warnings})
+
         add_executable(app_engine_async_jobs_test tests/engine_async_jobs_test.cpp)
         target_link_libraries(app_engine_async_jobs_test PRIVATE nexus_app_engine)
         target_include_directories(app_engine_async_jobs_test PRIVATE
@@ -881,6 +889,21 @@ if(NEXUS_UNIFIED_ENGINE)
                        WALK app_walled_runner_walk DATA WalledRunnerTraceData SEED 1 STEPS 32 FAULTY disabled-step)
 
             # Row 1.16 part 2b: CommittedDefinitionLoader (app/engine/committed_definition.h).
+            engine_tlc(app_engine_tlc_committed_start StartDefinition StartDefinition.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_committed_start_late StartDefinition witnesses/WStartDefinitionLateLands.cfg
+                       invariant PROPERTY OneReadPerStart NODEADLOCK)
+            engine_tlc(app_engine_tlc_committed_start_refused StartDefinition witnesses/WStartDefinitionRefusedStarts.cfg
+                       invariant PROPERTY OneReadPerStart NODEADLOCK)
+            foreach(start_seed 1 2 3)
+                engine_tlc(app_engine_tlc_committed_start_trace_${start_seed} StartDefinitionTrace StartDefinitionTrace.cfg pass
+                           WALK app_start_definition_walk DATA StartDefinitionTraceData SEED ${start_seed} STEPS 120)
+            endforeach()
+            engine_tlc(app_engine_tlc_committed_start_trace_bad StartDefinitionTrace StartDefinitionTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_start_definition_walk DATA StartDefinitionTraceData SEED 1 STEPS 120 FAULTY extra-spawn)
+            engine_tlc(app_engine_tlc_committed_start_trace_deadlock StartDefinitionTrace StartDefinitionTrace.cfg
+                       deadlock
+                       WALK app_start_definition_walk DATA StartDefinitionTraceData SEED 1 STEPS 120 FAULTY disabled-step)
             engine_tlc(app_engine_tlc_committed_load CommittedLoad CommittedLoad.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_committed_stale_finish CommittedLoad witnesses/WCommittedLoadStaleFinish.cfg
                        invariant PROPERTY NoStaleFinish NODEADLOCK)
