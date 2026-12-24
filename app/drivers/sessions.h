@@ -462,6 +462,8 @@ private:
         std::uint64_t next_req_id = 1;
         std::uint64_t next_steer_id = 1;
         std::uint64_t discard_steers_for_turn = 0;
+        // The open turn's prompt line, not written yet: Claude is in a turn of its own (HarnessAdapter::prompt_waits).
+        std::string unsent_prompt;
         // First observation of stdout EOF or process exit, and polls since. Keep draining until both arrive
         // or the bounded grace expires. No outbound work while the handle is closing.
         std::optional<std::uint64_t> closing_since_ms;
@@ -517,6 +519,8 @@ private:
                               std::uint64_t* turn_out, bool is_peer = false, bool adopt = false);
     // Opens the harness's own turn as the wake's and gives it the lines the adapter held.
     Status adopt_own_turn(Runtime& rt, std::string prompt, std::uint64_t now_ms);
+    // The person stopped the open turn: a prompt not yet written is never sent, and Claude's own turn ends the turn.
+    void drop_unsent_prompt(Runtime& rt);
     // Gives the open turn the lines a turn the harness began itself has said.
     Status replay_own_lines(Runtime& rt, const std::vector<std::string>& lines, std::uint64_t now_ms);
     Status drain_queue_internal(Runtime& rt, std::uint64_t now_ms, std::uint64_t* turn_out = nullptr);

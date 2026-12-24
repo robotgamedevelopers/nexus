@@ -1765,7 +1765,8 @@ HarnessAdapter::TurnContextSnapshot HarnessAdapter::snapshot_turn_context() cons
         claude_steers_, claude_awaiting_steer_ack_, claude_boundary_result_ms_, claude_untaken_steers_,
         in_flight_steers_, delivered_steers_, refused_steers_, person_steers_, concurrent_steer_sent_,
         claude_own_turn_lines_, claude_finished_, claude_finished_commands_, claude_own_turn_quelled_,
-        claude_own_result_held_, claude_own_first_, claude_hand_over_ms_, refused_untaken_,
+        claude_quelled_ends_turn_, claude_own_result_held_, claude_own_results_held_, claude_own_ends_,
+        claude_prompt_waits_, claude_hand_over_ms_, refused_untaken_,
     };
 }
 
@@ -1793,8 +1794,11 @@ void HarnessAdapter::restore_turn_context(const TurnContextSnapshot& snap) {
     claude_finished_ = snap.claude_finished;
     claude_finished_commands_ = snap.claude_finished_commands;
     claude_own_turn_quelled_ = snap.claude_own_turn_quelled;
+    claude_quelled_ends_turn_ = snap.claude_quelled_ends_turn;
     claude_own_result_held_ = snap.claude_own_result_held;
-    claude_own_first_ = snap.claude_own_first;
+    claude_own_results_held_ = snap.claude_own_results_held;
+    claude_own_ends_ = snap.claude_own_ends;
+    claude_prompt_waits_ = snap.claude_prompt_waits;
     claude_crossed_lines_.clear();
     claude_hand_over_ms_ = snap.claude_hand_over_ms;
     parent_tools_.clear();
@@ -1813,6 +1817,11 @@ void HarnessAdapter::undo_turn_end(const TurnContextSnapshot& snap) {
     has_pending_steers_ = snap.has_pending_steers;
     claude_untaken_steers_ = snap.claude_untaken_steers;
     refused_untaken_ = snap.refused_untaken;
+    claude_own_turn_quelled_ = snap.claude_own_turn_quelled;
+    claude_quelled_ends_turn_ = snap.claude_quelled_ends_turn;
+    claude_own_ends_ = snap.claude_own_ends;
+    claude_prompt_waits_ = snap.claude_prompt_waits;
+    claude_hand_over_ms_ = snap.claude_hand_over_ms;
 }
 
 void HarnessAdapter::begin_turn_context(std::uint64_t p0_req_id, std::string_view prompt,
@@ -1825,11 +1834,16 @@ void HarnessAdapter::begin_turn_context(std::uint64_t p0_req_id, std::string_vie
         claude_finished_.clear();
         claude_finished_commands_ = 0;
         claude_hand_over_ms_.reset();
-        // An own turn held for a wake that a turn of nexus's crossed: it ends first, inside that turn, which is given
-        // what it said (take_crossed_lines). One the manager dropped goes on being dropped, up to its result.
-        claude_own_first_ = claude_own_first_ || !claude_own_turn_lines_.empty();
+        // Own turns held for a wake that a turn of nexus's crossed: each ends first, inside that turn, which is given
+        // what they said (take_crossed_lines). One the manager dropped goes on being dropped, up to its result. While
+        // one runs, the turn's prompt waits (prompt_waits).
+        const bool held_runs = !claude_own_turn_lines_.empty() && !claude_own_result_held_;
+        if (!claude_own_turn_lines_.empty()) claude_own_ends_ = claude_own_results_held_ + (held_runs ? 1u : 0u);
+        claude_prompt_waits_ = claude_own_turn_quelled_ || held_runs;
+        claude_quelled_ends_turn_ = false;
         claude_crossed_lines_ = std::exchange(claude_own_turn_lines_, {});
         claude_own_result_held_ = false;
+        claude_own_results_held_ = 0;
     }
     muse_turn_id_.clear();
     muse_retry_status_.reset();
@@ -1867,6 +1881,13 @@ void HarnessAdapter::set_turn_active(bool v) {
         parent_tools_.clear();
         in_flight_steers_.clear();
         has_pending_steers_ = false;
+        // The open turn ended before Claude's own turn did: the rest of that one is dropped, up to its result.
+        if (claude_own_ends_ > 0) claude_own_turn_quelled_ = true;
+        claude_own_ends_ = 0;
+        claude_prompt_waits_ = false;
+        claude_quelled_ends_turn_ = false;
+        // Background work that finished inside the turn: Claude may still begin a turn of its own for it.
+        if (!claude_finished_.empty()) claude_hand_over_ms_ = claude_fed_ms_;
     }
 }
 
@@ -1908,7 +1929,10 @@ void HarnessAdapter::check_claude_steer_timeout(std::uint64_t active_turn, std::
 }
 
 std::vector<std::string> HarnessAdapter::take_own_turn_lines() {
+    // All that is held opens as one turn: only the last own turn's result ends it.
+    claude_own_ends_ = claude_own_results_held_ - (claude_own_result_held_ ? 1u : 0u);
     claude_own_result_held_ = false;
+    claude_own_results_held_ = 0;
     return std::exchange(claude_own_turn_lines_, {});
 }
 
@@ -1917,7 +1941,6 @@ std::vector<std::string> HarnessAdapter::take_crossed_lines() { return std::exch
 void HarnessAdapter::give_back_refused(std::uint64_t steer_id) {
     const auto it = steer_texts_.find(steer_id);
     if (it == steer_texts_.end()) return;
-    it->second.person = person_steers_.count(steer_id) != 0;
     refused_untaken_.push_back(std::move(it->second));
     steer_texts_.erase(it);
     in_flight_steers_.erase(steer_id);
@@ -1928,8 +1951,21 @@ void HarnessAdapter::give_back_refused(std::uint64_t steer_id) {
 
 void HarnessAdapter::quell_own_turn() {
     // The rest of the own turn the manager dropped goes nowhere, up to its result; a result already held ends it.
+    claude_own_turn_quelled_ = claude_own_turn_quelled_ || (!claude_own_turn_lines_.empty() && !claude_own_result_held_);
     claude_own_turn_lines_.clear();
-    claude_own_turn_quelled_ = !std::exchange(claude_own_result_held_, false);
+    claude_own_result_held_ = false;
+    claude_own_results_held_ = 0;
+}
+
+void HarnessAdapter::drop_taken_own_turn(bool running) {
+    claude_own_ends_ = 0;
+    claude_own_turn_quelled_ = running;
+}
+
+void HarnessAdapter::own_turn_ends_open_turn() {
+    claude_own_ends_ = 0;
+    claude_prompt_waits_ = false;
+    claude_quelled_ends_turn_ = claude_own_turn_quelled_;
 }
 
 std::vector<HarnessAdapter::UntakenSteer> HarnessAdapter::take_untaken_steers() {
@@ -1978,6 +2014,7 @@ void HarnessAdapter::forget_unsent_steer(std::uint64_t steer_id) {
 }
 
 void HarnessAdapter::on_steer_dispatched(std::uint64_t steer_id, bool person) {
+    if (const auto it = steer_texts_.find(steer_id); it != steer_texts_.end()) it->second.person = person;
     if (person) {
         person_steers_.insert(steer_id);
         had_person_steer_ = true;
@@ -2455,18 +2492,21 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
     }
 
     if (harness_ == Harness::Claude) {
+        claude_fed_ms_ = now_ms;
         const auto type = doc.get_str("type").value_or("");
         // A turn Claude begins of its own, with no nexus turn open: the wake (v1 driver.ts take(), :2119-2133).
         const bool turn_line = (type == "stream_event" || type == "assistant" || type == "result") &&
                                doc.get_str("parent_tool_use_id").value_or("").empty();
         if (turn_line && claude_own_turn_quelled_) {
             // Up to its result, also past the open of a turn whose prompt waits behind it.
-            if (type == "result") claude_own_turn_quelled_ = false;
-            return Status::ok();
-        }
-        if (active_turn != 0 && claude_own_first_ && type == "result") {
-            // The own turn ended inside the turn that crossed it: now Claude runs that turn's prompt.
-            claude_own_first_ = false;
+            if (type != "result") return Status::ok();
+            claude_own_turn_quelled_ = false;
+            claude_prompt_waits_ = false;
+            // Of a stopped turn whose prompt was never written it is the end; of any other it says nothing.
+            if (active_turn == 0 || !std::exchange(claude_quelled_ends_turn_, false)) return Status::ok();
+        } else if (active_turn != 0 && claude_own_ends_ > 0 && type == "result") {
+            // The own turn ended inside the turn that crossed it: after the last, Claude runs that turn's prompt.
+            if (--claude_own_ends_ == 0) claude_prompt_waits_ = false;
             claude_rejected_.reset();
             (void)seal_text_block(active_turn, events_out);
             return Status::ok();
@@ -2492,7 +2532,8 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                 events_out.push_back(proto::Wake{std::move(prompt)});
             }
             claude_own_turn_lines_.emplace_back(line);
-            if (type == "result") claude_own_result_held_ = true;
+            claude_own_result_held_ = type == "result";
+            if (claude_own_result_held_) ++claude_own_results_held_;
             return Status::ok();
         }
         if (type == "system") {
@@ -3029,6 +3070,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                     // v1 driver.py:472-493: a steer's answer only marks it answered; its usage is never counted
                     // (only the prompt's own result is, backends.py:2730).
                     delivered_steers_.push_back(*steer_id);
+                    steer_texts_.erase(*steer_id);
                     if (!in_flight_steers_.empty()) {
                         prompt_generating_ = true;
                     } else {
@@ -3237,6 +3279,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                     has_usage = false;
                     parsed_usage = proto::Usage{};
                     result_cost.reset();
+                    steer_texts_.erase(*steer_id);
                     in_flight_steers_.erase(*steer_id);
                     delivered_steers_.push_back(*steer_id);
                     if (!in_flight_steers_.empty()) {

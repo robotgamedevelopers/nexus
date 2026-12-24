@@ -177,17 +177,25 @@ public:
     bool adopts_own_turn() const { return harness_ == Harness::Claude; }
     std::vector<std::string> take_own_turn_lines();
     void quell_own_turn();
+    // The lines taken for a turn that then did not open are dropped; running: the last own turn among them goes on.
+    void drop_taken_own_turn(bool running);
+    // The open turn's prompt must not reach Claude yet: a turn of Claude's own runs, and what is written into it is
+    // folded into it (v1 begins a send only at that turn's result, driver.ts:1966, 2462-2475).
+    bool prompt_waits() const { return claude_prompt_waits_; }
+    // The person stopped the open turn before its prompt was written: Claude's own turn is all that runs, and its
+    // result ends the open turn (v1 driver.ts:2462, t.stopping).
+    void own_turn_ends_open_turn();
     // Claude is in a turn of its own (held, dropped, or going ahead of nexus's prompt): a stop interrupts it.
     bool own_turn_running() const {
-        return claude_own_turn_quelled_ || claude_own_first_ ||
+        return claude_own_turn_quelled_ || claude_own_ends_ > 0 ||
                (!claude_own_turn_lines_.empty() && !claude_own_result_held_);
     }
     // Work of the harness's own with no nexus turn open, which an upgrade must not cut: an own turn, or a background
     // result Claude has queued and will begin a turn for (v1 driver.ts syncBusy, :1115-1125). A result it never begins one
-    // for stops counting after kHandOverMs.
+    // for stops counting after kHandOverMs. One that has ended and waits for the credits' reset is no work.
     static inline constexpr std::uint64_t kHandOverMs = 60'000;
     bool harness_busy(std::uint64_t now_ms) const {
-        return own_turn_running() || !claude_own_turn_lines_.empty() ||
+        return own_turn_running() ||
                (claude_hand_over_ms_ && now_ms < *claude_hand_over_ms_ + kHandOverMs);
     }
     // A prompt of nexus's that crossed Claude's own turn: what that turn said so far, for the turn just opened. Claude
@@ -299,8 +307,12 @@ private:
     std::vector<std::string> claude_own_turn_lines_;         // Claude's own turn, held until the manager adopts it
     bool claude_had_turn_ = false;                           // nexus has opened a turn on this Claude
     bool claude_own_turn_quelled_ = false;                   // the own turn the manager dropped, until its result
-    bool claude_own_result_held_ = false;                    // the held own turn has ended (its result is held)
-    bool claude_own_first_ = false;                          // the own turn ends inside the open turn, before its prompt
+    bool claude_quelled_ends_turn_ = false;                  // and its result ends the open turn, which was stopped
+    bool claude_own_result_held_ = false;                    // the last held own turn has ended (its result is held)
+    std::uint32_t claude_own_results_held_ = 0;              // how many results the held lines have
+    std::uint32_t claude_own_ends_ = 0;                      // own turns that end inside the open turn, before its own
+    bool claude_prompt_waits_ = false;                       // one of them runs: the open turn's prompt is not written
+    std::uint64_t claude_fed_ms_ = 0;                        // when Claude last said something
     std::vector<std::string> claude_crossed_lines_;          // what it said before that turn opened
     std::optional<std::uint64_t> claude_hand_over_ms_;       // a background result ended at rest, its own turn to come
     std::set<std::string> claude_bg_tool_uses_;              // pending background launch tool_use_ids
@@ -430,8 +442,11 @@ struct HarnessAdapter::TurnContextSnapshot {
     std::vector<std::string> claude_finished;
     std::uint32_t claude_finished_commands = 0;
     bool claude_own_turn_quelled = false;
+    bool claude_quelled_ends_turn = false;
     bool claude_own_result_held = false;
-    bool claude_own_first = false;
+    std::uint32_t claude_own_results_held = 0;
+    std::uint32_t claude_own_ends = 0;
+    bool claude_prompt_waits = false;
     std::optional<std::uint64_t> claude_hand_over_ms;
     std::vector<UntakenSteer> refused_untaken;
 };

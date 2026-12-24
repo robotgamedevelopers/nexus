@@ -148,8 +148,9 @@ void a_prompt_that_crosses_claudes_own_turn_keeps_its_turn() {
     CHECK(r.mgr->submit_prompt("s", "the person's prompt", &turn, false, 1500).is_ok());
     CHECK(turn != 0 && r.snap().open_turn == turn);
     r.out(says("own", "MORE-OWN"), 1600);
+    CHECK(r.count("the person's prompt") == 0);  // Claude would fold it into its own turn
     r.out(kResult, 1700);  // the own turn's result
-    CHECK(r.snap().open_turn == turn);
+    CHECK(r.snap().open_turn == turn && r.count("the person's prompt") == 1);
     CHECK(r.ai_text().find("OWN") == std::string::npos);
     r.out(says("mine", "THE-ANSWER"), 1800);
     r.out(kResult, 1900);
@@ -158,9 +159,8 @@ void a_prompt_that_crosses_claudes_own_turn_keeps_its_turn() {
     std::printf("  PASS a_prompt_that_crosses_claudes_own_turn_keeps_its_turn\n");
 }
 
-// The same crossing while a credits hold keeps the wake: what the own turn said is shown in the turn that crossed it.
-void a_prompt_that_crosses_a_held_own_turn_shows_it_first() {
-    Rig r(Harness::Claude);
+// A Claude whose own turn has begun while a credits hold keeps its wake.
+void claude_with_a_held_own_turn(Rig& r) {
     claude_at_rest_with_a_result(r);
     // The account is throttled until a time ahead, so the own turn's wake is held.
     CHECK(r.mgr->submit_prompt("s", "throttled", nullptr, false, 1210).is_ok());
@@ -172,16 +172,117 @@ void a_prompt_that_crosses_a_held_own_turn_shows_it_first() {
     r.out(kBgEnd, 1300);
     r.out(says("own", "HELD-OWN"), 1400);
     CHECK(r.snap().open_turn == 0 && !r.snap().held_wake.empty());
+}
+
+// The same crossing while a credits hold keeps the wake: what the own turn said is shown in the turn that crossed it.
+void a_prompt_that_crosses_a_held_own_turn_shows_it_first() {
+    Rig r(Harness::Claude);
+    claude_with_a_held_own_turn(r);
     std::uint64_t turn = 0;
     CHECK(r.mgr->submit_prompt("s", "the person's prompt", &turn, false, 1500).is_ok());
     CHECK(turn != 0 && r.snap().open_turn == turn);
     CHECK(r.ai_text().find("HELD-OWN") != std::string::npos);
+    CHECK(r.mgr->steer_open_turn("s", "and this too", true, nullptr, 1550).is_ok());
+    CHECK(r.count("the person's prompt") == 0 && r.count("and this too") == 0);
     r.out(kResult, 1600);
     CHECK(r.snap().open_turn == turn);
+    // The prompt, then its steer, in that order.
+    CHECK(r.written.size() >= 2 && r.written[r.written.size() - 2].find("the person's prompt") != std::string::npos);
+    CHECK(r.written.back().find("and this too") != std::string::npos);
+    JsonValue steer;
+    CHECK(parse_json(r.written.back(), steer).is_ok());
+    r.out(R"({"type":"command_lifecycle","state":"completed","command_uuid":")" + steer.get_str("uuid").value_or("") + R"("})",
+          1650);
     r.out(says("mine", "THE-ANSWER"), 1700);
     r.out(kResult, 1800);
     CHECK(r.snap().open_turn == 0);
     std::printf("  PASS a_prompt_that_crosses_a_held_own_turn_shows_it_first\n");
+}
+
+// v1 driver.ts:2462 (t.stopping): a stop before the prompt was written: it is never sent, and the own turn's result
+// ends the open turn.
+void a_stop_before_the_prompt_is_written_ends_the_turn() {
+    for (const bool dropped : {false, true}) {
+        Rig r(Harness::Claude);
+        if (dropped) {
+            claude_at_rest_with_a_result(r);
+            CHECK(r.mgr->blank_slate("s").is_ok());
+            r.out(kBgEnd, 1300);
+            r.out(says("own", "OWN"), 1400);
+        } else {
+            claude_with_a_held_own_turn(r);
+        }
+        CHECK(r.mgr->submit_prompt("s", "never sent", nullptr, false, 1500).is_ok());
+        CHECK(r.snap().open_turn != 0);
+        const std::size_t stops = r.count("interrupt");
+        CHECK(r.mgr->blank_slate("s").is_ok());
+        CHECK(r.count("interrupt") == stops + 1);
+        r.out(R"({"type":"result","subtype":"error_during_execution","is_error":true,"result":"interrupted"})", 1600);
+        CHECK(r.snap().open_turn == 0 && r.snap().stopped_by_person);
+        CHECK(r.count("never sent") == 0);
+        CHECK(r.mgr->upgrade_work("s").empty());
+        CHECK(r.mgr->submit_prompt("s", "the next", nullptr, false, 1700).is_ok());
+        CHECK(r.count("the next") == 1);
+        r.out(says("mine", "THE-ANSWER"), 1800);
+        r.out(kResult, 1900);
+        CHECK(r.snap().open_turn == 0 && r.ai_text().find("THE-ANSWER") != std::string::npos);
+    }
+    std::printf("  PASS a_stop_before_the_prompt_is_written_ends_the_turn\n");
+}
+
+// Two own turns held one after the other: a prompt crosses both, and only its own result ends its turn; at the reset
+// both are the wake's one turn, which the last result ends.
+void two_held_own_turns_end_no_other_turn() {
+    for (const bool second_runs : {true, false}) {
+        Rig r(Harness::Claude);
+        claude_with_a_held_own_turn(r);
+        r.out(kResult, 1410);
+        CHECK(r.mgr->upgrade_work("s").empty());  // ended, and only its wake waits: no work
+        r.out(says("own2", "SECOND-OWN"), 1420);
+        CHECK(!r.mgr->upgrade_work("s").empty());
+        if (!second_runs) r.out(kResult, 1430);
+        std::uint64_t turn = 0;
+        CHECK(r.mgr->submit_prompt("s", "the person's prompt", &turn, false, 1500).is_ok());
+        CHECK(r.snap().open_turn == turn);
+        CHECK(r.count("the person's prompt") == (second_runs ? 0u : 1u));
+        if (second_runs) r.out(kResult, 1510);
+        CHECK(r.snap().open_turn == turn && r.count("the person's prompt") == 1);
+        CHECK(r.ai_text().find("HELD-OWN") != std::string::npos && r.ai_text().find("SECOND-OWN") != std::string::npos);
+        r.out(says("mine", "THE-ANSWER"), 1600);
+        r.out(kResult, 1700);
+        CHECK(r.snap().open_turn == 0);
+
+        Rig q(Harness::Claude);
+        claude_with_a_held_own_turn(q);
+        q.out(kResult, 1410);
+        q.out(says("own2", "SECOND-OWN"), 1420);
+        if (!second_runs) q.out(kResult, 1430);
+        bool woke = false;
+        CHECK(q.mgr->check_session_credit_reset("s", 4000 * 1000ULL, woke).is_ok());
+        CHECK(woke);
+        CHECK((q.snap().open_turn != 0) == second_runs);
+        if (second_runs) q.out(kResult, 4000 * 1000ULL + 1);
+        CHECK(q.snap().open_turn == 0);
+        CHECK(q.ai_text().find("HELD-OWN") != std::string::npos && q.ai_text().find("SECOND-OWN") != std::string::npos);
+        CHECK(q.mgr->submit_prompt("s", "after", nullptr, false, 4000 * 1000ULL + 2).is_ok());
+        CHECK(q.count("after") == 1);
+    }
+    std::printf("  PASS two_held_own_turns_end_no_other_turn\n");
+}
+
+// A stop forgets an own turn that ended while its wake was held: an upgrade asked then finds no work, and the next
+// prompt opens at once.
+void a_stop_forgets_a_finished_own_turn() {
+    Rig r(Harness::Claude);
+    claude_with_a_held_own_turn(r);
+    r.out(kResult, 1410);
+    CHECK(r.mgr->blank_slate("s").is_ok());
+    CHECK(r.mgr->upgrade_work("s").empty() && r.snap().held_wake.empty());
+    CHECK(r.mgr->submit_prompt("s", "go", nullptr, false, 1500).is_ok());
+    CHECK(r.count("go") >= 1 && r.ai_text().find("HELD-OWN") == std::string::npos);
+    r.out(kResult, 1600);
+    CHECK(r.snap().open_turn == 0);
+    std::printf("  PASS a_stop_forgets_a_finished_own_turn\n");
 }
 
 // v1 drivers/rpc/nexus_rpc/driver.py:472-503: a steer the harness refuses stays, for the next turn, as whose words it was.
@@ -293,6 +394,9 @@ void starts_that_fail_before_a_process_are_counted() {
 int main() {
     a_prompt_that_crosses_claudes_own_turn_keeps_its_turn();
     a_prompt_that_crosses_a_held_own_turn_shows_it_first();
+    a_stop_before_the_prompt_is_written_ends_the_turn();
+    two_held_own_turns_end_no_other_turn();
+    a_stop_forgets_a_finished_own_turn();
     a_refused_steer_goes_back();
     a_held_wake_hides_no_exit();
     a_stopped_turns_limit_owes_nothing();

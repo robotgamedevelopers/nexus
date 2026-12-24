@@ -481,6 +481,7 @@ struct DriverContinuation {
     std::uint64_t next_req_id;
     std::uint64_t next_steer_id;
     std::uint64_t discard_steers_for_turn;
+    std::string unsent_prompt;
     std::unique_ptr<HarnessAdapter> adapter;
     std::unique_ptr<TurnStreamRedactor> redactor;
     std::deque<Runtime::NoticeCut> cuts;
@@ -512,7 +513,7 @@ struct DriverContinuation {
         : global_id(rt.snap.global_id), open_turn(rt.snap.open_turn), next_turn(rt.snap.next_turn),
           pid(process_id), next_req_id(rt.next_req_id), next_steer_id(rt.next_steer_id),
           discard_steers_for_turn(rt.discard_steers_for_turn),
-          adapter(std::make_unique<HarnessAdapter>(*rt.adapter)),
+          unsent_prompt(rt.unsent_prompt), adapter(std::make_unique<HarnessAdapter>(*rt.adapter)),
           redactor(std::move(rt.turn_redactor)), cuts(std::move(rt.notice_cuts)) {
         if (rt.stderr_tail) stderr_lines = rt.stderr_tail->take_lines();
         rt.stderr_tail.reset();
@@ -541,6 +542,7 @@ struct DriverContinuation {
     void install(Runtime& rt) {
         rt.next_req_id = next_req_id;
         rt.next_steer_id = next_steer_id;
+        rt.unsent_prompt = std::move(unsent_prompt);
         rt.discard_steers_for_turn = discard_steers_for_turn;
         rt.adapter = std::move(adapter);
         rt.turn_redactor = std::move(redactor);
@@ -1746,6 +1748,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     const std::string full_prompt = turn_prompt(rt, prompt);
     const std::uint64_t turn = rt.snap.next_turn;
     const std::uint64_t p0_req_id = (rt.snap.config.harness == Harness::Mock) ? 0ULL : rt.next_req_id;
+    rt.unsent_prompt.clear();
     const std::string line = adopt ? std::string() : turn_line(rt, full_prompt, turn, p0_req_id, is_wake, is_peer);
     if (line.size() > max_write_line_bytes(rt.snap.config.harness)) {
         return Status::refused(std::string(kPromptLineTooLarge));
@@ -1875,7 +1878,10 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     Status ws = Status::ok();
     std::string uncertain_write;
     try {
-        if (!adopt) ws = rt.proc->write_line(line);
+        // Claude in a turn of its own would fold the prompt into it: the prompt goes at that turn's result
+        // (push_pending_steers), and the steers of this turn after it.
+        if (rt.adapter->prompt_waits() && !adopt) rt.unsent_prompt = line;
+        else if (!adopt) ws = rt.proc->write_line(line);
     } catch (const std::exception& error) {
         uncertain_write = std::string("The driver threw while submitting this turn: ") + error.what();
     } catch (...) {
@@ -2175,6 +2181,17 @@ void DriverSessionManager::sync_steer_tracking(Runtime& rt) {
 
 Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_ms) {
     if (rt.snap.open_turn == 0 || !rt.proc || rt.closing_since_ms) return Status::ok();
+    if (!rt.unsent_prompt.empty()) {
+        // The turn's own prompt first, once Claude's own turn has ended.
+        if (rt.adapter->prompt_waits()) return Status::ok();
+        const std::string prompt = std::exchange(rt.unsent_prompt, {});
+        if (!rt.proc->write_line(prompt).is_ok()) {
+            // Recorded as open and never sent: a driver that takes no line is ended, and the exit path cuts the turn
+            // with it, told to the AI as any cut turn is.
+            (void)rt.proc->terminate(true);
+            return Status::ok();
+        }
+    }
     const bool mcp_busy = rt.snap.mcp_wait_active || rt.adapter->has_active_mcp_call();
     if (rt.adapter->queues_steers() && !faults_.unbounded_queue_steers && mcp_busy) {
         rt.adapter->set_has_pending_steers(!rt.snap.pending_steers.empty());
@@ -2482,7 +2499,8 @@ Status DriverSessionManager::blank_slate(const std::string& session_id, DriverBl
     // One that has already exited cannot take the stop line; one that will not take it is ended with its children, so
     // that nothing it ran goes on (AppRestart.tla DoStop).
     const bool own_turn = rt.adapter && rt.adapter->own_turn_running();
-    if (own_turn && rt.snap.open_turn == 0) rt.adapter->quell_own_turn();
+    if (rt.adapter && rt.snap.open_turn == 0) rt.adapter->quell_own_turn();
+    drop_unsent_prompt(rt);
     if ((rt.snap.open_turn != 0 || rt.snap.child_count > 0 || own_turn) && rt.proc && rt.adapter && !rt.closing_since_ms &&
         !rt.proc->poll_exit().exited) {
         // Background children can outlive the turn. The Mock protocol requires a positive turn ID.
@@ -2567,6 +2585,7 @@ Status DriverSessionManager::stop_open_turn(const std::string& session_id) {
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
     if (rt.snap.open_turn == 0 || !rt.proc || rt.closing_since_ms) return Status::ok();
+    drop_unsent_prompt(rt);
     const std::string line = rt.adapter->encode_stop(rt.next_req_id++, rt.snap.open_turn, rt.snap.vendor_session_id);
     return rt.proc->write_line(line);
 }
@@ -2657,9 +2676,13 @@ Status DriverSessionManager::take_driver_wake(Runtime& rt, std::string prompt, s
 Status DriverSessionManager::adopt_own_turn(Runtime& rt, std::string prompt, std::uint64_t now_ms) {
     // Claude's own turn is the wake's turn: opened with nothing written, then given the lines it has said so far
     // (v1 driver.ts send() with wake:true, :1693-1707). Taken before the open, which starts the adapter's turn afresh.
+    const bool running = rt.adapter->own_turn_running();
     std::vector<std::string> held = rt.adapter->take_own_turn_lines();
     Status os = open_turn_internal(rt, std::move(prompt), true, now_ms, nullptr, false, /*adopt=*/true);
-    if (!os.is_ok()) return os;
+    if (!os.is_ok()) {
+        rt.adapter->drop_taken_own_turn(running);
+        return os;
+    }
     return replay_own_lines(rt, held, now_ms);
 }
 
@@ -2674,6 +2697,12 @@ Status DriverSessionManager::replay_own_lines(Runtime& rt, const std::vector<std
         }
     }
     return Status::ok();
+}
+
+void DriverSessionManager::drop_unsent_prompt(Runtime& rt) {
+    if (rt.unsent_prompt.empty()) return;
+    rt.unsent_prompt.clear();
+    if (rt.adapter) rt.adapter->own_turn_ends_open_turn();
 }
 
 Status DriverSessionManager::send_held_wake(Runtime& rt, std::uint64_t now_ms) {
@@ -3512,6 +3541,7 @@ void DriverSessionManager::reset_dead_driver(Runtime& rt) {
     rt.snap.child_labels.clear();
     rt.snap.child_models.clear();
     rt.snap.child_efforts.clear();
+    rt.unsent_prompt.clear();
     // A harness's own turn held for a wake ended with the driver that held it: nothing is left to adopt.
     if (!rt.snap.held_wake.empty() && rt.adapter && rt.adapter->adopts_own_turn()) {
         rt.snap.held_wake.clear();
