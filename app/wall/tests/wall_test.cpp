@@ -2258,6 +2258,10 @@ int main(int argc, char** argv) {
                 s_m.cwd = mem.string();
                 s_m.argv = {"/bin/ls", mem.string()};
                 CHECK(build_plan(s_m, os).ok());
+                WallPolicySpec s_ro = s_m;  // granted to read only: the same
+                s_ro.extra_write_dirs.clear();
+                s_ro.extra_read_dirs = {mem.string()};
+                CHECK(build_plan(s_ro, os).ok());
                 for (const fs::path& not_ours : {mroot / ".nexus/server/ais/stella/memory", mroot / ".nexus/server/keys",
                                                  mroot / ".nexus/server"}) {
                     s_m.argv = {"/bin/ls", not_ours.string()};

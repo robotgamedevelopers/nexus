@@ -2553,8 +2553,10 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
     plan.resolved_cwd = real_if_exists(eff_cwd);
     if (!plan.unwalled && spec.preflight_command) {
         std::vector<std::string> own_dirs;
-        for (const std::string& w : plan.write_dirs) {
-            if (is_nexus_server_carveout(w, false)) own_dirs.push_back(w);
+        for (const auto* granted : {&plan.write_dirs, &plan.read_dirs}) {
+            for (const std::string& g : *granted) {
+                if (is_nexus_server_carveout(g, false)) own_dirs.push_back(g);
+            }
         }
         if (!spec.shell_line_to_check.empty()) {
             RefusalStatus cs = check_command_line(spec.shell_line_to_check, plan.resolved_cwd, spec.ai_home,
