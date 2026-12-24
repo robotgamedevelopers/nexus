@@ -1729,7 +1729,7 @@ Status UnifiedServerEngine::open_components(
     }
     if (const auto gs = resolve_server_guid(*store_, cfg_, server_guid_); !gs.ok()) return gs;
     for (const auto& [actor, grant] : cfg_.initial_grants) {
-        if (Status gs = grant_capability(actor, grant); !gs.ok()) return gs;
+        if (Status gs = seed_initial_grant(actor, grant); !gs.ok()) return gs;
     }
     if (loaded.files_present) {
         const store::Status roster_put = store_->transact([&](store::Transaction& tx) -> store::Status {
@@ -3382,11 +3382,9 @@ Status UnifiedServerEngine::revoke_capability(const std::string& actor, const st
         return Status{Code::invalid, 0, "revoke_capability: invalid actor or grant"};
     }
     const store::Status st = store_->transact([&](store::Transaction& tx) {
-        return tx.erase("engine_grant", actor + ":" + grant);
+        return tx.put("engine_grant", actor + ":" + grant, str_to_bytes("0"));
     });
-    if (!st.is_ok() && st.code() != store::Status::Code::NotFound) {
-        return Status{Code::os, 0, "revoke_capability: " + st.message()};
-    }
+    if (!st.is_ok()) return Status{Code::os, 0, "revoke_capability: " + st.message()};
     return Status{};
 }
 
@@ -3416,8 +3414,11 @@ bool UnifiedServerEngine::has_grant(const std::string& actor, const std::string&
     if (!store_ || actor.empty() || grant.empty() || actor.find(':') != std::string::npos) {
         return false;
     }
-    if (store_->get("engine_grant", actor + ":" + grant).has_value()) return true;
-    if (grant != "admin" && store_->get("engine_grant", actor + ":admin").has_value()) return true;
+    store::Bytes row;
+    if (store_->try_get_bytes("engine_grant", actor + ":" + grant, row) && grant_row_held(row)) return true;
+    if (grant != "admin" && store_->try_get_bytes("engine_grant", actor + ":admin", row) && grant_row_held(row)) {
+        return true;
+    }
     return false;
 }
 
@@ -4668,19 +4669,8 @@ std::string UnifiedServerEngine::handle_rpc_inner(
                ",\"starlark_retention\":" + format_starlark_retention() + "}";
     }
 
-    if (op == "capability.grant") {
-        if (!seat_is_admin(caller_ai)) {
-            return R"({"ok":false,"error":"REFUSED: capability.grant requires an admin seat"})";
-        }
-        const std::string grant_actor =
-            (obj.count("actor") && obj.at("actor").as_string()) ? *obj.at("actor").as_string() : "";
-        const std::string grant_name =
-            (obj.count("grant") && obj.at("grant").as_string()) ? *obj.at("grant").as_string() : "";
-        const Status gs = grant_capability(grant_actor, grant_name);
-        if (!gs.ok()) {
-            return std::string(R"({"ok":false,"error":)") + scrub_escape(gs.what) + "}";
-        }
-        return R"({"ok":true})";
+    if (op == "capability.grant" || op == "capability.revoke" || op == "capability.list") {
+        return handle_capability_rpc(caller_ai, request_json);
     }
 
     // Allow only "user.<name>" kinds up to 64 bytes for the full kind string
