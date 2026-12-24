@@ -302,7 +302,8 @@ public:
         Stopped,
     };
 
-    Inflater(const IdatWalk& idat, u64 limit, const Stop& stop) : left_(limit), stop_(stop), buffer_(kBuffer) {
+    Inflater(const IdatWalk& idat, u64 limit, const Stop& stop)
+        : left_(limit), stop_(stop), buffer_(static_cast<std::size_t>(std::min<u64>(limit, kBuffer))) {
         in_.idat = idat;
         unsigned cmf = 0;
         unsigned flags = 0;
@@ -510,7 +511,7 @@ private:
     u64 left_;             // of `limit`, before this piece
     std::size_t cap_ = 0;  // where in the buffer `limit` is, or further than this piece goes
     const Stop& stop_;
-    std::vector<u8> buffer_;
+    std::vector<u8> buffer_; // kBuffer long, or `limit` where that is less: nothing is written past `limit`
     std::size_t pos_ = 0;  // made up to here,
     std::size_t read_ = 0; // and read up to here
     u64 gone_ = 0;         // bytes made that are no longer in the buffer
