@@ -206,6 +206,17 @@ void test_sync_facts_live(const char* repo_root) {
     require(!has(call(desktop, "statuses"), "error_message") && !has(call(desktop, "statuses"), "sentence made"),
             "no C++ sentence reaches the script");
 
+    // While the window is locked a script reads nothing at all, whatever it asks: not the lock's own view either.
+    {
+        const auto open = desktop.shell().client_lock();
+        desktop.shell().client_lock() = window::ClientLock(60.0, true);
+        for (const char* fn : {"names", "statuses"}) {
+            require(call(desktop, fn) == "[]", "locked, a script reads no fact");
+        }
+        desktop.shell().client_lock() = open;
+        require(has(call(desktop, "names"), "Survey"), "and reads them again once it is unlocked");
+    }
+
     // 8. What a session is reaches a script too.
     sync::SessionInfoRecord info;
     info.session_id = alpha;

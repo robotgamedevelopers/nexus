@@ -2,7 +2,8 @@
 
 #include "app/store/codec.h"
 #include "app/sync/sync.h"
-#include "app/window/transcript.h"
+#include "app/window/composer.h"
+#include "app/window/quoted_image_codec.h"
 #include "core/platform/platform.h"
 
 #include <algorithm>
@@ -56,7 +57,7 @@ public:
         }
         store::Reader reader(payload);
         const auto format = reader.u32();
-        if (format != kFormat && format != kFormatWithCommands) {
+        if (format != kFormat && format != kFormatWithCommands && format != kFormatWithHeld) {
             return {Code::invalid, 0, "unsupported composer checkpoint format"};
         }
         const auto count = reader.u32();
@@ -65,6 +66,10 @@ public:
             const auto id = reader.u64();
             window::DraftState draft;
             draft.text = reader.str();
+            if (format == kFormatWithHeld) {
+                draft.held_text = reader.str();
+                if (!window::read_returned(reader, draft)) return {Code::invalid, 0, "invalid composer held text"};
+            }
             draft.caret = static_cast<std::size_t>(std::min<std::uint64_t>(reader.u64(), draft.text.size()));
             draft.selection_anchor = static_cast<std::size_t>(std::min<std::uint64_t>(reader.u64(), draft.text.size()));
             const auto quotes = reader.u32();
@@ -72,24 +77,16 @@ public:
             const auto images = reader.u32();
             for (std::uint32_t q = 0; q < images && reader.ok(); ++q) {
                 window::QuotedImageRef image;
-                image.path = reader.str();
-                image.blob_id = reader.str();
-                image.alt = reader.str();
-                const auto image_format = reader.u8();
-                if (image_format > static_cast<std::uint8_t>(window::ImageFormat::Webp)) {
+                if (!window::read_quoted_image(reader, image)) {
                     return {Code::invalid, 0, "invalid composer image format"};
                 }
-                image.header.format = static_cast<window::ImageFormat>(image_format);
-                image.header.width_px = reader.u32();
-                image.header.height_px = reader.u32();
-                image.original_bytes = reader.bytes();
                 draft.quoted_images.push_back(std::move(image));
             }
             if (id == 0 || !restored.emplace(id, std::move(draft)).second) {
                 return {Code::invalid, 0, "invalid composer session id"};
             }
         }
-        auto recovery = format == kFormatWithCommands ? reader.bytes() : store::Bytes{};
+        auto recovery = format == kFormat ? store::Bytes{} : reader.bytes();
         if (!reader.ok() || !reader.done()) return {Code::invalid, 0, "invalid composer checkpoint contents"};
         snapshot = {std::move(restored), std::move(recovery), {}};
         return {};
@@ -127,42 +124,40 @@ private:
     static constexpr std::uint32_t kFormat = 0x3150434Eu;  // NCP1
 
     static constexpr std::uint32_t kFormatWithCommands = 0x3250434Eu;  // NCP2
+    static constexpr std::uint32_t kFormatWithHeld = 0x3350434Eu;      // NCP3: each draft's held text, and the commands
 
     [[nodiscard]] core::platform::Status write(const Snapshot& snapshot) {
         using core::platform::Code;
+        const bool held = std::any_of(snapshot.drafts.begin(), snapshot.drafts.end(),
+                                      [](const auto& draft) { return !draft.second.held_text.empty() || !draft.second.returned.empty(); });
+        // The oldest format that holds it all, so that a window put back to an older build still reads it.
+        const auto format = held ? kFormatWithHeld : snapshot.command_recovery.empty() ? kFormat : kFormatWithCommands;
         store::Writer writer;
-        writer.u32(snapshot.command_recovery.empty() ? kFormat : kFormatWithCommands);
+        writer.u32(format);
         writer.u32(0);
         std::uint32_t count = 0;
         for (const auto& [id, draft] : snapshot.drafts) {
-            if (id == 0 || (draft.text.empty() && draft.quoted_images.empty() && draft.quoted_text_blocks.empty())) {
-                continue;
-            }
+            if (id == 0 || !window::composer::unsent(draft)) continue;
             writer.u64(id);
             writer.str(draft.text);
+            if (held) {
+                writer.str(draft.held_text);
+                window::write_returned(writer, draft);
+            }
             writer.u64(draft.caret);
             writer.u64(draft.selection_anchor);
             writer.u32(static_cast<std::uint32_t>(draft.quoted_text_blocks.size()));
             for (const auto& quote : draft.quoted_text_blocks) writer.str(quote);
             writer.u32(static_cast<std::uint32_t>(draft.quoted_images.size()));
-            for (const auto& image : draft.quoted_images) {
-                writer.str(image.path);
-                writer.str(image.blob_id);
-                writer.str(image.alt);
-                writer.u8(static_cast<std::uint8_t>(image.header.format));
-                writer.u32(image.header.width_px);
-                writer.u32(image.header.height_px);
-                writer.bytes(store::ByteSpan(image.original_bytes));
-            }
+            for (const auto& image : draft.quoted_images) window::write_quoted_image(writer, image);
             if (writer.out().size() > kMaxBytes - 4u) return {Code::too_long, 0, "composer checkpoint too large"};
             ++count;
         }
         if (snapshot.command_recovery.size() > kMaxBytes - 8u ||
-            (!snapshot.command_recovery.empty() &&
-             writer.out().size() > kMaxBytes - 8u - snapshot.command_recovery.size())) {
+            writer.out().size() > kMaxBytes - 8u - snapshot.command_recovery.size()) {
             return {Code::too_long, 0, "composer checkpoint commands exceed file limit"};
         }
-        if (!snapshot.command_recovery.empty()) writer.bytes(snapshot.command_recovery);
+        if (format != kFormat) writer.bytes(snapshot.command_recovery);
         store::put_u32(writer.out().data() + 4, count);
         const auto crc = store::crc32c(store::ByteSpan(writer.out()));
         writer.u32(crc);

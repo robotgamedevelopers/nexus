@@ -27,6 +27,7 @@ class TranscriptLog;
 
 inline constexpr const char* kKindPromptOutbox = "__sync_prompt_outbox";
 inline constexpr const char* kKindSessionPromptQueue = "session_prompt_queue";
+inline constexpr const char* kKindSessionPromptsApplied = "session_prompts_applied";
 inline constexpr const char* kKindSessionName = "session_name";
 inline constexpr const char* kKindSessionStatus = "session_status";
 inline constexpr const char* kCmdSessionSubmitPrompt = "session.submit_prompt";
@@ -34,6 +35,8 @@ inline constexpr const char* kCmdSessionSubmitPrompt = "session.submit_prompt";
 inline constexpr std::uint16_t kSubmitPromptFormatVersion = 1u;
 inline constexpr std::uint8_t kSessionStatusFormatVersion = 1u;
 inline constexpr std::uint8_t kPromptOutboxFormatVersion = 1u;
+// A row that carries an act on a session (session_action.h) and not a prompt; a prompt's row stays version 1.
+inline constexpr std::uint8_t kActionOutboxFormatVersion = 2u;
 
 inline constexpr std::size_t kMaxPromptSessionIdBytes = 128u;
 inline constexpr std::size_t kMaxPromptBytes = 256u * 1024u;
@@ -56,6 +59,7 @@ struct SubmitPromptRequest {
 
 struct SubmitPromptAck {
     std::string request_id;
+    std::uint64_t enqueue_seq = 0;      // its place in the outbox, which only grows
 };
 
 struct PromptValidationLimits {
@@ -127,6 +131,10 @@ struct SessionStatusRecord {
                                                       std::uint64_t& out_open_turn_id,
                                                       std::vector<SyncedTranscriptEntry>& out_entries);
 
+// The newest prompt of a session's that the state the window holds has applied, by its place in the outbox (the ack's
+// enqueue_seq): taken, queued or failed, what came of it was published before this said so (v1.0.80's nextAction). 0: none.
+[[nodiscard]] std::uint64_t read_prompts_applied(const WindowSync& win, std::uint64_t session_id);
+
 // Crash-safe prompt outbox state machine:
 //   1. CommandHandler (inside ServerSync's atomic A2 tx): writes state = Queued.
 //   2. Drain step A (A2 tx BEFORE external submit_prompt): transitions Queued -> Dispatching.
@@ -149,6 +157,8 @@ struct PromptOutboxRecord {
     std::uint64_t cmd_seq = 0;
     std::string session_id;
     std::string prompt;
+    // Empty for a prompt; else the command name of an act on the session (session_action.h), `prompt` its text.
+    std::string action;
 };
 
 [[nodiscard]] store::Bytes encode_prompt_outbox_record(const PromptOutboxRecord& rec);
@@ -173,6 +183,14 @@ using PromptUncertainFn = std::function<store::Status(const PromptOutboxRecord&)
 [[nodiscard]] store::Status enqueue_prompt_in_tx(store::Transaction& tx,
                                                  const SyncCommand& cmd,
                                                  const SubmitPromptRequest& req,
+                                                 std::string& out_request_id,
+                                                 std::uint64_t* out_enqueue_seq = nullptr);
+
+// The same, for an act on the session: cmd.name, with its text.
+[[nodiscard]] store::Status enqueue_action_in_tx(store::Transaction& tx,
+                                                 const SyncCommand& cmd,
+                                                 const std::string& session_id,
+                                                 const std::string& text,
                                                  std::string& out_request_id);
 
 // Builds a ServerSync::CommandHandler for kCmdSessionSubmitPrompt.
@@ -185,6 +203,9 @@ using PromptUncertainFn = std::function<store::Status(const PromptOutboxRecord&)
 
 // Startup recovery: scans kKindPromptOutbox. Any row in Dispatching state is erased and reported
 // as visibly uncertain (never auto-replayed); Queued rows are left for drain_prompt_outbox().
+// An act on a session (PromptOutboxRecord::action) in Dispatching state goes back to Queued, in its place, and is done
+// again, before anything sent after it: a stop is never lost, and a setting or a stop set twice is as set once (v1
+// counts an action in the step that does it, so one cut short by a crash is applied again).
 // Returns count of recovered uncertain rows.
 [[nodiscard]] store::Status recover_prompt_outbox(store::Store& store,
                                                   const PromptUncertainFn& on_uncertain,

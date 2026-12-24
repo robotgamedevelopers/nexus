@@ -1945,11 +1945,7 @@ void test_c1_stack_overflow_guards() {
         EvalLimits tight{};
         tight.max_steps = 500000;
         tight.max_heap_bytes = 1024u * 1024u; // 1 MiB heap -> ~35k tuple / ~15k list
-        // On a thread of its own: starlark-rust keeps a thread's largest leftover chunks for its next heap and counts a
-        // chunk whole (allocator/alloc/per_thread.rs), so on this thread, after the shipped scripts, a module of a few
-        // lines could be over the 1 MiB with what is not its own.
-        auto rep = decltype(host.load_modules({}, tight)){};
-        std::thread([&] { rep = host.load_modules({ModuleSource{"implicit_c1.star", implicit_src}}, tight); }).join();
+        const auto rep = host.load_modules({ModuleSource{"implicit_c1.star", implicit_src}}, tight);
         if (!rep.ok) std::fprintf(stderr, "implicit_c1.star did not load: %s\n", rep.error.c_str());
         CHECK(rep.ok);
 

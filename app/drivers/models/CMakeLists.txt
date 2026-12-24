@@ -303,3 +303,24 @@ endforeach()
 app_drivers_tlc(app_drivers_tlc_upgrade_drain_trace_faulty_stopsbusy AppUpgradeDrainTrace AppUpgradeDrainTrace.cfg
                 invariant PROPERTY TraceMatches NODEADLOCK
                 WALK app_drivers_upgrade_drain_walk DATA AppUpgradeDrainTraceData SEED 1 STEPS 3 FAULTY stopsbusy)
+
+# The person's empty Enter with prompts queued (app/drivers/take_queue.cpp), ported with v1's models/TakeQueue.tla.
+app_drivers_tlc(app_drivers_tlc_take_queue AppTakeQueue AppTakeQueue.cfg pass NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_take_queue_drop AppTakeQueue witnesses/WAppTakeQueueDrop.cfg invariant PROPERTY OnceInOrder)
+app_drivers_tlc(app_drivers_tlc_take_queue_single AppTakeQueue witnesses/WAppTakeQueueSingle.cfg invariant PROPERTY JoinTakesAll)
+app_drivers_tlc(app_drivers_tlc_take_queue_stop_agents AppTakeQueue witnesses/WAppTakeQueueStopAgents.cfg invariant PROPERTY KeepsAgents)
+app_drivers_tlc(app_drivers_tlc_take_queue_lose AppTakeQueue witnesses/WAppTakeQueueLose.cfg invariant PROPERTY OnceInOrder)
+app_drivers_tlc(app_drivers_tlc_take_queue_unsent AppTakeQueue witnesses/WAppTakeQueueUnsent.cfg invariant PROPERTY OnceInOrder)
+app_drivers_tlc(app_drivers_tlc_take_queue_keep_join AppTakeQueue witnesses/WAppTakeQueueKeepJoin.cfg invariant PROPERTY JoinOnlyIfAsked)
+foreach(seed 1 2 3 4)
+    app_drivers_tlc(app_drivers_tlc_take_queue_trace_${seed} AppTakeQueueTrace AppTakeQueueTrace.cfg pass
+                    WALK app_drivers_take_queue_walk DATA AppTakeQueueTraceData SEED ${seed} STEPS 120)
+endforeach()
+# Faulty walks: the empty Enter as a plain stop (to each kind of driver), and as a stop whatever runs.
+foreach(seed 1 2)
+    app_drivers_tlc(app_drivers_tlc_take_queue_trace_faulty_stop_${seed} AppTakeQueueTrace AppTakeQueueTrace.cfg deadlock
+                    WALK app_drivers_take_queue_walk DATA AppTakeQueueTraceData SEED ${seed} STEPS 120 FAULTY stop)
+endforeach()
+app_drivers_tlc(app_drivers_tlc_take_queue_trace_faulty_stop_agents AppTakeQueueTrace AppTakeQueueTrace.cfg invariant
+                PROPERTY TraceKeepsAgents
+                WALK app_drivers_take_queue_walk DATA AppTakeQueueTraceData SEED 1 STEPS 120 FAULTY stop-agents)

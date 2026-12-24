@@ -2025,6 +2025,7 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
     scratch.req.recipient_address.clear();
     scratch.req.message_ids.clear();
     scratch.req.prompt.clear();
+    scratch.req.bus_shown.clear();
     scratch.req.peer_talk = true;
     scratch.req.is_turn_open_steer = false;
     scratch.req.expected_attempt = 0;
@@ -2319,6 +2320,12 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
                 scratch.req.message_ids.push_back(m->id);
             }
 
+            {
+                std::vector<const ScheduledWake*> late;
+                for (const auto& o : overdue) late.push_back(o.second);
+                scratch.req.bus_shown = shown_messages(st, batch, late, now_ms);
+            }
+
             if (!drv.turn_open) {
                 const auto fnotes = friend_notes_.ready(sess->ai_name, now_ms);
                 if (!fnotes.empty()) {
@@ -2357,6 +2364,7 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
 
     if (active_redactor && !scratch.req.prompt.empty()) {
         scratch.req.prompt = active_redactor(scratch.req.prompt);
+        for (auto& shown : scratch.req.bus_shown) shown = active_redactor(shown);
     }
     rep.attempted_messages = scratch.req.message_ids.size();
     WakeDeliveryOutcome outcome = sink_.deliver(scratch.req);

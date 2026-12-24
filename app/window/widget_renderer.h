@@ -415,6 +415,11 @@ public:
 
     // O(1) spatial grid hit test over last rendered frame.
     const HitEntry* hit_test(float px, float py) const noexcept;
+    // Where the last frame drew a widget; none when it did not.
+    std::optional<Rect> drawn_rect(std::uint32_t id) const noexcept {
+        if (boxes_ == nullptr || id >= node_count_ || !boxes_[id].visible) return std::nullopt;
+        return boxes_[id].rect;
+    }
     std::optional<std::size_t> composer_offset_at(const WidgetNode& node, float px, float py) const noexcept;
     // Returns the painted transcript's interior in logical points.
     std::optional<Rect> transcript_viewport_at(const WidgetTree& tree, float x, float y,
