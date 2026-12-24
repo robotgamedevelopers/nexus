@@ -290,7 +290,7 @@ int main(int argc, char** argv) {
     std::string mod = out_path;
     if (const auto slash = mod.find_last_of("/\\"); slash != std::string::npos) mod = mod.substr(slash + 1);
     if (const auto dot = mod.find('.'); dot != std::string::npos) mod = mod.substr(0, dot);
-    std::fprintf(f, "---- MODULE %s ----\nTrace == <<\n", mod.c_str());
+    std::fprintf(f, "---- MODULE %s ----\nEXTENDS Sequences, Integers\nTrace == <<\n", mod.c_str());
     for (std::size_t i = 0; i < records.size(); ++i) {
         std::fprintf(f, "  %s%s\n", records[i].c_str(), i + 1 < records.size() ? "," : "");
     }

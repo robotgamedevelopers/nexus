@@ -942,7 +942,9 @@ void WindowSync::allow_checkpointed_commands(CommandCheckpointRange range) {
 bool WindowSync::leave_checkpoint() {
     std::lock_guard<std::mutex> g(mu_);
     if (!opts_.durable_commands) return true;
-    leaving_checkpoint_ = std::any_of(pending_cmds_.begin(), pending_cmds_.end(), [](const auto& c) { return c.ever_sent; });
+    leaving_checkpoint_ = std::any_of(pending_cmds_.begin(), pending_cmds_.end(), [this](const auto& c) {
+        return c.ever_sent || c.cmd_seq <= checkpointed_commands_.last_sequence;
+    });
     if (leaving_checkpoint_) return false;
     opts_.durable_commands = false;
     client_epoch_ = next_window_epoch();

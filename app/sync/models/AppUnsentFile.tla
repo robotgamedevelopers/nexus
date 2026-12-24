@@ -7,8 +7,8 @@
    A command has a number in its window's lineage (client_epoch). The server runs a lineage's numbers once each, in order,
    and answers one it has had with what it said then. So a window that starts from a file must find in it every number its
    lineage gave out: a command is sent only once the file has it (kept). Where the file cannot be written (broken) that
-   would hold every command back for ever. The window then leaves it: no command the server may have run is unanswered,
-   it takes a lineage that no file has, and what it sends from then on is in none.
+   would hold every command back for ever. The window then leaves it: once every command that the server may have run, or that the file has, is
+   answered, it takes a lineage that no file has, and what it sends from then on is in none.
 
    A window may end at any time (Crash) and the next starts from the file as it is, or hand over to the next (TakeOver);
    answers may be lost with their link (Relink).
@@ -22,6 +22,7 @@
      "wait"      the file is never left (NotStuck): what v2 did;
      "sameline"  the window sends on under the lineage the file has (Own);
      "unheard"   it leaves with a command unanswered that the server may have run (Once);
+     "infile"    it leaves with a command unsent that the file has (Once);
      "tellfile"  once it can write again, the file is given a lineage whose commands do not wait for it (Own). *)
 EXTENDS Naturals, Sequences, FiniteSets, TLC
 
@@ -54,7 +55,9 @@ Min(a, b) == IF a < b THEN a ELSE b
 Acked == IF pend = <<>> THEN last ELSE pend[1].n - 1
 FileLast == IF file.line = line THEN file.last ELSE 0
 Floor == IF kept THEN Min(Acked, IF file.line = line THEN file.floor ELSE 0) ELSE Acked
-Ever == \E i \in DOMAIN pend : pend[i].ever
+(* Unanswered commands that must be answered under their own lineage: the server may have run them, or the file has them
+   and the next to start from it sends them. *)
+Tied(i) == pend[i].ever \/ pend[i].n <= FileLast
 
 Press ==
     /\ pressed < MaxPress
@@ -112,7 +115,7 @@ Mend == /\ broken /\ broken' = FALSE
 Leave ==
     /\ Fault # "wait"
     /\ kept /\ broken /\ last > FileLast
-    /\ Ever => Fault = "unheard"
+    /\ \A i \in DOMAIN pend : Tied(i) => (Fault = "unheard" /\ pend[i].ever) \/ (Fault = "infile" /\ ~pend[i].ever)
     /\ kept' = FALSE
     /\ IF Fault = "sameline" THEN UNCHANGED <<line, lines>> ELSE lines < MaxLines /\ lines' = lines + 1 /\ line' = lines + 1
     /\ pend' = [i \in DOMAIN pend |-> [pend[i] EXCEPT !.out = FALSE]]

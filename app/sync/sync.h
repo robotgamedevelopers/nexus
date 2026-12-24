@@ -592,8 +592,9 @@ public:
     void allow_checkpointed_commands(CommandCheckpointRange range);
     // The record of the window's commands cannot be written (WindowOptions::durable_commands): they go without it, under
     // a lineage (client_epoch) that no record has, so that a later start from an old one neither takes a command's
-    // number a second time nor runs one twice. False, and to be asked again, while a command the server may have run
-    // under the present lineage is unanswered; it is sent again meanwhile. models/AppUnsentFile.tla.
+    // number a second time nor runs one twice. False, and to be asked again, while a command is unanswered that the
+    // server may have run under the present lineage, or that the record has, whose next reader would send it; those go
+    // meanwhile. models/AppUnsentFile.tla.
     [[nodiscard]] bool leave_checkpoint();
 
     // A shell that already saves rendered state can keep just the command lineage.
