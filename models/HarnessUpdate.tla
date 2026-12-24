@@ -140,27 +140,29 @@ End(a) == /\ turns[a] # 0
 
 \* A check is due: on the timer, or for a too-old start once per version installed. A harness held after a refusal only
 \* has its version read (Look). A harness that cannot check is run only with no ceiling declared.
-CheckWhen(asked) == /\ phase = "idle"
-         /\ ~PersonPin
-         /\ asked \/ DueTimer \/ DueOld \/ Fault = "rate"
-         /\ held # installed
-         /\ CanCheck \/ Ceiling = 0
-         /\ phase' = IF CanCheck THEN "checking" ELSE "waiting"
-         /\ early' = (early \/ ~(asked \/ DueTimer \/ DueOld))
-         /\ IF asked \/ DueTimer \/ ~DueOld THEN lastCheck' = now /\ never' = FALSE
-                                   ELSE UNCHANGED <<lastCheck, never>>
-         /\ tooOldSeen' = IF DueOld THEN installed ELSE tooOldSeen
-         /\ tooOld' = FALSE
-         /\ UNCHANGED <<now, latest, installed, target, refused, held, keep, turns, installs, cut>>
+CheckWhen(asked) ==
+    /\ phase = "idle"
+    /\ ~PersonPin
+    /\ asked \/ DueTimer \/ DueOld \/ Fault = "rate"
+    /\ held # installed
+    /\ CanCheck \/ Ceiling = 0
+    /\ phase' = IF CanCheck THEN "checking" ELSE "waiting"
+    /\ early' = (early \/ ~(asked \/ DueTimer \/ DueOld))
+    /\ IF asked \/ DueTimer \/ ~DueOld THEN lastCheck' = now /\ never' = FALSE
+                                       ELSE UNCHANGED <<lastCheck, never>>
+    /\ tooOldSeen' = IF DueOld THEN installed ELSE tooOldSeen
+    /\ tooOld' = FALSE
+    /\ UNCHANGED <<now, latest, installed, target, refused, held, keep, turns, installs, cut>>
 
 \* A held harness's version read on the timer, nothing installed (a person's own update lifts the hold).
-LookWhen(asked) == /\ phase = "idle"
-        /\ ~PersonPin
-        /\ held # 0 /\ held = installed
-        /\ (asked \/ DueTimer)
-        /\ lastCheck' = now /\ never' = FALSE
-        /\ UNCHANGED <<now, latest, installed, phase, target, refused, held, tooOld, tooOldSeen, keep, turns, installs,
-                       cut, early>>
+LookWhen(asked) ==
+    /\ phase = "idle"
+    /\ ~PersonPin
+    /\ held # 0 /\ held = installed
+    /\ (asked \/ DueTimer)
+    /\ lastCheck' = now /\ never' = FALSE
+    /\ UNCHANGED <<now, latest, installed, phase, target, refused, held, tooOld, tooOldSeen, keep, turns, installs,
+                   cut, early>>
 
 Installable(v) == /\ v > installed
                   /\ v \notin refused \/ Fault = "retry"
