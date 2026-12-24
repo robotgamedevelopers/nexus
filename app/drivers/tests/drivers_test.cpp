@@ -8408,7 +8408,9 @@ static void test_claude_own_turn_is_the_wake() {
         if (stopped) {
             CHECK(mgr->session("cw")->open_turn == 0);
             out(R"({"type":"result","subtype":"success","is_error":false})", 1500);
-            CHECK(mgr->session("cw")->open_turn == 0 && sent.size() == writes);
+            // The person's stop holds: Claude's own turn is interrupted, and nothing else is written.
+            CHECK(mgr->session("cw")->open_turn == 0 && sent.size() == writes + 1);
+            CHECK(sent.back().find("\"subtype\":\"interrupt\"") != std::string::npos);
             continue;
         }
         const auto* snap = mgr->session("cw");

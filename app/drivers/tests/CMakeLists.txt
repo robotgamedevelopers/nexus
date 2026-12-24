@@ -105,6 +105,13 @@ if(APP_DRIVERS_TESTS)
     add_test(NAME app_drivers_child_agents COMMAND app_drivers_child_agents_test)
     set_tests_properties(app_drivers_child_agents PROPERTIES LABELS unit TIMEOUT 60)
 
+    # Where the turns, wakes, limits, steers and the upgrade's drain meet one another (rows 2.7, 2.8, 2.10, 3.10).
+    add_executable(app_drivers_crossings_test crossings_test.cpp)
+    target_link_libraries(app_drivers_crossings_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_crossings_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_crossings COMMAND app_drivers_crossings_test)
+    set_tests_properties(app_drivers_crossings PROPERTIES LABELS unit TIMEOUT 60)
+
     # Both halves of a POSIX spawn's process-group handshake (process_group.h), with stand-ins for setpgid.
     add_executable(app_drivers_process_group_test process_group_test.cpp)
     target_link_libraries(app_drivers_process_group_test PRIVATE nexus_app_drivers_base)
