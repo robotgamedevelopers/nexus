@@ -191,7 +191,7 @@ void test_terminals(const char* repo_root) {
         const bool cut = w.until([&] { return w.tabs()[0].title.size() == 511; });
         if (!cut) std::cerr << "its tab has " << w.tabs()[0].title.size() << " bytes: " << w.tabs()[0].title << "\n";
         require(cut, "is cut between two characters");
-        w.run("clear; printf '\033]2;my title\007'");
+        w.run("clear; printf '\\033]2;my title\\007'");
         require(w.until([&] { return w.tabs()[0].title == "my title"; }), "and the window still follows");
 
         // Several lines pasted at a prompt are asked about first, as v1's view does.
