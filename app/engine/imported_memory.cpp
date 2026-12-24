@@ -1,5 +1,6 @@
 #include "app/engine/imported_memory.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -84,6 +85,47 @@ bool write_mark(const fs::path& mark, const std::string& text) {
 #endif
 }
 
+// Nothing has that name (a home on a disk that is not mounted is not there either). Any other failure to look is not that.
+bool not_there(const fs::path& p) {
+    std::error_code ec;
+    return fs::symlink_status(p, ec).type() == fs::file_type::not_found;
+}
+
+// The mark's places, the one the memory is in first, then those it was in before; false when it cannot be read.
+bool read_mark(const fs::path& mark, std::vector<fs::path>& places) {
+    std::ifstream in(mark, std::ios::binary);
+    if (!in) return false;
+    for (std::string line; std::getline(in, line);) {
+        if (!line.empty()) places.emplace_back(line);
+    }
+    return !in.bad();
+}
+
+// `first` in front of the others.
+bool put_first(const fs::path& mark, const fs::path& first, std::vector<fs::path>& places) {
+    std::vector<fs::path> now = {first};
+    std::string text = first.string() + "\n";
+    for (const fs::path& p : places) {
+        if (p == first) continue;
+        now.push_back(p);
+        text += p.string() + "\n";
+    }
+    if (!write_mark(mark, text)) return false;
+    places = std::move(now);
+    return true;
+}
+
+// Whether another AI's memory is recorded there.
+bool another_ais(const fs::path& ais, const std::string& ai_name, const fs::path& place) {
+    std::error_code ec;
+    for (fs::directory_iterator it(ais, ec), end; !ec && it != end; it.increment(ec)) {
+        std::vector<fs::path> places;
+        if (it->path().filename() == ai_name || !read_mark(it->path() / std::string(kImportedMemoryMark), places)) continue;
+        if (std::find(places.begin(), places.end(), place) != places.end()) return true;
+    }
+    return false;
+}
+
 } // namespace
 
 std::string imported_memory_dir(const std::string& state_dir, const std::string& ai_name, const std::string& home,
@@ -96,58 +138,78 @@ std::string imported_memory_dir(const std::string& state_dir, const std::string&
     const auto say = [&](const std::string& line) {
         if (notes != nullptr) notes->push_back("nexus-server: " + ai_name + "'s memory " + line);
     };
+    std::vector<fs::path> places;
+    if (!read_mark(mark, places)) {
+        // Not known, so no other is made: the start is refused, since this is no directory.
+        say("cannot be found: " + mark.string() + ", which says where it is, cannot be read");
+        return mark.string();
+    }
+    const fs::path here = home.empty() ? fs::path() : fs::path(home) / "working-memory";
+    // The answer, with a line when a directory it was in, or its home's, holds something as well.
+    const auto use = [&](const fs::path& at) {
+        std::vector<fs::path> all = places;
+        if (std::find(all.begin(), all.end(), here) == all.end()) all.push_back(here);
+        for (const fs::path& p : all) {
+            if (!p.empty() && p != at && holds_something(p)) {
+                say("is used in " + at.string() + ", and " + p.string() + " has files too: put together what is its own");
+            }
+        }
+        return at.string();
+    };
 
-    if (!holds_something(brought)) {
-        std::ifstream in(mark, std::ios::binary);
-        std::string place((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-        while (!place.empty() && place.back() == '\n') place.pop_back();
-        if (place.empty()) {
-            if (make_private(brought)) say("was gone from " + brought.string() + ": made again, empty");
-            return brought.string();
+    if (holds_something(brought)) {
+        if (!may_move) return brought.string();
+        if (here.empty()) {
+            say("from v1 is used in " + brought.string() + ": the AI has no home to itself");
+            return use(brought);
         }
-        const fs::path at(place);
-        const bool gone = !fs::exists(fs::symlink_status(at, ec));
-        if (!gone && (!real_dir(at) || holds_something(at))) return place;
-        // Nothing is where it was put. The person may have moved the home, its memory with it.
-        const fs::path here = home.empty() ? fs::path() : fs::path(home) / "working-memory";
-        if (!here.empty() && here != at && holds_something(here) && write_mark(mark, here.string() + "\n")) {
-            say("is in " + here.string() + " now, not in " + place);
-            return here.string();
+        if (!not_there(here) && (!real_dir(here) || holds_something(here))) {
+            if (!real_dir(here)) say("from v1 is used in " + brought.string() + ": " + here.string() + " is no directory");
+            return use(brought);
         }
-        if (!gone) return place;
-        if (make_private(at)) {
-            say("was gone from " + place + ": made again, empty");
-            return place;
+        if (!put_first(mark, here, places)) {
+            say("from v1 is used in " + brought.string() + ": " + mark.string() + " cannot be written");
+            return use(brought);
         }
-        // The home it was in is gone too. An AI always has a memory: an empty one, where it works now.
-        const fs::path fresh = here.empty() ? brought : here;
-        if (fresh != at && (real_dir(fresh) || make_private(fresh)) &&
-            (here.empty() || write_mark(mark, here.string() + "\n"))) {
-            say("was gone from " + place + ", with the directory it was in: made again, empty, in " + fresh.string());
-            return fresh.string();
+        if (stop == ImportedMemoryStop::Recorded) return {};
+        fs::rename(brought, here, ec);  // over an empty directory too, or nothing is changed
+        if (!ec) return use(here);
+        say("from v1 is used in " + brought.string() + ": it cannot be moved to " + here.string() + " (" + ec.message() + ")");
+        return use(brought);
+    }
+
+    if (places.empty()) {
+        if (make_private(brought)) say("was gone from " + brought.string() + ": made again, empty");
+        return use(brought);
+    }
+    const fs::path at = places.front();
+    const bool gone = not_there(at);
+    if (!gone && (!real_dir(at) || holds_something(at))) return use(at);
+    // Nothing is where it was last. It may be back where it was before, or the person moved the home, its memory with it.
+    std::vector<fs::path> others(places.begin() + 1, places.end());
+    if (!here.empty() && std::find(places.begin(), places.end(), here) == places.end()) others.push_back(here);
+    for (const fs::path& p : others) {
+        // One that cannot be listed is no answer: the start would be refused.
+        if (!real_dir(p) || fs::is_empty(p, ec) || ec || another_ais(ours.parent_path(), ai_name, p) ||
+            !put_first(mark, p, places)) {
+            continue;
         }
-        say("is gone from " + place + ", and cannot be made there: put it back, or name another in ais.json");
-        return place;
+        say("is in " + p.string() + " now, not in " + at.string());
+        return use(p);
     }
-    if (!may_move) return brought.string();
-    if (home.empty()) {
-        say("from v1 is used in " + brought.string() + ": the AI has no home to itself");
-        return brought.string();
+    if (!gone) return use(at);
+    if (make_private(at)) {
+        say("was gone from " + at.string() + ": made again, empty");
+        return use(at);
     }
-    const fs::path place = fs::path(home) / "working-memory";
-    if (fs::exists(fs::symlink_status(place, ec)) && (!real_dir(place) || holds_something(place))) {
-        say("from v1 is used in " + brought.string() + ": " + place.string() + " is there already");
-        return brought.string();
+    // The home it was in is gone too. An AI always has a memory: an empty one, where it works now, until the other is back.
+    const fs::path fresh = here.empty() ? brought : here;
+    if (fresh != at && (real_dir(fresh) || make_private(fresh)) && (here.empty() || put_first(mark, here, places))) {
+        say("was gone from " + at.string() + ", with the directory it was in: an empty one is used, in " + fresh.string());
+        return use(fresh);
     }
-    if (!write_mark(mark, place.string() + "\n")) {
-        say("from v1 is used in " + brought.string() + ": " + mark.string() + " cannot be written");
-        return brought.string();
-    }
-    if (stop == ImportedMemoryStop::Recorded) return {};
-    fs::rename(brought, place, ec);  // over an empty directory too, or nothing is changed
-    if (!ec) return place.string();
-    say("from v1 is used in " + brought.string() + ": it cannot be moved to " + place.string() + " (" + ec.message() + ")");
-    return brought.string();
+    say("is gone from " + at.string() + ", and cannot be made there: put it back, or name another in ais.json");
+    return use(at);
 }
 
 } // namespace nexus::app::engine

@@ -106,6 +106,8 @@ struct SessionSnapshot {
     // carries a summary of the conversation so far, its harness session having been dropped (fresh_summary.h).
     std::string vendor_session_dir;
     bool summary_owed = false;
+    // The directories the session worked in before config.project_dir: a link the AI left in one is still of its making.
+    std::vector<std::string> former_dirs;
     bool loaded_from_dirty_tree = false;
     bool open_turn_is_peer = false;
     bool open_turn_is_wake = false;
@@ -287,7 +289,7 @@ public:
     bool store_failed() const { return store_.failed(); }
     const HarnessAdapter* adapter(const std::string& session_id) const;
     std::vector<std::string> session_ids() const;
-    // Every directory the AI's sessions work in, and their account homes: where it can put a link.
+    // Every directory the AI's sessions work in or worked in before, and their account homes: where it can have put a link.
     std::vector<std::string> written_dirs(std::string_view ai_name) const;
     // Next in key order, wrapping to the beginning. Empty when there are no sessions.
     std::string next_session_id(const std::string& after) const;

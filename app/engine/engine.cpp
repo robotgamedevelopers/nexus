@@ -861,6 +861,19 @@ void follow_session_accounts(ConfiguredRoster& roster, const bus::BusState& bus_
     }
 }
 
+// A driver handed over is started again when its settings changed. That start may be refused, for what the AI itself put in
+// its home: the settings are stored, the AI stays down with the reason in the log, and every other AI's server opens.
+bool kept_settings(const drivers::DriverSessionManager& manager, const drivers::SessionConfig& config,
+                   const drivers::Status& status) {
+    const auto* now = manager.session(config.session_id);
+    if (status.code() != drivers::Status::Code::Refused || now == nullptr || !same_launch_settings(now->config, config)) {
+        return false;
+    }
+    std::fprintf(stderr, "nexus-server: %s's session %s has its new settings and did not start: %s\n",
+                 config.ai_name.c_str(), config.session_id.c_str(), status.message().c_str());
+    return true;
+}
+
 Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBinaries& binaries,
                                  const std::string& state_dir, const std::string& login_home,
                                  const std::string& machine_name, const bus::BusState& bus_state,
@@ -890,6 +903,11 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
             if (j != i && !homes[i].empty() && !homes[j].empty() &&
                 (PlatformWallEnforcer::directory_holds(homes[i], homes[j]) ||
                  PlatformWallEnforcer::directory_holds(homes[j], homes[i]))) {
+                home.clear();
+            }
+            // Nor where ais.json names another AI's.
+            if (j != i && !home.empty() && !settings[j].memory_dir.empty() &&
+                PlatformWallEnforcer::directory_holds(home + "/working-memory", settings[j].memory_dir)) {
                 home.clear();
             }
         }
@@ -988,6 +1006,7 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
                              ai.c_str(), created.message().c_str());
                 continue;
             }
+            if (kept_settings(manager, config, created)) continue;
             return Status{Code::os, 0, "could not provision the primary driver for " + ai + ": " + created.message()};
         }
     }
@@ -1024,7 +1043,7 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
         }
         if (same_launch_settings(stored->config, config)) continue;
         if (const auto given = manager.create_or_update_session(config);
-            !given.is_ok() && given.code() != drivers::Status::Code::Conflict) {
+            !given.is_ok() && given.code() != drivers::Status::Code::Conflict && !kept_settings(manager, config, given)) {
             return Status{Code::os, 0, "could not give session " + id + " its launch settings: " + given.message()};
         }
     }

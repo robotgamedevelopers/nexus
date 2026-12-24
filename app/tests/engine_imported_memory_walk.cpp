@@ -1,11 +1,12 @@
 // Trace walk binding app/engine/models/ImportedMemory.tla to the real imported_memory_dir: a seeded walk on a state
-// directory of its own. After every step it records what is on disk (the three homes and their working-memory, the state's
-// own directory, the mark's text) and what the call answered; TLC checks the record (ImportedMemoryTrace).
+// directory of its own. After every step it records what is on disk (the three homes and their working-memory, there
+// or away, the state's own directory, the mark's places) and what the call answered; TLC checks the record (ImportedMemoryTrace).
 //
 // --faulty-lost records the moved memory's place as empty at one step: Matches must be violated.
 #include "app/engine/imported_memory.h"
 #include "walk.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -31,7 +32,7 @@ int main(int argc, char** argv) {
     put(mark, "");
 
     std::string home = "-", used = "-";
-    bool faulted = false;
+    bool said = false, faulted = false;
     std::vector<std::string> records;
     const auto name_of = [&](const std::string& dir) -> std::string {
         if (dir.empty()) return "-";
@@ -41,44 +42,71 @@ int main(int argc, char** argv) {
         }
         return "unknown: " + dir;
     };
+    // MEMORY.md says whose the memory is: v1's notes, or what the AI wrote since.
     const auto what = [&](const fs::path& p) -> std::string {
         if (!fs::is_directory(fs::symlink_status(p, ec))) return "none";
-        if (fs::exists(p / "MEMORY.md")) return "notes";
+        std::ifstream in(p / "MEMORY.md", std::ios::binary);
+        std::string text;
+        if (std::getline(in, text)) return text;
         return fs::is_empty(p) ? "empty" : "other";
     };
-    const auto record = [&](const char* op, const std::string& arg, const std::string& to = "-") {
+    const auto gone_to = [&](const std::string& h) { return base / (h + ".away"); };
+    const auto holds = [&](const std::string& w) { return w == "notes" || w == "own" || w == "other"; };
+    const auto marked = [&]() {
+        std::vector<std::string> out;
         std::ifstream in(mark, std::ios::binary);
-        std::string at((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-        while (!at.empty() && at.back() == '\n') at.pop_back();
-        std::string a = what(place("a"));
-        std::string there;
+        for (std::string line; std::getline(in, line);) out.push_back(name_of(line));
+        return out;
+    };
+    const auto record = [&](const char* op, const std::string& arg, const std::string& to = "-") {
+        std::string there, places, away, recorded;
         for (const char* h : {"a", "b", "c"}) {
             if (fs::is_directory(base / h)) there += std::string(there.empty() ? "\"" : ", \"") + h + "\"";
+            std::string holding = what(place(h));
+            if (args.faulty == "lost" && !faulted && holding == "notes") {
+                holding = "empty";
+                faulted = true;
+            }
+            places += std::string(places.empty() ? "" : ", ") + h + " |-> \"" + holding + "\"";
+            away += std::string(away.empty() ? "" : ", ") + h + " |-> \"" +
+                    (fs::is_directory(gone_to(h)) ? what(gone_to(h) / "working-memory") : "-") + "\"";
         }
-        if (args.faulty == "lost" && !faulted && a == "notes") {
-            a = "empty";
-            faulted = true;
-        }
+        for (const std::string& m : marked()) recorded += std::string(recorded.empty() ? "\"" : ", \"") + m + "\"";
         records.push_back(std::string("[op |-> \"") + op + "\", arg |-> \"" + arg + "\", to |-> \"" + to + "\", there |-> {" +
-                          there + "}, staged |-> \"" + what(staged) +
-                          "\", place |-> [a |-> \"" + a + "\", b |-> \"" + what(place("b")) + "\", c |-> \"" + what(place("c")) +
-                          "\"], record |-> \"" + name_of(at) +
-                          "\", used |-> \"" + used + "\"]");
+                          there + "}, staged |-> \"" + what(staged) + "\", place |-> [" + places + "], away |-> [" + away +
+                          "], mark |-> <<" + recorded + ">>, used |-> \"" + used + "\", said |-> " +
+                          (said ? "TRUE" : "FALSE") + "]");
+    };
+    const auto changed = [&]() {
+        used = "-";
+        said = false;
     };
     const auto set_home = [&](const std::string& h) {
         home = h;
-        used = "-";
+        changed();
         record("home", h);
     };
     // The home moved whole, or (left) only what is in it.
     const auto carry = [&](const std::string& h, const std::string& g, bool left) {
         const std::string was = what(place(h));
-        if (h == g || (was != "notes" && was != "empty") || what(place(g)) != "none") return;
+        if (h == g || (was != "notes" && was != "own" && was != "empty") || what(place(g)) != "none") return;
         fs::create_directories(base / g);
         fs::rename(place(h), place(g));
         if (!left) fs::remove_all(base / h);
-        used = "-";
+        changed();
         record(left ? "empty-out" : "carry", h, g);
+    };
+    const auto away = [&](const std::string& h) {
+        if (!fs::is_directory(base / h) || fs::exists(gone_to(h))) return;
+        fs::rename(base / h, gone_to(h));
+        changed();
+        record("away", h);
+    };
+    const auto back = [&](const std::string& h) {
+        if (fs::is_directory(base / h) || !fs::exists(gone_to(h))) return;
+        fs::rename(gone_to(h), base / h);
+        changed();
+        record("back", h);
     };
     const auto make = [&](const std::string& h) {
         if (fs::is_directory(base / h)) return;
@@ -88,27 +116,33 @@ int main(int argc, char** argv) {
     // A stop between the record and the rename is one only where the call comes to the record.
     const auto open = [&](bool cut) {
         const std::string h = home == "-" ? "" : (base / home).string();
-        const std::string was = what(staged);
         const std::string there = home == "-" ? "other" : what(place(home));
-        cut = cut && was == "notes" && (there == "none" || there == "empty");
-        used = name_of(engine::imported_memory_dir((base / "state").string(), "ivy", h, true, nullptr,
+        cut = cut && holds(what(staged)) && (there == "none" || there == "empty");
+        std::vector<std::string> notes;
+        used = name_of(engine::imported_memory_dir((base / "state").string(), "ivy", h, true, &notes,
                                                    cut ? engine::ImportedMemoryStop::Recorded
                                                        : engine::ImportedMemoryStop::None));
+        said = false;
+        for (const std::string& n : notes) said = said || n.find(" has files too") != std::string::npos;
         record("open", cut ? "recorded" : "end");
     };
+    const auto given = [&]() { return used == "staged" ? staged : used == "-" ? fs::path() : place(used); };
+    const auto write = [&]() {
+        if (given().empty() || what(given()) != "empty") return;
+        put(given() / "MEMORY.md", "own");
+        record("write", "-");
+    };
     const auto remove = [&]() {
-        const fs::path at = used == "staged" ? staged : used == "-" ? fs::path() : place(used);
-        if (at.empty() || what(at) != "notes") return;
-        fs::remove_all(at);
+        if (given().empty() || (what(given()) != "notes" && what(given()) != "own")) return;
+        fs::remove_all(given());
         record("remove", "-");
     };
     const auto other = [&](const std::string& h) {
-        std::ifstream in(mark, std::ios::binary);
-        std::string at;
-        std::getline(in, at);
-        if (!fs::is_directory(base / h) || at == place(h).string() || what(place(h)) != "none") return;
+        const std::vector<std::string> m = marked();
+        if (!fs::is_directory(base / h) || std::find(m.begin(), m.end(), h) != m.end() || what(place(h)) != "none") return;
         fs::create_directories(place(h));
         put(place(h) / "theirs.md", "x");
+        changed();
         record("other", h);
     };
     const auto remake = [&]() {
@@ -121,8 +155,9 @@ int main(int argc, char** argv) {
     walk::Random rnd(args.seed);
     // By seed, one opening always played: (0) a stop between the two steps, the move, then another home; (1) somebody
     // else's directory there, then a free home; (2) moved, removed by the AI, opened again; (3) the home moved with the
-    // memory, opened before ais.json names it and after; (4) both homes gone.
-    switch (args.seed % 5) {
+    // memory, opened before ais.json names it and after; (4) both homes gone; (5) a disk away, a memory written elsewhere, the
+    // disk back; (6) the same with nothing written.
+    switch (args.seed % 7) {
         case 0:
             set_home("a");
             open(true);
@@ -138,6 +173,14 @@ int main(int argc, char** argv) {
             set_home("b");
             open(false);
             set_home("-");
+            open(false);
+            break;
+        case 2:
+            set_home("a");
+            open(false);
+            remove();
+            open(false);
+            write();
             open(false);
             break;
         case 3:
@@ -158,13 +201,17 @@ int main(int argc, char** argv) {
         default:
             set_home("a");
             open(false);
-            remove();
+            away("a");
+            set_home(args.seed % 2 == 0 ? "b" : "-");
+            open(false);
+            if (args.seed % 7 == 5) write();
+            back("a");
             open(false);
             break;
     }
     while (static_cast<int>(records.size()) - 1 < args.steps) {
         const auto any = [&rnd]() { return std::string(1, static_cast<char>('a' + rnd.below(3))); };
-        switch (rnd.below(12)) {
+        switch (rnd.below(16)) {
             case 0:
             case 1: set_home(any()); break;
             case 2: set_home("-"); break;
@@ -178,6 +225,10 @@ int main(int argc, char** argv) {
                 break;
             }
             case 8: make(any()); break;
+            case 9: away(any()); break;
+            case 10:
+            case 11: back(any()); break;
+            case 12: write(); break;
             default: open(false); break;
         }
     }

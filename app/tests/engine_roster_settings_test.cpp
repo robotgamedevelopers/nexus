@@ -26,6 +26,7 @@
 #include "app/drivers/startup_text.h"
 #include "committed_definition_rig.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -69,12 +70,10 @@ void write_file(const fs::path& p, const std::string& data) {
     ofs << data;
 }
 
-#if defined(__linux__)
 std::string read_file(const fs::path& p) {
     std::ifstream in(p, std::ios::binary);
     return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
 }
-#endif
 
 struct Launch {
     drv::HarnessLaunchSpec spec;
@@ -529,6 +528,7 @@ void one_memory() {
             const auto* tab = eng.drivers().session("77");
             CHECK(tab != nullptr && tab->config.memory_dir == moved);
         }
+#if !defined(_WIN32)  // no AI is walled there yet, and no link refused
         if (open == 2) {
             // The second tab still writes in the first home. It puts a link to another AI's memory in this one's place:
             // the server neither reads it nor grants it to the session in the second home.
@@ -539,7 +539,11 @@ void one_memory() {
             CHECK(host.launches.empty());
             fs::remove(moved, ec);
             fs::rename(one / "aside", moved, ec);
+            const auto written = eng.drivers().written_dirs("ivy");
+            CHECK(std::find(written.begin(), written.end(), one.string()) != written.end());
+            CHECK(first != nullptr && eng.drivers().session(ivy)->former_dirs == std::vector<std::string>{one.string()});
         }
+#endif
         eng.close();
     }
     // The person moves the first home; ais.json names the new place.
