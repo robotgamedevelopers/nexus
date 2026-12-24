@@ -603,6 +603,11 @@ if(NEXUS_UNIFIED_ENGINE)
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_window_host_test)
         set_tests_properties(app_engine_window_host_test PROPERTIES LABELS "unit" TIMEOUT 60)
 
+        # Its walk (app/engine/models/EngineWindowHostTrace.tla).
+        add_executable(app_engine_window_host_walk engine/window_host_walk.cpp)
+        target_link_libraries(app_engine_window_host_walk PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_window_host_walk PRIVATE ${app_warnings})
+
         add_executable(app_engine_starlark_reload_test engine/engine_starlark_reload_test.cpp)
         target_link_libraries(app_engine_starlark_reload_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_starlark_reload_test PRIVATE ${app_warnings})
@@ -924,7 +929,7 @@ if(NEXUS_UNIFIED_ENGINE)
         set_tests_properties(app_engine_no_loop_spawn_or_sleep_stale PROPERTIES LABELS unit TIMEOUT 30
             PASS_REGULAR_EXPRESSION "no_loop_spawn_or_sleep:STALE")
 
-        option(NEXUS_ENGINE_MODELS "Run EngineGrant, EngineAsyncJobs and EngineLineBuffer TLC models, witnesses, and trace walks" OFF)
+        option(NEXUS_ENGINE_MODELS "Run the engine's TLC models, witnesses, and trace walks" OFF)
         if(NEXUS_ENGINE_MODELS)
             if("$ENV{TLA2TOOLS_JAR}" STREQUAL "" OR NOT EXISTS "$ENV{TLA2TOOLS_JAR}")
                 message(FATAL_ERROR "NEXUS_ENGINE_MODELS is ON but TLA2TOOLS_JAR is not set")
@@ -989,6 +994,20 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_line_buffer_trace_bad EngineLineBufferTrace EngineLineBufferTrace.cfg
                        invariant PROPERTY Matches
                        WALK app_engine_line_buffer_walk DATA EngineLineBufferTraceData SEED 1 STEPS 64 FAULTY count)
+            engine_tlc(app_engine_tlc_window_host EngineWindowHost EngineWindowHost.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_window_host_calls EngineWindowHost witnesses/WEngineWindowHostAlwaysCalls.cfg
+                       invariant PROPERTY StillIsFree NODEADLOCK)
+            engine_tlc(app_engine_tlc_window_host_locked EngineWindowHost witnesses/WEngineWindowHostLockedFallback.cfg
+                       invariant PROPERTY LockedNamesNothing NODEADLOCK)
+            engine_tlc(app_engine_tlc_window_host_silent EngineWindowHost witnesses/WEngineWindowHostSilent.cfg
+                       invariant PROPERTY SaysWhenItIsOld NODEADLOCK)
+            foreach(seed 1 2 3 4)
+                engine_tlc(app_engine_tlc_window_host_trace_${seed} EngineWindowHostTrace EngineWindowHostTrace.cfg pass
+                           WALK app_engine_window_host_walk DATA EngineWindowHostTraceData SEED ${seed} STEPS 200)
+            endforeach()
+            engine_tlc(app_engine_tlc_window_host_trace_bad EngineWindowHostTrace EngineWindowHostTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_window_host_walk DATA EngineWindowHostTraceData SEED 1 STEPS 20 FAULTY calls)
             engine_tlc(app_engine_tlc_walled_runner WalledRunner WalledRunner.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_walled_runner_reap WalledRunner witnesses/WWalledRunnerReapBeforeSweep.cfg
                        invariant PROPERTY NoReapWhileGroupAlive NODEADLOCK)
