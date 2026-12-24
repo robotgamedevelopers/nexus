@@ -565,6 +565,19 @@ Status ServerSync::put_blob(const std::string& blob_id, store::ByteSpan data) {
     return Status::ok();
 }
 
+Status ServerSync::answer_blob(const std::string& blob_id, store::ByteSpan data) {
+    if (blob_id.empty()) return Status::make(Code::Refused, "empty blob_id");
+    const store::Bytes copy(data.begin(), data.end());
+    std::lock_guard<std::mutex> g(mu_);
+    if (blobs_awaited_.erase(blob_id) == 0) return Status::ok();   // no request waits: a new link's asks again
+    bool any_peer = false;
+    for (const auto& [id, cs] : clients_) {
+        (void)id;
+        any_peer = any_peer || cs.initialized;
+    }
+    return any_peer ? send_blob_payload(blob_id, copy) : Status::ok();
+}
+
 Status ServerSync::refuse_blob(const std::string& blob_id, const std::string& reason) {
     std::lock_guard<std::mutex> g(mu_);
     const auto awaited = blobs_awaited_.find(blob_id);

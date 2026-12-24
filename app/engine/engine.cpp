@@ -8,7 +8,10 @@
 #include "app/engine/roster_selection.h"
 #include "app/engine/server_dashboards.h"
 #include "app/engine/session_facts.h"
+#include "app/engine/ssp_sync_bridge.h"
 #include "app/engine/ui_layer_store.h"
+#include "app/engine/window_host.h"
+#include "app/engine/window_keys.h"
 #include "app/engine/window_facts.h"
 #include "app/engine/window_record_kinds.h"
 #include "app/application/surface_bridge.h"
@@ -5113,6 +5116,7 @@ static sync::TranscriptView transcript_view(const window::WindowShell& shell) {
 UnifiedWindowEngine::UnifiedWindowEngine(EngineConfig cfg)
     : cfg_(std::move(cfg)),
       shell_(window::ChromeConfig{}, window::PlatformAuthKind::AppleLocalAuthentication, 600.0, false) {
+    if (cfg_.window_painter) window_host_ = std::make_unique<WindowHost>(cfg_.window_painter);
     if (cfg_.fold_peer_talk) shell_.hide_mode_config().peer_talk = window::PeerTalkMode::Fold;
     // The client lock is off (the desktop asks for no separate unlock), and the shell keeps its platform
     // authenticator, which never grants by itself: no stand-in that grants every request is compiled in here.
@@ -5123,6 +5127,18 @@ UnifiedWindowEngine::UnifiedWindowEngine(EngineConfig cfg)
 }
 
 UnifiedWindowEngine::~UnifiedWindowEngine() = default;
+
+WindowHost::Context UnifiedWindowEngine::window_host_context(std::uint64_t frame_seq) {
+    // Real seconds, on the clock input is stamped with (route_input), or the test's held frame time.
+    const auto at = cfg_.frame_time_override ? cfg_.frame_time_override(frame_seq) : AnimationClock::Clock::now();
+    WindowHost::Context context{shell_, *starlark_};
+    context.sync = win_sync_.get();
+    context.engine = this;
+    context.script_error = starlark_last_error();
+    context.scripts = script_changes_;
+    context.time_s = std::chrono::duration<double>(at.time_since_epoch()).count();
+    return context;
+}
 
 Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool await_handover) {
     if (open_) return Status{};
@@ -5209,6 +5225,8 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
         }
     }
     win_sync_ = std::move(pending);
+    sync_transport_ = sync_transport;
+    sync_link_id_ = sync_transport != nullptr ? sync_transport->connection_id() : 0;
     open_ = true;
     return Status{};
 }
@@ -5322,6 +5340,7 @@ starlark::ReloadResult UnifiedWindowEngine::reload_starlark_if_changed(bool* out
             starlark_last_error_ = rep.error;
         }
     }
+    if (changed) ++script_changes_;
     if (out_changed) *out_changed = changed;
     return rep;
 }
@@ -5432,6 +5451,7 @@ Status UnifiedWindowEngine::render_surface_rgba(
         width_points,
         height_points);
 
+    input_frame_seq_ = frame_seq;
     const auto animation = cfg_.frame_time_override
         ? animation_clock_.sample(cfg_.frame_time_override(frame_seq))
         : animation_clock_.sample();
@@ -5556,37 +5576,20 @@ Status UnifiedWindowEngine::render_surface_rgba(
                                                                  unnamed_session_, true);
     if (text_caret) *text_caret = composer_caret::capture(rf, width_px, height_px, scale);
     rasterize_rendered_frame(rf, width_px, height_px, out_rgba, scale, canvas_rgba_);
+    if (window_host_ && starlark_) {
+        if (surface_module.empty()) (void)reload_starlark_if_changed();   // the branch above did not
+        // The Prax window draws the whole window, the hand-drawn picture where the game shows it (window_host.h).
+        std::string why;
+        const bool drawn = window_host_->paint(window_host_context(frame_seq), width_px, height_px, scale, out_rgba, why);
+        if (!drawn && why != window_host_error_) {
+            std::fprintf(stderr, "nexus window: the Prax window drew nothing: %s\n", why.c_str());
+        }
+        window_host_error_ = drawn ? std::string() : why;
+    }
     return Status{};
 }
 
-namespace {
-
-// Linux sends X11 keysyms, and macOS sends AppKit function-key symbols.
-const char* session_switch_key(std::uint32_t sym, bool menu_open) noexcept {
-    switch (sym) {
-#if defined(_WIN32)
-    case 0x26u:
-#endif
-    case 0xFF52u:
-    case 0xF700u: return "ArrowUp";
-#if defined(_WIN32)
-    case 0x28u:
-#endif
-    case 0xFF54u:
-    case 0xF701u: return "ArrowDown";
-    case '\n':
-    case '\r':
-    case 0xFF0Du: return menu_open ? "Enter" : nullptr;
-    case 27u:
-    case 0xFF1Bu: return "Escape";
-    default: return nullptr;
-    }
-}
-
-}  // namespace
-
 bool UnifiedWindowEngine::handle_session_switch_key(const core::interface::Input& input, double now_sec) {
-    namespace mod = core::interface::mod;
     const auto tab_id = shell_.tab_strip().active_tab_id();
     const auto* tab = shell_.tab_strip().find_tab(tab_id);
     if (starlark_ == nullptr || cfg_.game_root().empty() || !shell_.client_lock().draws_content() ||
@@ -5594,35 +5597,19 @@ bool UnifiedWindowEngine::handle_session_switch_key(const core::interface::Input
         return false;
     }
     const bool menu_open = shell_.active_tab_menu() == window::TabMenuKind::SessionMenu;
-    const char* key = session_switch_key(input.key_sym, menu_open);
-    const auto mods = input.modifiers & (mod::shift | mod::control | mod::alt | mod::super);
-#if defined(__APPLE__)
-    constexpr auto command = mod::super;
-#else
-    constexpr auto command = mod::alt;
-#endif
-    if (key == nullptr || (mods != command && (mods != 0u || !menu_open))) return false;
-
-    const bool other_overlay_open = !menu_open && shell_.is_prompt_suppressed();
-    std::string args = "[\"";
-    if (mods == command) args += "Command+";
-    args += key;
-    args += input.repeated ? "\",true," : "\",false,";
-    args += menu_open ? "true," : "false,";
-    args += other_overlay_open ? "true]" : "false]";
-    const auto routed = starlark_->call(
-        "scripts/views/workspace.star", "bridge_session_switch_intent", args);
-    if (!routed.ok || routed.result_json == "null") return false;
+    const auto action = key_rules_.session_key(*starlark_, win_sync_.get(), key_chord(input), input.repeated, menu_open,
+                                               !menu_open && shell_.is_prompt_suppressed());
+    using Do = SessionKeyAction::Do;
+    if (action.what == Do::NotTheirs) return false;
     if (!shell_.record_user_input(now_sec)) return true;
-    if (routed.result_json == "\"next_session\"") {
-        (void)shell_.step_session(tab_id, 1, now_sec);
-    } else if (routed.result_json == "\"previous_session\"") {
-        (void)shell_.step_session(tab_id, -1, now_sec);
-    } else if (routed.result_json == "\"confirm_session\"") {
+    if (action.close_menu) shell_.close_tab_menu(tab_id);
+    if (action.what == Do::Step) {
+        (void)shell_.step_session(tab_id, action.by, now_sec, action.wrap);
+    } else if (action.what == Do::Pick) {
         (void)shell_.commit_session_selection(tab_id, now_sec);
-    } else if (routed.result_json == "\"dismiss_session_menu\"") {
+    } else if (action.what == Do::Close) {
         shell_.close_tab_menu(tab_id);
-    } else if (routed.result_json == "\"stop\"" && tab->session_id != 0) {
+    } else if (action.what == Do::Stop && tab->session_id != 0) {
         const auto status = submit_session_prompt(std::to_string(tab->session_id), "/stop");
         if (!status.is_ok()) {
             shell_.append_session_command_notice(tab->session_id, "Could not stop: " + status.message);
@@ -5662,6 +5649,11 @@ sync::Status UnifiedWindowEngine::tick_window_sync() {
     if (composer_checkpoint_) {
         win_sync_->allow_checkpointed_commands(composer_checkpoint_->persisted_commands());
     }
+    if (const auto link = sync_transport_->connection_id(); link != sync_link_id_) {
+        // The link came back as a new connection: what the old one had not answered is asked again.
+        sync_link_id_ = link;
+        win_sync_->on_link_reconnected();
+    }
     win_sync_->set_transcript_view(transcript_view(shell_));
     const auto status = win_sync_->tick();
     advance_draft_uploads();
@@ -5672,8 +5664,15 @@ sync::Status UnifiedWindowEngine::tick_window_sync() {
 
 void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
     using core::interface::InputKind;
-    const double now_sec =
-        std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    // Input is stamped with the clock frames are drawn on: the test's held time where one is injected
+    // (frame_time_override), so a desktop test holds one time for paint and input alike.
+    const auto input_at = cfg_.frame_time_override ? cfg_.frame_time_override(input_frame_seq_)
+                                                   : AnimationClock::Clock::now();
+    const double now_sec = std::chrono::duration<double>(input_at.time_since_epoch()).count();
+    if (window_host_ && starlark_ && window_host_->input(window_host_context(input_frame_seq_), input)) {
+        checkpoint_roster_selection();
+        return;
+    }
     switch (input.kind) {
     case InputKind::pointer_down:
         if (input.button == 0) {
@@ -6485,55 +6484,6 @@ static_assert(sync::kUploadChunkBytes + sync::kMaxUploadNameBytes + sync::kMaxUp
                   core::link::kDefaultTxQueueLimit,
               "an upload chunk must fit the link's send queue");
 
-// Bridges Core Layer 4 SSP named channels to Engine Layer A10 sync::ChannelTransport.
-class SspSyncBridge final : public sync::ChannelTransport {
-public:
-    explicit SspSyncBridge(core::link::Session& session, std::uint64_t conn_id = 1)
-        : session_(session), conn_id_(conn_id) {}
-
-    std::uint64_t connection_id() const override { return conn_id_; }
-    void set_connection_id(std::uint64_t conn_id) { conn_id_ = conn_id; }
-
-    void reset() { ids_.clear(); ++conn_id_; }
-    void bind_existing_channels() {
-        for (core::link::ChannelId cid : session_.channels()) {
-            core::link::ChannelStatus st;
-            if (session_.channel_status(cid, st) && st.open && !st.name.empty()) {
-                ids_[st.name] = cid;
-            }
-        }
-    }
-
-    sync::Status send(const std::string& channel, const void* data, std::size_t size) override {
-        bind_existing_channels();
-        auto it = ids_.find(channel);
-        if (it == ids_.end()) {
-            core::link::ChannelId cid = 0;
-            const auto os = session_.open_channel(channel, cid);
-            if (!os.ok()) return sync::Status::make(sync::Code::Failed, os.what);
-            it = ids_.emplace(channel, cid).first;
-        }
-        const auto ws = session_.write_channel(it->second, data, size);
-        if (!ws.ok()) return sync::Status::make(sync::Code::Failed, ws.what);
-        return sync::Status::ok();
-    }
-
-    sync::Status receive(const std::string& channel, void* data, std::size_t capacity, std::size_t& out_got) override {
-        out_got = 0;
-        bind_existing_channels();
-        auto it = ids_.find(channel);
-        if (it == ids_.end()) return sync::Status::ok();
-        const auto rs = session_.read_channel(it->second, data, capacity, out_got);
-        if (!rs.ok()) return sync::Status::make(sync::Code::Failed, rs.what);
-        return sync::Status::ok();
-    }
-
-private:
-    core::link::Session& session_;
-    std::uint64_t conn_id_ = 1;
-    std::map<std::string, core::link::ChannelId> ids_;
-};
-
 }  // namespace
 
 Status check_link_bind_address(const std::string& host) {
@@ -6937,7 +6887,7 @@ Status run_ssp_client(
         const std::int64_t dl = core::link::system_clock().now_ms() + (options.gateway_port ? 30000 : 5000);
         std::string accum;
         while (core::link::system_clock().now_ms() < dl) {
-            (void)session.tick();
+            (void)sync_bridge.tick_link();
             (void)win_eng.tick_window_sync();
             std::string chunk;
             if (session.read_channel_string(mcp_cid, 262144, chunk).ok() && !chunk.empty()) {
@@ -7004,7 +6954,7 @@ Status run_ssp_client(
     // 4. Pump A10 WindowSync until A2 Store records replicate over SSP
     const std::int64_t sync_dl = core::link::system_clock().now_ms() + (options.gateway_port ? 30000 : 5000);
     while (core::link::system_clock().now_ms() < sync_dl) {
-        (void)session.tick();
+        (void)sync_bridge.tick_link();
         if (win_eng.window_sync()) {
             (void)win_eng.tick_window_sync();
             if (win_eng.window_sync()->ready() &&

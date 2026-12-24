@@ -177,7 +177,7 @@ if(NEXUS_UNIFIED_ENGINE)
     # does not have), as v1's window always did. On by default with Clang and AppleClang, off by default with GCC; asked
     # for with GCC, the configure stops. CI says which on every leg (-DNEXUS_PRAX_WINDOW=ON or OFF, v2-unified.yml).
     set(prax_window_default OFF)
-    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT WIN32)   # the window module has no loader on Windows yet
         set(prax_window_default ON)
     endif()
     option(NEXUS_PRAX_WINDOW "Build the Prax window layer (app/window_prax), which fetches Prax" ${prax_window_default})
@@ -219,6 +219,34 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/server_dashboards.h
         engine/ui_layer_store.h
         engine/window_facts.h
+        engine/window_actions.h
+        engine/window_actions.cpp
+        engine/window_element_facts.h
+        engine/window_facts_reader.h
+        engine/window_facts_reader.cpp
+        engine/window_host.h
+        engine/window_host.cpp
+        engine/window_edit_keys.h
+        engine/window_key_rules.h
+        engine/window_key_rules.cpp
+        engine/window_keys.h
+        engine/window_keys.cpp
+        engine/window_state.h
+        engine/window_state.cpp
+        engine/window_sections/find.cpp
+        engine/window_sections/link.cpp
+        engine/window_sections/lock.cpp
+        engine/window_sections/menu.cpp
+        engine/window_sections/modal.cpp
+        engine/window_sections/prompt.cpp
+        engine/window_sections/session.cpp
+        engine/window_sections/tabs.cpp
+        engine/window_sections/terminal.cpp
+        engine/window_sections/window.cpp
+        engine/window_module.h
+        engine/window_module.cpp
+        engine/window_painter.h
+        engine/press_owner.h
         engine/window_record_kinds.h
         engine/wall_enforcer.h
         engine/wall_enforcer.cpp
@@ -298,17 +326,92 @@ if(NEXUS_UNIFIED_ENGINE)
         NEXUS_APP_VERSION_STR="2.0.0")
     target_link_libraries(application PRIVATE nexus_app_engine)
     target_compile_options(application PRIVATE ${app_warnings})
-    set_target_properties(application PROPERTIES
-        PREFIX ""
-        OUTPUT_NAME "application"
-        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+    # The window role draws with the Prax window (row 4.3) from a module of its own, application_window, which only the
+    # window role's entry loads (engine/engine_entry.cpp, app/engine/window_module.h): the application module itself,
+    # which the server role loads too, holds no Prax and needs none of Prax's libraries. The window module's SHA-256 is
+    # compiled into the application module, which refuses any other.
+    # The module itself is defined with the layer (app/window_prax/CMakeLists.txt), built for macOS 26 as Prax is.
+    if(TARGET application_window)
+        set(window_module_sha_dir "${CMAKE_CURRENT_BINARY_DIR}/generated")
+        set(window_module_sha_header "${window_module_sha_dir}/window_module_sha256.h")
+        add_custom_command(OUTPUT "${window_module_sha_header}"
+            COMMAND ${CMAKE_COMMAND} -DMODULE=$<TARGET_FILE:application_window> "-DOUT=${window_module_sha_header}"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/window_prax/cmake/window_module_sha256.cmake"
+            DEPENDS application_window "${CMAKE_CURRENT_SOURCE_DIR}/window_prax/cmake/window_module_sha256.cmake"
+            COMMENT "Recording the window module's SHA-256 for the application module"
+            VERBATIM)
+        target_sources(application PRIVATE "${window_module_sha_header}")
+        target_include_directories(application PRIVATE "${window_module_sha_dir}")
+        target_compile_definitions(application PRIVATE NEXUS_WINDOW_MODULE=1)
+
+        # app_window_prax_module_checks: on the binaries, the application module and nexus-engine hold no Prax symbol
+        # and the window module does (the reversed witness); on Linux the application module loads only the libraries
+        # the app's list allows (no fontconfig: a headless server has none); and the window role's loader takes the
+        # module this build made and refuses any other.
+        foreach(binary application nexus-engine)
+            add_test(NAME app_${binary}_holds_no_prax
+                COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DBINARY=$<TARGET_FILE:${binary}>
+                        -P ${CMAKE_CURRENT_SOURCE_DIR}/window_prax/cmake/no_prax_check.cmake)
+            set_tests_properties(app_${binary}_holds_no_prax PROPERTIES LABELS "unit;check" TIMEOUT 30)
+        endforeach()
+        add_test(NAME app_window_module_holds_prax
+            COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DBINARY=$<TARGET_FILE:application_window>
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/window_prax/cmake/no_prax_check.cmake)
+        set_tests_properties(app_window_module_holds_prax PROPERTIES LABELS "unit;check" TIMEOUT 30
+            PASS_REGULAR_EXPRESSION "holds Prax: [1-9]")
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            add_test(NAME app_application_loads_no_window_library
+                COMMAND ${CMAKE_COMMAND} -DCHECK_FILES= -DPLATFORM=linux -DFORMAT=${app_inputs_format}
+                        -DTOOL=${app_inputs_tool} -DBINARY=$<TARGET_FILE:application> -DSANITIZED=OFF
+                        -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/app_inputs_check.cmake)
+            set_tests_properties(app_application_loads_no_window_library PROPERTIES LABELS "unit;check" TIMEOUT 30)
+        endif()
+        if(NEXUS_APP_TESTS)
+            add_executable(app_window_module_load_test tests/window_module_load_test.cpp engine/window_module.cpp)
+            add_dependencies(app_window_module_load_test application_window)
+            target_sources(app_window_module_load_test PRIVATE "${window_module_sha_header}")
+            target_include_directories(app_window_module_load_test PRIVATE
+                ${CMAKE_CURRENT_SOURCE_DIR}/.. ${CMAKE_CURRENT_SOURCE_DIR}/../core "${window_module_sha_dir}")
+            target_link_libraries(app_window_module_load_test PRIVATE nexus_core_crypto nexus_core_platform ${CMAKE_DL_LIBS})
+            target_compile_options(app_window_module_load_test PRIVATE ${app_warnings})
+            target_compile_definitions(app_window_module_load_test PRIVATE
+                NEXUS_WINDOW_MODULE_PATH="$<TARGET_FILE:application_window>")
+            file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_window_module_load_test)
+            add_test(NAME app_window_module_load_test COMMAND app_window_module_load_test
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_window_module_load_test)
+            set_tests_properties(app_window_module_load_test PROPERTIES LABELS "unit" TIMEOUT 30)
+
+            # The module in a real install: core's signed package carries it (core place-app --window-module), core
+            # places it in apps/<build id>/ beside the application, and the window role core starts there loads it.
+            # POSIX only, as engine_state_dir_test: it hands core's child its connection on descriptor 0.
+            if(NOT WIN32)
+                add_executable(app_window_module_install_test tests/window_module_install_test.cpp)
+                add_dependencies(app_window_module_install_test nexus_core application application_window)
+                target_sources(app_window_module_install_test PRIVATE "${window_module_sha_header}")
+                target_include_directories(app_window_module_install_test PRIVATE
+                    ${CMAKE_CURRENT_SOURCE_DIR}/.. ${CMAKE_CURRENT_SOURCE_DIR}/../core "${window_module_sha_dir}")
+                target_link_libraries(app_window_module_install_test PRIVATE
+                    nexus_core_supervisor nexus_core_boot nexus_core_record nexus_core_link nexus_core_crypto nexus_core_platform)
+                target_compile_options(app_window_module_install_test PRIVATE ${app_warnings})
+                target_compile_definitions(app_window_module_install_test PRIVATE
+                    NEXUS_WI_CORE_BIN="$<TARGET_FILE:nexus_core>"
+                    NEXUS_WI_APP_LIB="$<TARGET_FILE:application>"
+                    NEXUS_WI_WINDOW_MODULE="$<TARGET_FILE:application_window>")
+                file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_window_module_install_test)
+                add_test(NAME app_window_module_install_test COMMAND app_window_module_install_test
+                         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_window_module_install_test)
+                set_tests_properties(app_window_module_install_test PROPERTIES LABELS "unit;functional" TIMEOUT 120)
+            endif()
+        endif()
+    endif()
 
     add_executable(nexus-engine engine/engine_main.cpp)
     target_link_libraries(nexus-engine PRIVATE nexus_app_engine)
     target_compile_options(nexus-engine PRIVATE ${app_warnings})
     set_target_properties(nexus-engine PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+    # Prax is the window module's alone (row 4.3), checked on the binaries (app_window_prax_module_checks below): the
+    # application module and nexus-engine hold no Prax symbol, and the window module does.
 
     if(APPLE)
         nexus_core_sign_program(application)
@@ -347,6 +450,15 @@ if(NEXUS_UNIFIED_ENGINE)
                 "$<TARGET_FILE:application>"
                 "$<TARGET_BUNDLE_CONTENT_DIR:nexus_unified_client_app>/MacOS/application.dylib"
             COMMENT "Staging application.dylib into Nexus.app/Contents/MacOS")
+        if(TARGET application_window)
+            # The window role's own module, beside the application module, which loads it (row 4.3).
+            add_dependencies(nexus_unified_client_app application_window)
+            add_custom_command(TARGET nexus_unified_client_app POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "$<TARGET_FILE:application_window>"
+                    "$<TARGET_BUNDLE_CONTENT_DIR:nexus_unified_client_app>/MacOS/$<TARGET_FILE_NAME:application_window>"
+                COMMENT "Staging the window module into Nexus.app/Contents/MacOS")
+        endif()
         nexus_core_sign_program(nexus_unified_client_app)
 
         if(NEXUS_APP_TESTS)
@@ -487,6 +599,23 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_bridge_test COMMAND app_engine_bridge_test)
         # Functional: it forks real tools and drivers and reads the real clock.
         set_tests_properties(app_engine_bridge_test PROPERTIES LABELS "functional" TIMEOUT 30)
+        # The window's host: when the game is called, and what comes of its answer (app/engine/window_host.h).
+        add_executable(app_engine_window_host_test engine/window_host_test.cpp)
+        target_link_libraries(app_engine_window_host_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_window_host_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_window_host_test)
+        add_test(NAME app_engine_window_host_test COMMAND app_engine_window_host_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_window_host_test)
+        set_tests_properties(app_engine_window_host_test PROPERTIES LABELS "unit" TIMEOUT 60)
+
+        add_executable(app_engine_window_press_walk engine/window_press_walk.cpp)
+        target_include_directories(app_engine_window_press_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+        target_compile_options(app_engine_window_press_walk PRIVATE ${app_warnings})
+        # Its walk (app/engine/models/EngineWindowHostTrace.tla).
+        add_executable(app_engine_window_host_walk engine/window_host_walk.cpp)
+        target_link_libraries(app_engine_window_host_walk PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_window_host_walk PRIVATE ${app_warnings})
+
         add_executable(app_engine_starlark_reload_test engine/engine_starlark_reload_test.cpp)
         target_link_libraries(app_engine_starlark_reload_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_starlark_reload_test PRIVATE ${app_warnings})
@@ -532,7 +661,7 @@ if(NEXUS_UNIFIED_ENGINE)
                 cursor_meter bus_peer_notice secret_redaction
                 model_effort_switch scheduled_wake slash_commands board_roundtrip
                 repeating_wake_cancel turn_interrupt
-                child_agents tool_call_lifecycle starlark_reload image_sync usage_meter session_facts sync_facts dashboards
+                child_agents tool_call_lifecycle starlark_reload image_sync usage_meter session_facts sync_facts dashboards window_keys
                 session_name reply_image attachment
                 three_ai_concurrent window_handover resize_keyboard session_waits
                 secret_dialog multiline_composer transcript_scroll client_lock
@@ -571,6 +700,25 @@ if(NEXUS_UNIFIED_ENGINE)
             set_tests_properties(${target} PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
         endforeach()
         unset(target)
+        if(NOT WIN32)
+            # The window's link comes back after its server restarted, with answers lost: real link sessions in memory.
+            # Not on Windows, whose server reads no reply image from its disk yet.
+            add_executable(app_engine_desktop_link_reconnect_test tests/engine_desktop_link_reconnect_test.cpp)
+            target_link_libraries(app_engine_desktop_link_reconnect_test PRIVATE nexus_app_engine)
+            target_compile_options(app_engine_desktop_link_reconnect_test PRIVATE ${app_warnings})
+            add_test(NAME app_engine_desktop_link_reconnect_test COMMAND app_engine_desktop_link_reconnect_test
+                     "${CMAKE_CURRENT_SOURCE_DIR}/..")
+            set_tests_properties(app_engine_desktop_link_reconnect_test PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
+        endif()
+        # The window child's header drawn by the Prax window, and a click on it (row 4.3, part 2).
+        if(TARGET nexus_app_window_prax)
+            add_executable(app_engine_desktop_prax_window_test tests/engine_desktop_prax_window_test.cpp)
+            target_link_libraries(app_engine_desktop_prax_window_test PRIVATE nexus_app_engine nexus_app_window_prax)
+            target_compile_options(app_engine_desktop_prax_window_test PRIVATE ${app_warnings})
+            add_test(NAME app_engine_desktop_prax_window_test COMMAND app_engine_desktop_prax_window_test
+                     "${CMAKE_CURRENT_SOURCE_DIR}/..")
+            set_tests_properties(app_engine_desktop_prax_window_test PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
+        endif()
         # Swap row 3.10 (t-sp-upgrade-keeps): an upgrade waits only for work, then stops every idle driver, which starts
         # again on its next prompt, as v1.0.80's drain (src/server/drain.h). One test a case, each in its own state
         # directory under one working directory. rig proves the harness. Every case fails on a sanitizer report.
@@ -808,7 +956,7 @@ if(NEXUS_UNIFIED_ENGINE)
         set_tests_properties(app_engine_no_loop_spawn_or_sleep_stale PROPERTIES LABELS unit TIMEOUT 30
             PASS_REGULAR_EXPRESSION "no_loop_spawn_or_sleep:STALE")
 
-        option(NEXUS_ENGINE_MODELS "Run EngineGrant, LoginSeed, EngineAsyncJobs and EngineLineBuffer TLC models, witnesses, and trace walks" OFF)
+        option(NEXUS_ENGINE_MODELS "Run the engine's TLC models, witnesses, and trace walks" OFF)
         if(NEXUS_ENGINE_MODELS)
             if("$ENV{TLA2TOOLS_JAR}" STREQUAL "" OR NOT EXISTS "$ENV{TLA2TOOLS_JAR}")
                 message(FATAL_ERROR "NEXUS_ENGINE_MODELS is ON but TLA2TOOLS_JAR is not set")
@@ -890,6 +1038,30 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_line_buffer_trace_bad EngineLineBufferTrace EngineLineBufferTrace.cfg
                        invariant PROPERTY Matches
                        WALK app_engine_line_buffer_walk DATA EngineLineBufferTraceData SEED 1 STEPS 64 FAULTY count)
+            engine_tlc(app_engine_tlc_window_host EngineWindowHost EngineWindowHost.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_window_host_calls EngineWindowHost witnesses/WEngineWindowHostAlwaysCalls.cfg
+                       invariant PROPERTY StillIsFree NODEADLOCK)
+            engine_tlc(app_engine_tlc_window_host_locked EngineWindowHost witnesses/WEngineWindowHostLockedFallback.cfg
+                       invariant PROPERTY LockedNamesNothing NODEADLOCK)
+            engine_tlc(app_engine_tlc_window_host_silent EngineWindowHost witnesses/WEngineWindowHostSilent.cfg
+                       invariant PROPERTY SaysWhenItIsOld NODEADLOCK)
+            engine_tlc(app_engine_tlc_window_press EngineWindowPress EngineWindowPress.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_window_press_cancel EngineWindowPress witnesses/WEngineWindowPressCancelForgets.cfg
+                       invariant PROPERTY HeldWhereItBegan NODEADLOCK)
+            engine_tlc(app_engine_tlc_window_press_drag EngineWindowPress witnesses/WEngineWindowPressPageDragToKit.cfg
+                       invariant PROPERTY NoHoverUnderAPageDrag NODEADLOCK)
+            engine_tlc(app_engine_tlc_window_press_trace_bad EngineWindowPressTrace EngineWindowPressTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_window_press_walk DATA EngineWindowPressTraceData SEED 1 STEPS 20 FAULTY hover)
+            foreach(seed 1 2 3 4)
+                engine_tlc(app_engine_tlc_window_press_trace_${seed} EngineWindowPressTrace EngineWindowPressTrace.cfg pass
+                           WALK app_engine_window_press_walk DATA EngineWindowPressTraceData SEED ${seed} STEPS 300)
+                engine_tlc(app_engine_tlc_window_host_trace_${seed} EngineWindowHostTrace EngineWindowHostTrace.cfg pass
+                           WALK app_engine_window_host_walk DATA EngineWindowHostTraceData SEED ${seed} STEPS 200)
+            endforeach()
+            engine_tlc(app_engine_tlc_window_host_trace_bad EngineWindowHostTrace EngineWindowHostTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_window_host_walk DATA EngineWindowHostTraceData SEED 1 STEPS 20 FAULTY calls)
             engine_tlc(app_engine_tlc_walled_runner WalledRunner WalledRunner.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_walled_runner_reap WalledRunner witnesses/WWalledRunnerReapBeforeSweep.cfg
                        invariant PROPERTY NoReapWhileGroupAlive NODEADLOCK)

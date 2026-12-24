@@ -101,8 +101,11 @@ app_sync_tlc(app_sync_cursor_trace_faulty AppSyncCursorTrace AppSyncCursorTrace.
              WALK app_sync_walk DATA AppSyncCursorTraceData SEED 1 STEPS 1 FAULTY pendinggrey MODE --cursor)
 
 # A blob the server does not hold, answered by the engine's resolver now or later (reply images): the model at two
-# ids and two asks each, its two reversed witnesses, and the trace walk over the real ServerSync and WindowSync.
+# ids and two asks each, with a file written again between them, its reversed witnesses, and the trace walk over the real ServerSync and WindowSync.
 app_sync_tlc(app_sync_blob_tlc_model AppBlobResolve AppBlobResolve.cfg pass NODEADLOCK)
+app_sync_tlc(app_sync_blob_tlc_rewrite AppBlobResolve AppBlobRewrite.cfg pass NODEADLOCK)
+app_sync_tlc(app_sync_blob_tlc_kept AppBlobResolve witnesses/WAppBlobKept.cfg invariant PROPERTY NothingKept NODEADLOCK)
+app_sync_tlc(app_sync_blob_tlc_kept_stale AppBlobResolve witnesses/WAppBlobKeptStale.cfg invariant PROPERTY Fresh NODEADLOCK)
 app_sync_tlc(app_sync_blob_tlc_resolve_twice AppBlobResolve witnesses/WAppBlobResolveTwice.cfg invariant PROPERTY OneJob NODEADLOCK)
 app_sync_tlc(app_sync_blob_tlc_silent_refusal AppBlobResolve witnesses/WAppBlobSilentRefusal.cfg invariant PROPERTY AnswerOwed NODEADLOCK)
 foreach(seed 1 2 3)
@@ -111,6 +114,8 @@ foreach(seed 1 2 3)
 endforeach()
 app_sync_tlc(app_sync_blob_trace_faulty AppBlobResolveTrace AppBlobResolveTrace.cfg invariant PROPERTY Matches NODEADLOCK
              WALK app_sync_blob_walk DATA AppBlobResolveTraceData SEED 1 STEPS 1 FAULTY resolvetwice)
+app_sync_tlc(app_sync_blob_trace_faulty_keep AppBlobResolveTrace AppBlobResolveTrace.cfg invariant PROPERTY Matches NODEADLOCK
+             WALK app_sync_blob_walk DATA AppBlobResolveTraceData SEED 1 STEPS 1 FAULTY keep)
 
 # A file the window sends the server (attachments), in chunks one at a time, answered now or later by the engine's
 # receiver: the model at two uploads of two chunks and one dropped link or new window, its three reversed witnesses, and the trace

@@ -185,7 +185,15 @@ const char* application_library_name() {
 #else
     return "application.so";
 #endif
-} PackageVerifier& default_verifier() { static HybridPackageVerifier v; return v; }
+}
+const char* window_module_name() {
+#if defined(_WIN32)
+    return "application_window.dll";
+#else
+    return "application_window.so";  // CMake's MODULE suffix on macOS and Linux alike
+#endif
+}
+PackageVerifier& default_verifier() { static HybridPackageVerifier v; return v; }
 bool valid_build_id(const std::string& id) { return id.size() >= 16 && id.size() <= 64 && id.find_first_not_of("0123456789abcdef") == std::string::npos; }
 
 std::string hash_package(const AppPackage& pkg) { std::vector<std::uint8_t> buf; buf.reserve(32 + pkg.server_bytes.size() + pkg.window_bytes.size());
@@ -216,10 +224,10 @@ Status FileRecordStore::read_build_manifest_info(const std::string& root, const 
 Status FileRecordStore::verify_build_placed(const std::string& root, const std::string& build_id, PackageVerifier& verifier) const {
     return (root == root_) ? verify_placed_package(build_id, verifier) : FileRecordStore(root).verify_placed_package(build_id, verifier); }
 
-bool FileRecordStore::is_placed(const std::string& build_id) const { const std::string dir = app_dir(build_id); std::string placed_bytes; SchemaVersion ignored;
+bool FileRecordStore::is_placed(const std::string& build_id) const { const std::string dir = app_dir(build_id); std::string placed_bytes; ManifestInfo mf;
     return valid_build_id(build_id) && read_file(dir + "/placed", 128, placed_bytes).ok() && placed_bytes == build_id + "\n" &&
            (exists(dir + "/manifest.bin") ? exists(dir + "/" + application_library_name()) : (exists(dir + "/server") && exists(dir + "/window"))) &&
-           read_manifest_version(build_id, ignored).ok(); }
+           read_manifest_info(build_id, mf).ok() && (mf.window_module_sha256.empty() || exists(dir + "/" + window_module_name())); }
 
 Status FileRecordStore::read_manifest_info(const std::string& build_id, ManifestInfo& out) const { out = ManifestInfo{};
     if (!valid_build_id(build_id)) return refuse(Code::invalid, "manifest " + build_id + ": invalid build id");
@@ -248,6 +256,12 @@ Status FileRecordStore::read_manifest_info(const std::string& build_id, Manifest
             } else if (p.size() == 3 && p[0] == "state_epoch") {
                 if (!parse_u64(p[1], out.min_readable_state_epoch) || !parse_u64(p[2], out.current_state_epoch) || out.min_readable_state_epoch > out.current_state_epoch)
                     return refuse(Code::invalid, "manifest " + build_id + ": invalid state_epoch");
+            } else if (p.size() == 3 && p[0] == "window") {
+                // The window role's own module (row 4.3), beside the library: only in a unified application's manifest.bin.
+                if (mpath != dir + "/manifest.bin" || !out.window_module_sha256.empty() || p[1] != window_module_name() ||
+                    p[2].size() != 64 || p[2].find_first_not_of("0123456789abcdef") != std::string::npos)
+                    return refuse(Code::invalid, "manifest " + build_id + ": invalid window module");
+                out.window_module_sha256 = p[2];
             } else if (p.size() >= 2 && p[0] == "signature") {
                 out.signature = line.substr(std::strlen("signature "));
                 if (out.signature == "-") out.signature.clear();
@@ -272,7 +286,13 @@ Status FileRecordStore::load_placed_package(const std::string& build_id, AppPack
     const std::string dir = app_dir(build_id);
     if (exists(dir + "/manifest.bin")) {
         if (!(s = read_file(dir + "/" + application_library_name(), kMaxAppBinaryBytes, out.server_bytes)).ok()) return s;
-        out.window_bytes = out.server_bytes;
+        if (mf.window_module_sha256.empty()) {
+            out.window_bytes = out.server_bytes;
+        } else {
+            if (!(s = read_file(dir + "/" + window_module_name(), kMaxAppBinaryBytes, out.window_bytes)).ok()) return s;
+            const std::string got = crypto::sha256_hex(reinterpret_cast<const std::uint8_t*>(out.window_bytes.data()), out.window_bytes.size());
+            if (got != mf.window_module_sha256) return refuse(Code::invalid, "placed " + build_id + ": window module hash mismatch (got " + got + ")");
+        }
     } else if (!(s = read_file(dir + "/server", kMaxAppBinaryBytes, out.server_bytes)).ok() ||
                !(s = read_file(dir + "/window", kMaxAppBinaryBytes, out.window_bytes)).ok()) return s;
     out.schema = mf.schema; out.min_readable_state_epoch = mf.min_readable_state_epoch;
@@ -363,7 +383,8 @@ Status gc_apps_dir_all(const std::string& root, const std::vector<SupervisorReco
 
 
 Status place_impl(const std::string& root, RecordStore& store, PackageVerifier& verifier, const AppPackage& pkg, std::string& out_id, bool single_lib) {
-    if (single_lib && pkg.server_bytes != pkg.window_bytes) return refuse(Code::invalid, "place application: server and window bytes must match unified library");
+    // A unified application is one library for both roles; window bytes of their own are its window module (row 4.3).
+    const bool window_module = single_lib && pkg.window_bytes != pkg.server_bytes;
     if (pkg.server_bytes.size() > kMaxAppBinaryBytes || pkg.window_bytes.size() > kMaxAppBinaryBytes) return refuse(Code::too_long, "place package: payload exceeds 256 MiB limit");
     if (pkg.min_readable_state_epoch > pkg.current_state_epoch) return refuse(Code::invalid, "place package: min_readable_state_epoch exceeds current_state_epoch");
     out_id = hash_package(pkg);
@@ -387,7 +408,11 @@ Status place_impl(const std::string& root, RecordStore& store, PackageVerifier& 
     const std::string dir = apps_root + "/" + out_id;
     const std::string manifest = "NXAPP1\nhash " + out_id + "\nschema " + std::to_string(pkg.schema.major) + " " + std::to_string(pkg.schema.minor) + " " +
                                  std::to_string(pkg.schema.min_minor) + "\nstate_epoch " + std::to_string(pkg.min_readable_state_epoch) + " " +
-                                 std::to_string(pkg.current_state_epoch) + "\nsignature " + (pkg.signature.empty() ? std::string("-") : pkg.signature) + "\n";
+                                 std::to_string(pkg.current_state_epoch) + "\n" +
+                                 (window_module ? std::string("window ") + window_module_name() + " " +
+                                                      crypto::sha256_hex(reinterpret_cast<const std::uint8_t*>(pkg.window_bytes.data()), pkg.window_bytes.size()) + "\n"
+                                                : std::string()) +
+                                 "signature " + (pkg.signature.empty() ? std::string("-") : pkg.signature) + "\n";
     const std::string manifest_path = dir + (single_lib ? "/manifest.bin" : "/manifest");
     if (FileRecordStore fs_existing(root); fs_existing.is_placed(out_id)) {
         std::string existing_manifest;
@@ -402,6 +427,7 @@ Status place_impl(const std::string& root, RecordStore& store, PackageVerifier& 
     if (!(s = durable_make_directory(dir)).ok()) return s;
     if (single_lib) {
         if (!(s = durable_replace(dir + "/" + application_library_name(), pkg.server_bytes.data(), pkg.server_bytes.size(), true)).ok()) return s;
+        if (window_module && !(s = durable_replace(dir + "/" + window_module_name(), pkg.window_bytes.data(), pkg.window_bytes.size(), true)).ok()) return s;
     } else if (!(s = durable_replace(dir + "/server", pkg.server_bytes.data(), pkg.server_bytes.size(), true)).ok() ||
                !(s = durable_replace(dir + "/window", pkg.window_bytes.data(), pkg.window_bytes.size(), true)).ok()) return s;
     if (!(s = durable_replace(manifest_path, manifest.data(), manifest.size())).ok()) return s;

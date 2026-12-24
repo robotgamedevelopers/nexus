@@ -302,8 +302,12 @@ public:
     void stop();
     [[nodiscard]] Status tick();
 
-    // Holds the blob and sends it to the window (and answers a request awaiting it).
+    // Holds the blob and sends it to the window (and answers a request awaiting it): a blob the server has, whose bytes
+    // never change.
     [[nodiscard]] Status put_blob(const std::string& blob_id, store::ByteSpan data);
+    // Answers a request with bytes the resolver read for it: sent, and not held, so the next request for the id is
+    // the resolver's again (a file may have been rewritten since, and nothing piles up while the link lives).
+    [[nodiscard]] Status answer_blob(const std::string& blob_id, store::ByteSpan data);
     // Answers a request awaiting a resolver with a refusal: the window learns the reason (a code).
     // Does nothing for a blob no request awaits (no answer is sent twice, or unasked).
     [[nodiscard]] Status refuse_blob(const std::string& blob_id, const std::string& reason);
@@ -437,7 +441,7 @@ private:
     std::map<std::string, std::uint64_t> live_client_to_conn_;
     std::map<std::string, store::Bytes> blobs_;
     BlobResolver blob_resolver_;
-    // Blob ids the resolver owes an answer (put_blob or refuse_blob). Not part of a handover: a
+    // Blob ids the resolver owes an answer (answer_blob or refuse_blob). Not part of a handover: a
     // window asks again on its new link.
     // Each with whether its asker reads BlobRefused (its request frame's wire version).
     std::map<std::string, bool> blobs_awaited_;
@@ -499,11 +503,15 @@ public:
     // Zero-allocation read view over a replicated record's raw value bytes.
     bool read_record_span(std::string_view kind, std::string_view key,
                           bool (*fn)(store::ByteSpan, void*), void* ctx) const;
+    // A replicated record's version, without its bytes; 0 for none.
+    std::uint64_t record_version(std::string_view kind, std::string_view key) const;
     std::vector<store::Record> list(const std::string& kind, const std::string& key_prefix = {}) const;
     std::map<std::string, store::SchemaVersion> kinds() const;
     std::optional<store::Bytes> get_blob(const std::string& blob_id) const;
+    // The same, given away: the window holds it no more, nor a refusal it had for it.
+    std::optional<store::Bytes> take_blob(const std::string& blob_id);
     // The server's reason (a code) for not sending a blob this window asked for; cleared when the
-    // window asks for it again or its bytes arrive.
+    // window asks for it again or its bytes arrive. "link-lost" is the window's own: the link went before the answer.
     std::optional<std::string> blob_refusal(const std::string& blob_id) const;
 
     // Sends `bytes` to the server as the file `name` for `session` (an attachment), in chunks, one at a time,
@@ -613,6 +621,7 @@ private:
     std::vector<CommandResult> completed_cmds_;
     std::map<std::string, store::Bytes> blobs_;
     std::map<std::string, StagingBlob> staging_blobs_;
+    std::set<std::string> blob_asks_;   // asked for on this link, and not answered yet
     std::map<std::string, std::string> blob_refusals_;
     struct UploadOut {
         std::uint64_t id = 0;

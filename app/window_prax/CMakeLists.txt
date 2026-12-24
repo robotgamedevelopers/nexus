@@ -35,14 +35,35 @@ else()
 endif()
 
 # The Prax side: C++20, as Prax's headers are. Its header has no Prax in it, so C++17 code holds a PraxWindow.
-add_library(nexus_app_window_prax STATIC prax_window.h prax_window.cpp)
-target_include_directories(nexus_app_window_prax PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../starlark)
+# The painter (prax_painter.h) is what the window engine holds (app/engine/window_painter.h): only the window child's
+# application module links this layer (app/CMakeLists.txt, app_window_prax_module_checks).
+# One file pair a kind of node under elements/, and its line in elements/registry.cpp (elements/element.h).
+add_library(nexus_app_window_prax STATIC prax_window.h prax_window.cpp prax_painter.h prax_painter.cpp
+    input_events.h input_events.cpp
+    elements/element.h elements/element.cpp
+    elements/registry.cpp
+    elements/kit_names.h
+    elements/place.h elements/place.cpp
+    elements/box.h elements/box.cpp
+    elements/label.h elements/label.cpp
+    elements/controls.h elements/controls.cpp
+    elements/tab_strip.h elements/tab_strip.cpp
+    elements/legacy.h elements/legacy.cpp
+    elements/picture_loads.h elements/picture_loads.cpp
+    elements/reply.h elements/reply_draw.h elements/reply.cpp elements/reply_table.cpp
+    elements/reply_look.h elements/reply_look.cpp
+    elements/reply_markdown.h elements/reply_markdown.cpp elements/reply_orphan.h)
+# app/sync, app/store and core are here for their types alone (WindowFacts answers with them): nothing of theirs is
+# linked, so the window module holds no second copy of the engine.
+target_include_directories(nexus_app_window_prax PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../..
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../core ${CMAKE_CURRENT_SOURCE_DIR}/../starlark ${CMAKE_CURRENT_SOURCE_DIR}/../sync
+    ${CMAKE_CURRENT_SOURCE_DIR}/../store)
 set_target_properties(nexus_app_window_prax PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
 target_compile_options(nexus_app_window_prax PRIVATE ${window_prax_warnings})
 target_link_libraries(nexus_app_window_prax PRIVATE
     prax::studio_kit prax::ui prax::layout prax::text prax::text_select prax::font prax::font_select
-    prax::draw prax::draw_select prax::gpu prax::gpu_select prax::app prax::core_cpp)
+    prax::draw prax::draw_select prax::gpu prax::gpu_select prax::app prax::texture prax::image prax::image_select
+    prax::compress prax::compress_select prax::svg prax::markdown prax::unicode prax::color prax::core_cpp)
 # Prax builds Release with LTO (its CMakeLists.txt), so its static libraries hold LLVM bitcode, which GNU ld cannot read:
 # on Linux, what links this layer links with lld, as v1's Linux window did (CMakeLists.txt, "Clang on Linux links with
 # lld").
@@ -79,4 +100,35 @@ if(NEXUS_APP_TESTS)
     add_test(NAME app_window_prax_test COMMAND app_window_prax_test
              WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_window_prax_test)
     set_tests_properties(app_window_prax_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+
+    # The text of a message (elements/reply.h), and v1.0.80's own cases of its Markdown and its line breaks.
+    foreach(name reply reply_markdown reply_orphan)
+        set(target app_window_prax_${name}_test)
+        add_executable(${target} tests/${name}_test.cpp)
+        target_link_libraries(${target} PRIVATE nexus_app_window_prax nexus_app_starlark
+            prax::studio_kit prax::image prax::image_select prax::compress prax::compress_select)
+        set_target_properties(${target} PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+        target_compile_options(${target} PRIVATE ${window_prax_warnings})
+        target_compile_definitions(${target} PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/../..")
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/${target})
+        add_test(NAME ${target} COMMAND ${target} WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/${target})
+        set_tests_properties(${target} PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+    endforeach()
+
+endif()
+
+# application_window: the window role's own module (app/engine/window_module.h), the layer and Prax in one loadable
+# module, built here so that it takes this directory's macOS 26. The application module records its SHA-256 and loads
+# it in the window role only (app/CMakeLists.txt, engine/engine_entry.cpp).
+add_library(application_window MODULE window_module.cpp)
+target_link_libraries(application_window PRIVATE nexus_app_window_prax)
+target_compile_options(application_window PRIVATE ${window_prax_warnings})
+set_target_properties(application_window PROPERTIES
+    PREFIX ""
+    OUTPUT_NAME "application_window"
+    CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+if(APPLE)
+    nexus_core_sign_program(application_window)
 endif()
