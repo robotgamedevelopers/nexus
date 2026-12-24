@@ -20,7 +20,6 @@ namespace fs = std::filesystem;
 using nexus::app::test::Desktop;
 using nexus::app::test::PerSessionMockHost;
 using nexus::app::test::Scratch;
-using nexus::app::test::make_text_delta;
 using nexus::app::test::require;
 using nexus::app::test::write_fixture;
 using nexus::app::test::write_roster_fixtures;
@@ -78,8 +77,10 @@ void test_ai_facts(const char* repo_root) {
 
     PerSessionMockHost host([](const std::string& seat, std::string_view line) -> std::vector<std::string> {
         if (seat != "alpha" || line.find("Say hello") == std::string_view::npos) return {};
-        return {R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"af-1"}}})",
-                make_text_delta("Hello.")};
+        drivers::proto::Text text;
+        text.turn = 1;
+        text.delta = "Hello.";
+        return {drivers::proto::encode_driver_message(text)};
     });
     auto files = std::make_shared<Files>();
     files->dir = ENOENT;
@@ -130,17 +131,26 @@ void test_ai_facts(const char* repo_root) {
     files->dir = 0;
     desktop.pump(16);
     require(has(call(desktop, "ready"), "beta=not_ready"), "not looked at again before its time");
-    clock.advance_ms(sync::kNotReadyRecheckMs + 1);
+    clock.advance(sync::kNotReadyRecheckMs + 1);
     require(desktop.pump_until([&] { return has(call(desktop, "ready"), "beta=unknown"); }), "the recheck found it");
 
     // 4. Alpha answers a turn: it can run.
     const auto alpha = desktop.tab("alpha");
+    {
+        // The Mock harness, so that its provider's refusal can be said below.
+        auto mock = server.drivers().session(std::to_string(alpha.session_id))->config;
+        mock.harness = drivers::Harness::Mock;
+        require(server.drivers().create_or_update_session(std::move(mock)).is_ok(), "alpha runs the Mock harness");
+    }
     desktop.type_and_submit(alpha, "Say hello");
     require(desktop.pump_until([&] { return has(call(desktop, "ready"), "alpha=ready"); }), "alpha answered: ready");
 
     // 5. Its provider refuses the login: the account needs a sign-in wherever it is linked, and alpha is not ready.
-    host.enqueue_stdout("alpha",
-                        R"({"type":"result","subtype":"error_during_execution","is_error":true,"error":"authentication_failed","result":"Invalid API key. Please run /login"})");
+    drivers::proto::Error refused;
+    refused.turn = 1;
+    refused.code = drivers::proto::ErrorCode::NoCredential;
+    refused.cause = "refused";
+    host.enqueue_stdout("alpha", drivers::proto::encode_driver_message(refused));
     require(desktop.pump_until([&] { return has(call(desktop, "accounts"), "alpha:fixture/Main//True"); }),
             "the refused account needs a sign-in");
     require(has(call(desktop, "accounts"), "beta:fixture/Main//True") &&
