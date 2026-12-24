@@ -1,7 +1,7 @@
 // The session menu's keys in the real window engine come from the game's rules (scripts/views/window_rules.star), live:
 //   1. as shipped: Command-Down opens the session menu, its own keys move and close it, a held chord opens nothing;
 //   2. the person's layer rebinds them (window_keys), and the next press follows it; the old chord does nothing;
-//   3. a layer whose keys cannot be read leaves the shipped keys standing;
+//   3. a layer whose keys cannot be read leaves the last good keys standing;
 //   4. a key changed in the script on disk acts at the next press, with no restart; a broken script changes nothing;
 //   5. with the Prax window's host in front (a painter that draws and takes nothing), the tab keys and hide mode go
 //      through window.star event: a number selects its tab, a held key does nothing more, the layer rebinds them.
@@ -136,10 +136,16 @@ void test_live_keys(const char* repo_root) {
     press(desktop, kEscape, kCommand);
     require(!menu_open(desktop), "Escape closes the menu with Command held too");
 
-    // 3. Keys that are no map: the shipped ones stand.
+    // 3. Keys that are no map: the last good ones stand.
     put_layer(server, desktop, R"({"version":1,"settings":{"window_keys":7}})");
     press(desktop, kDown, kCommand);
-    require(menu_open(desktop), "a layer the rules cannot read leaves the shipped keys");
+    require(!menu_open(desktop), "the shipped chord is not brought back over the person's");
+    press(desktop, 'j', kCommand);
+    require(menu_open(desktop), "a layer the rules cannot read leaves the last good keys");
+    press(desktop, kEscape);
+    put_layer(server, desktop, R"({"version":1,"settings":{"window_keys":{"Command+J":"next_session"},"find_keys":7}})");
+    press(desktop, 'j', kCommand);
+    require(menu_open(desktop), "nor does a part of it that only the whole answer reads take the keys away");
     press(desktop, kEscape);
     put_layer(server, desktop, R"({"version":1,"settings":{}})");
 
@@ -193,6 +199,29 @@ void test_live_keys(const char* repo_root) {
     require(selected() == second, "the layer's map has no Command-1");
     press(desktop, '9', kCommand);
     require(selected() == first, "and its Command-9 selects the first tab");
+    put_layer(server, desktop, R"({"version":1,"settings":{"window_keys":{"Command+J":5}}})");
+    desktop.render_once();
+    press(desktop, 0xFF53u, kCommand);
+    require(selected() == second, "a bad entry takes no tab key away");
+    press(desktop, '9', kCommand);
+    require(selected() == first, "and the last good layer's keys stand");
+
+    // Typing.
+    const auto asked = desktop.window().window_host()->event_calls();
+    ci::Input text;
+    text.kind = ci::InputKind::text;
+    text.text = "word";
+    desktop.window().route_input(text);
+    for (const char c : std::string("word")) press(desktop, static_cast<std::uint32_t>(c));
+    require(desktop.window().window_host()->event_calls() == asked, "typing asks the game nothing");
+
+    // Hide mode unbound: the hand-drawn window's fixed key does nothing either.
+    put_layer(server, desktop, R"({"version":1,"settings":{"hide_mode_keys":[]}})");
+    desktop.render_once();
+    const bool was = desktop.shell().hide_mode_config().enabled;
+    press(desktop, 'h', kCommand);
+    press(desktop, 'h', kCommand, true);
+    require(desktop.shell().hide_mode_config().enabled == was, "an unbound Command-H does nothing");
 }
 
 }  // namespace
