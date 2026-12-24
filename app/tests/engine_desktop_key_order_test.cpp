@@ -165,7 +165,13 @@ void run(const std::string& repo_root) {
         draw(2);
     };
     const auto act = [&](const char* actions) { (void)engine::run_window_actions({shell, g_now, window.window_sync(), &window}, actions); };
-    const Part page{"the page", KeyHolder::Page, true, [&] { front(board); }, [] {}, {}};
+    const Part page{"the page", KeyHolder::Page, true,
+                    [&] {
+                        front(board);
+                        const std::size_t at = ((kH - 4) * std::size_t{kW} + 4) * 4;
+                        require(settle([&] { return rgba[at] == 16; }, 2000), "the page is drawn");
+                    },
+                    [] {}, {}};
     const Part prompt{"the prompt", KeyHolder::Prompt, true, [&] { front(alpha); }, [] {}, draft};
     const Part find{"the find bar", KeyHolder::FindBar, true,
                     [&] {

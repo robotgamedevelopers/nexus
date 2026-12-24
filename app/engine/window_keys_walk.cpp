@@ -96,13 +96,27 @@ int main(int argc, char** argv) {
         c.time_s = now;
         return c;
     };
+    std::string tab = "window";
     const auto settle = [&] {
+        // The conversation's page as the workspace makes it, as far as the keys go: a prompt.
+        window::WidgetTree tree;
+        if (tab == "prompt") {
+            window::WidgetNode panel;
+            panel.id = 1;
+            window::WidgetNode composer;
+            composer.id = 2;
+            composer.kind = window::WidgetKind::Composer;
+            composer.focusable = true;
+            composer.session_id = 10;
+            const auto root = tree.add_node(panel);
+            (void)tree.add_node(composer, root);
+        }
+        shell.set_panel_tree(1, std::move(tree));
         (void)shell.render_active_frame(0, nullptr, {}, true);
         std::vector<std::uint8_t> rgba(4 * 4 * 4);
         std::string error;
         return host.paint(context(), 4, 4, 1.0f, rgba, error);
     };
-    std::string tab = "window";
     const auto select = [&](const std::string& to) {
         tab = to;
         painter->page = to == "page";
