@@ -1313,14 +1313,8 @@ Status CodexGoalTracker::on_notification(std::string_view method, const JsonValu
             if (changed) *changed = ch;
             return Status::ok();
         }
-        auto obj = g->get_str("objective");
-        auto st = g->get_str("status");
-        if (!obj || obj->empty() || !st) return Status::refused("invalid Codex goal notification");
-        const bool ch = (*st != status || *obj != objective);
-        status = *st;
-        objective = *obj;
+        if (Status rs = read(*g, changed); !rs.is_ok()) return rs;
         ++revision;
-        if (changed) *changed = ch;
     }
     return Status::ok();
 }
@@ -1346,13 +1340,22 @@ Status CodexGoalTracker::on_answer(std::string_view method, const JsonValue& res
         if (changed) *changed = ch;
         return Status::ok();
     }
-    auto obj = g->get_str("objective");
-    auto st = g->get_str("status");
-    if (!obj || obj->empty() || !st) return Status::refused("invalid Codex goal answer");
-    const bool ch = (*st != status || *obj != objective);
+    return read(*g, changed);
+}
+
+// A goal as v1 takes one (drivers/rpc/nexus_rpc/codex_goal.py updated): of this thread, with an objective and a status
+// it knows.
+Status CodexGoalTracker::read(const JsonValue& goal, bool* changed) {
+    const auto obj = goal.get_str("objective");
+    const auto st = goal.get_str("status");
+    static constexpr std::string_view kStatuses[] = {"active", "paused", "blocked", "usageLimited", "budgetLimited", "complete"};
+    if (goal.get_str("threadId").value_or("") != thread_id || !obj || obj->empty() || !st ||
+        std::find(std::begin(kStatuses), std::end(kStatuses), *st) == std::end(kStatuses)) {
+        return Status::refused("Codex returned an invalid goal for this thread");
+    }
+    if (changed) *changed = *st != status || *obj != objective;
     status = *st;
     objective = *obj;
-    if (changed) *changed = ch;
     return Status::ok();
 }
 
@@ -1978,6 +1981,10 @@ std::string HarnessAdapter::encode_initialize(std::uint64_t req_id, std::string_
     return "{}";
 }
 
+void HarnessAdapter::bind_loaded_session(const std::string& id) {
+    if (harness_ == Harness::Grok) vendor_sid_ = id;
+}
+
 void HarnessAdapter::bind_codex_thread(const std::string& id) {
     vendor_sid_ = id;
     goal_.thread_id = id;
@@ -2237,6 +2244,40 @@ std::string HarnessAdapter::encode_stop(std::uint64_t req_id, std::uint64_t turn
     return {};
 }
 
+namespace {
+constexpr std::string_view kGoalQueryId = "goal-get-";
+}
+
+std::string HarnessAdapter::encode_goal_query() const {
+    JsonValue::Object params;
+    params["threadId"] = goal_.thread_id;
+    JsonValue::Object root;
+    root["jsonrpc"] = "2.0";
+    root["id"] = std::string(kGoalQueryId) + std::to_string(goal_.revision);
+    root["method"] = "thread/goal/get";
+    root["params"] = JsonValue(std::move(params));
+    return JsonValue(std::move(root)).dump();
+}
+
+// True for the answer to encode_goal_query, whatever it says: a Codex with no goals refuses the question, which is no
+// error of the turn that runs.
+bool HarnessAdapter::take_codex_goal_answer(const JsonValue& doc, std::vector<proto::DriverMessage>& events_out) {
+    if (harness_ != Harness::Codex || doc.get("method") != nullptr) return false;
+    const auto id = doc.get_str("id");
+    if (!id || id->compare(0, kGoalQueryId.size(), kGoalQueryId) != 0) return false;
+    const JsonValue* result = doc.get("result");
+    if (result == nullptr || result->get("goal") == nullptr) return true;
+    bool changed = false;
+    const std::uint64_t asked_at = std::strtoull(id->c_str() + kGoalQueryId.size(), nullptr, 10);
+    if (goal_.on_answer("thread/goal/get", *result, asked_at, &changed).is_ok() && changed) report_codex_goal(events_out);
+    return true;
+}
+
+// Only an active goal is one the AI works at (v1 codex_goal.py: any other status reports "cleared").
+void HarnessAdapter::report_codex_goal(std::vector<proto::DriverMessage>& events_out) const {
+    events_out.push_back(goal_.active() ? proto::Goal{"set", goal_.objective} : proto::Goal{"cleared", {}});
+}
+
 std::string HarnessAdapter::encode_catalog_query(std::uint64_t req_id) const {
     if (harness_ == Harness::Codex || harness_ == Harness::Muse) {
         return build_jsonrpc_req(req_id, "model/list", JsonValue::object());
@@ -2336,6 +2377,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
     if (!doc.is_object()) return Status::refused("vendor stream line must be a JSON object");
     // A request the harness waits on is answered at once and is no event of the turn (swap row 2.4).
     if (answer_agent_request(doc, now_ms)) return Status::ok();
+    if (take_codex_goal_answer(doc, events_out)) return Status::ok();
 
     if ((harness_ == Harness::Claude || harness_ == Harness::Codex) && active_turn != reply_turn_) {
         reply_turn_ = active_turn;
@@ -2350,8 +2392,24 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
 
     if (harness_ == Harness::Claude) {
         const auto type = doc.get_str("type").value_or("");
+        // Claude's own goal (v1 drivers/claude/src/driver.ts goalSaid): an active_goal of null says it was met.
+        if (type == "active_goal") {
+            if (const JsonValue* value = doc.get("value"); value != nullptr && value->is_null()) {
+                events_out.push_back(proto::Goal{"cleared", {}});
+            }
+            return Status::ok();
+        }
         if (type == "system") {
             const auto subtype = doc.get_str("subtype").value_or("");
+            if (subtype == "local_command_output") {
+                static constexpr std::string_view kSet = "Goal set: ";
+                const std::string content = trim_ascii_copy(doc.get_str("content").value_or(""));
+                if (content.compare(0, kSet.size(), kSet) == 0) {
+                    events_out.push_back(proto::Goal{"set", content.substr(kSet.size())});
+                } else if (content.compare(0, 12, "Goal cleared") == 0 || content == "No goal set") {
+                    events_out.push_back(proto::Goal{"cleared", {}});
+                }
+            }
             if (subtype == "init") {
                 if (auto sid = doc.get_str("session_id"); sid && !sid->empty()) {
                     vendor_sid_ = *sid;
@@ -3491,6 +3549,18 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                 }
             }
         }
+        // Grok's own goal (v1 backends.py grok_goal): a running or a paused one is held; one that is met or cleared is
+        // gone; any other status, budget_limited among them, changes nothing.
+        if (harness_ == Harness::Grok && u && u->is_object() && su == "goal_updated" && !vendor_sid_.empty() &&
+            params->get_str("sessionId").value_or("") == vendor_sid_) {
+            const auto status = u->get_str("status").value_or("");
+            const auto objective = u->get_str("objective").value_or("");
+            if ((status == "active" || status == "user_paused") && !objective.empty()) {
+                events_out.push_back(proto::Goal{"set", objective});
+            } else if (status == "cleared" || status == "complete") {
+                events_out.push_back(proto::Goal{"cleared", {}});
+            }
+        }
         // Native Grok reports children under update, including after the parent
         // reply ends. Grok queues its own follow-up, so never submit a second prompt.
         if (harness_ == Harness::Grok && u && u->is_object() &&
@@ -3702,8 +3772,10 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             }
         }
     } else if ((method == "thread/goal/updated" || method == "thread/goal/cleared") && params) {
-        Status gs = goal_.on_notification(method, *params);
+        bool changed = false;
+        Status gs = goal_.on_notification(method, *params, &changed);
         if (!gs.is_ok()) return gs;
+        if (changed) report_codex_goal(events_out);
     }
 
     return Status::ok();
