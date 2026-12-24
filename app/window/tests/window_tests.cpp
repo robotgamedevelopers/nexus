@@ -817,7 +817,7 @@ void test_reply_images_out_of_sight_are_let_go_and_read_again() {
     }
     win.on_link_reconnected();
     cache.sync_with_window(win);
-    CHECK(cache.find(id(8))->state == ReplyImageState::Refused && cache.find(id(8))->refusal_reason == "unreachable");
+    CHECK(cache.find(id(8))->state == ReplyImageState::Refused && cache.find(id(8))->refusal_reason == "unreachable 3");
 }
 
 void test_issue_1098_image_quote_rich_copy_and_math() {

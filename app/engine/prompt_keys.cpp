@@ -124,7 +124,9 @@ bool UnifiedWindowEngine::prompt_key(const std::string& key, double now_sec) {
         busy = served == sync::CursorState::Busy || served == sync::CursorState::Working;
     }
     // A full send counts what is still on its way too: the take goes after it.
-    const bool uploading = draft_upload_pending(sid);
+    // One message's files are on their way at a time, whichever conversation it is in: any other waits, as in v1
+    // (src/frame_host.cpp:2222).
+    const bool uploading = !draft_uploads_.empty();
     if (key == "Command+Enter" && !sending_bubbles(sid).empty()) ++queued;
 
     std::string state = "{\"key\":" + jl::json_escape(key) + ",\"text\":" + jl::json_escape(text);
@@ -230,10 +232,11 @@ void UnifiedWindowEngine::send_draft(bool after_files) {
         return;
     }
     const bool with_images = !draft.quoted_images.empty() && !goal_set_text(text).empty();   // a goal takes its images with it
-    if (after_files && draft_upload_pending(sid)) {
+    if (after_files && !draft_uploads_.empty()) {
         AfterUpload next{text, shell_.prompt_history_position(sid), std::nullopt};
         if (with_images && !(next.upload = take_draft_with_images(sid))) return;
         composer::clear_text(draft);
+        next.pressed = ++after_upload_presses_;
         after_uploads_[sid].push_back(std::move(next));
         checkpoint_composers();
         return;
