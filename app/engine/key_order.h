@@ -21,8 +21,9 @@ namespace nexus::app::engine {
 // In order: each comes before all below it.
 enum class KeyHolder : std::uint8_t {
     Lock,          // the window is locked
+    Help,          // /help's sheet, which stands over any other card (v1.0.80 src/view.cpp openModal)
     Secret,        // the field a secret or a sign-in's code is typed into
-    Card,          // another card: the archive question, /help
+    Card,          // another card: the archive question
     Lost,          // the Disconnected card
     HandMenu,      // a menu or popup still drawn by hand
     SessionMenu,
@@ -33,10 +34,10 @@ enum class KeyHolder : std::uint8_t {
     Prompt,
     Window         // nothing is typed into: the window's own keys alone
 };
-inline constexpr std::size_t kKeyHolders = 12;
+inline constexpr std::size_t kKeyHolders = 13;
 
 constexpr const char* key_holder_name(KeyHolder h) {
-    constexpr std::array<const char*, kKeyHolders> names{"lock", "secret", "card", "lost", "hand_menu", "session_menu",
+    constexpr std::array<const char*, kKeyHolders> names{"lock", "help", "secret", "card", "lost", "hand_menu", "session_menu",
                                                          "image_menu", "page", "find_bar", "terminal", "prompt", "window"};
     return names[static_cast<std::size_t>(h)];
 }

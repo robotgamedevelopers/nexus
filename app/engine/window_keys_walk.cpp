@@ -127,8 +127,8 @@ int main(int argc, char** argv) {
     };
     if (!select("window") || !settle()) return 3;
 
-    bool lock = false, secret = false, card = false, lost = false, held = false, composing = false;
-    const auto covered = [&] { return lock || secret || card || lost; };
+    bool lock = false, secret = false, help = false, lost = false, held = false, composing = false;
+    const auto covered = [&] { return lock || secret || help || lost; };
     const auto menu_open = [&] { return painter->menu != KeyHolder::Window || shell.active_tab_menu() != window::TabMenuKind::None; };
 
     std::ofstream out(argv[3], std::ios::binary | std::ios::trunc);
@@ -172,8 +172,8 @@ int main(int argc, char** argv) {
             break;
         case 2:
             if (lock) continue;   // help opens by its action, which a locked window does not take
-            over(card, "card");
-            shell.set_help(card);
+            over(help, "help");
+            shell.set_help(help);
             break;
         case 3:
             over(lost, "lost");

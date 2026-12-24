@@ -2,7 +2,7 @@
 \* Who gets a key (app/engine/key_order.h), asked by the window's host for every press, repeat, release, text,
 \* composition and paste.
 \*
-\* What is open claims the keys, and the first in Order holds them. The lock, a secret's card, another card and the
+\* What is open claims the keys, and the first in Order holds them. The lock, help, a secret's card, another card and the
 \* Disconnected card come when they will, over anything. A menu opens only while the tab has the keys, or the session's
 \* by a key of the tab's; a card that opens closes the drawn ones. A press is its holder's: its repeats, its release and its text go
 \* to that holder or to nobody. One key stands for all: each has an owner of its own, and nothing here is between keys.
@@ -10,10 +10,10 @@ EXTENDS Naturals, Sequences
 
 CONSTANT Bug    \* "none", or the fault a witness plants
 
-Order == <<"lock", "secret", "card", "lost", "hand_menu", "session_menu", "image_menu", "page", "find_bar", "terminal",
+Order == <<"lock", "help", "secret", "card", "lost", "hand_menu", "session_menu", "image_menu", "page", "find_bar", "terminal",
            "prompt", "window">>
 Rank(p) == CHOOSE i \in 1..Len(Order) : Order[i] = p
-Over == {"lock", "secret", "card", "lost"}
+Over == {"lock", "help", "secret", "card", "lost"}
 Menus == {"hand_menu", "session_menu", "image_menu"}
 Tabs == {"page", "terminal", "prompt", "window"}
 Parts == Over \cup Menus \cup Tabs \cup {"find_bar"}

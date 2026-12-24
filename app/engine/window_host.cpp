@@ -214,7 +214,8 @@ KeysOpen WindowHost::keys_open(const Context& c) const {
     KeysOpen open = painted_ ? painter_->keys_open() : KeysOpen{};
     open.set(KeyHolder::Lock, !shell.client_lock().draws_content());
     open.set(KeyHolder::Secret, shell.secret_dialog_covers());
-    open.set(KeyHolder::Card, shell.archive_question_open() || shell.help_open());
+    open.set(KeyHolder::Help, shell.help_open());
+    open.set(KeyHolder::Card, shell.archive_question_open());
     open.set(KeyHolder::Lost, shell.disconnected_holds());
     open.set(KeyHolder::HandMenu, shell.hand_menu_open());
     const auto* tab = shell.tab_strip().active_tab();

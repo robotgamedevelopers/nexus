@@ -198,7 +198,7 @@ void run(const std::string& repo_root) {
                             require(shell.archive_question_open(), "the question opens");
                         },
                         [] {}, {}};
-    const Part help{"help", KeyHolder::Card, false, [&] { act(R"([{"do":"show_help"}])"); }, [&] { shell.set_help(false); }, {}};
+    const Part help{"help", KeyHolder::Help, false, [&] { act(R"([{"do":"show_help"}])"); }, [&] { shell.set_help(false); }, {}};
     const Part ask{"the secret's card", KeyHolder::Secret, false,
                    [&] {
                        clock.advance(61'000);   // five a minute are asked, and no more
@@ -328,7 +328,7 @@ void run(const std::string& repo_root) {
 
     // Two over the prompt: the one before in the order has the keys, whichever came first, and the other has them after.
     front(alpha);
-    const Part* const above[] = {&lock, &ask, &help, &lost, &hand, &menu};
+    const Part* const above[] = {&lock, &help, &ask, &lost, &hand, &menu};
     for (std::size_t i = 0; i < std::size(above); ++i) {
         for (std::size_t j = i + 1; j < std::size(above); ++j) {
             for (const bool first_first : {true, false}) {
@@ -339,7 +339,7 @@ void run(const std::string& repo_root) {
                 const bool low_menu = low.holder == KeyHolder::HandMenu || low.holder == KeyHolder::SessionMenu;
                 if (first_first && low_menu) continue;
                 if (!first_first && low.holder == KeyHolder::Lost && high.holder == KeyHolder::Secret) continue;
-                if (low.holder == KeyHolder::Card && first_first) continue;   // help opens where its action is let through
+                if (low.holder == KeyHolder::Help && first_first) continue;   // a locked window takes no action
                 ++pairs;
                 const auto had = draft();
                 (first_first ? high : low).open();
