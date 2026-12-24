@@ -865,10 +865,11 @@ void PlatformWallEnforcer::populate_sibling_homes(std::string_view seat_name,
         fn = sibling_homes_provider_;
     }
     if (!fn || seat_name.empty()) return;
-    // Links are followed only above the outermost listed directory that holds a path, never at it or below: from there
-    // down the other AI writes, and a link it put there (its memory directory turned into one to /Users, say) would
-    // otherwise name this seat's own directories as the other's, and refuse this seat's start. The other AI's own start
-    // refuses a grant that is a link, so what one points to needs no place here.
+    // Only the outermost listed directories go into the plan (one keeps out all that is under it), each with links
+    // followed above it alone, and none that is itself a link. Below such a directory the other AI writes: a link it put
+    // there (its memory directory turned into one to /Users, say) would otherwise name this seat's own directories as
+    // the other's and refuse this seat's start. The other AI's own start refuses a grant that is a link, so what one
+    // points to is not its to keep.
     std::vector<std::string> listed;
     for (const std::string& raw : fn(seat_name)) {
         if (raw.empty() || raw[0] != '/' || raw == "/") continue;
@@ -882,17 +883,15 @@ void PlatformWallEnforcer::populate_sibling_homes(std::string_view seat_name,
         listed.push_back(std::move(p));
     }
     for (const std::string& p : listed) {
-        const std::string* outermost = &p;
         const bool cf = detect_path_case_fold(p);
-        for (const std::string& q : listed) {
-            if (q.size() < outermost->size() && is_same_or_under_raw(fold_wall_path(p, cf), fold_wall_path(q, cf))) {
-                outermost = &q;
-            }
-        }
-        std::string top;
-        if (!expected_non_symlink_dir_path(*outermost, top).ok()) continue;
-        const std::string c = top + p.substr(outermost->size());
-        if (std::find(out.begin(), out.end(), c) == out.end()) out.push_back(c);
+        const bool held = std::any_of(listed.begin(), listed.end(), [&](const std::string& q) {
+            return q.size() < p.size() && is_same_or_under_raw(fold_wall_path(p, cf), fold_wall_path(q, cf));
+        });
+        std::string c;
+        if (held || !expected_non_symlink_dir_path(p, c).ok()) continue;
+        std::error_code ec;
+        if (fs::is_symlink(fs::symlink_status(c, ec))) continue;
+        if (std::find(out.begin(), out.end(), c) == out.end()) out.push_back(std::move(c));
     }
 }
 
