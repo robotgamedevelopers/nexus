@@ -547,7 +547,36 @@ void every_tab_is_settled() {
     CHECK(started.is_ok());
     if (!started.is_ok()) std::fprintf(stderr, "second tab: %s\n", started.message().c_str());
     CHECK(host2.launches.size() == 1);
+    // A driver that runs and may not start any more gets no other turn.
+    auto moved = eng.drivers().session(second)->config;
+    moved.account = "codex-spare";
+    const auto changed = eng.drivers().create_or_update_session(moved);
+    CHECK(!changed.is_ok() && !eng.drivers().session(second)->driver_alive);
+    CHECK(host2.launches.size() == 1);
     eng.close();
+
+    // The account the home was for is cx1's no more: the home goes aside whole, and cx1's tabs start on the other.
+    const fs::path home = s.state / "harness" / "codex" / "cx1";
+    fs::create_directories(home / ".codex", ec);
+    write_file(home / ".codex" / "auth.json", "MADE-UP-LOGIN");
+    const fs::path ais = s.state / "nexus-config/ais.json";
+    std::string text = read_file(ais);
+    const std::string both = R"("accounts":["codex-sub","codex-spare"])";
+    CHECK(text.find(both) != std::string::npos);
+    text.replace(text.find(both), both.size(), R"("accounts":["codex-spare"])");
+    write_file(ais, text);
+    RecordingHost host3;
+    engine::UnifiedServerEngine later(config_for(s, clock, &host3, config.wall_exec_bin));
+    CHECK(later.open().ok());
+    CHECK(read_file(s.state / "harness" / "codex" / ".aside-cx1-codex-sub" / ".codex" / "auth.json") == "MADE-UP-LOGIN");
+    CHECK(!fs::exists(home / ".codex" / "auth.json"));
+    for (const std::string& id : {main_tab, second, other_account}) {
+        CHECK(later.drivers().session(id)->config.account == "codex-spare");
+        const auto on = later.drivers().start_driver(id);
+        CHECK(on.is_ok());
+        if (!on.is_ok()) std::fprintf(stderr, "after the unlink: %s\n", on.message().c_str());
+    }
+    later.close();
 }
 
 // Grok and Antigravity are never told the session's model; Muse is (on turn/start). Each AI's answer is checked

@@ -1353,7 +1353,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     const bool admin = seat_is_admin(rt.snap.config.ai_name);
     const auto decision = launch_key(rt.snap.config, admin);
     if (rt.snap.driver_alive && rt.proc != nullptr) {
-        if (decision == rt.started_key) return Status::ok();
+        if (decision == rt.started_key && !start_refused(rt.snap.config)) return Status::ok();
         // Running under a decision that no longer holds (the authority demoted its AI, say): stop it, start again.
         stop_for_wall_change(rt);
     }
@@ -1773,7 +1773,9 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         return Status::refused("cannot open turn while driver is down or held for sign-in");
     }
     // start_driver also re-decides a live driver: one started under a decision that no longer holds is restarted.
-    if (!rt.snap.driver_alive || rt.proc == nullptr || launch_key(rt.snap.config) != rt.started_key) {
+    // One that runs and may not start any more (tab_start.h) gets no other turn: start_driver stops it and says why.
+    if (!rt.snap.driver_alive || rt.proc == nullptr || launch_key(rt.snap.config) != rt.started_key ||
+        start_refused(rt.snap.config)) {
         Status ss = start_driver(rt.snap.config.session_id);
         if (!ss.is_ok()) return ss;
     }
@@ -3309,6 +3311,7 @@ std::string DriverSessionManager::launch_key(const SessionConfig& c, bool admin)
     add(c.ai_name);
     add(harness_name(c.harness));
     add(c.binary);
+    add(c.account);  // a driver goes on on the login it was started with
     add(c.account_home);
     add(c.project_dir);
     add(c.memory_dir);

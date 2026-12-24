@@ -596,6 +596,7 @@ private:
     ClaudeTokenSource claude_token_source_;
     AdminAuthority admin_authority_;
     StartRefusal start_refusal_;
+    bool start_refused(const SessionConfig& cfg) const { return start_refusal_ && !start_refusal_(cfg).empty(); }
     EngineEnvLookup engine_env_;
     std::vector<std::string> walled_system_reach_;
     TurnRedactorFactory redactor_factory_;
