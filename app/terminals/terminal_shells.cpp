@@ -267,6 +267,12 @@ int TerminalShells::wait_ms() const {
     return static_cast<int>(std::clamp<std::int64_t>(left, 0, kWatchEvery.count()));
 }
 
+// The title the program set, else the shell's name (v1: pr/terminal.h prTerminalTitle).
+std::string TerminalShells::own_title(const Running& t) const {
+    std::string title = t.screen->title();
+    return title.empty() ? launch_.program.substr(launch_.program.rfind('/') + 1) : title;
+}
+
 // Reads what runs in the terminal's foreground, for its title. A group's arguments are read again at each look until it
 // is the shell itself or ssh: its leader may not have run its program yet (v1: src/terminal_watch.h foregroundSettled).
 void TerminalShells::watch(Running& t) {
@@ -277,7 +283,7 @@ void TerminalShells::watch(Running& t) {
     }
     t.looked = true;
     t.foreground = group;
-    t.title = t.screen->title();
+    t.title = own_title(t);
     t.label.observe(t.remote, t.title, std::chrono::duration<double>(Clock::now().time_since_epoch()).count());
     if (t.shown && t.shown->title != t.label.label(t.title)) changed_ = true;
 }
@@ -322,7 +328,7 @@ bool TerminalShells::serve() {
                 t.pending.insert(t.pending.end(), answer_.begin(), answer_.end());
             }
             flush(t);
-            if (!exited && t.screen->title() != t.title) watch(t);      // whose title it is, told as it comes
+            if (!exited && own_title(t) != t.title) watch(t);      // whose title it is, told as it comes
         }
         if (exited) {
             t.process.reset();
@@ -359,7 +365,7 @@ bool TerminalShells::serve() {
 TerminalRef TerminalShells::view(Running& t) {
     const std::string modes = t.modes.text();
     const std::uint64_t revision = t.screen ? t.screen->revision() : 0;
-    const std::string title = t.screen ? t.label.label(t.screen->title()) : std::string();
+    const std::string title = t.screen ? t.label.label(own_title(t)) : std::string();
     if (t.shown && t.shown_revision == revision && t.shown->title == title && t.shown->modes == modes && t.shown->ended == t.ended &&
         t.shown->columns == t.columns && t.shown->rows == t.rows) {
         return t.shown;

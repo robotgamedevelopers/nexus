@@ -461,6 +461,7 @@ void test_ssh() {
     const auto title = [](const std::string& t) { return "printf '\\033]2;" + t + "\\007'"; };
     CHECK(::symlink("/bin/sh", (work + "/ssh").c_str()) == 0);
     const TerminalId id = r.open();
+    CHECK(titled(id, "sh"));        // the shell's name, until something sets one
     r.window.input(id, title("own") + "\r");
     CHECK(titled(id, "own"));
     r.window.input(id, work + "/ssh -c \"" + title("beyond") + "; read x; " + title("left") + "\" nova@space.example\r");

@@ -11,8 +11,8 @@
 // directory asked for when it is one, else the home directory, with TERM=xterm-256color and COLORTERM=truecolor, and
 // the server's environment less every NEXUS_ variable.
 //
-// While a shell runs ssh in its foreground its terminal's title is where that goes, else the one its program set
-// (remote_label.h); four times a second, and at each new title, the foreground is looked at.
+// While a shell runs ssh in its foreground its terminal's title is where that goes, else the one its program set,
+// else the shell's name (remote_label.h); four times a second, and at each new title, the foreground is looked at.
 //
 // Nothing a terminal shows or is sent is written to the store, a log or a file.
 //
@@ -95,6 +95,7 @@ private:
     void end(Running& t, std::string how);
     void hang_up(Running& t);
     void watch(Running& t);
+    std::string own_title(const Running& t) const;
     TerminalRef view(Running& t);
 
     ShellLaunch launch_;
