@@ -59,7 +59,8 @@ public:
         ci::Message m{};
         m.kind = ci::MessageKind::channel;
         m.channel = {op, id, name, reason, payload};
-        if (exited || !session_.send(core_, m).ok()) throw std::runtime_error("the child is gone: " + error());
+        if (exited) throw std::runtime_error("the child is gone: " + error());
+        if (const auto st = session_.send(core_, m); !st.ok()) throw std::runtime_error("the child does not take " + name + ": " + st.what);
     }
     void relay(const ci::Channel& ch) { send(ch.op, ch.name, ch.id, ch.payload, ch.reason); }
 
