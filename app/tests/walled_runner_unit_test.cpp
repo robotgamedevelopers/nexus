@@ -1409,6 +1409,7 @@ void test_server_helper_is_the_servers_alone() {
     coord.set_max_workers_for_test(1);
     AsyncJobSpec tool;
     tool.ai_name = "ada";
+    tool.tool_name = "project_shell";
     tool.conn = coord.ensure_connection(9);
     tool.work = [](const std::atomic<bool>&) { return std::string("x"); };
     CHECK_TRUE(coord.submit(tool).ok() && coord.submit(tool).ok());
