@@ -20,6 +20,7 @@
 // Usage: row32_window_parity_test [repo-root] [fixture-dir]
 
 #include "app/engine/engine.h"
+#include "../common/v1_check.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -46,13 +47,10 @@ namespace {
 namespace fs = std::filesystem;
 namespace ae = nexus::app::engine;
 
-int g_cases = 0;
-int g_failed = 0;
-
+// Each "<fixture id>/<surface>" is a case of its own, with one counted check.
 void verdict(const std::string& id, bool ok, const std::string& why) {
-    ++g_cases;
-    if (!ok) ++g_failed;
-    std::printf("%s row-32 %s%s%s\n", ok ? "PASS" : "FAIL", id.c_str(), ok ? "" : ": ", ok ? "" : why.c_str());
+    v1p::Case c(id);
+    CHECK_V1(ok, why);
 }
 
 bool has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
@@ -125,8 +123,8 @@ std::string active_diagnostics(const ae::UnifiedWindowEngine& win) {
 
 }  // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
+    v1p::card("v1parity_row32_window_test");
 #if defined(_WIN32)
     std::printf("row-32 window: skipped on Windows\n");
     return 0;
@@ -138,26 +136,17 @@ int main(int argc, char** argv) {
     fs::remove_all(scratch, ec);
 
     const auto rows = read_tsv(dir / "refused-bundles.tsv");
-    if (rows.empty()) {
-        std::printf("FAIL row-32 fixture: no rows in %s\n", (dir / "refused-bundles.tsv").string().c_str());
-        return 1;
-    }
+    SETUP(!rows.empty(), "no rows in " + (dir / "refused-bundles.tsv").string());
 
     for (const auto& row : rows) {
-        if (row.size() < 6) {
-            verdict("fixture", false, "refused-bundles.tsv row with fewer than 6 columns");
-            continue;
-        }
+        SETUP(row.size() >= 6, "refused-bundles.tsv row with fewer than 6 columns");
         const std::string& id = row[0];
         const std::string& named = row[4];
 
         // --- window: nothing drawn, the frame unchanged, the reason kept for the applier ---
         {
             const fs::path root = scratch / (id + "-window");
-            if (!copy_game_tree(repo, root)) {
-                verdict(id + "/window", false, "could not copy the game tree from " + repo.string());
-                continue;
-            }
+            SETUP(copy_game_tree(repo, root), id + "/window: could not copy the game tree from " + repo.string());
             ae::EngineConfig cfg;
             cfg.repo_root = root.string();
             cfg.viewport_w = 320;
@@ -165,14 +154,13 @@ int main(int argc, char** argv) {
             ae::UnifiedWindowEngine win(cfg);
             std::string why;
             std::vector<std::uint8_t> good, after;
-            if (!win.open(nullptr).ok()) {
-                why = "the window engine did not open";
-            } else if (!win.render_surface_rgba("scripts/views/fleet_app.star", "build_fleet_surface", "", 1, 320, 200, good).ok()) {
+            SETUP(win.open(nullptr).ok(), id + "/window: the window engine did not open");
+            if (!win.render_surface_rgba("scripts/views/fleet_app.star", "build_fleet_surface", "", 1, 320, 200, good).ok()) {
                 why = "the good frame did not render";
             } else if (!active_diagnostics(win).empty()) {
                 why = "a diagnostic is drawn before any edit: " + active_diagnostics(win);
             } else if (!apply_edit(root, row)) {
-                why = "fixture edit not found in " + row[1];
+                SETUP(false, id + "/window: fixture edit not found in " + row[1]);
             } else if (!win.render_surface_rgba("scripts/views/fleet_app.star", "build_fleet_surface", "", 1, 320, 200, after).ok()) {
                 why = "the frame after the refused edit did not render";
             } else if (const std::string drawn = active_diagnostics(win); !drawn.empty()) {
@@ -188,19 +176,13 @@ int main(int argc, char** argv) {
         // --- server: the applier gets the reason, another AI does not ---
         {
             const fs::path root = scratch / (id + "-server");
-            if (!copy_game_tree(repo, root)) {
-                verdict(id + "/server", false, "could not copy the game tree from " + repo.string());
-                continue;
-            }
+            SETUP(copy_game_tree(repo, root), id + "/server: could not copy the game tree from " + repo.string());
             fs::create_directories(scratch / (id + "-state"), ec);
             ae::EngineConfig cfg;
             cfg.repo_root = root.string();
             cfg.state_dir = (scratch / (id + "-state")).string();
             ae::UnifiedServerEngine srv(cfg);
-            if (!srv.open().ok()) {
-                verdict(id + "/server", false, "the server engine did not open");
-                continue;
-            }
+            SETUP(srv.open().ok(), id + "/server: the server engine did not open");
             const std::string clean = srv.handle_rpc(
                 "bea", R"({"op":"bus.status"})");
             if (!has(clean, "\"ok\":true")) {
@@ -213,11 +195,7 @@ int main(int argc, char** argv) {
                 srv.close();
                 continue;
             }
-            if (!apply_edit(root, row)) {
-                verdict(id + "/server", false, "fixture edit not found in " + row[1]);
-                srv.close();
-                continue;
-            }
+            SETUP(apply_edit(root, row), id + "/server: fixture edit not found in " + row[1]);
             const std::string applier = srv.handle_rpc(
                 "aria", R"({"op":"starlark.call","module":"scripts/views/theme.star","fn":"resolve_theme","args":[]})");
             std::string why;
@@ -238,8 +216,6 @@ int main(int argc, char** argv) {
     }
 
     fs::remove_all(scratch, ec);
-    std::printf("row-32 window: %d cases, %d failed\n", g_cases, g_failed);
-    parity_line("v1parity_row32_window_test", g_cases - g_failed, g_failed);
-    return g_failed == 0 && g_cases > 0 ? 0 : 1;
+    return v1p::finish();
 #endif
 }
