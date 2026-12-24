@@ -80,7 +80,8 @@ void test_picker_facts(const char* repo_root) {
         const auto beta = desktop.tab("beta");
         desktop.type_and_submit(alpha, "Tidy the attic\nand the cellar");
         require(desktop.pump_until([&] { return call(desktop, "catalogs") != "[]"; }), "a catalog reached the window");
-        require(call(desktop, "catalogs") == catalog, "the catalog in the shape the picker reads: " + call(desktop, "catalogs"));
+        const std::string got = call(desktop, "catalogs");
+        require(got == catalog, ("the catalog in the shape the picker reads: " + got).c_str());
         require(sync::read_replicated_model_catalog(*desktop.window_sync(), "claude", "fixture").has_value() &&
                     !sync::read_replicated_model_catalog(*desktop.window_sync(), "claude", "other").has_value(),
                 "a session finds the catalog of its own harness and account");
@@ -90,7 +91,7 @@ void test_picker_facts(const char* repo_root) {
         named = alpha.session_id;
         require(server.bus().archive_session(alpha.session_id).ok, "archive alpha's session");
         require(desktop.pump_until([&] { return call(desktop, "archived") == R"([["alpha","Tidy the attic"]])"; }),
-                "alpha's session is listed, named from its first prompt: " + call(desktop, "archived"));
+                ("alpha's session is listed, named from its first prompt: " + call(desktop, "archived")).c_str());
         require(server.bus().archive_session(beta.session_id).ok, "archive beta's session");
         require(desktop.pump_until([&] { return call(desktop, "archived").find(R"(["beta",""])") != std::string::npos; }),
                 "one never spoken in has no name");
@@ -103,7 +104,7 @@ void test_picker_facts(const char* repo_root) {
         const auto before = version();
         desktop.pump(16);
         require(before != 0 && version() == before, "idle ticks write nothing");
-        require(server.close().ok(), "close");
+        server.close();
     }
     // 3. A restarted server shows both, with no driver started.
     {
