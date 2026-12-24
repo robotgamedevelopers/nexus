@@ -76,9 +76,12 @@ struct Rig {
         host.enqueue_stdout_all(line);
         CHECK(mgr->poll_session("1", 0, ++now).is_ok());
     }
+    // The lines that hold the text, but for the one with nexus's own instructions, which may hold any words.
     std::size_t count(std::string_view text) const {
         std::size_t n = 0;
-        for (const auto& l : lines) n += l.find(text) != std::string::npos ? 1 : 0;
+        for (const auto& l : lines) {
+            if (l.find("appendSystemPrompt") == std::string::npos && l.find(text) != std::string::npos) ++n;
+        }
         return n;
     }
     // The conversation, one letter and its text an entry: P the person's, A the AI's, N a notice.
@@ -165,14 +168,14 @@ void test_a_failed_turn_gives_it_back() {
 void test_a_cut_turn_says_so() {
     Rig r;
     r.send("one");
-    r.send("the second");
+    r.send("two");
     CHECK(r.mgr->take_queue("1", "\n\n", ++r.now).is_ok());
     r.host.exit_all(1);
     CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
     CHECK(r.snap().queue.empty());
     CHECK(r.shown().find("N:1 message written into the turn may not have reached ada; send again what you still want "
                          "it to have.|") != std::string::npos);
-    CHECK(r.count("the second") == 1);
+    CHECK(r.count("two") == 1);
 }
 
 // Read and answered in its own turn, it is done with: a later turn that fails, or a driver that goes under one, neither
@@ -198,7 +201,6 @@ void test_a_later_turn_leaves_it_alone() {
         }
         CHECK(r.snap().open_turn == 0);
         CHECK(r.snap().queue.empty());
-        if (r.count("two") != 1) for (const auto& l : r.lines) std::fprintf(stderr, "LINE %s\n", l.c_str());
         CHECK(r.count("two") == 1);
         CHECK(r.shown().find("may not have reached") == std::string::npos);
     }
