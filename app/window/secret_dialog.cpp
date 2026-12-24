@@ -198,6 +198,14 @@ Status SecretDialogController::paste(std::string_view text) {
     return Status::ok();
 }
 
+Status SecretDialogController::set_typed(std::string_view text) {
+    if (!card_.open) return Status::refused("secret dialog is not open");
+    if (!text.empty()) return paste(text);
+    secure_wipe_string(card_.pill.secret_bytes);
+    card_.error_message.clear();
+    return Status::ok();
+}
+
 Status SecretDialogController::type_char(char ch) {
     if (!card_.open) return Status::refused("secret dialog is not open");
     const unsigned char u = static_cast<unsigned char>(ch);

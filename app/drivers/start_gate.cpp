@@ -57,6 +57,7 @@ Status DriverSessionManager::pass_start_gate(Runtime& rt, bool& ready) {
 }
 
 Status DriverSessionManager::start_arrived(Runtime& rt, std::uint64_t now_ms) {
+    if (closed_meanwhile(rt)) return Status::ok();
     const std::string session_id = rt.snap.config.session_id;
     const std::uint32_t failed_before = rt.snap.failed_starts;
     Status ss = start_fresh_driver(rt, session_id, now_ms);
@@ -70,6 +71,7 @@ Status DriverSessionManager::start_arrived(Runtime& rt, std::uint64_t now_ms) {
 }
 
 Status DriverSessionManager::refuse_start(Runtime& rt, std::string reason) {
+    if (closed_meanwhile(rt)) return Status::ok();
     end_start_wait(rt);
     rt.snap.driver_down = true;
     if (rt.restart) {
@@ -81,15 +83,27 @@ Status DriverSessionManager::refuse_start(Runtime& rt, std::string reason) {
     // As a start refused at once (keep_refused_prompt): the person's prompt it was for waits in the queue, and the
     // conversation says why.
     rt.start_refused = true;
+    Status ps = say_refused_wait(rt, Status::refused(reason));
+    return ps.is_ok() ? Status::refused(std::move(reason)) : ps;
+}
+
+Status DriverSessionManager::say_refused_wait(Runtime& rt, const Status& why) {
     if (std::any_of(rt.snap.queue.begin(), rt.snap.queue.end(), [](const auto& q) { return !q.is_peer && !q.is_wake; })) {
-        say_start_refused(rt, Status::refused(reason));
+        say_start_refused(rt, why);
     } else {
         rt.snap.last_turn_errored = true;
         rt.snap.last_error_code = "driver_start";
-        rt.snap.last_error_message = scrub_text(reason);
+        rt.snap.last_error_message = scrub_text(why.message());
     }
-    Status ps = persist_session(rt.snap);
-    return ps.is_ok() ? Status::refused(std::move(reason)) : ps;
+    return persist_session(rt.snap);
+}
+
+bool DriverSessionManager::closed_meanwhile(Runtime& rt) {
+    if (session_is_live(rt.snap.config.session_id)) return false;
+    end_start_wait(rt);
+    rt.start_owed = false;
+    rt.restart.reset();  // it has no part in its AI's restart
+    return true;
 }
 
 bool DriverSessionManager::starts_before_prompt(const std::string& session_id) const {
@@ -98,6 +112,18 @@ bool DriverSessionManager::starts_before_prompt(const std::string& session_id) c
     const Runtime& rt = it->second;
     return boots_before_prompt(rt.snap.config.harness) || needs_definition(rt) ||
            (login_gate_ && rt.snap.config.harness != Harness::Mock);
+}
+
+bool DriverSessionManager::starts_again_first(const std::string& session_id) const {
+    const auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return false;
+    const Runtime& rt = it->second;
+    if (!rt.proc || !rt.snap.driver_alive || rt.snap.open_turn != 0 || rt.closing_since_ms ||
+        rt.codex_boot != Runtime::CodexBoot::Ready) {
+        return false;
+    }
+    return launch_key(rt.snap.config) != rt.started_key || start_refused(rt.snap.config) || owes_unread_definition(rt) ||
+           login_wants_new_driver(rt) || (setting_needs_new_driver(rt) && rt.snap.child_count == 0);
 }
 
 bool DriverSessionManager::start_waits(const std::string& session_id) const {

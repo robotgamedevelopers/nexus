@@ -3,6 +3,7 @@
 #include "addressing.h"
 
 #include <algorithm>
+#include <charconv>
 #include <limits>
 #include <set>
 
@@ -184,7 +185,20 @@ const ScheduledWake* overdue_wake(const BusState& state, const BusMessage& m, st
     return nullptr;
 }
 
-std::string overdue_prompt(const std::vector<std::pair<const ScheduledWake*, std::string>>& items, std::uint64_t now_ms) {
+namespace {
+
+// The due time an occurrence's id carries ("<wake id>@<ms>"); 0 when it carries none.
+std::uint64_t occurrence_due(const BusMessage& m) {
+    const auto at = m.id.rfind('@');
+    std::uint64_t due = 0;
+    if (at != std::string::npos) (void)std::from_chars(m.id.data() + at + 1, m.id.data() + m.id.size(), due);
+    return due;
+}
+
+// The overdue timed messages of one turn: for the AI (each item its envelope), or as the person sees them (`shown`:
+// each item its subject and text, under a line that names its author and id; v1 src/sync/notes.cpp overdueDisplay).
+std::string overdue_text(const std::vector<std::pair<const ScheduledWake*, std::string>>& items, std::uint64_t now_ms,
+                         bool shown) {
     const std::size_t n = items.size();
     std::string out =
         n == 1 ? std::string("A timed message came due while you were away or busy. It is marked OVERDUE with the time "
@@ -200,8 +214,51 @@ std::string overdue_prompt(const std::vector<std::pair<const ScheduledWake*, std
         // Minutes are enough to say how late it is.
         if (const auto cut = late.find_last_of("dhm"); cut != std::string::npos && late.back() == 's') late.resize(cut + 1);
         out += "\n\n" + (n == 1 ? std::string() : "[" + std::to_string(i + 1) + " of " + std::to_string(n) + "] ") +
-               "OVERDUE: due " + utc_time(w.due_at_ms) + " (" + late + " ago; set " + utc_time(w.posted_at_ms) + ")\n" +
-               items[i].second;
+               "OVERDUE: due " + utc_time(w.due_at_ms) + " (" + late + " ago; set " + utc_time(w.posted_at_ms) + ")" +
+               (shown ? ", from " + w.author_ai + " (id " + w.id + ")\n\n" : std::string("\n")) + items[i].second;
+    }
+    return out;
+}
+
+}  // namespace
+
+std::string overdue_prompt(const std::vector<std::pair<const ScheduledWake*, std::string>>& items, std::uint64_t now_ms) {
+    return overdue_text(items, now_ms, false);
+}
+
+std::vector<std::string> shown_messages(const BusState& state, const std::vector<BusMessage*>& batch,
+                                        const std::vector<const ScheduledWake*>& overdue, std::uint64_t now_ms) {
+    std::vector<std::string> out;
+    if (!overdue.empty()) {
+        // Of one author, that author's; of several, nexus's (each names its own below).
+        const std::string& first = overdue.front()->author_ai;
+        const bool one = std::all_of(overdue.begin(), overdue.end(),
+                                     [&](const ScheduledWake* w) { return w->author_ai == first; });
+        std::vector<std::pair<const ScheduledWake*, std::string>> items;
+        for (const ScheduledWake* w : overdue) items.emplace_back(w, w->subject + "\n\n" + w->body);
+        out.push_back("nexus/" + (one ? first : std::string("nexus")) + "\n" + overdue_text(items, now_ms, true));
+    }
+    for (std::size_t i = overdue.size(); i < batch.size(); ++i) {
+        const BusMessage& m = *batch[i];
+        const std::string text = m.subject.empty() ? m.body : m.subject + "\n\n" + m.body;
+        if (m.from_timer) {
+            const ScheduledWake* wake = nullptr;
+            for (const auto& w : state.wakes) {
+                if (is_occurrence_of(m, w.id)) wake = &w;
+            }
+            std::string head;
+            if (wake != nullptr && wake->every_ms > 0) {
+                head = "Timer, due " + utc_time(occurrence_due(m)) + ", every " + duration_text(wake->every_ms) +
+                       " (key " + wake->key + ")\n\n";
+            } else if (wake != nullptr) {
+                head = "Note, set for " + utc_time(occurrence_due(m)) + "\n\n";
+            }
+            out.push_back("nexus/" + m.from_ai + "\n" + head + text);
+        } else if (m.upstream_id.empty()) {
+            out.push_back("nexus/" + m.from_ai + "\n" + text);
+        } else if (ascii_lower(m.from_ai) != ascii_lower(m.to_ai)) {
+            out.push_back(m.from_ai + "\n" + m.body);
+        }
     }
     return out;
 }

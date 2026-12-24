@@ -39,6 +39,7 @@ struct WindowPaint {
 struct WindowOutput {
     bool has_caret = false;               // text is being edited, and its caret is here, logical px: an input method's place
     float caret_x = 0.0f, caret_y = 0.0f, caret_w = 0.0f, caret_h = 0.0f;
+    bool secret = false;                  // and what is typed there is a secret: the platform's secure keyboard entry
     std::uint8_t cursor = 0;              // Prax's cursor over the window (pr/app_input.h PrAppCursor), 0 the arrow
 };
 
@@ -80,6 +81,10 @@ public:
 
     // As of the last frame or input.
     virtual WindowOutput output() const = 0;
+
+    // Whether the tree in force draws the menus that drop from the header, and has their input; otherwise the hand-drawn
+    // window does.
+    virtual bool draws_menus() const { return false; }
 
     // Whether an animation is running, so another frame is wanted though nothing changed.
     virtual bool wants_frame(double time_s) const = 0;

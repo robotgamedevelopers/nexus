@@ -184,14 +184,21 @@ bool DriverSessionManager::login_proved_by(const Runtime& rt, const proto::Done&
     return !no_model && account_signed_out(rt.snap.config.account) && !driver_older_than_refusal(rt);
 }
 
+bool DriverSessionManager::login_wants_new_driver(const Runtime& rt) const {
+    return rt.refused_login || (rt.proc && rt.snap.child_count == 0 && driver_older_than_refusal(rt));
+}
+
+bool DriverSessionManager::login_changes(const Runtime& rt) const {
+    return rt.proc && rt.snap.child_count == 0 && login_changing_ && rt.snap.config.harness == Harness::Claude &&
+           !rt.snap.config.account.empty() && login_changing_(rt.snap.config.account);
+}
+
 void DriverSessionManager::end_refused_driver(Runtime& rt, bool adopt) {
     // A refusal that named no turn left the open one going (sessions.cpp, an error without a turn): never cut it here.
     // The driver is replaced at the next turn.
     if (rt.snap.open_turn != 0) return;
-    // adopt: Claude began a turn of its own, which goes on where it runs, whatever becomes of the token.
-    const bool changing = !adopt && login_changing_ && rt.snap.config.harness == Harness::Claude &&
-                          !rt.snap.config.account.empty() && login_changing_(rt.snap.config.account);
-    if (!rt.refused_login && !(rt.proc && rt.snap.child_count == 0 && (driver_older_than_refusal(rt) || changing))) return;
+    // adopt: Claude began a turn of its own, which goes on where it runs, on a token that has not been refused.
+    if (!login_wants_new_driver(rt) && (adopt || !login_changes(rt))) return;
     rt.refused_login = false;
     if (rt.proc) {
         (void)rt.proc->terminate(true);

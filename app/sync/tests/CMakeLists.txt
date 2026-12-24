@@ -85,6 +85,13 @@ target_compile_options(app_sync_bench PRIVATE ${app_sync_warnings})
 add_test(NAME app_sync_bench COMMAND app_sync_bench --iters 100000 WORKING_DIRECTORY ${run_dir})
 set_tests_properties(app_sync_bench PROPERTIES LABELS bench TIMEOUT 60)
 
+add_executable(app_sync_session_action_test session_action_test.cpp)
+target_compile_definitions(app_sync_session_action_test PRIVATE ${test_defs})
+target_link_libraries(app_sync_session_action_test PRIVATE nexus_app_sync Threads::Threads)
+target_compile_options(app_sync_session_action_test PRIVATE ${app_sync_warnings})
+add_test(NAME app_sync_session_action COMMAND app_sync_session_action_test WORKING_DIRECTORY ${run_dir})
+set_tests_properties(app_sync_session_action PROPERTIES LABELS unit TIMEOUT 60)
+
 add_executable(app_sync_prompt_outbox_test prompt_outbox_test.cpp)
 target_compile_definitions(app_sync_prompt_outbox_test PRIVATE ${test_defs})
 target_link_libraries(app_sync_prompt_outbox_test PRIVATE nexus_app_sync Threads::Threads)
@@ -140,3 +147,15 @@ add_executable(app_transcript_walk transcript_walk.cpp)
 target_compile_definitions(app_transcript_walk PRIVATE ${test_defs})
 target_link_libraries(app_transcript_walk PRIVATE nexus_app_sync)
 target_compile_options(app_transcript_walk PRIVATE ${app_sync_warnings})
+
+# The walk for app/sync/models/AppTranscriptGrowthTrace.tla.
+add_executable(app_transcript_growth_walk transcript_growth_walk.cpp)
+target_compile_definitions(app_transcript_growth_walk PRIVATE ${test_defs})
+target_link_libraries(app_transcript_growth_walk PRIVATE nexus_app_sync)
+target_compile_options(app_transcript_growth_walk PRIVATE ${app_sync_warnings})
+
+# The walk for app/sync/models/AppTranscriptHistoryTrace.tla.
+add_executable(app_transcript_history_walk transcript_history_walk.cpp)
+target_compile_definitions(app_transcript_history_walk PRIVATE ${test_defs})
+target_link_libraries(app_transcript_history_walk PRIVATE nexus_app_sync)
+target_compile_options(app_transcript_history_walk PRIVATE ${app_sync_warnings})

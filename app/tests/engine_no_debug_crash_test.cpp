@@ -46,6 +46,7 @@ void check_side_survives_debug_crash(const std::string& mode, ci::Side side, con
     sopts.environment = {
         "PATH=/usr/local/bin:/usr/bin:/bin",
         "NEXUS_ENGINE_STATE_DIR=" + state_dir.string(),
+        "NEXUS_SILENT=1",  // no test plays a sound
     };
     sopts.handles = {
         {1, 1},

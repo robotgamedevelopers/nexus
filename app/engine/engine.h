@@ -25,6 +25,7 @@
 #include "app/engine/window_key_rules.h"
 #include "app/engine/tab_start.h"
 #include "app/engine/window_painter.h"
+#include "app/window_audio/ui_audio_output.h"
 #include "app/jobs/jobs.h"
 #include "app/migration/handover.h"
 #include "app/runtime/abi.h"
@@ -39,6 +40,7 @@
 #include "app/users/users.h"
 #include "app/vault/include/nexus/vault/vault.h"
 #include "app/wall/wall.h"
+#include "app/window/composer.h"
 #include "app/window/window_shell.h"
 #include "core/held/held.h"
 #include "core/interface/interface.h"
@@ -47,6 +49,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -143,6 +146,8 @@ struct EngineConfig {
     std::function<std::string(const std::string& host)> login_reach_override;
     // Deterministic frame time for pixel comparisons across independent renderers.
     AnimationClock::Clock::time_point (*frame_time_override)(std::uint64_t) = nullptr;
+    // The date the window's clock shows; with the frames' time held and no date given, the window has no clock.
+    std::time_t (*window_date_override)() = nullptr;
     // (actor, grant) pairs written into A2 kind "engine_grant" after the store opens.
     // Empty: no grants. Nothing is implied for any seat name.
     std::vector<std::pair<std::string, std::string>> initial_grants;
@@ -171,6 +176,11 @@ struct EngineConfig {
     std::shared_ptr<WindowPainter> window_painter;
     // A test's sign-in run in place of a provider's own program (app/engine/sign_in_runner.h).
     std::function<signin::LoginEnd(const signin::LoginJob& job)> sign_in_run_override;
+    // What opens the audio output of the window's sounds (app/engine/window_sounds.h): the system's, given by the window
+    // role alone (engine/engine_entry.cpp). Empty, as in the server and in every test that gives
+    // none: the window plays nothing. window_sound_thread false: a test takes the voice's turns itself.
+    window_audio::UiAudioOpen window_sound_output;
+    bool window_sound_thread = true;
     // Opens an address in the system's browser, for a sign-in's page (app/engine/window_secrets.h); false when it could
     // not. Unset: no page is opened, and the person is told.
     std::function<bool(const std::string& url)> open_url;
@@ -392,6 +402,8 @@ public:
     void pump_sync();
     sync::ServerSync* server_sync() noexcept { return server_sync_.get(); }
     std::size_t tick_bus();
+    // Whether a driver has a turn open, child agents running or prompts waiting: words may come at any moment.
+    [[nodiscard]] bool drivers_at_work() const;
     DriverPollSlice last_driver_poll_slice() const noexcept { return driver_polling_.last_slice(); }
 
     // Dispatches unified Engine + A7 MCP + A13/Starlark S2/S4/S5/S7 JSON-RPC or verb calls.
@@ -524,6 +536,9 @@ private:
     store::Status record_prompt_result(const sync::PromptOutboxRecord& row,
                                        const sync::PromptDispatchOutcome* result);
     store::Status dispatch_window_prompts(std::uint64_t now_ms);
+    // The person's acts on a session (session_actions.cpp).
+    drivers::Status carry_out_session_action(const sync::PromptOutboxRecord& row, std::uint64_t now_ms);
+    store::Status record_action_result(const sync::PromptOutboxRecord& row, const sync::PromptDispatchOutcome& result);
     store::Status queue_session_create(const sync::SyncCommand& cmd, store::Transaction& tx, sync::CommandResult& res);
     store::Status provision_window_sessions();
     store::Status publish_roster_sessions();
@@ -533,6 +548,7 @@ private:
     store::Status project_driver(const drivers::SessionSnapshot& snap, std::uint64_t sid);
     bool recover_prompts_ = true;
     std::map<std::uint64_t, sync::SessionActivityInputs> published_activity_;
+    std::map<std::uint64_t, std::string> published_stamp_;  // what each session was when its projection was last published
     // What each session's transcript records hold, so a projection writes only what changed.
     sync::TranscriptLog transcript_log_;
     bool dispatch_starlark_capability(
@@ -695,6 +711,13 @@ private:
 
 class ComposerCheckpoint;
 class RosterSelection;
+class WindowSounds;
+
+// v1.0.80 View::goalSetText: the goal of a `/goal <text>` line, else empty (app/engine/attachment_send.cpp).
+[[nodiscard]] std::string goal_set_text(const std::string& text);
+// Whether `text` is the command that signs the conversation's account in (scripts/views/workspace.star's /signin).
+[[nodiscard]] bool asks_for_sign_in(starlark::StarlarkHost* host, const std::string& text);
+class TabOrder;
 
 // Unified Window-Side Engine (A10 WindowSync + A13/ui_kit + S1/S3/S9 Views + A11 WindowShell).
 class UnifiedWindowEngine {
@@ -717,20 +740,41 @@ public:
     window::WindowShell& shell() noexcept { return shell_; }
     const window::WindowShell& shell() const noexcept { return shell_; }
     [[nodiscard]] bool active_draft_is_slash_command();
-    void submit_active_draft();
+    // The shown session's prompt (app/engine/prompt_keys.cpp). prompt_key is a press of one of its keys, by the game's
+    // name for it; the rest are the actions the game answers with (app/engine/window_actions.cpp).
+    bool prompt_key(const std::string& key, double now_sec);
+    void nudge_shown();
+    void hold_draft();
+    void submit_active_draft(bool interrupt = false);
+    void send_draft(bool after_files = false);
+    void take_queue();
+    void clear_prompt();
+    void prompt_notice(const std::string& text);
+    // What this window sent and the state heard does not show yet.
+    const window::SentPrompts& sent_prompts() const noexcept { return sent_prompts_; }
+    // The session's sending bubbles, oldest first, the one whose files are still going last.
+    [[nodiscard]] std::vector<std::string> sending_bubbles(std::uint64_t session_id) const;
+    // The window's sounds: the overlay's owner raises its events there (launched, overlay_shown, overlay_hidden).
+    WindowSounds& sounds() noexcept { return *sounds_; }
     void apply_draft_submission_results();
     // A draft that carries quoted images goes as v1 sent attachments (app/engine/attachment_send.cpp): each image
-    // uploaded to the server in turn, its line in the prompt made its path there, then the prompt sent. While
-    // that runs the session's draft stays as it is; a failed upload leaves it so and says why.
+    // uploaded to the server in turn, its line in the prompt made its path there, then the prompt sent. A message
+    // that cannot go comes back to the prompt, held.
     [[nodiscard]] bool draft_upload_pending(std::uint64_t session_id) const;
     [[nodiscard]] sync::Status submit_session_prompt(const std::string& sid, const std::string& prompt,
                                                      std::uint64_t* out_cmd_seq = nullptr);
     [[nodiscard]] sync::Status create_session_for_ai(const std::string& ai, std::uint64_t* out_cmd_seq = nullptr);
+    // One of the person's acts on a session, by its command's name (app/sync/session_action.h).
+    [[nodiscard]] sync::Status send_session_action(const char* command, std::uint64_t session_id,
+                                                   const std::string& text = {});
     sync::WindowSync* window_sync() noexcept { return win_sync_.get(); }
-    // Secrets and sign-ins (app/engine/window_secrets.h); null with no sync transport.
-    WindowSecrets* secrets() noexcept { return secrets_.get(); }
+    // Where the screen's camera housing lies over the window, logical px from its top left, y down; all 0 for none. For
+    // each frame tick, before its frame is drawn (core's FrameTick, once it carries it).
+    void set_window_notch(float left, float top, float right, float bottom);
     // The Prax window's host, null without a painter (its counts of calls to the game are what a test of cost reads).
     const WindowHost* window_host() const noexcept { return window_host_.get(); }
+    // Secrets and sign-ins (app/engine/window_secrets.h); null with no sync transport.
+    WindowSecrets* secrets() noexcept { return secrets_.get(); }
 
     sync::Status tick_window_sync();
     void route_input(const core::interface::Input& input);
@@ -758,13 +802,22 @@ public:
 
 private:
     void checkpoint_roster_selection();
+    std::string sound_scope() const;
     void checkpoint_composers();
     core::platform::Status flush_composer_checkpoint();
     core::platform::Status save_command_recovery(sync::WindowSync& synchronizer, store::Bytes& out) const;
     core::platform::Status restore_command_recovery(sync::WindowSync& synchronizer, store::Reader& reader);
     // The session menu's keys and the stop, as the game's rules bind them (app/engine/window_key_rules.h).
     bool handle_session_switch_key(const core::interface::Input& input, double now_sec);
+    // session_actions.cpp
+    void apply_session_action_results();
+    struct SentAction {
+        std::uint64_t session_id;
+        std::string command;
+    };
+    std::map<std::uint64_t, SentAction> session_action_commands_;   // by sequence: sent, their results not read yet
     void sync_roster_tabs();
+    std::optional<WindowNotch> window_notch_;
     bool dispatch_view_capability(
         const std::string& cap,
         const std::string& args_json,
@@ -775,57 +828,72 @@ private:
     bool open_ = false;
     window::WindowShell shell_;
     WindowKeyRules key_rules_;
+    std::unique_ptr<WindowSounds> sounds_;
     AnimationClock animation_clock_;
     std::unique_ptr<ComposerCheckpoint> composer_checkpoint_;
     std::uint64_t checkpoint_revision_ = 0;
     sync::CommandCheckpointRange checkpoint_commands_;
     bool checkpoint_blocked_ = false;
     bool awaiting_window_handover_ = false;
-    // What Enter took from a draft with quotes: its typed text and the quotes it held then. What the person quotes
-    // after Enter is not in it, and stays.
-    struct TakenDraft {
-        std::string typed;
-        std::vector<std::pair<std::string, std::string>> images;  // each image's path and blob id
-        std::vector<std::string> text_blocks;
-        // Takes these out of `draft`: each quote once, and the text if it is still what was typed.
-        void leave(window::DraftState& draft) const;
-    };
-    struct DraftSubmission {
-        std::uint64_t command_seq;
-        std::string text;
-        std::optional<std::size_t> slash_position;
-        // A draft with quotes sends other text than it holds: what it took from the draft leaves it on accept.
-        std::optional<TakenDraft> took_draft;
-    };
-    std::map<std::uint64_t, DraftSubmission> draft_submissions_;
+    window::SentPrompts sent_prompts_;
+    // prompt_keys.cpp
+    std::uint64_t shown_session() const;     // 0: no AI's tab, or the window is locked
+    std::string prompt_key_name(const std::string& chord);
+    bool send_prompt(std::uint64_t session_id, std::string text, std::optional<std::size_t> slash_position);
+    void settle_sent_prompts();
+    void cancel_uploads();                   // the shown session's AI was stopped: what is still going is never sent
+    std::map<std::uint64_t, window::DraftState> kept_drafts() const;
+    std::map<std::string, std::string> prompt_chords_;       // chord to the game's name for it
+    std::optional<std::pair<std::uint64_t, std::uint64_t>> prompt_chords_seen_;   // the scripts and layer they are of
     struct DraftUploadFile {
         std::string marker;
         std::string name;
         std::vector<std::uint8_t> bytes;
     };
     struct DraftUpload {
-        TakenDraft taken;    // what the draft held on Enter
+        std::uint64_t order = 0;     // when it was pressed (composer.h pressed_after)
+        std::string typed;   // the person's own text, held again if the message cannot go
+        std::vector<window::QuotedImageRef> images;     // and his images
+        std::string shown;   // its bubble
         std::string text;    // the prompt to send, its markers made paths as each upload lands
+        bool take_after = false;     // a full send: the AI is woken to read it once it is sent
         std::vector<DraftUploadFile> files;
         std::size_t next = 0;
         std::uint64_t upload_id = 0;
     };
     std::map<std::uint64_t, DraftUpload> draft_uploads_;
+    // A command pressed while an earlier message's files are on their way: sent after it, in the order pressed.
+    struct AfterUpload {
+        std::string text;
+        std::optional<std::size_t> position;    // where it was typed, for the prompt's history
+        std::optional<DraftUpload> upload;      // a goal's own files
+    };
+    std::map<std::uint64_t, std::deque<AfterUpload>> after_uploads_;
     std::uint64_t next_attachment_number_ = 0;
     // attachment_send.cpp
-    bool begin_draft_send_with_quotes(std::uint64_t session_id);
+    bool begin_draft_send_with_images(std::uint64_t session_id, bool interrupt);
+    std::optional<DraftUpload> take_draft_with_images(std::uint64_t session_id);
+    bool start_upload(std::uint64_t session_id, DraftUpload upload);
+    void take_back_upload(std::uint64_t session_id, DraftUpload upload);
+    void take_back_waiting(window::DraftState& draft, AfterUpload next) const;
+    std::uint64_t pressed_now() const;
+    void send_after_uploads();
+    std::vector<std::uint8_t> image_bytes(const window::QuotedImageRef& image) const;
+    std::string image_not_loaded(const window::DraftState& draft) const;
     void advance_draft_uploads();
-    void send_composed_draft(std::uint64_t session_id, TakenDraft taken, const std::string& text);
     std::string attachment_words(const char* fn, const std::string& args_json) const;
+    std::string view_words(const char* module, const char* fn, const std::string& args_json) const;
     std::unique_ptr<sync::WindowSync> win_sync_;
     std::unique_ptr<WindowSecrets> secrets_;
     // window_secret_card.cpp: what secrets_ asks for, in the shell's own secret dialog.
     void open_window_secrets(sync::ChannelTransport& transport);
     void show_secret_ask();
-    std::uint64_t shown_secret_ = 0;
+    std::string shown_secret_;      // the ask the dialog holds, empty for none
     std::optional<std::pair<std::uint64_t, std::uint64_t>> roster_revision_;
     std::size_t roster_visible_tab_count_ = 0;
     std::unique_ptr<RosterSelection> roster_selection_;
+    std::unique_ptr<TabOrder> tab_order_;                  // beside the selection
+    bool reported_tab_order_write_error_ = false;
     bool restore_roster_selection_ = true;
     bool roster_selection_ready_ = false;
     bool reported_roster_selection_write_error_ = false;
