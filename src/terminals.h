@@ -14,10 +14,9 @@
 // (prTerminalDestroy kills the shell, joins its reader and waits for it), and four times a second reads each shell's
 // foreground process group for its tab's label (sysctl, foreground.h), reading the arguments of a new one. The label
 // must see the foreground as of each new title (remote.h TabLabel: a title ssh's remote side sets is the session's),
-// so a frame whose title changed reads the group itself, one small system call, and the arguments only if the group
-// is new: once per command, never once a frame, and commits its observation to the shared watch state
-// (terminal_watch.h, models/TerminalWatch.tla) so a session that starts and ends within one poll window is still seen
-// to end. A tab opened shows at once, empty, and its shell
+// and the frame thread reads no foreground itself, so a new title waits until a poll round begun after it is done:
+// the frame asks for one, which runs at once, and takes the title with its foreground (terminal_watch.h waitTitle,
+// models/TabLabelForeground.tla). A tab opened shows at once, empty, and its shell
 // appears in it once started; a shell that cannot start closes its tab. A terminal is used by one thread at a time
 // (pr/terminal.h): the start thread hands each one it made to the frame thread, and the frame thread hands back each
 // one to end, using it no more. What must be asked of a terminal on its own thread, the directory its shell works in
@@ -179,7 +178,10 @@ private:
     std::map<std::size_t, int> pids_;           // each terminal's shell, by process id (on Windows by its mark's number,
                                                 // Started::shell); absent if not found
     std::map<std::size_t, ForegroundSeen> seen_; // each terminal's foreground as the label last saw it
-    std::map<std::size_t, std::string> titles_; // each terminal's title at the label's last observation
+    std::map<std::size_t, TitleWait> titles_;   // each terminal's title as the label took it, and one that waits for
+                                                // the foreground (terminal_watch.h waitTitle)
+    std::uint64_t titleAsked_ = 0;              // the poll rounds asked for waiting titles
+    std::uint64_t titleDone_ = 0;               // watchDone_ as of seen_ (take)
     std::map<std::size_t, std::string> asked_;  // shells asked for and not yet taken, with the directory asked for
     std::set<std::size_t> failed_;              // shells that could not start, until their tab closes
     std::map<std::size_t, std::string> problems_; // tabs whose shell cannot run here, with their line, until closed
@@ -201,6 +203,8 @@ private:
     std::map<std::size_t, int> shells_;         // each terminal's shell, by process id, for the start thread to read
     std::vector<Machine> watched_;              // `machines`, as the frame thread last handed them over
     std::map<std::size_t, ForegroundSeen> watch_; // latest committed foreground observation per tracked shell
+    std::uint64_t watchAsked_ = 0;              // titleAsked_, as the frame thread last handed it over
+    std::uint64_t watchDone_ = 0;               // the latest ask a committed poll round began after (titleRoundDone)
     std::thread thread_;                        // last: it starts once everything above is made
 };
 
