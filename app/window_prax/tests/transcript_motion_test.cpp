@@ -670,7 +670,9 @@ void the_field_keeps_to_itself() {
     r.selected = false;
     r.tree();
     r.frame();
-    check(r.window.offer(key('c', mod::super)) && r.edits.copied.text == "some words", "a copy copies");
+    r.window.push(key('a', mod::super));
+    r.frame();
+    check(r.window.offer(key('c', mod::super)) && r.edits.copied.text == "some words", "select all is the field's text alone");
     check(r.window.offer(key('x', mod::super)), "a cut");
     r.frame();
     check(r.said("text_changed").find("\"text\":\"\"") != std::string::npos, "deletes what it copied");
@@ -755,6 +757,43 @@ void a_drag_selects_and_copies() {
     check(!r.input(InputKind::scroll, 200, 150, 40) && !r.window.box("image-menu"), "a scroll closes it, and scrolls");
 }
 
+// What a selection is to a copy, to the newest message's copy and to find (v1.0.80 tests/window/test_input.cpp).
+void a_selection_is_its_own() {
+    Rig r;
+    r.facts.add(1, "red blue");
+    r.facts.add(1, "green amber");
+    for (int i = 0; i < 40; ++i) r.facts.add(1, i == 20 ? "an orchid" : "line");
+    r.tree();
+    r.frame();
+    r.ask("top");
+    const auto first = *r.window.box("item-0"), second = *r.window.box("item-1");
+    const auto select = [&] {
+        (void)r.input(InputKind::pointer_down, first.x + 1, first.y + 5);
+        (void)r.input(InputKind::pointer_move, second.x + 390, second.y + 5);
+        (void)r.input(InputKind::pointer_up, second.x + 390, second.y + 5);
+        return r.said("transcript_selection").find("true") != std::string::npos;
+    };
+    check(select(), "two messages are selected");
+    r.ask("copy_message");
+    check(r.edits.copied.text == "line", "the newest message is copied, not the selected ones: " + r.edits.copied.text);
+    r.ask("copy_selection");
+    check(r.edits.copied.text == "red blue\n\ngreen amber", "messages are a blank line apart: " + r.edits.copied.text);
+    check(select(), "selected again");
+    r.find = true;
+    ++r.focus;
+    r.query = "orchid";
+    r.ask("find_open");
+    r.frame();
+    check(r.said("transcript_selection").find("false") != std::string::npos, "find lets the selection go");
+    check(r.seen(22), "the one match is in sight");
+    (void)r.input(InputKind::scroll, 200, 150, 5000);
+    r.frame();
+    check(!r.seen(22), "scrolled away from");
+    r.ask("find_next");
+    r.frame();
+    check(r.seen(22), "the next match, the same one, is brought back into sight");
+}
+
 // 16 by 8, red left and blue right, with the orientation a phone held upright writes (EXIF 6: turned a quarter right).
 constexpr const char* kTurnedJpeg =
     "ffd8ffe100224578696600004d4d002a00000008000101120003000000010006000000000000ffc0001108000800100301220002110103"
@@ -833,6 +872,7 @@ int main() {
     a_find_with_no_match_pulls_nothing_later();
     the_field_keeps_to_itself();
     a_drag_selects_and_copies();
+    a_selection_is_its_own();
     a_copied_image_is_decoded_as_displayed();
     the_layer_is_live();
     if (failures == 0) std::cout << "app_window_prax_motion_test: all passed\n";
