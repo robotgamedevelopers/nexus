@@ -6,14 +6,13 @@
 
 #include "core/platform/platform.h"
 
-
 #include <chrono>
 #include <cstdint>
 #include <memory>
 
 namespace nexus::app::engine {
 
-void UnifiedServerEngine::open_terminals(sync::ChannelTransport& transport) {
+std::unique_ptr<terminals::TerminalServerLink> UnifiedServerEngine::open_terminals(sync::ChannelTransport& transport) {
     if (!terminals_) {
         terminals_ = std::make_unique<terminals::TerminalCentre>(
             terminals::new_epoch(), [this]() -> std::unique_ptr<terminals::TerminalHost> {
@@ -33,12 +32,14 @@ void UnifiedServerEngine::open_terminals(sync::ChannelTransport& transport) {
                     std::chrono::steady_clock::now().time_since_epoch()).count());
             });
     }
-    // Who the link belongs to is known from how it was made: the local pair core gives this engine is the owner's.
-    terminal_link_ = std::make_unique<terminals::TerminalServerLink>(*terminals_, transport, cfg_.local_roster_window);
+    // Who the link belongs to is known from how it was made: the local pair core gives this engine is the owner's, and so
+    // is a window's from another machine, which came by ssh to the owner's own login (window_door.h).
+    return std::make_unique<terminals::TerminalServerLink>(*terminals_, transport, cfg_.local_roster_window);
 }
 
 void UnifiedServerEngine::tick_terminals() {
     if (terminal_link_) terminal_link_->tick();
+    for (auto& [name, window] : windows_) window.terminals->tick();
 }
 
 int UnifiedServerEngine::terminals_ready_fd() const { return terminals_ ? terminals_->ready_fd() : -1; }

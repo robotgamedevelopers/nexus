@@ -130,6 +130,7 @@ table Surface
     field caret_height id=0x4a1ad9eee4f2c972 kind=8
     field cursor id=0xf927453fbe6252ef kind=8
     field secret_input id=0x747a6ad4d0a8d71e kind=1
+    field text_epoch id=0xc0b6f76ce72a93a0 kind=8
 
 table db1595f5c742dfbb.69f800801812a5f0
     field value id=0x7ce4fd9430e80cea kind=12
@@ -214,4 +215,7 @@ union Body
 - no compatibility-affecting edits; the wire absorbs the rest
 
 ### 2026-12-24 (UTC) — interface minor 1: Surface secret_input
+- no compatibility-affecting edits; the wire absorbs the rest
+
+### 2026-12-24 (UTC) — interface minor 1: Surface text_epoch
 - no compatibility-affecting edits; the wire absorbs the rest

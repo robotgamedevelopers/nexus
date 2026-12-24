@@ -214,6 +214,7 @@ void link_life(const char* repo_root) {
     // Beside core's own window, each with its own channel for secrets.
     require(w.until([&] { return own->window_sync()->ready() && w.window->secrets()->linked() && own->secrets()->linked(); }),
             "both windows are there, and each can be asked for a secret");
+    require(w.until([&] { return w.window->window_terminals()->served(); }), "and the server runs terminals for this one too");
 
     // A file it sends is answered here, whatever became of it, and so are three at once.
     std::vector<std::uint64_t> files(3);

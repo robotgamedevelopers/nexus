@@ -3,6 +3,7 @@
 #include "app/common/one_line.h"
 #include "app/engine/engine.h"
 #include "app/signin/private_link.h"
+#include "app/terminals/terminal_link.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -105,8 +106,10 @@ cp::Status WindowDoor::link(const std::string& address, const std::string& clien
     options.pacing_ms = 1;
     options.initial_rto_ms = 40;
     options.epochs = &made->epochs;
-    // What a window's sync and its private link open (app/sync/sync.h, app/signin/private_link.h), and no other.
-    options.peer_channels = {sync::kChannelState, sync::kChannelCmd, sync::kChannelBlob, signin::kPrivateChannel};
+    // What a window's sync, its private link and its terminals open (app/sync/sync.h, app/signin/private_link.h,
+    // app/terminals/terminal_link.h), and no other.
+    options.peer_channels = {sync::kChannelState, sync::kChannelCmd, sync::kChannelBlob, signin::kPrivateChannel,
+                             terminals::kChannelTerminals};
     made->session = std::make_unique<cl::Session>(options, made->cipher, made->udp, clock_);
     made->bridge = std::make_unique<DoorBridge>(*made->session);
     made->client = client;
