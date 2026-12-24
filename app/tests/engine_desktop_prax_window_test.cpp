@@ -646,6 +646,44 @@ void test_live_edits(const char* repo_root) {
         const auto grown = facts.transcript(4242);
         require(grown && grown->revision != held->revision && grown->entries->front().text == "hello again",
                 "and what it grew to, at a new revision");
+        // A long one comes to a new window with its newest entries first, and the older ones after them, with no word more
+        // said in it.
+        {
+            sync::SessionProjectionInput in;
+            in.session_id = 4243;
+            in.driver_alive = true;
+            for (int i = 0; i < 40; ++i) {
+                sync::SyncedTranscriptEntry entry;
+                entry.turn_id = 1;
+                entry.sealed = true;
+                entry.text = "line " + std::to_string(i);
+                in.transcript_entries.push_back(std::move(entry));
+            }
+            sync::TranscriptLog log;
+            require(sync::publish_session_projection(server.store(), in, nullptr, &log).is_ok(), "a long transcript is stored");
+            sync::MemoryChannelPair pair;
+            sync::ServerSync serving(server.store(), pair.server_side());
+            require(serving.start().is_ok(), "a server's end");
+            sync::WindowOptions options;
+            options.history_on_request = true;
+            sync::WindowSync arriving(pair.window_side(), options);
+            const auto pump = [&](int rounds) {
+                while (rounds-- > 0) require(arriving.tick().is_ok() && serving.tick().is_ok() && arriving.tick().is_ok(), "the link");
+            };
+            pump(4);
+            engine::WindowFactsReader reader;
+            reader.set_source(&arriving, desktop.shell());
+            const auto newest = reader.transcript(4243);
+            require(newest && newest->entries->size() == sync::kHistoryTailEntries && newest->entries->back().text == "line 39",
+                    "its newest entries are there first");
+            const auto revision = newest->revision;
+            arriving.want_history(4243);
+            pump(12);
+            const auto whole = reader.transcript(4243);
+            require(whole && whole->entries->size() == 40 && whole->entries->front().text == "line 0" &&
+                        whole->revision != revision,
+                    "and the older ones are read once they came");
+        }
         require(facts.version(engine::ui_layer_store::kLayerKind, engine::ui_layer_store::kLayerKey) != 0,
                 "and a record's version");
         desktop.shell().client_lock() = window::ClientLock(60.0, true);
