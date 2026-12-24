@@ -26,6 +26,7 @@ load("scripts/views/window_dashboard.star", "shows_page", dashboard_event = "eve
 load("scripts/views/window_rules.star", rules_event = "event")
 load("scripts/views/window_transcript.star", transcript_event = "event", transcript_shows = "shows", transcript_view = "view")
 load("scripts/views/window_tabs.star", "in_groups", "kit_theme", "window_panel", tabs_event = "event", tabs_view = "view", tabs_with_error = "with_error")
+load("scripts/views/window_zoom.star", "at_text_scale")
 
 # No __exports__: these are the window's own calls (StarlarkHost::call), not functions an AI may call by RPC.
 
@@ -58,7 +59,8 @@ def _page(state, layer):
     return transcript_view(state, layer) + [prompt] + board
 
 def frame(state, layer = {}):
-    """The kit theme and the tree of the whole window."""
+    """The kit theme and the tree of the whole window, at the person's text scale (window_zoom.star)."""
+    layer = at_text_scale(state, layer)
     if state["lock"]["locked"]:
         # The lock's card and nothing else: no tab, no page, no word of a conversation is in the tree. A dashboard goes on running, unnamed.
         return {"theme": _theme(layer), "view": window_panel(lock_view(state, layer) + [dashboard_kept])}
@@ -93,6 +95,16 @@ def test_frame_shows_the_header_and_the_page():
     keys = [n["key"] for n in frame(_TEST_STATE)["view"]["children"]]
     if keys != ["header", "page", "session_menu"]:
         fail("the window is its header, its page and the menu over them: " + str(keys))
+
+def test_the_whole_window_takes_the_text_scale():
+    layer = {"ui_style": {"zoom_step": 0.5, "zoom_min": 0.5, "zoom_max": 2, "default_zoom_desktop": 1}}
+    shown = [frame(dict(_TEST_STATE, text = {"steps": n}), layer) for n in [0, 2]]
+    for role in shown[0]["theme"]["types"]:
+        if shown[1]["theme"]["types"][role]["size"] != 2 * shown[0]["theme"]["types"][role]["size"]:
+            fail("every role of the kit's text is twice as large: " + role)
+    rows = [s["view"]["children"][0]["children"][0]["height"] for s in shown]
+    if rows[1] - 1 != 2 * (rows[0] - 1):
+        fail("and the header, but for its hairline")
 
 def test_a_conversation_stands_over_the_prompt():
     state = dict(_TEST_STATE, session = {"id": "7", "ai": "ada"}, prompt = {"empty": True, "focused": True, "top": 700})
