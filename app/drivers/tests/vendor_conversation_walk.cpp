@@ -70,7 +70,7 @@ struct Walk {
         }
         const auto at = harness.find(id);
         if (at == harness.end()) {
-            id = "0c0c0c0c-0000-4000-8000-00000000000" + std::to_string(next_id++ % 10) + "-" + std::to_string(next_id);
+            id = "0c0c0c0c-0000-4000-8000-" + std::to_string(100000000000 + next_id++);
             harness[id] = Held{short_of(spec.cwd), snap().transcript.empty()};
         } else {
             at->second.knows = at->second.knows && at->second.dir == short_of(spec.cwd);

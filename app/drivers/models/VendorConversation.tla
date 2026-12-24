@@ -45,11 +45,11 @@ Stop == alive /\ alive' = FALSE /\ UNCHANGED <<dir, id, held, made, hist, owed, 
 Clear == /\ id' = FALSE /\ held' = "-" /\ made' = "-" /\ hist' = FALSE /\ owed' = FALSE /\ alive' = FALSE /\ knows' = TRUE
          /\ UNCHANGED <<dir, lost>>
 
-New(d) == dir = d /\ ~id /\ held = "-" /\ made = "-" /\ ~hist /\ ~owed /\ knows
+New(d) == /\ dir = d /\ id = FALSE /\ held = "-" /\ made = "-" /\ hist = FALSE /\ owed = FALSE /\ knows = TRUE
 \* As an import leaves them: v1's conversation, its directory recorded or not, or one that begins afresh.
-Imported(d, h) == dir = d /\ id /\ held = h /\ made = d /\ hist /\ ~owed /\ knows
-Afresh(d) == dir = d /\ ~id /\ held = "-" /\ made = "-" /\ hist /\ owed /\ ~knows
-Init == /\ ~alive /\ ~lost
+Imported(d, h) == dir = d /\ id = TRUE /\ held = h /\ made = d /\ hist = TRUE /\ owed = FALSE /\ knows = TRUE
+Afresh(d) == dir = d /\ id = FALSE /\ held = "-" /\ made = "-" /\ hist = TRUE /\ owed = TRUE /\ knows = FALSE
+Init == /\ alive = FALSE /\ lost = FALSE
         /\ \E d \in Dirs : New(d) \/ Imported(d, d) \/ Imported(d, "-") \/ Afresh(d)
 Next == Start \/ (\E d \in Dirs : SetDir(d)) \/ Send \/ Stop \/ Clear
 Spec == Init /\ [][Next]_vars

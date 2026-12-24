@@ -8,7 +8,9 @@ src/store/store.h, src/store/journal.h and src/sync/notes.h, and prints the line
 `app_engine_import_accept counts <v2 state dir>` prints for the import, so that the two outputs are compared with diff.
 It only reads. It never prints a name, a text or an address: counts and checksums only.
 """
+import fcntl
 import hashlib
+import json
 import os
 import re
 import struct
@@ -92,14 +94,15 @@ def entry(frame):
 class Driver:
     def __init__(self):
         self.turn, self.waiting, self.goes_on, self.working, self.goal_turn, self.mail = 0, [], b"", False, False, []
+        self.next, self.session, self.summary, self.dir, self.account = 1, b"", False, b"", None
 
 
 def driver(r):
     """The turn open and the prompts waiting; what follows them is tags()'s."""
     d = Driver()
-    r.u64()
+    d.next = r.u64()
     d.turn = r.u64()
-    r.str()
+    d.session = r.str()
     d.waiting = [r.str() for _ in range(r.u32())]
     return d
 
@@ -110,7 +113,7 @@ def tags(r, d):
     while not r.done():
         tag = r.u8()
         if tag == 0xA1:
-            r.str()
+            d.account = r.str()
         elif tag == 0xA3:
             d.goes_on = r.str()
             for _ in range(r.u32()):
@@ -150,6 +153,7 @@ def tags(r, d):
 class Session:
     def __init__(self):
         self.entries, self.queue, self.driver, self.ai, self.closed = [], 0, Driver(), b"", False
+        self.harness, self.account, self.instance = b"", b"", b""
 
 
 def framed(r, what, newest):
@@ -172,16 +176,15 @@ def store(v1):
             f, s = Reader(r.str()), Session()
             sid = f.u64()
             s.ai = f.str()
-            for _ in range(4):
-                f.str()
+            s.harness, s.account, _model, _effort = f.str(), f.str(), f.str(), f.str()
             s.entries = [entry(f.str()) for _ in range(f.u32())]
             s.queue = f.u32()
             for _ in range(s.queue):
                 f.str()
             s.driver = driver(f)
-            f.u8()
-            f.str()
-            f.str()  # the instance stands between the driver's tail and its tags
+            s.driver.summary = f.u8() != 0
+            s.driver.dir = f.str()
+            s.instance = f.str()  # the instance stands between the driver's tail and its tags
             s.closed = tags(f, s.driver)
             sessions[sid] = s
         for _ in range(r.u32()):
@@ -211,15 +214,14 @@ def store(v1):
             elif kind == 3:
                 s.driver = driver(f)
                 if not f.done():
-                    f.u8()
-                    f.str()
+                    s.driver.summary = f.u8() != 0
+                    s.driver.dir = f.str()
                     tags(f, s.driver)
             elif kind == 4:
                 s.queue -= 1
             elif kind == 5:
                 s.ai = f.str()
-                for _ in range(5):
-                    f.str()
+                s.harness, s.account, _model, _effort, s.instance = f.str(), f.str(), f.str(), f.str(), f.str()
                 s.closed = tags(f, Driver())
         client = r.str()
         num = r.u64()
@@ -291,6 +293,96 @@ def read(path):
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
+
+
+# Where each vendor keeps its conversations in an account's home of v1's.
+HELD_IN = {"claude": "projects", "codex": ".codex/sessions", "grok": ".grok/sessions",
+           "antigravity": ".gemini/antigravity-cli/conversations", "muse": ".local/share/muse/sessions"}
+SIGN_IN = re.compile(r"auth\.json|oauth|credential|^\.nexus-enroll|\.(pem|key|p12)$", re.I)
+
+
+def tree(path):
+    """Every plain file at or under a path, by its path there ("" for the file itself)."""
+    if os.path.isfile(path) and not os.path.islink(path):
+        return [""]
+    out = []
+    for top, _dirs, names in os.walk(path):
+        out += [os.path.relpath(os.path.join(top, n), path) for n in names if not os.path.islink(os.path.join(top, n))]
+    return out
+
+
+def conversation(root, sid, own):
+    """The files of one conversation under a vendor's own place: the path from the part that names it, size, sha256."""
+    whole, found = re.compile("(?<![0-9A-Za-z])" + re.escape(sid) + "(?![0-9A-Za-z])"), {}
+    for top, dirs, names in os.walk(root):
+        hits = [n for n in dirs + names if whole.search(n) and not os.path.islink(os.path.join(top, n))]
+        dirs[:] = [n for n in dirs if n not in hits]
+        for n in hits:
+            for rel in tree(os.path.join(top, n)):
+                if SIGN_IN.search(os.path.basename(rel or n)):
+                    continue
+                data = read(os.path.join(top, n, rel) if rel else os.path.join(top, n))
+                # Claude files a moved conversation under two directories: the session's own is the one.
+                key = (n, rel) if own is not None else (top, n, rel)
+                if key not in found or os.path.basename(top) == own:
+                    found[key] = "%s/%s %d %s\n" % (n, rel, len(data), sha(data))
+    return sorted(found.values())
+
+
+def stopped(v1):
+    """Whether v1's server is not running: nobody holds its store lock."""
+    try:
+        fd = os.open(os.path.join(v1, "store"), os.O_RDONLY)
+    except FileNotFoundError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def homes(v1, sessions):
+    """What the import at the switch brings of v1's homes and memories, by v1's own rules for going on."""
+    config = os.path.join(v1, "nexus-config")
+    roster = json.loads(read(os.path.join(config, "ais.json")) or read(os.path.join(config, "friends.json")) or b"{}")
+    accounts = json.loads(read(os.path.join(config, "accounts.json")) or b"{}")
+    provider = {a["name"]: a.get("provider", "") for a in accounts.get("accounts", [])}
+    ais = {a["name"]: a for a in roster.get("ais", roster.get("friends", []))}
+    free, first = stopped(v1), {}
+    for sid in sorted(sessions):
+        if not sessions[sid].closed and not sessions[sid].instance:
+            first.setdefault(sessions[sid].ai, sid)
+    going, owed, files, lines = 0, 0, 0, []
+    for sid in sorted(sessions):
+        s, d = sessions[sid], sessions[sid].driver
+        ai, account, kind = ais.get(s.ai.decode()), s.account.decode(), s.harness.decode()
+        if ai and not (account in ai.get("accounts", []) and provider.get(account)) and first.get(s.ai) == sid:
+            account = ai.get("default") or (ai.get("accounts") or [""])[0]
+        named = [i for i in (ai or {}).get("instances", []) if not s.instance or i["name"].encode() == s.instance]
+        here = named[0]["dir"].encode() if named else d.dir
+        held = []
+        if (free and d.session and d.account is not None and d.account.decode() == account and
+                provider.get(account, kind) == kind and (not d.dir or d.dir == here)):
+            own = re.sub("[^0-9A-Za-z]", "-", os.path.realpath(here).decode()) if kind == "claude" else None
+            held = conversation(os.path.join(v1, "harness", kind, account, HELD_IN[kind]), d.session.decode(), own)
+        if held:
+            going, files = going + 1, files + len(held)
+            lines += ["%d %s %s" % (sid, d.session.decode(), h) for h in held]
+        owed += bool(d.summary or (d.session and not held and d.next > 1))
+    print("conversations", going, "files", files, "summaries", owed, "sha256", sha("".join(lines).encode()))
+    brought, files, size, lines = 0, 0, 0, []
+    for name in sorted(ais) if free else []:
+        root = os.path.join(v1, "ais", name, "memory")
+        rels = tree(root) if ais[name].get("memory", roster.get("memory", True)) is True else []
+        brought += bool(rels)
+        for rel in rels:
+            data = read(os.path.join(root, rel))
+            files, size = files + 1, size + len(data)
+            lines.append("%s/%s %d %s\n" % (name, rel, len(data), sha(data)))
+    print("memories", brought, "files", files, "bytes", size, "sha256", sha("".join(sorted(lines)).encode()))
 
 
 def main():
@@ -384,6 +476,7 @@ def main():
     roster = read(os.path.join(config, "ais.json"))
     if roster is None:
         roster = read(os.path.join(config, "friends.json"))
+    homes(v1, sessions)
     print("roster", sha((read(os.path.join(config, "accounts.json")) or b"") + b"\n" + (roster or b"")))
 
 

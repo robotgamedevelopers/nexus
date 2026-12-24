@@ -11,7 +11,8 @@
 //                                                     argument of the bus, never the machine's) goes to the last wake's
 //                                                     time, and every wake due by then must have been sent. No driver
 //                                                     starts, and nothing is given to one.
-//   app_engine_import_accept fixture <dir>            makes the tests' made-up v1 (engine_import_accept_test.cmake)
+//   app_engine_import_accept fixture <dir>            makes the tests' made-up v1 (engine_import_accept_test.cmake);
+//                                                     fixture-homes the one with conversations in vendor homes
 //
 // Counts and checksums only: no name, text or address is printed.
 #include "app/broker/board_bus_host.h"
@@ -21,12 +22,15 @@
 #include "app/engine/engine.h"
 #include "app/migration/importer.h"
 #include "app/migration/importer_v1_state.h"
+#include "app/migration/tests/importer_homes_fixture.h"
 #include "app/migration/tests/importer_v1_fixture.h"
 #include "app/store/schema.h"
 #include "app/store/store.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <map>
@@ -61,6 +65,81 @@ std::string sorted_sha(std::vector<std::string> lines) {
 std::string slurp(const std::string& path) {
     std::ifstream in(path, std::ios::binary);
     return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+// Every plain file under `dir`, by its path there.
+std::vector<std::string> files_under(const std::filesystem::path& dir) {
+    std::vector<std::string> out;
+    std::error_code ec;
+    for (std::filesystem::recursive_directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        if (it->is_regular_file()) out.push_back(it->path().lexically_relative(dir).generic_string());
+    }
+    return out;
+}
+
+// The path of a conversation's file from the part that names the conversation; empty when none does.
+std::string from_name(const std::string& rel, const std::string& sid) {
+    const auto wordy = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0; };
+    for (std::size_t at = 0; at < rel.size();) {
+        const std::size_t end = std::min(rel.find('/', at), rel.size());
+        const std::string part = rel.substr(at, end - at);
+        for (std::size_t p = part.find(sid); p != std::string::npos; p = part.find(sid, p + 1)) {
+            const std::size_t after = p + sid.size();
+            if ((p == 0 || !wordy(part[p - 1])) && (after == part.size() || !wordy(part[after]))) {
+                return end == rel.size() ? part + "/" : rel.substr(at);
+            }
+        }
+        at = end + 1;
+    }
+    return {};
+}
+
+// The conversations the sessions go on in, by the files each one's harness finds in its AI's own home, and the memories.
+void count_homes(const std::string& dir, const std::map<std::uint64_t, drivers::SessionSnapshot>& sessions) {
+    namespace fs = std::filesystem;
+    const std::map<std::string, std::string> held_in = {{"claude", ".claude/projects"},
+                                                        {"codex", ".codex/sessions"},
+                                                        {"grok", ".grok/sessions"},
+                                                        {"antigravity", ".gemini/antigravity-cli/conversations"},
+                                                        {"muse", ".local/share/muse/sessions"}};
+    std::size_t going = 0, files = 0, owed = 0;
+    std::string all;
+    for (const auto& [id, s] : sessions) {
+        if (s.summary_owed) ++owed;
+        if (s.vendor_session_id.empty()) continue;
+        ++going;
+        const std::string kind(drivers::harness_name(s.config.harness));
+        const fs::path root(dir + "/harness/" + kind + "/" + s.config.ai_name + "/" + held_in.at(kind));
+        std::vector<std::string> lines;
+        for (const std::string& rel : files_under(root)) {
+            const std::string from = from_name(rel, s.vendor_session_id);
+            if (from.empty()) continue;
+            const std::string bytes = slurp(root.string() + "/" + rel);
+            lines.push_back(from + " " + std::to_string(bytes.size()) + " " + mig::sha256_hex_str(bytes) + "\n");
+        }
+        files += lines.size();
+        std::sort(lines.begin(), lines.end());
+        for (const std::string& l : lines) all += std::to_string(id) + " " + s.vendor_session_id + " " + l;
+    }
+    std::printf("conversations %zu files %zu summaries %zu sha256 %s\n", going, files, owed, mig::sha256_hex_str(all).c_str());
+    std::size_t brought = 0;
+    std::uint64_t size = 0;
+    files = 0;
+    std::vector<std::string> lines;
+    std::error_code ec;
+    for (fs::directory_iterator it(dir + "/ais", ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string at = it->path().string();
+        if (!fs::exists(at + "/memory-from-v1")) continue;
+        ++brought;
+        for (const std::string& rel : files_under(at + "/memory")) {
+            const std::string bytes = slurp(at + "/memory/" + rel);
+            ++files;
+            size += bytes.size();
+            lines.push_back(it->path().filename().string() + "/" + rel + " " + std::to_string(bytes.size()) + " " +
+                            mig::sha256_hex_str(bytes) + "\n");
+        }
+    }
+    std::printf("memories %zu files %zu bytes %llu sha256 %s\n", brought, files, ull(size), sorted_sha(lines).c_str());
 }
 
 int counts(const std::string& dir) {
@@ -169,6 +248,7 @@ int counts(const std::string& dir) {
     std::printf("owed sessions %llu open %llu waiting %llu queued %llu working %llu\n", ull(owing), ull(open),
                 ull(waiting), ull(queued), ull(working));
     std::printf("stopped %zu\n", meta.stopped.size());
+    count_homes(dir, sessions);
     std::printf("roster %s\n", mig::sha256_hex_str(slurp(dir + "/nexus-config/accounts.json") + "\n" +
                                                    slurp(dir + "/nexus-config/ais.json")).c_str());
     return 0;
@@ -271,6 +351,20 @@ int main(int argc, char** argv) {
         mig::testing::make_v1_for_gate(argv[2]);
         return 0;
     }
-    std::fprintf(stderr, "usage: app_engine_import_accept counts|resolve|fixture <directory>\n");
+    if (mode == "fixture-homes") {
+        const std::string v1 = std::filesystem::absolute(argv[2]).string(), homes = v1 + "-homes";
+        auto st = mig::testing::make_v1_with_homes(v1, homes, "made-up-machine");
+        // One held elsewhere, one of another account, and one filed under two directories.
+        st.sessions[3].driver.session_dir = homes + "/elsewhere";
+        st.sessions[4].driver.session_account = "acct-other";
+        const auto& ash = mig::testing::kHomeSeats[0];
+        const std::string account = v1 + "/harness/claude/" + mig::testing::home_account(ash) + "/";
+        mig::testing::fixture_put(account + mig::testing::home_conversation(ash, "/before"), "an older copy\n");
+        mig::testing::fixture_put(account + "projects/" + mig::claude_folder(mig::testing::home_of(homes, ash)) + "/" +
+                                      ash.id + "/tool-results/a.txt", "beans\n");
+        mig::testing::put_v1_store(v1, st);
+        return 0;
+    }
+    std::fprintf(stderr, "usage: app_engine_import_accept counts|resolve|fixture|fixture-homes <directory>\n");
     return 2;
 }
