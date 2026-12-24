@@ -6194,13 +6194,13 @@ int run_unified_l6_side(
 
 namespace {
 
-// Bridges Core Layer 4 SSP named channels to Engine Layer A10 sync::ChannelTransport.
-// An upload's chunk goes in one write, which the link refuses for ever when it is past its queue (link.cpp
+// An upload's chunk goes in one write, which the link refuses for ever when it is past its queue (session.cpp
 // write_channel): the chunk with its header (ids, session, name, sizes) must fit.
 static_assert(sync::kUploadChunkBytes + sync::kMaxUploadNameBytes + sync::kMaxUploadSessionBytes + 256u <=
-                  core::link::SessionOptions{}.tx_queue_limit,
+                  core::link::kDefaultTxQueueLimit,
               "an upload chunk must fit the link's send queue");
 
+// Bridges Core Layer 4 SSP named channels to Engine Layer A10 sync::ChannelTransport.
 class SspSyncBridge final : public sync::ChannelTransport {
 public:
     explicit SspSyncBridge(core::link::Session& session, std::uint64_t conn_id = 1)
