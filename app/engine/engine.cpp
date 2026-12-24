@@ -8,6 +8,7 @@
 #include "app/engine/composer_caret_channel.h"
 #include "app/engine/bus_wake_sink.h"
 #include "app/engine/composer_checkpoint.h"
+#include "app/engine/muse_stuck_line.h"
 #include "app/engine/roster_selection.h"
 #include "app/engine/server_dashboards.h"
 #include "app/engine/session_facts.h"
@@ -1062,7 +1063,10 @@ Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& o
         out.account_lists.push_back(reg.ais[i].accounts);
         if (admin && out.admin_name.empty()) out.admin_name = reg.ais[i].name;
     }
-    for (const auto& entry : reg.accounts) out.account_names.push_back(entry.name);
+    for (const auto& entry : reg.accounts) {
+        out.account_names.push_back(entry.name);
+        if (!entry.email.empty()) out.account_emails[entry.name] = entry.email;
+    }
     if (out.ais.empty()) {
         return Status{Code::invalid, 0, "roster: empty roster"};
     }
@@ -1623,6 +1627,7 @@ Status UnifiedServerEngine::open_components(
     roster_accounts_ = loaded.accounts;
     roster_account_lists_ = std::move(loaded.account_lists);
     roster_account_names_ = std::move(loaded.account_names);
+    roster_account_emails_ = std::move(loaded.account_emails);
     std::error_code ec;
     std::filesystem::create_directories(cfg_.state_dir + "/store", ec);
     std::filesystem::create_directories(cfg_.state_dir + "/vault", ec);
@@ -1965,25 +1970,9 @@ Status UnifiedServerEngine::open_components(
                             std::map<std::string, std::string>& env) {
             return platform_wall_ptr->wrap_driver(scfg, lopts, argv, preserve_fds, &env);
         });
-    // Claude's sign-in on a descriptor, from the vault (claude_token.h). The manager's shutdown clears it before
-    // close drops the vault.
-    drivers_->set_claude_token_source(make_claude_token_source(
-        *vault_,
-        [this](std::string_view account) {
-            ClaudeAccountRoster known;
-            known.accounts = roster_account_names_;
-            for (std::size_t i = 0; i < roster_ais_.size(); ++i) {
-                const bool runs_on = i < roster_accounts_.size() && roster_accounts_[i] == account;
-                const bool lists = i < roster_account_lists_.size() &&
-                                   std::find(roster_account_lists_[i].begin(), roster_account_lists_[i].end(),
-                                             account) != roster_account_lists_[i].end();
-                if (runs_on || lists) known.holders.push_back(roster_ais_[i]);
-            }
-            return known;
-        },
-        [this](std::string_view name, std::string_view token) {
-            if (shared_redactor_) shared_redactor_->add_secret_view(name, token);
-        }));
+    // Claude's sign-in on a descriptor, from the vault (claude_token.h), and its renewal. The manager's shutdown clears
+    // both before close drops the vault.
+    open_claude_renewals();
     drivers_->set_seat_mcp_provider({
         [se = seat_endpoints_.get()](const drivers::SessionConfig& scfg, bool admin, bool is_child,
                                      drivers::DriverSessionManager::SeatMcpBinding& out) {
@@ -2868,6 +2857,7 @@ void UnifiedServerEngine::close() {
     // Reap owned children, leaving the manager available to refuse late starts.
     // Detached drivers belong to the handover.
     if (drivers_) drivers_->shutdown();
+    claude_desk_.reset();
     seat_endpoints_.reset();
     {
         std::lock_guard<std::mutex> lock(driver_cred_mu_);
@@ -3628,6 +3618,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
                 if (!poll.is_ok()) {
                     std::fprintf(stderr, "nexus engine: driver poll failed for %s\n", sid_str.c_str());
                 }
+                (void)say_muse_stuck_line(*drivers_, starlark_.get(), sid_str, now_ms);
                 const drivers::SessionSnapshot* snap = drivers_->session(sid_str);
                 if (snap == nullptr) return;
                 const auto bus_sid = numeric_session_id(sid_str);
@@ -3650,6 +3641,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
             },
             [] { return std::chrono::steady_clock::now(); });
     }
+    if (drivers_) tick_claude_renewals(bus_clock_ ? bus_clock_->now_ms() : 0ULL);
     retry_failed_login_seed_notice();
     if (legacy_account_homes_left_) legacy_account_homes_left_ = !move_legacy_account_homes();
     (void)announce_bus_set_aside();
@@ -3709,6 +3701,9 @@ Status UnifiedServerEngine::reload_configured_roster() {
     roster_ais_ = std::move(loaded.ais);
     roster_is_admin_ = std::move(loaded.is_admin);
     roster_accounts_ = std::move(loaded.accounts);
+    roster_account_lists_ = std::move(loaded.account_lists);
+    roster_account_names_ = std::move(loaded.account_names);
+    roster_account_emails_ = std::move(loaded.account_emails);
 
     std::error_code ec;
     for (const std::string& ai_name : roster_ais_) {
@@ -5273,7 +5268,7 @@ std::string UnifiedServerEngine::handle_rpc_inner(
 
     if (op == "driver.sign_in_complete") {
         // Fail closed until authenticated person caller identity lands (drivers.md C1);
-        // local authorized recovery uses /signin (/resume-sign-in) and account-change config updates.
+        // the person's next prompt tries the login again (app/drivers/sign_in.cpp).
         return R"json({"ok":false,"error":"forbidden: driver.sign_in_complete requires authenticated person caller identity (see drivers.md C1)"})json";
     }
 
