@@ -196,7 +196,7 @@ endforeach()
 
 # Prompts and steers that wait for their pictures (app/drivers/prompt_images.cpp).
 app_drivers_tlc(app_drivers_tlc_prompt_images PromptImages PromptImages.cfg pass NODEADLOCK)
-foreach(w Unread:NeverUnread Overtakes:NoneOvertakes AnyAnswer:NeverUnread)
+foreach(w Unread:NeverUnread Overtakes:NoneOvertakes AnyAnswer:NeverUnread Forgets:NothingLost)
     string(REPLACE ":" ";" parts "${w}")
     list(GET parts 0 witness)
     list(GET parts 1 property)

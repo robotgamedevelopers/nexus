@@ -136,6 +136,9 @@ struct SessionSnapshot {
         std::uint64_t steer_id = 0;
         std::string text;
         bool person = true;
+        // Accepted and waiting for its pictures, or behind one that does: in the session's record until it is written, so a
+        // server that dies meanwhile gives it back.
+        bool stored = false;
     };
     std::deque<PendingSteer> pending_steers;
     std::vector<std::uint64_t> in_flight_steers;
@@ -578,6 +581,7 @@ private:
     // prompt_images.cpp. False: the pictures `text` names are being read, and it waits for them.
     bool images_ready(Runtime& rt, const std::string& text);
     void images_read(const std::string& session_id, std::uint64_t job, PromptImages images);
+    static void forget_images(Runtime& rt);
     void images_given(Runtime& rt, std::string_view text, std::uint64_t turn, bool steer);
     std::unique_ptr<TurnStreamRedactor> make_turn_redactor() const;
     std::string scrub_text(std::string_view in) const;

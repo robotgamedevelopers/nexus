@@ -12,6 +12,10 @@
 #include <fstream>
 #include <iterator>
 
+#if !defined(_WIN32)
+#include <fcntl.h>
+#endif
+
 namespace {
 
 using namespace nexus::app::engine;
@@ -68,32 +72,58 @@ void the_tools_arguments() {
     std::printf("  PASS the_tools_arguments\n");
 }
 
+#if !defined(_WIN32)
+int open_descriptors() {
+    int n = 0;
+    for (int fd = 0; fd < 512; ++fd) n += ::fcntl(fd, F_GETFD) != -1 ? 1 : 0;
+    return n;
+}
+#endif
+
 void the_tool_sees_a_copy_and_leaves_nothing() {
 #if !defined(_WIN32)
-    const std::string work = (fs::current_path() / "work").string();
+    ImageFitterConfig config;
+    config.tool = "/usr/bin/sips";
+    config.work_dir = (fs::current_path() / "work").string();
     auto tool = std::make_shared<Tool>();
     tool->makes = {0xff, 0xd8, 0xff, 1, 2, 3};
+    config.backend = tool;
     const std::atomic<bool> go{false};
     bool refused = false;
-    const ImageToolWall wall = [&refused](std::vector<std::string>& argv, std::vector<std::string>&, std::vector<int>&) {
+    std::string walled;
+    config.wall = [&](const std::string& dir, std::vector<std::string>& argv, std::vector<std::string>&, std::vector<int>& fds) {
+        walled = dir;
+        fds.push_back(::open("/dev/null", O_RDONLY));  // as Linux's wall gives its plan: the caller's to close
         if (refused) return platform::Status{platform::Code::invalid, 0, "refused"};
         argv.insert(argv.begin(), "wall");
         return platform::Status{};
     };
-    const auto scale = host_image_scaler("/usr/bin/sips", work, wall, tool, go);
+    const int before = open_descriptors();
+    const auto later = image_fitter_steady_ms() + 60'000;
+    const auto scale = host_image_scaler(config, later, go);
     const drivers::ImageBytes jpeg{0xff, 0xd8, 0xff, 9};
     CHECK(scale(jpeg, "image/jpeg", 2000, "image/jpeg") == tool->makes);
     CHECK(tool->argv.front() == "wall" && tool->given == std::string(jpeg.begin(), jpeg.end()));
-    CHECK(tool->cwd.rfind(work + "/run-", 0) == 0 && fs::is_empty(work));
-    // A PNG to a PNG never reaches the tool.
+    // Its folder is this run's alone, and what the wall lets it write; no AI can have that folder's name.
+    CHECK(tool->cwd == walled && walled.rfind(config.work_dir + "/.picture-", 0) == 0 && fs::is_empty(config.work_dir));
+    const std::string first = walled;
+    // The tool first, for a PNG too; what it cannot take is made smaller here.
     tool->argv.clear();
-    CHECK(!scale(png(40, 20), "image/png", 10, "image/png").empty() && tool->argv.empty());
+    CHECK(scale(png(40, 20), "image/png", 10, "image/png") == tool->makes && !tool->argv.empty() && walled != first);
     tool->exits = 1;
     CHECK(scale(jpeg, "image/jpeg", 2000, "image/jpeg").empty());
+    const auto own = scale(png(40, 20), "image/png", 10, "image/png");
+    CHECK(!own.empty() && own != tool->makes);
     tool->exits = 0;
     refused = true;
+    CHECK(scale(jpeg, "image/jpeg", 2000, "image/jpeg").empty() && fs::is_empty(config.work_dir));
+    CHECK(open_descriptors() == before);
+    // Out of time, or cancelled: nothing is begun.
+    refused = false;
     tool->argv.clear();
-    CHECK(scale(jpeg, "image/jpeg", 2000, "image/jpeg").empty() && tool->argv.empty() && fs::is_empty(work));
+    const std::atomic<bool> cancelled{true};
+    CHECK(host_image_scaler(config, later, cancelled)(jpeg, "image/jpeg", 9, "image/jpeg").empty());
+    CHECK(host_image_scaler(config, 0, go)(png(40, 20), "image/png", 10, "image/png").empty() && tool->argv.empty());
 #endif
     std::printf("  PASS the_tool_sees_a_copy_and_leaves_nothing\n");
 }
@@ -136,8 +166,9 @@ int this_machines_tool() {
     const PlatformWallEnforcer wall(state.string(), NEXUS_WALL_EXEC_BIN);
     const ImageFitterConfig config = host_image_fitter_config(wall, state.string());
     const std::atomic<bool> go{false};
-    const auto scale = host_image_scaler(config.tool, config.work_dir, config.wall, config.backend, go);
+    const auto scale = host_image_scaler(config, image_fitter_steady_ms() + 60'000, go);
     const auto made = scale(png(1200, 600), "image/png", 300, "image/jpeg");
+    CHECK(!fs::exists(state / "tmp") || fs::is_empty(state / "tmp"));
     std::string kind;
     std::uint32_t w = 0, h = 0;
     bool known = false;
@@ -150,6 +181,36 @@ int this_machines_tool() {
     const auto back = scale(made, "image/jpeg", 100, "image/jpeg");
     CHECK(drivers::image_kind_and_extent(back, kind, w, h, known) && w == 100 && h == 50);
     std::printf("%s made a 1200 x 600 PNG a 300 x 150 JPEG behind the wall\n", config.tool.c_str());
+    // A camera's size, as a whole prompt is fitted.
+    drivers::Rgba huge;
+    huge.width = 8000;
+    huge.height = 6000;
+    huge.data.resize(std::size_t{4} * huge.width * huge.height);
+    for (std::size_t i = 0; i < huge.data.size(); ++i) huge.data[i] = i % 4 == 3 ? 255 : std::uint8_t((i / 4 % 8000) / 32 + i % 4);
+    drivers::PromptImages read;
+    read.images.push_back({"incoming/x/huge.png", "image/png", drivers::encode_png(huge), huge.width, huge.height});
+    // Eight thousand blocks a megabyte that give nothing, then the end: neither the tool nor nexus may spend a minute on it.
+    drivers::ImageBytes hostile = png(1, 1);
+    const std::uint8_t empty_blocks[] = {0x02, 0x08, 0x20, 0x80, 0x00};
+    drivers::ImageBytes idat{0x78, 0x01};
+    while (idat.size() < (std::size_t{30} << 20)) idat.insert(idat.end(), std::begin(empty_blocks), std::end(empty_blocks));
+    hostile.resize(33);  // the signature and IHDR
+    const auto be32 = [&hostile](std::uint32_t v) {
+        for (int k = 24; k >= 0; k -= 8) hostile.push_back(std::uint8_t(v >> k));
+    };
+    be32(std::uint32_t(idat.size()));
+    for (const char c : {'I', 'D', 'A', 'T'}) hostile.push_back(std::uint8_t(c));
+    hostile.insert(hostile.end(), idat.begin(), idat.end());
+    be32(0);
+    read.images.push_back({"incoming/x/hostile.png", "image/png", std::move(hostile), 1, 1});
+    const auto began = image_fitter_steady_ms();
+    const auto fitted = drivers::fit_prompt_images(std::move(read), scale);
+    const auto took = image_fitter_steady_ms() - began;
+    CHECK(!fitted.images.empty() && fitted.images[0].width == 2000 && fitted.images[0].height == 1500);
+    CHECK(took < 40'000);
+    std::printf("8000 x 6000 became %u x %u (%s, %zu bytes), a hostile PNG of 30 MB was %s, in %llu ms\n",
+                fitted.images[0].width, fitted.images[0].height, fitted.images[0].kind.c_str(), fitted.images[0].bytes.size(),
+                fitted.images.size() == 1 ? "refused" : "made smaller", static_cast<unsigned long long>(took));
     return 0;
 }
 

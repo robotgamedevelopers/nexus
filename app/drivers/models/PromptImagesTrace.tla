@@ -7,7 +7,7 @@
 (***************************************************************************)
 EXTENDS Naturals, Sequences, TLC, PromptImagesTraceData
 
-VARIABLES n, pics, q, st, open, job, have, asked, out, gone, read, i
+VARIABLES n, pics, q, st, open, job, have, asked, out, gone, down, read, i
 
 M == INSTANCE PromptImages WITH MaxSent <- TraceMaxSent, Fault <- "none"
 
@@ -19,12 +19,14 @@ Step(r) ==
       [] r.op = "answer" -> M!Answer(r.id)
       [] r.op = "ends"   -> M!Ends
       [] r.op = "stop"   -> M!Stop
+      [] r.op = "crash"  -> M!Crash
       [] OTHER           -> FALSE
 
 TraceMatches ==
     i > 1 => LET r == Trace[i - 1] IN q = r.q /\ st = r.st /\ open = r.open /\ job = r.job /\ out = r.out
+             /\ r.right  \* each was written with its own pictures and no other's
 
-traceVars == <<n, pics, q, st, open, job, have, asked, out, gone, read, i>>
+traceVars == <<n, pics, q, st, open, job, have, asked, out, gone, down, read, i>>
 
 TraceInit == M!Init /\ i = 1
 TraceNext == i <= Len(Trace) /\ Step(Trace[i]) /\ i' = i + 1

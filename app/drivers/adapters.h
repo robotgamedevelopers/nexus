@@ -312,6 +312,7 @@ private:
     void settle_grok_refusal(const std::optional<GrokUsedUp>& up, std::vector<proto::DriverMessage>& events_out);
     // Shows what Antigravity said, or fails the turn on it (agy_reply.h); true when it failed.
     bool take_agy_said(AgyReply::Said said, std::uint64_t active_turn, std::vector<proto::DriverMessage>& events_out);
+    void give_back_unread_steers();
     // A step or the prompt ends: what is kept back is shown or fails the turn, and the text block ends.
     bool end_agy_step(std::uint64_t active_turn, std::uint64_t now_ms, std::vector<proto::DriverMessage>& events_out);
     // The token counts of an ACP prompt (v1 acp_usage): the cached input is taken out of the input.

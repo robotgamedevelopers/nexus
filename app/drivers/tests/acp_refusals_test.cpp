@@ -386,6 +386,20 @@ void what_agy_kept_back_is_not_lost() {
     CHECK(given.poll() && given.poll() && given.wrote("and this too") == 1 && given.answer(kEnd));
     CHECK(given.snap().last_error_code == "usage-limit" && given.snap().queue.size() == 1 &&
           given.snap().queue.front().text == "and this too");
+    // The same when the prompt before it answers with an error.
+    for (const char* error : {R"({"code":-32603,"message":"Individual quota reached. Please upgrade. Resets in 1h29m53s."})",
+                              R"({"code":-32603,"message":"Internal error"})"}) {
+        Rig failed(Harness::Antigravity);
+        CHECK(failed.ok && failed.submit("work") && failed.say(text(kSid, "Some words.")));
+        failed.now += 400;
+        CHECK(failed.poll() && failed.mgr->steer_open_turn("s", "and this too", true, nullptr, failed.now).is_ok());
+        CHECK(failed.poll() && failed.wrote("and this too") == 1 && failed.refuse(error));
+        const bool held = failed.snap().credits.out();
+        failed.prompts.clear();
+        for (int i = 0; i < 4; ++i) CHECK(failed.poll());
+        // It waits for the account, or goes to a fresh process.
+        CHECK(held ? failed.snap().queue.size() == 1 : failed.wrote("and this too") == 2 && failed.wrote("session/load") == 1);
+    }
     std::printf("  PASS what_agy_kept_back_is_not_lost\n");
 }
 

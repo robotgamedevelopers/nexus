@@ -56,6 +56,7 @@ struct Rig {
     std::string billing;              // the result `_x.ai/billing` is answered with; "" answers nothing
     std::uint64_t now = 1000;
     bool ok = false;
+    std::vector<std::unique_ptr<DriverSessionManager>> graveyard;
 
     explicit Rig(Harness harness = Harness::Grok, std::string billed = {}, std::string room = {})
         : billing(std::move(billed)) {
@@ -88,6 +89,15 @@ struct Rig {
         cfg.include_project_tools = false;
         cfg.project_dir = room;
         ok = mgr->create_or_update_session(cfg).is_ok();
+    }
+    // The server dies, all it had only in memory with it, and another starts on the same store and a new Grok.
+    bool server_dies() {
+        DriverSessionManager* lost = mgr.release();  // its end is no orderly close
+        graveyard.emplace_back(lost);
+        prompts.clear();
+        if (!DriverSessionManager::open(*store, host, "srv1", "/srv", mgr).is_ok()) return false;
+        mgr->set_admin_authority([](const std::string&) { return true; });
+        return true;
     }
     const SessionSnapshot& snap() const { return *mgr->session("s"); }
     bool poll() { return mgr->poll_session("s", 0, now += 10).is_ok(); }

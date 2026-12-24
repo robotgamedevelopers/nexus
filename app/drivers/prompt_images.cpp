@@ -63,11 +63,15 @@ void DriverSessionManager::images_given(Runtime& rt, std::string_view text, std:
             scrub_text("A pasted image was not given to " + std::string(harness_name(rt.snap.config.harness)) +
                        " as an image: " + why + ".")});
     }
-    if (rt.images && text.find(rt.images_prompt) != std::string_view::npos) {
-        rt.images.reset();
-        rt.images_prompt.clear();
-        rt.adapter->set_prompt_images({}, nullptr);
-    }
+    if (rt.images && text.find(rt.images_prompt) != std::string_view::npos) forget_images(rt);
+}
+
+void DriverSessionManager::forget_images(Runtime& rt) {
+    // Let go once sent, or with the prompt a stop dropped; an answer still to come then goes nowhere.
+    rt.images.reset();
+    rt.images_prompt.clear();
+    rt.images_job = 0;
+    if (rt.adapter) rt.adapter->set_prompt_images({}, nullptr);
 }
 
 } // namespace nexus::app::drivers

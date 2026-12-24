@@ -24,28 +24,32 @@ std::string find_image_tool(const std::function<bool(const std::string&)>& is_pr
 std::vector<std::string> image_tool_argv(const std::string& tool, const std::string& in, const std::string& out,
                                          std::uint32_t side, const std::string& to);
 
-// Wraps an argv in the wall the tool runs behind; sets the environment and descriptors it keeps.
-using ImageToolWall = std::function<core::platform::Status(std::vector<std::string>& argv, std::vector<std::string>& env,
+// Wraps an argv in the wall the tool runs behind, with `dir` all it may write; sets the environment and descriptors it
+// keeps, which the caller closes.
+using ImageToolWall = std::function<core::platform::Status(const std::string& dir, std::vector<std::string>& argv, std::vector<std::string>& env,
                                                            std::vector<int>& preserve_fds)>;
-
-// A PNG is made smaller in this process; what that cannot do (another kind, a JPEG out of it) the machine's tool does,
-// walled: no network, no file but the picture's copy in `work_dir`, a folder of nexus's own. Two minutes a run at most.
-drivers::ImageScaler host_image_scaler(std::string tool, std::string work_dir, ImageToolWall wall,
-                                       std::shared_ptr<WalledProcessBackend> backend,
-                                       const std::atomic<bool>& cancel_requested);
 
 struct ImageFitterConfig {
     std::string tool;      // find_image_tool's; "": only PNGs are made smaller
-    std::string work_dir;  // the wall's work directory for the tool
+    std::string work_dir;  // where each run of the tool gets a folder of its own
     ImageToolWall wall;
     std::shared_ptr<WalledProcessBackend> backend;
 };
+
+// All of a prompt's pictures take two minutes at most; then those not done are refused.
+inline constexpr std::uint64_t kImageFitMs = 120'000;
+
+// The machine's tool first, walled: no network, no file but a copy of this one picture, in a folder of this run's own (v1
+// hostScaler). A PNG it cannot take, or with no tool, is made smaller in this process.
+drivers::ImageScaler host_image_scaler(const ImageFitterConfig& config, std::uint64_t deadline_steady_ms,
+                                       const std::atomic<bool>& cancel_requested);
+std::uint64_t image_fitter_steady_ms();
 
 // Reads and fits a prompt's pictures on the coordinator's workers (DriverSessionManager::set_image_fitter).
 drivers::DriverSessionManager::ImageFitter make_image_fitter(std::weak_ptr<AsyncJobCoordinator> jobs,
                                                              ImageFitterConfig config);
 
-// The engine's own, with the platform's wall and state directory.
+// The engine's own, with the platform's wall and state directory. What a server that died left of its runs is removed.
 ImageFitterConfig host_image_fitter_config(const PlatformWallEnforcer& wall, const std::string& state_dir);
 
 } // namespace nexus::app::engine

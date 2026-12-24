@@ -7,8 +7,12 @@
 (* sent first, nothing is sent without them, and the answer for a prompt   *)
 (* that is gone, or no longer the one waited for, goes nowhere.            *)
 (*                                                                         *)
-(* Kept out: a driver's boot, holds and wakes (AppDrivers.tla), and a      *)
-(* write that fails.                                                       *)
+(* The server can die meanwhile: what waited is in the session's record and *)
+(* comes back, the steers first, and goes at the person's next prompt.     *)
+(*                                                                         *)
+(* Kept out: a driver's boot, holds and wakes (AppDrivers.tla), a write    *)
+(* that fails, and a driver that dies or is handed over while pictures are *)
+(* read (its steers go back to the queue as at any end, give_back.h).      *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences
 
@@ -25,18 +29,19 @@ VARIABLES
     asked,  \* answers still to come
     out,    \* what was written to the harness, in order
     gone,   \* history: dropped by a stop
+    down,   \* the server died and nobody has prompted since
     read    \* history: whose pictures an answer has given
 
-vars == <<n, pics, q, st, open, job, have, asked, out, gone, read>>
+vars == <<n, pics, q, st, open, job, have, asked, out, gone, down, read>>
 
 Init == /\ n = 0 /\ pics = {} /\ q = <<>> /\ st = <<>> /\ open = FALSE /\ job = 0 /\ have = 0 /\ asked = {}
-        /\ out = <<>> /\ gone = {} /\ read = {}
+        /\ out = <<>> /\ gone = {} /\ read = {} /\ down = FALSE
 
 Ready(i, h, p) == i \notin p \/ h = i \/ Fault = "unread"
 
 \* The state after the queue's first may go: [q, st, open, job, have, asked, out].
 Drain(r, p) ==
-    IF r.open \/ r.q = <<>> THEN r
+    IF r.open \/ r.q = <<>> \/ r.down THEN r
     ELSE LET f == Head(r.q) IN
          IF Ready(f, r.have, p)
          THEN [r EXCEPT !.q = Tail(@), !.open = TRUE, !.out = Append(@, f), !.have = IF @ = f THEN 0 ELSE @]
@@ -54,13 +59,13 @@ Push(r, p) ==
               IF Fault = "overtakes" /\ Len(r.st) > 1
               THEN [w EXCEPT !.st = <<f>>, !.out = @ \o Tail(r.st)] ELSE w
 
-Now == [q |-> q, st |-> st, open |-> open, job |-> job, have |-> have, asked |-> asked, out |-> out]
+Now == [q |-> q, st |-> st, open |-> open, job |-> job, have |-> have, asked |-> asked, out |-> out, down |-> down]
 Become(r) == /\ q' = r.q /\ st' = r.st /\ open' = r.open /\ job' = r.job /\ have' = r.have /\ asked' = r.asked
-             /\ out' = r.out
+             /\ out' = r.out /\ down' = r.down
 
 Submit(pic) ==
     /\ n < MaxSent /\ n' = n + 1 /\ pics' = (IF pic THEN pics \cup {n + 1} ELSE pics) /\ UNCHANGED <<gone, read>>
-    /\ Become(Drain([Now EXCEPT !.q = Append(@, n + 1)], pics'))
+    /\ Become(Drain([Now EXCEPT !.q = Append(@, n + 1), !.down = FALSE], pics'))
 
 Steer(pic) ==
     /\ open /\ n < MaxSent /\ n' = n + 1 /\ pics' = (IF pic THEN pics \cup {n + 1} ELSE pics) /\ UNCHANGED <<gone, read>>
@@ -82,11 +87,17 @@ Ends ==
 
 \* The person's stop between turns drops what they had queued.
 Stop ==
-    /\ ~open /\ q # <<>> /\ UNCHANGED <<n, pics, read>>
+    /\ ~open /\ ~down /\ q # <<>> /\ UNCHANGED <<n, pics, read>>
     /\ gone' = gone \cup {q[i] : i \in 1..Len(q)}
-    /\ Become([Now EXCEPT !.q = <<>>])
+    /\ Become([Now EXCEPT !.q = <<>>, !.job = 0, !.have = 0])  \* and what was read or being read for them
 
-Next == (\E pic \in BOOLEAN : Submit(pic) \/ Steer(pic)) \/ (\E a \in asked : Answer(a)) \/ Ends \/ Stop
+\* The server dies, and its successor reads the record: a prompt out of the queue is written once at most.
+Crash ==
+    /\ ~down /\ UNCHANGED <<n, pics, gone, read>>
+    /\ LET kept == IF Fault = "forgets" THEN <<>> ELSE st IN
+       Become([Now EXCEPT !.q = kept \o @, !.st = <<>>, !.open = FALSE, !.job = 0, !.have = 0, !.asked = {}, !.down = TRUE])
+
+Next == (\E pic \in BOOLEAN : Submit(pic) \/ Steer(pic)) \/ (\E a \in asked : Answer(a)) \/ Ends \/ Stop \/ Crash
 
 Spec == Init /\ [][Next]_vars
 
@@ -101,6 +112,6 @@ NoneOvertakes == \A k \in 1..Len(st) : \A i \in 1..Len(out) : out[i] < st[k]
 \* What is written with pictures had them read first.
 NeverUnread == \A i \in 1..Len(out) : out[i] \in pics => out[i] \in read
 \* Whatever is waited for is being read: nothing waits for good.
-SomeoneReads == /\ (~open /\ q # <<>>) => job = Head(q) /\ job \in asked
+SomeoneReads == /\ (~open /\ ~down /\ q # <<>>) => job = Head(q) /\ job \in asked
                 /\ (open /\ st # <<>>) => job = Head(st) /\ job \in asked
 =============================================================================

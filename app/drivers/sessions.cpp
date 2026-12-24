@@ -159,6 +159,15 @@ Bytes serialize_session(const SessionSnapshot& s) {
         qa.emplace_back(std::move(qo));
     }
     o["queue"] = JsonValue(std::move(qa));
+    JsonValue::Array waiting;
+    for (const auto& p : s.pending_steers) {
+        if (!p.stored) continue;
+        JsonValue::Object po;
+        po["text"] = p.text;
+        po["person"] = p.person;
+        waiting.emplace_back(std::move(po));
+    }
+    if (!waiting.empty()) o["waiting_steers"] = JsonValue(std::move(waiting));
     const std::string dump = JsonValue(std::move(o)).dump();
     return Bytes(reinterpret_cast<const std::uint8_t*>(dump.data()),
                  reinterpret_cast<const std::uint8_t*>(dump.data()) + dump.size());
@@ -294,6 +303,13 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
                 qp.is_wake = item.get_bool("is_wake").value_or(false);
                 out.queue.push_back(std::move(qp));
             }
+        }
+    }
+    if (const JsonValue* waiting = doc.get("waiting_steers"); waiting && waiting->as_array()) {
+        for (const auto& item : *waiting->as_array()) {
+            if (!item.is_object()) continue;
+            out.pending_steers.push_back(SessionSnapshot::PendingSteer{
+                0, item.get_str("text").value_or(""), item.get_bool("person").value_or(true), /*stored=*/true});
         }
     }
     return Status::ok();
@@ -948,6 +964,15 @@ Status DriverSessionManager::recover_from_store(
                     adopted_proc.reset();
                 }
             }
+        }
+
+        if (!s.pending_steers.empty() && (!adopted_proc || s.open_turn == 0)) {
+            // Steers that waited for their pictures when the server went: the queue's first, in their order.
+            for (auto it = s.pending_steers.rbegin(); it != s.pending_steers.rend(); ++it) {
+                s.queue.push_front(SessionSnapshot::QueuedPrompt{std::move(it->text), !it->person, false});
+            }
+            s.pending_steers.clear();
+            mutated = true;
         }
 
         // Older servers could durably queue an empty user submission. Drop it on recovery so it
@@ -1720,7 +1745,9 @@ bool DriverSessionManager::queued_prompt_fits(const Runtime& rt, std::string_vie
     if (rt.snap.return_owed > 0) full_prompt += "[" + rt.snap.last_return_notice + " (possibly repeated)]\n\n";
     full_prompt += prompt;
     const std::string line = turn_line(rt, full_prompt, proto::kMaxTurn, proto::kMaxInteger, false, is_peer);
-    return line.size() <= max_write_line_bytes(rt.snap.config.harness);
+    // Its pictures are not in that line while they are still to be read: they may take all a prompt's may.
+    const std::size_t pictures = image_fitter_ && !rt.images && names_incoming(prompt) ? kPromptImageBytes / 3 * 4 : 0;
+    return line.size() + pictures <= max_write_line_bytes(rt.snap.config.harness);
 }
 
 Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt, bool is_wake,
@@ -1768,6 +1795,10 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         // Its pictures are read first: until then it is the queue's first, and what waits stays behind it.
         std::string scrubbed = scrub_text(prompt);
         if (!images_ready(rt, scrubbed)) {
+            if (!queued_prompt_fits(rt, scrubbed, is_peer)) {
+                forget_images(rt);
+                return Status::refused(std::string(kPromptLineTooLarge));
+            }
             rt.snap.queue.push_front(SessionSnapshot::QueuedPrompt{std::move(scrubbed), is_peer, is_wake});
             if (turn_out) *turn_out = 0;
             Status ps = persist_session_given(rt.snap, BusGivenAs::Queued);
@@ -2266,6 +2297,15 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
             refused_any = true;
             continue;
         }
+        if (ps.stored) {
+            // Out of the record before a byte of it is written, as a prompt is: a server that dies now sends it once.
+            rt.snap.pending_steers.front().stored = false;
+            if (Status saved = persist_session(rt.snap); !saved.is_ok()) {
+                rt.snap.pending_steers.front().stored = true;
+                rt.adapter->forget_unsent_steer(ps.steer_id);
+                return saved;
+            }
+        }
         Status ws = rt.proc->write_line(line);
         if (!ws.is_ok()) {
             rt.adapter->forget_unsent_steer(ps.steer_id);
@@ -2378,7 +2418,12 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
         rt.snap.last_mcp_yield_notice = notice;
     }
     const std::uint64_t sid = rt.next_steer_id++;
-    rt.snap.pending_steers.push_back(SessionSnapshot::PendingSteer{sid, std::move(text), person});
+    // One that waits for its pictures, or behind one that does, is in the record until it is written (as a queued
+    // prompt is, and redacted as one).
+    const bool stored = image_fitter_ && rt.snap.config.harness != Harness::Mock &&
+                        (names_incoming(text) || (!rt.snap.pending_steers.empty() && rt.snap.pending_steers.back().stored));
+    if (stored) text = scrub_text(text);
+    rt.snap.pending_steers.push_back(SessionSnapshot::PendingSteer{sid, std::move(text), person, stored});
     const auto drop_this_steer = [&rt, sid]() {
         auto& q = rt.snap.pending_steers;
         const std::size_t before = q.size();
@@ -2398,7 +2443,8 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
         rt.snap.last_mcp_yield_notice = prev_last_mcp_yield_notice;
     };
     const std::optional<BusGive> give = unspent_give(session_id);
-    if (Status cs = persist_session_given(rt.snap, BusGivenAs::Sending); !cs.is_ok()) {
+    if (Status cs = persist_session_given(rt.snap, stored ? BusGivenAs::Queued : BusGivenAs::Sending);
+        !cs.is_ok()) {
         unstage();
         return cs;
     }
@@ -2483,6 +2529,7 @@ Status DriverSessionManager::stop_and_clear_queue(const std::string& session_id)
     }
     rt.snap.pending_steers.clear();
     if (rt.adapter) rt.adapter->set_has_pending_steers(false);
+    forget_images(rt);
     rt.discard_steers_for_turn = rt.snap.open_turn;
     return stop_open_turn(session_id);
 }
@@ -2540,6 +2587,7 @@ Status DriverSessionManager::blank_slate(const std::string& session_id, DriverBl
         return ps;
     }
     if (rt.adapter) rt.adapter->set_has_pending_steers(false);
+    forget_images(rt);
     rt.discard_steers_for_turn = rt.snap.open_turn;
     // What runs: the open turn, and the sub-agents it started, are stopped at the harness (its interrupt). The
     // harness reports the turn's end and its children's count, as for any stop.

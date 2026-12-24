@@ -141,6 +141,7 @@ bool HarnessAdapter::grok_own_line(std::string_view line, std::string_view metho
         if (claude_own_ends_ > 0) {
             // It ended inside the turn that crossed it: after the last, Grok is given that turn's prompt.
             if (--claude_own_ends_ == 0) claude_prompt_waits_ = false;
+            grok_used_up_.reset();  // answered: the credits are back
             proto::Usage used;
             if (const JsonValue* usage = update->get("usage"); usage && acp_prompt_usage(*usage, used)) {
                 proto::MeterUpdate meter;

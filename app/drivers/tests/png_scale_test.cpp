@@ -1,10 +1,11 @@
 // The PNG reader, scaler and writer of png_scale.h: v1's own cases (drivers/claude/test/unit/png.test.ts) with their
 // numbers, every colour type and depth with every filter and Adam7, the three kinds of deflate block, hand-made bad
-// deflate streams, round trips, and seeded damage. PNGs are built here byte by byte, but for two streams from zlib and
+// deflate streams, round trips, scaling while reading against reading then scaling, streams that cost far more than
+// they hold, stops at every point, and seeded damage. PNGs are built here byte by byte, but for two streams from zlib and
 // one file from macOS's sips. No file, clock, socket or thread.
 //
 // By hand only (the test never runs these): --speed <out.png> times 8000 x 6000 and writes the scaled picture;
-// --recode <in.png> <out.png> reads a file and writes it again.
+// --recode <in.png> <out.png> reads a file and writes it again; --scale <in.png> <side> times decode_png_scaled.
 #include "png_scale.h"
 
 #include <algorithm>
@@ -244,6 +245,39 @@ Status read(const Buf& file, Rgba& out, u64 max_pixels = 64ull * 1024 * 1024) {
     return decode_png(exact.get(), file.size(), out, max_pixels);
 }
 
+Status read_scaled(const Buf& file, u32 side, Rgba& out, const std::function<bool()>& stop = {},
+                   u64 max_pixels = 64ull * 1024 * 1024) {
+    std::unique_ptr<u8[]> exact(new u8[file.size()]);
+    std::copy(file.begin(), file.end(), exact.get());
+    return decode_png_scaled(exact.get(), file.size(), side, out, stop, max_pixels);
+}
+
+bool same(const Rgba& a, const Rgba& b) {
+    return a.width == b.width && a.height == b.height && a.data == b.data;
+}
+
+// v1's fitted: the longer side `side`, by floor(x + 0.5) as Math.round has it.
+u32 fitted(u32 length, u32 longer, u32 side) {
+    const double k = std::min(1.0, static_cast<double>(side) / longer);
+    return std::max(1u, static_cast<u32>(length * k + 0.5));
+}
+
+// decode_png_scaled gives what decode_png and scale_down give, or the same refusal.
+bool scaled_is_the_same(const Buf& file, u32 side, u64 max_pixels = 64ull * 1024 * 1024) {
+    Rgba whole;
+    Rgba scaled;
+    const Status a = read(file, whole, max_pixels);
+    const Status b = read_scaled(file, side, scaled, {}, max_pixels);
+    CHECK(a.code() == b.code() && a.message() == b.message());
+    if (!a.is_ok()) {
+        CHECK(scaled.data.empty() && scaled.width == 0);
+        return false;
+    }
+    const u32 longer = std::max(whole.width, whole.height);
+    CHECK(same(scaled, scale_down(whole, fitted(whole.width, longer, side), fitted(whole.height, longer, side))));
+    return true;
+}
+
 Rgba good(const Buf& file) {
     Rgba out;
     const Status s = read(file, out);
@@ -279,10 +313,6 @@ Rgba make(u32 width, u32 height, const std::function<Buf(u32, u32)>& at) {
         }
     }
     return i;
-}
-
-bool same(const Rgba& a, const Rgba& b) {
-    return a.width == b.width && a.height == b.height && a.data == b.data;
 }
 
 struct Random { // splitmix64
@@ -438,7 +468,11 @@ void test_every_form() {
                         });
                         for (int filter = 0; filter < 5; ++filter) {
                             const Buf rows = rows_of(w, h, depth, colour, interlaced, filter, sample);
-                            CHECK(same(good(png(w, h, depth, colour, interlaced ? 1 : 0, rows, extra)), want));
+                            const Buf file = png(w, h, depth, colour, interlaced ? 1 : 0, rows, extra);
+                            CHECK(same(good(file), want));
+                            for (const u32 side : {1u, 3u, 7u, std::max(w, h) - 1, std::max(w, h), 2000u}) {
+                                CHECK(scaled_is_the_same(file, side));
+                            }
                             // One byte fewer is too few: the sizes of the passes are exact.
                             CHECK(refusal(png(w, h, depth, colour, interlaced ? 1 : 0, Buf(rows.begin(), rows.end() - 1), extra)) ==
                                   "its pixels end early");
@@ -632,6 +666,158 @@ void test_bad_streams() {
     CHECK(reads(b.code(0x7fff, 15).ended(row), row));
 }
 
+// ---- Work ----
+
+// How often a call asks to be stopped: once a row, a block and a piece of the buffer, so a count of the work done.
+struct Asked {
+    u64 times = 0;
+    u64 stop_at = 0; // the time it says yes; 0: never
+    std::function<bool()> asker() {
+        return [this] { return ++times == stop_at; };
+    }
+};
+
+// The work of reading `file` both ways, and whether it is read.
+bool work(const Buf& file, u64& times) {
+    Rgba out;
+    Asked whole;
+    const Status a = decode_png(file.data(), file.size(), out, 64ull * 1024 * 1024, whole.asker());
+    Asked scaled;
+    const Status b = decode_png_scaled(file.data(), file.size(), 2000, out, scaled.asker());
+    CHECK(a.code() == b.code() && a.message() == b.message());
+    if (!a.is_ok()) CHECK(a.message() == "its pixels do not inflate");
+    times = std::max(whole.times, scaled.times);
+    return a.is_ok();
+}
+
+void test_work() {
+    const Buf row{0, 1, 2, 3}; // 1 x 1 RGB
+    const auto file = [&](const Buf& z) { return png_of(1, 1, 8, 2, 0, z); };
+    const auto last_stored = [&](Bits b) {
+        b.put(1, 3);
+        b.used = (b.used + 7) / 8 * 8;
+        b.put(4, 16).put(0xfffb, 16);
+        for (const u8 v : row) b.put(v, 8);
+        return b.ended(row);
+    };
+    const auto empty_fixed = [](Bits& b) { b.put(0, 1).put(1, 2).put(0, 7); };
+    const auto empty_stored = [](Bits& b) {
+        b.put(0, 3);
+        b.used = (b.used + 7) / 8 * 8;
+        b.put(0, 16).put(0xffff, 16);
+    };
+    // A dynamic block of an end alone: code lengths 18 -> 0, 1 -> 1; 256 zeros, 1, 1.
+    const auto empty_dynamic = [](Bits& b) {
+        b.put(0, 1).put(2, 2).put(0, 5).put(0, 5).put(18 - 4, 4);
+        for (int i = 0; i < 18; ++i) b.put(i == 2 || i == 17 ? 1 : 0, 3);
+        b.code(1, 1).put(127, 7).code(1, 1).put(107, 7).code(0, 1).code(0, 1).code(0, 1);
+    };
+    u64 times = 0;
+    for (const std::function<void(Bits&)>& block : std::vector<std::function<void(Bits&)>>{empty_fixed, empty_stored, empty_dynamic}) {
+        // As many as an encoder that flushes might write are read,
+        Bits few;
+        for (int n = 0; n < 1000; ++n) block(few);
+        CHECK(work(file(last_stored(few)), times));
+        CHECK(times < 1100);
+        // and a file full of them is given up soon, however long it is.
+        Bits many;
+        for (int n = 0; n < 100000; ++n) block(many);
+        CHECK(!work(file(last_stored(many)), times));
+        CHECK(times < 1100);
+    }
+    // Two after every byte of the picture, though, is an encoder that flushes each byte: any number of them.
+    Bits flushed;
+    Buf line(3001, 0x30); // literal 0x30 is code 0x60, in eight bits
+    line[0] = 0;
+    for (const u8 v : line) {
+        flushed.put(0, 1).put(1, 2).code(0x30u + v, 8).code(0, 7);
+        empty_fixed(flushed);
+        empty_stored(flushed);
+    }
+    flushed.put(1, 1).put(1, 2).code(0, 7);
+    CHECK(work(png_of(3000, 1, 8, 0, 0, flushed.ended(line)), times));
+    CHECK(times < 3001 * 3 + 100);
+    // Thousands of chunks: work for the pixels, none for the chunks.
+    const Buf z = stored(row);
+    std::vector<Chunk> chunks(200000, Chunk{"IDAT", {}});
+    chunks.insert(chunks.end(), 1000, Chunk{"tEXt", {'a'}});
+    CHECK(work(png_of(1, 1, 8, 2, 0, z, chunks, 1), times));
+    CHECK(times < 10);
+}
+
+void test_stop() {
+    // Told to stop at any one of the times it asks, each call gives up at once, whatever it was doing.
+    const Rgba p = picture(24, 16);
+    Buf rows = rows_of(24, 16, 8, 2, true, 0, [&](u32 x, u32 y, int c) { return unsigned{pixel(p, x, y)[static_cast<std::size_t>(c)]}; });
+    for (const Buf& file : {png_of(24, 16, 8, 2, 0, bytes(kZlibDynamic)), png_of(24, 16, 8, 2, 1, stored(rows, 100))}) {
+        for (const bool scaled : {false, true}) {
+            const auto call = [&](Rgba& out, Asked& asked) {
+                return scaled ? decode_png_scaled(file.data(), file.size(), 10, out, asked.asker())
+                              : decode_png(file.data(), file.size(), out, 1000, asked.asker());
+            };
+            Rgba out;
+            Asked all;
+            CHECK(call(out, all).is_ok());
+            CHECK(all.times > 16); // each row, and more
+            for (u64 n = 1; n <= all.times; ++n) {
+                Asked some;
+                some.stop_at = n;
+                Rgba none;
+                const Status s = call(none, some);
+                CHECK(s.code() == Status::Code::Refused && s.message() == "stopped");
+                CHECK(some.times == n && none.data.empty());
+            }
+        }
+    }
+    Asked all;
+    CHECK(!encode_png(p, all.asker()).empty());
+    CHECK(all.times > 16);
+    for (u64 n = 1; n <= all.times; ++n) {
+        Asked some;
+        some.stop_at = n;
+        CHECK(encode_png(p, some.asker()).empty() && some.times == n);
+    }
+    // A large picture is asked about more often than its rows: within a row of a megabyte too.
+    const Rgba wide = make(400000, 1, [](u32 x, u32) { return Buf{static_cast<u8>(x), static_cast<u8>(x >> 8), 0, 255}; });
+    Asked in_row;
+    const Buf file = encode_png(wide, in_row.asker());
+    CHECK(in_row.times > 30);
+    Asked reading;
+    Rgba out;
+    CHECK(decode_png(file.data(), file.size(), out, 400000, reading.asker()).is_ok());
+    CHECK(reading.times > 10);
+}
+
+void test_scaled_reading() {
+    // Larger pictures, over many of the inflater's pieces, at sides that divide them and that do not.
+    Random random{5};
+    const Rgba big = make(620, 431, [&](u32 x, u32 y) {
+        const u64 v = random.next();
+        return Buf{static_cast<u8>(x + y), static_cast<u8>(v), static_cast<u8>(x * y), (v >> 60) == 0 ? u8{0} : static_cast<u8>(v >> 8)};
+    });
+    const auto sample = [&](u32 x, u32 y, int c) { return unsigned{big.data[(std::size_t{y} * 620 + x) * 4 + static_cast<std::size_t>(c)]}; };
+    for (const Buf& file : {encode_png(big), png(620, 431, 8, 6, 1, rows_of(620, 431, 8, 6, true, 3, sample))}) {
+        CHECK(same(good(file), big));
+        for (const u32 side : {0u, 1u, 2u, 97u, 155u, 310u, 433u, 619u, 620u, 621u, 0xffffffffu}) CHECK(scaled_is_the_same(file, side));
+    }
+    // Long and thin, both ways; no side under one pixel.
+    for (const auto& size : std::vector<std::pair<u32, u32>>{{5000, 1}, {1, 5000}, {3001, 2}, {2, 3001}}) {
+        const Buf file = encode_png(make(size.first, size.second, [](u32 x, u32 y) { return Buf{static_cast<u8>(x), static_cast<u8>(y), 7, 255}; }));
+        for (const u32 side : {1u, 9u, 1000u, 2999u}) CHECK(scaled_is_the_same(file, side));
+    }
+    Rgba out;
+    CHECK(read_scaled(encode_png(big), 100, out).is_ok() && out.width == 100 && out.height == 70); // 69.5
+    // Every way of cutting a pixel's edge: the one step back that a rounding asks for.
+    for (u32 h = 1; h <= 120; ++h) {
+        const Buf file = encode_png(make(1, h, [&](u32, u32) { return Buf{static_cast<u8>(random.next()), 1, 2, 255}; }));
+        for (u32 side = 1; side <= h; ++side) CHECK(scaled_is_the_same(file, side));
+    }
+    // A side whose one row would be too much memory; the bound on pixels, the caller's.
+    CHECK(read_scaled(png(1000001, 1, 1, 0, 0, Buf(125002)), 10, out).message() == "1000001 x 1 pixels has a side past the 1000000 scaled here");
+    CHECK(read_scaled(png(1000000, 1, 1, 0, 0, Buf(125001)), 10, out).is_ok() && out.width == 10 && out.height == 1);
+    CHECK(read_scaled(png(2, 1, 8, 0, 0, {0, 1, 2}), 1, out, {}, 1).message() == "2 x 1 pixels is past the 1 decoded here");
+}
+
 void test_not_ours() {
     // 12 x 8, written by macOS's sips from a bitmap.
     CHECK(same(good(bytes(kSips)), make(12, 8, [](u32 x, u32 y) {
@@ -778,6 +964,7 @@ void test_scaling() {
 bool harmless(const Buf& file) {
     Rgba out;
     const Status s = read(file, out, 1u << 16);
+    CHECK(scaled_is_the_same(file, 1 + static_cast<u32>(file.size() % 23), 1u << 16) == s.is_ok());
     if (!s.is_ok()) {
         CHECK(s.code() == Status::Code::Refused && !s.message().empty() && out.data.empty());
         return false;
@@ -923,17 +1110,37 @@ int recode(const char* from, const char* to) {
     return 0;
 }
 
+int scale(const char* from, const char* side) {
+    using Clock = std::chrono::steady_clock;
+    std::ifstream f(from, std::ios::binary | std::ios::ate);
+    Buf file(static_cast<std::size_t>(f.tellg()));
+    f.seekg(0);
+    f.read(reinterpret_cast<char*>(file.data()), static_cast<std::streamsize>(file.size()));
+    Rgba out;
+    Asked asked;
+    const Clock::time_point t = Clock::now();
+    const Status s = decode_png_scaled(file.data(), file.size(), static_cast<u32>(std::strtoul(side, nullptr, 10)), out, asked.asker());
+    std::printf("%s: %s, %u x %u, %lld ms, asked %llu times\n", from, s.is_ok() ? "ok" : s.message().c_str(), out.width, out.height,
+                static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t).count()),
+                static_cast<unsigned long long>(asked.times));
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     if (argc == 3 && std::strcmp(argv[1], "--speed") == 0) return speed(argv[2]);
     if (argc == 4 && std::strcmp(argv[1], "--recode") == 0) return recode(argv[2], argv[3]);
+    if (argc == 4 && std::strcmp(argv[1], "--scale") == 0) return scale(argv[2], argv[3]);
     test_v1_reading();
     test_v1_refusals();
     test_headers();
     test_every_form();
     test_blocks();
     test_bad_streams();
+    test_work();
+    test_stop();
+    test_scaled_reading();
     test_not_ours();
     test_writing();
     test_scaling();

@@ -2244,14 +2244,18 @@ bool HarnessAdapter::take_agy_said(AgyReply::Said said, std::uint64_t active_tur
     }
     clear_antigravity_turn_children(&events_out);
     active_mcp_calls_.clear();
+    give_back_unread_steers();
+    host_spent_ = true;
+    events_out.push_back(std::move(*said.error));
+    return true;
+}
+
+void HarnessAdapter::give_back_unread_steers() {
     // The process ends with what it was given and has not run: those messages go back to the queue. The first of them
     // runs once the prompt before it is answered (v1 driver.py running(), 1065-1076): the AI has that one.
     std::vector<std::uint64_t> unread(in_flight_steers_.begin(), in_flight_steers_.end());
     if (!ahead_ && !unread.empty()) unread.erase(unread.begin());
     for (const std::uint64_t id : unread) give_back_refused(id);
-    host_spent_ = true;
-    events_out.push_back(std::move(*said.error));
-    return true;
 }
 
 bool HarnessAdapter::end_agy_step(std::uint64_t active_turn, std::uint64_t now_ms,
@@ -2996,6 +3000,11 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                 if (end_agy_step(active_turn, now_ms, events_out)) return Status::ok();
             } else if (auto said = agy_reply_.release(active_turn, now_ms); !said.error) {
                 (void)take_agy_said(std::move(said), active_turn, events_out);
+            }
+            if (!in_flight_steers_.empty()) {
+                // It holds prompts of its own for this failed turn: they come back, and it is ended (v1 ends its host).
+                give_back_unread_steers();
+                host_spent_ = true;
             }
         }
         // Row 2.10, as v1's rpc driver matches every answer to its call (drivers/rpc/nexus_rpc/backends.py:2706): an

@@ -10,6 +10,10 @@
 #include <filesystem>
 #include <fstream>
 
+#if !defined(_WIN32)
+#include <sys/resource.h>
+#endif
+
 namespace {
 
 using namespace nexus::app::drivers;
@@ -224,8 +228,57 @@ void a_steer_waits_too_and_a_dropped_ones_answer_goes_nowhere() {
     w.read(1);
     CHECK(r.poll() && r.snap().open_turn == 0 && r.wrote("again") == 0);
     CHECK(r.submit("plain") && r.wrote("plain") == 1);
+    // The same words again, after the stop, are read again: never the old answer.
+    CHECK(r.answer(kEnd) && r.submit(with + " again") && w.jobs.size() == 3);
     std::printf("  PASS a_steer_waits_too_and_a_dropped_ones_answer_goes_nowhere\n");
 }
+
+void a_steer_that_waits_outlives_the_server() {
+    Room room;
+    Rig r(Harness::Grok, {}, room.path.string());
+    CHECK(r.ok && r.submit("work"));
+    Waiting w;
+    w.on(r);
+    const std::string with = room.put("a.png", picture("image/png", 10, 10)) + "ONE";
+    CHECK(r.mgr->steer_open_turn("s", with, true).is_ok() && r.mgr->steer_open_turn("s", "TWO", false).is_ok());
+    CHECK(r.server_dies());
+    CHECK(r.snap().queue.size() == 2 && r.snap().queue[0].text == with && !r.snap().queue[0].is_peer);
+    CHECK(r.snap().queue[1].text == "TWO" && r.snap().queue[1].is_peer && r.wrote("ONE") == 0);
+    // One that was written is not in the record any more: it is sent once.
+    Rig sent(Harness::Grok, {}, room.path.string());
+    CHECK(sent.ok && sent.submit("work"));
+    Waiting s;
+    s.on(sent);
+    CHECK(sent.mgr->steer_open_turn("s", with, true).is_ok());
+    s.read(0);
+    CHECK(sent.wrote("ONE") == 1 && sent.server_dies() && sent.snap().queue.empty());
+    std::printf("  PASS a_steer_that_waits_outlives_the_server\n");
+}
+
+#if !defined(_WIN32)
+void any_number_of_folders_takes_one_descriptor() {
+    Room room;
+    std::string prompt;
+    for (int i = 0; i < 300; ++i) {
+        char hex[32];
+        std::snprintf(hex, sizeof hex, "%024x", i);
+        fs::create_directories(room.path / "incoming" / hex);
+        prompt += "incoming/" + std::string(hex) + "/a.png\n";
+    }
+    struct rlimit was{};
+    CHECK(::getrlimit(RLIMIT_NOFILE, &was) == 0);
+    struct rlimit few = was;
+    few.rlim_cur = 64;
+    CHECK(::setrlimit(RLIMIT_NOFILE, &few) == 0);
+    prompt += room.put("last.png", picture("image/png", 5, 5));
+    const auto got = read_prompt_images(prompt, room.path.string());
+    CHECK(::setrlimit(RLIMIT_NOFILE, &was) == 0);
+    CHECK(got.images.size() == 1);
+    int asked = 0;
+    CHECK(read_prompt_images(prompt, room.path.string(), [&asked] { return ++asked > 3; }).images.empty() && asked == 4);
+    std::printf("  PASS any_number_of_folders_takes_one_descriptor\n");
+}
+#endif
 
 } // namespace
 
@@ -236,6 +289,10 @@ int main() {
     each_harness_is_given_them_in_its_form();
     a_prompt_waits_for_its_pictures_and_keeps_its_place();
     a_steer_waits_too_and_a_dropped_ones_answer_goes_nowhere();
+    a_steer_that_waits_outlives_the_server();
+#if !defined(_WIN32)
+    any_number_of_folders_takes_one_descriptor();
+#endif
     std::printf("prompt images: all passed\n");
     return 0;
 }

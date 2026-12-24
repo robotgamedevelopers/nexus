@@ -27,6 +27,9 @@ inline constexpr std::uint64_t kScalePixels = 16384ull * 16384ull;
 
 using ImageBytes = std::vector<std::uint8_t>;
 
+// Asked now and then by whatever takes time: true, and it gives up. Empty: never.
+using StopFn = std::function<bool()>;
+
 struct PromptImage {
     std::string relative;
     std::string kind;  // "image/png", "image/jpeg", "image/gif" or "image/webp"
@@ -44,18 +47,19 @@ struct PromptImages {
 // Whether the prompt names a file in an incoming folder at all; it reads nothing.
 bool names_incoming(std::string_view prompt);
 // The pictures as they are on disk (at most kPasteBytes each), and those that cannot be read as one.
-PromptImages read_prompt_images(std::string_view prompt, std::string_view cwd);
+PromptImages read_prompt_images(std::string_view prompt, std::string_view cwd, const StopFn& stop = {});
 
 // Makes a picture smaller: its longer side `side` pixels, encoded as `to` (a JPEG at quality 85). Empty: it cannot.
 using ImageScaler =
     std::function<ImageBytes(const ImageBytes& bytes, const std::string& kind, std::uint32_t side, const std::string& to)>;
 // PNG to PNG in this process, on any machine (png_scale.h).
-ImageScaler png_scaler();
+ImageScaler png_scaler(StopFn stop = {});
 
 // The picture within kImageFitSide a side and `budget` bytes, or why it cannot be.
-std::variant<PromptImage, std::string> fit_image(const PromptImage& image, std::size_t budget, const ImageScaler& scaler);
+std::variant<PromptImage, std::string> fit_image(const PromptImage& image, std::size_t budget, const ImageScaler& scaler,
+                                                 const StopFn& stop = {});
 // Every picture fitted to its share of kPromptImageBytes. With no scaler, one past a limit is refused.
-PromptImages fit_prompt_images(PromptImages read, const ImageScaler& scaler);
+PromptImages fit_prompt_images(PromptImages read, const ImageScaler& scaler, const StopFn& stop = {});
 
 // The prompt as the AI reads it: as typed, then a line for each picture given smaller and each not given. `open_it`: how
 // this harness's AI can look at one it was not given.
