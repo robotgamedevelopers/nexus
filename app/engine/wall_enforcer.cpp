@@ -586,12 +586,21 @@ Status add_own_write_dir(wall::WallPolicySpec& pspec, const std::string& dir) {
     if (Status s = expected_non_symlink_dir_path(pspec.ai_home, home); !s.ok()) return s;
     if (Status s = expected_non_symlink_dir_path(dir, own); !s.ok()) return s;
     // Without case only where the home's own volume has none: on another, two spellings are two directories.
-    if (is_same_or_under(own, home, detect_path_case_fold(home))) {
+    const bool fold = detect_path_case_fold(home);
+    if (is_same_or_under(own, home, fold)) {
 #if !defined(_WIN32)
         return verify_real_dir_nofol(dir, false);
 #else
         return Status{};
 #endif
+    }
+    // Written as inside the home and yet not in it: a link on the way, where the AI writes, names somewhere of its own
+    // choosing. Never a grant.
+    const std::string written = fs::path(dir).lexically_normal().generic_string();
+    for (const std::string& h : {fs::path(pspec.ai_home).lexically_normal().generic_string(), home}) {
+        if (is_same_or_under(written, h, fold)) {
+            return Status{Code::invalid, 0, "wall refused: a link inside the AI's home leads this directory out of it: " + dir};
+        }
     }
     pspec.extra_write_dirs.push_back(dir);
     return Status{};

@@ -1,6 +1,7 @@
 // Unit test, row 1.16 part 1 (t-sp-instructions): the roster's per-AI settings as v1.0.80 reads them for a driver
 // (app/engine/roster_settings.h). No clock, no sockets, no processes; the files it reads and makes are under its own
 // working directory (ctest runs it in run/app_engine_roster_settings_unit_test).
+#include "app/engine/imported_memory.h"
 #include "app/engine/roster_settings.h"
 
 #include <cstdio>
@@ -258,33 +259,42 @@ void imported_memory() {
     const fs::path root = fs::canonical(fs::current_path()) / "imported";
     std::error_code ec;
     fs::remove_all(root, ec);
-    const fs::path state = root / "state", home = root / "home";
+    const fs::path state = root / "state", home = root / "home", other = root / "other";
     const fs::path brought = state / "ais/ivy/memory", place = home / "working-memory";
     fs::create_directories(home, ec);
+    fs::create_directories(other, ec);
     fs::create_directories(brought, ec);
     const auto put = [](const fs::path& p, const char* t) { std::ofstream(p) << t; };
     put(brought / "MEMORY.md", "one\n");
     std::vector<std::string> notes;
-    const auto where = [&](const std::string& h, bool may_move = true) {
+    const auto where = [&](const fs::path& h, bool may_move = true,
+                           engine::ImportedMemoryStop stop = engine::ImportedMemoryStop::None) {
         notes.clear();
-        return engine::imported_memory_dir(state.string(), "ivy", h, may_move, &notes);
+        return engine::imported_memory_dir(state.string(), "ivy", h.string(), may_move, &notes, stop);
     };
-    CHECK(where(home.string()).empty() && fs::exists(brought));  // no import left a mark: not ours to move
+    CHECK(where(home).empty() && fs::exists(brought));                      // no import left a mark: not ours to move
     put(state / "ais/ivy" / engine::kImportedMemoryMark, "");
-    CHECK(where("") == brought.string() && notes.size() == 1);   // no home of its own
-    CHECK(where(home.string(), false) == brought.string() && fs::exists(brought));  // a driver may be using it
+    CHECK(where("") == brought.string() && notes.size() == 1);              // no home to itself
+    CHECK(where(home, false) == brought.string() && fs::exists(brought));   // a driver may be using it
     fs::create_directories(place, ec);
     put(place / "other.md", "theirs\n");
-    CHECK(where(home.string()) == brought.string() && notes.size() == 1);  // never over what is there
+    CHECK(where(home) == brought.string() && notes.size() == 1);            // never over what is there
     CHECK(fs::exists(place / "other.md") && fs::exists(brought / "MEMORY.md"));
     fs::remove_all(place, ec);
     fs::create_directory_symlink(root / "state", place, ec);
-    CHECK(where(home.string()) == brought.string());                       // nor through a link
+    CHECK(where(home) == brought.string());                                 // nor through a link
     fs::remove(place, ec);
     fs::create_directories(place, ec);
-    CHECK(where(home.string()) == place.string() && notes.empty());        // over an empty one
+    CHECK(where(home, true, engine::ImportedMemoryStop::Recorded).empty()); // the server ends between the two steps
+    CHECK(fs::exists(brought / "MEMORY.md"));
+    CHECK(where(home) == place.string() && notes.empty());                  // over an empty one
     CHECK(fs::exists(place / "MEMORY.md") && !fs::exists(brought));
-    CHECK(where(home.string()) == place.string() && where(home.string(), false) == place.string());  // and stays there
+    CHECK(where(home) == place.string() && where(home, false) == place.string());  // and stays there
+    fs::create_directories(brought, ec);                                    // made again, empty, by nobody's right
+    CHECK(where(home) == place.string());
+    CHECK(where(other) == place.string() && where("") == place.string());   // another home, or none: the same memory
+    fs::remove_all(place, ec);
+    CHECK(where(home) == place.string() && fs::is_directory(place) && notes.size() == 1);  // removed: made again
     fs::remove_all(root, ec);
 }
 
@@ -302,6 +312,13 @@ void linked_home() {
     drv::SessionConfig cfg;
     engine::apply_roster_settings(engine::roster_ai_settings(reg, 0, "sub"), "ivy", ctx, cfg, nullptr);
     CHECK(cfg.project_dir == (root / "real").string());
+    // The memory named through that link is named by the home's real path; one beside it is as given.
+    reg.ais[0].memory_dir = (root / "link/working-memory").string();
+    engine::apply_roster_settings(engine::roster_ai_settings(reg, 0, "sub"), "ivy", ctx, cfg, nullptr);
+    CHECK(cfg.memory_dir == (root / "real/working-memory").string());
+    reg.ais[0].memory_dir = (root / "linked-notes").string();
+    engine::apply_roster_settings(engine::roster_ai_settings(reg, 0, "sub"), "ivy", ctx, cfg, nullptr);
+    CHECK(cfg.memory_dir == (root / "linked-notes").string());
     fs::remove_all(root, ec);
 }
 

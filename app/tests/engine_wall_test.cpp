@@ -1380,6 +1380,16 @@ void test_walled_job_and_driver_enforcement() {
                     f1.clear();
                     CHECK(!custom_enf.wrap_driver(n1, ada_lopts, a1, f1).is_ok());
                     fs::remove(link_in_proj, ec);
+                    // A link above it, where the AI writes too, leads the same grant out of the home: refused as well.
+                    const fs::path aside = root / "aside";
+                    fs::create_directories(aside / "linked_mem", ec);
+                    fs::create_directory_symlink(aside, ada_work / "notes", ec);
+                    n1.memory_dir = (ada_work / "notes/linked_mem").string();
+                    a1 = {"/bin/sh"};
+                    f1.clear();
+                    const auto led_out = custom_enf.wrap_driver(n1, ada_lopts, a1, f1);
+                    CHECK(!led_out.is_ok() && led_out.message().find("leads this directory out") != std::string::npos);
+                    fs::remove(ada_work / "notes", ec);
 
                     drv::SessionConfig n2 = ada_dcfg;
                     n2.project_dir = nested_in_proj.string();

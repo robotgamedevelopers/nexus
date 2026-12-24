@@ -114,19 +114,12 @@ struct RosterContext {
 [[nodiscard]] std::string roster_memory_dir(const RosterAiSettings& s, std::string_view ai_name,
                                             std::string_view login_home);
 
-// The file the importer leaves beside an AI's memory it brought from inside v1's directory (<state>/ais/<AI>/memory,
-// app/migration/importer_memory.cpp): from then on that memory is the AI's one memory, wherever it now is.
-inline constexpr std::string_view kImportedMemoryMark = "memory-from-v1";
-
-// The memory an import brought for an AI whose ais.json names none, put where v1's `home make` has it
-// (<home>/working-memory, v1.0.80 src/server/one_home.cpp:193) by one rename. Empty when no import brought one. It
-// stays in <state>/ais/<AI>/memory, and is used there, with a line in `notes`, when the AI has no home of its own, when
-// something other than an empty directory is at that place already (never replaced), or when the rename cannot be made
-// (another volume). With `may_move` false (a driver handed over may be using it) it is found and not moved. Safe to
-// repeat: a stop before or after the rename finds the one memory at the next call.
-[[nodiscard]] std::string imported_memory_dir(const std::string& state_dir, const std::string& ai_name,
-                                              const std::string& home, bool may_move,
-                                              std::vector<std::string>* notes);
+// The AI's home made ready and by its real path: roster_home(), the default home ~/NexusWorkspaces/<AI> made when missing
+// (every level 0700, as v1's makeDefaultHome, ai_health.cpp:396-406), and one that is a link named as the directory it is a
+// link to (the wall grants real directories only, and a harness files its conversations by the real path). Empty as
+// roster_home() is.
+[[nodiscard]] std::string ready_home(const RosterAiSettings& s, std::string_view ai_name, const RosterContext& ctx,
+                                     std::vector<std::string>* notes = nullptr);
 
 // The login's temporary directories, as v1's wall counts them among the places an AI writes (src/server/drivers.cpp
 // wallTemp): $TMPDIR as given and resolved (with its parent when it is a macOS per-login .../T), /tmp, /private/tmp.

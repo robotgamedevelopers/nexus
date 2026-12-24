@@ -51,6 +51,12 @@ Status posix_realpath(const std::string& path, std::string& real_out);
 Status read_committed_instructions(const CommittedInstructionsRequest& req, CommittedInstructionsResult& out,
                                    const GitRunner& git = nullptr, const RealpathFn& realpath_fn = nullptr);
 
+// A memory inside the AI's own home (home/working-memory) is at a name that AI can replace with a link at any moment, and
+// the server that reads it has no wall. `fd` is then the directory itself, reached from the home with no link followed
+// on the way (the caller closes it), or the call is refused. -1 and ok for a memory that is not inside the home, whose
+// place no AI writes.
+Status open_home_memory(const std::string& home, const std::string& memory_dir, int& fd);
+
 // memory.py open_memory_dir, at each start: `memory_dir` checked (validate_memory_dir), made owner only when it is
 // nexus's own place for it (under <server_home>/.nexus, the one place there it may be) and is not there, and refused when
 // it is any other that is not there, is not a directory or belongs to another user.

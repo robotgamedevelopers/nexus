@@ -224,33 +224,25 @@ std::string roster_memory_dir(const RosterAiSettings& s, std::string_view ai_nam
     return s.memory_dir.empty() ? default_memory_dir(login_home, ai_name) : s.memory_dir;
 }
 
-std::string imported_memory_dir(const std::string& state_dir, const std::string& ai_name, const std::string& home,
-                                bool may_move, std::vector<std::string>* notes) {
+std::string ready_home(const RosterAiSettings& s, std::string_view ai_name, const RosterContext& ctx,
+                       std::vector<std::string>* notes) {
+    std::string dir = roster_home(s, ctx);
+    if (dir.empty()) return dir;
+    dir = trim_slashes(std::move(dir));
+    const std::string home = trim_slashes(ctx.login_home);
+    const std::string ai(ai_name);
     std::error_code ec;
-    const fs::path ours = fs::path(state_dir) / "ais" / ai_name;
-    if (!fs::is_regular_file(fs::symlink_status(ours / std::string(kImportedMemoryMark), ec))) return {};
-    const fs::path brought = ours / "memory";
-    const bool still_here = fs::exists(fs::symlink_status(brought, ec));
-    std::string why;
-    if (home.empty()) {
-        why = "it has no home of its own";
-    } else {
-        const fs::path place = fs::path(trim_slashes(home)) / "working-memory";
-        if (!still_here) return place.string();
-        if (!may_move) return brought.string();
-        const fs::file_status at = fs::symlink_status(place, ec);
-        if (fs::exists(at) && !(fs::is_directory(at) && fs::is_empty(place, ec) && !ec)) {
-            why = place.string() + " is there already";
-        } else {
-            fs::rename(brought, place, ec);  // over an empty directory too, or nothing is changed
-            if (!ec) return place.string();
-            why = "it cannot be moved to " + place.string() + " (" + ec.message() + ")";
+    if (plain(home) && dir == home + "/" + std::string(kDefaultHomeUnderHome) + "/" + ai && !fs::exists(dir, ec) && !ec) {
+        std::string why;
+        if (!make_private_dirs(dir, why) && notes != nullptr) {
+            notes->push_back("nexus-server: cannot make " + ai + "'s home " + dir + " (" + why + ")");
         }
     }
-    if (notes != nullptr) {
-        notes->push_back("nexus-server: " + ai_name + "'s memory from v1 is used in " + brought.string() + ": " + why);
+    if (fs::is_symlink(fs::symlink_status(dir, ec))) {
+        const fs::path real = fs::canonical(dir, ec);
+        if (!ec) return real.string();
     }
-    return brought.string();
+    return dir;
 }
 
 std::vector<std::string> login_temp_dirs(const char* tmpdir) {
@@ -326,28 +318,13 @@ void apply_roster_settings(const RosterAiSettings& s, std::string_view ai_name, 
         if (notes != nullptr) notes->push_back(std::move(line));
     };
     const std::string ai(ai_name);
-    const std::string home = trim_slashes(ctx.login_home);
 
     // The AI's home: its default instance's directory, when that instance is on this machine.
+    const std::string given = trim_slashes(roster_home(s, ctx));
+    const std::string own = ready_home(s, ai_name, ctx, notes);
     if (!s.instances.empty()) {
-        const std::string dir = roster_home(s, ctx);
-        if (!dir.empty()) {
-            cfg.project_dir = dir;
-            const bool default_home = plain(home) && trim_slashes(dir) == home + "/" +
-                                                                          std::string(kDefaultHomeUnderHome) + "/" + ai;
-            std::error_code ec;
-            if (default_home && !fs::exists(dir, ec) && !ec) {
-                std::string why;
-                if (!make_private_dirs(trim_slashes(dir), why)) {
-                    note("nexus-server: cannot make " + ai + "'s home " + dir + " (" + why + ")");
-                }
-            }
-            // A home that is a link is the directory it names, as v1's opening says it (docs/one-home.md): the wall
-            // grants real directories only, and a harness files its conversations by the real path.
-            if (fs::is_symlink(fs::symlink_status(trim_slashes(dir), ec))) {
-                const fs::path real = fs::canonical(dir, ec);
-                if (!ec) cfg.project_dir = real.string();
-            }
+        if (!own.empty()) {
+            cfg.project_dir = own;
         } else {
             const migration::V1Instance& in = s.instances.front();
             note("nexus-server: " + ai + "'s instance " + in.name + " is on the machine " + in.machine +
@@ -365,6 +342,11 @@ void apply_roster_settings(const RosterAiSettings& s, std::string_view ai_name, 
     cfg.memory_dir.clear();
     if (s.memory_on) {
         cfg.memory_dir = roster_memory_dir(s, ai, ctx.login_home);
+        // Named through the home's own link, it is named by the home's real path, as v1's drivers give it (memory.ts
+        // openMemoryDir): the wall knows the home by that path alone.
+        if (!given.empty() && own != given && under(cfg.memory_dir, given)) {
+            cfg.memory_dir = own + cfg.memory_dir.substr(given.size());
+        }
         if (s.memory_dir.empty()) {
             std::error_code ec;
             if (!cfg.memory_dir.empty() && !fs::is_directory(cfg.memory_dir, ec)) {

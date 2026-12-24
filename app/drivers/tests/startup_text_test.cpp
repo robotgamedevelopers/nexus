@@ -42,6 +42,29 @@ void write_file(const fs::path& p, const std::string& data) {
 bool contains(const std::string& s, const std::string& part) { return s.find(part) != std::string::npos; }
 
 #if !defined(_WIN32)
+// A memory inside the AI's home is opened from the home down, and never through a link the AI put on the way.
+void home_memory(const fs::path& root) {
+    std::error_code ec;
+    const fs::path home = root / "own-home", mine = home / "working-memory", theirs = root / "theirs/working-memory";
+    fs::create_directories(mine, ec);
+    fs::create_directories(theirs, ec);
+    write_file(mine / "MEMORY.md", "mine\n");
+    write_file(theirs / "MEMORY.md", "SECRET\n");
+    int fd = -1;
+    CHECK(drv::open_home_memory(home.string(), theirs.string(), fd).is_ok() && fd < 0);  // outside: not opened here
+    CHECK(drv::open_home_memory(home.string(), mine.string(), fd).is_ok() && fd >= 0);
+    // Swapped for a link once it is open: what was opened is what is read.
+    fs::rename(mine, home / "aside", ec);
+    fs::create_directory_symlink(theirs, mine, ec);
+    const std::string text = drv::memory_text(mine.string(), true, drv::kMemoryIndexCap, fd);
+    CHECK(contains(text, "mine") && !contains(text, "SECRET"));
+    ::close(fd);
+    CHECK(!drv::open_home_memory(home.string(), mine.string(), fd).is_ok() && fd < 0);
+    fs::remove(mine, ec);
+    fs::create_directory_symlink(theirs.parent_path(), home / "notes", ec);
+    CHECK(!drv::open_home_memory(home.string(), (home / "notes/working-memory").string(), fd).is_ok() && fd < 0);
+}
+
 // test_ai_dirs.py StartupText, case by case, and the whole text byte for byte where it is fixed.
 void memory_text_as_v1(const fs::path& root) {
     const fs::path own = root / "me" / ".nexus/server/ais/stella/memory";
@@ -281,6 +304,7 @@ int main() {
     fs::remove_all(root, ec);
     fs::create_directories(root);
     memory_text_as_v1(root);
+    home_memory(root);
     agents_block_as_v1(root);
     fs::remove_all(root, ec);
 #endif

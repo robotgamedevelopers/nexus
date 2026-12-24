@@ -19,6 +19,7 @@
 #include "claude_token_fixture.h"
 #include "app/broker/policy.h"
 #include "app/engine/engine.h"
+#include "app/engine/imported_memory.h"
 #include "app/engine/roster_settings.h"
 #include "app/wall/wall.h"
 #include "app/drivers/memory_loader.h"
@@ -921,7 +922,7 @@ void real_wall_keep_out() {
     if (!willa.empty() && !wendy.empty()) {
         const auto& w = eng.drivers().session(willa)->config;
         CHECK(w.project_dir == willa_home.string());
-        CHECK(w.memory_dir == (s.root / "homes/willa/working-memory").string());
+        CHECK(w.memory_dir == (willa_home / "working-memory").string());
         CHECK(read_file(willa_home / "working-memory/MEMORY.md") == "- willa remembers\n");
         CHECK(!fs::exists(s.state / "ais/willa/memory"));
         CHECK(eng.drivers().session(wendy)->config.project_dir == wendy_home.string());
