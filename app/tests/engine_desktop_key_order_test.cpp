@@ -305,6 +305,8 @@ void run(const std::string& repo_root) {
             // But that the key it held was let go, once, if it is told so at all.
             fine(count() == quiet || count() == quiet + 1, "the page heard nothing of it: " + std::to_string(count()) + ", not " + std::to_string(quiet));
         }
+        // A session shown again has its find bar again, and its prompt the keyboard (text_field.cpp: only an ask takes it).
+        if (b.holder == KeyHolder::SessionMenu && ends == kEnter && a.holder == KeyHolder::FindBar) return;
         typed_into(a, where + ", and it is gone");
     };
 
