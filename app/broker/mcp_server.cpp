@@ -700,6 +700,8 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
             if (config_.run_off_loop(caller, tool_name, work, std::move(answer))) return {};
         }
         return make_tool_response(id, tool_name, work.run(std::atomic<bool>{false}), caller, start_ms);
+    }
+
     std::string secrets_action;
     if (tool_name == "nexus_secrets") tool_args.get_string("action", secrets_action);
     if ((tool_name == "nexus_ssh" || tool_name == "nexus_github" || secrets_action == "exec") && config_.broker_run && reply) {
