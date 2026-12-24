@@ -12,7 +12,12 @@
 //      frame was laid out without them.
 //   3. Each frame, and each input: declare() is called on the root in every one of Prax's rounds (up to four), and the
 //      containers call it on their children. After the rounds, laid_out() on every element, parents first.
-//   4. Each input, before Prax's kit sees it: event(), the last declared (the topmost) first, until one takes it.
+//   4. Each input, before Prax's kit sees it: event(), the last declared (the topmost) first, until one takes it. An
+//      element that takes a press of the primary button has captured the pointer: its moves, its release and its
+//      cancelling go to that element alone, until the release. One that did not take the press sees them like any other.
+//      Whether a point is on an element is for it to ask (Frame::over): events are not sorted by place.
+//   5. A key or text no event() took, and the game does not bind: the element whose keyboard() says it is for it gets it
+//      through Prax's kit.
 //
 // Two promises every element keeps: a refused node leaves the last good window on screen; and no tree, however broken or
 // hostile, crashes it or makes it allocate without bound.
@@ -144,6 +149,9 @@ public:
     // The synced data. Never null: a window with none has facts that answer nothing.
     const engine::WindowFacts& facts() const { return *facts_; }
 
+    // What the element writes itself (a draft, the clipboard). Never null.
+    engine::WindowEdits& edits() const { return *edits_; }
+
     // Tells the game something happened: a JSON object with a "kind", which goes to window.star event(). From declare(),
     // laid_out() or event(). Said again in a later round of the same frame, it is one event.
     void emit(std::string event_json);
@@ -205,6 +213,16 @@ public:
     // The advance of `text` in the kit's font of `role`, whole px (v1: src/view.cpp tabAdvance).
     float advance(std::string_view text, PrKitTextRole role);
 
+    // Whether the topmost thing at a point that takes the pointer is `node` or inside it, as last laid out: false
+    // where a layer or a later node covers it.
+    bool over(PrLayoutNode node, PrVec2 point) const { return inside(topmost(point), node); }
+    // That topmost node, kPrLayoutNodeNone for none.
+    PrLayoutNode topmost(PrVec2 point) const;
+    // Whether `node` is `ancestor` or under it.
+    bool inside(PrLayoutNode node, PrLayoutNode ancestor) const;
+    // Whether `node`, or one inside it, has the keyboard.
+    bool has_keyboard(PrLayoutNode node) const { return inside(prUiFocus(ui), node); }
+
     // The box of a node as last laid out, logical px from the window's top left.
     PrRect bounds(PrLayoutNode node) const;
 
@@ -221,6 +239,7 @@ private:
         std::string shown;
     };
     const engine::WindowFacts* facts_ = nullptr;
+    engine::WindowEdits* edits_ = nullptr;
     PrTextLayout* measure_ = nullptr;
     std::vector<Keyed> keyed_;            // the last round's
     std::vector<std::string> events_;     // this frame's
@@ -241,8 +260,15 @@ public:
     virtual void declare(Frame& f, PrLayoutNode parent) = 0;
     // After the rounds: measure, reveal, scroll.
     virtual void laid_out(Frame& f) { (void)f; }
-    // An input, before Prax's kit has it. True: taken, and nothing else sees it.
+    // An input, before Prax's kit has it. True: taken, and nothing else sees it; a press taken captures the pointer.
     virtual bool event(Frame& f, const PrAppEvent& e) {
+        (void)f;
+        (void)e;
+        return false;
+    }
+    // Whether this key or text is for a node of this element's that has the keyboard (Frame::has_keyboard): the kit
+    // then gets it. Asked only once no event() took it and the game has no binding for it.
+    virtual bool keyboard(const Frame& f, const PrAppEvent& e) const {
         (void)f;
         (void)e;
         return false;
@@ -255,7 +281,8 @@ public:
 
     // The node's key, or, for a node with none, its place in the tree.
     const std::string& key() const noexcept { return key_; }
-    // Its key for the kit: 0 for a node the game gave none, which Prax then knows by its place.
+    // Its key for the kit, of its kind and key together: 0 for a node the game gave none, which Prax then knows by its
+    // place.
     PrUiKey ui_key() const noexcept { return ui_key_; }
     // The key the game gave, empty for none: what Frame::remember takes.
     const std::string& given_key() const noexcept { return given_key_; }

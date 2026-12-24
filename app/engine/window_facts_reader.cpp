@@ -1,16 +1,19 @@
 #include "app/engine/window_facts_reader.h"
 
 #include "app/sync/reply_image_id.h"
+#include "core/window/clipboard_shortcut.h"
 
+#include <algorithm>
 #include <utility>
 
 namespace nexus::app::engine {
 
-void WindowFactsReader::set_source(const sync::WindowSync* sync, bool locked, window::WindowShell* shell) {
+void WindowFactsReader::set_source(const sync::WindowSync* sync, window::WindowShell& shell) {
+    const bool locked = !shell.client_lock().draws_content();
+    shell_ = locked ? nullptr : &shell;
     const auto* next = locked ? nullptr : sync;
     if (next != sync_) transcripts_.clear();
     sync_ = next;
-    shell_ = locked ? nullptr : shell;
 }
 
 std::uint64_t WindowFactsReader::version(std::string_view kind, std::string_view key) const {
@@ -86,6 +89,34 @@ ReplyImageHeld WindowFactsReader::reply_image(std::uint64_t session_id, std::str
         out.height_px = slot.header.height_px;
     }
     return out;
+}
+
+bool WindowFactsReader::draft(std::uint64_t session_id, WindowDraft& out) const {
+    if (shell_ == nullptr) return false;
+    const auto& drafts = shell_->composer_drafts();
+    const auto held = drafts.find(session_id);
+    if (held == drafts.end()) return false;
+    out = WindowDraft{held->second.text, held->second.caret, held->second.selection_anchor};
+    return true;
+}
+
+bool WindowEditsWriter::set_draft(std::uint64_t session_id, const WindowDraft& draft) {
+    if (shell_ == nullptr || session_id == 0 || !shell_->client_lock().draws_content()) return false;
+    auto& held = shell_->draft_for_session(session_id);
+    held.text = draft.text;
+    held.caret = std::min(draft.caret, held.text.size());
+    held.selection_anchor = std::min(draft.anchor, held.text.size());
+    return true;
+}
+
+bool WindowEditsWriter::copy_text(std::string_view text) {
+    if (shell_ == nullptr || !shell_->client_lock().draws_content()) return false;
+#if defined(__APPLE__)
+    return core::window::write_native_clipboard_text(text);
+#else
+    (void)text;   // core's window has no clipboard to write to there yet (app/window/prompt_clipboard.h)
+    return false;
+#endif
 }
 
 }  // namespace nexus::app::engine

@@ -1209,9 +1209,13 @@ bool WindowShell::tab_header_input_clear() const noexcept {
            active_tab_menu() == TabMenuKind::None && !renderer_.has_open_menu_or_popup(live_tree_);
 }
 
-bool WindowShell::header_input(double now_sec, bool press) {
+bool WindowShell::header_input(double now_sec, HeaderInput what) {
+    if (what == HeaderInput::Passing) {
+        lock_.tick(now_sec);
+        return lock_.draws_content();
+    }
     if (lock_.draws_content() && lock_.input(now_sec)) return true;
-    if (press) {
+    if (what == HeaderInput::Press) {
         pending_archive_.reset();
         (void)request_unlock(now_sec);
     }
