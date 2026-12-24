@@ -543,6 +543,158 @@ void device_leaf_not_opened() {
     check(!fs::exists(t.path + "/v2"), "a refused v1 leaves --to absent");
 }
 
+void vendor_logins_seeded_per_ai() {
+    // Case 1 (F1 + F2 + Nit 2):
+    // - Shared codex-main across [stella, aurora] -> stella (first in roster) receives .codex/auth.json;
+    //   aurora starts with NO copied codex login, and import-receipt records shared_login note.
+    // - Shared account named "aurora" (muse) across [stella, aurora] -> aurora (name == account) receives
+    //   .config/muse/auth.json; stella gets none, and import-receipt records shared_login note.
+    // - Account named "johnny" (codex) assigned to "alice" where "johnny" is ANOTHER configured AI -> F1 forbids
+    //   reading v1 harness/codex/johnny/.codex/auth.json into alice's home!
+    // - Missing login (grok-missing) writes NO migration/login-seeded/grok-missing marker (Nit 2).
+    // - Seed markers live in <to>/migration/login-seeded/<account> (outside every AI's home, F1).
+    TempDir t;
+    const std::string v1 = t.path + "/v1", to = t.path + "/v2";
+    make_v1(v1, false);
+    const std::string acc_json =
+        R"({"version":3,"owner":"casey","accounts":[)"
+        R"({"name":"claude-main","provider":"claude","billing":"subscription"},)"
+        R"({"name":"codex-main","provider":"codex","billing":"subscription"},)"
+        R"({"name":"aurora","provider":"muse","billing":"subscription"},)"
+        R"({"name":"johnny","provider":"codex","billing":"subscription"},)"
+        R"({"name":"sec-shared","provider":"grok","billing":"subscription"},)"
+        R"({"name":"orphan-sec","provider":"grok","billing":"subscription"},)"
+        R"({"name":"grok-main","provider":"grok","billing":"subscription"},)"
+        R"({"name":"grok-missing","provider":"grok","billing":"subscription"},)"
+        R"({"name":"agy-main","provider":"antigravity","billing":"subscription"}]})"
+        "\n";
+    const std::string ais_json =
+        R"({"version":2,"ais":[)"
+        R"({"name":"rowan","accounts":["claude-main"],"admin":true},)"
+        R"({"name":"stella","accounts":["codex-main"]},)"
+        R"({"name":"skye","accounts":["codex-main"]},)"
+        R"({"name":"vega","accounts":["aurora"]},)"
+        R"({"name":"aurora","accounts":["aurora"]},)"
+        R"({"name":"johnny","accounts":["grok-main"]},)"
+        R"({"name":"alice","accounts":["johnny","sec-shared","orphan-sec"]},)"
+        R"({"name":"bob","accounts":["sec-shared"]},)"
+        R"({"name":"iris","accounts":["grok-missing"]},)"
+        R"({"name":"emma","accounts":["agy-main"]}]})"
+        "\n";
+    put(v1 + "/nexus-config/accounts.json", acc_json);
+    put(v1 + "/nexus-config/ais.json", ais_json);
+
+    put(v1 + "/accounts/claude-main/verified-claude.json", R"({"email":"c@example.test"})");
+    put(v1 + "/harness/codex/codex-main/.codex/auth.json", R"({"auth_mode":"chatgpt"})");
+    put(v1 + "/harness/codex/codex-main/.codex/config.toml", "model = \"gpt-5\"\n");
+    put(v1 + "/accounts/aurora/.config/muse/auth.json", R"({"providers":{"meta":{"mechanism":"oauth"}}})");
+    // In v1.0.80, harness/codex/<name> is always keyed by account name: alice (primary "johnny") receives it.
+    put(v1 + "/harness/codex/johnny/.codex/auth.json", R"({"auth_mode":"johnny-v1-acct"})");
+    put(v1 + "/harness/grok/sec-shared/.grok/auth.json", R"({"oidc":"sec-for-bob"})");
+    put(v1 + "/harness/grok/orphan-sec/.grok/auth.json", R"({"oidc":"orphan-no-primary"})");
+    put(v1 + "/harness/grok/grok-main/.grok/auth.json", R"({"oidc":"xai"})");
+    put(v1 + "/harness/grok/grok-main/nexus-agent.md", "old profile\n");
+    put(v1 + "/harness/antigravity/agy-main/.gemini/antigravity-cli/antigravity-oauth-token",
+        R"({"access_token":"ya29.test"})");
+    put(v1 + "/harness/antigravity/agy-main/.gemini/antigravity-cli/settings.json", R"({"deny":[]})");
+
+    ImportReport rep;
+    const Status st = import(v1, to, rep);
+    check(st.ok(), "vendor login seeding import succeeds: " + st.message);
+
+    // F2 (roster order over primary accounts): stella gets codex-main, skye does NOT!
+    const std::string stella_cx = to + "/harness/codex/stella/.codex/auth.json";
+    check(slurp(stella_cx) == R"({"auth_mode":"chatgpt"})", "stella (first in roster) received codex auth.json");
+    struct stat fst{};
+    check(::lstat(stella_cx.c_str(), &fst) == 0 && S_ISREG(fst.st_mode) && (fst.st_mode & 0777) == 0600,
+          "stella codex auth.json is regular 0600");
+    check(!fs::exists(to + "/harness/codex/stella/.codex/config.toml"),
+          "stella did not receive non-login config.toml");
+    check(!fs::exists(to + "/harness/codex/skye/.codex/auth.json"),
+          "F2: second AI skye on shared codex-main starts with no copied codex login");
+    check(!fs::exists(to + "/harness/codex/stella/.local"),
+          "F1: no marker written inside AI-writable .local");
+    check(slurp(to + "/migration/login-seeded/codex-main") == "stella\n",
+          "F1: server-held marker records stella for codex-main");
+
+    // F2 (name == account even when second in roster): aurora gets account "aurora" (muse), vega does NOT!
+    check(slurp(to + "/harness/muse/aurora/.config/muse/auth.json") ==
+              R"({"providers":{"meta":{"mechanism":"oauth"}}})",
+          "F2: aurora (name == account, second in roster) received muse auth.json");
+    check(!fs::exists(to + "/harness/muse/vega/.config/muse/auth.json"),
+          "F2: vega (first in roster) did not receive shared account named aurora");
+    check(slurp(to + "/migration/login-seeded/aurora") == "aurora\n",
+          "server-held marker records aurora for account aurora");
+
+    // Item 5: v1 harness/codex/johnny is an account folder in v1, so alice (primary "johnny") receives it!
+    check(slurp(to + "/harness/codex/alice/.codex/auth.json") == R"({"auth_mode":"johnny-v1-acct"})",
+          "alice received v1 account-keyed harness/codex/johnny auth.json");
+    check(slurp(to + "/migration/login-seeded/johnny") == "alice\n",
+          "server-held marker records alice for account johnny");
+
+    // Item 2 (primary vs secondary): alice lists ["johnny","sec-shared","orphan-sec"] while bob has primary "sec-shared":
+    // bob (primary) wins "sec-shared", NOT alice; and "orphan-sec" (no AI's primary) has no winner -> no seed!
+    check(slurp(to + "/harness/grok/bob/.grok/auth.json") == R"({"oidc":"sec-for-bob"})",
+          "F2: bob (primary sec-shared) received grok auth.json instead of earlier secondary-holder alice");
+    check(!fs::exists(to + "/harness/grok/alice/.grok/auth.json"),
+          "F2: alice did not receive secondary account sec-shared or orphan-sec");
+    check(slurp(to + "/migration/login-seeded/sec-shared") == "bob\n",
+          "server-held marker records bob for sec-shared");
+    check(!fs::exists(to + "/migration/login-seeded/orphan-sec"),
+          "F2: account with no primary AI holder has no winner and writes no seed");
+
+    // Nit 2: missing login grok-missing writes no marker!
+    check(!fs::exists(to + "/migration/login-seeded/grok-missing"),
+          "Nit 2: missing v1 login writes no login-seeded marker");
+
+    check(slurp(to + "/harness/grok/johnny/.grok/auth.json") == R"({"oidc":"xai"})",
+          "johnny received grok auth.json");
+    check(!fs::exists(to + "/harness/grok/johnny/nexus-agent.md"),
+          "johnny did not receive non-login nexus-agent.md");
+    check(slurp(to + "/harness/antigravity/emma/.gemini/antigravity-cli/antigravity-oauth-token") ==
+              R"({"access_token":"ya29.test"})",
+          "emma received antigravity-oauth-token");
+    check(!fs::exists(to + "/harness/claude/rowan"),
+          "Claude login stays out of writable harness/claude/rowan");
+
+    // F2: import-receipt records shared_login notes!
+    const std::string receipt = slurp(to + "/" + kImportReceiptName);
+    check(receipt.find("note\tshared_login\tcodex-main\tcodex\tseeded=stella\tsign_in_required=skye\n") !=
+              std::string::npos,
+          "import-receipt notes shared codex-main seeded to stella with skye requiring sign-in");
+    check(receipt.find("note\tshared_login\taurora\tmuse\tseeded=aurora\tsign_in_required=vega\n") !=
+              std::string::npos,
+          "import-receipt notes shared account aurora seeded to aurora with vega requiring sign-in");
+    check(receipt.find("note\tshared_login\tsec-shared\tgrok\tseeded=bob\tsign_in_required=alice\n") !=
+              std::string::npos,
+          "import-receipt notes sec-shared seeded to bob with secondary holder alice requiring sign-in");
+
+    // Symlinked vendor login file in v1 is refused by O_NOFOLLOW before writing --to.
+    const std::string v1_sym = t.path + "/v1-sym", to_sym = t.path + "/v2-sym";
+    make_v1(v1_sym, false);
+    put(v1_sym + "/nexus-config/accounts.json", acc_json);
+    put(v1_sym + "/nexus-config/ais.json", ais_json);
+    put(t.path + "/outside-secret.json", "SECRET");
+    fs::create_directories(v1_sym + "/harness/codex/codex-main/.codex");
+    fs::create_symlink(t.path + "/outside-secret.json",
+                       v1_sym + "/harness/codex/codex-main/.codex/auth.json");
+    ImportReport sym_rep;
+    const Status sym_st = import(v1_sym, to_sym, sym_rep);
+    check(sym_st.code == StatusCode::Refused, "symlinked vendor login file in v1 is refused");
+    check(!fs::exists(to_sym), "refused symlinked login leaves --to absent");
+
+    // Nit 3: >1 MiB vendor login file in v1 is refused by stat bound before reading into memory!
+    const std::string v1_big = t.path + "/v1-big", to_big = t.path + "/v2-big";
+    make_v1(v1_big, false);
+    put(v1_big + "/nexus-config/accounts.json", acc_json);
+    put(v1_big + "/nexus-config/ais.json", ais_json);
+    put(v1_big + "/harness/codex/codex-main/.codex/auth.json", std::string(1048577, 'x'));
+    ImportReport big_rep;
+    const Status big_st = import(v1_big, to_big, big_rep);
+    check(big_st.code == StatusCode::Refused && big_st.message.find("exceeds") != std::string::npos,
+          "Nit 3: >1 MiB vendor login file in v1 is refused before reading");
+    check(!fs::exists(to_big), "refused >1 MiB login leaves --to absent");
+}
 void no_roster() {
     TempDir t;
     const std::string v1 = t.path + "/v1", to = t.path + "/v2";
@@ -573,6 +725,7 @@ int main() {
     existing_below_root_refused();
     marker_race();
     device_leaf_not_opened();
+    vendor_logins_seeded_per_ai();
     if (failures != 0) {
         std::fprintf(stderr, "app_migration_importer_test: %d check(s) failed\n", failures);
         return 1;
