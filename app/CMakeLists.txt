@@ -1184,7 +1184,7 @@ if(NEXUS_UNIFIED_ENGINE)
                        invariant PROPERTY SavingIsHeld NODEADLOCK)
             foreach(seed 1 2 3)
                 engine_tlc(app_engine_tlc_vault_card_trace_${seed} VaultCardTrace VaultCardTrace.cfg pass
-                           WALK app_engine_vault_card_walk DATA VaultCardTraceData SEED ${seed} STEPS 300)
+                           WALK app_engine_vault_card_walk DATA VaultCardTraceData SEED ${seed} STEPS 600)
             endforeach()
             engine_tlc(app_engine_tlc_vault_card_trace_bad VaultCardTrace VaultCardTrace.cfg
                        invariant PROPERTY Matches
