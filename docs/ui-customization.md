@@ -36,6 +36,8 @@ each lists its fields. The game also describes a **kit theme**: the variant, the
 | `button`, `image`, `spacer` | the small generic nodes | `elements/controls.h` |
 | `tab_strip` | a strip of tabs | `elements/tab_strip.h` |
 | `reply` | the text of one message: Markdown, code, tables, quotes, links and images | `elements/reply.h`, and its look's in `elements/reply_look.h` |
+| `transcript` | a session's conversation, whole: it reads and lays out the entries itself | `elements/transcript.h` |
+| `bubble` | one box of text as a conversation's, for what stands under it | `elements/bubble.h` |
 | `legacy` | the hand-drawn window, where the node's box is | `elements/legacy.h` |
 
 Where any node sits in its parent (sizes, margins, `flex`, `self`) is the same for all of them: `elements/place.h`.
@@ -88,6 +90,8 @@ To add a kind of node: one file pair in `app/window_prax/elements/`, its line in
 | Moving in the transcript: its scroll and find keys, the find bar's layout, what a copy sounds like, what a double-click does, the menu on an image | `scripts/views/window_find.star`; its colours, words, sizes and chords are the layer's (`ui_colors.find_match`, `ui_text.find_*`, `ui_style.scroll_page_fraction`, `find_keys`, `transcript_scroll_keys`, ...). The wheel and the trackpad are never the game's: nothing here can hold the person's scroll | the next frame, once the transcript is ported |
 | How the text of a message looks: its colours, widths, the space between blocks, code, tables, quotes, lists, images | `scripts/views/window_reply.star` (`reply_look`, one look a kind of bubble; `reply_types`, its text roles) and the layer's `transcript_style`, `quote_style`, `ui_style`, `ui_colors` | the next frame |
 | What the place of an image says while it is not shown | the layer's `ui_text` (`image_*`), and `scripts/views/reply_images.star` (`REFUSALS`) for the server's reasons | the next frame |
+| The conversation: its panel, each kind of bubble, tool lines, which entries show, /usage and /info cards | your layer (`transcript_style`, `ui_style`, `ui_colors`, `ui_text`), or `scripts/views/window_transcript.star` (`entry_look`, `transcript_node`) | the next frame |
+| What stands under the entries (a prompt not sent, a paste cut, "Out of credits") | `scripts/views/window_transcript.star` (`foot`) | the next frame |
 | The line shown when a script fails to compile or to run | `scripts/views/window_tabs.star` (`with_error`, `SCRIPT_ERROR_PREFIX`, `SCRIPT_ERROR_SUFFIX`) | editing the file |
 
 The palette works as in v1. The surface settings set their slots first: `ui_colors`, `tab_style.fill` and opacity,
