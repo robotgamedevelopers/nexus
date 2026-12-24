@@ -944,7 +944,29 @@ void BusEngine::refresh_held_locked(BusState& st, std::uint64_t now_ms) const {
 
 SendReceipt BusEngine::send(const SendRequest& req) { return send_shown(req, {}); }
 
-SendReceipt BusEngine::send_shown(const SendRequest& req, std::string_view shown_reply_to) {
+Status BusEngine::check_send(SendRequest& req) {
+    const SendRequest asked = req;
+    return send_shown(asked, {}, &req).status;
+}
+
+Status BusEngine::forget_upstream_ids(std::string_view prefix) {
+    std::lock_guard<std::mutex> lock(mu_);
+    return mutate_writable([&](BusState& st) {
+        auto it = st.seen_upstream_ids.lower_bound(std::string(prefix));
+        while (it != st.seen_upstream_ids.end() && it->compare(0, prefix.size(), prefix) == 0) {
+            it = st.seen_upstream_ids.erase(it);
+        }
+        return Status::Ok();
+    });
+}
+
+namespace {
+// How a send that is only checked leaves mutate_writable: a refusal commits nothing.
+constexpr const char* kWouldSend = "would_send";
+Status would_send() { return Status::Refused(kWouldSend, "checked, not sent", ""); }
+} // namespace
+
+SendReceipt BusEngine::send_shown(const SendRequest& req, std::string_view shown_reply_to, SendRequest* check_only) {
     SendReceipt rc;
     auto fail = [&](Status st) {
         rc.status = std::move(st);
@@ -1089,6 +1111,7 @@ SendReceipt BusEngine::send_shown(const SendRequest& req, std::string_view shown
                                            "no outside bridge relay configured for '" + target.bridge_endpoint + "'",
                                            "register outside relay callback");
                 }
+                if (check_only != nullptr) return would_send();
                 // The upstream id is recorded only after the relay took the message (below; BusBridge.tla
                 // RecordedAfterRelay): recorded here, a failed relay would refuse every retry as a duplicate.
                 pending_outside_endpoint = target.bridge_endpoint;
@@ -1100,6 +1123,7 @@ SendReceipt BusEngine::send_shown(const SendRequest& req, std::string_view shown
                 pending_outside_seq = 0;
             }
 
+            if (check_only != nullptr) return would_send();
             if (!req.upstream_id.empty()) st.seen_upstream_ids.insert(req.upstream_id);
 
             BusMessage msg;
@@ -1170,6 +1194,12 @@ SendReceipt BusEngine::send_shown(const SendRequest& req, std::string_view shown
         });
     }
 
+    if (check_only != nullptr && mst.code == kWouldSend) {
+        check_only->subject = subj;
+        check_only->body = body;
+        rc.status = Status::Ok();
+        return rc;
+    }
     if (!mst.ok && mst.code == kStoreUncertain) {
         // The message may be durable (BUS-9): never stage Refused; the id is the one it has if it landed. The
         // engine fails stop on it, so no RPC caller is answered (no ack, as v1): after the restart the message is

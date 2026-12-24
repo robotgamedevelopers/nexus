@@ -2125,7 +2125,11 @@ Status UnifiedServerEngine::open_components(
 #if defined(NEXUS_APP_ENGINE_TESTS)
     if (cfg_.starlark_deadline_ms != 0) script_limits.max_duration_ms = cfg_.starlark_deadline_ms;
 #endif
+#if defined(NEXUS_APP_ENGINE_TESTS)
+    starlark_ = std::make_unique<starlark::StarlarkHost>(*starlark_caps_, script_limits, cfg_.starlark_clock);
+#else
     starlark_ = std::make_unique<starlark::StarlarkHost>(*starlark_caps_, script_limits);
+#endif
     // nexus_mail: its account from the credentials policy (on the loop), its sessions on a job's worker, which opens
     // the vault as vault_ above is opened: with the server's wrapping-key store and the configured mas_owner.
     outbound_tools_ = make_outbound_tools(
@@ -2167,6 +2171,9 @@ Status UnifiedServerEngine::open_components(
     (void)announce_failed_login_seeds();
 
     (void)announce_bus_set_aside();
+
+    // What the last process committed for a script and had not sent yet.
+    (void)settle_script_outbox();
 
     // A7: PQ MCP Broker wired to the engine's shared vault::Redactor (retires DefaultSecretRedactor duplicate rules)
     broker_redactor_ = std::make_unique<VaultBrokerRedactorAdapter>(*shared_redactor_);
@@ -4360,10 +4367,137 @@ std::string UnifiedServerEngine::async_drain_refusal() const {
 }
 
 
+std::string UnifiedServerEngine::apply_script_effect(const ScriptEffect& effect, const std::string& upstream_id) {
+    if (effect.op == ScriptEffect::Op::BusSend) {
+        bus::SendRequest req;
+        req.from_ai = effect.seat;
+        req.to = effect.to;
+        req.subject = effect.subject;
+        req.body = effect.body;
+        req.upstream_id = upstream_id;
+        const auto rcpt = bus_->send(req);
+        if (rcpt.status.ok || rcpt.status.code == "duplicate_upstream") return {};
+        // By the bus's own code and words, never "sent".
+        return "bus send refused: " + rcpt.status.code + ": " + rcpt.status.message;
+    }
+    std::lock_guard<std::mutex> g(game_mu_);
+    const bool claim = effect.op == ScriptEffect::Op::Claim;
+    const std::string failed = claim ? "reservation claim failed: " : "reservation release failed: ";
+    // One claim per seat, as active_reserves_ keeps it: the seat's earlier claim leaves its ledger first, and the new
+    // one is declared before it is reported. So a claim carried out twice is still one claim.
+    if (const std::string why = release_sprint_claims(*owned_ledger_, effect.seat); !why.empty()) return failed + why;
+    active_reserves_.erase(effect.seat);
+    if (!claim) return {};
+    jobs::OwnedEntry oe;
+    if (const Status ds = owned_ledger_->declare(effect.seat, std::string(kSprintClaimWhat) + effect.card, "",
+                                                 std::string(kSprintClaimHowToStop), oe);
+        !ds.ok()) {
+        return failed + ds.what;
+    }
+    active_reserves_[effect.seat] = effect.card;
+    return {};
+}
+
+bool UnifiedServerEngine::settle_script_outbox(std::string* refused) {
+    const std::lock_guard<std::mutex> one(script_outbox_mu_);
+    const auto stopped = [&]([[maybe_unused]] const char* step) {
+#if defined(NEXUS_APP_ENGINE_TESTS)
+        return cfg_.script_outbox_stop && cfg_.script_outbox_stop(step);
+#else
+        return false;
+#endif
+    };
+    bool any = false;
+    std::optional<ScriptOutboxBatch> batch;
+    for (;;) {
+        if (const auto st = oldest_script_batch(*store_, batch); !st.is_ok()) {
+            std::fprintf(stderr, "nexus engine: %s\n", st.message().c_str());
+            return false;
+        }
+        if (!batch) break;
+        if (stopped("committed")) return false;
+        for (std::size_t i = 0; i < batch->effects.size(); ++i) {
+            const ScriptEffect& effect = batch->effects[i];
+            const std::string why = apply_script_effect(effect, script_upstream_id(*batch, i));
+            // A store that failed says nothing about the effect: it stays owed.
+            if (!why.empty() && store_->failed()) return false;
+            if (!why.empty()) {
+                if (refused != nullptr && refused->empty()) *refused = why;
+                if (jobs_audit_ != nullptr) {
+                    (void)jobs_audit_->record(jobs::AuditKind::capability_refused, effect.seat, "sprint_outbox",
+                                              "refused", why);
+                }
+            }
+            if (stopped("sent")) return false;
+        }
+        if (const auto st = erase_script_batch(*store_, *batch); !st.is_ok()) return false;
+        any = true;
+        if (stopped("erased")) return false;
+    }
+    // No batch is left, so no id of one can come again.
+    if (any) (void)bus_->forget_upstream_ids(kScriptUpstreamPrefix);
+    return true;
+}
+
+starlark::CallResult UnifiedServerEngine::call_script(const std::string& module, const std::string& fn,
+                                                      const std::string& args_json, bool exported_only,
+                                                      const std::string& caller_ai, bool in_sprint_verb) {
+    starlark::CallResult res;
+    store::Status committed = store::Status::ok();
+    // A call whose reads went stale before its commit has done nothing yet: it runs again on what is there now.
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        if (!settle_script_outbox()) {
+            res = {};
+            res.error = "an earlier sprint call's messages are not sent yet: the store does not take writes";
+            return res;
+        }
+        ScriptTx script(*store_);
+        const starlark::CapabilityHost::CallContext ctx{caller_ai, in_sprint_verb, &script};
+        res = exported_only ? starlark_->call_exported(module, fn, args_json, std::nullopt, ctx)
+                            : starlark_->call(module, fn, args_json, std::nullopt, ctx);
+        if (!res.ok) return res;
+        committed = script.commit();
+        if (committed.code() != store::Status::Code::Conflict) break;
+    }
+    if (!committed.is_ok()) {
+        res.ok = false;
+        res.result_json.clear();
+        res.error = std::string("sprint store commit ") + store::code_name(committed.code()) + ": " + committed.message();
+        return res;
+    }
+    (void)settle_script_outbox();
+    return res;
+}
+
 bool UnifiedServerEngine::dispatch_starlark_capability(
     const std::string& cap,
     const std::string& args_json,
     const starlark::CapabilityHost::CallContext& call_ctx,
+    std::string& out_json,
+    bool& handled) {
+    if (call_ctx.dispatcher_state != nullptr) {
+        return dispatch_script_capability(cap, args_json, call_ctx, *static_cast<ScriptTx*>(call_ctx.dispatcher_state),
+                                          out_json, handled);
+    }
+    // Outside a call_script the capability is a call of its own.
+    ScriptTx script(*store_);
+    if (!dispatch_script_capability(cap, args_json, call_ctx, script, out_json, handled)) return false;
+    if (script.empty()) return true;
+    if (const auto st = script.commit(); !st.is_ok()) {
+        out_json = std::string("sprint store commit ") + store::code_name(st.code()) + ": " + st.message();
+        return false;
+    }
+    std::string refused;
+    if (!settle_script_outbox(&refused) && refused.empty()) refused = "the store does not take writes";
+    if (!refused.empty()) out_json = refused;
+    return refused.empty();
+}
+
+bool UnifiedServerEngine::dispatch_script_capability(
+    const std::string& cap,
+    const std::string& args_json,
+    const starlark::CapabilityHost::CallContext& call_ctx,
+    ScriptTx& script,
     std::string& out_json,
     bool& handled) {
     namespace jl = nexus::starlark::detail;
@@ -4388,13 +4522,12 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
         const auto it = obj.find("key");
         const std::string* key = (it != obj.end()) ? it->second.as_string() : nullptr;
         if (!key) { out_json = "missing key"; return false; }
-        store::Record rec;
-        if (!store_->get_into("sprint", *key, rec)) {
+        const auto rec = script.get(*key);
+        if (!rec) {
             out_json = "{\"exists\":false,\"version\":0,\"value\":null}";
             return true;
         }
-        out_json = "{\"exists\":true,\"version\":" + std::to_string(rec.version) +
-                   ",\"value\":" + bytes_to_str(rec.value) + "}";
+        out_json = "{\"exists\":true,\"version\":" + std::to_string(rec->version) + ",\"value\":" + rec->value + "}";
         return true;
     }
 
@@ -4403,13 +4536,13 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
         const auto it = obj.find("prefix");
         const std::string* prefix = (it != obj.end()) ? it->second.as_string() : nullptr;
         if (!prefix) { out_json = "missing prefix"; return false; }
-        const auto recs = store_->list("sprint", *prefix);
+        const auto recs = script.list(*prefix);
         std::string arr = "[";
         for (std::size_t i = 0; i < recs.size(); ++i) {
             if (i > 0) arr += ",";
             arr += "{\"key\":" + jl::json_escape(recs[i].key) +
                    ",\"version\":" + std::to_string(recs[i].version) +
-                   ",\"value\":" + bytes_to_str(recs[i].value) + "}";
+                   ",\"value\":" + recs[i].value + "}";
         }
         arr += "]";
         out_json = std::move(arr);
@@ -4454,77 +4587,51 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
             }
         }
 
-        std::string conflict_key;
-        std::string guard_why;
-        std::map<std::string, std::uint64_t> new_versions;
-        std::uint64_t cas_committed_seq = 0;
-        const store::Status st = store_->transact([&](store::Transaction& tx) -> store::Status {
-            for (const auto& kv : *exp_map) {
-                const auto want_opt = jv_int(kv.second);
-                const std::uint64_t want = want_opt ? static_cast<std::uint64_t>(*want_opt) : 0ULL;
-                const auto cur = tx.get("sprint", kv.first);
-                const std::uint64_t cur_v = cur ? cur->version : 0ULL;
-                if (cur_v != want) {
-                    conflict_key = kv.first;
-                    return store::Status::conflict("cas conflict on " + kv.first);
-                }
+        // Checked and staged against what this call sees: the store's records with the call's own writes over them.
+        // The commit checks the store's again (ScriptTx::commit).
+        for (const auto& kv : *exp_map) {
+            const auto want_opt = jv_int(kv.second);
+            const std::uint64_t want = want_opt ? static_cast<std::uint64_t>(*want_opt) : 0ULL;
+            const auto cur = script.get(kv.first);
+            if ((cur ? cur->version : 0ULL) != want) {
+                out_json = "{\"ok\":false,\"conflict\":" + jl::json_escape(kv.first) + "}";
+                return true;
             }
-            if (!coordinates) {
-                std::map<std::string, std::optional<jl::JsonValue>> before;
-                for (const auto& kv : *wr_map) {
-                    std::optional<jl::JsonValue> old;
-                    if (const auto cur = tx.get("sprint", kv.first)) {
-                        jl::JsonValue cv;
-                        std::string cerr;
-                        if (!jl::parse_json(bytes_to_str(cur->value), cv, cerr)) {
-                            cv = jl::JsonValue(jl::JsonObject{});
-                        }
-                        old = std::move(cv);
-                    }
-                    before.emplace(kv.first, std::move(old));
-                }
-                if (std::string why = sprint_write_refusal(bound_caller, before, *wr_map); !why.empty()) {
-                    guard_why = why;
-                    return store::Status::refused(why);
-                }
-            }
-            for (const auto& kv : *wr_map) {
-                const auto cur = tx.get("sprint", kv.first);
-                const std::uint64_t cur_v = cur ? cur->version : 0ULL;
-                if (kv.second.is_null()) {
-                    if (cur.has_value()) {
-                        if (auto es = tx.erase("sprint", kv.first); !es.is_ok()) return es;
-                    }
-                    new_versions[kv.first] = 0ULL;
-                } else {
-                    const std::string dumped = dump_jv(kv.second);
-                    if (auto ps = tx.put("sprint", kv.first, str_to_bytes(dumped)); !ps.is_ok()) return ps;
-                    new_versions[kv.first] = cur_v + 1ULL;
-                }
-            }
-            return store::Status::ok();
-        }, &cas_committed_seq);
-        if (!guard_why.empty()) {
-            refuse_cas(guard_why);
-            out_json = "REFUSED: forbidden: " + bound_caller + " lacks " +
-                       std::string(kSprintCoordinateGrant) + ": " + guard_why;
-            return false;
         }
-        if (!st.is_ok()) {
-            // Only a version conflict is a conflict the script may retry. Any other failure (a refused
-            // key, a failed write, a closed store) is the store's own answer, named, never "conflict".
-            if (st.code() != store::Status::Code::Conflict) {
-                out_json = std::string("sprint store commit ") + store::code_name(st.code()) + ": " + st.message();
+        if (!coordinates) {
+            std::map<std::string, std::optional<jl::JsonValue>> before;
+            for (const auto& kv : *wr_map) {
+                std::optional<jl::JsonValue> old;
+                if (const auto cur = script.get(kv.first)) {
+                    jl::JsonValue cv;
+                    std::string cerr;
+                    if (!jl::parse_json(cur->value, cv, cerr)) cv = jl::JsonValue(jl::JsonObject{});
+                    old = std::move(cv);
+                }
+                before.emplace(kv.first, std::move(old));
+            }
+            if (const std::string why = sprint_write_refusal(bound_caller, before, *wr_map); !why.empty()) {
+                refuse_cas(why);
+                out_json = "REFUSED: forbidden: " + bound_caller + " lacks " + std::string(kSprintCoordinateGrant) +
+                           ": " + why;
                 return false;
             }
-            out_json = "{\"ok\":false,\"conflict\":" + jl::json_escape(conflict_key) + "}";
-            return true;
         }
-        // A record's version is the sequence of the transaction that wrote it: report that, as
-        // sprint_store_get will, not a count of this key's writes.
-        for (auto& kv : new_versions) {
-            if (kv.second != 0ULL) kv.second = cas_committed_seq;
+        std::map<std::string, std::optional<std::string>> writes;
+        for (const auto& kv : *wr_map) {
+            if (!kv.second.is_null()) writes.emplace(kv.first, dump_jv(kv.second));
+            else if (script.get(kv.first)) writes.emplace(kv.first, std::nullopt);
         }
+        for (const auto& kv : *exp_map) script.expect(kv.first);
+        // Only a version conflict is a conflict the script may retry. Any other failure (a refused key, a closed
+        // store) is the store's own answer, named, never "conflict".
+        if (const auto st = script.write(writes); !st.is_ok()) {
+            out_json = std::string("sprint store commit ") + store::code_name(st.code()) + ": " + st.message();
+            return false;
+        }
+        // A record's version is the sequence of the transaction that wrote it: the one this call will commit.
+        std::map<std::string, std::uint64_t> new_versions;
+        for (const auto& kv : *wr_map) new_versions[kv.first] = kv.second.is_null() ? 0ULL : script.version();
         std::string vers = "{";
         bool first = true;
         for (const auto& kv : new_versions) {
@@ -4753,12 +4860,12 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
         req.to = to;
         req.subject = kind;
         req.body = body;
-        const auto rcpt = bus_->send(req);
-        if (!rcpt.status.ok) {
-            // The bus refused it: the script is told so, by the bus's own code and words, never "sent".
-            out_json = "bus send refused: " + rcpt.status.code + ": " + rcpt.status.message;
+        if (const auto st = bus_->check_send(req); !st.ok) {
+            // The bus refuses it: the script is told so, by the bus's own code and words, never "sent".
+            out_json = "bus send refused: " + st.code + ": " + st.message;
             return false;
         }
+        script.add(ScriptEffect{ScriptEffect::Op::BusSend, req.from_ai, req.to, req.subject, req.body, ""});
         out_json = "true";
         return true;
     }
@@ -4798,22 +4905,7 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
             return false;
         }
         const std::string card = (obj.count("card_id") && obj.at("card_id").as_string()) ? *obj.at("card_id").as_string() : "";
-        std::lock_guard<std::mutex> g(game_mu_);
-        // One claim per seat, as active_reserves_ keeps it: the seat's earlier claim leaves its ledger first,
-        // and the new one is declared before it is reported. A ledger that refuses is the answer.
-        if (const std::string why = release_sprint_claims(*owned_ledger_, payload_seat); !why.empty()) {
-            out_json = "reservation claim failed: " + why;
-            return false;
-        }
-        active_reserves_.erase(payload_seat);
-        jobs::OwnedEntry oe;
-        if (const Status ds = owned_ledger_->declare(payload_seat, std::string(kSprintClaimWhat) + card, "",
-                                                     std::string(kSprintClaimHowToStop), oe);
-            !ds.ok()) {
-            out_json = "reservation claim failed: " + ds.what;
-            return false;
-        }
-        active_reserves_[payload_seat] = card;
+        script.add(ScriptEffect{ScriptEffect::Op::Claim, payload_seat, "", "", "", card});
         out_json = "true";
         return true;
     }
@@ -4833,22 +4925,24 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
             out_json = "REFUSED: forbidden: reservation seat '" + payload_seat + "' is not the caller";
             return false;
         }
-        std::lock_guard<std::mutex> g(game_mu_);
-        // The claim's ledger entry goes with it; one the ledger will not release is reported, not hidden.
-        if (const std::string why = release_sprint_claims(*owned_ledger_, payload_seat); !why.empty()) {
-            out_json = "reservation release failed: " + why;
-            return false;
-        }
-        active_reserves_.erase(payload_seat);
+        script.add(ScriptEffect{ScriptEffect::Op::Release, payload_seat, "", "", "", ""});
         out_json = "true";
         return true;
     }
 
     if (cap == "jobs_active_reserves") {
         handled = true;
-        std::lock_guard<std::mutex> g(game_mu_);
+        std::map<std::string, std::string> held;
+        {
+            std::lock_guard<std::mutex> g(game_mu_);
+            held = active_reserves_;
+        }
+        for (const ScriptEffect& e : script.effects()) {
+            if (e.op == ScriptEffect::Op::Claim) held[e.seat] = e.card;
+            if (e.op == ScriptEffect::Op::Release) held.erase(e.seat);
+        }
         jl::JsonObject m;
-        for (const auto& kv : active_reserves_) m[kv.first] = jl::JsonValue(kv.second);
+        for (const auto& kv : held) m[kv.first] = jl::JsonValue(kv.second);
         out_json = dump_jv(jl::JsonValue(std::move(m)));
         return true;
     }
@@ -5070,9 +5164,8 @@ std::string UnifiedServerEngine::handle_rpc_inner(
                            ",\"error\":{\"code\":-32000,\"message\":" + scrub_escape(auth_why) + "}}";
                 }
                 (void)reload_starlark_if_changed();
-                const starlark::CapabilityHost::CallContext sctx{caller_ai, is_sprint_verb_export(mod, fn)};
-                const auto call_res = is_extra ? starlark_->call(mod, fn, fargs, std::nullopt, sctx)
-                                               : starlark_->call_exported(mod, fn, fargs, std::nullopt, sctx);
+                const auto call_res =
+                    call_script(mod, fn, fargs, !is_extra, caller_ai, is_sprint_verb_export(mod, fn));
                 pump_sync();
                 if (!call_res.ok) {
                     return "{\"jsonrpc\":\"2.0\",\"id\":" + rpc_id +
@@ -5179,9 +5272,7 @@ std::string UnifiedServerEngine::handle_rpc_inner(
             return "{\"ok\":false,\"error\":" + scrub_escape(auth_why) + "}";
         }
         (void)reload_starlark_if_changed();
-        const starlark::CapabilityHost::CallContext sctx{caller_ai, is_sprint_verb_export(mod, fn)};
-        const auto res = is_extra ? starlark_->call(mod, fn, fargs, std::nullopt, sctx)
-                                  : starlark_->call_exported(mod, fn, fargs, std::nullopt, sctx);
+        const auto res = call_script(mod, fn, fargs, !is_extra, caller_ai, is_sprint_verb_export(mod, fn));
         pump_sync();
         if (!res.ok) {
             return "{\"ok\":false,\"error\":" + scrub_escape(res.error) + "}";

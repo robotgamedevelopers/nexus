@@ -84,6 +84,11 @@ public:
 
     // Messaging & bridge (#1016 §3, bridge spec, secret scan)
     SendReceipt send(const SendRequest& req);
+    // Whether send() would take the message now, and what it would send (subject and body as the secret scan leaves
+    // them). Nothing is stored and nothing is sent: for a caller that must commit work of its own first.
+    Status check_send(SendRequest& req);
+    // Forgets the upstream ids with this prefix, for a sender that will never use them again.
+    Status forget_upstream_ids(std::string_view prefix);
     SendReceipt receive_bridge(const BridgeReceiveRequest& req);
     // A notice from nexus to an AI (its continuing session, or held until one opens): the bridge's word that a message
     // it relayed may or may not have reached its addressee.
@@ -179,7 +184,7 @@ public:
 private:
     using KeyedCommit = std::function<Status(std::uint64_t, const KeyedDelta&)>;
     // send, with shown_reply_to in the prompt's "In reply to:" line when the request has no v2 reply_to of its own.
-    SendReceipt send_shown(const SendRequest& req, std::string_view shown_reply_to);
+    SendReceipt send_shown(const SendRequest& req, std::string_view shown_reply_to, SendRequest* check_only = nullptr);
     Status mutate(const std::function<Status(BusState&)>& fn, const KeyedCommit& commit = {});
     Status mutate_writable(const std::function<Status(BusState&)>& fn, const KeyedCommit& commit = {});
     BusState load_unlocked() const;

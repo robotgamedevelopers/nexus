@@ -267,6 +267,14 @@ if(NEXUS_UNIFIED_ENGINE)
     else()
         message(STATUS "nexus: the Prax window layer (app/window_prax) is off (NEXUS_PRAX_WINDOW=OFF)")
     endif()
+    # What one script call commits, and its outbox (its own library, so its trace walk builds without the engine).
+    add_library(nexus_app_script_commit STATIC
+        engine/script_commit.h
+        engine/script_commit.cpp)
+    target_include_directories(nexus_app_script_commit PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
+    target_link_libraries(nexus_app_script_commit PUBLIC nexus_app_store nexus_app_starlark)
+    target_compile_options(nexus_app_script_commit PRIVATE ${app_warnings})
+
     add_subdirectory(ui_kit)
     add_subdirectory(migration)
     add_subdirectory(application)
@@ -347,6 +355,7 @@ if(NEXUS_UNIFIED_ENGINE)
         nexus_app_seat_streams
         nexus_app_walled_runner
         nexus_app_committed_definition
+        nexus_app_script_commit
         nexus_app_outbound
         nexus_app_bridge
         nexus_app_runtime
@@ -913,6 +922,17 @@ if(NEXUS_UNIFIED_ENGINE)
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_script_caller_test)
         set_tests_properties(app_engine_script_caller_test PROPERTIES LABELS unit TIMEOUT 60)
 
+        # A script call stopped at every point it can be, and its messages stopped at every step (script_commit.h).
+        add_executable(app_engine_script_commit_test tests/engine_script_commit_test.cpp)
+        target_link_libraries(app_engine_script_commit_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_script_commit_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_options(app_engine_script_commit_test PRIVATE ${app_warnings})
+        target_compile_definitions(app_engine_script_commit_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_script_commit_test)
+        add_test(NAME app_engine_script_commit_test COMMAND app_engine_script_commit_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_script_commit_test)
+        set_tests_properties(app_engine_script_commit_test PROPERTIES LABELS unit TIMEOUT 120)
+
         add_executable(app_engine_caps_honest_test tests/engine_caps_honest_test.cpp)
         target_link_libraries(app_engine_caps_honest_test PRIVATE nexus_app_engine)
         target_include_directories(app_engine_caps_honest_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)
@@ -1062,6 +1082,14 @@ if(NEXUS_UNIFIED_ENGINE)
                                    ${CMAKE_CURRENT_SOURCE_DIR}/../core
                                    ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
         target_compile_options(app_committed_definition_walk PRIVATE ${app_warnings})
+
+        add_executable(app_script_commit_walk tests/script_commit_walk.cpp)
+        target_link_libraries(app_script_commit_walk PRIVATE nexus_app_script_commit nexus_app_bus)
+        target_include_directories(app_script_commit_walk PRIVATE
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/..
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../core
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
+        target_compile_options(app_script_commit_walk PRIVATE ${app_warnings})
 
         add_executable(app_engine_async_jobs_test tests/engine_async_jobs_test.cpp)
         target_link_libraries(app_engine_async_jobs_test PRIVATE nexus_app_engine)
@@ -1346,6 +1374,29 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_walled_runner_trace_deadlock WalledRunnerTrace WalledRunnerTrace.cfg
                        deadlock
                        WALK app_walled_runner_walk DATA WalledRunnerTraceData SEED 1 STEPS 32 FAULTY disabled-step)
+
+            # What one script call leaves behind when it is cut (app/engine/script_commit.h).
+            engine_tlc(app_engine_tlc_script_commit ScriptCommit ScriptCommit.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_script_commit_deal ScriptCommit witnesses/WScriptCommitDealDirect.cfg
+                       invariant PROPERTY NothingLost NODEADLOCK)
+            engine_tlc(app_engine_tlc_script_commit_done ScriptCommit witnesses/WScriptCommitDoneDirect.cfg
+                       invariant PROPERTY NothingLost NODEADLOCK)
+            engine_tlc(app_engine_tlc_script_commit_send ScriptCommit witnesses/WScriptCommitSendEarly.cfg
+                       invariant PROPERTY OnlyAfterCommit NODEADLOCK)
+            engine_tlc(app_engine_tlc_script_commit_erase ScriptCommit witnesses/WScriptCommitEraseEarly.cfg
+                       invariant PROPERTY NothingLost NODEADLOCK)
+            engine_tlc(app_engine_tlc_script_commit_noid ScriptCommit witnesses/WScriptCommitNoId.cfg
+                       invariant PROPERTY NothingTwice NODEADLOCK)
+            engine_tlc(app_engine_tlc_script_commit_forget ScriptCommit witnesses/WScriptCommitForgetEarly.cfg
+                       invariant PROPERTY NothingTwice NODEADLOCK)
+            engine_tlc(app_engine_tlc_script_commit_trace ScriptCommitTrace ScriptCommitTrace.cfg pass
+                       WALK app_script_commit_walk DATA ScriptCommitTraceData SEED 1 STEPS 200)
+            engine_tlc(app_engine_tlc_script_commit_trace_bad ScriptCommitTrace ScriptCommitTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_script_commit_walk DATA ScriptCommitTraceData SEED 1 STEPS 200 FAULTY no-id)
+            engine_tlc(app_engine_tlc_script_commit_trace_deadlock ScriptCommitTrace ScriptCommitTrace.cfg
+                       deadlock
+                       WALK app_script_commit_walk DATA ScriptCommitTraceData SEED 1 STEPS 200 FAULTY disabled-step)
 
             # Row 1.16 part 2b: CommittedDefinitionLoader (app/engine/committed_definition.h).
             engine_tlc(app_engine_tlc_committed_load CommittedLoad CommittedLoad.cfg pass NODEADLOCK)

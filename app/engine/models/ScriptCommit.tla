@@ -8,7 +8,7 @@
 \* The code stages marks and messages in the call, commits all of them in one store transaction when the script has
 \* returned (messages as one outbox record), and sends from the outbox after it. A message carries an upstream id made
 \* of its outbox record's key and its place, which the bus keeps with the message, so a second sending is not a second
-\* message. Sent ones leave with the record, once all are sent.
+\* message. Sent ones leave with the record, once all are sent; then the bus forgets the ids, which cannot come again.
 \*
 \* Fault = "none" is the code. Reversed witnesses:
 \*   "dealdirect"   step "deal" commits on the spot and sends after it, inside the call, as the code did until this
@@ -17,11 +17,12 @@
 \*   "sendearly"    a step sends before the call has committed: a cut leaves a message for work that was not done
 \*   "eraseearly"   the outbox record is erased before its messages are sent: a crash loses them
 \*   "noid"         no upstream id: a crash between the sending and the erasing sends twice
+\*   "forgetearly"  the bus forgets the ids while the outbox still holds their messages: the same, twice
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS MaxCuts, Fault
 
-ASSUME Fault \in {"none", "dealdirect", "donedirect", "sendearly", "eraseearly", "noid"}
+ASSUME Fault \in {"none", "dealdirect", "donedirect", "sendearly", "eraseearly", "noid", "forgetearly"}
 
 Steps == <<"deal", "done">>
 All == {"deal", "done"}
@@ -117,6 +118,13 @@ Erase ==
     /\ outbox' = {}
     /\ UNCHANGED <<marked, seen, sent, pc, staged, owed, draining, cuts>>
 
+Forget ==
+    /\ pc = 0
+    /\ seen # {}
+    /\ outbox = {} \/ Fault = "forgetearly"
+    /\ seen' = {}
+    /\ UNCHANGED <<marked, outbox, sent, pc, staged, owed, draining, cuts>>
+
 \* The process dies and starts again at any point: only the durable part is left, and the outbox is taken up again.
 Crash ==
     /\ cuts < MaxCuts
@@ -127,7 +135,7 @@ Crash ==
     /\ draining' = outbox
     /\ UNCHANGED <<marked, outbox, seen, sent>>
 
-Next == Start \/ Step \/ SendOwed \/ Commit \/ Cut \/ Crash \/ Erase \/ \E s \in All : Send(s)
+Next == Start \/ Step \/ SendOwed \/ Commit \/ Cut \/ Crash \/ Erase \/ Forget \/ \E s \in All : Send(s)
 
 Spec == Init /\ [][Next]_vars
 FairSpec == Spec /\ WF_vars(Start) /\ WF_vars(Step) /\ WF_vars(SendOwed) /\ WF_vars(Commit) /\ WF_vars(Erase)

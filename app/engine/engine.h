@@ -13,6 +13,7 @@
 #include "app/engine/animation_clock.h"
 #include "app/engine/async_jobs.h"
 #include "app/engine/committed_definition.h"
+#include "app/engine/script_commit.h"
 #include "app/engine/seat_endpoints.h"
 #include "app/engine/walled_runner.h"
 #include "app/engine/driver_polling.h"
@@ -155,6 +156,11 @@ struct EngineConfig {
     // The wall-clock deadline of one script call, for a test whose answer must not depend on how busy the machine is.
     // 0: the product's own (starlark::EvalLimits).
     std::uint64_t starlark_deadline_ms = 0;
+    // The clocks of a script call, for a test that stops one at a point of its choice. Null: the machine's.
+    NexusA13EvalClock starlark_clock{};
+    // Asked at each step of carrying out a committed call's effects ("committed", "sent", "erased"); true leaves
+    // everything as it is there, as the end of the process would.
+    std::function<bool(const char* step)> script_outbox_stop;
 #endif
     // Deterministic manual off-loop executor for unit tests (zero real threads or sleeps).
     bool async_jobs_manual_executor = false;
@@ -448,10 +454,26 @@ private:
     store::Status project_driver(const drivers::SessionSnapshot& snap, std::uint64_t sid);
     bool recover_prompts_ = true;
     std::map<std::uint64_t, sync::SessionActivityInputs> published_activity_;
+    // One script call for an AI: what it writes, sends and claims is committed when it has returned, or not at all
+    // (script_commit.h).
+    [[nodiscard]] starlark::CallResult call_script(const std::string& module, const std::string& fn,
+                                                   const std::string& args_json, bool exported_only,
+                                                   const std::string& caller_ai, bool in_sprint_verb);
+    // Carries out the effects committed calls left. False when one is still owed because the store failed. `refused`
+    // gets the first effect refused for good, which is also audited.
+    bool settle_script_outbox(std::string* refused = nullptr);
+    [[nodiscard]] std::string apply_script_effect(const ScriptEffect& effect, const std::string& upstream_id);
     bool dispatch_starlark_capability(
         const std::string& cap,
         const std::string& args_json,
         const starlark::CapabilityHost::CallContext& call_ctx,
+        std::string& out_json,
+        bool& handled);
+    bool dispatch_script_capability(
+        const std::string& cap,
+        const std::string& args_json,
+        const starlark::CapabilityHost::CallContext& call_ctx,
+        ScriptTx& script,
         std::string& out_json,
         bool& handled);
 
@@ -563,6 +585,7 @@ private:
     mutable std::mutex async_conn_sessions_mu_;
     std::map<std::uint64_t, BoundConnectionSession> async_conn_sessions_;
 
+    std::mutex script_outbox_mu_;
     mutable std::mutex game_mu_;
     std::map<std::string, std::string> active_reserves_;
 
