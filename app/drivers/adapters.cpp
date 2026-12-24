@@ -2492,6 +2492,11 @@ bool HarnessAdapter::take_agy_said(AgyReply::Said said, std::uint64_t active_tur
     }
     clear_antigravity_turn_children(&events_out);
     active_mcp_calls_.clear();
+    // The process ends with what it was given and has not run: those messages go back to the queue. The first of them
+    // runs once the prompt before it is answered (v1 driver.py running(), 1065-1076): the AI has that one.
+    std::vector<std::uint64_t> unread(in_flight_steers_.begin(), in_flight_steers_.end());
+    if (!ahead_ && !unread.empty()) unread.erase(unread.begin());
+    for (const std::uint64_t id : unread) give_back_refused(id);
     host_spent_ = true;
     events_out.push_back(std::move(*said.error));
     return true;
@@ -3225,11 +3230,15 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                 return Status::ok();
             }
         }
-        if (harness_ == Harness::Antigravity && active_turn != 0 && doc.get_u64("id") == p0_req_id_ &&
-            end_agy_step(active_turn, now_ms, events_out)) {
-            return Status::ok();
-        }
         proto::Error err = provider_refusal(harness_, *error_obj, 0, now_ms);
+        if (harness_ == Harness::Antigravity && active_turn != 0 && doc.get_u64("id") == p0_req_id_) {
+            if (err.code == proto::ErrorCode::Harness) {
+                // What a step kept back can say more than this answer does: a notice, or its own words.
+                if (end_agy_step(active_turn, now_ms, events_out)) return Status::ok();
+            } else if (auto said = agy_reply_.release(active_turn, now_ms); !said.error) {
+                (void)take_agy_said(std::move(said), active_turn, events_out);
+            }
+        }
         // Row 2.10, as v1's rpc driver matches every answer to its call (drivers/rpc/nexus_rpc/backends.py:2706): an
         // error that answers a call other than the turn's own prompt is that call's, not the turn's; it names no turn.
         // An error with an id no call used is a stray, and fails the turn as v1 does (driver.py:539-540).

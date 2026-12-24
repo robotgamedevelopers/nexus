@@ -3415,16 +3415,6 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         if (!rt.proc) return Status::ok();
     }
     if (observe_pending_restart(rt, session_id, now_ms, says_up, ex)) return Status::ok();
-    if (rt.snap.open_turn != 0 && rt.closing_since_ms && rt.adapter->grok_refusal_waits()) {
-        // The process is going and its billing's answer with it: the turn fails as it was refused, before its end is read.
-        std::vector<proto::DriverMessage> refused;
-        rt.adapter->check_grok_refusal(rt.snap.open_turn, now_ms, /*last=*/true, refused);
-        for (const auto& ev : refused) {
-            Status as = apply_driver_message(rt, ev, now_ms);
-            if (!as.is_ok()) return as;
-        }
-        if (!rt.proc) return Status::ok();
-    }
     if (rt.snap.open_turn != 0 && !rt.closing_since_ms) {
         rt.adapter->advance_clock(now_ms);
         std::vector<proto::DriverMessage> timeout_evs;
@@ -3479,6 +3469,15 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
             }
             return fail_codex_boot(rt, "Codex exited before its thread was ready" + said +
                                            ". Restart the driver to retry.");
+        }
+        if (rt.snap.open_turn != 0 && rt.adapter->grok_refusal_waits()) {
+            // All it wrote is read and the billing's answer was not there: the turn fails as it was refused, no crash.
+            std::vector<proto::DriverMessage> refused;
+            rt.adapter->check_grok_refusal(rt.snap.open_turn, now_ms, /*last=*/true, refused);
+            for (const auto& ev : refused) {
+                Status as = apply_driver_message(rt, ev, now_ms);
+                if (!as.is_ok()) return as;
+            }
         }
         const bool had_open = (rt.snap.open_turn != 0);
         const bool had_children = (rt.snap.child_count > 0);

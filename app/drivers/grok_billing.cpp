@@ -36,6 +36,44 @@ std::optional<double> instant(const JsonValue* value) {
     return std::nullopt;
 }
 
+// v1 driver.py redacted(): one line, every address and every run of 24 or more characters that could be a key replaced.
+// The manager's own redactor reads the line as well; it knows the kinds of key it was taught.
+std::string without_keys(std::string_view text) {
+    const auto space = [](char c) { return c == ' ' || (c >= '\t' && c <= '\r'); };
+    const auto parts = [&](char c) { return space(c) || std::string_view("\"'<>(),;:").find(c) != std::string_view::npos; };
+    const auto token = [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+               std::string_view("_-+/=.~").find(c) != std::string_view::npos;
+    };
+    std::string out;
+    for (std::size_t i = 0; i < text.size();) {
+        if (parts(text[i])) {
+            if (!space(text[i])) out += text[i];
+            else if (!out.empty() && out.back() != ' ') out += ' ';
+            ++i;
+            continue;
+        }
+        std::size_t end = i;
+        while (end < text.size() && !parts(text[end])) ++end;
+        const std::string_view word = text.substr(i, end - i);
+        i = end;
+        const std::size_t at = word.find('@');
+        if (at != std::string_view::npos && at > 0 && at + 1 < word.size()) {
+            out += "[email]";
+            continue;
+        }
+        for (std::size_t k = 0; k < word.size();) {
+            std::size_t run = k;
+            while (run < word.size() && token(word[run])) ++run;
+            if (run - k >= 24) out += "[redacted]";
+            else out += word.substr(k, run - k);
+            if (run < word.size()) out += word[run++];
+            k = run;
+        }
+    }
+    return out;
+}
+
 } // namespace
 
 bool HarnessAdapter::is_grok_billing_id(const JsonValue& doc) {
@@ -98,13 +136,13 @@ bool HarnessAdapter::grok_billing_answered(const JsonValue& doc, std::vector<pro
 bool HarnessAdapter::hold_grok_refusal(proto::Error& refusal, const JsonValue* answer, std::uint64_t now_ms) {
     const bool limit = refusal.code == proto::ErrorCode::UsageLimit;
     if (!refusal.turn || (limit ? refusal.resets_at.has_value() : refusal.code != proto::ErrorCode::Harness)) return false;
-    // What it said, whole enough to know the next one by (driver.py 1399-1400); the manager redacts it as it logs it.
+    // What it said, whole enough to know the next one by (driver.py 1399-1400); with no key in it.
     std::string said = "grok refused session/prompt: " + refusal.cause;
     if (answer) {
         said += "; code " + std::to_string(answer->get_i64("code").value_or(0));
         if (const JsonValue* data = answer->get("data")) said += "; data " + data->dump();
     }
-    agent_request_log_.push_back(std::move(said));
+    agent_request_log_.push_back(without_keys(said));
     if (grok_used_up_ && grok_used_up_->resets_at && *grok_used_up_->resets_at * 1000 <= now_ms) grok_used_up_.reset();
     if (grok_used_up_ && (limit ? grok_used_up_->resets_at.has_value() : grok_used_up_->account_out)) {
         refusal = usage_limit_error(*refusal.turn, grok_used_up_->resets_at);

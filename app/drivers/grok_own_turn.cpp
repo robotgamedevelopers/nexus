@@ -176,6 +176,7 @@ void HarnessAdapter::end_grok_own_turn(const JsonValue& update, std::uint64_t ac
         if (!hold_grok_refusal(*refused, nullptr, claude_fed_ms_)) events_out.push_back(std::move(*refused));
         return;
     }
+    grok_used_up_.reset();  // answered: the credits are back
     proto::Done done;
     done.turn = active_turn;
     done.outcome = update.get_str("stop_reason") == "cancelled" ? proto::Outcome::Stopped : proto::Outcome::Ok;

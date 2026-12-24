@@ -316,6 +316,8 @@ void a_refusal_that_waits_ends_its_turn_once() {
     std::printf("  PASS a_refusal_that_waits_ends_its_turn_once\n");
 }
 
+// The first case's traffic is made up: no recorded Grok file has a prompt_complete for a prompt of its own. v1 reads one
+// all the same (acp_update 2556-2558).
 void groks_own_turn_can_be_refused_too() {
     for (const char* kind : {"usage_limit_reached", "rate_limited"}) {
         Rig r(Harness::Grok, billing(100));
@@ -335,6 +337,14 @@ void groks_own_turn_can_be_refused_too() {
         CHECK(r.say(runs("subagent-completed-c")) && r.say(text(kSid, "OWN.")) && r.say(turn_completed("subagent-completed-c")));
         r.now += HarnessAdapter::kGrokBillingWaitMs;
         CHECK(r.poll() && r.ai_text().find("OWN.") != std::string::npos);
+    }
+    {
+        // An own turn answered: the credits are back, and the next refusal asks again.
+        Rig r(Harness::Grok, billing(100));
+        CHECK(r.ok && r.submit("work") && r.say(spawned("c")) && r.answer(kEnd) && r.say(finished("c", "x")));
+        CHECK(r.say(runs("subagent-completed-c")) && r.say(turn_completed("subagent-completed-c")));
+        r.billing = billing(40);
+        CHECK(r.submit("more") && r.refuse(kInternalError) && r.poll() && r.snap().last_error_code == "driver_turn_failed");
     }
     std::printf("  PASS groks_own_turn_can_be_refused_too\n");
 }
@@ -361,6 +371,21 @@ void what_agy_kept_back_is_not_lost() {
     CHECK(link.snap().last_error_code == "account-verification");
     CHECK(link.snap().last_error_message.find("ONCE") == std::string::npos);
     CHECK(link.ai_text().find("](https://accounts.google.com/v3/signin/continue?plt=ONCE)") != std::string::npos);
+    // The answer's own refusal counts before a vaguer word of the executor's.
+    Rig both(Harness::Antigravity);
+    CHECK(both.ok && both.submit("work"));
+    CHECK(both.say(text(kSid, "agent executor error: generating and executing: transport error")));
+    CHECK(both.refuse(R"({"code":-32603,"message":"Individual quota reached. Please upgrade. Resets in 1h29m53s."})"));
+    CHECK(both.snap().last_error_code == "usage-limit" && both.snap().credits.out() && both.snap().credits.reset_at() > 5000);
+    // A message agy was given and had not begun goes back to the queue when a notice ends the process.
+    Rig given(Harness::Antigravity);
+    CHECK(given.ok && given.submit("work") && given.say(text(kSid, "Some words.")));
+    CHECK(given.say(tool) && given.say(text(kSid, kQuota)));
+    CHECK(given.mgr->steer_open_turn("s", "and this too", true, nullptr, given.now).is_ok());
+    given.now += 400;
+    CHECK(given.poll() && given.poll() && given.wrote("and this too") == 1 && given.answer(kEnd));
+    CHECK(given.snap().last_error_code == "usage-limit" && given.snap().queue.size() == 1 &&
+          given.snap().queue.front().text == "and this too");
     std::printf("  PASS what_agy_kept_back_is_not_lost\n");
 }
 
@@ -399,7 +424,7 @@ void a_refusal_is_logged_redacted() {
     const int file = ::open(path, O_CREAT | O_TRUNC | O_WRONLY, 0600);
     CHECK(kept >= 0 && file >= 0 && ::dup2(file, 2) == 2);
 #endif
-    const bool refused = r.refuse(R"({"code":-32603,"message":"Incorrect API key sk-proj-SECRET","data":"sk-proj-SECRET"})");
+    const bool refused = r.refuse(R"({"code":-32603,"message":"Incorrect API key sk-proj-SECRET, not xai-abcdefghijklmnopqrstuvwx of ada@example.com","data":"sk-proj-SECRET"})");
 #if !defined(_WIN32)
     std::fflush(stderr);
     CHECK(::dup2(kept, 2) == 2 && ::close(kept) == 0 && ::close(file) == 0);
@@ -407,7 +432,7 @@ void a_refusal_is_logged_redacted() {
     std::stringstream log;
     log << in.rdbuf();
     std::remove(path);
-    CHECK(log.str().find("grok refused session/prompt: Incorrect API key [key]; code -32603; data \"[key]\"") != std::string::npos);
+    CHECK(log.str().find("grok refused session/prompt: Incorrect API key [key], not [redacted] of [email]; code -32603; data \"[key]\"") != std::string::npos);
     CHECK(log.str().find("SECRET") == std::string::npos);
 #endif
     CHECK(refused);

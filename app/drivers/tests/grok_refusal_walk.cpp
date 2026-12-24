@@ -33,7 +33,7 @@ int main(int argc, char** argv) {
         bool open, waiting, asked;
     };
     std::vector<Record> trace;
-    bool out = false, stopped = false;
+    bool out = false;
     int turns = 0;
     std::size_t billed = 0;       // questions seen in r.written
     std::deque<std::string> ids;  // not answered, oldest first; the last is the one the code waits for, if it waits
@@ -68,7 +68,6 @@ int main(int argc, char** argv) {
                 if (open) break;
                 good = r.submit("turn " + std::to_string(++turns)) && r.snap().open_turn != 0;
                 op = "open";
-                stopped = false;
                 break;
             case 2:
                 if (!open || waits || roll(3) != 0) break;
@@ -124,7 +123,6 @@ int main(int argc, char** argv) {
                 if (!waits || roll(2) != 0) break;
                 good = r.mgr->blank_slate("s").is_ok() && r.poll();
                 op = "stop";
-                stopped = true;
                 break;
         }
         if (!good) {
@@ -135,7 +133,7 @@ int main(int argc, char** argv) {
         see_questions();
         const SessionSnapshot& s = r.snap();
         trace.push_back({op,
-                         stopped ? "stopped" : !s.last_turn_errored ? "ok" : s.last_error_code == "usage-limit" ? "out" : "failed",
+                         !s.last_turn_errored ? (s.stopped_by_person ? "stopped" : "ok") : s.last_error_code == "usage-limit" ? "out" : "failed",
                          s.open_turn != 0, adapter().grok_refusal_waits(), adapter().grok_billing_asked()});
     }
 
