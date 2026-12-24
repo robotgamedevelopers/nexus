@@ -30,8 +30,13 @@ struct SchemaVersion { std::uint32_t major = 1, minor = 0, min_minor = 0; Schema
 
 enum class AppRole { server, window }; enum class ActiveSlot { none, last_good, candidate };
 
+// An application package. A unified application (place_application) is one library for both roles: its window_bytes are
+// its server_bytes, or, when it ships the window role's own module (application_window, roadmap row 4.3), that module's
+// bytes, placed beside the library as window_module_name() and listed in manifest.bin by its SHA-256. Either way the
+// build id (hash_package) and the signature cover every byte placed.
 struct AppPackage { SchemaVersion schema{}; std::uint64_t min_readable_state_epoch = 0, current_state_epoch = 0; std::string server_bytes, window_bytes, signature; };
-struct ManifestInfo { SchemaVersion schema{}; std::uint64_t min_readable_state_epoch = 0, current_state_epoch = 0; std::string signature; };
+// window_module_sha256: the window module manifest.bin lists (lowercase hex), empty when the package ships none.
+struct ManifestInfo { SchemaVersion schema{}; std::uint64_t min_readable_state_epoch = 0, current_state_epoch = 0; std::string signature, window_module_sha256; };
 struct ShunEntry { std::string id, reason; std::int64_t at_ms = 0; }; struct SupervisorRecord { std::string last_good, probation, rescue_build, rescue_reason;
     std::vector<std::string> good_ring, held_ids; std::uint64_t next_frame_seq = 1; std::vector<ShunEntry> shun; std::vector<std::uint8_t> handover;
     std::vector<record::HeldProcess> held_processes; };
@@ -138,6 +143,8 @@ private: std::string root_;
 };
 
 const char* application_library_name();
+// The window module's file name beside the application library in apps/<build id>/ (the name the build gives it).
+const char* window_module_name();
 Status place_package(const std::string& root, RecordStore& store, PackageVerifier& verifier, const AppPackage& pkg, std::string& out_id);
 Status place_application(const std::string& root, RecordStore& store, PackageVerifier& verifier, const AppPackage& pkg, std::string& out_id);
 

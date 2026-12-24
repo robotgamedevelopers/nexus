@@ -36,11 +36,21 @@ inline constexpr const char* kSyncDedupKind = "__sync_cmd_dedup";
 // window says, in one line, that the server is too old. min_reader_major is the oldest peer
 // major an end works with; SyncVersion::compatible applies it both ways.
 inline constexpr std::uint16_t kWireMajor = 2;
-inline constexpr std::uint16_t kWireMinor = 0;
+// Wire minor 1 adds BlobRefused (14): a blob request the server will not answer with bytes.
+// Wire minor 2 adds UploadChunk (15) and UploadAnswer (16): a file the window sends the server (an attachment).
+inline constexpr std::uint16_t kWireMinor = 2;
+inline constexpr std::uint16_t kWireMinorBlobRefused = 1;
+inline constexpr std::uint16_t kWireMinorUploads = 2;
 inline constexpr std::uint16_t kMinReaderMajor = 1;        // a server reads windows of wire 1 and up
 inline constexpr std::uint16_t kWindowMinServerMajor = 2;  // a window needs a server of wire 2 and up
 inline constexpr std::size_t kMaxFrameBytes = 32u * 1024u * 1024u;
 inline constexpr std::size_t kDefaultChunkBytes = 32u * 1024u;
+// One upload (an attachment) at most: v1.0.80's bound (tools/nexus-receive MAX_BYTES). It goes in chunks of at most
+// kUploadChunkBytes, one at a time: the window sends the next only when the server has answered the last.
+inline constexpr std::size_t kMaxUploadBytes = 32u * 1024u * 1024u;
+inline constexpr std::size_t kUploadChunkBytes = 1024u * 1024u;
+inline constexpr std::size_t kMaxUploadNameBytes = 255u;
+inline constexpr std::size_t kMaxUploadSessionBytes = 128u;
 
 enum class Code {
     Ok,
@@ -244,12 +254,44 @@ public:
     // calls out) happens twice, so a handler must keep such effects idempotent or inside the tx.
     using CommandHandler = std::function<store::Status(const SyncCommand&, store::Transaction&, CommandResult&)>;
 
+    // What a resolver says of a blob the window asked for and the server does not hold.
+    struct BlobResolution {
+        // True: the resolver has started the work and answers later with put_blob or refuse_blob.
+        bool later = false;
+        // With later false: why the blob is refused, a code the window words. Empty means "not-found".
+        std::string refusal;
+    };
+    // Called on the tick that reads the request, under the server's lock: it must not call back into
+    // this ServerSync. It answers at once (a refusal) or starts the work and answers later. While a
+    // blob's answer is awaited, a repeated request for it waits for the same answer (the resolver is
+    // not called again). Without a resolver an unknown blob is refused at once as "not-found".
+    using BlobResolver = std::function<BlobResolution(const std::string& blob_id)>;
+
+    // A file the window sent whole (an attachment), for the session it names. Nothing in it is trusted.
+    struct Upload {
+        std::uint64_t id = 0;   // the window's, unique on its link
+        std::string session;
+        std::string name;
+        store::Bytes bytes;
+    };
+    // What the receiver says of an upload: placed later (place_upload or refuse_upload), or refused now.
+    struct UploadDecision {
+        bool later = false;
+        // With later false: why, a code the window words. Empty means "unsupported".
+        std::string refusal;
+    };
+    // Called on the tick that reads an upload's last chunk, under the server's lock: it must not call back into
+    // this ServerSync. Without a receiver every upload is refused as "unsupported".
+    using UploadReceiver = std::function<UploadDecision(Upload upload)>;
+
     ServerSync(store::Store& store, ChannelTransport& transport, ServerOptions opts = {});
     ~ServerSync();
     ServerSync(const ServerSync&) = delete;
     ServerSync& operator=(const ServerSync&) = delete;
 
     void set_command_handler(CommandHandler handler);
+    void set_blob_resolver(BlobResolver resolver);
+    void set_upload_receiver(UploadReceiver receiver);
     [[nodiscard]] Status bind_connection(std::uint64_t conn_id, const std::string& client_id);
     void unbind_connection(std::uint64_t conn_id);
     void set_active_connection(std::uint64_t conn_id);
@@ -257,7 +299,24 @@ public:
     void stop();
     [[nodiscard]] Status tick();
 
+    // Holds the blob and sends it to the window (and answers a request awaiting it).
     [[nodiscard]] Status put_blob(const std::string& blob_id, store::ByteSpan data);
+    // Answers a request awaiting a resolver with a refusal: the window learns the reason (a code).
+    // Does nothing for a blob no request awaits (no answer is sent twice, or unasked).
+    [[nodiscard]] Status refuse_blob(const std::string& blob_id, const std::string& reason);
+    // Blob ids whose answer the resolver still owes; whether it owes one for this id; whether the server
+    // holds this blob's bytes (the trace walk reads both).
+    std::size_t blobs_awaited() const;
+    bool blob_awaited(const std::string& blob_id) const;
+    bool holds_blob(const std::string& blob_id) const;
+    // Answers an upload the receiver took (later): placed at `path`, or refused with a code. Does nothing for an
+    // upload no answer is owed (none is sent twice, unasked, or to a later link than the upload's).
+    [[nodiscard]] Status place_upload(std::uint64_t upload_id, const std::string& path);
+    [[nodiscard]] Status refuse_upload(std::uint64_t upload_id, const std::string& reason);
+    // Uploads still arriving, and those whose answer the receiver owes (the trace walk reads both).
+    std::size_t uploads_arriving() const;
+    std::size_t uploads_awaited() const;
+    bool upload_awaited(std::uint64_t upload_id) const;
     [[nodiscard]] Status save_handover(store::Bytes& out) const;
     [[nodiscard]] Status restore_handover(store::ByteSpan data);
 
@@ -316,11 +375,15 @@ private:
     Status handle_resync(store::ByteSpan body);
     Status handle_watermark(store::ByteSpan body);
     void apply_watermark_unlocked(ClientSession& client, std::uint64_t watermark);
-    Status handle_blob_request(store::ByteSpan body);
+    Status handle_blob_request(store::ByteSpan body, const SyncVersion& asker);
     bool visible_kind(std::string_view kind) const;
     Status send_snapshot(ClientSession& client);
     Status send_delta_range(ClientSession& client, std::uint64_t after_seq);
     Status send_blob_payload(const std::string& blob_id, const store::Bytes& data);
+    Status send_blob_refusal_unlocked(const std::string& blob_id, const std::string& reason, bool reads_refusal);
+    Status handle_upload_chunk(store::ByteSpan body);
+    Status send_upload_answer_unlocked(std::uint64_t upload_id, std::uint8_t state, std::uint64_t received,
+                                       const std::string& text);
     void emit_sync_error(Code code, const std::string& msg);
     std::uint64_t current_link_unlocked() const;
     void clear_link_buffers_unlocked();
@@ -369,6 +432,22 @@ private:
     std::map<std::uint64_t, std::string> conn_to_client_;
     std::map<std::string, std::uint64_t> live_client_to_conn_;
     std::map<std::string, store::Bytes> blobs_;
+    BlobResolver blob_resolver_;
+    // Blob ids the resolver owes an answer (put_blob or refuse_blob). Not part of a handover: a
+    // window asks again on its new link.
+    // Each with whether its asker reads BlobRefused (its request frame's wire version).
+    std::map<std::string, bool> blobs_awaited_;
+    // Uploads on this link: those still arriving, by id, and those the receiver owes an answer. Neither is part
+    // of a handover, and a new link forgets both: the window's uploads on the old link have failed there.
+    struct UploadArriving {
+        std::string session;
+        std::string name;
+        std::uint64_t total = 0;
+        store::Bytes bytes;
+    };
+    UploadReceiver upload_receiver_;
+    std::map<std::uint64_t, UploadArriving> uploads_arriving_;
+    std::set<std::uint64_t> uploads_awaited_;
     std::map<std::string, FrameBuf> rx_frames_;
     std::uint64_t executed_cmds_ = 0;
     std::uint64_t deduped_cmds_ = 0;
@@ -414,9 +493,30 @@ public:
     // Zero-allocation read view over a replicated record's raw value bytes.
     bool read_record_span(std::string_view kind, std::string_view key,
                           bool (*fn)(store::ByteSpan, void*), void* ctx) const;
+    // A replicated record's version, without its bytes; 0 for none.
+    std::uint64_t record_version(std::string_view kind, std::string_view key) const;
     std::vector<store::Record> list(const std::string& kind, const std::string& key_prefix = {}) const;
     std::map<std::string, store::SchemaVersion> kinds() const;
     std::optional<store::Bytes> get_blob(const std::string& blob_id) const;
+    // The server's reason (a code) for not sending a blob this window asked for; cleared when the
+    // window asks for it again or its bytes arrive.
+    std::optional<std::string> blob_refusal(const std::string& blob_id) const;
+
+    // Sends `bytes` to the server as the file `name` for `session` (an attachment), in chunks, one at a time,
+    // each when the server has answered the last. The answer comes in upload_answer(id). A server older than
+    // wire minor 2 cannot take it: the answer is then refused "server-too-old" at once, as is "too-large" past
+    // kMaxUploadBytes. A link that ends before the answer ends it as refused "link-lost".
+    [[nodiscard]] Status send_upload(const std::string& session, const std::string& name, store::Bytes bytes,
+                                     std::uint64_t* out_upload_id);
+    struct UploadAnswer {
+        bool placed = false;
+        std::string text;   // placed: the path the server gives; else the reason, a code
+    };
+    std::optional<UploadAnswer> upload_answer(std::uint64_t upload_id) const;
+    std::optional<UploadAnswer> take_upload_answer(std::uint64_t upload_id);
+    // Uploads not yet answered, and the bytes of an upload the server has taken so far (the trace walk reads both).
+    std::size_t uploads_unanswered() const;
+    std::uint64_t upload_acked_bytes(std::uint64_t upload_id) const;
 
     store::WatcherId watch(store::WatchFilter filter, store::WatchCallback cb);
     void unwatch(store::WatcherId id);
@@ -479,6 +579,9 @@ private:
     Status handle_delta_batch(store::ByteSpan body);
     Status handle_command_ack(store::ByteSpan body);
     Status handle_blob_chunk(store::ByteSpan body);
+    Status handle_blob_refused(store::ByteSpan body);
+    Status handle_upload_answer(store::ByteSpan body);
+    Status flush_uploads_unlocked();
     Status handle_sync_error(store::ByteSpan body);
     struct PendingWatch { std::uint64_t tx_seq = 0; std::vector<store::WatchEvent> events; };
     std::vector<PendingWatch> queued_watches_;
@@ -496,6 +599,7 @@ private:
     std::uint64_t reported_watermark_ = 0;
     CommandCheckpointRange checkpointed_commands_;
     std::uint16_t server_major_ = 0;  // the server's wire major, from its frames on this link (0 = none yet)
+    std::uint16_t server_minor_ = 0;  // its wire minor, with that major
     bool refused_ = false;            // the server is incompatible: nothing is sent until a new link
     bool resync_due_ = false;         // a ResyncRequest the link refused, sent again on the next tick
     std::uint64_t next_watcher_id_ = 1;
@@ -505,6 +609,18 @@ private:
     std::vector<CommandResult> completed_cmds_;
     std::map<std::string, store::Bytes> blobs_;
     std::map<std::string, StagingBlob> staging_blobs_;
+    std::map<std::string, std::string> blob_refusals_;
+    struct UploadOut {
+        std::uint64_t id = 0;
+        std::string session;
+        std::string name;
+        store::Bytes bytes;
+        std::uint64_t acked = 0;   // bytes the server has answered for
+        bool in_flight = false;    // a chunk sent, its answer not yet in
+    };
+    std::uint64_t next_upload_id_ = 0;
+    std::deque<UploadOut> uploads_out_;
+    std::map<std::uint64_t, UploadAnswer> upload_answers_;
     StagingSnapshot staging_;
     std::vector<Watcher> watchers_;
     std::map<std::string, std::vector<std::uint8_t>> rx_frames_;

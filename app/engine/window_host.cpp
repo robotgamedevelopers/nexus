@@ -1,0 +1,255 @@
+#include "app/engine/window_host.h"
+
+#include "app/broker/json.h"
+#include "app/broker/ui_tool.h"
+#include "app/engine/ui_layer_store.h"
+#include "app/engine/window_actions.h"
+#include "app/engine/window_keys.h"
+#include "app/engine/window_state.h"
+#include "app/starlark/json_lite.h"
+
+#include <cstdio>
+#include <utility>
+
+namespace nexus::app::engine {
+
+namespace {
+
+namespace jl = nexus::starlark::detail;
+
+// The game's frame: its theme and its tree, each as JSON.
+bool read_frame(const std::string& json, std::string& theme_json, std::string& view_json, std::string& error) {
+    jl::JsonValue value;
+    if (!jl::parse_json(json, value, error)) return false;
+    const auto* object = value.as_object();
+    if (object == nullptr || object->count("theme") == 0 || object->count("view") == 0) {
+        error = "the game's frame has no theme or view";
+        return false;
+    }
+    theme_json = jl::json_dump(object->at("theme"));
+    view_json = jl::json_dump(object->at("view"));
+    return true;
+}
+
+bool is_escape(const core::interface::Input& input) { return key_name(input) == "Escape"; }
+
+// Whether something still drawn by hand covers the whole window: the lock screen, the secret dialog, the archive
+// question. Each goes from here when its piece is ported.
+bool hand_drawn_covers(const window::WindowShell& shell) {
+    return !shell.client_lock().draws_content() || shell.secret_dialog_covers() || shell.archive_question_open();
+}
+
+}  // namespace
+
+std::string window_layer_json(const sync::WindowSync* sync) {
+    if (sync == nullptr) return "{}";
+    const auto record = sync->get(ui_layer_store::kLayerKind, ui_layer_store::kLayerKey);
+    if (!record) return "{}";
+    const auto document = ui_layer_store::record_text(*record);
+    broker::JsonValue layer;
+    std::string why;
+    if (!document || !broker::parse_json(*document, layer, why)) return "{}";
+    const auto* settings = layer.find("settings");
+    return settings != nullptr && settings->is_object() ? broker::ui_json(*settings) : "{}";
+}
+
+bool WindowHost::call(const Context& c, const char* fn, const std::string& args, std::string& out) const {
+    const auto result = c.game.call(kWindowViewModule, fn, args);
+    out = result.ok ? result.result_json : result.error;
+    return result.ok;
+}
+
+bool WindowHost::draw_with(const Context& c, const std::string& layer, Good& out, std::string& why) {
+    std::string json;
+    ++frame_calls_;
+    if (!call(c, "frame", "[" + state_ + "," + layer + "]", json)) {
+        why = json;
+        return false;
+    }
+    out.layer = layer;
+    return read_frame(json, out.theme, out.view, why) && painter_->show(out.theme, out.view, why);
+}
+
+bool WindowHost::refresh(const Context& c, std::string& error) {
+    facts_.set_source(c.sync, c.shell);
+    edits_.set_target(c.shell);
+    const std::uint64_t layer_version =
+        c.sync != nullptr ? c.sync->record_version(ui_layer_store::kLayerKind, ui_layer_store::kLayerKey) : 0;
+    std::string state = window_state_json(WindowStateInput{c.shell, c.sync, width_, height_});
+    const std::string* const given = c.layer_json;
+    if (called_ && layer_version == layer_version_ && (given == nullptr || *given == layer_) && c.scripts == scripts_ &&
+        c.script_error == script_error_ && event_error_ == drawn_event_error_ && state == state_) {
+        error = failure_;
+        return drawable_;
+    }
+    if (given != nullptr) {
+        layer_ = *given;
+    } else if (!called_ || layer_version != layer_version_) {
+        layer_ = layer_version != 0 ? window_layer_json(c.sync) : "{}";
+    }
+    if (c.scripts != scripts_) event_error_.clear();   // an edited script is not judged by the last one's failure
+    called_ = true;
+    layer_version_ = layer_version;
+    scripts_ = c.scripts;
+    script_error_ = c.script_error;
+    drawn_event_error_ = event_error_;
+    state_ = std::move(state);
+
+    Good made;
+    std::string failure;
+    bool ok = draw_with(c, layer_, made, failure);
+    if (!ok) {
+        // The layer does not resolve, or gives the window what the engine refuses (a text size out of its range): the
+        // last one that drew, and v1's own settings before there is one.
+        const std::string last = good_.layer.empty() ? "{}" : good_.layer;
+        std::string again;
+        if (last != layer_ && draw_with(c, last, made, again)) {
+            ok = true;
+            std::fprintf(stderr, "nexus window: the settings layer is not drawn, the last good one is: %s\n", failure.c_str());
+        }
+    }
+    const bool covered = hand_drawn_covers(c.shell);
+    if (ok) {
+        failure = !c.script_error.empty() ? c.script_error : event_error_;
+        // The tree of a covered window is never the one a failing script falls back to, nor has it room for the line.
+        if (!covered) good_ = std::move(made);
+        if (covered || failure.empty()) {
+            drawable_ = true;
+            failure_.clear();
+            return true;
+        }
+    }
+    if (covered || good_.view.empty()) {
+        // The last good window would draw over what covers it, and name a tab on a locked one: the hand-drawn picture is
+        // what shows. A locked window keeps nothing of the conversation either.
+        if (!c.shell.client_lock().draws_content()) painter_->forget();
+        drawable_ = false;
+        failure_ = failure;
+        error = failure_;
+        return false;
+    }
+    std::fprintf(stderr, "nexus window: the last good window is shown: %s\n", failure.c_str());
+    std::string shown, why;
+    if (!call(c, "with_error", "[" + good_.view + "," + jl::json_escape(failure) + "," + good_.layer + "]", shown) ||
+        !painter_->show(good_.theme, shown, why)) {
+        (void)painter_->show(good_.theme, good_.view, why);   // not even the line can be shown
+    }
+    drawable_ = true;
+    failure_.clear();
+    return true;
+}
+
+bool WindowHost::ask(const Context& c, const std::string& event, std::string& actions, const std::string* layer) {
+    ++event_calls_;
+    if (call(c, "event", "[" + state_ + "," + event + "," + (layer != nullptr ? *layer : good_.layer.empty() ? "{}" : good_.layer) + "]", actions)) {
+        event_error_.clear();
+        return true;
+    }
+    event_error_ = actions;
+    return false;
+}
+
+void WindowHost::act(const Context& c, const std::string& actions) {
+    const auto result = run_window_actions(WindowActionContext{c.shell, c.time_s, c.sync, c.engine}, actions);
+    for (const auto& why : result.refused) std::fprintf(stderr, "nexus window: %s\n", why.c_str());
+}
+
+void WindowHost::dispatch(const Context& c, const WindowPainter::Events& events) {
+    for (const auto& event : events) {
+        // What was said before the window locked is not acted on after.
+        if (!c.shell.client_lock().draws_content()) return;
+        std::string actions, error;
+        if (ask(c, event, actions)) act(c, actions);
+        // The state and the tree follow at once: the next event, and the next input, meet the window as it is now.
+        (void)refresh(c, error);
+    }
+}
+
+bool WindowHost::paint(const Context& c, std::uint32_t width_px, std::uint32_t height_px, float scale,
+                       std::vector<std::uint8_t>& rgba, std::string& error) {
+    painted_ = false;
+    if (rgba.size() < static_cast<std::size_t>(width_px) * height_px * 4u || width_px == 0 || height_px == 0) {
+        error = "the frame is smaller than its size";
+        return false;
+    }
+    const float ratio = scale > 0.0f ? scale : 1.0f;
+    width_ = static_cast<float>(width_px) / ratio;
+    height_ = static_cast<float>(height_px) / ratio;
+    const bool drawable = refresh(c, error);
+    if (!drawable || hand_drawn_covers(c.shell)) painter_->cancel(c.time_s, true);
+    if (!drawable) return false;
+    WindowPaint paint;
+    paint.facts = &facts_;
+    paint.edits = &edits_;
+    paint.legacy = LegacyPicture{rgba.data(), width_px, height_px};
+    paint.time_s = c.time_s;
+    paint.width_px = width_px;
+    paint.height_px = height_px;
+    paint.scale = ratio;
+    paint.rgba = &frame_;
+    WindowPainter::Events events;
+    painted_ = painter_->paint(paint, events, error);
+    if (painted_) rgba.swap(frame_);
+    dispatch(c, events);
+    return painted_;
+}
+
+bool WindowHost::input(const Context& c, const core::interface::Input& input) {
+    using core::interface::InputKind;
+    using HeaderInput = window::WindowShell::HeaderInput;
+    // First of all: nothing of the painter's runs with what a window that has locked since could read.
+    facts_.set_source(c.sync, c.shell);
+    edits_.set_target(c.shell);
+    if (input.kind == InputKind::resize) return false;
+    if (input.kind == InputKind::focus) {
+        // The window lost the focus: a press it held is cancelled (a drag goes back) and its hover leaves. The
+        // hand-drawn window hears of it too.
+        if (!input.focused) painter_->cancel(c.time_s, false);
+        return false;
+    }
+    // Read live, not from the last frame: a hand-drawn menu, popup, question or dialog opened since, or the lock, has
+    // every input (the painter lets go of a press it held). So has the hand-drawn window while it is what shows.
+    std::string error;
+    if (!painted_ || !c.shell.tab_header_input_clear() || !refresh(c, error)) {
+        painter_->cancel(c.time_s, !painted_ || hand_drawn_covers(c.shell));
+        return false;
+    }
+    // Escape during a drag cancels the drag (the kit's own rule) and goes no further. A drag of the page's is the page's.
+    if (input.kind == InputKind::key_down && is_escape(input) && painter_->holds_press()) {
+        painter_->cancel(c.time_s, false);
+        return true;
+    }
+
+    // What the person does through the window is their activity, through the lock as a click is (window_shell.h
+    // header_input); a pointer that only passes over it, and a release, are not.
+    const bool key = input.kind == InputKind::key_down || input.kind == InputKind::text || input.kind == InputKind::scroll;
+    const auto act_kind = input.kind == InputKind::pointer_down ? HeaderInput::Press : key ? HeaderInput::Key : HeaderInput::Passing;
+    WindowPainter::Events events;
+    bool taken = painter_->input(input, c.time_s, events);
+    if (!taken && input.kind == InputKind::key_down && !input.composing) {
+        dispatch(c, std::exchange(events, {}));
+        std::string actions;
+        if (keys_.window_binds(c.game, c.sync, key_chord(input)) &&
+            ask(c, window_key_event_json(input), actions, &keys_.layer_json()) && actions != "[]" && actions != "null") {
+            if (c.shell.header_input(c.time_s, act_kind)) act(c, actions);
+            (void)refresh(c, error);
+            return true;
+        }
+    }
+    if (!taken && (input.kind == InputKind::key_down || input.kind == InputKind::text)) {
+        taken = painter_->focused_input(input, c.time_s, events);
+    }
+    if (!taken) {
+        dispatch(c, events);
+        return false;
+    }
+    // A lock that refuses it (idle too long) takes nothing the person chose, and a press asks to unlock.
+    if (!c.shell.header_input(c.time_s, act_kind)) {
+        painter_->cancel(c.time_s, true);
+        return true;
+    }
+    dispatch(c, events);
+    return true;
+}
+
+}  // namespace nexus::app::engine

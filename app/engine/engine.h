@@ -16,6 +16,9 @@
 #include "app/engine/driver_polling.h"
 #include "app/engine/jobs_store.h"
 #include "app/engine/roster_settings.h"
+#include "app/engine/window_host.h"
+#include "app/engine/window_key_rules.h"
+#include "app/engine/window_painter.h"
 #include "app/jobs/jobs.h"
 #include "app/migration/handover.h"
 #include "app/runtime/abi.h"
@@ -131,6 +134,9 @@ struct EngineConfig {
     // The local L6 host enables roster-backed prompt routing for its paired window.
     bool local_roster_window = false;
     std::string roster_selection_path;
+    // The window's painter (app/engine/window_painter.h): the Prax window, given by the application module's window
+    // side when the build has it (engine/engine_entry.cpp). Null: the hand-drawn window alone.
+    std::shared_ptr<WindowPainter> window_painter;
 #if defined(NEXUS_APP_ENGINE_TESTS)
     // Starlark functions callable over RPC besides the engine's own exported list, as (module, fn) pairs:
     // compiled only into test builds (NEXUS_APP_TESTS=ON); non-test builds have no extra-export surface.
@@ -346,6 +352,12 @@ public:
     [[nodiscard]] core::platform::Status restore_handover(const std::vector<std::uint8_t>& data);
 
 private:
+    // A blob the window asks for that the server does not hold: a reply image, judged and read off the loop
+    // (app/engine/reply_image_engine.cpp).
+    sync::ServerSync::BlobResolution resolve_window_blob(const std::string& blob_id);
+    // An attachment the window sent whole: placed in its session's working directory off the loop
+    // (app/engine/attachment_engine.cpp).
+    sync::ServerSync::UploadDecision receive_window_upload(sync::ServerSync::Upload upload);
     bool window_session_allowed(const std::string& sid, const bus::BusState& local_routes) const;
     bus::BusState window_prompt_routes(const store::Transaction* tx = nullptr) const;
     store::Status record_prompt_result(const sync::PromptOutboxRecord& row,
@@ -494,10 +506,16 @@ public:
     [[nodiscard]] bool active_draft_is_slash_command();
     void submit_active_draft();
     void apply_draft_submission_results();
+    // A draft that carries quoted images goes as v1 sent attachments (app/engine/attachment_send.cpp): each image
+    // uploaded to the server in turn, its line in the prompt made its path there, then the prompt sent. While
+    // that runs the session's draft stays as it is; a failed upload leaves it so and says why.
+    [[nodiscard]] bool draft_upload_pending(std::uint64_t session_id) const;
     [[nodiscard]] sync::Status submit_session_prompt(const std::string& sid, const std::string& prompt,
                                                      std::uint64_t* out_cmd_seq = nullptr);
     [[nodiscard]] sync::Status create_session_for_ai(const std::string& ai, std::uint64_t* out_cmd_seq = nullptr);
     sync::WindowSync* window_sync() noexcept { return win_sync_.get(); }
+    // The Prax window's host, null without a painter (its counts of calls to the game are what a test of cost reads).
+    const WindowHost* window_host() const noexcept { return window_host_.get(); }
 
     sync::Status tick_window_sync();
     void route_input(const core::interface::Input& input);
@@ -529,6 +547,7 @@ private:
     core::platform::Status flush_composer_checkpoint();
     core::platform::Status save_command_recovery(sync::WindowSync& synchronizer, store::Bytes& out) const;
     core::platform::Status restore_command_recovery(sync::WindowSync& synchronizer, store::Reader& reader);
+    // The session menu's keys and the stop, as the game's rules bind them (app/engine/window_key_rules.h).
     bool handle_session_switch_key(const core::interface::Input& input, double now_sec);
     void sync_roster_tabs();
     bool dispatch_view_capability(
@@ -540,6 +559,7 @@ private:
     EngineConfig cfg_;
     bool open_ = false;
     window::WindowShell shell_;
+    WindowKeyRules key_rules_;
     AnimationClock animation_clock_;
     std::unique_ptr<ComposerCheckpoint> composer_checkpoint_;
     std::uint64_t checkpoint_revision_ = 0;
@@ -550,8 +570,29 @@ private:
         std::uint64_t command_seq;
         std::string text;
         std::optional<std::size_t> slash_position;
+        // A draft with quotes sends other text than it holds: what it held (its typed text) clears it on accept.
+        std::optional<std::string> took_draft;
     };
     std::map<std::uint64_t, DraftSubmission> draft_submissions_;
+    struct DraftUploadFile {
+        std::string marker;
+        std::string name;
+        std::vector<std::uint8_t> bytes;
+    };
+    struct DraftUpload {
+        std::string typed;   // the draft's own text, as it was on Enter
+        std::string text;    // the prompt to send, its markers made paths as each upload lands
+        std::vector<DraftUploadFile> files;
+        std::size_t next = 0;
+        std::uint64_t upload_id = 0;
+    };
+    std::map<std::uint64_t, DraftUpload> draft_uploads_;
+    std::uint64_t next_attachment_number_ = 0;
+    // attachment_send.cpp
+    bool begin_draft_send_with_quotes(std::uint64_t session_id);
+    void advance_draft_uploads();
+    void send_composed_draft(std::uint64_t session_id, const std::string& typed, const std::string& text);
+    std::string attachment_words(const char* fn, const std::string& args_json) const;
     std::unique_ptr<sync::WindowSync> win_sync_;
     std::optional<std::pair<std::uint64_t, std::uint64_t>> roster_revision_;
     std::size_t roster_visible_tab_count_ = 0;
@@ -567,6 +608,11 @@ private:
     std::string unnamed_session_;
     std::optional<std::uint64_t> ui_layer_version_;
     std::uint32_t canvas_rgba_ = 0x13161bffu;
+    WindowHost::Context window_host_context(std::uint64_t frame_seq);
+    std::unique_ptr<WindowHost> window_host_;
+    std::string window_host_error_;       // why the last frame was not the Prax window's, empty when it was
+    std::uint64_t script_changes_ = 0;    // one more each time the scripts in force change
+    std::uint64_t input_frame_seq_ = 0;   // the last frame's sequence: input is stamped with its injected time
 };
 
 // Runs UnifiedServerEngine or UnifiedWindowEngine over a Core Layer 6 IPC socket/pipe handle.
