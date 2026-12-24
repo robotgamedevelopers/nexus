@@ -854,6 +854,23 @@ void committed_from_the_registry() {
           "cx1 uses the claude harness in nova-config; the configured driver is codex");
     CHECK(r.host.launches.size() == launched);
     eng.close();
+
+    // A prompt given while a start waited is kept across the server's own restart, and starts the driver then.
+    registry.answer = row("codex");
+    {
+        engine::UnifiedServerEngine one(r.config);
+        CHECK(one.open().ok());
+        CHECK(one.drivers().submit_prompt(id, "across").is_ok());
+        CHECK(r.host.launches.size() == launched);
+        one.close();
+    }
+    engine::UnifiedServerEngine two(r.config);
+    CHECK(two.open().ok());
+    CHECK(two.drivers().session(id)->queue.size() == 1);
+    CHECK(two.drivers().poll_session(id, 0, 5000).is_ok());
+    (void)r.settle(two);
+    CHECK(r.host.launches.size() == launched + 1);
+    two.close();
 }
 
 #if defined(__linux__)

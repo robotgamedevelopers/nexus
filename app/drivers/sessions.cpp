@@ -2692,7 +2692,13 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         (void)reap_failed_codex_boot(rt);
         return Status::ok();
     }
-    if (!rt.proc) return Status::ok();
+    if (!rt.proc) {
+        // Prompts queued for a start that waited for its definition when the server before this one ended.
+        if (!rt.snap.queue.empty() && !rt.snap.driver_down && !waits_for_definition(rt) && needs_definition(rt)) {
+            return drain_queue_internal(rt, now_ms);
+        }
+        return Status::ok();
+    }
 
     std::vector<std::string> lines;
     bool eof = false;

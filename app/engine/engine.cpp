@@ -2390,6 +2390,11 @@ Status UnifiedServerEngine::open_components(
         const auto there = std::filesystem::symlink_status(identities_path(cfg_.state_dir), ec);
         return there.type() != std::filesystem::file_type::not_found;
     });
+    if (std::error_code ec; !cfg_.committed_definition_source &&
+        std::filesystem::symlink_status(identities_path(cfg_.state_dir), ec).type() == std::filesystem::file_type::not_found) {
+        std::fprintf(stderr, "nexus-server: no %s: every AI starts without its definition in nova-config\n",
+                     identities_path(cfg_.state_dir).c_str());
+    }
 
     bcfg.child_batch_visible = [this](const broker::CallerContext& caller) {
         return child_batch_hooks_.visible && child_batch_hooks_.visible(caller);
