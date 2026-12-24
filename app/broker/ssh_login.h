@@ -32,12 +32,19 @@ namespace nexus::app::broker {
 inline constexpr std::size_t kSshLoginCommandMost = 1024;
 inline constexpr std::uint64_t kSshLoginStdinMost = 512ull * 1024ull * 1024ull;
 inline constexpr std::size_t kSshLoginReplyMost = 131072;
+// v1 nexus_policy.py MAX_SOURCE, the most a profile's file holds.
+inline constexpr std::uint64_t kSshLoginConfigMost = 65536;
 
 // config.json's ssh_logins (v1 nexus_policy.ssh_logins), read strictly: an unknown field, a malformed value or a
 // reserved user (root, nova, server_login) refuses every entry, and why names the place. config is the profile's
 // whole object; no ssh_logins is no entries. Entries come out sorted by name.
 bool parse_ssh_logins(const JsonValue& config, std::string_view server_login, std::vector<SshLoginEntry>& out,
                       std::string& why);
+
+// The list in the server profile's config.json at `path`: none for a file that is not there. A file that is not this
+// login's own, is no JSON object or holds a malformed list gives none either, and `why` says so for the server's log
+// (v1 ssh_login_flags: no AI is told, none has a route).
+std::vector<SshLoginEntry> read_ssh_logins(const std::string& path, std::string_view server_login, std::string& why);
 
 // The entries `caller` may use: enabled, listing its name. None for the admin AI or a caller with no valid name.
 std::vector<SshLoginEntry> own_ssh_logins(const std::vector<SshLoginEntry>& entries, const CallerContext& caller);

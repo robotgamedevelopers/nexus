@@ -119,6 +119,9 @@ struct BrokerDirectory {
     // Deploy logins (nexus_ssh action login): the closed list from configuration, never from a call. A caller uses
     // only the enabled entries that list it (own_ssh_logins).
     std::vector<SshLoginEntry> ssh_logins;
+    // Set: read at each login call in place of ssh_logins (the engine: read_ssh_logins on the server's own file), so an
+    // edit holds from the next call.
+    std::function<std::vector<SshLoginEntry>()> ssh_logins_now;
     // The server login's home, which holds each AI's deploy key (.ssh/nexus-git-mas/<ai>) and the pinned known_hosts.
     // Empty: the home the kernel names for this process's uid, never HOME.
     std::string ssh_login_home;

@@ -13,6 +13,7 @@
 // lookups, the known_hosts copy) takes its seam as an argument, so the unit tests run none of it for real.
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <set>
@@ -89,6 +90,11 @@ struct FleetSnapshot {
 FleetSnapshot read_fleet_for(const std::string& host, const CommandSpec& registry_read, int registry_timeout_seconds,
                              ProcessRunner& runner, const HereProbe& probe, const std::string& known_hosts_source,
                              const std::string& known_hosts_dest, bool want_key_types);
+
+// Reads one of the server's own configuration files whole (at most `most` bytes): `present` false for one that is not
+// there. A link, or a file of another login's or that others may write, is refused, `name` in the words.
+bool read_own_config_file(const std::string& path, const std::string& name, std::uint64_t most, std::string& text,
+                          bool& present, std::string& why);
 
 // Where the fleet's registry is and the name of its password among the server's secrets (v1 capabilities.Registry).
 struct FleetRegistryAddress {

@@ -1,6 +1,7 @@
 #include "app/engine/engine.h"
 #include "app/broker/bus_timer_port.h"
 #include "app/broker/bus_duty_host.h"
+#include "app/broker/ssh_login.h"
 #include "app/engine/broker_walled_run.h"
 #include "app/engine/bus_set_aside_notice.h"
 #include "app/engine/channel_lines.h"
@@ -2142,10 +2143,20 @@ Status UnifiedServerEngine::open_components(
             bcfg.directory.fleet_known_hosts_source = ssh_home + "/.ssh/nova-fleet.known_hosts";
             // Part 5: v1's per-AI login keys (policy/ai_login.py pq_key_path), given to a run as its key file.
             bcfg.directory.ai_login_key_dir = ssh_home + "/.ssh/nexus-ai-login";
+            // Row 1.19: action login's keys and known_hosts. The real home is ssh_login.cpp's own to find (no link in it).
+            bcfg.directory.ssh_login_home = cfg_.ssh_home_override;
         }
 #endif
         bcfg.directory.broker_agent_socket = broker_dir + "/agent.sock";
     }
+    // Row 1.19: the deploy logins (action login), from the server profile's config.json where v1 keeps it, read at each
+    // call. A list that cannot be read gives no AI a route, and the server's log says why.
+    bcfg.directory.ssh_logins_now = [path = cfg_.state_dir + "/profile/config.json"]() {
+        std::string why;
+        std::vector<broker::SshLoginEntry> logins = broker::read_ssh_logins(path, broker::ssh_login_server_login(), why);
+        if (!why.empty()) std::fprintf(stderr, "nexus-server: no deploy logins: %s\n", why.c_str());
+        return logins;
+    };
     // Row 1.12: which fleet machines a non-admin AI has no login on is the server policy's (scripts/policy/ssh_github.star
     // ai_shell_login_refusal, v1 policy/ai_login.py). A policy that cannot be read refuses the call.
     bcfg.directory.ssh_login_refusal = [this](const std::string& name, const std::string& os) -> std::string {
