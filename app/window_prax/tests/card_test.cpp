@@ -136,7 +136,7 @@ void places() {
         check(i == 0 ? still.show(bare, R"({"transcript_style":{"idle_animations":false}})")
                      : still.window.frame(still.view, still.now, kW, kH, error), "held lit " + error);
     }
-    check(!still.window.wants_frame(still.now), "a still outline asks for no frame");
+    check(!still.window.wants_frame(still.now), "a still outline asks for no frame: " + still.view);
 }
 
 void help() {
