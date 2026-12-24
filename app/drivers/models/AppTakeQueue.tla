@@ -11,12 +11,17 @@
      - to a driver that gives back what it did not take in (steers), working,
        with no peer's prompt waiting and none given back (back), writes the queue into the turn (into) and
        stops nothing;
+     - while the open turn's own prompt is not yet written (unsent: Claude is still in a turn it began itself, own),
+       only sets the join: a stop would drop that prompt;
      - otherwise the person's next turn is all of theirs joined (join), and the
        turn is stopped, once, only when no child agent runs.
    At the turn's end or failure what was written into it was taken in, or is first in the
    queue again (back), and then opens a turn of its own before the joined one.
    The person's stop (Slate) drops theirs and the join, and holds the peers'
    until the person prompts.
+
+   Claude's own turn (own) begins here only while the person has the AI stopped and a child agent ends: the turn that
+   opens then keeps its prompt back until the own turn ends, and a stop before that drops it, unsent.
 
    Not modelled: the size of a line, past which a join leaves the rest for the
    next (tests/take_queue_test.cpp).
@@ -26,13 +31,16 @@
      single      the turn after it takes one prompt, not all of them
      stopagents  it stops the turn whatever runs (v1's code of 2026-11-30)
      keepjoin    the person's stop leaves the join set
-     lose        what a failed turn did not take in is not given back *)
+     lose        what a failed turn did not take in is not given back
+     unsent      the empty Enter stops a turn whose prompt is not yet written,
+                 and gives it the queue without taking it off the queue
+                 (the code as #2412 and #2462 first met) *)
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS Prompts, MaxExits, MaxAgents, Fault
-ASSUME Fault \in {"none", "drop", "single", "stopagents", "keepjoin", "lose"}
+ASSUME Fault \in {"none", "drop", "single", "stopagents", "keepjoin", "lose", "unsent"}
 
-VARIABLES s,        \* phase, turn (ids), q (entries), join, held, slated, agents, steers, into, exits
+VARIABLES s,        \* phase, turn (ids), q (entries), join, held, slated, agents, steers, into, exits, own, unsent
           ids,      \* ids handed out
           mine,     \* history: the ids the person sent
           dropped,  \* history: the ids a stop dropped
@@ -56,7 +64,8 @@ Fresh(q) == SelectSeq(q, LAMBDA e : ~e.peer /\ ~e.back)
 
 \* Which harness it is does not change while it runs.
 Init == /\ s \in {[phase |-> "idle", turn |-> <<>>, q |-> <<>>, join |-> FALSE, held |-> FALSE, slated |-> FALSE,
-                   agents |-> 0, steers |-> st, into |-> <<>>, exits |-> 0] : st \in BOOLEAN}
+                   agents |-> 0, steers |-> st, into |-> <<>>, exits |-> 0, own |-> FALSE,
+                   unsent |-> FALSE] : st \in BOOLEAN}
         /\ ids = 0 /\ mine = {} /\ dropped = {} /\ written = <<>>
         /\ killed = FALSE /\ asked = FALSE /\ split = FALSE
 
@@ -67,7 +76,7 @@ Taken(x) == IF Joins(x) THEN Ids(Persons(x.q)) ELSE Head(x.q).ids
 Left(x) == IF Joins(x) THEN Peers(x.q) ELSE Tail(x.q)
 Opened(x, turn, q) ==
     [x EXCEPT !.phase = "working", !.turn = turn, !.q = q, !.slated = FALSE, !.into = <<>>,
-              !.join = x.join /\ Persons(q) # <<>>]
+              !.join = x.join /\ Persons(q) # <<>>, !.unsent = x.own]
 \* `w` is the history of what was given to the driver before this step's turn.
 Drain(x, w, a) ==
     IF CanDrain(x)
@@ -108,6 +117,15 @@ Take ==
        THEN UNCHANGED <<s, dropped, written, killed, asked>>
        ELSE CASE Fault = "drop" ->
                    s' = [s EXCEPT !.q = Peers(@), !.phase = "stopping"] /\ UNCHANGED <<dropped, written, killed, asked>>
+              [] Fault = "unsent" /\ s.unsent /\ s.agents = 0 ->
+                   /\ s' = [s EXCEPT !.join = TRUE, !.phase = "stopping", !.unsent = FALSE]
+                   /\ written' = SelectSeq(written, LAMBDA i : i \notin Range(s.turn)) \o Ids(Persons(s.q))
+                   /\ asked' = TRUE
+                   /\ UNCHANGED <<dropped, killed>>
+              [] s.unsent ->
+                   /\ s' = [s EXCEPT !.join = TRUE]
+                   /\ asked' = TRUE
+                   /\ UNCHANGED <<dropped, written, killed>>
               [] s.phase = "working" /\ s.steers /\ Fresh(s.q) = s.q ->
                    /\ s' = [s EXCEPT !.into = Append(@, Ids(s.q)), !.q = <<>>, !.join = FALSE]
                    /\ written' = written \o Ids(s.q)
@@ -124,21 +142,35 @@ Take ==
 \* The person's stop (blank_slate): not taken to a down driver by the walk.
 Slate == /\ s.phase \in {"idle", "working", "stopping"}
          /\ s' = [s EXCEPT !.q = Peers(@), !.held = TRUE, !.join = IF Fault = "keepjoin" THEN @ ELSE FALSE,
-                           !.phase = IF @ = "working" THEN "stopping" ELSE @, !.slated = (s.phase # "idle")]
-         /\ dropped' = dropped \cup Range(Ids(Persons(s.q)))
+                           !.phase = IF @ = "working" THEN "stopping" ELSE @, !.slated = (s.phase # "idle"),
+                           !.unsent = FALSE]
+         \* A turn's prompt not yet written is the person's here (only their prompt ends a stop): it goes too, unsent.
+         /\ dropped' = dropped \cup Range(Ids(Persons(s.q))) \cup (IF s.unsent THEN Range(s.turn) ELSE {})
+         /\ written' = IF s.unsent THEN SelectSeq(written, LAMBDA i : i \notin Range(s.turn)) ELSE written
          /\ asked' = FALSE
-         /\ UNCHANGED <<ids, mine, written, killed, split>>
+         /\ UNCHANGED <<ids, mine, killed, split>>
 
-AgentStarts == /\ s.phase \in {"working", "stopping"} /\ s.agents < MaxAgents
+\* A child agent ends while the person has the AI stopped, and Claude begins a turn of its own for it.
+OwnBegins == /\ s.phase = "idle" /\ s.held /\ s.steers /\ s.agents > 0 /\ ~s.own
+             /\ s' = [s EXCEPT !.own = TRUE, !.agents = @ - 1]
+             /\ UNCHANGED <<ids, mine, dropped, written, killed, asked, split>>
+\* Its result: the open turn's prompt is written now; a turn stopped before that ends with it.
+OwnEnds == /\ s.own
+           /\ IF s.phase = "stopping" /\ ~s.unsent
+              THEN Drain([s EXCEPT !.phase = "idle", !.turn = <<>>, !.slated = FALSE, !.own = FALSE], written, asked)
+              ELSE s' = [s EXCEPT !.own = FALSE, !.unsent = FALSE] /\ UNCHANGED <<written, asked, split>>
+           /\ UNCHANGED <<ids, mine, dropped, killed>>
+
+AgentStarts == /\ s.phase \in {"working", "stopping"} /\ ~s.own /\ s.agents < MaxAgents
                /\ s' = [s EXCEPT !.agents = @ + 1]
                /\ UNCHANGED <<ids, mine, dropped, written, killed, asked, split>>
-AgentEnds == /\ s.phase \in {"working", "stopping"} /\ s.agents > 0
+AgentEnds == /\ s.phase \in {"working", "stopping"} /\ ~s.own /\ s.agents > 0
              /\ s' = [s EXCEPT !.agents = @ - 1]
              /\ UNCHANGED <<ids, mine, dropped, written, killed, asked, split>>
 
 \* The turn ends. What was written into it was taken in, or comes back first; at the end of a turn the person stopped
 \* (slated) it is dropped, as the queue was.
-Done == /\ s.phase \in {"working", "stopping"}
+Done == /\ s.phase \in {"working", "stopping"} /\ ~s.own
         /\ \E taken \in BOOLEAN :
              LET came == IF taken THEN <<>> ELSE s.into
                  gone == Range(Flat(came))
@@ -151,13 +183,13 @@ Done == /\ s.phase \in {"working", "stopping"}
 \* The driver exits: the turn is cut with what was written into it, never written again, and the driver stays down.
 Exit == /\ s.phase \in {"working", "stopping"} /\ s.exits < MaxExits
         /\ s' = [s EXCEPT !.phase = "down", !.turn = <<>>, !.into = <<>>, !.agents = 0, !.slated = FALSE,
-                          !.exits = @ + 1]
+                          !.exits = @ + 1, !.own = FALSE, !.unsent = FALSE]
         /\ UNCHANGED <<ids, mine, dropped, written, killed, asked, split>>
 
 \* The turn fails: what was written into it and not known taken in goes back, unless the person stopped it. With no
 \* login (`next` "signin") nothing opens until the person has signed in.
 Fail(next) ==
-    /\ s.phase \in {"working", "stopping"}
+    /\ s.phase \in {"working", "stopping"} /\ ~s.own
     /\ LET gone == Range(Flat(s.into))
            back == [i \in 1..Len(s.into) |-> [ids |-> s.into[i], peer |-> FALSE, back |-> TRUE]]
            kept == IF s.slated \/ Fault = "lose" THEN <<>> ELSE back
@@ -171,7 +203,7 @@ SignedIn == /\ s.phase = "signin"
             /\ Drain([s EXCEPT !.phase = "idle"], written, asked)
             /\ UNCHANGED <<ids, mine, dropped, killed>>
 
-Next == Send \/ Peer \/ Take \/ Slate \/ AgentStarts \/ AgentEnds \/ Done \/ Error \/ NoLogin \/ SignedIn \/ Exit
+Next == Send \/ Peer \/ Take \/ Slate \/ AgentStarts \/ AgentEnds \/ Done \/ OwnBegins \/ OwnEnds \/ Error \/ NoLogin \/ SignedIn \/ Exit
 
 Spec == Init /\ [][Next]_vars
 
@@ -190,6 +222,9 @@ OnceInOrder ==
 \* No other AI's prompt is lost or given twice.
 PeersOnce == LET all == SelectSeq(written \o Ids(s.q), LAMBDA i : i \notin mine)
              IN Range(all) = (1..ids) \ mine /\ Cardinality(Range(all)) = Len(all)
+
+\* A prompt is kept back only in an open turn, and only while Claude's own turn runs; nothing is written into it before.
+UnsentIsOpen == s.unsent => s.own /\ s.phase = "working" /\ s.into = <<>>
 
 IntoOpenTurn == s.into # <<>> => s.phase \in {"working", "stopping"} /\ s.steers
 

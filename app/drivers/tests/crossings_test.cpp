@@ -362,6 +362,61 @@ void another_ais_unsent_prompt_goes_back() {
     std::printf("  PASS another_ais_unsent_prompt_goes_back\n");
 }
 
+// The same empty Enter with another AI's message as the unwritten prompt: the bus counts it as given, so it is sent.
+void an_empty_enter_keeps_another_ais_unsent_prompt() {
+    Rig r(Harness::Claude);
+    claude_with_a_held_own_turn(r);
+    const std::uint64_t now = 4000 * 1000ULL;
+    CHECK(r.mgr->submit_prompt("s", "ANOTHER-AIS-MAIL", nullptr, true, now).is_ok());
+    const std::uint64_t turn = r.snap().open_turn;
+    CHECK(r.snap().open_turn_is_peer && r.count("ANOTHER-AIS-MAIL") == 0);
+    CHECK(r.mgr->submit_prompt("s", "mine", nullptr, false, now + 1).is_ok());
+    CHECK(r.mgr->take_queue("s", "\n\n", now + 2).is_ok());
+    r.out(kResult, now + 3);
+    CHECK(r.snap().open_turn == turn && r.count("ANOTHER-AIS-MAIL") == 1);
+    r.out(kResult, now + 4);
+    CHECK(r.snap().open_turn == turn + 1 && r.count("ANOTHER-AIS-MAIL") == 1 && r.count("\"mine\"") == 1);
+    std::printf("  PASS an_empty_enter_keeps_another_ais_unsent_prompt\n");
+}
+
+// v1 supervisor.cpp:1197, 1416 (Phase::Stopping, which both kinds of stop set): a limit that ends the turn the empty
+// Enter stopped marks nothing, and the joined prompt opens at once.
+void an_empty_enters_stop_owes_no_limit_either() {
+    Rig r(Harness::Mock);
+    std::uint64_t turn = 0;
+    CHECK(r.mgr->submit_prompt("s", "work", &turn, false, 1000).is_ok());
+    CHECK(r.mgr->submit_prompt("s", "and-this", nullptr, false, 1100).is_ok());
+    CHECK(r.mgr->take_queue("s", "\n\n", 1150).is_ok());
+    CHECK(r.mgr->joins_next_take("s"));
+    proto::Error e;
+    e.cause = "limit";
+    e.turn = turn;
+    e.code = proto::ErrorCode::UsageLimit;
+    e.resets_at = 4000;
+    r.out(proto::encode_driver_message(e), 1200);
+    CHECK(!r.snap().credits.out() && !r.snap().wake_pending && !r.snap().driver_down);
+    CHECK(r.snap().open_turn == turn + 1 && r.count("and-this") == 1);
+    std::printf("  PASS an_empty_enters_stop_owes_no_limit_either\n");
+}
+
+// A model put back to the default ends an idle driver at the next turn; one in a turn of its own is not idle.
+void a_setting_never_ends_claudes_own_turn() {
+    Rig r(Harness::Claude);
+    CHECK(r.mgr->set_model_or_effort("s", true, "opus").is_ok());
+    claude_with_a_held_own_turn(r);
+    CHECK(r.mgr->set_model_or_effort("s", true, "").is_ok());
+    const int spawns = r.faulty.spawn_tries;
+    CHECK(r.mgr->submit_prompt("s", "the person's prompt", nullptr, false, 1500).is_ok());
+    CHECK(r.faulty.spawn_tries == spawns && r.ai_text().find("HELD-OWN") != std::string::npos);
+    r.out(kResult, 1600);
+    r.out(kResult, 1700);
+    CHECK(r.snap().open_turn == 0 && r.count("the person's prompt") == 1 && r.faulty.spawn_tries == spawns);
+    (void)r.mgr->submit_prompt("s", "the next", nullptr, false, 1800);
+    for (std::uint64_t t = 1801; t < 1805; ++t) (void)r.mgr->poll_session("s", 0, t);
+    CHECK(r.faulty.spawn_tries == spawns + 1);  // idle now: the default takes a fresh driver
+    std::printf("  PASS a_setting_never_ends_claudes_own_turn\n");
+}
+
 // v1 driver.ts take() and syncBusy: a result queued during Claude's own turn is work after it, and one that a request
 // took in is none.
 void an_upgrade_waits_only_for_results_no_request_took() {
@@ -507,6 +562,9 @@ int main() {
     a_stop_forgets_a_finished_own_turn();
     an_upgrade_keeps_the_limits_go_on();
     another_ais_unsent_prompt_goes_back();
+    an_empty_enter_keeps_another_ais_unsent_prompt();
+    an_empty_enters_stop_owes_no_limit_either();
+    a_setting_never_ends_claudes_own_turn();
     an_upgrade_waits_only_for_results_no_request_took();
     a_refused_steer_goes_back();
     a_held_wake_hides_no_exit();

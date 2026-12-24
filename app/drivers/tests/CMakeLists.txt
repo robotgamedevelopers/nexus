@@ -369,7 +369,9 @@ if(APP_DRIVERS_TESTS)
         nothing_is_read_after_a_failed_check
         a_siblings_refusal_holds_other_ais_mail
         a_check_failed_at_the_start_is_a_failed_start
-        a_missing_login_is_no_failed_start)
+        a_missing_login_is_no_failed_start
+        sign_in_frees_a_sibling_held_after_failed_starts
+        a_refusal_of_no_turn_strands_no_prompt)
     # What v2 does not do yet, each case with why.
     set(app_drivers_sign_in_expected_fail
         # The held driver is left running: ending it waits for row 2.6 (a message starts a driver that is merely not
