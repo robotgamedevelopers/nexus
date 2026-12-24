@@ -509,6 +509,9 @@ std::string receipt_text(const ImportReport& rep) {
     for (const auto& l : rep.v1_links) {
         out += "link\t" + l.rel_path + "\t" + l.target + "\n";
     }
+    for (const auto& n : rep.notes) {
+        out += "note\t" + n + "\n";
+    }
     return out;
 }
 
@@ -591,6 +594,12 @@ Status V1Source::open_parent(std::string_view rel, int& dir_fd, std::string& lea
     exists = true;
     return Status::Ok();
 #endif
+}
+
+Status V1Source::read_file_bounded(std::string_view rel, std::size_t max_bytes, std::string& out, bool& exists) {
+    V1ReadBounds bounds;
+    bounds.max_bytes = max_bytes;
+    return read_file(rel, out, exists, V1Growth::Replaced, bounds);
 }
 
 Status V1Source::read_file(std::string_view rel, std::string& out, bool& exists, V1Growth growth,
@@ -706,7 +715,7 @@ Status V1Source::stream_file(std::string_view rel, const std::function<Status(st
     const auto size = static_cast<std::uint64_t>(st.st_size);
     if (size > bounds.max_bytes) {
         return Status::Refused("import: v1 file " + std::string(rel) + " is " + std::to_string(size) +
-                               " bytes, over the " + std::to_string(bounds.max_bytes) + " v1 writes it within");
+                               " bytes, which exceeds the " + std::to_string(bounds.max_bytes) + " it is read within");
     }
     if (bounds.exact && size != bounds.size) {
         return Status::Refused("import: v1 file " + std::string(rel) + " is " + std::to_string(size) +
@@ -1476,6 +1485,7 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
         if (const Status st = k->write(*v1, sink); !st.ok()) return st;
         report.kinds.emplace_back(std::string(k->name()), k->tally());
         for (const std::string& n : k->notices()) report.notices.emplace_back(std::string(k->name()), n);
+        for (std::string& n : k->notes()) report.notes.push_back(std::move(n));
         tell(opts.observer, "write_kind", k->name());
     }
     report.v1_reads = v1->reads();

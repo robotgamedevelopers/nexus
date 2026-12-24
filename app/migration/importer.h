@@ -135,6 +135,9 @@ public:
     [[nodiscard]] Status read_file(std::string_view rel, std::string& out, bool& exists,
                                    V1Growth growth = V1Growth::Replaced, const V1ReadBounds& bounds = V1ReadBounds{});
 
+    // read_file, refusing a file over `max_bytes` before a byte of it is read (a vendor login, importer_roster.cpp).
+    [[nodiscard]] Status read_file_bounded(std::string_view rel, std::size_t max_bytes, std::string& out, bool& exists);
+
     // Reads a regular file as a stream, for files of any size: `piece` is called with each piece in order, each at
     // most kV1StreamPiece bytes, so memory stays bounded; a piece's status other than Ok ends the read with it. The
     // read takes the file's length when it is opened and at most `limit` bytes from its start: what a running v1
@@ -318,6 +321,8 @@ public:
     // an id the import minted): never dropped silently, each is in the report, the receipt and the command's output.
     // Valid after write() succeeds.
     virtual std::vector<std::string> notices() const { return {}; }
+    // What a program reads of the receipt: one `note` line each, its fields separated by tabs (importer_roster.cpp).
+    virtual std::vector<std::string> notes() const { return {}; }
 };
 
 // The roster: <v1>/nexus-config/accounts.json and ais.json, checked with the parser the v2 engine reads them with,
@@ -412,6 +417,7 @@ struct ImportReport {
     std::vector<V1LinkRecord> v1_links;
     // Each kind's notices (ImportKind::notices), as (kind, line), in the order written.
     std::vector<std::pair<std::string, std::string>> notices;
+    std::vector<std::string> notes;
 };
 
 // Runs one import. Refused (nothing written): --to non-empty, --to and --from the same directory or one inside the
