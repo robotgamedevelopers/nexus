@@ -71,7 +71,8 @@ Beat ==
     /\ want' = (IF page' = "none" THEN "none" ELSE want)
     /\ card' = (IF Bug = "unseen" THEN card /\ page' \in Cards ELSE page' \in Cards)
     /\ ask' = (ask /\ ~(away /\ ~locked))
-    /\ away' = (away /\ locked)
+    \* Locked meanwhile, the server never hears of it, and the ask is shown again.
+    /\ away' = FALSE
     /\ dialog' = (IF locked THEN "none"
                   ELSE IF page' \in Typed THEN (IF Bug = "unseen" THEN dialog ELSE "page")
                   ELSE IF page' # "none" /\ Bug # "over" THEN "none"

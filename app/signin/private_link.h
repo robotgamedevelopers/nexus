@@ -123,6 +123,7 @@ public:
     // Once a pass of the engine's loop: one vault action (asks_vault) may run, for each reads and opens the vault's file. A
     // second one waits, and all the window sent after it, so that a window that floods has no other's time.
     void beat() { beat_ = true; }
+    bool waits_for_beat() const { return held_.has_value(); }
     void changed() { dirty_ = true; }
     // Whether a window has made its exchange: it can show a secret's card and take a sign-in.
     bool linked() const { return up_.ready(); }
