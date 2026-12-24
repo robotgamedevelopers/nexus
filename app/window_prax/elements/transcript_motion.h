@@ -4,7 +4,7 @@
 // The transcript element holds one TranscriptMotion and is one TranscriptColumn. Each Prax round, in this order:
 //   1. the element makes the scroller and the column, groups the entries into items and measures the last layout;
 //   2. motion.place(): where the view stands. The motion may set the scroller's scroll and its follow-end here;
-//   3. the element declares the items in sight, telling the motion, as TextMarks, what text and images it drew;
+//   3. the element declares the items in sight, telling the motion what text, links and images it drew;
 //   4. motion.declared(): the find bar's matches are lit in what was declared, and a reveal is asked for.
 // After the rounds, motion.laid_out(). An input goes to motion.event() first.
 //
@@ -13,8 +13,9 @@
 #pragma once
 
 #include "element.h"
-#include "text_marks.h"
+#include "reply.h"
 
+#include <compare>
 #include <memory>
 
 namespace nexus::app::window_prax {
@@ -65,8 +66,30 @@ struct TranscriptPlace {
     float offset = 0;      // px of the content above the view
 };
 
-class TranscriptMotion : public TextMarks {
+// One block of an AI's reply: its entry (the place among the session's entries; entry_count() for the one still growing)
+// and its number in it. The keys that step a selection move by these (v1: ChatSelection::Block).
+struct TextBlock {
+    std::size_t entry = 0;
+    std::size_t part = 0;
+    auto operator<=>(const TextBlock&) const = default;
+};
+
+class TranscriptMotion {
 public:
+    virtual ~TranscriptMotion() = default;
+    // ---- What was drawn, in reading order, each round (reply.h ReplySink, with the entry it is in) ----
+    // Text a drag selects and a double-click quotes: a block of an AI's reply, or, with none, another bubble's.
+    virtual void paragraph(PrLayoutNode node, std::optional<TextBlock> block) { (void)node; (void)block; }
+    virtual void link(PrLayoutNode leaf, const std::string& url) { (void)leaf; (void)url; }
+    // A double-click on `node` quotes `text`, in place of its paragraph's own.
+    virtual void quote_as(PrLayoutNode node, std::string text) { (void)node; (void)text; }
+    virtual ReplySink::ImageMarks image(PrLayoutNode box, const ReplyImageDrawn& image) {
+        (void)box; (void)image;
+        return {};
+    }
+    // Whether something is selected: a press on a link then opens nothing.
+    virtual bool selected() const { return false; }
+
     // The node's "motion" object (null for none): its fields are the moving part's own.
     virtual bool read(Reader& r, const JsonValue* node, const std::string& where) = 0;
     virtual void commit() = 0;
