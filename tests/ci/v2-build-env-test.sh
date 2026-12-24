@@ -76,7 +76,7 @@ incident "$github"
 checkout branch 202601010700.00
 sed -e '/source-times\.sh" own/d' -e 's/\$foreign" = 1/$foreign" = never/' "$github/v2-build-env.sh" > "$work/older.sh"
 mkdir -p "$work/older" && cp -R "$github/." "$work/older" && cp "$work/older.sh" "$work/older/v2-build-env.sh"
-sleep 1                                 # the marker files' own times are real; one file system second apart
+touch -t 202601010700.00 "$work/case/v2-build/A/.nexus-ci-times"   # written before the older job's marker
 job_a 202601010800.00 "$work/older"
 if [ "$holds" != branch ]; then fail "the older script's job did not build the branch: A holds '$holds'"; fi
 checkout v2 202601010900.00
