@@ -1060,17 +1060,28 @@ void test_live_kernel_wall_probes(const std::string& base) {
     }
 
 #if defined(__APPLE__)
-    // 5b) Another process of this login, with its arguments and environment, is not readable from inside (this test's own
-    //     process here); the same probe outside the wall reads it, so the refusal is the wall's.
+    // 5b) macOS lets a walled program read the arguments and environment of another process of its login: the kernel asks
+    //     no sandbox about it (policy.cpp, at (allow sysctl-read)). So the wall promises nothing there, and what is shown
+    //     is said, not judged: a macOS that refuses it is only better. What is checked is the guard we do have: a program
+    //     with a secret in its arguments or its environment is not started.
     {
         const std::string pid = std::to_string(::getpid());
         WallPolicySpec s = base_spec();
         s.argv = {self_exe, "--probe", "read-procargs", pid};
-        RunResult r = run_walled(s);
-        CHECK_DETAIL(r.launched && r.exit_code == 13 && r.stdout_text.find("PROCARGS_OK") == std::string::npos,
-                     r.stdout_text + r.stderr_text);
-        const std::string open = "'" + self_exe + "' --probe read-procargs " + pid + " >/dev/null";
-        CHECK(std::system(open.c_str()) == 0);
+        const RunResult r = run_walled(s);
+        CHECK_DETAIL(r.launched && (r.exit_code == 0 || r.exit_code == 13), r.stdout_text + r.stderr_text);
+        std::printf("   another process's arguments, read from inside the macOS wall: %s",
+                    r.exit_code == 0 ? "yes (as known)\n" : "refused by this macOS\n");
+        const std::string secret = "sk-ant-api03-very-sensitive-token-abcde";
+        for (const bool in_env : {false, true}) {
+            WallPolicySpec with = base_spec();
+            with.argv = {self_exe, "--probe", "read-procargs", pid};
+            if (in_env) with.explicit_env = {"MADE_UP=" + secret};
+            else with.argv.push_back(secret);
+            const WallPlan plan = build_plan(with, probe_host_wall());
+            CHECK(!plan.ok() && contains_code(plan.refusals, "secret_in_env_or_argv"));
+            CHECK(!any_detail_contains(plan.refusals, secret));
+        }
     }
 #endif
 
