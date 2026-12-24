@@ -753,7 +753,7 @@ void test_left_running_is_told_when_it_is_given() {
     send("fourth");
     (void)bus.dispatch_session(r1);
     check(!has("- own-1: a job") && !has("- own-2: another") && has("- and 2 more you declared"), "named once, counted after");
-    check(told == 1 + 2, "and said to be told only when it was");
+    check(told == 1 + 2 + 2, "told is said once for each summary that was given, and for none that was not");
 }
 
 void test_duty_availability_and_friend_notes() {
