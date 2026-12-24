@@ -66,7 +66,8 @@ OwnStart ==
     /\ heldRun' = (hold /\ ~stopped)
     /\ UNCHANGED <<waits, heldDone, hold, stopped, had, hist>>
 
-\* The own turn's result.
+\* The own turn's result. Where it ends a turn the person stopped, it is that turn's answer, and the account's: it holds
+\* nothing back any more.
 OwnEnd ==
     /\ claude = "own"
     /\ LET cut == turn = "person" /\ waits /\ Fault = "anyresult"
@@ -75,10 +76,11 @@ OwnEnd ==
           /\ misended' = (misended \/ cut)
           /\ claude' = IF waits /\ ~cut THEN "prompt" ELSE "idle"
           /\ late' = (late \/ (waits /\ stopped))
+          /\ hold' = (hold /\ ~stopEnds)
     /\ waits' = FALSE
     /\ heldRun' = FALSE
     /\ heldDone' = IF heldRun /\ turn = "none" THEN heldDone + 1 ELSE heldDone
-    /\ UNCHANGED <<hold, stopped, had, folded>>
+    /\ UNCHANGED <<stopped, had, folded>>
 
 \* The person's prompt. What was held is said in its turn first, and says that the account answers again.
 Person ==
