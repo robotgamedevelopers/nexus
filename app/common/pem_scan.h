@@ -105,7 +105,13 @@ inline bool unfinished_key_line(std::string_view line) noexcept {
         }
     }
     constexpr std::string_view end = "-----END ";
-    return line.empty() || is_base64_line(line) || line.substr(0, end.size()) == end.substr(0, line.size());
+    if (line.empty() || is_base64_line(line)) return true;
+    if (line.substr(0, end.size()) != end.substr(0, line.size())) return false;
+    for (std::size_t i = end.size(); i < line.size(); ++i) {  // "RSA PRIVATE KEY-----": no other text
+        const char c = line[i];
+        if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == ' ' || c == '-')) return false;
+    }
+    return true;
 }
 
 // Scans a PEM/PGP private key span starting at `pos` in `s`. Sets `closed_out = true` iff an END marker closed it.

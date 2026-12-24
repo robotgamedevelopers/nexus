@@ -237,9 +237,14 @@ std::size_t Redactor::whole_cut_with(const NeedleTable& tbl, std::string_view te
             const std::size_t from = end - std::min(end, kMaxTokenHold);
             const std::size_t back = structural_holdback(text.substr(from, end - from));
             if (back > 1 && text.size() - end + back <= kMaxTokenHold) cut = end - back;
+            // A private key is kept whole too, but one with no end yet only while it is short: feed() drops a long one's
+            // body as it comes.
             const std::size_t begin = text.substr(0, cut).rfind("-----BEGIN ");
             bool closed = false;
-            if (begin != std::string_view::npos && begin + pem_scan::scan_pem_span(text, begin, closed) > cut) cut = begin;
+            if (begin != std::string_view::npos && begin + pem_scan::scan_pem_span(text, begin, closed) > cut &&
+                (closed || text.size() - begin <= kMaxTokenHold)) {
+                cut = begin;
+            }
         }
         for (const auto& rule : tbl.rules) {
             const std::size_t reach = rule.needle.size() - 1;

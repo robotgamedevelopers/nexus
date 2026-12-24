@@ -809,8 +809,24 @@ void test_stream_redactor_never_cuts_a_whole_secret() {
     StreamRedactor sr(red);
     std::string out;
     for (int i = 0; i < 40; ++i) out += sr.feed(std::string(1000, '!'));
+    CHECK(out.size() > 1000);  // it comes as it is fed, never all at the end
     out += sr.finish() + "|";
     CHECK(!contains(out, "!!!!!!") && contains(out, "<S>"));
+
+    // A private key that never ends, in pieces that each end inside a line: its body is dropped as it comes, not kept.
+    StreamRedactor endless(red);
+    out = endless.feed("-----BEGIN PRIVATE KEY-----\n");
+    std::string piece;
+    while (piece.size() < 4096) piece += "MIIEabcdMIIEabcd\n";
+    piece += "MIIE";
+    for (int i = 0; i < 64; ++i) out += endless.feed(piece);
+    CHECK(out == "[REDACTED:PRIVATE_KEY]");
+    out += endless.feed("\nplain words, all good\n");
+    out += endless.finish();
+    CHECK(!contains(out, "MIIE") && contains(out, "plain words, all good"));
+
+    // A line that begins as the END marker does and cannot become one is text.
+    CHECK(contains(red.scrub("-----BEGIN PRIVATE KEY-----\nMIIEabcd\n-----END of report"), "-----END of report"));
 }
 
 void test_stream_redactor_long_tokens_h14() {
