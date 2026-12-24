@@ -6721,6 +6721,7 @@ void UnifiedWindowEngine::say_window_notices() {
     for (const auto& [fn, args] : std::exchange(window_notices_, {})) {
         said += (said.empty() ? "" : "\n") + view_words("scripts/views/unsent_words.star", fn.c_str(), args);
     }
+    notices_said_ += said + "\n";
     shell_.append_session_command_notice(sid, said);
 }
 

@@ -36,22 +36,10 @@ std::string read_file(const fs::path& path) {
     return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
 }
 
-// Whether the window said it: remembered from round to round, since the shell's own copy goes with the next change of the
-// conversation.
+// Whether the window said it.
 struct Said {
     Desktop& desk;
-    std::uint64_t sid;
-    std::string all;
-    void look() {
-        const auto* t = desk.transcript(sid);
-        if (t == nullptr) return;
-        for (const auto& e : t->committed_entries())
-            if (e.kind == window::TranscriptEntryKind::Notice && all.find(e.text) == std::string::npos) all += e.text + "\n";
-    }
-    bool has(const std::string& words) {
-        look();
-        return all.find(words) != std::string::npos;
-    }
+    bool has(const std::string& words) const { return desk.window().notices_said_for_test().find(words) != std::string::npos; }
 };
 
 struct World {
@@ -112,13 +100,12 @@ void finish(World& w, Desktop& desk, engine::UnifiedServerEngine& server, std::u
 
 // Sends `words`, and returns once alpha's driver has them. The rounds draw frames and write files, whose time is the
 // machine's own, so the wait has a bound in rounds and none in seconds.
-void prompt(World& w, Desktop& desk, std::uint64_t sid, const std::string& words, Said* said = nullptr) {
+void prompt(World& w, Desktop& desk, std::uint64_t sid, const std::string& words) {
     const int before = w.times(words);
     require(desk.window().submit_session_prompt(std::to_string(sid), words).is_ok(), ("sent: " + words).c_str());
     for (int i = 0; i < 400 && w.times(words) == before; ++i) {
         (void)desk.window().flush_composer_checkpoint_for_test();
         desk.pump(1);
-        if (said != nullptr) said->look();
     }
     require(w.times(words) == before + 1, ("the AI has it: " + words).c_str());
     require(desk.pump_until([&] { return desk.window_sync()->pending_command_count() == 0; }), "and it is answered");
@@ -134,7 +121,7 @@ void unreadable(const char* repo_root, const std::string& what, const std::strin
     {
         Desktop desk(server, w.config);
         const auto sid = show_alpha(desk);
-        Said said{desk, sid, {}};
+        const Said said{desk};
         require(said.has("could not be read"), (what + ": the conversation says so").c_str());
         prompt(w, desk, sid, "after " + what);
         require(desk.window().send_session_action(sync::kCmdSessionStop, sid).is_ok(), "a stop is sent");
@@ -151,7 +138,7 @@ void unreadable(const char* repo_root, const std::string& what, const std::strin
     Desktop desk(server, w.config);
     const auto sid = show_alpha(desk);
     require(desk.shell().draft_for_session(sid).text == "typed since" && w.set_aside().size() == 1 &&
-                !Said{desk, sid, {}}.has("could not be read"),
+                !Said{desk}.has("could not be read"),
             (what + ": the next window has what was typed").c_str());
 }
 
@@ -182,8 +169,8 @@ void unwritable(const char* repo_root) {
         finish(w, desk, server, sid);
         require(desk.window().flush_composer_checkpoint_for_test().ok() && fs::exists(w.file()), "the file is written");
         fs::rename(there, away);
-        Said said{desk, sid, {}};
-        prompt(w, desk, sid, "unkept one", &said);
+        const Said said{desk};
+        prompt(w, desk, sid, "unkept one");
         finish(w, desk, server, sid);
         // Said as soon as it holds a command up, with the file's name.
         require(said.has("is not being saved") && said.has(w.file().string()), "the conversation says so");
@@ -208,7 +195,7 @@ void unwritable(const char* repo_root) {
     for (const char* words : {"written down", "unkept one", "unkept two", "unkept three", "after the restart"}) {
         require(w.times(words) == 1, words);
     }
-    require(desk.window().flush_composer_checkpoint_for_test().ok() && !Said{desk, sid, {}}.has("is not being saved"), "and is kept again");
+    require(desk.window().flush_composer_checkpoint_for_test().ok() && !Said{desk}.has("is not being saved"), "and is kept again");
 }
 
 // Once the file can be written again it has the commands again: one that had no answer when its window ended is sent by
@@ -329,7 +316,7 @@ void over_the_limit(const char* repo_root) {
         image.original_bytes.assign(engine::ComposerCheckpoint::kMaxBytes / 2 + 1, 7);
         desk.shell().draft_for_session(1000000 + other).quoted_images.push_back(std::move(image));
     }
-    Said said{desk, sid, {}};
+    const Said said{desk};
     (void)desk.window().flush_composer_checkpoint_for_test();
     for (int i = 0; i < 2000 && !said.has("more than 64 MiB"); ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
