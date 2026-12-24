@@ -706,6 +706,7 @@ void the_lights_stand_on_the_last_line() {
     r.add(Kind::Ai, "hello").sealed = true;
     r.cursor = lights("pulse");
     r.look();
+    r.frames(60);   // a new count shows once it has held
     check(bar.at.top >= need("hello").at.bottom && near(bar.at.left, kLeft), "under a reply, on its left edge");
     // What the person said that is no entry yet is on the lights' line, and over it when a notice stands between.
     const std::string sending = R"({"kind":"bubble","key":"sending","look":{"side":"end","fill":"#333333"},"text":"more"})";
