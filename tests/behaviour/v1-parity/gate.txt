@@ -2,6 +2,7 @@
 # ctest -N -L '^v1-parity$' -LE '^(v1-parity-expected-fail|v1-parity-not-run)$'.
 behaviour_v1_parity_usage
 v1_parity_after_commit_bus
+v1_parity_after_commit_engine
 v1_parity_after_commit_store
 v1_parity_after_commit_sync
 v1_parity_answer_keys
