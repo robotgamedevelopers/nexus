@@ -11,7 +11,7 @@
 //   the Mock harness, which is written it at once.
 #include "app/bus/bus.h"
 #include "app/drivers/json.h"
-#include "app/drivers/process.h"
+#include "app/drivers/child_process.h"
 #include "app/drivers/sessions.h"
 #include "app/engine/bus_wake_sink.h"
 #include "app/engine/engine.h"
