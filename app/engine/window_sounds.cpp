@@ -84,14 +84,18 @@ public:
             std::lock_guard<std::mutex> lock(mutex_);
             ending_ = true;
         }
-        wake_.notify_one();
+        wake_.notify_all();
         if (thread_.joinable()) thread_.join();
     }
     void write(std::string text) {
         std::lock_guard<std::mutex> lock(mutex_);
         next_ = std::move(text);
         if (!thread_.joinable()) thread_ = std::thread([this] { run(); });
-        wake_.notify_one();
+        wake_.notify_all();
+    }
+    void settle() {
+        std::unique_lock<std::mutex> lock(mutex_);
+        wake_.wait(lock, [this] { return !next_ && !writing_; });
     }
 
 private:
@@ -102,10 +106,13 @@ private:
             if (!next_) return;
             const std::string text = std::move(*next_);
             next_.reset();
+            writing_ = true;
             lock.unlock();
             const auto status = core::platform::durable_replace(path_, text.data(), text.size());
             if (!status.ok()) std::fprintf(stderr, "nexus window: sound: %s: %s\n", path_.c_str(), status.what.c_str());
             lock.lock();
+            writing_ = false;
+            wake_.notify_all();
         }
     }
 
@@ -114,8 +121,12 @@ private:
     std::condition_variable wake_;
     std::thread thread_;
     std::optional<std::string> next_;
-    bool ending_ = false;
+    bool ending_ = false, writing_ = false;
 };
+
+void WindowSounds::settle() {
+    if (keeper_) keeper_->settle();
+}
 
 WindowSounds::~WindowSounds() = default;
 

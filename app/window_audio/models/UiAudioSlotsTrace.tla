@@ -8,13 +8,14 @@
 (* The walk stops the code half way through play's writing of a slot and    *)
 (* half way through a render's reading of one (UiAudio::half_way_), and     *)
 (* renders in the first and presses in the second, so the two threads'      *)
-(* overlaps are in the trace. Each record is two steps of the spec or one;  *)
+(* overlaps are in the trace. Each record is one to three steps of the spec;  *)
 (* the last must reach the code's state, whose cue the render started       *)
 (* included, word by word. One the spec cannot finish there is a deadlock.  *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, TLC, UiAudioSlotsTraceData
 
-VARIABLES tickets, writing, wrote, ticketOf, first, second, queued, pending, reading, readFirst, readSecond, played, content, i
+VARIABLES tickets, writing, wrote, ticketOf, first, second, queued, pending, reading, looked, readFirst, readSecond, played,
+          content, i
 
 Q == INSTANCE UiAudioSlots WITH K <- TraceSlots, Plays <- TracePlays, Fault <- "none"
 
@@ -26,7 +27,7 @@ Is(r) ==
 Within(r) ==
     CASE r.op = "half-written" -> Q!PlayBegin
       [] r.op = "play"         -> Q!PlaySecond
-      [] r.op = "half-read"    -> Q!RenderTake
+      [] r.op = "half-read"    -> Q!RenderTake \/ Q!RenderLook
       [] r.op = "render"       -> Q!RenderSecond
       [] r.op = "skip"         -> Q!RenderTake
       [] OTHER                 -> FALSE
@@ -40,8 +41,8 @@ Ends(r) ==
       [] r.op = "back"         -> Q!TakeBack
       [] OTHER                 -> FALSE
 
-traceVars == <<tickets, writing, wrote, ticketOf, first, second, queued, pending, reading, readFirst, readSecond, played,
-               content, i>>
+traceVars == <<tickets, writing, wrote, ticketOf, first, second, queued, pending, reading, looked, readFirst, readSecond,
+               played, content, i>>
 
 ASSUME Len(Trace) >= 1
 

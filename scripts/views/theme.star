@@ -860,6 +860,10 @@ def check_setting(root, layer):
             return {"ok": False, "error": got["error"]}
     return {"ok": True}
 
+def _still_fits(root, before, after):
+    # Taking a value back may not break a layer that fitted; one that did not fit can always be taken back.
+    return check_setting(root, after) if check_setting(root, before)["ok"] else {"ok": True}
+
 def apply_layer_op(layer, history, op, key = "", value = None, actor = "ai", reason = "", now_ms = 0):
     hist = list(history)
     if op == "show":
@@ -874,6 +878,9 @@ def apply_layer_op(layer, history, op, key = "", value = None, actor = "ai", rea
         if not lk["ok"]:
             return lk
         next_layer = _set_path(layer, last["key"].split("."), last["old_value"]) if last["had_old"] else _unset_path(layer, last["key"].split("."))
+        fits = _still_fits(last["key"].split(".")[0], layer, next_layer)
+        if not fits["ok"]:
+            return fits
         return {"ok": True, "layer": next_layer, "history": hist[:-1], "reverted": last}
 
     sp = _split_key(key)
@@ -903,6 +910,9 @@ def apply_layer_op(layer, history, op, key = "", value = None, actor = "ai", rea
         rt = resolve_theme(next_layer)
         if not rt["ok"]:
             return rt
+        fits = _still_fits(parts[0], layer, next_layer)
+        if not fits["ok"]:
+            return fits
         entry = {"ts_ms": now_ms, "actor": actor, "op": "unset", "key": key, "had_old": prev["found"], "old_value": prev["value"], "new_value": None, "reason": reason}
         return {"ok": True, "layer": next_layer, "history": hist + [entry], "theme": rt["theme"]}
     return {"ok": False, "error": "unknown nexus_ui op: " + str(op)}
@@ -983,6 +993,15 @@ def test_theme_tokens_and_locked_refusals():
         good = apply_layer_op({}, [], "set", key, value, "emma", "yes")
         if not good["ok"]:
             fail(key + " must be taken: " + good["error"])
+    mine = {"sounds": {"mine": {"gain": 0.1}, "tab": "mine"}}
+    broken = apply_layer_op(mine, [], "unset", "sounds.mine", None, "emma", "no")
+    if broken["ok"] or "sounds.tab names" not in broken["error"]:
+        fail("an unset that leaves a cue naming nothing must be refused")
+    added = {"key": "sounds.mine", "had_old": False, "old_value": None}
+    if apply_layer_op(mine, [added], "undo")["ok"]:
+        fail("and so must an undo")
+    if not apply_layer_op({"sounds": {"tab": "ding"}}, [dict(added, key = "sounds.tab")], "undo")["ok"]:
+        fail("a layer that did not fit can be taken back")
     for key, value in [
         ("sounds", []),
         ("sounds.send.from_hz", 39),

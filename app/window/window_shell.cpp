@@ -927,6 +927,7 @@ void WindowShell::sync_from_engine(sync::WindowSync& win,
         }
     }
     ++sync_pass_;
+    const std::uint64_t mark = win.catch_up_mark();
     const ResponsiveMetrics metrics = responsive_metrics();
     session_menu_link_phase_ = link_phase;
     session_menu_heard_ms_ago_ = heard_ms_ago;
@@ -977,8 +978,9 @@ void WindowShell::sync_from_engine(sync::WindowSync& win,
             // src/frame_host.cpp pollLink). Only one that comes while the session shows and the link holds: what is there
             // when a tab turns to a session, or the link comes back, is no news.
             auto& shown = shown_prompts_[t.session_id];
-            const bool news = shown.heard + 1 == sync_pass_;
-            if (link_phase == sync::LinkPhase::Connected) shown.heard = sync_pass_;
+            const bool news = shown.heard + 1 == sync_pass_ && shown.mark == mark;
+            if (link_phase == sync::LinkPhase::Connected && (mark & 1u) == 0) shown.heard = sync_pass_;
+            shown.mark = mark;
             if (auto tx_rec = win.get(sync::kKindSessionTranscript, sid)) {
                 auto prev = last_synced_transcript_raw_.find(t.session_id);
                 if (prev == last_synced_transcript_raw_.end() || prev->second != tx_rec->value) {

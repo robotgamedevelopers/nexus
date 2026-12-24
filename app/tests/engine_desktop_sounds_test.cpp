@@ -182,7 +182,7 @@ void the_map(Desktop& desktop, Ear& ear) {
     require(map.ok && map.result_json == "[]", "an event the map does not name plays nothing");
 }
 
-void by_hand(Desktop& desktop, Ear& ear, const window::TabState& alpha, const window::TabState& beta) {
+void by_hand(engine::UnifiedServerEngine& server, Desktop& desktop, Ear& ear, const window::TabState& alpha, const window::TabState& beta) {
     auto& shell = desktop.shell();
     require(shell.select_tab(beta.tab_id, 0).is_ok(), "select beta");
     ear.hears("tab", "another tab selected");
@@ -197,12 +197,27 @@ void by_hand(Desktop& desktop, Ear& ear, const window::TabState& alpha, const wi
     ear.hears("send", "Enter on text");
     for (int round = 0; round < 8 && !shell.draft_for_session(alpha.session_id).text.empty(); ++round) desktop.pump(1);
     require(shell.draft_for_session(alpha.session_id).text.empty(), "the prompt was taken");
+    desktop.pump(24);
     ear.hears("", "the prompt showing in the transcript: its press had the sound");
     // One this window did not type: another device's, as far as its sounds know.
     require(desktop.window().submit_session_prompt(std::to_string(alpha.session_id), "From the phone.").is_ok(), "another device's prompt");
     ear.hears("", "on its way");
-    desktop.pump();
+    desktop.pump(24);
     ear.hears("send", "a prompt from another device shows");
+    // One that shows once the link is back was sent while it was down: no news, and no sound.
+    require(desktop.window().submit_session_prompt(std::to_string(alpha.session_id), "Sent meanwhile.").is_ok(), "a prompt");
+    (void)desktop.window_sync()->tick();
+    server.pump_sync();
+    desktop.window_sync()->on_link_reconnected();
+    require(desktop.pump_until([&] {
+                const auto* shown = desktop.transcript(alpha.session_id);
+                const auto& entries = shown->committed_entries();
+                return std::any_of(entries.begin(), entries.end(), [](const auto& e) { return e.text == "Sent meanwhile."; });
+            }), "it shows");
+    ear.hears("", "a prompt from while the link was down");
+    require(desktop.window().submit_session_prompt(std::to_string(alpha.session_id), "And now.").is_ok(), "another");
+    desktop.pump(24);
+    ear.hears("send", "one after the link is back");
     type(desktop, "/usage");
     press(desktop, kEnter);
     ear.hears("", "a command");
@@ -288,7 +303,18 @@ void run(const char* repo_root) {
     fs::copy(fs::path(repo_root) / "scripts", state.path / "game" / "scripts", fs::copy_options::recursive);
     fs::create_directories(state.path / "client");
 
-    PerSessionMockHost host([](const std::string&, std::string_view) { return std::vector<std::string>{}; });
+    // Every prompt is answered at once, so that the next is taken, and shows, as soon as it comes.
+    PerSessionMockHost host([](const std::string&, std::string_view line) -> std::vector<std::string> {
+        for (const char* prompt : {"Hello.", "From the phone.", "Sent meanwhile.", "And now."}) {
+            if (line.find(prompt) == std::string_view::npos) continue;
+            return {R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"m"}}})",
+                    make_text_delta("Yes."),
+                    R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_stop","index":0}})",
+                    R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_stop"}})",
+                    R"({"type":"result","subtype":"success","is_error":false,"result":"Yes."})"};
+        }
+        return {};
+    });
     bus::ManualClock clock;
     engine::EngineConfig config;
     config.state_dir = state.path.string();
@@ -316,7 +342,7 @@ void run(const char* repo_root) {
         desktop.select(alpha);
         ear.skip();
         the_map(desktop, ear);
-        by_hand(desktop, ear, alpha, beta);
+        by_hand(server, desktop, ear, alpha, beta);
         the_lock(desktop, ear);
 
         // /quiet: this conversation alone, never sent.
@@ -414,7 +440,18 @@ void run(const char* repo_root) {
         edit(text, 2);
         desktop.window().sounds().raise(window::sound_event::kPromptSent);
         ear.hears("copy", "an edited map");
-        edit("def event(name, layer = {}:\n", 4);
+        // Many sounds for one event: the last is the one asked for.
+        const std::string one = "return [{\"do\": \"sound\", \"cue\": slot}] if slot else []";
+        const auto said = text.find(one);
+        require(said != std::string::npos, "what an event returns");
+        auto many = text;
+        many.replace(said, one.size(), "return [{\"do\": \"sound\", \"cue\": \"step\"}] * 5000 + [{\"do\": \"sound\", \"cue\": slot}]");
+        const auto its_test = many.find("def test_every_event_has_a_known_cue");
+        require(its_test != std::string::npos, "the script's own test of it");
+        edit(many.substr(0, its_test), 4);
+        desktop.window().sounds().raise(window::sound_event::kPromptSent);
+        ear.hears("copy", "the last of five thousand");
+        edit("def event(name, layer = {}:\n", 6);
         desktop.window().sounds().raise(window::sound_event::kPromptSent);
         ear.hears("copy", "a broken script leaves the last good map");
     }

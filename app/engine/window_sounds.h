@@ -51,6 +51,9 @@ public:
     // Whether the selected conversation is quiet.
     [[nodiscard]] bool quiet() const;
 
+    // The person's choices are on disk when it returns: before another window takes over.
+    void settle();
+
     window_audio::UiAudio& voice() noexcept { return voice_; }
 
 private:

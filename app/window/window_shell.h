@@ -308,6 +308,7 @@ private:
         std::size_t count = 0;      // the person's prompts in the session's transcript
         std::size_t own = 0;        // this window's, sent and not yet shown
         std::uint64_t heard = 0;    // the last sync_pass_ it was heard in, the link up
+        std::uint64_t mark = 0;     // WindowSync::catch_up_mark then
     };
     std::map<std::uint64_t, ShownPrompts> shown_prompts_;
     std::uint64_t sync_pass_ = 1;

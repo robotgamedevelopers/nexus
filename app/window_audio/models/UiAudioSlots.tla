@@ -36,14 +36,16 @@ VARIABLES
     queued,     \* the session's waiting cue
     pending,    \* the ticket in the render's hands (UiAudio::pending_)
     reading,    \* the ticket a render is starting, 0 for none
+    looked,     \* whether it has looked at the slot, and found its ticket
     readFirst,  \* whose first word it has read, 0 before
     readSecond, \* and second
     played,     \* the last ticket started
     content     \* whose two words that start played
 
-vars == <<tickets, writing, wrote, ticketOf, first, second, queued, pending, reading, readFirst, readSecond, played, content>>
+vars == <<tickets, writing, wrote, ticketOf, first, second, queued, pending, reading, looked, readFirst, readSecond,
+          played, content>>
 ring == <<ticketOf, first, second>>
-render == <<reading, readFirst, readSecond, played, content>>
+render == <<reading, looked, readFirst, readSecond, played, content>>
 
 Slot(t) == t % K
 Tickets == 0 .. Plays
@@ -52,12 +54,12 @@ TypeOK ==
     /\ tickets \in Tickets /\ writing \in Tickets /\ wrote \in 0 .. 2
     /\ ticketOf \in [0 .. K - 1 -> Tickets] /\ first \in [0 .. K - 1 -> Tickets] /\ second \in [0 .. K - 1 -> Tickets]
     /\ queued \in Tickets /\ pending \in Tickets /\ reading \in Tickets /\ readFirst \in Tickets /\ readSecond \in Tickets
-    /\ played \in Tickets /\ content \in Tickets \X Tickets
+    /\ looked \in BOOLEAN /\ played \in Tickets /\ content \in Tickets \X Tickets
 
 Init ==
     /\ tickets = 0 /\ writing = 0 /\ wrote = 0
     /\ ticketOf = [s \in 0 .. K - 1 |-> 0] /\ first = [s \in 0 .. K - 1 |-> 0] /\ second = [s \in 0 .. K - 1 |-> 0]
-    /\ queued = 0 /\ pending = 0 /\ reading = 0 /\ readFirst = 0 /\ readSecond = 0 /\ played = 0 /\ content = <<0, 0>>
+    /\ queued = 0 /\ pending = 0 /\ reading = 0 /\ looked = FALSE /\ readFirst = 0 /\ readSecond = 0 /\ played = 0 /\ content = <<0, 0>>
 
 \* play(): the slot is nobody's, its words, its ticket (and the ticket is asked for). The worker's turns wait for play()'s
 \* lock; the render does not.
@@ -95,31 +97,38 @@ TakeBack ==
 \* A render takes the ticket in hand, looks at its slot, reads the words, looks again, and starts what it read.
 RenderTake ==
     /\ reading = 0 /\ pending # 0
-    /\ reading' = pending /\ pending' = 0 /\ readFirst' = 0 /\ readSecond' = 0
+    /\ reading' = pending /\ pending' = 0 /\ looked' = FALSE /\ readFirst' = 0 /\ readSecond' = 0
     /\ UNCHANGED <<tickets, writing, wrote, queued, played, content>> /\ UNCHANGED ring
 Mine == ticketOf[Slot(reading)] = reading
+RenderLook ==
+    /\ reading # 0 /\ ~looked /\ (Mine \/ Fault = "no-look")
+    /\ looked' = TRUE
+    /\ UNCHANGED <<tickets, writing, wrote, queued, pending, reading, readFirst, readSecond, played, content>>
+    /\ UNCHANGED ring
 RenderFirst ==
-    /\ reading # 0 /\ readFirst = 0 /\ (Mine \/ Fault = "no-look")
+    /\ looked /\ readFirst = 0
     /\ readFirst' = first[Slot(reading)]
-    /\ UNCHANGED <<tickets, writing, wrote, queued, pending, reading, readSecond, played, content>> /\ UNCHANGED ring
+    /\ UNCHANGED <<tickets, writing, wrote, queued, pending, reading, looked, readSecond, played, content>>
+    /\ UNCHANGED ring
 RenderSecond ==
     /\ readFirst # 0 /\ readSecond = 0
     /\ readSecond' = second[Slot(reading)]
-    /\ UNCHANGED <<tickets, writing, wrote, queued, pending, reading, readFirst, played, content>> /\ UNCHANGED ring
+    /\ UNCHANGED <<tickets, writing, wrote, queued, pending, reading, looked, readFirst, played, content>>
+    /\ UNCHANGED ring
 RenderStart ==
     /\ readSecond # 0 /\ (Mine \/ Fault \in {"no-look", "one-look"})
-    /\ played' = reading /\ content' = <<readFirst, readSecond>> /\ reading' = 0 /\ readFirst' = 0 /\ readSecond' = 0
+    /\ played' = reading /\ content' = <<readFirst, readSecond>> /\ reading' = 0 /\ looked' = FALSE /\ readFirst' = 0 /\ readSecond' = 0
     /\ UNCHANGED <<tickets, writing, wrote, queued, pending>> /\ UNCHANGED ring
 RenderSkip ==
     /\ reading # 0 /\ ~Mine /\ Fault # "no-look"
-    /\ readFirst = 0 \/ (readSecond # 0 /\ Fault # "one-look")
-    /\ reading' = 0 /\ readFirst' = 0 /\ readSecond' = 0
+    /\ ~looked \/ (readSecond # 0 /\ Fault # "one-look")
+    /\ reading' = 0 /\ looked' = FALSE /\ readFirst' = 0 /\ readSecond' = 0
     /\ UNCHANGED <<tickets, writing, wrote, queued, pending, played, content>> /\ UNCHANGED ring
 
 Rest == tickets = Plays /\ writing = 0 /\ queued = 0 /\ pending = 0 /\ reading = 0 /\ UNCHANGED vars
 
 Next == PlayBegin \/ PlayFirst \/ PlaySecond \/ PlayEnd \/ HandOver \/ TakeBack
-        \/ RenderTake \/ RenderFirst \/ RenderSecond \/ RenderStart \/ RenderSkip \/ Rest
+        \/ RenderTake \/ RenderLook \/ RenderFirst \/ RenderSecond \/ RenderStart \/ RenderSkip \/ Rest
 
 Spec == Init /\ [][Next]_vars
 

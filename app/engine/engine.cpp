@@ -5588,6 +5588,7 @@ Status UnifiedWindowEngine::save_handover(std::vector<std::uint8_t>& out) {
     checkpoint_roster_selection();
     apply_draft_submission_results();
     if (const auto status = flush_composer_checkpoint(); !status.ok()) return status;
+    sounds_->settle();      // the next window reads what /quiet was last told
 
     auto shell_bytes = shell_.save_handover();
     if (!win_sync_) {

@@ -1,5 +1,5 @@
 // The UI voice as it runs (ui_audio.h): its own worker thread, and an output that renders on a thread of its own, into
-// nothing. A press is heard; the next press is heard from the same output; quiet closes it and a press after quiet opens
+// nothing. A press is heard, and the next; quiet closes it and a press after quiet opens
 // another; and the voice ends with a cue playing. Functional: real threads, so each wait is on a condition with a bound,
 // never a sleep. No device.
 #include "app/window_audio/ui_audio.h"
@@ -84,17 +84,21 @@ int main() {
     {
         UiAudio voice{[&seen](UiAudioFormat) -> std::unique_ptr<UiAudioOutput> { return std::make_unique<Output>(seen); }};
         const Chirp cue{440, 440, 50, 0.1f};
-        for (int press = 1; press <= 2; ++press) {
+        // A machine that stops the output's thread for 300 ms with a cue in hand is a lost output to the voice, which
+        // opens another: so the counts here are "one more", not exact (voice_test has the exact ones).
+        int cues = 0, opened = 0;
+        const auto heard = [&] { return seen.cues > cues && !seen.sounding ? (cues = seen.cues, true) : false; };
+        for (int press = 0; press < 2; ++press) {
             voice.play(cue);
-            if (!wait(seen, [&] { return seen.cues == press && !seen.sounding; })) return fail("a press was not heard, once");
-            if (!wait(seen, [&] { return seen.opened == 1 && seen.closed == 0; })) return fail("the output did not stay open");
+            if (!wait(seen, heard)) return fail("a press was not heard");
         }
         voice.setQuiet(true);
-        if (!wait(seen, [&] { return seen.closed == 1; })) return fail("quiet did not close the output");
+        if (!wait(seen, [&] { opened = seen.opened; return seen.closed == seen.opened; }))
+            return fail("quiet did not close the output");
         voice.play(cue);
         voice.setQuiet(false);
         voice.play(cue);
-        if (!wait(seen, [&] { return seen.opened == 2 && seen.cues == 3; })) return fail("a press after quiet was not heard");
+        if (!wait(seen, [&] { return seen.opened > opened && heard(); })) return fail("a press after quiet was not heard");
         voice.play(Chirp{440, 440, 1500, 0.1f});    // playing as the voice ends
     }
     if (seen.closed != seen.opened) return fail("the voice ended with an output open");
