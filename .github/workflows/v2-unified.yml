@@ -365,9 +365,8 @@ jobs:
 
   # Row 1.3: a seat endpoint's connections (app/engine/seat_streams): EngineSeatStreams at a budget of 2 with its
   # deadlock check (about 43 s on two workers; 8 here), its nine reversed witnesses (seconds each), and the trace
-  # walk over the real SeatStreams with its reversed walk. The budget-4, four-byte, liveness and at-budget-size checks
-  # take minutes each: they are labelled nightly and run in nightly.yml's v2-models. The four-byte check (EngineSeatStreamsWide.cfg, about 3 minutes on six
-  # workers) is labelled nightly and runs in nightly.yml's v2-models.
+  # walk over the real SeatStreams with its reversed walk. The budget-4, carriage-return, eight-byte,
+  # liveness and at-budget-size checks are labelled nightly and run in nightly.yml's v2-models.
   seat-streams-models:
     name: v2-unified (seat-streams models)
     if: ${{ !inputs.prime && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
