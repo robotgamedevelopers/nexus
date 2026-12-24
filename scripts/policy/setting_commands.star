@@ -5,6 +5,8 @@ says so and names the choices, and nothing changes.
 `catalog` is the session's model_catalog fact (app/sync/picker_info.h). With none known yet the answer is None, and the
 engine takes what was typed as it is."""
 
+load("scripts/views/model_names.star", "catalog_labels")
+
 def _code(value):
     longest = 0
     run = 0
@@ -56,7 +58,7 @@ def setting_command(command, args, harness, model, effort, catalog):
     if not order:
         return None
     resolved = catalog.get("resolved", {})
-    labels = catalog.get("labels", {})
+    labels = catalog_labels(catalog)
     current = model or order[0]
     if command == "effort":
         choices = models.get(current, [])
@@ -94,7 +96,7 @@ _CATALOG = {
     "order": ["opus", "fable", "old"],
     "models": {"opus": ["low", "medium"], "fable": [], "old": ["low"]},
     "resolved": {"opus": "claude-opus-5-6", "fable": "claude-fable-5-2", "old": "claude-opus-4-1"},
-    "labels": {"fable": "fable (1M)"},
+    "contexts": {"fable": {"family": "fable", "context": "1m"}},
 }
 
 def _say(command, args, model = "", effort = ""):
