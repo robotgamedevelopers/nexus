@@ -66,6 +66,16 @@ def _one(f, inner, back):
             return "no AI on " + g("harness") + " was reported before the update, so nothing was installed"
         return ("no AI on " + g("harness") + " was ready before the update, so nothing was installed: " + g("ai") +
                 ": " + g("reason"))
+    if k == "foreign-install":
+        return (g("program") + " is not an install " + g("harness") + "'s own updater can update, so nothing was run; " +
+                "update it the way it was installed")
+    if k == "busy-not-beside":
+        return ("turns are running on " + g("harness") + " and " + g("program") + " is not reached through " +
+                g("harness") + "'s own install directory (" + (g("dir") if g("dir") else "none") + "), so " +
+                "nothing was installed under them; it is tried again at the next check")
+    if k == "old-gone":
+        return ("the update removed " + g("version") + ", which running turns use, and it could not be put back: " +
+                g("detail"))
     if k == "printed-no-version":
         return "`" + g("program") + " --version` printed no version"
     if k == "check-printed-no-version":
@@ -112,6 +122,9 @@ def _one(f, inner, back):
     if k == "check-failed":
         return "the check failed: " + inner
     if k == "newer":
+        if g("beside") == "yes":
+            return (g("latest") + " is newer than " + _at(f) + "; it is installed beside the version the AIs on " +
+                    g("harness") + " run, which their running turns keep")
         return (g("latest") + " is newer than " + _at(f) + "; it is installed when no AI on " + g("harness") +
                 " works")
     if k == "stays-refused":
@@ -149,6 +162,9 @@ def _one(f, inner, back):
         return "held on " + g("version") + " after a refusal; update by hand"
     if k == "off":
         return "automatic updates off in the policy"
+    if k == "foreign":
+        return ("on " + g("version") + ", at " + g("program") + ", which its own updater cannot update; reports its " +
+                "version; update it the way it was installed")
     if k == "stranded":
         said = ("stopped in the middle of an update from " + g("from") + " on " + g("book_program") +
                 "; nothing goes back and no start is pinned to its copy")
@@ -213,6 +229,17 @@ def test_vendor_updates_policy():
          "harness claude: checked: up to date at 2.1.333 (the newest is 2.1.333)"),
         ("claude", {"kind": "newer", "installed": "2.1.289", "latest": "2.1.333", "harness": "claude"},
          "harness claude: checked: 2.1.333 is newer than 2.1.289; it is installed when no AI on claude works"),
+        ("claude", {"kind": "newer", "installed": "2.1.289", "latest": "2.1.333", "harness": "claude", "beside": "yes"},
+         "harness claude: checked: 2.1.333 is newer than 2.1.289; it is installed beside the version the AIs on " +
+         "claude run, which their running turns keep"),
+        ("antigravity", {"kind": "newer", "installed": "1.4.0", "latest": "1.5.0", "harness": "antigravity",
+                         "beside": "no"},
+         "harness antigravity: checked: 1.5.0 is newer than 1.4.0; it is installed when no AI on antigravity works"),
+        ("claude", {"kind": "failed", "why": "busy-not-beside", "why.harness": "claude",
+                    "why.program": "/usr/local/bin/claude", "why.dir": "/.local/share/claude/versions/"},
+         "harness claude: the update failed, nothing changed: turns are running on claude and /usr/local/bin/claude " +
+         "is not reached through claude's own install directory (/.local/share/claude/versions/), so nothing was " +
+         "installed under them; it is tried again at the next check"),
         ("claude", {"kind": "updated", "from": "2.1.289", "to": "2.1.333"},
          "harness claude: updated from 2.1.289 to 2.1.333"),
         ("claude", {"kind": "refused", "from": "2.1.289", "to": "2.1.333", "why": "not-ready-after", "why.ai": "ai1",
@@ -237,6 +264,11 @@ def test_vendor_updates_policy():
                     "why.why.command": "/h/bin/claude --version", "why.why.end": "not-found"},
          "harness claude: refused (no version) and went back to 2.1.289: after `/h/bin/claude`, /h/bin/claude " +
          "answers no version: `/h/bin/claude --version` was not found"),
+        ("codex", {"kind": "back-failed", "harness": "codex", "from": "0.153.4", "to": "0.154.0", "why": "old-gone",
+                   "why.version": "0.153.4", "why.detail": "no space", "back": "back-detail", "back.detail": "no space"},
+         "harness codex: refused 0.154.0 but could not go back to 0.153.4: the update removed 0.153.4, which running " +
+         "turns use, and it could not be put back: no space; going back failed: no space; update codex by hand " +
+         "(`codex update`)"),
         ("grok", {"kind": "recovered-back", "from": "1.0.92", "to": "1.0.93"},
          "harness grok: after a stop in the middle of an update, went back from 1.0.93 to 1.0.92"),
         ("grok", {"kind": "back-failed", "harness": "grok", "from": "1.0.92", "to": "1.0.93", "back": "no-copy",
@@ -251,6 +283,10 @@ def test_vendor_updates_policy():
                     "why.reason": "not signed in"},
          "harness claude: the update failed, nothing changed: no AI on claude was ready before the update, so " +
          "nothing was installed: ai1: not signed in"),
+        ("codex", {"kind": "failed", "why": "foreign-install", "why.harness": "codex",
+                   "why.program": "/srv/harness-binaries/codex"},
+         "harness codex: the update failed, nothing changed: /srv/harness-binaries/codex is not an install codex's own " +
+         "updater can update, so nothing was run; update it the way it was installed"),
         ("muse", {"kind": "look-failed", "why": "printed-no-version", "why.program": "/h/bin/muse"},
          "harness muse: looked: its version could not be read: `/h/bin/muse --version` printed no version"),
     ]
@@ -267,6 +303,9 @@ def test_vendor_updates_policy():
         ({"kind": "going-back", "from": "1.0.92"}, "going back to 1.0.92 after a stop in the middle of an update"),
         ({"kind": "phase", "phase": "waiting", "target": "2.1.333"}, "waiting to install 2.1.333"),
         ({"kind": "phase", "phase": "idle"}, "idle"),
+        ({"kind": "foreign", "harness": "codex", "version": "0.153.4", "program": "/srv/harness-binaries/codex"},
+         "on 0.153.4, at /srv/harness-binaries/codex, which its own updater cannot update; reports its version; " +
+         "update it the way it was installed"),
         ({"kind": "stranded", "harness": "codex", "from": "0.153.4", "book_program": "/h/a/codex"},
          "stopped in the middle of an update from 0.153.4 on /h/a/codex; nothing goes back and no start is pinned " +
          "to its copy; check it by hand"),

@@ -243,17 +243,27 @@ const std::vector<Updater>& updaters() {
         // `claude install <version>` installs a named one; the newest is the text of the release server's `latest`.
         {"claude", "claude",
          {"/usr/bin/curl", "-fsS", "--max-time", "30", "https://downloads.claude.ai/claude-code-releases/latest"}, "",
-         {"{program}", "install", "{version}"}, ""},
+         {"{program}", "install", "{version}"}, "", true, "", "/.local/share/claude/versions/"},
         // Codex's standalone install: `codex update` installs the newest; the newest is the latest GitHub release's tag.
+        // `codex update` refuses any other install ("Could not detect the Codex installation method"): installed_by.
         {"codex", "codex",
          {"/usr/bin/curl", "-fsS", "--max-time", "30", "https://api.github.com/repos/openai/codex/releases/latest"},
-         "\"tag_name\"", {"{program}", "update"}, ""},
-        // Grok: `grok update` installs the newest; its own check is not used (not confirmed from its help).
-        {"grok", "grok", {}, "", {"{program}", "update"}, ""},
+         "\"tag_name\"", {"{program}", "update"}, "", true, "/.codex/packages/standalone/",
+         "/.codex/packages/standalone/"},
+        // Grok: ~/.grok/bin/grok links to ~/.grok/downloads/grok-<version>-<target>; `grok update` installs the newest;
+        // its own check is not used (not confirmed from its help). What `grok update` does when it is already current
+        // is not established: v1.0.80's docs/harness-updates.md (its table, Grok's line) names `update --check` only as
+        // seen in its strings, and says no updater was ever run by nexus's tests or by hand; v1.0.80's
+        // harness_update.cpp (update(), `after == r.from`) and this update() take an unchanged version as nothing done,
+        // whatever it did. Beside running turns that is safe for each case but one: it leaves the file (nothing), or
+        // writes a new one beside and switches the link (a newer version), or removes the one a turn runs (put back
+        // from the copy before the canary); only rewriting that same file in place would reach a running turn, which
+        // Linux refuses for a program running (ETXTBSY) and which an updater that downloads and renames never does.
+        {"grok", "grok", {}, "", {"{program}", "update"}, "", true, "", "/.grok/downloads/"},
         // Antigravity: one file, replaced in place by `agy update`; a copy is kept to go back to.
-        {"antigravity", "agy", {}, "", {"{program}", "update"}, ""},
+        {"antigravity", "agy", {}, "", {"{program}", "update"}, "", false, "", ""},
         // Muse: no update command is known; its version is read, nothing more.
-        {"muse", "muse", {}, "", {}, ""},
+        {"muse", "muse", {}, "", {}, "", false, "", ""},
     };
     return table;
 }
@@ -355,8 +365,9 @@ const Book* Engine::book(const std::string& harness) const {
     return it == books_.end() ? nullptr : &it->second;
 }
 
-Note Engine::use(const std::string& harness, const std::string& program) {
+Note Engine::use(const std::string& harness, const std::string& program, bool linked) {
     Book& b = books_[harness];
+    b.linked = linked;
     if (b.interrupted) {
         // Read back in the middle of a step: only the program it was on goes back, and only to its own copy.
         const bool other = !b.program.empty() && b.program != program;
@@ -373,6 +384,7 @@ Note Engine::use(const std::string& harness, const std::string& program) {
         if (!b.program.empty()) b.installed.clear();
         b.program = program;
         b.read = false;
+        b.foreign.clear();   // found of the program before: this one is judged afresh
     }
     return {};
 }
@@ -386,6 +398,8 @@ void Engine::begin_step(const std::string& harness, const Kept& kept) {
     const bool ok = !kept.real.empty() && chain_is_programs(b->program, kept.chain, kept.real);
     b->before_chain = ok ? kept.chain : std::vector<Link>{};
     b->before_real = ok ? kept.real : std::string();
+    const Updater* u = updater(harness);
+    b->before_beside = ok && u != nullptr && through_own_dir(*u, b->before_chain);
 }
 
 bool Engine::installable(const Book& b, const Updater& u, const std::string& v) const {
@@ -402,8 +416,10 @@ std::optional<Step> Engine::next(const std::string& harness, std::uint64_t now, 
     if (b->phase == Phase::Checking || b->phase == Phase::Updating) return std::nullopt;
     if (b->interrupted) {
         // Read back in the middle of a step (a stop or a crash): back to the version before, at a safe moment; never
-        // for a program the book was not on (stranded: said by use()).
-        if (!quiet || b->stranded) return std::nullopt;
+        // for a program the book was not on (stranded: said by use()). One whose recorded chain passes through its
+        // updater's own directory goes back while turns run too (ResumeBegin: Quiet \/ Beside): the way back only
+        // switches links back, and puts back a version before that is gone, never a file a turn runs.
+        if ((!quiet && !b->before_beside) || b->stranded) return std::nullopt;
         b->phase = Phase::Updating;
         return Step{StepKind::Recover, b->from};
     }
@@ -413,8 +429,17 @@ std::optional<Step> Engine::next(const std::string& harness, std::uint64_t now, 
         return Step{StepKind::Look, {}};
     }
     if (policy.pins.count(harness) != 0) return std::nullopt;   // PinHolds
+    if (!b->foreign.empty() && b->foreign == b->installed) {
+        // Its updater cannot update this install: its version is read on the timer, nothing more.
+        const bool due = requested || (policy.every_ms > 0 && (!b->last_check || now >= *b->last_check + policy.every_ms));
+        if (b->phase != Phase::Idle || !due) return std::nullopt;
+        b->last_check = now;
+        return Step{StepKind::Look, {}};
+    }
     if (b->phase == Phase::Waiting) {
-        if (!quiet) return std::nullopt;   // NeverCut
+        // NeverCut: no running turn's file changes. One updated beside its old version, through the link its updater
+        // switches, may begin while turns run; a program that is its own file waits (v1's besideInstall).
+        if (!quiet && !(u->beside && b->linked)) return std::nullopt;
         b->phase = Phase::Updating;
         b->from = b->installed;
         return Step{StepKind::Update, b->target};
@@ -455,6 +480,7 @@ Note Engine::checked(const std::string& harness, std::uint64_t now, const CheckR
     if (!r.installed.empty()) {
         b->installed = r.installed;
         if (!b->held.empty() && b->held != b->installed) b->held.clear();   // another version: other hands lifted it
+        if (!b->foreign.empty() && b->foreign != b->installed) b->foreign.clear();
     }
     if (b->phase != Phase::Checking) {
         b->check_note = r.ok ? note("looked", {{"version", b->installed}}) : note("look-failed").with_why(r.why);
@@ -472,6 +498,8 @@ Note Engine::checked(const std::string& harness, std::uint64_t now, const CheckR
         b->target = r.latest;
         b->check_note = note("newer", at);
         b->check_note.fields["harness"] = harness;
+        // Installed beside the version running turns use (Engine::next begins while they run), or when none works.
+        b->check_note.fields["beside"] = u->beside && b->linked ? "yes" : "no";
     } else if (b->refused.count(r.latest) != 0) {
         b->check_note = note("stays-refused", at);
     } else if (u != nullptr && !u->ceiling.empty() && compare_versions(r.latest, u->ceiling) > 0) {
@@ -498,6 +526,7 @@ Note Engine::updated(const std::string& harness, std::uint64_t now, const Result
     b->kept_program.clear();
     b->before_chain.clear();
     b->before_real.clear();
+    b->before_beside = false;
     Note line;
     const std::map<std::string, std::string> fromTo = {{"from", r.from}, {"to", r.to}};
     switch (r.end) {
@@ -531,6 +560,7 @@ Note Engine::updated(const std::string& harness, std::uint64_t now, const Result
             break;
         case Result::End::Failed:
             if (!r.from.empty()) b->installed = r.from;
+            if (r.why.kind == "foreign-install" && !r.from.empty()) b->foreign = r.from;
             b->outcome = Outcome::Failed;
             line = note("failed").with_why(r.why);
             break;
@@ -565,6 +595,7 @@ std::string Engine::text() const {
         if (b.phase == Phase::Updating || b.interrupted) out += "updating " + one_line(b.from) + "\n";
         if (b.updated_at) out += "updated " + std::to_string(*b.updated_at) + "\n";
         // v2's keys (v1.0.80 skips them).
+        if (!b.foreign.empty()) out += "foreign " + one_line(b.foreign) + "\n";
         if (!b.kept_unit.empty()) out += "kept-unit " + one_line(b.kept_unit) + "\n";
         if (!b.kept_program.empty()) out += "kept-program " + one_line(b.kept_program) + "\n";
         if (!b.before_real.empty()) {
@@ -617,6 +648,7 @@ bool Engine::read(const std::string& text, Note* why) {
         else if (key == "held" && version) b->held = value;
         else if (key == "too-old" && version) b->too_old_seen = value;
         else if (key == "updating" && version) { b->from = value; b->interrupted = true; }
+        else if (key == "foreign" && version) b->foreign = value;
         else if (key == "kept-unit" && clean_path(value)) b->kept_unit = value;
         else if (key == "kept-program" && clean_path(value)) b->kept_program = value;
         else if (key == "before-link") {
@@ -650,6 +682,8 @@ bool Engine::read(const std::string& text, Note* why) {
             book.before_chain.clear();
             book.before_real.clear();
         }
+        const Updater* u = updater(name);
+        book.before_beside = !book.before_real.empty() && u != nullptr && through_own_dir(*u, book.before_chain);
     }
     // A harness the table does not know is left out.
     for (auto it = books.begin(); it != books.end();) it = updater(it->first) == nullptr ? books.erase(it) : std::next(it);
@@ -672,6 +706,8 @@ std::vector<Row> Engine::rows(const Policy& policy) const {
             row.state = note("by-hand");
         } else if (!b.held.empty() && b.held == b.installed) {
             row.state = note("held", {{"version", b.held}});
+        } else if (!b.foreign.empty() && b.foreign == b.installed) {
+            row.state = note("foreign", {{"harness", name}, {"version", b.foreign}, {"program", b.program}});
         } else if (policy.every_ms == 0) {
             row.state = note("off");
         } else if (b.stranded) {
@@ -769,7 +805,7 @@ bool go_back(const std::string& program, const std::vector<Link>& chain, const s
 } // namespace
 
 Result update(const Updater& u, const std::string& program, const std::string& target, const std::string& keep_dir,
-              const std::set<std::string>& refused, Ports& ports) {
+              const std::set<std::string>& refused, Ports& ports, bool turns_running) {
     Result r;
     Note why;
     r.from = installed_version(program, ports, &why);
@@ -779,6 +815,23 @@ Result update(const Updater& u, const std::string& program, const std::string& t
         return r;
     }
     const std::vector<Link> chain = ports.chain(program);
+    if (!u.installed_by.empty() &&
+        std::none_of(chain.begin(), chain.end(), [&](const Link& l) {
+            return l.path.find(u.installed_by) != std::string::npos ||
+                   resolved(l).find(u.installed_by) != std::string::npos;
+        })) {
+        // Its updater cannot update this install (it refuses, and would every day): nothing runs.
+        r.end = Result::End::Failed;
+        r.why = note("foreign-install", {{"harness", u.harness}, {"program", program}});
+        return r;
+    }
+    if (turns_running && !through_own_dir(u, chain)) {
+        // NeverCut, checked here as the authority (the book's `linked` is only its view): with turns running, only an
+        // install beside the old version, through the link its updater switches, leaves their files as they are.
+        r.end = Result::End::Failed;
+        r.why = note("busy-not-beside", {{"harness", u.harness}, {"program", program}, {"dir", u.beside_dir}});
+        return r;
+    }
     const std::string unit = kept_unit(program, chain);
     std::vector<Ready> before;
     Note canary_why;
@@ -812,8 +865,17 @@ Result update(const Updater& u, const std::string& program, const std::string& t
     }
     const std::vector<std::string> argv = filled(u.install, program, target);
     const Run installed = ports.run(argv, kInstallSeconds);
+    // Running turns keep their files whatever the installer did (TurnsKeepTheirFile): a version before that it removed
+    // goes back from the copy before anything else runs (whether `codex update` keeps earlier releases is not
+    // established, and a running Codex uses its release's helpers). In place, the unit is the program's own file: no.
+    std::string old_detail;
+    const bool old_gone = !chain.empty() && !ports.exists(unit) && !ports.restore(kept, unit, &old_detail);
     const std::string after = installed_version(program, ports, &why);
-    if (after.empty() || after == r.from) {
+    if (old_gone) {
+        r.to = after.empty() ? std::string(kNoVersion) : after;
+        r.end = Result::End::RolledBack;
+        r.why = note("old-gone", {{"version", r.from}, {"detail", old_detail}});
+    } else if (after.empty() || after == r.from) {
         r.end = ok(installed) ? Result::End::Nothing : Result::End::Failed;
         if (!ok(installed)) r.why = ended(argv, installed, kInstallSeconds);
         if (after.empty()) {
@@ -857,13 +919,25 @@ Result update(const Updater& u, const std::string& program, const std::string& t
         return r;
     }
     Note back_why;
-    const std::string back = installed_version(program, ports, &back_why);
+    std::string back = installed_version(program, ports, &back_why);
+    if (back != r.from && !chain.empty() && ports.restore(kept, unit, &back_detail)) {
+        // The links are back and the version is not: the updater rewrote what they name (a program reached by a link
+        // of another installer's, npm's or brew's): the copy goes back over it.
+        back = installed_version(program, ports, &back_why);
+    }
     if (back != r.from) {
         r.back_failed = true;
         r.back_why = back.empty() ? note("back-unreadable", {{"program", program}}).with_why(back_why)
                                   : note("back-is", {{"program", program}, {"version", back}});
     }
     return r;
+}
+
+bool through_own_dir(const Updater& u, const std::vector<Link>& chain) {
+    if (!u.beside || u.beside_dir.empty()) return false;
+    return std::any_of(chain.begin(), chain.end(), [&](const Link& l) {
+        return l.path.find(u.beside_dir) != std::string::npos || resolved(l).find(u.beside_dir) != std::string::npos;
+    });
 }
 
 Kept kept_paths(const std::string& program, const std::string& from, const std::string& keep_dir, Ports& ports) {
@@ -889,10 +963,9 @@ Kept kept_paths(const std::string& program, const std::string& from, const std::
 std::string pin_for(const Book& b, const std::string& keep_dir, Ports& ports) {
     if (b.stranded || b.from.empty()) return {};
     // The file it ran before the step, in its place (a bundle's program in its bundle), while the updater leaves it:
-    // one that installs beside switches a link and leaves it. A program that is its own file is replaced in place:
-    // never that.
-    if (!b.before_real.empty() && !b.before_chain.empty() && b.before_real != b.program &&
-        ports.exists(b.before_real))
+    // one that installs beside, through its own directory, switches a link and leaves it. Any other program (its own
+    // file, or behind another installer's link) may be rewritten in place: never that.
+    if (b.before_beside && b.before_real != b.program && ports.exists(b.before_real))
         return b.before_real;
     if (b.kept_program.empty()) return {};
     const std::string dir = keep_dir + "/" + b.from;
@@ -943,6 +1016,9 @@ Result recover(const std::string& program, const std::string& from, const std::s
             return r;
         }
         back = go_back(program, before_chain, unit, kept, ports, &detail);
+        if (back && !before_chain.empty() && !kept.empty() && installed_version(program, ports, &why) != from) {
+            back = ports.restore(kept, unit, &detail);   // rewritten in place behind the links: the copy over it
+        }
         if (!back || installed_version(program, ports, &why) != from) {
             r.back_failed = true;
             r.back_why = detail.empty() ? note("back-not", {{"version", from}}) : note("detail", {{"text", detail}});
