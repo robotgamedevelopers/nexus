@@ -144,3 +144,24 @@ app_sync_tlc(app_sync_ai_readiness_trace_stale AppAiReadinessTrace AppAiReadines
              WALK app_sync_ai_readiness_walk DATA AppAiReadinessTraceData SEED 1 STEPS 200 FAULTY stale)
 app_sync_tlc(app_sync_ai_readiness_trace_timed AppAiReadinessTrace AppAiReadinessTrace.cfg invariant PROPERTY Matches NODEADLOCK
              WALK app_sync_ai_readiness_walk DATA AppAiReadinessTraceData SEED 1 STEPS 200 FAULTY timed)
+
+# Which sessions want the person (app/sync/attention.h), carried from v1.0.80's Attention: two windows and two
+# sessions with every invariant and ReadClears, the same with the notifiers stepping across a server restart, its four
+# reversed witnesses, and the trace walk over the real desk, reporters and notifiers with its four faults.
+app_sync_tlc(app_sync_attention_tlc_model AppAttention AppAttention.cfg pass NODEADLOCK)
+app_sync_tlc(app_sync_attention_tlc_notify AppAttention AppAttentionNotify.cfg pass NODEADLOCK)
+# As in v1, these two are too large for a pull request's leg.
+set_property(TEST app_sync_attention_tlc_model app_sync_attention_tlc_notify APPEND PROPERTY LABELS nightly)
+set_tests_properties(app_sync_attention_tlc_model app_sync_attention_tlc_notify PROPERTIES TIMEOUT 0)
+app_sync_tlc(app_sync_attention_tlc_local AppAttention witnesses/WAppAttentionLocal.cfg liveness PROPERTY ReadClears NODEADLOCK)
+app_sync_tlc(app_sync_attention_tlc_post_viewed AppAttention witnesses/WAppAttentionPostViewed.cfg invariant PROPERTY ViewedNeverMarked NODEADLOCK)
+app_sync_tlc(app_sync_attention_tlc_no_mend AppAttention witnesses/WAppAttentionNoMend.cfg invariant PROPERTY Agreed NODEADLOCK)
+app_sync_tlc(app_sync_attention_tlc_keep_seen AppAttention witnesses/WAppAttentionKeepSeen.cfg invariant PROPERTY OwedIsNew NODEADLOCK)
+foreach(seed 1 2 3)
+    app_sync_tlc(app_sync_attention_trace_${seed} AppAttentionTrace AppAttentionTrace.cfg pass NODEADLOCK
+                 WALK app_sync_attention_walk DATA AppAttentionTraceData SEED ${seed} STEPS 300)
+endforeach()
+foreach(fault local nomend postviewed keepseen)
+    app_sync_tlc(app_sync_attention_trace_${fault} AppAttentionTrace AppAttentionTrace.cfg invariant PROPERTY Matches NODEADLOCK
+                 WALK app_sync_attention_walk DATA AppAttentionTraceData SEED 1 STEPS 600 FAULTY ${fault})
+endforeach()

@@ -41,6 +41,10 @@ add_library(nexus_app_sync STATIC
     sync_facts.cpp
     session_info.h
     session_info.cpp
+    attention.h
+    attention.cpp
+    attention_record.h
+    attention_record.cpp
     ai_info.h
     ai_info.cpp
     ai_readiness.h

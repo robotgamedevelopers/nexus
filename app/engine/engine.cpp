@@ -2087,6 +2087,22 @@ Status UnifiedServerEngine::open_components(
             return Status{Code::os, 0, "could not publish the AIs' facts: " + published.message()};
         }
     }
+    attention_ = std::make_unique<AttentionFacts>(*store_, [this]() -> std::uint64_t {
+        if (!starlark_) return 0;
+        const auto said = starlark_->call("scripts/policy/attention.star", "long_turn_seconds", "[]");
+        std::uint64_t seconds = 0;
+        const char* const end = said.result_json.data() + said.result_json.size();
+        if (!said.ok || std::from_chars(said.result_json.data(), end, seconds).ptr != end) return 0;
+        return seconds * 1000;
+    });
+    {
+        // This run's number: 48 random bits, so that a script holds it exactly, and never 0 (no run).
+        std::random_device rd;
+        const std::uint64_t run = ((static_cast<std::uint64_t>(rd()) << 16) ^ rd()) & 0xFFFFFFFFFFFFULL;
+        if (const auto cleared = attention_->open(run == 0 ? 1 : run); !cleared.is_ok()) {
+            return Status{Code::os, 0, "could not clear the attention marks: " + cleared.message()};
+        }
+    }
 
     // A13 + Game S1-S9: Starlark Host bound to A2 Store, A9 Bus, A6 Jobs
     starlark_caps_ = std::make_unique<starlark::CapabilityHost>();
@@ -2598,6 +2614,7 @@ void UnifiedServerEngine::close() {
     starlark_.reset();
     starlark_caps_.reset();
     ai_facts_.reset();
+    attention_.reset();
     cursor_.reset();
     bus_.reset();
     bus_wake_sink_.reset();
@@ -3326,6 +3343,11 @@ void UnifiedServerEngine::stop_sync_channel() {
         }
         server_sync_->stop();
         server_sync_.reset();  // The caller may now destroy the borrowed transport.
+        if (attention_) {
+            if (const auto gone = attention_->link_ended(); !gone.is_ok()) {
+                std::fprintf(stderr, "nexus engine: a window's view was not cleared: %s\n", gone.message().c_str());
+            }
+        }
     }
 }
 
@@ -3367,6 +3389,16 @@ std::size_t UnifiedServerEngine::tick_bus() {
                 if (bus_sid == 0) return;
                 const bool shown = window_session_allowed(sid_str, local_routes);
                 if (ai_facts_) ai_facts_->session_seen(*snap, bus_sid, shown);
+                if (shown && attention_) {
+                    const auto activity = drivers_->session_activity(sid_str, now_ms);
+                    const auto marked = attention_->session_polled(
+                        *snap, bus_sid,
+                        activity == drivers::SessionActivity::Busy || activity == drivers::SessionActivity::Working, now_ms);
+                    if (!marked.is_ok()) {
+                        std::fprintf(stderr, "nexus engine: an attention mark was not written: %s\n",
+                                     marked.message().c_str());
+                    }
+                }
                 if (shown && !project_driver(*snap, bus_sid).is_ok()) {
                     std::fprintf(stderr, "nexus engine: session projection failed\n");
                 }

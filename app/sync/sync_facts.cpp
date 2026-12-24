@@ -1,6 +1,7 @@
 #include "sync_facts.h"
 
 #include "ai_info.h"
+#include "attention_record.h"
 #include "common/json_needle.h"
 #include "prompt_outbox.h"
 #include "session_cursor.h"
@@ -227,6 +228,18 @@ std::optional<std::string> ai_facts(const store::Record& r) {
         .done();
 }
 
+std::optional<std::string> attention_facts(const store::Record& r) {
+    AttentionRecord a;
+    if (!decode_attention_record(r.value, a)) return std::nullopt;
+    return Obj()
+        .num("session_id", a.session_id)
+        .str("reason", attention_reason_name(a.mark.reason))
+        .num("seq", a.mark.seq)
+        .str("text", a.mark.text)
+        .str("code", a.code)
+        .done();
+}
+
 std::string text_of(const store::Record& r) {
     return std::string(r.value.begin(), r.value.end());
 }
@@ -264,7 +277,7 @@ bool sync_facts_kind(std::string_view kind) noexcept {
     return kind == "roster" || kind == kKindSessionName || kind == kKindSessionCursor || kind == kKindSessionMeter ||
            kind == kKindSessionAgents || kind == kKindSessionStatus || kind == kKindSessionPromptQueue ||
            kind == kKindSessionInfo || kind == kKindSessionCredits || kind == kKindDashboards ||
-           kind == kKindAiInfo;
+           kind == kKindAiInfo || kind == kKindAttention || kind == kKindServerRun || kind == kKindWindowView;
 }
 
 namespace {
@@ -281,6 +294,12 @@ std::optional<std::string> decoded_facts(std::string_view kind, const store::Rec
     if (kind == kKindSessionCredits) return credits_facts(record);
     if (kind == kKindDashboards) return dashboards_facts(record);
     if (kind == kKindAiInfo) return ai_facts(record);
+    if (kind == kKindAttention) return attention_facts(record);
+    if (kind == kKindServerRun || kind == kKindWindowView) {
+        std::uint64_t value = 0;
+        if (!decode_attention_number(record.value, value)) return std::nullopt;
+        return Obj().num(kind == kKindServerRun ? "run" : "session_id", value).done();
+    }
     return std::nullopt;
 }
 
