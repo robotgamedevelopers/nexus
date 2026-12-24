@@ -170,6 +170,7 @@ if(NEXUS_UNIFIED_ENGINE)
     add_subdirectory(drivers)
     add_subdirectory(bus)
     add_subdirectory(sync)
+    add_subdirectory(signin)
     add_subdirectory(window)
     add_subdirectory(starlark)
     # The Prax window (row 4.3): v1's window carried into v2, over Prax at v1's pin (app/window_prax/CMakeLists.txt).
