@@ -270,8 +270,19 @@ int lingering_tcp(int& listener, int& peer, int seconds = 3600) {
     }
     (void)::fcntl(fd, F_SETFL, fl);  // a close waits out the linger only on a blocking socket on some systems
     struct linger hour{1, seconds};
-    CHECK(::setsockopt(fd, SOL_SOCKET, SO_LINGER, &hour, sizeof(hour)) == 0);
+#if defined(SO_LINGER_SEC)
+    const int option = SO_LINGER_SEC;  // macOS counts SO_LINGER itself in ticks, 100 a second
+#else
+    const int option = SO_LINGER;
+#endif
+    CHECK(::setsockopt(fd, SOL_SOCKET, option, &hour, sizeof(hour)) == 0);
     return fd;
+}
+
+// The other end was closed with its linger taken off: reset, whatever was still unsent.
+bool reset_within(int peer, int wait_ms) {
+    struct pollfd p{peer, 0, 0};
+    return ::poll(&p, 1, wait_ms) == 1 && (p.revents & (POLLHUP | POLLERR)) != 0;
 }
 
 // Sends `bytes` with one descriptor attached, and closes the sender's copy of it.
@@ -1368,6 +1379,7 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         std::vector<std::string> lines;
         pump_until_lines(eng, cfd, rx, lines, 1, 200);
         CHECK(lines.size() == 1u && lines[0].find("\"id\":8") != std::string::npos);
+        CHECK(reset_within(p1, 5000));
         const int second = lingering_tcp(l2, p2);
         CHECK(send_with_fd(cfd, "x", second));
         seps->release("51", false);  // the last section that uses this endpoint
@@ -1401,6 +1413,9 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         CHECK(send_with_fd(cfd, "{\"jsonrpc\":\"2.0\",\"id\":81,\"method\":\"tools/list\"}\n", out[0]));
         ::close(out[1]);
         const auto t0 = std::chrono::steady_clock::now();
+        for (int i = 0; i < 100 && seps->passed_closing("51", false) == 0u; ++i) eng.pump_seat_endpoints();
+        CHECK(!reset_within(p, 1000));
+        CHECK(seps->passed_closing("51", false) == 1u);  // its close is waiting, and the loop is not
         CHECK(write_line_fd(other, batch_call(82)));
         std::string rx, rx_other;
         std::vector<std::string> lines, lines_other;
@@ -2005,11 +2020,13 @@ void test_walled_driver_end_to_end_linux_and_macos() {
             eng.pump_seat_endpoints();
             CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(10));
             CHECK(eng.seat_endpoints()->active_client_count("73", false) == 0u);
+            CHECK(reset_within(p, 5000));
             ::close(*dial.owned_child_fd);
             for (int i = 0; i < 200; ++i) {  // the passed one is closed on the seat's lane, and then the end is read
                 eng.pump_seat_endpoints();
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
+            CHECK(eng.seat_endpoints()->passed_closing("73", false) == 0u);
             CHECK(!eng.seat_endpoints()->wait_for_io(20));
             ::close(l);
             ::close(p);

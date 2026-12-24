@@ -10,6 +10,8 @@
 
 #if !defined(_WIN32)
 
+#include <dlfcn.h>
+
 #include <cstddef>
 #include <deque>
 #include <functional>
@@ -39,6 +41,7 @@ public:
     void start() {
         std::lock_guard<std::mutex> lock(mu_);
         if (running_ || waiting_.empty()) return;
+        stay_loaded();
         try {
             std::thread([self = shared_from_this()] { self->run(); }).detach();
             running_ = true;
@@ -57,6 +60,18 @@ public:
     }
 
 private:
+    // The engine is in a module the core unloads as its server ends, and a close may still be waiting then: the module
+    // stays, so the thread returns into code that is there. In a program linked whole this finds nothing to do.
+    static void stay_loaded() {
+        static const bool kept = [] {
+            static const char here = 0;
+            Dl_info info{};
+            return ::dladdr(&here, &info) != 0 && info.dli_fname != nullptr &&
+                   ::dlopen(info.dli_fname, RTLD_NOW | RTLD_LOCAL | RTLD_NODELETE) != nullptr;
+        }();
+        (void)kept;
+    }
+
     struct Item {
         Kind kind;
         std::function<void()> close;

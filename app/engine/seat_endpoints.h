@@ -67,7 +67,8 @@ public:
     // Descriptors: the server raises its soft open-file limit to the hard one at start, keeps this many free (a
     // connection that would take one of them is closed at once), and after accept fails for want of descriptors
     // stops polling that listener for kAcceptPauseMs of loop time instead of spinning on it.
-    static constexpr std::uint64_t kFdReserve = 64u;
+    // 512 of them for what one message may bring: with no room to install it, macOS drops it inside recvmsg, on the loop.
+    static constexpr std::uint64_t kFdReserve = 64u + 512u;
     static constexpr std::uint64_t kAcceptPauseMs = 100u;
     // Fairness within one pass of the loop (the rest are served on the next), not a limit.
     static constexpr std::size_t kMaxLinesPerClientPump = 64u;
@@ -118,6 +119,8 @@ public:
     [[nodiscard]] std::size_t pending_client_tx_bytes(const std::string& session_id,
                                                       bool is_child,
                                                       std::size_t client_index = 0) const;
+    // Descriptors a seat passed that its lane has not closed yet.
+    [[nodiscard]] std::size_t passed_closing(const std::string& session_id, bool is_child) const;
     // Unread request bytes and unsent answer bytes the endpoint holds across its connections (its budget's measure).
     [[nodiscard]] std::size_t endpoint_held_bytes(const std::string& session_id, bool is_child) const;
     // Tests only: a smaller budget, so a test can reach it with a few connections.

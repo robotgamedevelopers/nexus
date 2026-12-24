@@ -99,6 +99,17 @@ ssize_t recv_with_fds(int fd, char* buf, std::size_t cap, std::vector<int>& fds,
     if (n < 0) return n;
     if (cut != nullptr) *cut = (msg.msg_flags & MSG_CTRUNC) != 0;
     for (struct cmsghdr* c = CMSG_FIRSTHDR(&msg); c != nullptr; c = CMSG_NXTHDR(&msg, c)) {
+#if defined(__linux__)
+        // A seat may ask for its writer's pidfd on the socket it passed (SO_PASSPIDFD, Linux 6.5): one comes with each
+        // read, and is ours to close. Closing a pidfd never waits.
+        constexpr int kScmPidfd = 0x04;
+        if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == kScmPidfd && c->cmsg_len >= CMSG_LEN(sizeof(int))) {
+            int pidfd = -1;
+            std::memcpy(&pidfd, CMSG_DATA(c), sizeof(int));
+            if (pidfd >= 0) ::close(pidfd);
+            continue;
+        }
+#endif
         if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS || c->cmsg_len < CMSG_LEN(sizeof(int))) continue;
         const std::size_t count = (c->cmsg_len - CMSG_LEN(0)) / sizeof(int);
         const auto* raw = reinterpret_cast<const unsigned char*>(CMSG_DATA(c));
@@ -114,33 +125,11 @@ ssize_t recv_with_fds(int fd, char* buf, std::size_t cap, std::vector<int>& fds,
     return n;
 }
 
-// On the AI's lane only. Closes a seat's own socket. What is still queued in it may carry descriptors, which the kernel would drop at the
-// close, with their linger, so what is there is taken first: once before the socket is shut (macOS drops what is queued
-// when the read side is shut) and, nothing more being able to come, once after. The first is bounded: its peer may
-// still be writing.
-void drain_and_close(int fd) {
-    char buf[4096];
-    const auto drain = [&](int reads) {
-        for (int i = 0; reads == 0 || i < reads; ++i) {
-            std::vector<int> queued;
-            const ssize_t n = recv_with_fds(fd, buf, sizeof(buf), queued, nullptr);
-            for (const int q : queued) close_passed_fd(q);
-            if (n == 0 || (n < 0 && errno != EINTR)) break;
-        }
-    };
-    drain(1024);
+// On the AI's lane only. Closes a seat's own socket. What is queued in it goes with it, descriptors and their linger
+// too: nothing is read out here, where another AI's harness could be started between a descriptor's coming and its
+// close-on-exec mark.
+void close_own_fd(int fd) noexcept {
     (void)::shutdown(fd, SHUT_RDWR);
-    drain(0);
-    ::close(fd);
-}
-
-// On the AI's lane only. Closes a listener, and the connections still waiting to be accepted each as a seat's own.
-void close_listener(int fd, std::size_t backlog) {
-    for (std::size_t i = 0; i < backlog; ++i) {
-        const int waiting = ::accept(fd, nullptr, nullptr);
-        if (waiting < 0) break;
-        drain_and_close(waiting);
-    }
     ::close(fd);
 }
 
@@ -718,6 +707,11 @@ drivers::Status SeatEndpointManager::acquire(const drivers::SessionConfig& cfg,
 #if !defined(_WIN32)
     auto& lane = closers_[cfg.ai_name];  // outlives the endpoint: what an ended one left waits with the AI's next
     if (!lane) lane = std::make_shared<SeatCloser>();
+    if (lane->own() >= kMaxClientsPerEndpoint) {
+        engine_.revoke_seat_credential(credential);
+        return drivers::Status::refused(cfg.ai_name + "'s last connections are still being closed: a socket it passed keeps the "
+                                        "close waiting. Start it again once they are.");
+    }
     rec.closer = lane;
 #endif
     rec.session_id = cfg.session_id;
@@ -877,7 +871,7 @@ void SeatEndpointManager::close_endpoint_record(EndpointRecord& ep) {
         close_stream(ep, gone);
     }
     if (ep.listen_fd >= 0) {
-        ep.closer->hand(SeatCloser::Kind::own, [fd = ep.listen_fd] { close_listener(fd, kMaxClientsPerEndpoint); });
+        hand_own(ep, ep.listen_fd);  // with the connections still waiting in it
         ep.listen_fd = -1;
     }
     if (ep.server_dial_fd >= 0) {
@@ -1076,9 +1070,19 @@ private:
     EndpointRecord& ep_;
 };
 
+std::size_t SeatEndpointManager::passed_closing(const std::string& session_id, bool is_child) const {
+    const auto it = endpoints_.find(EndpointKey{session_id, is_child});
+#if !defined(_WIN32)
+    return it == endpoints_.end() ? 0u : it->second.closer->passed();
+#else
+    (void)it;
+    return 0u;
+#endif
+}
+
 void SeatEndpointManager::hand_own(EndpointRecord& ep, int fd) {
 #if !defined(_WIN32)
-    ep.closer->hand(SeatCloser::Kind::own, [fd] { drain_and_close(fd); });
+    ep.closer->hand(SeatCloser::Kind::own, [fd] { close_own_fd(fd); });
 #else
     (void)ep;
     (void)fd;
