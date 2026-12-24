@@ -965,7 +965,9 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
         config.harness = *harness;
         config.account = roster.accounts[i];
         config.binary = binary->second;
-        config.account_home = (root / "accounts" / config.account).string();
+        const std::string legacy_account_home = (root / "accounts" / config.account).string();
+        config.account_home =
+            (root / "harness" / std::string(drivers::harness_name(config.harness)) / ai).string();
         config.project_dir = (root / "work" / ai).string();
         const auto* existing = manager.session(config.session_id);
         if (existing != nullptr) {
@@ -973,10 +975,14 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
                 existing->config.harness != config.harness) {
                 return Status{Code::invalid, 0, "stored primary driver disagrees with the configured AI or account for " + ai};
             }
-            // Keep what the session holds (its model, effort and history); complete the launch settings it lacks.
+            // Keep what the session holds (its model, effort and history); complete the launch settings it lacks
+            // (or upgrade a retired shared accounts/<acct> default to per-AI harness/<drv>/<ai>).
+            const bool upgrade_legacy_home = (existing->config.account_home == legacy_account_home);
             auto completed = existing->config;
             if (completed.binary.empty()) completed.binary = std::move(config.binary);
-            if (completed.account_home.empty()) completed.account_home = std::move(config.account_home);
+            if (completed.account_home.empty() || upgrade_legacy_home) {
+                completed.account_home = std::move(config.account_home);
+            }
             if (completed.project_dir.empty()) completed.project_dir = std::move(config.project_dir);
             config = std::move(completed);
         }
@@ -986,6 +992,12 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
             apply_roster_settings(roster.settings[i], ai, roster_ctx, config, &notes);
         }
         for (const std::string& line : notes) std::fprintf(stderr, "%s\n", line.c_str());
+        const std::string seed_winner =
+            migration::designated_login_seed_recipient(config.account, roster.ais, roster.accounts);
+        if (!seed_winner.empty() && seed_winner == ai) {
+            PlatformWallEnforcer::seed_harness_login_once(
+                state_dir, login_home, config.harness, config.account, ai, config.account_home, roster.ais);
+        }
         if (existing != nullptr && same_launch_settings(existing->config, config)) continue;
         if (const auto created = manager.create_or_update_session(config); !created.is_ok()) {
             if (created.code() == drivers::Status::Code::Conflict) {
@@ -1938,10 +1950,91 @@ Status UnifiedServerEngine::open_components(
         }
         platform_wall_ptr->schedule_tmp_cleanup(live_seats);
     }
-    drivers_->set_wall_wrapper(
+    platform_wall_ptr->set_sibling_homes_provider(
+        [this](std::string_view seat_name) -> std::vector<std::string> {
+            std::vector<std::string> out;
+            if (seat_name.empty()) return out;
+            std::set<std::string> other_seats;
+            for (const std::string& ai : roster_ais_) {
+                if (!ai.empty() && ai != seat_name && ai != "server") other_seats.insert(ai);
+            }
+            if (vault_) {
+                for (const auto& srec : vault_->list_seats()) {
+                    if (!srec.seat.empty() && srec.seat != seat_name && srec.seat != "server") {
+                        other_seats.insert(srec.seat);
+                    }
+                    if (!srec.ai_name.empty() && srec.ai_name != seat_name && srec.ai_name != "server") {
+                        other_seats.insert(srec.ai_name);
+                    }
+                }
+            }
+            const std::filesystem::path sroot(cfg_.state_dir);
+            auto push_if_abs = [&](const std::string& p) {
+                if (!p.empty() && p[0] == '/' && p != "/") out.push_back(p);
+            };
+            if (!cfg_.state_dir.empty()) {
+                for (const std::string& other : other_seats) {
+                    if (roster_name_unsafe(other)) continue;
+                    push_if_abs((sroot / "work" / other).string());
+                    push_if_abs((sroot / "tmp" / other).string());
+                    push_if_abs((sroot / "ais" / other).string());
+                    push_if_abs((sroot / "server" / "ais" / other).string());
+                    for (const char* drv : {"claude", "codex", "antigravity", "grok", "muse"}) {
+                        push_if_abs((sroot / "harness" / drv / other).string());
+                        push_if_abs((sroot / "server" / "harness" / drv / other).string());
+                    }
+                }
+            }
+            if (drivers_) {
+                std::vector<std::string> own;
+                std::vector<std::string> own_work;
+                for (const std::string& sid : drivers_->session_ids()) {
+                    const auto* snap = drivers_->session(sid);
+                    if (snap == nullptr || snap->config.ai_name != seat_name) continue;
+                    for (const std::string& d :
+                         {snap->config.project_dir, snap->config.memory_dir, snap->config.account_home}) {
+                        if (!d.empty()) own.push_back(d);
+                    }
+                    if (!snap->config.project_dir.empty()) own_work.push_back(snap->config.project_dir);
+                }
+                for (const std::string& sid : drivers_->session_ids()) {
+                    const auto* snap = drivers_->session(sid);
+                    if (snap == nullptr || snap->config.ai_name.empty() || snap->config.ai_name == seat_name) {
+                        continue;
+                    }
+                    // Another AI's work directory that is this seat's work directory too, or holds it, is where the
+                    // person's config put them (two AIs on one project): this seat keeps its own there, as in v1. The
+                    // admin, unwalled, may work above anything of this seat's. The walled seat whose directory holds
+                    // another's is the one refused.
+                    const std::string& theirs = snap->config.project_dir;
+                    const auto& mine = seat_is_admin(snap->config.ai_name) ? own : own_work;
+                    const bool holds_own = std::any_of(mine.begin(), mine.end(), [&theirs](const std::string& d) {
+                        return PlatformWallEnforcer::directory_holds(theirs, d);
+                    });
+                    if (!holds_own) push_if_abs(theirs);
+                    push_if_abs(snap->config.memory_dir);
+                    push_if_abs(snap->config.account_home);
+                }
+            }
+            return out;
+        });
+    platform_wall_ptr->set_login_seed_policy(
+        [this](std::string_view acct, std::string_view ai_name, std::vector<std::string>& out_all_ais) -> bool {
+            out_all_ais = roster_ais_;
+            if (acct.empty() || ai_name.empty()) return false;
+            const std::string winner =
+                migration::designated_login_seed_recipient(acct, roster_ais_, roster_accounts_);
+            return !winner.empty() && winner == ai_name;
+        });
+    platform_wall_ptr->set_on_login_seed_failed([this]() {
+        pending_failed_login_seeds_ = true;
+        seed_notice_tried_with_.reset();
+    });
+    drivers_->set_wall_env_wrapper(
         [platform_wall_ptr](const drivers::SessionConfig& scfg, const drivers::HarnessLaunchOptions& lopts,
-                            std::vector<std::string>& argv, std::vector<int>& preserve_fds) {
-            return platform_wall_ptr->wrap_driver(scfg, lopts, argv, preserve_fds);
+                            std::vector<std::string>& argv, std::vector<int>& preserve_fds,
+                            std::map<std::string, std::string>& env) {
+            return platform_wall_ptr->wrap_driver(scfg, lopts, argv, preserve_fds, &env);
         });
     drivers_->set_engine_env(
         [env = engine_env_for_drivers(cfg_.driver_env_override)](std::string_view name) -> std::optional<std::string> {
@@ -2044,6 +2137,7 @@ Status UnifiedServerEngine::open_components(
                                                                  bus_->snapshot(), *drivers_);
             !provisioned.ok()) return provisioned;
     }
+    legacy_account_homes_left_ = !move_legacy_account_homes();
 
     // Deliver any pending ended-work notices (e.g., jobs marked lost during restart recovery)
     // to the submitting AI via BusEngine so no lost job goes unreported.
@@ -2092,6 +2186,10 @@ Status UnifiedServerEngine::open_components(
             starlark_tests_ = rep.test_count;
         }
     }
+    pending_failed_login_seeds_ = true;
+    seed_notice_tried_with_.reset();
+    logged_failed_seed_notices_.clear();
+    (void)announce_failed_login_seeds();
 
     (void)announce_bus_set_aside();
 
@@ -2509,6 +2607,210 @@ std::size_t UnifiedServerEngine::deliver_pending_ended_work_notices() {
         }
     }
     return delivered;
+}
+
+// A notice that found nobody to tell waits for a new session (or a new failure): the markers are not read again on
+// every tick meanwhile.
+void UnifiedServerEngine::retry_failed_login_seed_notice() {
+    if (!pending_failed_login_seeds_ || !drivers_) return;
+    std::vector<std::string> now = drivers_->session_ids();
+    if (seed_notice_tried_with_ == now) return;
+    (void)announce_failed_login_seeds();
+    seed_notice_tried_with_ = std::move(now);
+}
+
+// Every stored session still on the retired shared default, <state>/accounts/<account>, goes to its AI's own harness
+// home: the wall refuses the shared one, so a second tab (which copied its first tab's settings) would never start
+// again. A session with a turn open keeps its settings until the turn ends; false while one is left.
+bool UnifiedServerEngine::move_legacy_account_homes() {
+    std::error_code ec;
+    const auto root = std::filesystem::absolute(cfg_.state_dir, ec);
+    if (ec || !drivers_) return true;
+    bool all = true;
+    for (const std::string& id : drivers_->session_ids()) {
+        const auto* stored = drivers_->session(id);
+        if (stored == nullptr) continue;
+        drivers::SessionConfig config = stored->config;
+        if (config.ai_name.empty() || config.account.empty() || config.harness == drivers::Harness::Mock ||
+            roster_name_unsafe(config.ai_name) ||
+            config.account_home != (root / "accounts" / config.account).string()) {
+            continue;
+        }
+        config.account_home =
+            (root / "harness" / std::string(drivers::harness_name(config.harness)) / config.ai_name).string();
+        const auto moved = drivers_->create_or_update_session(config);
+        if (moved.is_ok()) continue;
+        if (moved.code() == drivers::Status::Code::Conflict) {
+            all = false;
+            continue;
+        }
+        std::fprintf(stderr, "nexus-server: session %s of %s stays on its old account home: %s\n", id.c_str(),
+                     config.ai_name.c_str(), moved.message().c_str());
+    }
+    return all;
+}
+
+std::size_t UnifiedServerEngine::announce_failed_login_seeds() {
+    if (!store_ || !starlark_ || !drivers_ || cfg_.state_dir.empty() || cfg_.game_root().empty()) return 0;
+    const std::filesystem::path ls_dir = std::filesystem::path(cfg_.state_dir) / "migration" / "login-seeded";
+    std::error_code ec;
+    if (!std::filesystem::exists(ls_dir, ec) || std::filesystem::is_symlink(ls_dir, ec) ||
+        !std::filesystem::is_directory(ls_dir, ec)) {
+        pending_failed_login_seeds_ = false;
+        return 0;
+    }
+    struct FailedSeed {
+        std::string account;
+        std::string ai;
+        std::string provider;
+    };
+    std::vector<FailedSeed> pending;
+    for (const auto& ent : std::filesystem::directory_iterator(ls_dir, ec)) {
+        if (ec) break;
+        const auto st = ent.symlink_status(ec);
+        if (ec || std::filesystem::is_symlink(st) || !std::filesystem::is_regular_file(st)) continue;
+        const std::string acct = ent.path().filename().string();
+        if (acct.empty() || store_->get("migration.seed_notice_told", acct).has_value()) continue;
+        std::ifstream in(ent.path(), std::ios::in | std::ios::binary);
+        if (!in) continue;
+        std::string line;
+        std::getline(in, line);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        constexpr std::string_view kPrefix = "failed\t";
+        if (line.rfind(kPrefix, 0) != 0) continue;
+        const std::string rest = line.substr(kPrefix.size());
+        const std::size_t tab = rest.find('\t');
+        const std::string ai = (tab == std::string::npos) ? rest : rest.substr(0, tab);
+        const std::string prov = (tab == std::string::npos) ? std::string("vendor") : rest.substr(tab + 1);
+        if (!ai.empty()) pending.push_back({acct, ai, prov});
+    }
+    if (pending.empty()) {
+        pending_failed_login_seeds_ = false;
+        return 0;
+    }
+    std::sort(pending.begin(), pending.end(), [](const FailedSeed& a, const FailedSeed& b) {
+        if (a.account != b.account) return a.account < b.account;
+        return a.ai < b.ai;
+    });
+
+    auto json_escape = [](std::string_view sv) {
+        std::string out = "\"";
+        for (unsigned char c : sv) {
+            if (c == '\"' || c == '\\') {
+                out.push_back('\\');
+                out.push_back(static_cast<char>(c));
+            } else if (c >= 0x20 && c != 0x7f) {
+                out.push_back(static_cast<char>(c));
+            }
+        }
+        out.push_back('\"');
+        return out;
+    };
+    auto render_notice_text = [&](const std::vector<FailedSeed>& items) -> std::string {
+        if (items.empty()) return {};
+        std::string args = "[[";
+        for (std::size_t i = 0; i < items.size(); ++i) {
+            if (i > 0) args += ",";
+            args += "{\"account\":" + json_escape(items[i].account) +
+                    ",\"provider\":" + json_escape(items[i].provider) +
+                    ",\"ai\":" + json_escape(items[i].ai) + "}";
+        }
+        args += "]]";
+        const auto words = starlark_->call("scripts/views/session_labels.star", "login_seed_failed_notice", args);
+        starlark::detail::JsonValue val;
+        std::string why;
+        if (words.ok && starlark::detail::parse_json(words.result_json, val, why)) {
+            if (const auto* s = val.as_string()) return *s;
+        }
+        return {};
+    };
+
+    // 1) Record each failed seed into <state_dir>/migration/login-seed-notices.txt AT MOST ONCE, deduped by
+    //    (account, ai) both in memory and durably in store_, even if no eligible session is live yet.
+    const std::filesystem::path receipt_path =
+        std::filesystem::path(cfg_.state_dir) / "migration" / "login-seed-notices.txt";
+    std::vector<std::string> newly_logged_keys;
+    for (const auto& f : pending) {
+        const std::pair<std::string, std::string> mem_key{f.account, f.ai};
+        const std::string store_key = f.account + "\t" + f.ai;
+        if (logged_failed_seed_notices_.count(mem_key) > 0 ||
+            store_->get("migration.seed_notice_logged", store_key).has_value()) {
+            logged_failed_seed_notices_.insert(mem_key);
+            continue;
+        }
+        const std::string one_text = render_notice_text({f});
+        if (one_text.empty()) continue;
+        if (!std::filesystem::is_symlink(receipt_path, ec)) {
+            std::ofstream rout(receipt_path, std::ios::out | std::ios::app | std::ios::binary);
+            if (rout) {
+                rout << one_text << "\n";
+                rout.close();
+#if !defined(_WIN32)
+                (void)::chmod(receipt_path.c_str(), 0600);
+#endif
+                logged_failed_seed_notices_.insert(mem_key);
+                newly_logged_keys.push_back(store_key);
+            }
+        }
+    }
+    if (!newly_logged_keys.empty()) {
+        (void)store_->transact([&](store::Transaction& tx) -> store::Status {
+            for (const std::string& k : newly_logged_keys) {
+                if (auto ps = tx.put("migration.seed_notice_logged", k, str_to_bytes("1")); !ps.is_ok()) return ps;
+            }
+            return store::Status::ok();
+        });
+    }
+
+    // 2) Deliver ONLY to the failed AI's own session or an admin session — NEVER to other non-admin AIs.
+    //    If neither the failed AI nor an admin is live, hold pending_failed_login_seeds_ = true until one opens.
+    std::vector<std::pair<std::string, std::vector<std::size_t>>> session_deliveries;
+    for (const std::string& sid : drivers_->session_ids()) {
+        const auto* snap = drivers_->session(sid);
+        if (snap == nullptr) continue;
+        const bool is_adm = seat_is_admin(snap->config.ai_name);
+        std::vector<std::size_t> matched_idxs;
+        for (std::size_t i = 0; i < pending.size(); ++i) {
+            if (is_adm || snap->config.ai_name == pending[i].ai) {
+                matched_idxs.push_back(i);
+            }
+        }
+        if (!matched_idxs.empty()) {
+            session_deliveries.emplace_back(sid, std::move(matched_idxs));
+        }
+    }
+    if (session_deliveries.empty()) {
+        pending_failed_login_seeds_ = true;
+        return 0;
+    }
+
+    std::size_t told = 0;
+    std::set<std::size_t> delivered_idxs;
+    for (const auto& [sid, idxs] : session_deliveries) {
+        std::vector<FailedSeed> items;
+        items.reserve(idxs.size());
+        for (std::size_t idx : idxs) items.push_back(pending[idx]);
+        const std::string text = render_notice_text(items);
+        if (text.empty()) continue;
+        if (drivers_->append_mid_turn_notice(sid, text).is_ok()) {
+            ++told;
+            for (std::size_t idx : idxs) delivered_idxs.insert(idx);
+        }
+    }
+
+    if (!delivered_idxs.empty()) {
+        (void)store_->transact([&](store::Transaction& tx) -> store::Status {
+            for (std::size_t idx : delivered_idxs) {
+                if (auto ps = tx.put("migration.seed_notice_told", pending[idx].account, str_to_bytes("1"));
+                    !ps.is_ok()) {
+                    return ps;
+                }
+            }
+            return store::Status::ok();
+        });
+    }
+    pending_failed_login_seeds_ = (delivered_idxs.size() < pending.size());
+    return told;
 }
 
 std::size_t UnifiedServerEngine::announce_bus_set_aside() {
@@ -2972,6 +3274,7 @@ store::Status UnifiedServerEngine::provision_window_sessions() {
         const auto finished = finish_session_create(record, row.allocated_id, row.ai, {});
         if (!finished.is_ok()) return finished;
     }
+    retry_failed_login_seed_notice();
     return store::Status::ok();
 }
 
@@ -3357,6 +3660,8 @@ std::size_t UnifiedServerEngine::tick_bus() {
             },
             [] { return std::chrono::steady_clock::now(); });
     }
+    retry_failed_login_seed_notice();
+    if (legacy_account_homes_left_) legacy_account_homes_left_ = !move_legacy_account_homes();
     (void)announce_bus_set_aside();
     std::size_t progressed = bus_->tick();
     progressed += bus_->dispatch_all();
