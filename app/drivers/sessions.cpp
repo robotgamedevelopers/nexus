@@ -1354,6 +1354,12 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     if (!admin && !rt.snap.config.memory_dir.empty() && !rt.snap.config.memory_off) {
         Status mv = open_memory_dir(rt.snap.config.memory_dir, server_home_, rt.snap.config.keep_out);
         if (!mv.is_ok()) return mv;
+        int inside = -1;
+        mv = open_home_memory(rt.snap.config.project_dir, rt.snap.config.memory_dir, inside);
+        if (!mv.is_ok()) return mv;
+#if !defined(_WIN32)
+        if (inside >= 0) ::close(inside);
+#endif
     }
     compose_startup_text(rt, admin);
     // Row 1.16: Grok's agent profiles and Antigravity's room, in the account home, as v1 writes them at each start
@@ -3070,8 +3076,17 @@ void DriverSessionManager::compose_startup_text(Runtime& rt, bool admin) const {
     if (!claude && !admin && !c.memory_dir.empty() && !c.memory_off) {
         // The memory by its real path, as v1's driver names it once it has opened it (memory.py open_memory_dir).
         std::string real = c.memory_dir;
-        (void)posix_realpath(c.memory_dir, real);
-        text += memory_text(real, memory_reachable(c.harness, admin, c.include_project_tools));
+        int inside = -1;
+        // One inside the AI's home is read from the home down, no link followed. The start refused one that cannot be.
+        const Status opened = open_home_memory(c.project_dir, c.memory_dir, inside);
+        if (inside < 0 && opened.is_ok()) (void)posix_realpath(c.memory_dir, real);
+        if (opened.is_ok()) {
+            text += memory_text(real, memory_reachable(c.harness, admin, c.include_project_tools), kMemoryIndexCap,
+                                inside);
+        }
+#if !defined(_WIN32)
+        if (inside >= 0) ::close(inside);
+#endif
     }
     if (c.harness == Harness::Codex || (uses_project_shell(c.harness) && c.include_project_tools)) {
         text += extra_dirs_line(c.read_dirs);

@@ -527,6 +527,7 @@ bool ssh_copy_own_leaf_matches(std::string_view canon_root, const std::string& o
     if (own_name.empty()) return true;
     std::string_view r = canon_root;
     while (r.size() > 1 && (r.back() == '/' || r.back() == '\\')) r.remove_suffix(1);
+    if (own_name.find('/') != std::string::npos) return r == own_name;  // a home, by its whole real path
     const std::size_t sep = r.find_last_of("/\\");
     const std::string_view leaf = sep == std::string_view::npos ? r : r.substr(sep + 1);
     return leaf == own_name;
@@ -539,10 +540,7 @@ std::vector<SshCopyRoot> ssh_copy_roots_for(const BrokerDirectory& dir, const Ca
     if (!dir.ai_work_root_base.empty() && valid_ai_token(caller.ai_name) && caller.ai_name != "." &&
         caller.ai_name.find("..") == std::string::npos) {
         if (const auto home = dir.ai_homes.find(caller.ai_name); home != dir.ai_homes.end()) {
-            // Its own name is the path's last part, so a link put in its place since is refused as for a work directory.
-            const std::string& p = home->second;
-            const std::size_t sep = p.find_last_of('/');
-            roots.push_back(SshCopyRoot{p, true, true, sep == std::string::npos ? p : p.substr(sep + 1)});
+            roots.push_back(SshCopyRoot{home->second, true, true, home->second});
         } else {
             std::string base = dir.ai_work_root_base;
             while (base.size() > 1 && (base.back() == '/' || base.back() == '\\')) base.pop_back();

@@ -1,4 +1,5 @@
 #include "app/engine/engine.h"
+#include "app/engine/imported_memory.h"
 #include "app/engine/outbound_tools.h"
 #include "app/broker/bus_timer_port.h"
 #include "app/broker/bus_duty_host.h"
@@ -832,13 +833,25 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
     roster_ctx.login_home = login_home;
     roster_ctx.host_name = local_host_name();
     roster_ctx.machine = server_machine(machine_name, roster_ctx.host_name);
-    // An AI whose ais.json names no memory has the one an import brought, when one did (roster_settings.h).
+    // An AI whose ais.json names no memory has the one an import brought, when one did (imported_memory.h). It is not
+    // moved into a home another AI works in too: each AI's memory is kept out of every other's wall.
     std::vector<RosterAiSettings> settings = roster.settings;
+    std::vector<std::string> homes;
     for (std::size_t i = 0; i < settings.size() && i < roster.ais.size(); ++i) {
+        homes.push_back(ready_home(settings[i], roster.ais[i], roster_ctx));
+    }
+    for (std::size_t i = 0; i < homes.size(); ++i) {
         if (!settings[i].memory_on || !settings[i].memory_dir.empty()) continue;
+        std::string home = homes[i];
+        for (std::size_t j = 0; j < homes.size(); ++j) {
+            if (j != i && !homes[i].empty() && !homes[j].empty() &&
+                (PlatformWallEnforcer::directory_holds(homes[i], homes[j]) ||
+                 PlatformWallEnforcer::directory_holds(homes[j], homes[i]))) {
+                home.clear();
+            }
+        }
         std::vector<std::string> notes;
-        settings[i].memory_dir =
-            imported_memory_dir(root.string(), roster.ais[i], roster_home(settings[i], roster_ctx), cold_start, &notes);
+        settings[i].memory_dir = imported_memory_dir(root.string(), roster.ais[i], home, cold_start, &notes);
         for (const std::string& line : notes) std::fprintf(stderr, "%s\n", line.c_str());
     }
     // Every place an AI writes (v1 drivers.cpp:866-870, 900-916): each AI's home and memory directory, every stored
@@ -922,6 +935,24 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
                 continue;
             }
             return Status{Code::os, 0, "could not provision the primary driver for " + ai + ": " + created.message()};
+        }
+    }
+    // One memory for each AI: its other sessions, which copied their settings from the first, have the same one.
+    for (const std::string& id : manager.session_ids()) {
+        const auto* stored = manager.session(id);
+        if (stored == nullptr) continue;
+        const auto at = std::find(roster.ais.begin(), roster.ais.end(), stored->config.ai_name);
+        const auto i = static_cast<std::size_t>(at - roster.ais.begin());
+        if (at == roster.ais.end() || i >= settings.size() || stored->config.project_dir.empty()) continue;
+        drivers::SessionConfig with = stored->config;
+        apply_roster_settings(settings[i], with.ai_name, roster_ctx, with);
+        drivers::SessionConfig config = stored->config;
+        config.memory_dir = with.memory_dir;
+        config.memory_off = with.memory_off;
+        if (same_launch_settings(stored->config, config)) continue;
+        if (const auto moved = manager.create_or_update_session(config);
+            !moved.is_ok() && moved.code() != drivers::Status::Code::Conflict) {
+            return Status{Code::os, 0, "could not give session " + id + " its AI's memory: " + moved.message()};
         }
     }
     return Status{};

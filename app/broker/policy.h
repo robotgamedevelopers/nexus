@@ -126,7 +126,8 @@ struct SshCopyRoot {
     bool write = false;
     // Set on a caller's own work dir to the caller's AI name: the root's canonical last component must equal it
     // exactly (same bytes, same case), or the root is skipped. A name the filesystem would alias (Windows strips a
-    // trailing dot; a case-insensitive volume folds case) then never lands in another AI's dir.
+    // trailing dot; a case-insensitive volume folds case) then never lands in another AI's dir. For a home (ai_homes)
+    // it is the home's whole real path, which the canonical root must equal: a link put in its place is skipped.
     std::string own_name;
 };
 

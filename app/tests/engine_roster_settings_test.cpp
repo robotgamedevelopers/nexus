@@ -19,6 +19,7 @@
 #include "claude_token_fixture.h"
 #include "app/broker/policy.h"
 #include "app/engine/engine.h"
+#include "app/engine/imported_memory.h"
 #include "app/engine/roster_settings.h"
 #include "app/wall/wall.h"
 #include "app/drivers/memory_loader.h"
@@ -471,6 +472,67 @@ void every_setting_every_harness() {
     eng.close();
 }
 
+// The memory an import brought, through the engine: every session of the AI has the one place, before and after it moves,
+// and after ais.json names another home. Two AIs that work in one home each keep their own where it is.
+void one_memory() {
+    Scratch s;
+    std::error_code ec;
+    const fs::path one = s.root / "homes/one", two = s.root / "homes/two", both = s.root / "homes/both";
+    for (const fs::path& d : {one, two, both}) fs::create_directories(d, ec);
+    const auto files = [&](const fs::path& ivy_home) {
+        const auto seat = [&](const char* name, const fs::path& dir) {
+            return std::string(R"({"name":")") + name + R"(","accounts":["grok-sub"],"instances":[{"name":"main","machine":")" +
+                   short_host_name() + R"(","dir":")" + dir.string() + R"("}]})";
+        };
+        write_file(s.state / "nexus-config/accounts.json",
+                   R"({"version":3,"owner":"pat","accounts":[{"name":"grok-sub","provider":"grok","billing":"subscription"}]})");
+        write_file(s.state / "nexus-config/ais.json",
+                   R"({"version":2,"ais":[{"name":"boss","accounts":["grok-sub"],"admin":true},)" + seat("ivy", ivy_home) +
+                       "," + seat("jan", both) + "," + seat("kim", both) + "]}");
+        write_file(s.state / "nexus-config/driver-launch.json",
+                   R"({"version":1,"binaries":{"grok":")" + true_binary() + R"("}})");
+    };
+    files(one);
+    for (const char* ai : {"ivy", "jan", "kim"}) {
+        const fs::path ours = s.state / "ais" / ai;
+        fs::create_directories(ours / "memory", ec);
+        write_file(ours / "memory/MEMORY.md", std::string(ai) + " remembers\n");
+        write_file(ours / engine::kImportedMemoryMark, "");
+    }
+    RecordingHost host;
+    bus::ManualClock clock;
+    const auto config = config_for(s, clock, &host, fake_wall_exec(s));
+    const std::string moved = (one / "working-memory").string();
+    std::string ivy;
+    for (int open = 0; open < 3; ++open) {
+        if (open == 2) files(two);
+        engine::UnifiedServerEngine eng(config);
+        const auto opened = eng.open();
+        CHECK(opened.ok());
+        if (!opened.ok()) return;
+        ivy = session_of(eng, "ivy");
+        const auto* first = eng.drivers().session(ivy);
+        CHECK(first != nullptr && first->config.memory_dir == moved);
+        CHECK(first != nullptr && first->config.project_dir == (open == 2 ? two : one).string());
+        CHECK(read_file(fs::path(moved) / "MEMORY.md") == "ivy remembers\n");
+        for (const char* ai : {"jan", "kim"}) {
+            const auto* snap = eng.drivers().session(session_of(eng, ai));
+            CHECK(snap != nullptr && snap->config.memory_dir == (s.state / "ais" / ai / "memory").string());
+        }
+        if (first != nullptr && open == 0) {
+            // A second tab from before the move, as one opened while the memory was still in the state directory.
+            drv::SessionConfig tab = first->config;
+            tab.session_id = "77";
+            tab.memory_dir = (s.state / "ais/ivy/memory").string();
+            CHECK(eng.drivers().create_or_update_session(tab).is_ok());
+        } else {
+            const auto* tab = eng.drivers().session("77");
+            CHECK(tab != nullptr && tab->config.memory_dir == moved);
+        }
+        eng.close();
+    }
+}
+
 // Grok and Antigravity are never told the session's model; Muse is (on turn/start). Each AI's answer is checked
 // exactly: Muse told, Grok and Antigravity not, so a crash or any other failure fails the test. The day Grok or
 // Antigravity is told its model, its "not told" check fails by name: flip it to "told" in that pull request.
@@ -921,7 +983,7 @@ void real_wall_keep_out() {
     if (!willa.empty() && !wendy.empty()) {
         const auto& w = eng.drivers().session(willa)->config;
         CHECK(w.project_dir == willa_home.string());
-        CHECK(w.memory_dir == (s.root / "homes/willa/working-memory").string());
+        CHECK(w.memory_dir == (willa_home / "working-memory").string());
         CHECK(read_file(willa_home / "working-memory/MEMORY.md") == "- willa remembers\n");
         CHECK(!fs::exists(s.state / "ais/willa/memory"));
         CHECK(eng.drivers().session(wendy)->config.project_dir == wendy_home.string());
@@ -983,7 +1045,9 @@ int main(int argc, char** argv) {
         g_self_exe = exe;
     }
 #endif
-    if (mode == "acp-model") {
+    if (mode == "one-memory") {
+        one_memory();
+    } else if (mode == "acp-model") {
         acp_model();
     } else if (mode == "startup-text") {
         startup_text_handed_over();

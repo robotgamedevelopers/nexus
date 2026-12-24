@@ -97,11 +97,12 @@ bool read_up_to(int fd, std::size_t limit, std::string& out) {
 }
 
 // ai_dirs.py _index: the index's text (cut) and its whole size; nullopt text with size 0 when there is none.
-std::pair<std::optional<std::string>, std::uint64_t> read_index(const std::string& directory, std::size_t cap) {
-    const int dir_fd = ::open(directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+std::pair<std::optional<std::string>, std::uint64_t> read_index(const std::string& directory, std::size_t cap,
+                                                              int given) {
+    const int dir_fd = given >= 0 ? given : ::open(directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (dir_fd < 0) return {std::nullopt, 0};
     const int fd = ::openat(dir_fd, std::string(kMemoryIndex).c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
-    ::close(dir_fd);
+    if (given < 0) ::close(dir_fd);
     if (fd < 0) return {std::nullopt, 0};
     struct stat st {};
     if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
@@ -179,7 +180,7 @@ std::string extra_dirs_line(const std::vector<std::string>& read_dirs) {
     return out + ".";
 }
 
-std::string memory_text(const std::string& directory, bool reachable, std::size_t cap) {
+std::string memory_text(const std::string& directory, bool reachable, std::size_t cap, int dir_fd) {
     const std::string index(kMemoryIndex);
     std::string out = "\n\nYour memory is the directory " + directory +
                       ". It is yours: the same on every account you run on and in every conversation, and nexus keeps "
@@ -193,8 +194,9 @@ std::string memory_text(const std::string& directory, bool reachable, std::size_
 #if defined(_WIN32)
     out += " It has no " + index + " yet.";
     (void)cap;
+    (void)dir_fd;
 #else
-    const auto [text, size] = read_index(directory, cap);
+    const auto [text, size] = read_index(directory, cap, dir_fd);
     if (!text && size != 0) {
         out += " Its " + index + " is not text, so it is not shown.";
     } else if (!text) {

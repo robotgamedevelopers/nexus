@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <filesystem>
 #include <cstdlib>
 #include <cstring>
 
@@ -24,7 +25,6 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-#include <filesystem>
 #include <fstream>
 #endif
 
@@ -541,6 +541,36 @@ Status read_memory_markdown(std::string_view memory_dir, std::string_view server
     content_out = std::move(buf);
     return Status::ok();
 #endif
+}
+
+Status open_home_memory(const std::string& home, const std::string& memory_dir, int& fd) {
+    fd = -1;
+#if defined(_WIN32)
+    (void)home;
+    (void)memory_dir;
+#else
+    namespace fs = std::filesystem;
+    if (home.empty() || home[0] != '/' || memory_dir.empty() || memory_dir[0] != '/') return Status::ok();
+    const fs::path rel = fs::path(memory_dir).lexically_normal().lexically_relative(fs::path(home).lexically_normal());
+    if (rel.empty() || rel == "." || *rel.begin() == "..") return Status::ok();
+    int at = ::open(home.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    for (const fs::path& part : rel) {
+        if (at < 0) break;
+        if (part.empty()) continue;
+        const int next = ::openat(at, part.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        const int error = errno;
+        ::close(at);
+        errno = error;
+        at = next;
+    }
+    if (at < 0) {
+        return Status::refused("the AI's memory directory " + memory_dir +
+                               " cannot be opened inside its home without following a link: errno " +
+                               std::to_string(errno));
+    }
+    fd = at;
+#endif
+    return Status::ok();
 }
 
 Status open_memory_dir(const std::string& memory_dir, const std::string& server_home,

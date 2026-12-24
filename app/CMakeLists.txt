@@ -288,6 +288,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/composer_checkpoint.h
         engine/roster_selection.h
         engine/roster_settings.h
+        engine/imported_memory.cpp
         engine/roster_settings.cpp
         engine/session_facts.h
         engine/session_facts.cpp
@@ -914,6 +915,11 @@ if(NEXUS_UNIFIED_ENGINE)
                                        ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
             target_compile_definitions(app_engine_login_seed_walk PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
             target_compile_options(app_engine_login_seed_walk PRIVATE ${app_warnings})
+            add_executable(app_engine_imported_memory_walk tests/engine_imported_memory_walk.cpp)
+            target_link_libraries(app_engine_imported_memory_walk PRIVATE nexus_app_engine)
+            target_include_directories(app_engine_imported_memory_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core
+                                       ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
+            target_compile_options(app_engine_imported_memory_walk PRIVATE ${app_warnings})
         endif()
 
         # The link's line channels: the limit a line may reach, a longer line answered with -32600 and passed over, and
@@ -1123,6 +1129,24 @@ if(NEXUS_UNIFIED_ENGINE)
                            WALK app_engine_login_seed_walk DATA LoginSeedTraceData SEED 2 STEPS 40 FAULTY heard)
             endif()
 
+            # Where an imported memory is, across a stop, a changed home and a removal (ImportedMemory.tla).
+            engine_tlc(app_engine_tlc_imported_memory ImportedMemory ImportedMemory.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_imported_memory_follow ImportedMemory witnesses/WImportedMemoryFollow.cfg
+                       invariant PROPERTY MemoryFound NODEADLOCK)
+            engine_tlc(app_engine_tlc_imported_memory_exists ImportedMemory witnesses/WImportedMemoryExists.cfg
+                       invariant PROPERTY MemoryFound NODEADLOCK)
+            engine_tlc(app_engine_tlc_imported_memory_over ImportedMemory witnesses/WImportedMemoryOver.cfg
+                       action PROPERTY OthersKept NODEADLOCK)
+            if(NOT WIN32)
+                foreach(seed 1 2 3 4 5 6)
+                    engine_tlc(app_engine_tlc_imported_memory_trace_${seed} ImportedMemoryTrace ImportedMemoryTrace.cfg pass
+                               WALK app_engine_imported_memory_walk DATA ImportedMemoryTraceData SEED ${seed} STEPS 40)
+                endforeach()
+                engine_tlc(app_engine_tlc_imported_memory_trace_bad ImportedMemoryTrace ImportedMemoryTrace.cfg
+                           invariant PROPERTY Matches
+                           WALK app_engine_imported_memory_walk DATA ImportedMemoryTraceData SEED 3 STEPS 40 FAULTY lost)
+            endif()
+
             # Row 5.9: the grant and revoke path (EngineGrantPath.tla), its reversed witnesses, and its trace walk.
             engine_tlc(app_engine_tlc_grant_path EngineGrantPath EngineGrantPath.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_grant_path_aiself EngineGrantPath witnesses/WEngineGrantPathAISelf.cfg
@@ -1263,6 +1287,11 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_roster_acp_model_test COMMAND app_engine_roster_settings_test acp-model
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_acp_model_test)
         set_tests_properties(app_engine_roster_acp_model_test PROPERTIES LABELS functional TIMEOUT 60)
+        # An imported memory, the same one for every session of its AI (engine/imported_memory.h).
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_one_memory_test)
+        add_test(NAME app_engine_roster_one_memory_test COMMAND app_engine_roster_settings_test one-memory
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_one_memory_test)
+        set_tests_properties(app_engine_roster_one_memory_test PROPERTIES LABELS functional TIMEOUT 60)
         # Row 1.16 part 2: the standing instructions and memory index handed to each harness as v1 does.
         add_test(NAME app_engine_roster_startup_text_test COMMAND app_engine_roster_settings_test startup-text
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_startup_text_test)
