@@ -1,0 +1,413 @@
+// A sign-in from start to end against made-up vendors (login_run.h): small shell programs that print what v1 recorded
+// of the real ones and write the file a real one writes. Functional: it starts processes, on a terminal and on this
+// machine's loopback, in its own directory. No wall (app/tests/engine_sign_in_test.cpp has it), no real vendor, no
+// network, no browser. Every value is made up, and looked for afterwards in all that was said and left.
+#include "leak_scan.h"
+#include "login_home.h"
+#include "login_run.h"
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iterator>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <signal.h>
+
+namespace {
+
+namespace fs = std::filesystem;
+using namespace nexus::app::signin;
+using Kind = LoginEnd::Kind;
+
+int failures = 0;
+#define CHECK(cond)                                                                       \
+    do {                                                                                  \
+        if (!(cond)) {                                                                    \
+            std::fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #cond); \
+            ++failures;                                                                   \
+        }                                                                                 \
+    } while (0)
+
+const std::string kSecret = "fakeRt8vQmTrXw4kGdHbN2pL7cJ9sZ1";
+const std::string kPasted = "4/0AfakePqZ8wX3cV6bN9mA2sD5fG7hJ1kL4pO";
+const std::string kToken = "sk-ant-oat01-fakeTkZq8wX3cV6bN9mA2sD5fG7hJ1kL4pO0iU" + std::string(55, 'q') + "AA";
+const std::string kCodex = R"({"auth_mode":"chatgpt","tokens":{"id_token":"a.b.c","access_token":"x","refresh_token":")" + kSecret + "\"}}";
+const std::string kMuse = R"({"providers":{"meta":{"mechanism":"oauth","access_token":")" + kSecret + "\"}}}";
+const std::string kGoogle = R"({"token":{"access_token":")" + kSecret + "\"}}";
+const std::string kCallback = "https://claude.com/cai/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A54545%2Fcallback&state=fakeState";
+const std::string kPastePage = "https://claude.com/cai/oauth/authorize?code=true&state=fakeState";
+
+std::string read(const fs::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+// One sign-in on a thread of its own, as the engine runs it.
+struct Rig {
+    fs::path base;
+    fs::path home;
+    LoginJob job;
+    std::mutex mu;
+    std::condition_variable cv;
+    std::vector<LoginSaid> said;
+    LoginEnd end;
+    std::thread thread;
+
+    explicit Rig(const std::string& name, const std::string& provider, const std::string& signs_in,
+                 const std::string& confirms = "exit 1") {
+        base = fs::canonical(fs::current_path()) / ("login-run-" + name);
+        fs::remove_all(base);
+        home = base / "home";
+        fs::create_directories(home);
+        fs::permissions(home, fs::perms::owner_all);
+        script("sign-in", signs_in);
+        script("confirm", confirms);
+        job.provider = provider;
+        job.device = provider != "codex";
+        job.home = home.string();
+        job.kill_grace_ms = 300;
+        job.inbox = std::make_shared<LoginInbox>();
+        job.command = [this](LoginJob::Step step, const std::string& stage, const std::string&, LoginCommand& out, std::string*) {
+            out.argv = {"/bin/sh", (base / (step == LoginJob::Step::SignIn ? "sign-in" : "confirm")).string()};
+            out.env = {"HOME=" + stage, "PATH=" + stage + "/bin:/usr/bin:/bin", "BROWSER=" + stage + "/bin/open"};
+            return true;
+        };
+        job.says = [this](LoginSaid s) {
+            const std::lock_guard<std::mutex> lock(mu);
+            said.push_back(std::move(s));
+            cv.notify_all();
+        };
+    }
+    ~Rig() {
+        if (thread.joinable()) {
+            job.inbox->stop();
+            thread.join();
+        }
+        fs::remove_all(base);
+    }
+    void script(const std::string& name, const std::string& text) { std::ofstream(base / name) << "umask 077\n" << text << "\n"; }
+    void go() { thread = std::thread([this] { end = run_login(job); }); }
+    // What it said of `kind`, waited for; empty when it never did.
+    std::string heard(LoginSaid::Kind kind, int wait_s = 20) {
+        std::unique_lock<std::mutex> lock(mu);
+        std::string out;
+        cv.wait_for(lock, std::chrono::seconds(wait_s), [&] {
+            for (const LoginSaid& s : said) {
+                if (s.kind == kind) {
+                    out = kind == LoginSaid::Kind::CodeWanted ? "wanted" : s.value.bytes();
+                    return true;
+                }
+            }
+            return false;
+        });
+        return out;
+    }
+    LoginEnd& finish() {
+        if (!thread.joinable()) go();
+        thread.join();
+        // Nothing secret was said to the log, and nothing of the sign-in is left behind but its login.
+        const nexus::test::LeakScan scans[] = {nexus::test::LeakScan(kSecret), nexus::test::LeakScan(kPasted), nexus::test::LeakScan(kToken)};
+        for (const LoginSaid& s : said) {
+            for (const auto& scan : scans) CHECK(!scan.in(s.line));
+        }
+        for (const auto& scan : scans) CHECK(!scan.in(end.why));
+        for (const auto& e : fs::directory_iterator(home)) CHECK(e.path().filename().string().rfind(".signin-", 0) != 0);
+        CHECK(!fs::exists(home / ".nexus-sign-in"));
+        return end;
+    }
+};
+
+// One request to the page, as a browser makes it.
+std::string fetch(const std::string& url, const std::string& more = {}, const std::string& suffix = {}) {
+    const std::size_t slash = url.find('/', 7);
+    const std::string host = url.substr(7, slash - 7);
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in at{};
+    at.sin_family = AF_INET;
+    at.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    at.sin_port = htons(static_cast<std::uint16_t>(std::stoi(host.substr(host.find(':') + 1))));
+    std::string out;
+    if (::connect(fd, reinterpret_cast<const sockaddr*>(&at), sizeof at) == 0) {
+        const std::string request = "GET " + url.substr(slash) + suffix + " HTTP/1.1\r\nHost: " + host + "\r\n" + more + "\r\n";
+        (void)!::write(fd, request.data(), request.size());
+        char buf[4096];
+        for (ssize_t n = 0; (n = ::read(fd, buf, sizeof buf)) > 0;) out.append(buf, static_cast<std::size_t>(n));
+    }
+    ::close(fd);
+    return out;
+}
+
+std::string cookie_of(const std::string& response) {
+    const std::size_t at = response.find("nexus_signin=");
+    return at == std::string::npos ? std::string() : "Cookie: " + response.substr(at, 13 + 64) + "\r\n";
+}
+
+const std::string kGrokSays = "echo 'Visit https://accounts.x.ai/device and enter FXTR-0001 there'\n";
+
+void codex_device() {
+    Rig r("codex-device", "codex",
+          "printf 'Open \\033[94mhttps://auth.openai.com/codex/device\\033[0m\\r\\nEnter this one-time code (soon)\\r\\n  QX7P-4JK2N\\r\\n'\n"
+          "while [ ! -e '" + (fs::canonical(fs::current_path()) / "login-run-codex-device/approved").string() + "' ]; do sleep 0.05; done\n"
+          "[ -t 0 ] || exit 9\nprintf '%s' '" + kCodex + "' > \"$HOME/.codex/auth.json\"\n");
+    r.job.device = true;
+    std::ofstream(r.home / "keep") << "x";
+    fs::create_directories(r.home / ".codex");
+    std::ofstream(r.home / ".codex/auth.json") << "old";
+    r.go();
+    const std::string url = r.heard(LoginSaid::Kind::Url);
+    CHECK(isLocalSignInPage(url));
+    CHECK(r.heard(LoginSaid::Kind::Page) == "https://auth.openai.com/codex/device?user_code=QX7P-4JK2N");
+    CHECK(read(r.home / ".codex/auth.json") == "old");      // the login that is there is not touched meanwhile
+    // The page itself, for a window on this machine.
+    const std::string page = fetch(url);
+    const std::string cookie = cookie_of(page);
+    CHECK(page.find("200 OK") != std::string::npos && !cookie.empty());
+    CHECK(fetch(url, cookie, "/status").find("\"code\":\"QX7P-4JK2N\"") != std::string::npos);
+    CHECK(fetch(url).find(" 403 ") != std::string::npos);
+    std::ofstream(r.base / "approved") << "x";
+    std::string last;
+    for (int i = 0; i < 400 && last.find("\"done\"") == std::string::npos; ++i) {
+        last = fetch(url, cookie, "/status");
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    CHECK(last.find("\"says\":\"done\"") != std::string::npos);
+    CHECK(r.finish().kind == Kind::SignedIn);
+    CHECK(read(r.home / ".codex/auth.json") == kCodex && fs::exists(r.home / "keep"));
+    CHECK((fs::status(r.home / ".codex/auth.json").permissions() & fs::perms::all) == (fs::perms::owner_read | fs::perms::owner_write));
+}
+
+void codex_browser() {
+    // Codex's browser login starts when its page is opened, and the page goes on by itself.
+    Rig r("codex-browser", "codex",
+          ": > \"" + (fs::canonical(fs::current_path()) / "login-run-codex-browser/started").string() + "\"\n"
+          "echo 'https://auth.openai.com/oauth/authorize?client_id=fake&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback'\n"
+          "sleep 0.5\nprintf '%s' '" + kCodex + "' > \"$HOME/.codex/auth.json\"\n");
+    r.go();
+    const std::string url = r.heard(LoginSaid::Kind::Url);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK(!fs::exists(r.base / "started"));
+    const std::string page = fetch(url);
+    CHECK(page.find("follows = true") != std::string::npos);
+    CHECK(r.finish().kind == Kind::SignedIn && read(r.home / ".codex/auth.json") == kCodex);
+    CHECK(r.heard(LoginSaid::Kind::Page, 0).empty());
+}
+
+void codex_refusals() {
+    {
+        Rig r("codex-off", "codex", "echo 'Error: device code login is not enabled for this server.'; exit 1");
+        r.job.device = true;
+        CHECK(r.finish().kind == Kind::Ended && r.end.why == "it exited 24");
+    }
+    {   // Exit 0 and no login, or half a one, or an API key, is no sign-in: the login that was there stays.
+        for (const std::string& left : {std::string(), kCodex.substr(0, 40), std::string(R"({"OPENAI_API_KEY":"sk-made-up"})")}) {
+            Rig r("codex-half", "codex", left.empty() ? "exit 0" : "printf '%s' '" + left + "' > \"$HOME/.codex/auth.json\"");
+            r.job.device = true;
+            fs::create_directories(r.home / ".codex");
+            std::ofstream(r.home / ".codex/auth.json") << "old";
+            CHECK(r.finish().kind == Kind::Ended && r.end.why == "it exited 23" && read(r.home / ".codex/auth.json") == "old");
+        }
+    }
+    {   // Another identity's login, for an account that is listed as a personal one.
+        Rig r("codex-other", "codex", "printf '%s' '" + kCodex + "' > \"$HOME/.codex/auth.json\"");
+        r.job.device = true;
+        r.job.accept = [](std::string_view) { return 11; };
+        CHECK(r.finish().kind == Kind::Ended && r.end.why == "it exited 11" && !fs::exists(r.home / ".codex/auth.json"));
+    }
+    {   // Its login is a link to somewhere else: never followed.
+        Rig r("codex-link", "codex", "printf '%s' '" + kCodex + "' > \"$HOME/real\"; ln -s ../real \"$HOME/.codex/auth.json\"");
+        r.job.device = true;
+        CHECK(r.finish().kind == Kind::Ended && !fs::exists(fs::symlink_status(r.home / ".codex/auth.json")));
+    }
+}
+
+void antigravity() {
+    const std::string asks = "echo 'Go to https://accounts.google.com/o/oauth2/auth?x=1'\nprintf 'Paste the code: '\nread -r code\n";
+    const std::string saves = "mkdir \"$HOME/.gemini/antigravity-cli\"; printf '%s' '" + kGoogle +
+                              "' > \"$HOME/.gemini/antigravity-cli/antigravity-oauth-token\"\n";
+    {
+        Rig r("agy", "antigravity", asks + "[ \"$code\" = '" + kPasted + "' ] || exit 1\n" + saves);
+        r.go();
+        CHECK(r.heard(LoginSaid::Kind::Url) == "https://accounts.google.com/o/oauth2/auth?x=1");
+        CHECK(r.heard(LoginSaid::Kind::CodeWanted) == "wanted");
+        r.job.inbox->code(SecretValue("two words"));    // no code: dropped, and the next is still taken
+        r.job.inbox->code(SecretValue(kPasted));
+        r.job.inbox->code(SecretValue("another"));      // one alone
+        CHECK(r.finish().kind == Kind::SignedIn);
+        CHECK(read(r.home / ".gemini/antigravity-cli/antigravity-oauth-token") == kGoogle);
+    }
+    {
+        Rig r("agy-refused", "antigravity", asks + "echo 'invalid_grant'; exit 1");
+        r.go();
+        CHECK(r.heard(LoginSaid::Kind::CodeWanted) == "wanted");
+        r.job.inbox->code(SecretValue(kPasted));
+        CHECK(r.finish().why == "it exited 21");
+    }
+    {   // A second question is a refusal of the first answer: the run ends itself.
+        Rig r("agy-again", "antigravity", asks + "echo; printf 'Enter the code: '; read -r code; sleep 60");
+        r.go();
+        CHECK(r.heard(LoginSaid::Kind::CodeWanted) == "wanted");
+        r.job.inbox->code(SecretValue(kPasted));
+        CHECK(r.finish().why == "it exited 24");
+    }
+}
+
+void muse() {
+    const std::string signs = "echo 'https://auth.meta.com/device code ABCD-1234 '\nmkdir -p \"$HOME/.config/muse\"\nprintf '%s' '" + kMuse +
+                              "' > \"$HOME/.config/muse/auth.json\"\n";
+    const auto server = [](const std::string& account, const std::string& usage) {
+        return "while read -r l; do case \"$l\" in\n"
+               "*'\"initialize\"'*) echo '{\"method\":\"noise\"}'; echo '{\"id\":1,\"result\":{}}' ;;\n"
+               "*account/read*) echo '{\"id\":2," + account + "}' ;;\n*usage/refresh*) echo '{\"id\":3," + usage + "}' ;;\nesac; done";
+    };
+    const std::string in = "\"result\":{\"state\":\"accountLogin\",\"credentialRequired\":true}";
+    {
+        Rig r("muse", "muse", signs + "exit 3", server(in, "\"result\":{\"subscriptionActive\":true}"));    // its own exit says little
+        CHECK(r.finish().kind == Kind::SignedIn && read(r.home / ".config/muse/auth.json") == kMuse);
+        CHECK(r.heard(LoginSaid::Kind::Page, 0) == "https://auth.meta.com/device?user_code=ABCD-1234");
+    }
+    for (const std::string& no : {server("\"result\":{\"state\":\"loggedOut\"}", ""), server(in, "\"result\":{\"subscriptionActive\":false}")}) {
+        Rig r("muse-no", "muse", signs, no);
+        CHECK(r.finish().kind == Kind::Ended && !fs::exists(r.home / ".config/muse/auth.json"));
+    }
+    {
+        // Not to be reached: no sign-in now. The next one asks again first, and has it without a browser.
+        Rig r("muse-later", "muse", signs, "exit 1");
+        r.thread = std::thread([&] { r.end = run_login(r.job); });
+        r.thread.join();
+        CHECK(r.end.kind == Kind::Ended && r.end.why == "it exited 25" && fs::exists(r.home / ".nexus-sign-in"));
+        r.script("confirm", server(in, "\"result\":{\"subscriptionActive\":true}"));
+        r.script("sign-in", "exit 1");
+        CHECK(r.finish().kind == Kind::SignedIn && read(r.home / ".config/muse/auth.json") == kMuse);
+    }
+}
+
+void claude() {
+    const std::string opens = "open '" + kCallback + "' || exit 8\n";
+    {
+        Rig r("claude-token", "claude", opens + "printf 'example sk-ant-oat01-short\\r\\n%s\\r\\n' '" + kToken + "'");
+        r.job.how = LoginJob::How::ClaudeToken;
+        r.job.device = false;
+        CHECK(r.finish().kind == Kind::Token && r.end.value.bytes() == kToken);
+        CHECK(r.heard(LoginSaid::Kind::Url, 0) == kCallback);
+    }
+    const std::string verified = opens + "echo 'If it did not open, visit: " + kPastePage + " '\nprintf 'Paste code here if prompted > '\nread -r code\n"
+                                 "[ \"$code\" = '" + kPasted + "' ] || exit 7\nprintf '%s' '{\"claudeAiOauth\":{\"accessToken\":\"" + kSecret +
+                                 "\",\"refreshToken\":\"r\",\"expiresAt\":4102444800000,\"scopes\":[\"user:inference\"]}}' > \"$HOME/.claude/.credentials.json\"\n";
+    const std::string status = "echo '{\"loggedIn\":true,\"authMethod\":\"claude.ai\",\"apiProvider\":\"firstParty\",\"email\":\"pat@example.com\"}'";
+    {
+        Rig r("claude-verified", "claude", verified, status);
+        r.job.how = LoginJob::How::ClaudeVerified;
+        r.job.device = false;
+        r.go();
+        CHECK(r.heard(LoginSaid::Kind::Url) == kCallback && r.heard(LoginSaid::Kind::Page) == kPastePage);
+        r.job.inbox->code(SecretValue(kPasted));
+        CHECK(r.finish().kind == Kind::ClaudeLogin && r.end.email == "pat@example.com");
+        CHECK(r.end.value.bytes().find("\"version\":1,\"email\":\"pat@example.com\",\"credential\":{\"accessToken\":\"" + kSecret) != std::string::npos);
+    }
+    {   // It says who signed in, or there is no sign-in.
+        Rig r("claude-nobody", "claude", "printf x > \"$HOME/.claude/.credentials.json\"", "echo '{\"loggedIn\":false}'");
+        r.job.how = LoginJob::How::ClaudeVerified;
+        CHECK(r.finish().kind == Kind::Ended && r.end.why == "it exited 12");
+    }
+    {   // A browser on another machine: its redirect is replayed to the program's own listener here, once.
+        Rig r("claude-redirect", "claude", opens + "sleep 60");
+        r.job.how = LoginJob::How::ClaudeToken;
+        const int listener = ::socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in at{};
+        at.sin_family = AF_INET;
+        at.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        socklen_t size = sizeof at;
+        CHECK(::bind(listener, reinterpret_cast<const sockaddr*>(&at), sizeof at) == 0 && ::listen(listener, 4) == 0 &&
+              ::getsockname(listener, reinterpret_cast<sockaddr*>(&at), &size) == 0);
+        r.go();
+        CHECK(r.heard(LoginSaid::Kind::Url) == kCallback);
+        SignInTarget target;
+        target.port = ntohs(at.sin_port);
+        target.path = "/callback";
+        target.host = "localhost";
+        r.job.inbox->redirect(target, SecretValue("code=" + kPasted + "&state=fakeState"));
+        const int got = ::accept(listener, nullptr, nullptr);
+        char buf[1024] = {};
+        (void)!::read(got, buf, sizeof buf - 1);
+        CHECK(std::string(buf).rfind("GET /callback?code=" + kPasted + "&state=fakeState HTTP/1.1\r\nHost: localhost:", 0) == 0);
+        ::close(got);
+        ::close(listener);
+        r.job.inbox->stop();
+        CHECK(r.finish().why == "it was ended");
+    }
+}
+
+void endings() {
+    {   // Cancelled: the program and what it started go, one that will not hear it too, and the old login stays.
+        Rig r("stop", "grok", "trap '' TERM HUP\n" + kGrokSays + "sh -c 'trap \"\" TERM HUP; echo $$ > \"$HOME/../child\"; sleep 60' &\nsleep 60");
+        r.go();
+        CHECK(!r.heard(LoginSaid::Kind::Page).empty());
+        for (int i = 0; i < 400 && read(r.home / "child").empty(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        const pid_t child = static_cast<pid_t>(std::stol(read(r.home / "child")));
+        r.job.inbox->stop();
+        CHECK(r.finish().kind == Kind::Ended && r.end.why == "it was ended");
+        bool gone = false;
+        for (int i = 0; i < 400 && !(gone = ::kill(child, 0) != 0); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        CHECK(gone);
+    }
+    {
+        Rig r("deadline", "grok", kGrokSays + "sleep 60");
+        r.job.deadline_ms = 300;
+        CHECK(r.finish().why == "it was ended");
+    }
+    {   // Two sign-ins into one home: the second is told, and touches nothing.
+        Rig r("two", "grok", kGrokSays + "sleep 60");
+        r.go();
+        CHECK(!r.heard(LoginSaid::Kind::Page).empty());
+        LoginJob other = r.job;
+        other.inbox = std::make_shared<LoginInbox>();
+        other.says = nullptr;
+        CHECK(run_login(other).why == "another sign-in of this account is still ending");
+        r.job.inbox->stop();
+        (void)r.finish();
+    }
+    {   // What a killed server left is swept by the next, whatever it holds.
+        Rig r("swept", "claude", "exit 1");
+        r.job.how = LoginJob::How::ClaudeToken;
+        fs::create_directories(r.home / ".signin-0123456789abcdef/.claude");
+        std::ofstream(r.home / ".signin-0123456789abcdef/.claude/.credentials.json") << kSecret;
+        sweep_logins({r.home.string()}, "claude");
+        CHECK(!fs::exists(r.home / ".signin-0123456789abcdef"));
+        CHECK(r.finish().why == "it exited 1");
+    }
+    {
+        Rig r("nothing", "grok", "exit 0");
+        r.job.command = [](LoginJob::Step, const std::string&, const std::string&, LoginCommand&, std::string* why) {
+            *why = "the wall refused";
+            return false;
+        };
+        CHECK(r.finish().why == "its process did not start: the wall refused");
+    }
+}
+
+}  // namespace
+
+int main() {
+    codex_device();
+    codex_browser();
+    codex_refusals();
+    antigravity();
+    muse();
+    claude();
+    endings();
+    std::printf("login_run_test: %d failures\n", failures);
+    return failures == 0 ? 0 : 1;
+}
