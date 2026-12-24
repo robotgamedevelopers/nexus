@@ -107,6 +107,7 @@ std::uint64_t show_alpha(Desktop& desk) {
 void finish(World& w, Desktop& desk, engine::UnifiedServerEngine& server, std::uint64_t sid) {
     test::enqueue_completion(w.host, "alpha", "done", "done");
     require(desk.pump_until([&] { return server.drivers().session(std::to_string(sid))->open_turn == 0; }), "the turn ends");
+    desk.pump();   // the window has it too
 }
 
 // Sends `words`, and returns once alpha's driver has them. The rounds draw frames and write files, whose time is the
