@@ -9,6 +9,7 @@
 #include "desktop_test_harness.h"
 
 #include "app/engine/window_host.h"
+#include "app/engine/window_state.h"
 #include "app/sync/ai_info.h"
 #include "app/sync/picker_info.h"
 #include "app/sync/session_info.h"
@@ -134,7 +135,9 @@ void test_pickers(const char* repo_root) {
     require(window_host->frame_calls() == frames && window_host->event_calls() == events,
             "an open picker that nothing touches calls no Starlark over 100 ticks");
     key(kDown);
-    require(shell.picker()->value == "deep", "Down lights the next");
+    if (shell.picker() == nullptr || shell.picker()->value != "deep") {
+        throw std::runtime_error("Down lights the next: " + engine::window_state_json({shell, desktop.window_sync(), 640, 360}));
+    }
     key('m', kCommand);
     require(shell.picker()->value == "fast", "and its own key the one after, round the end");
     key(kUp);
