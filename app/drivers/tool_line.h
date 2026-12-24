@@ -17,6 +17,7 @@ namespace nexus::app::drivers {
 
 // What a Claude tool call acts on, from its input (v1 drivers/claude/src/driver.ts toolSummary). `raw_input` is the
 // input's own JSON text, shown when no known field names what it acts on: a parsed object has lost its order.
+// Whole: the session manager redacts it, then cuts it to v1's 200 units.
 [[nodiscard]] std::string claude_tool_summary(std::string_view name, const JsonValue* input, std::string_view raw_input);
 
 // The JSON text of member `key` of the object `object_json`, or of element `index` of the array `array_json`: empty when
