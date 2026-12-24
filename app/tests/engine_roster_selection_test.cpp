@@ -198,10 +198,10 @@ void keep_layout() {
     CHECK(kept.save(places).ok());
     std::string text;
     CHECK(cp::read_file(layout, 4096, text).code == cp::Code::not_found);   // nothing placed, nothing to keep
-    places = {{"ai:cy", "boards"}, {"tab:7", "boards"}, {"dashboard:A \"b\"", "boards"}};
+    places = {{"ai:cy", "boards"}, {"tab:7", "boards"}, {"dashboard:A \"b\"", ""}};
     CHECK(kept.save(places).ok());
     CHECK(cp::read_file(layout, 4096, text).ok());
-    CHECK(text == "{\"version\":1,\"selected\":\"\",\"tabs\":[[\"ai:cy\",\"boards\",\"\"],[\"dashboard:A \\\"b\\\"\",\"boards\",\"\"]]}\n");
+    CHECK(text == "{\"version\":1,\"selected\":\"\",\"tabs\":[[\"ai:cy\",\"boards\",\"\"],[\"dashboard:A \\\"b\\\"\",\"\",\"\"]]}\n");
     ae::TabLayoutFile again(layout);
     std::vector<aw::TabPlace> read;
     CHECK(again.load(read).ok());
@@ -212,7 +212,7 @@ void keep_layout() {
     CHECK(cp::durable_replace(layout, v1.data(), v1.size()).ok());
     CHECK(ae::TabLayoutFile(layout).load(read).ok() && read.size() == 1 && read[0].key == "ai:bo" && read[0].group == "ais");
     for (const char* bad : {"", "{}", "[]", R"({"version":2,"tabs":[]})", R"({"version":1,"tabs":[["ai:a","g"]]})",
-                            R"({"version":1,"tabs":[["ai:a","g",""],["ai:a","h",""]]})", R"({"version":1,"tabs":[["ai:a","",""]]})"}) {
+                            R"({"version":1,"tabs":[["ai:a","g",""],["ai:a","h",""]]})", R"({"version":1,"tabs":[["ai:a",7,""]]})"}) {
         CHECK(cp::durable_replace(layout, bad, std::string_view(bad).size()).ok());
         std::vector<aw::TabPlace> none;
         CHECK(!ae::TabLayoutFile(layout).load(none).ok() && none.empty());

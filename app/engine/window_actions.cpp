@@ -111,7 +111,8 @@ bool move_tab(const WindowActionContext& c, const jl::JsonValue& action, std::st
     return true;
 }
 
-// {"do": "arrange_tabs", "tabs": [[id, group], ...]}: every tab, in the person's order, each in its group of tab_groups.
+// {"do": "arrange_tabs", "tabs": [[id, group], ...]}: every tab, in the person's order, each with the group of
+// tab_groups it was moved to, "" for its own.
 // Which group takes a tab is the game's to say (scripts/views/window_layout.star).
 bool arrange(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
     const auto& object = *action.as_object();
@@ -122,10 +123,10 @@ bool arrange(const WindowActionContext& c, const jl::JsonValue& action, std::str
         const auto* row = (*tabs)[i].as_array();
         const auto* id = row != nullptr && row->size() == 2 ? (*row)[0].as_string() : nullptr;
         const auto* group = id != nullptr ? (*row)[1].as_string() : nullptr;
-        rows.emplace_back(id != nullptr ? id_of(*id) : 0, group != nullptr ? *group : std::string());
+        rows.emplace_back(group != nullptr ? id_of(*id) : 0, group != nullptr ? *group : std::string());
     }
     if (!arrange_tabs(c.shell.tab_strip(), c.shell.tab_places(), rows)) {
-        why = "it needs every tab once, each with a group";
+        why = "it needs every tab once, each with a group or none";
         return false;
     }
     return true;

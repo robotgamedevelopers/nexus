@@ -474,16 +474,16 @@ void actions() {
     };
     for (const char* bad : {R"([{"do":"arrange_tabs"}])", R"([{"do":"arrange_tabs","tabs":[["1","a"],["2","a"],["3","a"]]}])",
                             R"([{"do":"arrange_tabs","tabs":[["1","a"],["2","a"],["3","a"],["3","a"]]}])",
-                            R"([{"do":"arrange_tabs","tabs":[["1","a"],["2","a"],["3","a"],["4",""]]}])",
+                            R"([{"do":"arrange_tabs","tabs":[["1","a"],["2","a"],["3","a"],["4",7]]}])",
                             R"([{"do":"arrange_tabs","tabs":[["1","a"],["2","a"],["3","a"],["9","a"]]}])"}) {
         r = engine::run_window_actions(context, bad);
         check(r.refused.size() == 1 && layout().empty() && order() == "1342", std::string("refused: ") + bad);
     }
-    r = engine::run_window_actions(context, R"([{"do":"arrange_tabs","tabs":[["2","chat"],["1","chat"],["4","ais"],["3","ais"]]}])");
-    check(r.done == 1 && layout() == "ai:t2=chat dashboard:t1=chat ai:t4=ais ai:t3=ais " && order() == "1243",
+    r = engine::run_window_actions(context, R"([{"do":"arrange_tabs","tabs":[["2","chat"],["1",""],["4",""],["3","ais"]]}])");
+    check(r.done == 1 && layout() == "ai:t2=chat dashboard:t1= ai:t4= ai:t3=ais " && order() == "1243",
           "arranged: " + layout() + order());
     const auto state = engine::window_state_json(engine::WindowStateInput{shell});
-    check(has(state, R"("layout":[["2","chat"],["1","chat"],["4","ais"],["3","ais"]])"), "and in the state: " + state);
+    check(has(state, R"("layout":[["2","chat"],["1",""],["4",""],["3","ais"]])"), "and in the state: " + state);
     shell.tab_places().clear();
 
     for (const char* bad : {R"([{"do":"move_tab","id":"2","to":-1,"strip":["1"]}])", R"([{"do":"move_tab","id":"2"}])",

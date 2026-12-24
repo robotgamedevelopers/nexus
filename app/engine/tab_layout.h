@@ -1,9 +1,9 @@
 // Where the person put the window's tabs, once a tab was moved into another group or among tabs of another kind
-// (tab_groups, scripts/views/window_layout.star): every tab in the order it stood, each with its group. Until then there
+// (tab_groups, scripts/views/window_layout.star): every tab in the order it stood, each with the group it was moved to. Until then there
 // is none, and the strip's own order is the whole of it (tab_order.h keeps the AIs').
 //
 // Kept across launches in the window's own home, in the form of v1.0.80's tab-layout.json (src/tab_order.h SavedLayout):
-// {"version": 1, "selected": "", "tabs": [[key, group, detail], ...]}. A key is "ai:<name>", as v1's, or
+// {"version": 1, "selected": "", "tabs": [[key, group, detail], ...]}. A group is "" for a tab in its kind's own. A key is "ai:<name>", as v1's, or
 // "dashboard:<name>", where v1 had one dashboard, "sprint". `selected` and `detail` stay empty: the selection is
 // roster_selection.h's. A terminal's tab is of this launch alone and is not written.
 #pragma once
@@ -32,7 +32,8 @@ inline std::string tab_key(const window::TabState& tab) {
 }
 inline bool tab_key_lasts(std::string_view key) { return key.substr(0, 3) == "ai:" || key.substr(0, 10) == "dashboard:"; }
 
-// The person's arrangement: every open tab once, in order, with its group. False, with nothing changed, for a list that is
+// The person's arrangement: every open tab once, in order, with the group it was moved to, "" for its
+// own. False, with nothing changed, for a list that is
 // not that. The strip takes the order too, within each kind, which is all it can hold: so what still draws or keeps the
 // strip's own order (tab_order.h) agrees.
 inline bool arrange_tabs(window::TabStrip& strip, std::vector<window::TabPlace>& places,
@@ -41,7 +42,7 @@ inline bool arrange_tabs(window::TabStrip& strip, std::vector<window::TabPlace>&
     std::set<std::uint64_t> seen;
     for (const auto& [id, group] : rows) {
         const auto* tab = strip.find_tab(id);
-        if (tab == nullptr || group.empty() || !seen.insert(id).second) return false;
+        if (tab == nullptr || !seen.insert(id).second) return false;
         next.push_back({tab_key(*tab), group});
     }
     if (seen.size() != strip.tabs().size()) return false;
@@ -108,7 +109,7 @@ private:
             if (fields == nullptr || fields->size() != 3) return false;
             const auto* key = (*fields)[0].as_string();
             const auto* group = (*fields)[1].as_string();
-            if (key == nullptr || group == nullptr || group->empty() || !seen.insert(*key).second) return false;
+            if (key == nullptr || group == nullptr || !seen.insert(*key).second) return false;
             if (tab_key_lasts(*key)) places.push_back({*key, *group});
         }
         return true;

@@ -625,6 +625,7 @@ if(NEXUS_UNIFIED_ENGINE)
         add_executable(app_engine_window_layout_parity_test engine/window_layout_parity_test.cpp)
         target_link_libraries(app_engine_window_layout_parity_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_window_layout_parity_test PRIVATE ${app_warnings})
+        # Its `close` case needs the strip's history of shown tabs: registered where that is, with the dashboards' pages.
         add_test(NAME app_engine_window_layout_drop COMMAND app_engine_window_layout_parity_test drop
                  WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/..")   # the scripts are read there, as they are now
         set_tests_properties(app_engine_window_layout_drop PROPERTIES LABELS "unit" TIMEOUT 30)

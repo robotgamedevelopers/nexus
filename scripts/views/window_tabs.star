@@ -547,7 +547,7 @@ def test_strip_events():
     if event(mixed, dropped, _TEST_LAYER) != []:
         fail("a group that accepts none takes none")
     open_layer = dict(_TEST_LAYER, tab_groups = [{"id": "boards", "types": ["dashboard"], "accepts_from": ["ais"]}, {"id": "ais", "types": ["ai"]}])
-    if event(mixed, dropped, open_layer) != [{"do": "arrange_tabs", "tabs": [["1", "boards"], ["4", "boards"]]}]:
+    if event(mixed, dropped, open_layer) != [{"do": "arrange_tabs", "tabs": [["1", "boards"], ["4", ""]]}]:
         fail("one that accepts it has it where it was dropped")
     for change, want in [(_TEST_LAYER, False), (open_layer, True)]:
         if [s["exchange"] for s in header(mixed, change)["children"][0]["children"]] != [want, want]:
