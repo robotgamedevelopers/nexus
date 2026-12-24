@@ -144,7 +144,7 @@ void test_in_the_server() {
     host.calls[0].answer(r);
     CHECK(replies.size() == 1 && replies[0].find(R"("id":2,)") != std::string::npos &&
           replies[0].find(R"("isError":true)") != std::string::npos && replies[0].find("private output") != std::string::npos);
-    for (const auto& rec : audit.records()) CHECK(rec.reason.find("private output") == std::string::npos);
+    for (const auto& rec : audit.snapshot()) CHECK(rec.reason.find("private output") == std::string::npos);
     // A harness with a shell of its own is not told of it, and its call is of no tool there is.
     host.served = false;
     CHECK(say(R"({"jsonrpc":"2.0","id":5,"method":"tools/list","params":{}})").find("project_shell") == std::string::npos);

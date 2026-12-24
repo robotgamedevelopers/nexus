@@ -251,7 +251,7 @@ void test_antigravity_reads() {
     CHECK(reads(id) == std::vector<std::string>{(data / "brain" / id).string()});
     fs::create_directories(data / "mcp" / "nexus_project");
     CHECK(reads(id) == (std::vector<std::string>{(data / "mcp" / "nexus_project").string(), (data / "brain" / id).string()}));
-    for (const std::string bad : {std::string(), std::string(".."), id + "/..", "0A1B2C3D" + id.substr(8), id.substr(1)}) {
+    for (const std::string& bad : {std::string(), std::string(".."), id + "/..", "0A1B2C3D" + id.substr(8), id.substr(1)}) {
         CHECK(reads(bad).empty());
     }
     fs::remove(data / "brain" / id);
