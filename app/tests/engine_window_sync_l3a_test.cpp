@@ -333,7 +333,8 @@ void test_l3a_window_prompt_failure_and_no_replay() {
     const auto* wst_disp = shell.session_status_for(alpha_sid);
     CHECK(wst_disp != nullptr && wst_disp->error_code != "dispatch_failed" && wst_disp->open_turn_id == 0u);
     const auto* kept_snap = eng.drivers().session(scfg.session_id);
-    CHECK(kept_snap != nullptr && kept_snap->sign_in_held && !kept_snap->driver_alive && kept_snap->queue.size() == 1u &&
+    CHECK(kept_snap != nullptr && kept_snap->sign_in_held && kept_snap->driver_down && kept_snap->open_turn == 0u);
+    CHECK(kept_snap != nullptr && kept_snap->queue.size() == 1u &&
           kept_snap->queue.front().text == "while sign_in_held");
 }
 
