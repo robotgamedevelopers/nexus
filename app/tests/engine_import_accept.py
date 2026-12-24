@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """Counts what a v1.0.80 server directory holds, for the import's acceptance (roadmap row 5.8).
 
-Usage: python3 -I engine_import_accept.py <v1 server directory>
+Usage: python3 -I engine_import_accept.py <v1 server directory> [<the home of v1's login>]
 
 It shares no code with the importer: it reads v1's files with its own reader, written from v1.0.80's
 src/store/store.h, src/store/journal.h and src/sync/notes.h, and prints the lines
 `app_engine_import_accept counts <v2 state dir>` prints for the import, so that the two outputs are compared with diff.
-It only reads. It never prints a name, a text or an address: counts and checksums only.
+It only reads. It never prints a name, a text or an address: counts and checksums only. Of the secret stores it reads the
+names, which sops leaves in the clear, and never a value or a key: that each value arrived is the import's own check.
 """
 import hashlib
+import json
 import os
 import re
 import struct
@@ -281,6 +283,45 @@ def message(prompt):
     return None
 
 
+def sops_names(path):
+    """The names a nova-secrets file holds: its top-level keys with a value sealed in them (tools/secrets plainTop)."""
+    text = read(path) or b""
+    return set(re.findall(rb"^([A-Za-z_][A-Za-z0-9_]{0,127}): ENC\[", text, re.M))
+
+
+def folded(account, what):
+    return ("ACCT_" + re.sub("[^A-Za-z0-9]", "_", account) + "_" + re.sub("[^A-Za-z0-9]", "_", what)).upper()[:120].encode()
+
+
+def secrets(v1, home):
+    """Every (seat, name) the import should hold (docs/design/import-decisions.md kinds 1, 2 and 4)."""
+    config, out = os.path.join(v1, "nexus-config"), set()
+    ais = json.loads(read(os.path.join(config, "ais.json")) or b"{}").get("ais", [])
+    accounts = json.loads(read(os.path.join(config, "accounts.json")) or b"{}").get("accounts", [])
+    store = os.path.join(home or "", ".config", "nova-secrets")
+    admin = next((a["name"] for a in ais if a.get("admin")), None)
+    if home and admin and os.path.isdir(store):
+        seats = [f[:-4] for f in os.listdir(store) if f.endswith(".key") and f != "recovery.key"]
+        host = os.uname().nodename.split(".")[0]
+        for seat in seats if len(seats) == 1 else [s for s in seats if s == host]:
+            for tail in (".yaml", ".grants.yaml"):
+                out |= {(admin.encode(), n) for n in sops_names(os.path.join(store, "store", seat + tail))}
+    for a in ais:
+        vault = os.path.join(v1, "vault", a["name"])
+        for account in os.listdir(vault) if os.path.isdir(vault) else []:
+            for tail in ("owner.yaml", "owner.grants.yaml"):
+                path = os.path.join(vault, account, ".config", "nova-secrets", "store", tail)
+                out |= {(a["name"].encode(), n) for n in sops_names(path)}
+    for account in (a["name"] for a in accounts if a["provider"] == "claude"):
+        who = next((a["name"] for a in ais if account in a.get("accounts", [])), "server")
+        folder = os.path.join(v1, "accounts", account)
+        for what in ("oauth-token", "verified-claude.json"):
+            cut = what != "oauth-token" and os.path.lexists(os.path.join(folder, ".verified-claude-renew"))
+            if (read(os.path.join(folder, what)) or b"").strip() and not cut:
+                out.add((who.encode(), folded(account, what)))
+    return out
+
+
 def read(path):
     try:
         with open(path, "rb") as f:
@@ -294,8 +335,8 @@ def sha(data):
 
 
 def main():
-    if len(sys.argv) != 2:
-        sys.exit("usage: python3 -I engine_import_accept.py <v1 server directory>")
+    if len(sys.argv) not in (2, 3):
+        sys.exit("usage: python3 -I engine_import_accept.py <v1 server directory> [<the home of v1's login>]")
     v1 = sys.argv[1]
     sessions, following, applied = store(v1)
     letter = {0: b"P", 5: b"B", 1: b"A"}
@@ -381,6 +422,8 @@ def main():
     ais = {s.ai for s in sessions.values()}
     print("stopped", sum(applied.get(b"nexus:stopped:" + ai, 0) % 2 for ai in ais))
     config = os.path.join(v1, "nexus-config")
+    kept = secrets(v1, sys.argv[2] if len(sys.argv) == 3 else None)
+    print("secrets", len(kept), "sha256", sha(b"".join(b"%s\n%s\n" % k for k in sorted(kept))))
     roster = read(os.path.join(config, "ais.json"))
     if roster is None:
         roster = read(os.path.join(config, "friends.json"))
