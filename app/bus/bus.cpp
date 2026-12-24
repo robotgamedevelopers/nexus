@@ -2291,16 +2291,14 @@ std::size_t BusEngine::dispatch_all() {
             }
         }
     }
-    // Told outside mu_: tell_unknowns takes it, and the sink must not be called under it.
-    if (quiet) {
-        if (untold) (void)tell_unknowns();
-        return 0;
-    }
+    // Told outside mu_: tell_unknowns takes it, and the sink must not be called under it. Before any mail is given, which
+    // would otherwise show the message beside it.
+    if (untold) (void)tell_unknowns();
+    if (quiet) return 0;
     std::size_t total = 0;
     for (std::uint64_t id : ids) {
         total += dispatch_session(id).attempted_messages;
     }
-    if (untold) (void)tell_unknowns();
     return total;
 }
 
@@ -2323,7 +2321,10 @@ std::size_t BusEngine::tell_unknowns() {
                 st.await_person.count(ascii_lower(sess->ai_name)) != 0) {
                 continue;  // it waits as its mail does, for the person's prompt
             }
-            // Row 2.10 (Rowan, 2026-12-22): told at once, as a notice; its content is never given again by nexus.
+            // Row 2.10 (Rowan, 2026-12-22): told at once, as a notice with none of its content, while its driver runs.
+            // Where no driver runs, the mail that starts one shows the message beside it, marked as one the AI may have
+            // had (dispatch_session). The notice claims nothing the store does not hold, so it is told first and marked
+            // told after: a mark the store refuses means told twice, never not at all.
             todo.push_back(Tell{m.to_session, sess->ai_name, m.id,
                                 "[nexus: message " + m.id + " from " + m.from_ai +
                                     " may or may not have reached you before your driver stopped. nexus does not give "

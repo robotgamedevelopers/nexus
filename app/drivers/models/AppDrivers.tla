@@ -854,7 +854,7 @@ SignIn(s) ==
     /\ signInHeld[s]
     /\ queueLen[s] = 0
     /\ signInHeld' = [signInHeld EXCEPT ![s] = FALSE]
-    /\ LET up    == ~(IsHeld(s) \/ creditsOut[s])
+    /\ LET up    == ~IsHeld(s)
            opens == up /\ openTurns[s] = 0 /\ ~stopped[s] /\ wakePending[s] /\ turnsTotal < MaxTurns
        IN /\ driverDown' = [driverDown EXCEPT ![s] = IF up THEN FALSE ELSE @]
           /\ openWake' = [openWake EXCEPT ![s] = opens \/ @]
