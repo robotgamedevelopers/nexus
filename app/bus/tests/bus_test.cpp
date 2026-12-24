@@ -752,8 +752,8 @@ void test_left_running_is_told_when_it_is_given() {
           "a long gap with work running is reason enough; what was named is counted");
     send("fourth");
     (void)bus.dispatch_session(r1);
-    if (has("What you left running")) std::fprintf(stderr, "delivered %zu: %s\n", sink.delivered.size(), sink.delivered.back().prompt.c_str());
-    check(!has("What you left running"), "no summary when nothing changed");
+    check(!has("- own-1: a job") && !has("- own-2: another") && has("- and 2 more you declared"), "named once, counted after");
+    check(told == 1 + 2, "and said to be told only when it was");
 }
 
 void test_duty_availability_and_friend_notes() {
