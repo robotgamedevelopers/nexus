@@ -368,6 +368,35 @@ void a_card_over_it_has_the_keys() {
     check(rig.turns(0xff0000), "with nothing over it, it hears one");
 }
 
+// A press the page had ends there though a card came over it meanwhile; one that began on the card is never the page's.
+void a_press_ends_where_it_began() {
+    Rig rig;
+    rig.world.pages[kUrl] = page("#101010", "<div style='height:300px'></div><script>var down=0;"
+        "addEventListener('mousedown',function(){down++;},true);addEventListener('mouseup',function(){"
+        "document.documentElement.style.background=document.body.style.background=down?'#0000ff':'#ff0000';},true);</script>");
+    rig.show();
+    check(rig.turns(0x101010), "the page is drawn");
+    const auto cover = [&](bool on) {
+        rig.link = on ? R"({"ready":false,"holds":true})" : R"({"ready":true})";
+        rig.show();
+        rig.frame();
+    };
+    cover(true);
+    rig.click(20.0f, kHeight - 20.0f);
+    cover(false);
+    for (int i = 0; i < 60; ++i) {
+        rig.frame();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    check(rig.colour() == 0x101010, "a click on what covers it is not told to it");
+    (void)rig.input(ci::InputKind::pointer_down, 20.0f, kHeight - 20.0f);
+    rig.frame();
+    cover(true);
+    (void)rig.input(ci::InputKind::pointer_up, 20.0f, kHeight - 20.0f);
+    cover(false);
+    check(rig.turns(0x0000ff), "the release of its own press is");
+}
+
 void home_reload_and_failure() {
     Rig rig;
     rig.world.pages[kUrl] = page("#204060");
@@ -508,6 +537,7 @@ int main() {
     the_page_has_its_tab();
     typed_into();
     a_card_over_it_has_the_keys();
+    a_press_ends_where_it_began();
     home_reload_and_failure();
     a_page_that_means_harm();
     the_engine_trusts_no_node();

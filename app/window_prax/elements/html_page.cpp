@@ -118,8 +118,10 @@ public:
     }
 
     // Held (a card stands over the window, or its server is lost), the page is told nothing: no key, no release of one.
+    // But the end of a press it had: a drag must not go on under the bare pointer once the card is gone.
     bool event(Frame& f, const PrAppEvent& e) override {
-        if (box_ == kPrLayoutNodeNone || spec_.held) return false;
+        if (box_ == kPrLayoutNodeNone) return false;
+        if (spec_.held) return e.kind == PrAppEventKind_PointerUp && page_->event(e);
         switch (e.kind) {
         case PrAppEventKind_KeyDown:
             // The window's bindings come before the page (typed, below); one of its own ends a held arrow's scrolling.
