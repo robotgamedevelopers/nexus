@@ -165,6 +165,13 @@ void run(const char* repo_root) {
                            "The model was not changed: a setting is at most 64 printable characters.";
             }), "the refusal is said");
     require(snap()->config.model == "opus", "and the model is as it was");
+    require(desktop.window().send_session_action(sync::kCmdSessionSetEffort, alpha.session_id, "banana").is_ok(),
+            "send an effort Claude does not have");
+    require(desktop.window().flush_composer_checkpoint_for_test().ok(), "composer checkpoint written");
+    require(desktop.pump_until([&] {
+                return snap()->transcript.back().text.find("banana is not a level Claude has") != std::string::npos;
+            }), "that refusal is said too");
+    require(snap()->config.effort == "high", "and the effort is as it was");
 
     // 5. A session this window was not given is not its to act on.
     require(desktop.window().send_session_action(sync::kCmdSessionStop, alpha.session_id + 1000).is_ok(), "ask it");

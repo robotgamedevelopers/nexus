@@ -63,7 +63,8 @@ drivers::Status UnifiedServerEngine::carry_out_session_action(const sync::Prompt
         return drivers::Status::refused("unknown act on a session: " + row.action);
     const auto refusal = ask_game(starlark_.get(), "scripts/policy/session_settings.star", "setting_refused",
                                   std::string("[\"") + (model ? "model" : "effort") + "\"," +
-                                      jl::json_escape(row.prompt) + "]");
+                                      jl::json_escape(row.prompt) + ",\"" +
+                                      std::string(drivers::harness_name(snap->config.harness)) + "\"]");
     if (!refusal) return drivers::Status::refused("the session_settings policy failed");
     if (const auto* words = refusal->as_string()) return drivers_->append_mid_turn_notice(sid, *words);
     return drivers_->set_model_or_effort(sid, model, row.prompt);
