@@ -670,7 +670,7 @@ Status WindowSync::handle_delta_batch(store::ByteSpan body) {
             const store::SchemaVersion sv{mj, mn, mrm};
             const store::ByteSpan val_sp = ar.span();
             if (below_history_unlocked(kind_sv, key_sv)) continue;
-            if (kind_sv == kKindSessionTranscript) shorter.emplace_back(key_sv, val_sp);
+            if (!history_first_.empty() && kind_sv == kKindSessionTranscript) shorter.emplace_back(key_sv, val_sp);
 
             auto kit = kinds_.find(lookup_scratch_.kind);
             if (kit != kinds_.end()) kit->second = sv;
@@ -697,7 +697,7 @@ Status WindowSync::handle_delta_batch(store::ByteSpan body) {
                     store::Bytes(val_sp.begin(), val_sp.end())});
             }
         } else {
-            if (kind_sv == kKindSessionTranscript) shorter.emplace_back(key_sv, store::ByteSpan());
+            if (!history_first_.empty() && kind_sv == kKindSessionTranscript) shorter.emplace_back(key_sv, store::ByteSpan());
             records_.erase(lookup_scratch_);
             if (need_watch) {
                 events.push_back(store::WatchEvent{tx_seq, op, lookup_scratch_.kind, lookup_scratch_.key, 0, {}, {}});
