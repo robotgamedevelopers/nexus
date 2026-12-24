@@ -54,6 +54,7 @@ struct FakeDisk {
     HomeLook look() const {
         HomeLook l;
         l.exists = [this](const std::string& p) { return dirs.contains(p) || files.contains(p) || links.contains(p); };
+        l.isLink = [this](const std::string& p) { return links.contains(p); };
         l.isDirectory = [this](const std::string& p) { return dirs.contains(p); };
         l.isEmpty = [this](const std::string& p) { return dirs.contains(p) && !full.contains(p); };
         l.isCheckout = [this](const std::string& p) { return checkouts.contains(p); };
@@ -166,6 +167,60 @@ void noMemoryHome() {
     CHECK((c == std::vector<std::string>{"/node", "/main.js", "--no-memory"}));
 }
 
+// All real drivers see the same paths before and after a repair, even on another account.
+void layout() {
+    const std::string home = "/Users/me", own = home + "/nexus/emma";
+    for (const char* harness : {"claude", "codex", "grok", "muse", "antigravity"}) {
+        accounts::Registry r = emmaToday();
+        r.accounts = {accounts::Account{"emma-pro", harness}};
+        r.ais[0].instances[0].dir = own;
+        FakeDisk disk;
+        disk.dirs = {home, home + "/nexus", own};
+        const auto fresh = planHome(r, home, "studio", "emma", "", {}, disk.look());
+        CHECK(fresh.refusals.empty());
+        CHECK((fresh.makeDirs == std::vector<std::string>{own + "/working-memory", own + "/cairns", own + "/work"}));
+        std::vector<std::string> command{"driver"};
+        addMemory(&command, harness, home, &fresh.after, "emma");
+        CHECK((command == std::vector<std::string>{"driver", "--memory-dir", own + "/working-memory"}));
+
+        // Existing default memory belongs to the AI. It cannot become an old-home grant inside ~/.nexus.
+        const std::string existing = aiMemoryDir(home, &r, "emma");
+        disk.dirs.insert(existing);
+        const auto empty = planHome(r, home, "studio", "emma", "", {}, disk.look());
+        CHECK(empty.refusals.empty() && empty.makeDirs == fresh.makeDirs);
+        CHECK(empty.after.ais == fresh.after.ais);
+        disk.full.insert(existing);
+        const auto filled = planHome(r, home, "studio", "emma", "", {}, disk.look());
+        CHECK(filled.refusals.empty() && filled.after.ais.front().oldHomes.empty());
+        command = {"driver"};
+        addMemory(&command, harness, home, &filled.after, "emma");
+        CHECK((command == std::vector<std::string>{"driver", "--memory-dir", existing}));
+        CHECK(!has(filled.makeDirs, "working-memory"));
+
+        r.ais[0].memory = own + "/notes";
+        r.ais[0].cairns = own + "/sessions";
+        disk.dirs.insert(r.ais[0].memory);
+        disk.dirs.insert(r.ais[0].cairns);
+        const auto repair = planHome(r, home, "studio", "emma", "", {}, disk.look());
+        CHECK(repair.refusals.empty() && repair.after.ais == r.ais);
+        CHECK((repair.makeDirs == std::vector<std::string>{own + "/work"}));
+
+        const std::string alias = home + "/alias";
+        disk.links[alias] = own;
+        r.ais[0].instances[0].dir = alias;
+        const auto same = planHome(r, home, "studio", "emma", "", {}, disk.look());
+        CHECK(same.refusals.empty() && same.after.ais == repair.after.ais);
+        CHECK(same.makeDirs == repair.makeDirs);
+
+        auto moving = emmaToday();
+        moving.accounts = r.accounts;
+        moving.ais[0].cairns = home + "/saved-notes";
+        const auto moved = planHome(moving, home, "studio", "emma", "", {}, disk.look());
+        CHECK(moved.refusals.empty() && moved.after.ais.front().cairns == home + "/saved-notes");
+        CHECK(!has(moved.makeDirs, "/cairns") && has(moved.steps, "keep cairns"));
+    }
+}
+
 void refusals() {
     FakeDisk disk;
     disk.dirs = {"/Users/me", "/Volumes/nova"};
@@ -192,9 +247,22 @@ void refusals() {
     accounts::Registry inDocuments = before;
     inDocuments.homeRoot = "/Users/me/Documents/nexus";
     CHECK(refused(inDocuments, "", {}, disk, "~/Documents"));
+    FakeDisk linkedHome = disk;
+    linkedHome.links["/Users/me/nexus/emma"] = "/Users/me/existing";
+    CHECK(refused(before, "", {}, linkedHome, "is a link"));
     FakeDisk file = disk;
     file.files = {"/Users/me/nexus/emma"};
     CHECK(refused(before, "", {}, file, "is not a directory"));
+    for (const char* name : {"work", "working-memory", "cairns"}) {
+        FakeDisk collision = disk;
+        collision.dirs.insert("/Users/me/nexus/emma");
+        const std::string at = std::string("/Users/me/nexus/emma/") + name;
+        collision.files.insert(at);
+        CHECK(refused(before, "", {}, collision, at));
+        collision.files.clear();
+        collision.links[at] = "/Users/me/other";
+        CHECK(refused(before, "", {}, collision, at));
+    }
     FakeDisk full = disk;
     full.dirs.insert("/Users/me/nexus/emma");
     full.full.insert("/Users/me/nexus/emma");
@@ -254,6 +322,59 @@ std::map<std::string, std::string> tree(const std::string& dir) {
         if (e.is_regular_file()) out[e.path().string()] = slurp(e.path().string());
     }
     return out;
+}
+
+// Rehearse on a copy with existing data. The source and every file of the copy must survive both runs.
+void inPlace() {
+    namespace fs = std::filesystem;
+    char tmpl[] = "one-home-copy-XXXXXX";
+    const char* made = ::mkdtemp(tmpl);
+    CHECK(made != nullptr);
+    if (made == nullptr) return;
+    Paths p;
+    p.home = fs::canonical(made).string();
+    p.dir = p.home + "/.nexus/server";
+    const std::string source = p.home + "/fixture";
+    const std::string own = p.home + "/nexus/emma";
+    fs::create_directories(p.dir);
+    fs::create_directories(source + "/notes");
+    fs::create_directories(source + "/sessions");
+    spit(source + "/notes/MEMORY.md", "remember this");
+    spit(source + "/sessions/log", "keep this");
+    spit(source + "/draft", "uncommitted");
+    fs::create_directories(p.home + "/nexus");
+    fs::create_directory_symlink(source, own);
+    const auto linked = planHome(emmaToday(), p.home, "studio", "emma", "", {}, realHomeLook(p.home));
+    CHECK(has(linked.refusals, "is a link"));
+    fs::remove(own);
+    fs::copy(source, own, fs::copy_options::recursive);
+    const auto original = tree(source);
+    const auto copied = tree(own);
+    ConfigRepo repo(p.dir + "/nexus-config");
+    std::string why;
+    CHECK(repo.open(&why));
+    auto r = emmaToday();
+    r.ais[0].instances[0].dir = own;
+    r.ais[0].memory = own + "/notes";
+    r.ais[0].cairns = own + "/sessions";
+    CHECK(repo.keep(r, "test: copied layout", &why));
+    fs::create_directory_symlink(source, own + "/work");
+    CHECK(homeCommand(p, {"make", "emma"}, "studio") == 1);
+    CHECK(fs::is_symlink(own + "/work"));
+    fs::remove(own + "/work");
+    CHECK(homeCommand(p, {"plan", "emma"}, "studio") == 0);
+    CHECK(!fs::exists(own + "/work"));
+    for (int i = 0; i < 2; ++i) {
+        const auto before = fs::status(own + "/sessions").permissions();
+        CHECK(homeCommand(p, {"make", "emma"}, "studio") == 0);
+        CHECK(fs::is_directory(own + "/work"));
+        CHECK(fs::status(own + "/sessions").permissions() == before);
+        CHECK(tree(source) == original && tree(own) == copied);
+        accounts::Registry after;
+        std::vector<std::string> errors;
+        CHECK(repo.working(&after, &errors) && after.ais == r.ais);
+    }
+    fs::remove_all(p.home);
 }
 
 void make() {
@@ -340,11 +461,13 @@ int main(int argc, char** argv) {
     if (group.empty() || group == "unit") {
         plainAI();
         noMemoryHome();
+        layout();
         plan();
         refusals();
         dropAndShow();
     }
     if (group.empty() || group == "functional") {
+        inPlace();
         make();
     }
     if (failures != 0) {
