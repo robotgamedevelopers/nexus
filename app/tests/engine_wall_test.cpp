@@ -1609,7 +1609,9 @@ void test_walled_job_and_driver_enforcement() {
                     // persisted before crash while idle ada's driver already exited):
                     const fs::path crash_state = root / "crash_live_seat_state";
                     const fs::path bob_quick_sh = allowed_dir / "bob_quick_driver.sh";
-                    write_file(bob_quick_sh, "#!/bin/sh\nsleep 1\n");
+                    // It lives until the start has written to it: on a loaded machine a driver that slept a second and
+                    // left was gone before the first line, and the start failed with EPIPE.
+                    write_file(bob_quick_sh, "#!/bin/sh\nread line\nsleep 1\n");
                     ::chmod(bob_quick_sh.c_str(), 0755);
                     const pid_t orphan_bob_pid = ::fork();
                     if (orphan_bob_pid == 0) {

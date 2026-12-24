@@ -3,12 +3,14 @@
 #
 # NEXUS_PRAX_PIN picks the pin:
 #   fork      the default, and the build every required CI job makes: the fork's nexus-android (below).
-#   main      the fork's main (cc3f70a3): upstream pdoane/prax main (f302e457, #170) with the fifteen branches
+#   main      the fork's main (522c41e8): upstream pdoane/prax main (f302e457, #170) with the fifteen branches
 #             offered to Patrick as upstream pull requests merged (#137, #171 to #184), the seven nexus commits ported
 #             onto upstream's split backend layout (the Android app backend and the Wayland fixes, from the fork's
 #             nexus-v2-upstream), and the two presenter fixes cut again for lib/draw (e33c3b72, a Wayland presenter
 #             presents the newest frame; d270d583, a presenter's swap chain follows its window's surface, by
-#             prDrawPresenterSetSurface). The fork's FORK.md lists what main carries. The port of v2 onto upstream's
+#             prDrawPresenterSetSurface), with da2c9c6d (a spawned process's environment on POSIX) and 91fac67a (a UIKit
+#             display link asks for the screen's fastest rate once the screen is known, so an iPhone or iPad at 120 Hz
+#             is driven at 120 Hz, not 60). The fork's FORK.md lists what main carries. The port of v2 onto upstream's
 #             layout (working/prax-latest/V2-PORT-PLAN.md, section 5) builds against it: nexus's sources see
 #             NEXUS_PRAX_UPSTREAM=1 (upstream's layout) and choose their side of each difference in src/prax_compat.h.
 #             v2 does not build at this pin until the port's slices are in; the prax-upstream workflow
@@ -61,10 +63,10 @@ set_property(CACHE NEXUS_PRAX_PIN PROPERTY STRINGS fork main)
 
 set(nexus_prax_url_fork https://codeload.github.com/robotgamedevelopers/prax/tar.gz/77764d7c5a0518fb8be3ba05082c0a6d7497cb56)
 set(nexus_prax_sha256_fork ddf02cddf6bec9cb64556058084572d863060b9581d9ad3599a06d4e0ed0bfce)
-# The main pin: a commit of the fork's main, cc3f70a3. Each Prax change the port needs is merged into the fork's main
+# The main pin: a commit of the fork's main, 522c41e8. Each Prax change the port needs is merged into the fork's main
 # (FORK.md) and bumped here, as a pull request of its own, to that newer commit.
-set(nexus_prax_url_main https://codeload.github.com/robotgamedevelopers/prax/tar.gz/da2c9c6d9657f318bb518b155cf22482a90382c7)
-set(nexus_prax_sha256_main 923b93955fd90d16ed3bfd6979b92487d8fd6af0b3f0964212f7f99afb451a4f)
+set(nexus_prax_url_main https://codeload.github.com/robotgamedevelopers/prax/tar.gz/522c41e83fabefdcc78be37ec9c68e6a8d24c467)
+set(nexus_prax_sha256_main 6e25d11ecf9212aaa04b9d6f47de756db4af39baa7897ca2d8f1bc92fa6d504e)
 
 if(NOT NEXUS_PRAX_PIN MATCHES "^(fork|main)$")
     message(FATAL_ERROR "NEXUS_PRAX_PIN is '${NEXUS_PRAX_PIN}', not fork or main")

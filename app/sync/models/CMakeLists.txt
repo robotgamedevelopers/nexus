@@ -99,3 +99,31 @@ app_sync_tlc(app_sync_tlc_trace_faulty_wedge AppSyncTrace AppSyncTrace.cfg invar
              WALK app_sync_walk DATA AppSyncTraceData SEED 1 STEPS 1 FAULTY wedge)
 app_sync_tlc(app_sync_cursor_trace_faulty AppSyncCursorTrace AppSyncCursorTrace.cfg invariant PROPERTY Matches NODEADLOCK
              WALK app_sync_walk DATA AppSyncCursorTraceData SEED 1 STEPS 1 FAULTY pendinggrey MODE --cursor)
+
+# A blob the server does not hold, answered by the engine's resolver now or later (reply images): the model at two
+# ids and two asks each, its two reversed witnesses, and the trace walk over the real ServerSync and WindowSync.
+app_sync_tlc(app_sync_blob_tlc_model AppBlobResolve AppBlobResolve.cfg pass NODEADLOCK)
+app_sync_tlc(app_sync_blob_tlc_resolve_twice AppBlobResolve witnesses/WAppBlobResolveTwice.cfg invariant PROPERTY OneJob NODEADLOCK)
+app_sync_tlc(app_sync_blob_tlc_silent_refusal AppBlobResolve witnesses/WAppBlobSilentRefusal.cfg invariant PROPERTY AnswerOwed NODEADLOCK)
+foreach(seed 1 2 3)
+    app_sync_tlc(app_sync_blob_trace_${seed} AppBlobResolveTrace AppBlobResolveTrace.cfg pass
+                 WALK app_sync_blob_walk DATA AppBlobResolveTraceData SEED ${seed} STEPS 200)
+endforeach()
+app_sync_tlc(app_sync_blob_trace_faulty AppBlobResolveTrace AppBlobResolveTrace.cfg invariant PROPERTY Matches NODEADLOCK
+             WALK app_sync_blob_walk DATA AppBlobResolveTraceData SEED 1 STEPS 1 FAULTY resolvetwice)
+
+# A file the window sends the server (attachments), in chunks one at a time, answered now or later by the engine's
+# receiver: the model at two uploads of two chunks and one dropped link or new window, its three reversed witnesses, and the trace
+# walk over the real ServerSync and WindowSync.
+app_sync_tlc(app_sync_upload_tlc_model AppUpload AppUpload.cfg pass NODEADLOCK)
+app_sync_tlc(app_sync_upload_tlc_no_wait AppUpload witnesses/WAppUploadNoWait.cfg invariant PROPERTY StopAndWait NODEADLOCK)
+app_sync_tlc(app_sync_upload_tlc_silent_refusal AppUpload witnesses/WAppUploadSilentRefusal.cfg invariant PROPERTY AnswerOwed NODEADLOCK)
+app_sync_tlc(app_sync_upload_tlc_by_id AppUpload witnesses/WAppUploadById.cfg invariant PROPERTY OwnAnswer NODEADLOCK)
+foreach(seed 1 2 3)
+    app_sync_tlc(app_sync_upload_trace_${seed} AppUploadTrace AppUploadTrace.cfg pass
+                 WALK app_sync_upload_walk DATA AppUploadTraceData SEED ${seed} STEPS 200)
+endforeach()
+app_sync_tlc(app_sync_upload_trace_faulty AppUploadTrace AppUploadTrace.cfg invariant PROPERTY Matches NODEADLOCK
+             WALK app_sync_upload_walk DATA AppUploadTraceData SEED 1 STEPS 1 FAULTY twice)
+app_sync_tlc(app_sync_upload_trace_faulty_by_id AppUploadTrace AppUploadTrace.cfg invariant PROPERTY Matches NODEADLOCK
+             WALK app_sync_upload_walk DATA AppUploadTraceData SEED 1 STEPS 1 FAULTY byid)
