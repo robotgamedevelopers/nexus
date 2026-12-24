@@ -37,6 +37,53 @@ def set_aside_notice(moved):
     return ("nexus set aside " + "; and ".join(said) + ". They are kept as they were and not " +
             "delivered; a build that can read them brings them back.")
 
+# What the server's log says of the outside message bus (app/engine/outside_bus.h), by the engine's kind for it; "" for a
+# kind with nothing to say. inbox is an AI's name, or "" for what is no one inbox's.
+_OUTSIDE = {
+    "invalid_grant": "invalid message bus grant; use an inbox name and a loopback Redis port",
+    "start_failed": "the hook could not be started: %s; retrying",
+    "exited": "hook exited; check the Redis endpoint, bus credentials and inbox ownership; retrying",
+    "inbox_held": "another hook holds this inbox (another nexus server, or a session outside nexus under this name); waiting for it to release",
+    "bus_unavailable": "the bus is unavailable; check its Redis endpoint and credentials",
+    "parked_too_old": "nova-bus here does not take --nexus-server, which the prefixed bus names need; the inbox is hooked again when nova-bus is replaced",
+    "parked_mark_refused": "nova-bus refused --nexus-server: it could not read the server's mark; the inbox is hooked again when the mark changes",
+    "unparked": "what the hook waited for changed; hooking it again",
+    "mark_missing": "%s; no inbox is hooked until it is",
+    "mark_in_place": "the server's mark is in place; the inboxes are hooked as nexus/<name>",
+    "claim_held": "its hook claims the name, but each delivery to it is refused (the reason is said above), so the hook ends and is started again until a delivery is taken",
+    "killed_past_release": "the hook did not end in time after it was asked to release its inbox, so it was killed; the next hook for it may wait up to 30 s for its presence to lapse",
+    "invalid_envelope": "the pending message has an invalid envelope (its ids, its sender, or a subject over 1 MiB); correct the message on the bus",
+    "roster_unreadable": "cannot read the message bus roster from the registry (%s); check the registry's address and password",
+    "reader_not_started": "cannot start the registry reader for the message bus: %s",
+    "left_off_duty": "off duty; the message stays in its inbox and is delivered when it is back",
+    "left_stopped": "stopped by the person; the message stays in its inbox and is delivered once the person prompts it",
+    "not_taken": "the message was not taken and stays in its inbox: %s",
+    "refused_for_good": "a message this server cannot deliver was kept in bus-filtered and not shown: %s",
+    "outbox_unreadable": "the messages waiting to be sent could not be read: %s",
+    "outbox_not_saved": "a send ended and its answer could not be saved: %s",
+}
+
+def outside_bus_line(kind, inbox, detail):
+    said = _OUTSIDE.get(kind, "")
+    if not said:
+        return ""
+    if "%s" in said:
+        said = said.replace("%s", detail)
+    return "message bus" + (" for " + inbox if inbox else "") + ": " + said
+
+def test_outside_bus_line():
+    held = outside_bus_line("inbox_held", "mill", "")
+    if not held.startswith("message bus for mill: another hook holds this inbox"):
+        fail("held inbox: " + held)
+    failed = outside_bus_line("start_failed", "mill", "no such program")
+    if failed != "message bus for mill: the hook could not be started: no such program; retrying":
+        fail("failed start: " + failed)
+    roster = outside_bus_line("roster_unreadable", "", "exit 1")
+    if not roster.startswith("message bus: cannot read the message bus roster from the registry (exit 1)"):
+        fail("roster: " + roster)
+    if outside_bus_line("no_such_kind", "mill", "x") != "":
+        fail("a kind with no words says nothing")
+
 def test_set_aside_notice():
     newer_only = set_aside_notice({"corrupt": {}, "newer": {"msg": 2}})
     if newer_only != ("nexus set aside 2 messages written by a newer build of nexus. They are kept as they " +

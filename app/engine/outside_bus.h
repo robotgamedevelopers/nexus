@@ -99,6 +99,8 @@ public:
                                              const std::string& redis_address) = 0;
     [[nodiscard]] virtual Started start_query(std::uint64_t ticket) = 0;
     [[nodiscard]] virtual std::vector<OutsideEvent> take_events() = 0;
+    // Whether a hook or a send runs still: with none, the server's end has nothing to wait for.
+    [[nodiscard]] virtual bool running() const = 0;
     // With the prefixed names: what is wrong with the server's mark (v1 busNamesMarkProblem), "" when it is in place.
     [[nodiscard]] virtual std::string mark_problem() const = 0;
     // What changes when nova-bus (or the mark) is replaced: a parked hook starts again on it (v1 fileSignature).

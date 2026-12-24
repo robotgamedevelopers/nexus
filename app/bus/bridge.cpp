@@ -60,6 +60,8 @@ private:
 
 // The store's own failures: the message is not at fault, so it is not acknowledged and comes again.
 bool store_failure(const std::string& code) {
+    // A store that failed, or may have (row 3.8): never acknowledged, or the message is in neither bus.
+    if (code == kStoreFailed || code == kStoreUncertain) return true;
     return code == "cas_conflict" || code == "cas_exhausted" || code == "store_io" || code == "corrupt_store" ||
            code == "read_only" || code == "no_home" || code == "no_keyed_store" ||
            code == "message_id_unavailable" || code == "message_id_collision";

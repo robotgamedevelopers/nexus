@@ -116,18 +116,12 @@ bool bus_roster_from_friend_list(std::string_view json, std::string& roster_text
     return true;
 }
 
-core::platform::Status make_bus_roster_run_request(const std::string& run_as, AsyncConnectionTag conn, bool walled,
-                                                   WalledRunRequest& out) {
-    if (walled) {
-        return core::platform::Status{core::platform::Code::invalid, 0,
-                                      "bus roster: a walled pinned helper has no way to the registry yet "
-                                      "(pinned_helper_net_tcp, #2151)"};
-    }
+WalledRunRequest bus_roster_run_request(AsyncConnectionTag conn) {
     WalledRunRequest req;
-    req.caller_ai = run_as;
+    req.caller_ai = "server";
     req.conn = conn;
     req.tool_name = std::string(kBusRosterTool);
-    req.mode = WalledRunMode::PinnedHelper;
+    req.mode = WalledRunMode::ServerHelper;
     req.helper_name = std::string(kBusRosterHelper);
     req.argv = {"friend", "list", "--json"};
     req.timeout_ms = bus::kBusRosterDeadlineMs;
@@ -135,8 +129,7 @@ core::platform::Status make_bus_roster_run_request(const std::string& run_as, As
     cap.head_bytes = kBusRosterCaptureBytes;
     cap.tail_bytes = 0;
     req.output_cap_override = cap;
-    out = std::move(req);
-    return {};
+    return req;
 }
 
 bus::BusRosterQueryEnd bus_roster_query_end(const WalledRunResult& run) {

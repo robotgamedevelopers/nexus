@@ -1111,7 +1111,8 @@ void BusEngine::refresh_held_locked(BusState& st, std::uint64_t now_ms) const {
 
 SendReceipt BusEngine::send(const SendRequest& req) { return send_shown(req, {}); }
 
-SendReceipt BusEngine::send_shown(const SendRequest& req, std::string_view shown_reply_to) {
+SendReceipt BusEngine::send_shown(const SendRequest& req, std::string_view shown_reply_to,
+                                  std::string_view shown_head) {
     SendReceipt rc;
     auto fail = [&](Status st) {
         rc.status = std::move(st);
@@ -1201,9 +1202,38 @@ SendReceipt BusEngine::send_shown(const SendRequest& req, std::string_view shown
             }
 
             ResolvedTarget target = resolve_target(st, req.to);
-            if (!target.error.ok) return target.error;
+            if (!target.error.ok) {
+                const bool local_prefix = ascii_lower(std::string_view(req.to).substr(0, 6)) == "nexus/";
+                if (!local_prefix && outside_roster_fn_ && outside_roster_fn_(from_ai, req.to)) {
+                    // No address here answers to it, and the sender's roster names it: an AI outside this nexus.
+                    target = ResolvedTarget{};
+                    target.kind = ResolvedTarget::Kind::OutsideBridge;
+                    target.bridge_endpoint = req.to;
+                    target.canonical_address = req.to;
+                } else if (target.error.code == "unknown_recipient") {
+                    // v1's words (src/sync/hub.cpp sendBus); the nearest names stay the fix.
+                    target.error.message =
+                        local_prefix
+                            ? "No nexus AI here is named " + req.to.substr(6) +
+                                  ". Check the name with nexus_bus_status who."
+                            : req.to + " is not an AI of this nexus and not in your message bus roster, so nothing "
+                                       "would read it. Check the name with nexus_bus_status who; an AI outside nexus is "
+                                       "reachable once it is enabled in the fleet's nova-config.";
+                    return target.error;
+                } else {
+                    return target.error;
+                }
+            }
 
-            if (!req.reply_to.empty()) {
+            const bool to_outside = target.kind == ResolvedTarget::Kind::OutsideBridge;
+            if (to_outside && !req.reply_to.empty() && !outside_bus_id(req.reply_to)) {
+                // The outside bus knows its own ids alone (v1 src/sync/hub.cpp sendBus).
+                return Status::Refused("bad_reply_to",
+                                       "Reply to an AI outside nexus with the message bus id of its message, or send "
+                                       "without reply_to.",
+                                       "reply with the id in the message's first line");
+            }
+            if (!req.reply_to.empty() && !to_outside) {
                 if (req.reply_to.size() > kMaxReplyToBytes) {
                     return Status::Refused("bad_reply_to", "reply_to id too long", "pass valid message id");
                 }
@@ -1289,7 +1319,9 @@ SendReceipt BusEngine::send_shown(const SendRequest& req, std::string_view shown
             const std::string from_disp = (req.from_session != 0)
                 ? from_addr + " (" + from_ai + "." + std::to_string(req.from_session) + ")"
                 : from_addr;
-            const std::string head = "Nexus message from " + from_disp + " (id " + msg.id + ")\nSent: " + utc_time(now_ms);
+            const std::string head = !shown_head.empty()
+                ? std::string(shown_head)
+                : "Nexus message from " + from_disp + " (id " + msg.id + ")\nSent: " + utc_time(now_ms);
             std::string extra_note;
             if (target.via_moved_identity) {
                 extra_note = "Note: forwarded from archived session to " + target.canonical_address;
@@ -1463,7 +1495,20 @@ SendReceipt BusEngine::receive_bridge(const BridgeReceiveRequest& req) {
     // "In reply to: <id>", as v1 shows an outside reply (src/sync/bus_envelope.cpp busPrompt), and only in the shape
     // of an outside bus id (v1 src/sync/hub.cpp busId: digits, one inner '-'; at most 64 bytes), since it stands
     // outside the sender's marks.
-    return send_shown(sreq, outside_bus_id(req.reply_to) ? std::string_view(req.reply_to) : std::string_view{});
+    // Its header is v1's for a message from the message bus (src/server/bus_inbox.cpp receive): the outside bus's own id,
+    // the one a reply names, and the time in it, which is when it was sent.
+    std::string head;
+    const std::string outside_id = req.upstream_id.substr(req.upstream_id.rfind('#') + 1);
+    if (outside_bus_id(outside_id)) {
+        std::uint64_t sent_ms = 0;
+        const char* const end = outside_id.data() + outside_id.find('-');
+        const auto parsed = std::from_chars(outside_id.data(), end, sent_ms);
+        const bool known = parsed.ec == std::errc{} && parsed.ptr == end && sent_ms != 0 &&
+                           sent_ms < 253402300800000ull;  // the year 10000: no bus stamped it
+        head = "Message from " + req.sender_name + " on the message bus (id " + outside_id + ")\nSent: " +
+               (known ? utc_time(sent_ms) : std::string("at a time not known"));
+    }
+    return send_shown(sreq, outside_bus_id(req.reply_to) ? std::string_view(req.reply_to) : std::string_view{}, head);
 }
 
 Status BusEngine::notice(std::string_view to_ai, std::string_view subject, std::string_view body) {
@@ -1871,6 +1916,17 @@ void BusEngine::set_health_unknown(std::string ai_name, bool unknown) {
 void BusEngine::set_relies_on_fn(ReliesOnFn fn) {
     std::lock_guard<std::mutex> lock(mu_);
     relies_on_fn_ = std::move(fn);
+}
+
+void BusEngine::set_outside_roster_fn(OutsideRosterFn fn) {
+    std::lock_guard<std::mutex> lock(mu_);
+    outside_roster_fn_ = std::move(fn);
+}
+
+bool BusEngine::upstream_applied(const std::string& upstream_id) const {
+    std::lock_guard<std::mutex> lock(mu_);
+    BusState st;
+    return load_checked_unlocked(st).ok && st.seen_upstream_ids.count(upstream_id) != 0;
 }
 
 void BusEngine::set_outside_relay_fn(OutsideRelayFn fn) {

@@ -56,6 +56,9 @@ class BusEngine {
 public:
     using ReliesOnFn = std::function<bool(const std::string&, const std::string&)>;
     using OutsideRelayFn = std::function<Status(const std::string& endpoint, const SendRequest& req)>;
+    // Whether the AI `from_ai` may send to `name`, an AI outside this nexus (v1 Hub::busSenders_, the sending AI's
+    // roster). Asked under the bus's lock, of a name no address here answers to: it must not call the bus.
+    using OutsideRosterFn = std::function<bool(const std::string& from_ai, const std::string& name)>;
     // Optional live A3 redactor hook (e.g. backed by engine's shared vault::Redactor).
     // Returns scrubbed text (equal to input iff no registered/structural secret matched).
     using RedactorFn = std::function<std::string(std::string_view)>;
@@ -127,6 +130,9 @@ public:
     void on_driver_poll(std::uint64_t session_id, DriverSessionState st);
     void set_relies_on_fn(ReliesOnFn fn);
     void set_outside_relay_fn(OutsideRelayFn fn);
+    void set_outside_roster_fn(OutsideRosterFn fn);
+    // Whether a message with this upstream id is committed already: a bridge delivery that need not be judged again.
+    bool upstream_applied(const std::string& upstream_id) const;
     void set_redactor(RedactorFn fn);
     void update_friends(const std::vector<FriendStatus>& friends,
                         const std::vector<Undelivered>& landed = {});
@@ -185,8 +191,9 @@ public:
 
 private:
     using KeyedCommit = std::function<Status(std::uint64_t, const KeyedDelta&)>;
-    // send, with shown_reply_to in the prompt's "In reply to:" line when the request has no v2 reply_to of its own.
-    SendReceipt send_shown(const SendRequest& req, std::string_view shown_reply_to);
+    // send, with shown_reply_to in the prompt's "In reply to:" line when the request has no v2 reply_to of its own, and
+    // shown_head, when given, as the prompt's header (a message from the outside bus, by its own id and time).
+    SendReceipt send_shown(const SendRequest& req, std::string_view shown_reply_to, std::string_view shown_head = {});
     Status mutate(const std::function<Status(BusState&)>& fn, const KeyedCommit& commit = {});
     Status mutate_writable(const std::function<Status(BusState&)>& fn, const KeyedCommit& commit = {});
     BusState load_unlocked() const;
@@ -248,6 +255,7 @@ private:
     FriendNotes friend_notes_;
     ReliesOnFn relies_on_fn_;
     OutsideRelayFn outside_relay_fn_;
+    OutsideRosterFn outside_roster_fn_;
     RedactorFn redactor_;
     BusFault fault_ = BusFault::None;
     mutable DecodedCache cache_;

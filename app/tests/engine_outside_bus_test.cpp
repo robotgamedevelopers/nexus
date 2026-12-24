@@ -98,6 +98,7 @@ public:
         out.swap(events);
         return out;
     }
+    bool running() const override { return !lost && (!live.empty() || sends.size() > sends_ended); }
     std::string mark_problem() const override { return mark; }
     std::string helper_signature() const override { return "1"; }
     std::string mark_signature() const override { return "1"; }
@@ -146,6 +147,7 @@ public:
         return nullptr;
     }
     void end_send(const std::string& key, bus::NovaBusSendEnd end) {
+        ++sends_ended;
         OutsideEvent ev;
         ev.kind = OutsideEvent::Kind::SendEnded;
         ev.key = key;
@@ -158,6 +160,8 @@ public:
     bool answer_queries = true;
     bool sends_start = true;
     bool deaf = false;
+    bool lost = false;  // its programs are gone unheard, as when the server dies
+    std::size_t sends_ended = 0;
     int queries = 0;
     std::uint64_t numbers = 0;
     std::vector<Hook> started, live;
@@ -457,9 +461,11 @@ void unfinished_send_is_told() {
     CHECK(r.send("beta", "walnut", "in the middle").empty());
     r.tick();
     CHECK(r.runner->sends.size() == 1);
+    r.runner->lost = true;
+    r.eng->close();
+    r.runner->lost = false;
     r.runner->events.clear();
     r.runner->live.clear();
-    r.eng->close();
     r.eng = std::make_unique<engine::UnifiedServerEngine>(r.cfg);
     CHECK(r.eng->open(true).ok());
     for (int i = 0; i < 4; ++i) r.tick(3000);

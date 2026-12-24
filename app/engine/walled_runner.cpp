@@ -698,9 +698,11 @@ public:
             return Status{};
         }
 
-        int dev_null = ::open("/dev/null", O_RDONLY | O_CLOEXEC);
+        int dev_null = prepared.stdin_file.empty()
+                           ? ::open("/dev/null", O_RDONLY | O_CLOEXEC)
+                           : ::open(prepared.stdin_file.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
         if (dev_null < 0) {
-            return Status{Code::os, errno, "open /dev/null failed"};
+            return Status{Code::os, errno, "the program's standard input could not be opened"};
         }
         core::platform::Handle null_h(dev_null);
 
@@ -852,10 +854,16 @@ public:
         bool reaped = false;
         bool soft_term_sent = false;
         std::uint64_t soft_term_at_ms = 0;
+        bool asked_to_end = false;
 
         for (;;) {
             drain_pipe(out_read, WalledStreamKind::Stdout);
             drain_pipe(err_read, WalledStreamKind::Stderr);
+            if (callbacks.on_pass && callbacks.on_pass() && !asked_to_end) {
+                asked_to_end = true;
+                std::lock_guard<std::mutex> lk(slot->mu);
+                if (slot->proc.running()) (void)slot->proc.soft_terminate();
+            }
 
             const std::uint64_t cur_ms = read_clock();
             const bool canceled = cancel_requested.load(std::memory_order_acquire);
@@ -969,6 +977,7 @@ const char* walled_run_mode_name(WalledRunMode mode) noexcept {
         case WalledRunMode::PinnedHelper: return "pinned_helper";
         case WalledRunMode::AdminUnwalled: return "admin_unwalled";
         case WalledRunMode::BrokerOwned: return "broker_owned";
+        case WalledRunMode::ServerHelper: return "server_helper";
     }
     return "unknown";
 }
@@ -1231,6 +1240,15 @@ Status SeatWallBuilder::wrap_broker_argv(const BrokerWallRequest&, std::vector<s
 }
 
 Status WalledProcessRunner::resolve_seat(const WalledRunRequest& req, WalledSeatConfig& out) const {
+    if (req.mode == WalledRunMode::ServerHelper) {
+        // The server itself, never an AI: "server" is no AI's name (the refusal below, and the vault's own seat).
+        if (req.caller_ai != "server") {
+            return Status{Code::invalid, 0, "server helper refused: only the server runs one"};
+        }
+        out = WalledSeatConfig{};
+        out.seat_name = "server";
+        return Status{};
+    }
     if (req.caller_ai.empty() || has_nul(req.caller_ai) ||
         req.caller_ai == "server" || !is_valid_single_segment(req.caller_ai)) {
         return Status{Code::invalid, 0, "walled runner refused: missing or invalid caller_ai"};
@@ -1440,6 +1458,9 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, const W
         return Status{};
     };
 
+    if (req.mode != WalledRunMode::ServerHelper && (!req.server_stdin.empty() || req.server_pass || req.standing)) {
+        return Status{Code::invalid, 0, "walled runner refused: a standing program is a ServerHelper run only"};
+    }
     if (req.mode != WalledRunMode::BrokerOwned &&
         (!req.broker_grant.read_dirs.empty() || !req.broker_grant.net_tcp.empty() || req.broker_before ||
          req.broker_after || req.broker_key_secret)) {
@@ -1573,6 +1594,40 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, const W
             return Status{};
         }
 
+        case WalledRunMode::ServerHelper: {
+            if (std::find(std::begin(kServerHelpers), std::end(kServerHelpers), req.helper_name) ==
+                std::end(kServerHelpers)) {
+                return Status{Code::invalid, 0, "server helper refused: not one of the server's own programs"};
+            }
+            if (!req.narrow_rw_paths.empty() || !req.narrow_ro_paths.empty() || !req.working_directory.empty() ||
+                req.inherit_session_net_tcp) {
+                return Status{Code::invalid, 0, "server helper refused: it takes no seat's paths or network"};
+            }
+            for (const std::string& a : req.argv) {
+                if (has_nul(a)) return Status{Code::invalid, 0, "server helper refused: argument contains NUL"};
+            }
+            if (!helper_dir_status_.ok()) return helper_dir_status_;
+            std::string helper_bin;
+            if (Status hs = validate_pinned_helper_binary(resolved_helper_dir_, req.helper_name, helper_bin); !hs.ok()) {
+                return hs;
+            }
+            const std::string broker_clean = cfg_.broker_root.empty() ? std::string() : canonical_or_weak(cfg_.broker_root);
+            if (broker_clean.empty() || is_root_path(broker_clean)) {
+                return Status{Code::invalid, 0, "server helper refused: no broker_root configured"};
+            }
+            std::string scratch;
+            if (Status ms = make_broker_scratch(broker_clean, seat.seat_name, scratch); !ms.ok()) return ms;
+            out_prepared.unwalled = true;
+            out_prepared.argv.push_back(helper_bin);
+            out_prepared.argv.insert(out_prepared.argv.end(), req.argv.begin(), req.argv.end());
+            out_prepared.base_environment = build_scrubbed_unwalled_env(req.server_env);
+            set_or_replace_env(out_prepared.base_environment, "NEXUS_RUN_DIR", scratch);
+            out_prepared.working_directory = scratch;
+            out_prepared.scratch_dir = scratch;
+            if (!req.server_stdin.empty()) out_prepared.stdin_file = scratch + "/stdin";
+            return Status{};
+        }
+
         case WalledRunMode::PinnedHelper: {
             if (!helper_dir_status_.ok()) {
                 return helper_dir_status_;
@@ -1676,6 +1731,27 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, const W
         }
     }
     return Status{Code::invalid, 0, "wall refused: unknown WalledRunMode"};
+}
+
+// The standard input of a ServerHelper run: a new file of the server's own, in its scratch directory (0700).
+static Status write_server_stdin(const std::string& path, const std::string& text) {
+#if defined(_WIN32)
+    (void)path;
+    (void)text;
+    return Status{Code::invalid, 0, "server helper refused: not on this platform"};
+#else
+    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) return Status{Code::os, errno, "the program's standard input could not be made"};
+    core::platform::Handle h(fd);
+    std::size_t done = 0;
+    while (done < text.size()) {
+        const ssize_t n = ::write(fd, text.data() + done, text.size() - done);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return Status{Code::os, errno, "the program's standard input could not be written"};
+        done += static_cast<std::size_t>(n);
+    }
+    return Status{};
+#endif
 }
 
 // Checks the secrets `fetch_secrets` gave at the run's start: exactly the names submit checked, no NUL, and each at
@@ -1802,6 +1878,7 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
     spec.ai_name = std::move(req.caller_ai);
     spec.session_id = resolved_session_id;
     spec.conn = req.conn;
+    spec.standing = req.standing;
     if (!req.tool_name.empty()) {
         spec.tool_name = std::move(req.tool_name);
     } else if (req.mode == WalledRunMode::PinnedHelper && !req.helper_name.empty()) {
@@ -1884,14 +1961,14 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
                 std::lock_guard<std::mutex> lk(state->out_mu);
                 state->per_run_redactor = std::move(red);
             }
-            if (state->request.mode == WalledRunMode::BrokerOwned) {
+            if (state->request.mode == WalledRunMode::BrokerOwned || state->request.mode == WalledRunMode::ServerHelper) {
                 // The words in a broker run's argv are the AI's own (a branch name, a remote command), which v1 passes as
                 // they are: a pattern that takes `disk-nova-space-timer-fix` for a key refuses honest calls. What must
                 // never be there is a secret the server itself holds for this run, and that is known exactly.
                 for (const auto& [name, val] : state->injected_secrets) {
                     for (const std::string& a : state->request.argv) {
                         if (a.find(val.view_utf8()) != std::string::npos) {
-                            return refuse_at_start("broker wall refused: the secret " + name + " is in argv");
+                            return refuse_at_start("walled runner refused: the secret " + name + " is in argv");
                         }
                     }
                 }
@@ -1987,6 +2064,12 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
         Status exec_st;
         exec_st = key_st;
         if (exec_st.ok() && state->request.broker_before) exec_st = state->request.broker_before(state->prepared.scratch_dir, cancel_requested);
+        if (exec_st.ok() && !state->prepared.stdin_file.empty()) {
+            exec_st = write_server_stdin(state->prepared.stdin_file, state->request.server_stdin);
+        }
+        if (state->request.server_pass) {
+            bcb.on_pass = [state]() { return state->request.server_pass(state->prepared.scratch_dir); };
+        }
         if (exec_st.ok()) {
             exec_st = state->backend->execute(
                 state->prepared, state->injected_secrets, state->deadline_ms, cancel_requested, bcb, bout);

@@ -1,14 +1,9 @@
 // The registry query behind BusGrants (app/engine/bus_roster_query.h): v1's policy part (policy/ai_identity.py
 // bus_roster at v1.0.80) from nova-config's answer to the nexus-bus-roster-v1 text, the walled-runner request, and a
 // run's end. Nothing runs: no programs, no time, no sockets.
-//
-// With no argument: every case that v2 meets. With "walled_reaches_registry": the one case v2 does not meet yet
-// (the query run as a walled seat cannot reach the registry until the runner's pinned_helper_net_tcp, #2151, is
-// used). It prints `BUS_ROSTER walled_reaches_registry V1-NOT-MET` only at that one check, after its rig held.
 #include "app/engine/bus_roster_query.h"
 
 #include <cstdio>
-#include <cstring>
 #include <string>
 
 namespace {
@@ -99,13 +94,13 @@ void from_friend_list() {
 }
 
 void run_request() {
-    WalledRunRequest req;
     AsyncConnectionTag conn{7, 3};
-    CHECK(make_bus_roster_run_request("admin-ai", conn, false, req).ok());
-    CHECK(req.mode == WalledRunMode::PinnedHelper);
+    const WalledRunRequest req = bus_roster_run_request(conn);
+    // The server's own run, for no AI: it reaches the registry whoever its AIs are and whether they are walled.
+    CHECK(req.mode == WalledRunMode::ServerHelper && req.caller_ai == "server");
     CHECK(req.helper_name == "nova-config");
     CHECK((req.argv == std::vector<std::string>{"friend", "list", "--json"}));
-    CHECK(req.caller_ai == "admin-ai" && req.conn == conn);
+    CHECK(req.conn == conn && !req.standing);
     CHECK(req.timeout_ms == 6000);
     CHECK(req.output_cap_override && req.output_cap_override->head_bytes == kBusRosterCaptureBytes);
     CHECK(req.untrusted_env.empty());
@@ -148,33 +143,9 @@ void run_end() {
     CHECK(grants.addresses().count("emma") == 1 && grants.addresses().at("emma") == "127.0.0.1:6380");
 }
 
-// v1's server reads the registry for every AI it serves. v2's query for a walled seat needs the registry's TCP port
-// opened to a pinned helper, which the merged runner does not offer yet.
-int walled_reaches_registry() {
-    WalledRunRequest req;
-    // The rig: the same request, unwalled, is made.
-    if (!make_bus_roster_run_request("admin-ai", AsyncConnectionTag{1, 1}, false, req).ok() ||
-        req.helper_name != "nova-config") {
-        std::fprintf(stderr, "rig: the unwalled request was not made\n");
-        return 1;
-    }
-    WalledRunRequest walled;
-    if (!make_bus_roster_run_request("emma", AsyncConnectionTag{2, 1}, true, walled).ok()) {
-        std::puts("BUS_ROSTER walled_reaches_registry V1-NOT-MET");
-        return 1;
-    }
-    std::puts("BUS_ROSTER walled_reaches_registry met: take its expected-fail mark off");
-    return 0;
-}
-
 }  // namespace
 
-int main(int argc, char** argv) {
-    if (argc > 1) {
-        if (std::strcmp(argv[1], "walled_reaches_registry") == 0) return walled_reaches_registry();
-        std::fprintf(stderr, "unknown case %s\n", argv[1]);
-        return 2;
-    }
+int main() {
     from_friend_list();
     run_request();
     run_end();

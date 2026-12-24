@@ -103,6 +103,12 @@ int main(int argc, char** argv) {
         }
         else if (arg == "--read-latest") read_latest = true;
         else if (arg == "--fold-peer-talk") cfg.fold_peer_talk = true;
+        else if (arg == "--outside-bus") {
+            if (!nexus::app::engine::parse_outside_names(next_val(), cfg.outside_bus)) {
+                std::fprintf(stderr, "nexus-engine: --outside-bus takes off, bare or prefixed\n");
+                return 2;
+            }
+        }
         else if (arg == "--port") port = static_cast<std::uint16_t>(std::strtoul(next_val().c_str(), nullptr, 10));
         else if (arg == "--connect-file") connect_file = next_val();
         else if (arg == "--print-connect") print_connect = true;

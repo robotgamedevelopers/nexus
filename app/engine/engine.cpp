@@ -2836,6 +2836,7 @@ Status UnifiedServerEngine::open_components(
     };
 
     broker_ = std::make_unique<broker::McpServer>(std::move(bcfg));
+    open_outside_bus(loaded, local_host_name());
 
     open_ = true;
     return Status{};
@@ -3131,6 +3132,7 @@ std::size_t UnifiedServerEngine::announce_bus_set_aside() {
 void UnifiedServerEngine::close() {
     server_guid_.clear();
     open_ = false;
+    release_outside_bus();
     if (seat_endpoints_) seat_endpoints_->shutdown();
     if (const auto jobs = shared_async_jobs()) jobs->shutdown();
     committed_loader_.reset();
@@ -3913,11 +3915,6 @@ void UnifiedServerEngine::stop_sync_channel() {
     }
 }
 
-std::set<std::string> UnifiedServerEngine::outside_names(const std::string& ai) const {
-    (void)ai;
-    return {};
-}
-
 std::size_t UnifiedServerEngine::tick_bus() {
     if (!bus_) return 0;
     if (drivers_) {
@@ -4004,6 +4001,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
     if (legacy_account_homes_left_) legacy_account_homes_left_ = !move_legacy_account_homes();
     (void)announce_bus_set_aside();
     std::size_t progressed = pump_seat_endpoints();
+    progressed += pump_outside_bus(true);
     progressed += bus_->tick();
     progressed += bus_->dispatch_all();
     return progressed;
@@ -4680,7 +4678,7 @@ std::size_t UnifiedServerEngine::drain_async_completions() {
     if (walled_runner_) count += walled_runner_->drain_stream_chunks();
     const auto jobs = shared_async_jobs();
     if (jobs) count += jobs->drain_completions();
-    return count;
+    return count + pump_outside_bus(false);
 }
 
 void UnifiedServerEngine::wait_for_async_wakeup(int timeout_ms) {
@@ -7003,6 +7001,12 @@ int run_unified_l6_side(
     if (cfg.nova_bin_dir.empty()) {
         const char* env_nova = std::getenv("NEXUS_NOVA_BIN_DIR");
         if (env_nova && env_nova[0] != '\0') cfg.nova_bin_dir = env_nova;
+    }
+    if (const char* names = std::getenv("NEXUS_OUTSIDE_BUS"); names != nullptr && names[0] != '\0') {
+        // As --outside-bus; an unknown word leaves it off, said (a server with no message bus still serves).
+        if (!parse_outside_names(names, cfg.outside_bus)) {
+            std::fprintf(stderr, "nexus engine: NEXUS_OUTSIDE_BUS is off, bare or prefixed; the message bus is off\n");
+        }
     }
     if (cfg.login_home.empty()) {
         // Row 1.16: the person's login home, as v1's server took it (its HOME), for each AI's memory and home root.

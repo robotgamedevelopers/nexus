@@ -424,6 +424,7 @@ Status AsyncJobCoordinator::submit(AsyncJobSpec spec, std::uint64_t* out_job_id)
     rec->job_id = ++next_job_id_;
     rec->reserved_room = spec.reserved_room;
     rec->reserved_room = spec.reserved_room;
+    rec->standing = spec.standing;
     rec->ai_key = key;
     rec->ai_name = std::move(spec.ai_name);
     rec->session_id = std::move(spec.session_id);
@@ -902,6 +903,7 @@ bool AsyncJobCoordinator::has_active_work() const {
     if (!completions_.empty()) return true;
     for (const auto& [jid, rec] : jobs_) {
         (void)jid;
+        if (rec->standing) continue;
         if (is_live(rec->state) || rec->worker_active) return true;
     }
     return false;
@@ -928,7 +930,7 @@ std::string AsyncJobCoordinator::format_drain_refusal(std::uint64_t now_ms) cons
     bool first = true;
     for (const auto& [jid, rec] : jobs_) {
         (void)jid;
-        if (!is_live(rec->state) && !rec->worker_active) continue;
+        if (rec->standing || (!is_live(rec->state) && !rec->worker_active)) continue;
         if (first) {
             out = "async jobs in flight: ";
             first = false;

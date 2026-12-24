@@ -63,7 +63,15 @@ enum class WalledRunMode : std::uint8_t {
     // per-run scratch directory (read-write, its working directory and HOME, removed when the run ends) and the
     // server-chosen `broker_grant` (read-only directories inside `WalledRunnerConfig::broker_root`, and TCP ports).
     BrokerOwned = 3,
+    // The server's own run of one of its bus programs (kServerHelpers), for no AI: as v1.0.80's server ran nova-bus and
+    // its registry query (src/server/bus_listener.cpp, bus_relay.cpp, bus_grants.cpp), as the server login and outside
+    // every AI's wall. nova-bus must read the server's mark in the login's own home and see the other hooks' processes
+    // on this machine (its presence key's takeover), which no wall here lets it. No tool call becomes one: the caller
+    // is the word "server", which no AI may have, the program is a pinned helper of that list, and its arguments and
+    // environment are the engine's. It gets a private scratch directory as a BrokerOwned run does, in NEXUS_RUN_DIR.
+    ServerHelper = 4,
 };
+inline constexpr std::string_view kServerHelpers[] = {"nova-bus", "nova-config"};
 
 const char* walled_run_mode_name(WalledRunMode mode) noexcept;
 
@@ -181,6 +189,8 @@ struct WalledPreparedSpawn {
     int key_fd = -1;
     int key_parent_fd = -1;
     std::string key_file;
+    // ServerHelper with something on its standard input: that file, in the scratch directory. Empty: /dev/null.
+    std::string stdin_file;
 };
 
 struct WalledBackendCallbacks {
@@ -193,6 +203,8 @@ struct WalledBackendCallbacks {
     std::function<bool(AsyncJobSpec::CancelFn fn)> register_live_cancel;
     std::function<void()> clear_live_cancel;
     std::function<std::uint64_t()> now_ms;
+    // On the worker, at each look at the running program; true asks it to end (SIGTERM, once).
+    std::function<bool()> on_pass;
 };
 
 struct WalledBackendOutcome {
@@ -294,6 +306,14 @@ struct WalledRunRequest {
     // Never in argv or the environment; redacted from what the program prints. Not ok: nothing is spawned, the run
     // fails with its words.
     std::function<core::platform::Status(vault::SecretBytes& out)> broker_key_secret;
+
+    // ServerHelper only (refused in every other mode). What the program reads on its standard input (a file in its
+    // scratch directory, written on the worker). server_pass is called on the worker at each look at the running
+    // program, with the scratch directory: it must not wait; true asks the program to end (SIGTERM, once).
+    // standing: a program the server keeps running (AsyncJobSpec::standing).
+    std::string server_stdin;
+    std::function<bool(const std::string& scratch_dir)> server_pass;
+    bool standing = false;
 
     // Optional streaming callback delivered strictly on the engine loop thread while `conn` stays open.
     std::function<void(WalledStreamKind stream, std::string_view redacted_chunk)> on_output;

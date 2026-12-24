@@ -35,13 +35,10 @@ inline constexpr std::size_t kBusRosterCaptureBytes = 64u * 1024u * 1024u;
 // why (v1's words, in the log only: the policy's exception).
 bool bus_roster_from_friend_list(std::string_view json, std::string& roster_text, std::string& why);
 
-// The walled run of the query, as the AI run_as on connection conn. walled: whether run_as's seat is walled (every
-// AI but the admin). The admin's pinned-helper run is unwalled, as v1's server ran its policy, and reaches the
-// registry. A walled pinned helper has no way to the registry's TCP port in the merged runner: refused, until the
-// runner's pinned_helper_net_tcp (#2151) is used here. The registry's address and password (NOVA_PG_DSN,
-// NOVA_PG_PASSWORD) are the caller's to add (server_env, injected_secrets), as nexus_registry's.
-core::platform::Status make_bus_roster_run_request(const std::string& run_as, AsyncConnectionTag conn, bool walled,
-                                                   WalledRunRequest& out);
+// The run of the query: the server's own, for no AI, as v1's server ran its policy (WalledRunMode::ServerHelper). The
+// registry's address and password (NOVA_PG_DSN, NOVA_PG_PASSWORD) are the caller's to add (server_env, secret_names),
+// as nexus_registry's.
+WalledRunRequest bus_roster_run_request(AsyncConnectionTag conn);
 
 // How the run ended, for BusGrants::complete: a run that exited 0 carries its answer as roster text; an answer the
 // policy's part refuses carries no roster (BusGrants then says not_a_roster).
