@@ -17,6 +17,8 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
+#include <map>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -324,9 +326,14 @@ int main() {
         std::vector<std::uint8_t> frame;
         WindowPainter::Events events;
         std::string paint_error;
+        // The strip's keys are a dashboard's tab's alone (window_tabs.star); the key checks below ask for them.
+        bool keys = false;
         const auto window_of = [&](const std::string& of_state, const std::string& extra) {
             // window.star's frame: the header, and the hand-drawn page under it.
-            const std::string header = game.must("header", "[" + of_state + ",{}]");
+            std::string header = game.must("header", "[" + of_state + ",{}]");
+            const auto at = header.find("false", header.find("\"keys\""));
+            check(at != std::string::npos, "an AI's tab leaves the arrows to its prompt");
+            if (keys && at != std::string::npos) header.replace(at, 5, "true");
             return R"({"kind":"panel","key":"window","background":"app","overflow":"clip","width_percent":100,)"
                    R"("height_percent":100,"children":[)" +
                    header + R"(,{"kind":"legacy","key":"page","flex":"fill","min_height":0})" + extra + "]}";
@@ -442,16 +449,37 @@ int main() {
         (void)send(Kind::pointer_up, bx, 150.0f, 12.4);
         check(events.empty(), "a press dragged off the selected tab is no click on it: " + all());
 
+        // Another button is no press of a tab: no click, no choice, and a left press goes on through it.
+        const auto button = [&](ci::InputKind kind, float x, std::uint32_t which, double at) {
+            ci::Input e;
+            e.kind = kind;
+            e.x = x;
+            e.y = cy;
+            e.button = which;
+            return painter->input(e, at, events);
+        };
+        events.clear();
+        (void)button(Kind::pointer_down, bx, 1, 12.5);
+        (void)button(Kind::pointer_up, bx, 1, 12.6);
+        (void)button(Kind::pointer_down, cx, 2, 12.7);
+        (void)button(Kind::pointer_up, cx, 2, 12.8);
+        check(events.empty(), "a right or a middle click on a tab says nothing: " + all());
+        check(!painter->holds_press(), "nor holds a press");
+
         // cancel: a held press goes, no click is said, and the next press is taken.
         check(send(Kind::pointer_down, bx, cy, 13.0), "a press");
-        check(painter->cancel(13.1, false), "cancel says a press was held");
+        check(painter->holds_press(), "is held");
+        painter->cancel(13.1, false);
         (void)send(Kind::pointer_up, bx, cy, 13.2);
         check(events.empty(), "its release clicks nothing: " + all());
-        check(!painter->cancel(13.3, false), "with no press held, cancel says so");
+        check(!painter->holds_press(), "and nothing is held");
+        check(!send(Kind::pointer_down, 10.0f, 150.0f, 13.3) && !painter->holds_press(),
+              "a press of the page's is not one the window holds");
+        (void)send(Kind::pointer_up, 10.0f, 150.0f, 13.35);
 
         // The strip's keys (v1.0.80 src/view.cpp strip): a click gives a tab the keyboard; Left and Right then step
-        // between tabs, on the press only; at the strip's end the strip says so; any other key, or a press on the
-        // hand-drawn picture, takes the keyboard from it.
+        // between tabs, on the press only; at the strip's end the strip says so; any other key goes on and leaves it
+        // the keyboard, and a press on the hand-drawn picture takes it.
         const auto press = [&](std::uint32_t sym, bool repeated, double at) {
             ci::Input e;
             e.kind = Kind::key_down;
@@ -461,7 +489,10 @@ int main() {
             return painter->input(e, at, events) || painter->focused_input(e, at, events);
         };
         constexpr std::uint32_t kLeft = 0xFF51, kRight = 0xFF53;
-        painter->cancel(13.4, true);
+        check(send(Kind::pointer_down, bx, cy, 13.4) && send(Kind::pointer_up, bx, cy, 13.45), "a click on an AI's tab");
+        check(!press(kLeft, false, 13.5) && events.empty(), "leaves the arrows to its prompt");
+        painter->cancel(13.6, true);
+        keys = true;
         check(show(state_first) && paint(14.0), "the first tab is selected: " + paint_error);
         check(!press(kRight, false, 14.1), "before a click no tab has the keyboard");
         (void)send(Kind::pointer_down, cx, cy, 14.2);
@@ -475,12 +506,18 @@ int main() {
         check(press(kLeft, false, 14.8) && said(R"("kind":"tab_chosen","strip":"ai_tabs","id":"2")") == 1,
               "Left on the last chooses the first: " + all());
         check(!press('q', false, 15.0), "any other key is not the strip's");
-        check(!press(kLeft, false, 15.1) && events.empty(), "and it took the keyboard from the strip");
+        check(press(kLeft, false, 15.1) && said("tab_chosen") == 1, "and leaves it the keyboard, as v1's does");
+        // The selection moved by the window takes the keyboard along: the next key steps from there.
+        check(show(state_first) && paint(15.15) && paint(15.16), "the first tab selected by the window: " + paint_error);
+        check(press(kLeft, false, 15.17) && said(R"("kind":"strip_end","strip":"ai_tabs","key":"left")") == 1,
+              "Left is the first tab's, at the strip's other end: " + all());
+        check(show(state) && paint(15.18), "the second again: " + paint_error);
         (void)send(Kind::pointer_down, cx, cy, 15.2);
         (void)send(Kind::pointer_up, cx, cy, 15.3);
         (void)send(Kind::pointer_down, 10.0f, 150.0f, 15.4);
         (void)send(Kind::pointer_up, 10.0f, 150.0f, 15.5);
         check(!press(kRight, false, 15.6), "a press on the hand-drawn picture takes the keyboard from the strip");
+        keys = false;
 
         // A layer is over everything drawn before it, and has the pointer there; elsewhere the page has it still.
         check(show(state, R"(,{"kind":"layer","key":"over","align":"start","children":[)"
@@ -502,6 +539,8 @@ int main() {
         (void)send(Kind::pointer_up, 30.0f, 108.0f, 16.2);
         events.insert(events.begin(), of_press.begin(), of_press.end());
         check(said(R"("kind":"pressed","key":"close")") == 1, "a click on it says it was pressed: " + all());
+        check(!press('q', false, 16.25), "typing after a click on a button is not the button's: it goes to the page");
+        check(press(' ', false, 16.26), "Space is");
         check(!send(Kind::pointer_down, 400.0f, 150.0f, 16.3), "a press beside it is the page's");
         (void)send(Kind::pointer_up, 400.0f, 150.0f, 16.4);
 
@@ -509,9 +548,31 @@ int main() {
         check(!painter->show(R"({"variant":"dark"})", R"({"kind":"panel","children":[{"kind":"sparkle"}]})", paint_error),
               "a tree with an unknown kind is refused");
         check(!painter->show(R"({"variant":"plaid"})", R"({"kind":"panel"})", paint_error), "and an unknown theme");
-        check(show(state) && paint(17.0), "the window goes on: " + paint_error);
+        check(paint(17.0), "the window goes on: " + paint_error);
+        const Pixels still{kW, kH, frame};
+        check(count_near(still, button_box, kRatio, Rgb{0, 0, 0}, 255) > 0 &&
+                  still.rgba == [&] { (void)paint(17.0); return frame; }(),
+              "drawn the same again");
+        check(std::equal(still.rgba.begin() + 200 * kW * 4, still.rgba.end(), over.rgba.begin() + 200 * kW * 4),
+              "with the tree and the theme it had before they were refused");
+        check(show(state) && paint(17.1), "and takes the next good one: " + paint_error);
+
+        // The tab under a layer's button is not pressed through it.
+        check(show(state, R"(,{"kind":"layer","key":"over","align":"start","children":[)"
+                          R"({"kind":"panel","key":"cover","fill":"#202020","width":640,"height":55}]})") &&
+                  paint(17.2),
+              "a layer over the header: " + paint_error);
+        (void)send(Kind::pointer_down, bx, cy, 17.3);
+        (void)send(Kind::pointer_up, bx, cy, 17.4);
+        check(events.empty(), "a tab under it is not clicked: " + all());
+
+        painter->forget();
+        check(!paint(17.5), "forgotten, there is nothing to draw");
+        check(show(state) && paint(17.6), "until the game's next tree: " + paint_error);
         check(painter->wants_frame(17.0), "the selected tab's pulse wants frames");
     }
+
+    const std::string two_tabs = game.must("tab_view", "[" + state + ",{}]");
 
     // 7. The engine trusts nothing in the game's tree or theme.
     refused(window, R"({"kind":"panel","children":[{"kind":"sparkle"}]})", "kind", "a kind it does not draw");
@@ -541,6 +602,71 @@ int main() {
           "a theme with no variant is refused");
     check(!window.set_theme(R"({"variant":"dark","types":{"body":{"size":-3}}})", error),
           "a text size out of its range is refused");
+
+    // Two nodes of different kinds may share a key; two of one kind may not, and a long key costs what it is long once.
+    {
+        check(window.frame(R"({"kind":"panel","children":[{"kind":"label","key":"a","text":"x"},{"kind":"button",)"
+                           R"("key":"a","text":"y"}]})", 15.1, 640.0f, 200.0f, error), "kinds keep their keys apart: " + error);
+        refused(window, R"({"kind":"panel","children":[{"kind":"spacer","key":"a"},{"kind":"spacer","key":"a"}]})",
+                "have the key 'a'", "a key twice in one kind");
+        // 2 MB of key over 2,000 nodes with none: were each to carry its path's keys, 4 GB.
+        std::string wide = R"({"kind":"panel","key":")" + std::string(2u << 20, 'k') + R"(","children":[)";
+        for (int i = 0; i < 2000; ++i) wide += i == 0 ? R"({"kind":"spacer"})" : R"(,{"kind":"spacer"})";
+        check(window.frame(wide + "]}", 15.2, 640.0f, 200.0f, error), "a long key over many nodes: " + error);
+        check(window.count("spacer") == 2000, "each node is there");
+    }
+
+    // An image reads its bytes itself: a picture is drawn, and bytes that are none are said once. A scroll box takes the
+    // wheel, and clips what it holds.
+    {
+        struct Blobs final : nexus::app::engine::WindowFacts {
+            std::map<std::string, std::vector<std::uint8_t>> held;
+            bool blob(std::string_view id, const BytesFn& read) const override {
+                const auto found = held.find(std::string(id));
+                if (found == held.end()) return false;
+                read(found->second.data(), found->second.size());
+                return true;
+            }
+        } blobs;
+        // A 4 x 4 bitmap, all #10c020: 54 bytes of header, and rows of 12 bytes, blue first.
+        std::vector<std::uint8_t> bmp(54 + 48, 0);
+        const std::uint8_t head[] = {'B', 'M', 102, 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0, 40, 0, 0, 0,
+                                     4, 0, 0, 0, 4, 0, 0, 0, 1, 0, 24, 0, 0, 0, 0, 0, 48};
+        std::copy(std::begin(head), std::end(head), bmp.begin());
+        for (std::size_t i = 54; i < bmp.size(); i += 3) {
+            bmp[i] = 0x20;
+            bmp[i + 1] = 0xc0;
+            bmp[i + 2] = 0x10;
+        }
+        const std::string tree =
+            R"({"kind":"panel","width_percent":100,"height_percent":100,"children":[{"kind":"scroll","key":"list",)"
+            R"("height":100,"children":[{"kind":"image","key":"good","blob":"good","fit":"fill","width":40,"height":80,)"
+            R"("flex":"fixed","self":"start"},{"kind":"image","key":"bad","blob":"bad","width":40,"height":300,)"
+            R"("flex":"fixed"}]}]})";
+        window.set_facts(&blobs);
+        (void)window.take_events();
+        check(window.frame(tree, 15.3, 640.0f, 200.0f, error), "images in a scroll box: " + error);
+        check(window.take_events().empty(), "bytes that have not come are no failure");
+        blobs.held = {{"good", bmp}, {"bad", {1, 2, 3}}};
+        check(window.refresh(15.4, error) && window.refresh(15.5, error) && window.render(pixels, error), "drawn: " + error);
+        const auto said = window.take_events();
+        check(said.size() == 1 && said[0] == R"({"kind":"image_failed","key":"bad","blob":"bad"})",
+              "bytes that are no picture are said once");
+        check(count_near(pixels, NodeBox{"good", 0, 0, 40, 80, {}}, kRatio, Rgb{0x10, 0xc0, 0x20}, 1) == 80 * 160,
+              "a picture fills its box");
+        nexus::core::interface::Input wheel;
+        wheel.kind = nexus::core::interface::InputKind::scroll;
+        wheel.x = 20.0f;
+        wheel.y = 50.0f;
+        wheel.dy = -30.0f;   // the content goes up
+        window.push(wheel);
+        for (int i = 0; i < 60; ++i) (void)window.refresh(15.6 + i / 60.0, error);
+        const auto good = window.box("good");
+        check(good && good->y == -30.0f, "the wheel moves what the scroll box holds: " +
+                                             (good ? std::to_string(good->y) : std::string("(none)")));
+        window.set_facts(nullptr);
+    }
+    check(window.frame(two_tabs, 15.9, 640.0f, 200.0f, error), "back to the strip: " + error);
 
     // 8. A strip the tree no longer declares is let go.
     const std::string two_strips =
