@@ -5,8 +5,8 @@
 // job_script, OUT_CAP, DRAIN_SECONDS, new_job, JOB, job_call, job_command, job_reply, timed_out_words), with the out
 // file cap of v1 605aae250. Model: app/models/SshJob.tla, bound to this code by app/tests/ssh_job_walk.cpp.
 //
-// A run on a fleet machine is a job there: the command runs detached from the ssh connection, under nohup in a session
-// of its own (setsid, or perl's on a Mac), its output and then its exit code written into ~/.nexus-jobs/<job>/ on the
+// A run on a fleet machine is a job there: the command runs detached from the ssh connection, a hangup ignored, in a
+// session of its own (setsid, or perl's on a Mac), its output and then its exit code written into ~/.nexus-jobs/<job>/ on the
 // machine. So a call that ends, whatever ends it (its own timeoutSeconds, a dropped connection, the server stopping),
 // never ends the command. The same script waits for the exit file up to the call's seconds and prints one line saying
 // what it found, then the end of the output: `nexus-job-exit <job> <code> <bytes>[ capped]`, `nexus-job-running <job>
