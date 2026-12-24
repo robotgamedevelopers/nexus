@@ -1886,8 +1886,8 @@ void HarnessAdapter::set_turn_active(bool v) {
         claude_own_ends_ = 0;
         claude_prompt_waits_ = false;
         claude_quelled_ends_turn_ = false;
-        // Background work that finished inside the turn: Claude may still begin a turn of its own for it.
-        if (!claude_finished_.empty()) claude_hand_over_ms_ = claude_fed_ms_;
+        // Background work that finished inside the turn and no request took: Claude begins a turn of its own for it.
+        if (claude_hand_over_ms_) claude_hand_over_ms_ = claude_fed_ms_;
     }
 }
 
@@ -2511,9 +2511,12 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             (void)seal_text_block(active_turn, events_out);
             return Status::ok();
         }
+        const bool requested = type == "result" ? std::exchange(claude_requested_, false) : claude_requested_;
         if (active_turn == 0 && claude_had_turn_ && turn_line) {
-            claude_hand_over_ms_.reset();
             if (claude_own_turn_lines_.empty()) {
+                // With no request seen first (a harness that says none), the turn is what took the results queued (v1
+                // driver.ts wake()).
+                if (!requested) claude_hand_over_ms_.reset();
                 const std::uint32_t commands = claude_finished_commands_;
                 const std::uint32_t agents = static_cast<std::uint32_t>(claude_finished_.size()) - commands;
                 std::string prompt;
@@ -2533,11 +2536,18 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             }
             claude_own_turn_lines_.emplace_back(line);
             claude_own_result_held_ = type == "result";
-            if (claude_own_result_held_) ++claude_own_results_held_;
+            if (claude_own_result_held_) {
+                ++claude_own_results_held_;
+                if (claude_hand_over_ms_) claude_hand_over_ms_ = now_ms;
+            }
             return Status::ok();
         }
         if (type == "system") {
             const auto subtype = doc.get_str("subtype").value_or("");
+            if (subtype == "status" && doc.get_str("status").value_or("") == "requesting") {
+                claude_requested_ = true;  // it takes what is queued (v1 driver.ts take())
+                claude_hand_over_ms_.reset();
+            }
             if (subtype == "init") {
                 if (auto sid = doc.get_str("session_id"); sid && !sid->empty()) {
                     vendor_sid_ = *sid;
@@ -2662,7 +2672,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                             const auto summary = doc.get_str("summary").value_or(status);
                             claude_finished_.push_back(summary.empty() ? label : label + ": " + summary);
                             if (was_command) ++claude_finished_commands_;
-                            if (active_turn == 0) claude_hand_over_ms_ = now_ms;
+                            claude_hand_over_ms_ = now_ms;
                         }
                         events_out.push_back(make_child_agents_msg());
                     }

@@ -488,6 +488,7 @@ struct DriverContinuation {
     std::uint64_t next_steer_id;
     std::uint64_t discard_steers_for_turn;
     std::string unsent_prompt;
+    std::string unsent_peer_text;
     std::unique_ptr<HarnessAdapter> adapter;
     std::unique_ptr<TurnStreamRedactor> redactor;
     std::deque<Runtime::NoticeCut> cuts;
@@ -519,7 +520,7 @@ struct DriverContinuation {
         : global_id(rt.snap.global_id), open_turn(rt.snap.open_turn), next_turn(rt.snap.next_turn),
           pid(process_id), next_req_id(rt.next_req_id), next_steer_id(rt.next_steer_id),
           discard_steers_for_turn(rt.discard_steers_for_turn),
-          unsent_prompt(rt.unsent_prompt), adapter(std::make_unique<HarnessAdapter>(*rt.adapter)),
+          unsent_prompt(rt.unsent_prompt), unsent_peer_text(rt.unsent_peer_text), adapter(std::make_unique<HarnessAdapter>(*rt.adapter)),
           redactor(std::move(rt.turn_redactor)), cuts(std::move(rt.notice_cuts)) {
         if (rt.stderr_tail) stderr_lines = rt.stderr_tail->take_lines();
         rt.stderr_tail.reset();
@@ -549,6 +550,7 @@ struct DriverContinuation {
         rt.next_req_id = next_req_id;
         rt.next_steer_id = next_steer_id;
         rt.unsent_prompt = std::move(unsent_prompt);
+        rt.unsent_peer_text = std::move(unsent_peer_text);
         rt.discard_steers_for_turn = discard_steers_for_turn;
         rt.adapter = std::move(adapter);
         rt.turn_redactor = std::move(redactor);
@@ -1768,6 +1770,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     const std::uint64_t turn = rt.snap.next_turn;
     const std::uint64_t p0_req_id = (rt.snap.config.harness == Harness::Mock) ? 0ULL : rt.next_req_id;
     rt.unsent_prompt.clear();
+    rt.unsent_peer_text.clear();
     const std::string line = adopt ? std::string() : turn_line(rt, full_prompt, turn, p0_req_id, is_wake, is_peer);
     if (line.size() > max_write_line_bytes(rt.snap.config.harness)) {
         return Status::refused(std::string(kPromptLineTooLarge));
@@ -1899,8 +1902,10 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     try {
         // Claude in a turn of its own would fold the prompt into it: the prompt goes at that turn's result
         // (push_pending_steers), and the steers of this turn after it.
-        if (rt.adapter->prompt_waits() && !adopt) rt.unsent_prompt = line;
-        else if (!adopt) ws = rt.proc->write_line(line);
+        if (rt.adapter->prompt_waits() && !adopt) {
+            rt.unsent_prompt = line;
+            if (is_peer) rt.unsent_peer_text = prompt;
+        } else if (!adopt) ws = rt.proc->write_line(line);
     } catch (const std::exception& error) {
         uncertain_write = std::string("The driver threw while submitting this turn: ") + error.what();
     } catch (...) {
@@ -2211,6 +2216,7 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
             (void)rt.proc->terminate(true);
             return Status::ok();
         }
+        rt.unsent_peer_text.clear();
     }
     const bool mcp_busy = rt.snap.mcp_wait_active || rt.adapter->has_active_mcp_call();
     if (rt.adapter->queues_steers() && !faults_.unbounded_queue_steers && mcp_busy) {
@@ -2483,6 +2489,7 @@ Status DriverSessionManager::blank_slate(const std::string& session_id, DriverBl
     // are dropped (stop_rule.h keptByStop). Steers not yet written into the stopped turn: the person's are dropped,
     // another AI's are kept as its prompts, behind the queue.
     std::deque<SessionSnapshot::QueuedPrompt> kept;
+    give_back_unsent_peer(rt.unsent_peer_text, kept);
     for (const auto& q : previous_queue) {
         if (stop_rule::keptByStop(q.is_peer && !q.is_wake)) {
             kept.push_back(q);
@@ -2586,6 +2593,7 @@ Status DriverSessionManager::clear_session_context(const std::string& session_id
     for (const auto& steer : current.snap.pending_steers) {
         if (!steer.person) fresh.snap.queue.push_back({steer.text, true, false});
     }
+    give_back_unsent_peer(current.unsent_peer_text, fresh.snap.queue);
     fresh.adapter = std::make_unique<HarnessAdapter>(fresh.snap.config.harness);
     configure_adapter_context(fresh);
 
@@ -2680,9 +2688,9 @@ Status DriverSessionManager::take_driver_wake(Runtime& rt, std::string prompt, s
         if (adopts) rt.adapter->quell_own_turn();
         return Status::ok();
     }
-    if (adopts) return adopt_own_turn(rt, std::move(prompt), now_ms);
     const std::string kept = prompt;
-    Status os = open_turn_internal(rt, std::move(prompt), true, now_ms, nullptr);
+    Status os = adopts ? adopt_own_turn(rt, std::move(prompt), now_ms)
+                       : open_turn_internal(rt, std::move(prompt), true, now_ms, nullptr);
     if (os.is_ok() || os.message() == kPromptLineTooLarge || os.message() == kSessionRecordTooLarge) return os;
     // A write that failed was this event's one try: the wake is kept and sent at a later poll, never lost.
     if (rt.snap.open_turn == 0 && !kept.empty() && !store_.failed()) {
@@ -2697,10 +2705,17 @@ Status DriverSessionManager::adopt_own_turn(Runtime& rt, std::string prompt, std
     // Claude's own turn is the wake's turn: opened with nothing written, then given the lines it has said so far
     // (v1 driver.ts send() with wake:true, :1693-1707). Taken before the open, which starts the adapter's turn afresh.
     const bool running = rt.adapter->own_turn_running();
+    const HarnessAdapter::TurnContextSnapshot before = rt.adapter->snapshot_turn_context();
     std::vector<std::string> held = rt.adapter->take_own_turn_lines();
     Status os = open_turn_internal(rt, std::move(prompt), true, now_ms, nullptr, false, /*adopt=*/true);
     if (!os.is_ok()) {
-        rt.adapter->drop_taken_own_turn(running);
+        if (store_.failed() || os.message() == kSessionRecordTooLarge) {
+            // It never opens: the lines go, and the wake with them.
+            rt.adapter->drop_taken_own_turn(running);
+            rt.snap.held_wake.clear();
+        } else if (rt.snap.open_turn == 0) {
+            rt.adapter->restore_turn_context(before);  // as it was: a later poll adopts it
+        }
         return os;
     }
     return replay_own_lines(rt, held, now_ms);
@@ -2719,7 +2734,12 @@ Status DriverSessionManager::replay_own_lines(Runtime& rt, const std::vector<std
     return Status::ok();
 }
 
+void DriverSessionManager::give_back_unsent_peer(std::string text, std::deque<SessionSnapshot::QueuedPrompt>& queue) {
+    if (!text.empty()) queue.push_front(SessionSnapshot::QueuedPrompt{std::move(text), true, false});
+}
+
 void DriverSessionManager::drop_unsent_prompt(Runtime& rt) {
+    rt.unsent_peer_text.clear();
     if (rt.unsent_prompt.empty()) return;
     rt.unsent_prompt.clear();
     if (rt.adapter) rt.adapter->own_turn_ends_open_turn();
@@ -3565,10 +3585,13 @@ void DriverSessionManager::reset_dead_driver(Runtime& rt) {
     rt.snap.child_models.clear();
     rt.snap.child_efforts.clear();
     rt.unsent_prompt.clear();
-    // A harness's own turn held for a wake ended with the driver that held it: nothing is left to adopt.
+    give_back_unsent_peer(std::exchange(rt.unsent_peer_text, {}), rt.snap.queue);
+    // A harness's own turn held for a wake ended with the driver that held it: nothing is left to adopt. The "go on" a
+    // usage limit owes at its reset stays owed (v1 supervisor.cpp:1860-1876 forgets heldWake_, never limitWake_).
     if (!rt.snap.held_wake.empty() && rt.adapter && rt.adapter->adopts_own_turn()) {
         rt.snap.held_wake.clear();
-        rt.snap.wake_pending = false;
+        rt.snap.wake_pending = rt.snap.wake_pending && rt.snap.credits.out() &&
+                               rt.snap.credits.reset_at() > rt.snap.credits.last_woke_reset_at();
     }
     rt.adapter = std::make_unique<HarnessAdapter>(rt.snap.config.harness);
     configure_adapter_context(rt);
