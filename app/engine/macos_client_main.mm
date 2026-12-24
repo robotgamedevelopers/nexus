@@ -192,7 +192,10 @@ public:
     // What the window's loop waits on beside its own events.
     std::vector<cp::native_handle> connections() const { return {server_.connection(), window_.connection()}; }
 
-    void display_ticked(std::uint64_t present_at_ns) { pacer_.display_ticked(present_at_ns); }
+    void display_ticked(std::uint64_t present_at_ns) {
+        pacer_.display_ticked(present_at_ns);
+        window_beat_due_ = true;
+    }
 
     // Reads what both sides sent. A finished frame goes to the presenter, which shows it at its next tick_frame.
     cp::Status receive(cw::Presenter& presenter) {
@@ -244,6 +247,9 @@ public:
         // frames or stall the next Cocoa event poll with writes.
         const auto now = steady_ns(Clock::now());
         if (pacer_.overdue(now)) return {cp::Code::closed, 0, "application window stopped producing frames"};
+        // Nothing is drawn for a hidden overlay; the window's sync goes on, a beat for each of the display's ticks. The
+        // tick stays due, so that a show has its frame asked for in the turn it begins.
+        if (!presenter.wants_frames()) return heartbeat_window(tick.frame_number);
         ci::Message frame;
         frame.kind = ci::MessageKind::frame_tick;
         frame.frame_tick = tick;
@@ -283,11 +289,12 @@ private:
             if (pacer_.in_flight() != 0) (void)caret::decode(message.channel, window_caret_);
             return {};
         }
+        if (message.kind == ci::MessageKind::heartbeat && message.heartbeat.round == window_beat_) window_beat_ = 0;
         if (message.kind != ci::MessageKind::surface) return {};
         const auto& s = message.surface;
         using Answer = cw::FramePacer::Answer;
         if (s.unchanged) {
-            if (pacer_.answered(s.frame_number, Answer::unchanged)) return {};
+            if (pacer_.answered(s.frame_number, Answer::unchanged)) return presenter.frame_unchanged(kWindowOwner, s.frame_number);
             return {cp::Code::invalid, 0, "application answered a frame it was not asked for"};
         }
         namespace sf = ci::surface_format;
@@ -299,12 +306,29 @@ private:
         const cw::TextCaret caret_at = window_.agreed_minor() >= 1
             ? cw::TextCaret{s.caret_x, s.caret_y, s.caret_width, s.caret_height} : window_caret_;
         const cw::SurfaceDesc desc{s.frame_number, s.width_px, s.height_px, s.scale, s.kind, s.stride,
-                                   cw::pixel_format(s.format), caret_at, s.color_space};
+                                   cw::pixel_format(s.format), caret_at, s.cursor, s.color_space, s.frame_number};
         if (auto st = presenter.submit_surface(kWindowOwner, desc, nullptr, std::move(message.handle)); !st.ok()) {
             return st;
         }
         if (pacer_.answered(s.frame_number, Answer::surface)) return {};
         return {cp::Code::invalid, 0, "application answered a frame it was not asked for"};
+    }
+
+    // One in flight, as with frames.
+    cp::Status heartbeat_window(std::uint64_t round) {
+        if (window_beat_ != 0) {
+            if (Clock::now() >= window_beat_deadline_) return {cp::Code::closed, 0, "application window stopped answering"};
+            return {};
+        }
+        if (!std::exchange(window_beat_due_, false)) return {};
+        ci::Message message;
+        message.kind = ci::MessageKind::heartbeat;
+        message.heartbeat.side = ci::Side::window;
+        message.heartbeat.round = round;
+        if (auto st = window_.send(message); !st.ok()) return child_status(ci::Side::window, st);
+        window_beat_ = round;
+        window_beat_deadline_ = Clock::now() + kFrameBudget;
+        return {};
     }
 
     cp::Status heartbeat_server(Clock::time_point now) {
@@ -334,6 +358,9 @@ private:
     Clock::time_point beat_timeout_{};
     cw::TextCaret window_caret_{};
     cw::FramePacer pacer_{std::chrono::nanoseconds(kFrameBudget).count()};
+    std::uint64_t window_beat_ = 0;  // the heartbeat the window has not answered; 0 for none
+    bool window_beat_due_ = false;
+    Clock::time_point window_beat_deadline_{};
 };
 
 int run_application_child(ci::Side side, const EngineConfig& cfg, const std::string& dylib_path) {
