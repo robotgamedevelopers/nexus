@@ -115,7 +115,7 @@ void DriverSessionManager::end_driver_by_person(Runtime& rt, std::uint64_t now_m
                        "for you, and reading this starts nothing; start again only what you still need, after "
                        "checking that it is not still running:";
     for (const auto& l : ended) text += "\n- " + l;
-    rt.snap.last_return_notice = scrub_text(text);
+    rt.snap.owe_returned(scrub_text(text));  // behind one no turn has confirmed yet
     rt.snap.return_owed = 1;
     rt.snap.return_sent_count = 0;
 }

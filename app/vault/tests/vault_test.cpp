@@ -1,3 +1,5 @@
+#include "v1_store_fixture.h"
+
 #include "nexus/vault/compat.h"
 #include "nexus/vault/crypto.h"
 #include "nexus/vault/format.h"
@@ -690,8 +692,34 @@ void test_compat_import_and_redactor() {
         ",type:str]\n";
 
     std::map<std::string, SecretBytes> sops_entries;
-    CHECK_OK(compat::import_sops_classic(sops_yaml, age_sk_str, sops_entries));
+    CHECK_OK(compat::import_sops(sops_yaml, age_sk_str, sops_entries));
     CHECK(sops_entries.at("LEGACY_PAT").view_utf8() == leg_val);
+
+    // What v1's own tools wrote (v1_store_fixture.h): the seat's key and the recovery key each open the post-quantum store,
+    // whichever block is theirs; another key does not; the classic one too.
+    for (const char* hex : {testing::kStoreSeatKeyHex, testing::kStoreRecoveryKeyHex}) {
+        const SecretBytes key_file(testing::key_file_text(hex, true));
+        const auto ids = compat::age_identities_of(key_file);
+        CHECK(ids.size() == 1);
+        std::map<std::string, SecretBytes> got;
+        CHECK_OK(compat::import_sops(testing::kStoreFile, ids.at(0), got));
+        CHECK(got.size() == 3 && got.at("GARDEN_TOKEN").view_utf8() == testing::kGardenToken &&
+              got.at("FENCE_PASSWORD").view_utf8() == testing::kFencePassword &&
+              got.at("SHED_KEY").view_utf8() == testing::shed_key());
+    }
+    {
+        std::map<std::string, SecretBytes> got;
+        const SecretBytes classic_key(testing::key_file_text(testing::kClassicKeyHex, false));
+        CHECK_OK(compat::import_sops(testing::kClassicFile, compat::age_identities_of(classic_key).at(0), got));
+        CHECK(got.size() == 1 && got.at("BEAN_TOKEN").view_utf8() == testing::kBeanToken);
+        CHECK_REFUSED(compat::import_sops(testing::kStoreFile, compat::age_identities_of(classic_key).at(0), got),
+                      ErrorCode::auth_failed);
+        const std::string other = testing::key_file_text(testing::kClassicKeyHex, true);  // a post-quantum key, not a recipient
+        const SecretBytes other_key(other);
+        CHECK_REFUSED(compat::import_sops(testing::kStoreFile, compat::age_identities_of(other_key).at(0), got),
+                      ErrorCode::auth_failed);
+        CHECK(got.empty());
+    }
 
     // Tampered SOPS MAC must be refused loudly
     std::string bad_sops = sops_yaml;
@@ -700,7 +728,7 @@ void test_compat_import_and_redactor() {
     // Flip a character in lastmodified AAD so mac fails
     bad_sops[bad_sops.find("2026-12-06") + 9] = '7';
     std::map<std::string, SecretBytes> bad_entries;
-    CHECK_REFUSED(compat::import_sops_classic(bad_sops, age_sk_str, bad_entries), ErrorCode::tampered_or_corrupt);
+    CHECK_REFUSED(compat::import_sops(bad_sops, age_sk_str, bad_entries), ErrorCode::tampered_or_corrupt);
 
     // Stripped SOPS mac or lastmodified MUST be refused loudly (security.md L9: no silent MAC bypass).
     {
@@ -721,11 +749,11 @@ void test_compat_import_and_redactor() {
         const std::string no_mac = strip_line_containing(sops_yaml, "    mac: ");
         const std::string no_lm = strip_line_containing(sops_yaml, "    lastmodified: ");
         const std::string no_both = strip_line_containing(no_mac, "    lastmodified: ");
-        CHECK_REFUSED(compat::import_sops_classic(no_mac, age_sk_str, bad_entries), ErrorCode::tampered_or_corrupt);
+        CHECK_REFUSED(compat::import_sops(no_mac, age_sk_str, bad_entries), ErrorCode::tampered_or_corrupt);
         CHECK(bad_entries.empty());
-        CHECK_REFUSED(compat::import_sops_classic(no_lm, age_sk_str, bad_entries), ErrorCode::tampered_or_corrupt);
+        CHECK_REFUSED(compat::import_sops(no_lm, age_sk_str, bad_entries), ErrorCode::tampered_or_corrupt);
         CHECK(bad_entries.empty());
-        CHECK_REFUSED(compat::import_sops_classic(no_both, age_sk_str, bad_entries), ErrorCode::tampered_or_corrupt);
+        CHECK_REFUSED(compat::import_sops(no_both, age_sk_str, bad_entries), ErrorCode::tampered_or_corrupt);
         CHECK(bad_entries.empty());
     }
 

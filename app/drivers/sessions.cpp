@@ -883,6 +883,15 @@ Status DriverSessionManager::handle_unreadable_line(Runtime& rt, const std::stri
                                   one, turn_at_read, now_ms, fault);
 }
 
+void SessionSnapshot::owe_returned(std::string text) {
+    if (last_return_notice.rfind("nexus: notice ended-work-", 0) == 0) {
+        const std::string ended = last_return_notice.substr(0, last_return_notice.find("]\n\n[RETURNED: "));
+        last_return_notice = ended + "]\n\n[" + text;
+    } else {
+        last_return_notice = std::move(text);
+    }
+}
+
 std::string DriverSessionManager::scrub_text(std::string_view in) const {
     if (in.empty()) return {};
     auto r = make_turn_redactor();
@@ -1126,6 +1135,22 @@ bool DriverSessionManager::apply_credits_book_if_idle(SessionSnapshot& s, std::u
     return true;
 }
 
+void SessionSnapshot::cut_by_restart() {
+    const bool was_open = open_turn != 0;
+    durable_live = false;
+    open_turn = 0;
+    open_turn_is_peer = false;
+    mcp_wait_active = false;
+    mcp_wait_nonce.clear();
+    mcp_wait_tool.clear();
+    driver_alive = false;
+    driver_down = true;
+    if (was_open || return_carried || return_owed == 0) ++return_owed;
+    owe_returned("RETURNED: nexus-server restarted before your previous driver/turn ended; verify background work.");
+    return_carried = false;
+    owe_cut_instructions();
+}
+
 Status DriverSessionManager::recover_from_store(
     const std::map<std::string, HandoverProcessState>* live_handovers, std::uint64_t now_ms) {
     if (now_ms > 0) last_now_ms_ = now_ms;
@@ -1215,26 +1240,8 @@ Status DriverSessionManager::recover_from_store(
         // EndedWork / cut-turn recovery: an un-adopted driver started before crash with no observed exit MUST emit
         // an explicit RETURNED notice and never silently drop unconfirmed notices!
         if (!adopted_proc && (s.durable_live || s.open_turn != 0)) {
-            s.durable_live = false;
-            const bool was_open = (s.open_turn != 0);
-            s.open_turn = 0;
-            s.open_turn_is_peer = false;
-            s.mcp_wait_active = false;
-            s.mcp_wait_nonce.clear();
-            s.mcp_wait_tool.clear();
-            s.driver_alive = false;
-            s.driver_down = true;
-            if (!faults_.drop_turn_return_on_crash) {
-                if (was_open || s.return_carried || s.return_owed == 0) {
-                    ++s.return_owed;
-                }
-                s.last_return_notice =
-                    "RETURNED: nexus-server restarted before your previous driver/turn ended; verify background work.";
-            } else {
-                s.return_owed = 0;
-            }
-            s.return_carried = false;
-            s.owe_cut_instructions();
+            s.cut_by_restart();
+            if (faults_.drop_turn_return_on_crash) s.return_owed = 0;
             mutated = true;
         }
         if (!adopted_proc && s.last_driver_pid != 0 && !os_pid_is_alive(s.last_driver_pid)) {
@@ -4198,7 +4205,7 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         if (!quiet_end) count_failed_start(rt);
         if ((had_open || had_children) && !faults_.drop_turn_return_on_crash) {
             ++rt.snap.return_owed;
-            rt.snap.last_return_notice = "RETURNED: driver exited while turn/background work was open.";
+            rt.snap.owe_returned("RETURNED: driver exited while turn/background work was open.");
             rt.snap.driver_down = true;
         } else if (faults_.drop_turn_return_on_crash) {
             rt.snap.return_owed = 0;
@@ -4326,7 +4333,7 @@ void DriverSessionManager::stop_for_wall_change(Runtime& rt) {
     rt.snap.owe_cut_instructions();
     if (had_work && !faults_.drop_turn_return_on_crash) {
         if (had_open || rt.snap.return_owed == 0) ++rt.snap.return_owed;
-        rt.snap.last_return_notice = "RETURNED: your driver was restarted because what its wall depends on changed.";
+        rt.snap.owe_returned("RETURNED: your driver was restarted because what its wall depends on changed.");
     }
     (void)persist_session(rt.snap);
 }
@@ -4471,7 +4478,7 @@ Status DriverSessionManager::handle_driver_crash(const std::string& session_id, 
     rt.snap.owe_cut_instructions();
     if (had_work && !faults_.drop_turn_return_on_crash) {
         if (had_open || rt.snap.return_owed == 0) ++rt.snap.return_owed;
-        rt.snap.last_return_notice = scrub_text("RETURNED: " + reason + ".");
+        rt.snap.owe_returned(scrub_text("RETURNED: " + reason + "."));
     } else if (faults_.drop_turn_return_on_crash) {
         rt.snap.return_owed = 0;
     }

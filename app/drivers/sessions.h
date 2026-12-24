@@ -121,6 +121,9 @@ struct SessionSnapshot {
     bool return_carried = false;   // RETURNED notice sent in current unconfirmed turn
     std::uint32_t return_sent_count = 0;
     std::string last_return_notice;
+    // Owes `text`, a RETURNED or a newer notice of ended work. A notice of ended work ("nexus: notice ended-work-...") no turn has confirmed goes again,
+    // ahead of it (v1 keeps the two apart; here they share this field).
+    void owe_returned(std::string text);
     std::string instructions_commit_sha;
     std::string instructions_sha256;
     // Grok and Muse: the standing instructions ride the first prompt of a conversation the driver began (row 1.16).
@@ -135,6 +138,10 @@ struct SessionSnapshot {
         if (instructions_carried) instructions_owed = true;
         instructions_carried = false;
     }
+    // A driver nobody saw end, and the turn it had open if any: ended by a restart of the server, and the AI owed the word
+    // of it. recover_from_store does it at a start; the import's gate for a turn v1 had open, so that v2's first start has
+    // nothing of it left to write.
+    void cut_by_restart();
     bool loaded_from_dirty_tree = false;
     bool open_turn_is_peer = false;
     bool open_turn_is_wake = false;

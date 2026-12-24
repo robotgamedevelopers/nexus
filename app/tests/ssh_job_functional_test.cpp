@@ -77,6 +77,21 @@ void test_a_job_under_the_cap_is_whole_and_says_no_cap() {
     CHECK(!exists(f.base + "/" + kJob + "/out.capped"));
 }
 
+// The end of the ssh connection is a hangup: the job, and what it starts, go on.
+void test_a_hangup_ends_no_job() {
+    std::printf("  [ssh_job functional] a hangup ends no job\n");
+    CapFixture f;
+    f.call("run", 0, "kill -HUP $$; /bin/sh -c 'kill -HUP $$; echo both alive'; exit 6");
+    const JobReply r = f.call("wait", 30);
+    CHECK(r.said == "exit 6");
+    CHECK(r.text.find("both alive") != std::string::npos);
+#if defined(__APPLE__)
+    // Why the script has no nohup: what it says depends on the session this runs in (ssh_job.cpp).
+    const Ran nohup = run("nohup /bin/echo ran", job_env(f.home), f.home, 30);
+    std::printf("    nohup in this session: exit %d, %s\n", nohup.code.value_or(-1), nohup.output.c_str());
+#endif
+}
+
 // The command ends at once with 4; a child it left behind holds its output open for 4 s. The exit comes home within
 // the drain wait (1 s here), not when the child lets go.
 void test_a_daemon_left_holding_the_pipe_keeps_no_job_running() {
@@ -132,6 +147,7 @@ void test_one_run_of_a_job_id_starts_it_however_many_arrive_at_once() {
 int main() {
     test_a_job_that_writes_past_the_cap_keeps_its_out_file_bounded_and_its_exit();
     test_a_job_under_the_cap_is_whole_and_says_no_cap();
+    test_a_hangup_ends_no_job();
     test_a_daemon_left_holding_the_pipe_keeps_no_job_running();
     test_one_run_of_a_job_id_starts_it_however_many_arrive_at_once();
     return check::finish("app_broker_ssh_job_functional_test");

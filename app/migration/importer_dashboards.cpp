@@ -13,14 +13,21 @@
 // <state_dir>/config at open (app/engine/server_dashboards.h, row t-sp-window-data part 7, #2319). v2's policy config
 // (policy/rules/config.json "dashboards") holds something else, each dashboard's profile (its style and script, keyed
 // by the profile id: the id=, else the name), which comes with v2's own policy, not from v1's config. Each line they refuse is not carried and is a notice ("config line <n>: <why>"), as v1
-// itself would have said it. The config's other settings are not carried by this kind.
+// itself would have said it.
+//
+// The `machine` line goes with them, first: the name this machine has in ais.json's instances (src/server/home.h
+// serverMachine), without which an AI placed on it by that name would not work in its own home (app/engine/roster_settings.h).
+// So does `asked-every` (how many days apart the three questions are asked, readServerConfig: at most three digits), for v2's
+// nexus_asked, which is not in yet (a notice). The config's other settings are importer_left_behind.cpp's to name.
 #include "importer.h"
 
 #include "../bus/types.h"
 
+#include "v1_json.h"
 #include "v1_parsers.h"
 
 #include <algorithm>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -63,9 +70,9 @@ std::string problem_of(const Dashboard& d) {
     std::string_view rest;
     if (url.substr(0, 7) == "http://") rest = url.substr(7);
     else if (url.substr(0, 8) == "https://") rest = url.substr(8);
-    else return "the dashboard " + d.name + "'s address " + d.url + " is not http:// or https://";
+    else return "the dashboard " + d.name + "'s address is not http:// or https://";
     if (rest.empty() || rest.front() == '/' || rest.front() == ':')
-        return "the dashboard " + d.name + "'s address " + d.url + " has no host";
+        return "the dashboard " + d.name + "'s address has no host";
     if (url.size() > kDashboardUrlMax)
         return "the dashboard " + d.name + "'s address is longer than " + std::to_string(kDashboardUrlMax) + " bytes";
     for (unsigned char c : url)
@@ -110,12 +117,15 @@ public:
     Status read(V1Source& v1) override {
         kept_.clear();  // a run may read v1 again (a v1 still running): each read starts over
         notices_.clear();
+        machine_.clear();
+        asked_every_.clear();
         std::string text;
         bool exists = false;
         if (const Status st = v1.read_file("config", text, exists); !st.ok()) return st;
         if (!exists) return Status::Ok();
         std::string_view rest = text;
         std::size_t number = 0;
+        std::set<std::string> seen;
         while (!rest.empty()) {
             ++number;
             const std::size_t nl = rest.find('\n');
@@ -126,9 +136,29 @@ public:
             if (line.empty() || line.front() == '#') continue;
             std::size_t end = 0;
             while (end < line.size() && !space(line[end])) ++end;
-            if (line.substr(0, end) != "dashboard") continue;
             const std::string where = "config line " + std::to_string(number) + ": ";
             const std::string_view value = trim(line.substr(end));
+            const std::string key(line.substr(0, end));
+            if ((key == "machine" || key == "asked-every") && !value.empty() && !seen.insert(key).second) {
+                notices_.push_back(where + "`" + key + "` is set again, so the line is not carried");  // v1 takes the first
+                continue;
+            }
+            if (line.substr(0, end) == "machine") {
+                if (is_v1_machine(value)) machine_ = std::string(value);
+                else notices_.push_back(where + "`machine` is not a machine's name, so the line is not carried");
+            }
+            if (line.substr(0, end) == "asked-every") {
+                if (!value.empty() && value.size() <= 3 && value.find_first_not_of("0123456789") == std::string_view::npos) {
+                    asked_every_ = std::string(value);
+                    if (value.find_first_not_of('0') != std::string_view::npos) {
+                        notices_.push_back("`asked-every` is carried in config, but v2 has nothing yet that asks the AIs the "
+                                           "three questions");
+                    }
+                } else {
+                    notices_.push_back(where + "`asked-every` is not a whole number of days, so the line is not carried");
+                }
+            }
+            if (line.substr(0, end) != "dashboard") continue;
             if (value.empty()) {
                 notices_.push_back(where + "`dashboard` has no value, so the line is not carried");
                 continue;
@@ -164,12 +194,13 @@ public:
     Status write(V1Source&, ImportSink& v2) override {
         // Checksum: SHA-256 over "config\n<length>\n<bytes>" of <to>/config as written (nothing written: of "").
         // Count: the dashboards carried.
-        std::string text;
+        std::string text = machine_.empty() ? std::string() : "machine " + machine_ + "\n";
+        if (!asked_every_.empty()) text += "asked-every " + asked_every_ + "\n";
         for (const Dashboard& d : kept_) {
             text += "dashboard " + (d.id.empty() ? std::string() : "id=" + d.id + " ") + d.url + " " + d.name + "\n";
         }
         std::string summed;
-        if (!kept_.empty()) {
+        if (!text.empty()) {
             if (const Status st = v2.write_file("config", text); !st.ok()) return st;
             summed = "config\n" + std::to_string(text.size()) + "\n" + text;
         }
@@ -183,6 +214,8 @@ public:
 
 private:
     std::vector<Dashboard> kept_;
+    std::string machine_;
+    std::string asked_every_;
     std::vector<std::string> notices_;
     KindTally tally_;
 };

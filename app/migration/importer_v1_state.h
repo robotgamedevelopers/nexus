@@ -7,10 +7,14 @@
 
 #include "../store/store.h"
 
+#include <cstddef>
+#include <cstdint>
+#include <map>
 #include <memory>
-
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace nexus::app::migration {
 
@@ -40,6 +44,30 @@ std::string v1_server_id(std::string_view epoch);
 // id shared by every such v1, and never the empty epoch's.
 std::string mint_v1_server_id();
 
+// Whether the AI said it is off duty (v1.0.80 src/sync/ledger.h, its last word).
+bool v1_off_duty(const V1StoreState& store, const std::string& ai);
+
+// Whether the roster v1 has no longer names the AI: v1's hub then takes it for one that left (src/server/drivers.cpp
+// startSession, `gone`).
+bool v1_ai_gone(const V1Registry& roster, bool present, const std::string& ai);
+
+// The other AIs' messages written into the turn of session `id` that is open, each by its id and its prompt: v1's next start
+// gives them to the AI again (Hub::cutTurnMail), or back to their senders when the AI is gone (Hub::returnCutMail).
+std::vector<std::pair<std::string, std::string>> v1_cut_mail(const V1StoreState& store, std::uint64_t id, const V1Session& s);
+
+// The prompts waiting for the driver of session `id` as v1's next start finds them (importer_sessions.cpp).
+std::vector<std::string> v1_waiting_prompts(const V1StoreState& store, std::uint64_t id, const V1Session& s, bool gone);
+
+// Of those, the other AIs' messages of an AI that is off duty: v1 gives it none until it is back (src/server/supervisor.cpp:
+// the oldest prompt that is no message goes before them), and v2's driver gives what waits for it in order. So they are not
+// its driver's in v2: they go with the mail v1 holds (kV1GatedMailKind), which the bus keeps for it. By the message's entry
+// in the transcript: the prompt to give. Empty for an AI that is not off duty (importer_bus_messages.cpp).
+std::map<std::size_t, std::string> v1_mail_off_duty(const V1StoreState& store, std::uint64_t id, const V1Session& s, bool gone);
+
+// The notice of ended work v1 owes a session, in the words its next start would send, without the brackets round it; empty
+// when it owes none (importer_ended_work.cpp).
+std::string v1_ended_work_notice(const V1DriverState& driver);
+
 // The id of the nexus AI's message a prompt gives, by its own header, its first line (v1.0.80 src/sync/bus_peer.h
 // busHeaderId); empty for any other prompt.
 std::string v1_native_id(std::string_view prompt);
@@ -51,7 +79,12 @@ std::uint64_t v1_applied(const V1StoreState& store, const std::string& key);
 // and opened as it is by each after (the sink makes every directory new, so a second make of it would be refused).
 [[nodiscard]] Status open_v2_store(ImportSink& v2, std::string_view kind, std::unique_ptr<store::Store>& out);
 
-// The bus's own name for a v1 instance: v1 writes none for the AI's default instance, v2 says "local".
+// Why v1 does not read `rel`, a file or directory below its root that another login could have written (its ReadOwned and
+// ownerPath: this login's, with no write for its group or the others); empty when only this login can. A link is the reader's
+// to refuse, and one that is missing is empty too.
+std::string v1_others_can_write(const V1Source& v1, const std::string& rel);
+
+// The bus's own name for a v1 instance: v1 writes none for the default instance of an AI that has none named, v2 says "local".
 std::string v2_instance(std::string_view v1_instance);
 
 }  // namespace nexus::app::migration
