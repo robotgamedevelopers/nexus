@@ -198,6 +198,7 @@ void test_a_later_turn_leaves_it_alone() {
         }
         CHECK(r.snap().open_turn == 0);
         CHECK(r.snap().queue.empty());
+        if (r.count("two") != 1) for (const auto& l : r.lines) std::fprintf(stderr, "LINE %s\n", l.c_str());
         CHECK(r.count("two") == 1);
         CHECK(r.shown().find("may not have reached") == std::string::npos);
     }
