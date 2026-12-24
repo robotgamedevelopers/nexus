@@ -508,13 +508,13 @@ private:
         before_ = word_ends ? ' ' : c;
     }
 
-    // How much of a look ahead goes when it is dropped: not the beginning of a key's marker or an auth scheme at its end,
-    // which more text may complete.
+    // How much of a look ahead goes when it is dropped: not what stands at its end if more text may make it a key's
+    // marker, an auth scheme or the "://" of a URL. What is left is looked at again, one character at a time.
     static std::size_t all_but_open_end(std::string_view text) noexcept {
         for (std::size_t n = text.size() - std::min(text.size(), kKeyBegin.size() - 1); n < text.size(); ++n) {
             Ahead end(text.substr(n));
-            const bool boundary = n > 0 && !is_word_token_char(static_cast<unsigned char>(text[n - 1]));
-            if (end.begins_key_at_end(0) || (boundary && !begins_auth(end, 0) && end.open() != Rest::none)) return n;
+            const bool whole = end.starts(0, kKeyBegin) || end.starts(0, "://") || begins_auth(end, 0);
+            if (!whole && end.open() != Rest::none) return n;
         }
         return text.size();
     }
