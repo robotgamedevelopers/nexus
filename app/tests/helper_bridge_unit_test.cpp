@@ -305,6 +305,7 @@ void test_v1_schemas_typed_fields_grants_and_ports(const fs::path& base) {
         HB_CHECK(!cr_app.has_immediate && cr_app.helper_name == "nova-cairn", "nexus_cairn append prepared");
         HB_CHECK(!vec_has(cr_app.argv_after_bin, "--as") && cr_app.stdin_data == "kept words",
                  "nova-cairn omits --as and pipes note text via stdin_data");
+        HB_CHECK(cr_app.first_argv.size() == 5u && cr_app.first_argv.front() == "open", "the store is opened before a note");
         HB_CHECK(cr_app.timeout_seconds == 21600ULL && cr_app.net_tcp_ports.empty(),
                  "nova-cairn uncapped timeout & 0 TCP ports");
 
@@ -631,7 +632,14 @@ void test_off_loop_mcp_and_walled_runner(const fs::path& base) {
             econn,
             [&](std::string r) { late_cairn = std::move(r); });
         HB_CHECK(imm_cairn.empty() && !late_cairn.has_value(), "handle_rpc_async defers cairn off-loop");
+        // v1 opened the store before it kept a note; an AI's first one has none yet.
+        HB_CHECK(eng.shared_async_jobs()->run_next_manual_work(), "the store is opened first");
+        HB_CHECK(vec_has(eng_backend->last_prepared.argv, "open") && !vec_has(eng_backend->last_prepared.argv, "append"),
+                 "the first run is nova-cairn open");
+        (void)eng.drain_async_completions();
+        HB_CHECK(!late_cairn.has_value(), "opening it is no answer");
         HB_CHECK(eng.shared_async_jobs()->run_next_manual_work(), "engine manual worker runs cairn");
+        HB_CHECK(vec_has(eng_backend->last_prepared.argv, "append"), "the second run keeps the note");
         HB_CHECK(eng.drain_async_completions() == 1 && late_cairn.has_value(), "engine drains cairn reply");
         HB_CHECK(late_cairn->find("cairn-saved") != std::string::npos, "cairn output delivered");
         HB_CHECK(eng_backend->last_prepared.stdin_data == "hello-stdin-note" &&
