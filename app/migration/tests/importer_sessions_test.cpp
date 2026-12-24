@@ -422,6 +422,35 @@ void too_long_keeps_the_newest() {
     check(session_of(to, "1").transcript.size() == 6, "the other sessions are whole");
 }
 
+// The cut goes by what an entry takes in the record: many short lines, and text that is mostly escapes, lose no more than they
+// must. What is left fills the room to within one entry, or nearly.
+void cut_loses_no_more_than_it_must() {
+    const std::string escapes(std::size_t{100} * 1024, '\x1b');  // six bytes each in the record
+    for (const bool shorts : {true, false}) {
+        TempDir t;
+        const std::string v1 = t.path + "/v1", to = t.path + "/v2";
+        V1StoreState st = fixture_store();
+        auto& entries = st.sessions[3].transcript;
+        const std::size_t many = shorts ? 700000 : 150;
+        for (std::size_t i = 0; i < many; ++i) {
+            entries.push_back(fixture_entry(2, shorts ? "tool " + std::to_string(i) + " read a file of 120 lines, ok" : escapes, kT0 + 10000 + i));
+        }
+        const std::size_t all = entries.size();
+        make_v1_from(v1, st);
+        ImportReport rep;
+        const Status got = import(v1, to, rep);
+        check(got.ok(), "it imports: " + got.message);
+        if (!got.ok()) return;
+        auto snap = session_of(to, "3");
+        const std::size_t most = store::kMaxValueBytes / 4 * 3, size = drivers::encode_session_record(snap).size();
+        const std::size_t kept = snap.transcript.size() - 1;
+        check(size <= most && size + 1024 * 1024 > most,
+              std::string(shorts ? "short lines" : "escapes") + ": " + std::to_string(kept) + " of " + std::to_string(all) +
+                  " entries kept, " + std::to_string(size) + " bytes of " + std::to_string(most));
+        check(kept > 1 && kept < all && snap.transcript.back().text == entries.back().text, "the newest are the ones kept");
+    }
+}
+
 // What stands before a /clear (v1's entry of kind 4) stays in v1, as v1's own server shows it no more: the tab begins after
 // it, a session cleared and not answered since has no reply, and a message held before it is held no more.
 void cleared_stays_cleared() {
@@ -499,6 +528,7 @@ int main() {
     bad_store_refuses();
     stopped_stays_stopped();
     too_long_keeps_the_newest();
+    cut_loses_no_more_than_it_must();
     cleared_stays_cleared();
     if (failures != 0) {
         std::fprintf(stderr, "app_migration_importer_sessions_test: %d check(s) failed\n", failures);

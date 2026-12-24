@@ -51,6 +51,7 @@
 #include "v1_parsers.h"
 
 #include <algorithm>
+#include <functional>
 #include <map>
 #include <set>
 #include <utility>
@@ -135,7 +136,11 @@ public:
         }
         if (store_.sessions.empty()) return Status::Ok();
         // Built here, before --to is touched, so that a session v2's store cannot hold refuses with nothing written.
+        words_ = [&v1](const std::string& key, const std::string& arg, const std::string& plain) {
+            return v1.words(key, arg, plain);
+        };
         build();
+        words_ = {};
         for (const auto& [key, bytes] : records_) {
             if (bytes.size() > store::kMaxValueBytes) {
                 return Status::Refused("import: sessions: v1 session " + key + " is " + std::to_string(bytes.size()) +
@@ -273,15 +278,22 @@ private:
             snap.next_turn = std::max<std::uint64_t>({1, s.driver.next_turn, turns + 1});
             store::Bytes record = drivers::encode_session_record(snap);
             if (record.size() > kMostImported) {
-                // Its oldest entries stay in v1's store, and both the tab and the receipt say so. An entry takes at least its
-                // text's bytes in the record.
+                // Its oldest entries stay in v1's store, and both the tab and the receipt say so. Each entry is counted at
+                // what it takes in the record, its escapes and fields with it: no more go than must.
+                drivers::SessionSnapshot one;
+                const std::size_t none = drivers::encode_session_record(one).size();
+                const auto taken_by = [&](const Item& item) {
+                    one.transcript.assign(1, item);
+                    return drivers::encode_session_record(one).size() - none;
+                };
                 std::size_t cut = 0, freed = 0;
                 const std::size_t excess = record.size() - kMostImported + 1024;
-                while (cut < snap.transcript.size() && freed < excess) freed += snap.transcript[cut++].text.size();
+                while (cut < snap.transcript.size() && freed < excess) freed += taken_by(snap.transcript[cut++]);
                 Item said;
                 said.kind = Item::Kind::Notice;
-                said.text = "The first " + std::to_string(cut) + " entries of this conversation were left in nexus v1's store: "
-                            "it is longer than one conversation can be here.";
+                said.text = words_("import_cut_words", std::to_string(cut),
+                                   "The first " + std::to_string(cut) + " entries of this conversation were left in nexus v1's "
+                                   "store: it is longer than one conversation can be here.");
                 said.at_ms = cut < snap.transcript.size() ? snap.transcript[cut].at_ms : 0;
                 said.turn = cut < snap.transcript.size() ? snap.transcript[cut].turn : 0;
                 snap.transcript.erase(snap.transcript.begin(), snap.transcript.begin() + static_cast<std::ptrdiff_t>(cut));
@@ -357,6 +369,7 @@ private:
         return v1_applied(store_, "nexus:stopped:" + ai) % 2 == 1;
     }
 
+    std::function<std::string(const std::string&, const std::string&, const std::string&)> words_;  // while read() runs
     V1StoreState store_;
     V1Registry roster_;
     bool has_roster_ = false;
