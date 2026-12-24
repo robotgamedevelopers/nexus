@@ -336,10 +336,12 @@ void claude_verified(const std::string& root, const std::string& who) {
         for (int i = 0; i < 20; ++i) r.desktop->pump(1);
         require(record("acct-one") == "(none)", "never under the other");
         require(r.session("alpha").config.account == "acct-one" && r.session("alpha").sign_in_held, "the primary chat stays, held");
-        require(!r.server->secrets()->hub().sign_ins().live("acct-one"), "and its sign-in is over");
+        const auto flow = r.server->secrets()->hub().sign_ins().flowOf("acct-one");
+        require(flow && flow->second == signin::SignInState::Needed, "its sign-in is over, and a new one is offered");
     } else {
-        r.until([&] { return r.server->secrets()->hub().sign_ins().flowOf("acct-one")->second == signin::SignInState::Needed &&
-                             !r.pages.empty(); }, "the refusal");
+        const auto flow = [&] { return r.server->secrets()->hub().sign_ins().flowOf("acct-one"); };
+        const std::uint64_t first = flow()->first;
+        r.until([&] { return flow() && flow()->first == first + 1; }, "the refusal, and a new offer");
         require(record("acct-one") == "(none)" && record("acct-two") == "(none)", "an identity no account has is kept nowhere");
         require(r.session("alpha").sign_in_held, "still held");
     }
