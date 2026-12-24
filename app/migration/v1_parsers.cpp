@@ -2346,6 +2346,7 @@ Status load_v1_world_quiesced(const V1LoadPaths& paths, V1World& out, bool quies
                     }
                 }
             }
+            if (Status cst = check_vault_secret_names_distinct(out.secrets); !cst.ok()) return cst;
         }
 
         // AI homes, memory, and cairns
