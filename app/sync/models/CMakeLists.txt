@@ -168,5 +168,6 @@ foreach(seed 1 2 3)
 endforeach()
 app_sync_tlc(app_sync_prompt_trace_faulty AppPromptTrace AppPromptTrace.cfg invariant PROPERTY Matches NODEADLOCK
              WALK app_sync_prompt_walk DATA AppPromptTraceData SEED 1 STEPS 12 FAULTY silent)
+# The walk takes a step out of order here: this shows the trace check refuses the order, not a fault of the code.
 app_sync_tlc(app_sync_prompt_trace_early_complete AppPromptTrace AppPromptTrace.cfg invariant PROPERTY Matches NODEADLOCK
              WALK app_sync_prompt_walk DATA AppPromptTraceData SEED 1 STEPS 6 FAULTY complete)

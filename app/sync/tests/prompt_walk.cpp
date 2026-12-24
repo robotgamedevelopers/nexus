@@ -111,6 +111,11 @@ struct Walk {
             good = record(given++ == 0 ? "claim" : "next") && good;
             return PromptDispatchOutcome{};
         }, [&](const PromptOutboxRecord& r, const PromptDispatchOutcome&) {
+            // A drainer that gives out more rows than were waiting would never end.
+            if (given > waiting) {
+                good = false;
+                return db::Status::failed("more rows than were waiting");
+            }
             if (given != refused) return db::Status::ok();
             claimed = r;
             return db::Status::failed("the outcome was not stored");
