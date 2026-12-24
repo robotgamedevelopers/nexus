@@ -16,7 +16,6 @@ load(
     "FIND_KEYS",
     "TRANSCRIPT_SCROLL_KEYS",
     "client_config",
-    "mac_mode",
     "normal_chord",
     "pc_keys",
     "ui_keys",
@@ -151,14 +150,31 @@ def _bound(keys, chord, platform):
             return what
     return None
 
+def _copy_chords(config, platform):
+    copies = [normal_chord(ui_keys(config, platform).get("copy", ""), platform)]
+    return copies if pc_keys(platform) else copies + MAC_COPY_KEYS
+
+def key_chords(config, platform):
+    """Every chord a key of which may be this module's: the engine asks about no other, so that typing calls nothing."""
+    names = list(config.get("copy_message_keys", COPY_MESSAGE_KEYS))
+    for name, keys in [
+        ("find_keys", FIND_KEYS),
+        ("find_bar_keys", FIND_BAR_KEYS),
+        ("transcript_scroll_keys", TRANSCRIPT_SCROLL_KEYS),
+    ]:
+        names += config.get(name, keys).keys()
+    out = _copy_chords(config, platform)
+    for name in names:
+        chord = normal_chord(name, platform)
+        if chord and chord not in out:
+            out.append(chord)
+    return out
+
 def _key_actions(state, chord, config):
     """What a key does in the transcript, None for one that is not its. The find bar's keys win while it is open."""
     platform = _platform(state)
     if state.get("transcript", {}).get("selected"):
-        copies = [normal_chord(ui_keys(config, platform).get("copy", ""), platform)]
-        if not pc_keys(platform):
-            copies += MAC_COPY_KEYS
-        if chord in copies:
+        if chord in _copy_chords(config, platform):
             return [{"do": "copy_selection"}]
     finding = state.get("find", {}).get("open", False)
     if finding:
@@ -257,6 +273,16 @@ def test_keys():
         fail("but for a chord the person lists")
     if _key(dict(shut, modal = {"open": "secret"}), "PageUp") or _key(dict(shut, session = {}), "PageUp"):
         fail("a card and a tab with no conversation leave the keys")
+
+def test_every_key_is_asked_about():
+    for platform in ["macos", "linux"]:
+        chords = key_chords(client_config(_KEYS), platform)
+        for state in [_state(platform = platform), _state(open = True, selected = True, platform = platform)]:
+            for chord in ["Command+F", "Command+G", "Enter", "Escape", "PageUp", "Control+ArrowDown", "Command+Shift+C", "Command+C", "Control+C", "A"]:
+                if _key(state, chord) and chord not in chords:
+                    fail("the engine never asks about " + chord + " on " + platform)
+        if "A" in chords:
+            fail("typing asks nothing")
 
 def test_the_count():
     config = client_config({"ui_text": {"find_count": "{current}/{total}", "find_none": "none", "find_count_loading": "{total}..."}})
