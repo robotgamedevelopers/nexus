@@ -64,6 +64,7 @@ inline constexpr std::size_t kDefaultChunkBytes = 32u * 1024u;
 inline constexpr std::size_t kMaxUploadBytes = 32u * 1024u * 1024u;
 inline constexpr std::size_t kUploadChunkBytes = 128u * 1024u;
 inline constexpr std::size_t kMaxUploadNameBytes = 255u;
+inline constexpr std::size_t kMaxBlobIdBytes = 4096u + 64u;   // a path (Linux's PATH_MAX, the longest) and its session
 inline constexpr std::size_t kMaxUploadSessionBytes = 128u;
 
 enum class Code {
@@ -120,8 +121,9 @@ public:
     // The server gives up on this link (its outbox passed ServerOptions::max_outbox_bytes): a
     // transport that can closes it, so the window reconnects and says hello anew. why is one line.
     virtual void drop_link(const std::string& why) { (void)why; }
-    // The two ends speak versions of the sync that do not go together (version_refusal): why, in one line.
-    virtual void refused(const std::string& why) { (void)why; }
+    // The two ends speak versions of the sync that do not go together (version_refusal): why, and whether the
+    // window is the one to update, by the versions themselves. The words may be the other end's.
+    virtual void refused(const std::string& why, bool window_too_old) { (void)why; (void)window_too_old; }
     // How the link to the server stands, for a transport that knows: one to another machine (app/engine/remote_link.h).
     // Core's own two children are one pair on one machine: their transport says nothing, and is never quiet.
     struct Standing {
@@ -561,6 +563,8 @@ public:
     std::uint64_t history_first(std::uint64_t session_id) const;
     [[nodiscard]] Status tick();
     void on_link_reconnected();
+    // After a VersionMismatch: whether it is this window that is too old for its server.
+    bool too_old() const { std::lock_guard<std::mutex> g(mu_); return too_old_; }
 
     std::uint64_t applied_seq() const;
     std::uint64_t client_epoch() const;
@@ -702,6 +706,7 @@ private:
     std::uint16_t server_major_ = 0;  // the server's wire major, from its frames on this link (0 = none yet)
     std::uint16_t server_minor_ = 0;  // its wire minor, with that major
     bool refused_ = false;            // the server is incompatible: nothing is sent until a new link
+    bool too_old_ = false;     // with refused_
     // A new link with commands pending from before it: only the lowest goes out until an ack comes
     // (flush_pending_commands).
     bool resend_probe_ = false;

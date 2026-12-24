@@ -29,6 +29,7 @@ void Redial::dialed(RedialMs now) {
     heard_ = false;
     ended_ = false;
     heardAt_ = now;
+    madeAt_ = now;
     attempted(now);
 }
 
@@ -42,9 +43,10 @@ void Redial::heard(RedialMs at) {
     }
     heard_ = true;
     heardAt_ = at;
+    everHeard_ = true;
+    if (!proved(at)) return;
     attempts_ = 0;
     nextAt_ = 0;
-    everHeard_ = true;
 }
 
 void Redial::ended() {

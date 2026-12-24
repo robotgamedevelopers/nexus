@@ -15,14 +15,16 @@ BrokenDial ==
             /\ quiet' = FALSE
             /\ ended' = FALSE
             /\ gen' = 1 - gen
+            /\ aged' = FALSE
        ELSE IF link # 0
             THEN /\ heard' = FALSE
                  /\ quiet' = FALSE
                  /\ ended' = FALSE
                  /\ gen' = 1 - gen
+                 /\ aged' = FALSE
                  /\ UNCHANGED link
-            ELSE UNCHANGED <<link, heard, quiet, ended, gen>>
-    /\ UNCHANGED <<srv, started>>
+            ELSE UNCHANGED <<link, heard, quiet, ended, gen, aged>>
+    /\ UNCHANGED <<srv, started, outs>>
 
 BrokenNext == (Next /\ ~Dial) \/ BrokenDial
 

@@ -138,6 +138,9 @@ struct EngineConfig {
     // the same client_id and epoch into both windows, so the second one's seqs would be answered
     // with the first one's outcomes. Restore a handover once.
     std::string sync_client_id;
+    // The window's server on another machine, as ssh takes its host, and what ssh runs there (remote_link.h
+    // use_configured_server). Empty: core's own server child. A window handover is good for the same host alone.
+    std::string server_host, server_command;
     // Scoped to one local L6 installation and configured by the window runner.
     std::string composer_checkpoint_path;
     // Installed by the host for a trusted window. Never infer authority from a client id.
@@ -512,6 +515,7 @@ private:
     std::map<std::uint64_t, AttachedWindow> windows_;   // attach_window's, by name
     std::uint64_t next_window_ = 1;
     // Its link finds no sync at its next turn, and ends (window_door.cpp).
+    std::string window_name_key_;   // what names a window's commands where every window reads (ServerOptions::public_name)
     sync::WindowClaims claims_{[this](std::uint64_t window) { detach_window(window); }};
     std::uint64_t next_sync_conn_id_ = 1;
     std::uint64_t active_sync_conn_id_ = 0;
@@ -653,6 +657,7 @@ private:
     std::string server_identity() const;
     void checkpoint_composers();
     core::platform::Status flush_composer_checkpoint();
+    core::platform::Status start_from_checkpoint(ComposerCheckpoint& checkpoint, sync::WindowSync* synchronizer);
     core::platform::Status save_command_recovery(sync::WindowSync& synchronizer, store::Bytes& out) const;
     core::platform::Status restore_command_recovery(sync::WindowSync& synchronizer, store::Reader& reader);
     // The session menu's keys and the stop, as the game's rules bind them (app/engine/window_key_rules.h).

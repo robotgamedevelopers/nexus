@@ -18,6 +18,8 @@ namespace nexus::app::engine {
 // conversations (/quiet) are kept under it.
 inline constexpr const char* kServerIdentityKind = "server_identity";
 inline constexpr const char* kServerIdentityKey = "id";
+// The server's own key for the names it gives windows' commands: in the store, and in no list below.
+inline constexpr const char* kWindowNameKeyKind = "window_name_key";
 
 // The kinds both windows read: the roster, the sprint records, the server's dashboards (the tabs at the head of
 // every strip, v1.0.80 src/sync/dashboards.h), and each session's projected facts.

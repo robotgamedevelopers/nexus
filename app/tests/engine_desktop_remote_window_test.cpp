@@ -6,9 +6,11 @@
 #include "desktop_test_harness.h"
 #include "reply_image_id.h"
 
+#include "app/common/one_line.h"
 #include "app/engine/remote_link.h"
 #include "app/engine/window_door.h"
 #include "app/engine/window_secrets.h"
+#include "app/engine/window_state.h"
 
 #include <atomic>
 #include <chrono>
@@ -345,7 +347,7 @@ public:
         std::lock_guard<std::mutex> lock(mutex);
         if (refuses) {
             code = 255;
-            output = "some banner\nHost key verification failed.\n";
+            output = words;
             return {};
         }
         bridge.reset();
@@ -368,6 +370,7 @@ public:
     std::mutex mutex;
     std::atomic<int> asked{0};
     bool refuses = false;
+    std::string words = "some banner\nHost key verification failed.\n";
     int ended = 0;      // the session it has put out last
     cl::Aes256OcbCipher cipher;
     cl::UdpSocket udp;
@@ -538,6 +541,8 @@ void one_window(const char* repo_root) {
     turn(again, b);
     require(made() == 1, "it did not run twice");
     require(w.server->window_sync(a) == nullptr && w.server->window_sync(b) != nullptr, "and the old link has ended");
+    sync::WindowSync unnamed(first.window_side()), unnamed_too(first.window_side());
+    require(unnamed.client_id() != unnamed_too.client_id() && unnamed.client_id().size() >= 32 + 7, "an id is 128 random bits");
     for (const auto& row : w.server->store().list("roster")) {
         require(row.key.find("secret") == std::string::npos && row.key.find("1234567890abcdef") == std::string::npos,
                 "no row every window reads tells a window's id");
@@ -556,6 +561,91 @@ void one_window(const char* repo_root) {
     turn(claims_home, c);
     require(home.ready() && !claims_home.ready(), "core's own window is put out by nobody");
     w.stop_server();
+}
+
+// Words from ssh or a server cannot take the drawn window away, whatever bytes they are.
+void bad_words(const char* repo_root) {
+    using common::one_line;
+    const std::string mark = "\xEF\xBF\xBD";
+    require(one_line("a\nb\t c\r\n") == "a b c", "one line");
+    require(one_line("caf\xE9!") == "caf" + mark + "!", "a Latin-1 byte");
+    require(one_line("caf\xC3\xA9", 4) == "caf" && one_line("caf\xC3\xA9", 5) == "caf\xC3\xA9", "no character is cut");
+    require(one_line("x\xC3") == "x" + mark && one_line("\xED\xA0\x80") == mark + mark + mark && one_line("\xC0\xAF") == mark + mark,
+            "half a character, a surrogate, an overlong form");
+
+    OddServer server;
+    server.refuses = true;
+    server.words = "connexion refus\xE9" "e " + std::string(299, 'x') + "\xC3\xA9\n";
+    const auto link = link_to(server);
+    require(within(5000, [&] { return !link->standing()->problem.empty(); }), "ssh failed");
+    starlark::CapabilityHost capabilities;
+    starlark::StarlarkHost game{capabilities};
+    require(game.load_game_tree(repo_root).ok, "the game");
+    window::WindowShell shell{window::ChromeConfig{}, window::PlatformAuthKind::LinuxPamPolkit, 600.0, false};
+    engine::WindowStateInput state{shell};
+    state.elsewhere = engine::WindowLinkElsewhere{"studio", false, link->standing()->problem};
+    const auto made = game.call("scripts/views/window_link.star", "view", "[" + engine::window_state_json(state) + ",{}]");
+    if (!made.ok) throw std::runtime_error("the page cannot be drawn: " + made.error);
+    require(made.result_json.find("connexion refus") != std::string::npos, "and it says why");
+}
+
+// The person names another server, and the window is replaced by an update before it is started again.
+void another_server(const char* repo_root) {
+    Scratch state("nexus-remote-choice");
+    fs::create_directories(state.path / "client");
+    const auto named = [&](const std::string& line) {
+        write_fixture(state.path / "client" / "config", line);
+        engine::EngineConfig config;
+        config.game_dir = repo_root;
+        config.composer_checkpoint_path = (state.path / "here-composers.bin").string();
+        config.roster_selection_path = (state.path / "here-selection.bin").string();
+        require(engine::use_configured_server(state.path.string(), config).ok(), "the server is chosen");
+        return config;
+    };
+    struct Window {
+        Window(const engine::EngineConfig& config, bool handed) : engine(config) {
+            require(engine.open(&pair.window_side(), handed).ok(), "a window opens");
+        }
+        sync::MemoryChannelPair pair;
+        engine::UnifiedWindowEngine engine;
+        std::string draft() { return engine.shell().draft_for_session(3).text; }
+    };
+    const std::string old_words = "for studio alone", own_words = "for the other one";
+
+    // What the other server's window left behind.
+    {
+        Window other(named("server other\n"), false);
+        other.engine.shell().draft_for_session(3).text = own_words;
+        std::vector<std::uint8_t> ignored;
+        require(other.engine.save_handover(ignored).ok(), "it writes its folder");
+    }
+    Window studio(named("server studio\n"), false);
+    studio.engine.shell().draft_for_session(3).text = old_words;
+    require(studio.engine.submit_session_prompt("3", "an unanswered prompt").is_ok(), "a prompt on its way");
+    std::vector<std::uint8_t> handover;
+    require(studio.engine.save_handover(handover).ok(), "the old window hands over");
+
+    Window same(named("server studio\n"), true);
+    require(same.engine.restore_handover(handover).ok() && same.draft() == old_words, "to the same server: all of it");
+    require(same.engine.window_sync()->pending_command_count() == 1, "the prompt too");
+    Window other(named("server other\n"), true);
+    require(other.engine.restore_handover(handover).ok(), "to another server: a window all the same");
+    require(other.draft() == own_words, "with that server's words");
+    require(other.engine.window_sync()->pending_command_count() == 0, "and no prompt meant for the first");
+    Window here(named("# none\n"), true);
+    require(here.engine.restore_handover(handover).ok() && here.draft().empty() &&
+                here.engine.window_sync()->pending_command_count() == 0,
+            "nor to this machine's own");
+
+    // And the other way: from this machine's own server to one elsewhere.
+    Window home(named("# none\n"), false);
+    home.engine.shell().draft_for_session(3).text = "for home";
+    require(home.engine.submit_session_prompt("3", "asked at home").is_ok(), "a prompt at home");
+    require(home.engine.save_handover(handover).ok(), "it hands over");
+    Window away(named("server third\n"), true);
+    require(away.engine.restore_handover(handover).ok() && away.draft().empty() &&
+                away.engine.window_sync()->pending_command_count() == 0,
+            "a payload that names no host is this machine's own");
 }
 
 void choice() {
@@ -581,6 +671,8 @@ int main(int argc, char** argv) {
     }
     try {
         choice();
+        bad_words(argv[1]);
+        another_server(argv[1]);
         odd_servers();
         door(argv[1]);
         hostile(argv[1]);

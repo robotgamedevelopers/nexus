@@ -37,6 +37,12 @@ struct ServerChoice {
 ServerChoice read_server_choice(std::string_view config);
 ServerChoice load_server_choice(const std::string& state_dir);
 
+struct EngineConfig;
+// Gives a window's config the server its client's settings file names, and that server's own folder for what the window
+// keeps: its unsent words, the prompts it has no answer for, its tabs, all by numbers that mean other conversations on
+// another server. Leaves the config alone when the file names none.
+core::platform::Status use_configured_server(const std::string& state_dir, EngineConfig& cfg);
+
 // The folder a window keeps one server's things in: the host's safe characters, and a digest that tells two apart.
 std::string server_folder(const std::string& host);
 
@@ -61,7 +67,7 @@ public:
     sync::Status receive(const std::string& channel, void* data, std::size_t capacity, std::size_t& out_got) override;
     std::uint64_t connection_id() const override;
     void drop_link(const std::string& why) override;
-    void refused(const std::string& why) override;
+    void refused(const std::string& why, bool window_too_old) override;
     std::optional<Standing> standing() const override;
 
     std::uint64_t sessions_made() const noexcept { return made_.load(); }
@@ -85,7 +91,7 @@ private:
     sync::Redial redial_;
     std::string problem_;
     bool failed_ = false;
-    std::int64_t heard_at_ = 0, made_at_ = 0;
+    std::int64_t heard_at_ = 0;
     std::string refusal_;           // why the two ends cannot work together, until a session has proved they do
     bool stop_asking_ = false;      // and this window is the one to update
 

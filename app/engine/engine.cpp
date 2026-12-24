@@ -1804,6 +1804,16 @@ Status UnifiedServerEngine::open_components(
         return Status{Code::os, 0, "A2 Store::open failed: " + st_open.message()};
     }
     if (const auto gs = resolve_server_guid(*store_, cfg_, server_guid_); !gs.ok()) return gs;
+    if (const auto held = store_->get(kWindowNameKeyKind, "key"); held && held->value.size() == 32) {
+        window_name_key_ = bytes_to_str(held->value);
+    } else {
+        std::uint8_t bits[32];
+        if (Status rs = core::platform::random_bytes(bits, sizeof bits); !rs.ok()) return rs;
+        window_name_key_.assign(reinterpret_cast<const char*>(bits), sizeof bits);
+        const store::Status kept = store_->transact(
+            [&](store::Transaction& tx) { return tx.put(kWindowNameKeyKind, "key", str_to_bytes(window_name_key_)); });
+        if (!kept.is_ok()) return Status{Code::os, 0, "window name key: " + kept.message()};
+    }
     if (const auto held = store_->get(kServerIdentityKind, kServerIdentityKey);
         !held || bytes_to_str(held->value) != server_guid_) {
         const store::Status told = store_->transact([&](store::Transaction& tx) {
@@ -3670,8 +3680,9 @@ std::unique_ptr<sync::ServerSync> UnifiedServerEngine::make_window_sync(
         return !expose || expose(kind);
     };
     options.claim = [this, window](const std::string& client_id) { return claims_.claim(window, client_id); };
-    options.public_name = [](const std::string& client_id, std::uint64_t epoch) {
-        const std::string all = client_id + "#" + std::to_string(epoch);
+    // Keyed: an id that could be guessed (one an older build made) cannot be tried against its name without the key.
+    options.public_name = [key = window_name_key_](const std::string& client_id, std::uint64_t epoch) {
+        const std::string all = key + client_id + "#" + std::to_string(epoch);
         return "w" + core::crypto::sha256_hex(reinterpret_cast<const std::uint8_t*>(all.data()), all.size()).substr(0, 32);
     };
     auto made = std::make_unique<sync::ServerSync>(*store_, transport, std::move(options));
@@ -5345,6 +5356,25 @@ WindowHost::Context UnifiedWindowEngine::window_host_context(std::uint64_t frame
     return context;
 }
 
+// The words, and the commands with no answer yet, that the last window on this server left behind.
+Status UnifiedWindowEngine::start_from_checkpoint(ComposerCheckpoint& checkpoint, sync::WindowSync* synchronizer) {
+    ComposerCheckpoint::Snapshot saved;
+    if (const auto status = checkpoint.load(saved); !status.ok()) return status;
+    if (!saved.command_recovery.empty()) {
+        if (synchronizer == nullptr) return {Code::invalid, 0, "composer checkpoint requires a sync transport"};
+        store::Reader reader(saved.command_recovery);
+        if (const auto status = restore_command_recovery(*synchronizer, reader); !status.ok()) return status;
+    }
+    shell_.restore_composer_drafts(std::move(saved.drafts));
+    checkpoint_revision_ = shell_.composer_revision();
+    if (synchronizer != nullptr) {
+        checkpoint_commands_ = synchronizer->command_checkpoint_range();
+        checkpoint.adopt_persisted_commands(checkpoint_commands_);
+        synchronizer->allow_checkpointed_commands(checkpoint_commands_);
+    }
+    return {};
+}
+
 Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool await_handover) {
     if (open_) return Status{};
     std::unique_ptr<sync::WindowSync> pending;
@@ -5352,6 +5382,12 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
     if (sync_transport != nullptr) {
         sync::WindowOptions wopts;
         wopts.client_id = cfg_.sync_client_id;
+        if (wopts.client_id.empty()) {
+            // Whoever says this id to the server is this window (sync::WindowClaims): it is as hard to guess as a key.
+            std::uint8_t bits[16];
+            if (const auto st = core::platform::random_bytes(bits, sizeof bits); !st.ok()) return st;
+            wopts.client_id = "window-" + core::crypto::bytes_to_hex(bits, sizeof bits);
+        }
         wopts.view = transcript_view(shell_);
         wopts.history_on_request = true;
         wopts.durable_commands = !cfg_.composer_checkpoint_path.empty();
@@ -5367,26 +5403,9 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
 
     if (!cfg_.composer_checkpoint_path.empty()) {
         auto checkpoint = std::make_unique<ComposerCheckpoint>(cfg_.composer_checkpoint_path);
-        ComposerCheckpoint::Snapshot saved;
-        auto status = checkpoint->load(saved);
-        if (status.ok() && !await_handover && !saved.command_recovery.empty()) {
-            if (pending) {
-                store::Reader reader(saved.command_recovery);
-                status = restore_command_recovery(*pending, reader);
-            } else {
-                status = {Code::invalid, 0, "composer checkpoint requires a sync transport"};
-            }
-        }
+        ComposerCheckpoint::Snapshot readable;
+        const auto status = await_handover ? checkpoint->load(readable) : start_from_checkpoint(*checkpoint, pending.get());
         if (status.ok()) {
-            if (!await_handover) {
-                shell_.restore_composer_drafts(std::move(saved.drafts));
-                checkpoint_revision_ = shell_.composer_revision();
-                if (pending) {
-                    checkpoint_commands_ = pending->command_checkpoint_range();
-                    checkpoint->adopt_persisted_commands(checkpoint_commands_);
-                    pending->allow_checkpointed_commands(checkpoint_commands_);
-                }
-            }
             composer_checkpoint_ = std::move(checkpoint);
         } else {
             checkpoint_blocked_ = true;
@@ -5924,7 +5943,7 @@ sync::Status UnifiedWindowEngine::tick_window_sync() {
     }
     const auto status = win_sync_->tick();
     // This window and the server cannot read each other: the link says so, and asks as v1's did (remote_link.h).
-    if (status.code == sync::Code::VersionMismatch) sync_transport_->refused(status.message);
+    if (status.code == sync::Code::VersionMismatch) sync_transport_->refused(status.message, win_sync_->too_old());
     if (secrets_) {
         secrets_->tick();
         show_secret_ask();
@@ -6016,6 +6035,7 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
 
 namespace {
 constexpr std::uint32_t kWindowEngineHandover = 0x3145574eu;  // NWE1
+constexpr std::uint32_t kWindowHandoverOfHost = 0x3148574eu;  // NWH1: a server's host, and one of the above for it
 constexpr std::uint32_t kPositionsByCommand = 0xffffffffu;
 constexpr std::uint32_t kSentWithFiles = 0xfffffffeu;
 // The most of the images' bytes that record holds, half the checkpoint's file (the other half is the drafts'): past it a
@@ -6167,6 +6187,13 @@ Status UnifiedWindowEngine::save_handover(std::vector<std::uint8_t>& out) {
     w.raw(command_recovery);
     w.u32(store::crc32c(w.out()));
     out = w.take();
+    if (!cfg_.server_host.empty()) {
+        store::Writer named;
+        named.u32(kWindowHandoverOfHost);
+        named.str(cfg_.server_host);
+        named.bytes(out);
+        out = named.take();
+    }
     return {};
 }
 
@@ -6175,7 +6202,32 @@ Status UnifiedWindowEngine::restore_handover(const std::vector<std::uint8_t>& da
         awaiting_window_handover_ = false;
         return {};
     }
-    const store::ByteSpan bytes(data);
+    // Whose window the old one was: a payload that names no host is of this machine's own server.
+    std::string host;
+    store::ByteSpan bytes(data);
+    if (bytes.size() >= 4 && store::get_u32(bytes.data()) == kWindowHandoverOfHost) {
+        store::Reader named(bytes.subspan(4, bytes.size() - 4));
+        host = named.str();
+        const auto rest = named.span_bytes();
+        if (!named.ok() || !named.done() || host.empty()) return {Code::invalid, 0, "invalid window engine handover"};
+        bytes = rest;
+    }
+    if (host != cfg_.server_host) {
+        // The person named another server meanwhile. The old window's words, unanswered prompts and tabs are about the
+        // server it had, by numbers that mean other conversations here, and it has written them in that server's folder.
+        // This window starts as at a launch, from its own server's.
+        std::fprintf(stderr, "nexus window: the server is another than the last window's: starting from what is kept for it\n");
+        awaiting_window_handover_ = false;
+        if (composer_checkpoint_) {
+            if (const auto status = start_from_checkpoint(*composer_checkpoint_, win_sync_.get()); !status.ok()) {
+                composer_checkpoint_.reset();
+                checkpoint_blocked_ = true;
+                std::fprintf(stderr, "nexus window: composer checkpoint: %s\n", status.what.c_str());
+            }
+        }
+        if (win_sync_) win_sync_->on_link_reconnected();    // its hello goes at the next tick
+        return {};
+    }
     window::WindowHandoverState shell_state;
     if (bytes.size() >= 4 && store::get_u32(bytes.data()) == kWindowEngineHandover) {
         const auto invalid = Status{Code::invalid, 0, "invalid window engine handover"};
@@ -6814,26 +6866,17 @@ int run_unified_l6_side(
         std::string client_dir;
         if (resolve_state_dir(cfg.state_dir, std::getenv("NEXUS_ENGINE_STATE_DIR"), std::getenv("NEXUS_APP_ROOT"),
                               client_dir).ok()) {
-            const ServerChoice server = load_server_choice(client_dir);
-            if (!server.problem.empty()) std::fprintf(stderr, "nexus window: %s\n", server.problem.c_str());
-            if (!server.host.empty()) {
-                RemoteLink::Options link;
-                link.bootstrap.target = server.host;
-                link.bootstrap.ssh_program = "/usr/bin/ssh";
-                link.bootstrap.remote_command = server.command.empty() ? default_link_command() : server.command;
-                // What this window keeps is about one server's conversations, by their numbers there: its unsent words, the
-                // prompts it has no answer for, its tabs. Each server has a folder of its own, so none of it goes to another.
-                const std::string kept = client_dir + "/client/servers/" + server_folder(server.host);
-                std::error_code made;
-                std::filesystem::create_directories(kept, made);
-                if (made) {
-                    write_opt_error(options, "nexus_app_run_window: " + kept + ": " + made.message());
-                    return static_cast<int>(Code::os);
-                }
-                cfg.composer_checkpoint_path = kept + "/l6-composers.bin";
-                cfg.roster_selection_path = kept + "/l6-roster-selection.bin";
-                elsewhere = std::make_unique<RemoteLink>(std::move(link));
+            if (Status cs = use_configured_server(client_dir, cfg); !cs.ok()) {
+                write_opt_error(options, "nexus_app_run_window: " + cs.what);
+                return static_cast<int>(cs.code);
             }
+        }
+        if (!cfg.server_host.empty()) {
+            RemoteLink::Options link;
+            link.bootstrap.target = cfg.server_host;
+            link.bootstrap.ssh_program = "/usr/bin/ssh";
+            link.bootstrap.remote_command = cfg.server_command;
+            elsewhere = std::make_unique<RemoteLink>(std::move(link));
         }
     }
     sync::ChannelTransport& server_link =

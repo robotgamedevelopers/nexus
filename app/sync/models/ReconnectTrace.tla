@@ -25,12 +25,12 @@
 \*   Redial's decisions (due, quiet, serverEnded, timerDue) are the code's.
 EXTENDS Integers, Sequences, TLC, ReconnectTraceData
 
-VARIABLES srv, started, link, heard, quiet, ended, due, gen, l
+VARIABLES srv, started, link, heard, quiet, ended, due, gen, aged, outs, l
 
-R == INSTANCE Reconnect WITH MaxServers <- TraceMaxServers
+R == INSTANCE Reconnect WITH MaxServers <- TraceMaxServers, MaxOuts <- Len(Trace)
 
-specVars == <<srv, started, link, heard, quiet, ended, due, gen>>
-traceVars == <<srv, started, link, heard, quiet, ended, due, gen, l>>
+specVars == <<srv, started, link, heard, quiet, ended, due, gen, aged, outs>>
+traceVars == <<srv, started, link, heard, quiet, ended, due, gen, aged, outs, l>>
 
 Is(k) ==
     LET s == Trace[k] IN
@@ -42,6 +42,8 @@ Is(k) ==
     /\ ended = s.ended
     /\ due = s.due
     /\ gen = s.gen
+    /\ aged = s.aged
+    /\ outs = s.outs
 
 TraceMatches == Is(l)
 
@@ -56,6 +58,8 @@ Becomes(k) ==
     /\ ended' = s.ended
     /\ due' = s.due
     /\ gen' = s.gen
+    /\ aged' = s.aged
+    /\ outs' = s.outs
 
 TraceInit == l = 1 /\ R!Init /\ Is(1)
 
@@ -73,5 +77,6 @@ TraceSpec == TraceInit /\ [][TraceNext \/ Done]_traceVars
 TypeOK == R!TypeOK
 DialsLive == R!DialsLive
 NeverBack == R!NeverBack
+FirstHearingWaits == R!FirstHearingWaits
 
 =============================================================================

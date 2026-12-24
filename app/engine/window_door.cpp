@@ -1,5 +1,6 @@
 #include "app/engine/window_door.h"
 
+#include "app/common/one_line.h"
 #include "app/engine/engine.h"
 #include "app/signin/private_link.h"
 
@@ -182,7 +183,7 @@ void WindowDoor::pump() {
             sync::ServerSync* const sync = engine_.window_sync(w.window);
             const auto ss = sync != nullptr ? sync->tick() : sync::Status::make(sync::Code::Closed, "no sync");
             if (!ss.is_ok()) {
-                std::fprintf(stderr, "nexus engine: a window's link is let go: %s\n", ss.message.c_str());
+                std::fprintf(stderr, "nexus engine: a window's link is let go: %s\n", common::one_line(ss.message).c_str());
                 over = true;
             }
         }

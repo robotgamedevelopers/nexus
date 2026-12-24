@@ -1231,6 +1231,7 @@ Status Listener::accept_ready(Handle& out, bool& got) {
         return Status{};
     }
     if (Status s = accept(out); !s.ok()) {
+        if (s.code == Code::exists) return Status{};    // another user's: sent away, and nobody has come
         return s;
     }
     got = true;

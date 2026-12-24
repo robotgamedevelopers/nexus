@@ -64,10 +64,18 @@ void heardSession() {
     CHECK(!r.due(kStart));
     r.heard(kStart + 10);
     CHECK(!r.mayStart());
-    CHECK(r.attempts() == 0);
-    CHECK(r.timerDue(kStart + 10));
+    // The first hearing counts for the quiet and not yet for the backoff.
+    CHECK(r.attempts() == 1);
+    CHECK(!r.timerDue(kStart + 10));
     CHECK(!r.due(kStart + 10));
     CHECK(r.waitMs(kStart + 10) == kQuietMs);
+    r.heard(kStart + kProvedMs - 1);
+    CHECK(!r.proved(kStart + kProvedMs - 1));
+    CHECK(r.attempts() == 1);
+    CHECK(!r.quiet(kStart + kProvedMs - 1 + kQuietMs - 1));
+    r.heard(kStart + kProvedMs);
+    CHECK(r.proved(kStart + kProvedMs));
+    CHECK(r.attempts() == 0);
     // Heard again and again: never quiet while it is heard within kQuietMs.
     r.heard(kStart + 5000);
     CHECK(!r.quiet(kStart + 5000 + kQuietMs - 1));
@@ -77,10 +85,25 @@ void heardSession() {
     CHECK(!r.quiet(kStart + 5000 + kQuietMs - 1));
 }
 
+// A server that takes the window in and puts it out each time is asked less and less often, not at once.
+void putOutEachTime() {
+    Redial r;
+    RedialMs now = kStart;
+    for (unsigned k = 1; k <= 8; ++k) {
+        r.dialed(now);
+        r.heard(now + 5);
+        r.ended();
+        CHECK(r.attempts() == k);
+        CHECK(r.waitMs(now + 5) == redialBackoffMs(k) - 5);
+        now += redialBackoffMs(k);
+        CHECK(r.due(now));
+    }
+}
+
 // The server ends the session (a clean stop): due at once, with no wait, and the attempt asks only a running server.
 void endedByServer() {
     Redial r;
-    r.dialed(kStart);
+    r.dialed(kStart - kProvedMs);
     r.heard(kStart + 20);
     r.ended();
     CHECK(r.serverEnded());
@@ -95,9 +118,9 @@ void endedByServer() {
     r.dialed(kStart + 30 + kRedialFirstMs);
     CHECK(!r.serverEnded());
     CHECK(!r.lost(kStart + 30 + kRedialFirstMs));
-    r.heard(kStart + 400);
+    r.heard(kStart + 400 + kProvedMs);
     CHECK(r.attempts() == 0);
-    CHECK(!r.due(kStart + 400));
+    CHECK(!r.due(kStart + 400 + kProvedMs));
 }
 
 // A server that crashed tells nothing: the session is lost after kQuietMs of silence, not before.
@@ -149,7 +172,7 @@ void noSession() {
 // A failed attempt keeps the session held: still quiet, still due once the backoff passes.
 void failedKeepsSession() {
     Redial r;
-    r.dialed(kStart);
+    r.dialed(kStart - kProvedMs);
     r.heard(kStart);
     const RedialMs lostAt = kStart + kQuietMs;
     CHECK(r.due(lostAt));
@@ -164,7 +187,7 @@ void failedKeepsSession() {
 // An ended session kept across a failed dial ignores any hearing reported for it: the backoff is never wiped.
 void endedIgnoresHeard() {
     Redial r;
-    r.dialed(kStart);
+    r.dialed(kStart - kProvedMs);
     r.heard(kStart + 20);
     r.ended();
     r.failed(kStart + 30);
@@ -182,7 +205,7 @@ void endedIgnoresHeard() {
 // arriving on the kept session does.
 void staleHeardKeepsBackoff() {
     Redial r;
-    r.dialed(kStart);
+    r.dialed(kStart - kProvedMs);
     r.heard(kStart + 20);
     const RedialMs lostAt = kStart + 20 + kQuietMs;
     r.failed(lostAt);
@@ -203,6 +226,7 @@ int main() {
     backoff();
     launch();
     heardSession();
+    putOutEachTime();
     endedByServer();
     quietSession();
     neverHeard();

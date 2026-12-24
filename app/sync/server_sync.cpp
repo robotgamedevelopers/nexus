@@ -357,8 +357,8 @@ void ServerSync::load_durable_dedup_unlocked() {
             } else {
                 corrupt_dedup_unparseable_ = true;
             }
-            std::fprintf(stderr, "ServerSync: corrupt durable dedup record for key '%s'; failing closed\n",
-                         rec.key.c_str());
+            // Its key is a window's id, which no log is told.
+            std::fprintf(stderr, "ServerSync: a corrupt durable dedup record; failing closed\n");
         }
     }
 }
@@ -1370,6 +1370,8 @@ Status ServerSync::handle_blob_request(store::ByteSpan body, const SyncVersion& 
     store::Reader r(body);
     std::string blob_id = r.str();
     if (!r.ok() || !r.done() || blob_id.empty()) return Status::make(Code::Refused, "malformed BlobRequest");
+    // Longer than any path with its session: nothing of it is kept.
+    if (blob_id.size() > kMaxBlobIdBytes) return Status::make(Code::Refused, "a blob id longer than a path can be");
     auto it = blobs_.find(blob_id);
     if (it != blobs_.end()) return send_blob_payload(blob_id, it->second);
     // Already awaited: the one answer coming serves this request too.

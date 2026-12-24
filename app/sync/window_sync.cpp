@@ -117,9 +117,12 @@ WindowSync::WindowSync(ChannelTransport& transport, WindowOptions opts)
     : transport_(transport), opts_(std::move(opts)),
       client_epoch_(opts_.client_epoch != 0 ? opts_.client_epoch : next_window_epoch()) {
     if (opts_.client_id.empty()) {
-        // A unique id per WindowSync: windows never share a dedup lineage on the server.
-        char buf[32];
-        std::snprintf(buf, sizeof(buf), "window-%016llx", static_cast<unsigned long long>(client_epoch_));
+        // A unique id per WindowSync: windows never share a dedup lineage on the server. Whoever says it is this window
+        // (ServerOptions::claim), so it is 128 random bits of the system's and nothing of the epoch is in it. The window
+        // engine names its own (UnifiedWindowEngine::open); this is for a WindowSync with no engine.
+        std::random_device system;      // throws when the system has none to give
+        char buf[48];
+        std::snprintf(buf, sizeof(buf), "window-%08x%08x%08x%08x", system(), system(), system(), system());
         opts_.client_id = buf;
     }
     init_scratch_unlocked();
@@ -822,6 +825,7 @@ Status WindowSync::handle_sync_error(store::ByteSpan body) {
     last_error_ = Status::make(code, std::move(msg));
     if (code == Code::VersionMismatch) {
         refused_ = true;
+        too_old_ = false;   // the two versions go together by their numbers: whatever the server means, asking on is right
         observe(SyncStep::VersionRefused, applied_seq_, 0, 1);
     }
     return last_error_;
@@ -853,6 +857,7 @@ Status WindowSync::pump_channel(const std::string& ch) {
             // is sent, and pending commands stay pending.
             observe(SyncStep::VersionRefused, applied_seq_, 0, 1);
             refused_ = true;
+            too_old_ = opts_.version.wire_major < hdr.version.min_reader_major;
             buf.clear();
             last_error_ = Status::make(Code::VersionMismatch, version_refusal(opts_.version, hdr.version, false));
             return last_error_;

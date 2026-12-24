@@ -33,6 +33,12 @@
 (*   ended    its server ended it (the shutdown reached the window)        *)
 (*   due      the backoff after the latest attempt has passed              *)
 (*   gen      flips at each session made: a dial, seen in a trace         *)
+(*   aged     the session held was made kProvedMs ago or more              *)
+(*   outs     how often a running server put the window out (bounds it)    *)
+(*                                                                         *)
+(* v2's server can put a window out and go on (PutOut: the door,           *)
+(* app/engine/window_door.h). A hearing therefore ends the backoff only    *)
+(* once the session is aged; before that it counts for the quiet alone.    *)
 (*                                                                         *)
 (* Properties:                                                             *)
 (*   DialsLive   every session the window makes is with the server        *)
@@ -53,11 +59,12 @@
 EXTENDS Naturals
 
 CONSTANTS
-    MaxServers  \* how many servers are started, at most
+    MaxServers, \* how many servers are started, at most
+    MaxOuts     \* how often a running server puts the window out, at most
 
-VARIABLES srv, started, link, heard, quiet, ended, due, gen
+VARIABLES srv, started, link, heard, quiet, ended, due, gen, aged, outs
 
-vars == <<srv, started, link, heard, quiet, ended, due, gen>>
+vars == <<srv, started, link, heard, quiet, ended, due, gen, aged, outs>>
 
 TypeOK ==
     /\ started \in 0 .. MaxServers
@@ -68,9 +75,9 @@ TypeOK ==
     /\ ended \in BOOLEAN
     /\ due \in BOOLEAN
     /\ gen \in {0, 1}
-    /\ link = 0 => (~heard /\ ~quiet /\ ~ended)
-    \* a session ended by its server is of a server gone
-    /\ ended => link # srv
+    /\ aged \in BOOLEAN
+    /\ outs \in 0 .. MaxOuts
+    /\ link = 0 => (~heard /\ ~quiet /\ ~ended /\ ~aged)
 
 Init ==
     /\ srv = 0
@@ -81,6 +88,8 @@ Init ==
     /\ ended = FALSE
     /\ due = TRUE
     /\ gen = 0
+    /\ aged = FALSE
+    /\ outs = 0
 
 \* The service starts a server on the store.
 Start ==
@@ -88,14 +97,22 @@ Start ==
     /\ started < MaxServers
     /\ srv' = started + 1
     /\ started' = started + 1
-    /\ UNCHANGED <<link, heard, quiet, ended, due, gen>>
+    /\ UNCHANGED <<link, heard, quiet, ended, due, gen, aged, outs>>
 
 \* The server goes: replaced, stopped, or crashed. One that stops may tell the window its session ended.
 Gone ==
     /\ srv # 0
     /\ srv' = 0
     /\ ended' \in IF link = srv THEN {ended, TRUE} ELSE {ended}
-    /\ UNCHANGED <<started, link, heard, quiet, due, gen>>
+    /\ UNCHANGED <<started, link, heard, quiet, due, gen, aged, outs>>
+
+\* A server that runs ends the session it has with the window, and goes on.
+PutOut ==
+    /\ link # 0 /\ link = srv /\ heard /\ ~ended
+    /\ outs < MaxOuts
+    /\ ended' = TRUE
+    /\ outs' = outs + 1
+    /\ UNCHANGED <<srv, started, link, heard, quiet, due, gen, aged>>
 
 \* Redial::lost: no session, or the one held ended or quiet.
 Lost == link = 0 \/ ended \/ quiet
@@ -111,30 +128,36 @@ DialWith(Need) ==
             /\ quiet' = FALSE
             /\ ended' = FALSE
             /\ gen' = 1 - gen
-       ELSE UNCHANGED <<link, heard, quiet, ended, gen>>
-    /\ UNCHANGED <<srv, started>>
+            /\ aged' = FALSE
+       ELSE UNCHANGED <<link, heard, quiet, ended, gen, aged>>
+    /\ UNCHANGED <<srv, started, outs>>
 Dial == DialWith(Lost)
 
 \* The session's server is heard: Redial::heard.
-Hear ==
+HearWith(Due) ==
     /\ link # 0
     /\ link = srv
+    /\ ~ended
     /\ heard' = TRUE
     /\ quiet' = FALSE
-    /\ due' = TRUE
-    /\ UNCHANGED <<srv, started, link, ended, gen>>
+    /\ due' = Due
+    /\ UNCHANGED <<srv, started, link, ended, gen, aged, outs>>
+Hear == HearWith(due \/ aged)
 
-\* Time passes: the session held may turn quiet, and the backoff may end; at least one of them.
+\* Time passes: the session held may turn quiet, and the backoff may end, and the session ages; at
+\* least one of them.
 TimeWith(Due) ==
     /\ quiet' \in IF link # 0 THEN {quiet, TRUE} ELSE {quiet}
     /\ due' \in Due
-    /\ <<quiet', due'>> # <<quiet, due>>
-    /\ UNCHANGED <<srv, started, link, heard, ended, gen>>
+    /\ aged' \in IF link # 0 THEN {aged, TRUE} ELSE {aged}
+    /\ <<quiet', due', aged'>> # <<quiet, due, aged>>
+    /\ UNCHANGED <<srv, started, link, heard, ended, gen, outs>>
 Time == TimeWith({due, TRUE})
 
 Next ==
     \/ Start
     \/ Gone
+    \/ PutOut
     \/ Dial
     \/ Hear
     \/ Time
@@ -150,6 +173,10 @@ Live == link # 0 /\ link = srv /\ heard /\ ~quiet /\ ~ended
 
 \* Every session made (gen flips) is with the server running at that moment.
 DialsLive == [][gen' # gen => (srv # 0 /\ link' = srv)]_vars
+
+\* A first hearing ends no backoff: a server that takes the window in and puts it out is asked no faster than one that
+\* does not answer.
+FirstHearingWaits == [][(~heard /\ heard') => due' = due]_vars
 
 \* The window never goes back to an earlier server's session.
 NeverBack == [][link' >= link]_vars

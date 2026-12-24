@@ -277,11 +277,17 @@ Status bootstrap(const BootstrapOptions& opts, Clock& clock, CommandRunner& runn
             std::istringstream lines(raw);
             std::string line, last;
             while (std::getline(lines, line)) {
-                if (line = trim_copy(line); !line.empty()) last = line.substr(0, 300);
+                if (line = trim_copy(line); !line.empty()) last = line;
+            }
+            if (last.size() > 300) {
+                std::size_t cut = 300;      // never inside a character
+                while (cut > 0 && (static_cast<unsigned char>(last[cut]) & 0xC0u) == 0x80u) --cut;
+                last.resize(cut);
             }
             if (!last.empty()) why += ": " + last;
         }
         if (code == 255) why += "; check that `ssh " + opts.target + "` works without a password prompt";
+        if (code == 127 || code == 126) why += "; install nexus on " + opts.target + ", for the login ssh uses there";
         return Status{Code::os, code, why};
     }
     ConnectInfo ci;

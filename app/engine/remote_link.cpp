@@ -1,5 +1,7 @@
 #include "app/engine/remote_link.h"
 
+#include "app/common/one_line.h"
+#include "app/engine/engine.h"
 #include "app/engine/window_door.h"
 #include "app/sync/session_cursor.h"
 #include "core/crypto/pq_sign.h"
@@ -26,9 +28,6 @@ namespace cl = core::link;
 namespace {
 
 constexpr int kLongestWaitMs = 250;
-// A session counts as one that reached its server only when it has lasted this long. One the server ends sooner leaves
-// the backoff growing: a server that takes the window in and puts it out is not asked again and again at once.
-constexpr std::int64_t kProvedMs = 3000;
 constexpr std::int64_t kGoodbyeMs = 2000;   // v1.0.80 src/link/client.cpp kShutdownWait
 
 std::string_view trimmed(std::string_view s) {
@@ -46,14 +45,6 @@ std::string new_client_id() {
         id.push_back("0123456789abcdef"[b & 15]);
     }
     return id;
-}
-
-// What a problem says goes in the log and on the window: one line of text, whatever ssh or the far side wrote.
-std::string one_line(std::string text) {
-    for (char& c : text) {
-        if (static_cast<unsigned char>(c) < 0x20 || c == 0x7f) c = ' ';
-    }
-    return text;
 }
 
 }  // namespace
@@ -88,6 +79,21 @@ ServerChoice load_server_choice(const std::string& state_dir) {
     std::ifstream in(std::filesystem::path(state_dir) / "client" / "config", std::ios::binary);
     if (!in) return {};
     return read_server_choice(std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()));
+}
+
+core::platform::Status use_configured_server(const std::string& state_dir, EngineConfig& cfg) {
+    const ServerChoice server = load_server_choice(state_dir);
+    if (!server.problem.empty()) std::fprintf(stderr, "nexus window: %s\n", server.problem.c_str());
+    if (server.host.empty()) return {};
+    const std::string kept = state_dir + "/client/servers/" + server_folder(server.host);
+    std::error_code made;
+    std::filesystem::create_directories(kept, made);
+    if (made) return {core::platform::Code::os, made.value(), kept + ": " + made.message()};
+    cfg.server_host = server.host;
+    cfg.server_command = server.command.empty() ? default_link_command() : server.command;
+    cfg.composer_checkpoint_path = kept + "/l6-composers.bin";
+    cfg.roster_selection_path = kept + "/l6-roster-selection.bin";
+    return {};
 }
 
 std::string server_folder(const std::string& host) {
@@ -192,14 +198,14 @@ void RemoteLink::wait(int ms) {
 std::unique_ptr<RemoteLink::Live> RemoteLink::dial(std::string& problem) {
     cl::BootstrapResult reached;
     if (const auto st = cl::bootstrap(options_.bootstrap, clock_, runner_, reached); !st.ok()) {
-        problem = one_line(st.what);
+        problem = common::one_line(st.what);
         return nullptr;
     }
     auto made = std::make_unique<Live>();
     cl::Status st = cl::Aes256OcbCipher::create(reached.connect.key, made->cipher);
     if (st.ok()) st = made->udp.open_client(reached.host.find(':') != std::string::npos);
     if (!st.ok()) {
-        problem = one_line(st.what);
+        problem = common::one_line(st.what);
         return nullptr;
     }
     cl::SessionOptions options;
@@ -237,7 +243,6 @@ void RemoteLink::run() {
                 gone = std::move(next_);    // one the window never took
                 next_ = std::move(made);
                 redial_.dialed(now());
-                made_at_ = static_cast<std::int64_t>(now());
                 failed_ = false;
                 problem_.clear();
                 ++made_;
@@ -259,8 +264,8 @@ void RemoteLink::run() {
                 if (newest->session->rx_highest_seq() != newest->heard_seq) {
                     newest->heard_seq = newest->session->rx_highest_seq();
                     heard_at_ = static_cast<std::int64_t>(now());
-                    if (heard_at_ - made_at_ >= kProvedMs) {
-                        redial_.heard(now());
+                    redial_.heard(now());
+                    if (redial_.proved(now())) {
                         refusal_.clear();
                         said_lost = false;
                     }
@@ -317,7 +322,7 @@ std::uint64_t RemoteLink::connection_id() const {
 }
 
 void RemoteLink::drop_link(const std::string& why) {
-    std::fprintf(stderr, "nexus window: the link is let go: %s\n", why.c_str());
+    std::fprintf(stderr, "nexus window: the link is let go: %s\n", common::one_line(why).c_str());
     {
         std::lock_guard<std::mutex> lock(mutex_);
         redial_.ended();
@@ -325,14 +330,15 @@ void RemoteLink::drop_link(const std::string& why) {
     nudge();
 }
 
-void RemoteLink::refused(const std::string& why) {
+void RemoteLink::refused(const std::string& said, bool window_too_old) {
+    const std::string why = common::one_line(said);
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (refusal_ == why && redial_.serverEnded()) return;
         std::fprintf(stderr, "nexus window: the link to %s: %s\n", options_.bootstrap.target.c_str(), why.c_str());
-        refusal_ = one_line(why);
-        // Only a newer window can link to a server that says so. A server too old is asked on, for the day it is updated.
-        stop_asking_ = why.rfind("The window is too old", 0) == 0;
+        refusal_ = why;
+        // Only a newer window can link then. A server too old is asked on, for the day it is updated.
+        stop_asking_ = window_too_old;
         redial_.ended();
     }
     nudge();

@@ -245,6 +245,7 @@ app_sync_tlc(app_sync_reconnect_tlc_model Reconnect Reconnect.cfg pass)
 app_sync_tlc(app_sync_reconnect_tlc_once WReconnectOnce witnesses/WReconnectOnce.cfg liveness PROPERTY Reconnects)
 app_sync_tlc(app_sync_reconnect_tlc_only_ended WReconnectOnlyEnded witnesses/WReconnectOnlyEnded.cfg liveness PROPERTY Reconnects)
 app_sync_tlc(app_sync_reconnect_tlc_gives_up WReconnectGivesUp witnesses/WReconnectGivesUp.cfg liveness PROPERTY Reconnects)
+app_sync_tlc(app_sync_reconnect_tlc_hot_loop WReconnectHotLoop witnesses/WReconnectHotLoop.cfg action PROPERTY FirstHearingWaits)
 app_sync_tlc(app_sync_reconnect_tlc_cached WReconnectCached witnesses/WReconnectCached.cfg action PROPERTY DialsLive)
 foreach(seed 1 2 3)
     app_sync_tlc(app_sync_reconnect_trace_${seed} ReconnectTrace ReconnectTrace.cfg pass

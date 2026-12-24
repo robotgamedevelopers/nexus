@@ -53,6 +53,8 @@ struct World {
     int link = 0;       // the server whose session the link holds, 0 for none
     bool heard = false; // the link heard that session's server
     int gen = 0;
+    int outs = 0;       // how often a running server put the window out
+    RedialMs made = 0;  // when the session held was made
     RedialMs now = 1000 * 1000;
 };
 
@@ -64,7 +66,8 @@ std::string record(const World& w, const Redial& r) {
     std::ostringstream o;
     o << "[srv |-> " << w.srv << ", started |-> " << w.started << ", link |-> " << w.link << ", heard |-> "
       << flag(w.heard) << ", quiet |-> " << flag(r.quiet(w.now)) << ", ended |-> " << flag(r.serverEnded())
-      << ", due |-> " << flag(r.timerDue(w.now)) << ", gen |-> " << w.gen << "]";
+      << ", due |-> " << flag(r.timerDue(w.now)) << ", gen |-> " << w.gen << ", aged |-> "
+      << flag(w.link != 0 && w.now - w.made >= nexus::app::sync::kProvedMs) << ", outs |-> " << w.outs << "]";
     return o.str();
 }
 
@@ -98,11 +101,18 @@ int main(int argc, char** argv) {
     Redial redial;
     std::vector<std::string> trace{record(w, redial)};
     // The clock's moves: a moment, a backoff's length or so, and past kQuietMs.
-    const std::vector<RedialMs> moves = {20, 250, 1000, 2500, nexus::app::sync::kQuietMs + 500};
+    const std::vector<RedialMs> moves = {20, 250, 1000, 2500, nexus::app::sync::kProvedMs, nexus::app::sync::kQuietMs + 500};
     int dials = 0, failed = 0, told = 0, crashes = 0, lives = 0;
     bool wasLive = false;
     for (long k = 0; k < steps; ++k) {
-        switch (rng.below(10)) {
+        switch (rng.below(11)) {
+            case 10: {  // a server that runs puts the window out
+                if (w.link != 0 && w.link == w.srv && w.heard && !redial.serverEnded() && rng.below(3) == 0) {
+                    redial.ended();
+                    ++w.outs;
+                }
+                break;
+            }
             case 0: {   // the service starts a server
                 if (w.srv == 0 && w.started < kMaxServers && rng.below(2) == 0) {
                     w.srv = ++w.started;
@@ -132,11 +142,13 @@ int main(int argc, char** argv) {
                     w.heard = false;
                     w.gen = 1 - w.gen;
                     redial.dialed(w.now);
+                    w.made = w.now;
                     ++dials;
                 } else if (faultyCached && w.link != 0) {
                     w.heard = false;
                     w.gen = 1 - w.gen;
                     redial.dialed(w.now);
+                    w.made = w.now;
                     ++dials;
                 } else {
                     redial.failed(w.now);
@@ -146,7 +158,7 @@ int main(int argc, char** argv) {
             }
             case 5:
             case 6: {   // the session's server is heard: its state arrives
-                if (w.link != 0 && w.link == w.srv) {
+                if (w.link != 0 && w.link == w.srv && !redial.serverEnded()) {
                     if (faultyNoReset) {
                         redial.dialed(w.now);
                     } else {

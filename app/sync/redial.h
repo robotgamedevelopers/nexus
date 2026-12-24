@@ -30,6 +30,11 @@ using RedialMs = std::uint64_t;
 constexpr RedialMs kRedialFirstMs = 250;
 constexpr RedialMs kRedialMaxMs = 4000;
 
+// A session has proved itself once its server is heard this long after it was made. v1.0.80 took the first hearing for
+// that; here a server can take a window in and put it out at once (app/engine/window_door.h, a version it cannot read),
+// and would be asked again without a pause for ever. Only the backoff waits for it: every hearing counts for the quiet.
+constexpr RedialMs kProvedMs = 3000;
+
 // The wait after `attempts` attempts in a row that heard no server: 0 for none, else kRedialFirstMs doubled for each
 // attempt after the first, at most kRedialMaxMs.
 RedialMs redialBackoffMs(unsigned attempts);
@@ -41,10 +46,12 @@ public:
     // A bootstrap failed at `now` (ssh, no server running, a CONNECT line that does not parse): the session held, if
     // any, is kept.
     void failed(RedialMs now);
-    // The session's server was heard at `at` (its newest state arrived then): no wait before the next attempt, and the
-    // attempts start again from none. Ignored with no session, an ended session, or a state no newer than the last one
+    // The session's server was heard at `at` (its newest state arrived then): once the session has proved itself, no
+    // wait before the next attempt, and the attempts start again from none. Ignored with no session, an ended session, or a state no newer than the last one
     // heard.
     void heard(RedialMs at);
+    // The session's server was heard kProvedMs or more after the session was made, and not ended.
+    bool proved(RedialMs now) const { return session_ && !ended_ && now >= madeAt_ && now - madeAt_ >= kProvedMs; }
     // The server ended the session (mosh's shutdown): lost at once. Ignored with no session.
     void ended();
 
@@ -72,6 +79,7 @@ private:
     bool heard_ = false;
     bool ended_ = false;
     bool everHeard_ = false;
+    RedialMs madeAt_ = 0;      // the session's making
     RedialMs heardAt_ = 0;     // the session's last hearing, or its making
     RedialMs nextAt_ = 0;      // the earliest the next attempt runs
     unsigned attempts_ = 0;    // in a row, since a server was last heard

@@ -56,3 +56,7 @@ server studio
 The window runs `core link` there over ssh once, with no password prompt, and then speaks UDP to the server on a port and a key made for it alone. A name `ssh` knows will do; `localhost`, or no line, is this machine's own server. The server must be running: the window starts none, and asks again by itself, at first after a quarter of a second and then every four seconds. `server-command <words>` runs something else there in place of `core link`; it must print the same one line.
 
 The server's end is `app/engine/window_door.h`, the window's `app/engine/remote_link.h`, and `app_engine_desktop_remote_window_test` runs both.
+
+Each server has a folder of its own beside the settings, `~/.nexus/client/servers/<host>-<digest>/`: the words not sent yet, the prompts with no answer yet, and the tabs. Naming another server starts from that server's folder; nothing meant for one is sent to another.
+
+A core's sockets answer the login that runs it and no other, root included: `core status`, `core swap` and `core link` are run as the person whose core it is (`sudo -u <person>` from root).
