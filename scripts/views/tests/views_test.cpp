@@ -765,6 +765,66 @@ static void test_v1044_passive_waits_credits_return_1024_and_agents_table() {
               "unexpected Muse /agents table output: " + muse_tbl.result_json);
 }
 
+// Roadmap row 3.3: the views runtime's try forms (run_tick's bus_try_send, jobs_try_reserve_claim and
+// jobs_try_reserve_release) ask the host for the act's answer as a value and give it as {"ok", "why"} only when the
+// host refused the act itself. A host that refuses the call (a capability switched off, a missing grant) and an
+// answer that is neither true nor {"ok", "why"} raise, as in the engine's runtime; the plain form raises on any
+// refusal.
+static void test_act_answers_raise_but_for_the_acts_own_refusal() {
+    ViewsHost host;
+    auto sources = read_default_sources(g_repo_root);
+    sources.push_back(ModuleSource{"tests/acts_probe.star",
+                                   "def try_send():\n"
+                                   "    return bus_try_send(\"w1\", \"DEAL\", {\"consumer\": \"x\"})\n"
+                                   "def plain_send():\n"
+                                   "    return bus_send(\"w1\", \"DEAL\", {\"consumer\": \"x\"})\n"
+                                   "def try_claim():\n"
+                                   "    return jobs_try_reserve_claim(\"emma\", \"c1\")\n"
+                                   "def try_release():\n"
+                                   "    return jobs_try_reserve_release(\"emma\")\n"});
+    const CompileReport rep = host.load_from_sources(sources);
+    check_str(rep.ok, "acts probe load failed: " + rep.error);
+    auto& caps = host.capabilities();
+    const char* probe = "tests/acts_probe.star";
+
+    // The host did it: {"ok": true, "why": ""}, and the host was asked for the answer as a value.
+    CallOutcome done = host.call(probe, "try_send", "[]");
+    check_str(done.ok, "try_send failed: " + done.error);
+    check_str(done.result_json.find("\"ok\":true") != std::string::npos, "sent act not ok: " + done.result_json);
+
+    const std::pair<const char*, const char*> acts[] = {
+        {"bus_send", "try_send"}, {"jobs_reserve_claim", "try_claim"}, {"jobs_reserve_release", "try_release"}};
+    for (const auto& [cap, fn] : acts) {
+        // The act's own refusal is a value.
+        caps.answer_for_test(cap, true, R"j({"ok":false,"why":"refused by the host (test)"})j");
+        CallOutcome refused = host.call(probe, fn, "[]");
+        check_str(refused.ok, std::string(fn) + " raised on the act's refusal: " + refused.error);
+        check_str(refused.result_json.find("\"ok\":false") != std::string::npos &&
+                      refused.result_json.find("refused by the host (test)") != std::string::npos,
+                  std::string(fn) + " lost the refusal: " + refused.result_json);
+        check_str(caps.last_args_for_test(cap).find("\"as_value\":true") != std::string::npos,
+                  std::string(fn) + " did not ask for the answer as a value: " + caps.last_args_for_test(cap));
+
+        // The host refused the call itself (configuration): an error, never a value.
+        caps.answer_for_test(cap, false, std::string("capability '") + cap + "' is disabled");
+        CallOutcome off = host.call(probe, fn, "[]");
+        check_str(!off.ok && off.error.find("is disabled") != std::string::npos,
+                  std::string(fn) + " made a switched-off capability a value: " + off.result_json + off.error);
+
+        // An answer that is neither true nor {"ok", "why"}: an error, never "ok".
+        caps.answer_for_test(cap, true, "\"sent\"");
+        CallOutcome odd = host.call(probe, fn, "[]");
+        check_str(!odd.ok && odd.error.find("gave no answer to the act") != std::string::npos,
+                  std::string(fn) + " took a stray answer: " + odd.result_json + odd.error);
+    }
+
+    // The plain form raises on a refusal of any kind.
+    caps.answer_for_test("bus_send", false, "bus send refused: read_only: bus is read-only (test)");
+    CallOutcome plain = host.call(probe, "plain_send", "[]");
+    check_str(!plain.ok && plain.error.find("bus is read-only (test)") != std::string::npos,
+              "plain bus_send did not raise on a refusal: " + plain.result_json + plain.error);
+}
+
 // Audit 06 L1 (#2296): jobs_now_ms is the whole Unix time in ms, and an integer over 32 bits stays an int in
 // the views host (alloc_json made it a float: 1800000006000.0).
 static void test_jobs_now_ms_is_a_64_bit_int() {
@@ -806,6 +866,7 @@ int main(int argc, char** argv) {
     test_v1043_credits_blue_cursor_and_cmd_h_zero_shuffle();
     test_v1044_passive_waits_credits_return_1024_and_agents_table();
     test_concurrent_reader_reload_contention();
+    test_act_answers_raise_but_for_the_acts_own_refusal();
     test_jobs_now_ms_is_a_64_bit_int();
 
     std::cout << "game_views_unit: all S3 + S9 unit & concurrent reload checks passed\n";

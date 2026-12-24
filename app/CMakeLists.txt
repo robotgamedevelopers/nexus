@@ -149,6 +149,7 @@ endif()
 
 add_library(nexus_app_walled_runner STATIC
     engine/walled_runner.h
+    engine/server_pace.cpp
     engine/walled_runner.cpp)
 target_include_directories(nexus_app_walled_runner PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/..
@@ -223,11 +224,13 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/window_facts.h
         engine/window_actions.h
         engine/window_actions.cpp
+        engine/window_transcript_actions.cpp
         engine/window_element_facts.h
         engine/window_facts_reader.h
         engine/window_facts_reader.cpp
         engine/window_host.h
         engine/window_host.cpp
+        engine/window_edit_keys.h
         engine/window_key_rules.h
         engine/window_key_rules.cpp
         engine/window_keys.h
@@ -235,6 +238,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/window_state.h
         engine/window_state.cpp
         engine/window_sections/find.cpp
+        engine/window_sections/transcript.cpp
         engine/window_sections/link.cpp
         engine/window_sections/lock.cpp
         engine/window_sections/menu.cpp
@@ -607,11 +611,26 @@ if(NEXUS_UNIFIED_ENGINE)
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_window_host_test)
         set_tests_properties(app_engine_window_host_test PROPERTIES LABELS "unit" TIMEOUT 60)
 
+        # The actions of the transcript's moving part: its requests, the find bar, a copy, a quote into the draft.
+        add_executable(app_engine_window_transcript_actions_test engine/window_transcript_actions_test.cpp)
+        target_link_libraries(app_engine_window_transcript_actions_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_window_transcript_actions_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_window_transcript_actions_test COMMAND app_engine_window_transcript_actions_test)
+        set_tests_properties(app_engine_window_transcript_actions_test PROPERTIES LABELS "unit" TIMEOUT 30)
+
         # Its walk (app/engine/models/EngineWindowHostTrace.tla).
         add_executable(app_engine_window_host_walk engine/window_host_walk.cpp)
         target_link_libraries(app_engine_window_host_walk PRIVATE nexus_app_engine)
         target_compile_options(app_engine_window_host_walk PRIVATE ${app_warnings})
 
+        if(NOT WIN32)
+            # Functional: the server child's loop pushes a driver's words with no message from its parent (piece D1).
+            add_executable(app_engine_server_pace_test tests/engine_server_pace_test.cpp)
+            target_link_libraries(app_engine_server_pace_test PRIVATE nexus_app_engine)
+            target_compile_options(app_engine_server_pace_test PRIVATE ${app_warnings})
+            add_test(NAME app_engine_server_pace_test COMMAND app_engine_server_pace_test "${CMAKE_CURRENT_SOURCE_DIR}/..")
+            set_tests_properties(app_engine_server_pace_test PROPERTIES LABELS functional TIMEOUT 60)
+        endif()
         add_executable(app_engine_starlark_reload_test engine/engine_starlark_reload_test.cpp)
         target_link_libraries(app_engine_starlark_reload_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_starlark_reload_test PRIVATE ${app_warnings})
@@ -658,7 +677,7 @@ if(NEXUS_UNIFIED_ENGINE)
                 model_effort_switch scheduled_wake slash_commands board_roundtrip
                 repeating_wake_cancel turn_interrupt
                 child_agents tool_call_lifecycle starlark_reload image_sync usage_meter session_facts sync_facts dashboards window_keys
-                session_name reply_image attachment
+                session_name reply_image attachment transcript
                 three_ai_concurrent window_handover resize_keyboard session_waits
                 secret_dialog multiline_composer transcript_scroll client_lock
                 prompt_validation reconnect_churn outbox_crash_recovery tab_focus_return
@@ -793,6 +812,7 @@ if(NEXUS_UNIFIED_ENGINE)
         add_executable(app_engine_caps_honest_test tests/engine_caps_honest_test.cpp)
         target_link_libraries(app_engine_caps_honest_test PRIVATE nexus_app_engine)
         target_include_directories(app_engine_caps_honest_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_definitions(app_engine_caps_honest_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
         target_compile_options(app_engine_caps_honest_test PRIVATE ${app_warnings})
         file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_caps_honest_test)
         add_test(NAME app_engine_caps_honest_test COMMAND app_engine_caps_honest_test
@@ -975,6 +995,20 @@ if(NEXUS_UNIFIED_ENGINE)
                        invariant PROPERTY NoGroupAliveWhenTerminal NODEADLOCK)
             engine_tlc(app_engine_tlc_async_reused_conn EngineAsyncJobs witnesses/WEngineAsyncReusedConnId.cfg
                        invariant PROPERTY NoReplyToWrongGeneration NODEADLOCK)
+            # Queueing (row 3.9): 2 workers and 3 jobs, safety and the liveness of a queued job, and four reversed
+            # witnesses: refusing at capacity, starting out of order, starting a cancelled queued job, never starting.
+            engine_tlc(app_engine_tlc_async_queue EngineAsyncJobs EngineAsyncJobsQueue.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_async_refuse_at_capacity EngineAsyncJobs witnesses/WEngineAsyncRefuseAtCapacity.cfg
+                       invariant PROPERTY NoCapacityRefusal NODEADLOCK)
+            engine_tlc(app_engine_tlc_async_out_of_order EngineAsyncJobs witnesses/WEngineAsyncStartOutOfOrder.cfg
+                       invariant PROPERTY StartsInSubmissionOrder NODEADLOCK)
+            engine_tlc(app_engine_tlc_async_cancelled_queued_starts EngineAsyncJobs
+                       witnesses/WEngineAsyncStartCancelledQueued.cfg invariant PROPERTY NoGroupAliveWhenTerminal NODEADLOCK)
+            engine_tlc(app_engine_tlc_async_no_start_on_free EngineAsyncJobs witnesses/WEngineAsyncNoStartOnFree.cfg
+                       temporal PROPERTY QueuedEventuallyLeaves NODEADLOCK)
+            # The liveness of a queued job at 2 workers and 3 jobs (about 45 s of TLC): its name is outside the per-PR
+            # async-jobs job's ^app_engine_tlc_async_ (a 2-minute limit), so the nightly v2-models job runs it.
+            engine_tlc(app_engine_tlc_queue_live_async_jobs EngineAsyncJobs EngineAsyncJobsQueueLive.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_async_trace EngineAsyncJobsTrace EngineAsyncJobsTrace.cfg pass
                        WALK app_engine_async_jobs_walk DATA EngineAsyncJobsTraceData SEED 1 STEPS 48)
             engine_tlc(app_engine_tlc_async_trace_bad EngineAsyncJobsTrace EngineAsyncJobsTrace.cfg
@@ -983,6 +1017,9 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_async_trace_deadlock EngineAsyncJobsTrace EngineAsyncJobsTrace.cfg
                        deadlock
                        WALK app_engine_async_jobs_walk DATA EngineAsyncJobsTraceData SEED 1 STEPS 48 FAULTY disabled-step)
+            engine_tlc(app_engine_tlc_async_trace_queue_bad EngineAsyncJobsTrace EngineAsyncJobsTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_async_jobs_walk DATA EngineAsyncJobsTraceData SEED 1 STEPS 48 FAULTY queue-order)
 
             engine_tlc(app_engine_tlc_line_buffer EngineLineBuffer EngineLineBuffer.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_line_buffer_unbounded EngineLineBuffer witnesses/WEngineLineUnbounded.cfg

@@ -4,7 +4,7 @@
 #   MODELS    core/models (its *.tla and *.cfg, and witnesses/*.cfg, are copied)
 #   MODULE    the module TLC checks
 #   CFG       the configuration, relative to MODELS
-#   EXPECT    pass | invariant | deadlock: pass needs TLC's "No error has been found"; invariant needs PROPERTY named
+#   EXPECT    pass | invariant | deadlock | action | liveness (the last two: a property of steps, named, or a temporal one): pass needs TLC's "No error has been found"; invariant needs PROPERTY named
 #             as the invariant TLC found violated; deadlock needs TLC's "Deadlock reached"
 #   PROPERTY  with invariant: the invariant whose violation is expected
 #   WALK      optional: a walk program, run first as `WALK SEED STEPS WORK/DATA.tla [--faulty-FAULTY]`; it writes the
@@ -36,7 +36,8 @@ endif()
 
 file(REMOVE_RECURSE "${WORK}")
 file(MAKE_DIRECTORY "${WORK}")
-file(GLOB specs "${MODELS}/*.tla" "${MODELS}/*.cfg" "${MODELS}/witnesses/*.cfg")
+file(GLOB specs "${MODELS}/*.tla" "${MODELS}/*.cfg" "${MODELS}/witnesses/*.cfg"
+     "${MODELS}/witnesses/*.tla")
 file(COPY ${specs} DESTINATION "${WORK}")
 get_filename_component(cfg_name "${CFG}" NAME)
 
@@ -92,7 +93,15 @@ elseif(EXPECT STREQUAL "deadlock")
     if(NOT out MATCHES "Deadlock reached")
         message(FATAL_ERROR "tlc.cmake: ${MODULE} ${CFG}: expected a deadlock (a step the spec does not allow); none")
     endif()
+elseif(EXPECT STREQUAL "action")
+    if(NOT out MATCHES "Action property ${PROPERTY} [^\n]*is violated")
+        message(FATAL_ERROR "tlc.cmake: ${MODULE} ${CFG}: expected action property ${PROPERTY} violated; it was not")
+    endif()
+elseif(EXPECT STREQUAL "liveness")
+    if(NOT out MATCHES "Temporal propert(ies were|y [^\n]* was) violated")
+        message(FATAL_ERROR "tlc.cmake: ${MODULE} ${CFG}: expected a temporal property violated; none was")
+    endif()
 else()
-    message(FATAL_ERROR "tlc.cmake: EXPECT is ${EXPECT}, not pass, invariant or deadlock")
+    message(FATAL_ERROR "tlc.cmake: EXPECT is ${EXPECT}, not pass, invariant, deadlock, action or liveness")
 endif()
 message("tlc.cmake: ${MODULE} ${CFG}: ${EXPECT}${PROPERTY} as expected")

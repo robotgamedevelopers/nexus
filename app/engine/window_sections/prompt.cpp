@@ -2,8 +2,9 @@
 
 namespace nexus::app::engine::window_sections {
 
-// Whether the shown session's draft is empty, whether text is held above it, and whether the prompt has the keyboard. Its
-// words are not here: a keystroke must not call the game.
+// Whether the shown session's draft is empty and whether the prompt has the keyboard. The draft is not here: a keystroke
+// must not call the game. What stands above it changes on a press alone: `held`, the held text, `sending`, what is on its
+// way, and `queued`, what waits unread on the server.
 std::string prompt(const WindowStateInput& in) {
     const auto* tab = in.shell.tab_strip().active_tab();
     const auto& drafts = in.shell.composer_drafts();

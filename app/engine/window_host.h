@@ -24,6 +24,7 @@
 #include "core/interface/interface.h"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -52,6 +53,7 @@ public:
         std::string script_error;                  // why the last edit of the scripts was not taken, empty for none
         std::uint64_t scripts = 0;                 // changes whenever the scripts in force do
         double time_s = 0.0;                       // the window's clock, in real seconds
+        std::function<bool(const WindowClip&)> write_clip = nullptr;   // the clipboard, for a test; null: the system's
     };
 
     // Draws the whole window over `rgba`, which holds the hand-drawn picture of the same size (the game's `legacy` node

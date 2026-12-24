@@ -9,6 +9,7 @@
 #include "pressed_prompts.h"
 #include "secret_dialog.h"
 #include "terminal_audio.h"
+#include "transcript_control.h"
 #include "transcript.h"
 #include "widget_renderer.h"
 
@@ -180,6 +181,8 @@ public:
     bool scroll_transcript_at(float x, float y, float delta_y, double now_sec);
     // Zero means no editable composer owns keyboard focus.
     std::uint64_t focused_composer_session() const noexcept;
+    // Where the shown tab's composer begins in the last frame, px from the window's top; none while none shows.
+    std::optional<float> composer_top() const noexcept;
     bool insert_committed_text(std::string_view text, double now_sec);
     bool transfer_prompt_selection(bool cut, double now_sec, bool (*write_text)(std::string_view));
     void update_composing_text(std::string_view text, std::size_t offset, std::size_t caret);
@@ -223,10 +226,17 @@ public:
     // two or more sessions opens its session menu (v1.0.80 src/view.cpp routeSessionMenu, anchored on the active tab).
     UiAction click_active_tab(double now_sec);
     const TabStrip& tab_strip() const noexcept { return tabs_; }
+    // What the Prax transcript was last asked, and its find bar (transcript_control.h).
+    TranscriptControl& transcript_control() noexcept { return transcript_control_; }
+    const TranscriptControl& transcript_control() const noexcept { return transcript_control_; }
     ClientLock& client_lock() noexcept { return lock_; }
     const ClientLock& client_lock() const noexcept { return lock_; }
     ReplyImageCache& image_cache() noexcept { return images_; }
     const ReplyImageCache& image_cache() const noexcept { return images_; }
+    // The slot of an image a reply names, as a frame that draws it asks for it: a new one is fetched on the next sync.
+    const ReplyImageSlot& want_reply_image(const std::string& blob_id, std::string path, std::string alt) {
+        return images_.want(blob_id, std::move(path), blob_id, std::move(alt), frame_counter_);
+    }
     UiAudioEngine& audio() noexcept { return audio_; }
     const UiAudioEngine& audio() const noexcept { return audio_; }
     WidgetRenderer& renderer() noexcept { return renderer_; }
@@ -323,6 +333,7 @@ private:
     std::optional<TranscriptDrag> transcript_drag_;
     SessionTranscript* active_viewport_transcript() noexcept;
     std::optional<TranscriptFindBar> transcript_find_;
+    TranscriptControl transcript_control_;
     std::uint64_t transcript_find_tab_ = 0;
     std::uint64_t transcript_find_session_ = 0;
     std::map<std::uint64_t, TranscriptLayoutCache> layout_caches_;

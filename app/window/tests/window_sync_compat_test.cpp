@@ -7,6 +7,7 @@
 #include "session_cursor.h"
 #include "store.h"
 #include "sync.h"
+#include "transcript_log.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -61,14 +62,14 @@ void verify_v1_transcript_record(store_ns::Store& store,
                                  std::uint64_t expected_open_turn,
                                  std::size_t expected_count,
                                  std::vector<sync_ns::SyncedTranscriptEntry>& out_entries) {
+    // The transcript is its head and its entry records (row 3.7, transcript_log.h), read as one.
     const auto rec = store.get(sync_ns::kKindSessionTranscript, std::to_string(expected_sid));
     CHECK(rec.has_value());
+    CHECK(sync_ns::transcript_head_format(rec->value) == sync_ns::kTranscriptHeadFormat);
 
-    std::uint64_t decoded_sid = 0;
     std::uint64_t decoded_open_turn = 0;
     out_entries.clear();
-    CHECK(sync_ns::decode_synced_transcript(rec->value, decoded_sid, decoded_open_turn, out_entries));
-    CHECK(decoded_sid == expected_sid);
+    CHECK(sync_ns::read_session_transcript(store, expected_sid, decoded_open_turn, out_entries));
     CHECK(decoded_open_turn == expected_open_turn);
     CHECK(out_entries.size() == expected_count);
 
@@ -77,13 +78,11 @@ void verify_v1_transcript_record(store_ns::Store& store,
         CHECK(is_v1_transcript_kind(out_entries[i].kind));
     }
 
-    // Trailing garbage byte must be rejected by untouched v1 reader (zero trailing bytes invariant).
+    // A trailing garbage byte must be rejected by the head's reader (zero trailing bytes invariant).
     store_ns::Bytes with_trailing = rec->value;
     with_trailing.push_back(static_cast<std::uint8_t>(0x00u));
-    std::uint64_t bad_sid = 0;
-    std::uint64_t bad_open = 0;
-    std::vector<sync_ns::SyncedTranscriptEntry> bad_entries;
-    CHECK(!sync_ns::decode_synced_transcript(with_trailing, bad_sid, bad_open, bad_entries));
+    sync_ns::TranscriptHead bad_head;
+    CHECK(!sync_ns::decode_transcript_head(with_trailing, bad_head));
 }
 
 // 1. v1 transcript reader backward-compatibility across all 5 projection lifecycle states.

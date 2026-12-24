@@ -60,7 +60,7 @@ class Frame;
 inline constexpr double kMaxLength = 100000.0;
 inline constexpr double kMaxTextSize = 1000.0;
 
-// "#rrggbb" or "#rrggbbaa", sRGB, straight alpha.
+// "#rrggbb" or "#rrggbbaa", sRGB, straight alpha; or "oklch(L C H)", as v1's settings write some.
 std::optional<PrColor> parse_color(std::string_view hex);
 
 // The kit's key for a name of the game's.
@@ -137,6 +137,7 @@ public:
     float scale = 1.0f;                           // device px per logical px
     float width = 0.0f, height = 0.0f;            // the window, logical px
     std::uint64_t serial = 0;                     // one more each frame and each input, the same in all its rounds
+    std::uint64_t theme = 0;                      // one more each time the theme changes, and the kit's fonts with it
     engine::LegacyPicture legacy;                 // the hand-drawn window's picture (elements/legacy.cpp)
     std::vector<PrLayoutNode> legacy_nodes;       // where it shows, the last round's: its input is not the window's
 
@@ -149,6 +150,15 @@ public:
 
     // Declares a child under `parent`, as a container does with each of its own.
     void declare(Element& child, PrLayoutNode parent);
+
+    // What an element keeps for as long as the window lives, by name, past a tree that leaves its node out: made the
+    // first time it is asked for, always as the same type. Nothing of the conversation goes in it: it outlives the lock.
+    template <typename T>
+    std::shared_ptr<T> kept(const std::string& name) {
+        auto& held = kept_[name];
+        if (!held) held = std::make_shared<T>();
+        return std::static_pointer_cast<T>(held);
+    }
 
     // Names a node the round made, so that its box, and the text it shows, can be asked for by key.
     void remember(const std::string& key, PrLayoutNode node, std::string shown = {});
@@ -221,6 +231,7 @@ private:
     };
     const engine::WindowFacts* facts_ = nullptr;
     PrTextLayout* measure_ = nullptr;
+    std::map<std::string, std::shared_ptr<void>> kept_;
     std::vector<Keyed> keyed_;            // the last round's
     std::vector<std::string> events_;     // this frame's
     bool again_ = false;

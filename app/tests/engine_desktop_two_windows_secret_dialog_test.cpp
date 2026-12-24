@@ -164,7 +164,7 @@ void verify_no_raw_secret_anywhere(engine::UnifiedServerEngine& server,
     check_win(win_b);
 
     const std::string key = std::to_string(sid);
-    if (const auto raw = server.store().get(sync::kKindSessionTranscript, key); raw.has_value()) {
+    if (const auto raw = sync::whole_transcript_record(server.store(), key); raw.has_value()) {
         const std::string_view sv(reinterpret_cast<const char*>(raw->value.data()), raw->value.size());
         test::require(sv.find(kDummySecret) == std::string_view::npos, label);
     }

@@ -61,9 +61,12 @@ bool WindowHost::call(const Context& c, const char* fn, const std::string& args,
 
 bool WindowHost::refresh(const Context& c, std::string& error) {
     const bool locked = !c.shell.client_lock().draws_content();
-    facts_.set_source(c.sync, locked);
+    facts_.set_source(c.sync, locked, &c.shell);
     const std::uint64_t layer_version =
         c.sync != nullptr ? c.sync->record_version(ui_layer_store::kLayerKind, ui_layer_store::kLayerKey) : 0;
+    const auto* front = c.shell.tab_strip().active_tab();
+    c.shell.transcript_control().follow(front != nullptr ? front->tab_id : 0,
+                                        front != nullptr && front->group == window::TabGroup::Ai ? front->session_id : 0);
     std::string state = window_state_json(WindowStateInput{c.shell, c.sync, width_, height_});
     if (called_ && layer_version == layer_version_ && c.scripts == scripts_ && c.script_error == script_error_ &&
         event_error_ == drawn_event_error_ && state == state_) {
@@ -141,7 +144,7 @@ bool WindowHost::ask(const Context& c, const std::string& event, std::string& ac
 }
 
 void WindowHost::act(const Context& c, const std::string& actions) {
-    const auto result = run_window_actions(WindowActionContext{c.shell, c.time_s, c.sync, c.engine}, actions);
+    const auto result = run_window_actions(WindowActionContext{c.shell, c.time_s, c.sync, c.engine, &facts_, c.write_clip}, actions);
     for (const auto& why : result.refused) std::fprintf(stderr, "nexus window: %s\n", why.c_str());
 }
 
@@ -151,6 +154,7 @@ void WindowHost::dispatch(const Context& c, const WindowPainter::Events& events)
         std::string actions;
         if (ask(c, event, actions)) act(c, actions);
     }
+    facts_.forget_clips();
     // The tree follows at once, so that the next input meets the window as it is now, not as it was drawn.
     std::string error;
     (void)refresh(c, error);

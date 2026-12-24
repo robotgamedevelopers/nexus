@@ -745,6 +745,8 @@ def event(state, event, layer = {}):
         return [{"do": "none"}]
     tabs = state["tabs"]["tabs"]
     action = actions[0]
+    if action["do"] not in _CARRIED_OUT:
+        return []   # a card or a picker has the chord
     if action["do"] == "select_tab":
         # A number with no tab does nothing.
         return [{"do": "select_tab", "id": tabs[action["index"]]["id"]}] if action["index"] < len(tabs) else [{"do": "none"}]

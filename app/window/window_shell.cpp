@@ -975,11 +975,11 @@ void WindowShell::sync_from_engine(sync::WindowSync& win,
             if (auto tx_rec = win.get(sync::kKindSessionTranscript, sid)) {
                 auto prev = last_synced_transcript_raw_.find(t.session_id);
                 if (prev == last_synced_transcript_raw_.end() || prev->second != tx_rec->value) {
-                    std::uint64_t parsed_sid = 0;
+                    // The head moves whenever an entry record does (transcript_log.h), so
+                    // comparing it is enough to know the transcript changed.
                     std::uint64_t open_turn = 0;
                     std::vector<sync::SyncedTranscriptEntry> entries;
-                    if (sync::decode_synced_transcript(tx_rec->value, parsed_sid, open_turn, entries) &&
-                        parsed_sid == t.session_id) {
+                    if (sync::read_replicated_session_transcript(win, t.session_id, open_turn, entries)) {
                         SessionTranscript dst;
                         for (const auto& e : entries) {
                             switch (e.kind) {
@@ -999,7 +999,13 @@ void WindowShell::sync_from_engine(sync::WindowSync& win,
                                     }
                                     break;
                                 case sync::SyncedTranscriptKind::CommandNotice:
-                                    dst.append_command_notice(e.text, false);
+                                    dst.append_command_notice(e.text, e.answer);
+                                    break;
+                                case sync::SyncedTranscriptKind::Tool:
+                                    dst.append_tool_line(e.text, e.peer);
+                                    break;
+                                case sync::SyncedTranscriptKind::Bus:
+                                    dst.append_bus_message(e.text, e.peer);
                                     break;
                             }
                         }
@@ -1020,7 +1026,8 @@ void WindowShell::sync_from_engine(sync::WindowSync& win,
             }
         }
     }
-    images_.sync_with_window(win, ++frame_counter_);
+    images_.sync_with_window(win);
+    ++frame_counter_;
 }
 
 void WindowShell::press_prompt(std::uint64_t session_id, std::uint64_t id) {
@@ -1500,6 +1507,16 @@ UiAction WindowShell::click(float px, float py, double now_sec, bool extend_sele
         }
     }
     return act;
+}
+
+std::optional<float> WindowShell::composer_top() const noexcept {
+    const TabState* active = tabs_.find_tab(tabs_.active_tab_id());
+    if (!lock_.draws_content() || active == nullptr || active->tab_id != rendered_tab_id_) return std::nullopt;
+    for (const WidgetNode& node : live_tree_.nodes()) {
+        if (node.kind != WidgetKind::Composer || !node.visible) continue;
+        if (const auto rect = renderer_.drawn_rect(node.id)) return rect->y;
+    }
+    return std::nullopt;
 }
 
 std::uint64_t WindowShell::focused_composer_session() const noexcept {

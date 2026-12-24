@@ -101,3 +101,17 @@ set_tests_properties(app_window_composer_test PROPERTIES LABELS "unit" TIMEOUT 3
 add_executable(app_window_composer_walk composer_walk.cpp)
 target_link_libraries(app_window_composer_walk PRIVATE nexus_app_window)
 target_compile_options(app_window_composer_walk PRIVATE ${app_window_warnings})
+
+# The transcript's moving parts (nexus_app_window_motion): v1.0.80's own cases, and the walks its models check.
+foreach(motion_test scroll_glide_test transcript_motion_test transcript_items_test)
+    add_executable(app_window_${motion_test} ${motion_test}.cpp)
+    target_link_libraries(app_window_${motion_test} PRIVATE nexus_app_window_motion)
+    target_compile_options(app_window_${motion_test} PRIVATE ${app_window_warnings})
+    add_test(NAME app_window_${motion_test} COMMAND app_window_${motion_test})
+    set_tests_properties(app_window_${motion_test} PROPERTIES LABELS "unit" TIMEOUT 30)
+endforeach()
+foreach(motion_walk glide_walk find_walk image_menu_walk transcript_items_walk)
+    add_executable(app_window_${motion_walk} ${motion_walk}.cpp)
+    target_link_libraries(app_window_${motion_walk} PRIVATE nexus_app_window_motion)
+    target_compile_options(app_window_${motion_walk} PRIVATE ${app_window_warnings})
+endforeach()

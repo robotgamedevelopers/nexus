@@ -1,0 +1,499 @@
+// The transcript's moving part (elements/transcript_motion.*) and the find bar (scripts/views/window_find.star), in the
+// real Prax window over a made-up column: each entry one label, a "\f" in an entry's text cutting it into pieces, an
+// entry that `continues` joined to the one before it, and "image:<path>" a picture's box. The cases are v1.0.80's
+// (tests/window/test_input.cpp draftAndScrollStayWithTheirAI, findInTranscript, outputParagraphSelection,
+// aDoubleClickQuotesEveryKindOfBlock, imageDoubleClickQuotesTheImage, selectionAcrossTheImageCopiesEveryFlavour,
+// appendsFollowAtTheBottomAndHoldAViewScrolledUp), and that nothing takes the person's scrolling from them.
+//
+// Unit test: no clock, no socket, no network, no files but the game's scripts, read.
+#include "elements/box.h"
+#include "elements/controls.h"
+#include "elements/element.h"
+#include "elements/label.h"
+#include "elements/text_field.h"
+#include "elements/transcript_motion.h"
+#include "prax_window.h"
+#include "session_cursor.h"
+#include "starlark.h"
+
+#include "core/interface/interface.h"
+
+#include <cmath>
+#include <cstdint>
+#include <iostream>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace nexus::app::window_prax {
+
+namespace {
+
+int failures = 0;
+void check(bool passed, const std::string& what) {
+    if (passed) return;
+    std::cerr << "FAIL: " << what << '\n';
+    ++failures;
+}
+
+std::uint32_t press_clicks = 1;   // what the platform says of a press; core carries it with piece P2
+
+// ---- The column ----
+
+class TestTranscript final : public Element, public TranscriptColumn {
+public:
+    bool read(Reader& r, const JsonValue& node, const std::string& where) override {
+        std::string id;
+        if (!r.text(node, "session", id, where)) return false;
+        next_session_ = std::stoull(id);
+        return motion_->read(r, Reader::field(node, "motion"), where + ".motion");
+    }
+    void commit() override {
+        session_ = next_session_;
+        motion_->commit();
+    }
+    void declare(Frame& f, PrLayoutNode parent) override {
+        f_ = &f;
+        entries_ = f.facts().transcript(session_)->entries;
+        heights();
+        group();
+        PrKitBoxStyle style{};
+        style.overflow = PrKitOverflow_ScrollY;
+        style.place.flex = PrKitFlex_Fill;
+        style.place.minHeight = prKitPx(0);
+        const PrLayoutNode scroller = prKitBox(f.kit, parent, PrKitBox{.key = key_of("scroller")}, style);
+        f.remember("scroller", scroller);
+        (void)motion_->place(f, *this, scroller, 300.0f);
+        const PrLayoutNode column = prKitBox(f.kit, scroller, PrKitBox{.key = key_of("column")}, PrKitBoxStyle{});
+        for (std::size_t i = 0; i < items_.size(); ++i) {
+            const std::string name = "item-" + std::to_string(i);
+            const std::string& text = items_[i].text;
+            if (text.rfind("image:", 0) == 0) {
+                PrKitBoxStyle box{};
+                box.place.width = box.place.height = prKitPx(60);
+                items_[i].node = prKitBox(f.kit, column, PrKitBox{.key = key_of(name)}, box);
+                motion_->image(items_[i].node, ReplyImageDrawn{text.substr(6), "a chart",
+                    std::make_shared<const std::string>(std::string("\x89PNG\r\n\x1a\n", 8) + "bytes"), 60, 60});
+            } else {
+                PrKitTextStyle look{};
+                look.wrap = PrKitWrap_Wrap;
+                items_[i].node =
+                    prKitLabel(f.kit, column, PrKitLabel{.key = key_of(name), .text = view_of(text)}, look);
+                motion_->paragraph(items_[i].node, TextBlock{items_[i].place.entry, items_[i].place.piece});
+            }
+            f.remember(name, items_[i].node, text);
+        }
+        motion_->declared(f, *this);
+    }
+    void laid_out(Frame& f) override { motion_->laid_out(f, *this); }
+    bool event(Frame& f, const PrAppEvent& e) override {
+        PrAppEvent counted = e;
+        if (e.kind == PrAppEventKind_PointerDown) counted.pointer.clicks = press_clicks;
+        return motion_->event(f, *this, counted);
+    }
+    bool wants_frame(double now) const override { return motion_->wants_frame(now); }
+
+    std::size_t item_count() const override { return items_.size(); }
+    float height_of(std::size_t i) const override { return i < heights_.size() ? heights_[i] : 20.0f; }
+    PrLayoutNode node_of(std::size_t i) const override { return items_[i].node; }
+    std::string text_of(std::size_t i) const override { return items_[i].text; }
+    float inset() const override { return 0; }
+    ItemPlace place_of(std::size_t i) const override { return items_[i].place; }
+    std::uint64_t session() const override { return session_; }
+    std::uint64_t generation() const override { return 1; }
+    std::size_t entry_count() const override { return entries_->size(); }
+    const sync::SyncedTranscriptEntry& entry(std::size_t i) const override { return (*entries_)[i]; }
+    bool is_ai(std::size_t i) const override { return entry(i).kind == sync::SyncedTranscriptKind::Ai; }
+    bool entry_shown(std::size_t) const override { return true; }
+    std::vector<std::string> find_units(std::size_t i) const override { return {entry(i).text}; }
+    std::vector<std::string> item_find_units(std::size_t i) const override { return {items_[i].text}; }
+    std::string block_text(const TextBlock& b) const override { return "source of " + std::to_string(b.entry); }
+
+private:
+    struct Item {
+        std::string text;
+        ItemPlace place;
+        PrLayoutNode node = kPrLayoutNodeNone;
+    };
+    void heights() {
+        heights_.clear();
+        for (const auto& item : items_) {
+            const PrRect r = f_->bounds(item.node);
+            heights_.push_back(r.bottom - r.top);
+        }
+    }
+    void group() {
+        items_.clear();
+        for (std::size_t e = 0; e < entries_->size(); ++e) {
+            const auto& from = (*entries_)[e];
+            if (from.continues && !items_.empty()) {
+                items_.back().text += from.text;
+                ++items_.back().place.entries;
+                continue;
+            }
+            const std::size_t first = items_.size();
+            for (std::size_t at = 0; at != std::string::npos;) {
+                const auto cut = from.text.find('\f', at);
+                Item item;
+                item.text = from.text.substr(at, cut == std::string::npos ? cut : cut - at);
+                item.place.entry = e;
+                item.place.piece = static_cast<std::uint32_t>(items_.size() - first);
+                items_.push_back(std::move(item));
+                at = cut == std::string::npos ? cut : cut + 1;
+            }
+            for (std::size_t i = first; i < items_.size(); ++i) {
+                items_[i].place.pieces = static_cast<std::uint32_t>(items_.size() - first);
+            }
+        }
+    }
+
+    std::unique_ptr<TranscriptMotion> motion_ = make_transcript_motion();
+    std::uint64_t session_ = 0, next_session_ = 0;
+    const std::vector<sync::SyncedTranscriptEntry>* entries_ = nullptr;
+    std::vector<Item> items_;
+    std::vector<float> heights_;
+    Frame* f_ = nullptr;
+};
+
+std::unique_ptr<Element> make_test_transcript() { return std::make_unique<TestTranscript>(); }
+
+}  // namespace
+
+// In place of elements/registry.cpp.
+MakeElement find_element_kind(std::string_view kind) {
+    if (kind == "panel") return make_panel;
+    if (kind == "row") return make_row;
+    if (kind == "label") return make_label;
+    if (kind == "button") return make_button;
+    if (kind == "text_field") return make_text_field;
+    if (kind == "test_transcript") return make_test_transcript;
+    return nullptr;
+}
+
+namespace {
+
+// ---- The window ----
+
+struct Facts final : engine::WindowFacts {
+    std::map<std::uint64_t, std::vector<sync::SyncedTranscriptEntry>> sessions;
+    mutable std::map<std::string, engine::WindowClip> clips;
+    std::optional<engine::TranscriptFacts> transcript(std::uint64_t id) const override {
+        const auto found = sessions.find(id);
+        if (found == sessions.end()) return std::nullopt;
+        return engine::TranscriptFacts{1, 0, &found->second};
+    }
+    void hand_over(const std::string& id, engine::WindowClip clip) const override { clips[id] = std::move(clip); }
+    void add(std::uint64_t id, std::string text, bool continues = false) {
+        sync::SyncedTranscriptEntry e;
+        e.entry_seq = sessions[id].size() + 1;
+        e.text = std::move(text);
+        e.continues = continues;
+        sessions[id].push_back(std::move(e));
+    }
+};
+
+struct Rig {
+    starlark::CapabilityHost capabilities;
+    starlark::StarlarkHost game{capabilities};
+    PraxWindow window{1.0f};
+    Facts facts;
+    std::uint64_t session = 1, serial = 0, focus = 0;
+    std::string what, query, layer = "{}";
+    bool find = false, transcript = true;
+    double time = 1.0;
+    std::vector<std::string> events;
+
+    Rig() {
+        std::string error;
+        const auto loaded = game.load_game_tree(NEXUS_REPO_ROOT);
+        check(loaded.ok, "the scripts load: " + loaded.error);
+        const auto theme = game.call("scripts/views/window_tabs.star", "kit_theme", "[{}]");
+        check(theme.ok && window.set_theme(theme.result_json, error), "the theme: " + theme.error + error);
+        window.set_facts(&facts);
+    }
+
+    std::string call(const char* fn, const std::string& state) {
+        const auto out = game.call("scripts/views/window_find.star", fn, "[" + state + "," + layer + "]");
+        check(out.ok, std::string(fn) + ": " + out.error);
+        return out.ok ? out.result_json : "[]";
+    }
+    void tree() {
+        const std::string state =
+            "{\"window\":{\"platform\":\"linux\"},\"session\":{\"id\":\"1\"},\"find\":{\"open\":" +
+            std::string(find ? "true" : "false") + ",\"query\":\"" + query + "\",\"focus\":" + std::to_string(focus) +
+            ",\"current\":0,\"total\":0,\"capped\":false},\"transcript\":{\"serial\":" + std::to_string(serial) +
+            ",\"session\":\"" + std::to_string(session) + "\",\"what\":\"" + what + "\",\"selected\":false}}";
+        std::string children = call("find_bar", state);
+        children.pop_back();
+        if (transcript) {
+            children += std::string(children.size() > 1 ? "," : "") +
+                        "{\"kind\":\"test_transcript\",\"key\":\"transcript\",\"session\":\"" + std::to_string(session) +
+                        "\",\"motion\":" + call("motion", state) + "}";
+        }
+        std::string error;
+        check(window.set_tree("{\"kind\":\"panel\",\"key\":\"root\",\"children\":" + children + "]}", error), error);
+    }
+    void frame() {
+        std::string error;
+        time += 0.016;
+        check(window.run(time, 400, 300, error), "a frame: " + error);
+        for (auto& e : window.take_events()) events.push_back(std::move(e));
+    }
+    void ask(const std::string& request) {
+        ++serial;
+        what = request;
+        tree();
+        frame();
+    }
+    bool input(core::interface::InputKind kind, float x, float y, float dy = 0, std::uint32_t button = 0) {
+        core::interface::Input in;
+        in.kind = kind;
+        in.x = x;
+        in.y = y;
+        in.dy = dy;
+        in.button = button;
+        const bool taken = window.offer(in);
+        if (!taken) window.push(in);
+        frame();
+        return taken;
+    }
+    void type(const std::string& text) {
+        core::interface::Input in;
+        in.kind = core::interface::InputKind::text;
+        in.text = text;
+        if (!window.offer(in)) window.push(in);
+        frame();
+    }
+    // Whether an item's box is in sight, and where its top is.
+    float top(std::size_t item) { return window.box("item-" + std::to_string(item))->y; }
+    bool seen(std::size_t item) {
+        const auto box = *window.box("item-" + std::to_string(item)), view = *window.box("scroller");
+        return box.y >= view.y - 0.5f && box.y + box.h <= view.y + view.h + 0.5f;
+    }
+    // The last event of a kind, "" for none; and forgets them all.
+    std::string said(const std::string& kind) {
+        std::string found;
+        for (const auto& e : events) {
+            if (e.find("\"kind\":\"" + kind + "\"") != std::string::npos) found = e;
+        }
+        events.clear();
+        return found;
+    }
+    engine::WindowClip clip(const std::string& event) {
+        const auto at = event.find("\"clip\":\"");
+        if (at == std::string::npos) return {};
+        return facts.clips[event.substr(at + 8, event.find('"', at + 8) - at - 8)];
+    }
+};
+
+using core::interface::InputKind;
+
+void lines(Facts& facts, std::uint64_t session, int count) {
+    for (int i = 0; i < count; ++i) facts.add(session, "line " + std::to_string(i));
+}
+
+void the_view_follows_the_end_and_the_person() {
+    Rig r;
+    lines(r.facts, 1, 60);
+    r.tree();
+    r.frame();
+    check(r.seen(59), "a transcript shown first is at its newest entry");
+    r.facts.add(1, "one more");
+    r.frame();
+    r.frame();
+    check(r.seen(60), "at its end it follows what arrives");
+
+    check(!r.input(InputKind::scroll, 200, 150, 400), "a scroll is never taken from Prax");
+    r.frame();
+    check(!r.seen(60), "the wheel scrolls it up");
+    const float held = r.top(30);
+    for (int i = 0; i < 50; ++i) {
+        r.facts.add(1, "arriving " + std::to_string(i));
+        r.frame();
+    }
+    check(std::fabs(r.top(30) - held) < 0.5f, "scrolled up, it holds still while entries arrive");
+    for (int i = 0; i < 40; ++i) (void)r.input(InputKind::scroll, 200, 150, -400);
+    r.facts.add(1, "the last");
+    r.frame();
+    r.frame();
+    check(r.seen(111), "scrolled back to its end, it follows again");
+}
+
+void the_keys_scroll() {
+    Rig r;
+    lines(r.facts, 1, 80);
+    r.serial = 7;
+    r.what = "top";
+    r.tree();
+    r.frame();
+    check(r.seen(79), "a request older than the element is not carried out again");
+    r.ask("page_up");
+    r.frame();
+    const float view = r.window.box("scroller")->h;
+    const float bottom = r.window.box("item-79")->y + r.window.box("item-79")->h - r.window.box("scroller")->y;
+    check(std::fabs(bottom - view * 1.9f) < 1.5f, "a page is scroll_page_fraction of the view");
+    r.ask("top");
+    r.frame();
+    check(r.seen(0), "to the oldest");
+    r.ask("bottom");
+    r.facts.add(1, "after");
+    r.frame();
+    r.frame();
+    check(r.seen(80), "to the newest, and following");
+}
+
+void each_session_keeps_its_place() {
+    Rig r;
+    lines(r.facts, 1, 80);
+    lines(r.facts, 2, 90);
+    r.tree();
+    r.frame();
+    (void)r.input(InputKind::scroll, 200, 150, 500);
+    r.frame();
+    const float held = r.top(40);
+    r.session = 2;
+    r.tree();
+    r.frame();
+    check(r.seen(89), "a session never shown comes at its end");
+    r.session = 1;
+    r.tree();
+    r.frame();
+    check(std::fabs(r.top(40) - held) < 1.0f, "one scrolled up comes back where it was");
+    // A dashboard in front takes the transcript out of the tree, and its element with it.
+    r.transcript = false;
+    r.tree();
+    r.frame();
+    check(r.window.count("test_transcript") == 0, "no transcript in the tree, no element");
+    r.transcript = true;
+    r.tree();
+    r.frame();
+    check(std::fabs(r.top(40) - held) < 1.0f, "and still where it was");
+}
+
+void find_shows_each_match() {
+    Rig r;
+    for (int i = 0; i < 80; ++i) r.facts.add(1, i == 10 ? "an Apple" : i == 40 ? "apple, apple" : "line");
+    r.facts.add(1, "whole \fpiece \fapple in a piece \fend");   // items 80 to 83
+    r.facts.add(1, "joined ");                                    // item 84
+    r.facts.add(1, "apple", true);
+    for (int i = 0; i < 40; ++i) r.facts.add(1, "after");
+    r.tree();
+    r.frame();
+    r.find = true;
+    ++r.focus;
+    r.ask("find_open");
+    r.type("apple");
+    const std::string typed = r.said("text_changed");
+    check(typed.find("\"text\":\"apple\"") != std::string::npos, "the bar's field takes what is typed: " + typed);
+    r.query = "apple";
+    r.tree();
+    r.frame();
+    std::string count = r.said("find_count");
+    check(count.find("\"current\":5,\"total\":5") != std::string::npos, "it starts on the newest match: " + count);
+    check(r.seen(84), "a match in a later entry of a joined reply is brought into view");
+
+    // Nothing pulls the view back once the person scrolls.
+    (void)r.input(InputKind::scroll, 200, 150, -300);
+    r.frame();
+    const float away = r.top(84);
+    for (int i = 0; i < 10; ++i) r.frame();
+    check(std::fabs(r.top(84) - away) < 0.5f, "a match does not hold the view against the person's scroll");
+
+    r.ask("find_previous");
+    r.frame();
+    check(r.seen(82), "a match in a piece of a long reply is brought into view");
+    r.ask("find_previous");
+    r.ask("find_previous");
+    check(r.seen(40), "both matches of one entry");
+    r.ask("find_previous");
+    r.frame();
+    check(r.seen(10), "without case");
+    r.said("");
+    r.ask("find_previous");
+    count = r.said("find_count");
+    check(count.find("\"current\":5") != std::string::npos && r.seen(84), "past the oldest is the newest: " + count);
+}
+
+void a_drag_selects_and_copies() {
+    Rig r;
+    r.facts.add(1, "First paragraph.");
+    r.facts.add(1, "image:/ai/ada/chart.png");
+    r.facts.add(1, "Second paragraph.");
+    r.tree();
+    r.frame();
+    const auto first = *r.window.box("item-0"), last = *r.window.box("item-2"), image = *r.window.box("item-1");
+    check(r.input(InputKind::pointer_down, first.x + 1, first.y + 5), "a press on text is the selection's");
+    (void)r.input(InputKind::pointer_move, last.x + 390, last.y + last.h - 2);
+    check(r.input(InputKind::pointer_up, last.x + 390, last.y + last.h - 2), "and its lift");
+    check(r.said("transcript_selection").find("true") != std::string::npos, "the game hears something is selected");
+    r.ask("copy_selection");
+    const auto mixed = r.clip(r.said("copied"));
+    check(mixed.text == "First paragraph.\n\n[Image: a chart (/ai/ada/chart.png)]\n\nSecond paragraph.",
+          "text, with the image's words in place: " + mixed.text);
+    check(mixed.html.find("<img src=\"data:image/png;base64,") != std::string::npos, "and HTML with the image itself");
+    r.ask("copy_selection");
+    check(r.said("copied").empty(), "a copy lets the selection go");
+
+    r.ask("copy_message");
+    check(r.clip(r.said("copied")).text == "Second paragraph.", "the newest message, as its source");
+
+    press_clicks = 2;
+    (void)r.input(InputKind::pointer_down, first.x + 5, first.y + 5);
+    check(r.clip(r.said("quoted")).text == "source of 0", "a double-click quotes the block's source");
+    (void)r.input(InputKind::pointer_down, image.x + 5, image.y + 5);
+    check(r.clip(r.said("image_quoted")).image != nullptr, "and an image as itself");
+    press_clicks = 1;
+    (void)r.input(InputKind::pointer_up, image.x + 5, image.y + 5);
+
+    // The image menu: a right press opens it, a click on its row copies the image's own bytes.
+    check(r.input(InputKind::pointer_down, image.x + 5, image.y + 5, 0, 1), "a right press on an image opens its menu");
+    (void)r.input(InputKind::pointer_up, image.x + 5, image.y + 5, 0, 1);
+    const auto menu = r.window.box("image-menu");
+    check(menu && menu->text == "Copy Image" && menu->h >= 44, "with one row, in the game's words");
+    if (menu) {
+        (void)r.input(InputKind::pointer_move, menu->x + 10, menu->y + 20);
+        check(!r.said("image_menu_moved").empty(), "lit under the pointer");
+        (void)r.input(InputKind::pointer_down, menu->x + 10, menu->y + 20);
+        (void)r.input(InputKind::pointer_up, menu->x + 10, menu->y + 20);
+    }
+    const auto copied = r.clip(r.said("image_copied"));
+    check(copied.image != nullptr && copied.image_type == "image/png", "the row copies the image");
+    check(!r.window.box("image-menu"), "and closes the menu");
+    (void)r.input(InputKind::pointer_down, image.x + 5, image.y + 5, 0, 1);
+    check(!r.input(InputKind::scroll, 200, 150, 40) && !r.window.box("image-menu"), "a scroll closes it, and scrolls");
+}
+
+void the_layer_is_live() {
+    Rig r;
+    r.facts.add(1, "a word");
+    r.find = true;
+    r.query = "word";
+    r.tree();
+    r.frame();
+    Pixels before, after;
+    std::string error;
+    check(r.window.render(before, error), error);
+    r.layer = "{\"ui_colors\":{\"find_current\":\"#00ff00\"},\"ui_text\":{\"find_next\":\"later\"}}";
+    r.tree();
+    r.frame();
+    check(r.window.render(after, error), error);
+    check(before.rgba != after.rgba, "a colour of the layer is drawn on the next frame");
+    check(r.window.box("find-next")->text == "later", "and a word");
+}
+
+}  // namespace
+
+}  // namespace nexus::app::window_prax
+
+int main() {
+    using namespace nexus::app::window_prax;
+    the_view_follows_the_end_and_the_person();
+    the_keys_scroll();
+    each_session_keeps_its_place();
+    find_shows_each_match();
+    a_drag_selects_and_copies();
+    the_layer_is_live();
+    if (failures == 0) std::cout << "app_window_prax_motion_test: all passed\n";
+    return failures == 0 ? 0 : 1;
+}

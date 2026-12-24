@@ -1,0 +1,584 @@
+// The transcript (elements/transcript.*, bubble.*, data_cards.*) as scripts/views/window_transcript.star describes it, in
+// the real Prax window over made-up entries. The cases are v1.0.80's (tests/window/test_input.cpp switchNoticeBubble,
+// switchRunIsOneBubble, compactionIsOneBubble, creditsBubble, peerTalkStockShowsProseAndHidesBusAndTools, the work
+// group's, the notice's details, hideModeKeepsThePlace, balancedSentBubble; tests/window/test_window.cpp's /usage and
+// /info cards), the owner's goal (a word, a colour and a layout changed in the settings layer and seen on the next
+// frame), a refused look, and what a frame of 10,000 entries costs, counted and not timed.
+//
+// A node of the test's own, `probe`, reads every text the window laid out, with its ink and the box it stands on.
+//
+// Unit test: no clock, no socket, no network, no files but the game's scripts, read.
+#include "elements/box.h"
+#include "elements/bubble.h"
+#include "elements/controls.h"
+#include "elements/element.h"
+#include "elements/label.h"
+#include "elements/text_field.h"
+#include "elements/transcript.h"
+#include "json_lite.h"
+#include "prax_window.h"
+#include "session_cursor.h"
+#include "starlark.h"
+
+#include "core/interface/interface.h"
+
+#include "pr/layout_query.h"
+#include "pr/layout_value.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <iostream>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace nexus::app::window_prax {
+
+namespace {
+
+int failures = 0;
+void check(bool passed, const std::string& what) {
+    if (passed) return;
+    std::cerr << "FAIL: " << what << '\n';
+    ++failures;
+}
+
+// ---- What the window drew ----
+
+struct Drawn {
+    std::string text;
+    PrRect at{};        // its label's box
+    PrRect bubble{};    // the nearest box behind it with a fill
+    PrColor ink{}, fill{};
+    PrColor outline{};
+    float weight = 0;
+};
+std::vector<Drawn> drawn;
+std::size_t nodes = 0;   // every node of the tree
+
+class Probe final : public Element {
+public:
+    bool read(Reader&, const JsonValue&, const std::string&) override { return true; }
+    void commit() override {}
+    void declare(Frame&, PrLayoutNode) override {}
+    void laid_out(Frame& f) override {
+        drawn.clear();
+        nodes = 0;
+        walk(f, prLayoutTreeRoot(f.tree));
+    }
+
+private:
+    static void walk(Frame& f, PrLayoutNode node) {
+        ++nodes;
+        if (prLayoutNodeKind(f.tree, node) == PrLayoutNodeKind_Text) {
+            Drawn d;
+            const auto text = prLayoutNodeText(f.tree, node);
+            d.text.assign(text.data, text.size);
+            const auto label = prLayoutNodeParent(f.tree, node);
+            d.at = f.bounds(label);
+            const auto record = prLayoutStyleRecord(f.tree, prLayoutNodeStyle(f.tree, label));
+            d.ink = prColorFromColor16(prLayoutColorStyleRecord(f.tree, record.groups[PrLayoutGroup_Color]).color);
+            d.weight = prTextFontStyle(prLayoutFontStyleRecord(f.tree, record.groups[PrLayoutGroup_Font]).font).weight;
+            for (auto n = label; n != kPrLayoutNodeNone; n = prLayoutNodeParent(f.tree, n)) {
+                const auto style = prLayoutStyleRecord(f.tree, prLayoutNodeStyle(f.tree, n));
+                const auto look = prLayoutDecorationStyleRecord(f.tree, style.groups[PrLayoutGroup_Decoration]);
+                d.fill = prColorFromColor16(look.background);
+                if (d.fill.a <= 0) continue;
+                d.bubble = f.bounds(n);
+                d.outline = prColorFromColor16(look.outlineColor);
+                break;
+            }
+            drawn.push_back(std::move(d));
+            return;
+        }
+        for (auto c = prLayoutNodeFirstChild(f.tree, node); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(f.tree, c)) {
+            walk(f, c);
+        }
+    }
+};
+std::unique_ptr<Element> make_probe() { return std::make_unique<Probe>(); }
+
+}  // namespace
+
+// In place of elements/registry.cpp.
+MakeElement find_element_kind(std::string_view kind) {
+    if (kind == "panel") return make_panel;
+    if (kind == "row") return make_row;
+    if (kind == "label") return make_label;
+    if (kind == "button") return make_button;
+    if (kind == "text_field") return make_text_field;
+    if (kind == "bubble") return make_bubble;
+    if (kind == "transcript") return make_transcript;
+    if (kind == "probe") return make_probe;
+    return nullptr;
+}
+
+namespace {
+
+namespace jl = nexus::starlark::detail;
+using Entry = sync::SyncedTranscriptEntry;
+using Kind = sync::SyncedTranscriptKind;
+
+struct Facts final : engine::WindowFacts {
+    std::map<std::uint64_t, std::vector<Entry>> sessions;
+    std::uint64_t revision = 1, open_turn = 0;
+    std::optional<engine::TranscriptFacts> transcript(std::uint64_t id) const override {
+        const auto found = sessions.find(id);
+        if (found == sessions.end()) return std::nullopt;
+        return engine::TranscriptFacts{revision, open_turn, &found->second};
+    }
+};
+
+struct Rig {
+    starlark::CapabilityHost capabilities;
+    starlark::StarlarkHost game{capabilities};
+    PraxWindow window{1.0f};
+    Facts facts;
+    std::string session = "7", extra, layer = "{}";
+    bool hide = true;
+    double time = 1000.0;
+    float width = 1000, height = 780;
+    std::string refused;   // why the last tree was
+
+    Rig() {
+        std::string error;
+        const auto loaded = game.load_game_tree(NEXUS_REPO_ROOT);
+        check(loaded.ok, "the scripts load: " + loaded.error);
+        window.set_facts(&facts);
+        facts.sessions[7];
+        look();
+    }
+
+    Entry& add(Kind kind, std::string text, std::uint64_t to = 7) {
+        auto& entries = facts.sessions[to];
+        Entry e;
+        e.entry_seq = entries.empty() ? 1 : entries.back().entry_seq + 1;
+        e.kind = kind;
+        e.text = std::move(text);
+        entries.push_back(std::move(e));
+        ++facts.revision;
+        return entries.back();
+    }
+    void switched(const std::string& email) {
+        add(Kind::CommandNotice, "Switched to " + email + " (work)").account_email_end =
+            static_cast<std::uint32_t>(12 + email.size());
+    }
+    // Asks the game for the tree again, as a change of the state or the layer does.
+    void look() {
+        std::string error;
+        const std::string state = "{\"window\":{\"width\":1000,\"height\":780,\"platform\":\"linux\"},\"lock\":{\"locked\":false},"
+                                  "\"link\":{\"ready\":true},\"modal\":{\"open\":\"\",\"covers\":false},\"tabs\":{\"tabs\":[],"
+                                  "\"selected\":\"\"},\"session\":{\"id\":\"" + session + "\",\"hide\":" +
+                                  (hide ? "true" : "false") + extra + "}}";
+        const auto frame = game.call("scripts/views/window.star", "frame", "[" + state + "," + layer + "]");
+        const auto view = game.call("scripts/views/window_transcript.star", "view", "[" + state + "," + layer + "]");
+        check(frame.ok && view.ok, "the game answers: " + frame.error + view.error);
+        jl::JsonValue theme;
+        if (!frame.ok || !view.ok || !jl::parse_json(frame.result_json, theme, error)) return;
+        check(window.set_theme(jl::json_dump(theme.as_object()->at("theme")), error), "the theme: " + error);
+        std::string children = view.result_json;
+        children.pop_back();
+        refused.clear();
+        if (!window.set_tree("{\"kind\":\"panel\",\"key\":\"root\",\"children\":" + children + ",{\"kind\":\"probe\"}]}",
+                             refused)) {
+            return;
+        }
+        frames();
+    }
+    void frames(int n = 3) {
+        std::string error;
+        for (int i = 0; i < n; ++i) {
+            time += 1.0 / 60;
+            check(window.run(time, width, height, error), "a frame: " + error);
+        }
+    }
+    void set_layer(std::string json) {
+        layer = std::move(json);
+        look();
+    }
+    void set_hide(bool on) {
+        hide = on;
+        look();
+    }
+};
+
+const Drawn* find(const std::string& text) {
+    for (const auto& d : drawn) {
+        if (d.text == text) return &d;
+    }
+    return nullptr;
+}
+bool shows(const std::string& part) {
+    return std::any_of(drawn.begin(), drawn.end(), [&](const Drawn& d) { return d.text.find(part) != std::string::npos; });
+}
+const Drawn& need(const std::string& text) {
+    static const Drawn kNone;
+    const auto* d = find(text);
+    check(d != nullptr, "drawn: " + text);
+    return d != nullptr ? *d : kNone;
+}
+bool near(float a, float b, float by = 0.5f) { return std::fabs(a - b) <= by; }
+bool is(const PrColor& c, const char* hex) {
+    const auto want = *parse_color(hex);
+    return near(c.r, want.r, 0.004f) && near(c.g, want.g, 0.004f) && near(c.b, want.b, 0.004f);
+}
+
+// ---- Bubbles ----
+
+// The panel is prompt_style.width of the window, centred: 980 of 1000 px.
+constexpr float kLeft = 10 + 23.4f, kRight = 990 - 24.6f;
+
+void each_kind_has_its_bubble() {
+    Rig r;
+    r.hide = false;
+    r.add(Kind::Person, "hello");
+    r.add(Kind::Ai, "Hi there.");
+    r.add(Kind::CommandNotice, "Usage limit reached.");
+    r.add(Kind::Bus, "emma\nThe ring test passes.");
+    r.look();
+    const auto &person = need("hello"), &ai = need("Hi there."), &notice = need("Usage limit reached."),
+               &label = need("message from emma"), &bus = need("The ring test passes.");
+    check(near(person.bubble.right, kRight) && is(person.fill, "#252525") && is(person.ink, "#ffffff"),
+          "a person's message stands on the right, its edge the caret's");
+    check(near(person.at.left - person.bubble.left, 29.96f) && near(person.at.top - person.bubble.top, 21),
+          "with a message's padding");
+    check(near(ai.at.left, kLeft) && is(ai.fill, "#15171b"), "the AI's words have no bubble, and start on the panel's edge");
+    check(near(notice.bubble.left, kLeft) && near(notice.at.left - notice.bubble.left, 14.98f) &&
+              near(notice.at.top - notice.bubble.top, 8.4f),
+          "a notice is a caption on the left");
+    check(is(label.ink, "#86c5ff") && is(bus.ink, "#86c5ff") && near(bus.at.left - bus.bubble.left, 29.96f) &&
+              label.at.bottom <= bus.at.top + 0.5f,
+          "another AI's message, its sender above it, in one ink");
+}
+
+void a_switch_and_a_compaction_are_blue() {
+    Rig r;
+    r.add(Kind::CommandNotice, "Usage limit reached.");
+    r.switched("ada@example.test");
+    r.add(Kind::Person, "carry on");
+    r.add(Kind::CommandNotice, "Compacted.").compaction = true;
+    for (const bool hide : {true, false}) {
+        r.set_hide(hide);
+        const auto &line = need("Switched to ada@example.test"), &done = need("Compacted");
+        check(is(line.fill, "#1479b0") && is(line.outline, "#5cb4ef") && is(line.ink, "#ffffff") && line.weight >= 600,
+              "a switch: light blue, one bold white line");
+        check(near(line.bubble.left, need("Usage limit reached.").bubble.left), "where a notice stands");
+        check(is(done.fill, "#1479b0") && done.weight >= 600, "a compaction: the same");
+    }
+    // The next replaces it; nothing stacks.
+    r.switched("bo@example.test");
+    r.switched("cy@example.test");
+    r.look();
+    check(!shows("bo@example.test") && shows("cy@example.test") && shows("ada@example.test"), "a run is one bubble");
+}
+
+void compacting_is_one_bubble() {
+    Rig r;
+    r.add(Kind::Ai, "working");
+    r.extra = ",\"compacting\":true";
+    r.look();
+    check(near(need("Compacting…").bubble.left, kLeft) && !shows("Compacted"), "a compaction running stands at the foot");
+    r.add(Kind::CommandNotice, "Compacted.").compaction = true;
+    r.look();
+    check(shows("Compacting…") && !shows("Compacted"), "again after one: the same bubble's words change");
+    r.extra.clear();
+    r.look();
+    check(!shows("Compacting…") && shows("Compacted"), "and change back");
+    r.add(Kind::CommandNotice, "Merging ada.112, ada.113.").compaction = true;
+    r.extra = ",\"compacting\":true";
+    r.look();
+    check(shows("Merging") && !shows("ada.112"), "a merge's marker reads the same for good");
+}
+
+void out_of_credits_and_the_foot() {
+    Rig r;
+    r.add(Kind::Person, "go on");
+    r.extra = ",\"problem\":\"Not sent.\",\"credits\":{\"account\":\"ada@example.test\",\"resets\":{\"weekday\":1,\"day\":1,"
+              "\"month\":11,\"year\":2025,\"hour\":4,\"minute\":0}}";
+    r.look();
+    const auto &out = need("Out of credits"), &who = need("ada@example.test"), &when = need("Resets at Mon 1 Dec, 4:00 AM");
+    check(is(out.fill, "#831a18") && is(out.outline, "#ea3d38") && out.weight >= 600 && who.weight < 600 && when.weight < 600,
+          "dark red, the first line bold and the rest not");
+    check(out.at.bottom <= who.at.top + 0.5f && who.at.bottom <= when.at.top + 0.5f, "three lines");
+    check(need("Not sent.").at.bottom < out.at.top && need("go on").at.bottom < need("Not sent.").at.top, "under the entries");
+}
+
+// ---- Hide mode ----
+
+void hide_mode_hides_chatter() {
+    Rig r;
+    const auto peer = [&](Kind kind, const char* text) { r.add(kind, text).peer = true; };
+    r.add(Kind::Person, "hello");
+    r.add(Kind::Ai, "Hi there.");
+    peer(Kind::Bus, "stella\nCan you check the ring test?");
+    peer(Kind::Ai, "Noted, checking.");
+    peer(Kind::Tool, "Bash: ctest -R ring");
+    peer(Kind::Ai, "Done with it.");
+    peer(Kind::Ai, "Streaming to you");
+    r.facts.sessions[7].back().sealed = false;
+    r.look();
+    check(shows("hello") && shows("Noted, checking.") && shows("Done with it.") && shows("Streaming to you"),
+          "the AI's own words show, growing ones too");
+    check(!shows("ring test") && !shows("message from") && !shows("ctest"), "another AI's message and tool lines do not");
+    r.set_hide(false);
+    check(shows("Can you check the ring test?") && shows("$ ctest -R ring"), "with hide mode off everything shows");
+    r.hide = true;
+    r.set_layer(R"({"transcript_style":{"hide_mode":{"peer_talk":"fold"}}})");
+    check(shows("Hi there.") && !shows("Noted") && !shows("Done with it.") && !shows("Streaming"), "folded, none of it does");
+}
+
+// A view scrolled up stands on the same entry, as far into it, whichever mode it goes to.
+void hide_mode_keeps_the_place() {
+    Rig r;
+    for (int i = 0; i < 40; ++i) {
+        r.add(Kind::Person, "ask " + std::to_string(i));
+        r.add(Kind::Ai, "answer " + std::to_string(i));
+        r.add(Kind::Bus, "emma\nnote " + std::to_string(i));
+    }
+    r.set_hide(false);
+    core::interface::Input wheel;
+    wheel.kind = core::interface::InputKind::scroll;
+    wheel.x = 500;
+    wheel.y = 300;
+    wheel.dy = 900;
+    for (int i = 0; i < 3; ++i) {
+        if (!r.window.offer(wheel)) r.window.push(wheel);
+        r.frames(30);
+    }
+    const auto top_reply = [&] {
+        const Drawn* best = nullptr;
+        for (const auto& d : drawn) {
+            if (d.text.rfind("answer ", 0) == 0 && d.at.top >= 60 && (best == nullptr || d.at.top < best->at.top)) best = &d;
+        }
+        return best != nullptr ? *best : Drawn{};
+    };
+    const Drawn before = top_reply();
+    check(!before.text.empty() && before.text != "answer 39", "scrolled up: " + before.text);
+    r.set_hide(true);
+    check(!shows("note "), "the notes hide");
+    r.set_hide(false);
+    check(near(need(before.text).at.top, before.at.top, 1.5f),
+          "there and back, the reply stands where it was: " + std::to_string(before.at.top) + " then " +
+              std::to_string(need(before.text).at.top));
+}
+
+// What the server sends of other AIs' messages goes with hide mode, so entries come and go in the middle.
+void entries_that_come_between_move_nothing() {
+    Rig r;
+    for (int i = 0; i < 60; ++i) r.add(Kind::Ai, "answer " + std::to_string(i));
+    r.look();
+    core::interface::Input wheel;
+    wheel.kind = core::interface::InputKind::scroll;
+    wheel.x = 500;
+    wheel.y = 300;
+    wheel.dy = 1200;
+    if (!r.window.offer(wheel)) r.window.push(wheel);
+    r.frames(60);
+    std::string text;
+    float top = 1e9f;
+    for (const auto& d : drawn) {
+        if (d.text.rfind("answer ", 0) == 0 && d.at.top >= 100 && d.at.top < top) {
+            top = d.at.top;
+            text = d.text;
+        }
+    }
+    auto& entries = r.facts.sessions[7];
+    for (auto& e : entries) e.entry_seq *= 10;
+    ++r.facts.revision;
+    r.frames();
+    Entry older;
+    older.entry_seq = 25;
+    older.text = "one more, long before";
+    entries.insert(entries.begin() + 2, older);
+    ++r.facts.revision;
+    r.frames();
+    check(near(need(text).at.top, top, 1.5f), "the view stands on the same reply: " + text);
+}
+
+// ---- Tool lines ----
+
+void tool_lines() {
+    Rig r;
+    r.hide = false;
+    r.add(Kind::Tool, "Bash: ls");
+    r.add(Kind::Tool, "Read: /src/view.cpp");
+    r.add(Kind::Tool, "Bash: curl https://example.com/a");
+    r.add(Kind::Tool, "Edit: /src/window_app.h");
+    r.look();
+    check(!shows("$ ls") && shows("Read view.cpp") && shows("Edit window_app.h"), "the latest three lines, by their labels");
+    const auto& link = need("https://example.com/a");
+    check(is(link.ink, "#86c5ff"), "a link in a line is one");
+    check(near(need("Read view.cpp").bubble.left, need("Edit window_app.h").bubble.left) &&
+              near(need("Edit window_app.h").at.top - need("Read view.cpp").at.top, 2 * (28.392f + 8.4f), 1.0f),
+          "one group, tool_gap apart");
+    r.add(Kind::Tool, "Bash: " + std::string(400, 'x'));
+    r.look();
+    const auto cut = std::find_if(drawn.begin(), drawn.end(), [](const Drawn& d) { return d.text.rfind("$ xxx", 0) == 0; });
+    check(cut != drawn.end() && cut->text.size() < 200 && cut->text.back() == 'x' && cut->at.right <= cut->bubble.right,
+          "a line too long is cut at the group's edge, with no mark");
+}
+
+// ---- Notices with more to them ----
+
+void details_open_and_close() {
+    Rig r;
+    const std::string plain = "The harness stopped.";
+    r.add(Kind::CommandNotice, plain + "\nexit status 7").detail_start = static_cast<std::uint32_t>(plain.size() + 1);
+    r.look();
+    check(shows(plain) && !shows("exit status 7") && shows("Details"), "the plain words, and a button");
+    const auto press = [&](const char* text) {
+        const PrRect at = need(text).at;
+        for (const auto kind : {core::interface::InputKind::pointer_move, core::interface::InputKind::pointer_down,
+                                core::interface::InputKind::pointer_up}) {
+            core::interface::Input in;
+            in.kind = kind;
+            in.x = (at.left + at.right) / 2;
+            in.y = (at.top + at.bottom) / 2;
+            if (!r.window.offer(in)) r.window.push(in);
+            r.frames(1);
+        }
+        r.frames();
+    };
+    press("Details");
+    check(shows("exit status 7") && shows("Hide details"), "pressed, the detail");
+    press("Hide details");
+    check(!shows("exit status 7") && shows("Details"), "and away again");
+}
+
+void data_cards() {
+    Rig r;
+    r.add(Kind::CommandNotice, "**Usage**\nUsage 12% used\nFable 7% used");
+    r.look();
+    check(!shows("**") && find("Usage") != nullptr && near(need("12%").at.right, need("7%").at.right) &&
+              near(need("Usage").at.left, need("Fable").at.left),
+          "/usage: names on one edge, balances on the other, and no title over them");
+    check(near(need("Usage").at.left - need("Usage").bubble.left, 29.96f), "in the card's box");
+
+    Rig cost;
+    cost.add(Kind::CommandNotice, "Total cost:            $1.20\nTotal duration (API):  3s\nTotal code changes:    4 lines\n"
+                                  "Usage by model:\n    opus:  10 input, 20 output ($1.20)");
+    cost.look();
+    check(shows("Session usage") && shows("API time") && shows("Code changes") && shows("$1.20") && !shows("duration (API)"),
+          "a cost report, in the card's words");
+
+    Rig info;
+    info.add(Kind::CommandNotice, "**Session info**\n- **AI:** ada\n- **Session:** 7\n\n**Working directories**\n- `/work/ada`");
+    info.look();
+    const auto &ai = need("AI"), &session = need("Session"), &ada = need("ada");
+    check(near(ai.at.left, session.at.left) && near(ada.at.left, need("7").at.left) && ada.at.left > session.at.right,
+          "/info: labels in one column, values in the next");
+    check(ai.ink.a < 0.6f && shows("/work/ada") && need("Session info").weight >= 600, "the labels muted, the titles strong");
+}
+
+// ---- A person's message ----
+
+void a_sent_message_is_balanced() {
+    Rig r;
+    const std::string text = "Please look at the ring test on the second machine and tell me what you find there today";
+    r.add(Kind::Person, text);
+    r.look();
+    const auto& message = need(text);
+    const float widest = (980 - 23.4f - 24.6f) / 2;
+    check(message.bubble.right - message.bubble.left < widest - 1 && message.at.bottom - message.at.top > 60,
+          "its lines are even, so it is narrower than its widest: " + std::to_string(message.bubble.right - message.bubble.left));
+    check(near(message.bubble.right, kRight), "and still stands on the caret's edge");
+}
+
+// ---- The growing reply ----
+
+void a_growing_reply_joins_what_it_goes_on_from() {
+    Rig r;
+    r.add(Kind::Ai, "The first half ");
+    Entry& tail = r.add(Kind::Ai, "and the sec");
+    tail.continues = true;
+    tail.sealed = false;
+    r.look();
+    check(shows("The first half and the sec"), "one text with the block it goes on from");
+    const float top = need("The first half and the sec").at.top;
+    r.facts.sessions[7].back().text += "ond.";
+    r.facts.sessions[7].back().sealed = true;
+    ++r.facts.revision;
+    r.frames();
+    check(near(need("The first half and the second.").at.top, top), "and nothing moves when it closes");
+    r.add(Kind::Ai, "See [the no").sealed = false;
+    r.frames();
+    check(shows("See ") && !shows("[the no"), "a link still arriving waits until it is whole");
+}
+
+// ---- Sessions, live edits, refusals, cost ----
+
+void each_session_keeps_its_place() {
+    Rig r;
+    for (int i = 0; i < 60; ++i) r.add(Kind::Ai, "seven " + std::to_string(i));
+    for (int i = 0; i < 60; ++i) r.add(Kind::Ai, "eight " + std::to_string(i), 8);
+    r.look();
+    check(shows("seven 59"), "shown first, a session is at its newest entry");
+    r.session = "8";
+    r.look();
+    check(shows("eight 59") && !shows("seven"), "and so is the other, with nothing of the first");
+    r.session = "7";
+    r.look();
+    check(shows("seven 59"), "and back");
+}
+
+void a_live_edit_is_on_the_next_frame() {
+    Rig r;
+    r.hide = false;
+    r.add(Kind::Bus, "emma\nhello");
+    r.add(Kind::Person, "hi");
+    r.look();
+    const float left = need("hello").at.left;
+    r.set_layer(R"({"ui_text":{"bus_label":"{sender} writes"},"transcript_style":{"fill":"#336699"},)"
+                R"("ui_style":{"bubble_padding_x":60}})");
+    check(shows("emma writes") && !shows("message from"), "a word");
+    check(is(need("hi").fill, "#336699"), "a colour");
+    check(near(need("hello").at.left - left, 60 - 29.96f), "a layout");
+    // A look the engine refuses leaves the window as it was, with the reason.
+    r.set_layer(R"({"transcript_style":{"fill":"bright"}})");
+    check(r.refused.find("fill") != std::string::npos, "a refused look says which value: " + r.refused);
+    r.frames();
+    check(shows("emma writes"), "and the last good window stays");
+}
+
+void a_long_conversation_costs_what_is_in_sight() {
+    Rig r;
+    for (int i = 0; i < 40; ++i) r.add(i % 2 != 0 ? Kind::Ai : Kind::Person, "entry " + std::to_string(i));
+    r.look();
+    r.frames(10);
+    const std::size_t few = nodes;
+    for (int i = 40; i < 10000; ++i) r.add(i % 2 != 0 ? Kind::Ai : Kind::Person, "entry " + std::to_string(i));
+    r.frames(10);
+    check(shows("entry 9999") && !shows("entry 5000"), "at its end, only the newest are laid out");
+    check(nodes <= few + 4, "10,000 entries lay out as many nodes as 40: " + std::to_string(nodes) + " and " + std::to_string(few));
+}
+
+}  // namespace
+
+}  // namespace nexus::app::window_prax
+
+int main() {
+    using namespace nexus::app::window_prax;
+    each_kind_has_its_bubble();
+    a_switch_and_a_compaction_are_blue();
+    compacting_is_one_bubble();
+    out_of_credits_and_the_foot();
+    hide_mode_hides_chatter();
+    hide_mode_keeps_the_place();
+    entries_that_come_between_move_nothing();
+    tool_lines();
+    details_open_and_close();
+    data_cards();
+    a_sent_message_is_balanced();
+    a_growing_reply_joins_what_it_goes_on_from();
+    each_session_keeps_its_place();
+    a_live_edit_is_on_the_next_frame();
+    a_long_conversation_costs_what_is_in_sight();
+    if (failures != 0) {
+        std::cerr << failures << " check(s) failed\n";
+        return 1;
+    }
+    std::cout << "transcript: all passed\n";
+    return 0;
+}
