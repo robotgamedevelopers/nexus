@@ -172,10 +172,19 @@ public:
     }
     void declare(Frame& f, PrLayoutNode parent) override;
     bool event(Frame& f, const PrAppEvent& e) override;
+    // Text, and the keys that edit it: the keys that move, delete and break a line, with whatever is held; the letters of
+    // the edits with Command or Control; a character with nothing but Shift. Every other key is the window's.
     bool keyboard(const Frame& f, const PrAppEvent& e) const override {
         if (!spec_.active || !f.has_keyboard(edit_)) return false;
-        const bool key = e.kind == PrAppEventKind_KeyDown || e.kind == PrAppEventKind_KeyUp;
-        return !key || (e.keyboard.key != PrAppKey_Tab && e.keyboard.key != PrAppKey_Escape);
+        if (e.kind != PrAppEventKind_KeyDown && e.kind != PrAppEventKind_KeyUp) return true;
+        const bool held = (e.modifiers & ~(PrAppModifierFlag_CapsLock | PrAppModifierFlag_Shift)) != 0;
+        switch (e.keyboard.key) {
+        case PrAppKey_Left: case PrAppKey_Right: case PrAppKey_Up: case PrAppKey_Down: case PrAppKey_Home: case PrAppKey_End:
+        case PrAppKey_Backspace: case PrAppKey_Delete: case PrAppKey_Enter: return true;
+        case PrAppKey('A'): case PrAppKey('C'): case PrAppKey('V'): case PrAppKey('X'): case PrAppKey('Y'): case PrAppKey('Z'):
+            return !held || (e.modifiers & (PrAppModifierFlag_Super | PrAppModifierFlag_Control)) != 0;
+        default: return !held && e.keyboard.key >= PrAppKey(32) && e.keyboard.key < PrAppKey(127);
+        }
     }
     bool wants_frame(double) const override { return pulsing_; }
 

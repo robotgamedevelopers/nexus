@@ -298,6 +298,25 @@ void the_selection_and_the_caret() {
     check(r.drafts.held[8].caret == 3 && r.drafts.held[8].anchor == 3, "the window has the caret that is drawn: " + std::to_string(r.drafts.held[8].caret));
 }
 
+void undo_and_redo() {
+    Rig r;
+    r.type("abc");
+    r.key('z', ci::mod::super);
+    check(r.draft().text.empty(), "undone: " + r.draft().text);
+    r.key('z', ci::mod::super | ci::mod::shift);
+    check(r.draft().text == "abc", "and done again: " + r.draft().text);
+}
+
+// The keys the text has no use for are the window's: a session closed, a new one, a page up.
+void the_windows_keys_pass() {
+    Rig r;
+    r.type("abc");
+    for (const std::uint32_t key : {std::uint32_t('w'), std::uint32_t('n'), std::uint32_t('t')})
+        check(!r.window.keyboard(Rig::key_input(key, ci::mod::super)), std::string("Command-") + static_cast<char>(key));
+    check(r.window.keyboard(Rig::key_input('w', 0)) && r.window.keyboard(Rig::key_input('a', ci::mod::super)) &&
+          r.window.keyboard(Rig::key_input(kEnter, ci::mod::shift)), "a letter, select all and a line break are the text's");
+}
+
 // The pointer picks as in any text: a drag over a word, and a double click on it.
 void the_pointer_selects() {
     Rig r;
@@ -494,6 +513,8 @@ int main(int argc, char** argv) {
         a_long_paste_is_cut();
         a_paste_is_cut_and_not_the_draft();
         the_selection_and_the_caret();
+        undo_and_redo();
+        the_windows_keys_pass();
         the_pointer_selects();
         a_quote_is_one_unit();
         markdown_takes_its_faces();

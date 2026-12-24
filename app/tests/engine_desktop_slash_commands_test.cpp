@@ -138,7 +138,17 @@ void test_desktop_slash_command_suite(const char* repo_root) {
                                 "malformed /model with extra args produced usage notice");
         submit_expecting_notice("/info extra", "Use /info",
                                 "malformed /info with extra arg produced usage notice");
-        desktop.type_and_submit(alpha, "/help");
+        {
+            namespace ci = nexus::core::interface;
+            ci::Input input;
+            input.kind = ci::InputKind::text;
+            input.text = "/help";
+            desktop.window().route_input(input);
+            input = {};
+            input.kind = ci::InputKind::key_down;
+            input.key_sym = 13;
+            desktop.window().route_input(input);
+        }
         require(desktop.shell().help_open() && desktop.shell().draft_for_session(alpha_id).text.empty(),
                 "/help opens its sheet and leaves the prompt");
         desktop.shell().set_help(false);
