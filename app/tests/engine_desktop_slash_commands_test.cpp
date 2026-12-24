@@ -138,6 +138,8 @@ void test_desktop_slash_command_suite(const char* repo_root) {
                                 "malformed /model with extra args produced usage notice");
         submit_expecting_notice("/info extra", "Use /info",
                                 "malformed /info with extra arg produced usage notice");
+        submit_expecting_notice("/help", "/help is unavailable in this client",
+                                "/help produced unavailable notice");
         // A command that is gone: the window says so itself, and the words stay to be mended.
         {
             namespace ci = nexus::core::interface;
@@ -156,8 +158,6 @@ void test_desktop_slash_command_suite(const char* repo_root) {
             require(draft.text == "/select example" && desktop.window_sync()->pending_command_count() == 0, "and was not sent");
             draft = window::DraftState{};
         }
-        submit_expecting_notice("/help", "/help is unavailable in this client",
-                                "/help produced unavailable notice");
 
         const auto* after_slash = server.drivers().session(alpha_sid);
         require(after_slash && after_slash->open_turn == 0 &&
