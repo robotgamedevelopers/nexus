@@ -8,7 +8,6 @@
 // it would be a good one and give what v1 refused, so it is not, and is a notice. What v1 makes of a line, v2 does
 // (app/broker/registry_tool.cpp tool_grants_allow).
 #include "importer.h"
-#include "v1_json.h"
 
 #include "v1_parsers.h"
 
@@ -30,6 +29,13 @@ namespace {
 constexpr const char* kFile = "tool-grants";
 constexpr const char* kOwnGrants = "own_grants";
 constexpr std::uint64_t kMaxBytes = 65536;
+
+// tools/capabilities/grants.go grantIdentifier.
+bool grant_name(const std::string& s) {
+    const auto plain = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'); };
+    return !s.empty() && s.size() <= 128 && plain(s[0]) &&
+           std::all_of(s.begin(), s.end(), [&](char c) { return plain(c) || c == '.' || c == '_' || c == '-'; });
+}
 
 class ToolGrantsKind final : public ImportKind {
 public:
@@ -74,7 +80,7 @@ public:
             std::string ai, power, more;
             if (!(words >> ai) || ai[0] == '#') continue;
             ++tally_.count;
-            good = good && words >> power && !(words >> more) && is_v1_name(ai) && is_v1_name(power);
+            good = good && words >> power && !(words >> more) && grant_name(ai) && grant_name(power);
             if (power.compare(0, 9, "registry.") != 0 && power.compare(0, 7, "config.") != 0) {
                 unasked += (unasked.empty() ? "" : ", ") + ai + " " + power;
             }

@@ -4,12 +4,13 @@
 //                     no store of its own; the AIs' own are shared, and stay where they are
 //   credential_names  nexus-config/credentials.json: which credential each account uses, by name (v2 reads it there:
 //                     app/engine/outbound_tools.cpp)
-//   fleet_config      fleet-config/state.json, history.jsonl and profiles/ (tools/config/local.go, fleet_job.go), not
+//   fleet_config      fleet-config/state.json, history.jsonl, commit-guard and profiles/ (tools/config/local.go, fleet_job.go), not
 //                     fleet-config/runs/, finished runs and their locks; nova-registry.json is importer_registry.cpp's
 //   services          services.json: what the server keeps running (src/server/service_manifest.cpp)
 // The last two are carried at the switch only (V1Source::stopped()): until then v1 changes them, and two servers must never
 // run the same services. A file v1 itself refuses to read because another login could have written it is left, with a
-// notice: the import never makes it trusted by copying it. So is anything that is not a plain file with one name.
+// notice: the import never makes it trusted by copying it. So is anything that is not a plain file
+// with one name (V1Source: or that and the name its own write began under).
 #include "importer.h"
 #include "v1_json.h"
 
@@ -37,6 +38,7 @@ struct Files {
     bool at_switch = false;
     bool only_mine = false;              // v1 reads one only when no other login can write it (ReadOwned, ownerPath)
     std::string what;                    // for the notices
+    std::string above_too;               // a root whose directory must be only this login's to write as well
     std::vector<std::string> together;   // files that are one store: all of them or none
     std::string unread;                  // why nothing in v2 reads it yet; empty: something does
     std::function<Status(const std::string& rel, const std::string& bytes)> check;  // why one is not taken
@@ -56,12 +58,11 @@ public:
         }
         left_.clear();
         for (const std::string& root : of_.roots) {
-            // v1 asks the same of the directories above (tools/config/fleet_job.go profile, ownerPath).
-            if (const auto slash = root.find('/'); of_.only_mine && slash != std::string::npos) {
-                const std::string above = root.substr(0, slash);
-                if (left_.count(above) != 0) continue;
-                if (const std::string why = others_can_write(v1, above); !why.empty()) {
-                    leave(above, why);
+            // Of the profiles v1 asks the same of the directory above, and of nothing else (tools/config/fleet_job.go profile).
+            if (root == of_.above_too) {
+                const std::string above = root.substr(0, root.rfind('/'));
+                if (!others_can_write(v1, above).empty()) {
+                    leave(root, "another login could write in " + above + ", so v1 does not read it");
                     continue;
                 }
             }
@@ -225,7 +226,8 @@ std::unique_ptr<ImportKind> make_credential_names_kind() {
 std::unique_ptr<ImportKind> make_fleet_config_kind() {
     Files f;
     f.kind = "fleet_config";
-    f.roots = {"fleet-config/state.json", "fleet-config/history.jsonl", "fleet-config/profiles"};
+    f.roots = {"fleet-config/state.json", "fleet-config/history.jsonl", "fleet-config/commit-guard", "fleet-config/profiles"};
+    f.above_too = "fleet-config/profiles";
     f.at_switch = true;
     f.only_mine = true;
     f.together = {"fleet-config/state.json", "fleet-config/history.jsonl"};

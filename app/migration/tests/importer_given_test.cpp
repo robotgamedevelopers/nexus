@@ -115,6 +115,7 @@ struct Run {
 const std::vector<std::string> kAlways{"cairn/1/sessions/nexus-1.md", "cairn/1/entries/nexus-1/beans.json",
                                        "cairn/1/log.jsonl", "nexus-config/credentials.json"};
 const std::vector<std::string> kAtSwitch{"tool-grants", "fleet-config/state.json", "fleet-config/history.jsonl",
+                                         "fleet-config/commit-guard",
                                          "fleet-config/profiles/shed/profile.json",
                                          "fleet-config/profiles/shed/inventory.yml", "services.json"};
 
@@ -127,7 +128,7 @@ void stopped() {
     check(!r.has("fleet-config/runs") && !r.has("reserve") && !r.has("cairn/1/entries/nexus-1/beans.json.0a1b.tmp"),
           "no finished run, no lease, no write cut short");
     check(r.count("cairns") == 3 && r.count("credential_names") == 1 && r.count("reserve") == 1 &&
-              r.count("tool_grants") == 2 && r.count("fleet_config") == 4 && r.count("services") == 1,
+              r.count("tool_grants") == 2 && r.count("fleet_config") == 5 && r.count("services") == 1,
           "the counts are v1's");
     check(slurp(r.to + "/nexus-config/driver-launch.json") ==
               "{\"binaries\":{\"claude\":\"/made/up/claude\",\"codex\":\"/made/up/codex\"},\"version\":1}\n",
@@ -196,6 +197,16 @@ void grants() {
               what + " gives v2 no grant");
         check(r.notices("tool_grants").find("v1 grants nothing") != std::string::npos, "and says why: " + what);
     }
+    const std::string secret = "birch secrets.exec-name.MADE_UP_" + std::string(60, 'A');
+    for (const auto& [line, good] : {std::pair<std::string, bool>{secret, true}, {"_x registry.machine.set", false}, {"birch", false}}) {
+        Run r;
+        std::ofstream(r.v1 + "/tool-grants", std::ios::app) << line << "\n";
+        r.import();
+        const std::string said = r.notices("tool_grants");
+        check(r.same("tool-grants") && (said.find("grants nothing in v2") == std::string::npos) == good &&
+                  (said.find(secret) != std::string::npos) == (line == secret),
+              "a line v1 takes or not (" + line + "): " + said);
+    }
     Run none;
     fs::remove(none.v1 + "/tool-grants");
     none.import();
@@ -220,12 +231,17 @@ void untrusted() {
                                    "primary-driver muse [\"python\", \"--binary\", \"/made/up/muse\"]\n"
                                    "driver antigravity [\"/made/up/python\", \"--binary\", \"/made/up/agy\"]\n");
     fixture_put(r.v1 + "/config", "claude /made/up/other claude\nclaude /made/up/third\n");
+    // two names, and beside them another file named as a write's own; a third name, which may be anywhere
+    fixture_put(r.v1 + "/cairn/1/log.jsonl.5.tmp", "another\n");
+    fixture_put(r.v1 + "/cairn/1/three.json", "{}\n");
+    fs::create_hard_link(r.v1 + "/cairn/1/three.json", r.v1 + "/cairn/1/three.json.6.tmp");
+    fs::create_hard_link(r.v1 + "/cairn/1/three.json", r.path + "/outside");
     fs::create_hard_link(r.v1 + "/cairn/1/entries/nexus-1/beans.json", r.v1 + "/cairn/1/entries/nexus-1/beans.json.77.tmp");
     r.import();
     const std::string said = r.notices("fleet_config") + r.notices("services") + r.notices("cairns") + r.notices("reserve") +
                              r.notices("credential_names");
     for (const char* rel : {"fleet-config/state.json", "fleet-config/profiles/shed", "services.json", "cairn/1/other.jsonl",
-                            "cairn/1/log.jsonl", "cairn/1/log2", "nexus-config/credentials.json"}) {
+                            "cairn/1/log.jsonl", "cairn/1/log2", "cairn/1/three.json", "nexus-config/credentials.json"}) {
         check(!r.has(rel) && said.find(std::string(rel) + " is not carried: ") != std::string::npos,
               std::string(rel) + " is left and named");
     }
@@ -255,9 +271,17 @@ void untrusted() {
     check(!r.has("nexus-config/credentials.json") &&
               r.notices("credential_names").find("another login could write it") != std::string::npos,
           "names another login could have written are left, though they read");
-    check(!r.has("fleet-config") && r.notices("fleet_config") ==
-              "fleet-config is not carried: another login could write it, so v1 does not read it\n",
-          "and so is all of a fleet directory another login can write in: " + r.notices("fleet_config"));
+    check(!r.has("fleet-config/profiles") &&
+              r.notices("fleet_config").find("fleet-config/profiles is not carried: another login could write in fleet-config") == 0,
+          "and so are the profiles in a directory another login can write in: " + r.notices("fleet_config"));
+    check(r.same("fleet-config/state.json") && r.same("fleet-config/history.jsonl") && r.same("fleet-config/commit-guard"),
+          "but not the files v1 looks at by themselves");
+    check(::chmod((r.v1 + "/nexus-config/credentials.json").c_str(), 0600) == 0 &&
+              ::chmod((r.v1 + "/nexus-config").c_str(), 0775) == 0,
+          "chmod");
+    fs::remove_all(r.to);
+    r.import();
+    check(r.same("nexus-config/credentials.json"), "nor the names, whoever can write beside them");
 }
 
 }  // namespace

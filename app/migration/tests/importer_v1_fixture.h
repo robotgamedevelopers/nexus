@@ -366,6 +366,7 @@ inline void make_v1_given(const std::string& v1) {
     fixture_put(v1 + "/tool-grants", "# extra powers\nbirch registry.machine.set\nbirch reserve.set\n");
     fixture_put(v1 + "/fleet-config/state.json", "{\"Rows\":{\"machine\":{}},\"Journal\":3,\"NextID\":2}\n");
     fixture_put(v1 + "/fleet-config/history.jsonl", "{}\n");
+    fixture_put(v1 + "/fleet-config/commit-guard", "# made up\n");
     fixture_put(v1 + "/fleet-config/profiles/shed/profile.json", "{\"Play\":\"health\",\"Minutes\":5}\n");
     fixture_put(v1 + "/fleet-config/profiles/shed/inventory.yml", "all: {}\n");
     fixture_put(v1 + "/fleet-config/runs/alder/1.a/shed/r1/status", "{\"state\":\"done\"}\n");
