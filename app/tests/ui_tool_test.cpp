@@ -514,10 +514,11 @@ void test_theme_star_is_the_validator() {
 
     // The session menu's settings apply, each with v1's range; a bad one is refused, so it never costs the window the
     // rest of the person's layer.
+    int menu_id = 2000;
     for (const auto& [key, value, why] : {std::array<const char*, 3>{"account_menu.fill", "blue", "account_menu.fill must be a #rrggbb colour"},
                                           std::array<const char*, 3>{"account_menu.row_height", "12", "account_menu.row_height must be a number from 44 to 128"},
                                           std::array<const char*, 3>{"session_menu_passes", "5", "session_menu_passes must be a list"}}) {
-        t = text_of(call_tool(srv, emma(), 184, std::string(R"({"action":"set","who":"Glenn","key":")") + key +
+        t = text_of(call_tool(srv, emma(), menu_id++, std::string(R"({"action":"set","who":"Glenn","key":")") + key +
                                                      R"(","value":")" + value + "\"}"), err);
         CHECK(err && has(t, why));
     }

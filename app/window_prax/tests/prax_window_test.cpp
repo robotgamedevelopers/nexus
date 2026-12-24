@@ -542,6 +542,14 @@ int main() {
         check(said(R"("kind":"pressed","key":"close")") == 1, "a click on it says it was pressed: " + all());
         check(!press('q', false, 16.25), "typing after a click on a button is not the button's: it goes to the page");
         check(press(' ', false, 16.26), "Space is");
+        ci::Input typed;
+        typed.kind = Kind::text;
+        typed.text = " ";
+        check(!painter->input(typed, 16.27, events) && painter->focused_input(typed, 16.27, events),
+              "and so is the space it types, which reaches no composer");
+        typed.text = "q";
+        check(!painter->input(typed, 16.28, events) && !painter->focused_input(typed, 16.28, events),
+              "but no other text");
         check(!send(Kind::pointer_down, 400.0f, 150.0f, 16.3), "a press beside it is the page's");
         (void)send(Kind::pointer_up, 400.0f, 150.0f, 16.4);
 

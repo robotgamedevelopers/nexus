@@ -59,6 +59,7 @@ public:
     }
     bool input(const ci::Input&, double, Events& events) override {
         ++inputs;
+        if (writes) (void)edits->set_draft(10, engine::WindowDraft{"typed too late", 0, 0});
         for (auto& e : says) events.push_back(e);
         says.clear();
         return takes;
@@ -67,6 +68,7 @@ public:
         ++focused;
         return has_keyboard;
     }
+    bool draws_menus() const override { return menus; }
     bool holds_press() const override { return holds; }
     void cancel(double, bool, bool) override {
         ++cancels;
@@ -84,7 +86,8 @@ public:
 
     std::string shown;
     Events says;
-    bool takes = false, has_keyboard = false, holds = false, fails = false;
+    bool takes = false, has_keyboard = false, holds = false, fails = false, writes = false;
+    bool menus = false;
     const engine::WindowFacts* facts = nullptr;
     engine::WindowEdits* edits = nullptr;
     std::uint64_t seen_in_cancel = 0;
@@ -307,6 +310,11 @@ void events_and_actions() {
           "what an element said of a key it let pass comes before the key's own action");
     check(rig.shell.select_tab(1, 0.0).is_ok() && rig.shell.set_tab_sessions(1, {10, 11}).is_ok(), "two sessions");
 
+    // A painter whose tree has no menu leaves it to the hand-drawn window.
+    check(rig.paint() && !rig.shell.menus_painted(), "a tree with no menu leaves the hand-drawn one");
+    rig.painter->menus = true;
+    check(rig.paint() && rig.shell.menus_painted(), "one that has it takes it over");
+
     // The painted session menu is the window's own: it keeps its input, and the prompt under it is still.
     auto done = engine::run_window_actions({rig.shell, 0.0, nullptr, nullptr}, R"([{"do":"menu_shown"}])");
     check(done.done == 1 && rig.shell.active_tab_menu() == window::TabMenuKind::SessionMenu && rig.shell.is_prompt_suppressed(),
@@ -391,6 +399,23 @@ void locked() {
     check(rig.painter->edits->set_draft(10, draft) && rig.shell.draft_for_session(10).text == "typed" &&
               rig.shell.draft_for_session(10).caret == 5,
           "and writes it, its caret held within it");
+    // Idle past the lock's time, with no frame drawn since: the lock is asked before an element is, so the key that finds
+    // it locked writes nothing.
+    auto& lock = rig.shell.client_lock();
+    lock = window::ClientLock(60.0, true);
+    check(lock.answer(lock.prompt(), window::LockAnswer::Granted, rig.now), "unlocked, for a minute");
+    check(rig.paint(), "painted");
+    rig.painter->writes = rig.painter->takes = true;
+    rig.now += 30.0;
+    check(rig.key('a') && rig.shell.draft_for_session(10).text == "typed too late", "a key in time is an element's to write");
+    rig.shell.draft_for_session(10).text = "typed";
+    rig.now += 61.0;
+    const int offered = rig.painter->inputs;
+    check(!rig.key('a') && rig.shell.draft_for_session(10).text == "typed" && rig.painter->inputs == offered &&
+              !lock.draws_content(),
+          "one that comes a second late writes nothing, and the window is locked");
+    rig.painter->writes = rig.painter->takes = false;
+
     rig.shell.client_lock() = window::ClientLock(60.0, true);
     // The first the painter hears of it is a cancel, on an input: it can read and write nothing any more.
     check(!rig.press() && rig.painter->cancels > 0 && !rig.painter->read_in_cancel && !rig.painter->wrote_in_cancel &&

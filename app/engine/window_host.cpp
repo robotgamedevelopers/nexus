@@ -72,6 +72,13 @@ bool WindowHost::draw_with(const Context& c, const std::string& layer, Good& out
     return read_frame(json, out.theme, out.view, why) && painter_->show(out.theme, out.view, why);
 }
 
+void WindowHost::say(const char* what, const std::string& why) {
+    std::string line = std::string(what) + ": " + why;
+    if (line == said_) return;
+    std::fprintf(stderr, "nexus window: %s\n", line.c_str());
+    said_ = std::move(line);
+}
+
 bool WindowHost::refresh(const Context& c, std::string& error) {
     facts_.set_source(c.sync, c.shell);
     edits_.set_target(c.shell);
@@ -108,9 +115,10 @@ bool WindowHost::refresh(const Context& c, std::string& error) {
         std::string again;
         if (last != layer_ && draw_with(c, last, made, again)) {
             ok = true;
-            std::fprintf(stderr, "nexus window: the settings layer is not drawn, the last good one is: %s\n", failure.c_str());
+            say("the settings layer is not drawn, the last good one is", failure);
         }
     }
+    if (ok && c.script_error.empty() && event_error_.empty() && failure.empty()) said_.clear();
     const bool covered = hand_drawn_covers(c.shell);
     // Whose cards the person sees: the game's, or the hand-drawn window's where the game has none to show.
     c.shell.set_painter_cards(ok);
@@ -133,7 +141,7 @@ bool WindowHost::refresh(const Context& c, std::string& error) {
         error = failure_;
         return false;
     }
-    std::fprintf(stderr, "nexus window: the last good window is shown: %s\n", failure.c_str());
+    say("the last good window is shown", failure);
     std::string shown, why;
     if (!call(c, "with_error", "[" + good_.view + "," + jl::json_escape(failure) + "," + good_.layer + "]", shown) ||
         !painter_->show(good_.theme, shown, why)) {
@@ -205,7 +213,8 @@ bool WindowHost::paint(const Context& c, std::uint32_t width_px, std::uint32_t h
     painted_ = painter_->paint(paint, events, error);
     painted_locked_ = painted_ && !c.shell.client_lock().draws_content();
     if (painted_) rgba.swap(frame_);
-    c.shell.set_menus_painted(painted_);
+    // Under something hand-drawn that covers it the tree has no menu, and it is the painter's again once that goes.
+    if (!painted_ || !hand_drawn_covers(c.shell)) c.shell.set_menus_painted(painted_ && painter_->draws_menus());
     dispatch(c, events);
     return painted_;
 }
@@ -236,7 +245,9 @@ bool WindowHost::locked_input(const Context& c, const core::interface::Input& in
 bool WindowHost::input(const Context& c, const core::interface::Input& input) {
     using core::interface::InputKind;
     using HeaderInput = window::WindowShell::HeaderInput;
-    // First of all: nothing of the painter's runs with what a window that has locked since could read.
+    // First of all, the lock is asked for its time: a window idle past it locks now, before an element could write what
+    // was typed or copy what was selected. Then nothing of the painter's runs with what a locked window could read.
+    (void)c.shell.header_input(c.time_s, HeaderInput::Passing);
     facts_.set_source(c.sync, c.shell);
     edits_.set_target(c.shell);
     if (input.kind == InputKind::resize) return false;
