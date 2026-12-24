@@ -14,6 +14,7 @@
 #include <array>
 #include <filesystem>
 #include <string>
+#include <vector>
 
 namespace nexus::app::migration::testing {
 
@@ -125,13 +126,15 @@ inline void put_v1_store(const std::string& v1, const V1StoreState& st) {
 }
 
 // The shape of a server in daily use: five AIs, the first admin, every one with instances in ais.json, on eleven accounts of
-// the five vendors. All that is in it is made up, as above.
+// the five vendors, twelve open tabs. All that is in it is made up, as above. The import's tests that need such a directory
+// share this one: the tabs (app/engine/engine_import_tabs_test.cpp), the first turns, and the acceptance's counts.
 //
-//   alder  admin  Claude, on the second of its accounts                             session 1
+//   alder  admin  Claude, on the second of its accounts, and two tabs more           sessions 1, 9, 10
 //   ash           Claude, on alder's account too; two instances: the oldest tab on   2 (attic), 7 (main), 8 archived (main)
 //                 the second one, so that its main tab is not its first
-//   cedar         Codex, the first of three accounts of two vendors                  3
-//   elm           Grok                                                               4
+//   cedar         Codex, the first of three accounts of two vendors, and two tabs    3, 11, 12
+//                 more, one on its other Codex account
+//   elm           Grok, two tabs                                                     4, 13
 //   fir           Antigravity, and a second tab on Muse                              5, 6
 struct LiveTab {
     HomeSeat seat;
@@ -147,6 +150,27 @@ inline constexpr std::array<LiveTab, 7> kLiveTabs = {{
     {{"fir", "antigravity", 5, "0b55eeee-5555-4eee-8eee-000000000005", "fir planted leeks"}, "fir", "main"},
     {{"fir", "muse", 6, "019b56ff-6666-7fff-8fff-000000000006", "fir planted beets"}, "fir", "main"},
 }};
+
+// The tabs with nothing of a vendor's in them, and every open tab in one list.
+struct LiveRow {
+    std::uint64_t id;
+    std::string ai, harness, account;
+    std::string instance;  // as v1 stores it: the name, or none in a session from before the AI had instances
+    std::string dir;       // under `homes`
+    bool starts = true;    // cedar's other Codex account has no login in cedar's one Codex home (app/engine/tab_start.h)
+};
+inline std::vector<LiveRow> live_plain_tabs() {
+    return {{9, "alder", "claude", "acct-claude-2", "main", "alder"}, {10, "alder", "claude", "acct-claude", "", "alder"},
+            {11, "cedar", "codex", "acct-codex", "main", "cedar"},
+            {12, "cedar", "codex", "acct-codex-3", "main", "cedar", false}, {13, "elm", "grok", "acct-grok", "main", "elm"}};
+}
+inline std::vector<LiveRow> live_open_tabs() {
+    std::vector<LiveRow> all = live_plain_tabs();
+    for (const LiveTab& t : kLiveTabs) {
+        all.push_back({t.seat.session, t.seat.ai, t.seat.provider, home_account(t.seat), t.instance, t.dir});
+    }
+    return all;
+}
 
 inline V1StoreState make_v1_live_shape(const std::string& v1, const std::string& homes, const std::string& machine,
                                        const std::string& more = {}) {
@@ -175,8 +199,19 @@ inline V1StoreState make_v1_live_shape(const std::string& v1, const std::string&
                     ai("elm", R"("acct-grok","acct-grok-2")", false, place("main", "elm")) + "," +
                     ai("fir", R"("acct-antigravity","acct-antigravity-2","acct-muse")", false, place("main", "fir")) + "]}\n");
     V1StoreState st;
-    st.next_session = 9;
+    st.next_session = 14;
     for (const LiveTab& t : kLiveTabs) put_home_session(v1, t.seat, homes + "/" + t.dir, t.instance, st);
+    for (const LiveRow& t : live_plain_tabs()) {
+        V1Session& v = st.sessions[t.id];
+        v.id = t.id;
+        v.info.ai_name = t.ai;
+        v.info.harness = t.harness;
+        v.info.account = t.account;
+        v.info.instance = t.instance;
+        v.transcript.push_back(fixture_entry(0, "Hello from " + std::to_string(t.id), kT0));
+        v.driver.next_turn = 2;
+    }
+    for (auto& [id, v] : st.sessions) v.info.model = "model-" + std::to_string(id);
     V1Session& old = st.sessions[8] = st.sessions[7];
     old.id = 8;
     old.driver = {};

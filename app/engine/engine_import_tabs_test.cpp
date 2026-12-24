@@ -1,5 +1,5 @@
-// An install of the shape a real one has: five AIs, one of them admin, every one with `instances`, several tabs each,
-// several accounts of one vendor. v1's directory is imported (app/migration) and the engine opens it: every open tab is on
+// An install of the shape a real one has (app/migration/tests/importer_homes_fixture.h make_v1_live_shape): five AIs, one of
+// them admin, every one with `instances`, several tabs each, several accounts of one vendor. v1's directory is imported (app/migration) and the engine opens it: every open tab is on
 // this server, in its AI's home, on its own account, and starts, with one exception this build has on purpose: a tab of a
 // harness whose login is in the AI's one home for it, on another account than that login's, is refused in words
 // (app/engine/tab_start.h).
@@ -8,7 +8,7 @@
 #include "app/engine/engine.h"
 #include "app/migration/importer.h"
 #include "app/migration/importer_gate.h"
-#include "app/migration/tests/importer_v1_fixture.h"
+#include "app/migration/tests/importer_homes_fixture.h"
 #include "app/tests/claude_token_fixture.h"
 
 #include <cstdio>
@@ -35,24 +35,6 @@ void check(bool cond, const std::string& what) {
     std::fprintf(stderr, "CHECK failed: %s\n", what.c_str());
     ++failures;
 }
-
-struct Tab {
-    std::uint64_t id;
-    const char* ai;
-    const char* harness;
-    const char* account;
-    const char* instance;  // as v1 stores it: the name, or none in a session from before the AI had instances
-    bool starts;
-};
-
-const std::vector<Tab> kTabs = {
-    {1, "alder", "claude", "moon", "main", true},     {2, "alder", "claude", "sun", "main", true},
-    {3, "alder", "claude", "moon", "", true},         {4, "birch", "claude", "sun", "main", true},
-    {5, "birch", "claude", "sun", "main", true},      {6, "cedar", "codex", "wind", "main", true},
-    {7, "cedar", "codex", "wind", "main", true},      {8, "cedar", "codex", "rain", "main", false},
-    {9, "dogwood", "claude", "moon", "main", true},   {10, "dogwood", "codex", "rain", "main", true},
-    {11, "elm", "grok", "snow", "main", true},         {12, "elm", "grok", "snow", "main", true},
-};
 
 class Host final : public drivers::ProcessHost {
 public:
@@ -83,46 +65,16 @@ int main() {
     char resolved[PATH_MAX];
     if (::realpath(base.c_str(), resolved) != nullptr) base = resolved;
     const std::string v1 = base + "/v1", to = base + "/v2", login = base + "/login";
-    const auto home = [&](const std::string& ai) { return base + "/homes/" + ai; };
 
-    mig::V1StoreState st;
-    for (const Tab& t : kTabs) {
-        mig::V1Session& s = st.sessions[t.id];
-        s.id = t.id;
-        s.info.ai_name = t.ai;
-        s.info.harness = t.harness;
-        s.info.account = t.account;
-        s.info.instance = t.instance;
-        s.info.model = "model-" + std::to_string(t.id);
-        s.transcript.push_back(mig::testing::fixture_entry(0, "Hello from " + std::to_string(t.id), mig::testing::kT0));
-        s.driver.next_turn = 2;
-    }
-    st.next_session = kTabs.size() + 1;
-    mig::testing::make_v1_from(v1, st);
+    mig::testing::put_v1_store(v1, mig::testing::make_v1_live_shape(v1, base + "/homes", host_name()));
+    const std::vector<mig::testing::LiveRow> tabs = mig::testing::live_open_tabs();
     std::error_code ec;
-    fs::remove_all(v1 + "/notes", ec);
-    std::string accounts;
-    for (const auto& [name, provider] : std::map<std::string, std::string>{
-             {"moon", "claude"}, {"sun", "claude"}, {"wind", "codex"}, {"rain", "codex"}, {"snow", "grok"}}) {
-        accounts += (accounts.empty() ? "" : ",") + std::string("{\"name\":\"") + name + "\",\"provider\":\"" + provider +
-                    "\",\"billing\":\"subscription\"}";
-    }
-    mig::testing::fixture_put(v1 + "/nexus-config/accounts.json",
-                              "{\"version\":3,\"owner\":\"casey\",\"accounts\":[" + accounts + "]}\n");
-    std::string ais;
-    for (const auto& [name, list] : std::vector<std::pair<std::string, std::string>>{
-             {"alder", "\"moon\",\"sun\""}, {"birch", "\"sun\",\"moon\""}, {"cedar", "\"wind\",\"rain\""},
-             {"dogwood", "\"moon\",\"rain\""}, {"elm", "\"snow\""}}) {
-        fs::create_directories(home(name), ec);
-        ais += (ais.empty() ? "" : ",") + std::string("{\"name\":\"") + name + "\",\"accounts\":[" + list + "],\"admin\":" +
-               (name == "alder" ? "true" : "false") + ",\"instances\":[{\"name\":\"main\",\"machine\":\"" + host_name() +
-               "\",\"dir\":\"" + home(name) + "\"}]}";
-    }
-    mig::testing::fixture_put(v1 + "/nexus-config/ais.json", "{\"version\":2,\"ais\":[" + ais + "]}\n");
 
     mig::ImportOptions io;
     io.from = v1;
     io.to = to;
+    io.home_dir = login;
+    fs::create_directories(login, ec);
     mig::ImportReport rep;
     const auto imported = mig::run_import(io, rep);
     check(imported.ok(), "the import succeeds: " + imported.message);
@@ -140,7 +92,7 @@ int main() {
     const std::string vendor = "\"" + base + "/bin/vendor\"";
     mig::testing::fixture_put(to + "/nexus-config/driver-launch.json",
                               "{\"version\":1,\"binaries\":{\"claude\":" + vendor + ",\"codex\":" + vendor + ",\"grok\":" +
-                                  vendor + "}}");
+                                  vendor + ",\"antigravity\":" + vendor + ",\"muse\":" + vendor + "}}");
     nexus::app::test::store_claude_fixture_tokens(to + "/nexus-config");
 
     Host host;
@@ -164,11 +116,11 @@ int main() {
         for (const auto& s : bs.sessions) {
             if (!s.archived && s.instance == "local") here[s.id] = true;
         }
-        check(here.size() == kTabs.size(), at + "this server has the " + std::to_string(kTabs.size()) + " tabs of v1 and no other, not " +
+        check(here.size() == tabs.size(), at + "this server has the " + std::to_string(tabs.size()) + " tabs of v1 and no other, not " +
                                                std::to_string(here.size()));
         check(bs.continuing_sessions.size() == 5, at + "each AI has its main tab");
         std::size_t started = 0;
-        for (const Tab& t : kTabs) {
+        for (const mig::testing::LiveRow& t : tabs) {
             const std::string id = std::to_string(t.id), who = at + t.ai + "'s tab " + id;
             check(here.count(t.id) == 1, who + " is on this server");
             const auto* snap = eng.drivers().session(id);
@@ -176,14 +128,15 @@ int main() {
                 check(false, who + " has its record");
                 continue;
             }
-            check(snap->config.project_dir == home(t.ai), who + " works in " + home(t.ai) + ", not " + snap->config.project_dir);
-            check(snap->config.account == t.account && drivers::harness_name(snap->config.harness) == std::string(t.harness),
+            const std::string home = base + "/homes/" + t.dir;
+            check(snap->config.project_dir == home, who + " works in " + home + ", not " + snap->config.project_dir);
+            check(snap->config.account == t.account && drivers::harness_name(snap->config.harness) == t.harness,
                   who + " keeps its account and harness");
             check(snap->config.model == "model-" + id, who + " keeps its model");
             const auto status = eng.drivers().start_driver(id);
             check(status.is_ok() == t.starts, who + (t.starts ? " starts: " : " is refused") + status.message());
             if (!t.starts) {
-                check(status.message().find("login is the account wind's") != std::string::npos,
+                check(status.message().find("login is the account acct-codex's") != std::string::npos,
                       who + " is refused for its login: " + status.message());
             }
             started += t.starts ? 1 : 0;

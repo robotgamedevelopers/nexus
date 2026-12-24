@@ -84,7 +84,7 @@ run("the import's of it" v2_counts "${ACCEPT}" counts "${WORK}/l2")
 if(NOT v1_counts STREQUAL v2_counts)
     message(FATAL_ERROR "engine_import_accept_test: the live shape differs:\n--- v1\n${v1_counts}--- the import\n${v2_counts}")
 endif()
-foreach(line "tabs 1 2 1 1 2 main 1 7 3 4 5 names " "strangers 0 sign-ins 0" "conversations 7 files 7 summaries 0 "
+foreach(line "tabs 3 2 3 2 2 main 1 7 3 4 5 names " "strangers 0 sign-ins 0" "conversations 7 files 7 summaries 0 "
              "memories 1 files 2 ")
     string(FIND "${v1_counts}" "${line}" at)
     if(at EQUAL -1)
