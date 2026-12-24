@@ -2,6 +2,7 @@
 // store that gives v2 what the import held back.
 #include "importer_gate.h"
 #include "importer.h"
+#include "v1_parsers.h"
 
 #include "../bus/types.h"
 #include "../drivers/sessions.h"
