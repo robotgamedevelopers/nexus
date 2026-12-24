@@ -207,7 +207,7 @@ void link_life(const char* repo_root) {
         const auto* slot = images.find(picture.string());
         return slot != nullptr && slot->state == window::ReplyImageState::Shown;
     };
-    (void)images.want(picture.string(), picture.string(), sync::reply_image_blob_id(std::to_string(w.session()), picture.string()), "", 1);
+    (void)images.want(picture.string(), picture.string(), sync::reply_image_blob_id(w.session(), picture.string()), "", 1);
     require(w.until([&] {
                 (void)w.server->drain_async_completions();
                 return shown();
