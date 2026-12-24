@@ -103,10 +103,13 @@ bool prax_event(const core::interface::Input& input, PrAppEvent& out) {
         return true;
     case InputKind::focus:
     case InputKind::resize:
-    // The engine's own handling has these until piece P2 brings them to the elements.
-    case InputKind::paste:
-    case InputKind::drop:
+    case InputKind::drop:            // files, which are the engine's
     case InputKind::pointer_leave: return false;
+    case InputKind::paste:
+        if (text.size == 0) return false;   // a picture or files, the engine's too
+        out.kind = PrAppEventKind_Paste;
+        out.input.text = text;
+        return true;
     }
     return false;
 }

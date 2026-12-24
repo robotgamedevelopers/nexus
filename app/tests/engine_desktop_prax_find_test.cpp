@@ -197,6 +197,16 @@ void test_moving(const char* repo_root) {
     require(desktop.window().starlark_last_error().empty(), desktop.window().starlark_last_error().c_str());
     require(rgba != plain, "and a layout, in the script");
 
+    // What is pasted while the field has the keyboard is the field's.
+    {
+        ci::Input paste;
+        paste.kind = ci::InputKind::paste;
+        paste.text = "s";
+        send(paste);
+        require(desktop.shell().transcript_control().query == "needles" && desktop.shell().transcript_control().total == 0,
+                "a paste goes to the field");
+    }
+
     // Escape closes it, and the prompt has the keyboard again.
     key(0xFF1B);
     require(!desktop.shell().transcript_control().find_open && near(0xc7, 0x7a, 0x1a) == 0, "Escape closes it");
