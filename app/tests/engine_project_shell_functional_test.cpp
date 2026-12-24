@@ -438,9 +438,9 @@ void test_harness(drivers::Harness harness, const std::string& name) {
     CHECK(rig.until([&]() { rig.read_answers(); return rig.answers.count(1) != 0; }, 20));
     if (rig.answers.count(1) == 0) {
         const auto* snap = rig.eng->drivers().session(rig.sid);
-        std::fprintf(stderr, "no answer: driver alive %d down %d open turn %llu queue %zu conversation '%s' error '%s'; the stand-in heard:\n%.6000s\n",
+        std::fprintf(stderr, "no answer: driver alive %d down %d open turn %llu queue %zu conversation '%s' exit %d error '%s'; the stand-in heard:\n%.6000s\n",
                      snap->driver_alive, snap->driver_down, static_cast<unsigned long long>(snap->open_turn), snap->queue.size(),
-                     snap->vendor_session_id.c_str(), snap->last_error_code.c_str(), slurp(rig.home / "tmp" / "heard").c_str());
+                     snap->vendor_session_id.c_str(), snap->last_exit_status.value_or(-99), snap->last_error_message.c_str(), slurp(rig.home / "tmp" / "heard").c_str());
         return;
     }
     CHECK(has(rig.answers[1], R"("tools":[{"name":"project_shell","description":"Run a shell command in your home)"));
