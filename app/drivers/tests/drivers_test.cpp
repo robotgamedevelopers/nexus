@@ -6932,7 +6932,7 @@ void test_vendor_line_over_cap_turn_rule_edges() {
     CHECK(log.size() == 1);
     if (log.size() == 1) CHECK(log[0].find("no turn is open") != std::string::npos);
     CHECK(!noticed("s-restart", "nexus reads"));
-    // Row 2.18: the restart had ended the turn already; the line did not stop the fresh driver.
+    // Row 2.18: the line neither opened a turn nor stopped the fresh driver.
     CHECK(mgr->session("s-restart")->open_turn == 0);
     CHECK(mgr->session("s-restart")->driver_alive);
     CHECK(mgr->session("s-restart")->last_error_message != sentence64);
