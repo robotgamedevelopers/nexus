@@ -48,9 +48,12 @@ public:
         rest_until_ = now + rest_;
         return true;
     }
-    // The window let go of the link that ended, and wants another.
-    void open_heard() noexcept {
-        if (!up_) asked_ = true;
+    // The window let go of the link it had, and wants another. True: that link was still up here and ends now, so the
+    // window is to be told (close); one that keeps to the above says close first.
+    bool open_heard(std::int64_t now) noexcept {
+        const bool ended = end(now);
+        asked_ = true;
+        return ended;
     }
     // Time to make the new one: then started(), and the window is told (open).
     bool due(std::int64_t now) const noexcept { return !up_ && asked_ && now >= rest_until_; }

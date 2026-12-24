@@ -478,6 +478,12 @@ void ReplyImageCache::deliver_unreachable(const std::string& key, std::string re
     }
 }
 
+void ReplyImageCache::ask_again() {
+    for (auto& [key, slot] : slots_) {
+        if (slot.state == ReplyImageState::Fetching) slot.state = ReplyImageState::Wanted;
+    }
+}
+
 void ReplyImageCache::trim(std::uint64_t current_frame) {
     while (held_bytes() > kMaxHeldBytes) {
         std::string victim;
@@ -520,7 +526,8 @@ void ReplyImageCache::sync_with_window(sync::WindowSync& win, std::uint64_t curr
         if (existing.has_value()) {
             deliver_blob(key, *existing);
         } else {
-            (void)win.request_blob(s->blob_id);
+            // Not taken (the link is down, or full): wanted still, and asked for at a later turn.
+            if (!win.request_blob(s->blob_id).is_ok()) slots_.at(key).state = ReplyImageState::Wanted;
         }
     }
     trim(current_frame);

@@ -6003,6 +6003,7 @@ Status UnifiedWindowEngine::flush_composer_checkpoint() {
 void UnifiedWindowEngine::link_again() {
     link_error_.reset();
     if (win_sync_) win_sync_->on_link_reconnected();
+    shell_.image_cache().ask_again();   // what the old link had not answered
 }
 
 sync::Status UnifiedWindowEngine::tick_window_sync() {
@@ -6246,6 +6247,7 @@ class L6SyncTransport final : public sync::ChannelTransport {
 public:
     L6SyncTransport(runtime::AppHost& host, const Handle& conn) : host_(host), conn_(conn) {}
 
+    static bool from_the_window(const core::interface::Channel& ch) { return ch.name.rfind("app.pair.", 0) == 0; }
     static bool handles(const core::interface::Channel& ch) {
         return ch.name == wire_name(sync::kChannelState) || ch.name == wire_name(sync::kChannelCmd) ||
                ch.name == wire_name(sync::kChannelBlob);
@@ -6404,8 +6406,14 @@ public:
         return synced.is_ok() ? Status{} : end_link(synced.message);
     }
 
+    // The window sent more than one step takes: the loop goes round for core and the AIs, and comes back without a wait.
+    bool more_to_read() const { return link_.up() && eng_.server_sync() && eng_.server_sync()->more_to_read(); }
+
     Status end_link(const std::string& why) {
-        if (!link_.end(link_now_ms())) return Status{};
+        return link_.end(link_now_ms()) ? link_is_down(why) : Status{};
+    }
+
+    Status link_is_down(const std::string& why) {
         const std::string words = link_words(why);
         std::fprintf(stderr, "nexus engine: the window's link ended: %s\n", words.c_str());
         eng_.stop_sync_channel();
@@ -6417,11 +6425,9 @@ public:
     Status hear_window(const core::interface::Channel& ch) {
         if (L6SyncTransport::about_the_link(ch)) {
             if (ch.op == core::interface::ChannelOp::close) return end_link("the window ended it: " + ch.reason);
-            // Never said of a link that is up by a window that keeps to pair_link.h; one that says it has let go of it.
-            if (link_.up()) {
-                if (Status st = end_link("the window asked for another"); !st.ok()) return st;
+            if (link_.open_heard(link_now_ms())) {
+                if (Status st = link_is_down("the window asked for another"); !st.ok()) return st;
             }
-            link_.open_heard();
             return step_link();
         }
         if (!link_.up()) return Status{};       // of the link that ended
@@ -6475,6 +6481,11 @@ public:
 
     Status on_channel(const core::interface::Channel& ch) override {
         if (Status stop = eng_.fail_stop(); !stop.ok()) return stop;
+        if (L6SyncTransport::from_the_window(ch) && !L6SyncTransport::handles(ch)) {
+            // Core passes on what the window calls app.pair.*. Under any other name than the sync's it means nothing here,
+            // and its number is the window's own choice: it must not close or feed a connection of an AI's.
+            return end_link("a channel that is not the sync's");
+        }
         if (L6SyncTransport::handles(ch)) {
             if (Status st = hear_window(ch); !st.ok()) return st;
             (void)eng_.tick_bus();
@@ -6879,7 +6890,14 @@ int run_unified_l6_side(
                 write_opt_error(options, fs.what);
                 return static_cast<int>(fs.code);
             }
+            if (handler.more_to_read()) {
+                if (Status ls = handler.step_link(); !ls.ok()) {
+                    write_opt_error(options, ls.what);
+                    return static_cast<int>(ls.code);
+                }
+            }
             if (!server_eng.has_active_async_work() &&
+                !handler.more_to_read() &&
                 !server_eng.has_open_seat_endpoints() &&
                 !handler.has_deferred_replies()) {
                 Status s = host.recv_once(borrowed.handle, handler);
@@ -6902,7 +6920,7 @@ int run_unified_l6_side(
                 write_opt_error(options, fs.what);
                 return static_cast<int>(fs.code);
             }
-            if (!got_msg &&
+            if (!got_msg && !handler.more_to_read() &&
                 (server_eng.has_active_async_work() || server_eng.has_open_seat_endpoints()) &&
                 !server_eng.has_pending_async_completions() &&
                 !handler.has_deferred_replies()) {

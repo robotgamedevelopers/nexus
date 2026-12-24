@@ -343,12 +343,16 @@ Status AppHost::dispatch_message(Message& msg, AppHandler& handler, std::uint64_
             if (phase_ != AppPhase::ready && phase_ != AppPhase::draining) {
                 return refuse(Code::invalid, "app dispatch: channel message received before ready");
             }
-            ChannelState& state = channels_[msg.channel.id];
-            state.id = msg.channel.id;
-            if (!msg.channel.name.empty()) state.name = msg.channel.name;
-            if (msg.channel.op == ChannelOp::open) state.open = true;
-            else if (msg.channel.op == ChannelOp::data) state.bytes_received += msg.channel.payload.size();
-            else if (msg.channel.op == ChannelOp::close) state.open = false;
+            // The other child's channels, which core passes on under app.pair.*, are the handler's alone: their numbers and
+            // names are that child's choice, and nothing is kept of them here.
+            if (msg.channel.name.rfind("app.pair.", 0) != 0) {
+                ChannelState& state = channels_[msg.channel.id];
+                state.id = msg.channel.id;
+                if (!msg.channel.name.empty()) state.name = msg.channel.name;
+                if (msg.channel.op == ChannelOp::open) state.open = true;
+                else if (msg.channel.op == ChannelOp::data) state.bytes_received += msg.channel.payload.size();
+                else if (msg.channel.op == ChannelOp::close) state.open = false;
+            }
             return handler.on_channel(msg.channel);
         }
         case MessageKind::frame_tick: {

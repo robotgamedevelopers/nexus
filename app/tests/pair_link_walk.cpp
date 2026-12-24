@@ -44,10 +44,15 @@ int main(int argc, char** argv) {
                  queue(to_server) + ", " + queue(to_window) + ", " + std::to_string(ends) + ", " + flag(mixed) + ">>";
     };
     record();
-    const std::string close = "\"close\"", open = "\"open\"";
+    const std::string close = "1000", open = "1001";    // PairLink.tla Close and Open
     while (records <= steps) {
         now += static_cast<std::int64_t>(rng() % 3000);
-        switch (rng() % 9) {
+        switch (rng() % 10) {
+            case 9:
+                if (rng() % 3 != 0 || !window.end()) continue;
+                ++ends;
+                to_server.push_back(open);
+                break;
             case 0:
                 if (!server.up() || to_window.size() > 6) continue;
                 to_window.push_back(std::to_string(server_gen));
@@ -75,7 +80,7 @@ int main(int argc, char** argv) {
                 if (said == close) {
                     if (server.end(now)) to_window.push_back(close);
                 } else if (said == open) {
-                    server.open_heard();
+                    if (server.open_heard(now)) to_window.push_back(close);
                 } else if (server.up() || keeps) {
                     mixed = mixed || said != std::to_string(server_gen) || !server.up();
                 }

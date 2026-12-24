@@ -9,7 +9,7 @@
 (*   sUp sAsked sGen   the server's end: a link, the window's open heard,  *)
 (*                     the links it has made                               *)
 (*   wUp wGen          the window's end, and the links it has known        *)
-(*   toS toW           the relay each way: "close", "open", or a number    *)
+(*   toS toW           the relay each way: Close, Open, or a link's number    *)
 (*   ends              how often an end was unable to go on (bounds it)    *)
 (*   mixed             a byte of another link was taken                    *)
 (***************************************************************************)
@@ -19,6 +19,9 @@ CONSTANTS MaxEnds, MaxQueue, Fault  \* Fault: "none", "no_open" (the server make
                                     \* "exits" (an end that cannot go on makes no new link)
 
 VARIABLES sUp, sAsked, sGen, wUp, wGen, toS, toW, ends, mixed
+
+Close == 1000
+Open == 1001
 
 vars == <<sUp, sAsked, sGen, wUp, wGen, toS, toW, ends, mixed>>
 
@@ -36,23 +39,32 @@ SaySync ==
 ServerEnds ==
     /\ sUp /\ ends < MaxEnds
     /\ sUp' = FALSE /\ sAsked' = FALSE /\ ends' = ends + 1
-    /\ toW' = Append(toW, "close")
+    /\ toW' = Append(toW, Close)
     /\ UNCHANGED <<sGen, wUp, wGen, toS, mixed>>
 
 WindowEnds ==
     /\ wUp /\ ends < MaxEnds
     /\ wUp' = FALSE /\ ends' = ends + 1
-    /\ toS' = toS \o <<"close", "open">>
+    /\ toS' = toS \o <<Close, Open>>
+    /\ UNCHANGED <<sUp, sAsked, sGen, wGen, toW, mixed>>
+
+\* A window that does not keep to it: it asks for another link and says nothing of the end of this one.
+WindowJumps ==
+    /\ wUp /\ ends < MaxEnds
+    /\ wUp' = FALSE /\ ends' = ends + 1
+    /\ toS' = Append(toS, Open)
     /\ UNCHANGED <<sUp, sAsked, sGen, wGen, toW, mixed>>
 
 ServerHears ==
     /\ toS # <<>>
     /\ LET m == Head(toS) IN
        /\ toS' = Tail(toS)
-       /\ CASE m = "close" ->
-                 IF sUp THEN sUp' = FALSE /\ sAsked' = FALSE /\ toW' = Append(toW, "close") /\ UNCHANGED mixed
+       /\ CASE m = Close ->
+                 IF sUp THEN sUp' = FALSE /\ sAsked' = FALSE /\ toW' = Append(toW, Close) /\ UNCHANGED mixed
                  ELSE UNCHANGED <<sUp, sAsked, toW, mixed>>
-            [] m = "open" -> sAsked' = (sAsked \/ ~sUp) /\ UNCHANGED <<sUp, toW, mixed>>
+            [] m = Open ->      \* said of a link that is up, it lets go of it
+                 /\ sAsked' = TRUE /\ sUp' = FALSE /\ UNCHANGED mixed
+                 /\ toW' = IF sUp THEN Append(toW, Close) ELSE toW
             [] OTHER -> mixed' = (mixed \/ (sUp /\ m # sGen)) /\ UNCHANGED <<sUp, sAsked, toW>>
     /\ UNCHANGED <<sGen, wUp, wGen, ends>>
 
@@ -60,23 +72,23 @@ ServerHears ==
 ServerMakes ==
     /\ ~sUp /\ (sAsked \/ Fault = "no_open") /\ Fault # "exits"
     /\ sUp' = TRUE /\ sAsked' = FALSE /\ sGen' = sGen + 1
-    /\ toW' = Append(toW, "open")
+    /\ toW' = Append(toW, Open)
     /\ UNCHANGED <<wUp, wGen, toS, ends, mixed>>
 
 WindowHears ==
     /\ toW # <<>>
     /\ LET m == Head(toW) IN
        /\ toW' = Tail(toW)
-       /\ CASE m = "close" ->
-                 IF wUp THEN wUp' = FALSE /\ toS' = Append(toS, "open") /\ UNCHANGED <<wGen, mixed>>
+       /\ CASE m = Close ->
+                 IF wUp THEN wUp' = FALSE /\ toS' = Append(toS, Open) /\ UNCHANGED <<wGen, mixed>>
                  ELSE UNCHANGED <<wUp, wGen, toS, mixed>>
-            [] m = "open" ->
+            [] m = Open ->
                  IF wUp THEN UNCHANGED <<wUp, wGen, toS, mixed>>
                  ELSE wUp' = TRUE /\ wGen' = wGen + 1 /\ UNCHANGED <<toS, mixed>>
             [] OTHER -> mixed' = (mixed \/ (wUp /\ m # wGen)) /\ UNCHANGED <<wUp, wGen, toS>>
     /\ UNCHANGED <<sUp, sAsked, sGen, ends>>
 
-Next == SaySync \/ ServerEnds \/ WindowEnds \/ ServerHears \/ ServerMakes \/ WindowHears
+Next == SaySync \/ ServerEnds \/ WindowEnds \/ WindowJumps \/ ServerHears \/ ServerMakes \/ WindowHears
 Spec == Init /\ [][Next]_vars /\ WF_vars(ServerHears) /\ WF_vars(WindowHears) /\ WF_vars(ServerMakes)
 
 Took == ~mixed

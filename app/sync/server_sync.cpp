@@ -604,6 +604,7 @@ void ServerSync::emit_sync_error(Code code, const std::string& msg) {
 }
 
 Status ServerSync::send_snapshot(ClientSession& client) {
+    snapshot_this_tick_ = true;
     client.last_transcript.reset();
     std::uint64_t snap_seq = 0;
     std::map<std::string, store::SchemaVersion> snap_kinds;
@@ -904,6 +905,7 @@ Status ServerSync::replay_parked_unlocked(ClientSession& client) {
 // channel goes ahead of it. So no reply is ever lost to a full queue. Past max_outbox_bytes the
 // window is not reading, and the link is dropped (drop_link_unlocked).
 Status ServerSync::send_frame_unlocked(const std::string& ch, store::Bytes frame) {
+    bytes_sent_ += frame.size();
     auto& q = outbox_[ch];
     if (q.empty()) {
         if (transport_.send(ch, frame.data(), frame.size()).is_ok()) return Status::ok();
@@ -1208,13 +1210,21 @@ Status ServerSync::pump_channel(const std::string& ch) {
         if (!rs.is_ok()) return rs;
         if (got == 0) break;
         fb.insert(fb.end(), scratch, scratch + got);
+        more_ = more_ || iter == 63;     // the transport may hold more than one step reads
         if (fb.size() > kMaxFrameBytes + 64u) {
             fb.clear();
             return Status::make(Code::Failed, "rx frame buffer exceeded limit");
         }
     }
 
-    for (;;) {
+    const std::uint64_t sent_before = bytes_sent_;
+    for (int frames = 0;; ++frames) {
+        // One step's share of what a window sends (kFramesPerTick, sync.h): the rest is for the next, and more_to_read says
+        // that there is one. A whole snapshot is a step's share by itself.
+        if (frames == kFramesPerTick || snapshot_this_tick_ || bytes_sent_ - sent_before > kBytesPerTick) {
+            more_ = more_ || !fb.empty();
+            break;
+        }
         // A hello just read may have queued a snapshot: the rest of sync.state waits behind it.
         if (ch == kChannelState && outbox_holds_unlocked(kChannelState)) break;
         wire::FrameHeader hdr;
@@ -1293,6 +1303,8 @@ Status ServerSync::tick() {
     if (buffered_conn_id_ && buffered_conn_id_ != current_link) clear_link_buffers_unlocked();
     buffered_conn_id_ = current_link;
     flush_outbox_unlocked();
+    more_ = false;
+    snapshot_this_tick_ = false;
     Status s = pump_channel(kChannelState);
     if (!s.is_ok()) return s;
     if (auto it = clients_.find(stream_client_); it != clients_.end()) {

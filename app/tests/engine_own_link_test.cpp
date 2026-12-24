@@ -1,6 +1,7 @@
 // A client may only lose its own connection. Core's two children run here by their real entry (run_unified_l6_side), and
 // this test is core between them: it answers, relays and beats as core/supervisor/peer.cpp does.
 //
+//   stopped    what must still end the server does: a store that fails; and an update's drain with the link down
 //   hostile    the test speaks as the window. Whatever it sends, the server child lives, answers core and its AIs, and
 //              takes a good window in afterwards
 //   endless    a window that breaks each link the moment it has it: the server gives it a few links, not its whole loop
@@ -78,6 +79,10 @@ public:
             if (const auto st = session_.poll_recv(core_, m, got); !st.ok()) throw std::runtime_error("the child is gone: " + error() + " " + st.what);
             if (!got) break;
             if (m.kind == ci::MessageKind::ready) ready = true;
+            if (m.kind == ci::MessageKind::handover) {
+                handed_over = true;
+                return;     // and it ends
+            }
             if (m.kind == ci::MessageKind::heartbeat) answered = m.heartbeat.round;
             if (m.kind == ci::MessageKind::channel) {
                 if (m.channel.name == kState && m.channel.op == ci::ChannelOp::close) ++closes;
@@ -116,7 +121,8 @@ public:
         require(until([&] { return answered > beat && replies > before; }), when);
     }
 
-    bool ready = false;
+    bool ready = false, handed_over = false;
+    void beat_no_more() { beaten_ = Clock::now() + std::chrono::hours(1); }
     std::uint64_t answered = 0;
     int closes = 0, opens = 0, replies = 0;
     std::function<void(const ci::Channel&)> heard;
@@ -172,6 +178,7 @@ public:
         };
     }
     ~Relay() override { server_.heard = {}; }
+    void forget() { in_.clear(); }
     sync::Status send(const std::string& channel, const void* data, std::size_t size) override {
         const auto* bytes = static_cast<const std::uint8_t*>(data);
         const std::string name = "app.pair." + channel;
@@ -213,6 +220,13 @@ void good_window(Child& server, const char* what) {
             "its AI answers a good window's prompt");
 }
 
+std::size_t count(const store::Bytes& bytes, const std::string& words) {
+    const std::string text(bytes.begin(), bytes.end());
+    std::size_t n = 0;
+    for (auto at = text.find(words); at != std::string::npos; at = text.find(words, at + 1)) ++n;
+    return n;
+}
+
 store::Bytes frame(sync::wire::MsgType type, const store::Bytes& body, std::uint16_t major = sync::kWireMajor,
                    std::uint16_t min_reader = sync::kMinReaderMajor) {
     sync::SyncVersion version;
@@ -240,6 +254,7 @@ std::vector<Attack> attacks() {
         {"an image request that is none", "app.pair.sync.blob", 258, frame(MsgType::BlobRequest, {0xFF})},
         {"a file's piece that is none", "app.pair.sync.blob", 258, frame(MsgType::UploadChunk, {0xFF})},
         {"the wrong channel id", kState, 257, junk},
+        {"a channel that is not the sync's", "app.pair.other", 9, junk},
     };
 }
 
@@ -259,6 +274,144 @@ void hostile(const char* repo_root) {
         if (!server.until([&] { return server.opens == 1; })) throw std::runtime_error(what + "no new link");
         good_window(server, (what + "a good window is taken in").c_str());
         require(server.closes == 1, "and its link holds");
+    }
+}
+
+// A window may name any number under app.pair.*: it closes and feeds no connection but its own.
+void others_connections(const char* repo_root) {
+    World w(repo_root);
+    Child server(ci::Side::server, w.config);
+    server.lives("a call on the engine's connection 9");
+    for (const std::uint64_t id : {std::uint64_t{0}, std::uint64_t{9}, std::uint64_t{1} << 48}) {
+        if (id != 0) server.send(ci::ChannelOp::close, "app.pair.other", id);
+        server.lives("which no window can close");
+    }
+    require(server.closes == 1, "the window lost its own link for it");
+    // An image needs the engine's own connection, and it is still there.
+    server.send(ci::ChannelOp::open, kState, 256);
+    require(server.until([&] { return server.opens == 1; }), "another link");
+    good_window(server, "a window links");
+}
+
+// What a window sends in good form is much work: core's beat and the AIs' calls are answered all the while.
+void busy(const char* repo_root) {
+    World w(repo_root);
+    Child server(ci::Side::server, w.config);
+    const sync::SyncVersion version;
+    store::Writer hello;
+    hello.str("window-busy");
+    hello.u64(0);
+    hello.u64(0);
+    hello.u8(1);        // the whole state, each time
+    hello.u64(77);
+    const store::Bytes one = frame(sync::wire::MsgType::WindowHello, hello.take());
+    store::Bytes many;
+    for (int i = 0; i < 400; ++i) many.insert(many.end(), one.begin(), one.end());
+    for (int i = 0; i < 20; ++i) server.send(ci::ChannelOp::data, kState, 256, many);
+    const auto began = Clock::now();
+    for (int i = 0; i < 5; ++i) server.lives("the server answers between two of a window's requests");
+    require(Clock::now() - began < std::chrono::seconds(4), "and soon");
+}
+
+// The window's prompt is on its way when the link is spoilt: it goes again on the next, and the AI has it once.
+void once(const char* repo_root) {
+    World w(repo_root);
+    std::atomic<int> prompts{0};
+    PerSessionMockHost counts([&](const std::string&, std::string_view line) -> std::vector<std::string> {
+        if (line.find("\"type\":\"user\"") != std::string_view::npos) ++prompts;
+        return {};
+    });
+    w.config.driver_process_host_override = &counts;
+    Child server(ci::Side::server, w.config);
+    Relay relay(server);
+    sync::WindowSync window(relay);
+    require(window.send_hello().is_ok(), "hello");
+    std::string session;
+    const auto tick = [&] {
+        (void)window.tick();
+        if (const auto row = window.get("roster", "primary:alpha")) session.assign(row->value.begin(), row->value.end());
+        return window.ready() && !session.empty();
+    };
+    require(server.until(tick), "the window links");
+    for (int round = 1; round <= 3; ++round) {
+        const int closes = server.closes, opens = server.opens;
+        // Before it, after it, and with the answer on its way.
+        if (round == 1) server.send(ci::ChannelOp::data, kState, 256, store::Bytes(3000, 0xA5));
+        require(window.send_command(sync::kCmdSessionSubmitPrompt, sync::encode_submit_prompt_payload({session, "say this once"})).is_ok(), "a prompt");
+        if (round == 2) (void)window.tick();
+        if (round == 3) require(server.until([&] { return prompts.load() == 3 || !tick(); }, 3000) || true, "");
+        if (round != 1) server.send(ci::ChannelOp::data, kState, 256, store::Bytes(3000, 0xA5));
+        require(server.until([&] { return server.closes == closes + 1; }), "the link ends");
+        relay.forget();
+        server.send(ci::ChannelOp::open, kState, 256);
+        require(server.until([&] { return server.opens == opens + 1; }), "there is another");
+        window.on_link_reconnected();
+        require(server.until([&] {
+                    tick();
+                    return window.pending_command_count() == 0;
+                }),
+                "the prompt has its answer");
+    }
+    require(server.until([&] { return prompts.load() >= 1; }), "the AI has a prompt");
+    std::size_t accepted = 0;
+    for (const auto& answer : window.take_command_results()) accepted += answer.accepted ? 1 : 0;
+    require(accepted == 3, "each of the three is answered once");
+    std::size_t said = 0;
+    require(server.until([&] {
+                tick();
+                said = 0;
+                for (const auto& row : window.list("session_prompt_queue")) said += count(row.value, "say this once");
+                for (const auto& row : window.list("session_transcript")) said += count(row.value, "say this once");
+                return said >= 3;
+            }),
+            "each is there");
+    for (int i = 0; i < 100; ++i) {
+        server.turn();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    require(prompts.load() == 1, "one turn is open, and the first prompt went to the AI once");
+}
+
+void stopped(const char* repo_root) {
+    {
+        World w(repo_root);
+        store::MemFs disk;
+        w.config.store_fs_override = &disk;
+        Child server(ci::Side::server, w.config);
+        Relay relay(server);
+        sync::WindowSync window(relay);
+        require(window.send_hello().is_ok(), "hello");
+        std::string session;
+        require(server.until([&] {
+                    (void)window.tick();
+                    if (const auto row = window.get("roster", "primary:alpha")) session.assign(row->value.begin(), row->value.end());
+                    return window.ready() && !session.empty();
+                }),
+                "a window links");
+        disk.fail_next_sync(1000);
+        (void)window.send_command(sync::kCmdSessionSubmitPrompt, sync::encode_submit_prompt_payload({session, "it cannot be kept"}));
+        bool ended = false;
+        try {
+            ended = !server.until([&] {
+                (void)window.tick();
+                return false;
+            }, 5000) && server.exited;
+        } catch (const std::exception&) {
+            ended = true;
+        }
+        for (int i = 0; i < 2000 && !server.exited; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        require(ended && server.exited && server.exit_code == static_cast<int>(cp::Code::os),
+                "a store that failed ends the server, whoever's command it was");
+    }
+    {
+        World w(repo_root);
+        Child server(ci::Side::server, w.config);
+        server.send(ci::ChannelOp::data, kState, 256, store::Bytes(3000, 0xA5));
+        require(server.until([&] { return server.closes == 1; }), "the link ends");
+        server.send(ci::ChannelOp::open, kState, 256);
+        server.beat_no_more();
+        server.send(ci::ChannelOp::data, "nexus.runtime.drain", 1);
+        require(server.until([&] { return server.handed_over; }), "an update's drain goes through while the link rests");
     }
 }
 
@@ -287,7 +440,7 @@ void broken(const char* repo_root) {
     World w(repo_root);
     Child server(ci::Side::server, w.config), window(ci::Side::window, w.window_config);
     // Core's relay, which can spoil what passes.
-    bool spoil_to_server = false, spoil_to_window = false;
+    bool spoil_to_server = false;
     int hellos = 0, states = 0;
     window.heard = [&](const ci::Channel& ch) {
         if (id_of(ch.name) == 0) return;
@@ -301,13 +454,8 @@ void broken(const char* repo_root) {
     };
     server.heard = [&](const ci::Channel& ch) {
         if (id_of(ch.name) == 0) return;
-        ci::Channel passed = ch;
         if (ch.op == ci::ChannelOp::data && ch.name == kState) ++states;
-        if (spoil_to_window && ch.op == ci::ChannelOp::data) {
-            for (auto& b : passed.payload) b = static_cast<std::uint8_t>(~b);
-            spoil_to_window = false;
-        }
-        window.relay(passed);
+        window.relay(ch);
     };
     const auto both = [&](auto&& done, const char* what) {
         require(server.until([&] {
@@ -367,6 +515,10 @@ int main(int argc, char** argv) {
     }
     try {
         hostile(argv[1]);
+        others_connections(argv[1]);
+        busy(argv[1]);
+        once(argv[1]);
+        stopped(argv[1]);
         endless(argv[1]);
         broken(argv[1]);
         elsewhere(argv[1]);

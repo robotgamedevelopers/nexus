@@ -97,6 +97,8 @@ public:
                                std::string alt,
                                std::uint64_t frame);
     std::vector<std::string> issue_fetches();
+    // The link that images were asked for on is gone: they are asked for again, and it was not their fault.
+    void ask_again();
     void deliver_blob(const std::string& key, std::vector<std::uint8_t> bytes);
     void deliver_refusal(const std::string& key, std::string reason);
     void deliver_unreachable(const std::string& key, std::string reason);

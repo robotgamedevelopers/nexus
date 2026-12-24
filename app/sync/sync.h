@@ -45,6 +45,10 @@ inline constexpr std::uint16_t kMinReaderMajor = 1;        // a server reads win
 inline constexpr std::uint16_t kWindowMinServerMajor = 2;  // a window needs a server of wire 2 and up
 inline constexpr std::size_t kMaxFrameBytes = 32u * 1024u * 1024u;
 inline constexpr std::size_t kDefaultChunkBytes = 32u * 1024u;
+// What the server does for one window in one tick, per channel, before it goes on with its loop: frames read, and bytes
+// sent in answer. A share, not a limit: the next tick takes the next (ServerSync::more_to_read).
+inline constexpr int kFramesPerTick = 256;
+inline constexpr std::size_t kBytesPerTick = 4u * 1024u * 1024u;
 // One upload (an attachment) at most: v1.0.80's bound (tools/nexus-receive MAX_BYTES). It goes in chunks of at most
 // kUploadChunkBytes, one at a time: the window sends the next only when the server has answered the last. A chunk's
 // frame must fit what a link takes in one write: the UDP link refuses a write past its queue (core/link/link.h
@@ -301,6 +305,8 @@ public:
     [[nodiscard]] Status start();
     void stop();
     [[nodiscard]] Status tick();
+    // The last tick left some of what the window sent unread, for its share was done: tick again without waiting.
+    bool more_to_read() const { std::lock_guard<std::mutex> g(mu_); return more_; }
 
     // Holds the blob and sends it to the window (and answers a request awaiting it).
     [[nodiscard]] Status put_blob(const std::string& blob_id, store::ByteSpan data);
@@ -459,6 +465,8 @@ private:
     std::uint64_t deduped_cmds_ = 0;
     std::uint64_t snapshots_sent_ = 0;
     std::uint64_t deltas_sent_ = 0;
+    std::uint64_t bytes_sent_ = 0;
+    bool more_ = false, snapshot_this_tick_ = false;   // more_to_read; one a tick (kFramesPerTick)
 };
 
 struct WindowOptions {
