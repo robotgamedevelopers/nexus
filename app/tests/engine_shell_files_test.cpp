@@ -151,7 +151,12 @@ void test_protected_paths() {
     CHECK(::mkdirat(at, ".claude", 0700) == 0);
     int in = ::openat(at, ".claude", O_RDONLY | O_DIRECTORY);
     ::close(at);
-    for (int i = 0; i < 20000; ++i) {
+#if defined(__APPLE__)
+    constexpr int kLevels = 1500;  // each step there costs all the steps above it
+#else
+    constexpr int kLevels = 20000;
+#endif
+    for (int i = 0; i < kLevels; ++i) {
         if (::mkdirat(in, "d", 0700) != 0) break;
         const int next = ::openat(in, "d", O_RDONLY | O_DIRECTORY);
         ::close(in);
