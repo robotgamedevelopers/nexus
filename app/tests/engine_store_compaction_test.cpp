@@ -2,10 +2,12 @@
 // app/engine/store_compaction.h). The async job coordinator runs on its manual executor: the test is the loop, and
 // says when the worker runs and when completions drain. No real time, no threads, no files (MemFs).
 #include "app/engine/async_jobs.h"
+#include "app/engine/engine.h"
 #include "app/engine/store_compaction.h"
 #include "app/store/store.h"
 #include "tests/check.h"
 
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
@@ -71,7 +73,6 @@ struct Harness {
     engine::AsyncConnectionTag conn = jobs->open_connection(0);
     std::unique_ptr<store::Store> s;
     std::vector<store::Status> published;
-    int fail_stops = 0;
     int next = 0;
 
     Harness() {
@@ -80,7 +81,7 @@ struct Harness {
         CHECK(store::Store::open(fs, "store", o, s).is_ok());
         s->set_compaction_runner(engine::make_store_compaction_runner(
             [this] { return jobs; }, conn, [] { return std::uint64_t{5000}; }, *s,
-            [this](const store::Status& st) { published.push_back(st); }, [this] { ++fail_stops; }));
+            [this](const store::Status& st) { published.push_back(st); }));
     }
     ~Harness() {
         // As the engine does: the coordinator lets its closures go before the store closes.
@@ -184,14 +185,16 @@ void test_abandoned_compactions_free_the_slot() {
         CHECK(has_file(h.mem, "store", "snapshot"));
     }
     {
-        // A build that fails is reported through the reply and frees the slot; the store is unchanged.
+        // A build that fails is told, with its cause, and frees the slot; the store is unchanged.
         Harness h;
         h.commit_until_handed_over();
         h.mem.fail_next_write(1);
         CHECK(h.jobs->run_next_manual_work());
         h.mem.clear_faults();
         CHECK(h.jobs->drain_completions() == 1);
-        CHECK(h.s->current_compaction() == nullptr && h.published.empty());
+        CHECK(h.s->current_compaction() == nullptr);
+        CHECK(h.published.size() == 1 && !h.published[0].is_ok() &&
+              h.published[0].message().rfind("not built: ", 0) == 0);
         CHECK(!has_file(h.mem, "store", "snapshot") && !has_file(h.mem, "store", "snapshot.tmp"));
         // As v1: the next attempt waits until the log has grown by another threshold, then a commit begins it.
         const std::uint64_t due = h.s->compaction_due_at();
@@ -202,37 +205,90 @@ void test_abandoned_compactions_free_the_slot() {
     }
 }
 
-// Fail-stop: a compaction whose I/O failure leaves the store's files unknown (sticky, as in v1) ends the process at
-// once, before anyone is told; one that fails without that, or a store already failed, does not.
-void test_sticky_failure_fails_stop() {
+// A compaction whose I/O failure leaves the store's files unknown fails the store (sticky, as in v1) and is told: the
+// loop's check after the drain then stops the engine (test_engine_compacts_off_the_loop). One that fails without that
+// leaves the store going on.
+void test_sticky_failure_fails_the_store() {
     {
-        // The worker's directory sync after the snapshot's rename fails: the reply abandons it, and the process stops.
+        // The worker's directory sync after the snapshot's rename fails: the reply abandons it.
         Harness h;
         h.commit_until_handed_over();
         h.fs.fail_syncdir_in = 1;
         CHECK(h.jobs->run_next_manual_work());
         CHECK(h.jobs->drain_completions() == 1);
-        CHECK(h.s->failed() && h.fail_stops == 1 && h.published.empty());
+        CHECK(h.s->failed() && h.published.size() == 1 && !h.published[0].is_ok());
     }
     {
-        // The publish's directory sync after the floor's removal fails: the store fails; the process stops before
-        // on_published hears of it.
+        // The publish's directory sync after the floor's removal fails: the store fails.
         Harness h;
         h.commit_until_handed_over();
         CHECK(h.jobs->run_next_manual_work());
         h.fs.fail_syncdir_in = 1;
         CHECK(h.jobs->drain_completions() == 1);
-        CHECK(h.s->failed() && h.fail_stops == 1);
+        CHECK(h.s->failed() && h.published.size() == 1 && !h.published[0].is_ok());
     }
     {
-        // A build that fails without touching what is durable (the snapshot.tmp write) does not stop the process.
+        // A build that fails without touching what is durable (the snapshot.tmp write) does not fail the store.
         Harness h;
         h.commit_until_handed_over();
         h.mem.fail_next_write(1);
         CHECK(h.jobs->run_next_manual_work());
         h.mem.clear_faults();
         CHECK(h.jobs->drain_completions() == 1);
-        CHECK(!h.s->failed() && h.fail_stops == 0);
+        CHECK(!h.s->failed());
+    }
+}
+
+struct Engine {
+    explicit Engine(store::Fs& fs, const char* name) {
+        const auto root = std::filesystem::current_path() / name;
+        std::filesystem::remove_all(root);
+        std::filesystem::create_directories(root);
+        engine::EngineConfig cfg;
+        cfg.state_dir = (root / "state").string();
+        cfg.server_guid = "00000000-0000-4000-8000-0000000003a7";
+        cfg.async_jobs_manual_executor = true;
+        cfg.store_fs_override = &fs;
+        eng = std::make_unique<engine::UnifiedServerEngine>(cfg);
+        CHECK(eng->open().ok());
+    }
+    // Commits past the store's own threshold (4 MiB), and says whether a compaction is out.
+    bool pass_threshold() {
+        for (int k = 0; k < 40 && eng->store().current_compaction() == nullptr; ++k) {
+            CHECK(eng->store().transact([k](store::Transaction& tx) {
+                return tx.put("filler", "key-" + std::to_string(k % 3), store::Bytes(256u * 1024u, std::uint8_t{'x'}));
+            }).is_ok());
+        }
+        return eng->store().current_compaction() != nullptr;
+    }
+    std::unique_ptr<engine::UnifiedServerEngine> eng;
+};
+
+// The server's own store compacts through its job coordinator: the commit that passes the threshold leaves the work
+// queued, and the loop publishes it when it drains. A failure that is sticky is the engine's fail stop.
+void test_engine_compacts_off_the_loop() {
+    {
+        store::MemFs mem;
+        Engine e(mem, "engine-compacts");
+        CHECK(e.pass_threshold());
+        const std::uint64_t log_before = e.eng->store().log_bytes();
+        CHECK(log_before > 4u * 1024u * 1024u);  // not compacted by the commit
+        CHECK(e.eng->async_jobs().run_next_manual_work());
+        CHECK(e.eng->drain_async_completions() == 1);
+        CHECK(e.eng->store().current_compaction() == nullptr && e.eng->store().log_bytes() < log_before);
+        CHECK(e.eng->fail_stop().ok());
+    }
+    {
+        store::MemFs mem;
+        SyncDirFaultFs fs(mem);
+        Engine e(fs, "engine-compaction-fails");
+        CHECK(e.pass_threshold());
+        CHECK(e.eng->async_jobs().run_next_manual_work());
+        fs.fail_syncdir_in = 1;
+        CHECK(e.eng->drain_async_completions() == 1);
+        CHECK(!e.eng->fail_stop().ok());
+        const std::string reply = e.eng->handle_rpc("emma", R"({"op":"engine.status"})");
+        CHECK(reply.find("store_failed") != std::string::npos);
     }
 }
 
@@ -241,6 +297,7 @@ void test_sticky_failure_fails_stop() {
 int main() {
     test_loop_answers_while_the_compaction_is_out();
     test_abandoned_compactions_free_the_slot();
-    test_sticky_failure_fails_stop();
+    test_sticky_failure_fails_the_store();
+    test_engine_compacts_off_the_loop();
     return check::finish("app_engine_store_compaction_test");
 }

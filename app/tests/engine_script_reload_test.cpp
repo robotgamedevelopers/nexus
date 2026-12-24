@@ -11,16 +11,20 @@
 #include "app/engine/engine.h"
 #include "app/engine/last_good_bundle.h"
 #include "app/engine/script_reload.h"
+#include "app/store/fs.h"
 #include "tests/check.h"
 
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace engine = nexus::app::engine;
 namespace sl = nexus::starlark;
+namespace store = nexus::app::store;
 namespace fs = std::filesystem;
 
 namespace {
@@ -340,11 +344,94 @@ void test_window_frame_installs_ended_compile() {
     CHECK(win.starlark_last_error().empty());
 }
 
+// A MemFs that refuses the append holding a record of the kept last good bundle, while told to: the commit that keeps a
+// bundle then fails, and with it the store.
+class RefuseKeepFs final : public store::MemFs {
+public:
+    bool refuse = false;
+    int refused = 0;
+
+    store::Status open_append(const std::string& path, std::unique_ptr<store::AppendFile>& out,
+                              std::uint64_t* size_out = nullptr) override {
+        std::unique_ptr<store::AppendFile> inner;
+        const store::Status st = store::MemFs::open_append(path, inner, size_out);
+        if (st.is_ok()) out = std::make_unique<File>(*this, std::move(inner));
+        return st;
+    }
+
+private:
+    class File final : public store::AppendFile {
+    public:
+        File(RefuseKeepFs& fs, std::unique_ptr<store::AppendFile> inner) : fs_(fs), inner_(std::move(inner)) {}
+        store::Status size(std::uint64_t& bytes) const override { return inner_->size(bytes); }
+        store::Status append(store::ByteSpan data) override {
+            const std::string_view text(reinterpret_cast<const char*>(data.data()), data.size());
+            if (fs_.refuse && text.find(engine::kLastGoodKind) != std::string_view::npos) {
+                ++fs_.refused;
+                return store::Status::failed("made-up full disk");
+            }
+            return inner_->append(data);
+        }
+        store::Status sync() override { return inner_->sync(); }
+
+    private:
+        RefuseKeepFs& fs_;
+        std::unique_ptr<store::AppendFile> inner_;
+    };
+};
+
+// A bundle whose keeping fails the store stops the engine there (row 3.8): a call that waited for its compile does not
+// run, and an open is a failed open, never a server that says it is ready on a store that takes no write.
+void test_failed_keep_is_a_fail_stop() {
+    const fs::path root = fresh_tree("keep-fails");
+    const fs::path file = root / "game" / "scripts" / "tools" / "ping.star";
+    const auto traced = [](const std::string& word) {
+        return "def ping():\n    trace_emit(\"" + word + "\", {})\n    return \"" + word + "\"\n";
+    };
+    write_script(file, traced("k1"));
+    RefuseKeepFs mem;
+    engine::EngineConfig cfg = Server::config(root);
+    cfg.store_fs_override = &mem;
+    {
+        engine::UnifiedServerEngine eng(cfg);
+        CHECK(eng.open().ok());
+        const auto conn = eng.open_async_connection(41);
+        std::vector<std::string> replies;
+        const auto keep = [&replies](std::string r) { replies.push_back(std::move(r)); };
+        CHECK(has(eng.handle_rpc_async("emma", kCall, conn, keep), "k1"));
+        const std::size_t ran = eng.starlark_caps().trace_records().size();
+        CHECK(ran >= 1);  // a call that runs is seen here
+
+        write_script(file, traced("k2"));
+        CHECK(eng.handle_rpc_async("emma", kCall, conn, keep).empty());
+        mem.refuse = true;
+        CHECK(eng.async_jobs().run_next_manual_work());
+        (void)eng.drain_async_completions();
+        CHECK(mem.refused == 1);  // the fault fired, on the keep
+        CHECK(!eng.fail_stop().ok());
+        CHECK(replies.empty());
+        CHECK(eng.starlark_caps().trace_records().size() == ran);  // and the waiting call did not run
+    }
+    {
+        engine::UnifiedServerEngine eng(cfg);
+        const auto st = eng.open();
+        CHECK(mem.refused == 2);
+        CHECK(!st.ok());
+    }
+    mem.refuse = false;
+    {
+        engine::UnifiedServerEngine eng(cfg);
+        CHECK(eng.open().ok());
+        CHECK(kept_has(eng, "k2"));
+    }
+}
+
 }  // namespace
 
 int main() {
     test_host_halves();
     test_loop_answers_while_compiling();
+    test_failed_keep_is_a_fail_stop();
     test_window_frame_never_compiles();
     test_window_frame_installs_ended_compile();
     return check::finish("app_engine_script_reload_test");

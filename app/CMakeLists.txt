@@ -196,10 +196,12 @@ if(NEXUS_UNIFIED_ENGINE)
         "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/fleet/*.star"
         "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/sprint/*.star"
         "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/views/*.star")
+    # The list is in the command, so a module removed, or renamed with its old time, makes the floor again.
+    string(SHA256 nexus_packaged_scripts_list "${nexus_packaged_scripts}")
     add_custom_command(
         OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/packaged_scripts_gen.cpp
         COMMAND ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/..
-            -DOUT=${CMAKE_CURRENT_BINARY_DIR}/packaged_scripts_gen.cpp
+            -DOUT=${CMAKE_CURRENT_BINARY_DIR}/packaged_scripts_gen.cpp -DLIST=${nexus_packaged_scripts_list}
             -P ${CMAKE_CURRENT_SOURCE_DIR}/engine/cmake/embed_scripts.cmake
         DEPENDS ${nexus_packaged_scripts} ${CMAKE_CURRENT_SOURCE_DIR}/engine/cmake/embed_scripts.cmake
         COMMENT "Building the release's scripts into the server"

@@ -1559,10 +1559,15 @@ Status UnifiedServerEngine::open(
         return status;
     }
     // Only now is the bundle that went live from disk recorded as the last good one (roadmap 3.4). A failed write
-    // keeps the kept bundle as it was; the server is open either way.
+    // keeps the kept bundle as it was. One the store refuses for itself (too large) leaves the server open; one that
+    // failed the store is a failed open (row 3.8): a server must not say it is ready on a store that takes no write.
     last_good_.opened();
     if (const store::Status kept = last_good_.keep(*store_); !kept.is_ok()) {
         std::fprintf(stderr, "nexus server: the last good bundle was not kept: %s\n", kept.message().c_str());
+    }
+    if (const Status stop = fail_stop(); !stop.ok()) {
+        close();
+        return stop;
     }
     return status;
 }
@@ -4249,7 +4254,10 @@ std::string UnifiedServerEngine::serve_after_script_reload(AsyncConnectionTag co
         (void)reload_starlark_if_changed();
         return serve();
     }
-    if (script_reloader_->request(conn, [serve, on_reply](const ScriptReloadAnswer&) { on_reply(serve()); })) {
+    if (script_reloader_->request(conn, [this, serve, on_reply](const ScriptReloadAnswer&) {
+            // Keeping the new bundle may just have failed the store: then nothing more runs (fail_stop).
+            if (fail_stop().ok()) on_reply(serve());
+        })) {
         return serve();
     }
     return std::string();
