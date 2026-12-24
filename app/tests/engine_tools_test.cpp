@@ -11,6 +11,8 @@
 #include "tests/check.h"
 
 #include <cstdint>
+#include <cstdio>
+#include <iterator>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -115,13 +117,18 @@ struct Rig {
             fs::create_directories(s.project_dir);
             CHECK(eng.drivers().create_or_update_session(s).is_ok());
             CHECK(eng.drivers().start_driver(s.session_id).is_ok());
+            drivers::DriverSessionManager::SeatMcpBinding child;
+            CHECK(eng.drivers().acquire_child_seat_mcp(s.session_id, child).is_ok());
         }
     }
 
     // Answered at once, on the loop.
     std::string call(engine::UnifiedServerEngine& eng, std::uint64_t from, const std::string& tool,
                      const std::vector<std::pair<std::string, std::string>>& args, bool is_child = false) {
-        return text_of(eng.seat_endpoints()->send_virtual_request(std::to_string(from), is_child, request(tool, args)));
+        const std::string said =
+            text_of(eng.seat_endpoints()->send_virtual_request(std::to_string(from), is_child, request(tool, args)));
+        if (tool != "nexus_tools") std::printf("%s: %s\n", tool.c_str(), said.c_str());  // read when a check fails
+        return said;
     }
 };
 
