@@ -557,9 +557,10 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
                     if (key.length > 0) we.key_sym = [key characterAtIndex:0];
                     if (is_platform_rescue_chord(we, rescue_chord_, intercept_rescue_)) {
                         [input_view cancelComposition];
-                        // The way out waits for nothing, a picture still being made included.
-                        if (input_view.holding) out[out_count++] = we;
-                        else [input_view queueInput:we];
+                        // The way out waits for nothing, a picture still being made included; and what was typed behind
+                        // that picture goes with it, never on to the rescue terminal.
+                        if (input_view.holding) [input_view dropInput];
+                        [input_view queueInput:we];
                     } else if (overlay_ && overlay_->take_quit_key(ev)) {
                     } else if (!input_view.hasMarkedText && is_plain_paste_shortcut(we.modifiers, we.key_sym)) {
                         if (t == NSEventTypeKeyDown && !we.repeated) {
