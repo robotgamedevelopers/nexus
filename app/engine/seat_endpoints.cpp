@@ -77,10 +77,10 @@ void close_passed_fd(int fd) noexcept {
 }
 
 // A non-blocking read that takes any descriptors sent with the bytes: into `fds`, or closed here when it is null.
-// Read without room for them, the kernel would drop them itself, in this thread, with their linger. `cut`: more came
-// than Linux lets one message carry.
+// Read without room for them, the kernel would drop them itself, in this thread, with their linger (and macOS would
+// leave them open here, unnamed). `cut`: more came than there is room for, which neither system lets one message carry.
 ssize_t recv_with_fds(int fd, char* buf, std::size_t cap, std::vector<int>* fds, bool* cut) {
-    constexpr std::size_t kMaxPassed = 253u;  // Linux SCM_MAX_FD
+    constexpr std::size_t kMaxPassed = 512u;  // Linux carries at most 253 in a message, macOS 512
     union {
         struct cmsghdr align;
         char bytes[CMSG_SPACE(sizeof(int) * kMaxPassed)];
@@ -943,7 +943,9 @@ public:
     long recv(const SeatStream& s, char* buf, std::size_t cap) override {
 #if !defined(_WIN32)
         for (;;) {
-            const ssize_t n = recv_with_fds(s.fd, buf, cap, nullptr, nullptr);
+            bool cut = false;
+            const ssize_t n = recv_with_fds(s.fd, buf, cap, nullptr, &cut);
+            if (n >= 0 && cut) return kError;  // no harness sends descriptors with its requests
             if (n >= 0) return static_cast<long>(n);
             if (errno == EINTR) continue;
             if (errno == EAGAIN || errno == EWOULDBLOCK) return kWouldBlock;
@@ -1096,11 +1098,15 @@ bool SeatEndpointManager::wait_for_io(int timeout_ms, const std::vector<int>& lo
 std::size_t SeatEndpointManager::pump_nonblocking() {
     if (closed_ || pumping_ || endpoints_.empty()) return 0;
     pumping_ = true;
-    const std::size_t progressed = pump_pass();
-    pumping_ = false;
-    for (auto& node : set_aside_) close_endpoint_record(node.mapped());
-    set_aside_.clear();
-    return progressed;
+    struct PassEnd {
+        SeatEndpointManager& m;
+        ~PassEnd() {
+            m.pumping_ = false;
+            for (auto& node : m.set_aside_) m.close_endpoint_record(node.mapped());
+            m.set_aside_.clear();
+        }
+    } pass_end{*this};
+    return pump_pass();
 }
 
 std::size_t SeatEndpointManager::pump_pass() {

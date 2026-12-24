@@ -23,6 +23,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <optional>
 #include <string>
 #include <thread>
@@ -322,12 +323,14 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
 
     using SEM = engine::SeatEndpointManager;
     std::size_t big_sync_calls = 0;
+    std::function<void()> during_call;  // what a nexus_child_batch call does to the server while it runs
     std::size_t answer_bytes = 512u * 1024u;  // the size of each nexus_child_batch answer's text
     engine::UnifiedServerEngine::ChildBatchHooks bhooks;
     bhooks.visible = [](const broker::CallerContext&) { return true; };
     bhooks.tool = [&](const broker::CallerContext& caller,
                       const broker::JsonValue&) -> std::optional<broker::BrokerInfraResult> {
         ++big_sync_calls;
+        if (during_call) during_call();
         broker::BrokerInfraResult r;
         r.ok = true;
         r.text = "batch:" + caller.ai_name + ":" + caller.session_id + ":" +
@@ -1159,6 +1162,48 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         for (int p = 0; p < 8; ++p) eng.pump_seat_endpoints();
     }
 
+    // ---- (r) An endpoint released, and opened again, by a request running on it (a driver stopped or restarted from
+    //          inside a call): the pass goes on, runs nothing more of the old endpoint, and closes it when it ends ----
+    {
+        drivers::SessionConfig rc = sa;
+        rc.session_id = "61";
+        drivers::DriverSessionManager::SeatMcpBinding old_ep;
+        drivers::DriverSessionManager::SeatMcpBinding new_ep;
+        CHECK(seps->acquire(rc, /*admin=*/true, /*is_child=*/false, old_ep).is_ok());
+        const int one = connect_unix_stream(old_ep.mcp_socket);
+        const int two = connect_unix_stream(old_ep.mcp_socket);
+        CHECK(one >= 0 && two >= 0);
+        eng.pump_seat_endpoints();
+        const std::size_t calls_before = big_sync_calls;
+        during_call = [&]() {
+            during_call = {};
+            CHECK(seps->acquire(rc, /*admin=*/true, /*is_child=*/false, new_ep).is_ok());  // releases the old one first
+            eng.pump_seat_endpoints();
+        };
+        const std::string calls = batch_call(8001) + "\n" + batch_call(8002) + "\n";
+        CHECK(write_line_fd(one, calls) && write_line_fd(two, calls));
+        for (int p = 0; p < 8; ++p) eng.pump_seat_endpoints();
+        CHECK(big_sync_calls == calls_before + 1u);
+        char byte = 0;
+        for (const int fd : {one, two}) {
+            struct pollfd gone{fd, POLLIN, 0};
+            CHECK(::poll(&gone, 1, 1000) == 1);
+            ssize_t n = 1;
+            while (n > 0) n = ::recv(fd, &byte, 1, MSG_DONTWAIT);
+            CHECK(n == 0 || errno == ECONNRESET);  // closed by the server
+            ::close(fd);
+        }
+        CHECK(!new_ep.mcp_socket.empty() && new_ep.mcp_socket != old_ep.mcp_socket);
+        const int again = connect_unix_stream(new_ep.mcp_socket);
+        CHECK(again >= 0 && write_line_fd(again, batch_call(8003)));
+        std::string rx;
+        std::vector<std::string> lines;
+        pump_until_lines(eng, again, rx, lines, 1, 200);
+        CHECK(lines.size() == 1u && lines[0].find("\"id\":8003") != std::string::npos);
+        ::close(again);
+        seps->release("61", false);
+    }
+
     // ---- (q) A descriptor sent with a request, a socket whose close waits an hour: taken and closed at once, whether
     //          it was read with the request or still queued when the connection closed ----
     {
@@ -1478,6 +1523,13 @@ int walled_claude_dial_probe_main(int argc, char** argv) {
     const int ux = ::socket(AF_UNIX, SOCK_STREAM, 0);
     const int ux_err = (ux < 0) ? errno : 0;
     if (ux >= 0) ::close(ux);
+    // Nor can a socket be given a linger: whoever drops the last copy of one passed on would wait it out.
+    const struct linger hour{1, 3600};
+    const bool linger_blocked = ::setsockopt(-1, SOL_SOCKET, SO_LINGER, &hour, sizeof(hour)) != 0 && errno == EPERM;
+    int one = 1;
+    const bool others_pass =
+        ::setsockopt(-1, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof(one)) != 0 && errno == EBADF;
+    out << "LINGER_BLOCKED=" << (linger_blocked && others_pass ? 1 : 0) << "\n";
     out << "UNIX_BLOCKED=" << ((ux < 0 && ux_err == EPERM) ? 1 : 0) << "\n";
 #elif defined(__APPLE__)
     // 1b. Inside macOS Seatbelt wall, connecting to another seat's MCP socket MUST fail!
@@ -1717,6 +1769,7 @@ void test_walled_driver_end_to_end_linux_and_macos() {
         const std::string res = read_file(probe_out);
 #if defined(__linux__)
         CHECK(res.find("UNIX_BLOCKED=1") != std::string::npos);
+        CHECK(res.find("LINGER_BLOCKED=1") != std::string::npos);
 #elif defined(__APPLE__)
         CHECK(res.find("OTHER_SOCKET_BLOCKED=1") != std::string::npos);
 #endif

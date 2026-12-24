@@ -108,6 +108,10 @@ public:
     std::vector<AuditRecord> all() const override;
 
 private:
+    void keep(AuditRecord record);
+
+    // The file holds every record; memory the newest kCached or more (at most twice that).
+    static constexpr std::size_t kCached = 8192;
     std::string path_;
     mutable std::vector<AuditRecord> cache_;
 };

@@ -1048,6 +1048,8 @@ constexpr std::uint32_t kNetlinkRoute = 0;
 constexpr std::uint32_t kMsgFastopen = 0x20000000u;
 constexpr std::uint32_t kSockStream = 1;
 constexpr std::uint32_t kSockTypeMask = 0xf;
+constexpr std::uint32_t kSolSocket = 1;
+constexpr std::uint32_t kSoLinger = 13;
 constexpr std::uint32_t kIpprotoTcp = 6;
 constexpr std::uint32_t kSockDgram = 2;
 constexpr std::uint32_t kIpprotoUdp = 17;
@@ -1057,14 +1059,14 @@ struct ArchNums {
     std::uint32_t audit;
     std::uint32_t socket, socketpair, ptrace;
     std::uint32_t uring_setup, uring_enter, uring_register;
-    std::uint32_t sendto, sendmsg, sendmmsg, listen, accept, accept4;
+    std::uint32_t sendto, sendmsg, sendmmsg, listen, accept, accept4, setsockopt;
 };
 
 ArchNums arch_nums_for(CpuArch arch) {
     if (arch == CpuArch::arm64) {
-        return {0xc00000b7u, 198, 199, 117, 425, 426, 427, 206, 211, 269, 201, 202, 242};
+        return {0xc00000b7u, 198, 199, 117, 425, 426, 427, 206, 211, 269, 201, 202, 242, 208};
     }
-    return {0xc000003eu, 41, 53, 101, 425, 426, 427, 44, 46, 307, 50, 43, 288};
+    return {0xc000003eu, 41, 53, 101, 425, 426, 427, 44, 46, 307, 50, 43, 288, 54};
 }
 
 struct SymInsn {
@@ -1122,6 +1124,11 @@ void build_seccomp(CpuArch arch, bool net_deny, bool has_ports, bool allow_udp, 
         p.push_back({"", kBpfJeqK, nr, "eperm", ""});
     }
     dst.seccomp_descriptions.push_back("eperm: ptrace and io_uring");
+    // A walled seat passes its connections to the server as descriptors. Closing a lingering socket waits as long as
+    // its opener chose, and whoever drops the last copy waits, however the seat hid it (queued in another socket it
+    // passed, past the room of one message): so no socket made in a wall can be given a linger.
+    p.push_back({"", kBpfJeqK, a.setsockopt, "sockopt", ""});
+    dst.seccomp_descriptions.push_back("eperm: setsockopt(SO_LINGER)");
 
     if (mode == NetSecMode::open && tfo_no_ssh) {
         p.push_back({"", kBpfJeqK, a.sendto, "flags3", ""});
@@ -1146,6 +1153,11 @@ void build_seccomp(CpuArch arch, bool net_deny, bool has_ports, bool allow_udp, 
         p.push_back({"fastopen", kBpfAndK, kMsgFastopen, "", ""});
         p.push_back({"", kBpfJeqK, 0, "allow", "eperm"});
     }
+
+    p.push_back({"sockopt", kBpfLdWAbs, kOffArg1, "", ""});
+    p.push_back({"", kBpfJeqK, kSolSocket, "", "allow"});
+    p.push_back({"", kBpfLdWAbs, kOffArg2, "", ""});
+    p.push_back({"", kBpfJeqK, kSoLinger, "eperm", "allow"});
 
     p.push_back({"socket", kBpfLdWAbs, kOffArg0, "", ""});
     p.push_back({"", kBpfJeqK, kAfUnix, "eperm", ""});
