@@ -68,10 +68,11 @@ void UnifiedWindowEngine::show_secret_ask() {
                                     jl::json_escape(ask->own) + "]");
     jl::JsonValue line;
     std::string bad;
-    const bool have = said.ok && jl::parse_json(said.result_json, line, bad) && line.as_string() != nullptr;
+    // Without its words the card would not say who asks, or that it is a vault's entry: it waits for them.
+    if (!said.ok || !jl::parse_json(said.result_json, line, bad) || line.as_string() == nullptr) return;
     // Tab 0: over the whole window, whichever tab is in front.
     if (shell_.open_ai_vault_prompt(0, asker, ask->account, ask->what, std::to_string(ask->id),
-                                    have ? *line.as_string() : ask->account + ": " + ask->what).is_ok()) {
+                                    *line.as_string()).is_ok()) {
         shown_secret_ = wanted;
     }
 }

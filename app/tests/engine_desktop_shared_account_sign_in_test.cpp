@@ -157,7 +157,6 @@ void test_shared_account_sign_in_fanout_and_reopen(const char* repo_root) {
                 "alpha entered sign_in_held + driver_down on acct-shared");
         desktop.verify_render_clean();
 
-        desktop.put_away_login_ask();
         desktop.select(beta);
         desktop.type_and_submit(beta, kBetaTurn1Prompt);
         require(wait_for_stream(desktop, beta_id) != nullptr && beta_t1_sends == 1u,

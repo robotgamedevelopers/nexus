@@ -2206,7 +2206,7 @@ Status UnifiedServerEngine::open_components(
                                return *value.as_string();
                            },
                            [this] { return bus_clock_ ? bus_clock_->now_ms() : std::uint64_t{0}; },
-                           {}, {}, false},
+                           {}, {}, cfg_.login_reaches_drivers},
         cfg_.state_dir);
 
     // A7: PQ MCP Broker wired to the engine's shared vault::Redactor (retires DefaultSecretRedactor duplicate rules)

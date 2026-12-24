@@ -14,8 +14,9 @@
 // links while it is still held, and again at each prompt sent to a held session. It is signed in again when a turn on it
 // is answered, or when its login is stored here, which lets every session on it go on
 // (DriverSessionManager::clear_account_sign_in_hold) where a stored login reaches the drivers
-// (Env::login_reaches_drivers; roadmap t-sp-sign-in, not built yet: until it is, the hold stays and nothing is asked
-// for twice).
+// (Env::login_reaches_drivers). Where it does not (roadmap t-sp-sign-in, not built yet), nexus asks for none of itself:
+// the person is not asked for what would change nothing. An AI's own ask is taken and stored either way, and the hold
+// stays.
 //
 // What runs a provider's sign-in is set_runner's (the providers' half: app/signin/signin_hub.h Runner). Until it is
 // set, this server signs nobody in, and asks for a paste where a provider has one, as v1 does without its helper.
@@ -125,7 +126,6 @@ private:
     std::unique_ptr<signin::SignInHub> hub_;
     std::unique_ptr<signin::PrivateServer> link_;
     std::set<std::string> held_;                            // the accounts a session is held for, as last seen
-    std::set<std::string> kept_;                            // held ones whose login is in the vault already
     std::map<std::string, Seen> seen_;                      // each session, as last seen
     bool followed_ = false;
     std::string answered_;                                  // the account whose turn was answered, while that is told
