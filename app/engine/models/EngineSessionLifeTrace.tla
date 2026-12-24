@@ -24,7 +24,8 @@ Holds(x, r) ==
     /\ x.open = r.open /\ x.arch = r.arch /\ x.turn = r.turn /\ x.stopped = r.stopped
     /\ \A k \in Ids : x.q[k] = r.q[k] /\ x.said[k] = r.said[k]
 
-TraceInit == Init /\ i = 1
+\* The first record is the engine as it opened.
+TraceInit == Init /\ Holds(s, Trace[1]) /\ i = 2
 TraceNext ==
     \/ /\ i <= Len(Trace)
        /\ s' = After(Trace[i]) /\ Holds(s', Trace[i]) /\ i' = i + 1

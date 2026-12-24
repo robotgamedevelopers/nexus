@@ -229,9 +229,7 @@ int main(int argc, char** argv) {
             Walk one(args);
             one.run(args.steps);
             if (!one.seen()) continue;
-            auto records = one.records();
-            records.erase(records.begin());
-            const bool written = walk::write(args.out, "EngineSessionLifeTraceData", records,
+            const bool written = walk::write(args.out, "EngineSessionLifeTraceData", one.records(),
                                              "TraceMaxId == " + std::to_string(kMaxId));
             return written ? 0 : 1;
         }
