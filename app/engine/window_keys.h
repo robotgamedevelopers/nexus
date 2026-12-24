@@ -1,4 +1,4 @@
-// The window's one key translator: a key press as core sends it (core/interface/interface.h Input: macOS characters,
+// The one place a key press becomes a chord: a key as core sends it (core/interface/interface.h Input: macOS characters,
 // X11 keysyms, Windows virtual keys) to the chord the game's rules bind ("Command+Shift+C", "ArrowUp"), in the one
 // spelling of scripts/views/window_config.star normal_chord. Which chord does what is the game's (window_rules.star).
 //
