@@ -1,0 +1,171 @@
+// What the person wrote is never lost because no driver would start: whatever refuses the start (here a login that is not
+// there, a wall that says no and a program that will not run), the prompt is kept at the front of the queue, shown with
+// why, stored, and sent, once and in order, when a driver starts. No sign-in, no window: this holds by itself.
+// Mock processes only: no real time, sockets or network.
+#include "sessions.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace {
+
+using namespace nexus::app::drivers;
+namespace st = nexus::app::store;
+
+#define CHECK(x)                                                                            \
+    do {                                                                                    \
+        if (!(x)) {                                                                         \
+            std::fprintf(stderr, "CHECK FAILED at %s:%d: %s\n", __FILE__, __LINE__, #x);     \
+            std::abort();                                                                   \
+        }                                                                                   \
+    } while (0)
+
+// The mock host, which refuses every spawn while `refuses` says why.
+class Host final : public ProcessHost {
+public:
+    Status spawn(const HarnessLaunchSpec& spec, const std::vector<int>& fds, std::unique_ptr<ProcessHandle>& out) override {
+        if (!refuses.empty()) return Status::failed(refuses);
+        return inner.spawn(spec, fds, out);
+    }
+    std::string refuses;
+    std::vector<std::string> written;
+    MockProcessHost inner{[this](std::string_view line) {
+        written.emplace_back(line);
+        return std::vector<std::string>{};
+    }};
+};
+
+struct Rig {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    Host host;
+    std::string wall_refuses;
+    std::string login_refuses;
+    std::unique_ptr<DriverSessionManager> mgr;
+
+    Rig() {
+        CHECK(st::Store::open(mem, "refused-start", st::OpenOptions{}, store).is_ok());
+        open();
+    }
+    void open() {
+        CHECK(DriverSessionManager::open(*store, host, "srv1", "/srv", mgr).is_ok());
+        mgr->set_admin_authority([](const std::string&) { return false; });
+        mgr->set_driver_log([](std::string_view) {});
+        mgr->set_wall_wrapper([this](const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>& argv,
+                                     std::vector<int>&) {
+            if (!wall_refuses.empty()) return Status::refused(wall_refuses);
+            argv.insert(argv.begin(), {"/test/wall-exec", "--"});
+            return Status::ok();
+        });
+        mgr->set_claude_token_source([this](const SessionConfig&, int&) {
+            return login_refuses.empty() ? Status::ok() : Status::refused(login_refuses);
+        });
+    }
+    void reopen() {
+        mgr->shutdown();
+        mgr.reset();
+        open();
+    }
+    void add(Harness h = Harness::Claude) {
+        SessionConfig cfg;
+        cfg.session_id = "1";
+        cfg.ai_name = "ada";
+        cfg.account = "acct-a";
+        cfg.harness = h;
+        cfg.binary = "/bin/driver";
+        cfg.project_dir = "/srv/project";
+        cfg.include_project_tools = false;
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+    }
+    const SessionSnapshot& s() const { return *mgr->session("1"); }
+    Status say(const char* text, bool peer = false) {
+        turn = 99;
+        return mgr->submit_prompt("1", text, &turn, peer, ++now);
+    }
+    // The prompts any driver was given, in order.
+    std::string sent() const {
+        std::string out;
+        for (const std::string& l : host.written) {
+            for (const char* p : {"first words", "second words", "third words"}) {
+                if (l.find(p) != std::string::npos) out += std::string(out.empty() ? "" : ",") + std::string(p, 5);
+            }
+        }
+        return out;
+    }
+    bool said(const std::string& words) const {
+        for (const auto& t : s().transcript) {
+            if (t.kind == SessionSnapshot::TranscriptItem::Kind::Notice && t.text.find(words) != std::string::npos) return true;
+        }
+        return false;
+    }
+    std::uint64_t now = 1000;
+    std::uint64_t turn = 0;
+};
+
+void kept_whatever_refuses() {
+    const std::vector<std::pair<std::string, std::function<std::string&(Rig&)>>> refusals{
+        {"no-credential: the account acct-a is not logged in", [](Rig& r) -> std::string& { return r.login_refuses; }},
+        {"wall refused: a directory", [](Rig& r) -> std::string& { return r.wall_refuses; }},
+        {"no such program", [](Rig& r) -> std::string& { return r.host.refuses; }}};
+    for (const auto& [why, set] : refusals) {
+        Rig r;
+        r.add();
+        set(r) = why;
+        CHECK(r.say("first words").is_ok() && r.turn == 0);
+        CHECK(r.s().queue.size() == 1 && r.s().queue[0].text == "first words" && !r.s().queue[0].is_peer);
+        CHECK(r.s().open_turn == 0 && r.s().next_turn == 1 && r.sent().empty());
+        CHECK(r.said(why) && r.s().last_turn_errored && r.s().last_error_code == "driver_start");
+        // A second one waits behind the first, and says why again.
+        CHECK(r.say("second words").is_ok() && r.s().queue.size() == 2 && r.s().queue[1].text == "second words");
+        // It is stored: a server's restart keeps both, in order.
+        r.reopen();
+        CHECK(r.s().queue.size() == 2 && r.s().queue[0].text == "first words");
+        // The cause is gone: the next prompt starts the driver, and what waited goes before it, each once.
+        set(r).clear();
+        CHECK(r.say("third words").is_ok());
+        CHECK(r.sent() == "first" && r.s().open_turn != 0 && r.s().queue.size() == 2);
+    }
+}
+
+void a_stop_keeps_its_rules() {
+    Rig r;
+    r.add();
+    CHECK(r.mgr->blank_slate("1").is_ok());
+    CHECK(r.s().stopped_by_person);
+    CHECK(r.say("another AI's", true).is_ok());         // held by the stop
+    r.login_refuses = "no-credential: none";
+    CHECK(r.say("first words").is_ok());
+    CHECK(r.s().queue.size() == 2 && r.s().queue[0].text == "first words" && r.s().queue[1].is_peer);
+    CHECK(!r.s().stopped_by_person);                    // the person's prompt ended the stop, sent or not
+}
+
+void an_ais_prompt_stays_its_senders() {
+    Rig r;
+    r.add();
+    r.login_refuses = "no-credential: none";
+    CHECK(!r.say("another AI's", true).is_ok());
+    CHECK(r.s().queue.empty() && !r.said("Not sent yet"));
+}
+
+void codex_is_no_exception() {
+    Rig r;
+    r.add(Harness::Codex);
+    r.wall_refuses = "wall refused: a directory";
+    CHECK(r.say("first words").is_ok() && r.s().queue.size() == 1);
+    CHECK(r.say("second words").is_ok() && r.s().queue.size() == 2 && r.s().queue[0].text == "first words");
+}
+
+}  // namespace
+
+int main() {
+    kept_whatever_refuses();
+    a_stop_keeps_its_rules();
+    an_ais_prompt_stays_its_senders();
+    codex_is_no_exception();
+    std::printf("refused_start_test: ok\n");
+    return 0;
+}

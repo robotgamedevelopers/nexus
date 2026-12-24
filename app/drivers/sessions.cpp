@@ -1768,7 +1768,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     }
     // start_driver also re-decides a live driver: one started under a decision that no longer holds is restarted.
     if (!rt.snap.driver_alive || rt.proc == nullptr || launch_key(rt.snap.config) != rt.started_key) {
-        Status ss = start_driver(rt.snap.config.session_id);
+        Status ss = start_for_turn(rt);
         if (!ss.is_ok()) return ss;
     }
 
@@ -1987,7 +1987,7 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
             return Status::ok();
         }
         if (rt.snap.config.harness == Harness::Codex) {
-            Status ss = start_driver(rt.snap.config.session_id);
+            Status ss = start_for_turn(rt);
             if (!ss.is_ok()) return ss;
             if (rt.codex_boot != Runtime::CodexBoot::Ready) return Status::ok();
         }
@@ -2021,6 +2021,42 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
         if (Status ps = persist_session(rt.snap); !ps.is_ok()) return ps;
         return os;
     }
+}
+
+Status DriverSessionManager::start_for_turn(Runtime& rt) {
+    Status ss = start_driver(rt.snap.config.session_id);
+    rt.start_refused = !ss.is_ok() && !store_.failed();  // after a failed commit nothing more is kept: fail-stop
+    return ss;
+}
+
+void DriverSessionManager::say_start_refused(Runtime& rt, const Status& why) {
+    rt.snap.last_turn_errored = true;
+    rt.snap.last_error_code = "driver_start";
+    rt.snap.last_error_message = scrub_text(why.message());
+    rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{
+        SessionSnapshot::TranscriptItem::Kind::Notice, 0,
+        "Not sent yet: the driver did not start: " + rt.snap.last_error_message +
+            " What you wrote is in the queue, and goes when the driver starts."});
+}
+
+Status DriverSessionManager::keep_refused_prompt(Runtime& rt, const std::string& prompt, const Status& why) {
+    std::string scrubbed = scrub_text(prompt);
+    if (!queued_prompt_fits(rt, scrubbed, false)) return Status::refused(std::string(kPromptLineTooLarge));
+    const bool errored = rt.snap.last_turn_errored;
+    const std::string code = rt.snap.last_error_code;
+    const std::string message = rt.snap.last_error_message;
+    // In front: whatever waits there now is another AI's, held by a stop this prompt ended.
+    rt.snap.queue.push_front(SessionSnapshot::QueuedPrompt{std::move(scrubbed), false, false});
+    say_start_refused(rt, why);
+    Status ps = persist_session(rt.snap);
+    if (!ps.is_ok()) {
+        rt.snap.queue.pop_front();
+        rt.snap.transcript.pop_back();
+        rt.snap.last_turn_errored = errored;
+        rt.snap.last_error_code = code;
+        rt.snap.last_error_message = message;
+    }
+    return ps;
 }
 
 Status DriverSessionManager::submit_prompt(const std::string& session_id, std::string prompt,
@@ -2133,11 +2169,26 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
         if (!ds.is_ok() && cleared_down) {
             rt.snap.driver_down = true;
         }
+        if (!ds.is_ok() && !is_peer && rt.start_refused) {
+            say_start_refused(rt, ds);
+            (void)persist_session(rt.snap);
+        }
         return Status::ok();
     }
     const auto previous_turn = rt.snap.next_turn;
     if (person_first) rt.snap.stopped_by_person = false;
+    rt.start_refused = false;
+    const std::string kept = is_peer ? std::string() : prompt;
     Status os = open_turn_internal(rt, std::move(prompt), false, effective_now, turn_out, is_peer);
+    if (!os.is_ok() && !is_peer && rt.start_refused && rt.snap.open_turn == 0 && rt.snap.next_turn == previous_turn) {
+        // No driver would start, for whatever reason: what the person wrote is taken all the same. It waits at the front
+        // of the queue, is shown there, and goes with the next driver that starts. An AI's prompt stays its sender's.
+        if (cleared_down) rt.snap.driver_down = true;
+        Status ks = keep_refused_prompt(rt, kept, os);
+        if (!ks.is_ok()) rt.snap.stopped_by_person = person_first;
+        if (turn_out) *turn_out = 0;
+        return ks;
+    }
     if (person_first && !os.is_ok() && rt.snap.next_turn == previous_turn) {
         rt.snap.stopped_by_person = true;
         if (cleared_down) rt.snap.driver_down = true;
