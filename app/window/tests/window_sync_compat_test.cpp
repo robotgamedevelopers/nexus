@@ -52,6 +52,8 @@ bool is_v1_transcript_kind(sync_ns::SyncedTranscriptKind k) noexcept {
         case sync_ns::SyncedTranscriptKind::Person:
         case sync_ns::SyncedTranscriptKind::Ai:
         case sync_ns::SyncedTranscriptKind::CommandNotice:
+        case sync_ns::SyncedTranscriptKind::Tool:
+        case sync_ns::SyncedTranscriptKind::Bus:
             return true;
     }
     return false;
