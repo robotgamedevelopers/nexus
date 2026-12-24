@@ -13,6 +13,11 @@ namespace nexus::app::engine {
 
 // Bridges Core Layer 4 SSP named channels to Engine Layer A10 sync::ChannelTransport.
 class SspSyncBridge final : public sync::ChannelTransport {
+    // Defined before its uses: its type is deduced.
+    auto writer(core::link::ChannelId id) {
+        return [this, id](const std::uint8_t* bytes, std::size_t n) { return session_.write_channel(id, bytes, n).ok(); };
+    }
+
 public:
     explicit SspSyncBridge(core::link::Session& session, std::uint64_t conn_id = 1)
         : session_(session), conn_id_(conn_id) {}
@@ -59,7 +64,10 @@ public:
     }
 
 private:
-    auto writer(core::link::ChannelId id) {
-        return [this, id](const std::uint8_t* bytes, std::size_t n) { return session_.write_channel(id, bytes, n).ok(); };
+    core::link::Session& session_;
+    sync::FramePieces pieces_;
+    std::uint64_t conn_id_ = 1;
+    std::map<std::string, core::link::ChannelId> ids_;
+};
 
 }  // namespace nexus::app::engine

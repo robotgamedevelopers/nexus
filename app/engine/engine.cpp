@@ -6638,24 +6638,6 @@ int run_unified_l6_side(
 // Core Layer 4 SSP Server & Cross-OS Client E2E Runtime
 // ---------------------------------------------------------------------------
 
-namespace {
-
-// An upload's chunk goes in one write, which the link refuses for ever when it is past its queue (session.cpp
-// write_channel): the chunk with its header (ids, session, name, sizes) must fit.
-static_assert(sync::kUploadChunkBytes + sync::kMaxUploadNameBytes + sync::kMaxUploadSessionBytes + 256u <=
-                  core::link::kDefaultTxQueueLimit,
-              "an upload chunk must fit the link's send queue");
-
-    }
-
-    core::link::Session& session_;
-    sync::FramePieces pieces_;
-    std::uint64_t conn_id_ = 1;
-    std::map<std::string, core::link::ChannelId> ids_;
-};
-
-}  // namespace
-
 Status check_link_bind_address(const std::string& host) {
     if (host.empty() || host == "0.0.0.0" || host == "::" || host == "[::]" || host == "0" || host == "*") {
         return Status{Code::invalid, 0, "the link binds a specific address (127.0.0.1, ::1 or this host's tailnet "
