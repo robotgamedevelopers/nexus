@@ -1124,7 +1124,8 @@ void rpc_refusal_the_network_explains_is_tried_again() {
         CHECK(r.mgr->login_reach_answer("v1", net.asked[2], "", 37200).is_ok());
         for (std::uint64_t t = 37201; t < 37206; ++t) r.poll("v1", t);
         CHECK(r.host.spawns == spawns + 1);
-        CHECK(r.host.wrote("q-mail") == 1);
+        // The prompt the boot's refusal left waiting goes, by itself; the message is next.
+        CHECK(r.s("v1").open_turn != 0 && r.s("v1").queue.size() == 1 && r.s("v1").queue.front().text == "q-mail");
 
         // Cut again, and the person types: their prompt tries at once, whatever is being asked.
         Rig p;
