@@ -1,9 +1,15 @@
 // The prompt, from the key to the driver, through the real window and server (rows 4.4 and 4.5, piece W3): the LOCKED
 // table of docs/ui-configuration.md ("In the composer | Press | Result") row by row, with its sound; then what is held
 // and sent across a tab switch, a refusal, a reopened window and a handover; then a rule and a key changed live.
+//
+// Built twice: with the hand-drawn window, on every compiler, and with the Prax window (NEXUS_TEST_PRAX_WINDOW), where
+// each key goes through the drawn prompt (app/window_prax/elements/prompt.cpp) and the game's event.
 #include "desktop_test_harness.h"
 #include "app/drivers/json.h"
 #include "app/engine/ui_layer_store.h"
+#if defined(NEXUS_TEST_PRAX_WINDOW)
+#include "app/window_prax/prax_painter.h"
+#endif
 
 #include <chrono>
 #include <filesystem>
@@ -49,7 +55,7 @@ void edit(const fs::path& file, const std::string& from, const std::string& to) 
 class Person {
 public:
     Person(engine::UnifiedServerEngine& server, const engine::EngineConfig& config, const std::vector<std::uint8_t>* handover = nullptr)
-        : desk(server, config, handover) {
+        : desk(server, drawn(config), handover) {
         desk.shell().audio().set_sink([this](window::CueSlot slot, const window::SynthesizedCue&) { cues.push_back(slot); });
     }
     void type(const std::string& text) {
@@ -70,6 +76,14 @@ public:
         const auto heard = cues;
         require(desk.window().flush_composer_checkpoint_for_test().ok(), "composer checkpoint written");
         return heard;
+    }
+
+    // Each window has a painter of its own.
+    static engine::EngineConfig drawn(engine::EngineConfig config) {
+#if defined(NEXUS_TEST_PRAX_WINDOW)
+        config.window_painter = window_prax::make_prax_painter();
+#endif
+        return config;
     }
 
     Desktop desk;

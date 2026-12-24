@@ -5298,6 +5298,16 @@ Status UnifiedWindowEngine::render_surface_rgba(
             std::fprintf(stderr, "nexus window: the Prax window drew nothing: %s\n", why.c_str());
         }
         window_host_error_ = drawn ? std::string() : why;
+        // Where an input method's own window goes: the caret of the field the Prax window edits.
+        const auto asked = drawn ? window_host_->output() : WindowOutput{};
+        if (text_caret && asked.has_caret) {
+            const auto place = [scale](float at, std::uint32_t limit) {
+                return static_cast<std::uint32_t>(std::lround(std::clamp(at * scale, 0.0f, static_cast<float>(limit))));
+            };
+            const std::uint32_t x = place(asked.caret_x, width_px), y = place(asked.caret_y, height_px);
+            *text_caret = {x, y, std::max(1u, place(asked.caret_x + asked.caret_w, width_px) - x),
+                           std::max(1u, place(asked.caret_y + asked.caret_h, height_px) - y)};
+        }
     }
     return Status{};
 }
