@@ -257,9 +257,10 @@ struct Rig {
         check(out.ok, std::string(fn) + ": " + out.error);
         return out.ok ? out.result_json : "[]";
     }
+    std::string modal;   // the card that is open, "" for none
     void tree() {
         const std::string state =
-            "{\"window\":{\"platform\":\"linux\"},\"session\":{\"id\":\"1\"},\"find\":{\"open\":" +
+            "{\"window\":{\"platform\":\"linux\"},\"session\":{\"id\":\"1\"},\"modal\":{\"open\":\"" + modal + "\"},\"find\":{\"open\":" +
             std::string(find ? "true" : "false") + ",\"query\":\"" + query + "\",\"focus\":" + std::to_string(focus) +
             ",\"current\":0,\"total\":0,\"capped\":false},\"transcript\":{\"serial\":" + std::to_string(serial) +
             ",\"session\":\"" + std::to_string(session) + "\",\"what\":\"" + what + "\",\"selected\":" + (selected ? "true" : "false") + "}}";
@@ -755,6 +756,27 @@ void a_drag_selects_and_copies() {
     check(!r.window.box("image-menu"), "and closes the menu");
     (void)r.input(InputKind::pointer_down, image.x + 5, image.y + 5, 0, 1);
     check(!r.input(InputKind::scroll, 200, 150, 40) && !r.window.box("image-menu"), "a scroll closes it, and scrolls");
+
+    // A secret's card opens over an open image menu: what is typed there is the card's, and the menu is gone for good.
+    (void)r.input(InputKind::pointer_down, image.x + 5, image.y + 5, 0, 1);
+    (void)r.input(InputKind::pointer_up, image.x + 5, image.y + 5, 0, 1);
+    check(r.window.box("image-menu").has_value(), "a menu again");
+    r.edits.copied = {};
+    r.modal = "secret";
+    r.tree();
+    r.frame();
+    core::interface::Input typed;
+    typed.kind = InputKind::text;
+    typed.text = "fake-value";
+    core::interface::Input enter;
+    enter.kind = InputKind::key_down;
+    enter.key_sym = enter.key_code = 0xFF0Du;
+    check(!r.window.box("image-menu") && !r.window.offer(typed) && !r.window.offer(enter), "the menu takes nothing meant for the card");
+    check(r.edits.copied.image == nullptr && r.said("image_copied").empty(), "and copies nothing over the clipboard");
+    r.modal.clear();
+    r.tree();
+    r.frame();
+    check(!r.window.box("image-menu"), "nor does it come back after the card");
 }
 
 // What a selection is to a copy, to the newest message's copy and to find (v1.0.80 tests/window/test_input.cpp).

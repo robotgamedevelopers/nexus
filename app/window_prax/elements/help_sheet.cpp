@@ -259,9 +259,9 @@ private:
 
     // The kit's body font at `size` px and `weight`, made once and kept while the theme stays.
     PrTextFont* font(Frame& f, float size, float weight) {
-        if (font_theme_ != f.theme_serial) {
+        if (font_theme_ != f.theme) {
             fonts_.clear();
-            font_theme_ = f.theme_serial;
+            font_theme_ = f.theme;
         }
         const std::pair<int, int> at{static_cast<int>(std::lround(size * 16)), static_cast<int>(std::lround(weight))};
         auto found = fonts_.find(at);
@@ -295,7 +295,7 @@ private:
     // The plan for this window's size, measured again only when the size, the fonts or the sheet changed. While it is
     // taller than the window the type shrinks to fit, never below min_scale of the reference type; past that it scrolls.
     void plan_for(Frame& f) {
-        const Planned now{f.width, f.height, f.theme_serial};
+        const Planned now{f.width, f.height, f.theme};
         if (planned_ == now) return;
         const auto& s = sheet_.layout;
         const PrVec2 extent{f.width, f.height};

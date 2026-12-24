@@ -146,7 +146,6 @@ public:
     bool keys_last = false;                       // the last input was a key: the pointer has not moved or pressed since
     std::uint64_t serial = 0;                     // one more each frame and each input, the same in all its rounds
     std::uint64_t theme = 0;                      // one more each time the theme changes, and the kit's fonts with it
-    std::uint64_t theme_serial = 0;               // one more each time the kit's theme (its fonts too) is another
     engine::LegacyPicture legacy;                 // the hand-drawn window's picture (elements/legacy.cpp)
     window::ScannerStrips scanner_strips;         // the knight rider bars' time: it goes on while no bar is in the tree
     std::string chord;                            // the key event's, as the game spells one (app/engine/window_keys.h)
