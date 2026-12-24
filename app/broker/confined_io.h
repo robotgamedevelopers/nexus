@@ -36,6 +36,12 @@ bool confined_stage_copy_to(const std::string& root, const std::string& rel, con
 bool confined_commit_copy_from(const std::string& staged_path, const std::string& root, const std::string& rel,
                                std::string& why, const std::atomic<bool>* cancel = nullptr);
 
+// Reads the regular one-link file at <root>/<rel> (reached as above) into out, refusing one over max_bytes. why is a
+// short reason without a path: no such file, a symbolic link on the way, not a regular file, other hard links, or
+// over the limit (then too_large is set).
+bool confined_read_bytes(const std::string& root, const std::string& rel, std::uint64_t max_bytes, std::string& out,
+                         bool& too_large, std::string& why);
+
 struct ConfinedCopy {
     std::uint64_t size = 0;  // the bytes copied; with too_large, the size the file had
     std::string sha256;      // theirs, in hex

@@ -541,6 +541,64 @@ bool confined_copy_new(const std::string& from_root, const std::string& from_rel
     return true;
 }
 
+bool confined_read_bytes(const std::string& root, const std::string& rel, std::uint64_t max_bytes, std::string& out,
+                         bool& too_large, std::string& why) {
+    out.clear();
+    too_large = false;
+    std::vector<std::string> parts;
+    if (!split_rel(rel, parts)) {
+        why = "not a plain path";
+        return false;
+    }
+    Fd root_fd(open_root(root));
+    if (root_fd.fd < 0) {
+        why = "its directory cannot be opened";
+        return false;
+    }
+    Fd sfd(open_beneath(root_fd.fd, rel, parts, O_RDONLY | O_NONBLOCK, 0));
+    if (sfd.fd < 0) {
+        why = errno == ENOENT ? "no such file" :
+              (errno == ELOOP || errno == ENOTDIR || errno == EMLINK || errno == EXDEV) ? "goes through a symbolic link" :
+              "cannot be read";
+        return false;
+    }
+    struct stat st {};
+    if (::fstat(sfd.fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        why = "is not a regular file";
+        return false;
+    }
+    if (st.st_nlink != 1) {
+        why = "has other hard links";
+        return false;
+    }
+    if (static_cast<std::uint64_t>(st.st_size) > max_bytes) {
+        too_large = true;
+        why = "is over the limit";
+        return false;
+    }
+    const int fl = ::fcntl(sfd.fd, F_GETFL);
+    if (fl >= 0) (void)::fcntl(sfd.fd, F_SETFL, fl & ~O_NONBLOCK);
+    char buf[16384];
+    for (;;) {
+        const ssize_t n = ::read(sfd.fd, buf, sizeof(buf));
+        if (n == 0) break;
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            why = "cannot be read";
+            out.clear();
+            return false;
+        }
+        if (out.size() + static_cast<std::size_t>(n) > max_bytes) {
+            too_large = true;
+            why = "is over the limit";
+            out.clear();
+            return false;
+        }
+        out.append(buf, static_cast<std::size_t>(n));
+    }
+    return true;
+}
+
 bool confined_exists(const std::string& root, const std::string& rel) {
     std::vector<std::string> parts;
     if (!split_rel(rel, parts)) return true;
@@ -727,6 +785,45 @@ bool confined_copy_new(const std::string& from_root, const std::string& from_rel
     out.sha256 = sha.finish_hex();
     if (!want_sha256.empty() && out.sha256 != want_sha256) return fail(true, "does not hold the bytes it was given");
     if (!FlushFileBuffers(dh.h)) return fail(false, "could not be written in full");
+    return true;
+}
+
+bool confined_read_bytes(const std::string& root, const std::string& rel, std::uint64_t max_bytes, std::string& out,
+                         bool& too_large, std::string& why) {
+    out.clear();
+    too_large = false;
+    std::vector<std::string> parts;
+    if (!split_rel(rel, parts)) {
+        why = "not a plain path";
+        return false;
+    }
+    std::vector<Handle> held;
+    Handle sh = win_open_beneath(root, parts, GENERIC_READ, kFileOpen, held);
+    if (!sh.ok()) {
+        why = "cannot be reached without a reparse point, or no such file";
+        return false;
+    }
+    if (!win_plain_single_file(sh.h)) {
+        why = "is not a regular file with one link";
+        return false;
+    }
+    char buf[16384];
+    for (;;) {
+        DWORD n = 0;
+        if (!ReadFile(sh.h, buf, static_cast<DWORD>(sizeof(buf)), &n, nullptr)) {
+            why = "cannot be read";
+            out.clear();
+            return false;
+        }
+        if (n == 0) break;
+        if (out.size() + n > max_bytes) {
+            too_large = true;
+            why = "is over the limit";
+            out.clear();
+            return false;
+        }
+        out.append(buf, n);
+    }
     return true;
 }
 
