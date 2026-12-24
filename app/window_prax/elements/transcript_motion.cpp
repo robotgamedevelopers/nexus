@@ -281,7 +281,9 @@ public:
             return false;
         }
         if (menu_event(f, e)) return true;
-        const bool taken = selection_.event(e, scroller_);
+        // A press on something that lies over the transcript is not the transcript's: it lets the selection go.
+        const bool covered = e.kind == PrAppEventKind_PointerDown && !f.over(scroller_, e.pointer.position);
+        const bool taken = selection_.event(e, covered ? kPrLayoutNodeNone : scroller_);
         if (auto quote = selection_.take_quote()) quote_it(f, column, std::move(*quote));
         tell_selection(f);
         return taken;
@@ -496,7 +498,7 @@ private:
 
     void hand_over(Frame& f, const char* kind, engine::WindowClip clip) {
         const std::string id = "transcript-" + std::to_string(++clips_);
-        f.facts().hand_over(id, std::move(clip));
+        if (!f.edits().hand_over(id, std::move(clip))) return;
         f.emit(std::string("{\"kind\":\"") + kind + "\",\"clip\":\"" + id + "\"}");
     }
 
@@ -542,7 +544,7 @@ private:
             const bool secondary = e.pointer.button == 1;
             std::optional<window::ClipImage> image;
             PrLayoutNode box = kPrLayoutNodeNone;
-            if (secondary && set_.menu) image = selection_.image_at(p, scroller_, &box);
+            if (secondary && set_.menu && f.over(scroller_, p)) image = selection_.image_at(p, scroller_, &box);
             if (image && !image->bytes) image.reset();
             if (!menu_.open() && !image) return false;
             step = menu_.down(p.x, p.y, secondary, image.has_value(), menu_layout_);

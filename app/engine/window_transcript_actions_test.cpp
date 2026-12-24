@@ -25,14 +25,15 @@ void check(bool ok, const std::string& what) {
 
 struct Rig {
     window::WindowShell shell{window::ChromeConfig{}, window::PlatformAuthKind::LinuxPamPolkit, 600.0, false};
-    engine::WindowFactsReader facts;
+    engine::WindowEditsWriter edits;
     std::string copied;
+    Rig() { edits.set_target(shell); }
     bool refuse = false;
 
     // The host follows the shell before each call of the game; here, by hand.
     void show(std::uint64_t tab, std::uint64_t session) { shell.transcript_control().follow(tab, session); }
     engine::WindowActionResult run(const std::string& action) {
-        engine::WindowActionContext c{shell, 0.0, nullptr, nullptr, &facts, [this](const engine::WindowClip& clip) {
+        engine::WindowActionContext c{shell, 0.0, nullptr, nullptr, &edits, [this](const engine::WindowClip& clip) {
             copied = clip.text;
             return !refuse;
         }};
@@ -86,7 +87,7 @@ void copies_and_quotes() {
     Rig r;
     r.show(1, 10);
     check(!r.does(R"({"do":"copy","clip":"c1"})"), "nothing was handed over");
-    r.facts.hand_over("c1", engine::WindowClip{"words", {}, nullptr, {}, {}, {}});
+    r.edits.hand_over("c1", engine::WindowClip{"words", {}, nullptr, {}, {}, {}});
     check(r.does(R"({"do":"copy","clip":"c1"})") && r.copied == "words", "a copy writes what was handed over");
     r.refuse = true;
     check(!r.does(R"({"do":"copy","clip":"c1"})"), "a clipboard that refuses is said");
@@ -96,19 +97,21 @@ void copies_and_quotes() {
     check(r.does(R"({"do":"quote","clip":"c1"})") && draft.text == "Hi\n\n> words\n\n" &&
               draft.caret == draft.text.size() && draft.selection_anchor == draft.caret,
           "a quote goes to the draft's end, the caret under it: " + draft.text);
-    r.facts.hand_over("c2", engine::WindowClip{std::string(40000, 'x'), {}, nullptr, {}, {}, {}});
+    r.edits.hand_over("c2", engine::WindowClip{std::string(40000, 'x'), {}, nullptr, {}, {}, {}});
     (void)r.does(R"({"do":"quote","clip":"c2"})");
     check(draft.text.size() == 32 * 1024, "a prompt holds 32 KiB");
     const auto bytes = std::make_shared<const std::string>(std::string("\x89PNG\r\n\x1a\n", 8) + "x");
-    r.facts.hand_over("c3", engine::WindowClip{"[Image]", {}, bytes, "image/png", "/a/b.png", "b"});
+    r.edits.hand_over("c3", engine::WindowClip{"[Image]", {}, bytes, "image/png", "/a/b.png", "b"});
     check(r.does(R"({"do":"quote","clip":"c3"})") && draft.quoted_images.size() == 1 &&
               draft.quoted_images[0].path == "/a/b.png" && draft.quoted_images[0].original_bytes.size() == bytes->size() &&
               draft.text.size() == 32 * 1024,
           "an image is attached as its own bytes, the text as it was");
-    r.facts.set_source(nullptr, true);
-    check(r.facts.clip("c1") == nullptr, "the lock lets go of what was handed over");
-    r.facts.hand_over("c4", engine::WindowClip{"words", {}, nullptr, {}, {}, {}});
-    check(r.facts.clip("c4") == nullptr, "and takes nothing while it holds");
+    window::WindowShell locked{window::ChromeConfig{}, window::PlatformAuthKind::LinuxPamPolkit, 600.0, true};
+    check(!locked.client_lock().draws_content(), "a window with a lock starts locked");
+    r.edits.set_target(locked);
+    check(r.edits.clip("c1") == nullptr, "the lock lets go of what was handed over");
+    r.edits.hand_over("c4", engine::WindowClip{"words", {}, nullptr, {}, {}, {}});
+    check(r.edits.clip("c4") == nullptr, "and takes nothing while it holds");
 }
 
 }  // namespace

@@ -705,6 +705,26 @@ void test_reply_image_blob_names_session_and_refusal_reaches_slot() {
     CHECK(!srv.holds_blob(images[0].image_blob_id) && !win.get_blob(images[0].image_blob_id));
 }
 
+// A picture's place is sized by its header: every WebP and JPEG shape has its own extent, and one that gives none is no
+// picture (v1.0.80 src/image_check.cpp).
+void test_image_header_extents() {
+    const auto extent = [](std::vector<std::uint8_t> bytes, std::size_t size) {
+        bytes.resize(std::max(size, bytes.size()));
+        const auto header = inspect_image_header(bytes);
+        return std::pair<std::uint32_t, std::uint32_t>(header.width_px, header.height_px);
+    };
+    const std::uint32_t lossless = (300u - 1u) | ((200u - 1u) << 14);
+    const auto byte = [&](int n) { return static_cast<std::uint8_t>(lossless >> (8 * n)); };
+    CHECK(extent({'R', 'I', 'F', 'F', 32, 0, 0, 0, 'W', 'E', 'B', 'P', 'V', 'P', '8', 'L', 16, 0, 0, 0, 0x2f, byte(0),
+                  byte(1), byte(2), byte(3)}, 40) == std::make_pair(300u, 200u));
+    CHECK(extent({'R', 'I', 'F', 'F', 32, 0, 0, 0, 'W', 'E', 'B', 'P', 'V', 'P', '8', ' ', 16, 0, 0, 0, 0, 0, 0, 0x9d,
+                  0x01, 0x2a, 0x2c, 0x01, 0xc8, 0x00}, 40) == std::make_pair(300u, 200u));
+    // A JPEG whose frame is not baseline or progressive (SOF1).
+    CHECK(extent({0xff, 0xd8, 0xff, 0xc1, 0x00, 0x11, 0x08, 0x00, 0xc8, 0x01, 0x2c}, 24) == std::make_pair(300u, 200u));
+    CHECK(extent({0xff, 0xd8, 0xff, 0xda, 0x00, 0x11}, 24) == std::make_pair(0u, 0u));
+    CHECK(extent({'R', 'I', 'F', 'F', 32, 0, 0, 0, 'W', 'E', 'B', 'P', 'V', 'P', '8', ' '}, 40) == std::make_pair(0u, 0u));
+}
+
 // v1.0.80 let go of what is out of sight once 64 MiB is held, and read the file again when it was drawn again
 // (src/reply_images.cpp trim, src/server/reply_image.cpp).
 void test_reply_images_out_of_sight_are_let_go_and_read_again() {
@@ -3758,6 +3778,7 @@ int main() {
     test_pending_dash_perimeter_snapping_all_64_steps();
     test_issue_1098_image_quote_rich_copy_and_math();
     test_reply_image_blob_names_session_and_refusal_reaches_slot();
+    test_image_header_extents();
     test_reply_images_out_of_sight_are_let_go_and_read_again();
     test_workspace_relative_image_fallback();
     test_reply_image_poster_viewport_geometry();

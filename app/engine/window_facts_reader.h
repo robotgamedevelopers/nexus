@@ -21,21 +21,17 @@ namespace nexus::app::engine {
 
 class WindowFactsReader final : public WindowFacts {
 public:
-    // The replica to read (null: none yet), whether the window is locked, and the shell whose image cache asks the
-    // server for what a reply names; set before each frame and each input.
-    void set_source(const sync::WindowSync* sync, bool locked, window::WindowShell* shell = nullptr);
+    // The replica to read (null: none yet), and the window whose drafts, reply images and lock these are, set before each frame and
+    // each input: nothing of the painter's runs before it.
+    void set_source(const sync::WindowSync* sync, window::WindowShell& shell);
 
     std::uint64_t version(std::string_view kind, std::string_view key) const override;
     bool record(std::string_view kind, std::string_view key, const BytesFn& read) const override;
     std::optional<TranscriptFacts> transcript(std::uint64_t session_id) const override;
     bool blob(std::string_view blob_id, const BytesFn& read) const override;
     std::string blob_refusal(std::string_view blob_id) const override;
-    void hand_over(const std::string& id, WindowClip clip) const override;
-
-    // What an element handed over under `id`, or null; and letting all of it go.
-    const WindowClip* clip(const std::string& id) const;
-    void forget_clips() const { clips_.clear(); }
-    ReplyImageFacts reply_image(std::uint64_t session_id, std::string_view path, std::string_view alt) const override;
+    ReplyImageHeld reply_image(std::uint64_t session_id, std::string_view path, std::string_view alt) const override;
+    bool draft(std::uint64_t session_id, WindowDraft& out) const override;
 
 private:
     struct Decoded {
@@ -46,11 +42,30 @@ private:
         std::optional<sync::TranscriptHead> head;    // none for a transcript kept whole in one record
     };
     bool read_tail(const sync::TranscriptHead& head, Decoded& held) const;
-    const sync::WindowSync* sync_ = nullptr;
-    bool locked_ = false;
-    mutable std::map<std::string, WindowClip> clips_;
-    window::WindowShell* shell_ = nullptr;   // null: locked, or none
+    const sync::WindowSync* sync_ = nullptr;            // null while locked
+    window::WindowShell* shell_ = nullptr;              // null while locked
     mutable std::map<std::uint64_t, Decoded> transcripts_;   // by session; dropped when locked or the server changes
+};
+
+// What the elements write, into the window's shell; nothing while it is locked.
+class WindowEditsWriter final : public WindowEdits {
+public:
+    void set_target(window::WindowShell& shell) {
+        shell_ = &shell;
+        if (!shell.client_lock().draws_content()) clips_.clear();
+    }
+
+    bool set_draft(std::uint64_t session_id, const WindowDraft& draft) override;
+    bool copy_text(std::string_view text) override;
+    bool hand_over(const std::string& id, WindowClip clip) override;
+
+    // What an element handed over under `id`, or null; and letting all of it go.
+    const WindowClip* clip(const std::string& id) const;
+    void forget_clips() { clips_.clear(); }
+
+private:
+    window::WindowShell* shell_ = nullptr;
+    std::map<std::string, WindowClip> clips_;
 };
 
 }  // namespace nexus::app::engine
