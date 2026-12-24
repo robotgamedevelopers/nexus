@@ -71,6 +71,8 @@ private:
 
     std::shared_ptr<const NeedleTable> snapshot() const;
     void add_rules(std::vector<Candidate> added);
+    static std::size_t hide_values(const NeedleTable& tbl, std::string_view text, bool last, std::size_t& covered,
+                                   std::string& out, StreamRedactionCuts* cuts);
 
     mutable std::mutex mu_;
     RedactorConfig cfg_;
@@ -95,7 +97,6 @@ public:
 
 private:
     std::string pass(std::string_view chunk, bool last);
-    void hide_values(const Redactor::NeedleTable& tbl, bool last, std::string& out);
 
     const Redactor& redactor_;
     std::string buffer_;             // held by the first pass

@@ -890,7 +890,7 @@ void test_stream_redactor_random_against_the_whole_text() {
         std::vector<std::string> words;
         bool keys = false, plain_only = round % 5 == 0;
         for (std::size_t n = 1 + next(9); n > 0; --n) {
-            const std::size_t kind = plain_only ? 0 : next(long_runs ? 12 : 11);
+            const std::size_t kind = plain_only ? 0 : next(long_runs ? 13 : 12);
             const std::string sep = seps[next(seps.size())];
             const std::string core = "CORE" + std::string(6 + next(20), 'z');
             if (kind <= 2) {
@@ -904,8 +904,10 @@ void test_stream_redactor_random_against_the_whole_text() {
             } else if (kind <= 7) {
                 const std::string brk = next(3) == 0 ? "\n" : next(2) == 0 ? "\\n" : "\r\n";
                 const std::string name = next(2) == 0 ? "RSA PRIVATE KEY" : "PGP PRIVATE KEY BLOCK";
+                const std::string indent = next(3) == 0 ? "  " : next(3) == 0 ? "> " : "";
                 text += "-----BEGIN " + name + "-----" + brk;  // with no separator: whatever stands before must not eat it
-                for (std::size_t k = 1 + next(3); k > 0; --k) text += core + brk;
+                if (next(3) == 0) text += brk;                    // GnuPG's empty line
+                for (std::size_t k = 1 + next(3); k > 0; --k) text += indent + core + brk;
                 if (next(4) != 0) text += "-----END " + name + "-----";
                 text += "\n.\n";
                 keys = true;
@@ -919,6 +921,11 @@ void test_stream_redactor_random_against_the_whole_text() {
                 else if (shape == 2) text += "eyJabcdefgh.eyJabcdefghi." + core;
                 else text += begins[next(begins.size())] + core;
                 text += " ";
+                keys = true;
+            } else if (kind == 11) {
+                static const std::vector<std::string> fronts = {"\x1b[32m", "\\u001b[1;31m", "\\u003c", "\\t"};
+                if (next(3) == 0) text += sep + "https://ghp_" + core + ":x-oauth-basic@host ";
+                else text += " " + fronts[next(fronts.size())] + "ghp_" + core + " ";
                 keys = true;
             } else {
                 static const std::vector<std::string> runs = {"A", "!", " ", "-", "a/", "\n"};
@@ -936,6 +943,9 @@ void test_stream_redactor_random_against_the_whole_text() {
                         whole.substr(0, 600) + "\n  got: " + got.substr(0, 600);
             }
         };
+        for (const auto& w : words) {
+            if (!long_runs && !contains(whole, w.substr(1, w.size() - 2))) { ++lost; say("a word lost", w); }
+        }
         if (contains(whole, "CORE")) { ++seen; say("a shaped secret shown", whole); }
         for (const auto& v : used) {
             if (contains(whole, v)) { ++seen; say("a value shown", whole); }
@@ -962,13 +972,20 @@ void test_stream_redactor_random_against_the_whole_text() {
         for (std::size_t way = 0; way < ways; ++way) {
             StreamRedactor sr(red);
             std::string out;
+            std::size_t marks = 0, told = 0;
             const std::size_t most = way == 0 ? (text.size() < 600 ? 1 : 4096) : way == 1 ? text.size() + 1 : 1 + next(way == 2 ? 9000 : 40);
             for (std::size_t at = 0; at < text.size();) {
                 const std::size_t len = std::min(text.size() - at, way == 0 ? most : 1 + next(most));
-                out += sr.feed(std::string_view(text).substr(at, len));
+                const std::string piece = sr.feed(std::string_view(text).substr(at, len));
+                for (const std::size_t cut : sr.take_cuts()) told += cut <= piece.size();
+                out += piece;
                 at += len;
+                marks += sr.mark_cut();
             }
-            out += sr.finish();
+            const std::string end = sr.finish();
+            for (const std::size_t cut : sr.take_cuts()) told += cut <= end.size();
+            out += end;
+            if (told != marks) { ++differ; say("a mark told never or twice", out); }
             if (out != whole) { ++differ; say("a stream differs", out); }
         }
     }
@@ -976,6 +993,38 @@ void test_stream_redactor_random_against_the_whole_text() {
     CHECK(differ == 0);
     CHECK(seen == 0);
     CHECK(lost == 0);
+
+    // A key's marker in ordinary text takes the marker, not the text: a long reply in one line keeps all the rest.
+    {
+        Redactor plain;
+        const std::string rest = " here\"},{\"text\":\"" + std::string(20000, 'r') + "\"},{\"last\":true}]}";
+        const std::string front = "{\"notes\":[{\"text\":\"use ";
+        CHECK(plain.scrub(front + "-----BEGIN PRIVATE KEY-----" + rest) == front + "[REDACTED:PRIVATE_KEY]" + rest);
+        for (const std::string mark : {"-----BEGIN ", "-----BEGIN RSA", "-----BEGIN CERTIFICATE-----", "-----BEGIN PRIVATE KEY", "-----END PRIVATE KEY-----"}) {
+            CHECK(plain.scrub(front + mark + rest) == front + mark + rest);
+        }
+        // A key in one line: spaces for its line breaks, or no end but the quote after it.
+        CHECK(plain.scrub("K=-----BEGIN PRIVATE KEY----- MIIEabcdMIIEabcdMIIEabcdMIIE QUJD= -----END PRIVATE KEY----- on") ==
+              "K=[REDACTED:PRIVATE_KEY] on");
+        CHECK(plain.scrub("{\"k\":\"-----BEGIN PRIVATE KEY-----MIIEabcdMIIEabcdMIIEabcdMIIE\",\"n\":1}") ==
+              "{\"k\":\"[REDACTED:PRIVATE_KEY]\",\"n\":1}");
+    }
+    // Texts made to be read again from every place, 4 MB each: a scan that did so would not end within this test's time.
+    for (const std::string again : {"Bearer ", "basic Bearer  ", "-----BEGIN ", "-----BEGIN A", "ab://x:", "eyJabcdefgh.", "Mabcdefghijklmnopqrstuvwx.",
+                                    "-", "\\u001b[", "sk-ant-/", "> ", "age-secret-key-"}) {
+        Redactor plain;
+        plain.add_secret_view("V", "Bearer Bearer Bearer x");
+        std::string text = "-----BEGIN PRIVATE KEY-----\n";
+        while (text.size() < (std::size_t{4} << 20)) {
+            for (const std::size_t end = text.size() + 16000; text.size() < end;) text += again;
+            text += "\n";
+        }
+        StreamRedactor sr(plain);
+        std::string out;
+        for (std::size_t at = 0; at < text.size(); at += 65536) out += sr.feed(std::string_view(text).substr(at, 65536));
+        out += sr.finish();
+        CHECK(out == plain.scrub(text));
+    }
 
     // A mark falls where the input before it ended, also when both passes hold.
     Redactor red;

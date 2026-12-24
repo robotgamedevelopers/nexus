@@ -110,11 +110,60 @@ RedactScratch::~RedactScratch() { wipe_str(work); }
 
 void Redactor::clear() { std::lock_guard<std::mutex> lk(mu_); table_ = std::make_shared<NeedleTable>(); }
 
+// The first pass. At each place the values that begin with its byte are tried, the longest first; one that the text ends
+// inside may still be there, so the place waits. Inside a value the search goes on: another may begin there and end later.
+// `covered` is how much of the text from there on belongs to a value already named. Returns how much of it is decided.
+std::size_t Redactor::hide_values(const NeedleTable& tbl, std::string_view text, bool last, std::size_t& covered,
+                                  std::string& out, StreamRedactionCuts* cuts) {
+    std::size_t i = 0;
+    std::size_t shown = 0;  // text[shown, i) goes out as it is
+    for (bool waits = false;;) {
+        if (cuts != nullptr) cuts->reached(i, out.size() + (i - shown));
+        if (i >= text.size()) break;
+        const std::string_view here = text.substr(i);
+        const auto byte = static_cast<unsigned char>(here.front());
+        const Candidate* found = nullptr;
+        for (std::size_t r = tbl.first_with[byte]; r < tbl.first_with[byte + std::size_t{1}]; ++r) {
+            const std::string_view needle = tbl.rules[r].needle;
+            if (needle.size() > here.size()) {
+                waits = !last && needle.substr(0, here.size()) == here;
+                if (waits) break;
+            } else if (here.substr(0, needle.size()) == needle) {
+                found = &tbl.rules[r];
+                break;
+            }
+        }
+        if (waits) break;
+        if (found != nullptr && found->needle.size() > covered) {
+            if (covered == 0) {
+                out.append(text.data() + shown, i - shown);
+                shown = i;
+                out.append(found->replacement);
+            }
+            covered = found->needle.size();
+        }
+        ++i;
+        if (covered > 0) {
+            --covered;
+            shown = i;
+        }
+    }
+    out.append(text.data() + shown, i - shown);
+    if (cuts != nullptr) cuts->consumed(i);
+    return i;
+}
+
 void Redactor::scrub_into(std::string_view input, RedactScratch& scratch, std::string& out) const {
-    StreamRedactor whole(*this);
-    out = whole.feed(input);
-    scratch.work = whole.finish();
-    out += scratch.work;
+    out.clear();
+    std::size_t covered = 0;
+    const auto table = snapshot();
+    if (!cfg_.scrub_structural_keys) {
+        (void)hide_values(*table, input, true, covered, out, nullptr);
+        return;
+    }
+    wipe_str(scratch.work);
+    (void)hide_values(*table, input, true, covered, scratch.work, nullptr);
+    (void)structural_scan::StructuralScan().run(scratch.work, true, out);
 }
 
 std::string Redactor::scrub(std::string_view input) const {
@@ -128,51 +177,10 @@ StreamRedactor::StreamRedactor(const Redactor& redactor) : redactor_(redactor) {
 
 StreamRedactor::~StreamRedactor() { wipe_str(buffer_); }
 
-// The first pass. At each place the values that begin with its byte are tried, the longest first; one that the text ends
-// inside may still be there, so the place waits. Inside a value the search goes on: another may begin there and end later.
-void StreamRedactor::hide_values(const Redactor::NeedleTable& tbl, bool last, std::string& out) {
-    std::size_t i = 0;
-    std::size_t shown = 0;  // buffer_[shown, i) goes out as it is
-    for (bool waits = false;;) {
-        cuts_.reached(i, out.size() + (i - shown));
-        if (i >= buffer_.size()) break;
-        const std::string_view here = std::string_view(buffer_).substr(i);
-        const auto byte = static_cast<unsigned char>(here.front());
-        const Redactor::Candidate* found = nullptr;
-        for (std::size_t r = tbl.first_with[byte]; r < tbl.first_with[byte + std::size_t{1}]; ++r) {
-            const std::string_view needle = tbl.rules[r].needle;
-            if (needle.size() > here.size()) {
-                waits = !last && needle.substr(0, here.size()) == here;
-                if (waits) break;
-            } else if (here.substr(0, needle.size()) == needle) {
-                found = &tbl.rules[r];
-                break;
-            }
-        }
-        if (waits) break;
-        if (found != nullptr && found->needle.size() > covered_) {
-            if (covered_ == 0) {
-                out.append(buffer_, shown, i - shown);
-                shown = i;
-                out.append(found->replacement);
-            }
-            covered_ = found->needle.size();
-        }
-        ++i;
-        if (covered_ > 0) {
-            --covered_;
-            shown = i;
-        }
-    }
-    out.append(buffer_, shown, i - shown);
-    cuts_.consumed(i);
-    wipe_prefix(buffer_, i);
-}
-
 std::string StreamRedactor::pass(std::string_view chunk, bool last) {
     buffer_.append(chunk.data(), chunk.size());
     std::string named;
-    hide_values(*redactor_.snapshot(), last, named);
+    wipe_prefix(buffer_, Redactor::hide_values(*redactor_.snapshot(), buffer_, last, covered_, named, &cuts_));
     if (!redactor_.cfg_.scrub_structural_keys) return named;
     for (const std::size_t at : cuts_.take()) structural_.mark_ahead(at);
     std::string out = structural_.feed(named);
