@@ -135,7 +135,7 @@ def ask(name, layer):
             event(_state(), press, layer), event(_state(), dict(press, repeat = True), layer), event(_state(find = _find(3)), press, layer),
             session_key(what, False, False, False, layer, "linux"), session_key(what, False, True, False, layer, "linux"),
             event(_locked("linux", ""), press, layer), event(_state(modal = {"open": "archive", "session": ""}), press, layer),
-            event(_state(selected = "4"), press, layer),
+            event(_state(selected = "4"), press, layer), event(_state(selected = "1"), press, layer),
         ]
     return [
         prompt_chords(layer, "linux"), prompt_chords(layer, "macos"), [prompt_actions(p, layer) for p in _PRESSES],

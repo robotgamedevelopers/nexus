@@ -138,16 +138,27 @@ The window watches `scripts/`. When a `.star` file changes, the window compiles 
 - If it compiles but the view fails when it runs, or the engine refuses the tree it returns, or `event` fails, the last
   good view is drawn with that line too.
 
-A change to the settings layer is drawn on the next frame. A layer is taken whole or not at all, by the check that
-`nexus_ui` makes before it keeps a change (`scripts/views/window_settings.star`, `check_layer`): with a value out of its
-range or of the wrong kind in it, the last good layer stays for the picture, the keys and the sounds alike, and the
-client's log says why. The check and its words are v1.0.80's, setting by setting
-(`tests/fixtures/v1-parity/window-settings`).
+A change to the settings layer is drawn on the next frame, and its keys and sounds act at the next press. One check
+decides, `check_layer` in `scripts/views/window_settings.star`: `nexus_ui` asks it before it keeps a change, and the window
+before it goes by a layer it has not met.
 
-`nexus_ui set` takes every setting that something in the window reads. The ones nothing reads yet are in `NOT_YET` in the
-same file, by the part that will read them, and `set` refuses them by name. `app_window_settings_apply_test` asks the
-scripts for everything the window asks them for, with and without each setting, and fails when that list is wrong either
-way: a script that starts to read a setting takes it off the list in the same change.
+- What v1.0.80's window refused is refused, in its words, setting by setting
+  (`tests/fixtures/v1-parity/window-settings` is what it said). A layer with such a value, a record that is damaged or of
+  another version, or one that brings a dashboard's script, is not taken: the last good layer stands, or v1's own settings
+  if there was none, and the client's log says why.
+- What v1 took and then went on without is refused when it is set, and put aside alone when it is in the layer already, so
+  that a layer from v1 loads: a value of the wrong kind for `help`, `command_help`, `tab_labels`, `quote_style`,
+  `clock.format`, `account_menu` and the maps of a card's keys; `overlay_opacity` given as `true`; `lock_idle_minutes`
+  outside 1 to 240. So is a `ui_style` size, weight or light that v1 drew and Prax cannot (`_DRAWN`), and text sizes that
+  come to more than Prax takes together (a `body_size` of 800 with the shipped `title_scale`).
+- `nexus_ui set` refuses, by name, what nothing in the window reads or no press runs yet: `NOT_YET` in the same file has
+  each setting by the part that will read it, and `window_keys` is refused by the action. `show`, `unset` and `undo` work
+  on all of them. `app_window_settings_apply_test` asks the scripts for what the window asks them for, with and without
+  each setting, and fails when that list is wrong either way: a script that starts to read a setting takes it off the list
+  in the same change.
+
+If a layer passes and a view still fails with it, the picture alone goes on with the last layer that drew, and the log
+says so.
 
 The script-error line's words are in `window_tabs.star` for the Prax window. The hand-drawn window's panels still have
 their own copy in `app/engine/engine.cpp`. That copy goes when the hand-drawn window does (row 4.3, part 3).
