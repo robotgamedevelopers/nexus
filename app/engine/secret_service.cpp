@@ -284,8 +284,8 @@ void SecretService::sign_in_asked(const std::string& session_id) {
     if (s == nullptr || !id) return;
     const std::string account = s->config.account;
     if (!account.empty()) {
-        asked_for_.insert(account);
         ask_again(account);
+        if (const auto flow = hub_->sign_ins().flowOf(account)) asked_for_[account] = flow->first;
     }
     if (!account.empty() && (hub_->sign_ins().live(account) || hub_->secrets().busy(account))) return;
     say(*id, "sign_in_unavailable", {account});
@@ -324,9 +324,9 @@ void SecretService::follow_holds() {
             // A sign-in the person has begun, or asked for with /signin, is theirs to end: the answer came with the login
             // there was before it, and maybe from another AI's own.
             const auto flow = hub_->sign_ins().flowOf(a);
-            if (hub_->sign_ins().live(a) && flow && (asked_for_.count(a) != 0 || flow->second != signin::SignInState::Needed)) {
-                continue;
-            }
+            const auto asked = asked_for_.find(a);
+            const bool by_name = flow && asked != asked_for_.end() && asked->second == flow->first;
+            if (hub_->sign_ins().live(a) && flow && (by_name || flow->second != signin::SignInState::Needed)) continue;
             answered_ = a;
             hub_->report_signed_in(a, true);
             answered_.clear();
@@ -336,7 +336,8 @@ void SecretService::follow_holds() {
         if (before.count(a) == 0) ask_again(a);
     }
     for (auto it = asked_for_.begin(); it != asked_for_.end();) {
-        it = hub_->sign_ins().live(*it) ? std::next(it) : asked_for_.erase(it);
+        const auto flow = hub_->sign_ins().flowOf(it->first);   // the offer that follows an ended one was not asked for
+        it = flow && flow->first == it->second ? std::next(it) : asked_for_.erase(it);
     }
 }
 

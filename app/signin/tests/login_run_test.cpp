@@ -337,6 +337,16 @@ void obstructed() {
         std::ofstream(r.home / ".codex/auth.json") << "old";
         CHECK(r.finish().kind == Kind::SignedIn && read(r.home / ".codex/auth.json").find("d.e.f") != std::string::npos);
     }
+    {   // Another AI shut the sign-in's own directory and its lock: opened again.
+        Rig r("way-work", "codex", "printf '%s' '" + kCodex + "' > \"$HOME/.codex/auth.json\"");
+        r.job.device = true;
+        CHECK(r.finish().kind == Kind::SignedIn);
+        fs::permissions(r.base / ".signin-home/lock", fs::perms::none);
+        fs::permissions(r.base / ".signin-home", fs::perms::none);
+        fs::permissions(r.home, fs::perms::none);
+        std::string why;
+        CHECK(LoginHome::open(r.home.string(), "codex", {}, &why) != nullptr);
+    }
     {   // The home's own lock is no lock of ours: an AI that holds one there keeps nobody out.
         Rig r("way-lock", "codex", "printf '%s' '" + kCodex + "' > \"$HOME/.codex/auth.json\"");
         r.job.device = true;

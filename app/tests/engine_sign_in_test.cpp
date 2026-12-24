@@ -309,6 +309,15 @@ void typed(const std::string& root) {
         r.until([&] { return r.session("alpha").open_turn == 0; }, "its end");
     };
     turn("on the old login");
+    require(r.offered(), "an answer does not end it");
+    // Given up, a working account is not left asking for a sign-in: the next answer ends the offer that came after it.
+    r.server->secrets()->hub().drop_sign_ins();
+    for (int i = 0; i < 20; ++i) r.desktop->pump(1);
+    turn("after it was given up");
+    r.until([&] { return !r.offered(); }, "nothing is offered any more");
+    r.pages.clear();
+    r.desktop->type_and_submit(tab, "/signin");
+    r.until([&] { return r.pages.size() == 1; }, "the page, once more");
     const std::size_t started = r.host.spawned_specs().size();
     require(r.offered(), "the sign-in is still there");
     (void)fetch(r.pages[0]);

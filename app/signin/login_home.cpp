@@ -148,7 +148,7 @@ int open_dirs(int home, const std::vector<std::string>& dirs, bool make, std::ve
 // All of a small private file; nothing when it is not one. `unread`: it could not be told just now.
 std::optional<std::string> private_text(int dir, const char* name, std::size_t most, bool& unread) {
     const Fd f(::openat(dir, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
-    unread = f.fd < 0 && !means_none(errno);
+    unread = f.fd < 0 && (errno == EACCES || errno == EPERM || !means_none(errno));
     struct stat st{};
     if (f.fd < 0 || ::fstat(f.fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != ::geteuid() || st.st_nlink != 1 ||
         (st.st_mode & 077) != 0 || st.st_size < 0 || static_cast<std::size_t>(st.st_size) > most) {
@@ -225,11 +225,22 @@ std::unique_ptr<LoginHome> LoginHome::open(const std::string& home, const std::s
         if (::mkdir(at.c_str(), 0700) != 0 && errno != EEXIST) {
             return refuse(std::string("the account's home cannot be made: ") + std::strerror(errno));
         }
+        // Another AI cannot read or write here, but on Linux its wall does not keep it from changing a mode: put right.
+        struct stat st{};
+        const mode_t wrong = &fd == &in ? 0 : 077;
+        if (::lstat(at.c_str(), &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == ::geteuid() &&
+            ((st.st_mode & 0700) != 0700 || (st.st_mode & wrong) != 0)) {
+            (void)::chmod(at.c_str(), 0700);
+        }
         fd.reset(::open(at.c_str(), kDirectory));
         if (fd.fd < 0 || !own_directory(fd.fd, &fd == &in ? 022 : 077)) return refuse("the account's home is no private directory");
     }
-    Fd lock(::openat(dir.fd, kLock, O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600));
     struct stat st{};
+    if (::fstatat(dir.fd, kLock, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISREG(st.st_mode) && st.st_uid == ::geteuid() &&
+        (st.st_mode & 0777) != 0600) {
+        (void)::fchmodat(dir.fd, kLock, 0600, 0);
+    }
+    Fd lock(::openat(dir.fd, kLock, O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600));
     if (lock.fd < 0 || ::fstat(lock.fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != ::geteuid() || st.st_nlink != 1 ||
         (st.st_mode & 077) != 0) {
         return refuse("the account's sign-in lock is no private file");
