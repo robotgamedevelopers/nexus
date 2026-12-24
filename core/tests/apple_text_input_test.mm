@@ -176,6 +176,11 @@ int main() {
         [view queueInput:enter];
         [view fillPlace:nothing with:nullptr];
         CHECK([view popInput:output] && output.key_sym == 13);
+        const std::uint64_t dropped = [view holdPlace];
+        [view queueInput:enter];
+        [view dropInput];
+        [view fillPlace:dropped with:&paste];
+        CHECK(![view popInput:output] && !view.holding);
     }
     return check::finish("core_apple_text_input_test");
 }

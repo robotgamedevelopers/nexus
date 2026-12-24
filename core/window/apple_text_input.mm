@@ -50,6 +50,8 @@ using nexus::core::window::WindowEvent;
 
 - (bool)holding { return !input_.empty() && input_.front().pending != 0; }
 
+- (void)dropInput { input_.clear(); }
+
 - (std::uint64_t)holdPlace {
     WindowEvent place{};
     place.pending = ++lastPlace_;

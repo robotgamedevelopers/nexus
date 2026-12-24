@@ -14,6 +14,8 @@
 - (void)fillPlace:(std::uint64_t)place with:(const nexus::core::window::WindowEvent*)event;
 // Whether the next input is one still being made.
 - (bool)holding;
+// Forgets everything queued, the event being made included.
+- (void)dropInput;
 - (void)queueInput:(const nexus::core::window::WindowEvent&)event;
 // Normalized top-left coordinates within the current presented surface.
 - (void)setTextCaretFraction:(NSRect)caret;
