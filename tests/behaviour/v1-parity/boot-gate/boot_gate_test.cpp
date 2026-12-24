@@ -19,7 +19,7 @@
 //     (backends.py:2195-2202, PR #506), then clears anything buffered (2240). Muse is asked not to replay:
 //     session/resume with excludeItems true (2873, 2883). Codex the same with thread/resume excludeTurns true (1769).
 //
-// Every vendor process is a MockProcessHost stand-in (app/drivers/process.h) that answers in order, as a vendor CLI
+// Every vendor process is a MockProcessHost stand-in (app/drivers/child_process.h) that answers in order, as a vendor CLI
 // does: while its session-open request is held unanswered, what nexus writes after it waits behind it. No OS process,
 // socket, clock or network is used; time is the now_ms argument. State goes only in this test's own working directory.
 //

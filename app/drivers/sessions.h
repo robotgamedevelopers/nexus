@@ -8,7 +8,7 @@
 #include "harness_update.h"
 #include "memory_loader.h"
 #include "meter.h"
-#include "process.h"
+#include "child_process.h"
 #include "protocol.h"
 #include "status.h"
 #include "stderr_tail.h"
