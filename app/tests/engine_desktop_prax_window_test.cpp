@@ -583,7 +583,7 @@ void test_live_edits(const char* repo_root) {
     edited("                \"color\": \"#ff0000\",\n", "                \"color\": tabs[\"selected_fill\"],\n");
     const auto layer = [&](const std::string& settings) {
         std::string error;
-        require(engine::ui_layer_store::save(server.store(), "{\"settings\":" + settings + "}", "[]", error), error.c_str());
+        require(engine::ui_layer_store::save(server.store(), "{\"version\":1,\"settings\":" + settings + "}", "[]", error), error.c_str());
         draw();
     };
     layer(R"({"tab_style":{"selected_fill":"#00ff00"}})");
