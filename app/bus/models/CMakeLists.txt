@@ -176,6 +176,30 @@ app_bus_tlc(app_bus_tlc_restart_readyatfork AppRestart witnesses/WAppRestartRead
 app_bus_tlc(app_bus_tlc_restart_pendinghidesexit AppRestart witnesses/WAppRestartPendingHidesExit.cfg invariant
             PROPERTY ReadyIsSeenAlive)
 
+# The bridge's inbound side (bus_hooks.h): the hook supervisor's model, its reversed witnesses, and the walk of the
+# real BusHooks over the real OutsideBridge and BusEngine checked through BusHooksTrace.tla; each faulty walk must
+# leave the model. The model's own check runs without deadlock checking: its time is bounded (MaxTime), so a state
+# with every hook waiting past MaxTime has no next step by construction; the trace checks keep it.
+app_bus_tlc(app_bus_tlc_hooks BusHooks BusHooks.cfg pass NODEADLOCK)
+app_bus_tlc(app_bus_tlc_hooks_ackwithoutcommit BusHooks witnesses/WBusHooksAckWithoutCommit.cfg invariant
+            PROPERTY InNothingLost NODEADLOCK)
+app_bus_tlc(app_bus_tlc_hooks_restartatonce BusHooks witnesses/WBusHooksRestartAtOnce.cfg invariant
+            PROPERTY BackoffKept NODEADLOCK)
+app_bus_tlc(app_bus_tlc_hooks_rehookwhilerefused BusHooks witnesses/WBusHooksRehookWhileRefused.cfg invariant
+            PROPERTY RehookOnlyOnLiveHook NODEADLOCK)
+app_bus_tlc(app_bus_tlc_hooks_startwhilerunning BusHooks witnesses/WBusHooksStartWhileRunning.cfg invariant
+            PROPERTY OneHookPerInbox NODEADLOCK)
+app_bus_tlc(app_bus_tlc_hooks_releasenokill BusHooks witnesses/WBusHooksReleaseNoKill.cfg invariant
+            PROPERTY NoHookOutlives NODEADLOCK)
+foreach(seed 1 2 3)
+    app_bus_tlc(app_bus_tlc_hooks_trace_${seed} BusHooksTrace BusHooksTrace.cfg pass
+                WALK app_bus_hooks_walk DATA BusHooksTraceData SEED ${seed} STEPS 300)
+endforeach()
+foreach(fault ackwithoutcommit restartatonce rehookwhilerefused startwhilerunning releasenokill)
+    app_bus_tlc(app_bus_tlc_hooks_trace_faulty_${fault} BusHooksTrace BusHooksTrace.cfg deadlock
+                WALK app_bus_hooks_walk DATA BusHooksTraceData SEED 1 STEPS 300 FAULTY ${fault})
+endforeach()
+
 # Stop and stay stopped (app/common/stop_rule.h; v1 #1272, #1295): the model, and its negative control.
 app_bus_tlc(app_bus_tlc_stophold AppStopHold AppStopHold.cfg pass)
 app_bus_tlc(app_bus_tlc_stophold_notrecorded AppStopHold witnesses/WAppStopHoldNotRecorded.cfg invariant
