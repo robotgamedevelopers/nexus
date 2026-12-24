@@ -1,9 +1,8 @@
 # Changing the window while nexus runs
 
-**What is under the header is still drawn by hand.** The Prax window draws the whole window (roadmap row 4.3): the AI tabs'
-strip and its line from the Starlark below, and under them the hand-drawn picture of everything not ported yet (the
-transcript, the composer, the menus), which one node, `legacy`, shows. A click there is the hand-drawn window's, as it
-was. The lock screen, the secret dialog and the archive question are hand-drawn over the whole window. Each part that is
+**Some of the window is still drawn by hand.** The Prax window draws the whole window (roadmap row 4.3): the AI tabs' strip,
+an AI's conversation and its prompt from the Starlark below, and the hand-drawn picture of what is not ported yet (a
+dashboard, a terminal, the menus), which one node, `legacy`, shows. A click there is the hand-drawn window's, as it was. The lock screen, the secret dialog and the archive question are hand-drawn over the whole window. Each part that is
 ported takes its room from `legacy`, until nothing is left of it.
 
 The goal: a new programmer changes any part of nexus's window (a view, a word, a layout, a colour, a font, a key, a
@@ -38,6 +37,8 @@ each lists its fields. The game also describes a **kit theme**: the variant, the
 | `reply` | the text of one message: Markdown, code, tables, quotes, links and images | `elements/reply.h`, and its look's in `elements/reply_look.h` |
 | `transcript` | a session's conversation, whole: it reads and lays out the entries itself | `elements/transcript.h` |
 | `bubble` | one box of text as a conversation's, for what stands under it | `elements/bubble.h` |
+| `prompt` | the box the person types in: it edits and draws the session's draft itself | `elements/prompt.h` |
+| `stamp` | an image that goes with the next message, small | `elements/stamp.h` |
 | `legacy` | the hand-drawn window, where the node's box is | `elements/legacy.h` |
 
 Where any node sits in its parent (sizes, margins, `flex`, `self`) is the same for all of them: `elements/place.h`.
@@ -88,6 +89,7 @@ To add a kind of node: one file pair in `app/window_prax/elements/`, its line in
 | Which key does what, by tab, menu and card | `scripts/views/window_config.star` (`WINDOW_KEYS` and the maps under it) and the layer's key maps; the rules are `scripts/views/window_rules.star` (`key_action`) | the next key, for the keys that go through these rules (below) |
 | What a send key and each slash command does | `scripts/views/commands.star` (`prompt_key`, `COMMANDS`); the prompt's table is locked | the next press |
 | The prompt's keys, the sound of each press and its order, and when a send is refused | the layer's `ui_keys` and `clear_draft_keys`; `scripts/views/window_prompt.star` (`prompt_chords`, `prompt_actions`) | the next press |
+| The prompt's box, its caret, selection and faces; the held, sending and unread bubbles above it; the images over it | your layer (`prompt_style`, `ui_style`, `transcript_style.pending_*`); `scripts/views/window_prompt.star` (`prompt_node`, `bubbles`, `tray`) | the next frame |
 | The words of the commands, `/help`, the pickers and the questions | `scripts/views/window_words.star`; the captions of `ui_text` are in `theme.star` | the next time they are shown, once the view that shows them is ported |
 | `/help`: its groups, rows, sizes and colours | `scripts/views/window_help.star`, and the layer's `help` | the next time it opens, once its card is ported |
 | Moving in the transcript: its scroll and find keys, the find bar's layout, what a copy sounds like, what a double-click does, the menu on an image | `scripts/views/window_find.star`; its colours, words, sizes and chords are the layer's (`ui_colors.find_match`, `ui_text.find_*`, `ui_style.scroll_page_fraction`, `find_keys`, `transcript_scroll_keys`, ...). The wheel and the trackpad are never the game's: nothing here can hold the person's scroll | the next frame, once the transcript is ported |
@@ -159,7 +161,6 @@ build made.
 Not yet ported, from v1's `windowTheme` and the strip:
 - the text zoom factor `k` (every size is at zoom 1);
 - the overlay's faded `bg0` (`overlay_opacity`);
-- the prompt's selection colour (`textSelection` keeps the palette's);
 - the selected pill's HDR lift (only SDR);
 - the account control under the selected tab;
 - tab groups and their strips;
