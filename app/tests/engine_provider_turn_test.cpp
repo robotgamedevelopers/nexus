@@ -1,4 +1,4 @@
-// Swap 2.15, offline rehearsal. Each case owns a fresh broker and a single turn.
+// Swap 2.15, offline rehearsal. Codex and Muse currently expose turn completion only.
 // The scripted peer substitutes for a vendor CLI. No wall or live-provider claim.
 #include "app/broker/mcp_server.h"
 #include "app/drivers/adapters.h"
@@ -13,7 +13,6 @@ namespace {
 namespace broker = nexus::app::broker;
 using namespace nexus::app::drivers;
 
-constexpr auto prompt = "Call nexus_version once with no arguments.";
 constexpr std::uint64_t turn = 37;
 
 void check(bool ok, const char* step) {
@@ -43,8 +42,8 @@ const JsonValue& only(const JsonValue& list) {
 
 // The broker is the common observation point. A tool label in the transcript
 // alone does not say whether a call succeeded, or whose session made it.
-bool accepted(const broker::CallerContext& seat, const std::vector<broker::AuditRecord>& audit,
-              const JsonValue& reply, const std::vector<proto::DriverMessage>& terminal) {
+bool tool_ok(const broker::CallerContext& seat, const std::vector<broker::AuditRecord>& audit,
+              const JsonValue& reply) {
     if (audit.size() != 1 || audit.front().caller_ai != seat.ai_name ||
         audit.front().session_id != seat.session_id || audit.front().tool != "nexus_version" ||
         audit.front().outcome != "ok") return false;
@@ -55,21 +54,43 @@ bool accepted(const broker::CallerContext& seat, const std::vector<broker::Audit
     if (content.get_str("type") != "text" ||
         content.get_str("text") != "server: " + seat.versions.app_version + " (build none)\nclient: none connected")
         return false;
+    return true;
+}
+
+bool turn_ok(const std::vector<proto::DriverMessage>& terminal) {
     const auto* done = terminal.size() == 1 ? std::get_if<proto::Done>(&terminal.front()) : nullptr;
     return done && done->turn == turn && done->outcome == proto::Outcome::Ok;
 }
 
-void rehearse(Harness h) {
+JsonValue version_call(const std::string& name, const std::string& tool_name) {
     broker::CallerContext seat;
     seat.owner = "fixture";
-    seat.ai_name = "probe-" + std::string(harness_name(h));
+    seat.ai_name = "probe-" + name;
     seat.session_id = seat.ai_name + "-session";
-    seat.versions.app_version = "2.0.0-" + std::string(harness_name(h));
+    seat.versions.app_version = "2.0.0-" + name;
     broker::BrokerConfig config;
     config.directory.owner = seat.owner;
     config.directory.enable_host_nova_bridge = false;
     config.clock_ms = [] { return 100u; };
     broker::McpServer server(config);
+    const auto reply = decode(server.handle_json(seat,
+        R"({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":)" +
+        JsonValue(tool_name).dump() + R"(,"arguments":{}}})"));
+    auto audit = server.default_audit().snapshot();
+    check(tool_ok(seat, audit, reply), "one successful version call");
+    check(!tool_ok(seat, {}, reply), "missing call");
+    check(!tool_ok(seat, {audit.front(), audit.front()}, reply), "duplicate call");
+    auto failed = reply;
+    (*failed.as_object_mut())["result"] = JsonValue::Object{{"isError", true}};
+    check(!tool_ok(seat, audit, failed), "tool error");
+    audit.front().session_id = "other-session";
+    check(!tool_ok(seat, audit, reply), "wrong session");
+    return field(reply, "result");
+}
+
+void rehearse(Harness h) {
+    const bool turn_only = h == Harness::Codex || h == Harness::Muse;
+    const auto prompt = turn_only ? "Complete this turn." : "Call nexus_version once with no arguments.";
     HarnessAdapter adapter(h);
     adapter.begin_turn_context(7, prompt, false, false, 100);
     const auto start = decode(adapter.encode_turn_start(7, turn, "room", prompt));
@@ -98,54 +119,46 @@ void rehearse(Harness h) {
             : R"({"method":"turn/started","params":{"sessionId":"room","turnId":"t"}})");
         check(events.empty(), "turn start");
     }
-    if (h == Harness::Claude || acp) {
-        const auto* tool = events.size() == 1 ? std::get_if<proto::Tool>(&events.front()) : nullptr;
-        check(tool && tool->turn == turn && tool->name == "nexus_version", "tool announcement");
-    }
-
-    const auto reply = decode(server.handle_json(seat,
-        R"({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"nexus_version","arguments":{}}})"));
-    const auto result = field(reply, "result").dump();
-    if (h == Harness::Claude) {
-        feed(R"({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c","content":)" +
-             field(field(reply, "result"), "content").dump() + "}]}}");
-        check(events.empty(), "Claude tool reply");
-        feed(R"({"type":"result","subtype":"success","is_error":false})");
-    } else if (acp) {
-        feed(R"({"method":"session/update","params":{"sessionId":"room","update":{"sessionUpdate":"tool_call_update","toolCallId":"c","status":"completed","rawOutput":)" + result + "}}}");
-        check(events.empty(), "ACP tool reply");
-        feed(R"({"jsonrpc":"2.0","id":7,"result":{"stopReason":"end_turn"}})");
-    } else if (h == Harness::Codex) {
-        feed(R"({"method":"item/completed","params":{"threadId":"room","turnId":"t","item":{"type":"mcpToolCall","id":"c","tool":"nexus_version","status":"completed","result":)" + result + "}}}");
-        for (const auto& event : events) {
-            const auto* tool = std::get_if<proto::Tool>(&event);
-            check(tool && tool->turn == turn && tool->name == "nexus_version", "Codex tool reply");
-        }
-        feed(R"({"method":"turn/completed","params":{"threadId":"room","turn":{"id":"t","status":"completed"}}})");
+    if (turn_only) {
+        // Neither adapter emits a Tool for a version call. Do not manufacture a
+        // broker request from a turn start or count these as tool coverage.
+        feed(h == Harness::Codex
+            ? R"({"method":"turn/completed","params":{"threadId":"room","turn":{"id":"t","status":"completed"}}})"
+            : R"({"method":"turn/completed","params":{"sessionId":"room","turnId":"t","terminal":"completed"}})");
     } else {
-        feed(R"({"method":"turn/completed","params":{"sessionId":"room","turnId":"t","terminal":"completed"}})");
+        const auto* tool = events.size() == 1 ? std::get_if<proto::Tool>(&events.front()) : nullptr;
+        check(tool && tool->turn == turn && tool->name == "nexus_version", "one tool announcement");
+        if (acp) check(adapter.has_active_mcp_call(), "pending ACP call");
+        const auto result = version_call(std::string(harness_name(h)), tool->name);
+        if (h == Harness::Claude) {
+            feed(R"({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c","content":)" +
+                 field(result, "content").dump() + "}]}}");
+            check(events.empty(), "Claude tool reply");
+            feed(R"({"type":"result","subtype":"success","is_error":false})");
+        } else {
+            feed(R"({"method":"session/update","params":{"sessionId":"room","update":{"sessionUpdate":"tool_call_update","toolCallId":"c","status":"completed","rawOutput":)" + result.dump() + "}}}");
+            check(events.empty() && !adapter.has_active_mcp_call(), "completed ACP call");
+            feed(R"({"jsonrpc":"2.0","id":7,"result":{"stopReason":"end_turn"}})");
+        }
     }
-    auto audit = server.default_audit().snapshot();
-    check(accepted(seat, audit, reply, events), "successful tool and turn");
-    check(!accepted(seat, {}, reply, events), "missing call");
-    check(!accepted(seat, audit, reply, {}), "missing terminal");
-    auto failed = reply;
-    (*failed.as_object_mut())["result"] = JsonValue::Object{{"isError", true}};
-    check(!accepted(seat, audit, failed, events), "tool error");
+    check(turn_ok(events), "successful terminal");
+    check(!turn_ok({}), "missing terminal");
     auto& done = std::get<proto::Done>(events.front());
     done.outcome = proto::Outcome::Stopped;
-    check(!accepted(seat, audit, reply, events), "stopped turn");
-    done.outcome = proto::Outcome::Ok;
-    audit.front().session_id = "other-session";
-    check(!accepted(seat, audit, reply, events), "wrong session");
+    check(!turn_ok(events), "stopped turn");
+    std::cout << "offline " << harness_name(h)
+              << (turn_only ? ": turn only\n" : ": nexus_version and turn completed\n");
 }
 } // namespace
 
 int main(int argc, char** argv) {
     if (argc != 2) return 2;
+    if (std::string(argv[1]) == "broker") {
+        version_call("broker", "nexus_version");
+        return 0;
+    }
     const auto h = parse_harness(argv[1]);
     if (!h || *h == Harness::Mock) return 2;
     rehearse(*h);
-    std::cout << "offline " << harness_name(*h) << ": nexus_version and turn completed\n";
     return 0;
 }
