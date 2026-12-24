@@ -7,7 +7,8 @@
 //       is O_RDONLY | O_NOFOLLOW, relative to a directory descriptor, never through a symbolic link; a file is
 //       lstat'ed and must be regular before it is opened (no open of a device or a pipe), and its identity (device,
 //       inode) must be the same after.
-//   (b) Nothing outside --to is written. --to must not be v1's directory, inside it, or hold it, compared by
+//   (b) Nothing outside --to is written, but one thing: a run that carries secrets makes the vault's wrapping key in
+//       <to>-vault-wrap, beside --to because it must never be inside (importer_secrets.cpp). --to must not be v1's directory, inside it, or hold it, compared by
 //       (device, inode) up the parent chain, so another spelling of the same directory (a macOS firmlink such as
 //       /System/Volumes/Data/Users, a bind mount, a link) is caught. --to is made and opened O_DIRECTORY | O_NOFOLLOW
 //       once, through the descriptor of its parent, and every write is made relative to that descriptor (PinnedFs):
