@@ -26,6 +26,21 @@ namespace nexus::app::drivers {
 
 namespace {
 
+// The value of an environment variable, empty when unset. MSVC's /WX build refuses std::getenv (C4996).
+std::string read_env(const char* name) {
+#if defined(_WIN32)
+    char* value = nullptr;
+    std::size_t len = 0;
+    if (_dupenv_s(&value, &len, name) != 0 || value == nullptr) return {};
+    std::string out(value);
+    std::free(value);
+    return out;
+#else
+    const char* value = std::getenv(name);
+    return value != nullptr ? std::string(value) : std::string();
+#endif
+}
+
 bool starts_with(std::string_view s, std::string_view p) {
     return s.size() >= p.size() && s.substr(0, p.size()) == p;
 }
@@ -717,7 +732,7 @@ Status validate_memory_dir(std::string_view memory_dir, std::string_view server_
         };
         if (Status cs = check_core_overlap(core_root); !cs.is_ok()) return cs;
         for (const char* var : {"NEXUS_CORE_HOME", "NEXUS_APP_ROOT"}) {
-            if (const char* env_core = std::getenv(var); env_core != nullptr && *env_core != '\0') {
+            if (const std::string env_core = read_env(var); !env_core.empty()) {
                 if (Status cs = check_core_overlap(env_core); !cs.is_ok()) return cs;
             }
         }
