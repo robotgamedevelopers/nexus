@@ -124,6 +124,12 @@ std::string key_chord(const core::interface::Input& input, KeyPlatform platform)
 
 bool key_may_type(const core::interface::Input& input, KeyPlatform platform) {
     namespace mod = core::interface::mod;
+    // Windows' Alt codes: a character by its number, Alt held, on the keypad, whose keys are arrows and the like with
+    // Num Lock off.
+    if (platform == KeyPlatform::Windows && (input.modifiers & mod::alt) != 0) {
+        const auto vk = input.key_sym;
+        if ((vk >= 0x60 && vk <= 0x6F) || (vk >= 0x21 && vk <= 0x28) || vk == 0x2D || vk == 0x2E || vk == 0x0C) return true;
+    }
     const std::string key = key_name(input, platform);
     if (key.size() > 1 && key != "Space") return false;   // Enter, Escape, F5: a name, not a character
     const auto command = platform == KeyPlatform::Mac ? mod::super : mod::alt;

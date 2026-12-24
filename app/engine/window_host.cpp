@@ -120,6 +120,12 @@ bool WindowHost::refresh(const Context& c, std::string& error) {
     }
     if (ok && c.script_error.empty() && event_error_.empty() && failure.empty()) said_.clear();
     const bool covered = hand_drawn_covers(c.shell);
+    if (ok && covered && !event_error_.empty()) {
+        // A card whose script cannot answer it would hold the window for good: the hand-drawn one answers instead.
+        ok = false;
+        failure = event_error_;
+        say("the open card is drawn by hand, its script failed", failure);
+    }
     // Whose cards the person sees: the hand-drawn window's where the game has none to show, and the game's once it is
     // drawn (paint).
     if (!ok) c.shell.set_painter_cards(false);
@@ -244,7 +250,7 @@ bool WindowHost::locked_input(const Context& c, const core::interface::Input& in
         if (ask(c, window_key_event_json(input), actions)) act(c, actions);
         (void)refresh(c, error);
     }
-    return true;
+    return event_error_.empty();   // a script that failed on it: the hand-drawn lock has this input too, and the next
 }
 
 bool WindowHost::input(const Context& c, const core::interface::Input& input) {
@@ -299,7 +305,12 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
             (void)refresh(c, error);
             return true;
         }
-        if (held) return false;   // a key it lets by, with no action of its own here yet: the hand-drawn window's
+        if (card && !event_error_.empty()) {   // its script failed: the hand-drawn window has the card, and this key
+            (void)refresh(c, error);
+            return false;
+        }
+        // A key it lets by, with no action of its own here yet, is the hand-drawn window's; none is while the script fails.
+        if (held) return !event_error_.empty();
     }
     if (!taken && !held && (input.kind == InputKind::key_down || input.kind == InputKind::text)) {
         taken = painter_->focused_input(input, c.time_s, events);
