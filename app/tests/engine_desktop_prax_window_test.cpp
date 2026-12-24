@@ -3,10 +3,10 @@
 // with Prax's kit and the hand-drawn page under it, at scale 1 and 2; a still window calls no Starlark over 100 ticks; a
 // word, a colour and a layout edited in Starlark, and a setting, are drawn on the next frame, and a broken edit or
 // setting leaves the last good window; a click on a tab there selects it, and on the selected tab opens its
-// session menu; a drag that began below the header and ends in it stays the hand-drawn window's; a menu or popup keeps
-// the header Prax's but takes its input (read live); focus lost and Escape cancel a press or drag; clicks go through
-// the lock (activity, idle refusal); a drag moves a tab within its group; Left and Right step from a dashboard's
-// clicked tab, and are the prompt's on an AI's; and
+// session menu, drawn by Prax with it; a drag that began below the header and ends in it stays the hand-drawn window's; a
+// hand-drawn popup keeps the header Prax's but takes its input (read live); focus lost and Escape cancel a press or drag;
+// clicks go through the lock (activity, idle refusal); a drag moves a tab within its group; Left and Right step from a
+// dashboard's clicked tab, and are the prompt's on an AI's; and
 // nothing is painted or taken under a dialog's scrim or the lock screen.
 //
 // The frame clock is held at one instant (frame_time_override), so the selected pill is drawn at the moment of its
@@ -112,6 +112,27 @@ void test_prax_header(const char* repo_root) {
         g_now = 0.0;
     }
 
+    // A camera housing over the window's top: the strip and its pill stand clear of it, and come back when it goes.
+    {
+        const auto draw = [&](std::uint64_t frame) {
+            require(desktop.window()
+                        .render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard", "", frame, kW, kH,
+                                             rgba, 1.0f, nullptr, true)
+                        .ok(),
+                    "render a frame under a camera housing");
+        };
+        draw(2199);
+        const std::vector<std::uint8_t> clear = rgba;
+        desktop.window().set_window_notch(220.0f, 0.0f, 420.0f, 32.0f);
+        draw(2200);
+        require(count_near(rgba, kW, 32, 99, 145, 188, 8) == 0,
+                "the window is too narrow for tabs beside the housing: nothing is drawn as high as it is");
+        require(count_near(rgba, kW, band + 32, 99, 145, 188, 8) > 50, "the header stands under it");
+        desktop.window().set_window_notch(0.0f, 0.0f, 0.0f, 0.0f);
+        draw(2201);
+        require(rgba == clear, "with none the header is where it was");
+    }
+
     // A click in the strip: across its middle, left to right, until the window's selected tab is beta.
     namespace ci = nexus::core::interface;
     const float y = static_cast<float>(band) / 2.0f;
@@ -204,19 +225,20 @@ void test_prax_header(const char* repo_root) {
     click_at(beta_x);
     require(desktop.shell().tab_strip().active_tab_id() == beta.tab_id, "and a click on beta's selects beta again");
 
-    // A click on the selected tab opens its session menu, as the hand-drawn strip's does (window_shell.cpp
-    // click_native_tab; v1.0.80 src/view.cpp routeSessionMenu, anchored on the active tab).
+    // A click on the selected tab opens its session menu (v1.0.80 src/view.cpp routeSessionMenu, anchored on the active
+    // tab; app/window_prax/elements/drop_menu.cpp). engine_desktop_session_menu_test has the rest of it.
     render_at(1004);
     require(desktop.shell().set_tab_sessions(beta.tab_id, {beta.session_id, beta.session_id + 1000}).is_ok(),
             "beta's tab holds two sessions");
     click_at(beta_x);
     require(desktop.shell().active_tab_menu() == window::TabMenuKind::SessionMenu,
             "a click on the selected tab in the Prax strip opens its session menu");
-    // With the menu open the header stays Prax's, but its input is not: a click there is the shell's, which closes
-    // the menu, and selects no tab.
+    // With the menu open its tab is one shape with it, in its fill, and a click in the header is the menu's: it closes,
+    // and no tab is selected.
     render_at(1005);
-    require(count_near(rgba, kW, band, 99, 145, 188, 8) > 50, "with the session menu open the header is still Prax's");
-    require(!desktop.shell().tab_header_input_clear(), "and takes no input");
+    require(count_near(rgba, kW, band, 99, 145, 188, 8) == 0 && count_near(rgba, kW, band, 0x2a, 0x2a, 0x2a, 2) > 500,
+            "with the session menu open its tab is one shape with it");
+    require(desktop.shell().tab_header_input_clear(), "and the window still has its input");
     click_at(alpha_x);
     require(desktop.shell().active_tab_menu() == window::TabMenuKind::None, "a click in the header closes the menu");
     require(desktop.shell().tab_strip().active_tab_id() == beta.tab_id, "and selects no tab");

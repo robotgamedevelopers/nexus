@@ -128,6 +128,16 @@ endif()
 add_test(NAME app_bus_order_test COMMAND app_bus_order_test)
 set_tests_properties(app_bus_order_test PROPERTIES LABELS unit TIMEOUT 60)
 
+# What the person sees of each message given (port piece D1; time an argument).
+add_executable(app_bus_shown_test shown_test.cpp)
+target_link_libraries(app_bus_shown_test PRIVATE nexus_app_bus)
+target_compile_options(app_bus_shown_test PRIVATE ${app_bus_warnings})
+if(MSVC)
+    target_compile_definitions(app_bus_shown_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+add_test(NAME app_bus_shown_test COMMAND app_bus_shown_test)
+set_tests_properties(app_bus_shown_test PROPERTIES LABELS unit TIMEOUT 60)
+
 # The bridge to the outside message bus (bridge.h, models/BusBridge.tla): its unit tests, and the walk that binds it
 # to its model (models/CMakeLists.txt).
 add_executable(app_bus_bridge_test bridge_test.cpp)

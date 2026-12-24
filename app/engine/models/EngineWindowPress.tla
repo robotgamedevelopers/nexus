@@ -56,10 +56,16 @@ Escape ==
          /\ whole' = FALSE /\ UNCHANGED began
     ELSE to' = "none" /\ leave' = FALSE /\ op' = "escape" /\ UNCHANGED <<owner, hover, began, whole>>
 
+\* The element that holds the press gives it to the kit (a tab's menu, once the press moves sideways: elements/drop_menu.cpp).
+Give ==
+    /\ owner' = (IF owner = "element" \/ (Bug = "give_takes_page" /\ owner = "page") THEN "kit" ELSE owner)
+    /\ to' = "none" /\ leave' = FALSE /\ op' = "give" /\ UNCHANGED <<hover, began, whole>>
+
 Next ==
     \/ \E t \in BOOLEAN, p \in BOOLEAN : Down(t, p) \/ Move(t, p) \/ Up(t, p)
     \/ \E c \in BOOLEAN : Cancel(c)
     \/ Escape
+    \/ Give
 Spec == Init /\ [][Next]_vars
 
 \* A press nothing cancelled is held by the side it began on, and its moves and release go there.

@@ -88,6 +88,12 @@ struct L6Server {
         while (std::chrono::steady_clock::now() < deadline) {
             bool got = false;
             if (!session.poll_recv(core_end, message, got).ok()) return false;
+            // The server's greeting on the channel for secrets and sign-ins comes when it will (app/signin/private_link.h).
+            if (got && message.kind == ci::MessageKind::channel && message.channel.name == "app.pair.sync.private") continue;
+            if (got && message.kind != kind) {
+                std::fprintf(stderr, "engine_bridge_test.cpp: message kind %d (channel '%s') came, not %d\n",
+                             static_cast<int>(message.kind), message.channel.name.c_str(), static_cast<int>(kind));
+            }
             if (got) return message.kind == kind;
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
