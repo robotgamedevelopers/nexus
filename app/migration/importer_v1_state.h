@@ -44,6 +44,12 @@ std::string mint_v1_server_id();
 // busHeaderId); empty for any other prompt.
 std::string v1_native_id(std::string_view prompt);
 
+// Where a transcript begins as v1's server holds it: after the last /clear, whose mark is an entry of kind 4 ("Context
+// cleared.", src/server/durable.cpp kContextBoundary, DurableStore::held). What is before it stays in v1's store and is never
+// shown, given or held again.
+inline constexpr std::uint8_t kV1ContextBoundary = 4;
+std::size_t v1_context_start(const std::vector<V1Entry>& entries) noexcept;
+
 // v1's receipt counter for `key` (src/store/store.h applied): 0 when there is none.
 std::uint64_t v1_applied(const V1StoreState& store, const std::string& key);
 

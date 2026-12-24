@@ -147,6 +147,11 @@ def tags(r, d):
     return closed
 
 
+def shown(entries):
+    """Where v1's server begins a transcript: after the last /clear, an entry of kind 4 (src/server/durable.cpp held)."""
+    return max((n + 1 for n, e in enumerate(entries) if e[0] == 4), default=0)
+
+
 class Session:
     def __init__(self):
         self.entries, self.queue, self.driver, self.ai, self.closed = [], 0, Driver(), b"", False
@@ -303,18 +308,20 @@ def main():
     print("sessions", len(sessions), "next", following)
     for sid in sorted(sessions):
         h, timed = hashlib.sha256(), 0
-        for kind, text, _prompt, at in sessions[sid].entries:
+        seen = sessions[sid].entries[shown(sessions[sid].entries):]
+        for kind, text, _prompt, at in seen:
             k = letter.get(kind, b"N")
             kinds[k] += 1
             timed += at != 0
             h.update(b"%s %d %d\n%s" % (k, at, len(text), text))
-        print("session", sid, "entries", len(sessions[sid].entries), "timed", timed, "sha256", h.hexdigest())
+        print("session", sid, "entries", len(seen), "timed", timed, "sha256", h.hexdigest())
     print("entries person", kinds[b"P"], "bus", kinds[b"B"], "ai", kinds[b"A"], "other", kinds[b"N"])
 
     # Each session's copy of each message, as v1's next start would find it (src/sync/hub.cpp readHeld, holds).
     copies, lines, stage = {}, [], {"delivered": 0, "returned": 0, "held": 0}
     for sid in sorted(sessions):
-        for kind, _text, prompt, _at in sessions[sid].entries:
+        start = shown(sessions[sid].entries)
+        for n, (kind, _text, prompt, _at) in enumerate(sessions[sid].entries):
             found = message(prompt) if kind == 5 and prompt else None
             if found is None:
                 continue
@@ -325,7 +332,7 @@ def main():
                 became = "returned"
             elif native and applied.get(b"nexus:held:" + at) and not applied.get(b"nexus:mail:" + at):
                 left = applied.get(b"nexus:merge-moved:" + at, 0) % 2 or applied.get(b"nexus:merge-mail-back:" + at)
-                became = "elsewhere" if left else "held"
+                became = "elsewhere" if left or n < start else "held"  # cleared: v1's readHeld finds it no more
             copies.setdefault(mid if native else (mid, len(copies)), {}).setdefault(sid, (became, mid))
     for held in copies.values():
         # One session's is the message's record: one that was given it, else one it came back from, else one it waits for.
@@ -364,7 +371,8 @@ def main():
     # What v1 would still do for each open session at its next start (src/server/drivers.cpp startSession).
     owing = {"sessions": 0, "open": 0, "waiting": 0, "queued": 0, "working": 0}
     for sid, s in sessions.items():
-        d, prompts = s.driver, {message(e[2])[0]: e[2] for e in reversed(s.entries) if e[0] == 5 and message(e[2])}
+        d, prompts = s.driver, {message(e[2])[0]: e[2] for e in reversed(s.entries[shown(s.entries):])
+                                if e[0] == 5 and message(e[2])}
         again = [m for m in dict.fromkeys(d.mail) if d.turn and m in prompts
                  and applied.get(b"nexus:mail:%d:%s" % (sid, m))
                  and not any(k.startswith(b"nexus:mail-returned:%s:%d:" % (m, sid)) for k in applied)

@@ -371,19 +371,100 @@ void stopped_stays_stopped() {
     }
 }
 
-// A session longer than one record of v2's store holds: refused by name before --to is made, never cut off half way.
-void too_long_refuses() {
+// The driver session record of `id` in the import at `to`.
+drivers::SessionSnapshot session_of(const std::string& to, const std::string& id) {
+    drivers::SessionSnapshot snap;
+    auto os = store::make_os_fs();
+    std::unique_ptr<store::Store> v2;
+    store::OpenOptions opts;
+    opts.create_if_missing = false;
+    opts.read_only = true;
+    store::Record rec;
+    check(store::Store::open(*os, to + "/store", opts, v2).is_ok() &&
+              v2->get_into(std::string(drivers::DriverSessionManager::kSessionKind), id, rec) &&
+              drivers::decode_session_record(store::ByteSpan(rec.value), snap).is_ok(),
+          "session " + id + " reads back");
+    return snap;
+}
+
+// A session longer than v2 can go on with in one record: its newest entries arrive, whole and in order, the tab and the
+// receipt say how many stayed behind, there is room to go on, and the other sessions are whole. One entry of any size that
+// v1 can hold (1 MiB) never costs a session.
+void too_long_keeps_the_newest() {
     TempDir t;
     const std::string v1 = t.path + "/v1", to = t.path + "/v2";
     V1StoreState st = fixture_store();
-    st.sessions[3].transcript.push_back(
-        fixture_entry(1, std::string(static_cast<std::size_t>(store::kMaxValueBytes), 'x'), kT0));
+    const std::size_t old = st.sessions[3].transcript.size();
+    const std::string words(std::size_t{1} << 20, 'x');
+    for (int i = 0; i < 70; ++i) st.sessions[3].transcript.push_back(fixture_entry(i % 2 == 0 ? 0 : 1, std::to_string(i) + " " + words, kT0 + 10000 + static_cast<std::uint64_t>(i)));
     make_v1_from(v1, st);
     ImportReport rep;
     const Status got = import(v1, to, rep);
-    check(got.code == StatusCode::Refused && got.message.find("v1 session 3 is ") != std::string::npos,
-          "a session over the store's record limit refuses by name: " + got.message);
-    check(!fs::exists(to), "and --to is never made");
+    check(got.ok(), "a store with a session over 64 MiB imports: " + got.message);
+    if (!got.ok()) return;
+    const auto snap = session_of(to, "3");
+    using K = drivers::SessionSnapshot::TranscriptItem::Kind;
+    const std::size_t kept = snap.transcript.empty() ? 0 : snap.transcript.size() - 1, cut = old + 70 - kept;
+    check(kept >= 40 && kept < 70, std::to_string(kept) + " of its entries are here, with room for more");
+    check(!snap.transcript.empty() && snap.transcript.front().kind == K::Notice &&
+              snap.transcript.front().text.find("The first " + std::to_string(cut) + " entries of this conversation") == 0,
+          "the first thing in the tab says how many are not");
+    check(kept != 0 && snap.transcript.back().text == "69 " + words && snap.transcript[1].text == std::to_string(70 - kept) + " " + words &&
+              snap.transcript[1].at_ms == kT0 + 10000 + (70 - kept),
+          "what is here is the newest, in order, with its times");
+    check(drivers::encode_session_record(snap).size() <= store::kMaxValueBytes / 4 * 3, "and leaves v2 a quarter of a record");
+    check(std::any_of(rep.notices.begin(), rep.notices.end(), [&](const auto& n) {
+              return n.second.find("session 3 is too long for one record of v2: its first " + std::to_string(cut)) == 0;
+          }), "the receipt says so");
+    check(session_of(to, "1").transcript.size() == 6, "the other sessions are whole");
+}
+
+// What stands before a /clear (v1's entry of kind 4) stays in v1, as v1's own server shows it no more: the tab begins after
+// it, a session cleared and not answered since has no reply, and a message held before it is held no more.
+void cleared_stays_cleared() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1", to = t.path + "/v2";
+    V1StoreState st = fixture_store();
+    auto& alder = st.sessions[1].transcript;
+    alder.insert(alder.begin() + 4, fixture_entry(4, "Context cleared.", kT0 + 3500));
+    alder.insert(alder.begin() + 2, fixture_entry(4, "Context cleared.", kT0 + 2100));  // an earlier one
+    const std::string held = "nx-2-99999999999999999999999999999999";
+    V1Entry before = fixture_entry(5, "nexus/birch
+Old seeds
+
+Forget these.", kT0 + 100);
+    before.bus_prompt = "Nexus message from birch (id " + held + ")
+Sent: 2026-09-21T13:40:00Z
+
+Old seeds";
+    alder.insert(alder.begin(), before);
+    st.raw_applied["nexus:held:1:" + held] = 1;
+    st.sessions[2].transcript.push_back(fixture_entry(4, "Context cleared.", kT0 + 9000));
+    make_v1_from(v1, st);
+    ImportReport rep;
+    const Status got = import(v1, to, rep);
+    check(got.ok(), "a store with cleared sessions imports: " + got.message);
+    if (!got.ok()) return;
+    const auto a = session_of(to, "1");
+    check(a.transcript.size() == 2 && a.transcript[0].peer && a.transcript[0].text == fixture_bus_entry().text,
+          "alder's tab begins after its last /clear (" + std::to_string(a.transcript.size()) + " entries)");
+    check(session_of(to, "2").transcript.empty(), "birch's, cleared last of all, is empty");
+    auto os = store::make_os_fs();
+    std::unique_ptr<store::Store> v2;
+    store::OpenOptions opts;
+    opts.create_if_missing = false;
+    opts.read_only = true;
+    check(store::Store::open(*os, to + "/store", opts, v2).is_ok(), "the v2 store opens");
+    store::Record rec;
+    check(v2 && !v2->get_into(std::string(kV1GatedMailKind), held, rec) && !v2->get_into("bus.msg", held, rec),
+          "a message held before the /clear is not held for alder");
+    bus::BusState bs;
+    check(v2 && v2->get_into("bus.meta", "state", rec) &&
+              bus::decode_meta(std::string(rec.value.begin(), rec.value.end()), bs).ok, "the registry decodes");
+    for (const auto& s : bs.sessions) {
+        if (s.id == 2) check(!s.has_replied, "birch has not replied since");
+        if (s.id == 1) check(s.has_replied, "alder has");
+    }
 }
 
 void bad_store_refuses() {
@@ -419,7 +500,8 @@ int main() {
     no_store();
     bad_store_refuses();
     stopped_stays_stopped();
-    too_long_refuses();
+    too_long_keeps_the_newest();
+    cleared_stays_cleared();
     if (failures != 0) {
         std::fprintf(stderr, "app_migration_importer_sessions_test: %d check(s) failed\n", failures);
         return 1;
