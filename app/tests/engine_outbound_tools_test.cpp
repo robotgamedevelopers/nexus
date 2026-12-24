@@ -229,14 +229,18 @@ void test_plan(Policy& policy) {
     fs::remove_all(dir, ec);
 }
 
-// The tools lease from the vault as the engine opened it: wrapped seat keys and a _MAS key of the configured owner.
-// Catches a mailbox password that no longer opens once the server wraps its seat keys.
-void test_lease_from_the_wrapped_vault() {
+// nexus_mail from the calling AI's connection to the login on the wire, with its password leased from the vault as the
+// engine keeps it: seat keys wrapped, a _MAS key of the configured owner. Catches a lease that opens the vault without
+// the engine's wrapping-key store or owner, which refuses every mail call once the server wraps its seat keys.
+void test_mail_from_the_wrapped_vault(Policy& policy) {
     namespace v = nexus::app::vault;
     const fs::path base = fs::current_path() / "outbound-wrapped";
     std::error_code ec;
     fs::remove_all(base, ec);
-    fs::create_directories(base / "state", ec);
+    fs::create_directories(base / "state" / "nexus-config", ec);
+    const fs::path p = base / "state" / "nexus-config" / "credentials.json";
+    std::ofstream(p) << kFile;
+    ::chmod(p.c_str(), 0600);
     const auto keys = std::make_shared<v::FileWrapKeyStore>((base / "wrap").string());
     {
         v::VaultStore store((base / "state" / "vault").string(), keys, "made-up-owner");
@@ -246,11 +250,36 @@ void test_lease_from_the_wrapped_vault() {
         CHECK(store.mint_identity_keys("emma", id).ok());
         CHECK(store.accept_secret("emma", "MOX_EMMA", v::SecretBytes(std::string_view(kPassword)), id).ok());
     }
-    const auto tools = eng::make_outbound_tools((base / "state").string(), keys, "made-up-owner", {});
-    v::SecretBytes out;
-    std::string why;
-    CHECK_MSG(tools->secrets->lease("emma", "MOX_EMMA", out, why), why);
-    CHECK(out.view_utf8() == kPassword);
+    struct Ran {
+        broker::BrokerInfraResult r;
+        std::string sent;
+    };
+    // The tools as the engine makes them; only the TLS library is the fake.
+    const auto mail = [&](std::shared_ptr<v::WrapKeyStore> wrap, const std::string& owner) {
+        const auto tools = eng::make_outbound_tools((base / "state").string(), std::move(wrap), owner, policy.fn());
+        tools->mail.reset();
+        auto backend = std::make_unique<fake::Backend>();
+        fake::Backend& wire = *backend;
+        backend->script.response = "* OK hi\r\nA1 OK\r\nA2 OK\r\n* SEARCH\r\nA3 OK\r\n";
+        tools->backend = std::move(backend);
+        tools->mail = std::make_shared<const ob::MailClient>(
+            *tools->backend, tools->secrets.get(), [] { return std::uint64_t{0}; },
+            ob::MailEnv{[] { return std::int64_t{0}; }, [] { return std::string("t"); }});
+        std::atomic<bool> cancel{false};
+        auto plan = eng::plan_outbound_tool(tools, caller("emma"), "nexus_mail", json(R"({"action":"list"})"));
+        CHECK(plan && plan->work);
+        Ran out{plan->work(cancel), {}};
+        out.sent = wire.sent.str();
+        return out;
+    };
+    const Ran ok = mail(keys, "made-up-owner");
+    CHECK_MSG(ok.r.ok && ok.r.text == std::string(ob::kMailBanner) + "\n(no messages in INBOX)", ok.r.text);
+    CHECK(ok.sent.find(kPassword) != std::string::npos);
+    CHECK(ok.r.text.find(kPassword) == std::string::npos);
+    for (const Ran& no : {mail(nullptr, "made-up-owner"), mail(keys, "")}) {
+        CHECK_MSG(!no.r.ok && no.r.text.find("unavailable") != std::string::npos, no.r.text);
+        CHECK(no.sent.find(kPassword) == std::string::npos && no.r.text.find(kPassword) == std::string::npos);
+    }
     fs::remove_all(base, ec);
 }
 
@@ -262,7 +291,7 @@ int main() {
     test_credentials_file();
     test_resolve(policy);
     test_plan(policy);
-    test_lease_from_the_wrapped_vault();
+    test_mail_from_the_wrapped_vault(policy);
     std::printf("engine_outbound_tools_test: %d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }
