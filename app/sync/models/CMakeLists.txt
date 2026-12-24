@@ -49,7 +49,8 @@ endfunction()
 # 2026-12-22). Each half checked alone is the same check. The reasons are in AppSync.tla, which composes
 # AppSyncStoreHalf.tla and AppSyncCmdHalf.tla:
 # - Each half's module declares only its own variables, so SANY refuses a guard or an update there that
-#   reaches the other half. AppSyncStoreOnly.cfg and AppSyncCmdOnly.cfg check those two modules on their own,
+#   reaches the other half. AppSyncStoreOnly.cfg (nightly, with the wire-1 window:
+#   AppSyncFullStoreOnly.cfg) and AppSyncCmdOnly.cfg check those two modules on their own,
 #   so a guard written in the composing module cannot hide a step from them.
 # - Separable (every step changes one half, or clears the stream with a command step) is checked by
 #   AppSync.cfg, AppSyncStore.cfg, AppSyncFullStore.cfg and AppSyncFull.cfg. StoreAlone and CmdAlone (each
@@ -78,7 +79,9 @@ app_sync_tlc(app_sync_tlc_cap_only AppSync AppSyncCapOnly.cfg pass)
 app_sync_tlc(app_sync_tlc_model_full AppSync AppSyncFull.cfg pass)
 app_sync_tlc(app_sync_tlc_model_full_store AppSync AppSyncFullStore.cfg pass)
 app_sync_tlc(app_sync_tlc_live_cmd_full AppSync AppSyncLiveCmdFull.cfg pass)
-set(app_sync_nightly app_sync_tlc_model_full app_sync_tlc_model_full_store app_sync_tlc_live_cmd_full)
+app_sync_tlc(app_sync_tlc_full_store_only AppSyncStoreHalf AppSyncFullStoreOnly.cfg pass)
+set(app_sync_nightly app_sync_tlc_model_full app_sync_tlc_model_full_store app_sync_tlc_live_cmd_full
+    app_sync_tlc_full_store_only)
 set_property(TEST ${app_sync_nightly} APPEND PROPERTY LABELS nightly)
 set_tests_properties(${app_sync_nightly} PROPERTIES TIMEOUT 0)
 app_sync_tlc(app_sync_tlc_coupled_halves AppSync witnesses/WAppSyncCoupledHalves.cfg action PROPERTY Separable)
