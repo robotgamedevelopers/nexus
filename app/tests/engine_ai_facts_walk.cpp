@@ -125,12 +125,15 @@ int main(int argc, char** argv) {
         switch (rng() % 9) {
             case 0:
             case 1: {
-                // Seen while its turn is open, or opened and ended between two polls.
-                const std::uint64_t turn = open_turn();
+                // A turn left open (across a reopened server too) or a new one. Seen while it is open, or ended between
+                // two polls: known by its text alone, or, ended with none, by the driver's flag alone.
+                const bool standing = snap.open_turn != 0 && !snap.turn_answered && !snap.last_turn_errored;
+                const std::uint64_t turn = standing ? snap.open_turn : open_turn();
+                const bool by_text = !half && rng() % 2 == 0;
                 snap.sign_in_held = false;
                 snap.open_turn = half ? turn : 0;
-                snap.turn_answered = half;
-                if (!half) say(turn);
+                snap.turn_answered = !by_text;
+                if (by_text) say(turn);
                 record("answer", s);
                 break;
             }

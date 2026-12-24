@@ -16,10 +16,11 @@ bool has_sign_in(const std::string& provider) {
            provider == "muse" || provider == "mock";
 }
 
-// The newest turn the AI answered in, 0 for none: the open one once it said something, else the last its text is of. The
-// driver's own flag is gone when a turn ends, so a turn that opened and ended between two polls is found by its text.
+// The newest turn the AI answered in, 0 for none: by the driver's own flag the open one, or the last one opened when it
+// ended well; else the last its text is of, for a turn whose end cleared the flag between two polls.
 std::uint64_t answered_turn(const drivers::SessionSnapshot& snap) {
-    if (snap.open_turn != 0 && snap.turn_answered) return snap.open_turn;
+    if (snap.turn_answered && snap.open_turn != 0) return snap.open_turn;
+    if (snap.turn_answered && snap.next_turn > 1) return snap.next_turn - 1;
     using Kind = drivers::SessionSnapshot::TranscriptItem::Kind;
     for (auto it = snap.transcript.rbegin(); it != snap.transcript.rend(); ++it) {
         if (it->kind == Kind::AiText) return it->turn;
@@ -163,8 +164,9 @@ void AiFacts::session_seen(const drivers::SessionSnapshot& snap, std::uint64_t s
     const std::uint64_t opened = snap.next_turn == 0 ? 0 : snap.next_turn - 1;
     const auto [it, made] = sessions_.try_emplace(sid);
     if (made) {
-        // What it came with is of a former run: a stored hold or answer is no news of the account.
-        seen.answered = opened;
+        // What it came with is of a former run: a stored hold or answer is no news of the account. A turn still open
+        // and unanswered (a driver handed over in the middle of one) can still answer in this run.
+        seen.answered = snap.open_turn != 0 && !snap.turn_answered ? snap.open_turn - 1 : opened;
         it->second = std::move(seen);
         dirty_ = true;
         return;
