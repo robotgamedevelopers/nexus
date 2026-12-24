@@ -326,8 +326,9 @@ void test_github_admin_token_injected_redacted_no_cap() {
     CHECK(!is_err);
     CHECK(rig.backend->calls == 1);
     CHECK(rig.lookups == 1);
+    // Planned at the submit, to check it, and again at its start (walled_runner.cpp submit).
     // The broker's own run, walled for the admin too: its own wall, no seat wall, gh's config granted read-only.
-    CHECK(rig.wall.calls == 0 && rig.wall.broker_calls == 1);
+    CHECK(rig.wall.calls == 0 && rig.wall.broker_calls == 2);
     CHECK(!rig.backend->last.unwalled);
     CHECK(rig.backend->last.argv.size() == 7 && rig.backend->last.argv[0] == "/fake/broker-wall" &&
           rig.backend->last.argv[1] == "/fake/bin/gh" && rig.backend->last.argv[2] == "pr");
@@ -418,7 +419,7 @@ void test_github_non_admin_runs_as_broker() {
                  deferred),
         is_err);
     CHECK(deferred && !is_err);
-    CHECK(rig.backend->calls == 1 && rig.wall.calls == 0 && rig.wall.broker_calls == 1);
+    CHECK(rig.backend->calls == 1 && rig.wall.calls == 0 && rig.wall.broker_calls == 2);
     CHECK(rig.wall.last_broker.run_name == "bo");
     for (const std::string& rd : rig.wall.last_broker.read_dirs) CHECK(!contains(rd, "/work/"));
     CHECK(rig.backend->last_secrets["GH_TOKEN"] == kFakeToken);
@@ -498,7 +499,7 @@ void test_ssh_admin_plan_and_deadlines() {
                  deferred),
         is_err);
     CHECK(deferred && !is_err);
-    CHECK(rig.backend->calls == 1 && !rig.backend->last.unwalled && rig.wall.broker_calls == 1);
+    CHECK(rig.backend->calls == 1 && !rig.backend->last.unwalled && rig.wall.broker_calls == 2);
     CHECK(rig.backend->last.argv.size() > 1 && rig.backend->last.argv[1] == "/usr/bin/ssh");
     CHECK(rig.wall.last_broker.read_dirs.size() == 1 && contains(rig.wall.last_broker.read_dirs[0], "/broker/ssh"));
     std::string why;

@@ -150,6 +150,7 @@ void test_grok_loaded_after_a_restart() {
     CHECK(mgr->session("1")->goal == "reply done");
     mgr.reset();
     open();
+    hear(R"({"jsonrpc":"2.0","id":2,"result":{}})");  // the load is answered; what came before it is replay (row 2.3)
     hear(updated("child", "complete"));
     CHECK(mgr->session("1")->goal == "reply done");
     hear(updated("p", "complete"));

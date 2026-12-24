@@ -161,6 +161,8 @@ void test_real_threads_queue_past_busy_workers() {
     CHECK(coord.queued_job_count() == 0);
     coord.shutdown();
     CHECK(coord.active_worker_count() == 0);
+}
+
 /**
  * Each room counts its own workers: a guard job (reserved_room) holding a worker never keeps an ordinary job from its
  * worker, and the reverse. (The ordinary room's limit counted every worker, the guard room's too.)
