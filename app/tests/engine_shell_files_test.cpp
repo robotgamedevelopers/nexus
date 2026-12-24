@@ -198,6 +198,37 @@ void test_protected_paths() {
     put(none / ".git" / "config", "the person's");
     CHECK(engine::ProtectedProject::hold(held, cancel)->leave().empty());
     CHECK(fs::file_size(none / ".git" / "config") == 12u);
+    // Stopped commands together take one short putting back, whatever goes on filling the folder.
+    {
+        const fs::path busy = project("busy");
+        const auto shared = std::make_shared<engine::ProtectedProject>(busy.string());
+        std::vector<std::unique_ptr<engine::ProtectedProject::Hold>> holds;
+        for (int i = 0; i < 6; ++i) holds.push_back(engine::ProtectedProject::hold(shared, cancel));
+        put(busy / ".git" / "config", "evil");
+        std::atomic<bool> over{false};
+        std::thread filler([&]() {
+            for (int i = 0; !over; ++i) {
+                std::error_code ec;
+                fs::create_directories(busy / ".claude" / std::to_string(i) / "a" / "b", ec);
+            }
+        });
+        const auto t0 = std::chrono::steady_clock::now();
+        for (auto& h : holds) (void)h->leave(true);
+        CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(8));
+        CHECK(fs::file_size(busy / ".git" / "config") == 7u);
+        over = true;
+        filler.join();
+    }
+    // Links cost what they say.
+    {
+        const fs::path links = base / "links";
+        fs::create_directories(links / ".claude" / "many");
+        const std::string target(4000, 't');
+        for (int i = 0; i < 30000; ++i) fs::create_symlink(target, links / ".claude" / "many" / std::to_string(i));
+        const engine::ProtectedPaths of_links(links.string());
+        CHECK(of_links.restore_changed().empty());
+        fs::remove_all(links);
+    }
     // A folder too large to hold keeps nothing beside or above it from being held, whichever was made first.
     for (const bool first : {true, false}) {
         const fs::path p = base / (first ? "large-first" : "large-last");

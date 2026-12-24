@@ -31,7 +31,14 @@ Leave(r) ==
     /\ said' = (file /= before[r])
     /\ file' = before[r]
     /\ UNCHANGED before
-Next == \E r \in Runs : Enter(r) \/ Leave(r) \/ \E v \in {"good", "bad", "gone"} : Change(r, v)
+\* A stopped command that is not the last looks at nothing: nobody is told, and the last puts it right.
+Stopped(r) ==
+    /\ r \in inside
+    /\ inside /= {r}
+    /\ inside' = inside \ {r}
+    /\ said' = FALSE
+    /\ UNCHANGED <<file, before>>
+Next == \E r \in Runs : Enter(r) \/ Leave(r) \/ Stopped(r) \/ \E v \in {"good", "bad", "gone"} : Change(r, v)
 Spec == Init /\ [][Next]_vars
 
 TypeOK == file \in {"good", "bad", "gone"} /\ inside \subseteq Runs /\ said \in BOOLEAN

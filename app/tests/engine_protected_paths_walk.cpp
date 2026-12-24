@@ -65,10 +65,12 @@ int main(int argc, char** argv) {
             make(kValues[random.below(3)]);
             emit("change", r);
         } else {
-            said = !holds[r]->leave().empty();
+            const bool others = inside[1] + inside[2] + inside[3] > 1;
+            const bool stopped = random.below(2) == 0;
+            said = !holds[r]->leave(stopped).empty();
             holds[r].reset();
             inside[r] = false;
-            emit("leave", r);
+            emit(stopped && others ? "stopped" : "leave", r);
         }
     }
     fs::remove_all(dir);

@@ -77,11 +77,13 @@ public:
     // One command's part in it. However the command ends, begun or refused, this ends with it, and the paths are looked at.
     class Hold {
     public:
-        ~Hold() { (void)leave(); }
+        ~Hold() { (void)leave(true); }
         Hold(const Hold&) = delete;
         Hold& operator=(const Hold&) = delete;
-        // Once every process of the command has ended: ProtectedPaths::restore_changed.
-        std::string leave() { return project_ ? std::exchange(project_, nullptr)->leave() : std::string(); }
+        // Once every process of the command has ended: ProtectedPaths::restore_changed. `stopped`: its answer was given.
+        std::string leave(bool stopped = false) {
+            return project_ ? std::exchange(project_, nullptr)->leave(stopped) : std::string();
+        }
 
     private:
         friend class ProtectedProject;
@@ -93,7 +95,7 @@ public:
 
 private:
     bool enter(const std::atomic<bool>& cancel);
-    std::string leave();
+    std::string leave(bool stopped);
     std::mutex mu_;
     std::string project_;
     int inside_ = 0;

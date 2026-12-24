@@ -369,7 +369,7 @@ void ProjectShell::finish(Shared& shared, Run& run, WalledRunResult& result) {
         run.answer.emplace(ok, std::move(text));
     };
     if (run.guarded) {
-        const std::string changed = run.guarded->leave();
+        const std::string changed = run.guarded->leave(result.cancelled);
         run.guarded.reset();
         if (!changed.empty()) {
             return done(false, "Refused: protected path " + changed + " cannot be modified inside the sandbox");

@@ -142,6 +142,8 @@ ProtectedPaths::Entry entry_of(int parent, const std::string& name, const struct
     if (S_ISLNK(st.st_mode)) {
         e.kind = 'l';
         e.data = link_target(parent, name);
+        if (e.data.size() > room) return unkept('l', st);
+        room -= e.data.size();
         return e;
     }
     if (S_ISDIR(st.st_mode)) {
@@ -152,12 +154,12 @@ ProtectedPaths::Entry entry_of(int parent, const std::string& name, const struct
     const std::uint64_t size = static_cast<std::uint64_t>(st.st_size);
     const Fd f = size <= kKeptBytes && size <= room ? open_file(parent, name) : Fd();
     if (f) {
-        char buf[65536];
+        std::vector<char> buf(65536);  // not on a worker's stack, which may be small
         while (e.data.size() <= size) {
-            const ssize_t n = ::read(f.fd, buf, sizeof(buf));
+            const ssize_t n = ::read(f.fd, buf.data(), buf.size());
             if (n < 0 && errno == EINTR) continue;
             if (n <= 0) break;
-            e.data.append(buf, static_cast<std::size_t>(n));
+            e.data.append(buf.data(), static_cast<std::size_t>(n));
         }
     }
     if (!f || e.data.size() != size) return unkept('f', st);
@@ -217,14 +219,14 @@ bool same_bytes(int parent, const std::string& name, const std::string& was) {
     const Fd f = open_file(parent, name);
     if (!f) return false;
     std::size_t done = 0;
-    char buf[65536];
+    std::vector<char> buf(65536);  // not on a worker's stack, which may be small
     for (;;) {
-        const ssize_t n = ::read(f.fd, buf, sizeof(buf));
+        const ssize_t n = ::read(f.fd, buf.data(), buf.size());
         if (n < 0 && errno == EINTR) continue;
         if (n < 0) return false;
         if (n == 0) return done == was.size();
         const std::size_t got = static_cast<std::size_t>(n);
-        if (got > was.size() - done || was.compare(done, got, buf, got) != 0) return false;
+        if (got > was.size() - done || was.compare(done, got, buf.data(), got) != 0) return false;
         done += got;
     }
 }
@@ -325,6 +327,13 @@ bool put_back(int parent, const std::string& name, const std::string& as, const 
         const Fd dir(::openat(parent, name.c_str(), kDir));
         if (!dir) return true;
         const std::string beneath = as.empty() ? std::string() : as + "/";
+        // What was there first: the rest may be more than there is time for.
+        for (auto it = before.upper_bound(beneath); it != before.end() && !stop(); ++it) {
+            if (it->first.compare(0, beneath.size(), beneath) != 0) break;
+            const std::string n = it->first.substr(beneath.size());
+            if (n.find('/') != std::string::npos) continue;
+            changed = put_back(dir.fd, n, it->first, before, stop) || changed;
+        }
         // Again until a reading finds none: some file systems pass over names while others are removed.
         for (bool more = true; more && !stop();) {
             more = false;
@@ -337,12 +346,6 @@ bool put_back(int parent, const std::string& name, const std::string& as, const 
                 }
                 return !stop();
             });
-        }
-        for (auto it = before.upper_bound(beneath); it != before.end() && !stop(); ++it) {
-            if (it->first.compare(0, beneath.size(), beneath) != 0) break;
-            const std::string n = it->first.substr(beneath.size());
-            if (n.find('/') != std::string::npos) continue;
-            changed = put_back(dir.fd, n, it->first, before, stop) || changed;
         }
         if (!same_mode) tried(::fchmod(dir.fd, static_cast<mode_t>(was.mode)));
         return changed;
@@ -420,6 +423,8 @@ namespace {
 // How long the reading, and the putting back, of one project's protected paths may take. Past it something the AI left
 // running is outpacing the server, and the engine's close waits for this.
 constexpr std::chrono::seconds kAtMost{10};
+// The same for a command that was stopped: the person, a restart or the engine's close waits for it.
+constexpr std::chrono::seconds kStopped{2};
 
 ProtectedPaths::Stop after(std::chrono::seconds time, const std::atomic<bool>* cancel) {
     return [end = std::chrono::steady_clock::now() + time, cancel]() {
@@ -449,9 +454,13 @@ bool ProtectedProject::enter(const std::atomic<bool>& cancel) {
     return true;
 }
 
-std::string ProtectedProject::leave() {
+std::string ProtectedProject::leave(bool stopped) {
     std::lock_guard<std::mutex> lock(mu_);
-    const auto stop = after(kAtMost, nullptr);
+    if (stopped && inside_ > 1) {  // nobody is told what this finds; the last of them puts it right for all
+        --inside_;
+        return {};
+    }
+    const auto stop = after(stopped ? kStopped : kAtMost, nullptr);
     const std::string changed = before_->restore_changed(stop);
     // Cut short, what was found is kept: the next command's end goes on with it.
     if (--inside_ == 0 && !stop()) before_.reset();

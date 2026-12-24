@@ -6,6 +6,7 @@ VARIABLE cursor
 Step(e) ==
     CASE e.op = "enter" -> Enter(e.run)
       [] e.op = "leave" -> Leave(e.run)
+      [] e.op = "stopped" -> Stopped(e.run)
       [] e.op = "change" -> Change(e.run, e.file)
       [] OTHER -> FALSE
 TraceInit == Init /\ cursor = 1
