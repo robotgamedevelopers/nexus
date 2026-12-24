@@ -370,6 +370,7 @@ void a_refused_steer_goes_back() {
     CHECK(r.mgr->submit_prompt("s", "hello", nullptr, false, 10).is_ok());
     CHECK(r.mgr->poll_session("s", 0, 11).is_ok());
     r.out(R"({"id":)" + r.id_of("initialize") + R"(,"result":{}})", 12);
+    r.out(R"({"id":)" + r.id_of("account/read") + R"(,"result":{"account":{"type":"chatgpt","planType":"plus"}}})", 12);
     r.out(R"({"id":)" + r.id_of("thread/start") + R"(,"result":{"thread":{"id":"th"}}})", 13);
     r.out(R"({"method":"turn/started","params":{"threadId":"th","turn":{"id":"t"}}})", 14);
     CHECK(r.snap().open_turn != 0);

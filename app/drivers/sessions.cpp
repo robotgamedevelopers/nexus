@@ -2,6 +2,7 @@
 #include <cstdio>
 #include "sessions.h"
 #include "startup_text.h"
+#include "login_words.h"
 #include "peer_start.h"
 #include "muse_resume_read.h"
 #if !defined(_WIN32)
@@ -1859,21 +1860,6 @@ bool session_was_lost(std::string_view words) {
     return false;
 }
 
-// v1's test of an open refused for want of a login (driver.py:552-560).
-bool refused_login(const JsonValue& err, std::string_view words) {
-    const auto code = err.get_i64("code");
-    if (code != -32000 && code != -32001) return false;
-    std::string detail = lowered(words);
-    const auto keep = [](char c) { return c != '.' && c != ' '; };
-    detail.erase(detail.begin(), std::find_if(detail.begin(), detail.end(), keep));
-    detail.erase(std::find_if(detail.rbegin(), detail.rend(), keep).base(), detail.end());
-    for (const char* s : {"auth required", "authentication required", "unauthorized", "invalid token", "invalid_grant",
-                          "not authenticated", "not logged in"}) {
-        if (detail == s) return true;
-    }
-    return false;
-}
-
 }  // namespace
 
 Status DriverSessionManager::reopen_lost_session(Runtime& rt, std::uint64_t now_ms) {
@@ -1920,7 +1906,9 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
             asked.empty()) {
             return advance_muse_boot(rt, doc, now_ms);  // muse_host.cpp: what comes before its open and after it
         }
-        if (!asked.empty() && !doc.get("id") && (loading || rt.snap.config.harness != Harness::Muse) &&
+        const bool replays = rt.snap.config.harness != Harness::Muse ||
+                             (loading && rt.codex_boot == Runtime::CodexBoot::OpenThread);
+        if (!asked.empty() && !doc.get("id") && replays &&
             !(rt.snap.config.harness == Harness::Grok && asked == "_x.ai/models/update")) {
             return Status::ok();
         }
@@ -1931,13 +1919,13 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
             const JsonValue* err = doc.get("error");
             const std::string words = err ? err->get_str("message").value_or("") : std::string();
             if (loading && session_was_lost(words)) return reopen_lost_session(rt, now_ms);
-            if (err && refused_login(*err, words)) {
+            if (auto login = err ? rpc_login_refusal(method, *err, std::nullopt) : std::nullopt) {
+                // Signed out: held for the login. A network that failed is no refusal of it: the login is kept.
+                if (login->code != proto::ErrorCode::NoCredential) return fail_codex_boot(rt, login->cause);
                 hold_for_sign_in(rt, 0, now_ms);
                 rt.refused_login = false;  // fail_codex_boot ends this driver itself
-                return fail_codex_boot(rt, "The harness refused " + method + ": " + words);
             }
-            return fail_codex_boot(rt, words.empty() ? "The harness refused " + method + "."
-                                                     : "The harness refused " + method + ": " + words);
+            return fail_codex_boot(rt, refused_words(method, err));
         }
         std::vector<proto::DriverMessage> evs;
         const Status fed = rt.adapter->feed_vendor_line(line, 0, evs, now_ms);

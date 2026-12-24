@@ -955,7 +955,8 @@ void rpc_turn(Rig& r, Harness h, Answers answers) {
     if (h == Harness::Codex) {
         REQUIRE(r.host.wrote("\"thread/start\"") + r.host.wrote("\"account/read\"") >= 1);
     } else {
-        REQUIRE(r.host.wrote(h == Harness::Muse ? "\"session/start\"" : "\"session/new\"") >= 1);
+        // (Muse's account is read before its open too.)
+        REQUIRE(r.host.wrote(h == Harness::Muse ? "\"account/read\"" : "\"session/new\"") >= 1);
     }
 }
 
