@@ -30,6 +30,16 @@ struct TranscriptFacts {
     const std::vector<sync::SyncedTranscriptEntry>* entries = nullptr;   // never null in an answer
 };
 
+// An image a reply names by its path, as the window has it so far.
+struct ReplyImageFacts {
+    enum class State : std::uint8_t { Asking, Shown, Refused };
+    State state = State::Asking;
+    std::string refusal;                   // refused: the server's code (and detail), which the game words
+    const std::uint8_t* data = nullptr;    // shown: the file's own bytes
+    std::size_t size = 0;
+    std::uint32_t width_px = 0, height_px = 0;
+};
+
 class WindowFacts {
 public:
     using BytesFn = std::function<void(const std::uint8_t* data, std::size_t size)>;
@@ -54,6 +64,12 @@ public:
     virtual bool blob(std::string_view blob_id, const BytesFn& read) const { (void)blob_id; (void)read; return false; }
     // Why the server refused a blob (a code, which the game words); empty for no refusal.
     virtual std::string blob_refusal(std::string_view blob_id) const { (void)blob_id; return {}; }
+    // The image a reply of `session_id` names by `path`. Asking is what has the server asked: call it for each image
+    // drawn, in every frame that draws it, and one no frame has drawn for a while may be let go.
+    virtual ReplyImageFacts reply_image(std::uint64_t session_id, std::string_view path, std::string_view alt) const {
+        (void)session_id; (void)path; (void)alt;
+        return {};
+    }
 };
 
 // The part of the window that is still drawn by hand (app/window/widget_renderer.*), whole, as RGBA8 in the frame's own
