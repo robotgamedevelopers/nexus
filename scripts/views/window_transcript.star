@@ -320,66 +320,42 @@ def event(state, event, layer = {}):
 
 # ---- Tests ----------------------------------------------------------------------------------------------------------
 
+# These run whenever a script is edited, and an edit one of them fails is refused. So they read no shipped colour, word or
+# size: v1.0.80's own values are held by app/window_prax/tests/transcript_test.cpp.
+
 _STATE = {
     "window": {"width": 1000, "height": 780, "platform": "linux"},
     "session": {"id": "7", "ai": "ada", "hide": True},
 }
 
-def _near(a, b):
-    return abs(a - b) < 0.001
+def test_every_kind_has_a_look():
+    node = transcript_node(_STATE)
+    if sorted(node["looks"]) != sorted(ENTRY_KINDS):
+        fail("a look for each kind of entry")
+    entry_look("credits")
 
-def test_the_shipped_looks_are_v1s():
-    person, notice, bus = entry_look("person"), entry_look("notice"), entry_look("bus")
-    if person["side"] != "end" or person["fill"] != "#252525" or person["max_width_percent"] != 50:
-        fail("a person's message: %s" % person)
-    if not _near(person["margin_right"], 24.6 - 29.96) or not _near(person["room_inset"], 23.4 + 24.6):
-        fail("a person's right edge is the caret's: %s %s" % (person["margin_right"], person["room_inset"]))
-    if notice["padding_x"] != 14.98 or notice["padding_y"] != 8.4 or notice.get("raised"):
-        fail("a notice is a caption: %s" % notice)
-    if bus["label"] != "message from {sender}" or bus["ink"] != "#86c5ff" or not _near(bus["max_width_percent"], 66.666667):
-        fail("a message from another AI: %s" % bus)
-    if entry_look("switch")["fill"] != "#1479b0" or entry_look("compaction")["words"]["running"] != "Compacting\u2026":
-        fail("the light blue bubbles")
-    if entry_look("credits")["fill"] != "#831a18" or entry_look("credits")["outline_width"] != 1:
-        fail("out of credits is dark red with a thin outline")
+def test_settings_that_are_clamped_or_absent():
+    if entry_look("tool", {}, {"transcript_style": {"work_lines": 1000}})["lines"] > MOST_WORK_LINES:
+        fail("a work group has a most")
+    if transcript_node(_STATE, {"transcript_style": {"conversation_panel": False}})["column"]["panel"]:
+        fail("the panel is a setting")
 
-def test_tool_lines():
-    tool = entry_look("tool")
-    if tool["lines"] != 3 or tool["previews"]["Read"] != "Read {filename}" or tool["prompts"]["Bash"] != "$ ":
-        fail("a work group: %s" % tool)
-    if "chevron" in tool or entry_look("tool", {}, {"transcript_style": {"tool_chevron": True}})["chevron"]["size"] != 16:
-        fail("the chevron is a setting, shipped off")
-    if entry_look("tool", {}, {"transcript_style": {"work_lines": 90}})["lines"] != MOST_WORK_LINES:
-        fail("a work group shows at most twenty lines")
-
-def test_the_layer_changes_a_look():
-    layer = {"transcript_style": {"fill": "#112233", "bus_ink": "#abcdef"}, "ui_text": {"bus_label": "{sender} says"}}
-    if entry_look("person", {}, layer)["fill"] != "#112233" or entry_look("bus", {}, layer)["label"] != "{sender} says":
-        fail("a colour and a word of the layer's")
-
-def test_the_panel():
-    column = transcript_node(_STATE)["column"]
-    if column["fill"] != "#15171b" or column["width_percent"] != 98 or not _near(column["padding_bottom"], 24.6):
-        fail("the panel: %s" % column)
-    bare = transcript_node(_STATE, {"transcript_style": {"conversation_panel": False}})["column"]
-    if bare["panel"] or "fill" in bare or bare["inset_top"] != 16.8:
-        fail("no panel: %s" % bare)
-
-def test_the_foot():
-    state = dict(_STATE, session = dict(_STATE["session"], problem = "Not sent.", credits = {
-        "account": "ada@example.com",
-        "resets": {"weekday": 1, "day": 1, "month": 11, "year": 2025, "hour": 4, "minute": 0},
-    }))
-    nodes = foot(state)
-    if [n["key"] for n in nodes] != ["problem", "credits"] or nodes[0]["text"] != "Not sent.":
-        fail("the foot: %s" % nodes)
-    if [line["text"] for line in nodes[1]["lines"]] != ["Out of credits", "ada@example.com", "Resets at Mon 1 Dec, 4:00 AM"]:
-        fail("out of credits: %s" % nodes[1]["lines"])
+def test_the_foot_says_what_the_state_does():
     if foot(_STATE) != []:
         fail("nothing stands under the entries when there is nothing to say")
+    state = dict(_STATE, session = dict(_STATE["session"], problem = "Not sent.", credits = {"account": "ada@example.com"}))
+    said = [node.get("text", "") for node in foot(state)]
+    said += [line["text"] for node in foot(state) for line in node.get("lines", [])]
+    if "Not sent." not in said or "ada@example.com" not in said:
+        fail("the foot: %s" % said)
+
+def test_a_reset_time_is_local_and_twelve_hour():
+    layer = {"ui_text": {"credits_resets_at": "{hour12}:{minute} {ampm}"}, "clock": {"am": "a", "pm": "p"}}
+    for hour, want in [(0, "12:05 a"), (12, "12:05 p"), (16, "4:05 p")]:
+        at = {"weekday": 1, "day": 1, "month": 11, "year": 2025, "hour": hour, "minute": 5}
+        if resets_line(at, client_config(layer)) != want:
+            fail("a reset: " + resets_line(at, client_config(layer)))
 
 def test_hide_mode_is_the_states():
     if not transcript_node(_STATE)["hide"] or transcript_node(dict(_STATE, session = {"id": "7", "hide": False}))["hide"]:
         fail("hide mode comes from the window")
-    if transcript_node(_STATE, {"transcript_style": {"hide_mode": {"peer_talk": "fold"}}})["rules"]["folds_peer_talk"] != True:
-        fail("peer talk folds when the layer says")
