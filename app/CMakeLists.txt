@@ -1582,13 +1582,15 @@ if(NEXUS_UNIFIED_ENGINE)
 
             # Row 1.3: a seat endpoint's connections (SeatStreams). On every pull request: the model at a budget of 2
             # with its deadlock check, nine reversed witnesses, and the trace walk with its reversed (faulty) walk.
-            # Nightly (each takes minutes): the model at a budget of 4, its four-byte and carriage-return size, its
+            # Nightly (each takes minutes): the model at a budget of 4, its carriage-return and eight-byte sizes, its
             # liveness, and the fault-free run at the at-budget witness's size.
             engine_tlc(app_engine_tlc_seat_streams EngineSeatStreams EngineSeatStreams.cfg pass)
             engine_tlc(app_engine_tlc_seat_streams_wide EngineSeatStreams EngineSeatStreamsWide.cfg pass)
+            engine_tlc(app_engine_tlc_seat_streams_long EngineSeatStreams EngineSeatStreamsLong.cfg pass)
             engine_tlc(app_engine_tlc_seat_live EngineSeatStreams EngineSeatStreamsLive.cfg pass)
             engine_tlc(app_engine_tlc_seat_at_budget_clean EngineSeatStreams EngineSeatStreamsAtBudget.cfg pass NODEADLOCK)
-            set_tests_properties(app_engine_tlc_seat_streams app_engine_tlc_seat_streams_wide app_engine_tlc_seat_live
+            set_tests_properties(app_engine_tlc_seat_streams app_engine_tlc_seat_streams_wide app_engine_tlc_seat_streams_long
+                                 app_engine_tlc_seat_live
                                  app_engine_tlc_seat_at_budget_clean PROPERTIES LABELS "model;nightly")
             engine_tlc(app_engine_tlc_seat_no_skip EngineSeatStreams witnesses/WEngineSeatNoSkip.cfg
                        invariant PROPERTY ConnStaysUp NODEADLOCK)
