@@ -187,6 +187,7 @@ int main() {
              Types{"Control-Shift-U, Linux", Linux, 'u', mod::control | mod::shift, true},
              Types{"an Alt code's digit", Windows, 0x62, mod::alt, true},
              Types{"the same with Num Lock off", Windows, 0x28, mod::alt, true},
+             Types{"a hex Alt code's digit", Windows, 'E', mod::alt, true},
              Types{"Enter", Mac, 0x0D, 0, false}, Types{"Escape", Linux, 0xFF1B, 0, false}, Types{"F5", Windows, 0x74, 0, false},
              Types{"an arrow", Windows, 0x28, 0, false}, Types{"Command-Up, Linux", Linux, 0xFF52, mod::alt, false},
              Types{"Command-Q, Mac", Mac, 'q', mod::super, false}, Types{"Command-Shift-A, Linux", Linux, 'a', mod::alt | mod::shift, false},

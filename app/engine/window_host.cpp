@@ -128,7 +128,11 @@ bool WindowHost::refresh(const Context& c, std::string& error) {
     }
     // Whose cards the person sees: the hand-drawn window's where the game has none to show, and the game's once it is
     // drawn (paint).
-    if (!ok) c.shell.set_painter_cards(false);
+    if (!ok) {
+        // The help sheet has no hand-drawn one to stand in: it closes, or it would come and go with each frame.
+        if (c.shell.help_open()) c.shell.set_help(false);
+        c.shell.set_painter_cards(false);
+    }
     if (ok) {
         drawn_layer_ = made.layer;
         failure = !c.script_error.empty() ? c.script_error : event_error_;
@@ -305,9 +309,11 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
             (void)refresh(c, error);
             return true;
         }
-        if (card && !event_error_.empty()) {   // its script failed: the hand-drawn window has the card, and this key
+        if (card && !event_error_.empty()) {
+            // Its script failed: the hand-drawn window has the card, and this key; the help sheet closes and keeps it.
+            const bool help = c.shell.help_open();
             (void)refresh(c, error);
-            return false;
+            return help;
         }
         // A key it lets by, with no action of its own here yet, is the hand-drawn window's; none is while the script fails.
         if (held) return !event_error_.empty();
