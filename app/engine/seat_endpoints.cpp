@@ -117,13 +117,29 @@ ssize_t recv_with_fds(int fd, char* buf, std::size_t cap, std::vector<int>* fds,
 }
 
 // Closes a seat's own socket. What is still queued in it may carry descriptors, which the kernel would drop at the
-// close, with their linger; nothing more can be queued once it is shut, so what is there is taken first.
+// close, with their linger, so what is there is taken first: once before the socket is shut (macOS drops what is queued
+// when the read side is shut) and, nothing more being able to come, once after. The first is bounded: its peer may
+// still be writing.
 void drain_and_close(int fd) {
-    (void)::shutdown(fd, SHUT_RDWR);
     char buf[4096];
-    for (;;) {
-        const ssize_t n = recv_with_fds(fd, buf, sizeof(buf), nullptr, nullptr);
-        if (n == 0 || (n < 0 && errno != EINTR)) break;
+    const auto drain = [&](int reads) {
+        for (int i = 0; reads == 0 || i < reads; ++i) {
+            const ssize_t n = recv_with_fds(fd, buf, sizeof(buf), nullptr, nullptr);
+            if (n == 0 || (n < 0 && errno != EINTR)) break;
+        }
+    };
+    drain(1024);
+    (void)::shutdown(fd, SHUT_RDWR);
+    drain(0);
+    ::close(fd);
+}
+
+// Closes a listener, and the connections still waiting to be accepted each as a seat's own.
+void close_listener(int fd, std::size_t backlog) {
+    for (std::size_t i = 0; i < backlog; ++i) {
+        const int waiting = ::accept(fd, nullptr, nullptr);
+        if (waiting < 0) break;
+        drain_and_close(waiting);
     }
     ::close(fd);
 }
@@ -857,7 +873,7 @@ void SeatEndpointManager::close_endpoint_record(EndpointRecord& ep) {
         close_stream(gone);
     }
     if (ep.listen_fd >= 0) {
-        ::close(ep.listen_fd);
+        close_listener(ep.listen_fd, kMaxClientsPerEndpoint);
         ep.listen_fd = -1;
     }
     if (ep.server_dial_fd >= 0) {
