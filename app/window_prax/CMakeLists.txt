@@ -98,7 +98,7 @@ set_tests_properties(app_window_prax_calls_prax_refuses PROPERTIES LABELS "unit;
 
 if(NEXUS_APP_TESTS)
     add_executable(app_window_prax_test tests/prax_window_test.cpp)
-    target_link_libraries(app_window_prax_test PRIVATE nexus_app_window_prax nexus_app_starlark)
+    target_link_libraries(app_window_prax_test PRIVATE nexus_app_window_prax nexus_app_starlark prax::app)
     target_compile_options(app_window_prax_test PRIVATE ${window_prax_warnings})
     target_compile_definitions(app_window_prax_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/../..")
     file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_window_prax_test)
