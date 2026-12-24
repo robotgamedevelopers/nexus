@@ -288,6 +288,10 @@ public:
                             const std::optional<std::string>& deny_reason);
     // The calls a session's driver asked and nexus has not answered (tests, the walk).
     const HookCallLedger* hook_call_ledger(const std::string& session_id) const;
+    // What the conversation says when the person's prompt was kept because no driver could start, given why. The engine
+    // answers from Starlark (scripts/views/driver_notices.star). With none set, or no answer, the reason stands alone.
+    using StartRefusedWords = std::function<std::string(const std::string& reason)>;
+    void set_start_refused_words(StartRefusedWords fn) { start_refused_words_ = std::move(fn); }
 
     // Whether this build of the library may start a Mock-harness driver for a non-admin session. Only the test
     // variant (nexus_app_drivers_mock_on, compiled with NEXUS_DRIVERS_MOCK_HARNESS=1) answers true: a Mock driver
@@ -585,6 +589,7 @@ private:
         // The account check a Muse or Grok driver owes an answer to, and since when (HarnessAdapter::open_account_check).
         std::uint64_t account_check = 0;
         std::uint64_t account_check_since_ms = 0;
+        bool start_refused = false;     // the last start made for a turn was refused (start_for_turn)
         bool codex_boot_reaping = false;
         // A /restart whose fresh drivers are not all seen alive yet (restart.cpp; AppRestart.tla pending, seen).
         // Not persisted: a server that ends meanwhile keeps the stop.
@@ -732,12 +737,18 @@ private:
     // A running driver whose instructions ride its first prompt (Grok, Muse) and are not in this process: it was
     // handed over between its start and that prompt. Nothing was said to it yet, so it is started again.
     bool owes_unread_definition(const Runtime& rt) const;
+    // A driver whose first line could not be written is ended, and marked down.
+    Status end_unspoken_driver(Runtime& rt, Status why);
+    void say_start_refused(Runtime& rt, const Status& why);
+    Status keep_refused_prompt(Runtime& rt, std::string_view prompt, bool first, const Status& why);
     bool reap_failed_codex_boot(Runtime& rt);
     Status fail_codex_boot(Runtime& rt, std::string reason);
     // A driver that ended before it finished a turn (v1 supervisor.cpp:1893-1929; peer_start.h).
     static void count_failed_start(Runtime& rt);
     // start_driver for a prompt or a message: a start that fails before there is a process is a failed start too (v1
     // drivers.cpp:2424-2427), so what waits does not try it without end.
+    // Refused (no login, a wall that says no, a program that is not there), it leaves Runtime::start_refused, and the
+    // person's prompt it was for is kept, said and queued, never lost.
     Status start_for_turn(Runtime& rt);
     // The harness has lost the session it was asked to resume: a new one is opened (v1 backends.py:578-590).
     Status reopen_lost_session(Runtime& rt, std::uint64_t now_ms);
@@ -864,6 +875,7 @@ private:
     GuardJudge guard_judge_;
     // Every launch's hook-call number, across all sessions and runtimes (a runtime replaced keeps none of its own).
     HookLaunchNumbers hook_launch_numbers_;
+    StartRefusedWords start_refused_words_;
     AdminAuthority admin_authority_;
     StartRefusal start_refusal_;
     bool start_refused(const SessionConfig& cfg) const { return start_refusal_ && !start_refusal_(cfg).empty(); }

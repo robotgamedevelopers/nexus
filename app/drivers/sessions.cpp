@@ -1775,10 +1775,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
         const std::string init_msg = rt.adapter->encode_initialize(rt.next_req_id++, rt.startup_context);
         if (!init_msg.empty()) {
             Status ws = rt.proc->write_line(init_msg);
-            if (!ws.is_ok()) {
-                release_runtime_seat_mcp(rt);
-                return ws;
-            }
+            if (!ws.is_ok()) return end_unspoken_driver(rt, std::move(ws));
         }
         const grok_batch::McpCommand* mcp_cmd = rt.seat_mcp.has_value() ? &rt.seat_mcp->mcp_command : nullptr;
         const std::uint64_t open_id = rt.next_req_id++;
@@ -1794,10 +1791,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
                                     (rt.snap.vendor_session_id.empty() || rt.snap.instructions_owed);
         if (!open_msg.empty()) {
             Status ws = rt.proc->write_line(open_msg);
-            if (!ws.is_ok()) {
-                release_runtime_seat_mcp(rt);
-                return ws;
-            }
+            if (!ws.is_ok()) return end_unspoken_driver(rt, std::move(ws));
             // Row 2.3: Grok, Antigravity and Muse boot as Codex does. No turn is written until the open answers with
             // the session id (v1 backends.py acp() 2218 and muse() 2880 await it before acp_prompt and muse_prompt).
             rt.codex_boot = Runtime::CodexBoot::OpenThread;
@@ -1806,6 +1800,17 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
         }
     }
     return Status::ok();
+}
+
+Status DriverSessionManager::end_unspoken_driver(Runtime& rt, Status why) {
+    // It ended, or closed its input, before its first line. Down, as after a failed Codex boot: its exit starts no
+    // other by itself, or a program that ends at once would be started again at every exit for as long as a prompt waits.
+    if (rt.proc) (void)rt.proc->terminate(true);
+    rt.proc.reset();
+    reset_dead_driver(rt);
+    rt.snap.driver_down = true;
+    Status ps = persist_session(rt.snap);
+    return ps.is_ok() ? why : ps;
 }
 
 bool DriverSessionManager::reap_failed_codex_boot(Runtime& rt) {
@@ -1831,6 +1836,7 @@ Status DriverSessionManager::start_for_turn(Runtime& rt) {
         rt.finished_since_start = false;
         count_failed_start(rt);
     }
+    rt.start_refused = !ss.is_ok() && !store_.failed();  // after a failed commit nothing more is kept: fail-stop
     return ss;
 }
 
@@ -2361,8 +2367,12 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
             rt.snap.queue.push_front(std::move(mine));
             persons = true;
         }
-        if (boots_before_prompt(rt.snap.config.harness)) {
-            end_refused_driver(rt);
+        // The driver starts before the prompt leaves the queue: a start stores the session, and what it stores must
+        // still have the prompt, so that neither a refused start nor a server that dies here can lose it. The prompt also
+        // stays at the front while a start waits for what it needs (start_gate.cpp).
+        end_refused_driver(rt);
+        if (boots_before_prompt(rt.snap.config.harness) || !rt.snap.driver_alive || rt.proc == nullptr ||
+            launch_key(rt.snap.config) != rt.started_key || start_refused(rt.snap.config) || owes_unread_definition(rt)) {
             Status ss = start_for_turn(rt);
             if (!ss.is_ok()) return ss;
             if (rt.codex_boot != Runtime::CodexBoot::Ready || waits_to_start(rt)) return Status::ok();
@@ -2398,6 +2408,47 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
         if (Status ps = persist_session(rt.snap); !ps.is_ok()) return ps;
         return os;
     }
+}
+
+void DriverSessionManager::say_start_refused(Runtime& rt, const Status& why) {
+    const std::string reason = scrub_text(why.message());
+    std::string words = start_refused_words_ ? start_refused_words_(reason) : std::string();
+    rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::Notice, 0,
+                                                                 words.empty() ? reason : std::move(words)});
+    // A hold (a sign-in, credits) has recorded its own error already. A start that was tried and refused is one, unless
+    // the start recorded itself (Codex's bootstrap).
+    if (!rt.start_refused || rt.snap.last_error_message == reason) return;
+    rt.snap.last_turn_errored = true;
+    rt.snap.last_error_code = "driver_start";
+    rt.snap.last_error_message = reason;
+}
+
+Status DriverSessionManager::keep_refused_prompt(Runtime& rt, std::string_view prompt, bool first, const Status& why) {
+    std::string scrubbed = scrub_text(prompt);
+    if (!queued_prompt_fits(rt, scrubbed, false)) return Status::refused(std::string(kPromptLineTooLarge));
+    const bool stopped = rt.snap.stopped_by_person;
+    const bool await = rt.snap.await_person;
+    const bool errored = rt.snap.last_turn_errored;
+    const std::string code = rt.snap.last_error_code;
+    const std::string message = rt.snap.last_error_message;
+    SessionSnapshot::QueuedPrompt kept{std::move(scrubbed), false, false};
+    if (first) rt.snap.queue.push_front(std::move(kept));
+    else rt.snap.queue.push_back(std::move(kept));
+    rt.snap.stopped_by_person = false;
+    rt.snap.await_person = false;
+    say_start_refused(rt, why);
+    Status ps = persist_session(rt.snap);
+    if (!ps.is_ok()) {
+        if (first) rt.snap.queue.pop_front();
+        else rt.snap.queue.pop_back();
+        rt.snap.transcript.pop_back();
+        rt.snap.stopped_by_person = stopped;
+        rt.snap.await_person = await;
+        rt.snap.last_turn_errored = errored;
+        rt.snap.last_error_code = code;
+        rt.snap.last_error_message = message;
+    }
+    return ps;
 }
 
 Status DriverSessionManager::submit_prompt(const std::string& session_id, std::string prompt,
@@ -2479,9 +2530,15 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
     // credits, nor does a 0% window: it is the check, and the harness's own answer is what the person sees (v1
     // supervisor.cpp:867 and 927-932; only an admin start is refused while out, can_admin_start). A sign-in hold
     // still refuses it here.
+    // Refused, it is kept in the queue all the same (keep_refused_prompt).
     bool cleared_down = false;
+    rt.start_refused = false;
     if (!is_peer && rt.snap.driver_down) {
-        if (rt.snap.sign_in_held) return Status::refused("Account needs a sign-in, which only the person can perform.");
+        if (rt.snap.sign_in_held) {
+            if (turn_out) *turn_out = 0;
+            return keep_refused_prompt(rt, prompt, person_first,
+                                       Status::refused("Account needs a sign-in, which only the person can perform."));
+        }
         rt.snap.driver_down = false;
         cleared_down = true;
     }
@@ -2532,6 +2589,10 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
         if (!ds.is_ok() && cleared_down) {
             rt.snap.driver_down = true;
         }
+        if (!ds.is_ok() && !is_peer && rt.start_refused) {
+            say_start_refused(rt, ds);
+            (void)persist_session(rt.snap);
+        }
         return Status::ok();
     }
     const auto previous_turn = rt.snap.next_turn;
@@ -2541,8 +2602,21 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
         rt.snap.stopped_by_person = false;
         rt.snap.await_person = false;
     }
+    const std::string kept = is_peer ? std::string() : prompt;
     Status os = open_turn_internal(rt, std::move(prompt), false, effective_now, turn_out, is_peer);
     if (os.is_ok() && !is_peer) settle_held_wakes(rt, effective_now);
+    if (!os.is_ok() && !is_peer && rt.start_refused && rt.snap.open_turn == 0 && rt.snap.next_turn == previous_turn) {
+        // No driver would start, for whatever reason: what the person wrote is taken all the same. It waits at the front
+        // of the queue, is shown there, and goes with the next driver that starts. An AI's prompt stays its sender's.
+        if (cleared_down) rt.snap.driver_down = true;
+        rt.snap.stopped_by_person = was_stopped;
+        rt.snap.await_person = was_await;
+        Status ks = keep_refused_prompt(rt, kept, true, os);
+        // Refused after all (too large): the start may have stored the session with the stop lifted.
+        if (!ks.is_ok() && !store_.failed()) (void)persist_session(rt.snap);
+        if (turn_out) *turn_out = 0;
+        return ks;
+    }
     if (person_first && !os.is_ok() && rt.snap.next_turn == previous_turn) {
         rt.snap.stopped_by_person = was_stopped;
         rt.snap.await_person = was_await;
@@ -2949,10 +3023,13 @@ Status DriverSessionManager::end_stop_by_person(const std::string& session_id, s
         return ps;
     }
     // What was held goes now, in order: the queue, then a held wake.
+    rt.start_refused = false;
     Status ds = drain_queue_internal(rt, now_ms);
+    if (!ds.is_ok() && rt.start_refused) return Status::ok();  // the stop has ended; what waited waits for a driver
     if (!ds.is_ok()) return ds;
     if (rt.snap.open_turn == 0 && rt.snap.wake_pending && !rt.snap.driver_down && !rt.snap.sign_in_held) {
-        return send_automated_wake(session_id, "Automated wake: the person prompted; resuming held work.", now_ms);
+        Status ws = send_automated_wake(session_id, "Automated wake: the person prompted; resuming held work.", now_ms);
+        return !ws.is_ok() && rt.start_refused ? Status::ok() : ws;  // still owed, as the queue is
     }
     return Status::ok();
 }
@@ -4272,6 +4349,12 @@ Status DriverSessionManager::check_session_credit_reset(const std::string& sessi
         return open_turn_internal(rt, "Credits have reset; resuming queued/pending work.",
                                   true, now_ms, nullptr);
     }
+    if (Status ps = persist_session(rt.snap); !ps.is_ok()) return ps;
+    // The prompts kept while the credits were out.
+    rt.start_refused = false;
+    Status ds = drain_queue_internal(rt, now_ms);
+    if (ds.is_ok() || !rt.start_refused) return ds;
+    say_start_refused(rt, ds);
     return persist_session(rt.snap);
 }
 

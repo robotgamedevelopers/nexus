@@ -22,6 +22,7 @@
 // app/engine/models/StartDefinition.tla (one session and the definition's read).
 #include "sessions.h"
 
+#include <algorithm>
 #include <string>
 #include <utility>
 #include <vector>
@@ -72,9 +73,16 @@ Status DriverSessionManager::refuse_start(Runtime& rt, std::string reason) {
     }
     rt.finished_since_start = false;
     count_failed_start(rt);
-    rt.snap.last_turn_errored = true;
-    rt.snap.last_error_code = "driver_start";
-    rt.snap.last_error_message = scrub_text(reason);
+    // As a start refused at once (keep_refused_prompt): the person's prompt it was for waits in the queue, and the
+    // conversation says why.
+    rt.start_refused = true;
+    if (std::any_of(rt.snap.queue.begin(), rt.snap.queue.end(), [](const auto& q) { return !q.is_peer && !q.is_wake; })) {
+        say_start_refused(rt, Status::refused(reason));
+    } else {
+        rt.snap.last_turn_errored = true;
+        rt.snap.last_error_code = "driver_start";
+        rt.snap.last_error_message = scrub_text(reason);
+    }
     Status ps = persist_session(rt.snap);
     return ps.is_ok() ? Status::refused(std::move(reason)) : ps;
 }
