@@ -18,9 +18,6 @@ namespace nexus::app::engine {
 // The game's entry module for the window: the only module of the game the engine names (window.star says why).
 inline constexpr char kWindowViewModule[] = "scripts/views/window.star";
 
-// The settings of the layer this window's sync holds, as JSON; {} for none.
-std::string window_layer_settings_json(const sync::WindowSync* win);
-
 // The window's own state as the game reads it: its tabs in the strip's order, each {"id", "kind", "ai", "title"}, and
 // the selected tab's id. Synced facts the game reads itself (sync_facts).
 std::string window_band_state_json(const window::WindowShell& shell);

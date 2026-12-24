@@ -4839,7 +4839,7 @@ UnifiedWindowEngine::UnifiedWindowEngine(EngineConfig cfg)
                 out = result.ok ? result.result_json : result.error;
                 return result.ok;
             },
-            [this] { return window_layer_settings_json(win_sync_.get()); },
+            [this] { return sound_layer_json(win_sync_.get()); },
             [this] { return sound_scope(); },
             [this] { return shell_.client_lock().draws_content(); }});
     shell_.sounds().set_sink([this](const char* event) { sounds_->raise(event); });

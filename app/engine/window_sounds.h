@@ -10,6 +10,7 @@
 
 #include "app/broker/json.h"
 #include "app/engine/window_painter.h"
+#include "app/sync/sync.h"
 #include "app/window_audio/sound_choices.h"
 #include "app/window_audio/ui_audio.h"
 
@@ -63,6 +64,9 @@ private:
     std::string choices_path_;      // empty: no home
     std::string reported_;          // the last error said, so a broken script says its line once
 };
+
+// The settings of the layer this window's sync holds, as JSON; {} for none.
+[[nodiscard]] std::string sound_layer_json(const sync::WindowSync* win);
 
 // A cue as the game gives it, {"parts": [{"from_hz", "to_hz", "duration_ms", "gain", "synth", "notes", "attack_ms",
 // "decay_ms", "sweep_ms", "gap_ms", "noise"}, ...]}, each field left out taking v1's default, in v1's ranges (v1.0.80
