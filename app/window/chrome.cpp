@@ -222,6 +222,37 @@ Status TabStrip::reconcile_roster_tabs(const std::vector<TabState>& roster) {
     return Status::ok();
 }
 
+void TabStrip::reconcile_dashboard_tabs(const std::vector<TabState>& dashboards) {
+    const auto wanted = [&](const TabState& tab) {
+        return std::any_of(dashboards.begin(), dashboards.end(),
+                           [&](const TabState& d) { return d.tab_id == tab.tab_id; });
+    };
+    const std::size_t before = tabs_.size();
+    std::size_t active = tabs_.size();
+    for (std::size_t i = 0; i < tabs_.size(); ++i) {
+        if (tabs_[i].tab_id == active_tab_id_) active = i;
+    }
+    const bool active_goes = active < tabs_.size() && tabs_[active].group == TabGroup::Dashboard && !wanted(tabs_[active]);
+    // The new ones first, so that the strip is never without a tab while one is there to select.
+    bool added = false;
+    for (const TabState& tab : dashboards) {
+        if (find_tab(tab.tab_id) != nullptr) continue;
+        const std::size_t at = group_insert_index(TabGroup::Dashboard);
+        tabs_.insert(tabs_.begin() + static_cast<std::ptrdiff_t>(at), tab);
+        if (active < before && at <= active) ++active;
+        added = true;
+    }
+    for (std::size_t i = tabs_.size(); i-- > 0;) {
+        if (tabs_[i].group != TabGroup::Dashboard || wanted(tabs_[i])) continue;
+        if (i < active) --active;
+        tabs_.erase(tabs_.begin() + static_cast<std::ptrdiff_t>(i));
+    }
+    if (added || tabs_.size() != before) cancel_drag();
+    if (active_goes || find_tab(active_tab_id_) == nullptr) {
+        active_tab_id_ = tabs_.empty() ? 0 : tabs_[active_goes ? std::min(active, tabs_.size() - 1) : 0].tab_id;
+    }
+}
+
 Status TabStrip::open_ai_named_session(std::uint64_t tab_id,
                                        std::uint64_t session_id,
                                        std::string name,

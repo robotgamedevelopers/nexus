@@ -49,7 +49,16 @@ add_library(nexus_app_window_prax STATIC prax_window.h prax_window.cpp prax_pain
     elements/controls.h elements/controls.cpp
     elements/tab_row.h elements/tab_row.cpp
     elements/tab_strip.h elements/tab_strip.cpp
-    elements/legacy.h elements/legacy.cpp)
+    elements/html_page.h elements/html_page.cpp
+    elements/legacy.h elements/legacy.cpp
+    page/page_rules.h page/page_rules.cpp
+    page/page_view.h page/page_view.cpp)
+# The page's scrolling, which knows no window and no Prax (a library of its own with the transcript's, where that is).
+if(TARGET nexus_app_window_motion)
+    target_link_libraries(nexus_app_window_prax PRIVATE nexus_app_window_motion)
+else()
+    target_sources(nexus_app_window_prax PRIVATE ../window/scroll_glide.h ../window/scroll_glide.cpp)
+endif()
 # app/sync, app/store and core are here for their types alone (WindowFacts answers with them): nothing of theirs is
 # linked, so the window module holds no second copy of the engine.
 target_include_directories(nexus_app_window_prax PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../..
@@ -57,10 +66,14 @@ target_include_directories(nexus_app_window_prax PUBLIC ${CMAKE_CURRENT_SOURCE_D
     ${CMAKE_CURRENT_SOURCE_DIR}/../store)
 set_target_properties(nexus_app_window_prax PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
 target_compile_options(nexus_app_window_prax PRIVATE ${window_prax_warnings})
+# What a dashboard's page is made of (page/page_view.cpp): its document, its scripts, its network (v1: nexus_board).
+set(window_prax_page_libraries prax::html prax::html_quickjs prax::svg_quickjs prax::url_quickjs prax::fetch
+    prax::fetch_select prax::http prax::http_select prax::tls prax::tls_select prax::net prax::net_select prax::url)
 target_link_libraries(nexus_app_window_prax PRIVATE
     prax::studio_kit prax::ui prax::layout prax::text prax::text_select prax::font prax::font_select
     prax::draw prax::draw_select prax::gpu prax::gpu_select prax::app prax::texture prax::image prax::image_select
-    prax::compress prax::compress_select prax::svg prax::core_cpp)
+    prax::compress prax::compress_select prax::svg prax::core_cpp
+    ${window_prax_page_libraries})
 # Prax builds Release with LTO (its CMakeLists.txt), so its static libraries hold LLVM bitcode, which GNU ld cannot read:
 # on Linux, what links this layer links with lld, as v1's Linux window did (CMakeLists.txt, "Clang on Linux links with
 # lld").
@@ -97,6 +110,23 @@ if(NEXUS_APP_TESTS)
     add_test(NAME app_window_prax_test COMMAND app_window_prax_test
              WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_window_prax_test)
     set_tests_properties(app_window_prax_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+
+    # A dashboard's page: its rules alone, and the page over Prax's null network with a made-up clock (v1.0.80's own
+    # cases, carried).
+    foreach(page_test page_rules_test page_view_test html_page_test)
+        add_executable(app_window_prax_${page_test} tests/${page_test}.cpp)
+        target_link_libraries(app_window_prax_${page_test} PRIVATE nexus_app_window_prax nexus_app_starlark ${window_prax_page_libraries})
+        set_target_properties(app_window_prax_${page_test} PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON
+            CXX_EXTENSIONS OFF)
+        target_compile_options(app_window_prax_${page_test} PRIVATE ${window_prax_warnings})
+        target_include_directories(app_window_prax_${page_test} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+        target_compile_definitions(app_window_prax_${page_test} PRIVATE
+            NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/../..")
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/${page_test})
+        add_test(NAME app_window_prax_${page_test} COMMAND app_window_prax_${page_test}
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/${page_test})
+        set_tests_properties(app_window_prax_${page_test} PROPERTIES LABELS "unit;functional" TIMEOUT 120)
+    endforeach()
 
     # The window against v1.0.80's own pictures (tools/window-reference/README.md): on Linux, where they were drawn, and in
     # the same fonts, whose files are checked first.

@@ -54,6 +54,7 @@ using jl::JsonValue;
 
 class Element;
 class ElementTree;
+struct PageHost;   // page/page_view.h
 class Frame;
 
 // The ranges a value must be in to be drawn: validity, not taste. A length is logical px.
@@ -139,6 +140,7 @@ public:
     bool keys_last = false;                       // the last input was a key: the pointer has not moved or pressed since
     std::uint64_t serial = 0;                     // one more each frame and each input, the same in all its rounds
     engine::LegacyPicture legacy;                 // the hand-drawn window's picture (elements/legacy.cpp)
+    const PageHost* page_host = nullptr;          // a test's network and clocks for a page, null in production
     std::vector<PrLayoutNode> legacy_nodes;       // where it shows, the last round's: its input is not the window's
 
     // The synced data. Never null: a window with none has facts that answer nothing.
@@ -244,6 +246,13 @@ public:
     virtual void laid_out(Frame& f) { (void)f; }
     // An input, before Prax's kit has it. True: taken, and nothing else sees it.
     virtual bool event(Frame& f, const PrAppEvent& e) {
+        (void)f;
+        (void)e;
+        return false;
+    }
+    // A key press, or text, that no element's event() and none of the game's bindings took (the topmost first): for an
+    // element that is typed into without Prax's own focus. True: taken.
+    virtual bool typed(Frame& f, const PrAppEvent& e) {
         (void)f;
         (void)e;
         return false;

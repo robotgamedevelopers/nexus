@@ -18,6 +18,7 @@ This module only composes. Each part of the window is a module of its own, scrip
 view(state, layer), its nodes, and event(state, event, layer), its actions, [] for an event that is not its own.
 """
 
+load("scripts/views/window_dashboard.star", "shows_page", dashboard_event = "event", dashboard_kept = "KEPT", dashboard_view = "view")
 load("scripts/views/window_rules.star", rules_event = "event")
 load("scripts/views/window_tabs.star", "in_groups", "kit_theme", "window_panel", tabs_event = "event", tabs_view = "view", tabs_with_error = "with_error")
 
@@ -27,14 +28,17 @@ load("scripts/views/window_tabs.star", "in_groups", "kit_theme", "window_panel",
 HAND_DRAWN = {"kind": "legacy", "key": "page", "flex": "fill", "min_height": 0}
 
 # The parts' event functions, asked in this order until one answers.
-_EVENTS = [tabs_event, rules_event]
+_EVENTS = [tabs_event, dashboard_event, rules_event]
 
 def frame(state, layer = {}):
     """The kit theme and the tree of the whole window."""
     if state["lock"]["locked"] or state["modal"]["covers"]:
         # The lock screen and the dialogs are drawn by hand still, over the whole window.
-        return {"theme": kit_theme(layer), "view": window_panel([HAND_DRAWN])}
-    return {"theme": kit_theme(layer), "view": window_panel(tabs_view(in_groups(state, layer), layer) + [HAND_DRAWN])}
+        return {"theme": kit_theme(layer), "view": window_panel([HAND_DRAWN, dashboard_kept])}
+    state = in_groups(state, layer)
+    page = dashboard_view(state, layer)
+    under = page if shows_page(state) else [HAND_DRAWN] + page
+    return {"theme": kit_theme(layer), "view": window_panel(tabs_view(state, layer) + under)}
 
 def event(state, event, layer = {}):
     """The actions an event asks for, [] for none."""
@@ -64,8 +68,13 @@ def test_frame_shows_the_header_and_the_page():
 
 def test_a_locked_window_names_nothing():
     locked = {"window": _TEST_STATE["window"], "lock": {"locked": True}, "link": {"ready": True}}
-    if [n["key"] for n in frame(locked)["view"]["children"]] != ["page"]:
-        fail("a locked window has no header")
+    if [n["key"] for n in frame(locked)["view"]["children"]] != ["page", "dashboard"] or "url" in frame(locked)["view"]["children"][1]:
+        fail("a locked window has no header, and names no page")
+
+def test_a_dashboard_has_the_page_and_no_hand_drawn_one():
+    tabs = {"tabs": [{"id": "1", "kind": "dashboard", "title": "d", "url": "http://a.test/", "profile": "d"}], "selected": "1"}
+    if [n["key"] for n in frame(dict(_TEST_STATE, tabs = tabs))["view"]["children"]] != ["header", "dashboard"]:
+        fail("the dashboard's page fills the window under the header")
 
 def test_keys_count_the_tabs_as_they_are_shown():
     tabs = [{"id": "1", "kind": "dashboard", "title": "d"}, {"id": "2", "kind": "ai", "ai": "ada", "title": "ada"}]

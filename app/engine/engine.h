@@ -136,6 +136,8 @@ struct EngineConfig {
     // The local L6 host enables roster-backed prompt routing for its paired window.
     bool local_roster_window = false;
     std::string roster_selection_path;
+    // Opens a web address in the system's browser, off this thread. Empty: the window opens none, and says so in the log.
+    OpenUrl open_url;
     // The window's painter (app/engine/window_painter.h): the Prax window, given by the application module's window
     // side when the build has it (engine/engine_entry.cpp). Null: the hand-drawn window alone.
     std::shared_ptr<WindowPainter> window_painter;
@@ -553,6 +555,8 @@ private:
     // The session menu's keys and the stop, as the game's rules bind them (app/engine/window_key_rules.h).
     bool handle_session_switch_key(const core::interface::Input& input, double now_sec);
     void sync_roster_tabs();
+    void sync_dashboard_tabs();
+    std::optional<std::uint64_t> dashboards_version_;   // the list the strip's dashboard tabs were made from
     bool dispatch_view_capability(
         const std::string& cap,
         const std::string& args_json,

@@ -213,6 +213,8 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/composer_checkpoint.h
         engine/roster_selection.h
         engine/tab_order.h
+        engine/dashboard_tabs.h
+        engine/dashboard_tabs.cpp
         engine/roster_settings.h
         engine/roster_settings.cpp
         engine/session_facts.h
@@ -241,6 +243,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/window_sections/prompt.cpp
         engine/window_sections/session.cpp
         engine/window_sections/clock.cpp
+        engine/window_sections/dashboard.cpp
         engine/window_sections/tabs.cpp
         engine/window_sections/terminal.cpp
         engine/window_sections/window.cpp

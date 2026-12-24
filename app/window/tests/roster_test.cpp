@@ -2,6 +2,7 @@
 
 #include <cstdlib>
 #include <iostream>
+#include <string>
 #include <utility>
 
 using namespace nexus::app::window;
@@ -114,9 +115,37 @@ void reconcile_undo_and_invalid_updates() {
     CHECK(strip.find_tab(2) != nullptr && strip.active_tab_id() == 9);
 }
 
+// The dashboards' tabs follow the server's list (v1.0.80: src/model.cpp sync_dashboards): those that stay keep the
+// person's order, what shows changes only when its tab goes, and the AIs and terminals are not touched.
+void reconcile_dashboards() {
+    const auto board = [](std::uint64_t id) { return tab(id, "board", TabGroup::Dashboard); };
+    const auto order = [](const TabStrip& strip) {
+        std::string out;
+        for (const auto& t : strip.tabs()) out += std::to_string(t.tab_id) + " ";
+        return out;
+    };
+    TabStrip strip;
+    CHECK(strip.add_tab(board(1)).is_ok());
+    CHECK(strip.add_tab(tab(50, "ada")).is_ok());
+    CHECK(strip.add_tab(tab(60, "zsh", TabGroup::Terminal)).is_ok());
+    CHECK(strip.select_tab(1).is_ok());
+    strip.reconcile_dashboard_tabs({board(10), board(11), board(12)});
+    CHECK(order(strip) == "10 11 12 50 60 " && strip.active_tab_id() == 10);
+    CHECK(strip.move_tab(12, 0).is_ok() && strip.select_tab(11).is_ok());
+    strip.reconcile_dashboard_tabs({board(10), board(13), board(12)});
+    CHECK(order(strip) == "12 10 13 50 60 " && strip.active_tab_id() == 13);
+    CHECK(strip.select_tab(50).is_ok());
+    strip.reconcile_dashboard_tabs({board(12)});
+    CHECK(order(strip) == "12 50 60 " && strip.active_tab_id() == 50);
+    CHECK(strip.select_tab(12).is_ok());
+    strip.reconcile_dashboard_tabs({board(1)});
+    CHECK(order(strip) == "1 50 60 " && strip.active_tab_id() == 1);
+}
+
 }  // namespace
 
 int main() {
+    reconcile_dashboards();
     reconcile_visible_tabs();
     reconcile_restored_tabs();
     reconcile_undo_and_invalid_updates();

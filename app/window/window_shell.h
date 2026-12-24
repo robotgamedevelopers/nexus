@@ -7,6 +7,7 @@
 #include "client_lock.h"
 #include "codec.h"
 #include "secret_dialog.h"
+#include "dashboard_page.h"
 #include "terminal_audio.h"
 #include "transcript.h"
 #include "widget_renderer.h"
@@ -201,6 +202,8 @@ public:
     ChromeConfig& chrome_config() noexcept { return chrome_; }
     const ChromeConfig& chrome_config() const noexcept { return chrome_; }
     TabStrip& tab_strip() noexcept { return tabs_; }
+    DashboardPageAsks& dashboard_page() noexcept { return dashboard_page_; }
+    const DashboardPageAsks& dashboard_page() const noexcept { return dashboard_page_; }
     // The tab strip as the last frame laid it out (its header band, for the window's painter).
     const StripLayout& rendered_tab_strip() const noexcept { return rendered_tab_strip_; }
     // Whether the last frame showed the header with no lock screen and no dialog or scrim that covers it (the secret
@@ -304,6 +307,7 @@ private:
 
     std::map<std::uint64_t, KnightRiderBar> cursors_;
     std::map<std::uint64_t, TerminalTabView> terminals_;
+    DashboardPageAsks dashboard_page_;
     std::map<std::uint64_t, DraftState> drafts_;
     std::uint64_t composer_revision_ = 0;
     std::map<std::uint64_t, TranscriptSelection> selections_;

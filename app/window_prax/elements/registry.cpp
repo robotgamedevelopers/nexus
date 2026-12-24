@@ -2,6 +2,7 @@
 #include "box.h"
 #include "controls.h"
 #include "element.h"
+#include "html_page.h"
 #include "label.h"
 #include "legacy.h"
 #include "tab_row.h"
@@ -28,6 +29,7 @@ constexpr Kind kKinds[] = {
     {"image", make_image},
     {"tab_row", make_tab_row},
     {"tab_strip", make_tab_strip},
+    {"html_page", make_html_page},
     {"legacy", make_legacy},
 };
 

@@ -62,9 +62,10 @@ bool WindowHost::call(const Context& c, const char* fn, const std::string& args,
 bool WindowHost::refresh(const Context& c, std::string& error) {
     const bool locked = !c.shell.client_lock().draws_content();
     facts_.set_source(c.sync, locked);
+    facts_.set_home(c.home);
     const std::uint64_t layer_version =
         c.sync != nullptr ? c.sync->record_version(ui_layer_store::kLayerKind, ui_layer_store::kLayerKey) : 0;
-    std::string state = window_state_json(WindowStateInput{c.shell, c.sync, width_, height_, c.calendar, c.notch});
+    std::string state = window_state_json(WindowStateInput{c.shell, c.sync, width_, height_, c.calendar, c.notch, c.version});
     if (called_ && layer_version == layer_version_ && c.scripts == scripts_ && c.script_error == script_error_ &&
         event_error_ == drawn_event_error_ && state == state_) {
         error = failure_;
@@ -141,7 +142,7 @@ bool WindowHost::ask(const Context& c, const std::string& event, std::string& ac
 }
 
 void WindowHost::act(const Context& c, const std::string& actions) {
-    const auto result = run_window_actions(WindowActionContext{c.shell, c.time_s, c.sync, c.engine}, actions);
+    const auto result = run_window_actions(WindowActionContext{c.shell, c.time_s, c.sync, c.engine, c.open_url}, actions);
     for (const auto& why : result.refused) std::fprintf(stderr, "nexus window: %s\n", why.c_str());
 }
 

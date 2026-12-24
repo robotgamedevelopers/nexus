@@ -54,6 +54,9 @@ public:
     virtual bool blob(std::string_view blob_id, const BytesFn& read) const { (void)blob_id; (void)read; return false; }
     // Why the server refused a blob (a code, which the game words); empty for no refusal.
     virtual std::string blob_refusal(std::string_view blob_id) const { (void)blob_id; return {}; }
+    // The window's own directory on this machine, for what an element keeps there (a page's own storage); empty: it
+    // keeps nothing past this run.
+    virtual std::string home() const { return {}; }
 };
 
 // The part of the window that is still drawn by hand (app/window/widget_renderer.*), whole, as RGBA8 in the frame's own

@@ -707,7 +707,7 @@ def key_action(state, key, config):
 
 # The actions the engine carries out from here today (app/engine/window_actions.cpp). A binding whose action is not here is
 # left to the hand-drawn window, which has its own key for it, until the piece that owns it adds the action and its name.
-_CARRIED_OUT = ["select_tab", "move_tab", "hide_mode"]
+_CARRIED_OUT = ["select_tab", "move_tab", "hide_mode", "reload_dashboard"]
 
 def _rules_state(state):
     """The rules' state from the window's sections (app/engine/window_state.h)."""

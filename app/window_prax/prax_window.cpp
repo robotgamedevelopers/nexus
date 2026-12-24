@@ -307,6 +307,8 @@ void PraxWindow::set_facts(const engine::WindowFacts* facts) {
     impl_->frame->facts_ = facts != nullptr ? facts : &kNoFacts;
 }
 
+void PraxWindow::set_page_host(const PageHost* host) { impl_->frame->page_host = host; }
+
 void PraxWindow::set_legacy(const engine::LegacyPicture& picture) { impl_->frame->legacy = picture; }
 
 bool PraxWindow::run(double time_s, float width, float height, std::string& error) {
@@ -381,6 +383,17 @@ bool PraxWindow::offer(const core::interface::Input& input) {
     const auto& elements = w.elements->elements();
     for (std::size_t i = elements.size(); i-- > 0;) {
         if (elements[i]->event(*w.frame, event)) return true;
+    }
+    return false;
+}
+
+bool PraxWindow::typed(const core::interface::Input& input) {
+    Impl& w = *impl_;
+    PrAppEvent event{};
+    if (!w.ran || !prax_event(input, event)) return false;
+    const auto& elements = w.elements->elements();
+    for (std::size_t i = elements.size(); i-- > 0;) {
+        if (elements[i]->typed(*w.frame, event)) return true;
     }
     return false;
 }

@@ -43,6 +43,11 @@ std::uint64_t id_field(const jl::JsonValue& action, const char* name) {
 // {"do": "select_tab", "id"}
 bool select_tab(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
     const std::uint64_t id = id_field(action, "id");
+    // The dashboard that shows, chosen again, goes back to its own address (v1.0.80: src/view.cpp select).
+    const auto* shown = c.shell.tab_strip().active_tab();
+    if (id != 0 && shown != nullptr && shown->tab_id == id && shown->group == window::TabGroup::Dashboard) {
+        ++c.shell.dashboard_page().home;
+    }
     if (id == 0 || !c.shell.select_tab(id, c.now_s).is_ok()) {
         why = "there is no such tab";
         return false;
@@ -118,6 +123,55 @@ bool hide_mode(const WindowActionContext& c, const jl::JsonValue&, std::string&)
 // {"do": "none"}: the input is the window's and does nothing (a held key's repeat); nothing under it gets it.
 bool none(const WindowActionContext&, const jl::JsonValue&, std::string&) { return true; }
 
+// {"do": "reload_dashboard"}: the dashboard that shows is fetched again.
+bool reload_dashboard(const WindowActionContext& c, const jl::JsonValue&, std::string& why) {
+    const auto* shown = c.shell.tab_strip().active_tab();
+    if (shown == nullptr || shown->group != window::TabGroup::Dashboard) {
+        why = "no dashboard shows";
+        return false;
+    }
+    ++c.shell.dashboard_page().reload;
+    return true;
+}
+
+// Whether `url` is a web address, the only kind the system is ever given (v1.0.80: src/url_opener.h webLink): any other
+// scheme, and any byte an opener's command line could take for its own, is refused.
+bool web_link(std::string_view url) {
+    const auto starts = [&](std::string_view scheme) {
+        if (url.size() <= scheme.size()) return false;
+        for (std::size_t i = 0; i < scheme.size(); ++i) {
+            const char c = url[i] >= 'A' && url[i] <= 'Z' ? static_cast<char>(url[i] - 'A' + 'a') : url[i];
+            if (c != scheme[i]) return false;
+        }
+        return true;
+    };
+    if (!starts("https://") && !starts("http://")) return false;
+    return std::none_of(url.begin(), url.end(), [](char ch) {
+        const auto c = static_cast<unsigned char>(ch);
+        return c <= 0x20 || c == 0x7f || c == '"' || c == '\\' || c == '<' || c == '>';
+    });
+}
+
+// {"do": "open_url", "url"}: in the system's browser. Never while the window is locked (v1.0.80: src/window_lock.h
+// openUnlessLocked): no input reaches the game then, but a page's click may have been on its way.
+bool open_url(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
+    const auto* url = text_field(action, "url");
+    if (url == nullptr || !web_link(*url)) {
+        why = "it is not a web address";   // not said which: it may hold anything
+        return false;
+    }
+    if (!c.shell.client_lock().draws_content()) {
+        why = "the window is locked";
+        return false;
+    }
+    if (c.open_url == nullptr || !*c.open_url) {
+        why = "this window has no browser to give it to";
+        return false;
+    }
+    (*c.open_url)(*url);
+    return true;
+}
+
 using ActionFn = bool (*)(const WindowActionContext&, const jl::JsonValue&, std::string& why);
 struct Action {
     std::string_view name;
@@ -129,6 +183,8 @@ constexpr Action kActions[] = {
     {"select_tab", select_tab},
     {"move_tab", move_tab},
     {"open_session_menu", open_session_menu},
+    {"reload_dashboard", reload_dashboard},
+    {"open_url", open_url},
     {"hide_mode", hide_mode},
     {"none", none},
 };

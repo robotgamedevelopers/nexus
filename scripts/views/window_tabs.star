@@ -13,6 +13,7 @@ restart (docs/ui-customization.md).
 
 load("scripts/views/theme.star", "resolve_theme")
 load("scripts/views/window_config.star", "TAB_NAVIGATION", "client_config")
+load("scripts/views/window_dashboard.star", "shows_page")
 load("scripts/views/window_rules.star", "clock_text", "tab_groups")
 load("scripts/views/window_words.star", "ACCOUNT_AUTO", "ACCOUNT_AUTO_NAMED", "ACCOUNT_NAMED", "ACCOUNT_NONE", "NEW_TERMINAL_BUTTON", "fill")
 
@@ -72,7 +73,8 @@ KIT_PALETTE_SLOTS = [
 ]
 
 # What a tab that is not an AI's is called, by kind, unless the layer's tab_labels says otherwise (v1:
-# policy/rules/config.json tab_labels, window.star _titles). The window's dashboard tab is v1's "sprint".
+# policy/rules/config.json tab_labels, window.star _titles). The tab a window has while its server lists no dashboard is
+# v1's "sprint"; a dashboard of the server's has its own name, unless the layer has a label for "dashboard".
 DEFAULT_TAB_LABELS = {"sprint": "Dashboard"}
 _LABEL_KIND = {"dashboard": "sprint"}
 
@@ -180,7 +182,7 @@ def tab_title(tab, layer = {}):
     labels = dict(DEFAULT_TAB_LABELS)
     if type(layer) == "dict" and type(layer.get("tab_labels")) == "dict":
         labels.update(layer["tab_labels"])
-    kind = _LABEL_KIND.get(tab.get("kind"), tab.get("kind"))
+    kind = tab.get("kind") if tab.get("url") else _LABEL_KIND.get(tab.get("kind"), tab.get("kind"))
     return labels.get(kind, tab.get("title", ""))
 
 def in_groups(state, layer = {}):
@@ -264,7 +266,7 @@ def _tab(tab, index, selected, tabs, layer):
             result["background"] = _with_opacity(tabs["selected_fill"], tabs["selected_opacity"])
     return result
 
-def _strips(shown, selected, theme, layer, last_grows):
+def _strips(shown, selected, theme, layer, last_grows, keys):
     """One strip for each group of tabs, side by side: a tab is dragged within its own (v1: src/view.cpp strips)."""
     tabs = theme["tab_style"]
     reorder = layer.get("reorder_tabs", V1_REORDER_TABS) if type(layer) == "dict" else V1_REORDER_TABS
@@ -279,6 +281,7 @@ def _strips(shown, selected, theme, layer, last_grows):
                 "direction": "row",
                 "flex": "fixed",
                 "reorderable": reorder == True,
+                "keys": keys,
                 "height": tabs["height"] + theme["strip_border_height"],
                 "tabs": [],
             })
@@ -328,7 +331,8 @@ def header(state, layer = {}):
         "height": row_height,
         # The strips' fill reaches across the window (v1: Part::StripRow).
         "fill": strip_fill,
-        "children": _strips(shown, state.get("tabs", {}).get("selected", ""), theme, layer, not plus),
+        "children": _strips(shown, state.get("tabs", {}).get("selected", ""), theme, layer, not plus,
+                            not shows_page(state)),   # a dashboard's page is what is typed into
     }
     if plus:
         row["children"].append({"kind": "button", "key": "new_terminal", "text": NEW_TERMINAL_BUTTON, "variant": "ghost",
@@ -408,6 +412,9 @@ def event(state, event, layer = {}):
         return [{"do": "move_tab", "id": event["id"], "to": event["to"], "strip": event["order"]}]
     if kind == "tab_clicked":
         # A click on the selected tab opens its session menu (v1: src/view.cpp routeSessionMenu).
+        # On the selected dashboard it goes back to the dashboard's own address (v1: src/view.cpp select).
+        if shows_page(state):
+            return [{"do": "select_tab", "id": event["id"]}]
         return [{"do": "open_session_menu"}]
     if kind == "tab_caption":
         return [{"do": "account_picker", "what": "open"}]

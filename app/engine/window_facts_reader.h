@@ -13,6 +13,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace nexus::app::engine {
@@ -27,6 +28,8 @@ public:
     std::optional<TranscriptFacts> transcript(std::uint64_t session_id) const override;
     bool blob(std::string_view blob_id, const BytesFn& read) const override;
     std::string blob_refusal(std::string_view blob_id) const override;
+    std::string home() const override { return home_; }
+    void set_home(std::string home) { home_ = std::move(home); }
 
 private:
     struct Decoded {
@@ -35,6 +38,7 @@ private:
         std::vector<sync::SyncedTranscriptEntry> entries;
     };
     const sync::WindowSync* sync_ = nullptr;
+    std::string home_;
     mutable std::map<std::uint64_t, Decoded> transcripts_;   // by session; dropped when locked or the server changes
 };
 

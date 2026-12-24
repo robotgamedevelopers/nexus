@@ -36,6 +36,7 @@ each lists its fields. The game also describes a **kit theme**: the variant, the
 | `button`, `image`, `spacer` | the small generic nodes | `elements/controls.h` |
 | `tab_row` | the header's row: the strips in one place that scrolls, and the clock at its end | `elements/tab_row.h` |
 | `tab_strip` | a strip of tabs | `elements/tab_strip.h` |
+| `html_page` | a dashboard's web page | `elements/html_page.h` |
 | `legacy` | the hand-drawn window, where the node's box is | `elements/legacy.h` |
 
 Where any node sits in its parent (sizes, margins, `flex`, `self`) is the same for all of them: `elements/place.h`.
@@ -52,12 +53,13 @@ The engine names one module, `scripts/views/window.star`, and calls it only when
   (`{"kind": "key", "chord", "repeat"}`).
 
 `state` has one section for each part of the window (`app/engine/window_state.h` lists them): `window`, `lock`, `link`,
-`clock` (the date and time, which change once a second and so call `frame` once a second), `tabs`, `session`, `prompt`, `menu`, `modal`, `find`, `terminal`. While the window is locked only the first three are
+`clock` (the date and time, which change once a second and so call `frame` once a second), `tabs`, `dashboard` (how often
+the page was asked to go home and to reload), `session`, `prompt`, `menu`, `modal`, `find`, `terminal`. While the window is locked only the first three are
 there. Long data (a transcript's text, an image's bytes) is not in it: the element that shows it reads it from the
 window's sync.
 
 An action is `{"do": name, ...}`; the table is `app/engine/window_actions.cpp`: `select_tab` (`id`), `move_tab` (`id`,
-`to`, `strip`), `open_session_menu`. One the engine does not know is refused with a line in the log, and the rest go on.
+`to`, `strip`), `open_session_menu`, `reload_dashboard`, `open_url` (`url`, a web address, in the system's browser). One the engine does not know is refused with a line in the log, and the rest go on.
 
 Each part of the window is a module of its own, `scripts/views/window_<name>.star`, with `view(state, layer)`, its nodes,
 and `event(state, event, layer)`; `window.star` puts them together.
@@ -79,6 +81,7 @@ To add a kind of node: one file pair in `app/window_prax/elements/`, its line in
 | The clock: its form, its words, its size and place, or none | the layer's `clock` (`format`, `weekdays`, `months`, `am`, `pm`, `visible`), `ui_style.clock_*`, `ui_colors.clock_ink`; how it is filled in is `clock_text` in `scripts/views/window_rules.star` | the next frame |
 | The order of the groups of tabs (dashboards, AIs, terminals), and which kinds stand together | the layer's `tab_groups`; `in_groups` in `scripts/views/window_tabs.star` | the next frame |
 | The header beside a Mac's camera housing | `_notch_lanes` in `scripts/views/window_tabs.star`; `ui_flags.notch_aware`, `ui_style.notch_margin`, `ui_style.notch_min_lane_width` | the next frame |
+| What nexus adds to a dashboard's page (a sheet, a script, a panel that fills the first screen), and what it is when its server does not answer | the layer's `dashboards`, by the dashboard's id; the profile shipped for nova-sprint, and all the rest, is `scripts/views/window_dashboard.star` | the next frame; a changed profile loads the page again |
 | The kit's palette and text roles (v1's `windowTheme` mapping) | `scripts/views/window_tabs.star` (`kit_theme`) | editing the file |
 | Which key does what, by tab, menu and card | `scripts/views/window_config.star` (`WINDOW_KEYS` and the maps under it) and the layer's key maps; the rules are `scripts/views/window_rules.star` (`key_action`) | the next key, for the keys that go through these rules (below) |
 | What a send key and each slash command does | `scripts/views/commands.star` (`prompt_key`, `COMMANDS`); the prompt's table is locked | as above |

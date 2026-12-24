@@ -1,0 +1,241 @@
+#include "html_page.h"
+
+#include "app/window_prax/page/page_view.h"
+#include "place.h"
+
+#include "pr/layout_query.h"
+
+#include <utility>
+
+namespace nexus::app::window_prax {
+
+namespace {
+
+struct Spec {
+    std::string url, id;
+    PageLook look;
+    bool shown = false, held = false, background = true;
+    double home = 0, reload = 0, retry_seconds = 10;
+    window::ScrollTuning scroll;
+    Element* failed = nullptr;
+    PlaceSpec place;
+};
+
+class HtmlPage final : public Element {
+public:
+    bool read(Reader& r, const JsonValue& node, const std::string& where) override {
+        next_ = {};
+        std::optional<bool> shown, held, background, prelude;
+        std::optional<double> home, reload, retry;
+        PageLook& look = next_.look;
+        if (!r.text(node, "url", next_.url, where) || !r.text(node, "id", next_.id, where) ||
+            !r.flag(node, "shown", shown, where) || !r.flag(node, "held", held, where) ||
+            !r.flag(node, "background_updates", background, where) || !r.flag(node, "prelude", prelude, where) ||
+            !r.number(node, "home", 0, 1e15, home, where) || !r.number(node, "reload", 0, 1e15, reload, where) ||
+            !r.number(node, "retry_seconds", 0, 1e9, retry, where) || !r.text(node, "style", look.style, where) ||
+            !r.text(node, "script", look.script, where) || !r.text(node, "origin", look.origin, where) ||
+            !r.text(node, "fit_selector", look.fit_selector, where) || !r.text(node, "fit_open", look.fit_open, where) ||
+            !r.text(node, "fit_style", look.fit_style, where) || !r.text(node, "wait_child", look.wait_child, where) ||
+            !r.text(node, "wait_if", look.wait_if, where) || !read_labels(r, node, where) ||
+            !read_scroll(r, node, where) || !next_.place.read(r, node, where)) {
+            return false;
+        }
+        if (!next_.url.empty() && !web_link(next_.url)) return r.fail(where + ".url is not a web address");
+        next_.shown = shown.value_or(false) && !next_.url.empty();
+        next_.held = held.value_or(false);
+        next_.background = background.value_or(true);
+        look.prelude = prelude.value_or(false);
+        next_.home = home.value_or(0);
+        next_.reload = reload.value_or(0);
+        next_.retry_seconds = retry.value_or(10);
+        if (const auto* failed = Reader::field(node, "failed")) {
+            next_.failed = r.child(*failed, where + ".failed");
+            if (next_.failed == nullptr) return false;
+        }
+        return true;
+    }
+
+    void commit() override {
+        spec_ = std::move(next_);
+        if (page_ == nullptr) return;
+        if (spec_.shown) offer();
+        if (spec_.url.empty()) return;
+        if (spec_.home != home_) page_->home();
+        if (spec_.reload != reload_) page_->reload();
+        count();
+        settings();
+    }
+
+    void declare(Frame& f, PrLayoutNode parent) override {
+        if (page_ == nullptr) {
+            if (spec_.url.empty()) return;
+            make(f);
+        }
+        if (f.serial != stepped_) {
+            stepped_ = f.serial;
+            PrAppDisplay display = prAppDisplayDefault();
+            display.pixelRatio = f.scale;
+            page_->frame(f.time_s, display);
+            for (const auto& url : page_->take_opens()) {
+                f.emit("{\"kind\":\"link\",\"key\":" + jl::json_escape(given_key()) + ",\"url\":" + jl::json_escape(url) + "}");
+            }
+        }
+        box_ = kPrLayoutNodeNone;
+        if (!spec_.shown) {
+            page_->hidden();
+            return;
+        }
+        PrKitBoxStyle style{};
+        style.direction = PrKitDirection_Column;
+        style.overflow = PrKitOverflow_Clip;
+        style.place = spec_.place.kit;
+        const PrLayoutNode box = prKitBox(f.kit, parent, PrKitBox{.key = ui_key(), .disabled = false}, style);
+        f.remember(given_key(), box);
+        // The box takes the room its place gives it; the page is laid out at the box's extent from the last layout.
+        if (extent_.x < 1 || extent_.y < 1) extent_ = PrVec2{f.width, f.height};
+        if (!was_shown_) page_->prepare(extent_);   // the latest it has is drawn at once, before any answer from outside
+        was_shown_ = true;
+        std::string problem;
+        if (!page_->show(f.kit, box, extent_, &problem) && page_->loadFailed() && spec_.failed != nullptr) {
+            f.declare(*spec_.failed, box);
+        }
+        box_ = box;
+    }
+
+    void laid_out(Frame& f) override {
+        if (box_ == kPrLayoutNodeNone) {
+            was_shown_ = false;
+            return;
+        }
+        const PrRect r = f.bounds(box_);
+        const PrVec2 now{r.right - r.left, r.bottom - r.top};
+        if (now.x < 1 || now.y < 1 || (now.x == extent_.x && now.y == extent_.y)) return;
+        extent_ = now;
+        f.again();
+    }
+
+    bool event(Frame& f, const PrAppEvent& e) override {
+        if (box_ == kPrLayoutNodeNone) return false;
+        switch (e.kind) {
+        case PrAppEventKind_KeyDown:
+            // The window's bindings come before the page (typed, below); one of its own ends a held arrow's scrolling.
+            if (route_page_event(e, false, false) == PageRoute::Window) (void)page_->event(e);
+            return false;
+        case PrAppEventKind_Text:
+        case PrAppEventKind_CompositionUpdate:
+        case PrAppEventKind_CompositionEnd: return false;
+        case PrAppEventKind_PointerDown:
+        case PrAppEventKind_Scroll: {
+            PrVec2 at{};
+            if (!prAppEventPosition(&e, &at) || !on_top(f, at)) return false;   // something lies over the page there
+            return page_->event(e);
+        }
+        default: return page_->event(e);
+        }
+    }
+
+    bool typed(Frame&, const PrAppEvent& e) override {
+        return box_ != kPrLayoutNodeNone && route_page_event(e, false, false) == PageRoute::Page && page_->event(e);
+    }
+
+    bool wants_frame(double now_s) const override { return page_ != nullptr && page_->wants_frame(now_s); }
+
+private:
+    static bool read_labels(Reader& r, const JsonValue& node, const std::string& where, PageLook& look) {
+        const auto* list = Reader::field(node, "labels");
+        if (list == nullptr) return true;
+        const auto* labels = list->as_array();
+        if (labels == nullptr) return r.fail(where + ".labels is not a list");
+        for (std::size_t i = 0; i < labels->size(); ++i) {
+            const std::string at = where + ".labels[" + std::to_string(i) + "]";
+            PageLook::Label label;
+            if (!r.text((*labels)[i], "selector", label.selector, at) || !r.text((*labels)[i], "text", label.text, at) ||
+                !r.text((*labels)[i], "from", label.from, at)) {
+                return false;
+            }
+            look.labels.push_back(std::move(label));
+        }
+        return true;
+    }
+    bool read_labels(Reader& r, const JsonValue& node, const std::string& where) {
+        return read_labels(r, node, where, next_.look);
+    }
+
+    bool read_scroll(Reader& r, const JsonValue& node, const std::string& where) {
+        const auto* scroll = Reader::field(node, "scroll");
+        if (scroll == nullptr) return true;
+        const std::string at = where + ".scroll";
+        window::ScrollTuning& t = next_.scroll;
+        const auto value = [&](const char* name, double lo, double hi, double& out) {
+            std::optional<double> v;
+            if (!r.number(*scroll, name, lo, hi, v, at)) return false;
+            out = v.value_or(out);
+            return true;
+        };
+        // Ranges that keep every curve finite.
+        return value("coast_decay_per_ms", 0.5, 0.99999, t.coast_decay_per_ms) &&
+               value("hold_pixels_per_second", 0, 1e6, t.hold_pixels_per_second) &&
+               value("hold_tap_seconds", 0, 60, t.hold_tap_seconds) && value("spring_omega", 0.1, 1000, t.spring_omega) &&
+               value("bump_pixels", 0, 1e4, t.bump_pixels) &&
+               value("rubber_band_coefficient", 0.001, 100, t.rubber_band_coefficient) &&
+               value("settle_pixels", 0.001, 1000, t.settle_pixels) && value("settle_speed", 0.001, 1e6, t.settle_speed) &&
+               value("coast_max_seconds", 0.01, 60, t.coast_max_seconds) &&
+               value("spring_max_seconds", 0.01, 60, t.spring_max_seconds);
+    }
+
+    void make(Frame& f) {
+        PageView::Desc desc;
+        desc.fonts = f.fonts;
+        desc.initialExtent = PrVec2{f.width, f.height};
+        const std::string home = f.facts().home();
+        if (!home.empty()) desc.storageDirectory = home + "/dashboard-storage";
+        if (f.page_host != nullptr) {
+            desc.answer = f.page_host->answer;
+            desc.answerContext = f.page_host->answer_context;
+            desc.now = f.page_host->now;
+            desc.wallNow = f.page_host->wall_now;
+            desc.clockContext = f.page_host->clock_context;
+        }
+        page_ = std::make_unique<PageView>(desc);
+        offer();
+        count();
+        settings();
+    }
+
+    void offer() { page_->offer(spec_.url, spec_.id, spec_.look); }
+
+    void count() {
+        home_ = spec_.home;
+        reload_ = spec_.reload;
+    }
+
+    void settings() {
+        page_->setBackgroundUpdates(spec_.background);
+        page_->setRetrySeconds(spec_.retry_seconds);
+        page_->setScrollStyle(spec_.scroll);
+        page_->hold(spec_.held);
+    }
+
+    bool on_top(const Frame& f, PrVec2 at) const {
+        PrLayoutNode top = kPrLayoutNodeNone;
+        if (prLayoutTreeHitTest(f.tree, prLayoutVecFromPx(at), &top, 1) == 0) return false;
+        for (; top != kPrLayoutNodeNone; top = prLayoutNodeParent(f.tree, top)) {
+            if (top == box_) return true;
+        }
+        return false;
+    }
+
+    Spec spec_, next_;
+    std::unique_ptr<PageView> page_;
+    double home_ = 0, reload_ = 0;              // the counts already carried out
+    std::uint64_t stepped_ = 0;                 // the frame the page was last told of
+    PrLayoutNode box_ = kPrLayoutNodeNone;      // the last round's; none while it does not show
+    PrVec2 extent_{};
+    bool was_shown_ = false;
+};
+
+}  // namespace
+
+std::unique_ptr<Element> make_html_page() { return std::make_unique<HtmlPage>(); }
+
+}  // namespace nexus::app::window_prax

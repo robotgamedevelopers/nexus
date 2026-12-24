@@ -126,7 +126,7 @@ struct Spec {
     std::optional<PrKitControlSize> size;
     std::optional<PrKitDirection> direction;
     std::optional<PrKitFlex> flex;
-    std::optional<bool> reorderable, grow;
+    std::optional<bool> reorderable, grow, keys;
     std::optional<float> height;
     std::vector<TabSpec> tabs;
 
@@ -150,7 +150,7 @@ public:
         if (!r.choice(node, "size", kSizes, next_.size, where) ||
             !r.choice(node, "direction", kDirections, next_.direction, where) ||
             !r.choice(node, "flex", kFlexes, next_.flex, where) ||
-            !r.flag(node, "reorderable", next_.reorderable, where) || !r.flag(node, "grow", next_.grow, where) ||
+            !r.flag(node, "reorderable", next_.reorderable, where) || !r.flag(node, "grow", next_.grow, where) || !r.flag(node, "keys", next_.keys, where) ||
             !r.length(node, "height", next_.height, where)) {
             return false;
         }
@@ -201,6 +201,7 @@ public:
         // A click on a tab, or Left or Right on a focused one, selects it in the kit as the strip is declared. The game
         // hears of it, and the next round puts the tree's selection back until the game's next tree has the choice (v1:
         // src/view.cpp strip, "made through the model's select_tab").
+        if (!spec_.keys.value_or(true) && focused(f) < nodes_.size()) prUiSetFocus(f.ui, kPrLayoutNodeNone);
         const std::uint64_t now = prKitTabsSelected(tabs_);
         if (now == 0 || now == kNoTab || now == selected) return;
         for (const auto& tab : spec_.tabs) {
@@ -301,7 +302,7 @@ private:
     }
 
     bool key_down(Frame& f, const PrAppEvent& e) {
-        if (focused(f) >= nodes_.size()) return false;
+        if (!spec_.keys.value_or(true) || focused(f) >= nodes_.size()) return false;
         const bool left = e.keyboard.key == PrAppKey_Left, right = e.keyboard.key == PrAppKey_Right;
         const PrAppModifierFlags held = e.modifiers & static_cast<PrAppModifierFlags>(~PrAppModifierFlag_CapsLock);
         if ((!left && !right) || held != 0) {

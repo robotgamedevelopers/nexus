@@ -10,7 +10,8 @@
 //   {"kind": "strip_end", "strip", "key"}             Left ("left") on the first tab or Right ("right") on the last
 //
 // A click gives a tab the keyboard, and Left and Right then step between tabs, on the press only (v1: "one press per
-// change"); any other key, or a press elsewhere, takes the keyboard from the strip.
+// change"); any other key, or a press elsewhere, takes the keyboard from the strip. With "keys" false it never has it:
+// what the selected tab shows is typed into.
 #pragma once
 
 #include "element.h"

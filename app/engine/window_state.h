@@ -40,17 +40,20 @@ struct WindowStateInput {
     float height = 0.0f;
     std::optional<WindowCalendar> calendar{};   // none: the window shows no clock
     std::optional<WindowNotch> notch{};         // none: nothing covers the window
+    std::string version{};                      // this nexus's own
 };
 
 // Each returns one JSON object.
 namespace window_sections {
-std::string window(const WindowStateInput& in);     // {"width", "height", "platform": "macos"|"linux"|"windows"}; with a
+std::string window(const WindowStateInput& in);     // {"width", "height", "platform": "macos"|"linux"|"windows", "version"}; with a
                                                     // camera housing over it, "notch": {"left", "top", "right", "bottom"}
 std::string clock(const WindowStateInput& in);      // {"weekday" (Sunday 0), "day", "month" (from 1), "year", "hour",
                                                     // "minute", "second"}, {} for none
 std::string lock(const WindowStateInput& in);       // {"locked"}
 std::string link(const WindowStateInput& in);       // {"ready"}: the window holds the server's state
-std::string tabs(const WindowStateInput& in);       // {"tabs": [{"id", "kind", "ai", "title"}], "selected": id}
+std::string tabs(const WindowStateInput& in);       // {"tabs": [{"id", "kind", "ai", "title"}], "selected": id}; a
+                                                    // server's dashboard has its "url" and "profile" too
+std::string dashboard(const WindowStateInput& in);  // {"home", "reload"}: how often each was asked (app/window/dashboard_page.h)
 std::string session(const WindowStateInput& in);    // the selected tab's session: {"id", "ai"}, {} for none
 std::string prompt(const WindowStateInput& in);     // {"empty", "focused"}
 std::string menu(const WindowStateInput& in);       // {"open": "" | "session" | "account" | ...}

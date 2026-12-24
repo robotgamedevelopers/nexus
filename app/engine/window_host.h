@@ -16,6 +16,7 @@
 // left is the hand-drawn window's (the caller's), until its pieces are ported.
 #pragma once
 
+#include "app/engine/window_actions.h"
 #include "app/engine/window_facts_reader.h"
 #include "app/engine/window_painter.h"
 #include "app/engine/window_state.h"
@@ -51,6 +52,9 @@ public:
         const starlark::StarlarkHost& game;
         sync::WindowSync* sync = nullptr;          // null: no server yet
         UnifiedWindowEngine* engine = nullptr;     // for the actions that need it
+        const OpenUrl* open_url = nullptr;         // what opens a link, null for none
+        std::string version;                       // this nexus's own, as the window says it
+        std::string home;                          // the window's own directory, empty for none
         std::string script_error;                  // why the last edit of the scripts was not taken, empty for none
         std::uint64_t scripts = 0;                 // changes whenever the scripts in force do
         double time_s = 0.0;                       // the window's clock, in real seconds

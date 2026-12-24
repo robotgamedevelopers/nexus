@@ -5,6 +5,7 @@
 #include "app/engine/channel_lines.h"
 #include "app/engine/composer_caret_channel.h"
 #include "app/engine/composer_checkpoint.h"
+#include "app/engine/dashboard_tabs.h"
 #include "app/engine/roster_selection.h"
 #include "app/engine/tab_order.h"
 #include "app/engine/server_dashboards.h"
@@ -4827,6 +4828,11 @@ WindowHost::Context UnifiedWindowEngine::window_host_context(std::uint64_t frame
     WindowHost::Context context{shell_, *starlark_};
     context.sync = win_sync_.get();
     context.engine = this;
+    context.open_url = &cfg_.open_url;
+    context.version = cfg_.build_tag;
+    if (!cfg_.roster_selection_path.empty()) {
+        context.home = std::filesystem::path(cfg_.roster_selection_path).parent_path().string();
+    }
     context.script_error = starlark_last_error();
     context.scripts = script_changes_;
     context.time_s = std::chrono::duration<double>(at.time_since_epoch()).count();
@@ -4887,9 +4893,9 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
     }
 
     window::TabState sprint_tab;
-    sprint_tab.tab_id = 1;
+    sprint_tab.tab_id = kBuiltinDashboardTab;
     sprint_tab.group = window::TabGroup::Dashboard;
-    sprint_tab.title = "Dashboard";
+    sprint_tab.title = kBuiltinDashboardName;
     { auto _s = shell_.open_tab(sprint_tab); (void)_s; }
 
     { auto _s = shell_.select_tab(1, 0.0); (void)_s; }
@@ -5046,6 +5052,17 @@ starlark::ReloadResult UnifiedWindowEngine::reload_starlark_if_changed(bool* out
     return rep;
 }
 
+void UnifiedWindowEngine::sync_dashboard_tabs() {
+    if (!win_sync_->ready()) return;
+    const auto version = win_sync_->record_version(sync::kKindDashboards, sync::kDashboardsKey);
+    if (dashboards_version_ == version) return;
+    dashboards_version_ = version;
+    std::vector<std::string> problems;
+    const auto list = sync::read_replicated_dashboards(*win_sync_);
+    apply_dashboard_tabs(shell_.tab_strip(), shown_dashboards(list.value_or(std::vector<sync::Dashboard>{}), &problems));
+    for (const auto& why : problems) std::fprintf(stderr, "nexus window: %s\n", why.c_str());
+}
+
 void UnifiedWindowEngine::sync_roster_tabs() {
     if (!win_sync_->ready()) return;
     const auto revision = std::make_pair(win_sync_->snapshots_applied(), win_sync_->applied_seq());
@@ -5164,6 +5181,7 @@ Status UnifiedWindowEngine::render_surface_rgba(
         : animation_clock_.sample();
     if (win_sync_) {
         (void)tick_window_sync();
+        sync_dashboard_tabs();
         sync_roster_tabs();
         window::AnimationPolicy anim{};
         const auto phase = win_sync_->ready() ? sync::LinkPhase::Connected : sync::LinkPhase::Connecting;

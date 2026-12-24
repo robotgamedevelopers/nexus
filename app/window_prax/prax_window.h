@@ -23,6 +23,8 @@
 
 namespace nexus::app::window_prax {
 
+struct PageHost;
+
 // A frame's pixels: RGBA8, straight alpha, rows top down, `width_px` * 4 bytes a row.
 struct Pixels {
     std::uint32_t width_px = 0;
@@ -71,6 +73,8 @@ public:
     void set_scale(float pixel_ratio);
     // What the elements read themselves; null for nothing. It outlives its use.
     void set_facts(const engine::WindowFacts* facts);
+    // A test's network and clocks for the pages made after it (page/page_view.h); it outlives its use.
+    void set_page_host(const PageHost* host);
     // The hand-drawn window's picture for the next runs; its pixels are read during them.
     void set_legacy(const engine::LegacyPicture& picture);
 
@@ -87,6 +91,8 @@ public:
 
     // Offers an input to the elements, the topmost first; whether one took it. Nothing before the first run.
     bool offer(const core::interface::Input& input);
+    // A key press or text that neither an element nor the game's bindings took, for an element that is typed into.
+    bool typed(const core::interface::Input& input);
     // Gives an input to Prax's kit, for the next run.
     void push(const core::interface::Input& input);
     // The pointer has left the window, for the next run.
