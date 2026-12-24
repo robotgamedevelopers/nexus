@@ -28,6 +28,21 @@ namespace {
 
 // ---- Small string & path helpers ----
 
+// The value of an environment variable, empty when unset. MSVC's /WX build refuses std::getenv (C4996).
+std::string read_env(const char* name) {
+#if defined(_WIN32)
+    char* value = nullptr;
+    std::size_t len = 0;
+    if (_dupenv_s(&value, &len, name) != 0 || value == nullptr) return {};
+    std::string out(value);
+    std::free(value);
+    return out;
+#else
+    const char* value = std::getenv(name);
+    return value != nullptr ? std::string(value) : std::string();
+#endif
+}
+
 std::string trim_trailing_slashes(std::string p) {
     while (p.size() > 1 && p.back() == '/') p.pop_back();
     return p;
@@ -499,7 +514,7 @@ void collect_ambient_and_env_core_homes(const std::vector<std::string>* caller_e
         append_env_core_home_if_valid(explicit_core_root, dst);
     }
     for (const char* var : {"NEXUS_CORE_HOME", "NEXUS_APP_ROOT"}) {
-        if (const char* env_ch = std::getenv(var); env_ch != nullptr && *env_ch != '\0') {
+        if (const std::string env_ch = read_env(var); !env_ch.empty()) {
             append_env_core_home_if_valid(env_ch, dst);
         }
     }

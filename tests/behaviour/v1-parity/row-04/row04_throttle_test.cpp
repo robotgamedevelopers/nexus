@@ -10,6 +10,7 @@
 //      recovery ... the AI waits for the person's next prompt").
 // Synthetic data only: no network, sockets, timers or real time (MockProcessHost, MemFs, fixed clock values).
 #include "sessions.h"
+#include "../common/v1_check.h"
 
 #include <cstdio>
 #include <fstream>
@@ -27,14 +28,13 @@ namespace {
 using namespace nexus::app::drivers;
 namespace st = nexus::app::store;
 
-int g_failures = 0;
-int g_checks = 0;
-
-void expect(bool ok, const std::string& part, const std::string& name, const std::string& why) {
-    ++g_checks;
-    if (ok) return;
-    ++g_failures;
-    std::printf("FAIL [%s] %s: %s\n", part.c_str(), name.c_str(), why.c_str());
+// Each check's case is "<part>/<fixture case name>" (adapter/..., session/...), its spaces as '_'.
+bool expect(bool ok, const std::string& part, const std::string& name, const std::string& why) {
+    std::string id = part + "/" + name;
+    for (auto& ch : id)
+        if (ch == ' ' || ch == '\t') ch = '_';
+    v1p::Case c(id);
+    return CHECK_V1(ok, why);
 }
 
 std::string code_name(proto::ErrorCode c) {
@@ -105,10 +105,7 @@ void session_case(Harness h, const std::string& name, const JsonValue::Array& li
     st::MemFs mem;
     std::unique_ptr<st::Store> store;
     const std::string dir = "/srv/row04-" + std::to_string(index);
-    if (!st::Store::open(mem, dir, st::OpenOptions{}, store).is_ok()) {
-        expect(false, part, name, "store did not open");
-        return;
-    }
+    SETUP(st::Store::open(mem, dir, st::OpenOptions{}, store).is_ok(), name + ": store did not open");
     MockProcessHost host;
     std::vector<std::string> sent;
     host.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
@@ -116,10 +113,8 @@ void session_case(Harness h, const std::string& name, const JsonValue::Array& li
         return {};
     });
     std::unique_ptr<DriverSessionManager> mgr;
-    if (!DriverSessionManager::open(*store, host, "g-row04", dir, mgr, {}, 1000).is_ok() || !mgr) {
-        expect(false, part, name, "session manager did not open");
-        return;
-    }
+    SETUP(DriverSessionManager::open(*store, host, "g-row04", dir, mgr, {}, 1000).is_ok() && mgr,
+          name + ": session manager did not open");
     mgr->set_wall_wrapper(pass_through_wall);
 
     SessionConfig cfg;
@@ -127,10 +122,7 @@ void session_case(Harness h, const std::string& name, const JsonValue::Array& li
     cfg.ai_name = "ada";  // invented
     cfg.harness = h;
     cfg.binary = std::string("/bin/") + std::string(harness_name(h));
-    if (!mgr->create_or_update_session(cfg).is_ok()) {
-        expect(false, part, name, "session not created");
-        return;
-    }
+    SETUP(mgr->create_or_update_session(cfg).is_ok(), name + ": session not created");
     std::uint64_t turn = 0;
     if (!mgr->submit_prompt(cfg.session_id, "Example?", &turn, false, 1000).is_ok() || turn == 0) {
         expect(false, part, name, "the person's prompt did not open a turn");
@@ -174,21 +166,16 @@ void session_case(Harness h, const std::string& name, const JsonValue::Array& li
 
 }  // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
+    v1p::card("v1_parity_row_04");
     const std::string path = argc > 1 ? argv[1] : ROW04_FIXTURE;
     std::ifstream in(path, std::ios::binary);
-    if (!in) {
-        std::printf("FAIL cannot read %s\n", path.c_str());
-        return 2;
-    }
+    SETUP(static_cast<bool>(in), "cannot read " + path);
     std::stringstream buf;
     buf << in.rdbuf();
     JsonValue doc;
-    if (!parse_json(buf.str(), doc).is_ok() || !doc.get("cases") || !doc.get("cases")->as_array()) {
-        std::printf("FAIL %s is not the row-04 fixture\n", path.c_str());
-        return 2;
-    }
+    SETUP(parse_json(buf.str(), doc).is_ok() && doc.get("cases") && doc.get("cases")->as_array(),
+          path + " is not the row-04 fixture");
     const auto& cases = *doc.get("cases")->as_array();
     int index = 0, adapter_pass = 0, session_cases = 0;
     for (const auto& c : cases) {
@@ -197,25 +184,22 @@ int main(int argc, char** argv) {
         const auto h = parse_harness(c.get_str("harness").value_or(""));
         const JsonValue* lines = c.get("lines");
         const JsonValue* exp = c.get("expect");
-        if (!h || !lines || !lines->as_array() || !exp) {
-            expect(false, "fixture", name, "malformed case");
-            continue;
-        }
+        SETUP(h && lines && lines->as_array() && exp, name + ": malformed case");
         const std::string want = exp->get_str("code").value_or("");
 
         // A. classification at the turn boundary.
-        const int before = g_failures;
+        bool as_v1 = true;
         const Outcome got = adapter_outcome(*h, *lines->as_array());
-        expect(got.code == want, "adapter", name, "v1 " + want + ", v2 " + got.code + (got.cause.empty() ? "" : " (" + got.cause + ")"));
+        as_v1 &= expect(got.code == want, "adapter", name, "v1 " + want + ", v2 " + got.code + (got.cause.empty() ? "" : " (" + got.cause + ")"));
         if (want == "rate-limit") {
             // v1 test_throttle.py: assertIn("rate limit", str(failure).lower()).
-            expect(lower(got.cause).find("rate limit") != std::string::npos, "adapter", name,
+            as_v1 &= expect(lower(got.cause).find("rate limit") != std::string::npos, "adapter", name,
                    "cause does not say rate limit: \"" + got.cause + "\"");
         }
         if (const auto reply = exp->get_str("reply")) {
-            expect(got.reply == *reply, "adapter", name, "reply text \"" + got.reply + "\", v1 \"" + *reply + "\"");
+            as_v1 &= expect(got.reply == *reply, "adapter", name, "reply text \"" + got.reply + "\", v1 \"" + *reply + "\"");
         }
-        if (g_failures == before) ++adapter_pass;
+        if (as_v1) ++adapter_pass;
 
         // B. the session: the row names Grok and Muse.
         if (want == "rate-limit" && (*h == Harness::Grok || *h == Harness::Muse)) {
@@ -223,8 +207,6 @@ int main(int argc, char** argv) {
             session_case(*h, name, *lines->as_array(), index);
         }
     }
-    std::printf("row-04: adapter %d/%zu cases as v1; %d session cases; %d of %d checks failed\n", adapter_pass,
-                cases.size(), session_cases, g_failures, g_checks);
-    parity_line("v1_parity_row_04", g_checks - g_failures, g_failures);
-    return g_failures == 0 ? 0 : 1;
+    std::printf("row-04: adapter %d/%zu cases as v1; %d session cases\n", adapter_pass, cases.size(), session_cases);
+    return v1p::finish();
 }

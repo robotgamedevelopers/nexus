@@ -10,6 +10,7 @@
 
 #include "adapters.h"
 #include "json.h"
+#include "../common/v1_check.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -36,18 +37,11 @@ using nexus::app::drivers::parse_json;
 
 namespace {
 
-int g_failed = 0;
-int g_passed = 0;
-
+// Each fixture case is a case of its own (its id).
 void check(bool ok, const std::string& case_id, const std::string& what, const std::string& detail = {}) {
-    if (ok) {
-        ++g_passed;
+    v1p::Case kase(case_id);
+    if (CHECK_V1(ok, what + (detail.empty() ? "" : "\n     " + detail)))
         std::printf("PASS %s: %s\n", case_id.c_str(), what.c_str());
-    } else {
-        ++g_failed;
-        std::printf("FAIL %s: %s%s%s\n", case_id.c_str(), what.c_str(), detail.empty() ? "" : "\n     ",
-                    detail.c_str());
-    }
 }
 
 std::string base64_decode(const std::string& in) {
@@ -76,10 +70,7 @@ std::string base64_decode(const std::string& in) {
 
 JsonValue parse_or_die(const std::string& text, const char* what) {
     JsonValue v;
-    if (!parse_json(text, v).is_ok()) {
-        std::printf("FAIL setup: %s is not JSON: %s\n", what, text.c_str());
-        std::exit(1);
-    }
+    SETUP(parse_json(text, v).is_ok(), std::string(what) + " is not JSON: " + text);
     return v;
 }
 
@@ -123,10 +114,7 @@ struct Workdir {
         std::string tmpl = (fs::temp_directory_path() / "v1-parity-row07-XXXXXX").string();
         std::vector<char> buf(tmpl.begin(), tmpl.end());
         buf.push_back('\0');
-        if (::mkdtemp(buf.data()) == nullptr) {
-            std::printf("FAIL setup: mkdtemp\n");
-            std::exit(1);
-        }
+        SETUP(::mkdtemp(buf.data()) != nullptr, "mkdtemp");
         root = fs::canonical(buf.data());  // macOS: /var is a symlink; v2 opens the work dir without following one
     }
     ~Workdir() {
@@ -234,13 +222,11 @@ void run_mcp_reply_case(const JsonValue& c, const std::map<std::string, std::str
 
 } // namespace
 
-#include "../common/parity_line.h"
 int main() {
+    v1p::card("v1_parity_row07");
+    {
     std::ifstream in(ROW07_FIXTURE, std::ios::binary);
-    if (!in) {
-        std::printf("FAIL setup: cannot read %s\n", ROW07_FIXTURE);
-        return 1;
-    }
+    SETUP(static_cast<bool>(in), std::string("cannot read ") + ROW07_FIXTURE);
     const std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     const JsonValue fixture = parse_or_die(raw, "cases.json");
 
@@ -261,7 +247,6 @@ int main() {
             run_mcp_reply_case(c, b64);
         }
     }
-    std::printf("row 7: %d passed, %d failed\n", g_passed, g_failed);
-    parity_line("v1_parity_row07", g_passed, g_failed);
-    return g_failed == 0 ? 0 : 1;
+    }  // the work directory is removed here, before the PARITY line
+    return v1p::finish();
 }

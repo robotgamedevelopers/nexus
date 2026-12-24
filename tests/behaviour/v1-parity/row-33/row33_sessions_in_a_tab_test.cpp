@@ -14,6 +14,7 @@
 // No clock, sockets or network: the views host evaluates pure Starlark.
 
 #include "views_host.h"
+#include "../common/v1_check.h"
 
 #include <algorithm>
 #include <cmath>
@@ -32,10 +33,8 @@ using detail::JsonObject;
 using detail::JsonValue;
 namespace fs = std::filesystem;
 
-struct Tally {
-    int passed = 0;
-    int failed = 0;
-};
+// The checks are counted by v1p (../common/v1_check.h); a Tally only threads the call sites through.
+struct Tally {};
 
 bool read_file(const fs::path& path, std::string& out) {
     std::ifstream in(path, std::ios::in | std::ios::binary);
@@ -99,13 +98,15 @@ bool holds(const JsonValue& expected, const JsonValue& actual, const std::string
     return false;
 }
 
-void fail(Tally& t, const std::string& file, const std::string& id, const std::string& why) {
-    ++t.failed;
-    std::cout << "FAIL " << file << " " << id << ": " << why << "\n";
+// One counted check; its case is <file>:<id's first word>.
+void fail(Tally&, const std::string& file, const std::string& id, const std::string& why) {
+    v1p::Case kase(file + ":" + id.substr(0, id.find(' ')));
+    CHECK_V1(false, file + " " + id + ": " + why);
 }
 
-void pass(Tally& t, const std::string& file, const std::string& id) {
-    ++t.passed;
+void pass(Tally&, const std::string& file, const std::string& id) {
+    v1p::Case kase(file + ":" + id.substr(0, id.find(' ')));
+    CHECK_V1(true, file + " " + id);
     std::cout << "ok   " << file << " " << id << "\n";
 }
 
@@ -143,18 +144,12 @@ bool call(const ViewsHost& host, const std::string& module, const std::string& f
 void run_cases(const ViewsHost* host, const std::string& load_error, const std::string& file, const JsonValue& doc,
                const std::string& module, const std::string& fn, Tally& t) {
     const JsonValue* cases = member(doc, "cases");
-    if (!cases || !cases->as_array()) {
-        fail(t, file, "-", "fixture has no cases");
-        return;
-    }
+    SETUP(cases && cases->as_array(), file + ": fixture has no cases");
     for (const JsonValue& c : *cases->as_array()) {
         const std::string id = member(c, "id") ? member(c, "id")->as_string_or("?") : "?";
         const JsonValue* args = member(c, "args");
         const JsonValue* expect = member(c, "expect");
-        if (!args || !expect) {
-            fail(t, file, id, "case lacks args or expect");
-            continue;
-        }
+        SETUP(args && expect, file + " " + id + ": case lacks args or expect");
         if (!host) {
             fail(t, file, id, load_error);
             continue;
@@ -175,10 +170,7 @@ void run_walk(const ViewsHost* host, const std::string& load_error, const std::s
               const std::string& module, const std::string& fn, Tally& t) {
     const JsonValue* initial = member(doc, "initial");
     const JsonValue* steps = member(doc, "steps");
-    if (!initial || !steps || !steps->as_array()) {
-        fail(t, file, "-", "walk fixture lacks initial or steps");
-        return;
-    }
+    SETUP(initial && steps && steps->as_array(), file + ": walk fixture lacks initial or steps");
     JsonValue state = *initial;
     const auto& list = *steps->as_array();
     for (std::size_t i = 0; i < list.size(); ++i) {
@@ -187,12 +179,9 @@ void run_walk(const ViewsHost* host, const std::string& load_error, const std::s
         const JsonValue* expect = member(list[i], "expect");
         std::string why;
         JsonValue got;
+        SETUP(event && expect, file + " " + id + ": step lacks event or expect");
         bool ok = host != nullptr;
         if (!ok) why = load_error;
-        if (ok && (!event || !expect)) {
-            ok = false;
-            why = "step lacks event or expect";
-        }
         if (ok) ok = call(*host, module, fn, JsonValue(JsonArray{state, *event}), got, why);
         if (ok && (!member(got, "state") || !member(got, "effects"))) {
             ok = false;
@@ -212,8 +201,8 @@ void run_walk(const ViewsHost* host, const std::string& load_error, const std::s
 
 } // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
+    v1p::card("v1_parity_row33_sessions_in_a_tab");
     std::string root;
     std::string fixtures;
     for (int i = 1; i + 1 < argc; ++i) {
@@ -221,20 +210,14 @@ int main(int argc, char** argv) {
         if (a == "--root") root = argv[i + 1];
         if (a == "--fixtures") fixtures = argv[i + 1];
     }
-    if (root.empty()) {
-        std::cerr << "usage: v1_parity_row33_test --root <repo root> [--fixtures <dir>]\n";
-        return 2;
-    }
+    SETUP(!root.empty(), "usage: v1_parity_row33_test --root <repo root> [--fixtures <dir>]");
     if (fixtures.empty()) fixtures = (fs::path(root) / "tests/fixtures/v1-parity/row-33").string();
 
     std::vector<fs::path> files;
     for (const auto& entry : fs::directory_iterator(fixtures))
         if (entry.is_regular_file() && entry.path().extension() == ".json") files.push_back(entry.path());
     std::sort(files.begin(), files.end());
-    if (files.empty()) {
-        std::cerr << "no fixtures in " << fixtures << "\n";
-        return 2;
-    }
+    SETUP(!files.empty(), "no fixtures in " + fixtures);
 
     Tally total;
     for (const fs::path& path : files) {
@@ -242,17 +225,11 @@ int main(int argc, char** argv) {
         std::string text;
         JsonValue doc;
         std::string err;
-        if (!read_file(path, text) || !detail::parse_json(text, doc, err)) {
-            fail(total, file, "-", "unreadable fixture: " + err);
-            continue;
-        }
+        SETUP(read_file(path, text) && detail::parse_json(text, doc, err), file + ": unreadable fixture: " + err);
         const JsonValue* drive = member(doc, "drive");
         const std::string module = drive && member(*drive, "module") ? member(*drive, "module")->as_string_or("") : "";
         const std::string fn = drive && member(*drive, "fn") ? member(*drive, "fn")->as_string_or("") : "";
-        if (module.empty() || fn.empty()) {
-            fail(total, file, "-", "fixture has no drive {module, fn}");
-            continue;
-        }
+        SETUP(!module.empty() && !fn.empty(), file + ": fixture has no drive {module, fn}");
         ViewsHost host;
         std::string load_error;
         const bool loaded = load(host, root, module, load_error);
@@ -264,7 +241,5 @@ int main(int argc, char** argv) {
             run_cases(live, load_error, file, doc, module, fn, total);
     }
 
-    std::cout << "v1 parity row 33: " << total.passed << " passed, " << total.failed << " failed\n";
-    parity_line("v1_parity_row33_sessions_in_a_tab", total.passed, total.failed);
-    return total.failed == 0 ? 0 : 1;
+    return v1p::finish();
 }
