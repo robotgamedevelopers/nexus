@@ -24,7 +24,8 @@ void exercise(const std::string& scenario, const fs::path& dir) {
     const bool steer = scenario == "clear-steer";
     fs::create_directories(dir / "nexus-config");
     std::ofstream(dir / "nexus-config/accounts.json")
-        << R"({"version":3,"owner":"pat","accounts":[{"name":"fixture","provider":"claude","billing":"subscription"}]})";
+        << R"({"version":3,"owner":"pat","accounts":[{"name":"fixture","provider":")" << (steer ? "antigravity" : "claude")
+        << R"(","billing":"subscription"}]})";
     std::ofstream(dir / "nexus-config/ais.json")
         << R"({"version":2,"ais":[{"name":"fern","accounts":["fixture"],"admin":true}]})";
 
