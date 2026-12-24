@@ -362,6 +362,7 @@ void TerminalServerLink::tick(std::size_t max_frames) {
                 w.str(cut(why, kMaxWhy));
             }
             queue(kAck, w.out());
+            flush();        // a state goes only when nothing waits: an action every tick must not hold the screens back
         }
         if (!state_ && (whole_ || sent_revision_ != centre_.revision())) start_state();
         send_state();

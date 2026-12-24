@@ -502,6 +502,17 @@ void test_link() {
         r.pump();
         CHECK(*r.window->terminals()[0]->lines[1] == "NEWEST");
 
+        // An action every tick holds no screen back: each tick answers the action and sends the screen it made.
+        for (int i = 0; i < 20; ++i) {
+            const std::string now = "typed-" + std::to_string(i);
+            r.window->input(id, "k");
+            r.window->tick();
+            r.shells.set(view(id, {"one", now.c_str(), "three"}));
+            r.server->tick();
+            r.window->tick();
+            CHECK(*r.window->terminals()[0]->lines[1] == now);
+        }
+
         // The history: the window holds every line, a new line alone crosses the link, and the oldest go.
         auto tall = std::make_shared<TerminalView>(*r.window->terminals()[0]);
         tall->history = lines_of(0, 9000);

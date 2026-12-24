@@ -168,7 +168,7 @@ public:
                     return did(c, "close", x, keep);
                 }
                 case 'o':
-                    if (!room) break;
+                    if (!room || (!any_kept() && below(8) != 0)) break;     // few with none kept
                     if (w.linked) ack(c);
                     w.window->reopen("again");
                     return did(c, "reopen", 0, 0);
@@ -341,6 +341,13 @@ private:
         }
         record("deliver", c, shells_->spawned);
         return true;
+    }
+
+    bool any_kept() const {
+        for (const auto& [id, e] : centre_->book().terminals()) {
+            if (e.kept) return true;
+        }
+        return false;
     }
 
     // The kept terminals' time passes: the oldest kept goes.
