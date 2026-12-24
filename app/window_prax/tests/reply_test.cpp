@@ -10,6 +10,7 @@
 #include "starlark.h"
 
 #include "app/engine/window_element_facts.h"
+#include "core/interface/interface.h"
 #include "json_lite.h"
 
 #include "pr/compress_select.h"
@@ -454,8 +455,8 @@ void refusals(Screen& s) {
     refused(R"("text":"x")", "has no look");
     refused(R"("text":"x","look":3)", "is not an object");
     refused(R"("text":"x","look":{"ink":"white"})", "colour");
-    refused(R"("text":"x","look":{"ink":"oklch(0.5 0.1)"})", "colour");
-    refused(R"("text":"x","look":{"ink":"oklch(2 0.1 40)"})", "colour");
+    refused(R"x("text":"x","look":{"ink":"oklch(0.5 0.1)"})x", "colour");
+    refused(R"x("text":"x","look":{"ink":"oklch(2 0.1 40)"})x", "colour");
     refused(R"("text":"x","look":{"paragraph_gap":-1})", "out of its range");
     refused(R"("text":"x","look":{"image":{"refusals":{"svg":4}}})", "is not text");
     refused(R"("text":"x","session":"7a","look":{})", "session");
