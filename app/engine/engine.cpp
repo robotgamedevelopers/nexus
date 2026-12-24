@@ -2451,10 +2451,12 @@ Status UnifiedServerEngine::open_components(
     bcfg.redactor_override = broker_redactor_.get();
     broker_timer_port_ = std::make_unique<broker::BusTimerPort>(*bus_);
     bcfg.timer_port = broker_timer_port_.get();
-    duty_host_ = std::make_unique<broker::BusDutyHost>(*bus_, *bus_clock_,
+    auto bus_host = std::make_unique<broker::BusDutyHost>(*bus_, *bus_clock_,
         [this](const std::string& caller, const std::string& asked) { return who(caller, asked); });
+    broker::PeerBusHost* const peer_bus = bus_host.get();
+    duty_host_ = std::move(bus_host);
     bcfg.duty_host = duty_host_.get();
-    bcfg.peer_bus_host = duty_host_.get();  // the caller's ledger for nexus_own list
+    bcfg.peer_bus_host = peer_bus;  // the caller's ledger for nexus_own list
 
     auto created_jobs = std::make_shared<AsyncJobCoordinator>(cfg_.async_jobs_manual_executor);
     if (!cfg_.async_jobs_manual_executor) {
