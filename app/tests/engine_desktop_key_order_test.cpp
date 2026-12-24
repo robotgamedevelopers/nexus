@@ -31,9 +31,9 @@ namespace ci = nexus::core::interface;
 constexpr std::uint32_t kEnter = 13, kEscape = 27, kDown = 0xFF54u;
 constexpr std::uint32_t kW = 1000, kH = 780;
 #if defined(__APPLE__)
-constexpr std::uint32_t kCommand = ci::mod::super;
+constexpr std::uint32_t kCommand = ci::mod::super, kEnd = 0xF72Bu;
 #else
-constexpr std::uint32_t kCommand = ci::mod::alt;
+constexpr std::uint32_t kCommand = ci::mod::alt, kEnd = 0xFF57u;
 #endif
 
 double g_now = 10.0;   // the window's clock, for paint and input alike
@@ -178,6 +178,7 @@ void run(const std::string& repo_root) {
                         front(alpha);
                         if (!shell.transcript_control().find_open || holder() != KeyHolder::FindBar) tap('f', kCommand);
                         draw(2);
+                        tap(kEnd);   // opened again its words are selected
                     },
                     [&] {
                         if (holder() == KeyHolder::FindBar) tap(kEscape);
