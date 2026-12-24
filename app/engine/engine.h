@@ -307,6 +307,9 @@ public:
     bool bind_async_connection_session(AsyncConnectionTag conn,
                                        std::string ai_name,
                                        std::string session_id);
+    // The (AI, session) a connection is bound to; nullopt when it is not bound.
+    [[nodiscard]] std::optional<std::pair<std::string, std::string>> async_connection_session(
+        std::uint64_t connection_id) const;
     void on_async_connection_closed(std::uint64_t connection_id);
     void stop_ai_async_jobs(std::string_view ai_name);
     void resume_ai_async_jobs(std::string_view ai_name);

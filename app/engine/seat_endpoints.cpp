@@ -647,6 +647,7 @@ drivers::Status SeatEndpointManager::acquire(const drivers::SessionConfig& cfg,
     rec.claude_config_path = claude_cfg.string();
     rec.virtual_conn_id = kSeatConnIdBase + (++next_conn_seq_);
     rec.virtual_tag = engine_.open_async_connection(rec.virtual_conn_id, is_child);
+    (void)engine_.bind_async_connection_session(rec.virtual_tag, rec.ai_name, rec.session_id);
     rec.streams = SeatStreams(stream_limits());
 
     auto fail_and_cleanup = [&](const std::string& why) -> drivers::Status {
@@ -1060,6 +1061,9 @@ std::size_t SeatEndpointManager::pump_nonblocking() {
             const std::uint64_t conn_id = kSeatConnIdBase + (++next_conn_seq_);
             // is_child is which endpoint socket accepted this connection, not the payload.
             const AsyncConnectionTag tag = engine_.open_async_connection(conn_id, ep.is_child);
+            // And whose tab it is: what a walled run for this call reads, so an AI with several tabs open gets this one's
+            // roots (an unbound connection of such an AI is refused).
+            (void)engine_.bind_async_connection_session(tag, ep.ai_name, ep.session_id);
             ep.streams.add(conn_id, fd, tag.generation);
             ++progressed;
         };

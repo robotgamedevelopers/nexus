@@ -403,6 +403,13 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         }
         CHECK(every_id_right);
         CHECK(clients_a() == static_cast<std::size_t>(kClients));
+        // Each accepted socket is bound to the tab whose endpoint took it (what a walled run for its calls reads).
+        std::size_t bound_a = 0;
+        for (std::uint64_t id = SEM::kSeatConnIdBase; id < SEM::kSeatConnIdBase + 1000u; ++id) {
+            const auto who = eng.async_connection_session(id);
+            if (who.has_value() && who->first == "seat_a" && who->second == "51") ++bound_a;
+        }
+        CHECK(bound_a >= static_cast<std::size_t>(kClients));
 
         // Seat B connects and round-trips normally while Seat A holds 200 connections.
         const int b_fd = connect_unix_stream(mcp_b->mcp_socket);

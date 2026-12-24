@@ -5,7 +5,9 @@
 #include "core/platform/platform.h"
 #include "tests/check.h"
 
+#include <cstdint>
 #include <string>
+#include <utility>
 
 namespace engine = nexus::app::engine;
 namespace drivers = nexus::app::drivers;
@@ -164,6 +166,21 @@ int main() {
     const std::string seat_parent_plain =
         eng.seat_endpoints()->send_virtual_request("9", false, rpc("nexus_fleet", fleet_plain));
     CHECK(reached_runner(seat_parent_plain));
+
+    // Each endpoint's connection is bound to its own tab, so a walled run for an AI with several tabs open takes the
+    // calling tab's roots. Released with the endpoint.
+    drivers::SessionConfig sc2 = sc;
+    sc2.session_id = "10";
+    drivers::DriverSessionManager::SeatMcpBinding second_ep;
+    CHECK(eng.seat_endpoints()->acquire(sc2, /*admin=*/true, /*is_child=*/false, second_ep).is_ok());
+    const std::uint64_t base = engine::SeatEndpointManager::kSeatConnIdBase;
+    using Bound = std::pair<std::string, std::string>;
+    CHECK(eng.async_connection_session(base + 1) == Bound("quinn", "9"));
+    CHECK(eng.async_connection_session(base + 2) == Bound("quinn", "9"));
+    CHECK(eng.async_connection_session(base + 3) == Bound("quinn", "10"));
+    eng.seat_endpoints()->release("10", false);
+    CHECK(!eng.async_connection_session(base + 3).has_value());
+    CHECK(eng.async_connection_session(base + 1) == Bound("quinn", "9"));
 
     engine::AsyncConnectionTag missing{engine::SeatEndpointManager::kSeatConnIdBase, 1};
     CHECK(scope_refused(eng.handle_rpc_async("quinn", rpc("nexus_secrets", exec_args), missing, {})));

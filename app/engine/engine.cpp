@@ -3940,6 +3940,14 @@ bool UnifiedServerEngine::bind_async_connection_session(AsyncConnectionTag conn,
     return true;
 }
 
+std::optional<std::pair<std::string, std::string>> UnifiedServerEngine::async_connection_session(
+    std::uint64_t connection_id) const {
+    std::lock_guard<std::mutex> lk(async_conn_sessions_mu_);
+    const auto it = async_conn_sessions_.find(connection_id);
+    if (it == async_conn_sessions_.end()) return std::nullopt;
+    return std::make_pair(it->second.ai_name, it->second.session_id);
+}
+
 void UnifiedServerEngine::on_async_connection_closed(std::uint64_t connection_id) {
     {
         std::lock_guard<std::mutex> lk(async_conn_sessions_mu_);
