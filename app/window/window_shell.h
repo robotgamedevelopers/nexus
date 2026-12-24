@@ -180,6 +180,8 @@ public:
     bool scroll_transcript_at(float x, float y, float delta_y, double now_sec);
     // Zero means no editable composer owns keyboard focus.
     std::uint64_t focused_composer_session() const noexcept;
+    // Where the shown tab's composer begins in the last frame, px from the window's top; none while none shows.
+    std::optional<float> composer_top() const noexcept;
     bool insert_committed_text(std::string_view text, double now_sec);
     bool transfer_prompt_selection(bool cut, double now_sec, bool (*write_text)(std::string_view));
     void update_composing_text(std::string_view text, std::size_t offset, std::size_t caret);

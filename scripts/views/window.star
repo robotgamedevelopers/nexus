@@ -20,6 +20,7 @@ view(state, layer), its nodes, and event(state, event, layer), its actions, [] f
 
 load("scripts/views/window_reply.star", "reply_types", reply_event = "event")
 load("scripts/views/window_rules.star", rules_event = "event")
+load("scripts/views/window_transcript.star", transcript_event = "event", transcript_shows = "shows", transcript_view = "view")
 load("scripts/views/window_tabs.star", "kit_theme", "window_panel", tabs_event = "event", tabs_view = "view", tabs_with_error = "with_error")
 
 # No __exports__: these are the window's own calls (StarlarkHost::call), not functions an AI may call by RPC.
@@ -28,23 +29,37 @@ load("scripts/views/window_tabs.star", "kit_theme", "window_panel", tabs_event =
 HAND_DRAWN = {"kind": "legacy", "key": "page", "flex": "fill", "min_height": 0}
 
 # The parts' event functions, asked in this order until one answers.
-_EVENTS = [tabs_event, reply_event, rules_event]
+_EVENTS = [tabs_event, reply_event, transcript_event, rules_event]
 
 def _theme(layer):
     theme = kit_theme(layer)
     theme["types"].update(reply_types(layer))
     return theme
 
+def _transcript_shows(state):
+    """Whether the conversation is drawn here: a tab with one, whose prompt the hand-drawn window has laid out, and no menu
+    of the hand-drawn window's over it."""
+    return transcript_shows(state) and state.get("prompt", {}).get("top") != None and not state.get("menu", {}).get("open")
+
+def _page(state, layer):
+    """What is under the header: the conversation, and the prompt, which is drawn by hand still, under it."""
+    if not _transcript_shows(state):
+        return [HAND_DRAWN]
+    prompt = dict(HAND_DRAWN, flex = "fixed", height = max(0, state["window"]["height"] - state["prompt"]["top"]))
+    return transcript_view(state, layer) + [prompt]
+
 def frame(state, layer = {}):
     """The kit theme and the tree of the whole window."""
     if state["lock"]["locked"] or state["modal"]["covers"]:
         # The lock screen and the dialogs are drawn by hand still, over the whole window.
         return {"theme": _theme(layer), "view": window_panel([HAND_DRAWN])}
-    return {"theme": _theme(layer), "view": window_panel(tabs_view(state, layer) + [HAND_DRAWN])}
+    return {"theme": _theme(layer), "view": window_panel(tabs_view(state, layer) + _page(state, layer))}
 
 def event(state, event, layer = {}):
     """The actions an event asks for, [] for none."""
     for of_part in _EVENTS:
+        if of_part == transcript_event and not _transcript_shows(state):
+            continue
         actions = of_part(state, event, layer)
         if actions:
             return actions
@@ -66,6 +81,14 @@ def test_frame_shows_the_header_and_the_page():
     keys = [n["key"] for n in frame(_TEST_STATE)["view"]["children"]]
     if keys != ["header", "page"]:
         fail("the window is its header and its page")
+
+def test_a_conversation_stands_over_the_prompt():
+    state = dict(_TEST_STATE, session = {"id": "7", "ai": "ada"}, prompt = {"empty": True, "focused": True, "top": 700})
+    nodes = frame(state)["view"]["children"]
+    if [n["key"] for n in nodes] != ["header", "transcript", "page"] or nodes[2]["height"] != 80:
+        fail("the conversation, and the prompt under it")
+    if [n["key"] for n in frame(dict(state, menu = {"open": "session"}))["view"]["children"]] != ["header", "page"]:
+        fail("a menu drawn by hand has the page to itself")
 
 def test_a_locked_window_names_nothing():
     locked = {"window": _TEST_STATE["window"], "lock": {"locked": True}, "link": {"ready": True}}
