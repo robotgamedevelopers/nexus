@@ -236,6 +236,17 @@ void test_link_session_key() {
     const auto own = crypto::hmac_sha256(prk.data(), prk.size(), reinterpret_cast<const std::uint8_t*>(info.data()), info.size());
     CHECK(opens(own, counted, 24));
 
+    // Every byte of the id is random: over 64 ciphers none keeps one value (by chance once in 2^500).
+    std::vector<std::set<std::uint8_t>> seen(16);
+    for (int i = 0; i < 64; ++i) {
+        link::Aes256OcbCipher one;
+        std::vector<std::uint8_t> out;
+        CHECK_LINK_OK(link::Aes256OcbCipher::create(kKey, one));
+        CHECK_LINK_OK(one.seal(1, text.data(), text.size(), out));
+        for (std::size_t at = 0; at < 16 && at < out.size(); ++at) seen[at].insert(out[at]);
+    }
+    for (const auto& values : seen) CHECK(values.size() > 1);
+
     // A packet with a made-up id opens nothing and leaves the peer's session as it was.
     link::Aes256OcbCipher peer;
     CHECK_LINK_OK(link::Aes256OcbCipher::create(kKey, peer));
@@ -247,6 +258,7 @@ void test_link_session_key() {
         CHECK_LINK_OK(peer.open(packet.data(), packet.size(), got, decoded));
         CHECK(got == 5 && decoded == text);
         CHECK(peer.open(forged.data(), forged.size(), got, decoded).code == link::Code::auth_failed);
+        CHECK(peer.remembers(packet.data()) && !peer.remembers(forged.data()));
     }
 }
 

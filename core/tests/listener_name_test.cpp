@@ -51,5 +51,13 @@ int main() {
         CHECK(mode_of("swap/victim") == 0644);  // the file the link names is not changed
         CHECK(mode_of("swap/aside") == 0600);   // and nobody else may connect to the socket, wherever its name went
     }
+    // A umask that takes from the owner: refused, saying so, and nothing is left behind.
+    ::umask(0277);
+    nexus::core::platform::Listener narrow;
+    const auto refused = nexus::core::platform::Listener::listen("swap/narrow.socket", narrow);
+    ::umask(0077);
+    CHECK(refused.code == nexus::core::platform::Code::os && refused.what.find("0600") != std::string::npos);
+    struct stat gone {};
+    CHECK(::lstat("swap/narrow.socket", &gone) != 0);
     return check::finish("listener_name");
 }

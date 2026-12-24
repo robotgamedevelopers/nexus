@@ -43,7 +43,7 @@ void collect_safe_host_env(std::vector<std::string>& dst) {
 }
 
 int usage() {
-    std::cerr << "usage: nexus_broker_host --ai NAME --owner OWNER --session ID [--org ORG] [--account ACCT] [--admin] [--child] "
+    std::cerr << "usage: nexus_broker_host --ai NAME --owner OWNER --session ID [--org ORG] [--account ACCT] [--child] "
                  "[--nova-bin-dir DIR] [--server-dir DIR --config-sidecar PATH] [--dial-fd N | --stdio]\n";
     return 2;
 }

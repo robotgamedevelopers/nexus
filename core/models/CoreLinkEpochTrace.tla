@@ -7,7 +7,7 @@
  *   NoReplayAcrossRestart  no packet is taken in twice by a side, across its restarts
  *   ReconnectAfterRestart  after every restart, before the next, the two sides are linked to each other's current
  *                          runs (the walk gives each restart 60 rounds, 3 s of its clock; the code needs one heartbeat)
- *   NoNonceTwice           no <<side, seq>> is sealed twice, across restarts and store faults (the key is one)
+ *   NoNonceTwice           no <<side, seq>> is sealed twice, across restarts and store faults (the pairing key is one)
  *   OpensAsModelled        each open is CoreLinkEpoch's Opened: taken exactly when the side's file is this key's,
  *                          or at the side's first open (its key new); refused for a deleted or another key's file
  *   DownSealsNothing       a side whose last open was refused seals nothing

@@ -17,14 +17,17 @@
 
 namespace nexus::core::link {
 
-inline constexpr std::uint32_t kProtocolVersion = 2;
+inline constexpr std::uint32_t kProtocolVersion = 3;
 inline constexpr std::size_t kAes256KeyBytes = nexus::core::crypto::kAes256KeySize;
 inline constexpr const char* kPqKexAlgorithms = "mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com";
 inline constexpr const char* kPqSshCiphers = "aes256-gcm@openssh.com,chacha20-poly1305@openssh.com,aes256-ctr";
 // The OCB nonce is v1.0.80's: 4 zero bytes, then the 8-byte direction sequence.
 // Those 8 bytes are on the wire. A 16-byte session id is too, and HKDF-SHA256 of the
 // pairing key and that id is the AES-256-OCB key, so two clients that both start at
-// epoch 1 do not share a key. kStartSaltBytes is the implicit zero prefix.
+// epoch 1 do not share a key. That is all it keeps apart: a session does not know the
+// id, so one pairing still serves one client at a time (gateway/README.md).
+// The version is inside the sealed part, so a peer with another header sees packets
+// that do not open, not a version. kStartSaltBytes is the implicit zero prefix.
 inline constexpr std::size_t kWireNonceBytes = crypto::kOcbNonceSize,
     kStartSaltBytes = kWireNonceBytes - crypto::kMoshWireNonceSize, kWireTagBytes = 16, kTimingBytes = 4, kFragmentHeaderBytes = 10;
 inline constexpr std::size_t kWireSessionBytes = 16;
@@ -72,6 +75,10 @@ public:
     Aes256OcbCipher& operator=(const Aes256OcbCipher&) = delete;
     ~Aes256OcbCipher() override;
     std::size_t key_size() const override { return kAes256KeyBytes; }
+    // Whether packets under this id open without a key made anew. For the tests.
+    bool remembers(const std::uint8_t id[kWireSessionBytes]) const noexcept {
+        return have_peer_ && std::equal(peer_id_.begin(), peer_id_.end(), id);
+    }
     Status seal(std::uint64_t direction_seq, const std::uint8_t* pt, std::size_t pt_len, std::vector<std::uint8_t>& out) override;
     Status open(const std::uint8_t* pkt, std::size_t len, std::uint64_t& dseq, std::vector<std::uint8_t>& out) override;
 private:
