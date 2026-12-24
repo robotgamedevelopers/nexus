@@ -118,6 +118,12 @@ void to_another_provider() {
     const std::string main_tab = s.main_tab();
     const std::string other = s.tab("a");
     s.set(main_tab, [](auto& c) { c.model = "opus"; c.effort = "high"; });
+    // The main tab has a conversation of Claude's.
+    CHECK(s.eng->drivers().submit_prompt(main_tab, "words", nullptr, false, s.clock.now_ms()).is_ok());
+    s.host.enqueue_stdout_all(R"({"type":"system","subtype":"init","claude_code_version":"2.1.322","session_id":"v"})");
+    s.host.enqueue_stdout_all(R"({"type":"result","subtype":"success","is_error":false,"result":"x","session_id":"v"})");
+    CHECK(s.eng->drivers().poll_session(main_tab, 0, s.clock.now_ms()).is_ok());
+    CHECK(s.snap(main_tab).vendor_session_id == "v" && s.snap(main_tab).open_turn == 0);
     s.start(R"(["c"])");
     for (const std::string& id : {main_tab, other}) {
         const auto& c = s.snap(id).config;
@@ -150,7 +156,13 @@ void nothing_to_run_on() {
     s.start(R"([])");
     st = s.eng->drivers().start_driver(id);
     CHECK_MSG(!st.is_ok() && st.message().find("no longer one of bo's accounts") != std::string::npos, st.message());
-    CHECK(s.host.spawned_specs().empty());
+    // The person prompts all the same, and then gives bo an account: the prompt goes on it.
+    CHECK(s.eng->drivers().submit_prompt(id, "kept-words", nullptr, false, s.clock.now_ms()).is_ok());
+    CHECK(s.host.spawned_specs().empty() && s.snap(id).queue.size() == 1 && s.snap(id).driver_down);
+    s.start(R"(["b"])");
+    CHECK(s.snap(id).config.account == "b" && !s.snap(id).last_turn_errored);
+    CHECK(s.eng->drivers().poll_session(id, 0, s.clock.now_ms()).is_ok());
+    CHECK(s.host.sent("kept-words") == 1 && s.snap(id).queue.empty());
 }
 
 // A session still on the retired shared accounts/a home whose account becomes b.

@@ -1494,11 +1494,19 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
             if (it->second.snap.credits.out()) {
                 if (!it->second.snap.sign_in_held) it->second.snap.driver_down = false;
                 it->second.snap.wake_pending = false;
-                if (it->second.snap.last_error_code == "usage-limit") {  // the old account's, and over with it
-                    it->second.snap.last_turn_errored = false;
-                    it->second.snap.last_error_code.clear();
-                    it->second.snap.last_error_message.clear();
+            }
+            const std::string& error = it->second.snap.last_error_code;
+            const bool no_start = error == "driver_start" || error == "no_credential";
+            if (error == "usage-limit" || no_start) {  // the old account's, and over with it
+                // A start refused on the old account is tried on the new one, for what waits.
+                if (no_start && !it->second.snap.sign_in_held && !it->second.proc) {
+                    it->second.snap.driver_down = false;
+                    it->second.snap.starts_held = false;
+                    it->second.snap.failed_starts = 0;
                 }
+                it->second.snap.last_turn_errored = false;
+                it->second.snap.last_error_code.clear();
+                it->second.snap.last_error_message.clear();
             }
             it->second.snap.credits.account_changed();
             // What waited for the old account's login asks for the new one's, at the next poll.
@@ -1518,7 +1526,11 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
     }
     if (it->second.snap.config.harness != cfg.harness || !it->second.adapter) {
         // Another harness knows nothing of the conversation the old one kept: its first start makes a new one.
-        if (it->second.snap.config.harness != cfg.harness) it->second.snap.vendor_session_id.clear();
+        // The goal was that conversation's.
+        if (it->second.snap.config.harness != cfg.harness) {
+            it->second.snap.vendor_session_id.clear();
+            it->second.snap.goal = {};
+        }
         it->second.adapter = std::make_unique<HarnessAdapter>(cfg.harness);
     }
     const bool other_account = it->second.snap.config.account != cfg.account;
