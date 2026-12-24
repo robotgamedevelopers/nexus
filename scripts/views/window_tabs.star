@@ -12,9 +12,9 @@ restart (docs/ui-customization.md).
 """
 
 load("scripts/views/theme.star", "resolve_theme")
-load("scripts/views/window_config.star", "TAB_NAVIGATION", "client_config")
+load("scripts/views/window_config.star", "client_config")
 load("scripts/views/window_layout.star", "accepts", "move", "placed")
-load("scripts/views/window_rules.star", "clock_text", "tab_groups")
+load("scripts/views/window_rules.star", "arrow_step", "clock_text", "tab_groups")
 load("scripts/views/window_words.star", "ACCOUNT_AUTO", "ACCOUNT_AUTO_NAMED", "ACCOUNT_NAMED", "ACCOUNT_NONE", "NEW_TERMINAL_BUTTON", "fill")
 
 # No __exports__: these are the window's own calls (StarlarkHost::call), not functions an AI may call by RPC.
@@ -392,18 +392,13 @@ def tab_view(state, layer = {}):
 # (tab_navigation), round the ends unless tab_navigation_wrap is false (v1.0.80: src/view.cpp strip, "the key steps as its
 # Command chord does"; policy/rules/client/window.star). Where the kit stops, the strip says strip_end and the game
 # answers here.
-def _strip_end(tabs, key, layer):
-    config = client_config(layer)
-    step = 0
-    for chord, by in config.get("tab_navigation", TAB_NAVIGATION).items():
-        if chord.split("+")[-1] == {"left": "ArrowLeft", "right": "ArrowRight"}[key]:
-            step = by
+def _strip_end(state, key, layer):
+    tabs = state.get("tabs", {})
     ids = [t["id"] for t in tabs.get("tabs", [])]
-    if step == 0 or tabs.get("selected") not in ids:
+    to = arrow_step(state, {"left": "ArrowLeft", "right": "ArrowRight"}[key], layer)
+    if to == None or to >= len(ids) or tabs.get("selected") not in ids or ids[to] == tabs["selected"]:
         return []
-    at = ids.index(tabs["selected"])
-    to = (at + step) % len(ids) if config.get("tab_navigation_wrap", True) else max(0, min(at + step, len(ids) - 1))
-    return [{"do": "select_tab", "id": ids[to]}] if to != at else []
+    return [{"do": "select_tab", "id": ids[to]}]
 
 def _moved(state, event, layer, select):
     shown = in_groups(state, layer)["tabs"]["tabs"]
@@ -431,7 +426,7 @@ def event(state, event, layer = {}):
     if kind == "pressed" and event["key"] == "new_terminal":
         return [{"do": "open_terminal"}]
     if kind == "strip_end":
-        return _strip_end(state.get("tabs", {}), event["key"], layer)
+        return _strip_end(state, event["key"], layer)
     return []
 
 def with_error(view, error, layer = {}):
@@ -565,5 +560,10 @@ def test_strip_events():
         fail("tab_navigation_wrap false stops at the ends")
     if event(state, {"kind": "strip_end", "key": "left"}, dict(_TEST_LAYER, tab_navigation = {})) != []:
         fail("an arrow the person bound to nothing steps nowhere")
+    last = {"tabs": dict(state["tabs"], selected = "3")}
+    if event(last, {"kind": "strip_end", "key": "right"}, dict(_TEST_LAYER, tab_navigation = {
+        "Command+ArrowRight": 2, "Command+Shift+ArrowRight": 1,
+    })) != [{"do": "select_tab", "id": "2"}]:
+        fail("of two keys on the arrow, the first says how far it steps")
     if event(state, {"kind": "key", "chord": "A", "repeat": False}) != []:
         fail("another view's event is not the strip's")

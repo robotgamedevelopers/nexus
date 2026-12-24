@@ -724,7 +724,7 @@ def _rules_state(state):
     tabs = strip.get("tabs", [])
     ids = [t["id"] for t in tabs]
     at = ids.index(strip["selected"]) if strip.get("selected") in ids else 0
-    kind = tabs[at]["kind"] if tabs else "empty"
+    kind = tabs[at].get("kind", "ai") if tabs else "empty"
     return {
         "tab": kind,
         "active_tab": at,
@@ -738,6 +738,15 @@ def _rules_state(state):
             "find_open": state.get("find", {}).get("open", False),
         },
     }
+
+def arrow_step(state, key, layer = {}):
+    """The place of the tab that the window's own key on this arrow ("ArrowLeft" or "ArrowRight") goes to, None for none: the
+    first binding on it that selects a tab, whatever its modifiers (v1.0.80: src/view.cpp strip)."""
+    rules = _rules_state(state)
+    for binding in _tab_bindings(rules, client_config(layer)):
+        if binding[1] == "select_tab" and normal_chord(binding[0], rules["platform"]).split("+")[-1] == key:
+            return binding[2]
+    return None
 
 def event(state, event, layer = {}):
     """The actions of a key press (window.star event), [] for one that is not this module's."""
