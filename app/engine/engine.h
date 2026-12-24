@@ -408,6 +408,7 @@ private:
                                                bool bound_is_child = false,
                                                bool mcp_only = false);
     [[nodiscard]] bool async_connection_is_child(std::uint64_t connection_id) const;
+    void fill_caller_from_server(broker::CallerContext& caller) const;
 
     mutable std::mutex starlark_state_mu_;
     std::size_t starlark_modules_ = 0;

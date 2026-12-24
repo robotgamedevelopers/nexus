@@ -262,6 +262,8 @@ public:
     [[nodiscard]] Status restore_handover(store::ByteSpan data);
 
     bool has_client(const std::string& client_id) const;
+    // Client ids with a live link. An empty list is "none connected".
+    std::vector<std::string> connected_client_ids() const;
     std::uint64_t client_stream_seq(const std::string& client_id) const;
     std::uint64_t client_last_cmd_seq(const std::string& client_id) const;
     std::size_t durable_dedup_records() const;

@@ -85,6 +85,8 @@ add_library(nexus_app_broker STATIC
     broker/social_services.cpp
     broker/status_tools.h
     broker/status_tools.cpp
+    broker/toolkit.h
+    broker/toolkit.cpp
     broker/timer_tools.h
     broker/timer_tools.cpp
     broker/ui_tool.h
@@ -100,6 +102,23 @@ add_library(nexus_app_broker STATIC
 target_include_directories(nexus_app_broker PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_link_libraries(nexus_app_broker PUBLIC nexus_app_runtime nexus_core_platform)
 target_compile_options(nexus_app_broker PRIVATE ${app_warnings})
+set(nexus_toolkit_assets_dir "${CMAKE_CURRENT_SOURCE_DIR}/../tools/toolkit/assets")
+if(NOT EXISTS "${nexus_toolkit_assets_dir}/ports.json"
+   OR NOT EXISTS "${nexus_toolkit_assets_dir}/help.json"
+   OR NOT EXISTS "${nexus_toolkit_assets_dir}/plays.txt"
+   OR NOT EXISTS "${nexus_toolkit_assets_dir}/schema.sql"
+   OR NOT IS_DIRECTORY "${nexus_toolkit_assets_dir}/fleet")
+    message(FATAL_ERROR "toolkit assets missing under ${nexus_toolkit_assets_dir}")
+endif()
+file(GLOB_RECURSE nexus_toolkit_asset_files CONFIGURE_DEPENDS "${nexus_toolkit_assets_dir}/*")
+set(nexus_toolkit_embedded_cpp "${CMAKE_CURRENT_BINARY_DIR}/toolkit_assets_gen.cpp")
+add_custom_command(
+    OUTPUT "${nexus_toolkit_embedded_cpp}"
+    COMMAND ${CMAKE_COMMAND} -DASSETS=${nexus_toolkit_assets_dir} -DOUT=${nexus_toolkit_embedded_cpp}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/broker/embed_toolkit.cmake
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/broker/embed_toolkit.cmake ${nexus_toolkit_asset_files}
+    VERBATIM)
+target_sources(nexus_app_broker PRIVATE "${nexus_toolkit_embedded_cpp}")
 
 add_library(nexus_application SHARED runtime/application_entry.cpp)
 target_compile_definitions(nexus_application PRIVATE
@@ -208,6 +227,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/roster_settings.cpp
         engine/session_facts.h
         engine/session_facts.cpp
+        engine/engine_status.cpp
         engine/ui_layer_store.h
         engine/seat_endpoints.h
         engine/seat_endpoints.cpp
@@ -273,6 +293,28 @@ if(NEXUS_UNIFIED_ENGINE)
     if(NEXUS_APP_TESTS)
         target_compile_definitions(nexus_app_engine PUBLIC NEXUS_APP_ENGINE_TESTS=1)
     endif()
+    # What nexus_version says of the server: the project's version and the commit it was configured at. The commit is
+    # read again when HEAD moves, and only engine_status.cpp is compiled again for it. Neither known: left out.
+    set(nexus_engine_version "")
+    if(CMAKE_PROJECT_NAME STREQUAL "nexus_v2")
+        set(nexus_engine_version "${CMAKE_PROJECT_VERSION}")
+    endif()
+    set(nexus_engine_commit "")
+    find_package(Git QUIET)
+    if(GIT_EXECUTABLE)
+        execute_process(
+            COMMAND "${GIT_EXECUTABLE}" -C "${CMAKE_CURRENT_SOURCE_DIR}" rev-parse HEAD --path-format=absolute
+                    --git-path logs/HEAD
+            OUTPUT_VARIABLE nexus_engine_git OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+        if(nexus_engine_git MATCHES "^([0-9a-f]+)[\r\n]+(.+)$")
+            set(nexus_engine_commit "${CMAKE_MATCH_1}")
+            if(EXISTS "${CMAKE_MATCH_2}")
+                set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_MATCH_2}")
+            endif()
+        endif()
+    endif()
+    set_source_files_properties(engine/engine_status.cpp PROPERTIES COMPILE_DEFINITIONS
+        "NEXUS_ENGINE_VERSION_STR=\"${nexus_engine_version}\";NEXUS_ENGINE_COMMIT_STR=\"${nexus_engine_commit}\"")
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_compile_definitions(nexus_app_engine PRIVATE
             NEXUS_WALL_EXEC_BIN="$<TARGET_FILE:nexus-wall-exec>")

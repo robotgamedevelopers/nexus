@@ -4677,9 +4677,11 @@ std::string UnifiedServerEngine::handle_rpc_inner(
     // Standard JSON-RPC 2.0 ("jsonrpc": "2.0") -> route to A7 McpServer unless it's a Game Starlark tool!
     if (obj.count("jsonrpc")) {
         const std::string method = (obj.count("method") && obj.at("method").as_string()) ? *obj.at("method").as_string() : "";
+        std::string rpc_tool;
         if (method == "tools/call" && obj.count("params") && obj.at("params").is_object()) {
             const auto& params = *obj.at("params").as_object();
             const std::string tool_name = (params.count("name") && params.at("name").as_string()) ? *params.at("name").as_string() : "";
+            rpc_tool = tool_name;
             const std::string args_str = params.count("arguments") ? dump_jv(params.at("arguments")) : "{}";
             if (tool_name == "nexus_game_call" && params.count("arguments") && params.at("arguments").is_object()) {
                 if (bound_is_child) {
@@ -4737,6 +4739,7 @@ std::string UnifiedServerEngine::handle_rpc_inner(
             ~RestoreConn() { slot = prev; }
         } restore_conn{active_async_conn_, active_async_conn_};
         active_async_conn_ = conn;
+        if (rpc_tool == "nexus_health" || rpc_tool == "nexus_version") fill_caller_from_server(caller);
         return broker_->handle_json(caller, request_json, std::move(on_reply));
     }
 

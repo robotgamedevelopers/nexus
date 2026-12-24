@@ -6,6 +6,7 @@ nova-fleet: the fleet's Ansible plays, in one binary
   nova-fleet up [--check] --tools TAG|DIR [--runners URL] <name>=<address>...
                                     from nothing to a fleet, in a fixed order
   nova-fleet rented [--json]        the machines rented by the hour: age, cost, purpose, return-by
+  nova-fleet rented check|reap|renew  what bills with no record, overdue boxes; return at return_by; renew
   nova-fleet commit-guard [--rules FILE] [--repo DIR] <revision>... | --pre-push <remote>
                                     refuse a commit an AI made under a guarded person's address
   nova-fleet <play> [<argument>] [--inventory FILE|SCRIPT] [--check] [--diff] [-- ansible-playbook args]
@@ -27,11 +28,13 @@ fleet (nova-fleet)
   check: nexus_fleet check
   ci-rules: nexus_fleet ci-rules
   commit-guard: nexus_fleet commit-guard
+  forgejo-runners: nexus_fleet forgejo-runners
   github-runners: nexus_fleet github-runners
   health: nexus_fleet health
   help: nexus_fleet help
   install: nexus_fleet install
   join: nexus_fleet join
+  mail-relay: nexus_fleet mail-relay
   netwatch: nexus_fleet netwatch
   nexus-bwrap-apparmor: nexus_fleet nexus-bwrap-apparmor
   openssh: nexus_fleet openssh
@@ -39,12 +42,14 @@ fleet (nova-fleet)
   postgres: nexus_fleet postgres
   prompt: nexus_fleet prompt
   push-guard: nexus_fleet push-guard
+  recovery-sshd: nexus_fleet recovery-sshd
   redis: nexus_fleet redis
   rented: nexus_fleet rented
   runner-packages: nexus_fleet runner-packages
   sdk-toolchain: nexus_fleet sdk-toolchain
   seat: nexus_fleet seat
   secrets-refresh: nexus_fleet secrets-refresh
+  security-check: nexus_fleet security-check
   services: nexus_fleet services
   show: nexus_fleet show
   ssh-names: nexus_fleet ssh-names
