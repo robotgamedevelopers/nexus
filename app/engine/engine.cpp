@@ -9,7 +9,7 @@
 #include "app/engine/server_dashboards.h"
 #include "app/engine/session_facts.h"
 #include "app/engine/ui_layer_store.h"
-#include "app/engine/window_band.h"
+#include "app/engine/window_host.h"
 #include "app/engine/window_facts.h"
 #include "app/engine/window_record_kinds.h"
 #include "app/application/surface_bridge.h"
@@ -4812,6 +4812,7 @@ static sync::TranscriptView transcript_view(const window::WindowShell& shell) {
 UnifiedWindowEngine::UnifiedWindowEngine(EngineConfig cfg)
     : cfg_(std::move(cfg)),
       shell_(window::ChromeConfig{}, window::PlatformAuthKind::AppleLocalAuthentication, 600.0, false) {
+    if (cfg_.window_painter) window_host_ = std::make_unique<WindowHost>(cfg_.window_painter);
     if (cfg_.fold_peer_talk) shell_.hide_mode_config().peer_talk = window::PeerTalkMode::Fold;
     // The client lock is off (the desktop asks for no separate unlock), and the shell keeps its platform
     // authenticator, which never grants by itself: no stand-in that grants every request is compiled in here.
@@ -4822,6 +4823,18 @@ UnifiedWindowEngine::UnifiedWindowEngine(EngineConfig cfg)
 }
 
 UnifiedWindowEngine::~UnifiedWindowEngine() = default;
+
+WindowHost::Context UnifiedWindowEngine::window_host_context(std::uint64_t frame_seq) {
+    // Real seconds, on the clock input is stamped with (route_input), or the test's held frame time.
+    const auto at = cfg_.frame_time_override ? cfg_.frame_time_override(frame_seq) : AnimationClock::Clock::now();
+    WindowHost::Context context{shell_, *starlark_};
+    context.sync = win_sync_.get();
+    context.engine = this;
+    context.script_error = starlark_last_error();
+    context.scripts = script_changes_;
+    context.time_s = std::chrono::duration<double>(at.time_since_epoch()).count();
+    return context;
+}
 
 Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool await_handover) {
     if (open_) return Status{};
@@ -5022,6 +5035,7 @@ starlark::ReloadResult UnifiedWindowEngine::reload_starlark_if_changed(bool* out
             starlark_last_error_ = rep.error;
         }
     }
+    if (changed) ++script_changes_;
     if (out_changed) *out_changed = changed;
     return rep;
 }
@@ -5257,6 +5271,7 @@ Status UnifiedWindowEngine::render_surface_rgba(
                                                                  unnamed_session_, true);
     if (text_caret) *text_caret = composer_caret::capture(rf, width_px, height_px, scale);
     rasterize_rendered_frame(rf, width_px, height_px, out_rgba, scale, canvas_rgba_);
+<<<<<<< HEAD
     if (cfg_.window_painter && starlark_) {
         // The Prax window draws the header over the hand-drawn one (row 4.3, part 2; app/engine/window_band.h).
         // Real seconds, on the clock input is stamped with (route_input), or the test's held frame time.
@@ -5274,7 +5289,17 @@ Status UnifiedWindowEngine::render_surface_rgba(
                              paint_error.c_str());
             }
             window_paint_error_ = paint_error;
+=======
+    if (window_host_ && starlark_) {
+        if (surface_module.empty()) (void)reload_starlark_if_changed();   // the branch above did not
+        // The Prax window draws the whole window, the hand-drawn picture where the game shows it (window_host.h).
+        std::string why;
+        const bool drawn = window_host_->paint(window_host_context(frame_seq), width_px, height_px, scale, out_rgba, why);
+        if (!drawn && why != window_host_error_) {
+            std::fprintf(stderr, "nexus window: the Prax window drew nothing: %s\n", why.c_str());
+>>>>>>> 2a1f3f3e0632cbff1bd640c89f00bbfdd81c6fd9
         }
+        window_host_error_ = drawn ? std::string() : why;
     }
     return Status{};
 }
@@ -5398,8 +5423,7 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
     const auto input_at = cfg_.frame_time_override ? cfg_.frame_time_override(input_frame_seq_)
                                                    : AnimationClock::Clock::now();
     const double now_sec = std::chrono::duration<double>(input_at.time_since_epoch()).count();
-    if (cfg_.window_painter && (route_window_band_pointer(*cfg_.window_painter, shell_, input, now_sec) ||
-                                route_window_band_key(*cfg_.window_painter, shell_, input, now_sec))) {
+    if (window_host_ && starlark_ && window_host_->input(window_host_context(input_frame_seq_), input)) {
         checkpoint_roster_selection();
         return;
     }

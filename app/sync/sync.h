@@ -499,6 +499,8 @@ public:
     // Zero-allocation read view over a replicated record's raw value bytes.
     bool read_record_span(std::string_view kind, std::string_view key,
                           bool (*fn)(store::ByteSpan, void*), void* ctx) const;
+    // A replicated record's version, without its bytes; 0 for none.
+    std::uint64_t record_version(std::string_view kind, std::string_view key) const;
     std::vector<store::Record> list(const std::string& kind, const std::string& key_prefix = {}) const;
     std::map<std::string, store::SchemaVersion> kinds() const;
     std::optional<store::Bytes> get_blob(const std::string& blob_id) const;
