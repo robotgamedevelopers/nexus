@@ -18,7 +18,13 @@ bool VaultSecretSource::lease(std::string_view seat, std::string_view name, vaul
         why = "no vault seat '" + std::string(seat) + "'";
         return false;
     }
-    const std::string ai = rec->ai_name;
+    // The seat is the connection's AI's own, named after it. One that holds another AI's record is refused: unwrapping as
+    // whoever the record names would check nothing.
+    const std::string ai(seat);
+    if (rec->ai_name != ai) {
+        why = "the vault seat '" + ai + "' is not that AI's own";
+        return false;
+    }
     vault::PqIdentity identity;
     if (const vault::Status s = store.load_local_identity(seat, identity); !s.ok()) {
         why = s.message;

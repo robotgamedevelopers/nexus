@@ -537,6 +537,12 @@ void test_vault_source() {
     CHECK_MSG(has(why, "DISCORD_TOKEN") && !has(why, kToken), why);
     CHECK(!source.lease("nobody", "DISCORD_TOKEN", out, why));
     CHECK(has(why, "nobody"));
+    // A seat under one AI's name that is another's: never leased from.
+    v::PqIdentity cross;
+    CHECK(store.create_seat_identity("ivy", "bob", v::Owner{"made-up-owner"}, cross).ok());
+    CHECK(store.accept_secret("ivy", "DISCORD_TOKEN", v::SecretBytes(std::string_view(kToken)), cross).ok());
+    CHECK(!source.lease("ivy", "DISCORD_TOKEN", out, why) && out.empty());
+    CHECK_MSG(has(why, "is not that AI's own"), why);
     std::filesystem::remove_all(root, ec);
 }
 
