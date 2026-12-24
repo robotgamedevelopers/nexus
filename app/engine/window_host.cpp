@@ -101,6 +101,7 @@ bool WindowHost::refresh(const Context& c, std::string& error) {
     scripts_ = c.scripts;
     script_error_ = c.script_error;
     drawn_event_error_ = event_error_;
+    if (std::getenv("W3_STATE") != nullptr) std::fprintf(stderr, "STATE %s\n", state.c_str());
     state_ = std::move(state);
 
     Good made;
