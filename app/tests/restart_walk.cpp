@@ -13,7 +13,8 @@
 // Two AIs, three tabs: AI a has tabs a1 and a2, AI b has b1. A seed gives one AI the Codex harness (it boots:
 // initialize, then thread open) and the other a harness that does not boot: Mock (the nexus driver protocol itself)
 // or Claude (the vendor CLI's stream-json; the host here answers as that CLI does and takes every steer it is sent).
-// restart.cpp asks of a harness only whether it is Codex, so the two are one to it. Each step picks one operation
+// restart.cpp asks of a harness only whether it boots, so the two are one to it (Grok, Antigravity and Muse boot as
+// Codex does, in one step: app/drivers/tests/restart_test.cpp). Each step picks one operation
 // or outside event with the seeded generator, applies it, lets the engine tick until nothing changes, then records
 // what the code shows of its state, read through its public accessors (DriverSessionManager::session and
 // driver_pid, BusEngine::snapshot and stopped, SessionCursorEngine::stopped) and what the host saw happen to its
@@ -98,6 +99,7 @@ struct Proc {
     Wr wr = Wr::Ok;
     bool said = false;              // a line of its output has been read
     bool unkillable = false;        // --faulty-oldalive: it ignores terminate
+    int term_polls = -1;            // TERMed: the polls of its exit it still outlives (KILL ends it at once)
     bool ghost = false;             // --faulty-deadready: dead, and it does not say so
     // What it was sent.
     std::uint64_t boot_id = 0;      // Codex: the id of the boot request it has not answered
@@ -178,6 +180,7 @@ public:
     bool fault_oldalive = false;
     bool fault_deadready = false;
     std::array<bool, kTabs> next_spawn_ghost{};
+    std::array<int, kTabs> beside{};              // this step's spawns while an older driver of the tab still ran
 
     dr::Status spawn(const dr::HarnessLaunchSpec& spec, const std::vector<int>&,
                      std::unique_ptr<dr::ProcessHandle>& out) override {
@@ -201,6 +204,9 @@ public:
                              : claude[tab] ? claude_init_line(tab) : hello_line());
         }
         ++spawned[tab];
+        for (const auto& old : procs) {
+            if (old->tab == tab && !old->dead) ++beside[tab];
+        }
         out = std::make_unique<Handle>(*this, *p);
         procs.push_back(std::move(p));
         return dr::Status::ok();
@@ -321,6 +327,10 @@ private:
             return dr::Status::ok();
         }
         dr::ProcessExit poll_exit() override {
+            if (!p_.dead && p_.term_polls >= 0 && p_.term_polls-- == 0) {
+                p_.dead = true;
+                p_.signal = 15;
+            }
             if (p_.ghost || !p_.dead) return dr::ProcessExit{};
             dr::ProcessExit ex;
             ex.exited = true;
@@ -330,9 +340,11 @@ private:
         }
         dr::Status terminate(bool force) override {
             if (p_.unkillable) return dr::Status::ok();
-            if (!p_.dead) {
+            if (!p_.dead && force) {
                 p_.dead = true;
-                p_.signal = force ? 9 : 15;
+                p_.signal = 9;
+            } else if (!p_.dead && p_.term_polls < 0) {
+                p_.term_polls = 3;  // it takes a moment to go, as a real one does
             }
             return dr::Status::ok();
         }
@@ -379,7 +391,7 @@ struct TabState {
     bool down = false;
     std::string wr = "ok";
     int stale = 0;
-    int strays = 0;
+    int strays = 0;          // drivers beside the one it holds, now or when one was started in this step
     bool said = false;
     std::set<int> held;      // the bus: messages for the tab it holds (MessageStage::Held)
     std::set<int> waiting;   // the bus: messages for the tab not yet taken by a driver (Queued, WakeFailed, TakenPending)
@@ -574,7 +586,7 @@ struct Walk {
             x.down = snap->driver_down;
             x.wr = !x.live ? "ok" : p->wr == Wr::Ok ? "ok" : p->wr == Wr::Closed ? "closed" : "full";
             x.stale = host.stale(t);
-            x.strays = host.strays(t, p != nullptr ? p->pid : -1);
+            x.strays = host.strays(t, p != nullptr ? p->pid : -1) + host.beside[t];
             x.said = x.live && p->said;
             for (const auto& ps : snap->pending_steers) {
                 if (!ps.person) x.steers += static_cast<int>(mail_tokens(ps.text).size());
@@ -703,6 +715,7 @@ struct Walk {
     std::string apply(Op op, int t, const State& before) {
         const int a = kTabAi[t];
         host.spawned = {};
+        host.beside = {};
         host.gave = {};
         host.again = {};
         host.pre = 0;

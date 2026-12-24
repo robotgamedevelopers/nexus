@@ -1791,6 +1791,10 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
     {
         std::lock_guard<std::mutex> lock(mu_);
         active_redactor = redactor_;
+        if (const auto dit = drivers_.find(session_id); dit != drivers_.end() && dit->second.not_ready) {
+            rep.status = Status::Ok();
+            return rep;  // no take and no commit until the next poll says the driver takes a prompt
+        }
         // Zero-alloc fast check on unchanged state when no Held messages require clock-based release.
         if (fault_ == BusFault::None) {
             if (store_.supports_keyed()) {

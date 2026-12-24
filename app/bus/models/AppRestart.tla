@@ -330,8 +330,8 @@ BusPrompted(C, a) ==
               !.curStop[a] = IF Is("CursorUntouched") THEN @ ELSE FALSE]
 
 \* dispatch_session and the wake sink, for one tab: held while the AI is stopped or awaits the person; else every
-\* waiting message goes to the tab's driver as one prompt: a steer of the open turn, a turn of its own, or a
-\* prompt in the driver's queue. A prompt the driver only queued is taken (the bus is done with it), unless
+\* waiting message goes to the tab's driver as one prompt: a steer of the open turn, or a turn of its own, behind
+\* what its queue holds. A prompt the driver only queued is taken (the bus is done with it), unless
 \* QueuedIsBusy: then the bus keeps it and gives it again at its next dispatch. k is how many dispatches of the
 \* tab this is in a row with nothing else between (a tick has two: the bus's own tick, then dispatch_all); they
 \* do what one does, but that under QueuedIsBusy the driver's queue takes a copy at each.
@@ -353,6 +353,9 @@ BusDispatch(C, t, k) ==
             ELSE IF x.turn # "none" THEN
                  IF x.intr # "no" \/ x.wr # "ok" \/ x.closing THEN C1
                  ELSE [Write(C1, t, S) EXCEPT !.s[t].bq = {}]
+            \* A driver starting or ending takes no prompt: the message stays the bus's (driver_not_ready), where a stop
+            \* finds it and its receipt is true. (QueuedIsBusy: v2 put it in the driver's queue all the same.)
+            ELSE IF ~Is("QueuedIsBusy") /\ (x.closing \/ x.boot # "ready") THEN C1
             ELSE IF x.closing THEN Keep([C1 EXCEPT !.s[t].q = Append(@, S)])
             ELSE IF x.q # <<>> THEN Keep(Drain([C1 EXCEPT !.s[t].q = Append(@, S)], t).c)
             ELSE LET R == OpenTurn(C1, t, S) IN

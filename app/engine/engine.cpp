@@ -119,17 +119,24 @@ public:
             out.detail = "driver session held for credits: " + sid;
             return out;
         }
+        if (drivers_.driver_not_ready(sid)) {
+            // Its driver is starting or ending: the message stays in the bus, where the person's stop finds it and its
+            // receipt is true, and is given once the driver takes a prompt.
+            out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
+            out.detail = "the driver is not ready yet: " + sid;
+            return out;
+        }
         std::uint64_t turn_id = 0;
         const auto st = drivers_.submit_prompt(sid, req.prompt, &turn_id, /*is_peer=*/req.peer_talk);
         if (st.is_ok()) {
-            // Taken: written now, or (turn 0) in the driver's queue, a Codex driver still booting. The bus is done with
-            // it either way; offered again, the queue would take a copy at every dispatch (AppRestart.tla QueuedIsBusy).
+            // Taken: written now, or (turn 0) behind what the session's queue holds. The bus is done with it either way;
+            // offered again, the queue would take a copy at every dispatch (AppRestart.tla QueuedIsBusy).
             out.kind = bus::WakeDeliveryOutcome::Kind::AcceptedInTurn;
             if (turn_id != 0) {
                 out.vendor_turn_id = "turn-" + sid + "-" + std::to_string(turn_id);
                 out.detail = "delivered to driver session " + sid;
             } else {
-                out.detail = "queued in the driver while it boots";
+                out.detail = "queued in driver session " + sid;
             }
             return out;
         }
@@ -3348,6 +3355,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
                 bus::DriverSessionState dstate;
                 dstate.driver_running = snap->driver_alive && !snap->driver_down;
                 dstate.turn_open = snap->open_turn != 0;
+                dstate.not_ready = drivers_->driver_not_ready(sid_str);
                 dstate.active_children = snap->child_count;
                 if (prior_open_turn != snap->open_turn || prior_next_turn != snap->next_turn) {
                     dstate.last_turn_at_ms = now_ms;
