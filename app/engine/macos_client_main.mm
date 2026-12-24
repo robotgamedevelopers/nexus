@@ -414,6 +414,20 @@ cp::Status resolve_desktop_state(const std::string& given, const std::filesystem
     return {};
 }
 
+// Between ticks the main run loop runs, so that a timer set on it (the overlay's, for the app switcher's keys) fires.
+void wait_in_run_loop(double seconds) {
+    const double end = CFAbsoluteTimeGetCurrent() + seconds;
+    for (double left = seconds; left > 0 && left <= seconds; left = end - CFAbsoluteTimeGetCurrent()) {
+        @autoreleasepool {
+            // Finished: the loop has nothing to wait for, so it would return at once each time.
+            if (CFRunLoopRunInMode(kCFRunLoopDefaultMode, left, false) == kCFRunLoopRunFinished) {
+                std::this_thread::sleep_for(std::chrono::duration<double>(left));
+                return;
+            }
+        }
+    }
+}
+
 int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headless, bool overlay, bool once) {
     const auto failure = [](const cp::Status& st) {
         std::fprintf(stderr, "Nexus.app: %s\n", st.what.c_str());
@@ -469,7 +483,7 @@ int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headle
             }
             if (pair) status = pair->step(display, tick);
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(16));
+        wait_in_run_loop(0.016);
     }
 }
 

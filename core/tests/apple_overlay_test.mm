@@ -107,8 +107,9 @@ struct Pretend {
     }
     void show() {
         overlay->press();
-        step();
-        CHECK(overlay->state().active() && overlay->wants_frames());
+        step();  // its frame reveals it
+        step();  // and the next frame notes that it has the keyboard
+        CHECK(overlay->state().keyed() && overlay->state().active() && overlay->wants_frames());
     }
     bool gone() const { return !window.pretendShown && !overlay->state().visible() && !overlay->wants_frames(); }
 };

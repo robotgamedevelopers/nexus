@@ -127,6 +127,7 @@ public:
         }
         return st;
     }
+    bool wants_frames() const noexcept override { return !ctrl_ || !ctrl_->overlay || ctrl_->overlay->visible(); }
     void tick_begins(std::uint64_t tick) noexcept override { if (ctrl_ && ctrl_->overlay) ctrl_->overlay->begin_tick(tick); }
     void frame_shown(std::uint64_t answers) override { if (ctrl_ && ctrl_->overlay) ctrl_->overlay->frame_ready(answers, ctrl_->now); }
     win::Status readback(const win::SurfaceBacking* backing, const win::SurfaceDesc& desc,
@@ -1176,13 +1177,15 @@ void test_overlay_is_revealed_by_a_fresh_frame() {
         };
         iface::FrameTick before{}, tick{};
         CHECK_OK(p.tick_frame(before));
+        CHECK(!p.wants_frames());
         // The press, with a frame of the tick before it ready, and the window given a larger screen.
         submit(before.frame_number, 16);
         ctrl.press_hotkey = true;
         ctrl.inject_geom = true;
         ctrl.next_geom = {32, 32, 1.0f, {}, true};
         CHECK_OK(p.tick_frame(tick));
-        CHECK(overlay.veiled() && port.on && port.alpha == 0);
+        // The tick of the press itself asks for the frame that will reveal it.
+        CHECK(p.wants_frames() && overlay.veiled() && port.on && port.alpha == 0);
         submit(before.frame_number, 32);  // the right size, but asked for before the press
         CHECK_OK(p.tick_frame(before));
         CHECK(overlay.veiled());
