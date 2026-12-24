@@ -178,7 +178,7 @@ if(NEXUS_UNIFIED_ENGINE)
     # does not have), as v1's window always did. On by default with Clang and AppleClang, off by default with GCC; asked
     # for with GCC, the configure stops. CI says which on every leg (-DNEXUS_PRAX_WINDOW=ON or OFF, v2-unified.yml).
     set(prax_window_default OFF)
-    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT WIN32)   # the window module has no loader on Windows yet
         set(prax_window_default ON)
     endif()
     option(NEXUS_PRAX_WINDOW "Build the Prax window layer (app/window_prax), which fetches Prax" ${prax_window_default})
@@ -1011,7 +1011,7 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_window_host_silent EngineWindowHost witnesses/WEngineWindowHostSilent.cfg
                        invariant PROPERTY SaysWhenItIsOld NODEADLOCK)
             engine_tlc(app_engine_tlc_window_press EngineWindowPress EngineWindowPress.cfg pass NODEADLOCK)
-            engine_tlc(app_engine_tlc_window_press_escape EngineWindowPress witnesses/WEngineWindowPressEscapeForgets.cfg
+            engine_tlc(app_engine_tlc_window_press_cancel EngineWindowPress witnesses/WEngineWindowPressCancelForgets.cfg
                        invariant PROPERTY HeldWhereItBegan NODEADLOCK)
             engine_tlc(app_engine_tlc_window_press_drag EngineWindowPress witnesses/WEngineWindowPressPageDragToKit.cfg
                        invariant PROPERTY NoHoverUnderAPageDrag NODEADLOCK)
