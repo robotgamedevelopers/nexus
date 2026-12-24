@@ -2030,28 +2030,36 @@ Status DriverSessionManager::start_for_turn(Runtime& rt) {
 }
 
 void DriverSessionManager::say_start_refused(Runtime& rt, const Status& why) {
+    const std::string reason = scrub_text(why.message());
+    std::string words = start_refused_words_ ? start_refused_words_(reason) : std::string();
+    rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::Notice, 0,
+                                                                 words.empty() ? reason : std::move(words)});
+    // A hold (a sign-in, credits) has recorded its own error already. A start that was tried and refused is one, unless
+    // the start recorded itself (Codex's bootstrap).
+    if (!rt.start_refused || rt.snap.last_error_message == reason) return;
     rt.snap.last_turn_errored = true;
     rt.snap.last_error_code = "driver_start";
-    rt.snap.last_error_message = scrub_text(why.message());
-    rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{
-        SessionSnapshot::TranscriptItem::Kind::Notice, 0,
-        "Not sent yet: the driver did not start: " + rt.snap.last_error_message +
-            " What you wrote is in the queue, and goes when the driver starts."});
+    rt.snap.last_error_message = reason;
 }
 
-Status DriverSessionManager::keep_refused_prompt(Runtime& rt, const std::string& prompt, const Status& why) {
+Status DriverSessionManager::keep_refused_prompt(Runtime& rt, std::string_view prompt, bool first, const Status& why) {
     std::string scrubbed = scrub_text(prompt);
     if (!queued_prompt_fits(rt, scrubbed, false)) return Status::refused(std::string(kPromptLineTooLarge));
+    const bool stopped = rt.snap.stopped_by_person;
     const bool errored = rt.snap.last_turn_errored;
     const std::string code = rt.snap.last_error_code;
     const std::string message = rt.snap.last_error_message;
-    // In front: whatever waits there now is another AI's, held by a stop this prompt ended.
-    rt.snap.queue.push_front(SessionSnapshot::QueuedPrompt{std::move(scrubbed), false, false});
+    SessionSnapshot::QueuedPrompt kept{std::move(scrubbed), false, false};
+    if (first) rt.snap.queue.push_front(std::move(kept));
+    else rt.snap.queue.push_back(std::move(kept));
+    rt.snap.stopped_by_person = false;
     say_start_refused(rt, why);
     Status ps = persist_session(rt.snap);
     if (!ps.is_ok()) {
-        rt.snap.queue.pop_front();
+        if (first) rt.snap.queue.pop_front();
+        else rt.snap.queue.pop_back();
         rt.snap.transcript.pop_back();
+        rt.snap.stopped_by_person = stopped;
         rt.snap.last_turn_errored = errored;
         rt.snap.last_error_code = code;
         rt.snap.last_error_message = message;
@@ -2115,8 +2123,11 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
     // A person's own prompt wakes a down driver using the exact same holds and quota
     // checks as admin_start (sign_in_held, credits.out() without fallback even when
     // reset_at == 0, and zero_quota_window without fallback all refuse).
+    // Refused (a sign-in that is needed, credits that are out), the prompt is kept all the same and goes when the hold
+    // is over: behind the person's earlier ones, and ahead of what a stop held.
     bool cleared_down = false;
-    if (!is_peer && rt.snap.driver_down) {
+    rt.start_refused = false;
+    if (!is_peer && (rt.snap.driver_down || rt.snap.sign_in_held)) {
         AdminStartCheckInput chk;
         chk.is_requester_admin = true;
         chk.driver_down = rt.snap.driver_down;
@@ -2132,7 +2143,10 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
         if (rt.snap.meter.has_value()) chk.quota = rt.snap.meter->quota;
 
         Status cs = can_admin_start(chk);
-        if (!cs.is_ok()) return cs;
+        if (!cs.is_ok()) {
+            if (turn_out) *turn_out = 0;
+            return keep_refused_prompt(rt, prompt, person_first, cs);
+        }
         rt.snap.driver_down = false;
         cleared_down = true;
     }
@@ -2177,15 +2191,14 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
     }
     const auto previous_turn = rt.snap.next_turn;
     if (person_first) rt.snap.stopped_by_person = false;
-    rt.start_refused = false;
     const std::string kept = is_peer ? std::string() : prompt;
     Status os = open_turn_internal(rt, std::move(prompt), false, effective_now, turn_out, is_peer);
     if (!os.is_ok() && !is_peer && rt.start_refused && rt.snap.open_turn == 0 && rt.snap.next_turn == previous_turn) {
         // No driver would start, for whatever reason: what the person wrote is taken all the same. It waits at the front
         // of the queue, is shown there, and goes with the next driver that starts. An AI's prompt stays its sender's.
         if (cleared_down) rt.snap.driver_down = true;
-        Status ks = keep_refused_prompt(rt, kept, os);
-        if (!ks.is_ok()) rt.snap.stopped_by_person = person_first;
+        rt.snap.stopped_by_person = person_first;
+        Status ks = keep_refused_prompt(rt, kept, true, os);
         if (turn_out) *turn_out = 0;
         return ks;
     }

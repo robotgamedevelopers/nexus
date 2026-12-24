@@ -1984,6 +1984,16 @@ Status UnifiedServerEngine::open_components(
         [this](std::string_view name, std::string_view token) {
             if (shared_redactor_) shared_redactor_->add_secret_view(name, token);
         }));
+    drivers_->set_start_refused_words([this](const std::string& reason) -> std::string {
+        if (!starlark_) return {};
+        const auto words = starlark_->call("scripts/views/driver_notices.star", "prompt_kept_notice",
+                                           "[" + starlark::detail::json_escape(reason) + "]");
+        starlark::detail::JsonValue value;
+        std::string why;
+        if (!words.ok || !starlark::detail::parse_json(words.result_json, value, why)) return {};
+        const auto* text = value.as_string();
+        return text ? *text : std::string{};
+    });
     drivers_->set_seat_mcp_provider({
         [se = seat_endpoints_.get()](const drivers::SessionConfig& scfg, bool admin, bool is_child,
                                      drivers::DriverSessionManager::SeatMcpBinding& out) {

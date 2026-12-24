@@ -126,7 +126,7 @@ if(APP_DRIVERS_TESTS)
 
     # What the person wrote is kept when no driver would start, whatever refused it.
     add_executable(app_drivers_refused_start_test refused_start_test.cpp)
-    target_link_libraries(app_drivers_refused_start_test PRIVATE nexus_app_drivers)
+    target_link_libraries(app_drivers_refused_start_test PRIVATE nexus_app_drivers_mock_on)
     target_compile_options(app_drivers_refused_start_test PRIVATE ${app_drivers_test_warnings})
     add_test(NAME app_drivers_refused_start COMMAND app_drivers_refused_start_test)
     set_tests_properties(app_drivers_refused_start PROPERTIES LABELS unit TIMEOUT 60)

@@ -151,6 +151,45 @@ void an_ais_prompt_stays_its_senders() {
     CHECK(r.s().queue.empty() && !r.said("Not sent yet"));
 }
 
+// A driver that is down and held needs no try to be refused: the prompt is kept the same way, in order, and goes when
+// the hold ends.
+void kept_while_held() {
+    Rig r;
+    r.add(Harness::Mock);
+    CHECK(r.say("first words").is_ok() && r.s().open_turn == 1);
+    proto::Error gone;
+    gone.turn = 1;
+    gone.cause = "signed out";
+    gone.code = proto::ErrorCode::NoCredential;
+    r.host.inner.enqueue_stdout_all(proto::encode_driver_message(gone));
+    CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.s().sign_in_held);
+    const std::string code = r.s().last_error_code;
+    CHECK(r.say("second words").is_ok() && r.turn == 0);
+    CHECK(r.say("third words").is_ok());
+    CHECK(r.s().queue.size() == 2 && r.s().queue[0].text == "second words" && r.s().queue[1].text == "third words");
+    CHECK(r.said("sign-in") && r.s().last_error_code == code && r.sent() == "first");
+    CHECK(r.mgr->resume_after_sign_in("1", ++r.now).is_ok());
+    CHECK(r.sent() == "first,secon" && r.s().queue.size() == 1);
+}
+
+void the_words_are_the_engines() {
+    Rig r;
+    r.add();
+    r.mgr->set_start_refused_words([](const std::string& why) { return "KEPT(" + why + ")"; });
+    r.wall_refuses = "wall refused: x";
+    CHECK(r.say("first words").is_ok() && r.said("KEPT(wall refused: x)"));
+}
+
+void too_large_is_still_refused() {
+    Rig r;
+    r.add();
+    r.wall_refuses = "wall refused: x";
+    const std::string huge(64u << 20, 'x');
+    CHECK(!r.mgr->submit_prompt("1", huge, &r.turn, false, ++r.now).is_ok());
+    CHECK(r.s().queue.empty() && r.s().transcript.empty());
+}
+
 void codex_is_no_exception() {
     Rig r;
     r.add(Harness::Codex);
@@ -165,6 +204,9 @@ int main() {
     kept_whatever_refuses();
     a_stop_keeps_its_rules();
     an_ais_prompt_stays_its_senders();
+    kept_while_held();
+    the_words_are_the_engines();
+    too_large_is_still_refused();
     codex_is_no_exception();
     std::printf("refused_start_test: ok\n");
     return 0;

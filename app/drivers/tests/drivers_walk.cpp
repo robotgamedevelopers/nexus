@@ -494,7 +494,7 @@ int main(int argc, char** argv) {
                                snap->meter->quota, snap->config.model).empty();
         const bool can_human_open = (!snap->credits.out() && !is_quota_zero) || has_fallback;
         // The person's prompt to a down driver goes through admin start's gate, which refuses while credits are
-        // out, fallback or not (submit_prompt). A refused prompt records no step and moves no clock, so wanting
+        // out, fallback or not (submit_prompt keeps the prompt and opens nothing). Such a prompt records no step and moves no clock, so wanting
         // one in that state repeated it to the step limit and the walk ended with a dozen records.
         const bool want_person_wake = faulty.empty() && !person_woke_down && snap->driver_down &&
                                       snap->open_turn == 0 && can_human_open && !snap->credits.out();
@@ -553,7 +553,8 @@ int main(int argc, char** argv) {
 
         if ((c < 18 || want_person_wake) && snap->open_turn == 0 && can_human_open) {
             const bool was_down = snap->driver_down;
-            if (mgr->submit_prompt("s1", "work-" + std::to_string(trace.size()), nullptr, false).is_ok()) {
+            const bool held = was_down && snap->credits.out();  // no turn would open: the prompt would only be queued
+            if (!held && mgr->submit_prompt("s1", "work-" + std::to_string(trace.size()), nullptr, false).is_ok()) {
                 if (was_down) person_woke_down = true;
                 trace.push_back(emit_state("open"));
             }

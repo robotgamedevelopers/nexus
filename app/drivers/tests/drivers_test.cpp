@@ -4600,7 +4600,8 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
         CHECK(t2 == 0 && mgr->session("s-ul0")->driver_down && mgr->session("s-ul0")->open_turn == 0);
     }
 
-    // 2b. Zero quota window (100% used, no fallback) while driver_down MUST refuse (matches admin_start & AppDrivers.tla).
+    // 2b. Zero quota window (100% used, no fallback) while driver_down MUST NOT start (matches admin_start &
+    // AppDrivers.tla). What the person wrote is kept in the queue, never sent and never lost.
     {
         st::MemFs mem;
         std::unique_ptr<st::Store> store;
@@ -4625,8 +4626,11 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
         CHECK(mgr->session("s-qz")->driver_down);
 
         std::uint64_t t2 = 0;
-        CHECK(mgr->submit_prompt("s-qz", "person-zero-quota", &t2, /*is_peer=*/false).code() ==
-              st::Status::Code::Refused);
+        const std::size_t spawned = host.spawned_specs().size();
+        CHECK(mgr->submit_prompt("s-qz", "person-zero-quota", &t2, /*is_peer=*/false).is_ok());
+        CHECK(host.spawned_specs().size() == spawned);
+        CHECK(mgr->session("s-qz")->queue.size() == 1 && mgr->session("s-qz")->queue[0].text == "person-zero-quota");
+        CHECK(!mgr->submit_prompt("s-qz", "", &t2, false).is_ok());
         CHECK(t2 == 0 && mgr->session("s-qz")->driver_down && mgr->session("s-qz")->open_turn == 0);
     }
 
@@ -4658,7 +4662,8 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
         CHECK(t2 == 2 && mgr->session("s-derr")->open_turn == 2);
     }
 
-    // 4. Genuine holds (sign_in_held and UsageLimit WITH known resets_at > 0 without fallback) MUST still refuse!
+    // 4. Genuine holds (sign_in_held and UsageLimit WITH known resets_at > 0 without fallback) MUST still hold: nothing is
+    // started or sent. The person's prompt waits in the queue; another AI's is still refused.
     {
         st::MemFs mem;
         std::unique_ptr<st::Store> store;
@@ -4685,7 +4690,12 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
             host.enqueue_stdout_all(proto::encode_driver_message(er));
             CHECK(mgr->poll_session(cfg.session_id, 0, 1000ULL).is_ok());
 
-            CHECK(mgr->submit_prompt(cfg.session_id, "blocked-person", nullptr, false).code() == st::Status::Code::Refused);
+            const std::size_t spawned = host.spawned_specs().size();
+            CHECK(mgr->submit_prompt(cfg.session_id, "blocked-peer", nullptr, true).code() == st::Status::Code::Refused);
+            CHECK(mgr->submit_prompt(cfg.session_id, "blocked-person", nullptr, false).is_ok());
+            CHECK(host.spawned_specs().size() == spawned);
+            CHECK(mgr->session(cfg.session_id)->queue.size() == 1);
+            CHECK(mgr->session(cfg.session_id)->queue[0].text == "blocked-person");
             CHECK(mgr->session(cfg.session_id)->open_turn == 0);
             CHECK(mgr->session(cfg.session_id)->driver_down);
         }
@@ -8692,7 +8702,8 @@ void test_no_credential_sign_in_hold_clears_and_resumes() {
     cfg.binary = "/bin/mock";
     CHECK(mgr->create_or_update_session(cfg).is_ok());
 
-    // Open turn 1 and deliver a NoCredential error -> session enters sign_in_held and refuses prompts.
+    // Open turn 1 and deliver a NoCredential error -> session enters sign_in_held and sends nothing: another AI's
+    // prompt is refused, the person's is kept.
     CHECK(mgr->submit_prompt("s-signin", "initial prompt").is_ok());
     {
         proto::Error nc;
@@ -8704,7 +8715,9 @@ void test_no_credential_sign_in_hold_clears_and_resumes() {
     }
     CHECK(mgr->poll_session("s-signin", 0, 1000ULL).is_ok());
     CHECK(mgr->session("s-signin")->sign_in_held);
-    CHECK(!mgr->submit_prompt("s-signin", "blocked while signed out").is_ok());
+    CHECK(!mgr->submit_prompt("s-signin", "blocked while signed out", nullptr, true).is_ok());
+    CHECK(mgr->submit_prompt("s-signin", "kept while signed out").is_ok());
+    CHECK(mgr->session("s-signin")->open_turn == 0 && mgr->session("s-signin")->queue.size() == 1);
     // Admin start by another AI must still be refused while sign_in_held is active.
     CHECK(!mgr->admin_start("s-signin", true, 1000ULL).is_ok());
 
@@ -8712,6 +8725,14 @@ void test_no_credential_sign_in_hold_clears_and_resumes() {
     std::string notice;
     CHECK(mgr->submit_user_command("s-signin", "/signin", &notice).is_ok());
     CHECK(!mgr->session("s-signin")->sign_in_held);
+    CHECK(mgr->session("s-signin")->open_turn != 0 && mgr->session("s-signin")->queue.empty());  // the kept one went
+    {
+        proto::Done d;
+        d.turn = mgr->session("s-signin")->open_turn;
+        d.outcome = proto::Outcome::Ok;
+        host.enqueue_stdout_all(proto::encode_driver_message(d));
+    }
+    CHECK(mgr->poll_session("s-signin", 0, 1500ULL).is_ok());
     CHECK(mgr->submit_prompt("s-signin", "prompt after /signin").is_ok());
     {
         proto::Done d;
