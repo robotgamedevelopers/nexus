@@ -139,10 +139,6 @@ _CONTROL = [chr(c) for c in range(32)] + [chr(127)]
 def _bad(where):
     return where + " has a value the window cannot take"
 
-def _size(text):
-    """A text's length in bytes, as the window counts it."""
-    return len(text) + sum([1 if c < "\u0800" else 2 if c < "\U00010000" else 3 for c in text.elems() if c > "\u007f"])
-
 def _number(v):
     return type(v) in ["int", "float"]
 
@@ -153,7 +149,15 @@ def _colour(v):
     return is_hex_color(v) and len(v) == 7
 
 def _text(v, most, least = 0):
-    return type(v) == "string" and least <= _size(v) and _size(v) <= most
+    """A text of `least` to `most` bytes, as the window counts them."""
+    if type(v) != "string" or len(v) > most or (least and not v):
+        return False
+    if len(v) * 4 <= most:
+        return True
+    size = 0
+    for c in v.elems():
+        size += 1 if c <= "\u007f" else 2 if c <= "\u07ff" else 3 if c <= "\uffff" else 4
+    return size <= most
 
 def _one_line(v, most):
     return _text(v, most, 1) and not any([c in v for c in _CONTROL])
