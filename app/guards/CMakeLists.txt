@@ -6,6 +6,8 @@
 add_library(nexus_app_guards STATIC
     shell_words.h
     shell_words.cpp
+    roots.h
+    roots.cpp
     ssh_identity.h
     ssh_identity.cpp
     nexus_kill.h

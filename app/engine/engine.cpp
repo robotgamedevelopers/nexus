@@ -2,6 +2,7 @@
 #include "app/engine/outbound_tools.h"
 #include "app/broker/bus_timer_port.h"
 #include "app/broker/bus_duty_host.h"
+#include "app/drivers/startup_text.h"
 #include "app/engine/claude_token.h"
 #include "app/broker/ssh_login.h"
 #include "app/engine/broker_walled_run.h"
@@ -2573,6 +2574,29 @@ Status UnifiedServerEngine::open_components(
         };
         walled_runner_ = std::make_unique<WalledProcessRunner>(*created_jobs, std::move(wrcfg));
     }
+    // project_shell: the shell of the AIs whose harness has none in nexus (project_shell.h).
+    {
+        ProjectShell::Config scfg;
+        scfg.state_dir = cfg_.state_dir;
+        scfg.login_home = cfg_.login_home.empty() ? cfg_.state_dir : cfg_.login_home;
+        scfg.fixed_path = cfg_.project_shell_path;
+        scfg.connection = [this]() { return active_async_conn_; };
+        scfg.session = [this](const std::string& ai, const std::string& id) -> std::optional<ProjectShell::Session> {
+            const auto* snap = drivers_ != nullptr ? drivers_->session(id) : nullptr;
+            if (snap == nullptr || snap->config.ai_name != ai || !drivers::uses_project_shell(snap->config.harness) ||
+                !snap->config.include_project_tools) {
+                return std::nullopt;
+            }
+            ProjectShell::Session s;
+            s.id = id;
+            s.conversation = snap->vendor_session_id;
+            if (snap->config.harness == drivers::Harness::Antigravity) s.antigravity_home = snap->config.account_home;
+            s.message_waits = drivers_->person_waits_behind_turn(id);
+            return s;
+        };
+        project_shell_ = std::make_unique<ProjectShell>(*walled_runner_, *created_jobs, std::move(scfg));
+        bcfg.project_shell = project_shell_.get();
+    }
     load_committed_definitions();
 
     bcfg.child_batch_visible = [this](const broker::CallerContext& caller) {
@@ -3135,6 +3159,7 @@ void UnifiedServerEngine::close() {
     if (const auto jobs = shared_async_jobs()) jobs->shutdown();
     committed_loader_.reset();
     committed_conns_.clear();
+    project_shell_.reset();
     walled_runner_.reset();
     {
         std::lock_guard<std::mutex> lock(pending_batch_mu_);
@@ -4672,6 +4697,7 @@ std::size_t UnifiedServerEngine::check_async_deadlines() {
 
 std::size_t UnifiedServerEngine::drain_async_completions() {
     std::size_t count = 0;
+    if (project_shell_) project_shell_->look_for_waiting_messages();
     if (walled_runner_) count += walled_runner_->drain_stream_chunks();
     const auto jobs = shared_async_jobs();
     if (jobs) count += jobs->drain_completions();

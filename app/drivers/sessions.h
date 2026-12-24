@@ -375,6 +375,11 @@ public:
     Status steer_bus_turn(const std::string& session_id, std::string text, const BusGive& give);
     BusGiven bus_given(std::uint64_t bus_session) const;
 
+    // Whether a message of the person's waits behind the open turn of a harness that takes none while it works
+    // (Antigravity): a tool the turn waits on is then ended, so that the message runs (v1 driver.py
+    // has_pending_person_steer).
+    [[nodiscard]] bool person_waits_behind_turn(const std::string& session_id) const;
+
     // A person's /stop also discards the session's waiting work.
     Status stop_and_clear_queue(const std::string& session_id);
     Status clear_session_context(const std::string& session_id);

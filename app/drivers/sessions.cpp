@@ -2596,6 +2596,19 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
     return persist_session(rt.snap);
 }
 
+bool DriverSessionManager::person_waits_behind_turn(const std::string& session_id) const {
+    const auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return false;
+    const Runtime& rt = it->second;
+    if (!harness_queues(rt.snap.config.harness) || rt.snap.open_turn == 0) return false;
+    const auto& queue = rt.snap.queue;
+    if (std::any_of(queue.begin(), queue.end(), [](const auto& q) { return !q.is_peer && !q.is_wake; })) return true;
+    const auto& steers = rt.snap.pending_steers;
+    return std::any_of(steers.begin(), steers.end(), [&rt](const auto& s) {
+        return s.person && (!rt.adapter || rt.adapter->refused_steers().count(s.steer_id) == 0);
+    });
+}
+
 Status DriverSessionManager::stop_and_clear_queue(const std::string& session_id) {
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);

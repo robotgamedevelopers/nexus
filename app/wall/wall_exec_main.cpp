@@ -2,6 +2,7 @@
 // Invoked as:
 //   nexus-wall-exec --plan <NXWALL1...> -- <abs_binary> [args...]
 //   nexus-wall-exec --plan-fd <fd>      -- <abs_binary> [args...]
+// With --subreaper before the --, the program is the parent of what its own children leave behind.
 // Fails closed (exit 126) on any invalid argument, corrupt plan, non-absolute target, or kernel lockdown failure.
 #include "internal.h"
 
@@ -18,6 +19,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <sys/un.h>
@@ -281,13 +283,16 @@ int main(int argc, char** argv) {
     bool have_plan = false;
     int plan_fd = -1;
     int sep = -1;
+    bool subreaper = false;  // the program adopts what its children leave behind (kept across the execve below)
 
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--") == 0) {
             sep = i;
             break;
         }
-        if (std::strcmp(argv[i], "--plan") == 0 && i + 1 < argc) {
+        if (std::strcmp(argv[i], "--subreaper") == 0) {
+            subreaper = true;
+        } else if (std::strcmp(argv[i], "--plan") == 0 && i + 1 < argc) {
             plan_text = argv[++i];
             have_plan = true;
         } else if (std::strcmp(argv[i], "--plan-fd") == 0 && i + 1 < argc) {
@@ -337,6 +342,11 @@ int main(int argc, char** argv) {
     std::string perr;
     if (!nexus::app::wall::deserialize_linux_plan(plan_text, plan.linux_plan, &perr)) {
         std::fprintf(stderr, "nexus-wall-exec: invalid plan: %s\n", perr.c_str());
+        return 126;
+    }
+
+    if (subreaper && ::prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0) {
+        std::fprintf(stderr, "nexus-wall-exec: cannot adopt the program's orphans: errno %d\n", errno);
         return 126;
     }
 

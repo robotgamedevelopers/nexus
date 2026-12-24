@@ -100,6 +100,8 @@ add_library(nexus_app_broker STATIC
     broker/bus_duty_host.h
     broker/board_tools.h
     broker/board_tools.cpp
+    broker/project_shell.h
+    broker/project_shell.cpp
     broker/mcp_server.h
     broker/mcp_server.cpp)
 target_include_directories(nexus_app_broker PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
@@ -221,6 +223,8 @@ else()
 endif()
 
 add_library(nexus_app_walled_runner STATIC
+    engine/process_tree.h
+    engine/process_tree.cpp
     engine/walled_runner.h
     engine/walled_runner.cpp)
 target_include_directories(nexus_app_walled_runner PUBLIC
@@ -315,6 +319,12 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/engine_grants.cpp
         engine/broker_walled_run.h
         engine/broker_walled_run.cpp
+        engine/project_shell.h
+        engine/project_shell.cpp
+        engine/protected_paths.h
+        engine/protected_paths.cpp
+        engine/shell_setup.h
+        engine/shell_setup.cpp
         engine/composer_checkpoint.h
         engine/roster_selection.h
         engine/roster_settings.h

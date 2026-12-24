@@ -1,11 +1,12 @@
-#include <memory>
 // nexus application, layer A7: MCP JSON-RPC 2.0 server over Core Layer 1 streams, caller identity, audit, redaction.
 #include "app/broker/mcp_server.h"
 #include "app/broker/batch_tool.h"
+#include "app/broker/project_shell.h"
 
 #include <algorithm>
 #include <chrono>
 #include <initializer_list>
+#include <memory>
 #include <set>
 
 namespace nexus::app::broker {
@@ -14,6 +15,11 @@ namespace {
 std::uint64_t steady_ms() {
     const auto now = std::chrono::steady_clock::now().time_since_epoch();
     return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(now).count());
+}
+
+// A request's id as one word: the kind is part of it, so 1 and "1" are two.
+std::string request_key(const JsonValue& id) {
+    return id.is_int() ? ("i:" + std::to_string(id.int_val)) : ("s:" + id.string_val);
 }
 
 // v1's words for the board (drivers/rpc/nexus_rpc/tools.json, nexus_bus_status).
@@ -332,7 +338,14 @@ std::string McpServer::make_tool_response(const JsonValue* id, const std::string
 
     BrokerInfraResult scrubbed = res;
     scrubbed.text = redactor().redact(res.text);
-    emit_audit(caller, tool_name, scrubbed, outcome, dur);
+    if (tool_name == kProjectShell) {
+        // A failed command's answer is its output, which is the AI's own: the record keeps how it ended.
+        BrokerInfraResult ended = scrubbed;
+        ended.text = scrubbed.text.substr(0, scrubbed.text.find('\n'));
+        emit_audit(caller, tool_name, ended, outcome, dur);
+    } else {
+        emit_audit(caller, tool_name, scrubbed, outcome, dur);
+    }
 
     JsonValue item = JsonValue::make_object();
     item.set("type", JsonValue::make_string("text"));
@@ -425,6 +438,13 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
     }
 
     // As v1 (project_tools.py): a notification is never answered.
+    if (method == "notifications/cancelled" && id == nullptr && config_.project_shell != nullptr) {
+        const JsonValue* given = req.find("params");
+        const JsonValue* asked = given != nullptr && given->is_object() ? given->find("requestId") : nullptr;
+        if (asked != nullptr && (asked->is_int() || asked->is_string())) {
+            config_.project_shell->cancel(caller, request_key(*asked));
+        }
+    }
     if (method == "notifications/initialized" || (id == nullptr && method.rfind("notifications/", 0) == 0)) {
         audit_raw("mcp", method, "mcp.notify", "ok", "");
         return {};
@@ -435,7 +455,7 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
         audit_raw("mcp", method, "mcp.id", "error", "missing or invalid JSON-RPC request id");
         return make_error_response(nullptr, -32600, "JSON-RPC request id must be an integer or non-empty string");
     }
-    const std::string id_key = id->is_int() ? ("i:" + std::to_string(id->int_val)) : ("s:" + id->string_val);
+    const std::string id_key = request_key(*id);
     if (!claim_request_id(caller, id_key)) {
         audit_raw("mcp", method, "mcp.replay", "refused", "duplicate or replayed JSON-RPC request id " + id_key);
         return make_error_response(id, -32600, "REFUSED: duplicate or replayed JSON-RPC request id");
@@ -488,6 +508,7 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
             item.set("inputSchema", t.input_schema);
             arr.array_val.push_back(std::move(item));
         };
+        if (config_.project_shell != nullptr && config_.project_shell->serves(caller)) append(project_shell_tool());
         for (const auto& t : tools_) append(t);
         if (can_use_child_batch(caller)) {
             static const ToolSpec batch_spec = child_batch_tool_spec();
@@ -579,6 +600,16 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
         }
         audit_raw(tool_name, "call", "mcp.tool.unknown", "error", "unknown tool " + tool_name);
         return make_error_response(id, -32602, "unknown tool: " + tool_name);
+    }
+
+    if (tool_name == kProjectShell && config_.project_shell != nullptr && config_.project_shell->serves(caller)) {
+        if (!reply) return make_error_response(id, -32603, "This transport does not support deferred replies");
+        config_.project_shell->call(caller, id_key, tool_args,
+                                    [this, caller, tool_name, request_id = *id, start_ms,
+                                     reply = std::move(reply)](const BrokerInfraResult& result) {
+                                        reply(make_tool_response(&request_id, tool_name, result, caller, start_ms));
+                                    });
+        return {};
     }
 
     if (config_.async_tool_call && reply) {

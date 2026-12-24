@@ -1,5 +1,7 @@
 #include "app/engine/walled_runner.h"
 
+#include "app/engine/process_tree.h"
+
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -723,7 +725,7 @@ public:
         core::platform::Handle out_write(out_fds[1]);
 
         int err_fds[2] = {-1, -1};
-        if (!make_cloexec_pipe(err_fds)) {
+        if (!prepared.one_stream && !make_cloexec_pipe(err_fds)) {
             return Status{Code::os, errno, "pipe(stderr) failed"};
         }
         core::platform::Handle err_read(err_fds[0]);
@@ -746,7 +748,7 @@ public:
             sopts.handles.push_back({prepared.key_fd, static_cast<core::platform::native_handle>(prepared.key_parent_fd)});
         }
         sopts.handles.push_back({STDOUT_FILENO, out_write.get()});
-        sopts.handles.push_back({STDERR_FILENO, err_write.get()});
+        sopts.handles.push_back({STDERR_FILENO, prepared.one_stream ? out_write.get() : err_write.get()});
         for (int pfd : prepared.preserve_fds) {
             if (pfd >= 3) sopts.handles.push_back({pfd, pfd});
         }
@@ -801,9 +803,26 @@ public:
             }
         };
 
-        if (callbacks.register_live_cancel && !callbacks.register_live_cancel(kill_slot_group)) {
-            kill_slot_group();
+        // The whole tree is found from its living leader, so a cancel from another thread leaves the leader to this one,
+        // which sees the request within a slice of its wait.
+        const AsyncJobSpec::CancelFn cancel_now = prepared.whole_tree ? AsyncJobSpec::CancelFn([]() {})
+                                                                      : AsyncJobSpec::CancelFn(kill_slot_group);
+        if (callbacks.register_live_cancel && !callbacks.register_live_cancel(cancel_now)) {
+            cancel_now();
         }
+        bool tree_ended = false;
+        auto end_all = [&]() {
+            if (prepared.whole_tree && !tree_ended) {
+                tree_ended = true;
+                std::int64_t leader = 0;
+                {
+                    std::lock_guard<std::mutex> lk(slot->mu);
+                    if (slot->spawned && slot->proc.running()) leader = slot->proc.pid();
+                }
+                if (leader > 1) (void)end_descendants(leader);
+            }
+            kill_slot_group();
+        };
 
         auto drain_pipe = [&](core::platform::Handle& h, WalledStreamKind kind) {
             if (!h.valid()) return;
@@ -813,7 +832,9 @@ public:
                 std::size_t len;
                 ~StackBufWiper() { vault::wipe_memory(ptr, len); }
             } buf_wiper{buf.data(), buf.size()};
-            for (;;) {
+            // A program that writes as fast as this reads would keep it here past its deadline and past a stop: so many
+            // bytes, and the caller looks at both again.
+            for (int reads = 0; reads < 32; ++reads) {
                 const ssize_t n = ::read(static_cast<int>(h.get()), buf.data(), buf.size());
                 if (n > 0) {
                     if (callbacks.on_raw_chunk) {
@@ -863,10 +884,12 @@ public:
 
             if (canceled) {
                 out.cancelled = true;
-                kill_slot_group();
+                end_all();
             } else if (expired) {
                 out.timed_out = true;
-                if (!soft_term_sent) {
+                if (prepared.whole_tree) {
+                    end_all();
+                } else if (!soft_term_sent) {
                     soft_term_sent = true;
                     soft_term_at_ms = cur_ms;
                     std::lock_guard<std::mutex> lk(slot->mu);
@@ -1418,6 +1441,10 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, const W
         wreq.keep_out = seat.keep_out;
         wreq.deny_write = seat.deny_write;
         wreq.sibling_homes = seat.sibling_homes;
+        wreq.own_command = req.own_command;
+        wreq.stand_in_dir = req.stand_in_dir;
+        wreq.own_harness_reads = req.own_harness_reads;
+        wreq.wall_line = &out_prepared.wall_line;
         if (req.inherit_session_net_tcp) {
             wreq.net_tcp = seat.net_tcp;
         }
@@ -1445,6 +1472,16 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, const W
          req.broker_after || req.broker_key_secret)) {
         return Status{Code::invalid, 0, "walled runner refused: a broker grant is for BrokerOwned runs only"};
     }
+
+    if (!req.own_command && (req.at_start || req.at_end || !req.server_read_dirs.empty() || !req.stand_in_dir.empty() ||
+                             !req.own_harness_reads.empty())) {
+        return Status{Code::invalid, 0, "walled runner refused: these grants are for an AI's own command only"};
+    }
+    if (req.own_command && req.mode != WalledRunMode::SeatWorkspace) {
+        return Status{Code::invalid, 0, "walled runner refused: an AI's own command runs in its seat's workspace only"};
+    }
+    out_prepared.one_stream = req.own_command;
+    out_prepared.whole_tree = req.own_command;
 
     switch (req.mode) {
         case WalledRunMode::BrokerOwned: {
@@ -1634,7 +1671,8 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, const W
             }
 
             std::vector<wall::SecretFinding> findings;
-            if (!wall::EnvArgvGuard::check(req.argv, req.untrusted_env, detector, findings)) {
+            if (!wall::EnvArgvGuard::check(req.own_command ? std::vector<std::string>{} : req.argv, req.untrusted_env,
+                                           detector, findings)) {
                 const std::string detail =
                     findings.empty() ? "secret detected" : (findings[0].location + ": " + findings[0].reason);
                 return Status{Code::invalid, 0, "wall refused: EnvArgvGuard rejected " + detail};
@@ -1672,7 +1710,7 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, const W
                     }
                 }
             }
-            return build_walled_seat_spawn(req.argv, {}, wall_env);
+            return build_walled_seat_spawn(req.argv, req.server_read_dirs, wall_env);
         }
     }
     return Status{Code::invalid, 0, "wall refused: unknown WalledRunMode"};
@@ -1813,8 +1851,9 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
     // The coordinator's deadline is the same timeout: it counts from the start for a job that waited (async_jobs.h).
     constexpr std::uint64_t kMaxU64 = std::numeric_limits<std::uint64_t>::max();
     spec.started_at_ms = submitted_ms;
+    const std::uint64_t reply_within = state->timeout_ms + std::min(req.reply_margin_ms, kMaxU64 - state->timeout_ms);
     spec.deadline_ms = (state->timeout_ms > 0)
-        ? ((submitted_ms <= kMaxU64 - state->timeout_ms) ? (submitted_ms + state->timeout_ms) : kMaxU64)
+        ? ((submitted_ms <= kMaxU64 - reply_within) ? (submitted_ms + reply_within) : kMaxU64)
         : 0ULL;
 
     std::shared_ptr<StreamHub> hub = stream_hub_;
@@ -1835,6 +1874,10 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
     spec.work = [state, cancel_slot](const std::atomic<bool>& cancel_requested) -> std::string {
         // The run starts now: its deadline, its plan and its secrets are all taken here, never at submit.
         constexpr std::uint64_t kMax = std::numeric_limits<std::uint64_t>::max();
+        Status started;
+        if (state->request.at_start) {
+            started = state->request.at_start(state->request, state->seat, cancel_requested);
+        }
         const std::uint64_t start_ms = state->clock_ms ? state->clock_ms() : 0ULL;
         state->deadline_ms = (state->timeout_ms > 0)
             ? ((start_ms <= kMax - state->timeout_ms) ? (start_ms + state->timeout_ms) : kMax)
@@ -1859,6 +1902,7 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
             state->worker_result = std::move(res);
             return "work";
         };
+        if (!started.ok()) return refuse_at_start(started.what);
         {
             std::shared_lock<std::shared_mutex> lk(state->link->mu);
             if (state->link->runner == nullptr) return refuse_at_start("walled runner closed before the run started");
@@ -2029,6 +2073,8 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
         } else {
             res.ok = (res.launched && !res.signaled && res.exit_code == 0);
         }
+        res.wall_line = state->prepared.wall_line;
+        if (state->request.at_end) state->request.at_end(res);
 
         {
             std::lock_guard<std::mutex> lk(state->out_mu);
