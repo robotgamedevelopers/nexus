@@ -195,9 +195,10 @@ public:
         const auto clicked = std::exchange(clicked_, {});
         if (!clicked.empty() && said_ != f.serial) say(f, "tab_clicked", clicked);
         // The keyboard never rests on a tab the tree does not select (v1: src/view.cpp keepFocusOnTheActiveTab), so the
-        // next key steps from the one it does; and on none, where the game says it is not the strip's (`keys`).
+        // next key steps from the one it does; and on none, where the game says it is not the strip's (`keys`). Not in the
+        // frame that says a choice: the kit gave the chosen tab the keyboard, and the game's next tree judges that.
         const std::size_t focus = focused(f), at = spec_.selected();
-        if (focus >= nodes_.size()) return;
+        if (focus >= nodes_.size() || said_ == f.serial) return;
         if (!spec_.keys.value_or(true)) {
             prUiSetFocus(f.ui, kPrLayoutNodeNone);
         } else if (at < nodes_.size() && at != focus) {
