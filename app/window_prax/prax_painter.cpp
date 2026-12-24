@@ -17,6 +17,8 @@ class PraxPainter final : public engine::WindowPainter {
     using Owner = engine::PressOwner::Owner;
 
 public:
+    explicit PraxPainter(const PageHost* pages) : pages_(pages) { window_->set_page_host(pages_); }
+
     bool show(const std::string& theme_json, const std::string& view_json, std::string& error) override {
         if (!window_->ready()) {
             error = "Prax gave no window";
@@ -128,6 +130,7 @@ public:
 
     void forget() override {
         window_ = std::make_unique<PraxWindow>(1.0f);
+        window_->set_page_host(pages_);
         press_ = {};
     }
 
@@ -174,14 +177,15 @@ private:
     }
 
     std::unique_ptr<PraxWindow> window_ = std::make_unique<PraxWindow>(1.0f);
+    const PageHost* const pages_;
     Pixels pixels_;
     engine::PressOwner press_;
 };
 
 }  // namespace
 
-std::shared_ptr<engine::WindowPainter> make_prax_painter() { return std::make_shared<PraxPainter>(); }
+std::shared_ptr<engine::WindowPainter> make_prax_painter(const PageHost* pages) { return std::make_shared<PraxPainter>(pages); }
 
-engine::WindowPainter* new_prax_painter() { return new PraxPainter(); }
+engine::WindowPainter* new_prax_painter() { return new PraxPainter(nullptr); }
 
 }  // namespace nexus::app::window_prax
