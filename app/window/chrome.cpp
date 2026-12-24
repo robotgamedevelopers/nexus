@@ -257,6 +257,10 @@ void TabStrip::reconcile_dashboard_tabs(const std::vector<TabState>& dashboards)
         changed = true;
     }
     if (went) show_the_last();
+    // Nor is a dashboard the server does not list brought back by the undo of a close: an older window's own tab could be closed.
+    undo_stack_.erase(std::remove_if(undo_stack_.begin(), undo_stack_.end(),
+                                     [&](const ClosedEntry& e) { return e.tab.group == TabGroup::Dashboard && !wanted(e.tab); }),
+                      undo_stack_.end());
     for (const TabState& tab : dashboards) {
         if (find_tab(tab.tab_id) != nullptr) continue;
         const std::size_t at = group_insert_index(TabGroup::Dashboard);

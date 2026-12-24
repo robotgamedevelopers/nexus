@@ -702,6 +702,9 @@ if(NEXUS_UNIFIED_ENGINE)
         add_executable(app_engine_tab_layout_walk engine/tab_layout_walk.cpp)
         target_link_libraries(app_engine_tab_layout_walk PRIVATE nexus_app_engine)
         target_compile_options(app_engine_tab_layout_walk PRIVATE ${app_warnings})
+        add_executable(app_engine_kept_dashboard_walk engine/kept_dashboard_walk.cpp)
+        target_link_libraries(app_engine_kept_dashboard_walk PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_kept_dashboard_walk PRIVATE ${app_warnings})
         # Its walk (app/engine/models/EngineWindowHostTrace.tla).
         add_executable(app_engine_window_host_walk engine/window_host_walk.cpp)
         target_link_libraries(app_engine_window_host_walk PRIVATE nexus_app_engine)
@@ -1215,6 +1218,18 @@ if(NEXUS_UNIFIED_ENGINE)
                        WALK app_engine_tab_order_walk DATA EngineTabOrderTraceData SEED 1 STEPS 20 FAULTY unread)
             engine_tlc(app_engine_tlc_window_host_unseen_card EngineWindowHost witnesses/WEngineWindowHostUnseenCard.cfg
                        invariant PROPERTY NoUnseenCard NODEADLOCK)
+            engine_tlc(app_engine_tlc_kept_dashboard EngineKeptDashboard EngineKeptDashboard.cfg pass NODEADLOCK)
+            foreach(bug Early Overwrite Update)
+                engine_tlc(app_engine_tlc_kept_dashboard_${bug} EngineKeptDashboard witnesses/WEngineKeptDashboard${bug}.cfg
+                           invariant PROPERTY Waited NODEADLOCK)
+            endforeach()
+            foreach(seed 1 2 3)
+                engine_tlc(app_engine_tlc_kept_dashboard_trace_${seed} EngineKeptDashboardTrace EngineKeptDashboardTrace.cfg pass
+                           NODEADLOCK WALK app_engine_kept_dashboard_walk DATA EngineKeptDashboardTraceData SEED ${seed} STEPS 300)
+            endforeach()
+            engine_tlc(app_engine_tlc_kept_dashboard_trace_bad EngineKeptDashboardTrace EngineKeptDashboardTrace.cfg
+                       invariant PROPERTY Matches NODEADLOCK
+                       WALK app_engine_kept_dashboard_walk DATA EngineKeptDashboardTraceData SEED 1 STEPS 100 FAULTY unread)
             engine_tlc(app_engine_tlc_tab_layout EngineTabLayout EngineTabLayout.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_tab_layout_close_forgets EngineTabLayout witnesses/WEngineTabLayoutCloseForgets.cfg
                        invariant PROPERTY PlacesStand NODEADLOCK)

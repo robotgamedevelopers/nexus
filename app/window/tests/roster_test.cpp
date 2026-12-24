@@ -147,6 +147,10 @@ void reconcile_dashboards() {
     strip.reconcile_dashboard_tabs({board(1)});
     CHECK(order(strip) == "1 50 60 " && strip.active_tab_id() == 60);
     CHECK(strip.shown_tabs() == std::vector<std::uint64_t>({50, 60}));
+    TabStrip old;   // an older window's own dashboard tab, closed there
+    CHECK(old.add_tab(board(1)).is_ok() && old.add_tab(tab(50, "ada")).is_ok() && old.close_tab(1).is_ok());
+    old.reconcile_dashboard_tabs({});
+    CHECK(!old.undo_close_tab().is_ok() && order(old) == "50 ");
     TabStrip alone;
     CHECK(alone.add_tab(board(1)).is_ok());
     alone.reconcile_dashboard_tabs({board(10), board(11)});

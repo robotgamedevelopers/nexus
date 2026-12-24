@@ -65,6 +65,45 @@ inline std::string shown_dashboard(const window::TabStrip& strip) {
     return tab != nullptr && tab->group == window::TabGroup::Dashboard ? tab_key(*tab) : std::string();
 }
 
+// The dashboard the last launch ended on, until its tab is there or the person chooses another (v1.0.80: src/tab_order.h
+// TabLayout, pending_). Meanwhile it goes on being the one kept. Asked before and after each time the server's tabs are
+// taken: between two of those only the person changes what shows.
+class KeptDashboard {
+public:
+    void read(std::string key) { key_ = std::move(key); }
+
+    // Before the server's tabs are taken, and before what shows is kept.
+    void look(const window::TabStrip& strip) {
+        if (shown_ != 0 && strip.active_tab_id() != shown_) key_.clear();
+    }
+    // After they are: the tab to show now, 0 for what shows already.
+    [[nodiscard]] std::uint64_t arrived(const window::TabStrip& strip) {
+        shown_ = strip.active_tab_id();
+        for (const auto& tab : strip.tabs()) {
+            if (key_.empty() || tab_key(tab) != key_) continue;
+            key_.clear();
+            return shown_ = tab.tab_id;
+        }
+        return 0;
+    }
+    // What is kept for the next launch.
+    [[nodiscard]] std::string to_keep(const window::TabStrip& strip) {
+        look(strip);
+        return key_.empty() ? shown_dashboard(strip) : key_;
+    }
+    // A live update gave this window the strip of the one before: where the tab is in it, it had its turn.
+    void handed_over(const window::TabStrip& strip) {
+        shown_ = strip.active_tab_id();
+        for (const auto& tab : strip.tabs()) {
+            if (tab_key(tab) == key_) return key_.clear();
+        }
+    }
+
+private:
+    std::string key_;            // empty for none
+    std::uint64_t shown_ = 0;    // the tab that showed when the server's were last taken
+};
+
 class TabLayoutFile {
 public:
     explicit TabLayoutFile(std::string path) : path_(std::move(path)) {}

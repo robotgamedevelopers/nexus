@@ -100,7 +100,7 @@ void test_dashboards_reach_the_window(const char* repo_root) {
             require(showing(window) == title, "and shows");
             return began;
         };
-        require(choose("Fleet") == "Sprint", "the first shows at first");
+        require(choose("Fleet") == "alpha", "the first AI shows at first, not a dashboard");
         require(choose("alpha") == "Fleet", "the second dashboard, chosen, is the one that shows again");
         require(choose("Sprint") == "alpha", "and so is an AI's tab after it");
         require(choose("Sprint") == "Sprint", "and the first dashboard after that");
