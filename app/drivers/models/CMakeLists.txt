@@ -193,3 +193,22 @@ foreach(fault late mute)
                     PROPERTY TraceMatches
                     WALK app_drivers_grok_refusal_walk DATA GrokRefusalTraceData SEED 2 STEPS 500 FAULTY ${fault})
 endforeach()
+
+# Prompts and steers that wait for their pictures (app/drivers/prompt_images.cpp).
+app_drivers_tlc(app_drivers_tlc_prompt_images PromptImages PromptImages.cfg pass NODEADLOCK)
+foreach(w Unread:NeverUnread Overtakes:NoneOvertakes AnyAnswer:NeverUnread)
+    string(REPLACE ":" ";" parts "${w}")
+    list(GET parts 0 witness)
+    list(GET parts 1 property)
+    string(TOLOWER ${witness} lower)
+    app_drivers_tlc(app_drivers_tlc_prompt_images_${lower} PromptImages witnesses/WPromptImages${witness}.cfg invariant
+                    PROPERTY ${property} NODEADLOCK)
+endforeach()
+foreach(seed 1 2 3)
+    app_drivers_tlc(app_drivers_tlc_prompt_images_trace_${seed} PromptImagesTrace PromptImagesTrace.cfg pass
+                    WALK app_drivers_prompt_images_walk DATA PromptImagesTraceData SEED ${seed} STEPS 150)
+endforeach()
+# Faulty walk: the pictures are never waited for (no fitter is set), so a prompt goes at once.
+app_drivers_tlc(app_drivers_tlc_prompt_images_trace_faulty_unread PromptImagesTrace PromptImagesTrace.cfg invariant
+                PROPERTY TraceMatches
+                WALK app_drivers_prompt_images_walk DATA PromptImagesTraceData SEED 1 STEPS 150 FAULTY unread)

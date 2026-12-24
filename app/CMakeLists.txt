@@ -205,6 +205,8 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/window_record_kinds.h
         engine/wall_enforcer.h
         engine/wall_enforcer.cpp
+        engine/image_fitter.h
+        engine/image_fitter.cpp
         engine/jobs_store.h
         engine/jobs_store.cpp
         engine/bus_set_aside_notice.h
@@ -697,6 +699,32 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_async_jobs_test COMMAND app_engine_async_jobs_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_async_jobs_test)
         set_tests_properties(app_engine_async_jobs_test PROPERTIES LABELS unit TIMEOUT 60)
+
+        # Pictures made to fit off the loop; and once with this machine's own tool, behind the wall.
+        add_executable(app_engine_image_fitter_test tests/engine_image_fitter_test.cpp)
+        target_link_libraries(app_engine_image_fitter_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_image_fitter_test PRIVATE
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/..
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_options(app_engine_image_fitter_test PRIVATE ${app_warnings})
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            add_dependencies(app_engine_image_fitter_test nexus-wall-exec)
+            target_compile_definitions(app_engine_image_fitter_test PRIVATE
+                                       NEXUS_WALL_EXEC_BIN="$<TARGET_FILE:nexus-wall-exec>")
+        else()
+            target_compile_definitions(app_engine_image_fitter_test PRIVATE NEXUS_WALL_EXEC_BIN="")
+        endif()
+        foreach(kind unit functional)
+            set(case_name app_engine_image_fitter_${kind})
+            file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/${case_name})
+            set(case_args)
+            if(kind STREQUAL "functional")
+                set(case_args tool)
+            endif()
+            add_test(NAME ${case_name} COMMAND app_engine_image_fitter_test ${case_args}
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/${case_name})
+            set_tests_properties(${case_name} PROPERTIES LABELS ${kind} TIMEOUT 60)
+        endforeach()
 
         add_executable(app_engine_async_jobs_functional_test tests/engine_async_jobs_functional_test.cpp)
         target_link_libraries(app_engine_async_jobs_functional_test PRIVATE nexus_app_engine)

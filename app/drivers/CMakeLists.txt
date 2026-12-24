@@ -65,6 +65,10 @@ add_library(nexus_app_drivers_base STATIC
     adapters.h
     adapters.cpp
     grok_own_turn.cpp
+    image_fit.h
+    image_fit.cpp
+    png_scale.h
+    png_scale.cpp
     grok_billing.cpp
     agy_reply.h
     agy_reply.cpp
@@ -94,7 +98,7 @@ target_include_directories(nexus_app_drivers_base PUBLIC ${CMAKE_CURRENT_SOURCE_
 target_link_libraries(nexus_app_drivers_base PUBLIC nexus_app_store)
 target_compile_options(nexus_app_drivers_base PRIVATE ${app_drivers_warnings})
 
-add_library(nexus_app_drivers STATIC sessions.h sessions.cpp restart.cpp stderr_tail.h stderr_tail.cpp
+add_library(nexus_app_drivers STATIC sessions.h sessions.cpp prompt_images.cpp restart.cpp stderr_tail.h stderr_tail.cpp
             upgrade_drain.h upgrade_drain.cpp turn_end_undo.h)
 target_link_libraries(nexus_app_drivers PUBLIC nexus_app_drivers_base)
 target_compile_options(nexus_app_drivers PRIVATE ${app_drivers_warnings})
@@ -103,7 +107,7 @@ target_compile_options(nexus_app_drivers PRIVATE ${app_drivers_warnings})
 # driver. A Mock driver is never walled, so the library as shipped (nexus_app_drivers) refuses to start one for
 # anyone but the admin seat; only targets that link this variant get NEXUS_DRIVERS_MOCK_HARNESS=1. Nothing at run
 # time, and nothing a session's config or store record carries, can switch it on. Never link both variants.
-add_library(nexus_app_drivers_mock_on STATIC EXCLUDE_FROM_ALL sessions.h sessions.cpp restart.cpp stderr_tail.h stderr_tail.cpp
+add_library(nexus_app_drivers_mock_on STATIC EXCLUDE_FROM_ALL sessions.h sessions.cpp prompt_images.cpp restart.cpp stderr_tail.h stderr_tail.cpp
             upgrade_drain.h upgrade_drain.cpp turn_end_undo.h)
 target_link_libraries(nexus_app_drivers_mock_on PUBLIC nexus_app_drivers_base)
 target_compile_options(nexus_app_drivers_mock_on PRIVATE ${app_drivers_warnings})

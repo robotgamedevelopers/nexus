@@ -248,6 +248,18 @@ public:
     // Release owned processes while the redactor and host are still valid.
     // Late starts must remain refusals until the engine constructs a new manager.
     void shutdown();
+    // Reads and fits a prompt's pictures off the loop, then calls `done` on it (app/engine/image_fitter.h). A prompt or a
+    // steer that names pasted files is not sent before they are read; what waits behind it waits with it. With none set
+    // they are read as the line is encoded, and only a PNG can be made smaller. False: it could not be started.
+    struct PromptImagesJob {
+        std::string prompt;
+        std::string cwd;
+    };
+    using ImageFitter = std::function<bool(PromptImagesJob job, std::function<void(PromptImages)> done)>;
+    void set_image_fitter(ImageFitter fitter);
+    // The prompt whose pictures are being read, "" when none are (a trace walk's).
+    std::string images_awaited(const std::string& session_id) const;
+
     void set_turn_redactor_factory(TurnRedactorFactory factory);
 
     static Status open(store::Store& store, ProcessHost& host, std::string server_guid, std::string server_home,
@@ -476,6 +488,10 @@ private:
         // This driver is being ended because its turn failed (HarnessAdapter::take_host_spent): its end is no crash, and
         // what waits goes to a fresh one at once.
         bool ended_after_failure = false;
+        // prompt_images.cpp: the prompt or steer whose pictures were read last (images) or are being read now.
+        std::string images_prompt;
+        std::shared_ptr<const PromptImages> images;
+        std::uint64_t images_job = 0;  // the job that reads them, 0 when none does
         // Swap row 3.10: its input was closed by stop_idle_for_upgrade; the exit path gives it kUpgradeEndGraceMs and
         // reaps it quietly. Cleared when the driver is reaped.
         bool upgrade_ending = false;
@@ -559,6 +575,10 @@ private:
         "session record with this turn would exceed the store's max value bytes";
     static constexpr std::string_view kSteerLineTooLarge = "steer line exceeds harness max write line bytes";
     void sync_steer_tracking(Runtime& rt);
+    // prompt_images.cpp. False: the pictures `text` names are being read, and it waits for them.
+    bool images_ready(Runtime& rt, const std::string& text);
+    void images_read(const std::string& session_id, std::uint64_t job, PromptImages images);
+    void images_given(Runtime& rt, std::string_view text, std::uint64_t turn, bool steer);
     std::unique_ptr<TurnStreamRedactor> make_turn_redactor() const;
     std::string scrub_text(std::string_view in) const;
     void log_line(std::string_view line) const;
@@ -640,6 +660,9 @@ private:
     LiveSession live_session_;
     std::vector<ReapingDriver> reaping_;
     TurnRedactorFactory redactor_factory_;
+    ImageFitter image_fitter_;
+    std::uint64_t image_jobs_ = 0;
+    std::shared_ptr<int> alive_ = std::make_shared<int>(0);  // what a picture job's answer checks first
     DriverLog driver_log_;
     HarnessUpdaterEngine updater_;
     std::vector<CorruptSessionRecord> corrupt_sessions_;

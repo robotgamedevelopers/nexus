@@ -850,6 +850,7 @@ void DriverSessionManager::configure_adapter_context(Runtime& rt) {
         rt.adapter->bind_codex_thread(rt.snap.vendor_session_id);
     rt.adapter->set_image_scope(
         CodexImageScope{rt.snap.config.project_dir, rt.snap.config.account_home, rt.snap.config.keep_out});
+    rt.adapter->set_images_first(static_cast<bool>(image_fitter_));
     rt.adapter->set_ignore_manage_subagents_kill(faults_.ignore_manage_subagents_kill);
     rt.adapter->set_unbounded_queue_steers(faults_.unbounded_queue_steers);
     AgentParentContext ctx;
@@ -1763,6 +1764,19 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         return ps;
     }
 
+    if (!adopt && names_incoming(prompt)) {
+        // Its pictures are read first: until then it is the queue's first, and what waits stays behind it.
+        std::string scrubbed = scrub_text(prompt);
+        if (!images_ready(rt, scrubbed)) {
+            rt.snap.queue.push_front(SessionSnapshot::QueuedPrompt{std::move(scrubbed), is_peer, is_wake});
+            if (turn_out) *turn_out = 0;
+            Status ps = persist_session_given(rt.snap, BusGivenAs::Queued);
+            if (!ps.is_ok()) rt.snap.queue.pop_front();
+            return ps;
+        }
+        prompt = std::move(scrubbed);
+    }
+
     const std::string full_prompt = turn_prompt(rt, prompt);
     const std::uint64_t turn = rt.snap.next_turn;
     const std::uint64_t p0_req_id = (rt.snap.config.harness == Harness::Mock) ? 0ULL : rt.next_req_id;
@@ -1865,6 +1879,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         rt.snap.transcript.push_back(
             SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::UserPrompt, turn, scrub_text(prompt), is_peer});
     }
+    if (!adopt) images_given(rt, full_prompt, turn, /*steer=*/false);
     if (is_wake) rt.snap.wake_pending = false;
     // A held wake is settled by whatever turn opens: the driver gives that turn what it held (v1 supervisor.cpp:2441-2443).
     if (!rt.snap.held_wake.empty()) {
@@ -1952,6 +1967,7 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
     while (true) {
         // What waits goes first; then a held wake, when nothing holds it any more (v1 Supervisor::tick).
         if (rt.snap.queue.empty()) return send_held_wake(rt, effective_now);
+        if (rt.images_job != 0 && rt.snap.queue.front().text == rt.images_prompt) return Status::ok();
         if (rt.closing_since_ms || rt.snap.open_turn != 0 || rt.snap.driver_down || rt.snap.sign_in_held ||
             rt.snap.starts_held || !stop_rule::opensByItself(rt.snap.stopped_by_person)) {
             return Status::ok();
@@ -2225,6 +2241,7 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
     bool refused_any = false;
     while (!rt.snap.pending_steers.empty() && rt.adapter->can_dispatch_queued_steer(now_ms)) {
         const SessionSnapshot::PendingSteer& ps = rt.snap.pending_steers.front();
+        if (!images_ready(rt, ps.text)) break;  // and those behind it wait, so the order holds
         const std::uint64_t steer_req_id = rt.next_req_id;
         std::string line;
         if (rt.snap.config.harness == Harness::Mock) {
@@ -2258,6 +2275,11 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
         }
         const std::uint64_t dispatched_id = ps.steer_id;
         const bool dispatched_person = ps.person;
+        if (names_incoming(ps.text)) {
+            const std::size_t before = rt.snap.transcript.size();
+            images_given(rt, ps.text, rt.snap.open_turn, /*steer=*/true);
+            refused_any = refused_any || rt.snap.transcript.size() != before;
+        }
         rt.snap.pending_steers.pop_front();
         if (rt.snap.config.harness != Harness::Mock) ++rt.next_req_id;
         rt.adapter->set_has_pending_steers(!rt.snap.pending_steers.empty());

@@ -5215,7 +5215,7 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         CHECK(mgr->create_or_update_session(cfg).is_ok());
         wait_posix_session_open(*mgr, "h3-overcap");
 
-        const std::string huge_prompt(17u * 1024u * 1024u, 'B');
+        const std::string huge_prompt(max_write_line_bytes(Harness::Claude) + 1024u * 1024u, 'B');
         std::uint64_t turn = 99;
         const Status bad = mgr->submit_prompt("h3-overcap", huge_prompt, &turn);
         CHECK(!bad.is_ok());
@@ -6029,7 +6029,7 @@ void test_pr1280_failed_open_keeps_queue_steers_and_no_phantom() {
     {
         Rig r("/1280-phantom-size", Harness::Claude);
         CHECK(r.mgr->submit_prompt("s", "first").is_ok());
-        const std::string quotes(9u * 1024u * 1024u, '"');
+        const std::string quotes(max_write_line_bytes(Harness::Claude) / 2 + 1024u * 1024u, '"');
         CHECK(quotes.size() <= max_write_line_bytes(Harness::Claude));
         CHECK(!r.mgr->steer_open_turn("s", quotes, true, nullptr, 1500).is_ok());
         CHECK(r.snap().pending_steers.empty());

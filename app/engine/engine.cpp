@@ -1,4 +1,5 @@
 #include "app/engine/engine.h"
+#include "app/engine/image_fitter.h"
 #include "app/engine/bus_wake_sink.h"
 #include "app/broker/bus_timer_port.h"
 #include "app/broker/bus_duty_host.h"
@@ -2087,6 +2088,7 @@ Status UnifiedServerEngine::open_components(
         async_jobs_ = created_jobs;
     }
     default_async_conn_ = created_jobs->open_connection(0);
+    drivers_->set_image_fitter(make_image_fitter(created_jobs, host_image_fitter_config(*platform_wall_ptr, cfg_.state_dir)));
     active_async_conn_ = default_async_conn_;
 
     {

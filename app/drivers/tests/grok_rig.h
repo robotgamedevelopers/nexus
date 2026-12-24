@@ -57,7 +57,8 @@ struct Rig {
     std::uint64_t now = 1000;
     bool ok = false;
 
-    explicit Rig(Harness harness = Harness::Grok, std::string billed = {}) : billing(std::move(billed)) {
+    explicit Rig(Harness harness = Harness::Grok, std::string billed = {}, std::string room = {})
+        : billing(std::move(billed)) {
         host.set_reply_handler([this](std::string_view line) {
             written.emplace_back(line);
             JsonValue v;
@@ -71,7 +72,7 @@ struct Rig {
             else if (method == "session/load") out.push_back(R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{}})");
             else if (method == "_x.ai/billing" && !billing.empty())
                 out.push_back(R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":)" + billing + "}");
-            else if (method == "initialize") out.push_back(R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{}})");
+            else if (method == "initialize") out.push_back(R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{"agentCapabilities":{"promptCapabilities":{"image":true}}}})");
             return out;
         });
         if (!store::Store::open(mem, "grok-rig", store::OpenOptions{}, store).is_ok()) return;
@@ -85,6 +86,7 @@ struct Rig {
         cfg.binary = "/bin/driver";
         cfg.account_home = "/srv/fixture-account";
         cfg.include_project_tools = false;
+        cfg.project_dir = room;
         ok = mgr->create_or_update_session(cfg).is_ok();
     }
     const SessionSnapshot& snap() const { return *mgr->session("s"); }

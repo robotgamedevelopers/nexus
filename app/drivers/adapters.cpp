@@ -600,18 +600,6 @@ bool doc_has_spendable_available_credits(const JsonValue& doc, const JsonValue* 
     return false;
 }
 
-struct PastedImagePart {
-    std::string relative;
-    std::string mime_type;
-    std::string base64_data;
-    std::uint32_t width = 0;
-    std::uint32_t height = 0;
-};
-
-constexpr std::size_t kMaxPastedImageBytes = (5u * 1024u * 1024u * 3u) / 4u;
-constexpr std::uint32_t kMaxPastedImageSide = 8000u;
-constexpr std::size_t kMaxPastedImageCount = 20u;
-
 std::string base64_encode_bytes(const std::uint8_t* data, std::size_t len) {
     static constexpr char kTab[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     std::string out;
@@ -637,270 +625,6 @@ std::string base64_encode_bytes(const std::uint8_t* data, std::size_t len) {
     }
     return out;
 }
-
-bool parse_image_magic_and_extent(const std::vector<std::uint8_t>& d, std::string& mime,
-                                  std::uint32_t& w, std::uint32_t& h, bool& known_magic) {
-    known_magic = false;
-    w = 0;
-    h = 0;
-    if (d.size() >= 8 && std::memcmp(d.data(), "\x89PNG\r\n\x1a\n", 8) == 0) {
-        known_magic = true;
-        mime = "image/png";
-        if (d.size() >= 24 && std::memcmp(d.data() + 12, "IHDR", 4) == 0) {
-            w = (static_cast<std::uint32_t>(d[16]) << 24) | (static_cast<std::uint32_t>(d[17]) << 16) |
-                (static_cast<std::uint32_t>(d[18]) << 8) | d[19];
-            h = (static_cast<std::uint32_t>(d[20]) << 24) | (static_cast<std::uint32_t>(d[21]) << 16) |
-                (static_cast<std::uint32_t>(d[22]) << 8) | d[23];
-            return w > 0 && h > 0;
-        }
-        return false;
-    }
-    if (d.size() >= 6 && (std::memcmp(d.data(), "GIF87a", 6) == 0 || std::memcmp(d.data(), "GIF89a", 6) == 0)) {
-        known_magic = true;
-        mime = "image/gif";
-        if (d.size() >= 10) {
-            w = static_cast<std::uint32_t>(d[6]) | (static_cast<std::uint32_t>(d[7]) << 8);
-            h = static_cast<std::uint32_t>(d[8]) | (static_cast<std::uint32_t>(d[9]) << 8);
-            return w > 0 && h > 0;
-        }
-        return false;
-    }
-    if (d.size() >= 12 && std::memcmp(d.data(), "RIFF", 4) == 0 && std::memcmp(d.data() + 8, "WEBP", 4) == 0) {
-        known_magic = true;
-        mime = "image/webp";
-        if (d.size() < 30) return false;
-        if (std::memcmp(d.data() + 12, "VP8X", 4) == 0) {
-            w = (static_cast<std::uint32_t>(d[24]) | (static_cast<std::uint32_t>(d[25]) << 8) |
-                 (static_cast<std::uint32_t>(d[26]) << 16)) + 1u;
-            h = (static_cast<std::uint32_t>(d[27]) | (static_cast<std::uint32_t>(d[28]) << 8) |
-                 (static_cast<std::uint32_t>(d[29]) << 16)) + 1u;
-            return w > 0 && h > 0;
-        }
-        if (std::memcmp(d.data() + 12, "VP8 ", 4) == 0) {
-            w = (static_cast<std::uint32_t>(d[26]) | (static_cast<std::uint32_t>(d[27]) << 8)) & 0x3FFFu;
-            h = (static_cast<std::uint32_t>(d[28]) | (static_cast<std::uint32_t>(d[29]) << 8)) & 0x3FFFu;
-            return w > 0 && h > 0;
-        }
-        if (std::memcmp(d.data() + 12, "VP8L", 4) == 0 && d[20] == 0x2Fu) {
-            const std::uint32_t bits = static_cast<std::uint32_t>(d[21]) | (static_cast<std::uint32_t>(d[22]) << 8) |
-                                       (static_cast<std::uint32_t>(d[23]) << 16) | (static_cast<std::uint32_t>(d[24]) << 24);
-            w = (bits & 0x3FFFu) + 1u;
-            h = ((bits >> 14) & 0x3FFFu) + 1u;
-            return w > 0 && h > 0;
-        }
-        return false;
-    }
-    if (d.size() >= 3 && d[0] == 0xFFu && d[1] == 0xD8u && d[2] == 0xFFu) {
-        known_magic = true;
-        mime = "image/jpeg";
-        std::size_t at = 2;
-        while (at + 4 <= d.size()) {
-            if (d[at] != 0xFFu) return false;
-            const std::uint8_t marker = d[at + 1];
-            if (marker == 0xFFu) { ++at; continue; }
-            if (marker == 0xD8u || marker == 0x01u || (marker >= 0xD0u && marker <= 0xD7u)) { at += 2; continue; }
-            if (marker == 0xD9u || marker == 0xDAu) return false;
-            const std::size_t seglen = (static_cast<std::size_t>(d[at + 2]) << 8) | d[at + 3];
-            if (seglen < 2) return false;
-            if (marker >= 0xC0u && marker <= 0xCFu && marker != 0xC4u && marker != 0xC8u && marker != 0xCCu) {
-                if (at + 9 > d.size()) return false;
-                h = (static_cast<std::uint32_t>(d[at + 5]) << 8) | d[at + 6];
-                w = (static_cast<std::uint32_t>(d[at + 7]) << 8) | d[at + 8];
-                return w > 0 && h > 0;
-            }
-            at += 2 + seglen;
-        }
-        return false;
-    }
-    return false;
-}
-
-bool is_incoming_boundary(char c) {
-    const unsigned char u = static_cast<unsigned char>(c);
-    return !(std::isalnum(u) || c == '_' || c == '.' || c == '/' || c == '-');
-}
-
-bool is_lower_hex24(std::string_view s) {
-    if (s.size() != 24) return false;
-    for (char c : s) {
-        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
-    }
-    return true;
-}
-
-std::string collect_prompt_with_images(std::string_view source, std::string_view cwd, bool takes_images,
-                                       std::vector<PastedImagePart>& images_out) {
-    images_out.clear();
-    if (cwd.empty() || source.find("incoming/") == std::string_view::npos) {
-        return std::string(source);
-    }
-    std::map<std::string, std::vector<std::size_t>> starts;
-    for (std::size_t pos = 0; pos < source.size();) {
-        const std::size_t hit = source.find("incoming/", pos);
-        if (hit == std::string_view::npos) break;
-        if ((hit == 0 || is_incoming_boundary(source[hit - 1])) && hit + 34 <= source.size() &&
-            source[hit + 33] == '/' && is_lower_hex24(source.substr(hit + 9, 24))) {
-            starts[std::string(source.substr(hit + 9, 24))].push_back(hit);
-        }
-        pos = hit + 9;
-    }
-    if (starts.empty()) return std::string(source);
-
-    std::vector<std::string> refused;
-    struct Candidate {
-        std::size_t where = 0;
-        std::string relative;
-        std::string hex_name;
-        std::string file_name;
-    };
-    auto accept_image_bytes = [&](const std::string& relative, const std::vector<std::uint8_t>& buf,
-                                  std::uint64_t reported_size) {
-        std::string mime;
-        std::uint32_t w = 0, h = 0;
-        bool known_magic = false;
-        const bool ok_ext = parse_image_magic_and_extent(buf, mime, w, h, known_magic);
-        if (!known_magic) return;
-        if (buf.size() > kMaxPastedImageBytes) {
-            refused.push_back(relative + " is " + std::to_string(reported_size) + " bytes, past the " +
-                              std::to_string(kMaxPastedImageBytes) + " an image may be");
-            return;
-        }
-        if (!ok_ext) {
-            refused.push_back(relative + " is a damaged image: no size could be read");
-        } else if (std::max(w, h) > kMaxPastedImageSide) {
-            refused.push_back(relative + " is " + std::to_string(w) + " x " + std::to_string(h) +
-                              " pixels, past the " + std::to_string(kMaxPastedImageSide) + " a side an image may be");
-        } else if (images_out.size() >= kMaxPastedImageCount) {
-            refused.push_back(relative + " is past the " + std::to_string(kMaxPastedImageCount) +
-                              " images one prompt gives");
-        } else {
-            images_out.push_back(PastedImagePart{relative, mime, base64_encode_bytes(buf.data(), buf.size()), w, h});
-        }
-    };
-#if !defined(_WIN32)
-    std::vector<Candidate> named;
-    std::map<std::string, int> folders;
-    for (const auto& [hex_name, positions] : starts) {
-        int root_fd = ::open(std::string(cwd).c_str(), O_RDONLY | O_DIRECTORY);
-        if (root_fd < 0) continue;
-        const int inc_fd = ::openat(root_fd, "incoming", O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
-        ::close(root_fd);
-        if (inc_fd < 0) continue;
-        const int hex_fd = ::openat(inc_fd, hex_name.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
-        ::close(inc_fd);
-        if (hex_fd < 0) continue;
-        const int dup_fd = ::dup(hex_fd);
-        if (dup_fd < 0) { ::close(hex_fd); continue; }
-        DIR* dp = ::fdopendir(dup_fd);
-        if (!dp) { ::close(dup_fd); ::close(hex_fd); continue; }
-        std::vector<std::string> names;
-        while (struct dirent* de = ::readdir(dp)) {
-            if (de->d_name[0] != '.') names.emplace_back(de->d_name);
-        }
-        ::closedir(dp);
-        std::sort(names.begin(), names.end());
-        folders[hex_name] = hex_fd;
-        for (const auto& nm : names) {
-            const std::string rel = "incoming/" + hex_name + "/" + nm;
-            for (std::size_t st_pos : positions) {
-                if (source.substr(st_pos).rfind(rel, 0) == 0) {
-                    named.push_back(Candidate{st_pos, rel, hex_name, nm});
-                    break;
-                }
-            }
-        }
-    }
-    std::sort(named.begin(), named.end(), [](const Candidate& a, const Candidate& b) {
-        return a.where != b.where ? a.where < b.where : a.relative < b.relative;
-    });
-    for (const auto& c : named) {
-        const int ffd = ::openat(folders[c.hex_name], c.file_name.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
-        if (ffd < 0) continue;
-        struct stat st{};
-        if (::fstat(ffd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_nlink != 1) {
-            ::close(ffd);
-            continue;
-        }
-        std::vector<std::uint8_t> buf;
-        const std::size_t cap = kMaxPastedImageBytes + 1u;
-        std::uint8_t tmp[16384];
-        while (buf.size() < cap) {
-            const std::size_t want = std::min<std::size_t>(sizeof(tmp), cap - buf.size());
-            const ssize_t nr = ::read(ffd, tmp, want);
-            if (nr <= 0) break;
-            buf.insert(buf.end(), tmp, tmp + nr);
-        }
-        ::close(ffd);
-        accept_image_bytes(c.relative, buf, static_cast<std::uint64_t>(st.st_size));
-    }
-    for (const auto& [_, fd] : folders) ::close(fd);
-#else
-    namespace fs = std::filesystem;
-    std::vector<Candidate> named;
-    std::error_code ec;
-    const fs::path inc_p = fs::path(std::string(cwd)) / "incoming";
-    if (!fs::is_symlink(inc_p, ec) && !ec && fs::is_directory(inc_p, ec) && !ec) {
-        for (const auto& [hex_name, positions] : starts) {
-            const fs::path hex_p = inc_p / hex_name;
-            if (fs::is_symlink(hex_p, ec) || ec || !fs::is_directory(hex_p, ec) || ec) continue;
-            std::vector<std::string> names;
-            for (const auto& entry : fs::directory_iterator(hex_p, ec)) {
-                if (ec) break;
-                const std::string nm = entry.path().filename().string();
-                if (!nm.empty() && nm[0] != '.') names.push_back(nm);
-            }
-            std::sort(names.begin(), names.end());
-            for (const auto& nm : names) {
-                const std::string rel = "incoming/" + hex_name + "/" + nm;
-                for (std::size_t st_pos : positions) {
-                    if (source.substr(st_pos).rfind(rel, 0) == 0) {
-                        named.push_back(Candidate{st_pos, rel, hex_name, nm});
-                        break;
-                    }
-                }
-            }
-        }
-    }
-    std::sort(named.begin(), named.end(), [](const Candidate& a, const Candidate& b) {
-        return a.where != b.where ? a.where < b.where : a.relative < b.relative;
-    });
-    for (const auto& c : named) {
-        const fs::path fp = inc_p / c.hex_name / c.file_name;
-        if (fs::is_symlink(fp, ec) || ec || !fs::is_regular_file(fp, ec) || ec) continue;
-        const std::uintmax_t fsz = fs::file_size(fp, ec);
-        if (ec) continue;
-        std::ifstream in(fp, std::ios::binary);
-        if (!in.is_open()) continue;
-        std::vector<std::uint8_t> buf;
-        const std::size_t cap = kMaxPastedImageBytes + 1u;
-        char tmp[16384];
-        while (buf.size() < cap && in.good()) {
-            const std::size_t want = std::min<std::size_t>(sizeof(tmp), cap - buf.size());
-            in.read(tmp, static_cast<std::streamsize>(want));
-            const std::streamsize got = in.gcount();
-            if (got <= 0) break;
-            buf.insert(buf.end(), reinterpret_cast<const std::uint8_t*>(tmp),
-                       reinterpret_cast<const std::uint8_t*>(tmp) + got);
-        }
-        accept_image_bytes(c.relative, buf, static_cast<std::uint64_t>(fsz));
-    }
-#endif
-    if (!images_out.empty() && !takes_images) {
-        for (const auto& im : images_out) {
-            refused.push_back(im.relative + ": this harness takes no images from nexus");
-        }
-        images_out.clear();
-    }
-    std::string out(source);
-    if (!refused.empty()) {
-        out.push_back('\n');
-        for (const auto& why : refused) {
-            out += "\n(nexus: " + why + "; it was not attached as an image. Open the file to see it.)";
-        }
-    }
-    return out;
-}
-
 
 bool is_valid_subagent_cid(std::string_view cid) {
     if (cid.empty() || cid.size() > 128) return false;
@@ -2197,6 +1921,98 @@ std::string HarnessAdapter::encode_session_open(std::uint64_t req_id, std::strin
     return {};
 }
 
+void HarnessAdapter::set_prompt_images(std::string prompt, std::shared_ptr<const PromptImages> images) {
+    image_prompt_ = std::move(prompt);
+    images_ = std::move(images);
+}
+
+std::shared_ptr<const PromptImages> HarnessAdapter::images_for(std::string_view text) const {
+    if (!names_incoming(text)) return nullptr;
+    if (images_ && text.find(image_prompt_) != std::string_view::npos) return images_;
+    // Not read yet: this line is only measured, or the manager reads them first (images_first).
+    if (images_first_) return nullptr;
+    return std::make_shared<const PromptImages>(
+        fit_prompt_images(read_prompt_images(text, image_scope_.cwd), png_scaler()));
+}
+
+std::string HarnessAdapter::text_with_images(std::string_view text, std::shared_ptr<const PromptImages>& given,
+                                             bool steer) const {
+    given = images_for(text);
+    if (!given) return std::string(text);
+    const bool text_only = steer && harness_ == Harness::Grok;
+    if ((text_only || !takes_images()) && !given->images.empty()) {
+        PromptImages none;
+        none.refused = given->refused;
+        for (const auto& im : given->images)
+            none.refused.push_back(im.relative + (text_only ? ": a message into Grok's running turn carries only text"
+                                                            : ": this harness takes no images from nexus"));
+        given = std::make_shared<const PromptImages>(std::move(none));
+    }
+    return prompt_with_image_notes(text, *given,
+                                   harness_ == Harness::Claude ? "Open it with the Read tool, which scales it."
+                                                               : "Open the file to see it.");
+}
+
+std::vector<std::string> HarnessAdapter::images_refused(std::string_view text, bool steer) const {
+    std::shared_ptr<const PromptImages> given;
+    if (names_incoming(text)) (void)text_with_images(text, given, steer);
+    return given ? given->refused : std::vector<std::string>{};
+}
+
+void HarnessAdapter::set_claude_content(JsonValue::Object& message, std::string_view text) const {
+    std::shared_ptr<const PromptImages> given;
+    std::string body = text_with_images(text, given);
+    if (!given || given->images.empty()) {
+        message["content"] = std::move(body);
+        return;
+    }
+    // v1 driver.ts push(): the text, then each picture as an image block.
+    JsonValue::Array content;
+    JsonValue::Object words;
+    words["type"] = "text";
+    words["text"] = std::move(body);
+    content.emplace_back(std::move(words));
+    for (const auto& im : given->images) {
+        JsonValue::Object source;
+        source["type"] = "base64";
+        source["media_type"] = im.kind;
+        source["data"] = base64_encode_bytes(im.bytes.data(), im.bytes.size());
+        JsonValue::Object block;
+        block["type"] = "image";
+        block["source"] = JsonValue(std::move(source));
+        content.emplace_back(std::move(block));
+    }
+    message["content"] = JsonValue(std::move(content));
+}
+
+JsonValue::Array HarnessAdapter::prompt_parts(std::string_view text) const {
+    std::shared_ptr<const PromptImages> given;
+    JsonValue::Array parts;
+    JsonValue::Object words;
+    words["type"] = "text";
+    words["text"] = text_with_images(text, given);
+    parts.emplace_back(std::move(words));
+    if (!given) return parts;
+    for (const auto& im : given->images) {
+        std::string data = base64_encode_bytes(im.bytes.data(), im.bytes.size());
+        JsonValue::Object part;
+        part["type"] = "image";
+        if (harness_ == Harness::Codex) {
+            part["url"] = "data:" + im.kind + ";base64," + data;
+        } else if (harness_ == Harness::Muse) {
+            part["mediaType"] = im.kind;
+            part["base64Data"] = std::move(data);
+            part["width"] = JsonValue(static_cast<std::uint64_t>(im.width));
+            part["height"] = JsonValue(static_cast<std::uint64_t>(im.height));
+        } else {
+            part["mimeType"] = im.kind;
+            part["data"] = std::move(data);
+        }
+        parts.emplace_back(std::move(part));
+    }
+    return parts;
+}
+
 std::string HarnessAdapter::encode_turn_start(std::uint64_t req_id, std::uint64_t turn, std::string_view vendor_sid,
                                               std::string_view prompt, std::string_view model,
                                               std::string_view effort) const {
@@ -2204,7 +2020,7 @@ std::string HarnessAdapter::encode_turn_start(std::uint64_t req_id, std::uint64_
         case Harness::Claude: {
             JsonValue::Object msg;
             msg["role"] = "user";
-            msg["content"] = std::string(prompt);
+            set_claude_content(msg, prompt);
             JsonValue::Object root;
             root["type"] = "user";
             root["message"] = JsonValue(std::move(msg));
@@ -2212,21 +2028,7 @@ std::string HarnessAdapter::encode_turn_start(std::uint64_t req_id, std::uint64_
         }
         case Harness::Antigravity:
         case Harness::Grok: {
-            std::vector<PastedImagePart> imgs;
-            const std::string body = collect_prompt_with_images(prompt, image_scope_.cwd,
-                                                                harness_ == Harness::Antigravity, imgs);
-            JsonValue::Array parts;
-            JsonValue::Object block;
-            block["type"] = "text";
-            block["text"] = body;
-            parts.push_back(JsonValue(std::move(block)));
-            for (const auto& im : imgs) {
-                JsonValue::Object ib;
-                ib["type"] = "image";
-                ib["mimeType"] = im.mime_type;
-                ib["data"] = im.base64_data;
-                parts.push_back(JsonValue(std::move(ib)));
-            }
+            JsonValue::Array parts = prompt_parts(prompt);
             JsonValue::Object p;
             p["sessionId"] = std::string(vendor_sid);
             p["prompt"] = JsonValue(std::move(parts));
@@ -2234,26 +2036,7 @@ std::string HarnessAdapter::encode_turn_start(std::uint64_t req_id, std::uint64_
         }
         case Harness::Codex:
         case Harness::Muse: {
-            std::vector<PastedImagePart> imgs;
-            const std::string body = collect_prompt_with_images(prompt, image_scope_.cwd, true, imgs);
-            JsonValue::Array parts;
-            JsonValue::Object item;
-            item["type"] = "text";
-            item["text"] = body;
-            parts.push_back(JsonValue(std::move(item)));
-            for (const auto& im : imgs) {
-                JsonValue::Object ib;
-                ib["type"] = "image";
-                if (harness_ == Harness::Codex) {
-                    ib["url"] = "data:" + im.mime_type + ";base64," + im.base64_data;
-                } else {
-                    ib["mediaType"] = im.mime_type;
-                    ib["base64Data"] = im.base64_data;
-                    ib["width"] = JsonValue(static_cast<std::uint64_t>(im.width));
-                    ib["height"] = JsonValue(static_cast<std::uint64_t>(im.height));
-                }
-                parts.push_back(JsonValue(std::move(ib)));
-            }
+            JsonValue::Array parts = prompt_parts(prompt);
             JsonValue::Object p;
             p[harness_ == Harness::Codex ? "threadId" : "sessionId"] = std::string(vendor_sid);
             p["input"] = JsonValue(std::move(parts));
@@ -2275,26 +2058,7 @@ std::string HarnessAdapter::encode_steer(std::uint64_t req_id, std::uint64_t tur
     switch (harness_) {
         case Harness::Codex:
         case Harness::Muse: {
-            std::vector<PastedImagePart> imgs;
-            const std::string body = collect_prompt_with_images(text, image_scope_.cwd, true, imgs);
-            JsonValue::Array parts;
-            JsonValue::Object item;
-            item["type"] = "text";
-            item["text"] = body;
-            parts.push_back(JsonValue(std::move(item)));
-            for (const auto& im : imgs) {
-                JsonValue::Object ib;
-                ib["type"] = "image";
-                if (harness_ == Harness::Codex) {
-                    ib["url"] = "data:" + im.mime_type + ";base64," + im.base64_data;
-                } else {
-                    ib["mediaType"] = im.mime_type;
-                    ib["base64Data"] = im.base64_data;
-                    ib["width"] = JsonValue(static_cast<std::uint64_t>(im.width));
-                    ib["height"] = JsonValue(static_cast<std::uint64_t>(im.height));
-                }
-                parts.push_back(JsonValue(std::move(ib)));
-            }
+            JsonValue::Array parts = prompt_parts(text);
             JsonValue::Object p;
             p[harness_ == Harness::Codex ? "threadId" : "sessionId"] = std::string(vendor_sid);
             p["input"] = JsonValue(std::move(parts));
@@ -2305,25 +2069,13 @@ std::string HarnessAdapter::encode_steer(std::uint64_t req_id, std::uint64_t tur
         case Harness::Grok: {
             JsonValue::Object p;
             p["sessionId"] = std::string(vendor_sid);
-            p["text"] = std::string(text);
+            std::shared_ptr<const PromptImages> given;
+            p["text"] = text_with_images(text, given, /*steer=*/true);
             return build_jsonrpc_req(req_id, "_x.ai/interject", JsonValue(std::move(p)));
         }
         case Harness::Antigravity: {
             (void)req_id;
-            std::vector<PastedImagePart> imgs;
-            const std::string body = collect_prompt_with_images(text, image_scope_.cwd, true, imgs);
-            JsonValue::Array parts;
-            JsonValue::Object block;
-            block["type"] = "text";
-            block["text"] = body;
-            parts.push_back(JsonValue(std::move(block)));
-            for (const auto& im : imgs) {
-                JsonValue::Object ib;
-                ib["type"] = "image";
-                ib["mimeType"] = im.mime_type;
-                ib["data"] = im.base64_data;
-                parts.push_back(JsonValue(std::move(ib)));
-            }
+            JsonValue::Array parts = prompt_parts(text);
             JsonValue::Object p;
             p["sessionId"] = std::string(vendor_sid);
             p["prompt"] = JsonValue(std::move(parts));
@@ -2343,7 +2095,7 @@ std::string HarnessAdapter::encode_steer(std::uint64_t req_id, std::uint64_t tur
 
             JsonValue::Object msg;
             msg["role"] = "user";
-            msg["content"] = std::string(text);
+            set_claude_content(msg, text);
             JsonValue::Object root;
             root["type"] = "user";
             root["message"] = JsonValue(std::move(msg));
@@ -3100,6 +2852,13 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
     const JsonValue* error_obj = doc.get("error");
 
     claude_fed_ms_ = now_ms;
+    if ((harness_ == Harness::Grok || harness_ == Harness::Antigravity) && result && result->is_object()) {
+        // initialize's answer says whether prompts may carry pictures (v1 _acp_prompt: caps.promptCapabilities.image).
+        if (const JsonValue* caps = result->get("agentCapabilities"); caps && caps->is_object()) {
+            const JsonValue* prompt = caps->get("promptCapabilities");
+            acp_takes_images_ = prompt && prompt->is_object() && prompt->get_bool("image") == true;
+        }
+    }
     // Row 2.3: the session-open's answer binds the session id; until it comes, an ACP load's notifications are its
     // replay of the conversation and are dropped, all but Grok's model list (v1 backends.py capture_replay, 2197-2202).
     bool open_answered = false;

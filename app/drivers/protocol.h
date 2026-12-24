@@ -30,8 +30,9 @@ inline constexpr std::size_t kMaxLineBytes = 1u << 20;
 inline constexpr std::size_t kMaxVendorLineBytes = 64u << 20;
 // How many of an over-limit line's first bytes are kept for its log line.
 inline constexpr std::size_t kOversizedHeadBytes = 64;
-// Outbound prompt-line cap (driver stdin): allows multi-MB pasted images in base64 while staying bounded.
-inline constexpr std::size_t kMaxWriteLineBytes = 16u << 20;
+// Outbound prompt-line cap (driver stdin): a prompt's pictures together (image_fit.h kPromptImageBytes) are a third more
+// in base64, with its text beside them.
+inline constexpr std::size_t kMaxWriteLineBytes = 24u << 20;
 inline constexpr std::uint64_t kMaxInteger = (std::uint64_t{1} << 53) - 1;
 inline constexpr std::uint64_t kMaxTurn = kMaxInteger;
 inline constexpr std::size_t kMaxChildLabel = 480;

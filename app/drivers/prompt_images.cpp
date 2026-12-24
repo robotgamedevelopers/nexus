@@ -1,0 +1,73 @@
+// The pictures a prompt or a steer names, read and fitted before it is sent (image_fit.h). Reading them takes a file or a
+// program, so the engine does it off its loop; the prompt waits at the front of the queue, a steer in its place, and
+// nothing behind it overtakes it. models/PromptImages.tla.
+#include "sessions.h"
+
+#include <utility>
+
+namespace nexus::app::drivers {
+
+void DriverSessionManager::set_image_fitter(ImageFitter fitter) {
+    image_fitter_ = std::move(fitter);
+    for (auto& [_, rt] : sessions_) {
+        if (rt.adapter) rt.adapter->set_images_first(static_cast<bool>(image_fitter_));
+    }
+}
+
+std::string DriverSessionManager::images_awaited(const std::string& session_id) const {
+    const auto it = sessions_.find(session_id);
+    return it == sessions_.end() || it->second.images_job == 0 ? std::string() : it->second.images_prompt;
+}
+
+bool DriverSessionManager::images_ready(Runtime& rt, const std::string& text) {
+    if (!image_fitter_ || !rt.adapter || rt.snap.config.harness == Harness::Mock || !names_incoming(text)) return true;
+    if (rt.images_prompt != text || (rt.images_job == 0 && !rt.images)) {
+        // One prompt at a time: an answer for another, dropped or stopped meanwhile, goes nowhere (images_read).
+        const std::uint64_t job = ++image_jobs_;
+        rt.images_prompt = text;
+        rt.images.reset();
+        rt.images_job = job;
+        const bool started = image_fitter_(
+            PromptImagesJob{text, rt.adapter->image_cwd()},
+            [this, alive = std::weak_ptr<int>(alive_), session = rt.snap.config.session_id, job](PromptImages images) {
+                if (!alive.expired()) images_read(session, job, std::move(images));
+            });
+        if (!started) {
+            PromptImages none;
+            none.refused.push_back("the files pasted with this prompt could not be read now");
+            rt.images = std::make_shared<const PromptImages>(std::move(none));
+            rt.images_job = 0;
+        }
+    }
+    if (rt.images_job != 0) return false;
+    rt.adapter->set_prompt_images(text, rt.images);
+    return true;
+}
+
+void DriverSessionManager::images_read(const std::string& session_id, std::uint64_t job, PromptImages images) {
+    const auto it = sessions_.find(session_id);
+    if (it == sessions_.end() || it->second.images_job != job) return;
+    Runtime& rt = it->second;
+    rt.images = std::make_shared<const PromptImages>(std::move(images));
+    rt.images_job = 0;
+    const Status sent = rt.snap.open_turn != 0 ? push_pending_steers(rt, last_now_ms_) : drain_queue_internal(rt, last_now_ms_);
+    if (!sent.is_ok()) log_line("nexus drivers[" + session_id + "]: a prompt with pictures was not sent: " + sent.message());
+}
+
+void DriverSessionManager::images_given(Runtime& rt, std::string_view text, std::uint64_t turn,
+                                        bool steer) {
+    // Sent: the pictures are let go, and the person is told of each the AI was not given.
+    for (const auto& why : rt.adapter->images_refused(text, steer)) {
+        rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{
+            SessionSnapshot::TranscriptItem::Kind::Notice, turn,
+            scrub_text("A pasted image was not given to " + std::string(harness_name(rt.snap.config.harness)) +
+                       " as an image: " + why + ".")});
+    }
+    if (rt.images && text.find(rt.images_prompt) != std::string_view::npos) {
+        rt.images.reset();
+        rt.images_prompt.clear();
+        rt.adapter->set_prompt_images({}, nullptr);
+    }
+}
+
+} // namespace nexus::app::drivers

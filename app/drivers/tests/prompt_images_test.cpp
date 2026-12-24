@@ -1,0 +1,241 @@
+// The pictures of a prompt: how each is made to fit, how each harness is given them, and what waits while they are read
+// (image_fit.h, prompt_images.cpp). Each states v1.0.80's behaviour: drivers/rpc/nexus_rpc/image_fit.py and backends.py
+// 405-575, drivers/claude/src/images.ts. No tool, thread or real time; files only in the test's own directory.
+#include "grok_rig.h"
+#include "image_fit.h"
+#include "png_scale.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+
+namespace {
+
+using namespace nexus::app::drivers;
+using namespace nexus::app::drivers::grok_rig;
+namespace fs = std::filesystem;
+
+#define CHECK(x)                                                               \
+    do {                                                                       \
+        if (!(x)) {                                                            \
+            std::fprintf(stderr, "CHECK FAILED at line %d: %s\n", __LINE__, #x); \
+            std::exit(1);                                                      \
+        }                                                                      \
+    } while (0)
+
+constexpr const char* kEnd = R"({"stopReason":"end_turn"})";
+constexpr const char* kHex = "0123456789abcdef01234567";
+
+// The bytes of a picture of this kind and size by its header; `bytes` long.
+ImageBytes picture(const std::string& kind, std::uint32_t w, std::uint32_t h, std::size_t bytes = 64) {
+    ImageBytes out;
+    if (kind == "image/jpeg") {
+        out = {0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, std::uint8_t(h >> 8), std::uint8_t(h), std::uint8_t(w >> 8),
+               std::uint8_t(w)};
+    } else {
+        out = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 13, 'I', 'H', 'D', 'R',
+               std::uint8_t(w >> 24), std::uint8_t(w >> 16), std::uint8_t(w >> 8), std::uint8_t(w),
+               std::uint8_t(h >> 24), std::uint8_t(h >> 16), std::uint8_t(h >> 8), std::uint8_t(h)};
+    }
+    out.resize(std::max(out.size(), bytes));
+    return out;
+}
+PromptImage image(const std::string& kind, std::uint32_t w, std::uint32_t h, std::size_t bytes = 64) {
+    return PromptImage{"incoming/x/a", kind, picture(kind, w, h, bytes), w, h};
+}
+
+// A scaler whose picture has `per_pixel` bytes a pixel, a JPEG a tenth of it; without `jpeg` it writes PNG alone.
+ImageScaler fake(double per_pixel, bool jpeg, std::vector<std::string>* tries = nullptr) {
+    return [=](const ImageBytes& in, const std::string&, std::uint32_t side, const std::string& to) {
+        if (tries) tries->push_back(to.substr(6) + " " + std::to_string(side));
+        if (to == "image/jpeg" && !jpeg) return ImageBytes{};
+        std::string kind;
+        std::uint32_t w = 0, h = 0;
+        bool known = false;
+        (void)image_kind_and_extent(in, kind, w, h, known);
+        const double k = std::min(1.0, double(side) / std::max(w, h));
+        const auto sw = std::uint32_t(w * k + 0.5), sh = std::uint32_t(h * k + 0.5);
+        return picture(to, sw, sh, std::size_t(per_pixel * sw * sh * (to == "image/jpeg" ? 0.1 : 1.0)));
+    };
+}
+
+void a_picture_is_made_to_fit() {
+    const auto fits = [](const PromptImage& im, std::size_t budget, const ImageScaler& s) {
+        auto got = fit_image(im, budget, s);
+        CHECK(std::holds_alternative<PromptImage>(got));
+        return std::get<PromptImage>(got);
+    };
+    CHECK(fits(image("image/png", 2000, 1500), kImageBytes, {}).bytes == picture("image/png", 2000, 1500));
+    const auto wide = fits(image("image/png", 9000, 3000), kImageBytes, fake(0.5, true));
+    CHECK(wide.width == 2000 && wide.height == 667 && wide.kind == "image/png");
+    std::vector<std::string> tries;
+    const auto heavy = fits(image("image/png", 4000, 4000), kImageBytes, fake(3, true, &tries));
+    CHECK(heavy.kind == "image/jpeg" && heavy.width == 2000 && tries == std::vector<std::string>({"png 2000", "jpeg 2000"}));
+    CHECK(fits(image("image/jpeg", 100, 100, 6u << 20), kImageBytes, fake(0.5, true)).kind == "image/jpeg");
+    // No tool that writes JPEG: a smaller PNG instead.
+    const auto png = fits(image("image/png", 4000, 4000), kImageBytes, fake(3, false));
+    CHECK(png.kind == "image/png" && png.width < 2000 && png.bytes.size() <= kImageBytes);
+    const auto why = [](const PromptImage& im, const ImageScaler& s) {
+        auto got = fit_image(im, kImageBytes, s);
+        CHECK(std::holds_alternative<std::string>(got));
+        return std::get<std::string>(got);
+    };
+    CHECK(why(image("image/jpeg", 4000, 4000), png_scaler()) == "no image tool on this machine could read this JPEG");
+    CHECK(why(image("image/png", 16385, 16384), fake(1, true)).find("past the 268435456 pixels nexus scales") != std::string::npos);
+    // A real one, by nexus's own PNG scaler.
+    Rgba big;
+    big.width = 2400;
+    big.height = 1200;
+    big.data.assign(std::size_t{4} * big.width * big.height, 200);
+    PromptImage real{"r", "image/png", encode_png(big), big.width, big.height};
+    const auto small = fits(real, kImageBytes, png_scaler());
+    Rgba back;
+    CHECK(small.width == 2000 && small.height == 1000 && decode_png(small.bytes.data(), small.bytes.size(), back).is_ok());
+    CHECK(back.width == 2000 && back.data[0] == 200);
+    std::printf("  PASS a_picture_is_made_to_fit\n");
+}
+
+void a_prompts_pictures_share_its_bytes() {
+    PromptImages read;
+    for (int i = 0; i < 5; ++i) read.images.push_back(image("image/jpeg", 1000, 1000, 3'500'000));
+    const auto out = fit_prompt_images(read, fake(20, true));
+    std::size_t together = 0;
+    for (const auto& im : out.images) together += im.bytes.size();
+    CHECK(out.images.size() == 5 && out.refused.empty() && out.scaled.size() == 5 && together <= kPromptImageBytes);
+    CHECK(together / 3 * 4 + 100'000 < max_write_line_bytes(Harness::Codex));
+    CHECK(out.scaled[0].find("is 1000 x 1000 pixels and 3500000 bytes; it was attached scaled to") != std::string::npos);
+    const auto none = fit_prompt_images(PromptImages{{image("image/png", 9000, 3000)}, {}, {}}, {});
+    CHECK(none.images.empty() && none.refused.size() == 1);
+    std::printf("  PASS a_prompts_pictures_share_its_bytes\n");
+}
+
+struct Room {
+    fs::path path;
+    Room() : path(fs::current_path() / "prompt-images-room") {
+        fs::remove_all(path);
+        fs::create_directories(path / "incoming" / kHex);
+        path = fs::canonical(path);
+    }
+    ~Room() {
+        std::error_code ec;
+        fs::remove_all(path, ec);
+    }
+    std::string put(const std::string& name, const ImageBytes& bytes) const {
+        std::ofstream(path / "incoming" / kHex / name, std::ios::binary)
+            .write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        return "incoming/" + std::string(kHex) + "/" + name + "\n";
+    }
+};
+
+void what_is_read_and_what_is_refused() {
+    Room room;
+    const std::string prompt = room.put("a.png", picture("image/png", 10, 10)) +
+                               room.put("b.txt", ImageBytes{'h', 'i'}) +
+                               room.put("c.png", ImageBytes{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0}) +
+                               room.put("d.jpg", picture("image/jpeg", 9, 9)) + "look";
+    CHECK(names_incoming(prompt) && !names_incoming("see incoming/short/x"));
+    const auto got = read_prompt_images(prompt, room.path.string());
+    CHECK(got.images.size() == 2 && got.images[0].kind == "image/png" && got.images[1].kind == "image/jpeg");
+    CHECK(got.refused.size() == 1 && got.refused[0].find("c.png is a damaged PNG: no size could be read") != std::string::npos);
+    std::string many;
+    for (int i = 10; i < 32; ++i) many += room.put(std::to_string(i) + ".png", picture("image/png", 5, 5));
+    const auto past = read_prompt_images(many, room.path.string());
+    CHECK(past.images.size() == kImageCount && past.refused.size() == 2);
+    std::printf("  PASS what_is_read_and_what_is_refused\n");
+}
+
+void each_harness_is_given_them_in_its_form() {
+    Room room;
+    const std::string prompt = room.put("a.png", picture("image/png", 10, 20)) + "what is it?";
+    const auto line = [&](Harness h, bool steer) {
+        HarnessAdapter a(h);
+        a.set_image_scope(CodexImageScope{room.path.string(), "", {}});
+        std::vector<proto::DriverMessage> evs;
+        if (h == Harness::Grok) {
+            CHECK(!a.takes_images());  // until initialize says so
+            CHECK(a.feed_vendor_line(R"({"jsonrpc":"2.0","id":1,"result":{"agentCapabilities":{"promptCapabilities":{"image":true}}}})",
+                                     0, evs, 1).is_ok());
+        }
+        return steer ? a.encode_steer(3, 1, 1, "sid", prompt) : a.encode_turn_start(3, 1, "sid", prompt);
+    };
+    for (const bool steer : {false, true}) {
+        const auto claude = line(Harness::Claude, steer);
+        const auto said = claude.find("what is it?"), block = claude.find(R"("media_type":"image/png")");
+        CHECK(said != std::string::npos && block != std::string::npos && said < block);
+        CHECK(line(Harness::Codex, steer).find(R"("url":"data:image/png;base64,)") != std::string::npos);
+        CHECK(line(Harness::Muse, steer).find(R"("mediaType":"image/png")") != std::string::npos);
+        CHECK(line(Harness::Antigravity, steer).find(R"("mimeType":"image/png")") != std::string::npos);
+    }
+    CHECK(line(Harness::Grok, false).find(R"("mimeType":"image/png")") != std::string::npos);
+    CHECK(line(Harness::Grok, true).find("a message into Grok's running turn carries only text") != std::string::npos);
+    std::printf("  PASS each_harness_is_given_them_in_its_form\n");
+}
+
+struct Waiting {
+    std::vector<std::pair<std::string, std::function<void(PromptImages)>>> jobs;
+    void on(Rig& r) {
+        r.mgr->set_image_fitter([this](DriverSessionManager::PromptImagesJob job, std::function<void(PromptImages)> done) {
+            jobs.emplace_back(job.prompt, std::move(done));
+            return true;
+        });
+    }
+    void read(std::size_t i, PromptImages images = {}) {
+        auto done = std::move(jobs[i].second);
+        done(std::move(images));
+    }
+};
+
+void a_prompt_waits_for_its_pictures_and_keeps_its_place() {
+    Room room;
+    Rig r(Harness::Antigravity, {}, room.path.string());
+    Waiting w;
+    w.on(r);
+    const std::string with = room.put("a.png", picture("image/png", 9000, 3000)) + "FIRST";
+    CHECK(r.ok && r.submit(with) && r.submit("SECOND"));
+    CHECK(w.jobs.size() == 1 && r.wrote("FIRST") == 0 && r.wrote("SECOND") == 0 && r.snap().queue.size() == 2);
+    PromptImages got;
+    got.images.push_back(image("image/png", 2000, 667));
+    got.refused.push_back("incoming/x/b.jpg could not be given as an image: no image tool on this machine could read this JPEG");
+    w.read(0, got);
+    CHECK(r.poll() && r.wrote("FIRST") == 1 && r.wrote(R"("mimeType":"image/png")") == 1 && r.wrote("SECOND") == 0);
+    // The person is told of the one that was not given.
+    bool told = false;
+    for (const auto& t : r.snap().transcript)
+        told = told || t.text.find("A pasted image was not given to antigravity as an image: incoming/x/b.jpg") != std::string::npos;
+    CHECK(told);
+    // Steers: the second waits behind the first's pictures; a turn that ends gives both to the next, in order.
+    CHECK(r.answer(kEnd) && r.poll() && r.wrote("SECOND") == 1);
+    std::printf("  PASS a_prompt_waits_for_its_pictures_and_keeps_its_place\n");
+}
+
+void a_steer_waits_too_and_a_dropped_ones_answer_goes_nowhere() {
+    Room room;
+    Rig r(Harness::Grok, {}, room.path.string());
+    CHECK(r.ok && r.submit("work"));
+    Waiting w;
+    w.on(r);
+    const std::string with = room.put("a.png", picture("image/png", 10, 10)) + "ONE";
+    CHECK(r.mgr->steer_open_turn("s", with, true).is_ok() && r.mgr->steer_open_turn("s", "TWO", true).is_ok());
+    CHECK(r.poll() && r.wrote("ONE") == 0 && r.wrote("TWO") == 0 && w.jobs.size() == 1);
+    w.read(0);
+    CHECK(r.wrote("ONE") == 1 && r.wrote("TWO") == 1 && r.answer(kEnd));
+    CHECK(r.submit(with + " again") && w.jobs.size() == 2 && r.mgr->blank_slate("s").is_ok());
+    w.read(1);
+    CHECK(r.poll() && r.snap().open_turn == 0 && r.wrote("again") == 0);
+    CHECK(r.submit("plain") && r.wrote("plain") == 1);
+    std::printf("  PASS a_steer_waits_too_and_a_dropped_ones_answer_goes_nowhere\n");
+}
+
+} // namespace
+
+int main() {
+    a_picture_is_made_to_fit();
+    a_prompts_pictures_share_its_bytes();
+    what_is_read_and_what_is_refused();
+    each_harness_is_given_them_in_its_form();
+    a_prompt_waits_for_its_pictures_and_keeps_its_place();
+    a_steer_waits_too_and_a_dropped_ones_answer_goes_nowhere();
+    std::printf("prompt images: all passed\n");
+    return 0;
+}
