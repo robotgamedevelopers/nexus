@@ -976,7 +976,7 @@ void log_appended_between_kinds() {
         ++logs;
         check(r.size == whole, "every read of the log is as long as the first (" + std::to_string(r.size) + ")");
     }
-    check(logs == 2, "both kinds read the log");
+    check(logs == 3, "the sessions, bus messages and timers kinds read the log");
     check(kind_of(rep, "bus_messages") != nullptr && kind_of(rep, "bus_messages")->count == 1,
           "the message that came between them is in neither");
     ImportReport next;
