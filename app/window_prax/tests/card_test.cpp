@@ -164,8 +164,16 @@ void help() {
     check(!rig.window.offer(key), "Escape is the game's");
     // Edited live: a word, a colour, and a layout.
     check(rig.show(open, R"({"help":{"title":"KEYS","colors":{"title":"#ff0000"},"layout":{"max_columns":1}}})"), "a layer of its own");
-    const auto narrow = rig.window.box("help");
-    check(narrow && narrow->w < card->w, "one column is narrower");
+    check(rig.window.box("help").has_value(), "it is still there");
+    // Small enough for two columns of any machine's font.
+    const auto columns = [&](const char* most) {
+        check(rig.show(open, std::string(R"({"help":{"layout":{"text_size":7,"key_size":7,"heading_size":7,"max_columns":)") + most + "}}}"),
+              "a layout of its own");
+        const auto sheet = rig.window.box("help");
+        return sheet ? sheet->w : 0.0f;
+    };
+    const float two = columns("2"), one = columns("1");
+    check(one > 0.0f && one < two, "one column is narrower");
     // Another family for the interface, while the sheet is open, is measured and drawn at once.
     check(rig.show(open), "v1's fonts");
     const auto sans = rig.window.box("help");

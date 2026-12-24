@@ -732,7 +732,8 @@ def event(state, event, layer = {}):
     rules = _rules_state(state)
     config = client_config(layer)
     chord = event["chord"]
-    if chord and chord == _dismiss_chord(config, rules["platform"]) and rules["tab"] != "terminal" and not rules["ui"]["find_open"]:
+    if (chord and chord == _dismiss_chord(config, rules["platform"]) and rules["tab"] != "terminal" and
+        not rules["ui"]["find_open"] and not state.get("menu", {}).get("open")):
         # Nothing is open that it would back out of: it hides the overlay. A terminal has its own Escape.
         return [{"do": "none" if event["repeat"] else "hide_window"}]
     binding = _bound(_tab_bindings(rules, config), chord, rules["platform"]) if chord else None

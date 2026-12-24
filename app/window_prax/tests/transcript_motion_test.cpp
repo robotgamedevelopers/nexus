@@ -257,9 +257,10 @@ struct Rig {
         check(out.ok, std::string(fn) + ": " + out.error);
         return out.ok ? out.result_json : "[]";
     }
+    std::string modal;   // the card that is open, "" for none
     void tree() {
         const std::string state =
-            "{\"window\":{\"platform\":\"linux\"},\"session\":{\"id\":\"1\"},\"find\":{\"open\":" +
+            "{\"window\":{\"platform\":\"linux\"},\"session\":{\"id\":\"1\"},\"modal\":{\"open\":\"" + modal + "\"},\"find\":{\"open\":" +
             std::string(find ? "true" : "false") + ",\"query\":\"" + query + "\",\"focus\":" + std::to_string(focus) +
             ",\"current\":0,\"total\":0,\"capped\":false},\"transcript\":{\"serial\":" + std::to_string(serial) +
             ",\"session\":\"" + std::to_string(session) + "\",\"what\":\"" + what + "\",\"selected\":" + (selected ? "true" : "false") + "}}";
@@ -670,7 +671,9 @@ void the_field_keeps_to_itself() {
     r.selected = false;
     r.tree();
     r.frame();
-    check(r.window.offer(key('c', mod::super)) && r.edits.copied.text == "some words", "a copy copies");
+    r.window.push(key('a', mod::super));
+    r.frame();
+    check(r.window.offer(key('c', mod::super)) && r.edits.copied.text == "some words", "select all is the field's text alone");
     check(r.window.offer(key('x', mod::super)), "a cut");
     r.frame();
     check(r.said("text_changed").find("\"text\":\"\"") != std::string::npos, "deletes what it copied");
@@ -753,6 +756,64 @@ void a_drag_selects_and_copies() {
     check(!r.window.box("image-menu"), "and closes the menu");
     (void)r.input(InputKind::pointer_down, image.x + 5, image.y + 5, 0, 1);
     check(!r.input(InputKind::scroll, 200, 150, 40) && !r.window.box("image-menu"), "a scroll closes it, and scrolls");
+
+    // A secret's card opens over an open image menu: what is typed there is the card's, and the menu is gone for good.
+    (void)r.input(InputKind::pointer_down, image.x + 5, image.y + 5, 0, 1);
+    (void)r.input(InputKind::pointer_up, image.x + 5, image.y + 5, 0, 1);
+    check(r.window.box("image-menu").has_value(), "a menu again");
+    r.edits.copied = {};
+    r.modal = "secret";
+    r.tree();
+    r.frame();
+    core::interface::Input typed;
+    typed.kind = InputKind::text;
+    typed.text = "fake-value";
+    core::interface::Input enter;
+    enter.kind = InputKind::key_down;
+    enter.key_sym = enter.key_code = 0xFF0Du;
+    check(!r.window.box("image-menu") && !r.window.offer(typed) && !r.window.offer(enter), "the menu takes nothing meant for the card");
+    check(r.edits.copied.image == nullptr && r.said("image_copied").empty(), "and copies nothing over the clipboard");
+    r.modal.clear();
+    r.tree();
+    r.frame();
+    check(!r.window.box("image-menu"), "nor does it come back after the card");
+}
+
+// What a selection is to a copy, to the newest message's copy and to find (v1.0.80 tests/window/test_input.cpp).
+void a_selection_is_its_own() {
+    Rig r;
+    r.facts.add(1, "red blue");
+    r.facts.add(1, "green amber");
+    for (int i = 0; i < 40; ++i) r.facts.add(1, i == 20 ? "an orchid" : "line");
+    r.tree();
+    r.frame();
+    r.ask("top");
+    const auto first = *r.window.box("item-0"), second = *r.window.box("item-1");
+    const auto select = [&] {
+        (void)r.input(InputKind::pointer_down, first.x + 1, first.y + 5);
+        (void)r.input(InputKind::pointer_move, second.x + 390, second.y + 5);
+        (void)r.input(InputKind::pointer_up, second.x + 390, second.y + 5);
+        return r.said("transcript_selection").find("true") != std::string::npos;
+    };
+    check(select(), "two messages are selected");
+    r.ask("copy_message");
+    check(r.edits.copied.text == "line", "the newest message is copied, not the selected ones: " + r.edits.copied.text);
+    r.ask("copy_selection");
+    check(r.edits.copied.text == "red blue\n\ngreen amber", "messages are a blank line apart: " + r.edits.copied.text);
+    check(select(), "selected again");
+    r.find = true;
+    ++r.focus;
+    r.query = "orchid";
+    r.ask("find_open");
+    r.frame();
+    check(r.said("transcript_selection").find("false") != std::string::npos, "find lets the selection go");
+    check(r.seen(22), "the one match is in sight");
+    (void)r.input(InputKind::scroll, 200, 150, 5000);
+    r.frame();
+    check(!r.seen(22), "scrolled away from");
+    r.ask("find_next");
+    r.frame();
+    check(r.seen(22), "the next match, the same one, is brought back into sight");
 }
 
 // 16 by 8, red left and blue right, with the orientation a phone held upright writes (EXIF 6: turned a quarter right).
@@ -833,6 +894,7 @@ int main() {
     a_find_with_no_match_pulls_nothing_later();
     the_field_keeps_to_itself();
     a_drag_selects_and_copies();
+    a_selection_is_its_own();
     a_copied_image_is_decoded_as_displayed();
     the_layer_is_live();
     if (failures == 0) std::cout << "app_window_prax_motion_test: all passed\n";

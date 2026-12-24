@@ -114,7 +114,7 @@ def test_a_locked_window_names_nothing():
 
 def test_a_dashboard_has_the_page_and_no_hand_drawn_one():
     tabs = {"tabs": [{"id": "1", "kind": "dashboard", "title": "d", "url": "http://a.test/", "profile": "d"}], "selected": "1"}
-    if [n["key"] for n in frame(dict(_TEST_STATE, tabs = tabs))["view"]["children"]] != ["header", "dashboard"]:
+    if [n["key"] for n in frame(dict(_TEST_STATE, tabs = tabs))["view"]["children"]] != ["header", "dashboard", "session_menu"]:
         fail("the dashboard's page fills the window under the header")
 
 def test_keys_count_the_tabs_as_they_are_shown():

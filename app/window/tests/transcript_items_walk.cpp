@@ -127,6 +127,10 @@ int main(int argc, char** argv) {
             if (what >= 10) {
                 std::vector<std::uint64_t> seqs;
                 for (const auto& e : entries) seqs.push_back(e.entry_seq);
+                std::vector<std::uint32_t> measured;   // the cut replies with a piece laid out
+                for (const auto& item : items.all()) {
+                    if (item.piece.count > 1 && item.height > 0) measured.push_back(item.first);
+                }
                 items.clear_for(seqs, sizes);
                 const std::string kind = kKinds[rng.below(6)];
                 const auto at = static_cast<std::size_t>(rng.below(static_cast<int>(entries.size()) + 1));
@@ -135,7 +139,9 @@ int main(int argc, char** argv) {
                 between.entry_seq = at == entries.size() ? before + kApart : before + (entries[at].entry_seq - before) / 2;
                 entries.insert(entries.begin() + static_cast<std::ptrdiff_t>(at), std::move(between));
                 items.group(ItemSource{entries, entries.size(), rules, sizes, hide, false, false, true}, nullptr);
-                record("op |-> \"regroup\", kind |-> \"" + kind + "\", at |-> " + std::to_string(at));
+                for (auto& first : measured) first += first >= at ? 1u : 0u;
+                record("op |-> \"regroup\", kind |-> \"" + kind + "\", at |-> " + std::to_string(at) + ", measured |-> " +
+                       places(measured));
                 continue;
             }
             const bool next = rng.below(4) != 0;
