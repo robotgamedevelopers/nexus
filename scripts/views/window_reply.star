@@ -93,6 +93,8 @@ def reply_look(layer = {}, kind = "ai", scale = 1):
         "ink": ink,
         # A message from another AI is in one ink throughout.
         "link_ink": ink if kind == "bus" else link,
+        # A person's message that is just these words is in an ink of its own.
+        "message_inks": style["message_inks"] if kind == "person" else {},
         "code_ink": ink if kind == "bus" else style.get("code_ink", ink),
         "width_percent": style.get("reply_width", REPLY_WIDTH),
         "measure": max(1, style.get("reply_measure", REPLY_MEASURE)) * CHARACTER_EM * body,

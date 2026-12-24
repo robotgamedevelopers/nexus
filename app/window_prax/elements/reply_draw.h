@@ -61,6 +61,7 @@ struct ReplyDrawer::Draw {
     const ReplyMessage& m;
     ReplySink& sink;
     std::size_t part = 0;
+    PrColor own_ink = look.ink;   // the text's, or the message's own (look.message_inks)
 
     void run(PrLayoutNode parent);
 
