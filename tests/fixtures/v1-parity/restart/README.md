@@ -21,7 +21,7 @@ Two references, and why:
 - `main@01058c7a` (v1.0.73, the v1 freeze the v2 sync took). Its `/stop` blank slate (`src/server/supervisor.cpp:1064` `Supervisor::blankSlate`, `src/sync/hub.cpp:5993` `Hub::blankSlate`) and its ended-work notice (`src/server/supervisor.cpp:2818-2828` `endedWorkBlock`, `:1841-1859`) are the parts `/restart` reuses, and are cited from main.
 - `rowan/restart-on-1903@ede2c0499` (on main `c51d389de`). That branch is where the person's restart of an AI's driver was built. It never merged.
 
-On main today, a `/restart` typed in an AI's tab restarts the window only (`policy/rules/client/window.star`, the window command). It does not restart the AI's driver. This fixture's driven rows implement the owner's ruling of 2026-12-11 ("Restart should restart", "you should probably implicitly /stop before you restart"), not v1's current behaviour on main. Main's window-only `/restart` is recorded as case `window-own`, not as a target. v2 has no `/restart window`.
+On main today, a `/restart` typed in an AI's tab restarts the window only (`policy/rules/client/window.star`, the window command). It does not restart the AI's driver. This fixture's driven rows implement the owner's ruling of 2026-12-11 ("Restart should restart", "you should probably implicitly /stop before you restart"), not v1's current behaviour on main. Main's window-only `/restart` is recorded as case `window-own`, not as a target.
 
 The admin's restart of another AI does exist on main (`nexus_bus_status` action `restart`, `Drivers::adminRestart`). v2 has no such verb yet. That is a real gap under roadmap row 1.6, which is why `admin-keeps-stop`, `admin-keeps-sign-in` and `admin-friend-note` stay listed.
 

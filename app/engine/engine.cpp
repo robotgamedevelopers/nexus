@@ -3969,11 +3969,22 @@ Status UnifiedServerEngine::start_sync_channel(sync::ChannelTransport& transport
     return Status{};
 }
 
-void UnifiedServerEngine::sync_link_ended() {
+void UnifiedServerEngine::clear_window_views() {
+    if (!attention_) return;
+    attention_->link_ended();
+    if (const auto gone = attention_->flush(); !gone.is_ok()) {
+        std::fprintf(stderr, "nexus engine: a window's view was not cleared: %s\n", gone.message().c_str());
+    }
+}
+
+void UnifiedServerEngine::sync_link_ended(sync::ChannelTransport& transport) {
     if (!server_sync_ || active_sync_conn_id_ == 0) return;
     server_sync_->unbind_connection(active_sync_conn_id_);
     active_sync_conn_id_ = next_sync_conn_id_++;
     server_sync_->set_active_connection(active_sync_conn_id_);
+    // The private channel begins anew too, so that an AI's ask finds no window while there is none.
+    if (secrets_) secrets_->attach(transport);
+    clear_window_views();
 }
 
 void UnifiedServerEngine::stop_sync_channel() {
@@ -3985,12 +3996,7 @@ void UnifiedServerEngine::stop_sync_channel() {
         }
         server_sync_->stop();
         server_sync_.reset();  // The caller may now destroy the borrowed transport.
-        if (attention_) {
-            attention_->link_ended();
-            if (const auto gone = attention_->flush(); !gone.is_ok()) {
-                std::fprintf(stderr, "nexus engine: a window's view was not cleared: %s\n", gone.message().c_str());
-            }
-        }
+        clear_window_views();
     }
 }
 
@@ -7034,7 +7040,7 @@ public:
         }
         if (client_channel::is_link(ch, core::interface::ChannelOp::close)) {
             transport_.forget_link();
-            eng_.sync_link_ended();
+            eng_.sync_link_ended(transport_);
             return host_.send_channel(conn_, client_channel::link_open());
         }
         if (ch.op == core::interface::ChannelOp::open) {
@@ -7553,6 +7559,9 @@ int run_unified_l6_side(
         return static_cast<int>(st.code);
     }
     while (host.phase() == runtime::AppPhase::ready || host.phase() == runtime::AppPhase::draining) {
+        // The parent may have nothing to say for as long as it likes (a menu held open, the Mac asleep): only a message
+        // that has begun is timed.
+        while (!wait_for_message(borrowed.handle, 1000)) {}
         Status s = host.recv_once(borrowed.handle, handler);
         if (!s.ok()) {
             if (s.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;

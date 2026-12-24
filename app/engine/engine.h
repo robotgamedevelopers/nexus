@@ -379,7 +379,8 @@ public:
     void stop_sync_channel();
     // The window at the other end of the channel is gone and another follows on the same one: what was half said to or
     // by it is dropped, and the next one's hello begins anew.
-    void sync_link_ended();
+    void sync_link_ended(sync::ChannelTransport& transport);
+    void clear_window_views();
     void pump_sync();
     sync::ServerSync* server_sync() noexcept { return server_sync_.get(); }
     std::size_t tick_bus();

@@ -238,6 +238,11 @@ void run(const std::string& self, const std::string& root) {
     require(nexus.pid(Child::server) == server, "the server is still the same");
     window = nexus.pid(Child::window);
 
+    // The program says nothing for longer than a message may take (a menu held open): the window is there after it.
+    std::this_thread::sleep_for(std::chrono::milliseconds(6000));
+    for (int i = 0; i < 50; ++i) nexus.turn();
+    require(nexus.pid(Child::window) == window && nexus.life(Child::window) == Life::up, "a silence ends no window");
+
     // 3.
     nexus.break_next(true);
     nexus.pair().restart_window();

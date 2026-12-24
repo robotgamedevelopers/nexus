@@ -510,7 +510,12 @@ void ApplicationPair::take_input() {
         bool rescue_toggle = false;
         const bool received = presenter.pop_input(input, target, rescue_toggle);
         if (rescue_toggle) {
-            if (presenter.snapshot().rescue_active) draw_rescue("Press the rescue shortcut again to return to Nexus.\r\n");
+            if (presenter.snapshot().rescue_active) {
+                draw_rescue("Press the rescue shortcut again to return to Nexus.\r\n");
+            } else {
+                display_.rescue().app_recovered();
+                (void)display_.rescue().try_return_to_app();
+            }
             continue;
         }
         if (!received) return;
