@@ -364,7 +364,8 @@ void carried() {
     for (const auto& r : rep.v1_reads) {
         const bool secret = r.rel_path.find("vault/") == 0 || r.rel_path.find("accounts/") == 0 ||
                             r.rel_path.find("harness/") == 0 || r.rel_path.find("home:") == 0;
-        hashed = hashed || (secret && r.sha256 != "-");
+        hashed = hashed || (secret && r.sha256 != "-" && r.sha256 != kV1Absent &&
+                            r.rel_path.back() != '/');  // a directory's: of the names in it
     }
     check(!hashed, "the receipt has no hash of a file that holds a secret");
     check(tree_hash(v1) == v1_before && tree_hash(home + "/.config") == login_before, "v1 is byte for byte as it was");
@@ -580,6 +581,7 @@ void release_sees() {
     check(done.message.find("is not what this import read") == std::string::npos &&
               done.message.find("made while v1 ran") == std::string::npos,
           "one with nothing changed gets past both: " + done.message);
+    check(done.ok(), "and is released: " + done.message);
 }
 
 }  // namespace

@@ -457,6 +457,7 @@ Status release_v1_gate(const GateOptions& opts, GateReport& report) {
                                s.message());
     }
     GateReport rep;
+    rep.notices = report.notices;
     Release r(*st, rep);
     if (const Status s = r.build(); !s.ok()) return s;
     if (const Status s = r.commit(); !s.ok()) return s;

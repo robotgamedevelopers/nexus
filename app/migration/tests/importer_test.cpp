@@ -285,7 +285,9 @@ void reads_only_what_it_needs() {
     ImportReport rep;
     check(import(v1, to, rep).ok(), "import for the read list succeeds");
     std::vector<std::string> read;
-    for (const auto& r : rep.v1_reads) read.push_back(r.rel_path);
+    for (const auto& r : rep.v1_reads) {
+        if (r.sha256 != kV1Absent) read.push_back(r.rel_path);  // looked for and not there: not read
+    }
     // The build's formats (through `current`); the roster; the house; for the sessions kind (row 5.3) v1's session
     // store, the notes (for the epoch v1's server id is made from) and the roster again; the store and the notes for the
     // bus messages kind; the notes for the board and timers kinds (this v1's board has no files); the roster for the
