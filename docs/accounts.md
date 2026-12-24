@@ -1437,3 +1437,26 @@ nexus checks the AI registry in the background (normally every 30 seconds).
 
 Slash commands in an AI conversation use that session and its selected account. Use `/account` to explicitly change its binding; the touch account menu remains available. Run `/usage` to see the bound account's usage: the usage card, LOCKED (AGENTS.md "The usage card"; owner, 2026-12-08: "This usage dialog is *NOT SUBJECT TO CHANGE*"). Every harness shows the one line "Usage x% used" (the most used of the windows its provider reported); Claude shows "Weekly x% used" and "Fable y% used", the Fable line only when Claude supplied it. Nothing more: no title, no lookup failure, no context, token, cost or API-rate line. With no percentage known, nothing is drawn and the server log says why. Grok's percentage is the share of its plan's included credits used in the current billing period (`_x.ai/billing`'s `config.creditUsagePercent`); Antigravity's the most used model quota of Cloud Code's `retrieveUserQuota`.
 nexus looks up a verified Claude or standard Codex RPC slot's usage only when a person asks, with `/usage` in a session using it or by switching a session to it ("Credits at a switch" above), at most once per account per five minutes, and once more after the account's reset time arrived; never on a timer, at a start, a swap or a deploy, nor at the server's own switch at a limit, so an account no session uses is never contacted. The one exception is a turn's own usage limit with no reset time: its driver reads that harness's usage once for it (docs/driver-protocol.md, `usage-limit`; Glenn, 2026-12-01: "You can add a load if you have something you can QUERY to get it (once)"). The lookup runs in the background. A `/usage` that has a reading (one the harness reported on its own turns, or an earlier lookup's) shows it at once; one with none is answered when the lookup ends, or 20 s after it was asked, and never says to wait or ask again. Nothing is drawn while it waits and nothing waits on it: prompts and commands go as ever. An answer with no reading draws nothing; the server log says how the lookup ended. API-billed accounts are excluded. The command uses no model turn.
+
+### Per-AI harness homes and upgrading shared v1 logins
+
+Every AI runs with its own isolated harness home at `<state_dir>/harness/<provider>/<ai>` (`0700`); two AIs never
+share a writable harness or account directory. On both macOS Seatbelt and Linux Landlock, the harness home root,
+`.config`, and `Library` stay read-only to the walled session while only pre-created `0700` vendor and cache
+subdirectories (`tmp`, `.cache`, `.local`, `room`, `.claude`, `.codex`, `.gemini`, `.grok`,
+`.config/<provider>`, and `Library/{Caches,Application Support,Preferences,Logs}`) are writable.
+
+When importing a v1 server directory (`nexus import`) or provisioning an upgraded state directory for the first time,
+nexus copies at most one allow-listed vendor login file per non-Claude account (`.codex/auth.json` for Codex,
+`.grok/auth.json` for Grok, `.gemini/antigravity-cli/antigravity-oauth-token` for Antigravity, or
+`.config/muse/auth.json` for Muse; Claude logins live in the encrypted vault, never in the writable home) from the
+legacy v1 account folder into **at most one AI**:
+
+- If an AI assigned to the account has the same name as the account (case-insensitively), that AI receives the copied
+  login; otherwise the **first AI in roster order** assigned to the account receives it.
+- Every other AI assigned to that shared account starts with no copied login in its per-AI harness home and shows the
+  normal sign-in notice, avoiding refresh-token rotation conflicts across sessions.
+- The import receipt records each split shared login as
+  `note\tshared_login\t<account>\t<provider>\tseeded=<ai>\tsign_in_required=<other_ais>`, and the one-time seed marker
+  is stored in `<state_dir>/migration/login-seeded/<account>` outside every AI's wall. Never is another AI's live
+  `<state_dir>/harness/<provider>/<ai>` home used as a copy source.

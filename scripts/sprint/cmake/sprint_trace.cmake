@@ -34,6 +34,8 @@ set(args -XX:+UseParallelGC -Djava.io.tmpdir=${WORK} -cp "${jar}" tlc2.TLC -work
     -metadir "${WORK}/states" -config "${cfg_name}" ${MODULE})
 execute_process(COMMAND "${java}" ${args} WORKING_DIRECTORY "${WORK}"
                 RESULT_VARIABLE result OUTPUT_VARIABLE out ERROR_VARIABLE out)
+# TLC's states can be tens of gigabytes, and nothing reads them once it has ended, whatever it found.
+file(REMOVE_RECURSE "${WORK}/states")
 message("${out}")
 if(EXPECT STREQUAL "pass")
     if(NOT out MATCHES "Model checking completed\\. No error has been found\\." OR NOT result EQUAL 0)
