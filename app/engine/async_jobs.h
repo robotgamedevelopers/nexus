@@ -7,6 +7,7 @@
 #include "app/engine/descriptor_slots.h"
 #include "core/platform/platform.h"
 
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <cstddef>
@@ -105,6 +106,11 @@ struct AsyncJobSpec {
     // and only if `conn` (both connection_id and generation) is still open at delivery time.
     using ReplyFn = std::function<void(std::string)>;
     ReplyFn on_reply;
+
+    // A job in a room of its own, with its own max_workers_ workers and its own queue: ordinary jobs that keep all of
+    // theirs busy never hold it up, nor it them. The admin AI's shell guards' judgements (admin_guard_jobs.h) use it: a
+    // guarded shell command must not wait for other AIs' work.
+    bool reserved_room = false;
 
     // Optional formatted reply factories when terminated while connection remains open (invoked outside mu_).
     std::function<std::string()> make_timeout_reply;
@@ -219,7 +225,8 @@ private:
         bool group_alive = true;
         bool worker_active = false;
         bool holds_slot = false;  // a descriptor slot, until its worker is released or it leaves the queue unstarted
-        bool waiting = false;     // for one: in waiting_work_, not in work_queue_
+        bool waiting = false;     // for one: in waiting_work_, not in its room's queue
+        bool reserved_room = false;
         bool reply_claimed = false;
         // Started from the queue and not yet stamped by check_deadlines: started_at_ms and the deadline count from
         // the stamp. `timeout_after_start_ms` is deadline_ms - started_at_ms as submitted (with_deadline: one given).
@@ -240,6 +247,15 @@ private:
         AsyncJobSpec::WorkFn work;
     };
 
+    // The ordinary jobs' (0) and the reserved one (AsyncJobSpec::reserved_room, 1).
+    struct Room {
+        // Jobs whose worker_active is true: started and not yet released (at most max_workers_).
+        std::size_t busy_workers = 0;
+        // Queued jobs, oldest first: each is AsyncJobState::queued (every way a job ends takes it out). While a worker
+        // is free it is empty.
+        std::deque<WorkItem> queue;
+    };
+
     struct PendingCompletion {
         std::shared_ptr<JobRecord> rec;
         std::string payload;
@@ -248,11 +264,14 @@ private:
     static std::string canonical_ai(std::string_view ai_name);
     [[nodiscard]] bool is_connection_active_locked(AsyncConnectionTag conn) const;
     [[nodiscard]] std::size_t running_count_locked() const;
+    // Jobs queued for a worker, in either room, or for a descriptor slot.
+    [[nodiscard]] std::size_t queued_count_locked() const;
     void prune_retired_jobs_locked();
     [[nodiscard]] core::platform::Status ensure_thread_for_start_locked();
-    void start_queued_locked(bool caller_takes_one);
+    void start_queued_locked(Room& room, bool caller_takes_one);
+    [[nodiscard]] Room& room_of(bool reserved_room) noexcept { return rooms_[reserved_room ? 1 : 0]; }
     void unqueue_ended_locked(std::vector<WorkItem>& dropped);
-    // Gives the job's descriptor slot back; the waiting job whose turn it is takes it and joins work_queue_.
+    // Gives the job's descriptor slot back; the waiting job whose turn it is takes it and joins its room's queue.
     void release_slot_locked(JobRecord& rec);
     void release_worker_locked(const std::shared_ptr<JobRecord>& rec, bool caller_takes_one);
     void fail_worker(std::uint64_t job_id, const std::string& err_msg);
@@ -270,8 +289,7 @@ private:
     std::size_t max_workers_ = kMaxAsyncWorkers;
     bool force_thread_spawn_fault_ = false;
     std::size_t idle_workers_ = 0;
-    // Jobs whose worker_active is true: started and not yet released (at most max_workers_).
-    std::size_t busy_workers_ = 0;
+    std::array<Room, 2> rooms_;
 
     std::uint64_t next_generation_ = 0;
     std::map<std::uint64_t, std::uint64_t> active_connections_;
@@ -280,9 +298,6 @@ private:
     std::uint64_t next_job_id_ = 0;
     std::map<std::uint64_t, std::shared_ptr<JobRecord>> jobs_;
     std::deque<std::uint64_t> retired_order_;
-    // Queued jobs, oldest first: each is AsyncJobState::queued (every way a job ends takes it out). While a worker is
-    // free it is empty.
-    std::deque<WorkItem> work_queue_;
     // Queued jobs that wait for a descriptor slot before a worker, by job id. While a slot is free it is empty.
     DescriptorSlots descriptor_slots_{kMaxAsyncWorkers};
     std::map<std::uint64_t, WorkItem> waiting_work_;

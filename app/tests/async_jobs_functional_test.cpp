@@ -161,6 +161,74 @@ void test_real_threads_queue_past_busy_workers() {
     CHECK(coord.queued_job_count() == 0);
     coord.shutdown();
     CHECK(coord.active_worker_count() == 0);
+/**
+ * Each room counts its own workers: a guard job (reserved_room) holding a worker never keeps an ordinary job from its
+ * worker, and the reverse. (The ordinary room's limit counted every worker, the guard room's too.)
+ */
+void test_each_room_counts_its_own_workers() {
+    for (const bool blocked_is_guard : {true, false}) {
+        engine::AsyncJobCoordinator coord(/*manual_executor=*/false);
+        CHECK(coord.open_wakeup().ok());
+        coord.set_max_workers_for_test(1);
+        const auto conn = coord.open_connection(3);
+        std::mutex mu;
+        std::condition_variable cv;
+        bool entered = false;
+        bool released = false;
+        engine::AsyncJobSpec held;
+        held.ai_name = "rowan";
+        held.conn = conn;
+        held.tool_name = blocked_is_guard ? "admin_guards" : "nexus_child_batch";
+        held.reserved_room = blocked_is_guard;
+        held.work = [&](const std::atomic<bool>& cancel_req) -> std::string {
+            std::unique_lock<std::mutex> lk(mu);
+            entered = true;
+            cv.notify_all();
+            cv.wait_for(lk, std::chrono::seconds(30), [&] { return released || cancel_req.load(); });
+            return "held";
+        };
+        held.on_cancel = [&]() {
+            std::lock_guard<std::mutex> lk(mu);
+            released = true;
+            cv.notify_all();
+        };
+        std::vector<std::string> got;
+        held.on_reply = [&got](std::string p) { got.push_back(std::move(p)); };
+        CHECK(coord.submit(std::move(held)).ok());
+        {
+            std::unique_lock<std::mutex> lk(mu);
+            CHECK(cv.wait_for(lk, std::chrono::seconds(30), [&] { return entered; }));
+        }
+        // The held job's room is full; the other room still gets a worker.
+        engine::AsyncJobSpec other;
+        other.ai_name = "rowan";
+        other.conn = conn;
+        other.tool_name = blocked_is_guard ? "nexus_child_batch" : "admin_guards";
+        other.reserved_room = !blocked_is_guard;
+        other.work = [](const std::atomic<bool>&) -> std::string { return "other"; };
+        other.on_reply = [&got](std::string p) { got.push_back(std::move(p)); };
+        CHECK(coord.submit(std::move(other)).ok());
+        engine::AsyncJobSpec same;
+        same.ai_name = "rowan";
+        same.conn = conn;
+        same.tool_name = "same_room";
+        same.reserved_room = blocked_is_guard;
+        same.work = [](const std::atomic<bool>&) -> std::string { return "same"; };
+        CHECK(coord.submit(std::move(same)).ok());
+        CHECK(coord.queued_job_count() == 1);  // its own room's bound still holds: it waits for that room's worker
+        for (int tries = 0; tries < 3000 && got.empty(); ++tries) {
+            coord.wait_for_wakeup(10);
+            (void)coord.drain_completions();
+        }
+        CHECK(got.size() == 1 && got[0].find("other") != std::string::npos);
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            released = true;
+            cv.notify_all();
+        }
+        coord.shutdown();
+        CHECK(coord.active_worker_count() == 0);
+    }
 }
 
 }  // namespace
@@ -169,5 +237,6 @@ int main() {
     test_nonblocking_wakeup_drain_5000_without_wait_for_wakeup();
     test_real_worker_throw_and_shutdown_join_active_worker();
     test_real_threads_queue_past_busy_workers();
+    test_each_room_counts_its_own_workers();
     return check::finish("app_async_jobs_functional_test");
 }

@@ -25,6 +25,7 @@
 #include "app/engine/server_wrap_store.h"
 #include "app/engine/no_core_dumps.h"
 #include "app/engine/open_files.h"
+#include "app/engine/admin_guard_jobs.h"
 #include "app/window/prompt_clipboard.h"
 
 #include "app/migration/v1_json.h"
@@ -1942,16 +1943,33 @@ Status UnifiedServerEngine::open_components(
     // Row 1.16: the drivers' server home is the person's login home (v1's HOME: where each AI's memory lives and
     // what a memory directory is checked against, memory.ts memoryDirRefusal); the state directory when none is known.
     const std::string driver_home = cfg_.login_home.empty() ? cfg_.state_dir : cfg_.login_home;
+    // The admin AI's shell guards (admin_guard_jobs.h, swap row t-sp-admin-guards): each hook call the admin's
+    // Claude asks is judged off the loop; its words and its answer are made back on it.
+    const drivers::GuardJudge guard_judge = make_admin_guard_judge(server_admin_guard_env(
+        cfg_.state_dir, [this]() { return shared_async_jobs(); },
+        [this]() { return bus_clock_ ? bus_clock_->now_ms() : 0ULL; },
+        [this](const std::string& fn, const std::string& args) -> std::optional<std::string> {
+            if (!starlark_) return std::nullopt;
+            const auto res = starlark_->call(kAdminGuardWordsModule, fn, args);
+            if (!res.ok) return std::nullopt;
+            return res.result_json;
+        },
+        [this](const drivers::GuardCall& c, const std::optional<std::string>& deny) {
+            if (drivers_) (void)drivers_->answer_hook_call(c.session_id, c.launch, c.call.request_id, deny);
+        }));
     const auto drv_st = live_drivers != nullptr
         ? drivers::DriverSessionManager::open_for_swap(
             *store_, *driver_proc_host_, server_guid_, driver_home,
-            *live_drivers, drivers_, {}, bus_clock_->now_ms(), admin_authority)
+            *live_drivers, drivers_, {}, bus_clock_->now_ms(), admin_authority, guard_judge)
         : drivers::DriverSessionManager::open(
             *store_, *driver_proc_host_, server_guid_, driver_home, drivers_, {}, bus_clock_->now_ms());
     if (!drv_st.is_ok()) {
         return Status{Code::os, 0, "A8 DriverSessionManager::open failed: " + drv_st.message()};
     }
-    if (live_drivers == nullptr) drivers_->set_admin_authority(admin_authority);
+    if (live_drivers == nullptr) {
+        drivers_->set_admin_authority(admin_authority);
+        drivers_->set_guard_judge(guard_judge);
+    }
     {
         std::set<std::string> live_seats = drivers_->seats_with_live_processes();
         for (const auto& jrec : job_mgr_->list()) {

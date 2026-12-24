@@ -264,6 +264,15 @@ public:
     using ClaudeTokenSource = std::function<Status(const SessionConfig&, int& fd_out)>;
     void set_claude_token_source(ClaudeTokenSource fn) { claude_token_source_ = std::move(fn); }
 
+    // The admin AI's shell guards (hook_calls.h). With a judge set, an admin Claude driver registers nexus's
+    // PreToolUse hook at its start and each hook call it asks is handed to the judge, on the loop; the judge answers
+    // later through answer_hook_call, which writes the answer only to the launch that asked, and at most once.
+    void set_guard_judge(GuardJudge judge) { guard_judge_ = std::move(judge); }
+    Status answer_hook_call(const std::string& session_id, std::uint64_t launch, const std::string& request_id,
+                            const std::optional<std::string>& deny_reason);
+    // The calls a session's driver asked and nexus has not answered (tests, the walk).
+    const HookCallLedger* hook_call_ledger(const std::string& session_id) const;
+
     // Whether this build of the library may start a Mock-harness driver for a non-admin session. Only the test
     // variant (nexus_app_drivers_mock_on, compiled with NEXUS_DRIVERS_MOCK_HARNESS=1) answers true: a Mock driver
     // never goes through the wall, so in every other build a non-admin Mock session is refused at start.
@@ -312,7 +321,7 @@ public:
                                 const std::map<std::string, HandoverProcessState>& live_handovers,
                                 std::unique_ptr<DriverSessionManager>& out,
                                 DriverFaultToggles faults = {}, std::uint64_t now_ms = 0,
-                                AdminAuthority admin_authority = {});
+                                AdminAuthority admin_authority = {}, GuardJudge guard_judge = {});
     Status detach_session_for_handover(const std::string& session_id, HandoverProcessState& out);
     Status reattach_held_driver(const std::string& session_id, const HandoverProcessState& state,
                                 std::uint64_t now_ms = 0);
@@ -507,6 +516,11 @@ private:
         std::optional<SeatMcpBinding> seat_mcp;
         std::optional<SeatMcpBinding> child_seat_mcp;
         bool antigravity_mcp_written = false;
+        // The shell guards' hook calls of the running launch (hook_calls.h), numbered by hook_launch_numbers_.
+        HookCallLedger hook_calls;
+        // The running guarded Claude said it is too old to hold the hook closed (claude_holds_guard_hooks): it is
+        // stopped, and every call it asks meanwhile is refused.
+        bool guard_version_refused = false;
         // The running driver's stderr, redacted: made at its first line, dropped when a new driver is spawned or
         // adopted (v1's tail is per harness process). drain_stderr fills it; the exit cause quotes it.
         std::unique_ptr<StderrTail> stderr_tail;
@@ -591,10 +605,14 @@ private:
     // committed definition, its project's AGENTS.md, nexus's own words and (Codex, Grok, Antigravity, Muse) its memory
     // and index.
     void compose_startup_text(Runtime& rt, bool admin) const;
+    void begin_hook_launch(Runtime& rt);
+    void dispatch_hook_calls(const std::string& session_id, Runtime& rt);
     // Everything the wall decision for a start depends on, admin from the authority included, as one string.
     std::string launch_key(const SessionConfig& cfg) const;
     // A spawn records the same authority decision it used to build the launch.
     std::string launch_key(const SessionConfig& cfg, bool admin) const;
+    // The shell guards' hook is registered for this launch (hook_calls.h): an admin Claude, or a walled one, with a judge.
+    bool guarded_launch(const SessionConfig& cfg, bool admin) const;
     // A live driver whose launch key no longer matches is stopped (a cut turn owes a RETURNED notice), not marked
     // down, so the next start decides again through the gates.
     void stop_for_wall_change(Runtime& rt);
@@ -642,10 +660,15 @@ private:
     std::optional<BusGive> bus_give_;  // set only inside submit_bus_prompt / steer_bus_turn
     std::string bus_give_session_;
     bool closed_ = false;
+    // The engine's wall is set, by either setter (each clears the other's).
+    bool has_wall() const { return static_cast<bool>(wall_wrapper_) || static_cast<bool>(wall_env_wrapper_); }
     WallWrapper wall_wrapper_;
     SeatMcpProvider seat_mcp_provider_;
     WallEnvWrapper wall_env_wrapper_;
     ClaudeTokenSource claude_token_source_;
+    GuardJudge guard_judge_;
+    // Every launch's hook-call number, across all sessions and runtimes (a runtime replaced keeps none of its own).
+    HookLaunchNumbers hook_launch_numbers_;
     AdminAuthority admin_authority_;
     EngineEnvLookup engine_env_;
     std::vector<std::string> walled_system_reach_;

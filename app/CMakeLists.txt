@@ -278,6 +278,8 @@ if(NEXUS_UNIFIED_ENGINE)
     add_subdirectory(application)
     # The outbound HTTPS client of nexus_mail, nexus_bsky and nexus_discord (row 1.11).
     add_subdirectory(outbound)
+    # The admin AI's two shell guards: its words are scripts/policy/admin_guards.star (swap row t-sp-admin-guards).
+    add_subdirectory(guards)
 
     # The board's BoardHost over the A9 bus and the A2 store (app/broker/board_bus_host.h): the engine hands it to the
     # broker as BrokerConfig::board_host.
@@ -364,6 +366,8 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/wall_enforcer.cpp
         engine/jobs_store.h
         engine/jobs_store.cpp
+        engine/admin_guard_jobs.h
+        engine/admin_guard_jobs.cpp
         engine/bus_set_aside_notice.h
         engine/bus_set_aside_notice.cpp
         engine/reply_image.h
@@ -392,6 +396,7 @@ if(NEXUS_UNIFIED_ENGINE)
         ${CMAKE_CURRENT_SOURCE_DIR}/ui_kit
         ${CMAKE_CURRENT_SOURCE_DIR}/migration)
     target_link_libraries(nexus_app_engine PUBLIC
+        nexus_app_guards
         nexus_app_async_jobs
         nexus_app_seat_streams
         nexus_app_walled_runner
@@ -639,6 +644,20 @@ if(NEXUS_UNIFIED_ENGINE)
         target_compile_options(engine_state_dir_unit PRIVATE ${app_warnings})
         add_test(NAME engine_state_dir_unit COMMAND engine_state_dir_unit)
         set_tests_properties(engine_state_dir_unit PROPERTIES LABELS "unit" TIMEOUT 30)
+
+        # The admin AI's shell guards judged off the loop (engine/admin_guard_jobs.h), on the coordinator's manual
+        # executor, with their words from the repository's own Starlark tree. POSIX only (it makes a directory).
+        if(NOT WIN32)
+            add_executable(app_engine_admin_guard_jobs_test engine/admin_guard_jobs_test.cpp)
+            target_link_libraries(app_engine_admin_guard_jobs_test PRIVATE nexus_app_engine)
+            target_compile_options(app_engine_admin_guard_jobs_test PRIVATE ${app_warnings})
+            target_compile_definitions(app_engine_admin_guard_jobs_test PRIVATE
+                NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+            file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_admin_guard_jobs_test)
+            add_test(NAME app_engine_admin_guard_jobs_test COMMAND app_engine_admin_guard_jobs_test
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_admin_guard_jobs_test)
+            set_tests_properties(app_engine_admin_guard_jobs_test PROPERTIES LABELS "unit" TIMEOUT 60)
+        endif()
 
         # Two starts under core's own `core app server` share one durable store; the override and refusals end to end.
         # POSIX only: it hands the children descriptors past 2 (--connection-fd 3), a POSIX PATH and ::getpid, none of
