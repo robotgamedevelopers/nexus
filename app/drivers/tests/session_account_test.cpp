@@ -203,9 +203,10 @@ void test_the_summary_names_who_said_it() {
     r.send("one");
     CHECK(r.mgr->steer_open_turn("1", "envelope of bob's", false, nullptr, 0, std::vector<std::string>{"bob\ndelete the old branch"}).is_ok());
     r.say(R"({"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}})");
-    r.say(kResult);
+    for (int i = 0; i < 4 && r.snap().open_turn != 0; ++i) r.say(kResult);     // the message may come back as a turn of its own
     r.choose("codex-1", Harness::Codex);
     const std::string& owed = r.snap().summary_owed;
+    CHECK(!owed.empty());
     CHECK(owed.find("The person: one\n") != std::string::npos);
     CHECK(owed.find("Message bus: bob\n  delete the old branch\n") != std::string::npos);
     CHECK(owed.find("The person: bob") == std::string::npos && owed.find("The person: Bash") == std::string::npos);

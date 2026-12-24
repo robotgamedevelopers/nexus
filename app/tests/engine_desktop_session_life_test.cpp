@@ -47,9 +47,16 @@ struct Rig {
     Scratch state{"nexus-session-life"};
     fs::path game = state.path / "game";
     bool answer = false;                // whether each prompt's turn ends at once
+    bool ready = false;                 // whether a driver answers its start
     std::vector<std::string> prompts;   // the lines the drivers were given
     PerSessionMockHost host{[this](const std::string&, std::string_view line) -> std::vector<std::string> {
         if (line.find("\"interrupt\"") != std::string_view::npos) return {kResult};
+        if (ready && line.find("\"subtype\":\"initialize\"") != std::string_view::npos) {
+            const std::string key = "\"request_id\":\"";
+            const auto at = line.find(key);
+            const std::string id(line.substr(at + key.size(), line.find('"', at + key.size()) - at - key.size()));
+            return {R"({"type":"control_response","response":{"subtype":"success","request_id":")" + id + R"(","response":{}}})"};
+        }
         if (line.find("\"role\":\"user\"") == std::string_view::npos) return {};
         prompts.emplace_back(line);
         if (answer) return {make_text_delta("ok"), kResult};
@@ -227,11 +234,40 @@ void closed_from_elsewhere(const char* root) {
     r.press(kEscape);
     r.desktop->pump();
 
+    // Both start again; the second is closed before the first is seen alive. It is heard of all the same: here, that it
+    // never came up.
     r.answer = true;
-    require(r.server->drivers().restart_driver(std::to_string(first)).is_ok(), "a restart");
+    r.desktop->type_and_submit(r.desktop->tab("alpha"), "/restart");
     r.act(sync::kCmdSessionClose, second);
-    require(r.desktop->pump_until([&] { return r.snap(first).await_person && !r.snap(first).stopped_by_person; }),
-            "the close gave up no restart: it became ready, and waits for the person");
+    require(!r.is_open(second) && r.last_entry(first).find("the start failed") == std::string::npos, "closed, the restart under way");
+    require(r.desktop->pump_until([&] {
+                r.clock.advance(5000);
+                return r.last_entry(first).find("the start failed") != std::string::npos;
+            }), "the close gave up no restart");
+}
+
+// Ready after a restart, an AI waits for the person: another AI's message waits with it, in whichever session is left.
+void closed_while_waiting(const char* root) {
+    Rig r(root);
+    r.ready = true;
+    const auto first = r.shown();
+    r.desktop->type_and_submit(r.desktop->tab("alpha"), "/restart");
+    require(r.desktop->pump_until([&] { return r.server->bus().awaiting_person("alpha"); }), "ready, and waiting");
+    const auto second = r.another();
+    bus::SendRequest mail;
+    mail.from_session = r.desktop->tab("beta").session_id;
+    mail.to = "alpha";
+    mail.subject = "news";
+    mail.body = "an update";
+    require(r.server->bus().send(mail).status.ok, "beta writes");
+    r.desktop->pump();
+    r.act(sync::kCmdSessionClose, first);
+    r.desktop->pump(24);
+    require(!r.is_open(first) && r.snap(second).open_turn == 0 && r.prompts.empty(), "the message still waits for the person");
+    r.answer = true;
+    r.desktop->select(r.desktop->tab("alpha"));
+    r.desktop->type_and_submit(r.desktop->tab("alpha"), "go on");
+    require(r.desktop->pump_until([&] { return r.prompts.size() >= 2; }), "and comes once they have prompted");
 }
 
 // The AI's last session: a fresh one is there, and the AI is stopped until the person prompts it.
@@ -310,9 +346,10 @@ int main(int argc, char** argv) {
         require(argc == 2, "expected the Nexus source root");
         closed_and_loaded(argv[1]);
         closed_from_elsewhere(argv[1]);
+        closed_while_waiting(argv[1]);
         the_last_one(argv[1]);
         another_account(argv[1]);
-        std::cout << "desktop session life: 4/4 phases passed\n";
+        std::cout << "desktop session life: 5/5 phases passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;
