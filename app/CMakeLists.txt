@@ -794,7 +794,7 @@ if(NEXUS_UNIFIED_ENGINE)
                                 "${window_scene_run}" ${window_scene}
                         WORKING_DIRECTORY "${window_scene_run}")
                     set_tests_properties(app_window_referee_${window_scene} PROPERTIES LABELS "unit;functional" TIMEOUT 60
-                        FIXTURES_REQUIRED window_reference_record ENVIRONMENT
+                        FIXTURES_REQUIRED window_reference_fonts ENVIRONMENT
                         "FONTCONFIG_FILE=${CMAKE_CURRENT_SOURCE_DIR}/../tests/fixtures/window-reference/fonts.conf;XDG_CACHE_HOME=${window_scene_run}/cache;TZ=UTC")
                 endforeach()
                 unset(window_scene)
@@ -807,7 +807,7 @@ if(NEXUS_UNIFIED_ENGINE)
                     WORKING_DIRECTORY "${window_scene_run}")
                 set_tests_properties(app_window_referee_refuses PROPERTIES LABELS "unit;functional" TIMEOUT 60
                     PASS_REGULAR_EXPRESSION "FAIL: bar-idle at 1x is not v1.0.80's"
-                    FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:" ENVIRONMENT
+                    FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:" FIXTURES_REQUIRED window_reference_fonts ENVIRONMENT
                     "FONTCONFIG_FILE=${CMAKE_CURRENT_SOURCE_DIR}/../tests/fixtures/window-reference/fonts.conf;XDG_CACHE_HOME=${window_scene_run}/cache;TZ=UTC")
             endif()
         endif()
