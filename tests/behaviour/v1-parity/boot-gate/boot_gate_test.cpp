@@ -623,7 +623,6 @@ int main() {
         {"prompt-waits-for-id/muse", "the prompt is written before session/start answers; Muse's id is never read"},
         {"boot-never-completes/grok", "no 45 s boot deadline: no error, the driver left ready, the prompt lost"},
         {"boot-never-completes/antigravity", "no 45 s boot deadline: no error, the driver left ready, the prompt lost"},
-        {"boot-never-completes/muse", "no 45 s boot deadline: no error, the driver left ready, the prompt lost"},
         {"boot-never-completes/codex", "Codex gives up at 30 s, not v1's 45 s"},
         {"dies-during-boot/grok", "the prompt is written before any session id"},
         {"dies-during-boot/antigravity", "the prompt is written before any session id"},
