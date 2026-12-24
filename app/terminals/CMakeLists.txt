@@ -142,7 +142,7 @@ if(NEXUS_APP_MODELS)
                       PROPERTY RestartNeverSilent)
     app_terminals_tlc(app_terminals_tlc_exit_hidden AppTerminals ${w}ExitHidden.cfg liveness PROPERTY ExitShown)
     app_terminals_tlc(app_terminals_tlc_apply_stalls AppTerminals ${w}ApplyStalls.cfg liveness PROPERTY ActionsApplied)
-    foreach(seed 1 2 3)
+    foreach(seed 2 7 8)     # walks in which terminals are kept, reopened and expire, and the server restarts
         app_terminals_tlc(app_terminals_trace_${seed} AppTerminalsTrace AppTerminalsTrace.cfg pass
                           SEED ${seed} STEPS 200)
     endforeach()

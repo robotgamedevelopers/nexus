@@ -512,6 +512,7 @@ void test_link() {
             r.window->tick();
             CHECK(*r.window->terminals()[0]->lines[1] == now);
         }
+        r.shells.written.clear();
 
         // The history: the window holds every line, a new line alone crosses the link, and the oldest go.
         auto tall = std::make_shared<TerminalView>(*r.window->terminals()[0]);
