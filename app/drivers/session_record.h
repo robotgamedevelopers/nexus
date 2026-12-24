@@ -64,7 +64,11 @@ public:
     // In the transaction that sets a corrupt session aside as `quarantined_key`: its log goes with it, unread, and a
     // session made anew under the id starts one of its own.
     [[nodiscard]] Status set_aside(store::Transaction& tx, const std::string& sid, const std::string& quarantined_key);
-    // Erases the entries that are nobody's: no session's and none set aside.
+    // Before any session is made or loaded: a log with no session was a corrupt one's that an older build set aside, for
+    // it knew nothing of logs. It is set aside too.
+    [[nodiscard]] Status set_strays_aside();
+    // Erases the entries that are nobody's: no session's and none set aside. Of an id whose log set aside could not be
+    // read none goes, for which were its is not known.
     [[nodiscard]] Status sweep();
 
 private:

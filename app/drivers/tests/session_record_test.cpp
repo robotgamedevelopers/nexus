@@ -207,7 +207,8 @@ void test_an_empty_one_set_aside() {
     }
 }
 
-// A commit that fails keeps nothing, and the next one keeps everything: a write the disk refused, and a value too large.
+// A commit that fails keeps nothing: a write the disk refused, a value too large, a transaction refused. What comes after
+// one that was refused keeps everything.
 void test_writes_that_are_not_kept() {
     Bench b;
     b.manage();
@@ -216,6 +217,13 @@ void test_writes_that_are_not_kept() {
     CHECK(!b.mgr->append_mid_turn_notice("7", std::string(65u << 20, 'x')).is_ok());
     const auto after = b.items().size();
     if (after == 2) CHECK(!b.mgr->append_mid_turn_notice("7", "two").is_ok());      // it is held, and still too large
+    b.reopen_store();
+    b.manage();
+    CHECK(b.items().size() == 1 && b.items()[0].text == "one");
+
+    b.mem.fail_next_write(4);
+    CHECK(!b.mgr->append_mid_turn_notice("7", "lost").is_ok());
+    b.mem.clear_faults();
     b.reopen_store();
     b.manage();
     CHECK(b.items().size() == 1 && b.items()[0].text == "one");
@@ -239,6 +247,26 @@ void test_writes_that_are_not_kept() {
     b.manage();
     CHECK(b.items().size() == 2 && b.items()[0].text == "one!" && b.items()[1].text == "four");
     CHECK(b.store->list(kTranscriptEntryKind).size() == 2);
+}
+
+// After a rollback an older build found the session corrupt and set it aside, its log left where it was.
+void test_set_aside_by_an_older_build() {
+    Bench b;
+    b.manage();
+    b.create();
+    for (int i = 0; i < 3; ++i) CHECK(b.mgr->append_mid_turn_notice("7", "line").is_ok());
+    for (int round = 1; round <= 2; ++round) {
+        b.mgr.reset();
+        CHECK(b.store->transact([](st::Transaction& tx) { return tx.erase(std::string(DriverSessionManager::kSessionKind), "7"); }).is_ok());
+        b.manage();
+        CHECK(b.store->list(kTranscriptAsideKind).size() == static_cast<std::size_t>(round));
+        b.create();
+        CHECK(b.mgr->append_mid_turn_notice("7", "anew").is_ok());
+        b.reopen_store();
+        b.manage();
+        CHECK(b.items().size() == 1 && b.items()[0].text == "anew");
+        CHECK(b.store->list(kTranscriptEntryKind).size() == static_cast<std::size_t>(3 + round));
+    }
 }
 
 // One session's log that cannot be read (a later build's, or cut short) sets that session aside and stops nothing.
@@ -331,6 +359,7 @@ int main() {
     test_a_fresh_conversation();
     test_an_empty_one_set_aside();
     test_writes_that_are_not_kept();
+    test_set_aside_by_an_older_build();
     test_an_unreadable_log_stops_nothing();
     test_an_id_with_a_slash();
     test_what_is_broken_is_set_aside();

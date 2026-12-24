@@ -262,6 +262,26 @@ Status SessionRecords::set_aside(store::Transaction& tx, const std::string& sid,
     return tx.erase(kTranscriptLogKind, sid);
 }
 
+Status SessionRecords::set_strays_aside() {
+    std::vector<std::string> strays;
+    for (auto& sid : store_.keys(kTranscriptLogKind)) {
+        if (!store_.get(DriverSessionManager::kSessionKind, sid)) strays.push_back(std::move(sid));
+    }
+    if (strays.empty()) return Status::ok();
+    return store_.transact([&](store::Transaction& tx) {
+        for (const auto& sid : strays) {
+            // No quarantined key is known, and none ends so. An id can stray again with another log.
+            std::string key;
+            std::uint64_t n = 0;
+            do {
+                key = sid + "@stray#" + std::to_string(++n);
+            } while (tx.get(kTranscriptAsideKind, key));
+            if (Status as = set_aside(tx, sid, key); !as.is_ok()) return as;
+        }
+        return Status::ok();
+    });
+}
+
 Status SessionRecords::sweep() {
     struct Kept {
         std::map<std::uint64_t, std::uint64_t> counts;   // by generation
@@ -277,11 +297,7 @@ Status SessionRecords::sweep() {
             kept[sid].all = true;
         }
     };
-    std::vector<std::string> orphans;
-    for (const auto& rec : store_.list(kTranscriptLogKind)) {
-        if (store_.get(DriverSessionManager::kSessionKind, rec.key)) keep(rec.key, rec);
-        else orphans.push_back(rec.key);
-    }
+    for (const auto& rec : store_.list(kTranscriptLogKind)) keep(rec.key, rec);
     std::string sid;
     for (const auto& rec : store_.list(kTranscriptAsideKind)) {
         store::Record log;
@@ -298,16 +314,7 @@ Status SessionRecords::sweep() {
         }
         gone.push_back(std::move(key));
     }
-    if (gone.empty() && orphans.empty()) return Status::ok();
-    return store_.transact([&](store::Transaction& tx) {
-        for (const auto& key : gone) {
-            if (Status es = tx.erase(kTranscriptEntryKind, key); !es.is_ok()) return es;
-        }
-        for (const auto& key : orphans) {
-            if (Status es = tx.erase(kTranscriptLogKind, key); !es.is_ok()) return es;
-        }
-        return Status::ok();
-    });
+    return erase_all(gone);
 }
 
 std::optional<store::Record> whole_session_record(store::Store& store, const std::string& session_id) {

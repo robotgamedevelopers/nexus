@@ -1001,6 +1001,7 @@ Status DriverSessionManager::recover_from_store(
         for (auto& [id, proc] : rejected) restore_handover(id, proc);
         return status;
     };
+    if (Status ss = records_.set_strays_aside(); !ss.is_ok()) return recover_failure(ss);
     std::uint64_t qseq = 1;
     for (const auto& r : store_.list(std::string(kSessionKind))) {
         SessionSnapshot s;
