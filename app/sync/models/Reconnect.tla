@@ -174,9 +174,9 @@ Live == link # 0 /\ link = srv /\ heard /\ ~quiet /\ ~ended
 \* Every session made (gen flips) is with the server running at that moment.
 DialsLive == [][gen' # gen => (srv # 0 /\ link' = srv)]_vars
 
-\* A first hearing ends no backoff: a server that takes the window in and puts it out is asked no faster than one that
+\* A first hearing ends no backoff before the session is aged: a server that takes the window in and puts it out is asked no faster than one that
 \* does not answer.
-FirstHearingWaits == [][(~heard /\ heard') => due' = due]_vars
+FirstHearingWaits == [][(~heard /\ heard' /\ ~aged) => due' = due]_vars
 
 \* The window never goes back to an earlier server's session.
 NeverBack == [][link' >= link]_vars
