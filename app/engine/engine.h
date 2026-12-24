@@ -148,6 +148,8 @@ struct EngineConfig {
     // t-sp-sign-in): app/engine/secret_service.h.
     bool login_reaches_drivers = false;
     std::string roster_selection_path;
+    // Opens a web address in the system's browser, off this thread. Empty: the window opens none, and says so in the log.
+    OpenUrl open_url;
     // The window's painter (app/engine/window_painter.h): the Prax window, given by the application module's window
     // side when the build has it (engine/engine_entry.cpp). Null: the hand-drawn window alone.
     std::shared_ptr<WindowPainter> window_painter;
@@ -657,6 +659,8 @@ private:
     };
     std::map<std::uint64_t, SentAction> session_action_commands_;   // by sequence: sent, their results not read yet
     void sync_roster_tabs();
+    void sync_dashboard_tabs();
+    std::optional<std::uint64_t> dashboards_version_;   // the list the strip's dashboard tabs were made from
     std::optional<WindowNotch> window_notch_;
     bool dispatch_view_capability(
         const std::string& cap,

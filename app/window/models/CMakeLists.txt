@@ -208,3 +208,24 @@ foreach(fault sideways click command follow pass told)
     app_window_tlc(app_window_tlc_menu_trace_${fault} AppSessionMenuTrace AppSessionMenuTrace.cfg deadlock
                    WALK app_window_session_menu_walk DATA AppSessionMenuTraceData SEED 1 STEPS 1000 FAULTY ${fault})
 endforeach()
+
+app_window_tlc(app_window_tlc_dashboards AppDashboardTabs AppDashboardTabs.cfg pass)
+app_window_tlc(app_window_tlc_dash_stale AppDashboardTabs witnesses/WDashStale.cfg invariant PROPERTY ShowsOne)
+app_window_tlc(app_window_tlc_dash_reorder AppDashboardTabs witnesses/WDashReorder.cfg invariant PROPERTY OrderKept)
+app_window_tlc(app_window_tlc_dash_first AppDashboardTabs witnesses/WDashFirst.cfg invariant PROPERTY Neighbour)
+foreach(seed 1 2 3)
+    app_window_tlc(app_window_tlc_dash_trace_${seed} AppDashboardTabsTrace AppDashboardTabsTrace.cfg pass NODEADLOCK
+                   WALK app_dashboard_tabs_walk DATA AppDashboardTabsTraceData SEED ${seed} STEPS 200)
+endforeach()
+app_window_tlc(app_window_tlc_dash_trace_faulty AppDashboardTabsTrace AppDashboardTabsTrace.cfg invariant PROPERTY Matches
+               NODEADLOCK WALK app_dashboard_tabs_walk DATA AppDashboardTabsTraceData SEED 1 STEPS 1 FAULTY forgetactive)
+
+app_window_tlc(app_window_tlc_page_turns AppPageTurns AppPageTurns.cfg pass NODEADLOCK)
+app_window_tlc(app_window_tlc_page_stop_early AppPageTurns witnesses/WPageStopEarly.cfg invariant PROPERTY NeverHeld NODEADLOCK)
+app_window_tlc(app_window_tlc_page_no_stop AppPageTurns witnesses/WPageNoStop.cfg invariant PROPERTY NeverHeld NODEADLOCK)
+foreach(seed 1 2 3)
+    app_window_tlc(app_window_tlc_page_turns_trace_${seed} AppPageTurnsTrace AppPageTurnsTrace.cfg pass NODEADLOCK
+                   WALK app_page_turns_walk DATA AppPageTurnsTraceData SEED ${seed} STEPS 300)
+endforeach()
+app_window_tlc(app_window_tlc_page_turns_trace_faulty AppPageTurnsTrace AppPageTurnsTrace.cfg invariant PROPERTY Matches
+               NODEADLOCK WALK app_page_turns_walk DATA AppPageTurnsTraceData SEED 1 STEPS 60 FAULTY unstopped)

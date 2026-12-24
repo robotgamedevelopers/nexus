@@ -471,7 +471,6 @@ void test_theme_star_is_the_validator() {
         "prompt_selection_shortcuts",
         "prompt_style",
         "quote_style",
-        "reload_dashboard_keys",
         "repeating_keys",
         "sign_in_on_select",
         "tab_types",
@@ -482,7 +481,7 @@ void test_theme_star_is_the_validator() {
         "ui_keys",
         "ui_text",
     };
-    CHECK(sizeof kUnappliedRoots / sizeof kUnappliedRoots[0] == 33);
+    CHECK(sizeof kUnappliedRoots / sizeof kUnappliedRoots[0] == 32);
     int unapplied_id = 1000;
     for (const char* root : kUnappliedRoots) {
         const std::string args = std::string("{\"action\":\"set\",\"key\":\"") + root +

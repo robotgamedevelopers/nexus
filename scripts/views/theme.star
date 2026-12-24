@@ -199,8 +199,8 @@ UNAPPLIED_ROOTS = [
     "close_session", "command_help", "copy_message_keys", "find_bar_keys", "find_keys", "help",
     "limit_choice_keys", "message_card", "modals",
     "notification_quiet_ais", "output_selection_keys", "phone", "prompt_commands",
-    "prompt_selection_shortcuts", "prompt_style", "quote_style", "reload_dashboard_keys",
-    "repeating_keys", "sign_in_on_select", "tab_types", "terminal_undo_close_kept",
+    "prompt_selection_shortcuts", "prompt_style", "quote_style", "repeating_keys", "sign_in_on_select",
+    "tab_types", "terminal_undo_close_kept",
     "terminal_undo_close_seconds", "transcript_scroll_keys", "ui_fonts", "ui_keys", "ui_text",
 ]
 
@@ -724,6 +724,9 @@ def _header_problem(layer):
     steps = layer.get("tab_navigation", {})
     if type(steps) != "dict" or any([type(by) != "int" for by in steps.values()]):
         return "tab_navigation maps a chord to how many tabs it steps, a whole number"
+    keys = layer.get("reload_dashboard_keys", [])
+    if type(keys) != "list" or any([type(k) != "string" for k in keys]):
+        return "reload_dashboard_keys must be a list of chords"
     clock = layer.get("clock", {})
     if type(clock) != "dict":
         return "clock must be an object"
@@ -1154,7 +1157,7 @@ def test_header_settings_are_checked():
             "clock": {"visible": False, "format": "{hour24}", "weekdays": ["a"] * 7, "months": ["b"] * 12, "am": "", "pm": ""}}
     if not resolve_theme(good)["ok"]:
         fail("the header's settings can be set: " + resolve_theme(good)["error"])
-    for bad in [{"show_tabs": 0}, {"tab_navigation": []}, {"tab_navigation": {"Command+J": "next"}}, {"tab_navigation_wrap": "no"},
+    for bad in [{"show_tabs": 0}, {"reload_dashboard_keys": "Command+R"}, {"tab_navigation": []}, {"tab_navigation": {"Command+J": "next"}}, {"tab_navigation_wrap": "no"},
                 {"clock": 0}, {"clock": {"weekdays": ["a"] * 6}}, {"clock": {"months": [1] * 12}}, {"clock": {"format": 7}},
                 {"clock": {"am": "x" * 65}}, {"clock": {"zone": "UTC"}}]:
         if resolve_theme(bad)["ok"]:

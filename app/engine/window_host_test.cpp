@@ -608,6 +608,36 @@ void actions() {
         r = engine::run_window_actions(context, bad);
         check(r.asked == 1 && r.done == 0 && r.refused.size() == 1, std::string("refused: ") + bad);
     }
+    // The dashboard: chosen again it goes home, reload asks once more, and only while one shows.
+    check(shell.select_tab(2, 0.0).is_ok(), "an AI's tab shows");
+    r = engine::run_window_actions(context, R"([{"do":"reload_dashboard"},{"do":"select_tab","id":"1"}])");
+    check(r.done == 1 && r.refused.size() == 1 && shell.dashboard_page().home == 0 && shell.dashboard_page().reload == 0,
+          "no reload with no dashboard showing, and choosing one is not going home");
+    r = engine::run_window_actions(context, R"([{"do":"reload_dashboard"},{"do":"select_tab","id":"1"}])");
+    check(r.done == 2 && shell.dashboard_page().home == 1 && shell.dashboard_page().reload == 1, "both are asked");
+
+    // A link: only a web address, only with something to open it, and never while the window is locked.
+    std::vector<std::string> opened;
+    const engine::OpenUrl open = [&](const std::string& url) {
+        opened.push_back(url);
+        return true;
+    };
+    engine::WindowActionContext browsing{shell, 0.0, nullptr, nullptr, nullptr, &open};
+    check(engine::run_window_actions(browsing, R"([{"do":"open_link","url":"https://a.test/x"}])").done == 1 &&
+              opened == std::vector<std::string>{"https://a.test/x"},
+          "a web address is opened");
+    for (const char* bad : {"file:///etc/passwd", "javascript:1", "-g https://a.test/", "https://", "https://a.test/ b",
+                            "nexus-test:open", "https://a.test/<x>", "", "//a.test/"}) {
+        r = engine::run_window_actions(browsing, std::string(R"([{"do":"open_link","url":")") + bad + "\"}]");
+        check(r.done == 0 && r.refused.size() == 1 && opened.size() == 1, std::string("never opened: ") + bad);
+    }
+    check(engine::run_window_actions(context, R"([{"do":"open_link","url":"https://a.test/x"}])").refused.size() == 1,
+          "a window with no browser says so");
+    shell.client_lock() = window::ClientLock(60.0, true);
+    check(engine::run_window_actions(browsing, R"([{"do":"open_link","url":"https://a.test/x"}])").done == 0 && opened.size() == 1,
+          "nor while the window is locked");
+    shell.client_lock() = window::ClientLock(60.0, false);
+
     check(engine::run_window_actions(context, "null").asked == 0 && engine::run_window_actions(context, "[]").refused.empty(),
           "no actions are none");
     check(engine::run_window_actions(context, "{}").refused.size() == 1 &&

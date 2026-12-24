@@ -216,6 +216,8 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/composer_checkpoint.h
         engine/roster_selection.h
         engine/tab_order.h
+        engine/dashboard_tabs.h
+        engine/dashboard_tabs.cpp
         engine/roster_settings.h
         engine/roster_settings.cpp
         engine/session_facts.h
@@ -253,6 +255,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/window_sections/prompt.cpp
         engine/window_sections/session.cpp
         engine/window_sections/clock.cpp
+        engine/window_sections/dashboard.cpp
         engine/window_sections/tabs.cpp
         engine/window_sections/terminal.cpp
         engine/window_sections/window.cpp
@@ -343,9 +346,9 @@ if(NEXUS_UNIFIED_ENGINE)
         add_dependencies(nexus_app_engine nexus-wall-exec)
     endif()
 
-    # The application's version: its manifest's, and what /help's title says.
+    # The application's version: its manifest's, and what the window says it is (/help's title, a dashboard).
     set(nexus_v2_app_version 2.0.0)
-    set_property(SOURCE engine/window_sections/window.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    set_property(SOURCE engine/engine.cpp APPEND PROPERTY COMPILE_DEFINITIONS
         NEXUS_WINDOW_VERSION="${nexus_v2_app_version}")
     add_library(application SHARED engine/engine_entry.cpp)
     if(APPLE)
