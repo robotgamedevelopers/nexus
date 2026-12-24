@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -61,6 +62,8 @@ struct WindowOptions {
     interface::RescueChord interface_rescue{};
     bool intercept_platform_rescue = true;
     std::string title = "nexus";
+    // A Quit in the menu of the app, by this name; empty for none (macOS).
+    std::string quit_label;
     // An interactive macOS overlay can start hidden and register Command-backtick.
     bool global_overlay_hotkey = false;
     // The hotkey overlay's timings and what hides it.
@@ -170,6 +173,13 @@ public: explicit Presenter(TraceObserver* observer = nullptr);
     void configure_overlay(const OverlaySettings& settings);
     void hide_overlay(bool hand_off);
     void show_overlay();
+    // The window goes from the screen and gives its hotkey back, its process staying; or it is there again, an overlay
+    // hidden, as at a launch, until its settings come.
+    void set_there(bool there);
+    // The person opened the app again (its icon, or `open`), once each time.
+    bool take_reopened();
+    // Called when the system or the menu asks the app to quit; it may do so at once after the call returns.
+    void on_terminate(std::function<void()> prepare);
     // The next thing to tell the application, oldest first; false when there is none.
     bool take_overlay_notice(OverlayNotice& out);
     const WindowGeometry& geometry() const noexcept { return geom_; }

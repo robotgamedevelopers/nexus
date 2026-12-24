@@ -1,0 +1,261 @@
+// The program with the window and its two children, as real processes: this test is that program, with no display, and
+// runs itself again as the server and as the window, each the engine's own side over its connection (roadmap rows 4.9 and
+// 4.17; application_pair.h).
+//
+//   1. both come up, sync, and a frame is shown;
+//   2. "/restart window", typed: another window process shows, what was typed is there, and the server never noticed;
+//   3. a restart whose new window does not start leaves the old one as it was;
+//   4. a window that is killed, and then a server that is killed, come back by themselves, and the rescue view goes;
+//   5. "/quit", typed: no window, the server still there; opened again, what was typed is there;
+//   6. nexus quits: the window first, and the server ends by itself with its store closed.
+#include "app/engine/application_pair.h"
+#include "app/engine/composer_checkpoint.h"
+#include "app/engine/engine.h"
+#include "app/tests/desktop_test_harness.h"
+#include "core/window/internal.h"
+
+#include <csignal>
+#include <iostream>
+#include <thread>
+
+namespace {
+
+namespace ae = nexus::app::engine;
+namespace ci = nexus::core::interface;
+namespace cp = nexus::core::platform;
+namespace cw = nexus::core::window;
+using nexus::app::test::require;
+using nexus::app::test::Scratch;
+using Child = ae::AppKeeper::Child;
+using Life = ae::AppKeeper::Life;
+
+int child(ci::Side side, const std::string& state, const std::string& root, bool handover) {
+    ae::EngineConfig config;
+    config.state_dir = state;
+    config.repo_root = root;
+    config.day1_bridge_nova_clis = false;
+    NexusAppRunOptions options{};
+    options.struct_size = sizeof(options);
+    options.abi_version = NEXUS_APP_ABI_VERSION;
+    options.connection_handle = 0;
+    if (handover) options.flags |= NEXUS_APP_FLAG_EXPECT_HANDOVER;
+    const int code = ae::run_unified_l6_side(side, &options, config);
+    if (code != 0) std::cerr << (side == ci::Side::server ? "server: " : "window: ") << options.error_buf << '\n';
+    return code == 0 ? 0 : 1;
+}
+
+class Program {
+public:
+    Program(std::string self, std::string root) : self_(std::move(self)), root_(std::move(root)) {
+        nexus::app::test::write_roster_fixtures(state_.path,
+            R"({"version":2,"ais":[{"name":"alpha","accounts":["fixture"],"admin":true}]})");
+        cw::WindowOptions window;
+        window.initial = {640, 400, 1.0f, {}, true};
+        require(display_.open(window, 3, cw::make_backend_host()).ok(), "open the window");
+        ae::ApplicationPair::Options options;
+#if !defined(__APPLE__)
+        options.surface = ci::SurfaceKind::shm;
+#endif
+        options.command = [this](ci::Side side, bool handover) {
+            if (handover && side == ci::Side::window && break_next_)
+                return std::vector<std::string>{self_, "--broken"};
+            std::vector<std::string> argv{self_, side == ci::Side::server ? "--server" : "--window", state_.path.string(), root_};
+            if (handover) argv.push_back(ae::kHandoverArgument);
+            return argv;
+        };
+        pair_ = std::make_unique<ae::ApplicationPair>(std::move(options), display_);
+        pair_->native_window = [this](bool there) { there_ = there; };
+        pair_->begin();
+    }
+
+    void turn() {
+        pair_->display_ticked(0);
+        require(pair_->receive().ok(), "the window goes on");
+        ci::FrameTick tick;
+        require(presenter().tick_frame(tick).ok(), "a tick");
+        require(pair_->step(tick).ok(), "the window goes on");
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    template <typename Done>
+    void until(Done done, const std::string& what, int seconds = 25) {
+        const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+        while (!done()) {
+            require(std::chrono::steady_clock::now() < end, what + " (last failure: " + pair_->last_failure() + ")");
+            turn();
+        }
+    }
+    // The window there is shows a frame of its own, and both sides are up.
+    void settled(const std::string& what) {
+        until([&] {
+            const auto shown = presenter().snapshot();
+            return life(Child::window) == Life::up && life(Child::server) == Life::up && pair_->exchanged_sync() &&
+                   shown.presented_owner == pair_->window_owner() && !shown.rescue_active;
+        }, what);
+    }
+
+    void key(std::uint32_t sym, std::uint32_t modifiers = 0) {
+        cw::WindowEvent e;
+        e.kind = ci::InputKind::key_down;
+        e.key_sym = sym;
+        e.modifiers = modifiers;
+        require(presenter().inject_event(e).ok(), "press a key");
+        turn();
+    }
+    void type(const std::string& text) {
+        cw::WindowEvent e;
+        e.kind = ci::InputKind::text;
+        e.paste_text = text;
+        require(presenter().inject_event(e).ok(), "type");
+        turn();
+    }
+    // What the window keeps of the prompts, on the disk.
+    std::string draft() {
+        ae::ComposerCheckpoint file((state_.path / "l6-composers.bin").string());
+        ae::ComposerCheckpoint::Snapshot saved;
+        if (!file.load(saved).ok()) return {};
+        for (const auto& [session, draft] : saved.drafts) if (!draft.text.empty()) return draft.text;
+        return {};
+    }
+    void drafts(const std::string& want, const std::string& what) {
+        until([&] { return draft() == want; }, what + ": the draft is '" + want + "', not '" + draft() + "'");
+    }
+
+    std::int64_t pid(Child which) {
+        const auto* p = pair_->process_for_test(which);
+        return p != nullptr ? p->pid() : 0;
+    }
+    Life life(Child which) const { return pair_->keeper().life(which); }
+    cw::Presenter& presenter() { return display_.presenter(); }
+    ae::ApplicationPair& pair() { return *pair_; }
+    const std::filesystem::path& state() const { return state_.path; }
+    bool there() const { return there_; }
+    void break_next(bool broken) { break_next_ = broken; }
+
+private:
+    std::string self_, root_;
+    Scratch state_{"nexus-application-pair"};
+    nexus::core::rescue::DisplayRuntime display_;
+    std::unique_ptr<ae::ApplicationPair> pair_;
+    bool break_next_ = false, there_ = true;
+};
+
+#if defined(__APPLE__)
+constexpr std::uint32_t kCommand = ci::mod::super;
+#else
+constexpr std::uint32_t kCommand = ci::mod::alt;
+#endif
+constexpr std::uint32_t kEnter = 13, kBackspace = 8;
+
+void run(const std::string& self, const std::string& root) {
+    Program nexus(self, root);
+    nexus.settled("the two come up");
+    const auto server = nexus.pid(Child::server);
+    auto window = nexus.pid(Child::window);
+
+    // The AI's tab, once the window has it: what is typed before goes nowhere.
+    nexus.until([&] {
+        nexus.key('2', kCommand);
+        nexus.type("a");
+        for (int i = 0; i < 100 && nexus.draft().empty(); ++i) nexus.turn();
+        return !nexus.draft().empty();
+    }, "an AI's prompt takes what is typed");
+    while (nexus.draft().size() > 1) nexus.key(kBackspace);
+    const auto clear = [&] {
+        for (int i = 0; i < 12; ++i) nexus.key(kBackspace);
+    };
+    const auto command = [&](const std::string& text) {
+        clear();
+        nexus.type(text);
+        nexus.key(kEnter);
+    };
+
+    // 2. The restart is asked for in words, and what is typed right after it, while one window follows another, is kept.
+    command("/restart window");
+    nexus.type("kept ");
+    nexus.until([&] { return nexus.pid(Child::window) != window && nexus.pid(Child::window) != 0; }, "another window");
+    nexus.type("words");
+    nexus.settled("the new window shows");
+    nexus.drafts("kept words", "after the restart");
+    nexus.until([&] { return nexus.life(Child::old) == Life::none; }, "the old window ends");
+    require(nexus.pid(Child::server) == server, "the server is the same");
+    require(nexus.pair().last_failure().empty(), "nothing failed on the way: " + nexus.pair().last_failure());
+    window = nexus.pid(Child::window);
+
+    // 3.
+    nexus.break_next(true);
+    nexus.pair().restart_window();
+    require(nexus.life(Child::next) == Life::starting, "a restart begins");
+    nexus.until([&] { return nexus.life(Child::next) == Life::none; }, "the broken window is given up");
+    require(nexus.pid(Child::window) == window && nexus.life(Child::window) == Life::up, "the old window stays");
+    require(!nexus.presenter().snapshot().rescue_active, "and shows");
+    nexus.type("!");
+    nexus.drafts("kept words!", "after a refused restart");
+    nexus.break_next(false);
+
+    // 4.
+    require(::kill(static_cast<pid_t>(window), SIGKILL) == 0, "end the window");
+    nexus.until([&] { return nexus.presenter().snapshot().rescue_active; }, "the rescue view shows");
+    nexus.settled("the window comes back");
+    require(nexus.pid(Child::window) != window && nexus.pid(Child::server) == server, "a new window, the same server");
+    nexus.type("?");
+    nexus.drafts("kept words!?", "after a lost window");
+
+    window = nexus.pid(Child::window);
+    require(::kill(static_cast<pid_t>(server), SIGKILL) == 0, "end the server");
+    nexus.until([&] { return nexus.pid(Child::server) != server; }, "the lost server is seen");
+    nexus.settled("both come back");
+    require(nexus.pid(Child::server) != server && nexus.pid(Child::window) != window, "two new processes");
+    const auto second = nexus.pid(Child::server);
+
+    // 5.
+    command("/quit");
+    nexus.until([&] { return nexus.life(Child::window) == Life::none && nexus.life(Child::next) == Life::none; }, "the window ends");
+    require(!nexus.there(), "the native window goes with it");
+    for (int i = 0; i < 100; ++i) nexus.turn();
+    require(nexus.life(Child::window) == Life::none, "no other window comes by itself");
+    require(nexus.pid(Child::server) == second && nexus.life(Child::server) == Life::up, "the server goes on");
+    require(nexus.draft().empty(), "the command is no draft");
+    nexus.pair().open_window();
+    require(nexus.there(), "the native window is back");
+    nexus.settled("opened again");
+    nexus.type("last");
+    nexus.drafts("last", "after opening again");
+
+    // 6. The last keys are typed as nexus quits.
+    nexus.type(" keys");
+    const auto began = std::chrono::steady_clock::now();
+    nexus.pair().quit_and_wait();
+    const auto took = std::chrono::steady_clock::now() - began;
+    require(nexus.pair().done(), "nexus has quit");
+    require(took < std::chrono::seconds(9), "neither child had to be ended");
+    require(nexus.draft() == "last keys", "the last keys are saved: '" + nexus.draft() + "'");
+    ae::EngineConfig config;
+    config.state_dir = nexus.state().string();
+    config.repo_root = root;
+    config.day1_bridge_nova_clis = false;
+    ae::UnifiedServerEngine again(config);
+    const auto opened = again.open();
+    require(opened.ok(), "the store was left closed: " + opened.what);
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    const std::string mode = argc > 1 ? argv[1] : "";
+    if (mode == "--broken") return 3;
+    if (mode == "--server" || mode == "--window") {
+        if (argc < 4) return 2;
+        const bool handover = argc > 4 && std::string(argv[4]) == ae::kHandoverArgument;
+        return child(mode == "--server" ? ci::Side::server : ci::Side::window, argv[2], argv[3], handover);
+    }
+    try {
+        require(argc == 2, "expected the source root");
+        std::string self;
+        require(cp::self_path(self).ok(), "find this program");
+        run(self, std::filesystem::absolute(argv[1]).lexically_normal().string());
+        std::cout << "application pair passed\n";
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+}

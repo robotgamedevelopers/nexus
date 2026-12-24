@@ -9,6 +9,7 @@
 #include "app/engine/channel_lines.h"
 #include "app/engine/composer_caret_channel.h"
 #include "app/engine/bus_wake_sink.h"
+#include "app/engine/client_channel.h"
 #include "app/engine/composer_checkpoint.h"
 #include "app/engine/dashboard_tabs.h"
 #include "app/engine/roster_selection.h"
@@ -3353,6 +3354,31 @@ sync::Status UnifiedWindowEngine::submit_session_prompt(const std::string& sid, 
     return win_sync_->send_command(sync::kCmdSessionSubmitPrompt, payload, out_cmd_seq);
 }
 
+void UnifiedWindowEngine::window_restart_failed(const std::string& why) {
+    std::fprintf(stderr, "nexus window: the restart failed: %s; this window goes on\n", why.c_str());
+    const auto* tab = shell_.tab_strip().active_tab();
+    if (!starlark_ || !tab || tab->session_id == 0) return;
+    const auto line = starlark_->call("scripts/views/window_words.star", "restart_failed",
+                                      "[" + starlark::detail::json_escape(why) + "]");
+    starlark::detail::JsonValue value;
+    std::string error;
+    if (!line.ok || !starlark::detail::parse_json(line.result_json, value, error) || !value.as_string()) return;
+    shell_.append_session_command_notice(tab->session_id, *value.as_string());
+}
+
+// /quit and /restart window are the window's own: taken from the draft, and no message goes to the server or any AI.
+bool UnifiedWindowEngine::take_window_command(std::uint64_t sid) {
+    auto& typed = shell_.draft_for_session(sid);
+    const auto route = route_slash_command(starlark_.get(), typed.text);
+    if (!route || (route->op != "quit_window" && route->op != "restart_window")) return false;
+    shell_.remember_slash_submission(sid, shell_.prompt_history_position(sid), typed.text);
+    typed.text.clear();
+    typed.caret = typed.selection_anchor = 0;
+    checkpoint_composers();
+    ask_client(route->op == "quit_window" ? client_channel::Request::quit : client_channel::Request::restart);
+    return true;
+}
+
 static constexpr char kCmdSessionCreate[] = "session.create";
 static constexpr char kKindSessionCreate[] = "session_create_outbox";
 static constexpr std::size_t kMaxSessionAiBytes = 255;
@@ -3941,6 +3967,13 @@ Status UnifiedServerEngine::start_sync_channel(sync::ChannelTransport& transport
     }
     if (secrets_ && whole_window) secrets_->attach(transport);
     return Status{};
+}
+
+void UnifiedServerEngine::sync_link_ended() {
+    if (!server_sync_ || active_sync_conn_id_ == 0) return;
+    server_sync_->unbind_connection(active_sync_conn_id_);
+    active_sync_conn_id_ = next_sync_conn_id_++;
+    server_sync_->set_active_connection(active_sync_conn_id_);
 }
 
 void UnifiedServerEngine::stop_sync_channel() {
@@ -6863,6 +6896,9 @@ public:
         return sync::Status::ok();
     }
 
+    // The window at the other end is gone: what was half read from it goes with it.
+    void forget_link() { incoming_.clear(); }
+
     Status flush_startup() {
         for (const auto& ch : before_ready_) {
             if (const Status st = host_.send_channel(conn_, ch); !st.ok()) return st;
@@ -6994,6 +7030,11 @@ public:
             if (Status stop = eng_.fail_stop(); !stop.ok()) return stop;
             if (!synced.ok()) return synced;
             return push_drivers();
+        }
+        if (client_channel::is_link(ch, core::interface::ChannelOp::close)) {
+            transport_.forget_link();
+            eng_.sync_link_ended();
+            return host_.send_channel(conn_, client_channel::link_open());
         }
         if (ch.op == core::interface::ChannelOp::open) {
             if (ch.name == "nexus.mcp" || ch.name == "nexus.engine.rpc") {
@@ -7182,6 +7223,10 @@ public:
             if (Status st = transport_.accept(ch); !st.ok()) return st;
             return tick_link();
         }
+        if (std::string why; client_channel::decode_restart_failed(ch, why)) {
+            win_.window_restart_failed(why);
+            return Status{};
+        }
         if (win_.overlay_heard(ch)) {
             win_.refresh_overlay(/*reload=*/false);
             return say_overlay();
@@ -7256,9 +7301,13 @@ private:
     std::uint64_t frame_seq_ = 0;
     std::uint64_t last_gen_ = 0;
 
+    // What the window asks of core: of its overlay, and of itself.
     Status say_overlay() {
         for (const auto& said : win_.overlay().take()) {
             if (Status st = host_.send_channel(conn_, said); !st.ok()) return st;
+        }
+        for (const auto request : win_.take_client_requests()) {
+            if (Status st = host_.send_channel(conn_, client_channel::encode(request)); !st.ok()) return st;
         }
         return Status{};
     }
