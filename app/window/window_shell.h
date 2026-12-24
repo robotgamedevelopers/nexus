@@ -154,7 +154,7 @@ public:
     // v1.0.80 src/view.cpp describeWindow).
     [[nodiscard]] Status open_picker(std::string kind);
     [[nodiscard]] bool point_picker(std::string value);
-    void close_picker() noexcept { picker_ = {}; }
+    void close_picker() noexcept;
     void settle_picker() noexcept;
     const WindowPicker* picker() const noexcept;
     // The window's painter draws the cards (the secret dialog, the archive question) and has their input: the hand-drawn

@@ -535,6 +535,7 @@ Status WindowShell::open_picker(std::string kind) {
     }
     cancel_prompt_selection();
     picker_ = WindowPicker{std::move(kind), {}, tab->tab_id};
+    renderer_.set_active_menu_open(true);
     return Status::ok();
 }
 
@@ -544,8 +545,16 @@ bool WindowShell::point_picker(std::string value) {
     return true;
 }
 
+void WindowShell::close_picker() noexcept {
+    if (picker_.kind.empty()) return;
+    picker_ = {};
+    // The prompt has the keyboard again from this input on, not from the next frame.
+    renderer_.set_active_menu_open(active_tab_menu() != TabMenuKind::None);
+    if (!secrets_.is_open()) restore_composer_focus();
+}
+
 void WindowShell::settle_picker() noexcept {
-    if (!picker_.kind.empty() && (picker_.tab_id != tabs_.active_tab_id() || secret_dialog_covers())) picker_ = {};
+    if (!picker_.kind.empty() && (picker_.tab_id != tabs_.active_tab_id() || secret_dialog_covers())) close_picker();
 }
 
 const WindowPicker* WindowShell::picker() const noexcept {
