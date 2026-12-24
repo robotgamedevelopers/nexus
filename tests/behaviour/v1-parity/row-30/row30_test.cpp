@@ -5,8 +5,8 @@
 //       window's decision, and one link with a HIDDEN window (only the link is ticked: no frame, no view poll).
 //   A13 scripts/views (ViewsHost): a refused bundle keeps the last good live; policy checked while hidden (#1707).
 //
-// Each case prints PASS, FAIL (with what differed) or MISSING (v2 has no surface to drive yet, and why). Exit 0 only
-// when every case passes. Expected on v2 at 2542e007f: V passes; S, L, W, P are MISSING; H1, H2, H6, H7 FAIL (the
+// Each case is a check of its own (common/v1_check.h): it passes, fails (with what differed) or is MISSING (v2 has no
+// surface to drive yet, and why; a failed check). Exit 0 only when every case passes. Expected on v2 at 2542e007f: V passes; S, L, W, P are MISSING; H1, H2, H6, H7 FAIL (the
 // link carries no bundle) while H3, H4, H5 pass (they expect nothing carried).
 //
 // The port contract. When the A10 port lands it adds app/sync/ui_bundle.h, v1's src/sync/ui_bundle.h in v2's
@@ -31,6 +31,7 @@
 #include "store.h"
 #include "fs.h"
 #include "views_host.h"
+#include "../common/v1_check.h"
 
 #if __has_include("ui_bundle.h")
 #include "ui_bundle.h"
@@ -57,11 +58,10 @@ namespace views = nexus::views;
 namespace {
 
 std::string g_dir;
-int g_pass = 0, g_fail = 0, g_missing = 0;
 
-void pass(const std::string& c) { ++g_pass; std::printf("PASS %s\n", c.c_str()); }
-void fail(const std::string& c, const std::string& why) { ++g_fail; std::printf("FAIL %s: %s\n", c.c_str(), why.c_str()); }
-void missing(const std::string& c, const std::string& why) { ++g_missing; std::printf("MISSING %s: %s\n", c.c_str(), why.c_str()); }
+void pass(const std::string& c) { v1p::Case k(c); CHECK_V1(true, c); }
+void fail(const std::string& c, const std::string& why) { v1p::Case k(c); CHECK_V1(false, why); }
+void missing(const std::string& c, const std::string& why) { v1p::Case k(c); CHECK_V1(false, "MISSING: " + why); }
 
 std::string read_file(const std::string& path, bool* ok = nullptr) {
     std::ifstream in(path, std::ios::binary);
@@ -88,13 +88,13 @@ std::vector<std::vector<std::string>> rows(const std::string& file, std::size_t 
     bool ok = false;
     const std::string text = read_file(g_dir + "/" + file, &ok);
     std::vector<std::vector<std::string>> out;
-    if (!ok) { fail(file, "fixture file missing"); return out; }
+    SETUP(ok, file + ": fixture file missing");
     std::istringstream in(text);
     std::string line;
     while (std::getline(in, line)) {
         if (line.empty() || line[0] == '#') continue;
         auto f = split(line, '\t');
-        if (f.size() != cols) { fail(file, "malformed row: " + line); continue; }
+        SETUP(f.size() == cols, file + ": malformed row: " + line);
         out.push_back(std::move(f));
     }
     return out;
@@ -249,17 +249,12 @@ HiddenRun run_hidden(bool takes, const std::string& window_file, const std::vect
     (void)takes;
     store_ns::MemFs fs;
     std::unique_ptr<store_ns::Store> store;
-    if (!store_ns::Store::open(fs, "row30", store_ns::OpenOptions{}, store).is_ok()) {
-        out.error = "store did not open";
-        return out;
-    }
-    if (!store->transact([&](store_ns::Transaction& tx) { return tx.put("row30", "seed", bytes_of("x")); }).is_ok()) {
-        out.error = "seed write failed";
-        return out;
-    }
+    SETUP(store_ns::Store::open(fs, "row30", store_ns::OpenOptions{}, store).is_ok(), "store did not open");
+    SETUP(store->transact([&](store_ns::Transaction& tx) { return tx.put("row30", "seed", bytes_of("x")); }).is_ok(),
+          "seed write failed");
     sync_ns::MemoryChannelPair channels;
     sync_ns::ServerSync srv(*store, channels.server_side());
-    if (!srv.start().is_ok()) { out.error = "server did not start"; return out; }
+    SETUP(srv.start().is_ok(), "server did not start");
     sync_ns::WindowOptions wopt;
     wopt.client_id = "win-row30";
 #if ROW30_HAVE_A10_BUNDLE
@@ -284,12 +279,10 @@ HiddenRun run_hidden(bool takes, const std::string& window_file, const std::vect
         const int before = arrivals;
 #endif
         // A deploy also commits something, so the link has a state change to carry it on.
-        if (!store->transact([&](store_ns::Transaction& tx) {
-                return tx.put("row30", "deploy", bytes_of(std::to_string(++tick)));
-            }).is_ok()) {
-            out.error = "deploy write failed";
-            return out;
-        }
+        SETUP(store->transact([&](store_ns::Transaction& tx) {
+                  return tx.put("row30", "deploy", bytes_of(std::to_string(++tick)));
+              }).is_ok(),
+              "deploy write failed");
         // Hidden: only the link turns (the window's link thread and the server). No frame, no view poll.
         for (int i = 0; i < 8; ++i) {
             if (!win.tick().is_ok() || !srv.tick().is_ok() || !win.tick().is_ok()) {
@@ -356,23 +349,20 @@ void hidden_verdict() {
 // ---- client log formats: checked through H; listed so a port reading this sees all three -----------------------------
 void log_formats() {
     const auto rs = rows("client_log.tsv", 2);
-    if (rs.size() != 3) fail("client_log.tsv", "want 3 formats");
+    SETUP(rs.size() == 3, "client_log.tsv: want 3 formats");
     for (const auto& r : rs) {
         if (r[0] == "kept") missing("log-" + r[0], "no H case reaches Kept (a local apply on the window's machine during a link); "
                                                    "covered by W1 step 8 once A10 has the decision");
-        else if (ROW30_HAVE_A10_BUNDLE) pass("log-" + r[0] + " (checked in H)");
+        else if (ROW30_HAVE_A10_BUNDLE) pass("log-" + r[0]);  // checked in H
         else missing("log-" + r[0], kNoA10);
     }
 }
 
 } // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
-    if (argc != 2) {
-        std::fprintf(stderr, "usage: v1_parity_row30 <tests/fixtures/v1-parity/row-30>\n");
-        return 2;
-    }
+    v1p::card("v1_parity_row30");
+    SETUP(argc == 2, "usage: v1_parity_row30 <tests/fixtures/v1-parity/row-30>");
     g_dir = argv[1];
     stamps();
     link_carries();
@@ -381,7 +371,6 @@ int main(int argc, char** argv) {
     hidden_link();
     hidden_verdict();
     log_formats();
-    std::printf("v1_parity_row30: %d passed, %d failed, %d missing\n", g_pass, g_fail, g_missing);
-    parity_line("v1_parity_row30", g_pass, g_fail);
-    return g_fail == 0 && g_missing == 0 ? 0 : 1;
+    // Every store, link and host above ends with its function, before finish().
+    return v1p::finish();
 }

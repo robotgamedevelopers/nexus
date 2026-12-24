@@ -17,6 +17,8 @@
 #include <utility>
 #include <vector>
 
+#include "../common/v1_check.h"
+
 #if __has_include("app/runtime/module_checks.h")
 #  include "app/runtime/module_checks.h"
 #  define ROW70_HAVE_GATE 1
@@ -61,21 +63,12 @@ std::optional<std::pair<std::size_t, std::size_t>> directory(const std::vector<s
 #endif
 // ---- end ADAPTER ----
 
-int failures = 0;
-int passes = 0;
-
-void fail(const std::string& what) {
-    ++failures;
-    std::printf("row70:FAIL %s\n", what.c_str());
-}
+[[maybe_unused]] void fail(const std::string& what) { CHECK_V1(false, what); }
 
 std::vector<std::vector<std::string>> rows(const std::string& path) {
     std::vector<std::vector<std::string>> out;
     std::ifstream in(path);
-    if (!in) {
-        fail("cannot read fixture " + path);
-        return out;
-    }
+    SETUP(static_cast<bool>(in), "cannot read fixture " + path);
     std::string line;
     while (std::getline(in, line)) {
         if (line.empty() || line[0] == '#') continue;
@@ -98,18 +91,18 @@ std::vector<std::vector<std::string>> rows(const std::string& path) {
 
 void reload_cases(const std::string& dir) {
     const auto table = rows(dir + "/reload-cases.tsv");
-    if (table.size() != 9) fail("reload-cases.tsv: expected 9 cases, read " + std::to_string(table.size()));
+    SETUP(table.size() == 9, "reload-cases.tsv: expected 9 cases, read " + std::to_string(table.size()));
 #if !ROW70_HAVE_GATE
-    for (const auto& r : table)
+    for (const auto& r : table) {
+        v1p::Case in_case("reload/" + r[0]);
         fail("reload " + r[0] + ": v2 lacks the reload validation gate (app/runtime/module_checks.h attempt_module); "
              "AppModule::load dlopens application.dylib with no team, library-validation or CodeDirectory check");
+    }
 #else
     const Hash verified_hash{1}, other_hash{2};
     for (const auto& r : table) {
-        if (r.size() != 10) {
-            fail("reload-cases.tsv: malformed row " + (r.empty() ? std::string("?") : r[0]));
-            continue;
-        }
+        SETUP(r.size() == 10, "reload-cases.tsv: malformed row " + (r.empty() ? std::string("?") : r[0]));
+        v1p::Case in_case("reload/" + r[0]);
         const bool team = r[1] == "yes", validation = r[2] == "on", file_same = r[3] == "same";
         const std::optional<Hash> verified = r[4] == "present" ? std::optional<Hash>(verified_hash) : std::nullopt;
         std::optional<Hash> mapped;
@@ -120,52 +113,39 @@ void reload_cases(const std::string& dir) {
         std::string current = previous;
         if (gate(team, validation, file_same, verified, mapped, opens, activations)) current = "candidate";
         const std::string outcome = current == previous ? "refused" : "loaded";
-        if (outcome != r[6]) fail("reload " + r[0] + ": outcome " + outcome + ", v1 " + r[6]);
-        if (std::to_string(opens) != r[7]) fail("reload " + r[0] + ": opens " + std::to_string(opens) + ", v1 " + r[7]);
-        if (std::to_string(activations) != r[8])
-            fail("reload " + r[0] + ": activations " + std::to_string(activations) + ", v1 " + r[8]);
-        if ((current == previous ? "stays" : "replaced") != r[9]) fail("reload " + r[0] + ": previous module " + r[9]);
+        CHECK_V1(outcome == r[6], "reload " + r[0] + ": outcome " + outcome + ", v1 " + r[6]);
+        CHECK_V1(std::to_string(opens) == r[7], "reload " + r[0] + ": opens " + std::to_string(opens) + ", v1 " + r[7]);
+        CHECK_V1(std::to_string(activations) == r[8],
+                 "reload " + r[0] + ": activations " + std::to_string(activations) + ", v1 " + r[8]);
+        CHECK_V1((current == previous ? "stays" : "replaced") == r[9], "reload " + r[0] + ": previous module " + r[9]);
     }
 #endif
 }
 
 void directory_cases(const std::string& dir) {
     const auto table = rows(dir + "/code-directory.tsv");
-    if (table.size() != 72) fail("code-directory.tsv: expected 72 cases, read " + std::to_string(table.size()));
-        else ++passes;
+    SETUP(table.size() == 72, "code-directory.tsv: expected 72 cases, read " + std::to_string(table.size()));
 #if !ROW70_HAVE_GATE
-    if (!table.empty())
-        fail("code-directory: v2 lacks the bounded CodeDirectory parse (module_directory) for " +
-             std::to_string(table.size()) + " cases; nothing hashes the mapped image before activation");
+    v1p::Case in_case("code-directory");
+    fail("code-directory: v2 lacks the bounded CodeDirectory parse (module_directory) for " +
+         std::to_string(table.size()) + " cases; nothing hashes the mapped image before activation");
 #else
     for (const auto& r : table) {
-        if (r.size() != 3) {
-            fail("code-directory.tsv: malformed row");
-            continue;
-        }
+        SETUP(r.size() == 3, "code-directory.tsv: malformed row");
+        v1p::Case in_case("code-directory/" + r[0]);
         const auto got = directory(unhex(r[1]));
         const std::string text = got ? std::to_string(got->first) + ":" + std::to_string(got->second) : "refused";
-        if (text != r[2]) fail("code-directory " + r[0] + ": " + text + ", v1 " + r[2]);
+        CHECK_V1(text == r[2], "code-directory " + r[0] + ": " + text + ", v1 " + r[2]);
     }
 #endif
 }
 
 }  // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
-    if (argc != 2) {
-        std::printf("usage: %s <tests/fixtures/v1-parity/row-70>\n", argv[0]);
-        return 2;
-    }
+    v1p::card("v1_parity_row70_reload_gate");
+    SETUP(argc == 2, std::string("usage: ") + argv[0] + " <tests/fixtures/v1-parity/row-70>");
     reload_cases(argv[1]);
     directory_cases(argv[1]);
-    if (failures) {
-        std::printf("row70: %d failure(s)\n", failures);
-        parity_line("v1_parity_row70_reload_gate", passes, failures);
-        return 1;
-    }
-    std::printf("row70:PASS reload gate and CodeDirectory parse match v1\n");
-    parity_line("v1_parity_row70_reload_gate", passes, failures);
-    return 0;
+    return v1p::finish();
 }
