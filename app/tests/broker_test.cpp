@@ -2235,9 +2235,11 @@ void test_github_floor_h10_all_six_bypasses() {
     // 9. Disallowed commands / missing write verbs / local file upload MUST be refused by allowlist!
     const std::vector<std::string> disallowed_cmds = {
         R"({"args":["release","upload","v1.0","/etc/passwd","-R","robotgamedevelopers/nexus"]})",
-        R"({"args":["issue","transfer","1","robotgamedevelopers/other","-R","robotgamedevelopers/nexus"]})",
-        R"({"args":["issue","pin","1","-R","robotgamedevelopers/nexus"]})",
-        R"({"args":["label","clone","robotgamedevelopers/other","-R","robotgamedevelopers/nexus"]})",
+        // (issue transfer and pin, and label clone, are v1's to offer, within one owner: github_reach_test.cpp.)
+        R"({"args":["issue","transfer","1","mas-bandwidth/other","-R","robotgamedevelopers/nexus"]})",
+        R"({"args":["label","clone","mas-bandwidth/other","-R","robotgamedevelopers/nexus"]})",
+        R"({"args":["repo","delete","robotgamedevelopers/nexus"]})",
+        R"({"args":["ssh-key","list"]})",
         R"({"args":["repo","unarchive","robotgamedevelopers/nexus"]})",
         R"({"args":["project","list","--owner","robotgamedevelopers"]})",
         R"({"args":["alias","set","pv","pr view"]})",
