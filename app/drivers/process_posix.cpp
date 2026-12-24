@@ -72,14 +72,14 @@ int send_signal(pid_t target, int sig) {
     return ::kill(target, sig);
 }
 
-// Whether the child has exited, collecting nothing: until it is collected its pid, and its group's number, are its own.
-bool exited_uncollected(pid_t pid) {
+ChildLook look_at_child(pid_t pid) {
     siginfo_t info{};
     int result;
     do {
         result = ::waitid(P_PID, static_cast<id_t>(pid), &info, WEXITED | WNOHANG | WNOWAIT);
     } while (result < 0 && errno == EINTR);
-    return result == 0 && info.si_pid == pid;
+    if (result < 0) return errno == ECHILD ? ChildLook::NotOurs : ChildLook::Running;
+    return info.si_pid == pid ? ChildLook::Exited : ChildLook::Running;
 }
 
 // waitpid has no timeout. After SIGKILL, reap once with WNOHANG. A child that has not
@@ -308,21 +308,19 @@ public:
         reap_remembered_children();
         if (pid_ <= 0) return {};
         if (!reaped_) {
-            // The driver is gone and still a zombie: what is left of its group is killed now, while the group's number
-            // can be no other program's, and only then is the exit collected (v1 Drivers::collect).
-            if (exited_uncollected(pid_)) signal_group(SIGKILL);
-            int st = 0;
-            pid_t r;
-            do {
-                r = ::waitpid(pid_, &st, WNOHANG);
-            } while (r < 0 && errno == EINTR);
-            if (r == pid_) {
-                reaped_ = true;
-                if (WIFEXITED(st)) exit_status_ = WEXITSTATUS(st);
-                else if (WIFSIGNALED(st)) exit_signal_ = WTERMSIG(st);
-            } else if (r < 0 && errno == ECHILD) {
-                reaped_ = true;
-            }
+            // What is left of a gone driver's group is killed before its exit is collected (v1 Drivers::collect).
+            reaped_ = collect_exited_leader([&] { return look_at_child(pid_); }, [&] { signal_group(SIGKILL); }, [&] {
+                int st = 0;
+                pid_t r;
+                do {
+                    r = ::waitpid(pid_, &st, WNOHANG);
+                } while (r < 0 && errno == EINTR);
+                if (r == pid_) {
+                    if (WIFEXITED(st)) exit_status_ = WEXITSTATUS(st);
+                    else if (WIFSIGNALED(st)) exit_signal_ = WTERMSIG(st);
+                }
+                return r == pid_ || (r < 0 && errno == ECHILD);
+            });
         }
         return ProcessExit{reaped_, exit_status_, exit_signal_};
     }

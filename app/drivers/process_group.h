@@ -51,6 +51,24 @@ inline int establish_child_group(pid_t pid, SetGroupFn set_group, GroupOfFn grou
     }
 }
 
+// What a look at a child that collects nothing says of it.
+enum class ChildLook { Running, Exited, NotOurs };
+
+// One step towards collecting a driver's exit, true once it is collected (or is no child of ours, and so was before). In
+// this order alone: only a child a look found exited has its group killed, while it is a zombie and the group's number
+// can be no other program's, and only then is collected. One that exits just after a look that found it running waits
+// for the next: collected at once, its group would never be signalled, and what it left there would run on.
+template <typename Look, typename KillGroup, typename Collect>
+bool collect_exited_leader(Look look, KillGroup kill_group, Collect collect) {
+    switch (look()) {
+        case ChildLook::Running: return false;
+        case ChildLook::NotOurs: return true;
+        case ChildLook::Exited: break;
+    }
+    kill_group();
+    return collect();
+}
+
 // For tests: every signal process_posix.cpp sends to a driver or its group (`target` negative) goes to `stand_in` in
 // place of ::kill, until it is set back to nullptr.
 void set_kill_for_test(int (*stand_in)(pid_t target, int sig));
