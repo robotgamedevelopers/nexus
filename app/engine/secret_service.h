@@ -79,7 +79,8 @@ public:
         // Moves a session to another of its AI's accounts, as the person's own choice of it does. Unset: a sign-in to
         // another account leaves the session where it is.
         std::function<void(const std::string& session_id, const std::string& account)> switch_account;
-        // Whether the provider confirms an enrolled account's login now. Unset: only an answered turn does.
+        // Whether the provider confirmed the account's login, as last known: asked on the engine's loop, for every account
+        // at the start, so it answers from memory and never runs a program or waits. Unset: only an answered turn does.
         std::function<bool(const std::string& account)> probe;
         // A driver is started with the login the vault holds for its account.
         bool login_reaches_drivers = false;
