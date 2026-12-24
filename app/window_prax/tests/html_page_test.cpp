@@ -253,6 +253,28 @@ void typed_into() {
         text("x", false);
         check(composed.turns(0x0000ff), "an accent composed, and what is typed after it, are both in the field");
     }
+    // A long text an input method came to, which core gives in pieces of at most 64 bytes with no key between: all of it.
+    {
+        Rig piece;
+        std::string want;
+        for (int i = 0; i < 40; ++i) want += "\xe3\x81\x82";   // 120 bytes
+        piece.world.pages[kUrl] = page("#101010", "<input id=f><script>document.getElementById('f').focus();"
+            "setInterval(function(){if(document.getElementById('f').value==='\\u3042'.repeat(40))"
+            "document.documentElement.style.background=document.body.style.background='#0000ff';},50)</script>");
+        piece.show();
+        check(piece.turns(0x101010), "a page with a field");
+        const auto text = [&](const std::string& what, bool composing) {
+            ci::Input e;
+            e.kind = ci::InputKind::text;
+            e.text = what;
+            e.composing = composing;
+            if (!piece.window->offer(e)) (void)piece.window->typed(e);
+        };
+        text(want.substr(0, 30), true);
+        text(want.substr(0, 63), false);
+        text(want.substr(63), false);
+        check(piece.turns(0x0000ff), "every piece of a long composed text is in the field");
+    }
     // A held arrow whose release never comes: the window lost the keyboard.
     {
         Rig held;

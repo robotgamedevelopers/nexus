@@ -227,8 +227,8 @@ void TabStrip::reconcile_dashboard_tabs(const std::vector<TabState>& dashboards)
         return std::any_of(dashboards.begin(), dashboards.end(),
                            [&](const TabState& d) { return d.tab_id == tab.tab_id; });
     };
-    // Those that went, first: one that showed gives its place to its neighbour, as a closed tab does (v1.0.80:
-    // src/model.cpp sync_dashboards, remove_dashboard).
+    // Those that went, first: one that showed gives its place to its neighbour, as v2's closed tab does (v1.0.80, src/model.cpp
+    // remove_at, goes back to the tab selected before it, and to the neighbour when there was none).
     bool changed = false;
     for (std::size_t i = tabs_.size(); i-- > 0;) {
         if (tabs_[i].group != TabGroup::Dashboard || wanted(tabs_[i])) continue;

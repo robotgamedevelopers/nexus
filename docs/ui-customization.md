@@ -162,7 +162,9 @@ Not yet ported, from v1's `windowTheme` and the strip:
 - of a dashboard's page: a link opens nothing until the window has an opener for the system's browser; its fields have no
   clipboard (core owns the window); the text zoom; staying as it was drawn while the window says it is disconnected;
   the link's own line under a page that failed; suspending it behind a hidden overlay when
-  `ui_flags.dashboard_background_updates` is off; the order of the dashboards' tabs across launches;
+  `ui_flags.dashboard_background_updates` is off; the order of the dashboards' tabs across launches; and,
+  when the dashboard that shows leaves the server's list, going back to the tab selected before it (its neighbour is
+  shown);
 - moving a tab into another group (`tab_groups` `accepts_from`), and tabs of a fork's own types (v1's
   `src/native_tabs.*`);
 - a closed terminal kept for a while and brought back (v1's `src/terminal_undo.h`), and a terminal's title through an ssh

@@ -142,12 +142,22 @@ public:
         if (e.kind == PrAppEventKind_CompositionUpdate) {
             composing_ = true;
         } else if (e.kind == PrAppEventKind_Text) {
+            // Text no key press brought (core gives a long one in pieces, and an emoji picker's comes with none) is
+            // dropped by the page's view, but not as what a composition came to: so it is said as one.
+            if (!keyed_ && !composing_) {
+                PrAppEvent update = e;
+                update.kind = PrAppEventKind_CompositionUpdate;
+                (void)page_->event(update);
+                composing_ = true;
+            }
+            keyed_ = false;
             end_composition(e.input.text);
         } else if (e.kind == PrAppEventKind_KeyDown && !e.keyboard.composing) {
             end_composition({});
         }
         // A page reads a printable key's value from its text, which core sends apart, after the press.
         const PrAppKey key = e.keyboard.key;
+        if (e.kind == PrAppEventKind_KeyDown && !e.keyboard.composing) keyed_ = true;
         if (e.kind == PrAppEventKind_KeyDown && e.keyboard.text.size == 0 && key > 0x20 && key < 0x7f) {
             const bool letter = key >= 'A' && key <= 'Z';
             const bool upper = ((e.modifiers & PrAppModifierFlag_Shift) != 0) != ((e.modifiers & PrAppModifierFlag_CapsLock) != 0);
@@ -267,6 +277,7 @@ private:
     PrLayoutNode box_ = kPrLayoutNodeNone;      // the last round's; none while it does not show
     PrVec2 extent_{};
     bool was_shown_ = false;
+    bool keyed_ = false;                        // a key was pressed since the last text
     bool composing_ = false;                    // the page was given a composition that has not ended
 };
 
