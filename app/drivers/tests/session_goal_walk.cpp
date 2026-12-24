@@ -87,6 +87,8 @@ private:
         const std::string method = q.get_str("method").value_or("");
         const std::string id = q.get("id") ? q.get("id")->dump() : "";
         if (method == "initialize") return {"{\"id\":" + id + ",\"result\":{}}"};
+        if (method == "account/read")
+            return {"{\"id\":" + id + R"(,"result":{"account":{"type":"chatgpt","planType":"plus"}}})"};
         if (method == "thread/start") thread_ = "t" + std::to_string(++threads_);
         if (method == "thread/start" || method == "thread/resume") {
             return {"{\"id\":" + id + ",\"result\":{\"thread\":{\"id\":\"" + thread_ + "\"}}}"};

@@ -32,10 +32,10 @@
 //     codex_account_answered below. Signed out, the driver is ended and the session held, its queued prompts kept:
 //     the login landing starts a new driver, which reads the account again. The boot is models/CodexBoot.tla, bound to
 //     this code by tests/codex_boot_walk.cpp.
-//   - Muse's account/read and usage/refresh (muse_account.py:444-457) and Grok's _x.ai/billing (backends.py:2252-2253)
-//     are the adapter's (adapters.cpp, account checks), made as each driver starts. Until row 2.3 (the boot gate) holds a
-//     first prompt back for these two, it is written before the check is answered, so the check runs beside that one
-//     turn. A check that fails, or is not answered in v1's 45 s, fails the turn and ends its driver there and then:
+//   - Muse's account/read and usage/refresh (muse_account.py:444-457) are steps of its start in the same way
+//     (muse_host.cpp), read by codex_account_answered.
+//   - Grok's _x.ai/billing (backends.py:2252-2253) is the adapter's (adapters.cpp, account checks), made as its session
+//     opens: the first prompt is written once the session is open, so the check runs beside that one turn. A check that fails, or is not answered in v1's 45 s, fails the turn and ends its driver there and then:
 //     no second prompt ever goes to an account that did not pass, and the next one starts a driver that is checked.
 #include "sessions.h"
 
@@ -160,15 +160,19 @@ bool DriverSessionManager::account_check_overdue(Runtime& rt, std::uint64_t now_
 }
 
 Status DriverSessionManager::codex_account_answered(Runtime& rt, const JsonValue& reply, std::uint64_t now_ms) {
-    const auto refused = codex_account_answer(reply, std::nullopt);
-    if (!refused) return Status::ok();  // a paid ChatGPT account: the boot opens the thread
+    const bool muse = rt.snap.config.harness == Harness::Muse;
+    const auto refused = muse ? muse_account_answer(rt.muse_check, reply, std::nullopt)
+                              : codex_account_answer(reply, std::nullopt);
+    if (!refused) return Status::ok();  // a paid ChatGPT account, or Muse's check passed: the boot goes on
     if (refused->code != proto::ErrorCode::NoCredential) {
-        return fail_codex_boot(rt, refused->cause + " Restart the driver to retry.");
+        return fail_codex_boot(rt, muse ? refused->cause : refused->cause + " Restart the driver to retry.");
     }
     // The login cannot be used: no thread, no prompt (v1 raises before thread/start). The driver ends as a failed
     // boot does (its queued prompts stay), and the session and its account are held until the login lands.
-    (void)fail_codex_boot(rt, refused->cause);
+    // Held first: a missing login is no failed start (count_failed_start).
     hold_for_sign_in(rt, 0, now_ms);
+    rt.refused_login = false;  // fail_codex_boot ends this driver itself
+    (void)fail_codex_boot(rt, refused->cause);
     rt.snap.last_error_code = "no_credential";
     return persist_session(rt.snap);
 }
@@ -182,6 +186,7 @@ std::string_view DriverSessionManager::codex_boot_state(const std::string& sessi
         case Runtime::CodexBoot::Initialize: return "initialize";
         case Runtime::CodexBoot::ReadAccount: return "account";
         case Runtime::CodexBoot::OpenThread: return "thread";
+        case Runtime::CodexBoot::Settle: return "settle";
         case Runtime::CodexBoot::Ready: break;
     }
     return "ready";

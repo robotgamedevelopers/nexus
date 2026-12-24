@@ -32,6 +32,11 @@ add_executable(app_drivers_upgrade_drain_walk upgrade_drain_walk.cpp)
 target_link_libraries(app_drivers_upgrade_drain_walk PRIVATE nexus_app_drivers)
 target_compile_options(app_drivers_upgrade_drain_walk PRIVATE ${app_drivers_test_warnings})
 
+# A Muse host's start: its trace walk (models/MuseHostTrace.tla).
+add_executable(app_drivers_muse_host_walk muse_host_walk.cpp)
+target_link_libraries(app_drivers_muse_host_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_muse_host_walk PRIVATE ${app_drivers_test_warnings})
+
 # The Grok child batch's trace walk (models/GrokChildBatchTrace.tla).
 add_executable(app_drivers_grok_batch_walk grok_batch_walk.cpp)
 target_link_libraries(app_drivers_grok_batch_walk PRIVATE nexus_app_drivers)
@@ -101,6 +106,17 @@ if(APP_DRIVERS_TESTS)
     target_compile_options(app_drivers_session_open_test PRIVATE ${app_drivers_test_warnings})
     add_test(NAME app_drivers_session_open COMMAND app_drivers_session_open_test)
     set_tests_properties(app_drivers_session_open PROPERTIES LABELS unit TIMEOUT 60)
+
+    # What nexus writes to a Muse host, against the recorded requests v1's Muse took (muse_host.cpp).
+    add_executable(app_drivers_muse_host_test muse_host_test.cpp)
+    target_link_libraries(app_drivers_muse_host_test PRIVATE nexus_app_drivers)
+    target_compile_definitions(app_drivers_muse_host_test PRIVATE
+                               NEXUS_RPC_FIXTURES="${PROJECT_SOURCE_DIR}/../../drivers/rpc/fixtures")
+    target_compile_options(app_drivers_muse_host_test PRIVATE ${app_drivers_test_warnings})
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_drivers_muse_host)
+    add_test(NAME app_drivers_muse_host COMMAND app_drivers_muse_host_test
+             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_drivers_muse_host)
+    set_tests_properties(app_drivers_muse_host PROPERTIES LABELS unit TIMEOUT 60)
 
     # A Muse turn's completed agentMessage is its reply text, and no other turn's ever is (v1 backends.py:2962-2965).
     add_executable(muse_reply_test muse_reply_test.cpp)
@@ -353,7 +369,7 @@ if(APP_DRIVERS_TESTS)
         grok_billing_answers
         failed_check_ends_the_driver
         account_check_never_answered
-        restart_waits_for_an_unanswered_check
+        restart_while_a_check_waits
         nothing_is_read_after_a_failed_check)
     # What v2 does not do yet, each case with why.
     set(app_drivers_sign_in_expected_fail

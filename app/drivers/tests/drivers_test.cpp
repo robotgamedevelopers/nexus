@@ -143,6 +143,20 @@ void open_vendor_session(DriverSessionManager& mgr, MockProcessHost& host, const
     const auto h = mgr.session(id)->config.harness;
     if (h != Harness::Grok && h != Harness::Antigravity && h != Harness::Muse) return;
     CHECK(mgr.start_driver(id).is_ok());
+    if (h == Harness::Muse) {
+        // Its start asks one thing after another (muse_host.cpp), with the request ids 1 to 6.
+        int req = 0;
+        for (const std::string& body : std::vector<std::string>{
+                 "{}", R"({"state":"accountLogin","credentialRequired":true})", R"({"subscriptionActive":true})",
+                 R"({"session":{"sessionId":")" + vendor_sid +
+                     R"(","approvalMode":{"mode":"promptUnmatched"}},"viewCursor":"v:1"})",
+                 "{}", R"({"subagents":[]})"}) {
+            host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + std::to_string(++req) + R"(,"result":)" + body + "}");
+            CHECK(mgr.poll_session(id, 0, now_ms).is_ok());
+        }
+        CHECK(mgr.session(id)->vendor_session_id == vendor_sid);
+        return;
+    }
     host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":2,"result":{"sessionId":")" + vendor_sid + R"("}})");
     CHECK(mgr.poll_session(id, 0, now_ms).is_ok());
     CHECK(mgr.session(id)->vendor_session_id == vendor_sid);
@@ -6918,8 +6932,8 @@ void test_vendor_line_over_cap_turn_rule_edges() {
     CHECK(log.size() == 1);
     if (log.size() == 1) CHECK(log[0].find("no turn is open") != std::string::npos);
     CHECK(!noticed("s-restart", "nexus reads"));
-    // Row 2.18: the restart still waits for the open turn; the line neither ended it nor stopped the driver.
-    CHECK(mgr->session("s-restart")->open_turn == 1);
+    // Row 2.18: the restart had ended the turn already; the line did not stop the fresh driver.
+    CHECK(mgr->session("s-restart")->open_turn == 0);
     CHECK(mgr->session("s-restart")->driver_alive);
     CHECK(mgr->session("s-restart")->last_error_message != sentence64);
     std::printf("  PASS test_vendor_line_over_cap_turn_rule_edges\n");
