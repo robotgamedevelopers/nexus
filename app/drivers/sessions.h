@@ -522,6 +522,8 @@ private:
     // A start made for a turn. Refused (no login, a wall that says no, a program that is not there), it leaves
     // Runtime::start_refused, and the person's prompt it was for is kept, said and queued, never lost.
     Status start_for_turn(Runtime& rt);
+    // A driver whose first line could not be written is ended, and marked down.
+    Status end_unspoken_driver(Runtime& rt, Status why);
     void say_start_refused(Runtime& rt, const Status& why);
     Status keep_refused_prompt(Runtime& rt, std::string_view prompt, bool first, const Status& why);
     bool reap_failed_codex_boot(Runtime& rt);

@@ -1620,10 +1620,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
         const std::string init_msg = rt.adapter->encode_initialize(rt.next_req_id++, rt.startup_context);
         if (!init_msg.empty()) {
             Status ws = rt.proc->write_line(init_msg);
-            if (!ws.is_ok()) {
-                release_runtime_seat_mcp(rt);
-                return ws;
-            }
+            if (!ws.is_ok()) return end_unspoken_driver(rt, std::move(ws));
         }
         const grok_batch::McpCommand* mcp_cmd = rt.seat_mcp.has_value() ? &rt.seat_mcp->mcp_command : nullptr;
         const std::uint64_t open_req_id = rt.next_req_id++;
@@ -1642,13 +1639,21 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
                                     (rt.snap.vendor_session_id.empty() || rt.snap.instructions_owed);
         if (!open_msg.empty()) {
             Status ws = rt.proc->write_line(open_msg);
-            if (!ws.is_ok()) {
-                release_runtime_seat_mcp(rt);
-                return ws;
-            }
+            if (!ws.is_ok()) return end_unspoken_driver(rt, std::move(ws));
         }
     }
     return Status::ok();
+}
+
+Status DriverSessionManager::end_unspoken_driver(Runtime& rt, Status why) {
+    // It ended, or closed its input, before its first line. Down, as after a failed Codex boot: its exit starts no
+    // other by itself, or a program that ends at once would be started again at every exit for as long as a prompt waits.
+    if (rt.proc) (void)rt.proc->terminate(true);
+    rt.proc.reset();
+    reset_dead_driver(rt);
+    rt.snap.driver_down = true;
+    Status ps = persist_session(rt.snap);
+    return ps.is_ok() ? why : ps;
 }
 
 bool DriverSessionManager::reap_failed_codex_boot(Runtime& rt) {
@@ -2566,7 +2571,8 @@ Status DriverSessionManager::end_stop_by_person(const std::string& session_id, s
     if (!ds.is_ok() && rt.start_refused) return Status::ok();  // the stop has ended; what waited waits for a driver
     if (!ds.is_ok()) return ds;
     if (rt.snap.open_turn == 0 && rt.snap.wake_pending && !rt.snap.driver_down && !rt.snap.sign_in_held) {
-        return send_automated_wake(session_id, "Automated wake: the person prompted; resuming held work.", now_ms);
+        Status ws = send_automated_wake(session_id, "Automated wake: the person prompted; resuming held work.", now_ms);
+        return !ws.is_ok() && rt.start_refused ? Status::ok() : ws;  // still owed, as the queue is
     }
     return Status::ok();
 }
@@ -3503,7 +3509,12 @@ Status DriverSessionManager::check_session_credit_reset(const std::string& sessi
                                   true, now_ms, nullptr);
     }
     if (Status ps = persist_session(rt.snap); !ps.is_ok()) return ps;
-    return drain_queue_internal(rt, now_ms);  // the prompts kept while the credits were out
+    // The prompts kept while the credits were out.
+    rt.start_refused = false;
+    Status ds = drain_queue_internal(rt, now_ms);
+    if (ds.is_ok() || !rt.start_refused) return ds;
+    say_start_refused(rt, ds);
+    return persist_session(rt.snap);
 }
 
 std::vector<std::string> DriverSessionManager::check_reset_auto_wakes(std::uint64_t now_ms) {

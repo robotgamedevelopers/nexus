@@ -24,16 +24,42 @@ namespace st = nexus::app::store;
         }                                                                                   \
     } while (0)
 
+// A process that has ended already: nothing can be written to it.
+class Gone final : public ProcessHandle {
+public:
+    Status write_line(std::string_view) override { return Status::failed("write: Broken pipe"); }
+    Status close_stdin() override { return Status::ok(); }
+    Status read_lines(int, std::vector<std::string>&, bool& eof) override {
+        eof = true;
+        return Status::ok();
+    }
+    ProcessExit poll_exit() override {
+        ProcessExit ex;
+        ex.exited = true;
+        ex.status = 1;
+        return ex;
+    }
+    Status terminate(bool) override { return Status::ok(); }
+    std::int64_t pid() const override { return 4242; }
+};
+
 // The mock host, which refuses every spawn while `refuses` says why.
 class Host final : public ProcessHost {
 public:
     Status spawn(const HarnessLaunchSpec& spec, const std::vector<int>& fds, std::unique_ptr<ProcessHandle>& out) override {
         if (!refuses.empty()) return Status::failed(refuses);
         if (at_spawn) at_spawn();
+        ++spawned;
+        if (ends_at_once) {
+            out = std::make_unique<Gone>();
+            return Status::ok();
+        }
         return inner.spawn(spec, fds, out);
     }
     std::string refuses;
     std::function<void()> at_spawn;
+    int spawned = 0;
+    bool ends_at_once = false;
     std::vector<std::string> written;
     MockProcessHost inner{[this](std::string_view line) {
         written.emplace_back(line);
@@ -208,6 +234,23 @@ void the_end_of_a_stop_is_no_failure() {
     CHECK(!r.s().stopped_by_person && r.s().queue.size() == 1);
 }
 
+// A program that ends before its first line is a refused start: said once, and not started over and over by its own exit.
+void a_program_that_ends_at_once() {
+    for (const Harness h : {Harness::Grok, Harness::Antigravity}) {
+        Rig r;
+        r.add(h);
+        r.host.ends_at_once = true;
+        CHECK(r.say("first words").is_ok());
+        CHECK(r.host.spawned == 1 && r.s().queue.size() == 1 && r.s().open_turn == 0 && r.said("Broken pipe"));
+        for (int i = 0; i < 5; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+        CHECK(r.host.spawned == 1 && r.s().queue.size() == 1);
+        CHECK(r.say("second words").is_ok() && r.host.spawned == 2 && r.s().queue.size() == 2);  // the person tries again
+        r.host.ends_at_once = false;
+        CHECK(r.say("third words").is_ok());
+        CHECK(r.host.spawned == 3 && r.s().queue.size() == 2 && r.s().open_turn != 0);
+    }
+}
+
 void the_words_are_the_engines() {
     Rig r;
     r.add();
@@ -249,6 +292,7 @@ int main() {
     kept_while_held();
     stored_through_the_start();
     the_end_of_a_stop_is_no_failure();
+    a_program_that_ends_at_once();
     the_words_are_the_engines();
     too_large_is_still_refused();
     codex_is_no_exception();
