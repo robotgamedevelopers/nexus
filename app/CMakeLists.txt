@@ -187,6 +187,24 @@ if(NEXUS_UNIFIED_ENGINE)
     target_link_libraries(nexus_app_board_host PUBLIC nexus_app_broker nexus_app_bus nexus_app_store nexus_core_crypto)
     target_compile_options(nexus_app_board_host PRIVATE ${app_warnings})
 
+    # The release's scripts tree built into the server: the floor boot starts on when the tree on disk is refused and no
+    # last good bundle is kept (app/engine/packaged_scripts.h). The glob reconfigures when a module is added or removed.
+    file(GLOB nexus_packaged_scripts LIST_DIRECTORIES false CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/prelude/*.star"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/policy/*.star"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/tools/*.star"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/fleet/*.star"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/sprint/*.star"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/views/*.star")
+    add_custom_command(
+        OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/packaged_scripts_gen.cpp
+        COMMAND ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/..
+            -DOUT=${CMAKE_CURRENT_BINARY_DIR}/packaged_scripts_gen.cpp
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/engine/cmake/embed_scripts.cmake
+        DEPENDS ${nexus_packaged_scripts} ${CMAKE_CURRENT_SOURCE_DIR}/engine/cmake/embed_scripts.cmake
+        COMMENT "Building the release's scripts into the server"
+        VERBATIM)
+
     add_library(nexus_app_engine STATIC
         engine/engine.h
         engine/engine.cpp
@@ -209,6 +227,11 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/jobs_store.cpp
         engine/store_compaction.h
         engine/store_compaction.cpp
+        engine/last_good_bundle.h
+        engine/last_good_bundle.cpp
+        engine/packaged_scripts.h
+        engine/packaged_scripts.cpp
+        ${CMAKE_CURRENT_BINARY_DIR}/packaged_scripts_gen.cpp
         engine/bus_set_aside_notice.h
         engine/bus_set_aside_notice.cpp)
     target_include_directories(nexus_app_engine PUBLIC
@@ -450,6 +473,32 @@ if(NEXUS_UNIFIED_ENGINE)
         target_compile_options(app_engine_starlark_reload_test PRIVATE ${app_warnings})
         add_test(NAME app_engine_starlark_reload_test COMMAND app_engine_starlark_reload_test)
         set_tests_properties(app_engine_starlark_reload_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+        # Roadmap 3.4: the last good bundle, kept in the store. The unit test runs over MemFs and a game tree in its own
+        # run directory; the boot test opens the whole server engine there.
+        add_executable(app_engine_last_good_test tests/engine_last_good_test.cpp)
+        target_link_libraries(app_engine_last_good_test PRIVATE nexus_app_engine)
+        target_compile_definitions(app_engine_last_good_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        target_compile_options(app_engine_last_good_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_last_good_test)
+        add_test(NAME app_engine_last_good_test COMMAND app_engine_last_good_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_last_good_test)
+        set_tests_properties(app_engine_last_good_test PROPERTIES LABELS unit TIMEOUT 60)
+        add_executable(app_engine_packaged_scripts_test tests/engine_packaged_scripts_test.cpp)
+        target_link_libraries(app_engine_packaged_scripts_test PRIVATE nexus_app_engine)
+        target_compile_definitions(app_engine_packaged_scripts_test PRIVATE
+            NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        target_compile_options(app_engine_packaged_scripts_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_packaged_scripts_test COMMAND app_engine_packaged_scripts_test)
+        set_tests_properties(app_engine_packaged_scripts_test PROPERTIES LABELS unit TIMEOUT 60)
+        add_executable(app_engine_last_good_boot_test engine/engine_last_good_boot_test.cpp)
+        target_link_libraries(app_engine_last_good_boot_test PRIVATE nexus_app_engine)
+        target_compile_definitions(app_engine_last_good_boot_test PRIVATE
+            NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        target_compile_options(app_engine_last_good_boot_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_last_good_boot_test)
+        add_test(NAME app_engine_last_good_boot_test COMMAND app_engine_last_good_boot_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_last_good_boot_test)
+        set_tests_properties(app_engine_last_good_boot_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
         add_executable(app_engine_bus_delivery_test tests/engine_bus_delivery_test.cpp)
         target_link_libraries(app_engine_bus_delivery_test PRIVATE nexus_app_engine)
         target_compile_definitions(app_engine_bus_delivery_test PRIVATE
@@ -661,6 +710,11 @@ if(NEXUS_UNIFIED_ENGINE)
             target_compile_definitions(app_engine_line_buffer_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
         endif()
 
+        add_executable(app_engine_last_good_walk tests/engine_last_good_walk.cpp)
+        target_link_libraries(app_engine_last_good_walk PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_last_good_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
+        target_compile_options(app_engine_last_good_walk PRIVATE ${app_warnings})
+
         add_executable(app_engine_async_jobs_walk tests/engine_async_jobs_walk.cpp)
         target_link_libraries(app_engine_async_jobs_walk PRIVATE nexus_app_async_jobs)
         target_include_directories(app_engine_async_jobs_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core
@@ -836,6 +890,30 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_line_buffer_trace_bad EngineLineBufferTrace EngineLineBufferTrace.cfg
                        invariant PROPERTY Matches
                        WALK app_engine_line_buffer_walk DATA EngineLineBufferTraceData SEED 1 STEPS 64 FAULTY count)
+            engine_tlc(app_engine_tlc_last_good EngineLastGood EngineLastGood.cfg pass)
+            engine_tlc(app_engine_tlc_last_good_no_fallback EngineLastGood witnesses/WEngineLastGoodNoFallback.cfg
+                       invariant PROPERTY PrefersKept)
+            engine_tlc(app_engine_tlc_last_good_no_packaged EngineLastGood witnesses/WEngineLastGoodNoPackaged.cfg
+                       invariant PROPERTY StartsLive)
+            engine_tlc(app_engine_tlc_last_good_keep_unchecked EngineLastGood witnesses/WEngineLastGoodKeepUnchecked.cfg
+                       invariant PROPERTY KeptIsGood)
+            engine_tlc(app_engine_tlc_last_good_early_keep EngineLastGood witnesses/WEngineLastGoodEarlyKeep.cfg
+                       invariant PROPERTY NoKeepBeforeOpen)
+            engine_tlc(app_engine_tlc_last_good_two_writes EngineLastGood witnesses/WEngineLastGoodTwoWrites.cfg
+                       invariant PROPERTY KeptUsable)
+            foreach(seed IN ITEMS 1 2 3)
+                engine_tlc(app_engine_tlc_last_good_trace_${seed} EngineLastGoodTrace EngineLastGoodTrace.cfg pass
+                           WALK app_engine_last_good_walk DATA EngineLastGoodTraceData SEED ${seed} STEPS 40)
+            endforeach()
+            engine_tlc(app_engine_tlc_last_good_trace_no_fallback EngineLastGoodTrace EngineLastGoodTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_last_good_walk DATA EngineLastGoodTraceData SEED 1 STEPS 40 FAULTY no-fallback)
+            engine_tlc(app_engine_tlc_last_good_trace_no_packaged EngineLastGoodTrace EngineLastGoodTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_last_good_walk DATA EngineLastGoodTraceData SEED 1 STEPS 40 FAULTY no-packaged)
+            engine_tlc(app_engine_tlc_last_good_trace_early_keep EngineLastGoodTrace EngineLastGoodTrace.cfg deadlock
+                       WALK app_engine_last_good_walk DATA EngineLastGoodTraceData SEED 1 STEPS 40 FAULTY early-keep)
+
             engine_tlc(app_engine_tlc_walled_runner WalledRunner WalledRunner.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_walled_runner_reap WalledRunner witnesses/WWalledRunnerReapBeforeSweep.cfg
                        invariant PROPERTY NoReapWhileGroupAlive NODEADLOCK)
