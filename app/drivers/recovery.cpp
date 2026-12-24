@@ -84,7 +84,7 @@ Status DriverSessionManager::run_recovery(Runtime& rt, std::uint64_t now_ms, boo
                                         s.return_sent_count, s.last_return_notice);
     // Why it is told to go on (v1 recoveredWhy, supervisor.cpp:2714-2729), made afresh at each recovery: one of its own
     // still owed is replaced. What a driver that died or a restart owes is kept.
-    if (work && (s.return_owed == 0 || s.last_return_notice.starts_with(kErrorTold))) {
+    if (work && (s.return_owed == 0 || s.last_return_notice.rfind(kErrorTold, 0) == 0)) {
         std::string said = s.last_error_message.empty() ? std::string("no cause given") : s.last_error_message;
         while (!said.empty() && said.back() == '.') said.pop_back();
         s.last_return_notice =
