@@ -104,8 +104,11 @@ PrColor faded(PrColor c, float alpha) {
 std::uint32_t glow_shadows(PrLayoutShadow* out, PrColor color, double strength, float reach) {
     const double alpha = std::round(std::clamp(strength, 0.0, 1.0) * 64) / 64;
     if (alpha <= 0 || reach <= 0) return 0;
-    out[0] = PrLayoutShadow{.blur = reach * 0.45f, .color = prColor16FromColor(faded(color, static_cast<float>(alpha * 0.7)))};
-    out[1] = PrLayoutShadow{.blur = reach * 1.1f, .color = prColor16FromColor(faded(color, static_cast<float>(alpha * 0.55)))};
+    out[0] = out[1] = PrLayoutShadow{};
+    out[0].blur = reach * 0.45f;
+    out[0].color = prColor16FromColor(faded(color, static_cast<float>(alpha * 0.7)));
+    out[1].blur = reach * 1.1f;
+    out[1].color = prColor16FromColor(faded(color, static_cast<float>(alpha * 0.55)));
     return 2;
 }
 
@@ -188,9 +191,11 @@ public:
         animating_ = frame.animating || waiting;
         if (frame.look == Look::None) return;
 
-        PrKitBoxStyle style{.direction = PrKitDirection_Row, .align = PrKitAlign_Center};
+        PrKitBoxStyle style{};
+        style.direction = PrKitDirection_Row;
+        style.align = PrKitAlign_Center;
         style.place = s.place.kit;
-        const PrLayoutNode row = prKitBox(f.kit, parent, PrKitBox{.key = ui_key()}, style);
+        const PrLayoutNode row = prKitBox(f.kit, parent, PrKitBox{.key = ui_key(), .disabled = false}, style);
         f.remember(given_key(), row);
         // The lamps' glow reaches past their boxes: the row is a stacking context of its own, so a lamp's level orders it
         // among its neighbours alone.
@@ -218,7 +223,11 @@ public:
             const double strength = std::lerp(s.rest_glow_strength, s.glow_strength * l * l, a);
             const float reach = static_cast<float>(std::lerp(s.rest_glow_radius, s.glow_radius, a));
             const auto body = prColor16FromColor(lamp.body), core = prColor16FromColor(lamp.core);
-            const PrLayoutShadow rim{.blur = *s.cell_width * 0.55f, .spread = *s.cell_width * 0.06f, .color = body, .inset = true};
+            PrLayoutShadow rim{};
+            rim.blur = *s.cell_width * 0.55f;
+            rim.spread = *s.cell_width * 0.06f;
+            rim.color = body;
+            rim.inset = true;
             glow(f, node, lamp.body, strength, reach, std::memcmp(&body, &core, sizeof body) != 0 ? &rim : nullptr,
                  light.level >> 5);
         }
