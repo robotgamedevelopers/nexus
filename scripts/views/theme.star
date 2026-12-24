@@ -289,7 +289,7 @@ def _menu_problem(merged):
     if type(menu.get("join", True)) != "bool":
         return "account_menu.join must be true or false"
     if type(menu.get("mark", "")) != "string" or len(menu.get("mark", "")) > 16:
-        return "account_menu.mark must be text of at most 16 bytes"
+        return "account_menu.mark must be text of at most 16 characters"
     passes = merged.get("session_menu_passes", [])
     if type(passes) != "list" or len(passes) > 32:
         return "session_menu_passes must be a list of at most 32 window actions"
