@@ -50,19 +50,24 @@ public:
     bool alt = false;
 };
 
-// What a window's emulator makes of a paint: its scrollback alone.
+// What a window's emulator makes of a paint: its scrollback alone, which takes no line behind the alternate screen.
 struct Emulator {
     std::vector<std::string> lines;
+    bool alternate = false;
     void take(const std::string& bytes) {
         static const std::string top = "\x1b[H\x1b[2K", off = "\x1b[0m\x1b[2;1H\n", clear = "\x1b[3J";
+        static const std::string enter = "\x1b[?1049h", leave = "\x1b[?1049l";
         for (std::size_t i = 0; i < bytes.size();) {
             if (bytes.compare(i, clear.size(), clear) == 0) {
                 lines.clear();
                 i += clear.size();
+            } else if (bytes.compare(i, enter.size(), enter) == 0 || bytes.compare(i, leave.size(), leave) == 0) {
+                alternate = bytes[i + enter.size() - 1] == 'h';
+                i += enter.size();
             } else if (bytes.compare(i, top.size(), top) == 0) {
                 const std::size_t end = bytes.find(off, i);
                 if (end == std::string::npos) return;
-                lines.push_back(bytes.substr(i + top.size(), end - i - top.size()));
+                if (!alternate) lines.push_back(bytes.substr(i + top.size(), end - i - top.size()));
                 if (lines.size() > kCap) lines.erase(lines.begin());
                 i = end + off.size();
             } else {

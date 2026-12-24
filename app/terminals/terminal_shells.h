@@ -79,6 +79,8 @@ public:
     bool serve();
     // What the server's loop is told; serve() is false again until something changes.
     void report(TerminalReport& out);
+    // The ends alone, onto `out`, for a report not yet taken: the rest waits for the next.
+    void take_ended(std::vector<std::pair<TerminalId, std::string>>& out);
 
 private:
     struct Running;
