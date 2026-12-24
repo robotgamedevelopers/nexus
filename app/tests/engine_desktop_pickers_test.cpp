@@ -44,8 +44,11 @@ void put(store::Store& store, const char* kind, const std::string& key, const st
 void test_pickers(const char* repo_root) {
     Scratch state("nexus-pickers");
     write_roster_fixtures(state.path,
-        R"({"version":2,"ais":[{"name":"alpha","accounts":["fixture"],"admin":true},)"
+        R"({"version":2,"ais":[{"name":"alpha","accounts":["fixture","second"],"default":"fixture","admin":true},)"
         R"({"name":"beta","accounts":["fixture"]}]})");
+    write_fixture(state.path / "nexus-config" / "accounts.json",
+                  R"({"version":3,"owner":"pat","accounts":[{"name":"fixture","provider":"claude","billing":"subscription"},)"
+                  R"({"name":"second","provider":"claude","billing":"subscription"}]})");
     PerSessionMockHost host([](const std::string&, std::string_view) { return std::vector<std::string>{}; });
     bus::ManualClock clock;
     engine::EngineConfig config;
@@ -97,6 +100,14 @@ void test_pickers(const char* repo_root) {
             require(window.flush_composer_checkpoint_for_test().ok(), "the checkpoint is written");
             desktop.pump(2);
         }
+    };
+
+    const auto said = [&](const std::string& part) {
+        const auto* entries = desktop.transcript(sid);
+        if (entries == nullptr) return false;
+        for (const auto& e : entries->committed_entries())
+            if (e.text.find(part) != std::string::npos) return true;
+        return false;
     };
 
     // The server's facts.
@@ -161,6 +172,8 @@ void test_pickers(const char* repo_root) {
     key(kEnter);
     settle();
     require(info()->effort == "low", "a pick does");
+    key(kUp);
+    require(draft().empty(), "a pick is no command the person typed: Up brings none back");
 
     // The archived sessions, by their key and by their command.
     key('l', kCommand);
@@ -171,8 +184,21 @@ void test_pickers(const char* repo_root) {
     require(kind() == "load" && draft().empty(), "and so does /load");
     key(kDown);
     require(shell.picker()->value == std::to_string(sid + 5000), "newest first");
+    put(server.store(), sync::kKindArchivedSession, std::to_string(sid + 7000),
+        sync::encode_archived_session_record({sid + 7000, "alpha", "one more"}));
+    require(desktop.pump_until([&] { return sync::read_replicated_archived_sessions(*desktop.window_sync(), "alpha").size() == 3; }),
+            "one more is archived meanwhile");
+    require(engine::window_state_json({shell, desktop.window_sync(), 640, 360}).find("one more") == std::string::npos,
+            "the list stands as it opened");
+    // The server cannot load one until piece D3 is in: that it was asked, and said no, is what is seen here.
+    const auto on_their_way = desktop.window_sync()->pending_command_count();
     key(kEnter);
-    require(kind().empty(), "Enter asks for it");
+    require(kind().empty() && desktop.window_sync()->pending_command_count() == on_their_way + 1, "Enter asks for it");
+    settle();
+    require(said("The session was not loaded: "), "what the server declines is said in the conversation");
+    key(kUp);
+    require(draft() == "/load", "Up brings /load back");
+    shell.draft_for_session(sid) = {};
 
     // The accounts, by their command, which Up brings back; and a name that is none of them stays typed.
     type("/account nobody");
@@ -189,6 +215,14 @@ void test_pickers(const char* repo_root) {
     key(kUp);
     require(draft() == "/account", "Up brings the command back");
     shell.draft_for_session(sid) = {};
+    type("/account");
+    key(kEnter);
+    key(kDown);
+    require(shell.picker() != nullptr && shell.picker()->value == "second", "the other account is lit");
+    key(kEnter);
+    require(kind().empty(), "and picked");
+    settle();
+    require(said("The account was not changed: "), "the server was asked, and what it declines is said");
 
     // The strip is the person's over the other pickers, and a picker goes with its tab.
     const auto& tabs = shell.tab_strip().tabs();
@@ -207,6 +241,9 @@ void test_pickers(const char* repo_root) {
     shell.client_lock() = window::ClientLock(60.0, true);
     desktop.render_once();
     require(kind().empty(), "locked, there is none");
+    shell.client_lock() = window::ClientLock(600.0, false);
+    desktop.render_once();
+    require(kind() == "model", "unlocked, it is there as it was, as in v1.0.80");
     server.close();
 }
 

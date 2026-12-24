@@ -66,6 +66,8 @@ std::string menu(const WindowStateInput& in);       // {"open": "" | "session" |
 // on}, and by its kind "model", "effort", "catalog": {"order", "models": {id: [efforts]}, "labels", "resolved",
 // "default_efforts"}; or "archived": [{"id", "label"}], "archived_end"; or "account", "accounts" (linked_accounts_json's).
 std::string picker(const WindowStateInput& in);
+// An AI's archived sessions, newest first, [{"id", "label"}]; [] with no server.
+std::string archived_sessions_json(const sync::WindowSync* sync, const std::string& ai);
 // The accounts linked to an AI, [{"name", "label", "email", "needs_sign_in"}]; null when the server has not told of it.
 std::string linked_accounts_json(const sync::WindowSync* sync, const std::string& ai);
 std::string modal(const WindowStateInput& in);      // {"open": "" | "help" | "secret" | "archive", "session": the archive question's}

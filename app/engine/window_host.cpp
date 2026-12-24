@@ -235,6 +235,7 @@ bool WindowHost::paint(const Context& c, std::uint32_t width_px, std::uint32_t h
     if (!painted_ || !hand_drawn_covers(c.shell)) c.shell.set_menus_painted(painted_ && painter_->draws_menus());
     // A card that was not drawn has no input: the hand-drawn window has its own again, drawn and answered there.
     c.shell.set_painter_cards(painted_);
+    if (!painted_) c.shell.close_picker();   // nor does it come back over what the person went on to do
     dispatch(c, events);
     return painted_;
 }

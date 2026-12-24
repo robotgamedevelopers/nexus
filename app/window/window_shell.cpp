@@ -527,14 +527,14 @@ void WindowShell::set_painter_cards(bool drawn) {
     if (secrets_.is_open()) refresh_secret_overlay();   // the hand-drawn dialog goes, or stands in again
 }
 
-Status WindowShell::open_picker(std::string kind) {
+Status WindowShell::open_picker(std::string kind, std::string rows) {
     const auto* tab = tabs_.active_tab();
     if (kind.empty() || !painter_cards_ || !lock_.draws_content() || tab == nullptr || tab->group != TabGroup::Ai ||
         tab->session_id == 0) {
         return Status::refused("no picker opens here");
     }
     cancel_prompt_selection();
-    picker_ = WindowPicker{std::move(kind), {}, tab->tab_id};
+    picker_ = WindowPicker{std::move(kind), {}, std::move(rows), tab->tab_id};
     renderer_.set_active_menu_open(true);
     return Status::ok();
 }

@@ -152,7 +152,7 @@ public:
     // The open picker, over the page of the tab in front. As with help, only a painter that draws the cards shows one, so
     // none opens under another. It goes with its tab, and when a value is asked for (settle_picker, once each round:
     // v1.0.80 src/view.cpp describeWindow).
-    [[nodiscard]] Status open_picker(std::string kind);
+    [[nodiscard]] Status open_picker(std::string kind, std::string rows = {});
     [[nodiscard]] bool point_picker(std::string value);
     void close_picker() noexcept;
     void settle_picker() noexcept;

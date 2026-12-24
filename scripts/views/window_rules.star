@@ -792,6 +792,9 @@ def open_picker(kind):
     """The actions that open the picker `kind`, "model", "effort", "load" or "account" (window_pickers.star), with none open."""
     return [{"do": "picker_open", "kind": kind}] + sound_event("dialog_shown")
 
+def _once(values):
+    return [v for v in {v: True for v in values} if v]
+
 def picker_state(state):
     """The rules' state with the picker that is open: `state["picker"]` is {"kind", "value" (the row lit, "" for the one it
     opens on), "model", "effort", "catalog", "archived", "archived_end", "archived_failed"}, as v1's ui state has them."""
@@ -802,6 +805,11 @@ def picker_state(state):
     for name in ["model", "effort", "catalog", "archived", "archived_end", "archived_failed"]:
         if name in picker:
             ui[name] = picker[name]
+    catalog = ui.get("catalog")
+    if catalog:
+        # A row is known by its value: a harness that names one twice, or one with no name, has it shown once or not at all.
+        ui["catalog"] = dict(catalog, order = _once(catalog.get("order", [])),
+                             models = {name: _once(efforts) for name, efforts in catalog.get("models", {}).items()})
     unnamed = session_unnamed()
     ui["archived"] = [dict(row, label = row["label"] or unnamed) for row in ui.get("archived", [])]
     rules["ui"] = ui

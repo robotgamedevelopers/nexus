@@ -15,6 +15,7 @@
 #include "app/sync/session_action.h"
 
 #include <cstdio>
+#include <set>
 #include <sstream>
 #include <utility>
 
@@ -92,6 +93,7 @@ bool UnifiedWindowEngine::prompt_key(const std::string& key, double now_sec) {
     state += std::string(",\"busy\":") + json_bool(busy) + ",\"queued\":" + std::to_string(queued);
     state += std::string(",\"waits\":") + json_bool(waits);
     state += std::string(",\"uploading\":") + json_bool(uploading) + ",\"not_loaded\":" + jl::json_escape(image_not_loaded(draft));
+    state += std::string(",\"pickers\":") + json_bool(shell_.painter_cards());
     const auto* front = shell_.tab_strip().active_tab();
     state += ",\"ai\":" + jl::json_escape(front->title) + ",\"accounts\":" + window_sections::linked_accounts_json(win_sync_.get(), front->title);
     state += std::string(",\"too_long\":") + json_bool(composer::over_limit(draft)) + "}";
@@ -139,7 +141,12 @@ void UnifiedWindowEngine::enter_command(const std::string& text, double now_sec)
     draft.text = text;
     draft.quoted_text_blocks.clear();
     draft.caret = draft.selection_anchor = text.size();
+    std::set<std::uint64_t> earlier;
+    for (const auto& sent : sent_prompts_.unanswered()) earlier.insert(sent.id);
     (void)prompt_key("Enter", now_sec);
+    // Nobody typed it, so Up does not bring it back (v1.0.80 src/view.cpp submitPromptKey, which a pick does not go through).
+    for (const auto& sent : sent_prompts_.unanswered())
+        if (earlier.count(sent.id) == 0) entered_for_him_.insert(sent.id);
     // The typed part alone is put back: a command takes nothing of what is held. One that could not go stays typed where
     // nothing else was, as if the person had entered it.
     if (kept.text.empty() && kept.quoted_text_blocks.empty()) return;
@@ -149,6 +156,12 @@ void UnifiedWindowEngine::enter_command(const std::string& text, double now_sec)
     after.caret = kept.caret;
     after.selection_anchor = kept.selection_anchor;
     checkpoint_composers();
+}
+
+void UnifiedWindowEngine::act_refused(const std::string& command, const std::string& why) {
+    prompt_notice(view_words(kPromptModule, "act_refused_text",
+                             "[" + jl::json_escape(command) + "," + jl::json_escape(why) + "," +
+                                 json_bool(win_sync_ != nullptr && win_sync_->ready()) + "]"));
 }
 
 void UnifiedWindowEngine::command_ran(bool remember) {
@@ -257,6 +270,7 @@ void UnifiedWindowEngine::apply_draft_submission_results() {
         const auto result = win_sync_->take_command_result(sent.id);
         if (!result) continue;
         auto back = sent_prompts_.answered(sent.id, result->accepted);
+        if (!result->accepted) entered_for_him_.erase(sent.id);
         shell_.pressed_for_session(sent.session).answered(*result);
         if (!result->accepted) {
             if (!sent.slash_position) shell_.own_prompt_refused(sent.session);
@@ -272,7 +286,8 @@ void UnifiedWindowEngine::apply_draft_submission_results() {
             continue;
         }
         if (!sent.slash_position) continue;
-        shell_.remember_slash_submission(sent.session, *sent.slash_position, sent.text);
+        if (entered_for_him_.erase(sent.id) == 0)
+            shell_.remember_slash_submission(sent.session, *sent.slash_position, sent.text);
         const auto name = sync::decode_session_name_answer(result->payload);
         if (!name) continue;
         std::string unnamed;

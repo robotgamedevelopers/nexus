@@ -83,7 +83,7 @@ std::string text_of(const JsonValue& value) {
 
 std::vector<ModuleSource> rule_modules(const std::string& repo) {
     std::vector<ModuleSource> modules;
-    for (const char* name : {"theme", "window_config", "window_words", "commands", "window_help", "window_accounts", "window_find",
+    for (const char* name : {"theme", "window_config", "window_words", "commands", "window_help", "window_accounts", "window_find", "window_sounds", "session_labels",
                              "window_rules"}) {
         const std::string path = std::string("scripts/views/") + name + ".star";
         modules.push_back({path, read_file(repo + "/" + path)});

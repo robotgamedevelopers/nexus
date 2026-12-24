@@ -586,6 +586,11 @@ void pickers() {
     (void)rig.shell.cancel_secret_dialog(false);
     check(rig.shell.picker() == nullptr, "the picker went");
     check(rig.paint() && run(kOpen).done == 1 && rig.paint(), "open again");
+    rig.painter->fails = true;
+    check(!rig.paint() && rig.shell.picker() == nullptr, "a frame that fails closes it");
+    rig.painter->fails = false;
+    check(rig.paint() && rig.shell.picker() == nullptr, "and it does not come back with the next that draws");
+    check(run(kOpen).done == 1 && rig.paint(), "open again");
     check(rig.key(0xFFC3u) && rig.shell.picker() == nullptr, "a key its script fails on closes it, and goes no further");
     rig.compile();
     check(rig.paint() && run(kOpen).done == 1, "mended, open again");

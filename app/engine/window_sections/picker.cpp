@@ -55,6 +55,17 @@ std::string linked_accounts_json(const sync::WindowSync* sync, const std::string
     return out + "]";
 }
 
+std::string archived_sessions_json(const sync::WindowSync* sync, const std::string& ai) {
+    std::string out = "[";
+    if (sync != nullptr) {
+        for (const auto& s : sync::read_replicated_archived_sessions(*sync, ai)) {
+            out += std::string(out.size() == 1 ? "" : ",") + "{\"id\":\"" + std::to_string(s.session_id) + "\"," +
+                   text("label", s.name) + "}";
+        }
+    }
+    return out + "]";
+}
+
 std::string picker(const WindowStateInput& in) {
     const auto* open = in.shell.picker();
     const auto* tab = in.shell.tab_strip().active_tab();
@@ -65,13 +76,7 @@ std::string picker(const WindowStateInput& in) {
     const std::string ai = info ? info->ai : tab->title;
     if (open->kind == "load") {
         // A record goes to a window once, so the whole list is always here (v1 asked for it page by page).
-        out += ",\"archived\":[";
-        const char* comma = "";
-        for (const auto& s : sync::read_replicated_archived_sessions(*in.sync, ai)) {
-            out += std::string(comma) + "{\"id\":\"" + std::to_string(s.session_id) + "\"," + text("label", s.name) + "}";
-            comma = ",";
-        }
-        out += "],\"archived_end\":true";
+        out += ",\"archived\":" + (open->rows.empty() ? "[]" : open->rows) + ",\"archived_end\":true";
     } else if (open->kind == "account") {
         out += "," + text("account", info ? info->account : std::string()) + ",\"accounts\":" + linked_accounts_json(in.sync, ai);
     } else if (info) {
