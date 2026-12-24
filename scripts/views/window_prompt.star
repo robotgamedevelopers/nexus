@@ -104,23 +104,24 @@ def _press(key, text = "", held = False, busy = False, queued = 0, **more):
     return out
 
 def test_the_locked_table():
+    # The cues are read from above, so that changing one fails no test and is taken live.
     # docs/ui-configuration.md, "In the composer | Press | Result": the table's rows, down to the sound and the order.
     for what, got, want in [
-        ("text, Enter", _press("Enter", "hi"), ["hold", "hold"]),
-        ("empty, held, Enter", _press("Enter", held = True), ["send", "release"]),
-        ("empty, held, working, Enter", _press("Enter", held = True, busy = True, queued = 1), ["send", "release"]),
-        ("text, nothing waiting, Command-Enter", _press("Command+Enter", "hi", busy = True), ["send", "release"]),
-        ("held, Command-Enter", _press("Command+Enter", held = True, busy = True), ["nudge", "nudge", "release+interrupt"]),
-        ("held and text, idle, Command-Enter", _press("Command+Enter", "hi", held = True), ["nudge", "nudge", "release+interrupt"]),
-        ("text, working, Command-Shift-Enter", _press("Command+Shift+Enter", "hi", busy = True), ["nudge", "nudge", "release+interrupt"]),
-        ("text, idle, Command-Shift-Enter", _press("Command+Shift+Enter", "hi"), ["nudge", "nudge", "release"]),
-        ("empty, working, unread, Enter", _press("Enter", busy = True, queued = 1), ["nudge", "nudge", "take_queue"]),
-        ("empty, working, Enter", _press("Enter", busy = True), ["nudge", "nudge"]),
-        ("empty, idle, Enter", _press("Enter", " "), ["nudge", "nudge"]),
-        ("text, unread, Command-Enter", _press("Command+Enter", "hi", queued = 1), ["nudge", "nudge", "release+interrupt"]),
-        ("empty, unread, Command-Enter", _press("Command+Enter", queued = 1), ["nudge", "nudge", "take_queue"]),
-        ("empty, nothing waiting, Command-Enter", _press("Command+Enter"), ["nudge", "nudge"]),
-        ("empty, working, Command-Shift-Enter", _press("Command+Shift+Enter", busy = True), ["nudge", "nudge"]),
+        ("text, Enter", _press("Enter", "hi"), [HOLD_CUE, "hold"]),
+        ("empty, held, Enter", _press("Enter", held = True), [SEND_CUE, "release"]),
+        ("empty, held, working, Enter", _press("Enter", held = True, busy = True, queued = 1), [SEND_CUE, "release"]),
+        ("text, nothing waiting, Command-Enter", _press("Command+Enter", "hi", busy = True), [SEND_CUE, "release"]),
+        ("held, Command-Enter", _press("Command+Enter", held = True, busy = True), [NUDGE_CUE, "nudge", "release+interrupt"]),
+        ("held and text, idle, Command-Enter", _press("Command+Enter", "hi", held = True), [NUDGE_CUE, "nudge", "release+interrupt"]),
+        ("text, working, Command-Shift-Enter", _press("Command+Shift+Enter", "hi", busy = True), [NUDGE_CUE, "nudge", "release+interrupt"]),
+        ("text, idle, Command-Shift-Enter", _press("Command+Shift+Enter", "hi"), [NUDGE_CUE, "nudge", "release"]),
+        ("empty, working, unread, Enter", _press("Enter", busy = True, queued = 1), [NUDGE_CUE, "nudge", "take_queue"]),
+        ("empty, working, Enter", _press("Enter", busy = True), [NUDGE_CUE, "nudge"]),
+        ("empty, idle, Enter", _press("Enter", " "), [NUDGE_CUE, "nudge"]),
+        ("text, unread, Command-Enter", _press("Command+Enter", "hi", queued = 1), [NUDGE_CUE, "nudge", "release+interrupt"]),
+        ("empty, unread, Command-Enter", _press("Command+Enter", queued = 1), [NUDGE_CUE, "nudge", "take_queue"]),
+        ("empty, nothing waiting, Command-Enter", _press("Command+Enter"), [NUDGE_CUE, "nudge"]),
+        ("empty, working, Command-Shift-Enter", _press("Command+Shift+Enter", busy = True), [NUDGE_CUE, "nudge"]),
     ]:
         if got != want:
             fail(what + ": " + str(got) + ", not " + str(want))
@@ -128,16 +129,16 @@ def test_the_locked_table():
 def test_refusals_and_commands():
     for what, got, want in [
         ("too long to hold", _press("Enter", "hi", held = True, too_long = True), ["prompt_notice"]),
-        ("a full send too long", _press("Command+Enter", "hi", held = True, too_long = True), ["nudge", "nudge", "prompt_notice"]),
+        ("a full send too long", _press("Command+Enter", "hi", held = True, too_long = True), [NUDGE_CUE, "nudge", "prompt_notice"]),
         ("while files go", _press("Enter", held = True, uploading = True), ["prompt_notice"]),
-        ("a hold while files go", _press("Enter", "hi", uploading = True), ["hold", "hold"]),
+        ("a hold while files go", _press("Enter", "hi", uploading = True), [HOLD_CUE, "hold"]),
         ("a command", _press("Command+Shift+Enter", "/info", held = True, busy = True), ["send_draft"]),
         ("a command while files go", _press("Enter", "/info", uploading = True), ["send_draft"]),
-        ("a goal", _press("Enter", "/goal win"), ["send", "send_draft"]),
+        ("a goal", _press("Enter", "/goal win"), [SEND_CUE, "send_draft"]),
         ("a goal cleared", _press("Enter", "/goal clear"), ["send_draft"]),
         ("a window command not carried out here yet", _press("Enter", "/load"), ["send_draft"]),
-        ("a path", _press("Enter", "/usr/local"), ["hold", "hold"]),
-        ("clear", _press("clear", "hi"), ["discard", "clear_prompt"]),
+        ("a path", _press("Enter", "/usr/local"), [HOLD_CUE, "hold"]),
+        ("clear", _press("clear", "hi"), [CLEAR_CUE, "clear_prompt"]),
         ("clear of nothing", _press("clear"), ["clear_prompt"]),
     ]:
         if got != want:
