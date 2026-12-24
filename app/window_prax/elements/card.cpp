@@ -25,6 +25,7 @@ struct Outline {
     float width = 0.0f;
     PrColor ink{};
     bool still = false;
+    double battery_idle_seconds = 0;    // Frame::idle_animation
     w::MotionCurve curve;
     w::Motion motion = w::Motion::Ease;
     double seconds = 1.5, floor = 0.0, dim = 0.0, peak = 1.0;
@@ -34,11 +35,12 @@ struct Outline {
         std::optional<PrColor> color;
         std::optional<bool> held;
         std::optional<w::Motion> moves;
-        std::optional<double> cycle, low, dark, bright;
+        std::optional<double> cycle, low, dark, bright, battery;
         if (!r.length(node, "width", wide, at) || !r.color(node, "ink", color, at) || !r.flag(node, "still", held, at) ||
             !r.choice(node, "motion", kMotions, moves, at) || !r.number(node, "seconds", 0.001, 3600, cycle, at) ||
             !r.number(node, "floor", 0, 1, low, at) || !r.number(node, "dim", 0, 1, dark, at) ||
-            !r.number(node, "peak", 1, 100, bright, at)) {
+            !r.number(node, "peak", 1, 100, bright, at) ||
+            !r.number(node, "battery_idle_seconds", 0, 3600, battery, at)) {
             return false;
         }
         if (!wide || !color || !cycle || !low || !dark || !bright) {
@@ -67,6 +69,7 @@ struct Outline {
         width = *wide;
         ink = *color;
         still = held.value_or(false);
+        battery_idle_seconds = battery.value_or(0);
         motion = moves.value_or(w::Motion::Ease);
         seconds = *cycle;
         floor = *low;
@@ -169,7 +172,7 @@ public:
         const PrLayoutNode face = spec_.extend_x || spec_.extend_y ? reach(f) : card_;
         for (Element* child : spec_.children) f.declare(*child, card_);
         moving_ = spec_.outline && spec_.outline->width > 0 && !spec_.outline->still &&
-                  !prUiUserPreferences(f.ui).reducedMotion;
+                  f.idle_animation(spec_.outline->battery_idle_seconds);
         if (spec_.outline && spec_.outline->width > 0) ring(f, face);
     }
 

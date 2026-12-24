@@ -53,7 +53,7 @@ bool GoalBox::read(Reader& r, const JsonValue* node, const std::string& where) {
     if (node->as_object() == nullptr) return r.fail(where + " is not an object");
     Spec s;
     std::optional<float> radius, padding, outline, top, rest, glow;
-    std::optional<double> weight, wide, high, seconds, floor, dim, peak, strength;
+    std::optional<double> weight, wide, high, seconds, floor, dim, peak, strength, battery;
     std::optional<PrColor> ink;
     std::optional<bool> still;
     std::optional<window::Motion> motion;
@@ -66,7 +66,7 @@ bool GoalBox::read(Reader& r, const JsonValue* node, const std::string& where) {
         !r.length(*node, "outline_width", outline, where) || !r.length(*node, "top", top, where) ||
         !r.length(*node, "rest", rest, where) || !r.number(*node, "max_width_fraction", 0.05, 1, wide, where) ||
         !r.number(*node, "max_height_fraction", 0.05, 1, high, where) || !r.color(*lamp, "ink", ink, at) ||
-        !r.flag(*lamp, "still", still, at) || !r.choice(*lamp, "motion", kMotions, motion, at) ||
+        !r.flag(*lamp, "still", still, at) || !r.number(*lamp, "battery_idle_seconds", 0, 3600, battery, at) || !r.choice(*lamp, "motion", kMotions, motion, at) ||
         !r.number(*lamp, "seconds", 0.001, 3600, seconds, at) || !r.number(*lamp, "floor", 0, 1, floor, at) ||
         !r.number(*lamp, "dim", 0, 1, dim, at) || !r.number(*lamp, "peak", 1, 100, peak, at) ||
         !r.length(*lamp, "glow_radius", glow, at) || !r.number(*lamp, "glow_strength", 0, 1, strength, at) ||
@@ -84,6 +84,7 @@ bool GoalBox::read(Reader& r, const JsonValue* node, const std::string& where) {
     s.max_height = high.value_or(1.0);
     s.lamp.ink = *ink;
     s.lamp.still = still.value_or(false);
+    s.lamp.battery_idle_seconds = battery.value_or(0);
     s.lamp.motion = motion.value_or(window::Motion::Ease);
     s.lamp.seconds = *seconds;
     s.lamp.floor = floor.value_or(0.0);
@@ -201,7 +202,7 @@ void GoalBox::declare(Frame& f, PrLayoutNode parent, PrLayoutNode area, bool flu
     untouched(over);
 
     // Its light, the caret's: brightness goes with the square of it.
-    moving_ = !s.lamp.still && !prUiUserPreferences(f.ui).reducedMotion;
+    moving_ = !s.lamp.still && f.idle_animation(s.lamp.battery_idle_seconds);
     const window::PipPulse pulse{&s.lamp.curve, s.lamp.seconds, s.lamp.floor, s.lamp.motion};
     const double light = static_cast<double>(std::lround((moving_ ? pulse.opposite(clock) : 1.0) * 255)) / 255.0;
     const double peak =

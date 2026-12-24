@@ -143,6 +143,7 @@ struct SelectionLook {
 struct Spec {
     std::uint64_t session = 0;
     bool active = true, focus = true, animate = true, bold = false;
+    double battery_idle_seconds = 0;    // Frame::idle_animation
     std::size_t limit = 0;
     std::size_t spans = 0;
     float width_percent = 100, height = 0, padding_x = 0, line_pitch = 1, max_lines = 1, border_width = 0, radius = 0;
@@ -333,6 +334,9 @@ bool Prompt::read(Reader& r, const JsonValue& node, const std::string& where) {
         return true;
     };
     std::optional<double> limit, spans;
+    std::optional<double> battery;
+    if (!r.number(node, "battery_idle_seconds", 0, 3600, battery, where)) return false;
+    s.battery_idle_seconds = battery.value_or(0);
     if (!flag("active", s.active) || !flag("focus", s.focus) || !flag("animate", s.animate) || !flag("bold", s.bold) ||
         !r.number(node, "limit", 1, 1024.0 * 1024.0, limit, where) || !r.number(node, "spans", 0, 4096, spans, where) ||
         !number(node, "width_percent", 1, 100, s.width_percent, where) || !length(node, "height", s.height, where) ||
@@ -942,8 +946,9 @@ void Prompt::caret(Frame& f, PrLayoutNode box, PrLayoutNode edit) {
 
     // Its light (v1: promptLamp, scannerLamp, lampGlow, glowShadows).
     const window::PipPulse pulse{&look.pulse.curve, look.pulse.seconds, look.floor, look.pulse.motion};
-    pulsing_ = pulsing_ || spec_.animate;
-    const double lit = spec_.animate ? pulse.opposite(f.scanner_strips.clock(window::ScannerStrips::session_key(spec_.session), f.time_s)) : 1.0;
+    const bool moves = spec_.animate && f.idle_animation(spec_.battery_idle_seconds);
+    pulsing_ = pulsing_ || moves;
+    const double lit = moves ? pulse.opposite(f.scanner_strips.clock(window::ScannerStrips::session_key(spec_.session), f.time_s)) : 1.0;
     const auto level = static_cast<std::uint8_t>(std::lround(std::clamp(lit, 0.0, 1.0) * 255));
     const double peak = std::lround(std::clamp(headroom(f), 1.0f, look.peak) * 64) / 64.0;
     const double light = level / 255.0;
@@ -1038,9 +1043,10 @@ void Prompt::declare(Frame& f, PrLayoutNode parent) {
     if (focused) {
         const auto& s = spec_.selection;
         const bool selected = prior.anchor != prior.caret;
-        pulsing_ = pulsing_ || (selected && spec_.animate);
+        const bool moves = spec_.animate && f.idle_animation(spec_.battery_idle_seconds);
+        pulsing_ = pulsing_ || (selected && moves);
         const double phase = std::fmod(f.time_s, s.pulse.seconds) / s.pulse.seconds;
-        const double wave = spec_.animate ? window::sampleCurve(s.pulse.curve, phase, s.pulse.motion) : 1.0;
+        const double wave = moves ? window::sampleCurve(s.pulse.curve, phase, s.pulse.motion) : 1.0;
         const double top = std::clamp(headroom(f), 1.0f, s.peak);
         const double gain = std::round(64 * (s.floor + (top - s.floor) * (0.5 + s.amplitude * (wave - 0.5)))) / 64;
         selection_fill = faded(linear_gain(spec_.caret.ink, gain), s.opacity);

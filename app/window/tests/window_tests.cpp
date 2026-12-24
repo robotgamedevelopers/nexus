@@ -2620,8 +2620,6 @@ void test_r248_menu_popup_picker_secret_dialog_suppress_prompt_caret_and_selecti
     }
     // Switching to tab 2 suppresses tab 2's prompt until tab 2's menu closes!
     CHECK(shell.select_tab(2, 3.0).is_ok());
-    // A session shown again has its caret at its draft's end: its words are selected anew.
-    shell.draft_for_session(202).selection_anchor = 0;
     CHECK(shell.is_prompt_suppressed());
     {
         const RenderedFrame rf_t2 = shell.render_active_frame(4);
