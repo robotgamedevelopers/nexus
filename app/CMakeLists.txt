@@ -344,6 +344,8 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/ai_facts.cpp
         engine/attention_facts.h
         engine/attention_facts.cpp
+        engine/picker_facts.h
+        engine/picker_facts.cpp
         engine/session_actions.cpp
         engine/prompt_keys.cpp
         engine/secret_service.h
@@ -1001,7 +1003,7 @@ if(NEXUS_UNIFIED_ENGINE)
                 cursor_meter bus_peer_notice secret_redaction
                 model_effort_switch scheduled_wake slash_commands board_roundtrip
                 repeating_wake_cancel turn_interrupt
-                child_agents tool_call_lifecycle starlark_reload image_sync usage_meter session_facts sync_facts ai_facts attention dashboards window_keys window_kept terminals
+                child_agents tool_call_lifecycle starlark_reload image_sync usage_meter session_facts sync_facts ai_facts attention picker_facts dashboards window_keys window_kept terminals
                 session_name reply_image attachment transcript unsent_file
                 three_ai_concurrent window_handover resize_keyboard session_waits
                 secret_dialog secrets multiline_composer transcript_scroll client_lock

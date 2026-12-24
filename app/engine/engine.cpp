@@ -2297,6 +2297,9 @@ Status UnifiedServerEngine::open_components(
             return Status{Code::os, 0, "could not publish the AIs' facts: " + published.message()};
         }
     }
+    picker_facts_ = std::make_unique<PickerFacts>(*store_, *drivers_, [this](const std::string& sid, const std::string& ai) {
+        return cfg_.allow_window_prompt && cfg_.allow_window_prompt(sid, ai);
+    });
     attention_ = std::make_unique<AttentionFacts>(*store_, [this]() -> std::uint64_t {
         if (!starlark_) return 0;
         const auto said = starlark_->call("scripts/policy/attention.star", "long_turn_seconds", "[]");
@@ -3222,6 +3225,7 @@ void UnifiedServerEngine::close() {
     starlark_caps_.reset();
     ai_facts_.reset();
     attention_.reset();
+    picker_facts_.reset();
     cursor_.reset();
     bus_.reset();
     bus_wake_sink_.reset();
@@ -3712,6 +3716,9 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
             if (route && ((route->op == "effort" && route->args.size() == 1) ||
                           (route->op == "model" && route->args.size() == 2)))
                 refusal = setting_refusal(row.session_id, false, route->args.back());
+            std::optional<drivers::Status> typed;
+            if (route && !is_action && (route->op == "model" || route->op == "effort"))
+                typed = typed_setting(row.session_id, route->op, route->args);
             const auto* pre_sess = drivers_->session(row.session_id);
             const std::string seat_name = pre_sess ? pre_sess->config.ai_name : std::string{};
             const std::string seat_ai = bus::ascii_lower(seat_name);
@@ -3725,6 +3732,8 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
                 ? drivers_->submit_prompt(row.session_id, row.prompt, &result.turn_id, false, now_ms)
                 : is_action && !is_stop
                 ? carry_out_session_action(row, now_ms)
+                : typed
+                ? *typed
                 : refusal
                 ? drivers_->append_mid_turn_notice(row.session_id, *refusal)
                 : route && route->op == "name"
@@ -4132,6 +4141,11 @@ std::size_t UnifiedServerEngine::tick_bus() {
         if (ai_facts_) {
             if (const auto facts = ai_facts_->tick(steady_ms); !facts.is_ok()) {
                 std::fprintf(stderr, "nexus engine: the AIs' facts were not written: %s\n", facts.message().c_str());
+            }
+        }
+        if (picker_facts_) {
+            if (const auto pickers = picker_facts_->tick(); !pickers.is_ok()) {
+                std::fprintf(stderr, "nexus engine: what the pickers choose from was not written: %s\n", pickers.message().c_str());
             }
         }
         if (attention_) {

@@ -11,6 +11,7 @@
 #include "app/sync/session_cursor.h"
 #include "app/sync/dashboards.h"
 #include "app/sync/session_info.h"
+#include "app/sync/picker_info.h"
 
 #include <string_view>
 
@@ -36,7 +37,7 @@ inline bool window_session_record_kind(std::string_view kind) {
            kind == sync::kKindSessionCompacting ||
            kind == sync::kKindDashboards ||
            kind == sync::kKindAiInfo || kind == sync::kKindAttention || kind == sync::kKindServerRun ||
-           kind == sync::kKindWindowView;
+           kind == sync::kKindWindowView || kind == sync::kKindModelCatalog || kind == sync::kKindArchivedSession;
 }
 
 // The local window also reads the person's window layer (ui_layer); start_sync_channel still keeps it

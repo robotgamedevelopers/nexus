@@ -81,6 +81,8 @@ struct PromptValidationLimits {
 // neither, which shows as the configured label. /name alone is answered with it, in the conversation; a name set or
 // cleared is silent.
 [[nodiscard]] std::string read_session_name(const store::Store& store, const std::string& session_id);
+// The name a session with none of its own takes from the person's prompt; empty for one that gives none (a command).
+[[nodiscard]] std::string session_name_of_prompt(std::string_view prompt);
 [[nodiscard]] std::string read_replicated_session_name(const WindowSync& win, std::uint64_t session_id);
 
 // Replicated per-session live/error status (separate kind "session_status" so v1 readers of

@@ -18,6 +18,7 @@
 #include "app/engine/committed_definition.h"
 #include "app/engine/seat_endpoints.h"
 #include "app/engine/attention_facts.h"
+#include "app/engine/picker_facts.h"
 #include "app/engine/walled_runner.h"
 #include "app/engine/driver_polling.h"
 #include "app/engine/jobs_store.h"
@@ -538,6 +539,10 @@ private:
     std::string session_name_answer(const std::string& sid) const;
     // The person's acts on a session (session_actions.cpp).
     drivers::Status carry_out_session_action(const sync::PromptOutboxRecord& row, std::uint64_t now_ms);
+    // A typed /model or /effort (`op`) by the models the session's harness offers (scripts/views/setting_commands.star);
+    // nullopt while none are known.
+    std::optional<drivers::Status> typed_setting(const std::string& sid, const std::string& op,
+                                                 const std::vector<std::string>& args);
     // Why the session's harness has no such model or effort, in the game's words; nullopt when it may be tried.
     std::optional<std::string> setting_refusal(const std::string& sid, bool model, const std::string& text);
     store::Status record_action_result(const sync::PromptOutboxRecord& row, const sync::PromptDispatchOutcome& result);
@@ -635,6 +640,7 @@ private:
     std::unique_ptr<sync::SessionCursorEngine> cursor_;
     std::unique_ptr<AiFacts> ai_facts_;
     std::unique_ptr<AttentionFacts> attention_;
+    std::unique_ptr<PickerFacts> picker_facts_;
     std::unique_ptr<sync::ServerSync> server_sync_;
     // What every window's sync is given: the kinds it may see, and who answers its commands, blobs and files.
     std::unique_ptr<sync::ServerSync> make_window_sync(std::uint64_t window, sync::ChannelTransport& transport,

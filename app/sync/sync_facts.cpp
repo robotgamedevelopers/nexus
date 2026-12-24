@@ -7,6 +7,7 @@
 #include "session_cursor.h"
 #include "dashboards.h"
 #include "session_info.h"
+#include "picker_info.h"
 
 #include <cstdint>
 #include <vector>
@@ -242,6 +243,38 @@ std::optional<std::string> ai_facts(const store::Record& r) {
         .done();
 }
 
+// In the shape v1's picker reads (window_rules.star picker_state): the names in order, and what each has by its name.
+std::optional<std::string> catalog_facts(const store::Record& r) {
+    ModelCatalogRecord c;
+    if (!decode_model_catalog_record(r.value, c)) return std::nullopt;
+    std::vector<std::string> order;
+    Obj models, contexts, resolved, defaults;
+    for (const CatalogModel& m : c.models) {
+        order.push_back(quoted(m.id));
+        std::vector<std::string> efforts;
+        for (const auto& e : m.efforts) efforts.push_back(quoted(e));
+        models.raw(m.id, array_of(efforts));
+        if (!m.family.empty()) contexts.raw(m.id, Obj().str("family", m.family).str("context", m.context).done());
+        if (!m.resolved.empty()) resolved.str(m.id, m.resolved);
+        if (!m.default_effort.empty()) defaults.str(m.id, m.default_effort);
+    }
+    return Obj()
+        .str("harness", c.harness)
+        .str("account", c.account)
+        .raw("order", array_of(order))
+        .raw("models", models.done())
+        .raw("contexts", contexts.done())
+        .raw("resolved", resolved.done())
+        .raw("default_efforts", defaults.done())
+        .done();
+}
+
+std::optional<std::string> archived_facts(const store::Record& r) {
+    ArchivedSessionRecord a;
+    if (!decode_archived_session_record(r.value, a)) return std::nullopt;
+    return Obj().num("session_id", a.session_id).str("ai", a.ai).str("name", a.name).done();
+}
+
 std::optional<std::string> attention_facts(const store::Record& r) {
     AttentionRecord a;
     if (!decode_attention_record(r.value, a)) return std::nullopt;
@@ -292,7 +325,8 @@ bool sync_facts_kind(std::string_view kind) noexcept {
            kind == kKindSessionAgents || kind == kKindSessionStatus || kind == kKindSessionPromptQueue ||
            kind == kKindSessionInfo || kind == kKindSessionCredits || kind == kKindSessionGoal ||
            kind == kKindSessionCompacting || kind == kKindDashboards ||
-           kind == kKindAiInfo || kind == kKindAttention || kind == kKindServerRun || kind == kKindWindowView;
+           kind == kKindAiInfo || kind == kKindAttention || kind == kKindServerRun || kind == kKindWindowView ||
+           kind == kKindModelCatalog || kind == kKindArchivedSession;
 }
 
 namespace {
@@ -311,6 +345,8 @@ std::optional<std::string> decoded_facts(std::string_view kind, const store::Rec
     if (kind == kKindSessionCompacting) return compacting_facts(record);
     if (kind == kKindDashboards) return dashboards_facts(record);
     if (kind == kKindAiInfo) return ai_facts(record);
+    if (kind == kKindModelCatalog) return catalog_facts(record);
+    if (kind == kKindArchivedSession) return archived_facts(record);
     if (kind == kKindAttention) return attention_facts(record);
     if (kind == kKindServerRun || kind == kKindWindowView) {
         std::uint64_t value = 0;

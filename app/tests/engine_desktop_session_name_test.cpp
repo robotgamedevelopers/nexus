@@ -29,7 +29,8 @@ void test_the_lists() {
                                       sync::kKindSessionAgents, sync::kKindSessionStatus,
                                       sync::kKindSessionTranscript, sync::kKindSessionPromptQueue,
                                       sync::kKindSessionInfo, sync::kKindSessionCredits,
-                                      sync::kKindSessionGoal, sync::kKindSessionCompacting}) {
+                                      sync::kKindSessionGoal, sync::kKindSessionCompacting,
+                                      sync::kKindModelCatalog, sync::kKindArchivedSession}) {
             require(list(kind), "both windows read every projected session kind");
         }
         // Raw driver, bus and outbox records never reach a window.

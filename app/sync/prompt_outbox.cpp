@@ -116,6 +116,11 @@ bool decode_u64_be(store::ByteSpan data, std::uint64_t& out) {
 
 }  // namespace
 
+std::string session_name_of_prompt(std::string_view prompt) {
+    prompt = trim_name_text(prompt);
+    return prompt.empty() || prompt.front() == '/' ? std::string() : short_session_name(prompt);
+}
+
 bool parse_canonical_session_id(std::string_view sid, std::uint64_t& out_sid) noexcept {
     if (sid.empty() || sid.size() > 20u) return false;
     if (sid[0] < '1' || sid[0] > '9') return false;

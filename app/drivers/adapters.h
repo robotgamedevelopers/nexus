@@ -29,12 +29,23 @@ struct CatalogModelEntry {
     std::vector<std::string> efforts;
     std::string default_effort;
     bool is_default = false;
+    std::string resolved;   // the id the harness says this name stands for ("fable" -> "claude-fable-5-2"); may be empty
+    // One model offered with two contexts: its family ("fable") and this row's context ("1m", empty for the standard
+    // one), by which a script tells the rows apart (scripts/views/model_names.star). No family: the name is enough.
+    std::string family;
+    std::string context;
+    std::string value;      // Claude: the SDK value its key stands for when that is no clean name; never shown
+    bool operator==(const CatalogModelEntry& o) const {
+        return id == o.id && efforts == o.efforts && default_effort == o.default_effort && is_default == o.is_default &&
+               resolved == o.resolved && family == o.family && context == o.context && value == o.value;
+    }
 };
 
 struct HarnessCatalog {
     Harness harness = Harness::Mock;
     std::uint64_t refreshed_at_ms = 0;
     std::vector<CatalogModelEntry> models;
+    std::string account = {};    // the account it was offered on; empty: the harness's own login
 };
 
 // Persists and sweeps 24h vendor CLI model catalogs inside Layer A2 `app/store`.
@@ -46,7 +57,12 @@ public:
                               std::uint64_t interval_ms = kCatalogSweepIntervalMs);
 
     static Status save(store::Store& st, const HarnessCatalog& cat);
-    static Status load(const store::Store& st, Harness harness, std::optional<HarnessCatalog>& out);
+    // The stored form of a catalog (its size is what v1 bounds).
+    static std::string encode(const HarnessCatalog& cat);
+    static Status load(const store::Store& st, Harness harness, std::optional<HarnessCatalog>& out,
+                       const std::string& account = {});
+    // Every catalog kept; one that does not read is left out, as if it were not there.
+    static std::vector<HarnessCatalog> load_all(const store::Store& st);
 };
 
 // Parses catalog lists from native harness initialization / model/list JSON responses.
@@ -120,7 +136,9 @@ public:
     std::string encode_steer(std::uint64_t req_id, std::uint64_t turn, std::uint64_t steer_id,
                              std::string_view vendor_sid, std::string_view text);
     std::string encode_stop(std::uint64_t req_id, std::uint64_t turn, std::string_view vendor_sid) const;
-    std::string encode_catalog_query(std::uint64_t req_id) const;
+    // Codex and Muse: asks the models they offer, from `cursor` on (empty: the first page); empty for the others, which
+    // name them in another answer.
+    std::string encode_model_list(std::uint64_t req_id, const std::string& cursor) const;
     // Codex: asks the goal its thread holds. The id carries the goal's revision, so an answer that a later notification
     // has overtaken is known for old.
     std::string encode_goal_query() const;
@@ -303,6 +321,10 @@ private:
     std::string parent_model_;
     std::string parent_effort_;
     std::string session_model_;
+    std::string claude_model_;    // the model of Claude's own last message, whose window its result tells
+    std::map<std::string, std::uint64_t> claude_windows_;  // each model's context size, as the results so far told it
+    // `model` answers now: its context's size, when a result has told it before (v1 driver.ts applyPrimaryModel).
+    std::optional<std::uint64_t> claude_answers_as(const std::optional<std::string>& model);
     std::string session_effort_;
     std::vector<std::string> offered_models_;
     std::map<std::string, std::vector<std::string>> model_efforts_;

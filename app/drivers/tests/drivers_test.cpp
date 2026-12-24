@@ -1110,6 +1110,42 @@ void test_all_five_harness_wall_and_launch_specs() {
     std::printf("  PASS test_all_five_harness_wall_and_launch_specs\n");
 }
 
+// What the conversation holds is the AI's own last message's usage (v1 driver.ts meterContextUsed), which Claude's result
+// leaves out: a sub-agent's message is not it, and the result changes nothing in it.
+void test_claude_context_is_its_last_messages() {
+    HarnessAdapter a(Harness::Claude);
+    const auto held = [&](std::string_view line) {
+        std::vector<proto::DriverMessage> out;
+        CHECK(a.feed_vendor_line(line, 1, out, 1).is_ok());
+        std::string all;
+        for (const auto& m : out) {
+            if (const auto* mu = std::get_if<proto::MeterUpdate>(&m)) {
+                if (mu->context_used) all += std::to_string(*mu->context_used) + (mu->context_window ? " " : ";");
+                if (mu->context_window) all += "of " + std::to_string(*mu->context_window) + ";";
+            }
+            if (const auto* dn = std::get_if<proto::Done>(&m)) all += dn->usage && dn->usage->context_used ? "done with it;" : "done;";
+        }
+        return all;
+    };
+    CHECK(held(R"({"type":"assistant","message":{"id":"m1","content":[],"usage":{"input_tokens":100,"output_tokens":20,"cache_read_input_tokens":30,"cache_creation_input_tokens":10}}})") == "160;");
+    CHECK(held(R"({"type":"assistant","parent_tool_use_id":"t1","message":{"id":"m2","content":[],"usage":{"input_tokens":999}}})").empty());
+    CHECK(held(R"({"type":"assistant","message":{"id":"m3","content":[]}})").empty());
+    CHECK(held(R"({"type":"result","subtype":"success","is_error":false,"result":"done","usage":{"input_tokens":100,"output_tokens":20}})") == "done;");
+    // Its size is the answering model's, among those that ran.
+    CHECK(held(R"({"type":"assistant","message":{"id":"m4","model":"claude-opus-5-6","content":[],"usage":{"input_tokens":5}}})") == "5;");
+    CHECK(held(R"({"type":"result","subtype":"success","is_error":false,"result":"done","usage":{},"modelUsage":{"claude-haiku-4-5":{"contextWindow":200000},"claude-opus-5-6":{"contextWindow":1000000}}})") == "of 1000000;done;");
+    // Another model's size shows from its first word on, once a result has told it: at the turn's start, or at its message
+    // with or without a usage. One no result has told yet leaves the size as it is.
+    CHECK(held(R"({"type":"system","subtype":"init","session_id":"s1","model":"claude-haiku-4-5"})") == "of 200000;");
+    CHECK(held(R"({"type":"assistant","message":{"id":"m5","model":"claude-opus-5-6","content":[],"usage":{"input_tokens":7}}})") == "7 of 1000000;");
+    CHECK(held(R"({"type":"assistant","message":{"id":"m6","model":"claude-haiku-4-5","content":[]}})") == "of 200000;");
+    CHECK(held(R"({"type":"assistant","parent_tool_use_id":"t1","message":{"id":"m7","model":"claude-opus-5-6","content":[]}})").empty());
+    CHECK(held(R"({"type":"assistant","message":{"id":"m8","model":"claude-fable-5-2","content":[],"usage":{"input_tokens":3}}})") == "3;");
+    // A result that leaves the answering model out goes by what an earlier one told of it.
+    CHECK(held(R"({"type":"assistant","message":{"id":"m9","model":"claude-opus-5-6","content":[]}})") == "of 1000000;");
+    CHECK(held(R"({"type":"result","subtype":"success","is_error":false,"result":"done","usage":{},"modelUsage":{"claude-haiku-4-5":{"contextWindow":200000}}})") == "of 1000000;done;");
+}
+
 void test_harness_adapters_and_catalog_sweep() {
     // 1. Claude adapter: init, stream delta, child Task start/end, rate_limit_event, result cost/usage.
     HarnessAdapter claude(Harness::Claude);
@@ -2482,8 +2518,8 @@ void test_codex_failed_turn_keeps_driver_and_child() {
     CHECK(recovered->transcript.back().text == "Recovered");
     CHECK(mgr->driver_pid(cfg.session_id) == pid);
     CHECK(host.spawned_specs().size() == 1);
-    CHECK(methods == (std::vector<std::string>{"initialize", "initialized", "thread/start", "thread/goal/get", "turn/start",
-                                                "turn/start"}));
+    CHECK(methods == (std::vector<std::string>{"initialize", "initialized", "thread/start", "thread/goal/get", "model/list",
+                                                "turn/start", "turn/start"}));
 }
 
 void test_codex_boot_waits_for_thread_before_first_prompt() {
@@ -2543,10 +2579,11 @@ void test_codex_boot_waits_for_thread_before_first_prompt() {
     host.enqueue_stdout_all("{\"id\":" + std::to_string(*start_id) + ",\"result\":{\"thread\":{\"id\":\"th-42\"}}}");
     host.enqueue_stdout_all(R"({"id":999,"result":{"thread":{"id":"stale"}}})");
     pump(13);
-    CHECK(writes.size() == 5);
+    CHECK(writes.size() == 6);
     CHECK(writes[3].get_str("method") == "thread/goal/get");
-    CHECK(writes[4].get_str("method") == "turn/start");
-    const auto* params = writes[4].get("params");
+    CHECK(writes[4].get_str("method") == "model/list");
+    CHECK(writes[5].get_str("method") == "turn/start");
+    const auto* params = writes[5].get("params");
     CHECK(params && params->get_str("threadId") == "th-42");
     CHECK(mgr->session("42")->vendor_session_id == "th-42");
     CHECK(mgr->session("42")->open_turn != 0);
@@ -2558,26 +2595,26 @@ void test_codex_boot_waits_for_thread_before_first_prompt() {
     host.enqueue_stdout_all(
         R"({"method":"turn/completed","params":{"threadId":"stale","turn":{"id":"wrong","status":"completed"}}})");
     pump(13);
-    CHECK(writes.size() == 5);
+    CHECK(writes.size() == 6);
     CHECK(mgr->session("42")->open_turn != 0);
     CHECK(mgr->handle_driver_crash("42", "fixture stopped").is_ok());
     CHECK(mgr->admin_start("42", true, 14).is_ok());
-    CHECK(writes.size() == 6);
+    CHECK(writes.size() == 7);
     CHECK(writes.back().get_str("method") == "initialize");
     const auto retry_init = writes.back().get_u64("id");
     CHECK(retry_init && retry_init != init_id);
     host.enqueue_stdout_all("{\"id\":" + std::to_string(*retry_init) + ",\"result\":{}}");
     pump(15);
-    CHECK(writes.size() == 8);
-    CHECK(writes[6].get_str("method") == "initialized");
-    CHECK(writes[7].get_str("method") == "thread/resume");
-    CHECK(writes[7].get("params")->get_str("threadId") == "th-42");
-    const auto resume_id = writes[7].get_u64("id");
+    CHECK(writes.size() == 9);
+    CHECK(writes[7].get_str("method") == "initialized");
+    CHECK(writes[8].get_str("method") == "thread/resume");
+    CHECK(writes[8].get("params")->get_str("threadId") == "th-42");
+    const auto resume_id = writes[8].get_u64("id");
     CHECK(resume_id);
     host.enqueue_stdout_all("{\"id\":" + std::to_string(*resume_id) +
                             R"(,"error":{"code":-1,"message":"synthetic failure"}})");
     CHECK(!mgr->poll_session("42", 0, 16).is_ok());
-    CHECK(writes.size() == 8);
+    CHECK(writes.size() == 9);
     CHECK(mgr->session("42")->driver_down);
     CHECK(mgr->session("42")->open_turn == 0);
     CHECK(mgr->session("42")->last_error_code == "codex_startup");
@@ -9267,6 +9304,7 @@ int main(int argc, char** argv) {
         test_antigravity_settings_and_worker_agent();
         test_all_five_harness_wall_and_launch_specs();
         test_harness_adapters_and_catalog_sweep();
+        test_claude_context_is_its_last_messages();
         test_session_meter_and_nexus_health();
         test_credits_reset_at_hold_and_auto_wake();
         test_poll_session_reaps_eof_on_a_later_poll_without_sleeping();
