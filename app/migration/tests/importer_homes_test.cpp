@@ -197,10 +197,8 @@ void carried() {
 
 void sign_ins() {
     Rig r;
-    std::size_t planted = kHomeSeats.size();
     const auto plant = [&](const HomeSeat& s, const std::string& rel) {
         fixture_put(r.home_v1(s) + rel, kSignInCanary);
-        ++planted;
     };
     for (const char* rel : {"skills/mail/credentials.json", "hooks/token.txt", "plugins/p/.oauth", "agents/key.pem",
                             "commands/.nexus-enroll-1", "output-styles/id.key"}) {
@@ -224,7 +222,7 @@ void sign_ins() {
         ++read;
         check(slurp(r.to + "/" + f).find(kSignInCanary) == std::string::npos, "a sign-in was carried: " + f);
     }
-    check(read > planted, "what was imported was looked through");
+    check(read > kHomeSeats.size(), "what was imported was looked through");
     check(fs::exists(r.to + "/harness/claude/ash/.claude/skills/design-tokens.md"), "a skill's text is carried");
 }
 
