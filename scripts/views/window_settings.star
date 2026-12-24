@@ -107,17 +107,17 @@ _UI_STYLE = {
 # it; here the whole frame would be refused and the change never seen, so it is refused with the reason. The factors are
 # what fits at the shipped sizes. app_window_prax_settings_test draws every value that is left.
 _DRAWN = dict({
-    "body_size": (1, 1000), "label_size": (0.01, 1000), "meta_size": (0.01, 1000), "tool_size": (0.01, 1000),
-    "clock_size": (0.01, 1000), "heading_scale": (0.01, 30), "title_scale": (0.01, 30), "line_pitch": (1, 4000),
-    "tool_pitch": (1, 4000), "code_line_height": (0.01, 100), "small_line_height": (0.01, 100),
+    "body_size": (0, 1000), "label_size": (0.01, 1000), "meta_size": (0.01, 1000), "tool_size": (0.01, 1000),
+    "clock_size": (0.01, 1000), "heading_scale": (0.01, 30), "title_scale": (0.01, 30), "line_pitch": (0, 4000),
+    "tool_pitch": (0, 4000), "code_line_height": (0.01, 100), "small_line_height": (0.01, 100),
     "meta_line_height": (0.01, 100), "display_line_height": (0.01, 100), "normal_weight": (1, 1000),
     "heading_weight": (1, 1000), "letter_spacing": (0, 100), "list_column_em": (0, 3500), "quote_line_pitch": (0, 3500),
     "highlight_sdr_pulse": (0, 10), "highlight_sdr_flash": (0, 10), "image_copy_flash_opacity": (0, 1),
     "scanner_dim_gain": (0, 1), "scroll_page_fraction": (0, 10), "glyph_birth_spacing": (0, 3600),
 }, **{
-    "cursor_" + name + "_" + part: (0, 1)
+    "cursor_" + name + "_" + part: (0, most)
     for name in ["busy_dim", "busy_bright", "working", "idle", "down", "lost"]
-    for part in ["lightness", "chroma"]
+    for part, most in [("lightness", 1), ("chroma", 1), ("hue", 360)]
 })
 # ui_scroll's are above 0 and at most 10000, and these narrower.
 _UI_SCROLL = {
@@ -558,8 +558,9 @@ def layer_problem(layer):
     for name, kind in _KINDS.items():
         if name in layer and type(layer[name]) != kind:
             return _bad(name)
-    if not all([type(label) == "string" for label in config["tab_labels"].values()]):
-        return _bad("tab_labels")
+    for name in ["tab_labels", "command_help"]:
+        if not all([type(text) == "string" for text in config.get(name, {}).values()]):
+            return _bad(name)
     if not _number(config["quote_style"]["outline_width"]):
         return _bad("quote_style.outline_width")
     if "help" in layer or "command_help" in layer:

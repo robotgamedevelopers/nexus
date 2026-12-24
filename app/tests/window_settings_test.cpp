@@ -232,7 +232,8 @@ int run(const std::string& repo, std::size_t first, std::size_t step) {
                                                                              : got == want;
         const std::string root = key.substr(1, key.find_first_of(".\"", 1) - 1);
         const bool any_kind = root == "ui_style" ? value == "0" || value == "4096"
-                                                 : value.front() != '{' || root == "help" || root == "lock_idle_minutes";
+                                                 : value.front() != '{' || root == "help" || root == "command_help" ||
+                                                       root == "lock_idle_minutes";
         if (!same && want == "ok" && kStricter.count(root) != 0 && (got.rfind(root, 0) == 0 || got == "the rules failed") && any_kind) {
             ++stricter;
             continue;
