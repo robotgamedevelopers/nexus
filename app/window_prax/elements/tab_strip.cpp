@@ -304,6 +304,8 @@ public:
 
     const std::string& chosen_id() const override { return chosen_; }
 
+    bool settled(const Frame& f) const override { return press_.empty() && said_ != f.serial; }
+
     void set_quiet(bool quiet) override { quiet_ = quiet; }
 
 private:
