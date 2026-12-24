@@ -66,6 +66,8 @@ public:
     // it was, or (a directory that could not be synced) the new one may be there. It tries for a bounded time: a grant
     // just received holds the only live refresh token.
     virtual bool write(const vault::SecretBytes& record, std::string& why) = 0;
+    // Whether the disk holds `record` now, asked after a write that failed.
+    virtual bool holds(const vault::SecretBytes& record) = 0;
 };
 
 // The record in the server's vault: its own VaultStore on the engine's root (a worker never touches the engine's), the
@@ -85,6 +87,7 @@ public:
     VaultClaudeSignInStore(Where where, std::function<void()> pause, int lock_tries = 1);
     Found open(vault::SecretBytes& record, std::string& why) override;
     bool write(const vault::SecretBytes& record, std::string& why) override;
+    bool holds(const vault::SecretBytes& record) override;
 
     // Where a record of the account goes, for a sign-in: the seat that holds one, else `seats`' first that exists.
     // Takes the lock as open does; busy when it cannot be had.

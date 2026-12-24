@@ -308,14 +308,18 @@ void a_revoked_login_asks_and_a_sign_in_releases() {
 
 // The login is lost, the server restarts, the person signs in: what waited goes, prompted again or not.
 void a_lost_login_outlives_a_restart() {
-    for (const bool prompt_between : {false, true}) {
+    for (const int how : {0, 1, 2, 3}) {
+        const bool prompt_between = how % 2 == 1;
         Rig r(true, record_of(1, kStart));
+        if (how >= 2) CHECK(r.person("prompt-zero").is_ok());  // a driver has run, and its turn is open
         r.clock.now += 9 * kHour;
         r.wire->provider.live.clear();
         CHECK(r.person("first").is_ok());
         CHECK(r.look() == 1);
+        if (how >= 2) r.refuse();
         CHECK(r.snap().sign_in_held);
         r.eng->close();
+        r.host.tokens.clear();
         r.open();
         if (prompt_between) (void)r.person("again");
         CHECK(r.host.tokens.empty());
@@ -324,6 +328,9 @@ void a_lost_login_outlives_a_restart() {
             {(r.base / "vault").string(), nullptr, {}, "work", engine::claude_sign_in_seats({"emma"})},
             vault::SecretBytes(std::string_view(record_of(5, static_cast<double>(r.clock.now)))), {}, why));
         r.eng->claude_sign_in_stored("work");
+        // A server that starts again leaves a session whose driver had run down until the person's next prompt, whatever its
+        // login (how 2).
+        if (how == 2) CHECK(r.person("again").is_ok());
         CHECK((r.host.tokens == std::vector<std::string>{access_of(5)}));
         CHECK(r.host.sent("first") == 1);
     }
@@ -339,9 +346,21 @@ void no_settings_never_shuts_the_person_out() {
     CHECK(r.look() == 1);
     CHECK(r.look(6000) == 0);
     CHECK(r.host.tokens.size() == 1);
+    // Another AI's message waits for the answer; the person's prompt goes ahead of it.
+    CHECK(r.eng->drivers().submit_prompt("7", "peer-mail", nullptr, true, r.clock.now).is_ok());
+    CHECK(r.snap().queue.size() == 1);
     CHECK(r.person("prompt-two").is_ok());
-    CHECK(r.host.tokens.size() == 2 && r.host.sent("prompt-two") == 1);
+    CHECK(r.host.tokens.size() == 2 && r.host.sent("prompt-two") == 1 && r.host.sent("peer-mail") == 0);
     CHECK(!r.snap().sign_in_held);
+    r.answer();
+    CHECK(r.host.sent("peer-mail") == 1);
+
+    // Refused again, and the person restarts the AI: a driver starts now, for other AIs' messages to find.
+    r.refuse();
+    (void)r.look();
+    std::string answer;
+    CHECK(r.eng->drivers().restart_driver("7", true, r.clock.now, &answer).is_ok());
+    CHECK(r.host.tokens.size() == 3 && r.snap().driver_alive);
 }
 
 // The hidden tokens do not pile up: the last three sign-ins' are kept.

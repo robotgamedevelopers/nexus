@@ -76,6 +76,7 @@ struct World {
     std::unique_ptr<DriverSessionManager> mgr;
     ClaudeRenewals book;
     bool token_ended = false;
+    std::size_t looks = 0;  // at the stored token: the vault, in the engine
     std::uint64_t now = 1'800'000'000'000ULL;
 
     World() {
@@ -92,7 +93,10 @@ struct World {
         });
         mgr->set_login_renewer({[this](const SessionConfig& cfg, const DriverSessionManager::LoginRenewer::Turn& t) {
                                     return book.may_open(cfg.account, t.starting, t.refused, t.person,
-                                                         [this] { return token_ended; });
+                                                         [this] {
+                                                             ++looks;
+                                                             return token_ended;
+                                                         });
                                 },
                                 [this](const std::string& account) { return book.refused(account, now); }});
         for (const char* id : kIds) {
@@ -185,7 +189,10 @@ int main(int argc, char** argv) {
                     // The timed check: only a session with a go-on owed and nothing waiting shows a step.
                     const std::string before = shown(*w, s) + walk::boolean(w->book.waits(kAccount));
                     w->now += 6000;
-                    (void)w->mgr->poll_session(s, 0, w->now);
+                    const std::size_t looks = w->looks;
+                    for (int i = 0; i < 5; ++i) (void)w->mgr->poll_session(s, 0, w->now);
+                    // However often it is polled, a session that cannot go on does not read the vault each time (a turn that opens looks twice).
+                    if (w->looks > looks + 2) throw std::runtime_error("the stored token was read at every poll");
                     if (shown(*w, s) + walk::boolean(w->book.waits(kAccount)) != before) emit("go-on", on);
                     break;
                 }

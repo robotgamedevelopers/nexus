@@ -51,7 +51,8 @@ void UnifiedServerEngine::hide_claude_sign_in(std::string_view account, std::str
                                               std::string_view refresh) {
     if (!shared_redactor_) return;
     const std::string name = verified_claude_secret_name(account);
-    // The pairs of the last three sign-ins stay hidden: an older one is dead on both its tokens.
+    // The pairs of the last three sign-ins stay hidden: an older one was replaced three
+    // times over, and the redactor's own pattern for the provider's tokens still knows its shape.
     auto& pairs = claude_desk_->hidden[name];
     if (pairs.empty() || pairs.back().first.view_utf8() != access || pairs.back().second.view_utf8() != refresh) {
         pairs.emplace_back(vault::SecretBytes(access), vault::SecretBytes(refresh));
@@ -97,7 +98,10 @@ void UnifiedServerEngine::open_claude_renewals() {
              // A login that is not stored, or is lost, needs the person at once.
              if (roster_account_emails_.count(account) == 0) return false;
              const VerifiedStart stored = verified_start(*vault_, account, claude_account_roster(account), now());
-             if (stored.is != VerifiedStart::Is::token && stored.is != VerifiedStart::Is::renewing) return false;
+             if (stored.is != VerifiedStart::Is::token && stored.is != VerifiedStart::Is::renewing &&
+                 stored.is != VerifiedStart::Is::failed) {  // failed: the vault could not be read just then
+                 return false;
+             }
              const bool answered = claude_desk_->book.refused(account, static_cast<std::uint64_t>(now()));
              log(account, answered ? "a driver's token was refused; it is renewed before any sign-in is asked"
                                    : "refused again after two renewals: the person signs in");

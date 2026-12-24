@@ -1377,6 +1377,8 @@ if(NEXUS_UNIFIED_ENGINE)
                        invariant PROPERTY OthersGoOn NODEADLOCK)
             engine_tlc(app_engine_tlc_claude_login_wait_no_drain ClaudeLoginWait witnesses/WClaudeLoginWaitNoDrain.cfg
                        invariant PROPERTY OthersGoOn NODEADLOCK)
+            engine_tlc(app_engine_tlc_claude_login_wait_in_order ClaudeLoginWait witnesses/WClaudeLoginWaitInOrder.cfg
+                       invariant PROPERTY PersonGoes NODEADLOCK)
             engine_tlc(app_engine_tlc_claude_login_wait_forget ClaudeLoginWait witnesses/WClaudeLoginWaitForgetStart.cfg
                        invariant PROPERTY NothingLeft NODEADLOCK)
             foreach(seed 1 2 3)
