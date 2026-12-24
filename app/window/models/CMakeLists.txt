@@ -59,3 +59,19 @@ app_window_tlc(app_window_tlc_lock_trace_faulty AppClientLockTrace AppClientLock
                WALK app_window_walk DATA AppClientLockTraceData SEED 1 STEPS 1 FAULTY contentleak MODE --lock)
 app_window_tlc(app_window_tlc_ho_trace_faulty AppWindowHandoverTrace AppWindowHandoverTrace.cfg invariant PROPERTY Matches NODEADLOCK
                WALK app_window_walk DATA AppWindowHandoverTraceData SEED 1 STEPS 1 FAULTY dropdraft MODE --handover)
+
+# The "Disconnected" card (../disconnected.h): v1.0.80's model, its witnesses, and the walk over the carried code.
+app_window_tlc(app_window_tlc_disconnected Disconnected Disconnected.cfg pass NODEADLOCK)
+app_window_tlc(app_window_tlc_disconnected_blink WDisconnectedBlink witnesses/WDisconnectedBlink.cfg action PROPERTY NoBlink NODEADLOCK)
+app_window_tlc(app_window_tlc_disconnected_nograce WDisconnectedNoGrace witnesses/WDisconnectedNoGrace.cfg action PROPERTY NoFlash NODEADLOCK)
+app_window_tlc(app_window_tlc_disconnected_sticky WDisconnectedSticky witnesses/WDisconnectedSticky.cfg liveness NODEADLOCK)
+app_window_tlc(app_window_tlc_disconnected_terminal WDisconnectedTerminal witnesses/WDisconnectedTerminal.cfg invariant PROPERTY TerminalsFree NODEADLOCK)
+foreach(seed 1 2 3)
+    app_window_tlc(app_window_tlc_disconnected_trace_${seed} DisconnectedTrace DisconnectedTrace.cfg pass
+                   WALK app_window_disconnected_walk DATA DisconnectedTraceData SEED ${seed} STEPS 600)
+endforeach()
+# A step the model cannot take is the end of the trace's behaviour: a deadlock.
+app_window_tlc(app_window_tlc_disconnected_trace_no_grace DisconnectedTrace DisconnectedTrace.cfg deadlock
+               WALK app_window_disconnected_walk DATA DisconnectedTraceData SEED 1 STEPS 600 FAULTY no-grace)
+app_window_tlc(app_window_tlc_disconnected_trace_terminal DisconnectedTrace DisconnectedTrace.cfg deadlock
+               WALK app_window_disconnected_walk DATA DisconnectedTraceData SEED 1 STEPS 600 FAULTY terminal)

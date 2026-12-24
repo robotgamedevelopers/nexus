@@ -199,6 +199,10 @@ bool WindowHost::paint(const Context& c, std::uint32_t width_px, std::uint32_t h
     const bool covered = hand_drawn_covers(c.shell);
     if (!drawable || (covered && (!covered_ || !c.shell.painter_cards()))) painter_->cancel(c.time_s, true, true);
     covered_ = covered;
+    // Under the Disconnected card the tab keeps no press and no keyboard.
+    const bool held = c.shell.disconnected_holds();
+    if (held && !held_) painter_->cancel(c.time_s, true, true);
+    held_ = held;
     if (!drawable) return false;
     WindowPaint paint;
     paint.facts = &facts_;
@@ -268,6 +272,8 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
     }
     // Under one of the game's cards nothing else of the window has input: what the card leaves goes nowhere.
     const bool card = hand_drawn_covers(c.shell) && c.shell.painter_cards();
+    // Under the Disconnected card the strip works, and the keys the game lets by; the tab has nothing.
+    const bool held = !card && c.shell.disconnected_holds();
     // Escape during a drag cancels the drag (the kit's own rule) and goes no further. A drag of the page's is the page's.
     if (input.kind == InputKind::key_down && is_escape(input) && painter_->holds_press()) {
         painter_->cancel(c.time_s, false, false);
@@ -286,20 +292,21 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
         // A card's keys are the ones its own script knows, not the bindings'; and what is typed for a secret is its
         // field's alone.
         const bool asked = card ? !(c.shell.secret_dialog_covers() && key_may_type(input))
-                                : keys_.window_binds(c.game, c.sync, key_chord(input));
+                                : held || keys_.window_binds(c.game, c.sync, key_chord(input));
         if (asked && ask(c, window_key_event_json(input), actions, card ? nullptr : &keys_.layer_json()) &&
             actions != "[]" && actions != "null") {
             if (c.shell.header_input(c.time_s, act_kind)) act(c, actions);
             (void)refresh(c, error);
             return true;
         }
+        if (held) return false;   // a key it lets by, with no action of its own here yet: the hand-drawn window's
     }
-    if (!taken && (input.kind == InputKind::key_down || input.kind == InputKind::text)) {
+    if (!taken && !held && (input.kind == InputKind::key_down || input.kind == InputKind::text)) {
         taken = painter_->focused_input(input, c.time_s, events);
     }
     if (!taken) {
         dispatch(c, events);
-        return card;
+        return card || held;
     }
     // A lock that refuses it (idle too long) takes nothing the person chose, and a press asks to unlock.
     if (!c.shell.header_input(c.time_s, act_kind)) {

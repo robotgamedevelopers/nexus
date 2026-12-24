@@ -77,3 +77,13 @@ target_link_libraries(app_transcript_search_test PRIVATE nexus_app_window)
 target_compile_options(app_transcript_search_test PRIVATE ${app_window_warnings})
 add_test(NAME app_transcript_search_test COMMAND app_transcript_search_test)
 set_tests_properties(app_transcript_search_test PROPERTIES LABELS "unit" TIMEOUT 30)
+
+# The "Disconnected" card's notice (disconnected.h), and its walk for models/DisconnectedTrace.tla.
+add_executable(app_window_disconnected_test disconnected_test.cpp)
+target_link_libraries(app_window_disconnected_test PRIVATE nexus_app_window)
+target_compile_options(app_window_disconnected_test PRIVATE ${app_window_warnings})
+add_test(NAME app_window_disconnected_test COMMAND app_window_disconnected_test)
+set_tests_properties(app_window_disconnected_test PROPERTIES LABELS "unit" TIMEOUT 30)
+add_executable(app_window_disconnected_walk disconnected_walk.cpp)
+target_link_libraries(app_window_disconnected_walk PRIVATE nexus_app_window)
+target_compile_options(app_window_disconnected_walk PRIVATE ${app_window_warnings})

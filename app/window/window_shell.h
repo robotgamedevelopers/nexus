@@ -5,6 +5,7 @@
 
 #include "chrome.h"
 #include "client_lock.h"
+#include "disconnected.h"
 #include "codec.h"
 #include "secret_dialog.h"
 #include "terminal_audio.h"
@@ -149,6 +150,10 @@ public:
     // window draws neither. False while the painter has no window to show, when the hand-drawn ones are what the person
     // sees (app/engine/window_host.h).
     void set_painter_cards(bool drawn);
+    // The server is lost (disconnected.h), and its card stands over the tab in front, a dashboard's or an AI's: nothing
+    // typed, pressed or scrolled reaches that tab. Only where the painter draws the card.
+    DisconnectNotice& disconnect_notice() noexcept { return disconnect_; }
+    bool disconnected_holds() const noexcept;
     bool painter_cards() const noexcept { return painter_cards_; }
 
     // R248: Per-tab menus, pickers & popups suppress prompt caret/selection while open and restore on dismissal:
@@ -361,6 +366,7 @@ private:
     std::optional<PendingArchive> pending_archive_;
     bool painter_cards_ = false;
     bool help_ = false;
+    DisconnectNotice disconnect_;
 
 
     struct PromptQueue {

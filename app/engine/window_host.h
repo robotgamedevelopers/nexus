@@ -113,6 +113,7 @@ private:
     std::string drawn_layer_ = "{}";   // the settings layer the painter's tree was made with, a card's too
     Good good_;                 // the last frame the game made and the engine took, with nothing hand-drawn over it
     bool painted_ = false;      // the last frame drawn is the window's, not the hand-drawn picture alone
+    bool held_ = false;         // the Disconnected card was over the page at the last frame
     bool covered_ = false;      // a card was over the page at the last frame
     bool painted_locked_ = false;   // and it was the lock's
     bool drawable_ = false;     // the painter holds a tree for the state as it is

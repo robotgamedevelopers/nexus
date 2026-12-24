@@ -5605,7 +5605,9 @@ Status UnifiedWindowEngine::render_surface_rgba(
     }
     // An idle window locks by itself: the time is asked for on each frame, before anything is drawn.
     const auto lock_at = cfg_.frame_time_override ? cfg_.frame_time_override(frame_seq) : AnimationClock::Clock::now();
-    shell_.tick_lock(std::chrono::duration<double>(lock_at.time_since_epoch()).count());
+    const double now_sec = std::chrono::duration<double>(lock_at.time_since_epoch()).count();
+    shell_.tick_lock(now_sec);
+    follow_link(now_sec);
     const auto draw_by_hand = [&] {
         const window::RenderedFrame rf = shell_.render_active_frame(animation.step, win_sync_.get(),
                                                                      unnamed_session_, true);
@@ -5692,6 +5694,7 @@ sync::Status UnifiedWindowEngine::tick_window_sync() {
     }
     win_sync_->set_transcript_view(transcript_view(shell_));
     const auto status = win_sync_->tick();
+    link_failed_ = !status.is_ok();
     if (secrets_) {
         secrets_->tick();
         show_secret_ask();
@@ -5700,6 +5703,16 @@ sync::Status UnifiedWindowEngine::tick_window_sync() {
     apply_draft_submission_results();
     checkpoint_composers();
     return status;
+}
+
+// v1.0.80 src/frame_host.cpp stepDisconnect. Lost, as this window can tell today: its link gives no state, or what it
+// gives cannot be read (another wire version). A server that only goes silent is not seen: nothing says when the link
+// was last heard yet.
+void UnifiedWindowEngine::follow_link(double now_sec) {
+    if (!win_sync_ || awaiting_window_handover_) return;
+    const bool lost = link_failed_ || !win_sync_->ready();
+    link_heard_ = link_heard_ || !lost;
+    shell_.disconnect_notice().observe(link_heard_ && lost, static_cast<std::uint64_t>(std::max(0.0, now_sec) * 1000.0));
 }
 
 void UnifiedWindowEngine::route_input(const core::interface::Input& input) {

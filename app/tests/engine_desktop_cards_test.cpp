@@ -8,6 +8,7 @@
 #include "app/engine/secret_service.h"
 #include "app/engine/window_actions.h"
 #include "app/engine/window_host.h"
+#include "app/sync/wire.h"
 #include "app/window_prax/prax_painter.h"
 
 #include <chrono>
@@ -185,6 +186,51 @@ void run(const std::string& repo_root) {
     require(!shell.secret_dialog().is_open() && answers.back() == "cancelled", "and it is answered");
     painter->fails = false;
     desktop.pump();
+
+    // The server is lost: what it sends is of a wire this window cannot read. A second later the card holds the tab.
+    const auto text = [&](const std::string& typed) {
+        ci::Input in;
+        in.kind = ci::InputKind::text;
+        in.text = typed;
+        window.route_input(in);
+    };
+    text("kept");
+    require(shell.draft_for_session(alpha.session_id).text == "kept", "a draft before the loss");
+    sync::SyncVersion newer;
+    newer.wire_major = 99;
+    newer.min_reader_major = 99;
+    const auto alien = sync::wire::encode_frame(newer, sync::wire::MsgType::DeltaBatch, {});
+    desktop.link().inject_server_to_window(sync::kChannelState, store::ByteSpan(alien));
+    (void)draw();
+    g_now += 0.5;
+    (void)draw();
+    require(!shell.disconnected_holds(), "a loss of half a second shows nothing");
+    g_now += 0.6;
+    (void)draw();
+    (void)draw();
+    require(shell.disconnected_holds(), "a second of it shows the card");
+    const auto calm = draw();
+    text("lost");
+    key(kEnter);
+    key('x');
+    require(shell.draft_for_session(alpha.session_id).text == "kept", "the prompt keeps its text, takes none and sends nothing");
+    require(calm != std::vector<std::uint8_t>{}, "drawn");
+    ci::Input away;
+    away.kind = ci::InputKind::key_down;
+    away.key_sym = '1';
+#if defined(__APPLE__)
+    away.modifiers = ci::mod::super;
+#else
+    away.modifiers = ci::mod::alt;
+#endif
+    window.route_input(away);
+    require(shell.tab_strip().active_tab_id() != alpha.tab_id && shell.disconnected_holds(), "a tab key goes on, to a tab as held");
+    require(shell.select_tab(alpha.tab_id, g_now).is_ok(), "back");
+    window.window_sync()->on_link_reconnected();
+    require(desktop.pump_until([&] { return !shell.disconnected_holds(); }), "heard again, the card goes");
+    text("!");
+    require(shell.draft_for_session(alpha.session_id).text == "kept!", "and typing goes on where it was");
+    shell.draft_for_session(alpha.session_id).text.clear();
 
     // Left alone, the window locks by itself, with no input, and an open question goes.
     shell.client_lock() = window::ClientLock(60.0, true);

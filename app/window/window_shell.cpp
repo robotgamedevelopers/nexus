@@ -532,6 +532,11 @@ void WindowShell::set_painter_cards(bool drawn) {
     if (secrets_.is_open()) refresh_secret_overlay();   // the hand-drawn dialog goes, or stands in again
 }
 
+bool WindowShell::disconnected_holds() const noexcept {
+    const auto* tab = tabs_.active_tab();
+    return painter_cards_ && lock_.draws_content() && disconnect_.shown() && tab != nullptr && disconnect_covers(tab->group);
+}
+
 void WindowShell::refresh_secret_overlay() {
     if (!secrets_.is_open()) {
         secret_modal_id_ = kInvalidNode;
