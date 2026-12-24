@@ -856,7 +856,7 @@ void test_stream_redactor_never_cuts_a_whole_secret() {
     CHECK(!contains(out, "MIIE") && contains(out, "plain words, all good"));
 
     // A line that begins as the END marker does and cannot become one is text.
-    CHECK(contains(red.scrub("-----BEGIN PRIVATE KEY-----\nMIIEabcd\n-----END of report"), "-----END of report"));
+    CHECK(contains(red.scrub("-----BEGIN PRIVATE KEY-----\nMIIEabcd\n-----END of report, all good"), "-----END of report, all good"));
 }
 
 // Random texts made of what redaction can get wrong, cut anywhere. Two judges that share no code with the scanner: the
@@ -1020,7 +1020,9 @@ void test_stream_redactor_random_against_the_whole_text() {
         for (const std::string brk : {"\n", "\r\n", "\r", "\\n", "\\r\\n", "\\\\n"}) {
             Redactor plain;
             const std::string text = "-----BEGIN PRIVATE KEY-----" + brk + std::string(len, 'M') + brk + "MIIEsecond" + brk + "it ends.";
-            CHECK(plain.scrub(text) == "[REDACTED:PRIVATE_KEY]it ends.");
+            const std::string got = plain.scrub(text);
+            CHECK(got == "[REDACTED:PRIVATE_KEY]it ends.");
+            if (contains(got, "MIIE") || got.size() > 40) std::fprintf(stderr, "a line of %zu and %s: %s\n", len, text.substr(27, brk.size()).c_str(), got.substr(0, 90).c_str());
         }
     }
     {

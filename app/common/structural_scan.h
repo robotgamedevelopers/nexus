@@ -225,7 +225,7 @@ inline std::size_t end_in_line(Ahead& t, std::size_t from) noexcept {
 struct KeyLine {
     enum Kind { none, body, header, blank, closed } kind = none;
     std::size_t length = 0;
-    bool goes_on = false;  // body that reached the end of the text asked about
+    bool goes_on = false;  // body that reached as far as a look ahead goes
     bool broken = true;    // with its whole line break
 };
 
@@ -252,9 +252,9 @@ inline KeyLine key_line(Ahead& t, bool run) noexcept {
         if (const std::size_t close = end_of_label(t, next + 9); close > 0) return {KeyLine::closed, close};
     }
     if (end > from) {
-        // At the end of the text asked about, a break may be only its first half.
-        if (const std::size_t n = break_at(t, next); n > 0) return {KeyLine::body, next + n, false, next + n < t.text().size()};
-        if (run || end - from >= 24) return {KeyLine::body, end, end == t.text().size(), false};
+        // Where a look ahead ends, a break may be only its first half.
+        if (const std::size_t n = break_at(t, next); n > 0) return {KeyLine::body, next + n, false, next + n < kMaxHold};
+        if (run || end - from >= 24) return {KeyLine::body, end, end == kMaxHold, false};
     } else if (run) {
         return {KeyLine::body, 0, false, false};
     }
