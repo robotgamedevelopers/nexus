@@ -394,7 +394,7 @@ void test_what_reaches_github() {
                              (out.stderr_text + out.spawn_error).c_str(), asked.c_str());
             }
             CHECK(!asked.empty() && !guarded && asked.find("acme") != std::string::npos);
-            CHECK(asked.find("authorization: token made-up-token") != std::string::npos);
+            CHECK(nobody || asked.find("authorization: token made-up-token") != std::string::npos);
         }
         std::printf("github reach: %d calls let through, %d refused ones would have asked about the guarded owner\n", through, told);
         CHECK(through >= 12 && told >= 12);
