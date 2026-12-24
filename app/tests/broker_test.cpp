@@ -487,6 +487,8 @@ void test_mas_owner_is_configured_never_built_in() {
         // A refusal names no owner: the rule is the config's, not a person's.
         CHECK(gh.find("glenn") == std::string::npos);
     }
+}
+
 // nexus_github answers with v1's 131,072 bytes at most, and says so: "[output truncated]" (v1 nexus_rpc/broker_tools.py
 // _call, text). A short answer the runner itself cut says so too. nexus_ssh's run brings home what the job script
 // printed (ssh_job_test.cpp); what is not the script's, ssh's own words, is v1's text too: bytes made whole, the cut said.

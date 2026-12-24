@@ -356,6 +356,8 @@ void test_waiting_for_a_descriptor_slot() {
     CHECK(!waiting(m) && waiting(n));
     coord.shutdown();
     CHECK(coord.active_worker_count() == 0);
+}
+
 // Submits `n` jobs with work on one connection (manual executor, default 1,024 workers) and runs them all: every one
 // completes with exactly one reply, at most 1,024 run at once, and the queued ones start in submission order.
 void check_all_complete(std::size_t n) {

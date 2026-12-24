@@ -2063,7 +2063,7 @@ void forge_ci_status_newest_verdict() {
     MemoryAuditSink sink;
     AuditLog audit(clock, &sink);
     StaticCreds creds;
-    CallerIdentity emma{"emma", "EMMA", AiOwner::glenn, "sp", "mas-bandwidth"};
+    CallerIdentity emma{"emma", "EMMA", AiOwner::mas_owner, "sp", "mas-bandwidth"};
     RepoRef repo{"mas-bandwidth", "nexus"};
     using Run = PagedChecksHttp::Run;
     const std::string draft = "core-everywhere (not verified: draft)";
