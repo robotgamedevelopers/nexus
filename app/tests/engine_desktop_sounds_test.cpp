@@ -76,7 +76,11 @@ public:
         }
         return heard;
     }
-    void skip() { asked_ = steps_.tickets(); (void)plays(); }
+    void from_here() { asked_ = steps_.tickets(); }
+    void skip() {
+        from_here();
+        (void)plays();
+    }
 
 private:
     wa::UiAudioSteps steps_;
@@ -223,7 +227,6 @@ void by_hand(Desktop& desktop, Ear& ear, const window::TabState& alpha, const wi
 
 void the_lock(Desktop& desktop, Ear& ear) {
     auto& lock = desktop.shell().client_lock();
-    const auto was = std::move(lock);
     lock = window::ClientLock(60.0, true);
     require(!lock.draws_content(), "the window is locked");
     desktop.window().sounds().raise(window::sound_event::kPromptShown);
@@ -325,7 +328,7 @@ void run(const char* repo_root) {
         auto want = wa::renderCue(mine, 48000);
         while (!want.empty() && want.back() == 0) want.pop_back();
         require(ear.plays() == want, "the layer's cue is what plays");
-        ear = Ear(desktop.window(), tape, v1);
+        ear.from_here();
         // A layer whose cue is no cue silences that cue alone.
         set_layer(server, desktop, R"({"sounds":{"tab":"ding"}})");
         desktop.window().sounds().raise(window::sound_event::kTabSelected);
