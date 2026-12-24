@@ -172,35 +172,20 @@ def event(state, event, layer = {}):
         return [{"do": "open_link", "url": event["url"]}]
     return []
 
-def _near(a, b):
-    return abs(a - b) < 0.001
+# These hold whatever a value here is: the engine runs them on every edit, and an edit one of them fails is refused. What
+# v1.0.80 shipped is checked in app/window_prax/tests/reply_test.cpp.
 
-def test_the_shipped_look_is_v1s():
-    look = reply_look()
-    if look["ink"] != "#ffffff" or look["link_ink"] != "#86c5ff" or look["measure"] != 2240:
-        fail("the AI's text: %s %s %s" % (look["ink"], look["link_ink"], look["measure"]))
-    if not _near(look["width_percent"], 66.666667) or not _near(look["column_inset"], 1 + 22.4 + 29.96):
-        fail("two thirds of the column, less the panel's padding: %s %s" % (look["width_percent"], look["column_inset"]))
-    if not _near(look["quote"]["gap"], 9.7) or look["quote"]["ink"] != "#f3f3f380" or look["quote"]["edge"] != 0:
-        fail("a quote's bar and text: %s" % look["quote"])
-    if look["table"]["highlight_fill"] != "oklch(0.86 0.1 235)":
-        fail("a highlighted cell is the working blue: " + look["table"]["highlight_fill"])
-
-def test_each_kind_has_its_own_look():
-    bus = reply_look({}, "bus")
-    if bus["ink"] != "#86c5ff" or bus["link_ink"] != bus["ink"] or bus["prose"] or not bus["keep_breaks"]:
-        fail("another AI's message is in one ink and keeps its line ends")
-    person = reply_look({}, "person")
-    if not person["headings_as_text"] or person["images"] or not _near(person["quote"]["edge"], 3.08):
-        fail("a person's headings show as they typed them, and a quote stands off the bubble's edge")
+def test_each_kind_has_a_look():
+    for kind in ["ai", "person", "notice", "bus"]:
+        look = reply_look({}, kind)
+        if not look["ink"] or look["measure"] < 1 or look["quote"]["width"] < 1:
+            fail("a look for " + kind)
 
 def test_the_layer_changes_the_look():
-    look = reply_look({"transcript_style": {"ink": "#123456", "list_gap_em": 1}, "quote_style": {"show_marks": True}}, "ai", 2)
-    if look["ink"] != "#123456" or look["list_gap"] != 56 or look["quote"]["open"] != QUOTE_OPEN or look["code"]["padding"] != 12:
+    layer = {"transcript_style": {"ink": "#123456", "code_padding": 5}, "ui_style": {"body_size": 20}}
+    look = reply_look(layer, "ai", 2)
+    if look["ink"] != "#123456" or look["code"]["padding"] != 10 or reply_types(layer, 2)["body"]["size"] != 40:
         fail("the layer's values, at the text scale")
-    types = reply_types({"ui_style": {"body_size": 20}}, 2)
-    if types["body"]["size"] != 40 or types["title"]["size"] != 54:
-        fail("the text roles follow the body's size and the scale: %s" % types["title"])
 
 def test_a_link_opens():
     if event({}, {"kind": "link", "url": "https://example.com/"}) != [{"do": "open_link", "url": "https://example.com/"}]:
