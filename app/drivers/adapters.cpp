@@ -33,6 +33,67 @@ bool is_valid_catalog_id(std::string_view s) {
     return true;
 }
 
+// Claude's names for a model, as v1.0.80 reads them (drivers/claude/src/catalog.ts).
+// The context tag of an SDK value ("1m" for "claude-fable-5-2[1m]"), empty for a plain one or no SDK value.
+std::string claude_context_tag(std::string_view value) {
+    if (value.empty() || value.size() > 128 || value.back() != ']') return {};
+    const auto open = value.rfind('[');
+    if (open == std::string_view::npos || !is_valid_catalog_id(value.substr(0, open))) return {};
+    const auto tag = value.substr(open + 1, value.size() - open - 2);
+    if (tag.empty() || tag.size() > 16 ||
+        !std::all_of(tag.begin(), tag.end(), [](unsigned char c) { return std::isalnum(c) != 0; })) {
+        return {};
+    }
+    return std::string(tag);
+}
+
+// The context a value's tag names, in tokens; 0 for a plain value or another tag.
+std::uint64_t claude_context_size(std::string_view value) {
+    const std::string tag = claude_context_tag(value);
+    if (tag.size() < 2 || tag.size() > 7) return 0;
+    std::uint64_t n = 0;
+    for (std::size_t i = 0; i + 1 < tag.size(); ++i) {
+        if (tag[i] < '0' || tag[i] > '9') return 0;
+        n = n * 10 + static_cast<std::uint64_t>(tag[i] - '0');
+    }
+    const char unit = tag.back();
+    return unit == 'm' || unit == 'M' ? n * 1'000'000 : unit == 'k' || unit == 'K' ? n * 1'000 : 0;
+}
+
+// A Claude id's family: its words without the "claude-" prefix and the version numbers.
+std::string claude_family(std::string_view id) {
+    constexpr std::string_view kPrefix = "claude-";
+    if (id.substr(0, kPrefix.size()) != kPrefix) return {};
+    std::string family;
+    std::size_t at = kPrefix.size();
+    while (at <= id.size()) {
+        const std::size_t end = std::min(id.find('-', at), id.size());
+        const std::string_view word = id.substr(at, end - at);
+        const bool number = !word.empty() && std::all_of(word.begin(), word.end(),
+                                                         [](unsigned char c) { return std::isdigit(c) != 0; });
+        if (!number) family += (family.empty() ? "" : "-") + std::string(word);
+        at = end + 1;
+    }
+    return family;
+}
+
+// A clean name for a row whose value is none: its family, else its display name, else its family and context.
+std::string claude_catalog_key(const std::string& value, const std::string& resolved, std::string display,
+                               const std::set<std::string>& taken) {
+    std::string tag = claude_context_tag(value);
+    if (tag.empty()) return {};
+    const auto lower = [](std::string& s) {
+        std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    };
+    lower(tag);
+    lower(display);
+    const std::string family = claude_family(resolved);
+    for (const std::string& key : {family, display, family.empty() ? std::string() : family + "-" + tag}) {
+        if (key != "default" && is_valid_catalog_id(key) && taken.count(key) == 0) return key;
+    }
+    return {};
+}
+
 std::string safe_label_trunc(std::string_view s) {
     return proto::sanitize_child_label(s);
 }
@@ -1036,18 +1097,69 @@ Status parse_claude_catalog(const JsonValue& init_response, std::uint64_t now_ms
     if (!arr || !arr->as_array() || arr->as_array()->empty()) {
         return Status::refused("Claude catalog missing models array");
     }
-    out = HarnessCatalog{Harness::Claude, now_ms, {}};
-    for (const auto& row : *arr->as_array()) {
-        auto val = row.get_str("value");
-        if (!val || !is_valid_catalog_id(*val)) continue;
-        CatalogModelEntry e;
-        e.id = *val;
-        e.is_default = (*val == "default");
-        if (const JsonValue* ef = row.get("supportedEffortLevels"); ef && ef->as_array()) {
+    // v1.0.80 drivers/claude/src/discovery.ts sessionModel and catalog.ts: each row by its value when that is a clean
+    // name, else by a clean key made for it; "default" is no choice of its own.
+    struct Row {
+        std::string value, resolved, display, key;
+        std::vector<std::string> efforts;
+    };
+    std::vector<Row> rows;
+    std::set<std::string> taken;
+    for (const auto& item : *arr->as_array()) {
+        auto val = item.get_str("value");
+        if (!val) continue;
+        Row row;
+        row.value = *val;
+        row.resolved = item.get_str("resolvedModel").value_or("");
+        row.display = item.get_str("displayName").value_or("");
+        if (const JsonValue* ef = item.get("supportedEffortLevels"); ef && ef->as_array()) {
             for (const auto& lv : *ef->as_array()) {
-                if (const auto* s = lv.as_string(); s && is_valid_catalog_id(*s)) e.efforts.push_back(*s);
+                if (const auto* e = lv.as_string(); e && is_valid_catalog_id(*e)) row.efforts.push_back(*e);
             }
         }
+        if (is_valid_catalog_id(row.value)) taken.insert(row.value);
+        rows.push_back(std::move(row));
+    }
+    // The largest context is named first, so a family's plain key is its largest context's.
+    std::vector<std::size_t> order(rows.size());
+    for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
+    std::stable_sort(order.begin(), order.end(), [&](std::size_t x, std::size_t y) {
+        return claude_context_size(rows[x].value) > claude_context_size(rows[y].value);
+    });
+    for (const std::size_t i : order) {
+        Row& row = rows[i];
+        if (row.value == "default") continue;
+        row.key = is_valid_catalog_id(row.value) ? row.value : claude_catalog_key(row.value, row.resolved, row.display, taken);
+        if (!row.key.empty()) taken.insert(row.key);
+    }
+    // Rows resolving to one id, that id itself or it with a context tag, are told apart by their context.
+    std::map<std::string, std::vector<const Row*>> groups;
+    for (const Row& row : rows) {
+        if (row.key.empty() || claude_family(row.resolved).empty()) continue;
+        if (row.value != row.resolved && row.value.rfind(row.resolved + "[", 0) != 0) continue;
+        groups[row.resolved].push_back(&row);
+    }
+    std::map<std::string, std::string> labels;
+    for (const auto& [id, same] : groups) {
+        std::set<std::string> tags;
+        for (const Row* row : same) tags.insert(claude_context_tag(row->value));
+        if (same.size() < 2 || tags.size() != same.size()) continue;
+        for (const Row* row : same) {
+            std::string tag = claude_context_tag(row->value);
+            std::transform(tag.begin(), tag.end(), tag.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+            labels[row->key] = claude_family(id) + " (" + (tag.empty() ? std::string("standard") : tag) + ")";
+        }
+    }
+    out = HarnessCatalog{Harness::Claude, now_ms, {}};
+    for (Row& row : rows) {
+        if (row.key.empty()) continue;
+        CatalogModelEntry e;
+        e.id = row.key;
+        e.efforts = std::move(row.efforts);
+        if (is_valid_catalog_id(row.resolved)) e.resolved = row.resolved;
+        if (row.key != row.value) e.value = row.value;
+        if (const auto label = labels.find(row.key); label != labels.end()) e.label = label->second;
         out.models.push_back(std::move(e));
     }
     return out.models.empty() ? Status::refused("Claude catalog had zero valid models") : Status::ok();
