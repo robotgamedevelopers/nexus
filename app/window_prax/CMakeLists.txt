@@ -62,6 +62,7 @@ add_library(nexus_app_window_prax STATIC prax_window.h prax_window.cpp prax_pain
     elements/help_sheet.h elements/help_sheet.cpp
     elements/legacy.h elements/legacy.cpp
     elements/scanner.h elements/scanner.cpp
+    elements/goal.h elements/goal.cpp
     # The strips' state and the lamps' light, pure and with no other part of app/window: compiled in, not linked.
     ../window/scanner_glow.h ../window/scanner_strip.h ../window/scanner_strip.cpp
     elements/picture_loads.h elements/picture_loads.cpp

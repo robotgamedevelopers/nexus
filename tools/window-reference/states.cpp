@@ -73,11 +73,15 @@ const char* kind_name(EntryKind kind) {
 std::string facts_of(const SessionView& s, bool hide) {
     std::string out = "\"session\": {\"id\": \"" + std::to_string(s.id) + "\", \"hide\": " + (hide ? "true" : "false") +
                       ", \"compacting\": " + (s.compacting ? "true" : "false");
+    if (!s.info.goal.empty()) out += ", \"goal\": " + quoted(s.info.goal);
     if (s.credits.out) {
         out += ", \"credits\": {\"account\": " + quoted(s.credits.account) +
                ", \"reset_at\": " + std::to_string(s.credits.resetAt) + "}";
     }
-    out += "}, \"entries\": [";
+    // The state's lights, as v2's state says them (app/engine/window_sections/cursor.cpp).
+    out += "}, \"cursor\": {\"session\": \"" + std::to_string(s.id) + "\", \"look\": \"" +
+           (s.activity == Activity::Idle ? "grey" : "pulse") + "\", \"agents\": " + std::to_string(std::max(1u, s.activeAgents)) +
+           ", \"nudges\": 0, \"others\": []}, \"entries\": [";
     for (std::size_t i = 0; i < s.entries.size(); ++i) {
         const auto& e = *s.entries[i];
         out += std::string(i == 0 ? "" : ", ") + "{\"kind\": \"" + kind_name(e.kind) + "\", \"text\": " + quoted(e.text) +
@@ -188,6 +192,18 @@ int main(int argc, char** argv) {
                     entry(EntryKind::Tool, "Bash: make"), entry(EntryKind::Bus, "emma\nIt is green."),
                     entry(EntryKind::AI, "It is, emma says.")})},
           ais, 4, true);
+    // A goal over the conversation: one that fits a line, and one cut at a third of the area's height.
+    const auto aimed = [&](const std::string& goal) {
+        auto out = std::make_shared<SessionView>(*session(1, "ada", "", talk()));
+        out->info.goal = goal;
+        return SessionRef(out);
+    };
+    write(dir, "goal", {aimed("Keep the build green")}, ais);
+    std::string long_goal = "Read every part of the window";
+    for (int i = 0; i < 40; ++i) long_goal += ", then the next one after it";
+    write(dir, "goal-long", {aimed(long_goal)}, ais);
+    // As many agents as do not fit, under a reply: the strip has a line of its own, and a number.
+    write(dir, "busy-90", {session(1, "ada", "", talk(), Activity::Working, 90)}, ais);
     write(dir, "help-sheet", {session(1, "ada", "", talk())}, ais);
     return 0;
 }

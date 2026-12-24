@@ -22,7 +22,25 @@
 
 #include "element.h"
 
+#include "app/window/scanner_strip.h"
+
 namespace nexus::app::window_prax {
+
+// The bar as the transcript stands it on the line of its last text.
+class ScannerBar : public Element {
+public:
+    struct Shown {
+        sync::CursorLook look = sync::CursorLook::None;
+        bool above = false;   // too wide for the person's bubbles beside it: they go on the lines above
+    };
+    // What declare() draws in this round, asked before it: where the bar stands depends on it.
+    virtual Shown take(Frame& f) = 0;
+    // The row the last declare() made; kPrLayoutNodeNone when it drew nothing.
+    virtual PrLayoutNode row() const = 0;
+    // The bar's own clock: the seconds since its AI began working, or since the restart after a nudge. What pulses with
+    // the bar (the prompt's caret, a goal's outline) takes its time from here (v1: src/view.cpp scannerClock).
+    virtual double clock(const Frame& f) const = 0;
+};
 
 std::unique_ptr<Element> make_scanner();
 

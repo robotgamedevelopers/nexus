@@ -49,19 +49,14 @@ struct Except {
 constexpr Except kExcept[] = {
     // Under every AI's conversation.
     {"", 0, 643, kWidth, kHeight, "the prompt is drawn by hand still (piece W3)"},
-    {"", 25, 580, 60, 630, "the state's lights are piece W4's; their room is kept (kLights)"},
     // Pages that are not a conversation at rest.
     {"empty", 0, 0, kWidth, kHeight, "a window with no tab has no header, and its page is drawn by hand still"},
-    {"busy-9", 0, 55, kWidth, kHeight, "nine lights beside the person's message (piece W4)"},
     {"session-menu", 0, 0, kWidth, kHeight, "the menu lies over the page, one shape with its tab (piece W6)"},
     {"help-sheet", 0, 0, kWidth, kHeight, "the help sheet covers the window (piece W7)"},
 };
 
 // Where the prompt begins at v1.0.80's shipped sizes: its height and the footer's padding above and below it.
 constexpr float kPromptTop = 642.8f;   // 780 less 28, 81.2 and 28
-// The room v1.0.80's state lights take under what stands last: 28 high, and 28.6 below it (the
-// caret's room in the prompt; src/view.cpp, the strip's `above`), not a whole entry's gap.
-constexpr const char* kLights = R"({"kind":"row","key":"lights","height":28,"margin_top":-16.2,"flex":"fixed"})";
 
 int failures = 0;
 std::string blank;   // the states whose every pixel is excepted: recorded for the pieces that will draw them
@@ -122,26 +117,6 @@ std::string session_state(const jl::JsonValue& facts) {
                                                     {"hour", part(utc.tm_hour)}, {"minute", part(utc.tm_min)}})}});
     }
     return jl::json_dump(jl::JsonValue(out));
-}
-
-// A tree with the room of the lights in its transcript, if it has one.
-std::string with_lights(const jl::JsonValue& view) {
-    jl::JsonValue lights;
-    std::string error;
-    (void)jl::parse_json(kLights, lights, error);
-    jl::JsonObject root = *view.as_object();
-    jl::JsonArray children = *root.at("children").as_array();
-    for (auto& child : children) {
-        const auto* kind = member(child, "kind");
-        if (kind == nullptr || *kind != jl::JsonValue(std::string("transcript"))) continue;
-        jl::JsonObject node = *child.as_object();
-        jl::JsonArray foot = *node.at("children").as_array();
-        foot.push_back(lights);
-        node["children"] = jl::JsonValue(foot);
-        child = jl::JsonValue(node);
-    }
-    root["children"] = jl::JsonValue(children);
-    return jl::json_dump(jl::JsonValue(root));
 }
 
 void check(bool passed, const std::string& message) {
@@ -217,7 +192,8 @@ void compare(nexus::starlark::StarlarkHost& game, const Codecs& codecs, const fs
     const std::string state = R"({"window":{"width":1000,"height":780,"platform":"linux"},"lock":{"locked":false},)"
                               R"("link":{"ready":true},"modal":{"open":"","covers":false},"tabs":)" +
                               jl::json_dump(fields.at("tabs")) + R"(,"prompt":{"empty":true,"focused":true,"top":)" +
-                              std::to_string(kPromptTop) + "},\"session\":" + session_state(facts) + "}";
+                              std::to_string(kPromptTop) + "},\"session\":" + session_state(facts) +
+                              (member(facts, "cursor") != nullptr ? ",\"cursor\":" + jl::json_dump(*member(facts, "cursor")) : "") + "}";
     Conversation conversation;
     read_entries(facts, conversation);
     const auto made = game.call("scripts/views/window.star", "frame", "[" + state + ",{}]");
@@ -229,7 +205,7 @@ void compare(nexus::starlark::StarlarkHost& game, const Codecs& codecs, const fs
     PraxWindow window(static_cast<float>(scale));
     window.set_facts(&conversation);
     if (!window.set_theme(jl::json_dump(frame.as_object()->at("theme")), error) ||
-        !window.set_tree(with_lights(frame.as_object()->at("view")), error)) {
+        !window.set_tree(jl::json_dump(frame.as_object()->at("view")), error)) {
         check(false, what + ": " + error);
         return;
     }

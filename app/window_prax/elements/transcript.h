@@ -10,7 +10,13 @@
 //    "column": {...}, "looks": {"ai", "person", "notice", "bus", "tool", "switch", "compaction"}, "rules": {...},
 //    "cards": {...}, "motion": {...}, "children": [...]}
 //
-//   children   nodes under the entries and the reply still growing, in order (bubble.h, the state's lights, ...)
+//   children   nodes under the entries and the reply still growing, in order (bubble.h, ...), on the AI's side
+//   waiting    what the person said that is no entry yet, in order, on the person's side
+//   bar        the state's lights (scanner.h) on the line of the last text: {"node", "margin_top" (under what stands
+//              above), "margin_first" (with nothing above), "margin_broken" (a red one), "margin_bottom", "beside":
+//              {"left", "right", "bottom", "glow"}}. It has a line of its own under the AI's text; when the last thing is
+//              the person's, it shares that line, as long as it is not too wide for it
+//   goal       goal.h, over the conversation
 //   compacting the harness compacts the AI's context now: one bubble at the foot, never beside another compaction's
 //   column     panel, width_percent, fill, radius, outline_width, outline_ink, margin_top, padding_top, padding_right,
 //              padding_bottom, padding_left, inset_top (the panel at rest), flush_top (what the panel leaves above its
