@@ -163,6 +163,8 @@ int main(int argc, char** argv) {
             }
             case 5:  // Offer
                 if (active >= kMaxOffers) continue;
+                // Mostly one that was decided is followed by the next: each new one waits for a query of its own.
+                if ((decision == "none" || decision == "wait") && active > 0 && rnd.below(5) != 0) continue;
                 ++active;
                 seen = {reg};
                 decision = "none";
