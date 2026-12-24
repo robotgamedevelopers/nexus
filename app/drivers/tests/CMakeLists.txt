@@ -126,6 +126,13 @@ if(APP_DRIVERS_TESTS)
                          PASS_REGULAR_EXPRESSION "SESSION-SETTINGS muse V1-NOT-MET"
                          FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
 
+    # The models a harness offers, by its account (model_catalog.cpp).
+    add_executable(app_drivers_model_catalog_test model_catalog_test.cpp)
+    target_link_libraries(app_drivers_model_catalog_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_model_catalog_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_model_catalog COMMAND app_drivers_model_catalog_test)
+    set_tests_properties(app_drivers_model_catalog PROPERTIES LABELS unit TIMEOUT 60)
+
     # The goal a session shows is the one its harness holds (session_goal.cpp).
     add_executable(app_drivers_session_goal_test session_goal_test.cpp)
     target_link_libraries(app_drivers_session_goal_test PRIVATE nexus_app_drivers)

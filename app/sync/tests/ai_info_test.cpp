@@ -1,6 +1,7 @@
 // The ai_info record (app/sync/ai_info.h): every field survives the wire, a cut or altered record is refused whole,
 // and its facts are what a window's Starlark reads. Pure: no store, no clock.
 #include "ai_info.h"
+#include "picker_info.h"
 #include "sync_facts.h"
 
 #include <cstdio>
@@ -39,7 +40,34 @@ AiInfoRecord sample() {
 
 }  // namespace
 
+// The records the pickers choose from (picker_info.h): every field over the wire, and a cut, a longer, an unknown and
+// an empty one refused.
+void test_picker_records() {
+    const ModelCatalogRecord catalog{"claude", "main",
+                                     {{"opus", "", "claude-opus-5-6", "high", {"low", "high"}}, {"fable", "fable (1M)", "", "", {}}}};
+    const ArchivedSessionRecord archived{7, "alpha", "tidy up"};
+    ModelCatalogRecord c;
+    ArchivedSessionRecord a;
+    auto bytes = encode_model_catalog_record(catalog);
+    check(decode_model_catalog_record(bytes, c) && c == catalog, "a catalog over the wire");
+    bool cut = false;
+    for (std::size_t n = 0; n < bytes.size(); ++n) cut |= decode_model_catalog_record(nexus::app::store::ByteSpan(bytes.data(), n), c);
+    check(!cut, "a cut catalog is refused");
+    bytes.push_back(0u);
+    check(!decode_model_catalog_record(bytes, c), "a longer catalog is refused");
+    bytes = encode_archived_session_record(archived);
+    check(decode_archived_session_record(bytes, a) && a == archived, "an archived session over the wire");
+    cut = false;
+    for (std::size_t n = 0; n < bytes.size(); ++n) cut |= decode_archived_session_record(nexus::app::store::ByteSpan(bytes.data(), n), a);
+    bytes[0] = 9u;
+    check(!cut && !decode_archived_session_record(bytes, a), "a cut or an unknown one is refused");
+    check(!decode_archived_session_record(encode_archived_session_record({0, "alpha", "x"}), a) &&
+              !decode_archived_session_record(encode_archived_session_record({7, "", "x"}), a),
+          "and one of no session or no AI");
+}
+
 int main() {
+    test_picker_records();
     const AiInfoRecord rec = sample();
     const store::Bytes bytes = encode_ai_info_record(rec);
     AiInfoRecord back;
