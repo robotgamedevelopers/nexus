@@ -341,10 +341,10 @@ void enter_signs_in(const std::string& repo_root, const std::string& provider) {
     };
     server.secrets()->set_runner(std::move(runner), "fixture-host");
 
+    std::vector<std::string> heard;     // outlives the window that raises into it
     Desktop desktop(server, config);
     const auto alpha = desktop.tab("alpha");
     desktop.select(alpha);
-    std::vector<std::string> heard;
     desktop.shell().sounds().set_sink([&](const char* event) { heard.push_back(event); });
     std::uint64_t turn = 0;
     require(server.drivers().submit_prompt(sid, "hello", &turn, false, clock.now_ms()).is_ok() && turn != 0, "a turn");
