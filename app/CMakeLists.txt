@@ -338,6 +338,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/secret_service.cpp
         engine/server_dashboards.h
         engine/ui_layer_store.h
+        engine/seat_closer.h
         engine/seat_endpoints.h
         engine/seat_endpoints.cpp
         engine/window_facts.h
@@ -1140,9 +1141,24 @@ if(NEXUS_UNIFIED_ENGINE)
         endif()
         file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_seat_streams_walk)
         add_test(NAME app_engine_seat_streams_walk_test
-                 COMMAND app_engine_seat_streams_walk 20212 180 EngineSeatStreamsTraceData.tla
+                 COMMAND app_engine_seat_streams_walk 10889 180 EngineSeatStreamsTraceData.tla
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_seat_streams_walk)
         set_tests_properties(app_engine_seat_streams_walk_test PROPERTIES LABELS unit TIMEOUT 30)
+
+        # Row 1.3: the closing lane's trace walk (engine/models/EngineSeatCloser.tla), over the real SeatCloser.
+        find_package(Threads REQUIRED)
+        add_executable(app_engine_seat_closer_walk tests/engine_seat_closer_walk.cpp)
+        target_link_libraries(app_engine_seat_closer_walk PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+        target_include_directories(app_engine_seat_closer_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
+        target_compile_options(app_engine_seat_closer_walk PRIVATE ${app_warnings})
+        if(NOT WIN32)
+            file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_seat_closer_walk)
+            add_test(NAME app_engine_seat_closer_walk_test
+                     COMMAND app_engine_seat_closer_walk 1 120 EngineSeatCloserTraceData.tla
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_seat_closer_walk)
+            set_tests_properties(app_engine_seat_closer_walk_test PROPERTIES LABELS unit TIMEOUT 60)
+        endif()
 
         add_executable(app_engine_async_jobs_walk tests/engine_async_jobs_walk.cpp)
         target_link_libraries(app_engine_async_jobs_walk PRIVATE nexus_app_async_jobs)
@@ -1427,13 +1443,15 @@ if(NEXUS_UNIFIED_ENGINE)
 
             # Row 1.3: a seat endpoint's connections (SeatStreams). On every pull request: the model at a budget of 2
             # with its deadlock check, nine reversed witnesses, and the trace walk with its reversed (faulty) walk.
-            # Nightly (each takes minutes): the model at a budget of 4, its four-byte and carriage-return size, its
+            # Nightly (each takes minutes): the model at a budget of 4, its carriage-return and eight-byte sizes, its
             # liveness, and the fault-free run at the at-budget witness's size.
             engine_tlc(app_engine_tlc_seat_streams EngineSeatStreams EngineSeatStreams.cfg pass)
             engine_tlc(app_engine_tlc_seat_streams_wide EngineSeatStreams EngineSeatStreamsWide.cfg pass)
+            engine_tlc(app_engine_tlc_seat_streams_long EngineSeatStreams EngineSeatStreamsLong.cfg pass)
             engine_tlc(app_engine_tlc_seat_live EngineSeatStreams EngineSeatStreamsLive.cfg pass)
             engine_tlc(app_engine_tlc_seat_at_budget_clean EngineSeatStreams EngineSeatStreamsAtBudget.cfg pass NODEADLOCK)
-            set_tests_properties(app_engine_tlc_seat_streams app_engine_tlc_seat_streams_wide app_engine_tlc_seat_live
+            set_tests_properties(app_engine_tlc_seat_streams app_engine_tlc_seat_streams_wide app_engine_tlc_seat_streams_long
+                                 app_engine_tlc_seat_live
                                  app_engine_tlc_seat_at_budget_clean PROPERTIES LABELS "model;nightly")
             engine_tlc(app_engine_tlc_seat_no_skip EngineSeatStreams witnesses/WEngineSeatNoSkip.cfg
                        invariant PROPERTY ConnStaysUp NODEADLOCK)
@@ -1450,15 +1468,30 @@ if(NEXUS_UNIFIED_ENGINE)
                        temporal PROPERTY AllGoneCloses NODEADLOCK)
             engine_tlc(app_engine_tlc_seat_at_budget EngineSeatStreams witnesses/WEngineSeatAtBudget.cfg
                        invariant PROPERTY HeldBounded NODEADLOCK)
+            engine_tlc(app_engine_tlc_seat_closer EngineSeatCloser EngineSeatCloser.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_seat_closer_taken_uncounted EngineSeatCloser
+                       witnesses/WEngineSeatCloserTakenUncounted.cfg invariant PROPERTY Bounded NODEADLOCK)
+            engine_tlc(app_engine_tlc_seat_closer_no_retry EngineSeatCloser witnesses/WEngineSeatCloserNoRetry.cfg
+                       temporal PROPERTY AllClosed NODEADLOCK)
+            engine_tlc(app_engine_tlc_seat_closer_end_unlocked EngineSeatCloser
+                       witnesses/WEngineSeatCloserEndUnlocked.cfg invariant PROPERTY NothingLost NODEADLOCK)
+            engine_tlc(app_engine_tlc_seat_closer_trace EngineSeatCloserTrace EngineSeatCloserTrace.cfg pass
+                       WALK app_engine_seat_closer_walk DATA EngineSeatCloserTraceData SEED 1 STEPS 120)
+            engine_tlc(app_engine_tlc_seat_closer_trace_bad EngineSeatCloserTrace EngineSeatCloserTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_seat_closer_walk DATA EngineSeatCloserTraceData SEED 1 STEPS 120 FAULTY count)
+            engine_tlc(app_engine_tlc_seat_call_counted EngineSeatStreams EngineSeatStreamsCallCounted.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_seat_call_uncounted EngineSeatStreams witnesses/WEngineSeatCallUncounted.cfg
+                       invariant PROPERTY HeldBounded NODEADLOCK)
             engine_tlc(app_engine_tlc_seat_large_cut EngineSeatStreams witnesses/WEngineSeatLargeCut.cfg
                        invariant PROPERTY AnswersWhole NODEADLOCK)
             engine_tlc(app_engine_tlc_seat_half_closed_cut EngineSeatStreams witnesses/WEngineSeatHalfClosedCut.cfg
                        invariant PROPERTY HalfClosedWaits NODEADLOCK)
             engine_tlc(app_engine_tlc_seat_trace EngineSeatStreamsTrace EngineSeatStreamsTrace.cfg pass
-                       WALK app_engine_seat_streams_walk DATA EngineSeatStreamsTraceData SEED 20212 STEPS 180)
+                       WALK app_engine_seat_streams_walk DATA EngineSeatStreamsTraceData SEED 10889 STEPS 180)
             engine_tlc(app_engine_tlc_seat_trace_bad EngineSeatStreamsTrace EngineSeatStreamsTrace.cfg
                        invariant PROPERTY Matches
-                       WALK app_engine_seat_streams_walk DATA EngineSeatStreamsTraceData SEED 20212 STEPS 180
+                       WALK app_engine_seat_streams_walk DATA EngineSeatStreamsTraceData SEED 10889 STEPS 180
                        FAULTY partial-shift)
 
             engine_tlc(app_engine_tlc_login_seed LoginSeed LoginSeed.cfg pass NODEADLOCK)
