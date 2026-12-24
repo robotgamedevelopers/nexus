@@ -37,7 +37,7 @@ void check(bool cond, const std::string& what) {
 struct TempDir {
     std::string path;
     TempDir() {
-        std::string tmpl = (fs::current_path() / "dash-XXXXXX").string();
+        std::string tmpl = (fs::current_path() / "registry-XXXXXX").string();
         if (char* made = ::mkdtemp(tmpl.data())) path = made;
         char buf[PATH_MAX];
         if (!path.empty() && ::realpath(path.c_str(), buf) != nullptr) path = buf;
@@ -111,9 +111,9 @@ int main() {
     carried_or_none();
     refused();
     if (failures != 0) {
-        std::fprintf(stderr, "app_migration_importer_dashboards_test: %d check(s) failed\n", failures);
+        std::fprintf(stderr, "app_migration_importer_registry_test: %d check(s) failed\n", failures);
         return 1;
     }
-    std::printf("app_migration_importer_dashboards_test: all checks passed\n");
+    std::printf("app_migration_importer_registry_test: all checks passed\n");
     return 0;
 }
