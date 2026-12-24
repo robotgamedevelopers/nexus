@@ -2233,7 +2233,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     try {
         // Claude in a turn of its own would fold the prompt into it: the prompt goes at that turn's result
         // (push_pending_steers), and the steers of this turn after it.
-        if (rt.adapter->prompt_waits() && !adopt) {
+        if (rt.adapter->prompt_waits() && !adopt && !faults_.prompt_into_own_turn) {
             rt.unsent_prompt = line;
             if (is_peer) {
                 rt.unsent_peer_text = scrub_text(prompt);
@@ -3109,7 +3109,7 @@ void DriverSessionManager::drop_unsent_prompt(Runtime& rt) {
     rt.unsent_peer_text.clear();
     if (rt.unsent_prompt.empty()) return;
     rt.unsent_prompt.clear();
-    if (rt.adapter) rt.adapter->own_turn_ends_open_turn();
+    if (rt.adapter && !faults_.stop_forgets_unsent) rt.adapter->own_turn_ends_open_turn();
 }
 
 Status DriverSessionManager::send_held_wake(Runtime& rt, std::uint64_t now_ms) {

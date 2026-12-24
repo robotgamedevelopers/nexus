@@ -44,6 +44,10 @@ struct DriverFaultToggles {
     bool forget_steer_gives = false;
     // And: mail a /stop puts back in the queue stays named as the stopped turn's too.
     bool stop_keeps_gives = false;
+    // own_turn_walk.cpp's faults (AppOwnTurn.tla): a prompt is written into Claude's own turn; a stop drops the unwritten
+    // prompt and leaves its turn waiting for it.
+    bool prompt_into_own_turn = false;
+    bool stop_forgets_unsent = false;
 };
 
 struct SessionConfig {

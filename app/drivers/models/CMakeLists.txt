@@ -160,6 +160,26 @@ app_drivers_tlc(app_drivers_tlc_usage_book_trace_faulty_restartwipe UsageBookTra
                 PROPERTY TraceMatches WALK app_drivers_usage_book_walk DATA UsageBookTraceData SEED 1 STEPS 200
                 FAULTY restartwipe)
 
+# A turn Claude begins itself, beside nexus's: the model, its reversed witnesses, and the walk over the real session manager
+# and adapter with a Claude that folds in what it is written at the wrong moment.
+app_drivers_tlc(app_drivers_tlc_own_turn AppOwnTurn AppOwnTurn.cfg pass NODEADLOCK)
+foreach(w WritesAtOnce:NeverFolded AnyResult:OwnResultEndsItsOwn StopForgets:NeverStuck StopSends:StoppedIsNotSent)
+    string(REPLACE ":" ";" parts "${w}")
+    list(GET parts 0 witness)
+    list(GET parts 1 property)
+    app_drivers_tlc(app_drivers_tlc_own_turn_${witness} AppOwnTurn witnesses/WOwnTurn${witness}.cfg
+                    invariant PROPERTY ${property} NODEADLOCK)
+endforeach()
+foreach(seed 1 2 3 4 5 6 7 8)
+    app_drivers_tlc(app_drivers_tlc_own_turn_trace_${seed} AppOwnTurnTrace AppOwnTurnTrace.cfg pass
+                    WALK app_drivers_own_turn_walk DATA AppOwnTurnTraceData SEED ${seed} STEPS 200)
+endforeach()
+foreach(fault writesatonce stopforgets)
+    app_drivers_tlc(app_drivers_tlc_own_turn_trace_faulty_${fault} AppOwnTurnTrace AppOwnTurnTrace.cfg
+                    invariant PROPERTY TraceMatches NODEADLOCK
+                    WALK app_drivers_own_turn_walk DATA AppOwnTurnTraceData SEED 1 STEPS 200 FAULTY ${fault})
+endforeach()
+
 # Swap row 3.10: an upgrade's drain (app/drivers/upgrade_drain.h). The model, its reversed witnesses, and the trace walk
 # over the real DriverSessionManager and UpgradeDrain; each faulty walk must be refused by the un-faulted model.
 app_drivers_tlc(app_drivers_tlc_upgrade_drain AppUpgradeDrain AppUpgradeDrain.cfg pass NODEADLOCK)
