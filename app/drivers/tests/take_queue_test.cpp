@@ -57,12 +57,10 @@ struct Rig {
         cfg.ai_name = "ada";
         cfg.harness = harness;
         cfg.binary = "/bin/driver";
-        // Grok writes its room at each start: a home of the test's own. Muse goes without one.
-        if (harness != Harness::Muse) cfg.account_home = "/srv/homes/ada";
-        if (harness == Harness::Grok) {
-            const auto home = std::filesystem::current_path() / "take-queue-home";
-            std::filesystem::remove_all(home);
-            std::filesystem::create_directory(home);
+        // Grok's room is written there at each start (rooms.h), inside the test's own directory. Muse goes without one.
+        if (harness != Harness::Muse) {
+            const auto home = std::filesystem::current_path() / "take-queue-homes" / "ada";
+            std::filesystem::create_directories(home);
             std::filesystem::permissions(home, std::filesystem::perms::owner_all);
             cfg.account_home = home.string();
         }
@@ -137,7 +135,7 @@ void test_given_back_is_shown_once() {
     CHECK(r.snap().open_turn == 1);     // the harness may still take it in
     r.say(kResult);
     CHECK(r.snap().open_turn == 2);
-    CHECK(r.count("two") == 2);
+    CHECK(r.count("\"two\"") == 2);
     CHECK(r.shown() == "P:one|P:two|");
     r.say(kResult);
     r.send("two");
@@ -187,7 +185,7 @@ void test_a_cut_turn_says_so() {
     CHECK(r.snap().queue.empty());
     CHECK(r.shown().find("N:1 message written into the turn may not have reached ada; send again what you still want "
                          "it to have.|") != std::string::npos);
-    CHECK(r.count(R"("content":"two")") == 1);   // the prompt; the standing instructions have the word too
+    CHECK(r.count("\"two\"") == 1);   // the standing instructions have the word too
 }
 
 // Read and answered in its own turn, it is done with: a later turn that fails, or a driver that goes under one, neither
@@ -213,7 +211,7 @@ void test_a_later_turn_leaves_it_alone() {
         }
         CHECK(r.snap().open_turn == 0);
         CHECK(r.snap().queue.empty());
-        CHECK(r.count("two") == 1);
+        CHECK(r.count("\"two\"") == 1);
         CHECK(r.shown().find("may not have reached") == std::string::npos);
     }
 }
@@ -231,7 +229,7 @@ void test_given_back_then_failed_is_not_queued_twice() {
     r.say(limit);
     r.say(limit);       // once more, with no turn open
     CHECK(r.snap().queue.empty());
-    CHECK(r.count("two") == 2);
+    CHECK(r.count("\"two\"") == 2);
     CHECK(r.shown() == "P:one|P:two|");
 }
 

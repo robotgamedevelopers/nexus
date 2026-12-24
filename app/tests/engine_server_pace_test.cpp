@@ -21,6 +21,9 @@
 #include <vector>
 
 #include <stdlib.h>
+#if !defined(_WIN32)
+#include <unistd.h>   // macOS declares mkdtemp here
+#endif
 
 namespace {
 
