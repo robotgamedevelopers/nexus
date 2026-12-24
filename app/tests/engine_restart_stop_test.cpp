@@ -1,7 +1,7 @@
 // A person's /restart through the window slash path.
 // A start that fails on one tab leaves every session of that AI stopped, and the bus stays stopped.
 /* A start that works keeps held mail until the person prompts, then each message runs once. */
-/* A Codex boot queues a peer prompt once: turn 0 is accepted, not retried. */
+/* A message for a booting Codex waits in the bus, and is given once when the boot is over. */
 #include "app/engine/engine.h"
 #include "app/sync/prompt_outbox.h"
 #include "app/drivers/protocol.h"
@@ -319,8 +319,11 @@ void test_codex_boot_queue_is_accepted_once() {
         "ivy", R"({"op":"bus.send","to":"wren","subject":"hello","body":"BOOT-QUEUE-BODY"})");
     CHECK(sent.find("message_id") != std::string::npos);
     for (int i = 0; i < 4; ++i) box.settle();
-    CHECK(box.eng->drivers().session(a)->queue.size() == 1);
+    // The message waits in the bus, its receipt true, while the driver boots.
+    CHECK(box.eng->drivers().session(a)->queue.empty());
     CHECK(box.eng->drivers().session(a)->open_turn == 0);
+    CHECK(box.eng->handle_rpc("ivy", std::string(R"({"op":"bus.status","message_id":")") + mid_of(sent) + R"("})")
+              .find("DELIVERED") == std::string::npos);
     int body_starts = 0;
     for (const auto& w : box.host.writes()) {
         if (w.find("turn/start") != std::string::npos && w.find("BOOT-QUEUE-BODY") != std::string::npos)
@@ -356,9 +359,37 @@ void test_codex_boot_queue_is_accepted_once() {
     CHECK(body_starts == 1);
     CHECK(box.eng->drivers().session(a)->queue.empty());
 }
+
+// A wake an AI set for itself that fires while its driver boots goes with the person's /stop: it is still the bus's.
+void test_own_wake_during_a_boot_goes_with_the_stop() {
+    Box box("ownwake", false);
+    if (!box.open_engine()) { CHECK(false); return; }
+    CHECK(box.add_ai("wren"));
+    CHECK(box.add_ai("ivy"));
+    const std::string a = box.open_codex("wren", (box.dir / "wren").string());
+    CHECK(!a.empty());
+    CHECK(!box.open_session("ivy", "main", (box.dir / "ivy").string()).empty());
+    const std::string own = box.eng->handle_rpc(
+        "wren", R"({"op":"bus.send","to":"wren","subject":"note","body":"OWN-WAKE-BODY"})");
+    CHECK(own.find("message_id") != std::string::npos);
+    const std::string mail = box.eng->handle_rpc(
+        "ivy", R"({"op":"bus.send","to":"wren","subject":"hello","body":"IVY-MAIL-BODY"})");
+    CHECK(mail.find("message_id") != std::string::npos);
+    box.settle();
+    CHECK(box.eng->drivers().session(a)->queue.empty());
+    CHECK(submit_window_prompt(*box.eng, box.seq, a, "/stop"));
+    box.settle();
+    CHECK(box.eng->bus().stopped("wren"));
+    CHECK(box.eng->handle_rpc("ivy", std::string(R"({"op":"bus.status","message_id":")") + mid_of(mail) + R"("})")
+              .find("STOPPED") != std::string::npos);
+    CHECK(box.count_from(0, "IVY-MAIL-BODY") == 0);
+    CHECK(box.eng->handle_rpc("wren", std::string(R"({"op":"bus.status","message_id":")") + mid_of(own) + R"("})")
+              .find("blank slate") != std::string::npos);
+}
 }  // namespace
 
 int main() {
+    test_own_wake_during_a_boot_goes_with_the_stop();
     test_partial_start_keeps_the_bus_stopped();
     test_restart_delivers_held_mail_once();
     test_codex_boot_queue_is_accepted_once();

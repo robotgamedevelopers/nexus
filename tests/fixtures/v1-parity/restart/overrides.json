@@ -3,7 +3,7 @@
   "overrides": [
     {
       "case": "words-after",
-      "reason": "v2 has no /restart window",
+      "reason": "v2 has no /restart window (row 2.9)",
       "patch": {
         "expect": {
           "answer": "Use /restart on its own to restart this AI's driver."
@@ -12,7 +12,7 @@
     },
     {
       "case": "cut-at-stop-deadline",
-      "reason": "no stopping window exists in v2: /restart never waits",
+      "reason": "no stopping window exists in v2: /restart never waits (row 2.9)",
       "patch": {
         "expect": {
           "transcript_contains": "This turn was ended by the restart: its driver was ended with its child agents before the turn's end."

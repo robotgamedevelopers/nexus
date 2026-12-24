@@ -313,6 +313,17 @@ public:
     Status send_automated_wake(const std::string& session_id, std::string prompt, std::uint64_t now_ms,
                                std::uint64_t* turn_out = nullptr);
 
+    // Whether a prompt given now would only wait in the session's queue for its driver: it is starting, or ending. The
+    // bus keeps another AI's message meanwhile (EngineBusWakeSink), so a stop still finds it there.
+    bool driver_not_ready(const std::string& session_id) const;
+    // Row 2.3: the harnesses whose first prompt waits for the session id their open answers (Runtime::codex_boot is
+    // every such harness's boot; the name is kept while the restart walk binds the same state). Claude opens no session
+    // before its first prompt, as v1's Claude driver does not (drivers/claude/src/main.ts:184-196).
+    static bool boots_before_prompt(Harness h);
+    // Another AI's message starts a driver that is not running (peer_start.h says whether anything holds it): the start
+    // alone, tried again from a count of 0 after its failed starts. The message is given once the driver takes a prompt.
+    Status start_for_message(const std::string& session_id);
+
     // Processes stdout lines and exit status for `session_id` in one non-blocking poll step.
     Status poll_session(const std::string& session_id, int timeout_ms, std::uint64_t now_ms);
 
@@ -418,6 +429,7 @@ private:
         // Not persisted: a server that ends meanwhile keeps the stop.
         struct PendingRestart {
             bool seen = false;                      // this session's fresh driver was seen alive
+            bool old_ending = false;                // it is started once the old driver has gone
             std::optional<std::uint64_t> since_ms;  // the first poll of it
             std::string ready_line;                 // in the session /restart was typed in: what it is told
             std::string failed_head;
@@ -475,6 +487,10 @@ private:
     Status send_held_wake(Runtime& rt, std::uint64_t now_ms);
     bool reap_failed_codex_boot(Runtime& rt);
     Status fail_codex_boot(Runtime& rt, std::string reason);
+    // A driver that ended before it finished a turn (v1 supervisor.cpp:1893-1929; peer_start.h).
+    static void count_failed_start(Runtime& rt);
+    // The harness has lost the session it was asked to resume: a new one is opened (v1 backends.py:578-590).
+    Status reopen_lost_session(Runtime& rt, std::uint64_t now_ms);
     Status advance_codex_boot(Runtime& rt, std::string_view line, std::uint64_t now_ms);
     Status apply_driver_message(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
     Status apply_driver_message_unflushed(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
@@ -522,16 +538,20 @@ private:
     void stop_for_wall_change(Runtime& rt);
     void update_meter_from_usage(Runtime& rt, const proto::Usage& u, std::optional<double> cost);
     void record_usage(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
-    // Row 2.3: the harnesses whose first prompt waits for the session id their open answers (Runtime::codex_boot is
-    // every such harness's boot; the name is kept while the restart walk binds the same state). Claude opens no session
-    // before its first prompt, as v1's Claude driver does not (drivers/claude/src/main.ts:184-196).
-    static bool boots_before_prompt(Harness h);
     // restart.cpp. Ends the session's driver at the person's word, with its children: cut_line, when not empty, goes in
     // the transcript, and the AI is told at its next prompt what of its background work ended.
     void end_driver_by_person(Runtime& rt, std::uint64_t now_ms, const std::string& cut_line);
     bool session_is_live(const std::string& session_id) const;
     void park_stopped_driver(Runtime& rt, std::uint64_t now_ms);
     void poll_reaps(std::uint64_t now_ms);
+    bool old_driver_ending(const std::string& session_id) const;
+    // A start that cannot wait for the old driver's grace: it is KILLed now, so two never run on one conversation.
+    void kill_old_drivers(const std::string& session_id);
+    Status start_fresh_driver(Runtime& rt, const std::string& session_id, std::uint64_t now_ms);
+    // The poll's part of a restart whose old driver was still ending: true when the poll is over.
+    bool start_after_old_driver(Runtime& rt, const std::string& session_id, std::uint64_t now_ms);
+    // Whether a line of a fresh driver shows it up: a line of its protocol, and for Claude no refused initialize.
+    static bool line_says_up(Harness harness, std::string_view line);
     // A pending restart of the AI: taken back (the person did something else), failed (every session stays stopped),
     // or looked at in one poll of a session of it. True: the poll is over (it still waits, or it failed).
     void clear_pending_restart(const std::string& ai_name);
@@ -542,6 +562,7 @@ private:
                                   bool is_peer, std::uint64_t now_ms);
 
     struct ReapingDriver {
+        std::string session_id;
         std::unique_ptr<ProcessHandle> proc;
         std::uint64_t term_ms = 0;
     };

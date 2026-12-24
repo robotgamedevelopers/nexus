@@ -407,6 +407,7 @@ struct DriverSessionState {
     std::uint64_t last_turn_at_ms = 0;
     bool restarted_since_last_turn = false;
     bool is_human_turn = false;
+    bool not_ready = false;  // the driver is starting or ending: what waits is not taken until it takes a prompt
 };
 
 enum class BusFault : std::uint8_t {

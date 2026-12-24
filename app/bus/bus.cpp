@@ -1836,6 +1836,10 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
     {
         std::lock_guard<std::mutex> lock(mu_);
         active_redactor = redactor_;
+        if (const auto dit = drivers_.find(session_id); dit != drivers_.end() && dit->second.not_ready) {
+            rep.status = Status::Ok();
+            return rep;  // no take and no commit until the next poll says the driver takes a prompt
+        }
         // The recipient's driver said when to try again (WakeDeliveryOutcome::retry_at_ms): no take, no commit before.
         if (const auto ra = retry_at_.find(session_id); ra != retry_at_.end()) {
             if (now_ms < ra->second) {

@@ -312,11 +312,16 @@ Seen(C, t) ==
              a == AiOf[t]
          IN IF \E u \in TabsOf(a) : C1.s[u].pending /\ ~C1.s[u].seen THEN C1 ELSE Release(C1, a)
 
+\* A driver that ended before it finished a turn is a failed start; after three in a row nothing starts it
+\* (count_failed_start).
+FailedStarts(x) == IF x.fin THEN x.fs ELSE IF x.fs < 3 THEN x.fs + 1 ELSE 3
+
 \* fail_codex_boot (an error reply, a timeout, a boot write that fails, an exit before the thread is ready), and
 \* by the rule the same for any fresh driver not seen alive in time. By the rule a restart that waits on this
 \* driver has failed (LatchOverrides: #2144 returns before observe_pending_restart, so the flag stays).
 BootFail(C, t) ==
-    LET K == [Kill(C, t) EXCEPT !.s[t].down = TRUE] IN
+    LET K == [Kill(C, t) EXCEPT !.s[t].down = TRUE, !.s[t].fs = FailedStarts(C.s[t]),
+                                !.s[t].sh = @ \/ FailedStarts(C.s[t]) = 3] IN
     IF C.s[t].pending /\ ~Is("LatchOverrides") THEN FailGroup(K, AiOf[t]) ELSE K
 
 -----------------------------------------------------------------------------
@@ -341,8 +346,8 @@ BusPrompted(C, a) ==
               !.curStop[a] = IF Is("CursorUntouched") THEN @ ELSE FALSE]
 
 \* dispatch_session and the wake sink, for one tab: held while the AI is stopped or awaits the person; else every
-\* waiting message goes to the tab's driver as one prompt: a steer of the open turn, a turn of its own, or a
-\* prompt in the driver's queue. A prompt the driver only queued is taken (the bus is done with it), unless
+\* waiting message goes to the tab's driver as one prompt: a steer of the open turn, or a turn of its own, behind
+\* what its queue holds. A prompt the driver only queued is taken (the bus is done with it), unless
 \* QueuedIsBusy: then the bus keeps it and gives it again at its next dispatch. k is how many dispatches of the
 \* tab this is in a row with nothing else between (a tick has two: the bus's own tick, then dispatch_all); they
 \* do what one does, but that under QueuedIsBusy the driver's queue takes a copy at each.
@@ -364,6 +369,8 @@ BusDispatch(C, t, k) ==
             \* of S is new.
             ELSE IF (x.proc # "live" /\ ~x.closing) \/ x.down THEN
                  IF x.sh /\ S \subseteq x.tr THEN C1
+                 \* One that boots is started, and the message stays the bus's until it takes a prompt.
+                 ELSE IF Codex(t) /\ ~Is("QueuedIsBusy") THEN Spawn([Retry(C1, t) EXCEPT !.s[t].down = FALSE], t)
                  ELSE LET C2 == [Retry(C1, t) EXCEPT !.s[t].down = FALSE] IN
                       IF x.q # <<>> THEN
                           LET D == Drain([C2 EXCEPT !.s[t].q = Append(@, S)], t)
@@ -375,6 +382,9 @@ BusDispatch(C, t, k) ==
             ELSE IF x.turn # "none" THEN
                  IF x.intr # "no" \/ x.wr # "ok" \/ x.closing THEN C1
                  ELSE [Write(C1, t, S) EXCEPT !.s[t].bq = {}]
+            \* A driver starting or ending takes no prompt: the message stays the bus's (driver_not_ready), where a stop
+            \* finds it and its receipt is true. (QueuedIsBusy: v2 put it in the driver's queue all the same.)
+            ELSE IF ~Is("QueuedIsBusy") /\ (x.closing \/ x.boot # "ready") THEN C1
             ELSE IF x.closing THEN Keep([C1 EXCEPT !.s[t].q = Append(@, S)])
             ELSE IF x.q # <<>> THEN Keep(Drain([C1 EXCEPT !.s[t].q = Append(@, S)], t).c)
             ELSE LET R == OpenTurn(C1, t, S) IN
@@ -390,10 +400,9 @@ BusDispatch(C, t, k) ==
 
 \* The session of a driver that has exited is reset; a turn it had open leaves it down; what waits in its queue is
 \* tried on a fresh driver (poll_session's closing branch).
-\* A driver that ended before it finished a turn is a failed start; after three in a row nothing starts it.
 ExitReset(C, t) ==
     LET x == C.s[t]
-        n == IF x.fin THEN x.fs ELSE IF x.fs < 3 THEN x.fs + 1 ELSE 3
+        n == FailedStarts(x)
     IN Drain([Kill(C, t) EXCEPT !.s[t].down = x.down \/ x.turn # "none", !.s[t].fs = n,
                                 !.s[t].sh = @ \/ n = 3], t).c
 
@@ -541,8 +550,10 @@ DoExit(C, t) ==
 \* running has failed, and by the rule so has every fresh driver of a restart that has not been seen alive; a
 \* restart that waits for its stopped turn ends the old driver now.
 Unseen(C, t) == C.s[t].proc = "live" /\ (C.s[t].boot # "ready" \/ (C.s[t].pending /\ ~C.s[t].seen))
-TimeoutTab(C, t) == IF C.s[t].wait THEN EndStart(C, t) ELSE IF Unseen(C, t) THEN BootFail(C, t) ELSE C
-DoTimeout(C) == OverAll(TimeoutTab, C)
+\* (Which tabs is asked of the state before: the one polled first fails the restart, and every other silent one ends too.)
+DoTimeout(C) ==
+    LET Tab(D, t) == IF D.s[t].wait THEN EndStart(D, t) ELSE IF Unseen(C, t) THEN BootFail(D, t) ELSE D
+    IN OverAll(Tab, C)
 
 DoWr(C, t, w) == [C EXCEPT !.s[t].wr = w]
 
