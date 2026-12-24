@@ -9,7 +9,7 @@ const char* const kAskSecretDescription =
     "once the file is saved or \"refused: <reason>\" (\"no-client\", \"busy\", \"cancelled\", \"timeout\" or \"malformed\"); "
     "the secret value never crosses this tool.";
 const char* const kAskSecretSchema =
-    R"({"type":"object","required":["account","what","why"],"additionalProperties":false,"properties":{"account":{"type":"string","description":"The account name in accounts.json (1 to 64 letters, digits, -, _ or .)"},"what":{"type":"string","description":"The secret file the account's provider documents (for claude, \"oauth-token\")"},"why":{"type":"string","description":"One short line shown in the dialog saying why the secret is needed (at most 200 UTF-8 bytes)"}}})";
+    R"json({"type":"object","required":["account","what","why"],"additionalProperties":false,"properties":{"account":{"type":"string","description":"The account name in accounts.json (1 to 64 letters, digits, -, _ or .)"},"what":{"type":"string","description":"The secret file the account's provider documents (for claude, \"oauth-token\")"},"why":{"type":"string","description":"One short line shown in the dialog saying why the secret is needed (at most 200 UTF-8 bytes)"}}})json";
 
 namespace {
 
