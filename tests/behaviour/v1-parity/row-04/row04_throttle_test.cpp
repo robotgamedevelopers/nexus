@@ -9,7 +9,7 @@
 //      prompt stays queued (v1 docs/driver-protocol.md rate-limit: "does not try the turn again and owes no
 //      recovery ... the AI waits for the person's next prompt").
 // Synthetic data only: no network, sockets, timers or real time (MockProcessHost, MemFs, fixed clock values).
-#include "app/drivers/tests/muse_answers.h"
+#include "tests/muse_answers.h"
 #include "sessions.h"
 #include "../common/v1_check.h"
 
