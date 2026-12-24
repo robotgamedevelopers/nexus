@@ -127,6 +127,57 @@ std::string ssh_job_key(const std::string& ai, const std::string& host, const st
     return ai + "|" + host + "|" + job;
 }
 
+// nexus_ssh and nexus_github answer with at most v1's 131,072 bytes of output (src/server/ssh_call.h:52
+// kSshOutputLimit), and a cut answer ends "[output truncated]" as v1's does (nexus_rpc/broker_tools.py:156).
+constexpr std::size_t kV1OutputLimit = 131072;
+// v1 decodes the kept bytes with errors="replace": each maximal invalid subpart (a cut-off tail too) is one U+FFFD.
+std::string utf8_replace_invalid(const std::string& in) {
+    std::string out;
+    out.reserve(in.size());
+    const auto byte = [&](std::size_t i) { return static_cast<unsigned char>(in[i]); };
+    std::size_t i = 0;
+    while (i < in.size()) {
+        const unsigned char b = byte(i);
+        if (b < 0x80) { out.push_back(static_cast<char>(b)); ++i; continue; }
+        std::size_t need = 0;
+        unsigned char lo = 0x80, hi = 0xBF;  // the allowed range of the first continuation byte
+        if (b >= 0xC2 && b <= 0xDF) need = 1;
+        else if (b == 0xE0) { need = 2; lo = 0xA0; }
+        else if (b >= 0xE1 && b <= 0xEC) need = 2;
+        else if (b == 0xED) { need = 2; hi = 0x9F; }
+        else if (b >= 0xEE && b <= 0xEF) need = 2;
+        else if (b == 0xF0) { need = 3; lo = 0x90; }
+        else if (b >= 0xF1 && b <= 0xF3) need = 3;
+        else if (b == 0xF4) { need = 3; hi = 0x8F; }
+        std::size_t got = 0;
+        if (need != 0) {
+            for (std::size_t k = 1; k <= need && i + k < in.size(); ++k) {
+                const unsigned char c = byte(i + k);
+                const unsigned char l = k == 1 ? lo : 0x80, h = k == 1 ? hi : 0xBF;
+                if (c < l || c > h) break;
+                ++got;
+            }
+        }
+        if (need != 0 && got == need) {
+            out.append(in, i, need + 1);
+            i += need + 1;
+        } else {
+            out += "\xEF\xBF\xBD";
+            i += 1 + got;
+        }
+    }
+    return out;
+}
+
+void cut_as_v1(std::string& text, bool truncated) {
+    if (text.size() > kV1OutputLimit) {
+        text.resize(kV1OutputLimit);
+        truncated = true;
+    }
+    text = utf8_replace_invalid(text);
+    if (truncated) text += "\n[output truncated]";
+}
+
 std::string extract_job_id(std::string_view out_text) {
     const std::size_t at = out_text.find("JOB_ID:");
     if (at == std::string_view::npos) return {};
@@ -404,12 +455,14 @@ CommandOutput HostProcessRunner::run(const CommandSpec& spec, int timeout_second
     in_a.reset();
 
     constexpr std::size_t kMaxCapture = 4u * 1024u * 1024u;
-    auto read_chunk = [](const core::platform::Handle& h, std::string& dst, std::size_t cap, bool& open_f) {
+    auto read_chunk = [&out](const core::platform::Handle& h, std::string& dst, std::size_t cap, bool& open_f) {
         if (!open_f) return;
         char buf[4096]; std::size_t got = 0;
         const auto rs = core::platform::read_some(h, buf, std::min<std::size_t>(sizeof buf, cap), got);
         if (!rs.ok() || got == 0) { open_f = false; return; }
-        if (dst.size() < kMaxCapture) dst.append(buf, std::min<std::size_t>(got, kMaxCapture - dst.size()));
+        const std::size_t keep = dst.size() < kMaxCapture ? std::min<std::size_t>(got, kMaxCapture - dst.size()) : 0;
+        dst.append(buf, keep);
+        if (keep < got) out.truncated = true;
     };
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeout_seconds <= 0 ? 120 : timeout_seconds);
     core::platform::ExitStatus es{};
@@ -910,10 +963,12 @@ BrokerInfraResult finish_ssh(const CallerContext& caller, const BrokerRunPlan& p
         return make_refusal(action, host, plan.capability, plan.domain, plan.key_names,
                             broker_timed_out_words(plan.what, plan.timeout_seconds));
     }
-
     std::string body = joined_output(out);
+    const std::string detected_in = action == "run" ? body : std::string();
+    cut_as_v1(body, out.truncated);
+
     if (action == "run") {
-        std::string detected_job = extract_job_id(body);
+        std::string detected_job = extract_job_id(detected_in);
         if (out.timed_out && detected_job.empty()) detected_job = "ssh-" + host + "-bg";
         if (!detected_job.empty()) {
             std::string own_id, own_err;
@@ -1032,7 +1087,8 @@ BrokerInfraResult finish_github(const BrokerRunPlan& plan, const CommandOutput& 
         return make_refusal(plan.action, plan.target, plan.capability, plan.domain, plan.key_names,
                             broker_timed_out_words(plan.what, plan.timeout_seconds));
     }
-    const std::string text = joined_output(out);
+    std::string text = joined_output(out);
+    cut_as_v1(text, out.truncated);
     return BrokerInfraResult{out.exit_code == 0, false,
                              text.empty() ? ("Exit " + std::to_string(out.exit_code)) : text,
                              plan.capability, plan.target, plan.action, plan.domain, plan.key_names};
