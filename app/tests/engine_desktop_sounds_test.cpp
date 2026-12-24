@@ -340,17 +340,24 @@ void run(const char* repo_root) {
         ear.hears("", "a pick made in a quiet conversation");
         require(shell.select_session(alpha.tab_id, alpha.session_id, 0).is_ok(), "pick the quiet one");
         ear.hears("confirm", "a pick made in a loud one");
+        desktop.select(beta);
+        ear.hears("tab", "to beta again");
+        type(desktop, "/quiet");
+        press(desktop, kEnter);
+        require(desktop.window().sounds().quiet(), "beta is quiet too");
         window::TabState terminal;
         terminal.tab_id = 900;
         terminal.group = window::TabGroup::Terminal;
         terminal.title = "sh";
-        require(shell.open_tab(terminal).is_ok() && shell.close_tab(beta.tab_id, 0).is_ok(), "a terminal beside the quiet AI");
-        ear.hears("", "a close made in a quiet conversation");
-        require(shell.select_tab(terminal.tab_id, 0).is_ok(), "to the terminal");
-        ear.hears("tab", "the terminal is no quiet conversation");
-        require(shell.close_tab(terminal.tab_id, 0).is_ok() && shell.tab_strip().active_tab_id() == alpha.tab_id,
-                "closed, it leaves the quiet AI selected");
+        require(shell.open_tab(terminal).is_ok() && shell.select_tab(terminal.tab_id, 0).is_ok(), "a terminal beside beta");
+        ear.hears("tab", "a terminal is no quiet conversation");
+        require(shell.close_tab(terminal.tab_id, 0).is_ok() && shell.tab_strip().active_tab_id() == beta.tab_id,
+                "closed, it leaves the quiet beta selected");
         ear.hears("session_close", "a close made in a terminal");
+        desktop.select(beta);
+        type(desktop, "/loud");
+        press(desktop, kEnter);
+        ear.hears("", "beta loud again");
     }
     const auto rows = read_file(choices);
     need(rows.find("alpha") != std::string::npos && rows.find(" 1\n") != std::string::npos &&
