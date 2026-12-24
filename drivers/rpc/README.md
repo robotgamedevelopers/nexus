@@ -1,8 +1,15 @@
 # nexus harness drivers
 
 `nexus server setup` (docs/setup.md) installs this Python 3.11+ package, with the policy launcher, into the server's
-own environment, `~/.nexus/server/venv`; by hand, `~/.nexus/server/venv/bin/python -m pip install ./policy
-./drivers/rpc` from the checkout. Nothing goes outside the server's directory. The adapters use the
+own environment, `~/.nexus/server/venv`, from the hashed lock `policy/requirements.lock` (each wheel by its sha256)
+and then nexus's own two packages with nothing else fetched. By hand, from the checkout, the same two steps setup takes:
+
+```sh
+~/.nexus/server/venv/bin/python -I -m pip install --require-hashes --only-binary :all: -r policy/requirements.lock
+~/.nexus/server/venv/bin/python -I -m pip install --no-build-isolation --no-deps ./policy ./drivers/rpc
+```
+
+Nothing goes outside the server's directory. The adapters use the
 installed vendor executables. The server and client binaries can keep running
 while the package or driver table is updated.
 
