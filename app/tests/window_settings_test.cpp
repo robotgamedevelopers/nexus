@@ -179,7 +179,13 @@ int applies(const std::string& repo, std::size_t first, std::size_t step) {
             const bool keys = about("key") || about("shortcut") || about("navigation");
             auto names = keys && root_of(key) != "help" ? key_settings : all_names;
             if (keys || about("ui_flags") || about("passes") || about("tab_types")) {
-                for (const auto& name : list_of(answer(host, "probe.star", "key_names", "[" + layer + "]"))) names.push_back(name);
+                // A map of chords is judged by a chord nothing else has (Command-J in the recorded values): that a binding
+                // which does nothing takes a key from one that did is no use of it.
+                const bool map = keys && !about("wrap") && !about("repeating");
+                for (const auto& name : map ? std::vector<std::string>{"event:Command+J"}
+                                            : list_of(answer(host, "probe.star", "key_names", "[" + layer + "]"))) {
+                    names.push_back(name);
+                }
             }
             for (const auto& name : names) {
                 const auto got = ask(name, layer);

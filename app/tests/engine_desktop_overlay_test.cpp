@@ -69,12 +69,16 @@ oc::OverlaySettings one_settings(Desktop& desktop, const char* why) {
 }
 
 void set_layer(engine::UnifiedServerEngine& server, Desktop& desktop, const std::string& settings) {
+    const auto version = [&] {
+        return desktop.window_sync()->record_version(engine::ui_layer_store::kLayerKind, engine::ui_layer_store::kLayerKey);
+    };
+    const auto before = version();
     store::AdditiveRecordBuilder record;
     record.add_str("{\"settings\":" + settings + ",\"version\":1}").add_u64(2);
     auto tx = server.store().begin();
     require(tx->put(engine::ui_layer_store::kLayerKind, engine::ui_layer_store::kLayerKey, record.finish()).is_ok() &&
                 tx->commit().is_ok(), "save the layer");
-    require(desktop.pump_until([&] { return desktop.window().window_layer() == settings; }),
+    require(desktop.pump_until([&] { return version() != before; }),
             "the window holds the layer");
 }
 

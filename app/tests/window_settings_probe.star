@@ -111,8 +111,10 @@ def action_names():
 def action_acts(action):
     layer = {"window_keys": {"Command+J": action}}
     press = {"kind": "key", "chord": "Command+J", "repeat": False}
+    tabs = _TABS + [{"id": str(n), "kind": "terminal", "ai": "", "title": "shell"} for n in range(5, 13)]
     for selected in ["1", "2", "3", "4"]:
-        if [a for a in event(_state(selected = selected), press, layer) if a["do"] != "none"]:
+        state = _state(selected = selected, tabs = {"tabs": tabs, "selected": selected})
+        if [a for a in event(state, press, layer) if a["do"] != "none"]:
             return True
     taken = session_key("Command+J", False, False, False, layer, "linux")
     return taken != None and taken.get("do") not in [None, "none"]
