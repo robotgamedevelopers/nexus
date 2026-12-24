@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <utility>
 
 #if !defined(_WIN32)
 #include <dirent.h>
@@ -35,6 +36,61 @@ bool is_valid_catalog_id(std::string_view s) {
 
 std::string safe_label_trunc(std::string_view s) {
     return proto::sanitize_child_label(s);
+}
+
+// v1 backends.py muse_usage: a session/tokenUsage is one model call's counts. promptTokens holds the cache reads and
+// writes (counted out of the input); the context is totalTokens (else prompt plus output); the session's cost is
+// Muse's own cumulative estimate, said only when no leg of it lacked a price.
+void emit_muse_usage(const JsonValue& params, std::vector<proto::DriverMessage>& events_out) {
+    const JsonValue* usage = params.get("usage");
+    proto::Usage u;
+    std::optional<std::uint64_t> read, write, out;
+    if (usage && usage->is_object()) {
+        read = usage->get_u64("cacheReadTokens");
+        write = usage->get_u64("cacheWriteTokens");
+        out = usage->get_u64("outputTokens");
+    }
+    if (auto prompt = params.get_u64("promptTokens")) {
+        std::uint64_t in = *prompt;
+        in -= std::min(in, read.value_or(0));
+        in -= std::min(in, write.value_or(0));
+        u.input = in;
+    }
+    u.output = out;
+    u.cache_read = read;
+    u.cache_write = write;
+    u.context_used = params.get_u64("totalTokens");
+    if (!u.context_used) {
+        const auto pt = params.get_u64("promptTokens");
+        if (pt && out) u.context_used = *pt + *out;
+    }
+    if (u.input || u.output || u.cache_read || u.cache_write || u.context_used) events_out.push_back(u);
+    if (const JsonValue* cum = params.get("cumulative"); cum && cum->is_object()) {
+        if (const JsonValue* cost = cum->get("cost"); cost && cost->is_object() &&
+            cost->get_bool("partial") == std::optional<bool>(false)) {
+            if (auto usd = cost->get_double("usd")) {
+                proto::MeterUpdate mu;
+                mu.cost_usd = usd;
+                events_out.push_back(std::move(mu));
+            }
+        }
+    }
+}
+
+// v1 grok_account.worker_effort: the effort a Grok worker type runs at (nexus-worker: medium, nexus-worker-<effort>:
+// that one), "" for any other type; Grok reports no child's effort of its own.
+std::string grok_worker_effort(std::string_view type) {
+    constexpr std::string_view kWorker = "nexus-worker";
+    if (type.substr(0, kWorker.size()) != kWorker) return {};
+    std::string_view rest = type.substr(kWorker.size());
+    if (rest.empty()) return "medium";
+    if (rest.front() != '-') return {};
+    rest.remove_prefix(1);
+    if (rest.empty() || rest.size() > 16) return {};
+    for (char c : rest) {
+        if (c < 'a' || c > 'z') return {};
+    }
+    return std::string(rest);
 }
 
 void collect_acp_option_values(const JsonValue& options_val, std::vector<std::string>& out) {
@@ -109,7 +165,8 @@ bool parse_acp_usage_fields(const JsonValue& u, proto::Usage& out) {
     pick_u64({"outputTokens", "output_tokens", "completionTokens", "completion_tokens"}, out.output);
     pick_u64({"cachedReadTokens", "cacheReadTokens", "cachedTokens", "cached_tokens",
               "cached_read_tokens", "cache_read_input_tokens"}, out.cache_read);
-    pick_u64({"cacheCreationTokens", "cachedWriteTokens", "cache_creation_input_tokens"}, out.cache_write);
+    // v1 acp_usage: usage.get("cachedWriteTokens", usage.get("cacheCreationTokens")).
+    pick_u64({"cachedWriteTokens", "cacheCreationTokens", "cache_creation_input_tokens"}, out.cache_write);
     pick_u64({"contextUsed", "context_used", "used", "usedTokens", "totalTokens", "total_tokens"}, out.context_used);
     pick_u64({"contextWindow", "context_window", "size", "sizeTokens"}, out.context_window);
     return any;
@@ -270,13 +327,27 @@ bool is_silent_turn_error_obj(const JsonValue& error_obj) {
     return false;
 }
 
+// v1 backends.py uncached: an ACP prompt's inputTokens holds its cached reads and writes (acp_usage); the input
+// counted is what is left of it.
+void uncache_input(proto::Usage& u) {
+    if (!u.input) return;
+    const std::uint64_t cached = u.cache_read.value_or(0) + u.cache_write.value_or(0);
+    *u.input -= std::min(*u.input, cached);
+}
+
 bool extract_error_usage(const JsonValue& error_obj, proto::Usage& out) {
     if (const JsonValue* u = error_obj.get("usage"); u && u->is_object()) {
-        if (parse_acp_usage_fields(*u, out)) return true;
+        if (parse_acp_usage_fields(*u, out)) {
+            uncache_input(out);
+            return true;
+        }
     }
     if (const JsonValue* data = error_obj.get("data"); data && data->is_object()) {
         if (const JsonValue* du = data->get("usage"); du && du->is_object()) {
-            if (parse_acp_usage_fields(*du, out)) return true;
+            if (parse_acp_usage_fields(*du, out)) {
+                uncache_input(out);
+                return true;
+            }
         }
     }
     return false;
@@ -1481,6 +1552,17 @@ std::string HarnessAdapter::effective_parent_effort() const {
 }
 
 std::string HarnessAdapter::agy_tier_model(std::string_view spec) const {
+    // v1 backends.py _tier_model (72e298024): a guess until the child's transcript names its model; on 2026-12-18
+    // pro ran gemini-helium-tiered-xhigh.
+    if (spec == "pro") {
+        if (offered_models_.empty() ||
+            std::find(offered_models_.begin(), offered_models_.end(), "gemini-helium") != offered_models_.end()) {
+            return "gemini-helium";
+        }
+        for (const auto& c : offered_models_) {
+            if (c.find("helium") != std::string::npos) return c;
+        }
+    }
     if (offered_models_.empty() ||
         std::find(offered_models_.begin(), offered_models_.end(), "gemini-4-hydrogen") != offered_models_.end()) {
         return "gemini-4-hydrogen";
@@ -1512,7 +1594,8 @@ std::string HarnessAdapter::agy_tier_effort(std::string_view model, std::string_
     std::string preferred = "high";
     if (spec == "flash_lite") {
         preferred = "low";
-    } else if (spec == "pro" && model.find("hydrogen") != std::string_view::npos &&
+    } else if (spec == "pro" &&
+               (model.find("helium") != std::string_view::npos || model.find("hydrogen") != std::string_view::npos) &&
                (!has_levels || has_level("xhigh"))) {
         preferred = "xhigh";
     }
@@ -1686,6 +1769,21 @@ bool HarnessAdapter::record_child_end(const std::string& id) {
     return true;
 }
 
+bool HarnessAdapter::refresh_claude_child_runs() {
+    bool changed = false;
+    for (const auto& kv : active_children_) {
+        const auto run = claude_runs_.run(kv.first);
+        std::pair<std::string, std::string> next{proto::sanitize_child_model(run.first),
+                                                 proto::sanitize_child_model(run.second)};
+        auto& cur = child_runs_[kv.first];
+        if (cur != next) {
+            cur = std::move(next);
+            changed = true;
+        }
+    }
+    return changed;
+}
+
 void HarnessAdapter::clear_antigravity_turn_children(std::vector<proto::DriverMessage>* events_out) {
     bool changed = false;
     for (const auto& inv_id : agy_spawned_ids_) {
@@ -1715,6 +1813,9 @@ HarnessAdapter::TurnContextSnapshot HarnessAdapter::snapshot_turn_context() cons
         had_person_steer_, has_pending_steers_, prompt_generating_, saw_prompt_reply_, last_reply_ms_,
         claude_steers_, claude_awaiting_steer_ack_, claude_boundary_result_ms_, claude_untaken_steers_,
         in_flight_steers_, delivered_steers_, refused_steers_, person_steers_, concurrent_steer_sent_,
+        claude_own_turn_lines_, claude_finished_, claude_finished_commands_, claude_own_turn_quelled_,
+        claude_quelled_ends_turn_, claude_own_result_held_, claude_own_results_held_, claude_own_ends_,
+        claude_prompt_waits_, claude_hand_over_ms_, refused_untaken_,
     };
 }
 
@@ -1738,6 +1839,17 @@ void HarnessAdapter::restore_turn_context(const TurnContextSnapshot& snap) {
     refused_steers_ = snap.refused_steers;
     person_steers_ = snap.person_steers;
     concurrent_steer_sent_ = snap.concurrent_steer_sent;
+    claude_own_turn_lines_ = snap.claude_own_turn_lines;
+    claude_finished_ = snap.claude_finished;
+    claude_finished_commands_ = snap.claude_finished_commands;
+    claude_own_turn_quelled_ = snap.claude_own_turn_quelled;
+    claude_quelled_ends_turn_ = snap.claude_quelled_ends_turn;
+    claude_own_result_held_ = snap.claude_own_result_held;
+    claude_own_results_held_ = snap.claude_own_results_held;
+    claude_own_ends_ = snap.claude_own_ends;
+    claude_prompt_waits_ = snap.claude_prompt_waits;
+    claude_crossed_lines_.clear();
+    claude_hand_over_ms_ = snap.claude_hand_over_ms;
     parent_tools_.clear();
     agy_invoked_.clear();
     agy_managing_.clear();
@@ -1753,12 +1865,35 @@ void HarnessAdapter::undo_turn_end(const TurnContextSnapshot& snap) {
     in_flight_steers_ = snap.in_flight_steers;
     has_pending_steers_ = snap.has_pending_steers;
     claude_untaken_steers_ = snap.claude_untaken_steers;
+    refused_untaken_ = snap.refused_untaken;
+    claude_own_turn_quelled_ = snap.claude_own_turn_quelled;
+    claude_quelled_ends_turn_ = snap.claude_quelled_ends_turn;
+    claude_own_ends_ = snap.claude_own_ends;
+    claude_prompt_waits_ = snap.claude_prompt_waits;
+    claude_hand_over_ms_ = snap.claude_hand_over_ms;
 }
 
 void HarnessAdapter::begin_turn_context(std::uint64_t p0_req_id, std::string_view prompt,
                                         bool is_wake, bool is_peer, std::uint64_t now_ms) {
     turn_active_ = true;
     p0_req_id_ = p0_req_id;
+    if (harness_ == Harness::Claude) {
+        // Each finished task's result goes once: the turn that opens takes it (v1 driver.ts:1677-1678).
+        claude_had_turn_ = true;
+        claude_finished_.clear();
+        claude_finished_commands_ = 0;
+        claude_hand_over_ms_.reset();
+        // Own turns held for a wake that a turn of nexus's crossed: each ends first, inside that turn, which is given
+        // what they said (take_crossed_lines). One the manager dropped goes on being dropped, up to its result. While
+        // one runs, the turn's prompt waits (prompt_waits).
+        const bool held_runs = !claude_own_turn_lines_.empty() && !claude_own_result_held_;
+        if (!claude_own_turn_lines_.empty()) claude_own_ends_ = claude_own_results_held_ + (held_runs ? 1u : 0u);
+        claude_prompt_waits_ = claude_own_turn_quelled_ || held_runs;
+        claude_quelled_ends_turn_ = false;
+        claude_crossed_lines_ = std::exchange(claude_own_turn_lines_, {});
+        claude_own_result_held_ = false;
+        claude_own_results_held_ = 0;
+    }
     muse_turn_id_.clear();
     muse_retry_status_.reset();
     muse_open_items_.clear();
@@ -1795,6 +1930,13 @@ void HarnessAdapter::set_turn_active(bool v) {
         parent_tools_.clear();
         in_flight_steers_.clear();
         has_pending_steers_ = false;
+        // The open turn ended before Claude's own turn did: the rest of that one is dropped, up to its result.
+        if (claude_own_ends_ > 0) claude_own_turn_quelled_ = true;
+        claude_own_ends_ = 0;
+        claude_prompt_waits_ = false;
+        claude_quelled_ends_turn_ = false;
+        // Background work that finished inside the turn and no request took: Claude begins a turn of its own for it.
+        if (claude_hand_over_ms_) claude_hand_over_ms_ = claude_fed_ms_;
     }
 }
 
@@ -1824,7 +1966,7 @@ void HarnessAdapter::check_claude_steer_timeout(std::uint64_t active_turn, std::
     for (const auto& s : claude_steers_) {
         in_flight_steers_.erase(s.steer_id);
         refused_steers_.insert(s.steer_id);
-        claude_untaken_steers_.push_back(s.text);
+        claude_untaken_steers_.push_back(s);
     }
     claude_steers_.clear();
     claude_awaiting_steer_ack_ = false;
@@ -1835,10 +1977,68 @@ void HarnessAdapter::check_claude_steer_timeout(std::uint64_t active_turn, std::
     events_out.push_back(std::move(done));
 }
 
-std::vector<std::string> HarnessAdapter::take_untaken_steers() {
-    std::vector<std::string> out;
-    out.swap(claude_untaken_steers_);
+std::vector<std::string> HarnessAdapter::take_own_turn_lines() {
+    // All that is held opens as one turn: only the last own turn's result ends it.
+    claude_own_ends_ = claude_own_results_held_ - (claude_own_result_held_ ? 1u : 0u);
+    claude_own_result_held_ = false;
+    claude_own_results_held_ = 0;
+    return std::exchange(claude_own_turn_lines_, {});
+}
+
+std::vector<std::string> HarnessAdapter::take_crossed_lines() { return std::exchange(claude_crossed_lines_, {}); }
+
+void HarnessAdapter::give_back_refused(std::uint64_t steer_id) {
+    const auto it = steer_texts_.find(steer_id);
+    if (it == steer_texts_.end()) return;
+    refused_untaken_.push_back(std::move(it->second));
+    steer_texts_.erase(it);
+    in_flight_steers_.erase(steer_id);
+    delivered_steers_.erase(std::remove(delivered_steers_.begin(), delivered_steers_.end(), steer_id),
+                            delivered_steers_.end());
+    refused_steers_.insert(steer_id);
+}
+
+void HarnessAdapter::quell_own_turn() {
+    // The rest of the own turn the manager dropped goes nowhere, up to its result; a result already held ends it.
+    claude_own_turn_quelled_ = claude_own_turn_quelled_ || (!claude_own_turn_lines_.empty() && !claude_own_result_held_);
+    claude_own_turn_lines_.clear();
+    claude_own_result_held_ = false;
+    claude_own_results_held_ = 0;
+}
+
+void HarnessAdapter::drop_taken_own_turn(bool running) {
+    claude_own_ends_ = 0;
+    claude_own_turn_quelled_ = running;
+}
+
+void HarnessAdapter::own_turn_ends_open_turn() {
+    claude_own_ends_ = 0;
+    claude_prompt_waits_ = false;
+    claude_quelled_ends_turn_ = claude_own_turn_quelled_;
+}
+
+std::vector<HarnessAdapter::UntakenSteer> HarnessAdapter::take_untaken_steers() {
+    std::vector<UntakenSteer> out;
+    out.reserve(claude_untaken_steers_.size());
+    for (auto& s : claude_untaken_steers_) {
+        out.push_back(UntakenSteer{std::move(s.text), person_steers_.count(s.steer_id) != 0});
+    }
+    claude_untaken_steers_.clear();
+    for (auto& r : refused_untaken_) out.push_back(std::move(r));
+    refused_untaken_.clear();
     return out;
+}
+
+void HarnessAdapter::withdraw_untaken_steers() {
+    for (const auto& s : claude_steers_) {
+        if (s.taken) continue;
+        in_flight_steers_.erase(s.steer_id);
+        refused_steers_.insert(s.steer_id);
+        claude_untaken_steers_.push_back(s);
+    }
+    claude_steers_.clear();
+    claude_awaiting_steer_ack_ = false;
+    claude_boundary_result_ms_ = 0;
 }
 
 bool HarnessAdapter::can_dispatch_queued_steer(std::uint64_t now_ms) {
@@ -1859,9 +2059,11 @@ void HarnessAdapter::forget_unsent_steer(std::uint64_t steer_id) {
     claude_steers_.erase(std::remove_if(claude_steers_.begin(), claude_steers_.end(),
                                         [steer_id](const ClaudeSteer& cs) { return cs.steer_id == steer_id && !cs.taken; }),
                          claude_steers_.end());
+    steer_texts_.erase(steer_id);  // the session keeps the words of one it did not send
 }
 
 void HarnessAdapter::on_steer_dispatched(std::uint64_t steer_id, bool person) {
+    if (const auto it = steer_texts_.find(steer_id); it != steer_texts_.end()) it->second.person = person;
     if (person) {
         person_steers_.insert(steer_id);
         had_person_steer_ = true;
@@ -2142,6 +2344,9 @@ std::string HarnessAdapter::encode_turn_start(std::uint64_t req_id, std::uint64_
 
 std::string HarnessAdapter::encode_steer(std::uint64_t req_id, std::uint64_t turn, std::uint64_t steer_id,
                                          std::string_view vendor_sid, std::string_view text) {
+    if (harness_ != Harness::Antigravity) steer_calls_[req_id] = steer_id;  // Antigravity's steer ids are strings
+    // Claude's own list (claude_steers_) keeps what it has not taken.
+    if (harness_ != Harness::Claude) steer_texts_[steer_id] = UntakenSteer{std::string(text), true};
     switch (harness_) {
         case Harness::Codex:
         case Harness::Muse: {
@@ -2414,11 +2619,60 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
     }
 
     if (harness_ == Harness::Claude) {
+        claude_fed_ms_ = now_ms;
         const auto type = doc.get_str("type").value_or("");
         // Claude's own goal (v1 drivers/claude/src/driver.ts goalSaid): an active_goal of null says it was met.
         if (type == "active_goal") {
             if (const JsonValue* value = doc.get("value"); value != nullptr && value->is_null()) {
                 events_out.push_back(proto::Goal{"cleared", {}});
+            }
+            return Status::ok();
+        }
+        // A turn Claude begins of its own, with no nexus turn open: the wake (v1 driver.ts take(), :2119-2133).
+        const bool turn_line = (type == "stream_event" || type == "assistant" || type == "result") &&
+                               doc.get_str("parent_tool_use_id").value_or("").empty();
+        if (turn_line && claude_own_turn_quelled_) {
+            // Up to its result, also past the open of a turn whose prompt waits behind it.
+            if (type != "result") return Status::ok();
+            claude_own_turn_quelled_ = false;
+            claude_prompt_waits_ = false;
+            // Of a stopped turn whose prompt was never written it is the end; of any other it says nothing.
+            if (active_turn == 0 || !std::exchange(claude_quelled_ends_turn_, false)) return Status::ok();
+        } else if (active_turn != 0 && claude_own_ends_ > 0 && type == "result") {
+            // The own turn ended inside the turn that crossed it: after the last, Claude runs that turn's prompt.
+            if (--claude_own_ends_ == 0) claude_prompt_waits_ = false;
+            claude_rejected_.reset();
+            (void)seal_text_block(active_turn, events_out);
+            return Status::ok();
+        }
+        const bool requested = type == "result" ? std::exchange(claude_requested_, false) : claude_requested_;
+        if (active_turn == 0 && claude_had_turn_ && turn_line) {
+            if (claude_own_turn_lines_.empty()) {
+                // With no request seen first (a harness that says none), the turn is what took the results queued (v1
+                // driver.ts wake()).
+                if (!requested) claude_hand_over_ms_.reset();
+                const std::uint32_t commands = claude_finished_commands_;
+                const std::uint32_t agents = static_cast<std::uint32_t>(claude_finished_.size()) - commands;
+                std::string prompt;
+                if (claude_finished_.empty()) {
+                    prompt = "Sub-agents finished.";
+                } else {
+                    if (agents > 0) prompt += std::to_string(agents) + (agents == 1 ? " sub-agent" : " sub-agents");
+                    if (agents > 0 && commands > 0) prompt += " and ";
+                    if (commands > 0)
+                        prompt += std::to_string(commands) + (commands == 1 ? " background command" : " background commands");
+                    prompt += " finished:";
+                    for (std::size_t i = 0; i < claude_finished_.size() && i < 16; ++i) prompt += "\n- " + claude_finished_[i];
+                }
+                claude_finished_.clear();
+                claude_finished_commands_ = 0;
+                events_out.push_back(proto::Wake{std::move(prompt)});
+            }
+            claude_own_turn_lines_.emplace_back(line);
+            claude_own_result_held_ = type == "result";
+            if (claude_own_result_held_) {
+                ++claude_own_results_held_;
+                if (claude_hand_over_ms_) claude_hand_over_ms_ = now_ms;
             }
             return Status::ok();
         }
@@ -2432,6 +2686,10 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                 } else if (content.compare(0, 12, "Goal cleared") == 0 || content == "No goal set") {
                     events_out.push_back(proto::Goal{"cleared", {}});
                 }
+            }
+            if (subtype == "status" && doc.get_str("status").value_or("") == "requesting") {
+                claude_requested_ = true;  // it takes what is queued (v1 driver.ts take())
+                claude_hand_over_ms_.reset();
             }
             if (subtype == "init") {
                 claude_init_version_ = doc.get_str("claude_code_version").value_or("");
@@ -2466,6 +2724,12 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                 claude_foreground_.erase(task_id);
                 claude_background_.erase(task_id);
                 claude_commands_.erase(task_id);
+                // v1 driver.ts:2150-2156: an agent's description is its label; a shell's only where its call named one.
+                if (tuid && !tuid->empty()) claude_runs_.task_started(task_id, *tuid);
+                const std::string label = (is_agent || (tuid && claude_runs_.explicit_call(*tuid)))
+                                              ? doc.get_str("description").value_or("")
+                                              : std::string();
+                claude_runs_.keep_label(task_id, label);
                 if (counted) {
                     claude_task_run_id_[task_id] = run_id;
                     if (!is_agent) claude_commands_.insert(task_id);
@@ -2474,9 +2738,10 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                     } else if (is_agent && !is_bg_task && tuid && !tuid->empty()) {
                         claude_fg_tool_to_task_[*tuid] = task_id;
                     }
-                    record_child_start(task_id, doc.get_str("description").value_or(""));
-                    // record_child_start stores an empty model. A sub-agent message may
-                    // already have named one under the tool id.
+                    const auto run = claude_runs_.run(task_id);
+                    record_child_start(task_id, label, run.first, run.second);
+                    // record_child_start stores the call's model (claude_runs_). A sub-agent message may
+                    // already have named the one it runs under the tool id.
                     if (tuid && !tuid->empty()) {
                         if (auto mit = claude_tool_models_.find(*tuid);
                             mit != claude_tool_models_.end() && !mit->second.empty()) {
@@ -2509,7 +2774,8 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                             claude_task_run_id_[task_id] = it->second;
                             claude_foreground_.erase(it);
                             claude_commands_.insert(task_id);
-                            record_child_start(task_id, task_id);
+                            const auto run = claude_runs_.run(task_id);
+                            record_child_start(task_id, claude_runs_.kept_label(task_id), run.first, run.second);
                         }
                         if (active_children_.count(task_id) > 0 &&
                             (run_id.empty() || claude_task_run_id_[task_id] == run_id) && !has_parent) {
@@ -2534,15 +2800,25 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                 if (!task_id.empty() &&
                     (run_id.empty() || (rit != claude_task_run_id_.end() && rit->second == run_id))) {
                     const bool was_bg = claude_background_.erase(task_id) > 0;
-                    claude_commands_.erase(task_id);
+                    const bool was_command = claude_commands_.erase(task_id) > 0;
+                    const auto label_it = active_children_.find(task_id);
+                    const std::string label = label_it != active_children_.end() ? label_it->second : task_id;
                     claude_task_run_id_.erase(task_id);
                     for (auto fit = claude_fg_tool_to_task_.begin(); fit != claude_fg_tool_to_task_.end();) {
                         if (fit->second == task_id) fit = claude_fg_tool_to_task_.erase(fit);
                         else ++fit;
                     }
                     if (record_child_end(task_id)) {
-                        const bool wake = was_bg && status != "stopped" && active_children_.empty() && active_turn == 0;
-                        events_out.push_back(make_child_agents_msg(wake));
+                        claude_runs_.task_ended(task_id);
+                        // No wake here: Claude begins a turn of its own to hand the result over, and that turn is the
+                        // wake (adopts_own_turn). Only a stopped task wakes nothing (v1 driver.ts:2182-2201).
+                        if (was_bg && status != "stopped") {
+                            const auto summary = doc.get_str("summary").value_or(status);
+                            claude_finished_.push_back(summary.empty() ? label : label + ": " + summary);
+                            if (was_command) ++claude_finished_commands_;
+                            claude_hand_over_ms_ = now_ms;
+                        }
+                        events_out.push_back(make_child_agents_msg());
                     }
                 }
                 return Status::ok();
@@ -2568,6 +2844,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                         claude_commands_.erase(id);
                         claude_task_run_id_.erase(id);
                         if (record_child_end(id)) changed = true;
+                        claude_runs_.task_ended(id);
                     }
                     for (const auto& t : *tasks->as_array()) {
                         if (t.get_bool("ambient").value_or(false)) continue;
@@ -2579,11 +2856,18 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                                               !t.get_str("subagent_type").value_or("").empty();
                         if (!is_agent) claude_commands_.insert(tid);
                         if (t.get_str("parent_task_id").value_or("").empty()) claude_background_.insert(tid);
-                        record_child_start(tid, t.get_str("description").value_or(""));
+                        // v1 driver.ts:2236-2244: an agent's words, or words a call named; else the start's label.
+                        const auto words = t.get_str("description").value_or("");
+                        const std::string label = (is_agent || claude_runs_.explicit_words(words))
+                                                      ? words
+                                                      : claude_runs_.kept_label(tid);
+                        const auto run = claude_runs_.run(tid);
+                        record_child_start(tid, label, run.first, run.second);
                         changed = true;
                     }
                     if (changed) {
-                        events_out.push_back(make_child_agents_msg(ended_bg && active_children_.empty() && active_turn == 0));
+                        (void)ended_bg;  // Claude's own turn is the wake (adopts_own_turn), never the count.
+                        events_out.push_back(make_child_agents_msg());
                     }
                 }
                 return Status::ok();
@@ -2622,6 +2906,12 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             // so this return is after the model update, not before it.
             const std::string parent_tool = doc.get_str("parent_tool_use_id").value_or("");
             if (!parent_tool.empty()) {
+                // The model in ClaudeChildRuns too: a child's {model, effort} by its call (swap row 2.11).
+                const JsonValue* sub = doc.get("message");
+                const auto sub_model = sub ? sub->get_str("model").value_or("") : std::string();
+                if (claude_runs_.subagent_model(parent_tool, sub_model) && refresh_claude_child_runs()) {
+                    events_out.push_back(make_child_agents_msg());
+                }
                 if (const JsonValue* msg = doc.get("message")) {
                     if (auto model = msg->get_str("model"); model && !model->empty()) {
                         const std::string clean = proto::sanitize_child_model(*model);
@@ -2681,10 +2971,17 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                                 run_in_bg = inp->get_bool("run_in_background").value_or(false);
                             }
                             events_out.push_back(proto::Tool{active_turn, name, safe_label_trunc(summary)});
+                            if (doc.get_str("parent_tool_use_id").value_or("").empty()) {
+                                claude_runs_.tool_call(id, name, blk.get("input"));
+                            }
                             if (!id.empty() &&
                                 ((name == "Task" || name == "Agent") || (name == "Bash" && run_in_bg) || name == "Monitor")) {
                                 if (run_in_bg || name == "Monitor") claude_bg_tool_uses_.insert(id);
-                                record_child_start(id, summary);
+                                // Its own description only: never a shell's command (it can hold a secret).
+                                const JsonValue* inp = blk.get("input");
+                                const auto run = claude_runs_.run(id);
+                                record_child_start(id, inp ? inp->get_str("description").value_or("") : std::string(),
+                                                   run.first, run.second);
                                 events_out.push_back(make_child_agents_msg());
                             }
                         }
@@ -2723,14 +3020,21 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             return Status::ok();
         }
         if (type == "rate_limit_event") {
-            if (const JsonValue* info = doc.get("rate_limit_info")) {
-                if (info->get_str("status").value_or("") == "rejected") {
-                    proto::Error err;
-                    err.code = proto::ErrorCode::UsageLimit;
-                    err.turn = active_turn;
-                    err.cause = info->get_str("message").value_or("Out of credits");
-                    err.resets_at = info->get_u64("resetsAt");
-                    events_out.push_back(std::move(err));
+            // Only a turn's failure takes this observation (v1 driver.ts:2271-2283): the window says which limit it
+            // is (Fable's own week a model limit, the five-hour or the week a usage limit, any other a rate limit)
+            // and when it resets. A turn that ends well after it had no limit at all.
+            const JsonValue* info = doc.get("rate_limit_info");
+            if (info && active_turn && info->get_str("status").value_or("") == "rejected") {
+                const std::string window = info->get_str("rateLimitType").value_or("");
+                if (!window.empty()) {
+                    ClaudeRejected r;
+                    r.turn = active_turn;
+                    r.code = window == "seven_day_fable" ? proto::ErrorCode::ModelLimit
+                             : (window == "five_hour" || window == "seven_day") ? proto::ErrorCode::UsageLimit
+                                                                                : proto::ErrorCode::RateLimit;
+                    if (const auto at = info->get_u64("resetsAt"); at && *at > 0 && *at <= proto::kMaxInteger)
+                        r.resets_at = at;
+                    claude_rejected_ = r;
                 }
             }
             return Status::ok();
@@ -2803,7 +3107,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                 for (const auto& s : claude_steers_) {
                     in_flight_steers_.erase(s.steer_id);
                     refused_steers_.insert(s.steer_id);
-                    claude_untaken_steers_.push_back(s.text);
+                    claude_untaken_steers_.push_back(s);
                 }
                 claude_steers_.clear();
                 claude_awaiting_steer_ack_ = false;
@@ -2816,6 +3120,30 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             done.turn = active_turn;
             const bool is_err = doc.get_bool("is_error").value_or(false);
             done.outcome = is_err ? proto::Outcome::Error : proto::Outcome::Ok;
+            // The turn failed after Claude rejected a window of it: that is the turn's limit (v1 driver.ts:2508-2529),
+            // with the window's reset time for a usage or a rate limit.
+            if (const auto rejected = std::exchange(claude_rejected_, std::nullopt);
+                rejected && is_err && rejected->turn == active_turn) {
+                proto::Error err;
+                err.turn = active_turn;
+                err.code = rejected->code;
+                // The cause is Claude's own words for the failed turn, as v1 takes them (driver.ts:2484: the result
+                // when the subtype is success, else its errors joined); nexus adds none of its own.
+                std::string said;
+                if (doc.get_str("subtype").value_or("") == "success") {
+                    said = doc.get_str("result").value_or("");
+                } else if (const JsonValue* errs = doc.get("errors"); errs && errs->as_array()) {
+                    for (const auto& e : *errs->as_array()) {
+                        const auto text = e.as_string();
+                        if (!text) continue;
+                        if (!said.empty()) said += "; ";
+                        said += *text;
+                    }
+                }
+                err.cause = std::move(said);
+                if (rejected->code != proto::ErrorCode::ModelLimit) err.resets_at = rejected->resets_at;
+                events_out.push_back(std::move(err));
+            }
             done.session_cost_usd = doc.get_double("total_cost_usd");
             if (const JsonValue* u = doc.get("usage")) {
                 proto::Usage pu;
@@ -2867,6 +3195,13 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         return Status::ok();
     }
 
+    if (!error_obj && doc.get("result")) {
+        // A steer's call the harness took: its words are no longer nexus's to give back.
+        const auto id = doc.get_u64("id");
+        if (const auto call = id ? steer_calls_.find(*id) : steer_calls_.end(); call != steer_calls_.end())
+            steer_texts_.erase(call->second);
+    }
+
     if (error_obj && error_obj->is_object()) {
         const auto cause = error_obj->get_str("message").value_or("harness JSON-RPC error");
         if (cause.rfind("The driver failed the turn: ", 0) == 0) {
@@ -2886,9 +3221,10 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                                        (tools_used_ || person_steers_.count(*steer_id) == 0);
                 in_flight_steers_.erase(*steer_id);
                 if (silent_ok) {
+                    // v1 driver.py:472-493: a steer's answer only marks it answered; its usage is never counted
+                    // (only the prompt's own result is, backends.py:2730).
                     delivered_steers_.push_back(*steer_id);
-                    proto::Usage u;
-                    const bool got_u = extract_error_usage(*error_obj, u);
+                    steer_texts_.erase(*steer_id);
                     if (!in_flight_steers_.empty()) {
                         prompt_generating_ = true;
                     } else {
@@ -2902,12 +3238,10 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                         proto::Done dn;
                         dn.turn = active_turn;
                         dn.outcome = proto::Outcome::Ok;
-                        if (got_u) dn.usage = u;
                         events_out.push_back(std::move(dn));
-                    } else if (got_u) {
-                        events_out.push_back(std::move(u));
                     }
                 } else {
+                    give_back_refused(*steer_id);
                     person_steers_.erase(*steer_id);
                     refused_steers_.insert(*steer_id);
                     if (!handoff_pending()) {
@@ -2946,7 +3280,17 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
 
         proto::Error err;
         err.cause = cause;
-        if (active_turn > 0) err.turn = active_turn;
+        // Row 2.10, as v1's rpc driver matches every answer to its call (drivers/rpc/nexus_rpc/backends.py:2706): an
+        // error that answers a call other than the turn's own prompt is that call's, not the turn's; it names no turn.
+        // An error with an id no call used is a stray, and fails the turn as v1 does (driver.py:539-540).
+        const auto answered = doc.get_u64("id");
+        const auto steer_call = answered ? steer_calls_.find(*answered) : steer_calls_.end();
+        const bool other_call = p0_req_id_ != 0 && steer_call != steer_calls_.end() && *answered != p0_req_id_;
+        if (other_call) {
+            give_back_refused(steer_call->second);
+            steer_calls_.erase(steer_call);
+        }
+        if (active_turn > 0 && !other_call) err.turn = active_turn;
         const auto code_num = error_obj->get_i64("code").value_or(0);
         if (const JsonValue* data = error_obj->get("data")) {
             err.resets_at = data->get_u64("resetsAt");
@@ -3028,13 +3372,27 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
 
         proto::Usage parsed_usage;
         bool has_usage = false;
-        if (const JsonValue* u = result->get("usage"); u && u->is_object()) {
+        const JsonValue* meta_grok = (harness_ == Harness::Grok) ? result->get("_meta") : nullptr;
+        if (meta_grok && !meta_grok->is_object()) meta_grok = nullptr;
+        if (meta_grok) {
+            // v1 backends.py (Grok's prompt result): the turn's summary is _meta.usage, which replaces its live
+            // counts, and _meta.totalTokens is the context.
+            if (const JsonValue* mu = meta_grok->get("usage"); mu && mu->is_object()) {
+                has_usage = parse_acp_usage_fields(*mu, parsed_usage);
+            }
+            if (auto total = meta_grok->get_u64("totalTokens"); total && *total > 0) {
+                parsed_usage.context_used = total;
+                has_usage = true;
+            }
+        } else if (const JsonValue* u = result->get("usage"); harness_ != Harness::Grok && u && u->is_object()) {
+            // Grok with no _meta keeps its live counts (v1 finalize_live_tokens): its result.usage is not read.
             has_usage = parse_acp_usage_fields(*u, parsed_usage);
         } else if (meta_agy) {
             if (const JsonValue* mu = meta_agy->get("usage"); mu && mu->is_object()) {
                 has_usage = parse_acp_usage_fields(*mu, parsed_usage);
             }
         }
+        uncache_input(parsed_usage);
         if (auto cu = result->get_u64("contextUsed").value_or(0); cu > 0 && !parsed_usage.context_used) {
             parsed_usage.context_used = cu;
             has_usage = true;
@@ -3052,10 +3410,32 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         }
 
         if (auto stop_reason = result->get_str("stopReason")) {
+            // Row 2.10: a Grok turn ends on its own session/prompt answer, never on another call's (v1 backends.py:2706).
+            // An answer to a steer's call is that steer's; one with an id no call used fails the turn (v1 driver.py
+            // :472-503, :539-540).
+            if (harness_ == Harness::Grok && p0_req_id_ != 0) {
+                const auto answered = doc.get_u64("id");
+                if (answered && *answered != p0_req_id_) {
+                    if (has_usage) events_out.push_back(std::move(parsed_usage));
+                    if (steer_calls_.erase(*answered) == 0 && active_turn > 0) {
+                        proto::Error stray;
+                        stray.cause = "The harness returned an unexpected response ID.";
+                        stray.turn = active_turn;
+                        stray.code = proto::ErrorCode::Harness;
+                        events_out.push_back(std::move(stray));
+                    }
+                    return Status::ok();
+                }
+            }
             if (harness_ == Harness::Antigravity) {
                 const auto steer_id = extract_steer_id_from_doc(doc);
                 const auto num_id = doc.get_u64("id");
                 if (steer_id.has_value()) {
+                    // v1 driver.py:472-493: a steer's answer is never counted; only the prompt's result is.
+                    has_usage = false;
+                    parsed_usage = proto::Usage{};
+                    result_cost.reset();
+                    steer_texts_.erase(*steer_id);
                     in_flight_steers_.erase(*steer_id);
                     delivered_steers_.push_back(*steer_id);
                     if (!in_flight_steers_.empty()) {
@@ -3182,6 +3562,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         if (active_turn && same_session && !muse_turn_id_.empty()) {
             if (method == "session/tokenUsage" && id == muse_turn_id_) {
                 muse_retry_status_.reset();
+                emit_muse_usage(*params, events_out);
             } else if (method == "item/started" || method == "item/completed") {
                 const auto* item = params->get("item");
                 if (item && item->get_str("turnId") == muse_turn_id_) {
@@ -3549,7 +3930,10 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             if ((st == "completed" || st == "failed") && !tid.empty()) {
                 active_mcp_calls_.erase(tid);
                 if (!handled_agy_subagent && agy_spawned_ids_.count(tid) == 0 && record_child_end(tid)) {
-                    events_out.push_back(make_child_agents_msg(active_children_.empty() && active_turn == 0));
+                    // Antigravity never wakes its AI: it keeps the prompt open while its sub-agents run (v1 backends.py:3134,
+                    // driver.py:164), so its children ending at rest say only their count.
+                    events_out.push_back(make_child_agents_msg(harness_ != Harness::Antigravity && active_children_.empty() &&
+                                                               active_turn == 0));
                 }
             }
         } else if (kind == "agent_thought_chunk" || kind == "plan" || kind == "user_message_chunk") {
@@ -3625,7 +4009,8 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                 if (parent != vendor_sid_ && !active_children_.count(parent)) return Status::ok();
                 if (!grok_child_parents_.emplace(id, parent).second) return Status::ok();
                 record_child_start(id, u->get_str("description").value_or(""),
-                                   u->get_str("model").value_or(""), "");
+                                   u->get_str("model").value_or(""),
+                                   grok_worker_effort(u->get_str("subagent_type").value_or("")));
             } else {
                 // A parent can finish before its child. Keep only the active child's binding.
                 const auto binding = grok_child_parents_.find(id);
@@ -3766,13 +4151,18 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                 codex_last_closed_id_ = *id;
             const auto* failure = turn_obj ? turn_obj->get("error") : nullptr;
             // Error closes the manager turn and lets the existing driver serve the next prompt.
+            // A usage limit says when the credits come back as the snapshot read before it said, or not at all.
+            const auto with_reset = [this](proto::Error e) {
+                if (e.code == proto::ErrorCode::UsageLimit && !e.resets_at) e.resets_at = codex_used_resets_at_;
+                return e;
+            };
             if (failure && failure->is_object()) {
-                events_out.push_back(codex_turn_failure(failure, active_turn));
+                events_out.push_back(with_reset(codex_turn_failure(failure, active_turn)));
                 codex_error_notice_.reset();
                 return Status::ok();
             }
             if (codex_error_notice_) {
-                events_out.push_back(std::move(*codex_error_notice_));
+                events_out.push_back(with_reset(std::move(*codex_error_notice_)));
                 codex_error_notice_.reset();
                 return Status::ok();
             }
@@ -3787,6 +4177,16 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         if (const auto* usage = params->get("tokenUsage"); harness_ == Harness::Codex && usage) {
             if (const auto* last = usage->get("last")) mu.context_used = last->get_u64("totalTokens");
             mu.context_window = usage->get_u64("modelContextWindow");
+            if (const auto* last = usage->get("last"); last && !usage->get("total")) {
+                // v1 codex_usage: with no total, the call's own counts are added.
+                proto::Usage lu;
+                lu.input = last->get_u64("inputTokens");
+                lu.output = last->get_u64("outputTokens");
+                lu.cache_read = last->get_u64("cachedInputTokens");
+                lu.cache_write = last->get_u64("cacheWriteInputTokens");
+                uncache_input(lu);
+                if (lu.input || lu.output || lu.cache_read || lu.cache_write) events_out.push_back(lu);
+            }
             if (const auto* total = usage->get("total")) {
                 u.input = total->get_u64("inputTokens");
                 u.output = total->get_u64("outputTokens");
@@ -3809,20 +4209,30 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         events_out.push_back(std::move(mu));
     } else if (method == "account/rateLimits/updated" && params) {
         const JsonValue* lim = params->get("rateLimits");
-        if (lim && lim->is_object()) {
+        // Only Codex's own limits (v1 codex_quota: limitId absent or "codex").
+        const auto limit_id = lim && lim->is_object() ? lim->get_str("limitId") : std::nullopt;
+        if (lim && lim->is_object() && (!limit_id || *limit_id == "codex")) {
             const JsonValue* cr = lim->get("credits");
             const bool has_fb = cr && (cr->get_bool("hasCredits").value_or(false) ||
                                        cr->get_bool("unlimited").value_or(false));
+            // The latest reset time of the windows used up: what the turn's usage limit then says (v1 codex_quota).
+            std::optional<std::uint64_t> used_resets;
             for (const char* k : {"primary", "secondary"}) {
                 if (const JsonValue* w = lim->get(k); w && w->is_object()) {
+                    const double pct = w->get_double("usedPercent").value_or(-1.0);
+                    const auto at = w->get_u64("resetsAt");
+                    if (pct >= 100.0 && at && *at > 0 && *at <= proto::kMaxInteger &&
+                        (!used_resets || *at > *used_resets))
+                        used_resets = at;
                     proto::Quota q;
                     q.minutes = static_cast<unsigned>(w->get_u64("windowDurationMins").value_or(0));
                     q.used_percent = static_cast<unsigned>(w->get_u64("usedPercent").value_or(0));
-                    q.resets_at = w->get_u64("resetsAt");
+                    q.resets_at = at;
                     q.has_fallback_credits = has_fb;
                     if (q.minutes > 0) events_out.push_back(std::move(q));
                 }
             }
+            codex_used_resets_at_ = used_resets;
         }
     } else if ((method == "thread/goal/updated" || method == "thread/goal/cleared") && params) {
         bool changed = false;

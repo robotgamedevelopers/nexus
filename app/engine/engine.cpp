@@ -1,5 +1,6 @@
 #include "app/engine/engine.h"
 #include "app/engine/outbound_tools.h"
+#include "app/engine/bus_wake_sink.h"
 #include "app/broker/bus_timer_port.h"
 #include "app/broker/bus_duty_host.h"
 #include "app/engine/claude_token.h"
@@ -10,6 +11,7 @@
 #include "app/engine/composer_caret_channel.h"
 #include "app/engine/bus_wake_sink.h"
 #include "app/engine/composer_checkpoint.h"
+#include "app/engine/driver_holds_feed.h"
 #include "app/engine/roster_selection.h"
 #include "app/engine/server_dashboards.h"
 #include "app/engine/session_facts.h"
@@ -844,7 +846,8 @@ std::string local_host_name() {
 bool same_launch_settings(const drivers::SessionConfig& a, const drivers::SessionConfig& b) {
     return a.binary == b.binary && a.account_home == b.account_home && a.project_dir == b.project_dir &&
            a.limited == b.limited && a.max_subagents == b.max_subagents && a.memory_dir == b.memory_dir &&
-           a.memory_off == b.memory_off && a.read_dirs == b.read_dirs && a.keep_out == b.keep_out;
+           a.memory_off == b.memory_off && a.read_dirs == b.read_dirs && a.keep_out == b.keep_out &&
+           a.api_billed == b.api_billed;
 }
 
 Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBinaries& binaries,
@@ -900,6 +903,7 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
         config.ai_name = ai;
         config.harness = *harness;
         config.account = roster.accounts[i];
+        config.api_billed = i < roster.account_api_billed.size() && roster.account_api_billed[i];
         config.binary = binary->second;
         const std::string legacy_account_home = (root / "accounts" / config.account).string();
         config.account_home =
@@ -913,9 +917,11 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
             }
             // Keep what the session holds (its model, effort and history); complete the launch settings it lacks
             // (or upgrade a retired shared accounts/<acct> default to per-AI harness/<drv>/<ai>).
+            // Take the account's billing as the roster says it now.
             const bool upgrade_legacy_home = (existing->config.account_home == legacy_account_home);
             auto completed = existing->config;
             if (completed.binary.empty()) completed.binary = std::move(config.binary);
+            completed.api_billed = config.api_billed;
             if (completed.account_home.empty() || upgrade_legacy_home) {
                 completed.account_home = std::move(config.account_home);
             }
@@ -944,6 +950,14 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
             }
             return Status{Code::os, 0, "could not provision the primary driver for " + ai + ": " + created.message()};
         }
+    }
+    // v1 Hub::useAccounts (hub.cpp:3775-3778): an account accounts.json no longer names keeps no usage.
+    if (roster.files_present) {
+        std::map<std::string, std::string> known;
+        for (std::size_t i = 0; i < roster.registry_accounts.size(); ++i) {
+            known[roster.registry_accounts[i]] = i < roster.registry_logins.size() ? roster.registry_logins[i] : "";
+        }
+        (void)manager.set_known_accounts(known);
     }
     return Status{};
 }
@@ -1077,6 +1091,11 @@ Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& o
     out.is_admin.reserve(reg.ais.size());
     out.accounts.reserve(reg.ais.size());
     out.account_providers.reserve(reg.ais.size());
+    out.account_api_billed.reserve(reg.ais.size());
+    for (const auto& account : reg.accounts) {
+        out.registry_accounts.push_back(account.name);
+        out.registry_logins.push_back(drivers::UsageBook::login_key(account.provider, account.email));
+    }
     for (std::size_t i = 0; i < reg.ais.size(); ++i) {
         const bool admin = explicit_admin[i] == 1;
         out.ais.push_back(reg.ais[i].name);
@@ -1087,6 +1106,8 @@ Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& o
                                           [&](const auto& entry) { return entry.name == acc; });
         out.account_providers.push_back(account == reg.accounts.end() ? "" : account->provider);
         out.settings.push_back(roster_ai_settings(reg, i, acc));
+        out.account_api_billed.push_back(account != reg.accounts.end() &&
+                                         account->billing == migration::V1Billing::Api);
         out.accounts.push_back(std::move(acc));
         out.account_lists.push_back(reg.ais[i].accounts);
         if (admin && out.admin_name.empty()) out.admin_name = reg.ais[i].name;
@@ -2133,6 +2154,7 @@ Status UnifiedServerEngine::open_components(
     // One damaged record must not stop nexus opening: it is set aside (and the person told), not refused.
     bus_opts.strict_quarantine = false;
     bus_ = std::make_unique<bus::BusEngine>(*bus_backend_, *bus_clock_, *bus_scanner_, *bus_wake_sink_, bus_opts);
+    drivers_->set_ai_stopped([this](const std::string& ai) { return bus_ && bus_->stopped(bus::ascii_lower(ai)); });
     drivers_->set_live_session([this](const std::string& sid) {
         if (!bus_) return true;
         if (sid.empty() || sid.front() == '0') return true;
@@ -3994,6 +4016,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
                 std::fprintf(stderr, "nexus engine: the attention marks were not written: %s\n", marks.message().c_str());
             }
         }
+        feed_driver_holds(*bus_, *drivers_, now_ms);
     }
     retry_failed_login_seed_notice();
     if (legacy_account_homes_left_) legacy_account_homes_left_ = !move_legacy_account_homes();
@@ -5734,9 +5757,28 @@ std::string UnifiedServerEngine::handle_rpc_inner(
     return "{\"ok\":false,\"error\":\"unknown op\"}";
 }
 
-Status UnifiedServerEngine::save_handover(std::vector<std::uint8_t>& out) const {
+Status UnifiedServerEngine::save_handover(std::vector<std::uint8_t>& out) {
     out.clear();
     if (!cursor_ || !drivers_) return Status{Code::closed, 0, "server is not open"};
+    // Swap row 3.10, as v1.0.80's drain (src/server/drain.h): the drain waits for work and stops nothing before its
+    // quiet point; there every idle driver is ended gently, and the build hands over once none runs. Work still held
+    // at the deadline is not cut: the drain is withdrawn. The refusals are v1's fixed words; like v1's they name no
+    // AI (server.cpp:3352-3355).
+    const std::uint64_t now_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
+    const drivers::UpgradeDrain::Answer drain = upgrade_drain_.ask(*drivers_, now_ms);
+    switch (drain.verdict) {
+        case drivers::UpgradeDrain::Verdict::hand_over:
+            break;
+        case drivers::UpgradeDrain::Verdict::withdrawn:
+            return Status{Code::busy, 0,
+                          std::string(core::interface::kDrainWithdrawn) +
+                              ": work was still running when its deadline passed (an open turn or a background "
+                              "agent), so this build serves on; nothing was cut. Hand over again at a quiet point"};
+        case drivers::UpgradeDrain::Verdict::wait:
+            return Status{Code::busy, 0,
+                          drain.work ? "draining: work is still running (an open turn or a background agent)"
+                                     : "draining: the drivers are ending"};
+    }
     // The L6 cursor frame cannot carry process handles or buffered driver I/O.
     // Only a separate, explicit detach/adopt can preserve those across a swap.
     for (const auto& id : drivers_->session_ids()) {
