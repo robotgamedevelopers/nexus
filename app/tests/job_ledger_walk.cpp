@@ -185,17 +185,23 @@ private:
                 can.emplace_back("never", d);
             }
             if (s.remote == "running") can.emplace_back("jobends", d);
+            // A call lives long enough, as a rule, to see its job begin and end.
+            if (s.call == "open" && s.remote == "starting") can.emplace_back("begins", d);
+            if (s.call == "open" && s.remote == "running") can.emplace_back("jobends", d);
             if (s.answer && s.said == "none") can.emplace_back("looks", d);
             if (!server_) continue;
             if (s.call == "none") can.emplace_back("declare", d);
             if (s.call == "open") {
-                can.emplace_back("none", d);
-                can.emplace_back("nothing", d);
-                if (s.remote == "none") can.emplace_back("sshstarts", d);
+                if (rng_.below(4) == 0) can.emplace_back("none", d);
+                if (rng_.below(3) == 0) can.emplace_back("nothing", d);
+                if (s.remote == "none") {
+                    can.emplace_back("sshstarts", d);
+                    can.emplace_back("sshstarts", d);
+                }
                 if (s.remote == "running" || s.remote == "ended") can.emplace_back("running", d);
                 if (s.remote == "ended") can.emplace_back("ended", d);
                 if (s.remote == "none" || s.remote == "never") can.emplace_back("notreached", d);
-                if (s.remote != "none") can.emplace_back("cut", d);
+                if (s.remote != "none" && rng_.below(3) == 0) can.emplace_back("cut", d);
             }
             if (s.call == "closed" && !rowed(s) && !s.answer && s.remote != "starting" && s.remote != "running") {
                 can.emplace_back("reuse", d);
