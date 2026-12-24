@@ -373,6 +373,9 @@ public:
         // macOS keeps its roots in the system, not in files OpenSSL reads: SecTrust judges the chain.
         SSL_CTX_set_cert_verify_callback(ctx_, platform_verify_callback, nullptr);
 #endif
+        // One read handles one record: with OpenSSL's default it would go on through a stream of records that hold no
+        // data (session tickets) inside one call, where neither the deadline nor a cancel is seen.
+        SSL_CTX_clear_mode(ctx_, SSL_MODE_AUTO_RETRY);
         // Plaintext in the record layer's buffers is wiped once read: what a server echoes is not left in them.
         SSL_CTX_set_options(ctx_, SSL_OP_CLEANSE_PLAINTEXT);
         return true;

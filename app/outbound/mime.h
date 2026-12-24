@@ -50,7 +50,7 @@ bool has_header_break(std::string_view s);
 std::string decode_transfer(std::string_view body, std::string_view encoding);
 std::string to_utf8(std::string_view bytes, std::string_view charset);
 // The charsets to_utf8 converts: UTF-8, US-ASCII, ISO-8859-1 and windows-1252. Any other is read as UTF-8, and
-// extract_body says so after the text (v1's Python had a codec for most of them).
+// extract_body says so before the text (v1's Python had a codec for most of them).
 bool knows_charset(std::string_view charset);
 
 // Python's recursion limit, which bounded how deep v1's email package followed nested multiparts. A message nested
