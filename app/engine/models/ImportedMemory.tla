@@ -47,14 +47,14 @@ Open(stop) ==
     /\ IF Staged
        THEN /\ UNCHANGED kept
             /\ IF home # "-" /\ Free(home)
-            THEN /\ record' = home
-                 /\ IF stop = "recorded"
-                    THEN used' = "-" /\ UNCHANGED <<staged, place>>
-                    ELSE IF home \in there
-                    THEN /\ used' = home /\ staged' = "none"
-                         /\ place' = [place EXCEPT ![home] = staged]
-                    ELSE used' = "staged" /\ UNCHANGED <<staged, place>>
-            ELSE stop = "end" /\ used' = "staged" /\ UNCHANGED <<staged, place, record>>
+                THEN /\ record' = home
+                     /\ IF stop = "recorded"
+                        THEN used' = "-" /\ UNCHANGED <<staged, place>>
+                        ELSE IF home \in there
+                        THEN /\ used' = home /\ staged' = "none"
+                             /\ place' = [place EXCEPT ![home] = staged]
+                        ELSE used' = "staged" /\ UNCHANGED <<staged, place>>
+                ELSE stop = "end" /\ used' = "staged" /\ UNCHANGED <<staged, place, record>>
        ELSE /\ stop = "end"
             /\ IF Moved = "-" THEN UseStaged /\ Keep
                ELSE IF Holds(Moved) \/ Mode = "stay" THEN Use(Moved) /\ Keep
