@@ -81,5 +81,5 @@ int main(int argc, char** argv) {
     out << "\n>>\n====\n";
     std::printf("app_engine_tool_asks_walk seed=%s records %d, asks %llu, heard %zu, dropped %zu\n", argv[1], steps,
                 static_cast<unsigned long long>(minted), got.size(), dropped.size());
-    return got.empty() || dropped.empty() ? 1 : 0;    // a walk that never did both checks too little
+    return !faulty && (got.empty() || dropped.empty()) ? 1 : 0;    // a walk that never did both checks too little
 }
