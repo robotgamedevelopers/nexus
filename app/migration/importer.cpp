@@ -1613,11 +1613,11 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
     }
     tell(opts.observer, "start");
 
+    if (!stopped) report.notes.push_back(kV1RunningNote);
     for (auto& k : *kinds) {
         if (const Status st = k->write(*v1, sink); !st.ok()) return st;
         report.kinds.emplace_back(std::string(k->name()), k->tally());
-        if (!stopped) report.notes.push_back(kV1RunningNote);
-    for (const std::string& n : k->notices()) report.notices.emplace_back(std::string(k->name()), n);
+        for (const std::string& n : k->notices()) report.notices.emplace_back(std::string(k->name()), n);
         for (std::string& n : k->notes()) report.notes.push_back(std::move(n));
         tell(opts.observer, "write_kind", k->name());
     }
