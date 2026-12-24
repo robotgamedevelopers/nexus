@@ -236,6 +236,10 @@ std::string encode_driver_message(const DriverMessage& msg) {
         o["turn"] = JsonValue(tl->turn);
         o["name"] = tl->name;
         o["summary"] = tl->summary;
+    } else if (const auto* cp = std::get_if<Compaction>(&msg)) {
+        o["kind"] = "compaction";
+        o["phase"] = cp->start ? "start" : "end";
+        if (!cp->start) o["ok"] = cp->ok;
     } else if (const auto* us = std::get_if<Usage>(&msg)) {
         o["kind"] = "usage";
         o["usage"] = JsonValue(usage_to_obj(*us));
@@ -435,6 +439,11 @@ Status decode_driver_message(std::string_view line, DriverMessage& out) {
         auto name = doc.get_str("name");
         if (!turn || *turn == 0 || !name) return Status::refused("invalid tool message");
         out = Tool{*turn, *name, doc.get_str("summary").value_or("")};
+    } else if (*kind == "compaction") {
+        const auto phase = doc.get_str("phase").value_or("");
+        const auto ok = doc.get_bool("ok");
+        if (phase != "start" && (phase != "end" || !ok)) return Status::refused("invalid compaction message");
+        out = Compaction{phase == "start", ok.value_or(false)};
     } else if (*kind == "usage") {
         const JsonValue* u = doc.get("usage");
         if (!u || !u->is_object()) return Status::refused("invalid usage message");

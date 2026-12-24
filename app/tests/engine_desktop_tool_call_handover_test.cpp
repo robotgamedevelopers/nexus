@@ -1,3 +1,4 @@
+#include "app/tests/spoken_entries.h"
 #include "desktop_test_harness.h"
 
 #include <iostream>
@@ -22,7 +23,7 @@ constexpr char kTurn2Answer[] = "Replacement window ready.";
 
 bool both_turns_settled(const window::SessionTranscript* view) {
     if (!view || !view->streaming_text().empty()) return false;
-    const auto& entries = view->committed_entries();
+    const auto& entries = nexus::app::test::spoken(*view);
     return entries.size() == 5 && entries[0].text == kTurn1Prompt &&
            entries[1].text == kPreToolText && entries[2].text == kPostToolFull &&
            entries[3].text == kTurn2Prompt && entries[4].text == kTurn2Answer;
@@ -94,8 +95,8 @@ void test_live_window_handover_mid_tool_call(const char* repo_root) {
                         const auto* view = desktop1.transcript(alpha_id);
                         return drv && drv->open_turn == 1 && cs.look == sync::CursorLook::Pulse &&
                                view && view->streaming_text().empty() &&
-                               view->committed_entries().size() == 2 &&
-                               view->committed_entries()[1].text == kPreToolText;
+                               nexus::app::test::spoken(*view).size() == 2 &&
+                               nexus::app::test::spoken(*view)[1].text == kPreToolText;
                     }),
                     "ToolCall sealed pre-tool text while keeping turn 1 open and Pulse");
             desktop1.verify_render_clean();
@@ -119,9 +120,9 @@ void test_live_window_handover_mid_tool_call(const char* repo_root) {
                         const auto* view = desktop2.transcript(alpha_id);
                         return drv && drv->open_turn == 1 && cs.look == sync::CursorLook::Pulse &&
                                view && view->streaming_text().empty() &&
-                               view->committed_entries().size() == 2 &&
-                               view->committed_entries()[0].text == kTurn1Prompt &&
-                               view->committed_entries()[1].text == kPreToolText;
+                               nexus::app::test::spoken(*view).size() == 2 &&
+                               nexus::app::test::spoken(*view)[0].text == kTurn1Prompt &&
+                               nexus::app::test::spoken(*view)[1].text == kPreToolText;
                     }),
                     "handed-over Window 2 preserved open_turn == 1, Pulse, and pre-tool text");
             desktop2.verify_render_clean();
@@ -149,10 +150,10 @@ void test_live_window_handover_mid_tool_call(const char* repo_root) {
                         return drv && drv->open_turn == 0 && drv->next_turn == 2 &&
                                cs.look == sync::CursorLook::Grey &&
                                view && view->streaming_text().empty() &&
-                               view->committed_entries().size() == 3 &&
-                               view->committed_entries()[0].text == kTurn1Prompt &&
-                               view->committed_entries()[1].text == kPreToolText &&
-                               view->committed_entries()[2].text == kPostToolFull;
+                               nexus::app::test::spoken(*view).size() == 3 &&
+                               nexus::app::test::spoken(*view)[0].text == kTurn1Prompt &&
+                               nexus::app::test::spoken(*view)[1].text == kPreToolText &&
+                               nexus::app::test::spoken(*view)[2].text == kPostToolFull;
                     }),
                     "Window 2 settled Turn 1 cleanly (3 entries, Grey) with zero duplicates");
             desktop2.verify_render_clean();

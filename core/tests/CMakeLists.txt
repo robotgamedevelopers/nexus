@@ -59,9 +59,10 @@ core_test(core_frame_pacer_test frame_pacer_test.cpp unit nexus_core_window)
 if(APPLE AND NOT IOS)
     core_test(core_apple_pointer_test apple_pointer_test.mm unit nexus_core_window)
     core_test(core_apple_text_input_test apple_text_input_test.mm unit nexus_core_window)
-    set_source_files_properties(apple_pointer_test.mm apple_text_input_test.mm
+    core_test(core_apple_clipboard_test apple_clipboard_test.mm unit nexus_core_window)
+    set_source_files_properties(apple_pointer_test.mm apple_text_input_test.mm apple_clipboard_test.mm
         PROPERTIES LANGUAGE OBJCXX COMPILE_OPTIONS "-fobjc-arc")
-    set_target_properties(core_apple_pointer_test core_apple_text_input_test
+    set_target_properties(core_apple_pointer_test core_apple_text_input_test core_apple_clipboard_test
         PROPERTIES OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED ON)
     # By hand on a Mac nobody is at (it opens a window): not a test of ctest's.
     add_executable(core_apple_frame_rate_bench apple_frame_rate_bench.mm)
@@ -273,7 +274,7 @@ target_include_directories(core_fuzz_corpus_test PRIVATE ${PROJECT_SOURCE_DIR}/f
 target_compile_definitions(core_fuzz_corpus_test PRIVATE NEXUS_FUZZ_CORPUS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fuzz_corpus")
 
 # The model walks (core/models runs them).
-foreach(walk lock_walk durable_walk reap_walk boot_walk record_walk link_walk link_epoch_walk held_walk interface_walk supervisor_walk window_walk overlay_walk rescue_walk handoff_walk frame_pacer_walk)
+foreach(walk lock_walk durable_walk reap_walk boot_walk record_walk link_walk link_epoch_walk held_walk interface_walk supervisor_walk window_walk overlay_walk overlay_launch_walk rescue_walk handoff_walk frame_pacer_walk)
     add_executable(core_${walk} ${walk}.cpp)
     target_compile_definitions(core_${walk} PRIVATE ${test_definitions})
     target_link_libraries(core_${walk} PRIVATE nexus_core_boot nexus_core_record nexus_core_link nexus_core_held nexus_core_interface nexus_core_supervisor nexus_core_window nexus_core_rescue nexus_core_daemon)

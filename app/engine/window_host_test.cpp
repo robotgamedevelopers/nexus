@@ -78,6 +78,7 @@ public:
         ++focused;
         return has_keyboard;
     }
+    bool draws_menus() const override { return menus; }
     bool holds_press() const override { return holds; }
     void cancel(double, bool, bool) override {
         ++cancels;
@@ -99,6 +100,7 @@ public:
     bool gpu = false, loses_gpu = false;
     std::uint32_t drawn_into = 99;
     bool takes = false, has_keyboard = false, holds = false, fails = false, writes = false;
+    bool menus = false;
     const engine::WindowFacts* facts = nullptr;
     engine::WindowEdits* edits = nullptr;
     std::uint64_t seen_in_cancel = 0;
@@ -115,6 +117,8 @@ def frame(state, layer = {}):
         return {"theme": {}, "view": {"kind": "refuse"}}
     if state["lock"]["locked"]:
         return {"theme": {}, "view": {"kind": "panel", "key": "locked"}}
+    if layer.get("no_help") and state["modal"]["open"] == "help":
+        fail("no help")
     title = state["tabs"]["tabs"][0]["title"]
     if title == "crash":
         fail("the view cannot draw this")
@@ -122,10 +126,12 @@ def frame(state, layer = {}):
     return {"theme": {}, "view": {"kind": kind, "key": "EDIT " + title + " " + state["tabs"]["selected"]}}
 
 def event(state, event, layer = {}):
-    if event["kind"] == "broken":
+    if event["kind"] == "broken" or event.get("chord") == "F6":
         fail("the event cannot be answered")
     if event["kind"] == "pick":
         return [{"do": "no_such_action"}, {"do": "select_tab", "id": event["id"]}, {"do": "select_tab", "id": "77"}]
+    if event["kind"] == "key" and event["chord"] == layer.get("confirm", "none"):
+        return [{"do": "ask_unlock"} if state["lock"]["locked"] else {"do": "card_accept"}]
     if event["kind"] == "key" and event["chord"] == "Command+T":
         return [{"do": "select_tab", "id": "1"}]
     if event["kind"] == "where" and state["tabs"]["selected"] == "1":
@@ -135,6 +141,13 @@ def event(state, event, layer = {}):
 def with_error(view, error, layer = {}):
     return {"kind": "panel", "key": view["key"] + " | " + error}
 )STAR";
+
+// The key left of the space bar (app/engine/window_keys.h).
+#if defined(__APPLE__)
+constexpr std::uint32_t kCommand = ci::mod::super;
+#else
+constexpr std::uint32_t kCommand = ci::mod::alt;
+#endif
 
 struct Rig {
     fs::path root = fs::current_path() / "game";
@@ -296,7 +309,7 @@ void events_and_actions() {
     // A key: the elements, then the game's bindings, then the node with the keyboard, then the hand-drawn window.
     rig.painter->takes = false;
     const auto asked = rig.host.event_calls();
-    check(rig.key('t', ci::mod::super) && rig.shell.tab_strip().active_tab_id() == 1, "a chord the game binds");
+    check(rig.key('t', kCommand) && rig.shell.tab_strip().active_tab_id() == 1, "a chord the game binds");
     check(rig.painter->focused == 0, "never reaches the text field");
     check(!rig.key('q'), "a key nothing takes is the hand-drawn window's");
     check(rig.painter->focused == 1 && rig.host.event_calls() == asked + 2, "after the game and the keyboard's node");
@@ -304,7 +317,35 @@ void events_and_actions() {
     check(rig.key('q'), "the node with the keyboard takes it");
     rig.painter->takes = true;
     const auto before = rig.host.event_calls();
-    check(rig.key('t', ci::mod::super) && rig.host.event_calls() == before, "a key an element takes is not the game's");
+    check(rig.key('t', kCommand) && rig.host.event_calls() == before, "a key an element takes is not the game's");
+
+    // An element that lets a key pass may have said something first (a menu a window key closed): that is carried out
+    // before the key is asked about.
+    rig.painter->takes = false;
+    rig.painter->says = {R"({"kind":"pick","id":"2"})"};
+    check(rig.key('t', kCommand) && rig.shell.tab_strip().active_tab_id() == 1 && rig.painter->says.empty(),
+          "what an element said of a key it let pass comes before the key's own action");
+    check(rig.shell.select_tab(1, 0.0).is_ok() && rig.shell.set_tab_sessions(1, {10, 11}).is_ok(), "two sessions");
+
+    // A painter whose tree has no menu leaves it to the hand-drawn window.
+    check(rig.paint() && !rig.shell.menus_painted(), "a tree with no menu leaves the hand-drawn one");
+    rig.painter->menus = true;
+    check(rig.paint() && rig.shell.menus_painted(), "one that has it takes it over");
+
+    // The painted session menu is the window's own: it keeps its input, and the prompt under it is still.
+    auto done = engine::run_window_actions({rig.shell, 0.0, nullptr, nullptr}, R"([{"do":"menu_shown"}])");
+    check(done.done == 1 && rig.shell.active_tab_menu() == window::TabMenuKind::SessionMenu && rig.shell.is_prompt_suppressed(),
+          "the menu shows");
+    rig.painter->takes = true;
+    check(rig.press() && rig.shell.menus_painted(), "and the window still has the input");
+    check(has(engine::window_state_json({rig.shell, nullptr, 1, 1}),
+              R"("menu":{"open":"session","sessions":[{"id":"10","name":"","look":"grey","shown":true},{"id":"11")"),
+          "the state has the menu's rows: " + engine::window_state_json({rig.shell, nullptr, 1, 1}));
+    done = engine::run_window_actions({rig.shell, 0.0, nullptr, nullptr},
+                                      R"([{"do":"menu_hidden"},{"do":"select_session","id":"11"},{"do":"select_session","id":"12"}])");
+    check(done.done == 2 && done.refused.size() == 1 && rig.shell.active_tab_menu() == window::TabMenuKind::None &&
+              rig.shell.tab_strip().active_tab()->session_id == 11,
+          "a session of the tab's is shown, and no other");
 
     // Escape cancels a press the window holds, and no other: a drag of the page's is the page's.
     rig.painter->takes = false;
@@ -398,11 +439,42 @@ void locked() {
               rig.shell.draft_for_session(10).text == "typed",
           "a locked window's elements read and write nothing, from the first call on");
     const std::string state = engine::window_state_json(engine::WindowStateInput{rig.shell, nullptr, 10.0f, 10.0f});
-    check(has(state, R"("lock":{"locked":true})") && !has(state, "ada") && !has(state, "tabs") && !has(state, "session"),
+    check(has(state, R"("lock":{"locked":true,"prompting":false,"reason":"launch","detail":""})") && !has(state, "ada") && !has(state, "tabs") && !has(state, "session"),
           "a locked window's state names nothing: " + state);
     check(rig.paint() && has(rig.painter->shown, "locked") && !has(rig.painter->shown, "ada"),
           "the game draws the lock: " + rig.painter->shown);
-    check(!rig.press(), "and takes no input");
+    // Its own press and keys go to the game, which may only ask the system to unlock: nothing else it answers is done,
+    // and nothing of a locked window's input reaches the hand-drawn one.
+    rig.tab(2, "bo");
+    rig.painter->takes = true;
+    rig.painter->says = {R"({"kind":"pick","id":"2"})"};
+    check(rig.press() && rig.shell.tab_strip().active_tab_id() == 1, "a locked window's game selects no tab");
+    rig.painter->says.clear();
+    check(rig.key('q') && rig.shell.draft_for_session(10).text == "typed", "a key goes no further");
+    check(rig.shell.client_lock().state() == window::LockState::Locked, "and nothing it did asked to unlock");
+    // What may be a password typed blindly is told to no script; the unlock key is the one the drawn layer has.
+    const auto told = rig.host.event_calls();
+    for (const std::uint32_t sym : {'q', 'Q', '7', ' ', '!'}) (void)rig.key(sym);
+    check(rig.host.event_calls() == told, "a locked window tells the game no key that types");
+    rig.layer = R"({"confirm":"F5"})";
+    check(rig.paint() && rig.key(0xFFC2u) && rig.shell.client_lock().attempt() == 1, "a rebound unlock key asks");
+    rig.layer = "{}";
+    check(rig.paint(), "drawn with v1's keys again");
+    // Its card's press is over at once: nothing holds it when the window opens.
+    const int let_go = rig.painter->cancels;
+    check(rig.press() && rig.painter->cancels > let_go, "a press on the lock is let go");
+    check(!rig.key(0xFFC3u) && !rig.paint(), "a lock whose script fails on a key is the hand-drawn one's");
+    rig.compile();
+    check(rig.paint(), "and the game's again once it is mended");
+    const engine::WindowActionContext shut{rig.shell, 1.0, nullptr, nullptr};
+    auto r = engine::run_window_actions(shut, R"([{"do":"select_tab","id":"2"},{"do":"card_accept"},{"do":"hide_mode"}])");
+    check(r.done == 0 && r.refused.size() == 3, "every action but the lock's own is refused");
+    r = engine::run_window_actions(shut, R"([{"do":"ask_unlock"}])");
+    // This shell has no way to ask (no hook of the system's): the ask is made, and answered "unavailable".
+    check(r.done == 1 && rig.shell.client_lock().attempt() == 2 &&
+              rig.shell.client_lock().reason() == window::LockReason::Unavailable &&
+              !rig.shell.client_lock().draws_content(),
+          "asking to unlock asks the system, and unlocks nothing");
     // A game that fails while locked: never the last window, which names a tab.
     std::string failing = kGame;
     failing.replace(failing.find("        return {\"theme\": {}, \"view\": {\"kind\": \"panel\", \"key\": \"locked\"}}"), 8,
@@ -410,8 +482,117 @@ void locked() {
     rig.write(failing);
     rig.compile();
     std::string why;
+    const int forgot = rig.painter->forgets;
     check(!rig.paint(&why) && has(why, "no lock"), "the hand-drawn lock screen is left: " + why);
-    check(rig.painter->forgets == 1 && rig.painter->shown.empty(), "and the painter keeps nothing of the window");
+    check(rig.painter->forgets > forgot && rig.painter->shown.empty(), "and the painter keeps nothing of the window");
+}
+
+// The game's cards: their keys reach the game, but never what is typed for a secret; and one that was not drawn is the
+// hand-drawn window's, whose input it has too.
+void cards() {
+    Rig rig;
+    rig.write(kGame);
+    rig.compile();
+    rig.tab(1, "ada");
+    (void)rig.shell.select_tab(1, 0.0);
+    rig.layer = R"({"confirm":"Enter"})";
+    std::string saved;
+    rig.shell.set_secret_save_handler([&](const std::string&, const std::string&, const std::string& value) {
+        saved = value;
+        return window::Status::ok();
+    });
+    const auto open = [&] {
+        check(rig.shell.open_ai_vault_prompt(0, "ada", "acct-a", "EXAMPLE_KEY", "r1", "ada: to sign in").is_ok(), "an ask");
+    };
+    check(rig.paint(), "painted");
+    open();
+    check(rig.paint() && rig.shell.painter_cards(), "the game draws the card");
+    check(rig.shell.secret_dialog().set_typed("fake-value").is_ok(), "typed");
+    rig.painter->has_keyboard = true;
+    const auto told = rig.host.event_calls();
+    const int given = rig.painter->focused;
+    int keys = 0;
+    for (const std::uint32_t sym : {'q', 'Q', '7', ' ', '!'}) {
+        ++keys;
+        check(rig.key(sym), "a typed key is the card's");
+    }
+    ++keys;
+    check(rig.key('e', ci::mod::alt | ci::mod::super), "and one an Option or AltGr makes a character of");
+    check(rig.host.event_calls() == told && rig.painter->focused == given + keys,
+          "the game is told none of them, and the field has each");
+    check(rig.key(13) && rig.host.event_calls() == told + 1 && saved == "fake-value" && !rig.shell.secret_dialog().is_open(),
+          "Return is the game's, and sends it");
+
+    // A frame that fails with the card open.
+    check(rig.paint(), "painted");
+    open();
+    check(rig.paint() && rig.shell.painter_cards(), "the card again");
+    rig.painter->fails = true;
+    check(!rig.paint() && !rig.shell.painter_cards(), "not drawn: it is the hand-drawn window's");
+    check(!rig.key(13) && rig.host.event_calls() == told + 1, "and so is Return");
+    rig.painter->fails = false;
+    check(rig.paint() && rig.shell.painter_cards(), "drawn again, it is the game's again");
+    // A script that fails on a card's key would leave it standing for good: the hand-drawn window has it from that key on.
+    check(!rig.key(0xFFC3u) && !rig.shell.painter_cards(), "a key its script fails on");
+    check(!rig.paint() && !rig.key(13), "is the hand-drawn card's, and so is the next");
+    (void)rig.shell.cancel_secret_dialog(false);   // answered there
+    check(rig.paint() && has(rig.painter->shown, " | "), "and the window says why once the card is gone");
+
+    // The help sheet, which has no hand-drawn one, closes when its script fails, on a key or in drawing it: it does not
+    // come and go, and the key goes no further.
+    rig.compile();
+    check(rig.paint(), "mended");
+    rig.shell.set_help(true);
+    check(rig.paint() && rig.shell.help_open(), "help is open");
+    check(rig.key(0xFFC3u) && !rig.shell.help_open(), "a key its script fails on closes it");
+    for (int i = 0; i < 3; ++i) {
+        (void)rig.paint();
+        check(!rig.shell.help_open(), "and it stays closed");
+    }
+    rig.compile();
+    rig.layer = R"({"no_help":true})";
+    check(rig.paint(), "a layer its help cannot be drawn with");
+    rig.shell.set_help(true);
+    (void)rig.paint();
+    for (int i = 0; i < 3; ++i) check(rig.paint() && !rig.shell.help_open(), "closed, and the window goes on");
+}
+
+// The clock moves by itself: the game is asked once when its second changes, and not between; the date and the camera
+// housing reach it as they are.
+void clock_and_notch() {
+    Rig rig;
+    rig.write(kGame);
+    rig.compile();
+    rig.tab(1, "ada");
+    (void)rig.shell.select_tab(1, 0.0);
+    engine::WindowCalendar at{4, 24, 12, 2026, 22, 45, 7};
+    const auto paint = [&] {
+        auto c = rig.context();
+        c.calendar = at;
+        std::string error;
+        rig.rgba.assign(16 * 8 * 4, 0);
+        return rig.host.paint(c, 16, 8, 1.0f, rig.rgba, error);
+    };
+    check(paint(), "painted");
+    const auto frames = rig.host.frame_calls();
+    for (int tick = 0; tick < 60; ++tick) check(paint(), "a tick in the same second");
+    check(rig.host.frame_calls() == frames, "a second is one call");
+    at.second = 8;
+    check(paint() && paint() && rig.host.frame_calls() == frames + 1, "and the next second is one more");
+
+    engine::WindowStateInput in{rig.shell, nullptr, 10.0f, 10.0f};
+    std::string state = engine::window_state_json(in);
+    check(has(state, R"("clock":{})") && !has(state, "notch"), "with no date and no housing it says neither: " + state);
+    in.calendar = at;
+    in.notch = engine::WindowNotch{400.0f, 0.0f, 600.0f, 32.5f};
+    state = engine::window_state_json(in);
+    check(has(state, R"("clock":{"weekday":4,"day":24,"month":12,"year":2026,"hour":22,"minute":45,"second":8})") &&
+              has(state, R"("notch":{"left":400.000,"top":0.000,"right":600.000,"bottom":32.500})"),
+          "the date and the housing: " + state);
+    rig.shell.client_lock() = window::ClientLock(60.0, true);
+    check(!has(engine::window_state_json(in), "clock"), "a locked window has no header, and no clock to draw");
+    const auto now = engine::local_calendar(1766620000);
+    check(now && now->year == 2025 && now->month == 12 && now->minute < 60, "a time is a date in the person's zone");
 }
 
 void actions() {
@@ -440,6 +621,36 @@ void actions() {
         r = engine::run_window_actions(context, bad);
         check(r.asked == 1 && r.done == 0 && r.refused.size() == 1, std::string("refused: ") + bad);
     }
+    // The dashboard: chosen again it goes home, reload asks once more, and only while one shows.
+    check(shell.select_tab(2, 0.0).is_ok(), "an AI's tab shows");
+    r = engine::run_window_actions(context, R"([{"do":"reload_dashboard"},{"do":"select_tab","id":"1"}])");
+    check(r.done == 1 && r.refused.size() == 1 && shell.dashboard_page().home == 0 && shell.dashboard_page().reload == 0,
+          "no reload with no dashboard showing, and choosing one is not going home");
+    r = engine::run_window_actions(context, R"([{"do":"reload_dashboard"},{"do":"select_tab","id":"1"}])");
+    check(r.done == 2 && shell.dashboard_page().home == 1 && shell.dashboard_page().reload == 1, "both are asked");
+
+    // A link: only a web address, only with something to open it, and never while the window is locked.
+    std::vector<std::string> opened;
+    const engine::OpenUrl open = [&](const std::string& url) {
+        opened.push_back(url);
+        return true;
+    };
+    engine::WindowActionContext browsing{shell, 0.0, nullptr, nullptr, nullptr, &open};
+    check(engine::run_window_actions(browsing, R"([{"do":"open_link","url":"https://a.test/x"}])").done == 1 &&
+              opened == std::vector<std::string>{"https://a.test/x"},
+          "a web address is opened");
+    for (const char* bad : {"file:///etc/passwd", "javascript:1", "-g https://a.test/", "https://", "https://a.test/ b",
+                            "nexus-test:open", "https://a.test/<x>", "", "//a.test/"}) {
+        r = engine::run_window_actions(browsing, std::string(R"([{"do":"open_link","url":")") + bad + "\"}]");
+        check(r.done == 0 && r.refused.size() == 1 && opened.size() == 1, std::string("never opened: ") + bad);
+    }
+    check(engine::run_window_actions(context, R"([{"do":"open_link","url":"https://a.test/x"}])").refused.size() == 1,
+          "a window with no browser says so");
+    shell.client_lock() = window::ClientLock(60.0, true);
+    check(engine::run_window_actions(browsing, R"([{"do":"open_link","url":"https://a.test/x"}])").done == 0 && opened.size() == 1,
+          "nor while the window is locked");
+    shell.client_lock() = window::ClientLock(60.0, false);
+
     check(engine::run_window_actions(context, "null").asked == 0 && engine::run_window_actions(context, "[]").refused.empty(),
           "no actions are none");
     check(engine::run_window_actions(context, "{}").refused.size() == 1 &&
@@ -493,6 +704,8 @@ int main() {
     events_and_actions();
     locked();
     targets();
+    clock_and_notch();
+    cards();
     actions();
     if (failures != 0) {
         std::cerr << failures << " check(s) failed\n";

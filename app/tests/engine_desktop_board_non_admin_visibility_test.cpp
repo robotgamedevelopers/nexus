@@ -58,7 +58,7 @@ void type_and_enter_raw(test::Desktop& desktop, const window::TabState& t, std::
     ci::Input in_enter;
     in_enter.kind = ci::InputKind::key_down;
     in_enter.key_sym = 13u;
-    desktop.window().route_input(in_enter);
+    nexus::app::test::send_with_enter(desktop.window(), in_enter);
     desktop.pump();
 }
 

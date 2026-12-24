@@ -35,12 +35,17 @@ add_library(nexus_app_sync STATIC
     reply_image_id.h
     prompt_outbox.h
     prompt_outbox.cpp
+    session_action.h
+    session_action.cpp
     session_cursor.h
     session_cursor.cpp
     sync_facts.h
     sync_facts.cpp
     session_info.h
     session_info.cpp
+    transcript_log.h
+    transcript_log.cpp
+
     dashboards.h
     dashboards.cpp
     wire.h

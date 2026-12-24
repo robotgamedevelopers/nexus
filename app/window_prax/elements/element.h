@@ -24,6 +24,7 @@
 #pragma once
 
 #include "app/engine/window_element_facts.h"
+#include "app/window/scanner_strip.h"
 
 #include "json_lite.h"
 
@@ -59,13 +60,14 @@ using jl::JsonValue;
 
 class Element;
 class ElementTree;
+struct PageHost;   // page/page_view.h
 class Frame;
 
 // The ranges a value must be in to be drawn: validity, not taste. A length is logical px.
 inline constexpr double kMaxLength = 100000.0;
 inline constexpr double kMaxTextSize = 1000.0;
 
-// "#rrggbb" or "#rrggbbaa", sRGB, straight alpha.
+// "#rrggbb" or "#rrggbbaa", sRGB, straight alpha; or "oklch(L C H)", as v1's settings write some.
 std::optional<PrColor> parse_color(std::string_view hex);
 
 // The kit's key for a name of the game's.
@@ -141,8 +143,16 @@ public:
     double time_s = 0.0;                          // the window's clock, in real seconds: the same in every round
     float scale = 1.0f;                           // device px per logical px
     float width = 0.0f, height = 0.0f;            // the window, logical px
+    bool keys_last = false;                       // the last input was a key: the pointer has not moved or pressed since
     std::uint64_t serial = 0;                     // one more each frame and each input, the same in all its rounds
+    std::uint64_t theme = 0;                      // one more each time the theme changes, and the kit's fonts with it
+    std::uint64_t theme_serial = 0;               // one more each time the kit's theme (its fonts too) is another
     engine::LegacyPicture legacy;                 // the hand-drawn window's picture (elements/legacy.cpp)
+    window::ScannerStrips scanner_strips;         // the knight rider bars' time: it goes on while no bar is in the tree
+    std::string chord;                            // the key event's, as the game spells one (app/engine/window_keys.h)
+    bool command_held = false;                    // whether Command is, with a key event
+    bool press_to_kit = false;                    // set by event(): the press this element took is the kit's from here on
+    const PageHost* page_host = nullptr;          // a test's network and clocks for a page, null in production
     std::vector<PrLayoutNode> legacy_nodes;       // where it shows, the last round's: its input is not the window's
 
     // The synced data. Never null: a window with none has facts that answer nothing.
@@ -158,8 +168,20 @@ public:
     // Declares a child under `parent`, as a container does with each of its own.
     void declare(Element& child, PrLayoutNode parent);
 
+    // What an element keeps for as long as the window lives, by name, past a tree that leaves its node out: made the
+    // first time it is asked for, always as the same type. Nothing of the conversation goes in it: it outlives the lock.
+    template <typename T>
+    std::shared_ptr<T> kept(const std::string& name) {
+        auto& held = kept_[name];
+        if (!held) held = std::make_shared<T>();
+        return std::static_pointer_cast<T>(held);
+    }
+
     // Names a node the round made, so that its box, and the text it shows, can be asked for by key.
     void remember(const std::string& key, PrLayoutNode node, std::string shown = {});
+
+    // The node named by `key` in this round, or in the last one from event() and laid_out(); none for no such name.
+    PrLayoutNode find(const std::string& key) const;
 
     // After laid_out: runs the rounds once more before the frame is drawn, for what depends on where a node came to be.
     // Once a frame: a layout that never settles is drawn as it is.
@@ -210,7 +232,8 @@ public:
     // The left and right padding and border of a node, in px (v1: src/view.cpp strip, `sides`).
     float sides(PrLayoutNode node);
     // The advance of `text` in the kit's font of `role`, whole px (v1: src/view.cpp tabAdvance).
-    float advance(std::string_view text, PrKitTextRole role);
+    float advance(std::string_view text, PrKitTextRole role) { return advance(text, kit->fonts[role]); }
+    float advance(std::string_view text, PrTextFont* font);
 
     // Whether the topmost thing at a point that takes the pointer is `node` or inside it, as last laid out: false
     // where a layer or a later node covers it.
@@ -240,6 +263,7 @@ private:
     const engine::WindowFacts* facts_ = nullptr;
     engine::WindowEdits* edits_ = nullptr;
     PrTextLayout* measure_ = nullptr;
+    std::map<std::string, std::shared_ptr<void>> kept_;
     std::vector<Keyed> keyed_;            // the last round's
     std::vector<std::string> events_;     // this frame's
     bool again_ = false;
@@ -261,6 +285,15 @@ public:
     virtual void laid_out(Frame& f) { (void)f; }
     // An input, before Prax's kit has it. True: taken, and nothing else sees it; a press taken captures the pointer.
     virtual bool event(Frame& f, const PrAppEvent& e) {
+        (void)f;
+        (void)e;
+        return false;
+    }
+    // The window lost the keyboard: what an element holds down by a key is let go, for its release never comes.
+    virtual void let_go(Frame& f) { (void)f; }
+    // A key press, or text, that no element's event() and none of the game's bindings took (the topmost first): for an
+    // element that is typed into without Prax's own focus. True: taken.
+    virtual bool typed(Frame& f, const PrAppEvent& e) {
         (void)f;
         (void)e;
         return false;

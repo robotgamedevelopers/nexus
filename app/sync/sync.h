@@ -35,12 +35,24 @@ inline constexpr const char* kSyncDedupKind = "__sync_cmd_dedup";
 // min_reader_major 2, so a wire-1 server refuses it with a SyncError (VersionMismatch) and the
 // window says, in one line, that the server is too old. min_reader_major is the oldest peer
 // major an end works with; SyncVersion::compatible applies it both ways.
+// The records themselves (transcript_log.h, session_info.h) are of one build: window and server are swapped as a pair
+// (docs/design/nexus-2.md), so a record a newer server writes is not promised to an older window.
 inline constexpr std::uint16_t kWireMajor = 2;
 // Wire minor 1 adds BlobRefused (14): a blob request the server will not answer with bytes.
 // Wire minor 2 adds UploadChunk (15) and UploadAnswer (16): a file the window sends the server (an attachment).
-inline constexpr std::uint16_t kWireMinor = 2;
+// Wire minor 3 adds HistoryFloors (17), HistoryRequest (18) and HistoryPage (19): a window that asks for it in its
+// hello is sent the newest entries of each transcript, and the older ones when it asks.
+inline constexpr std::uint16_t kWireMinor = 3;
 inline constexpr std::uint16_t kWireMinorBlobRefused = 1;
 inline constexpr std::uint16_t kWireMinorUploads = 2;
+// What a snapshot carries of each transcript for such a window: v1.0.80's Tail (src/sync/sessions.h:252): the newest
+// entries, at most so many, while their text totals at most so many bytes; the newest always. And one page of older
+// ones: v1's Hub::historyPage (src/sync/hub.cpp:4500).
+inline constexpr std::size_t kHistoryTailEntries = 16;
+inline constexpr std::size_t kHistoryTailBytes = 16u * 1024u;
+inline constexpr std::size_t kHistoryPageEntries = 256;
+inline constexpr std::size_t kHistoryPageBytes = 64u * 1024u;
+inline constexpr std::uint8_t kHelloTailBit = 0x80;     // in the hello's view byte
 inline constexpr std::uint16_t kMinReaderMajor = 1;        // a server reads windows of wire 1 and up
 inline constexpr std::uint16_t kWindowMinServerMajor = 2;  // a window needs a server of wire 2 and up
 inline constexpr std::size_t kMaxFrameBytes = 32u * 1024u * 1024u;
@@ -215,20 +227,29 @@ enum class TranscriptView : std::uint8_t { Full, HideBus, FoldPeers };
 struct ServerOptions {
     SyncVersion version;
     std::size_t max_chunk_bytes = kDefaultChunkBytes;
+    // Acks past this many move from the recent list to the spillover list; neither list drops an
+    // ack by count (row 3.9). An ack leaves only once the window's watermark is at or above its
+    // seq (apply_watermark_unlocked), so a retried command always gets its real outcome.
     std::size_t max_cmd_history_per_client = 64;
-    std::size_t max_spillover_acks_per_client = 4096;
-    // Durable dedup records kept, one per (client_id, client_epoch). A record is erased only once
-    // it is drained: its window reported (by hello or CommandWatermark) a watermark at or above the
-    // record's last seq, so every outcome in it was delivered and none can be asked for again.
-    // A new epoch of a client_id erases that client_id's drained older records. Past the cap, the
-    // drained record least recently written goes; undrained records are never dropped, and when
-    // only undrained ones are left over the cap, dedup_cap_overflows() counts it. 0 = no cap.
-    std::size_t max_durable_dedup_records = 256;
+    // Durable dedup records, one per (client_id, client_epoch). There is no count bound (row 3.9;
+    // v1 has none). A drained record (its window reported every outcome in it) keeps no ack, only its
+    // last seq, so a replay under that epoch is refused; a newer epoch of the client_id erases it.
+    // So drained records grow by one per fresh window lineage: production windows have no client_id
+    // of their own, so the newer-epoch erase never fires for them. Each is a few bytes; acceptable.
+    // Bytes of acks a wire-2 window has been sent but not reported, per window. Past this the server
+    // drops the link (as for max_outbox_bytes): it must not stop reading, since the report itself comes
+    // on sync.cmd. The window's next hello carries its watermark on sync.state and trims the list. A
+    // wire-1 window never reports, so past this its oldest acks go. v1 has no bound on held command
+    // outcomes (it holds none per command); 4 MiB is an analogue of v1's nearest bound, the largest
+    // diff a v1 window takes (src/sync/codec.h:108 kMaxDiffBytes). 0 = no bound.
+    std::size_t max_unreported_ack_bytes = 4u * 1024u * 1024u;
     // Commands held per client while their epoch waits for its hello (see handle_command), by
-    // count and by bytes (one command is always held, whatever its size). Past either bound the
-    // server stops reading sync.cmd until the hello is in: nothing is dropped or answered early.
-    std::size_t max_parked_cmds_per_client = 1024;
-    std::size_t max_parked_bytes_per_client = 8u * 1024u * 1024u;
+    // bytes, not by count (row 3.9; one command is always held, whatever its size). Past the bound
+    // the server stops reading sync.cmd until the hello is in: nothing is dropped or answered early.
+    // v1 holds no commands on the server, so it has no value here; 4 MiB is the same bound as the
+    // unreported acks above (an analogue of v1's kMaxDiffBytes), the most one window may make the
+    // server keep.
+    std::size_t max_parked_bytes_per_client = 4u * 1024u * 1024u;
     // Bytes the server may hold for the window in its outbox (frames the link refused), all
     // channels together. It reads no hello or resync request while sync.state frames wait, so a
     // slow window holds at most one snapshot (plus acks and blob chunks); a window that stops
@@ -238,7 +259,8 @@ struct ServerOptions {
     std::size_t max_outbox_bytes = 256u * 1024u * 1024u;
     SyncObserver* observer = nullptr;
     // If supplied, only these Store kinds are visible to the window. Sync internals
-    // stay private regardless of this filter.
+    // stay private regardless of this filter. session_prompts_applied is visible where the
+    // transcript is; the filter is asked about the transcript in its place.
     std::function<bool(std::string_view)> expose_kind;
     // Optional dedicated text listener, scoped by the server to one conversation.
     std::string text_session;
@@ -302,8 +324,12 @@ public:
     void stop();
     [[nodiscard]] Status tick();
 
-    // Holds the blob and sends it to the window (and answers a request awaiting it).
+    // Holds the blob and sends it to the window (and answers a request awaiting it): a blob the server has, whose bytes
+    // never change.
     [[nodiscard]] Status put_blob(const std::string& blob_id, store::ByteSpan data);
+    // Answers a request with bytes the resolver read for it: sent, and not held, so the next request for the id is
+    // the resolver's again (a file may have been rewritten since, and nothing piles up while the link lives).
+    [[nodiscard]] Status answer_blob(const std::string& blob_id, store::ByteSpan data);
     // Answers a request awaiting a resolver with a refusal: the window learns the reason (a code).
     // Does nothing for a blob no request awaits (no answer is sent twice, or unasked).
     [[nodiscard]] Status refuse_blob(const std::string& blob_id, const std::string& reason);
@@ -328,10 +354,18 @@ public:
     std::uint64_t client_stream_seq(const std::string& client_id) const;
     std::uint64_t client_last_cmd_seq(const std::string& client_id) const;
     std::size_t durable_dedup_records() const;
+    // Acks kept in durable records whose every outcome was delivered: 0 always (the watermark trims them).
+    std::size_t drained_dedup_acks() const;
     // Pruning attempts that leave durable records above the soft cap.
-    std::uint64_t dedup_cap_overflows() const;
     // Times sync.cmd reading stopped because a client's held commands reached their bound.
     std::uint64_t cmd_read_stalls() const;
+    // Commands held for this client_id while its epoch waits for its hello.
+    std::size_t held_cmds(const std::string& client_id) const;
+    // Bytes of acks kept for this client_id's session that its window has not reported.
+    std::size_t held_ack_bytes(const std::string& client_id) const;
+    // The acks themselves (the model's srvLastCmd - drained), and the links dropped at that bound.
+    std::size_t held_acks(const std::string& client_id) const;
+    std::uint64_t unreported_ack_drops() const;
     // Frames the link refused (its queue full) and the server kept to send on a later tick.
     std::uint64_t sends_deferred() const;
     // Bytes waiting in the outbox now; links dropped because it passed max_outbox_bytes.
@@ -358,6 +392,7 @@ private:
         std::uint64_t touch = 0;    // logical clock of the last durable write, for the LRU cap
         std::uint64_t drained = 0;  // highest watermark this epoch's window reported (durable)
         TranscriptView view = TranscriptView::Full;
+        bool tails = false;         // its hello asked for each transcript's newest entries, older ones on request
         bool hello_seen = false;    // this link has had a hello for this epoch
         std::deque<store::Bytes> parked;  // commands ahead of last_cmd_seq + 1 before the hello
         std::size_t parked_bytes = 0;
@@ -375,13 +410,22 @@ private:
     void flush_outbox_unlocked();
     bool outbox_holds_unlocked(const std::string& ch) const;
     Status drop_link_unlocked(std::size_t would_hold);
+    // Drops the link for one named cause: "outbox-full" (max_outbox_bytes) or "unreported-acks"
+    // (max_unreported_ack_bytes). The reason the transport and the log get starts with the cause.
+    Status drop_link_why_unlocked(const char* cause, const std::string& detail);
+    bool ack_bound_passed(const ClientSession& client) const;
+    Status drop_for_unreported_acks_unlocked(const ClientSession& client);
     Status handle_command(store::ByteSpan body, bool* stalled = nullptr);
     Status handle_resync(store::ByteSpan body);
     Status handle_watermark(store::ByteSpan body);
     void apply_watermark_unlocked(ClientSession& client, std::uint64_t watermark);
     Status handle_blob_request(store::ByteSpan body, const SyncVersion& asker);
     bool visible_kind(std::string_view kind) const;
+    bool project_head(const ClientSession& client, store::Bytes& value) const;
     Status send_snapshot(ClientSession& client);
+    Status handle_history_request(store::ByteSpan body);
+    static void leave_out_older_entries(std::map<store::RecordKey, store::Record>& assembled,
+                                        std::map<std::uint64_t, std::uint64_t>& first);
     Status send_delta_range(ClientSession& client, std::uint64_t after_seq);
     Status send_blob_payload(const std::string& blob_id, const store::Bytes& data);
     Status send_blob_refusal_unlocked(const std::string& blob_id, const std::string& reason, bool reads_refusal);
@@ -418,7 +462,6 @@ private:
     std::set<std::pair<std::string, std::uint64_t>> corrupt_dedup_;
     bool corrupt_dedup_unparseable_ = false;
     std::uint64_t touch_clock_ = 0;
-    std::uint64_t dedup_cap_overflows_ = 0;
     std::uint64_t cmd_read_stalls_ = 0;
     // A Command frame body the server could not hold (its client's bound is reached): sync.cmd is
     // not read past it until it is judged (handle_command), after that client's hello.
@@ -430,6 +473,7 @@ private:
     std::uint64_t sends_deferred_ = 0;
     std::size_t outbox_bytes_ = 0;
     std::uint64_t links_dropped_ = 0;
+    std::uint64_t unreported_ack_drops_ = 0;
     std::uint64_t active_conn_id_ = 0;  // unset: inherit a live handover, otherwise default to 1
     std::uint64_t buffered_conn_id_ = 0;
     std::string stream_client_;
@@ -437,7 +481,7 @@ private:
     std::map<std::string, std::uint64_t> live_client_to_conn_;
     std::map<std::string, store::Bytes> blobs_;
     BlobResolver blob_resolver_;
-    // Blob ids the resolver owes an answer (put_blob or refuse_blob). Not part of a handover: a
+    // Blob ids the resolver owes an answer (answer_blob or refuse_blob). Not part of a handover: a
     // window asks again on its new link.
     // Each with whether its asker reads BlobRefused (its request frame's wire version).
     std::map<std::string, bool> blobs_awaited_;
@@ -467,6 +511,8 @@ struct WindowOptions {
     SyncVersion version{kWireMajor, kWireMinor, kWindowMinServerMajor};
     SyncObserver* observer = nullptr;
     TranscriptView view = TranscriptView::Full;
+    // Takes the newest entries of each transcript, and the older ones when want_history asks (wire minor 3).
+    bool history_on_request = false;
     bool durable_commands = false; // The window advances both limits after checkpoint persistence.
 };
 
@@ -485,6 +531,12 @@ public:
     [[nodiscard]] Status send_hello(bool force_resync = false);
     [[nodiscard]] Status send_command(const std::string& name, store::ByteSpan payload, std::uint64_t* out_cmd_seq = nullptr);
     [[nodiscard]] Status request_blob(const std::string& blob_id);
+    // The person looks at this session (v1 LinkPort::requestHistory): its older entries are asked for, a page at a
+    // time, newest first, until it is whole, on this link and the next.
+    void want_history(std::uint64_t session_id);
+    // The first entry position this window holds of a session's transcript: 1 when it holds it whole. The entries
+    // before it are the server's still, and are never in get, list or a watch.
+    std::uint64_t history_first(std::uint64_t session_id) const;
     [[nodiscard]] Status tick();
     void on_link_reconnected();
 
@@ -494,6 +546,10 @@ public:
     // Highest seq whose outcome this window has (every seq at or below it is done and never resent).
     std::uint64_t acked_command_watermark() const;
     bool ready() const;
+    // Tells what happens now from what happened while the window was away: odd while the window catches up with the
+    // server (a link new or back, a snapshot due), even once it has. A change of state heard between two looks is news
+    // only if both looks read the same even number.
+    std::uint64_t catch_up_mark() const;
     Status last_error() const;
     std::optional<store::Record> get(const std::string& kind, const std::string& key) const;
     // Zero-allocation read view over a replicated record's raw value bytes.
@@ -506,8 +562,10 @@ public:
     std::vector<store::Record> list(const std::string& kind, const std::string& key_prefix = {}) const;
     std::map<std::string, store::SchemaVersion> kinds() const;
     std::optional<store::Bytes> get_blob(const std::string& blob_id) const;
+    // The same, given away: the window holds it no more, nor a refusal it had for it.
+    std::optional<store::Bytes> take_blob(const std::string& blob_id);
     // The server's reason (a code) for not sending a blob this window asked for; cleared when the
-    // window asks for it again or its bytes arrive.
+    // window asks for it again or its bytes arrive. "link-lost" is the window's own: the link went before the answer.
     std::optional<std::string> blob_refusal(const std::string& blob_id) const;
 
     // Sends `bytes` to the server as the file `name` for `session` (an attachment), in chunks, one at a time,
@@ -564,6 +622,7 @@ private:
         std::uint32_t got_chunks = 0;
         std::map<store::RecordKey, store::Record> records;
         std::map<std::string, store::SchemaVersion> kinds;
+        std::map<std::uint64_t, std::uint64_t> history_first;
     };
 
     struct StagingBlob {
@@ -585,6 +644,11 @@ private:
     Status handle_snapshot_chunk(store::ByteSpan body);
     Status handle_snapshot_end(store::ByteSpan body);
     Status handle_delta_batch(store::ByteSpan body);
+    Status handle_history_floors(store::ByteSpan body);
+    Status handle_history_page(store::ByteSpan body);
+    void ask_history_unlocked();
+    bool below_history_unlocked(std::string_view kind, std::string_view key) const;
+    void note_transcript_length_unlocked(std::string_view key, const std::uint8_t* value, std::size_t size);
     Status handle_command_ack(store::ByteSpan body);
     Status handle_blob_chunk(store::ByteSpan body);
     Status handle_blob_refused(store::ByteSpan body);
@@ -600,6 +664,15 @@ private:
     bool needs_hello_ = true;
     bool force_snapshot_on_hello_ = false;
     bool ready_ = false;
+    std::uint64_t catch_up_mark_ = 1;
+    std::optional<std::uint64_t> catch_up_to_;  // the server's seq as its hello gave it; none before that hello
+    void catching_up_unlocked() {
+        catch_up_mark_ |= 1u;
+        catch_up_to_.reset();
+    }
+    void caught_up_unlocked() {
+        if ((catch_up_mark_ & 1u) != 0 && catch_up_to_ && applied_seq_ >= *catch_up_to_) ++catch_up_mark_;
+    }
     Status last_error_;
     std::uint64_t applied_seq_ = 0;
     std::uint64_t client_epoch_ = 0;
@@ -609,6 +682,9 @@ private:
     std::uint16_t server_major_ = 0;  // the server's wire major, from its frames on this link (0 = none yet)
     std::uint16_t server_minor_ = 0;  // its wire minor, with that major
     bool refused_ = false;            // the server is incompatible: nothing is sent until a new link
+    // A new link with commands pending from before it: only the lowest goes out until an ack comes
+    // (flush_pending_commands).
+    bool resend_probe_ = false;
     bool resync_due_ = false;         // a ResyncRequest the link refused, sent again on the next tick
     std::uint64_t next_watcher_id_ = 1;
     std::map<store::RecordKey, store::Record> records_;
@@ -617,6 +693,7 @@ private:
     std::vector<CommandResult> completed_cmds_;
     std::map<std::string, store::Bytes> blobs_;
     std::map<std::string, StagingBlob> staging_blobs_;
+    std::set<std::string> blob_asks_;   // asked for on this link, and not answered yet
     std::map<std::string, std::string> blob_refusals_;
     std::uint64_t blob_answers_ = 0;
     struct UploadOut {
@@ -631,6 +708,9 @@ private:
     std::deque<UploadOut> uploads_out_;
     std::map<std::uint64_t, UploadAnswer> upload_answers_;
     StagingSnapshot staging_;
+    std::map<std::uint64_t, std::uint64_t> history_first_;  // sessions whose older entries are not here, by position
+    std::set<std::uint64_t> history_wanted_;                // sessions the person looks at
+    std::map<std::uint64_t, std::uint64_t> history_asked_;  // asks on this link not yet answered: session, before
     std::vector<Watcher> watchers_;
     std::map<std::string, std::vector<std::uint8_t>> rx_frames_;
     store::Bytes rx_body_scratch_;

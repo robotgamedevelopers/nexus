@@ -208,7 +208,8 @@ void run_resize_keyboard_test(const char* repo_root) {
         check(desktop.shell().draft_for_session(alpha_sid).text == edited_prompt,
               "alpha edited draft survived tab switch");
 
-        // Press Enter to submit edited prompt
+        // Enter holds the edited prompt, and Enter again sends it
+        send_key(desktop, 13u);
         send_key(desktop, 13u);
         desktop.pump();
         check(desktop.shell().draft_for_session(alpha_sid).text.empty(),

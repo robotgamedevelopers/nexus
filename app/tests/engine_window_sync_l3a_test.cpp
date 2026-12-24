@@ -109,6 +109,12 @@ sync::SessionProjectionInput build_projection(const drivers::SessionSnapshot& sn
             case drivers::SessionSnapshot::TranscriptItem::Kind::Notice:
                 e.kind = sync::SyncedTranscriptKind::CommandNotice;
                 break;
+            case drivers::SessionSnapshot::TranscriptItem::Kind::Tool:
+                e.kind = sync::SyncedTranscriptKind::Tool;
+                break;
+            case drivers::SessionSnapshot::TranscriptItem::Kind::Bus:
+                e.kind = sync::SyncedTranscriptKind::Bus;
+                break;
         }
         in.transcript_entries.push_back(std::move(e));
     }
@@ -459,7 +465,8 @@ void test_lost_acks_with_queued_prompts_driver_error_and_roster_change() {
     CHECK(shell.tab_strip().active_tab_id() == tab);
     CHECK(shell.tab_strip().active_tab() && shell.tab_strip().active_tab()->session_id == session);
     CHECK(replica->list("roster", "created:").size() == 1u);
-    CHECK((history() == std::vector<std::string>{"first turn", "Synthetic turn failure", "queued"}));
+    // The failure is logged and shows as the errored state, not as an entry (v1 src/server/driver_messages.cpp).
+    CHECK((history() == std::vector<std::string>{"first turn", "queued"}));
     CHECK(shell.prompt_history_position(session) == 3u);
     const auto second_turn = committed_turn();
     CHECK(second_turn > first_turn);
@@ -481,7 +488,7 @@ void test_lost_acks_with_queued_prompts_driver_error_and_roster_change() {
         render();
     }
     CHECK(committed_turn() == 0u);
-    CHECK((history() == std::vector<std::string>{"first turn", "Synthetic turn failure", "queued", "queued"}));
+    CHECK((history() == std::vector<std::string>{"first turn", "queued", "queued"}));
     CHECK(shell.prompt_history_position(session) == 3u);
     CHECK(!replica->get(sync::kKindSessionPromptQueue, sid));
     CHECK(replica->take_command_results().empty());

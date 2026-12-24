@@ -1,6 +1,7 @@
 #include "adapters.h"
 #include "agent_requests.h"
 #include "grok_batch.h"
+#include "tool_line.h"
 
 #include <algorithm>
 #include <cctype>
@@ -871,12 +872,52 @@ std::pair<std::string, std::string> split_antigravity_model_id(
 }
 
 std::optional<std::pair<std::string, std::string>> read_antigravity_transcript_run(
-    const std::string& brain_dir, const std::string& cid, const std::vector<std::string>& offered) {
+    const std::string& brain_dir, const std::string& account_home, const std::string& cid,
+    const std::vector<std::string>& offered) {
     if (brain_dir.empty() || !is_valid_subagent_cid(cid)) return std::nullopt;
     static constexpr std::size_t kMaxTranscriptScan = 32768;
+
+    std::string walk_root = brain_dir;
+    std::vector<std::string> walk_segs;
+    auto split_clean_rel = [](std::string_view rel, std::vector<std::string>& out) -> bool {
+        out.clear();
+        std::size_t pos = 0;
+        while (pos < rel.size()) {
+            const std::size_t sl = rel.find('/', pos);
+            const std::string_view part = (sl == std::string_view::npos) ? rel.substr(pos) : rel.substr(pos, sl - pos);
+            if (part.empty() || part == "." || part == ".." || part.find('\0') != std::string_view::npos) {
+                return false;
+            }
+            out.emplace_back(part);
+            if (sl == std::string_view::npos) break;
+            pos = sl + 1;
+        }
+        return !out.empty();
+    };
+    static constexpr std::string_view kBrainSuffix = "/.gemini/antigravity-cli/brain";
+    if (!account_home.empty() && brain_dir.size() > account_home.size() + 1 &&
+        brain_dir.compare(0, account_home.size(), account_home) == 0 &&
+        brain_dir[account_home.size()] == '/') {
+        if (!split_clean_rel(std::string_view(brain_dir).substr(account_home.size() + 1), walk_segs)) {
+            return std::nullopt;
+        }
+        walk_root = account_home;
+    } else if (brain_dir.size() > kBrainSuffix.size() &&
+               std::string_view(brain_dir).substr(brain_dir.size() - kBrainSuffix.size()) == kBrainSuffix) {
+        walk_root = brain_dir.substr(0, brain_dir.size() - kBrainSuffix.size());
+        walk_segs = {".gemini", "antigravity-cli", "brain"};
+    }
+    walk_segs.push_back(cid);
+    walk_segs.push_back(".system_generated");
+    walk_segs.push_back("logs");
+
     std::string raw;
 #if !defined(_WIN32)
-    int fd = ::open(brain_dir.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    struct stat rst{};
+    if (::lstat(walk_root.c_str(), &rst) != 0 || S_ISLNK(rst.st_mode) || !S_ISDIR(rst.st_mode)) {
+        return std::nullopt;
+    }
+    int fd = ::open(walk_root.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) return std::nullopt;
     const auto check_dir = [](int dfd) -> bool {
         struct stat st{};
@@ -886,8 +927,8 @@ std::optional<std::pair<std::string, std::string>> read_antigravity_transcript_r
         ::close(fd);
         return std::nullopt;
     }
-    for (const char* seg : {cid.c_str(), ".system_generated", "logs"}) {
-        const int nxt = ::openat(fd, seg, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    for (const std::string& seg : walk_segs) {
+        const int nxt = ::openat(fd, seg.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         ::close(fd);
         fd = nxt;
         if (fd < 0 || !check_dir(fd)) {
@@ -895,11 +936,12 @@ std::optional<std::pair<std::string, std::string>> read_antigravity_transcript_r
             return std::nullopt;
         }
     }
-    const int file_fd = ::openat(fd, "transcript.jsonl", O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    const int file_fd = ::openat(fd, "transcript.jsonl", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     ::close(fd);
     if (file_fd < 0) return std::nullopt;
     struct stat fst{};
-    if (::fstat(file_fd, &fst) != 0 || !S_ISREG(fst.st_mode) || fst.st_uid != ::getuid() || fst.st_size <= 0) {
+    if (::fstat(file_fd, &fst) != 0 || !S_ISREG(fst.st_mode) || fst.st_nlink != 1 ||
+        fst.st_uid != ::getuid() || fst.st_size <= 0) {
         ::close(file_fd);
         return std::nullopt;
     }
@@ -917,13 +959,17 @@ std::optional<std::pair<std::string, std::string>> read_antigravity_transcript_r
 #else
     namespace fs = std::filesystem;
     std::error_code ec;
-    const fs::path bpath(brain_dir);
-    for (const fs::path& p : {bpath, bpath / cid, bpath / cid / ".system_generated",
-                              bpath / cid / ".system_generated" / "logs"}) {
-        const fs::file_status st = fs::symlink_status(p, ec);
+    fs::path cur_p(walk_root);
+    {
+        const fs::file_status st = fs::symlink_status(cur_p, ec);
         if (ec || !fs::is_directory(st) || fs::is_symlink(st)) return std::nullopt;
     }
-    const fs::path tp = bpath / cid / ".system_generated" / "logs" / "transcript.jsonl";
+    for (const std::string& seg : walk_segs) {
+        cur_p /= seg;
+        const fs::file_status st = fs::symlink_status(cur_p, ec);
+        if (ec || !fs::is_directory(st) || fs::is_symlink(st)) return std::nullopt;
+    }
+    const fs::path tp = cur_p / "transcript.jsonl";
     const fs::file_status tst = fs::symlink_status(tp, ec);
     if (ec || !fs::is_regular_file(tst) || fs::is_symlink(tst)) return std::nullopt;
     {
@@ -1343,12 +1389,38 @@ std::optional<std::string> format_grok_permission_refusal(const JsonValue& param
 
 HarnessAdapter::HarnessAdapter(Harness harness) : harness_(harness) {}
 
+// Claude Code's status "compacting" begins it (said again every 30 s: one start), and its next status that is neither
+// that nor "requesting" ends it. An end with no compact_result counts as compacted only when a compact_boundary came
+// while it ran (v1 drivers/claude/src/driver.ts:1208).
+void HarnessAdapter::note_claude_compaction(const JsonValue& doc, std::string_view subtype,
+                                            std::vector<proto::DriverMessage>& events_out) {
+    if (subtype == "compact_boundary") {
+        if (compacting_) compact_boundary_ = true;
+        return;
+    }
+    if (subtype != "status") return;
+    const auto status = doc.get_str("status").value_or("");
+    if (status == "compacting") {
+        if (!compacting_) events_out.push_back(proto::Compaction{true, false});
+        if (!compacting_) compact_boundary_ = false;
+        compacting_ = true;
+        return;
+    }
+    if (status == "requesting" || !compacting_) return;
+    const JsonValue* result = doc.get("compact_result");
+    const bool ok = result != nullptr ? doc.get_str("compact_result") == "success" : compact_boundary_;
+    compacting_ = false;
+    compact_boundary_ = false;
+    events_out.push_back(proto::Compaction{false, ok});
+}
+
 void HarnessAdapter::set_agent_parent_context(AgentParentContext ctx) {
     parent_model_ = std::move(ctx.model);
     parent_effort_ = std::move(ctx.effort);
     if (!ctx.offered_models.empty()) offered_models_ = std::move(ctx.offered_models);
     if (!ctx.model_efforts.empty()) model_efforts_ = std::move(ctx.model_efforts);
     if (!ctx.default_efforts.empty()) default_efforts_ = std::move(ctx.default_efforts);
+    if (!ctx.account_home.empty()) account_home_ = std::move(ctx.account_home);
     if (!ctx.brain_dir.empty()) brain_dir_ = std::move(ctx.brain_dir);
 }
 
@@ -1512,7 +1584,7 @@ std::pair<std::string, std::string> HarnessAdapter::resolve_agy_spawn(
 
 bool HarnessAdapter::refresh_agy_transcript_run(const std::string& cid) {
     if (brain_dir_.empty() || agy_verified_.count(cid) > 0) return false;
-    auto parsed = read_antigravity_transcript_run(brain_dir_, cid, offered_models_);
+    auto parsed = read_antigravity_transcript_run(brain_dir_, account_home_, cid, offered_models_);
     if (!parsed.has_value()) return false;
     const std::string& t_model = parsed->first;
     const std::string& t_effort = parsed->second;
@@ -2266,6 +2338,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         const auto type = doc.get_str("type").value_or("");
         if (type == "system") {
             const auto subtype = doc.get_str("subtype").value_or("");
+            note_claude_compaction(doc, subtype, events_out);
             if (subtype == "init") {
                 if (auto sid = doc.get_str("session_id"); sid && !sid->empty()) {
                     vendor_sid_ = *sid;
@@ -2493,7 +2566,11 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                     const bool fallback = active_turn && !doc.get("error") &&
                         doc.get_str("parent_tool_use_id").value_or("").empty() &&
                         !claude_reported_messages_.count(mid);
+                    const std::string_view raw_blocks = raw_member(raw_member(line, "message"), "content");
+                    std::size_t block = 0;
                     for (const auto& blk : *content->as_array()) {
+                        const std::size_t block_index = block++;
+                        const auto block_type = blk.get_str("type").value_or("");
                         if (fallback && blk.get_str("type") == "text") {
                             const auto text = blk.get_str("text").value_or("");
                             if (text.empty()) continue;
@@ -2501,7 +2578,8 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                             (void)seal_text_block(active_turn, events_out);
                             events_out.push_back(proto::Text{active_turn, text});
                             events_out.push_back(proto::TextEnd{active_turn});
-                        } else if (blk.get_str("type").value_or("") == "tool_use") {
+                        } else if (block_type == "tool_use" || block_type == "server_tool_use" ||
+                                   block_type == "mcp_tool_use") {
                             if (active_turn) (void)seal_text_block(active_turn, events_out);
                             const auto name = blk.get_str("name").value_or("tool");
                             const auto id = blk.get_str("id").value_or("");
@@ -2512,7 +2590,16 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                                               .value_or(inp->get_str("command").value_or(inp->get_str("path").value_or("")));
                                 run_in_bg = inp->get_bool("run_in_background").value_or(false);
                             }
-                            events_out.push_back(proto::Tool{active_turn, name, safe_label_trunc(summary)});
+                            // A bus send is no tool line (v1 drivers/claude/src/driver.ts:2404): the other AI's
+                            // transcript shows it.
+                            if (name != "mcp__nexus__nexus_bus_send" && name != "nexus_bus_send") {
+                                std::string shown = one_line(name);
+                                if (shown.empty()) shown = "tool";
+                                events_out.push_back(proto::Tool{
+                                    active_turn, std::move(shown),
+                                    claude_tool_summary(name, blk.get("input"),
+                                                        raw_member(raw_element(raw_blocks, block_index), "input"))});
+                            }
                             if (!id.empty() &&
                                 ((name == "Task" || name == "Agent") || (name == "Bash" && run_in_bg) || name == "Monitor")) {
                                 if (run_in_bg || name == "Monitor") claude_bg_tool_uses_.insert(id);
@@ -2921,6 +3008,16 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             record_child_end(thread);
             events_out.push_back(make_child_agents_msg(active_children_.empty() && active_turn == 0));
             return Status::ok();
+        }
+        if (thread == vendor_sid_ && (method == "item/started" || method == "item/completed")) {
+            // Codex compacting its own context (v1 drivers/rpc/nexus_rpc/backends.py codex_compaction): a completed one
+            // with no start seen is still one compaction.
+            if (const auto* item = params->get("item"); item && item->get_str("type") == "contextCompaction") {
+                const bool start = method == "item/started";
+                if (!start || !compacting_) events_out.push_back(proto::Compaction{start, !start});
+                compacting_ = start;
+                return Status::ok();
+            }
         }
         if (thread == vendor_sid_ && method == "item/completed") {
             const auto* item = params->get("item");

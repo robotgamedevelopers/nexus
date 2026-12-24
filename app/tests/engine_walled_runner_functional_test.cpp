@@ -286,7 +286,11 @@ void run_functional_suite() {
         hreq.tool_name = "nexus_github";
         hreq.mode = engine::WalledRunMode::PinnedHelper;
         hreq.helper_name = "nova-echo-secret";
-        hreq.injected_secrets.push_back({"GH_TOKEN", vault::SecretBytes(live_tok)});
+        hreq.secret_names = {"GH_TOKEN"};
+        hreq.fetch_secrets = [live_tok](std::vector<std::pair<std::string, vault::SecretBytes>>& out) {
+            out.push_back({"GH_TOKEN", vault::SecretBytes(live_tok)});
+            return nexus::core::platform::Status{};
+        };
         hreq.timeout_ms = 10000;
         hreq.on_output = [&](engine::WalledStreamKind kind, std::string_view chunk) {
             if (std::this_thread::get_id() != loop_tid) all_on_loop_thread = false;
@@ -498,11 +502,13 @@ void run_functional_suite() {
         const fs::path fake_home = base / "prod_home";
         const fs::path prod_state = fake_home / ".nexus";
         const fs::path v1_server = prod_state / "server";
-        const fs::path acct_home = v1_server / "harness" / "claude" / "claude-main";
+        const fs::path acct_home = v1_server / "harness" / "claude" / "emma";
+        const fs::path legacy_shared_acct_home = v1_server / "harness" / "claude" / "claude-main";
         const fs::path emma_mem = v1_server / "ais" / "emma" / "memory";
         const fs::path rowan_mem = v1_server / "ais" / "rowan" / "memory";
         const fs::path emma_proj = fake_home / "NexusWorkspaces" / "emma";
         fs::create_directories(acct_home, ec);
+        fs::create_directories(legacy_shared_acct_home, ec);
         fs::create_directories(emma_mem, ec);
         fs::create_directories(rowan_mem, ec);
         fs::create_directories(emma_proj, ec);
@@ -554,6 +560,15 @@ void run_functional_suite() {
         }
         if (!drv_st.is_ok()) std::fprintf(stderr, "8a wrap_driver refused: %s\n", drv_st.message().c_str());
         CHECK_F(drv_st.is_ok());
+        {
+            // Row 2.2: shared account name != seat name under harness/<driver>/ is refused.
+            auto bad_dcfg = dcfg;
+            bad_dcfg.account_home = legacy_shared_acct_home.string();
+            std::vector<std::string> bad_argv = {"/bin/echo", "no"};
+            std::vector<int> bad_fds;
+            CHECK_F(!enforcer.wrap_driver(bad_dcfg, lopts, bad_argv, bad_fds).is_ok());
+            CHECK_F(bad_fds.empty());
+        }
 
         // 8c. The desktop's state dir, HOME/.nexus-v2, outside HOME/.nexus: a driver wraps there too.
         {
