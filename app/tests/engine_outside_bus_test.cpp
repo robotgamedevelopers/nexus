@@ -698,6 +698,8 @@ void unfinished_send_is_told() {
 
 // What a person starts the server with cannot turn it on while outside-bus-blocked-inbox is open.
 void turning_it_on_is_refused_by_name() {
+    using engine::OutsideNames;
+    using engine::outside_names_setting;
     for (const char* word : {"bare", "prefixed"}) {
         OutsideNames names = OutsideNames::Bare;
         const std::string why = outside_names_setting(word, names);
