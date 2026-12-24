@@ -14,7 +14,7 @@ restart (docs/ui-customization.md).
 load("scripts/views/theme.star", "resolve_theme")
 load("scripts/views/window_config.star", "TAB_NAVIGATION", "client_config")
 load("scripts/views/window_dashboard.star", "shows_page")
-load("scripts/views/window_rules.star", "clock_text", "tab_groups")
+load("scripts/views/window_rules.star", "clock_text", "open_picker", "tab_groups")
 load("scripts/views/window_words.star", "ACCOUNT_AUTO", "ACCOUNT_AUTO_NAMED", "ACCOUNT_NAMED", "ACCOUNT_NONE", "NEW_TERMINAL_BUTTON", "fill")
 
 # No __exports__: these are the window's own calls (StarlarkHost::call), not functions an AI may call by RPC.
@@ -440,7 +440,7 @@ def event(state, event, layer = {}):
         # A click on the selected dashboard goes back to its own address (v1: src/view.cpp select).
         return [{"do": "select_tab", "id": event["id"]}]
     if kind == "tab_caption":
-        return [{"do": "account_picker", "what": "open"}]
+        return open_picker("account")
     if kind == "pressed" and event["key"] == "new_terminal":
         return [{"do": "open_terminal"}]
     if kind == "strip_end":
@@ -570,3 +570,7 @@ def test_strip_events():
         fail("an arrow the person bound to nothing steps nowhere")
     if event(state, {"kind": "key", "chord": "A", "repeat": False}) != []:
         fail("another view's event is not the strip's")
+
+def test_the_account_under_the_tab_opens_the_accounts():
+    if event({"tabs": {"tabs": [], "selected": ""}}, {"kind": "tab_caption", "strip": "ai_tabs", "id": "1"}) != open_picker("account"):
+        fail("the control under the selected tab")

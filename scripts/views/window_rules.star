@@ -711,7 +711,7 @@ def key_action(state, key, config):
 
 # The actions the engine carries out from here today (app/engine/window_actions.cpp). A binding whose action is not here is
 # left to the hand-drawn window, which has its own key for it, until the piece that owns it adds the action and its name.
-_CARRIED_OUT = ["select_tab", "move_tab", "hide_mode", "account_action", "archived_sessions", "reload_dashboard"]
+_CARRIED_OUT = ["select_tab", "move_tab", "hide_mode", "account_action", "archived_sessions", "account_picker", "reload_dashboard"]
 
 # The hand-drawn window's own fixed keys for an action above. Where the rules bind such a chord to something else, or to
 # nothing, the window takes it, so that an unbound key does not act all the same.
@@ -776,6 +776,8 @@ def event(state, event, layer = {}):
         return []   # a card or a picker has the chord
     if action["do"] == "archived_sessions":
         return open_picker("load")
+    if action["do"] == "account_picker":
+        return open_picker("account") if action["what"] == "open" else []   # account_picker_shortcuts, none as shipped
     if action["do"] == "account_action":
         what, _, kind = action["what"].partition(":")
         return open_picker(kind) if what == "picker" and kind != "close" else [{"do": "none"}]
@@ -1053,6 +1055,13 @@ def test_the_pickers_keys():
             fail("the engine asks about " + chord)
         if press(chord, of = dict(state, session = {}, tabs = dict(state["tabs"], selected = "9"))) != []:
             fail("off an AI's tab " + chord + " is not bound")
+
+def test_the_accounts_own_key():
+    state = {"window": {"platform": "linux"}, "tabs": {"tabs": [{"id": "8", "kind": "ai"}], "selected": "8"},
+             "session": {"id": "31"}, "prompt": {"empty": True}, "find": {"open": False}}
+    got = event(state, {"kind": "key", "chord": "Command+J", "repeat": False}, dict(_TEST_LAYER, account_picker_shortcuts = {"Command+J": "open"}))
+    if got != open_picker("account"):
+        fail(str(got))
 
 def test_session_menu_chords():
     state = {"window": {"platform": "linux"}, "tabs": {"tabs": [{"id": "8", "kind": "ai"}, {"id": "9", "kind": "ai"}, {"id": "10", "kind": "ai"}], "selected": "8"},
