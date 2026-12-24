@@ -69,7 +69,7 @@ Drain(z, s) ==
             ELSE IF Firsts(q) # {} /\ May(z1, s, TRUE) /\ Fault # "in-order"
             THEN LET i == CHOOSE i \in Firsts(q) : \A n \in Firsts(q) : i <= n
                  IN Open(z1, s, "p", SubSeq(q, 1, i - 1) \o SubSeq(q, i + 1, Len(q)))
-            ELSE Seen(z1, s, TRUE)
+            ELSE IF Firsts(q) = {} THEN z1 ELSE Seen(z1, s, TRUE)
 \* A driver that was to start does (start_owed_driver).
 Owed(z, s) ==
     IF ~z[s].so \/ z[s].open # "none" THEN z
