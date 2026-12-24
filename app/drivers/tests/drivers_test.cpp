@@ -4602,7 +4602,7 @@ void test_v1_0_44_max_subagents_child_models_and_swap_credits() {
 
 
 void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
-    // 1. Server restart (recover_from_store sets driver_down=true): person prompt wakes driver cleanly.
+    // 1. Server restart (its driver is merely not running): person prompt wakes driver cleanly.
     {
         st::MemFs mem;
         {
@@ -4631,7 +4631,7 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
         });
         std::unique_ptr<DriverSessionManager> mgr2;
         CHECK(open_test_mgr(*store2, host2, "g-h2", "/srv", mgr2).is_ok());
-        CHECK(mgr2->session("s-restart")->driver_down);
+        CHECK(!mgr2->session("s-restart")->driver_down);  // merely not running
 
         // Person prompt MUST wake the driver and clear driver_down. The turn the restart cut is told to go on first, as
         // v1's constructor has it (supervisor.cpp:171-192); the person's prompt is the next.
@@ -4679,7 +4679,7 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
         });
         std::unique_ptr<DriverSessionManager> mgr2;
         CHECK(open_test_mgr(*store2, host2, "g-h2", "/srv", mgr2).is_ok());
-        CHECK(mgr2->session("s-restart")->driver_down);
+        CHECK(!mgr2->session("s-restart")->driver_down);  // merely not running
         CHECK(mgr2->submit_prompt("s-restart", "peer-ping", nullptr, /*is_peer=*/true).is_ok());
         CHECK(!mgr2->session("s-restart")->driver_down);
         CHECK(mgr2->session("s-restart")->driver_alive);

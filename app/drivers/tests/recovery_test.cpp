@@ -49,7 +49,9 @@ proto::DriverMessage children(std::uint32_t n) {
 }
 
 void prompt(ServerRig& r, const char* text, std::uint64_t now) {
-    CHECK(r.mgr->submit_prompt("s", text, nullptr, false, now).is_ok());
+    const Status st = r.mgr->submit_prompt("s", text, nullptr, false, now);
+    if (!st.is_ok()) std::fprintf(stderr, "prompt \"%s\": %s\n", text, st.message().c_str());
+    CHECK(st.is_ok());
 }
 
 bool notice(const ServerRig& r, const char* words) {

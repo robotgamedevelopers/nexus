@@ -107,7 +107,7 @@ void test_release_drains() {
     CHECK(s != nullptr);
 
     // recovery: v1's turn is cut as after a v2 restart.
-    CHECK(s->open_turn == 0 && s->driver_down && s->return_owed >= 1);
+    CHECK(s->open_turn == 0 && !s->driver_down && s->return_owed >= 1);
     // The cut turn is told to go on, ahead of what v1 had waiting.
     CHECK(s->queue.size() == 3 && s->queue[0].is_wake && s->queue[1].shown && !s->queue[2].shown);
     CHECK(s->transcript.size() == 1);
