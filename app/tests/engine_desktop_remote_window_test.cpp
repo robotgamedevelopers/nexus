@@ -368,6 +368,7 @@ public:
     std::mutex mutex;
     std::atomic<int> asked{0};
     bool refuses = false;
+    int ended = 0;      // the session it has put out last
     cl::Aes256OcbCipher cipher;
     cl::UdpSocket udp;
     std::unique_ptr<cl::MemoryEpochStore> epochs;
@@ -408,15 +409,17 @@ void odd_servers() {
         // Heard, and ended at once, each time; and after the end one more datagram, which nobody will read.
         OddServer server;
         const auto link = link_to(server);
+        std::uint64_t greeted = 0;
         const auto began = std::chrono::steady_clock::now();
         while (std::chrono::steady_clock::now() - began < std::chrono::milliseconds(2500)) {
             {
                 std::lock_guard<std::mutex> lock(server.mutex);
                 if (server.session) {
                     (void)server.session->tick();
-                    if (server.session->connected() && server.session->channels().empty()) {
+                    if (server.session->connected() && server.ended != server.asked) {
+                        server.ended = server.asked;
                         cl::ChannelId id = 0;
-                        (void)server.session->open_channel("sync.state", id);
+                        (void)server.session->open_channel("sync.cmd", id);
                         (void)server.session->close_channel(id);
                         for (int i = 0; i < 20; ++i) {
                             (void)server.session->tick();
@@ -427,12 +430,14 @@ void odd_servers() {
                     }
                 }
             }
-            (void)link->connection_id();
+            // As a window says hello on each new session.
+            if (const auto now = link->connection_id(); now != greeted && link->send("sync.state", "hello", 5).is_ok()) greeted = now;
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
         require(server.asked >= 2, "it asks again");
-        require(server.asked <= 5, "but later each time");
-        require(link->turns() < 2500, "and its thread rests between");
+        const auto counts = " (asked " + std::to_string(server.asked) + ", turns " + std::to_string(link->turns()) + ")";
+        if (server.asked > 5) throw std::runtime_error("but later each time" + counts);
+        if (link->turns() >= 2500) throw std::runtime_error("its thread rests between" + counts);
     }
     {
         // A server whose sync the window cannot read: said in the window, which stays, and not asked again.
