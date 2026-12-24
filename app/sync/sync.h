@@ -546,6 +546,10 @@ public:
     // Highest seq whose outcome this window has (every seq at or below it is done and never resent).
     std::uint64_t acked_command_watermark() const;
     bool ready() const;
+    // Tells what happens now from what happened while the window was away: odd while the window catches up with the
+    // server (a link new or back, a snapshot due), even once it has. A change of state heard between two looks is news
+    // only if both looks read the same even number.
+    std::uint64_t catch_up_mark() const;
     Status last_error() const;
     std::optional<store::Record> get(const std::string& kind, const std::string& key) const;
     // Zero-allocation read view over a replicated record's raw value bytes.
@@ -658,6 +662,15 @@ private:
     bool needs_hello_ = true;
     bool force_snapshot_on_hello_ = false;
     bool ready_ = false;
+    std::uint64_t catch_up_mark_ = 1;
+    std::optional<std::uint64_t> catch_up_to_;  // the server's seq as its hello gave it; none before that hello
+    void catching_up_unlocked() {
+        catch_up_mark_ |= 1u;
+        catch_up_to_.reset();
+    }
+    void caught_up_unlocked() {
+        if ((catch_up_mark_ & 1u) != 0 && catch_up_to_ && applied_seq_ >= *catch_up_to_) ++catch_up_mark_;
+    }
     Status last_error_;
     std::uint64_t applied_seq_ = 0;
     std::uint64_t client_epoch_ = 0;

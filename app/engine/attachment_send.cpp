@@ -45,7 +45,6 @@ std::string image_file_name(const window::QuotedImageRef& image, const std::vect
 
 }  // namespace
 
-// v1 View::goalSetText: the goal of a `/goal <text>` line, else empty.
 std::string goal_set_text(const std::string& text) {
     static constexpr std::string_view kGoal = "/goal ";
     if (text.compare(0, kGoal.size(), kGoal) != 0) return {};
@@ -65,6 +64,20 @@ std::string UnifiedWindowEngine::view_words(const char* module, const char* fn, 
         if (const auto* text = value.as_string()) return *text;
     }
     std::fprintf(stderr, "nexus window: missing words %s\n", fn);
+    return {};
+}
+
+// The bytes of a quoted image, empty while the window does not hold them.
+std::vector<std::uint8_t> UnifiedWindowEngine::image_bytes(const window::QuotedImageRef& image) const {
+    if (!image.original_bytes.empty() || image.blob_id.empty() || !win_sync_) return image.original_bytes;
+    const auto held = win_sync_->get_blob(image.blob_id);
+    return held ? std::vector<std::uint8_t>(held->begin(), held->end()) : std::vector<std::uint8_t>{};
+}
+
+// The name of the first of the draft's images that cannot go yet, or empty.
+std::string UnifiedWindowEngine::image_not_loaded(const window::DraftState& draft) const {
+    for (const auto& image : draft.quoted_images)
+        if (const auto bytes = image_bytes(image); bytes.empty()) return image_file_name(image, bytes);
     return {};
 }
 
@@ -92,10 +105,7 @@ std::optional<UnifiedWindowEngine::DraftUpload> UnifiedWindowEngine::take_draft_
     DraftUpload upload;
     std::string markers;
     for (const auto& image : draft.quoted_images) {
-        std::vector<std::uint8_t> bytes = image.original_bytes;
-        if (bytes.empty() && !image.blob_id.empty()) {
-            if (auto held = win_sync_->get_blob(image.blob_id)) bytes.assign(held->begin(), held->end());
-        }
+        auto bytes = image_bytes(image);
         const std::string name = image_file_name(image, bytes);
         if (bytes.empty()) {
             shell_.append_session_command_notice(
@@ -137,11 +147,13 @@ bool UnifiedWindowEngine::start_upload(std::uint64_t sid, DraftUpload upload) {
         return false;
     }
     draft_uploads_.emplace(sid, std::move(upload));
+    shell_.press_prompt(sid, window::PressedPrompts::kUnsent);     // at work from the press, not from the files' arrival
     return true;
 }
 
 // A message whose files did not all land: the person's again, before what he held or quoted since.
 void UnifiedWindowEngine::take_back_upload(std::uint64_t sid, DraftUpload upload) {
+    shell_.pressed_for_session(sid).drop(window::PressedPrompts::kUnsent);
     auto& draft = shell_.draft_for_session(sid);
     window::composer::hold_again(draft, std::move(upload.typed));
     window::composer::quote_again(draft, std::move(upload.images));
@@ -228,7 +240,8 @@ void UnifiedWindowEngine::advance_draft_uploads() {
             it = draft_uploads_.erase(it);
             continue;
         }
-        shell_.press_prompt(sid, seq);
+        if (!shell_.pressed_for_session(sid).sent(seq)) shell_.press_prompt(sid, seq);
+        shell_.own_prompt_sent(sid);
         window::SentPrompt sent{seq, sid, std::move(up.shown)};
         sent.typed = std::move(up.typed);
         sent.images = std::move(up.images);

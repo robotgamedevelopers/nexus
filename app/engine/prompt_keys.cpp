@@ -9,6 +9,7 @@
 #include "app/engine/window_actions.h"
 #include "app/engine/window_host.h"
 #include "app/engine/window_keys.h"
+#include "app/engine/window_sounds.h"
 #include "app/starlark/json_lite.h"
 #include "app/sync/session_action.h"
 
@@ -124,7 +125,7 @@ bool UnifiedWindowEngine::prompt_key(const std::string& key, double now_sec) {
     state += std::string(",\"held\":") + json_bool(composer::holds(draft));
     state += std::string(",\"busy\":") + json_bool(busy) + ",\"queued\":" + std::to_string(queued);
     state += std::string(",\"waits\":") + json_bool(waits);
-    state += std::string(",\"uploading\":") + json_bool(uploading);
+    state += std::string(",\"uploading\":") + json_bool(uploading) + ",\"not_loaded\":" + jl::json_escape(image_not_loaded(draft));
     state += std::string(",\"too_long\":") + json_bool(composer::over_limit(draft)) + "}";
     const auto said = call_view(kPromptModule, "prompt_actions", "[" + state + "," + window_layer_json(win_sync_.get()) + "]");
     if (!said.ok) {
@@ -199,6 +200,17 @@ void UnifiedWindowEngine::send_draft(bool after_files) {
     }
     auto& draft = shell_.draft_for_session(sid);
     const auto text = draft.text;
+    // /quiet and /loud are the window's own: never sent, whatever is on its way.
+    if (const auto refused = sounds_->command(text)) {
+        if (!refused->empty()) {
+            prompt_notice(*refused);
+            return;
+        }
+        shell_.remember_slash_submission(sid, shell_.prompt_history_position(sid), text);
+        composer::clear_text(draft);
+        checkpoint_composers();
+        return;
+    }
     const bool with_images = !draft.quoted_images.empty() && !goal_set_text(text).empty();   // a goal takes its images with it
     if (after_files && draft_upload_pending(sid)) {
         AfterUpload next{text, shell_.prompt_history_position(sid), std::nullopt};
@@ -230,7 +242,10 @@ bool UnifiedWindowEngine::send_prompt(std::uint64_t sid, std::string text, std::
         if (!slash_position) composer::hold_again(shell_.draft_for_session(sid), std::move(text));
         return false;
     }
-    if (!slash_position) shell_.press_prompt(sid, seq);
+    if (!slash_position) {
+        shell_.press_prompt(sid, seq);
+        shell_.own_prompt_sent(sid);
+    }
     sent_prompts_.sent({seq, sid, std::move(text), slash_position, false});
     return true;
 }
@@ -241,20 +256,14 @@ void UnifiedWindowEngine::apply_draft_submission_results() {
         const auto result = win_sync_->take_command_result(sent.id);
         if (!result) continue;
         auto back = sent_prompts_.answered(sent.id, result->accepted);
-        auto& pressed = shell_.pressed_for_session(sent.session);
+        shell_.pressed_for_session(sent.session).answered(*result);
         if (!result->accepted) {
-            pressed.refused(sent.id);
+            if (!sent.slash_position) shell_.own_prompt_refused(sent.session);
             if (back) composer::take_back(shell_.draft_for_session(sent.session), std::move(*back));
             const std::string reason(result->payload.begin(), result->payload.end());
             shell_.append_session_command_notice(
                 sent.session, view_words(kPromptModule, "refused_text", "[" + jl::json_escape(reason) + "]"));
             continue;
-        }
-        sync::SubmitPromptAck ack;
-        if (sync::decode_submit_prompt_ack(result->payload, ack) && ack.enqueue_seq != 0) {
-            pressed.accepted(sent.id, ack.enqueue_seq);
-        } else {
-            pressed.refused(sent.id);   // taken, with no place in the outbox: no state will say when it shows
         }
         if (!sent.slash_position) continue;
         shell_.remember_slash_submission(sent.session, *sent.slash_position, sent.text);
@@ -295,7 +304,7 @@ void UnifiedWindowEngine::cancel_uploads() {
     if (tab == nullptr) return;
     bool dropped = false;
     const auto cancel = [&](std::uint64_t sid) {
-        draft_uploads_.erase(sid);
+        if (draft_uploads_.erase(sid) != 0) shell_.pressed_for_session(sid).drop(window::PressedPrompts::kUnsent);
         const auto waiting = after_uploads_.find(sid);
         if (waiting == after_uploads_.end()) return;
         for (const auto& next : waiting->second) dropped = dropped || goal_set_text(next.text).empty();

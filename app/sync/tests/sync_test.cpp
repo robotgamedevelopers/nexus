@@ -518,6 +518,50 @@ void test_reconnect_supersedes_refused_resync() {
     CHECK(got && hdr.type == sync_ns::wire::MsgType::WindowHello && frames.empty());
 }
 
+// What a window hears with its mark even and unchanged is news; what a new link or a snapshot brings is not.
+void test_catch_up_mark() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "s-mark", store_ns::OpenOptions{}, store).is_ok());
+    sync_ns::MemoryChannelPair link;
+    sync_ns::ServerSync srv(*store, link.server_side());
+    CHECK(srv.start().is_ok());
+    sync_ns::WindowSync win(link.window_side());
+    const auto put = [&](const char* key) {
+        CHECK(store->transact([&](store_ns::Transaction& tx) { return tx.put("cards", key, bytes_of("v")); }).is_ok());
+    };
+    CHECK(win.catch_up_mark() % 2 == 1);     // it has heard nothing yet
+    put("before");
+    pump(srv, win);
+    const auto live = win.catch_up_mark();
+    CHECK(win.get("cards", "before").has_value() && live % 2 == 0);
+    put("news");
+    pump(srv, win);
+    CHECK(win.get("cards", "news").has_value() && win.catch_up_mark() == live);
+
+    link.drop_channel_queues(sync_ns::kChannelState);
+    put("away");
+    win.on_link_reconnected();
+    CHECK(win.catch_up_mark() % 2 == 1);
+    CHECK(win.tick().is_ok());
+    CHECK(win.catch_up_mark() % 2 == 1);     // the server has not answered
+    pump(srv, win);
+    const auto back = win.catch_up_mark();
+    CHECK(win.get("cards", "away").has_value() && back % 2 == 0 && back > live);
+    // A link that comes back with nothing missed is caught up at the hello.
+    win.on_link_reconnected();
+    pump(srv, win);
+    CHECK(win.catch_up_mark() % 2 == 0 && win.catch_up_mark() > back);
+    const auto same = win.catch_up_mark();
+    put("later");
+    pump(srv, win);
+    CHECK(win.get("cards", "later").has_value() && win.catch_up_mark() == same);
+    // A snapshot over a link that held brings what was there: no news.
+    CHECK(win.send_hello(/*force_resync=*/true).is_ok());
+    pump(srv, win);
+    CHECK(win.catch_up_mark() % 2 == 0 && win.catch_up_mark() > same);
+}
+
 void test_handover_zero_resync_and_idempotent_commands() {
     store_ns::MemFs fs;
     std::unique_ptr<store_ns::Store> store;
@@ -3909,6 +3953,7 @@ int main(int argc, char** argv) {
         test_kind_filter_snapshot_delta_and_resume();
         test_outage_catchup_and_compaction_snapshot_fallback();
         test_reconnect_supersedes_refused_resync();
+        test_catch_up_mark();
         test_handover_zero_resync_and_idempotent_commands();
         test_lost_ack_command_only_handover();
         test_blobs_and_version_mismatch_refusals();

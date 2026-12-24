@@ -325,8 +325,8 @@ public:
     // Whether the person's queued prompts open their next turn joined, as one.
     bool joins_next_take(const std::string& session_id) const;
 
-    // The session's model (or its effort) becomes `text`, said nowhere; empty is the harness's default
-    // (session_settings.cpp, which says what of it a running driver learns today).
+    // The session's model (or its effort) becomes `text` from its next turn on, said nowhere; empty is the harness's
+    // default (session_settings.cpp).
     Status set_model_or_effort(const std::string& session_id, bool model, std::string_view text);
 
     // Requests an automated wake (`resetAt` recovery or background subagent wake); blocked while held!
@@ -435,6 +435,19 @@ private:
             bool entry_shown = false;           // the open under way has its entry in the transcript already
         };
         TakeQueue take;
+        // The model and effort the running driver uses (session_settings.cpp), and what it has been asked and not
+        // answered yet, by request id.
+        struct Settings {
+            struct Asked {
+                bool model = false;     // else the effort
+                std::string before;
+                std::string chosen;
+            };
+            std::string model;
+            std::string effort;
+            std::map<std::string, Asked> asked;
+        };
+        Settings settings;
         // First observation of stdout EOF or process exit, and polls since. Keep draining until both arrive
         // or the bounded grace expires. No outbound work while the handle is closing.
         std::optional<std::uint64_t> closing_since_ms;
@@ -472,6 +485,9 @@ private:
                               std::uint64_t* turn_out, bool is_peer = false,
                               const SessionSnapshot::QueuedPrompt* queued = nullptr);
     Status drain_queue_internal(Runtime& rt, std::uint64_t now_ms, std::uint64_t* turn_out = nullptr);
+    // session_settings.cpp: before a turn's prompt, and for each line of the driver's (true: it was an answer to it).
+    Status apply_settings(Runtime& rt);
+    bool settings_answered(Runtime& rt, std::string_view line);
     // take_queue.cpp
     bool turn_stopping(const Runtime& rt) const;
     std::size_t join_persons_prompts(const Runtime& rt, std::string_view join, std::string& out) const;

@@ -24,6 +24,7 @@
 #pragma once
 
 #include "app/engine/window_element_facts.h"
+#include "app/window/scanner_strip.h"
 
 #include "json_lite.h"
 
@@ -144,6 +145,7 @@ public:
     std::uint64_t serial = 0;                     // one more each frame and each input, the same in all its rounds
     std::uint64_t theme = 0;                      // one more each time the theme changes, and the kit's fonts with it
     engine::LegacyPicture legacy;                 // the hand-drawn window's picture (elements/legacy.cpp)
+    window::ScannerStrips scanner_strips;         // the knight rider bars' time: it goes on while no bar is in the tree
     std::vector<PrLayoutNode> legacy_nodes;       // where it shows, the last round's: its input is not the window's
 
     // The synced data. Never null: a window with none has facts that answer nothing.

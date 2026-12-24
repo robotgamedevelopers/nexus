@@ -286,12 +286,97 @@ void test_desktop_window_handover(const char* repo_root) {
     }
 }
 
+// A live update of the window with a prompt on its way: the new window shows that AI at work from its first frame, until
+// the state it hears has the prompt (app/window/pressed_prompts.h). A command on its way shows nothing of its own.
+void test_press_over_handover(const char* repo_root) {
+    Scratch state("nexus-win-press");
+    (void)write_roster_fixtures(
+        state.path,
+        R"({"version":2,"ais":[{"name":"alpha","accounts":["fixture"],"admin":true},{"name":"beta","accounts":["fixture"]}]})");
+    unsigned sends = 0;
+    PerSessionMockHost host([&](const std::string& seat, std::string_view line) -> std::vector<std::string> {
+        if (seat != "alpha" || line.find(kPrompt1) == std::string_view::npos) return {};
+        ++sends;
+        return {R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"p1"}}})",
+                make_text_delta(kPartial1)};
+    });
+    bus::ManualClock clock;
+    clock.advance(1'700'000'000'000ULL);
+    engine::EngineConfig config;
+    config.state_dir = state.path.string();
+    config.sync_client_id = "desktop-press-client";
+    config.game_dir = repo_root;
+    config.day1_bridge_nova_clis = false;
+    config.server_guid = "0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7ee";
+    config.clock_override = &clock;
+    config.driver_process_host_override = &host;
+    config.local_roster_window = true;
+    engine::UnifiedServerEngine server(config);
+    require(server.open().ok(), "open the server");
+
+    std::vector<std::uint8_t> blob;
+    std::uint64_t alpha = 0, beta = 0;
+    {
+        Desktop desktop(server, config);
+        alpha = desktop.tab("alpha").session_id;
+        beta = desktop.tab("beta").session_id;
+        const auto enter = [&](const char* tab, const std::string& words) {
+            desktop.select(desktop.tab(tab));
+            ci::Input input;
+            input.kind = ci::InputKind::text;
+            input.text = words;
+            desktop.window().route_input(input);
+            input = {};
+            input.kind = ci::InputKind::key_down;
+            input.key_sym = 13;
+            nexus::app::test::send_with_enter(desktop.window(), input);
+        };
+        // Beta's command is answered or not by the time alpha's prompt goes; alpha's is on its way: the server has not
+        // run since.
+        enter("beta", "/usage");
+        require(desktop.shell().pressed_for_session(beta).empty(), "a command is no press");
+        enter("alpha", kPrompt1);
+        require(sends == 0 && !desktop.shell().pressed_for_session(alpha).empty(), "alpha's prompt is on its way");
+        // And one of beta's behind it, so that both kinds cross.
+        desktop.shell().draft_for_session(beta).text = "/usage";
+        require(desktop.shell().select_tab(desktop.tab("beta").tab_id, 0).is_ok(), "select beta");
+        ci::Input key;
+        key.kind = ci::InputKind::key_down;
+        key.key_sym = 13;
+        desktop.window().route_input(key);
+        require(desktop.window().save_handover(blob).ok(), "save the window");
+    }
+
+    sync::MemoryChannelPair link;
+    engine::UnifiedWindowEngine window(config);
+    require(server.start_sync_channel(link.server_side(), make_sync_options()).ok(), "a channel for the new window");
+    require(window.open(&link.window_side(), /*await_handover=*/true).ok() && window.restore_handover(blob).ok(),
+            "the new window takes over");
+    const auto look = [&](std::uint64_t id) { return window.shell().cursor_for_session(id).state().look; };
+    require(!window.shell().pressed_for_session(alpha).empty() && look(alpha) != sync::CursorLook::Grey,
+            "alpha's prompt is on its way in the new window too, before it has heard anything");
+    require(window.shell().pressed_for_session(beta).empty(), "beta's command is no press here either");
+    std::vector<std::uint8_t> rgba;
+    bool ended = false;
+    for (std::uint64_t frame = 1; frame <= 48 && !ended; ++frame) {
+        server.pump_sync();
+        require(window.render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard", "", frame, 640, 360,
+                                           rgba, 1.0f, nullptr, true).ok(), "a frame");
+        require(look(alpha) != sync::CursorLook::Grey, "no frame is grey while the prompt is on its way");
+        ended = window.shell().pressed_for_session(alpha).empty();
+    }
+    require(ended && sends == 1, "the prompt was sent once, and the state heard ends the press");
+    require(look(alpha) == sync::CursorLook::Pulse, "with the AI at work on it");
+    server.stop_sync_channel();
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     try {
         require(argc == 2, "expected the Nexus source root");
         test_desktop_window_handover(argv[1]);
+        test_press_over_handover(argv[1]);
         std::cout << "desktop live window handover, mid-turn swap, turn 3, and reopen passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

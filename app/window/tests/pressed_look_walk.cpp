@@ -4,7 +4,11 @@
 //   app_window_pressed_look_walk <seed> <steps> <out.tla> [--faulty-ackends]
 //
 //   send, stop   the person's press: a command to the server, and for a send the look on the press
-//   take         the server takes the command into its outbox and answers
+//   files        the press of a prompt with files, which are on their way: the look, and no command yet
+//   arrive, fail the files arrived and the prompt goes as a command; or one did not, and it came to nothing
+//   take         the server takes the command into its outbox and answers with its place
+//   unplaced     the same, and the answer has no place (another version's server)
+//   refuse       it refuses the command
 //   apply        it applies the oldest one: the driver takes the prompt, or fails it; or the turn is stopped
 //   ends, work   the turn ends, or the AI starts one by itself
 //   hear         the window hears the server's state
@@ -14,6 +18,7 @@
 #include "session_cursor.h"
 #include "window_shell.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -38,6 +43,8 @@ void need(bool ok, const char* why) {
 }
 
 constexpr std::uint64_t kSession = 7;
+constexpr const char* kRefused = "a prompt to refuse";
+constexpr const char* kUnplaced = "a prompt answered with no place";
 
 class Walk {
 public:
@@ -47,7 +54,9 @@ public:
         need(cursor_->open(true).is_ok() && cursor_->register_session("ada", kSession, true).is_ok(), "open the cursor");
         server_ = std::make_unique<sync::ServerSync>(*store_, pair_.server_side());
         server_->set_command_handler(sync::make_submit_prompt_command_handler(
-            [](const sync::SyncCommand&, const sync::SubmitPromptRequest&, store::Transaction&) { return sync::Status::ok(); }));
+            [](const sync::SyncCommand&, const sync::SubmitPromptRequest& request, store::Transaction&) {
+                return request.prompt == kRefused ? sync::Status::make(sync::Code::Refused, "no") : sync::Status::ok();
+            }));
         need(server_->start().is_ok(), "start the server");
         sync::WindowOptions options;
         options.client_id = "win-walk";
@@ -66,15 +75,16 @@ public:
     }
 
     void step() {
-        switch (rng_() % 9) {
+        switch (rng_() % 10) {
         case 0:
-        case 1: press("a prompt"); return;
+        case 1: press(words()); return;
+        case 9: files(); return;
         case 2: press("/stop"); return;
         case 3:
             if (taken_ < acts_) take();
             return;
         case 4:
-            if (applied_ < taken_) apply();
+            if (!waiting_.empty()) apply();
             return;
         case 5:
             if (turn_) {
@@ -97,8 +107,11 @@ public:
     }
 
     std::size_t records() const { return trace_.size(); }
-    // A press was shown ahead of the server, one failed, and one outlived the answer to its command.
-    bool fired() const { return faulty_ ? fault_ : ahead_ && failed_ && outlived_; }
+    // A press was shown ahead of the server, one failed, one outlived the answer to its command, one was refused, one
+    // had no place, and of those with files one arrived and one failed.
+    bool fired() const {
+        return faulty_ ? fault_ : ahead_ && failed_ && outlived_ && refused_ && unplaced_ && arrived_ && lost_;
+    }
 
     void write(const std::string& path) const {
         std::ofstream out(path);
@@ -112,16 +125,49 @@ public:
     }
 
 private:
-    void press(const std::string& text) {
+    std::string words() {
+        const auto one = rng_() % 6;
+        return one == 0 ? kRefused : one == 1 ? kUnplaced : "a prompt";
+    }
+
+    // A prompt with files: pressed, then sent once they arrived, or not at all.
+    void files() {
+        auto& pressed = shell_.pressed_for_session(kSession);
+        if (!uploading_) {
+            shell_.press_prompt(kSession, window::PressedPrompts::kUnsent);
+            uploading_ = true;
+            record("files");
+        } else if (rng_() % 3 == 0) {
+            // The cell follows at the window's next frame, over the state it holds: heard first, so that it is the same.
+            hear();
+            record("hear");
+            pressed.drop(window::PressedPrompts::kUnsent);
+            uploading_ = false;
+            lost_ = true;
+            show();
+            record("fail");
+        } else {
+            press(words(), true);
+        }
+    }
+
+    void press(const std::string& text, bool with_files = false) {
         std::uint64_t seq = 0;
         need(window_->send_command(sync::kCmdSessionSubmitPrompt,
                                    sync::encode_submit_prompt_payload({std::to_string(kSession), text}), &seq).is_ok(), "send a command");
         ++acts_;
         if (seq != acts_) fail("the walk numbers commands as the window does");
         const bool send = text != "/stop";
-        if (send) shell_.press_prompt(kSession, seq);
+        texts_.push_back(text);
+        if (with_files) {
+            need(shell_.pressed_for_session(kSession).sent(seq), "a press waited for its files");
+            uploading_ = false;
+            arrived_ = true;
+        } else if (send) {
+            shell_.press_prompt(kSession, seq);
+        }
         ahead_ = ahead_ || (send && !hturn_);
-        record(send ? "send" : "stop");
+        record(with_files ? "arrive" : send ? "send" : "stop");
     }
 
     // The server reads what the window has sent: every command, in order. The spec takes them one at a time.
@@ -129,7 +175,15 @@ private:
         need(window_->tick().is_ok() && server_->tick().is_ok(), "the server takes the commands");
         while (taken_ < acts_) {
             ++taken_;
-            record("take");
+            const std::string& text = texts_[taken_ - 1];
+            if (text == kRefused) {
+                refused_ = true;
+                record("refuse");
+                continue;
+            }
+            waiting_.push_back(taken_);
+            unplaced_ = unplaced_ || text == kUnplaced;
+            record(text == kUnplaced ? "unplaced" : "take");
         }
     }
 
@@ -151,9 +205,12 @@ private:
                      }
                      return outcome;
                  },
-                 [&](const sync::PromptOutboxRecord&, const sync::PromptDispatchOutcome&) {
+                 [&](const sync::PromptOutboxRecord& row, const sync::PromptDispatchOutcome&) {
                      publish();
-                     ++applied_;
+                     need(!waiting_.empty(), "the outbox holds the commands the server took");
+                     applied_ = waiting_.front();
+                     waiting_.pop_front();
+                     command_at_[row.enqueue_seq] = applied_;
                      record("apply");
                      return store::Status::ok();
                  }).is_ok(), "drain the outbox");
@@ -171,20 +228,29 @@ private:
     void hear() {
         if (taken_ < acts_) take();
         need(server_->tick().is_ok() && window_->tick().is_ok(), "the window hears the state");
-        for (const auto& result : window_->take_command_results()) {
-            sync::SubmitPromptAck ack;
-            need(result.accepted && sync::decode_submit_prompt_ack(result.payload, ack), "a command is accepted");
-            shell_.pressed_for_session(kSession).accepted(result.cmd_seq, ack.enqueue_seq);
-            if (faulty_ && result.cmd_seq > applied_) {
-                shell_.pressed_for_session(kSession).refused(result.cmd_seq);
+        auto& pressed = shell_.pressed_for_session(kSession);
+        for (auto result : window_->take_command_results()) {
+            const std::string& text = texts_[result.cmd_seq - 1];
+            need(result.accepted == (text != kRefused), "a command is answered as the walk had the server answer");
+            if (text == kUnplaced) result.payload.clear();
+            pressed.answered(result);
+            const auto left = pressed.outgoing();
+            if (faulty_ && result.cmd_seq > applied_ &&
+                std::find(left.begin(), left.end(), result.cmd_seq) != left.end()) {
+                pressed.drop(result.cmd_seq);
                 fault_ = true;
             }
         }
-        shell_.sync_from_engine(*window_, sync::LinkPhase::Connected, 0, 0.016, window::AnimationPolicy{});
-        hturn_ = turn_;
-        happlied_ = applied_;
+        show();
+        // What the window heard, from its own copy of the state; the model counts commands, the outbox its places.
+        hturn_ = sync::replicated_cursor_of(*window_, kSession, sync::LinkPhase::Connected, 0) != sync::CursorState::Idle;
+        const auto place = sync::read_prompts_applied(*window_, kSession);
+        need(place == 0 || command_at_.count(place) == 1, "the state heard names a place the outbox gave");
+        happlied_ = place == 0 ? 0 : command_at_[place];
         outlived_ = outlived_ || !shell_.pressed_for_session(kSession).empty();
     }
+
+    void show() { shell_.sync_from_engine(*window_, sync::LinkPhase::Connected, 0, 0.016, window::AnimationPolicy{}); }
 
     std::string look() {
         const auto shown = shell_.cursor_for_session(kSession).state().look;
@@ -219,6 +285,10 @@ private:
     std::uint64_t acts_ = 0, taken_ = 0, applied_ = 0, happlied_ = 0;
     bool turn_ = false, hturn_ = false;
     bool ahead_ = false, failed_ = false, outlived_ = false, fault_ = false;
+    bool refused_ = false, unplaced_ = false, uploading_ = false, arrived_ = false, lost_ = false;
+    std::vector<std::string> texts_;                            // each command's words, in order
+    std::deque<std::uint64_t> waiting_;                         // the commands in the outbox, oldest first
+    std::map<std::uint64_t, std::uint64_t> command_at_;         // an outbox place's command
     std::vector<std::string> trace_;
 };
 

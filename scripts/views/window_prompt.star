@@ -12,28 +12,23 @@ The engine (app/engine/prompt_keys.cpp) calls two functions here, from its key p
   prompt_actions(state, layer)     what one press does, in order: the sound first, then what the person sees, then what
                                    goes to the server. `state` is prompt_key's (commands.star, where the LOCKED table
                                    is), with "waits": whether anything of the draft or the held text would go,
-                                   "uploading": files of an earlier message are still on their way, and "too_long":
+                                   "uploading": files of an earlier message are still on their way, "not_loaded": the
+                                   name of an image that cannot go yet, and "too_long":
                                    the held text and the draft together pass the limit.
 
 The actions, all in app/engine/window_actions.cpp: sound (cue), nudge, hold, release (interrupt), send_draft (after_files:
 once the files on their way are there), take_queue, clear_prompt, prompt_notice (text). v1.0.80: src/view.cpp promptKey, src/frame_host.cpp submit and sendRefused.
 """
 
-load("scripts/views/attachments.star", "attachment_uploading_text")
+load("scripts/views/attachments.star", "attachment_not_loaded_text", "attachment_uploading_text")
 load("scripts/views/commands.star", "PROMPT_SEND_KEYS", "prompt_key", "slash_command")
 load("scripts/views/window_config.star", "CLEAR_DRAFT_KEYS", "client_config", "normal_chord", "prompt_style", "send_chords", "ui_keys")
 load("scripts/views/window_reply.star", "IMAGE_CORNER_SHARE", "PROMPT_PADDING_X", "reply_look")
 load("scripts/views/window_transcript.star", "CARET_HEIGHT", "PROMPT_HEIGHT", "entry_look")
+load("scripts/views/window_sounds.star", "EVENT_CUES", sound_event = "event")
 load("scripts/views/window_words.star", "say")
 
 # No __exports__: these are the window's own calls (StarlarkHost::call), not functions an AI may call by RPC.
-
-# The sound each act makes, a name of the layer's `sounds`. One a press.
-NUDGE_CUE = "nudge"
-HOLD_CUE = "hold"
-SEND_CUE = "send"
-CLEAR_CUE = "discard"
-COPY_CUE = "copy"                    # a copy or a cut of a quote
 
 # What prompt_key may ask for that this window does itself. Its other window commands (/help, /load, /new, ...) go to the
 # server as typed, which says what it can do with each, until the piece that shows them carries them out.
@@ -63,8 +58,9 @@ def edit_chords(layer = {}, platform = "macos"):
     out.pop("", None)
     return {"chords": out, "repeats": ["older", "newer"] if flags["prompt_history_repeat"] else []}
 
-def _sound(cue):
-    return {"do": "sound", "cue": cue}
+def _sound(happened):
+    # One a press, first: the cue that window_sounds.star has for what the press did.
+    return sound_event(happened)
 
 def _notice(text):
     return {"do": "prompt_notice", "text": text}
@@ -88,7 +84,7 @@ def _is_goal(text):
 def prompt_actions(state, layer = {}):
     """The actions of one press of a key of prompt_chords."""
     if state["key"] == "clear":
-        return ([_sound(CLEAR_CUE)] if state["waits"] else []) + [{"do": "clear_prompt"}]
+        return (_sound("prompt_cleared") if state["waits"] else []) + [{"do": "clear_prompt"}]
     config = client_config(layer)
     text = state["text"]
     command = slash_command(text, config)
@@ -102,7 +98,7 @@ def prompt_actions(state, layer = {}):
     for op in ops:
         name = op["op"]
         if name == "nudge":
-            out += [_sound(NUDGE_CUE), {"do": "nudge"}]
+            out += _sound("nudged") + [{"do": "nudge"}]
         elif name == "notice":
             out.append(_notice(op["text"]))
         elif name == "take_queue":
@@ -110,21 +106,27 @@ def prompt_actions(state, layer = {}):
         elif name in ["hold", "release"] and state.get("too_long", False):
             out.append(_notice(say(config, "combined_message_limit")))
         elif name == "hold":
-            out += [_sound(HOLD_CUE), {"do": "hold"}]
+            out += _sound("prompt_held") + [{"do": "hold"}]
         elif name == "release":
             if not state["waits"]:
                 continue   # a full send with nothing to send is its nudge
             if state.get("uploading", False):
                 out.append(_notice(attachment_uploading_text()))
                 continue
+            if state.get("not_loaded", ""):
+                out.append(_notice(attachment_not_loaded_text(state["not_loaded"])))
+                continue
             # A full send's one sound is the nudge.
-            out += ([] if nudged else [_sound(SEND_CUE)]) + [{"do": "release", "interrupt": "interrupt" in names}]
+            out += ([] if nudged else _sound("prompt_sent")) + [{"do": "release", "interrupt": "interrupt" in names}]
         elif name in ["send", "queue"]:
             if state.get("uploading", False) and not command:
                 out.append(_notice(attachment_uploading_text()))
                 continue
+            if _is_goal(text) and state.get("not_loaded", ""):
+                out.append(_notice(attachment_not_loaded_text(state["not_loaded"])))
+                continue
             waits = state.get("uploading", False) and " ".join(text.split()) not in _NEVER_WAIT
-            out += ([_sound(SEND_CUE)] if _is_goal(text) or not command else []) + [{"do": "send_draft", "after_files": waits}]
+            out += (_sound("prompt_sent") if _is_goal(text) or not command else []) + [{"do": "send_draft", "after_files": waits}]
     return out
 
 # ---- The box ----------------------------------------------------------------------------------------------------------
@@ -307,7 +309,7 @@ def event(state, event, layer = {}):
         said = say(client_config(layer), "cut_prompt", omitted = _grouped(event["given"] - event["kept"]), given = _grouped(event["given"]))
         return [_notice(said)]
     if kind == "prompt_copied":
-        return [_sound(COPY_CUE)]
+        return _sound("copied")
     if kind != "key" or state.get("find", {}).get("open", False):
         return []
     name = prompt_chords(layer, state.get("window", {}).get("platform", "macos")).get(event["chord"])
@@ -383,7 +385,8 @@ def _press(key, text = "", held = False, busy = False, queued = 0, **more):
     return out
 
 def test_the_locked_table():
-    # The cues are read from above, so that changing one fails no test and is taken live.
+    # The cues are read from window_sounds.star, so that changing one fails no test and is taken live.
+    NUDGE_CUE, HOLD_CUE, SEND_CUE = [EVENT_CUES[e] for e in ["nudged", "prompt_held", "prompt_sent"]]
     # docs/ui-configuration.md, "In the composer | Press | Result": the table's rows, down to the sound and the order.
     for what, got, want in [
         ("text, Enter", _press("Enter", "hi"), [HOLD_CUE, "hold"]),
@@ -406,10 +409,12 @@ def test_the_locked_table():
             fail(what + ": " + str(got) + ", not " + str(want))
 
 def test_refusals_and_commands():
+    NUDGE_CUE, HOLD_CUE, SEND_CUE, CLEAR_CUE = [EVENT_CUES[e] for e in ["nudged", "prompt_held", "prompt_sent", "prompt_cleared"]]
     for what, got, want in [
         ("too long to hold", _press("Enter", "hi", held = True, too_long = True), ["prompt_notice"]),
         ("a full send too long", _press("Command+Enter", "hi", held = True, too_long = True), [NUDGE_CUE, "nudge", "prompt_notice"]),
         ("while files go", _press("Enter", held = True, uploading = True), ["prompt_notice"]),
+        ("an image not here yet", _press("Enter", held = True, not_loaded = "a.png"), ["prompt_notice"]),
         ("a hold while files go", _press("Enter", "hi", uploading = True), [HOLD_CUE, "hold"]),
         ("a command", _press("Command+Shift+Enter", "/info", held = True, busy = True), ["send_draft"]),
         ("a question while files go", _press("Enter", "/model", uploading = True), ["send_draft"]),

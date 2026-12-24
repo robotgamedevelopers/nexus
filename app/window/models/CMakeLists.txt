@@ -65,6 +65,7 @@ app_window_tlc(app_window_tlc_ho_trace_faulty AppWindowHandoverTrace AppWindowHa
 app_window_tlc(app_window_tlc_pressed PressedLook PressedLook.cfg pass)
 app_window_tlc(app_window_tlc_pressed_stopgrey PressedLook witnesses/WPressedStopGrey.cfg invariant PROPERTY GreyFromServerIdle)
 app_window_tlc(app_window_tlc_pressed_stays PressedLook witnesses/WPressedSendStays.cfg invariant PROPERTY PressEndsWhenHeld)
+app_window_tlc(app_window_tlc_pressed_gone PressedLook witnesses/WPressedGoneStays.cfg invariant PROPERTY PressEndsWhenHeld)
 app_window_tlc(app_window_tlc_pressed_late PressedLook witnesses/WPressedSendLate.cfg invariant PROPERTY PressedIsNeverGrey)
 app_window_tlc(app_window_tlc_pressed_ack PressedLook witnesses/WPressedAckEnds.cfg invariant PROPERTY PressEndsNoSooner)
 foreach(seed 1 2 3)

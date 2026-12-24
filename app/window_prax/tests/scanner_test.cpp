@@ -163,6 +163,19 @@ void nudge(const fs::path& game) {
     check(near(r.lamp(0), kGrey), "another session's cell is its own, and its count of nudges no nudge");
 }
 
+// The strips are the window's: with no bar in the tree (a dashboard, the lock screen), an AI's sweep goes on.
+void away(const fs::path& game) {
+    Rig r(game);
+    r.draw(cursor("pulse", 9), 20);
+    std::string error;
+    for (const double t : {20.2, 20.3, 20.4}) {
+        check(r.window.frame(r.tree(R"({"kind":"spacer","key":"nothing"})"), t, kWidth + 40, kHeight, error), "no bar: " + error);
+    }
+    check(!r.window.box("scanner"), "the bar left the window");
+    r.draw(cursor("pulse", 9), 20.75);
+    check(lit(r.lamp(8)) && r.lamp(0).b < 200, "back, its head is where it would be had it never been left");
+}
+
 void live(const fs::path& game) {
     Rig r(game);
     const std::string layer = R"({"transcript_style":{"scanner_ink":"#ff0000","scanner_gap":30},"prompt_style":{"fill":"#00ff00"}})";
@@ -211,6 +224,9 @@ void refusals(const fs::path& game) {
         {with("\"session\":\"7\"", "\"session\":\"\""), "has no session"},
         {with("\"others\":[]", "\"others\":[3]"), "others[0]"},
         {with("\"curve\":[[0,0]", "\"curve\":[[0,7]"), "curve"},
+        {with("\"curve\":[[0,0]", "\"curve\":[[0.1,0]"), "curve"},
+        {with("\"decay\":0.35", "\"decay\":60"), "decay"},
+        {with("\"seconds\":1.5", "\"seconds\":0.1"), "seconds"},
         {with("\"room\":900", "\"room\":\"wide\""), "room"},
     };
     for (const auto& [bad, why] : cases) {
@@ -240,6 +256,7 @@ int main() {
     looks(game);
     work(game);
     nudge(game);
+    away(game);
     live(game);
     refusals(game);
     if (failures != 0) return 1;

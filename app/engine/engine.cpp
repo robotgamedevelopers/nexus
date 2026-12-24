@@ -13,6 +13,7 @@
 #include "app/engine/ui_layer_store.h"
 #include "app/engine/window_host.h"
 #include "app/engine/window_keys.h"
+#include "app/engine/window_sounds.h"
 #include "app/engine/window_facts.h"
 #include "app/engine/window_record_kinds.h"
 #include "app/application/surface_bridge.h"
@@ -3081,7 +3082,11 @@ store::Status UnifiedServerEngine::record_prompt_result(const sync::PromptOutbox
         if (const auto published = sync::publish_session_projection(*store_, input, nullptr, &transcript_log_); !published.is_ok()) return published;
         // And its cursor, before the outbox says the prompt is applied (sync::read_prompts_applied): the window stops
         // showing its press then, and an idle one here would be a grey that is not a stop.
-        return project_driver(*snap, numeric_session_id(row.session_id));
+        // Published or not, the driver has the prompt: a cursor that failed is the poll's to write, as below.
+        if (!project_driver(*snap, numeric_session_id(row.session_id)).is_ok()) {
+            std::fprintf(stderr, "nexus engine: session projection failed\n");
+        }
+        return store::Status::ok();
     }
     if (clean_success) return store::Status::ok();
     // Recovery can encounter an outbox row whose session is no longer available.
@@ -4896,9 +4901,31 @@ UnifiedWindowEngine::UnifiedWindowEngine(EngineConfig cfg)
         window::FormFactor::Desktop,
         static_cast<float>(cfg_.viewport_w) / cfg_.scale,
         static_cast<float>(cfg_.viewport_h) / cfg_.scale);
+    sounds_ = std::make_unique<WindowSounds>(
+        cfg_.window_sound_output, cfg_.window_sound_thread,
+        WindowSounds::Host{
+            [this](const std::string& module, const std::string& fn, const std::string& args, std::string& out) {
+                const auto result = call_view(module, fn, args);
+                out = result.ok ? result.result_json : result.error;
+                return result.ok;
+            },
+            [this] { return window_layer_json(win_sync_.get()); },
+            [this] { return sound_scope(); },
+            [this] { return shell_.client_lock().draws_content(); }});
+    shell_.sounds().set_sink([this](const char* event) { sounds_->raise(event); });
 }
 
 UnifiedWindowEngine::~UnifiedWindowEngine() = default;
+
+// The selected conversation, for /quiet and /loud (v1.0.80 src/frame_host.cpp soundScope): the session's id, its AI and
+// its account; empty when no AI session is selected.
+std::string UnifiedWindowEngine::sound_scope() const {
+    const auto* tab = shell_.tab_strip().active_tab();
+    if (tab == nullptr || tab->group != window::TabGroup::Ai || tab->session_id == 0 || !win_sync_) return {};
+    const auto info = sync::read_replicated_session_info(*win_sync_, tab->session_id);
+    if (!info) return {};       // not heard yet: a choice kept without its account would never be found again
+    return std::to_string(tab->session_id) + " " + tab->title + " " + info->account;
+}
 
 WindowHost::Context UnifiedWindowEngine::window_host_context(std::uint64_t frame_seq) {
     // Real seconds, on the clock input is stamped with (route_input), or the test's held frame time.
@@ -4924,6 +4951,13 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
         wopts.durable_commands = !cfg_.composer_checkpoint_path.empty();
         pending = std::make_unique<sync::WindowSync>(*sync_transport, wopts);
     }
+
+    // The client's home, where the window keeps what is this installation's alone: beside its other files.
+    const std::string& kept_beside =
+        cfg_.composer_checkpoint_path.empty() ? cfg_.roster_selection_path : cfg_.composer_checkpoint_path;
+    const std::string client_home =
+        kept_beside.empty() ? cfg_.state_dir : std::filesystem::path(kept_beside).parent_path().string();
+    if (!client_home.empty()) sounds_->keep(client_home, cfg_.server_guid);
 
     if (!cfg_.composer_checkpoint_path.empty()) {
         auto checkpoint = std::make_unique<ComposerCheckpoint>(cfg_.composer_checkpoint_path);
@@ -4967,7 +5001,9 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
     sprint_tab.title = "Dashboard";
     { auto _s = shell_.open_tab(sprint_tab); (void)_s; }
 
+    shell_.sounds().set_held(true);
     { auto _s = shell_.select_tab(1, 0.0); (void)_s; }
+    shell_.sounds().set_held(false);
 
     if (!cfg_.roster_selection_path.empty()) {
         roster_selection_ = std::make_unique<RosterSelection>(cfg_.roster_selection_path);
@@ -5188,7 +5224,11 @@ void UnifiedWindowEngine::sync_roster_tabs() {
         }
     }
     if (roster_selection_) {
-        if (restore_roster_selection_) roster_selection_->restore(shell_);
+        if (restore_roster_selection_) {
+            shell_.sounds().set_held(true);     // the selection the window kept, not a press
+            roster_selection_->restore(shell_);
+            shell_.sounds().set_held(false);
+        }
         restore_roster_selection_ = false;
         roster_selection_ready_ = true;
     }
@@ -5390,6 +5430,7 @@ bool UnifiedWindowEngine::handle_session_switch_key(const core::interface::Input
     } else if (action.what == Do::Pick) {
         (void)shell_.commit_session_selection(tab_id, now_sec);
     } else if (action.what == Do::Close) {
+        (void)shell_.sounds().raise(window::sound_event::kSessionMenuDismissed, true);
         shell_.close_tab_menu(tab_id);
     } else if (action.what == Do::Stop && tab->session_id != 0) {
         cancel_uploads();
@@ -5650,6 +5691,7 @@ Status UnifiedWindowEngine::save_handover(std::vector<std::uint8_t>& out) {
     checkpoint_roster_selection();
     apply_draft_submission_results();
     if (const auto status = flush_composer_checkpoint(); !status.ok()) return status;
+    sounds_->settle();      // the next window reads what /quiet was last told
 
     // A message whose files are still going is not sent, nor what waits for it: the next window has them in its prompt.
     for (auto& [sid, upload] : std::exchange(draft_uploads_, {})) take_back_upload(sid, std::move(upload));

@@ -10,6 +10,7 @@
 #if defined(NEXUS_TEST_PRAX_WINDOW)
 #include "app/window_prax/prax_painter.h"
 #endif
+#include "window_ear.h"
 
 #include <chrono>
 #include <filesystem>
@@ -51,13 +52,14 @@ void edit(const fs::path& file, const std::string& from, const std::string& to) 
     fs::last_write_time(file, before + std::chrono::seconds(5));
 }
 
+using Heard = std::vector<float>;
+
 // One window's person: his keys, and what they sounded.
 class Person {
 public:
-    Person(engine::UnifiedServerEngine& server, const engine::EngineConfig& config, const std::vector<std::uint8_t>* handover = nullptr)
-        : desk(server, drawn(config), handover) {
-        desk.shell().audio().set_sink([this](window::CueSlot slot, const window::SynthesizedCue&) { cues.push_back(slot); });
-    }
+    Person(engine::UnifiedServerEngine& server, const engine::EngineConfig& config, std::shared_ptr<wa::Tape> tape,
+           const std::vector<wa::sound_fixture::Cue>& v1, const std::vector<std::uint8_t>* handover = nullptr)
+        : desk(server, drawn(config), handover), ear(desk.window(), std::move(tape), v1) {}
     void type(const std::string& text) {
         ci::Input input;
         input.kind = ci::InputKind::text;
@@ -65,15 +67,15 @@ public:
         desk.window().route_input(input);
     }
     // One press, and the sounds it made there and then.
-    std::vector<window::CueSlot> press(std::uint32_t key, std::uint32_t modifiers = 0, bool repeat = false) {
-        cues.clear();
+    Heard press(std::uint32_t key, std::uint32_t modifiers = 0, bool repeat = false) {
+        (void)ear.since();
         ci::Input input;
         input.kind = ci::InputKind::key_down;
         input.key_sym = key;
         input.modifiers = modifiers;
         input.repeated = repeat;
         desk.window().route_input(input);
-        const auto heard = cues;
+        auto heard = ear.since();
         require(desk.window().flush_composer_checkpoint_for_test().ok(), "composer checkpoint written");
         return heard;
     }
@@ -87,12 +89,18 @@ public:
     }
 
     Desktop desk;
-    std::vector<window::CueSlot> cues;
+    Ear ear;
 };
 
 void run(const char* repo_root) {
-    using Cue = window::CueSlot;
-    const std::vector<Cue> silent, send{Cue::Send}, nudge{Cue::Nudge}, discard{Cue::Discard};
+    const auto v1 = wa::sound_fixture::load(std::string(repo_root) + "/tests/fixtures/window-sounds");
+    const auto cue = [&](const std::string& name) {
+        const auto found = std::find_if(v1.begin(), v1.end(), [&](const auto& c) { return c.name == name; });
+        require(found != v1.end(), "the recorded sound");
+        return found->samples;
+    };
+    const Heard silent, send = cue("send"), nudge = cue("nudge"), discard = cue("discard");
+    require(nudge != send && send != discard && nudge != discard, "three sounds");
     Scratch state("nexus-composer");
     write_roster_fixtures(state.path,
         R"({"version":2,"ais":[{"name":"alpha","accounts":["fixture"],"admin":true},{"name":"beta","accounts":["fixture"],"admin":true}]})");
@@ -129,12 +137,15 @@ void run(const char* repo_root) {
     config.local_roster_window = true;
     engine::UnifiedServerEngine server(config);
     require(server.open().ok(), "open the server");
+    auto tape = std::make_shared<wa::Tape>();
+    config.window_sound_output = wa::silentOutput(tape);
+    config.window_sound_thread = false;
 
     std::vector<std::uint8_t> handover;
     std::uint64_t sid = 0;
     const auto snap = [&] { return server.drivers().session(std::to_string(sid)); };
     {
-        Person p(server, config);
+        Person p(server, config, tape, v1);
         auto& desk = p.desk;
         const auto alpha = desk.tab("alpha");
         sid = alpha.session_id;
@@ -267,7 +278,7 @@ void run(const char* repo_root) {
     }
     {
         // A cold window has both. It sends the held text and is replaced before the server answers.
-        Person p(server, config);
+        Person p(server, config, tape, v1);
         p.desk.select(p.desk.tab("alpha"));
         const auto& draft = p.desk.shell().draft_for_session(sid);
         require(draft.held_text == "held over" && draft.text == "half typed", "a reopened window has the prompt as it was");
@@ -277,7 +288,7 @@ void run(const char* repo_root) {
         require(p.desk.window().save_handover(handover).ok(), "hand the window over");
     }
     {
-        Person p(server, config, &handover);
+        Person p(server, config, tape, v1, &handover);
         auto& desk = p.desk;
         require(desk.pump_until([&] { return said.size() == 9 && desk.window().sending_bubbles(sid).empty(); }),
                 "the next window sees it through");
@@ -285,7 +296,7 @@ void run(const char* repo_root) {
                 "once, and what was held since is still held");
 
         // A rule changed in its script while nexus runs: Enter holds with another sound, and Command-J is Enter.
-        edit(game / "scripts/views/window_prompt.star", R"(HOLD_CUE = "hold")", R"(HOLD_CUE = "nudge")");
+        edit(game / "scripts/views/window_sounds.star", R"("prompt_held": "hold")", R"("prompt_held": "nudge")");
         edit(game / "scripts/views/window_config.star", R"("submit": "Enter")", R"("submit": "Command+J")");
         bool changed = false;
         require(desk.window().reload_starlark_if_changed(&changed).ok && changed, "the edited scripts are taken");

@@ -121,9 +121,10 @@ public:
         std::optional<bool> still;
         std::optional<double> nudges, share, person;
         std::optional<w::Motion> motion;
-        const auto positive = [&](const char* name, double& out) {
+        // The ranges are v1's (src/window_app.cpp, transcript_style and ui_style).
+        const auto between = [&](const char* name, double least, double most, double& out) {
             std::optional<double> v;
-            if (!r.number(node, name, 0.001, 3600, v, where)) return false;
+            if (!r.number(node, name, least, most, v, where)) return false;
             if (v) out = *v;
             return true;
         };
@@ -139,15 +140,16 @@ public:
             !r.length(node, "radius", s.radius, where) || !r.length(node, "gap", s.gap, where) ||
             !r.length(node, "outline_width", s.outline_width, where) || !r.color(node, "off", s.off, where) ||
             !r.color(node, "on", s.on, where) || !plain("core", 1, s.core) || !plain("dim", 1, s.dim) ||
-            !plain("peak", 100, s.peak) || !plain("glow_radius", 1000, s.glow_radius) ||
-            !plain("glow_strength", 1, s.glow_strength) || !plain("rest_glow_radius", 1000, s.rest_glow_radius) ||
-            !plain("rest_glow_strength", 1, s.rest_glow_strength) || !positive("seconds", y.seconds) ||
-            !positive("spread", y.spread) || !positive("ease", y.ease) || !positive("fade", y.fade) ||
-            !plain("decay", 60, y.decay) || !plain("count_hold", 3600, y.count_hold) || !plain("pause", 3600, y.pause) ||
+            !between("peak", 1, 8, s.peak) || !plain("glow_radius", 64, s.glow_radius) ||
+            !plain("glow_strength", 1, s.glow_strength) || !plain("rest_glow_radius", 64, s.rest_glow_radius) ||
+            !plain("rest_glow_strength", 1, s.rest_glow_strength) || !between("seconds", 0.4, 10, y.seconds) ||
+            !between("spread", 0.01, 4096, y.spread) || !between("ease", 0.005, 2, y.ease) ||
+            !between("fade", 0.005, 3, y.fade) || !plain("decay", 3, y.decay) || !plain("count_hold", 3, y.count_hold) ||
+            !plain("pause", 3, y.pause) ||
             !plain("pulse_floor", 1, y.pulse_floor) || !plain("nudge_peak", 1, y.nudge_peak) ||
-            !plain("nudge_seconds", 3600, y.nudge_seconds) || !plain("nudge_dark_seconds", 3600, y.nudge_dark_seconds) ||
+            !between("nudge_seconds", 0.05, 2, y.nudge_seconds) || !plain("nudge_dark_seconds", 2, y.nudge_dark_seconds) ||
             !r.number(node, "share_percent", 1, 100, share, where) ||
-            !r.number(node, "person_max_percent", 0, 100, person, where) ||
+            !r.number(node, "person_max_percent", 1, 100, person, where) ||
             !r.choice(node, "motion", kMotions, motion, where) || !read_curve(r, node, where) ||
             !read_broken(r, node, where) || !read_badge(r, node, where) || !read_others(r, node, where) ||
             !s.place.read(r, node, where)) {
@@ -173,9 +175,11 @@ public:
 
     void declare(Frame& f, PrLayoutNode parent) override {
         const auto& s = spec_;
+        auto& strips = f.scanner_strips;
+        const bool still = s.still || prUiUserPreferences(f.ui).reducedMotion;      // v1: src/view.cpp idleAnimation
         if (nudged_ && nudged_at_ != f.serial) {
             // Once, on the first round after it came.
-            strips_.nudge(s.session.key, f.time_s);
+            strips.nudge(s.session.key, f.time_s);
             nudged_at_ = f.serial;
             nudged_ = false;
         }
@@ -183,11 +187,11 @@ public:
         bool waiting = false;
         for (const auto& other : s.others) {
             if (!live.insert(other.key).second) continue;
-            waiting |= strips_.follow(other.key, other.look, other.agents, f.time_s, s.style);
+            waiting |= strips.follow(other.key, other.look, other.agents, f.time_s, s.style);
         }
-        strips_.keep(live);
+        strips.keep(live);
         w::ScannerRoom room{*s.room, *s.cell_width, *s.gap, [&](unsigned over) { return badge_width(f, over); }};
-        const auto frame = strips_.show(s.session.key, s.session.look, s.session.agents, f.time_s, s.still, s.style, room);
+        const auto frame = strips.show(s.session.key, s.session.look, s.session.agents, f.time_s, still, s.style, room);
         animating_ = frame.animating || waiting;
         if (frame.look == Look::None) return;
 
@@ -258,7 +262,9 @@ private:
             }
             curve.emplace_back(at, value);
         }
-        if (curve.size() < 2) return r.fail(where + ".curve needs two points or more, [time, place], each 0 to 1, in time's order");
+        if (curve.size() < 2 || curve.size() > 64 || curve.front().first != 0 || curve.back().first != 1) {
+            return r.fail(where + ".curve needs 2 to 64 points, [time, place], each 0 to 1, in time's order from 0 to 1");
+        }
         next_.style.curve = std::move(curve);
         return true;
     }
@@ -387,7 +393,6 @@ private:
     bool nudged_ = false;
     std::uint64_t nudged_at_ = 0;
     bool animating_ = false;
-    w::ScannerStrips strips_;
 };
 
 }  // namespace

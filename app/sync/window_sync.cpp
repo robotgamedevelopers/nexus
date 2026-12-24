@@ -234,6 +234,7 @@ void WindowSync::on_link_reconnected() {
     staging_ = StagingSnapshot{};
     staging_blobs_.clear();
     needs_hello_ = true;
+    catching_up_unlocked();
     resync_due_ = false;  // The new hello already requests catch-up from applied_seq_.
     server_major_ = 0;   // a new link may reach another server build
     server_minor_ = 0;
@@ -420,6 +421,8 @@ Status WindowSync::handle_server_hello(store::ByteSpan body) {
     (void)floor;
     if (!r.ok() || !r.done()) return Status::make(Code::Failed, "malformed ServerHello");
     if (resumed && srv_seq == applied_seq_) ready_ = true;
+    catch_up_to_ = srv_seq;
+    if (resumed) caught_up_unlocked();
     return Status::ok();
 }
 
@@ -490,6 +493,7 @@ Status WindowSync::handle_snapshot_end(store::ByteSpan body) {
     history_first_ = std::move(staging_.history_first);
     ready_ = true;
     ++snapshots_applied_;
+    catch_up_mark_ = (catch_up_mark_ | 1u) + 1u;    // whatever it brought was there before
 
     std::vector<store::WatchEvent> events;
     events.reserve(records_.size());
@@ -717,6 +721,7 @@ Status WindowSync::handle_delta_batch(store::ByteSpan body) {
     for (const auto& [key, value] : shorter) note_transcript_length_unlocked(key, value.data(), value.size());
     applied_seq_ = tx_seq;
     ready_ = true;
+    caught_up_unlocked();
     ++deltas_applied_;
     observe(SyncStep::ApplyDelta, applied_seq_, 0, ev_count);
     if (need_watch) queued_watches_.push_back({tx_seq, std::move(events)});
@@ -1007,12 +1012,14 @@ Status WindowSync::restore_handover(store::ByteSpan data, bool force_snapshot) {
     resync_due_ = false;
     force_snapshot_on_hello_ = force_snapshot;
     ready_ = false;
+    catching_up_unlocked();
     last_error_ = Status::ok();
     observe(SyncStep::RestoreHandover, applied_seq_, next_cmd_seq_, pending_cmds_.size());
     return Status::ok();
 }
 
 std::uint64_t WindowSync::applied_seq() const { std::lock_guard<std::mutex> g(mu_); return applied_seq_; }
+std::uint64_t WindowSync::catch_up_mark() const { std::lock_guard<std::mutex> g(mu_); return catch_up_mark_; }
 bool WindowSync::ready() const { std::lock_guard<std::mutex> g(mu_); return ready_; }
 Status WindowSync::last_error() const { std::lock_guard<std::mutex> g(mu_); return last_error_; }
 
