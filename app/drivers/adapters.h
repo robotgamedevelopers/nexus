@@ -328,6 +328,8 @@ private:
     std::optional<std::uint64_t> muse_stuck_req_;     // the stuck line's turn/steer, until it is answered
     bool muse_stuck_tried_ = false;                   // the open turn was asked to take the stuck line
     std::optional<std::uint64_t> muse_retry_status_;
+    // Muse's token counts so far, one report a model call (session/tokenUsage), summed as v1's meter sums them.
+    proto::Usage muse_tokens_;
     std::set<std::string> muse_open_items_;
     MuseSpawns muse_spawns_;
     std::optional<proto::Error> codex_error_notice_;

@@ -138,6 +138,41 @@ inline constexpr std::string_view kSilentTurnError =
     "model output must contain either output text or tool calls";
 inline constexpr std::string_view kSteerIdPrefix = "nexus-steer-";
 
+// v1 muse_usage (backends.py:2816-2836): promptTokens holds the cache's reads and writes; the context is totalTokens,
+// else prompt and output; the session's cost is said only when every leg of it had a price.
+proto::MeterUpdate muse_meter(const JsonValue& params, proto::Usage& sum) {
+    proto::MeterUpdate out;
+    const JsonValue* usage = params.get("usage");
+    if (usage && !usage->is_object()) usage = nullptr;
+    const auto count = [&](const char* key) { return usage ? usage->get_u64(key) : std::nullopt; };
+    const auto read = count("cacheReadTokens");
+    const auto write = count("cacheWriteTokens");
+    const auto output = count("outputTokens");
+    const auto prompt = params.get_u64("promptTokens");
+    std::optional<std::uint64_t> input = prompt;
+    for (const auto& cached : {read, write}) {
+        if (input && cached) *input -= std::min(*input, *cached);
+    }
+    constexpr std::uint64_t kMost = (std::uint64_t{1} << 53) - 1;
+    const auto add = [](std::optional<std::uint64_t>& to, const std::optional<std::uint64_t>& more) {
+        if (more && *more <= kMost) to = std::min(kMost, to.value_or(0) + *more);
+    };
+    add(sum.input, input);
+    add(sum.output, output);
+    add(sum.cache_read, read);
+    add(sum.cache_write, write);
+    out.usage = sum;
+    out.context_used = params.get_u64("totalTokens");
+    if (!out.context_used && prompt && output) out.context_used = *prompt + *output;
+    if (const JsonValue* cumulative = params.get("cumulative"); cumulative && cumulative->is_object()) {
+        const JsonValue* cost = cumulative->get("cost");
+        if (cost && cost->is_object() && cost->get_bool("partial") == false) {
+            if (const auto usd = cost->get_double("usd"); usd && *usd >= 0) out.cost_usd = usd;
+        }
+    }
+    return out;
+}
+
 proto::Error codex_turn_failure(const JsonValue* failure, std::uint64_t turn) {
     proto::Error error;
     error.turn = turn;
@@ -3121,6 +3156,24 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             (void)seal_text_block(active_turn, events_out);
             turn_active_ = false;
             active_mcp_calls_.clear();
+            if (*stop_reason != "end_turn" && *stop_reason != "cancelled") {
+                // Cut by a token or request limit, or refused: what was said stands, and the turn is no success (v1
+                // backends.py:2738-2739).
+                if (has_usage || result_cost) {
+                    proto::MeterUpdate mu;
+                    if (has_usage) mu.usage = parsed_usage;
+                    mu.context_used = parsed_usage.context_used;
+                    mu.context_window = parsed_usage.context_window;
+                    mu.cost_usd = result_cost;
+                    events_out.push_back(std::move(mu));
+                }
+                proto::Error cut;
+                cut.turn = active_turn;
+                cut.code = proto::ErrorCode::Harness;
+                cut.cause = "The ACP harness ended the turn before completion (" + stop_reason->substr(0, 64) + ").";
+                events_out.push_back(std::move(cut));
+                return Status::ok();
+            }
             proto::Done dn;
             dn.turn = active_turn;
             dn.outcome = (*stop_reason == "cancelled") ? proto::Outcome::Stopped : proto::Outcome::Ok;
@@ -3201,6 +3254,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         if (active_turn && same_session && !muse_turn_id_.empty()) {
             if (method == "session/tokenUsage" && id == muse_turn_id_) {
                 muse_retry_status_.reset();
+                events_out.push_back(muse_meter(*params, muse_tokens_));
             } else if (method == "item/started" || method == "item/completed") {
                 const auto* item = params->get("item");
                 if (item && item->get_str("turnId") == muse_turn_id_) {

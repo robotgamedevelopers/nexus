@@ -71,6 +71,13 @@ if(APP_DRIVERS_TESTS)
     add_test(NAME muse_terminal_unit COMMAND muse_terminal_test)
     set_tests_properties(muse_terminal_unit PROPERTIES LABELS unit TIMEOUT 60)
 
+    # What a harness says of a turn's end and its tokens: an ACP prompt cut short, Muse's session/tokenUsage.
+    add_executable(app_drivers_turn_accounting_test turn_accounting_test.cpp)
+    target_link_libraries(app_drivers_turn_accounting_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_turn_accounting_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_turn_accounting COMMAND app_drivers_turn_accounting_test)
+    set_tests_properties(app_drivers_turn_accounting PROPERTIES LABELS unit TIMEOUT 60)
+
     # A Muse turn's completed agentMessage is its reply text, and no other turn's ever is (v1 backends.py:2962-2965).
     add_executable(muse_reply_test muse_reply_test.cpp)
     target_link_libraries(muse_reply_test PRIVATE nexus_app_drivers)
