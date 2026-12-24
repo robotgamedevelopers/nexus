@@ -113,10 +113,10 @@ int main() {
     stopped(s, f, "harness", "EACCES");
     f.programs.clear();
     stopped(s, f, "harness", "ENOENT");
-    s.binary.clear();
-    stopped(s, f, "driver");
     s.account.clear();
     stopped(s, f, "account");
+    s.binary.clear();
+    stopped(s, f, "driver");
     s.here = false;
     s.machine = "attic";
     stopped(s, f, "machine");

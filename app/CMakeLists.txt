@@ -820,6 +820,15 @@ if(NEXUS_UNIFIED_ENGINE)
             target_compile_definitions(app_engine_async_jobs_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
         endif()
 
+        foreach(walk IN ITEMS ai_facts attention_facts)
+            add_executable(app_engine_${walk}_walk tests/engine_${walk}_walk.cpp)
+            target_link_libraries(app_engine_${walk}_walk PRIVATE nexus_app_engine)
+            target_compile_options(app_engine_${walk}_walk PRIVATE ${app_warnings})
+            if(MSVC)
+                target_compile_definitions(app_engine_${walk}_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
+            endif()
+        endforeach()
+
         add_executable(app_walled_runner_walk tests/walled_runner_walk.cpp)
         target_link_libraries(app_walled_runner_walk PRIVATE nexus_app_walled_runner)
         target_include_directories(app_walled_runner_walk PRIVATE
@@ -957,6 +966,31 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_async_trace_deadlock EngineAsyncJobsTrace EngineAsyncJobsTrace.cfg
                        deadlock
                        WALK app_engine_async_jobs_walk DATA EngineAsyncJobsTraceData SEED 1 STEPS 48 FAULTY disabled-step)
+
+            # What the server holds of each AI's account and proof, and the attention marks it owes the store.
+            engine_tlc(app_engine_tlc_ai_facts EngineAiFacts EngineAiFacts.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_ai_facts_keep_proof EngineAiFacts witnesses/WEngineAiFactsKeepProof.cfg
+                       invariant PROPERTY ReadyIsProven NODEADLOCK)
+            engine_tlc(app_engine_tlc_ai_facts_hold_counts EngineAiFacts witnesses/WEngineAiFactsHoldCounts.cfg
+                       invariant PROPERTY WorksIsSignedIn NODEADLOCK)
+            engine_tlc(app_engine_tlc_attention_facts EngineAttentionFacts EngineAttentionFacts.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_attention_facts_forget EngineAttentionFacts witnesses/WEngineAttentionForget.cfg
+                       invariant PROPERTY NothingForgotten NODEADLOCK)
+            engine_tlc(app_engine_tlc_attention_facts_down EngineAttentionFacts witnesses/WEngineAttentionDown.cfg
+                       invariant PROPERTY DownIsNoFinish NODEADLOCK)
+            foreach(seed 1 2 3)
+                engine_tlc(app_engine_tlc_ai_facts_trace_${seed} EngineAiFactsTrace EngineAiFactsTrace.cfg pass
+                           WALK app_engine_ai_facts_walk DATA EngineAiFactsTraceData SEED ${seed} STEPS 200)
+                engine_tlc(app_engine_tlc_attention_facts_trace_${seed} EngineAttentionFactsTrace
+                           EngineAttentionFactsTrace.cfg pass
+                           WALK app_engine_attention_facts_walk DATA EngineAttentionFactsTraceData SEED ${seed} STEPS 300)
+            endforeach()
+            engine_tlc(app_engine_tlc_ai_facts_trace_bad EngineAiFactsTrace EngineAiFactsTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_ai_facts_walk DATA EngineAiFactsTraceData SEED 1 STEPS 200 FAULTY proof)
+            engine_tlc(app_engine_tlc_attention_facts_trace_bad EngineAttentionFactsTrace EngineAttentionFactsTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_attention_facts_walk DATA EngineAttentionFactsTraceData SEED 1 STEPS 300 FAULTY forget)
 
             engine_tlc(app_engine_tlc_line_buffer EngineLineBuffer EngineLineBuffer.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_line_buffer_unbounded EngineLineBuffer witnesses/WEngineLineUnbounded.cfg

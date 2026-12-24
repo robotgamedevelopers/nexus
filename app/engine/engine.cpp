@@ -2082,6 +2082,8 @@ Status UnifiedServerEngine::open_components(
         ai_facts_ = std::make_unique<AiFacts>(*store_, std::move(facts), [this](AsyncJobSpec spec) {
             const auto jobs = shared_async_jobs();
             spec.conn = default_async_conn_;
+            spec.started_at_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
+            spec.deadline_ms = spec.started_at_ms + kAiCheckMs;
             return jobs && jobs->submit(std::move(spec)).ok();
         });
         if (const auto published = ai_facts_->open(); !published.is_ok()) {
@@ -3345,7 +3347,8 @@ void UnifiedServerEngine::stop_sync_channel() {
         server_sync_->stop();
         server_sync_.reset();  // The caller may now destroy the borrowed transport.
         if (attention_) {
-            if (const auto gone = attention_->link_ended(); !gone.is_ok()) {
+            attention_->link_ended();
+            if (const auto gone = attention_->flush(); !gone.is_ok()) {
                 std::fprintf(stderr, "nexus engine: a window's view was not cleared: %s\n", gone.message().c_str());
             }
         }
@@ -3364,9 +3367,15 @@ std::size_t UnifiedServerEngine::tick_bus() {
             std::fprintf(stderr, "nexus engine: prompt delivery needs recovery\n");
         }
         const auto local_routes = window_prompt_routes();
+        // How long a turn ran and when an AI is checked again are told by a clock that is never set back (v1
+        // server.cpp:124); a test's clock is both.
+        const std::uint64_t steady_ms = cfg_.clock_override != nullptr
+            ? now_ms
+            : static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                  std::chrono::steady_clock::now().time_since_epoch()).count());
         driver_polling_.tick(
             [this](const std::string& after) { return drivers_->next_session_id(after); },
-            [this, now_ms, &local_routes](const std::string& sid_str) {
+            [this, now_ms, steady_ms, &local_routes](const std::string& sid_str) {
                 // Drain replies before publishing turn state. This tick also runs while
                 // the window is disconnected. Never wait on one driver for another.
                 const auto* before = drivers_->session(sid_str);
@@ -3391,14 +3400,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
                 const bool shown = window_session_allowed(sid_str, local_routes);
                 if (ai_facts_) ai_facts_->session_seen(*snap, bus_sid, shown);
                 if (shown && attention_) {
-                    const auto activity = drivers_->session_activity(sid_str, now_ms);
-                    const auto marked = attention_->session_polled(
-                        *snap, bus_sid,
-                        activity == drivers::SessionActivity::Busy || activity == drivers::SessionActivity::Working, now_ms);
-                    if (!marked.is_ok()) {
-                        std::fprintf(stderr, "nexus engine: an attention mark was not written: %s\n",
-                                     marked.message().c_str());
-                    }
+                    attention_->session_polled(*snap, bus_sid, drivers_->session_activity(sid_str, now_ms), steady_ms);
                 }
                 if (shown && !project_driver(*snap, bus_sid).is_ok()) {
                     std::fprintf(stderr, "nexus engine: session projection failed\n");
@@ -3418,8 +3420,13 @@ std::size_t UnifiedServerEngine::tick_bus() {
             },
             [] { return std::chrono::steady_clock::now(); });
         if (ai_facts_) {
-            if (const auto facts = ai_facts_->tick(now_ms); !facts.is_ok()) {
+            if (const auto facts = ai_facts_->tick(steady_ms); !facts.is_ok()) {
                 std::fprintf(stderr, "nexus engine: the AIs' facts were not written: %s\n", facts.message().c_str());
+            }
+        }
+        if (attention_) {
+            if (const auto marks = attention_->flush(); !marks.is_ok()) {
+                std::fprintf(stderr, "nexus engine: the attention marks were not written: %s\n", marks.message().c_str());
             }
         }
     }

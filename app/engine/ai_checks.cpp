@@ -87,8 +87,8 @@ AiVerdict check_ai(const AiSubject& s, AiFileLook& files) {
         return v;
     }
     if (s.needs_program) {
-        if (s.account.empty()) return not_ready(s, "account");
         if (s.binary.empty()) return not_ready(s, "driver");
+        if (s.account.empty()) return not_ready(s, "account");
         if (const int e = files.executable(s.binary); e != 0) {
             AiVerdict v = not_ready(s, "harness");
             v.cause.path = s.binary;
