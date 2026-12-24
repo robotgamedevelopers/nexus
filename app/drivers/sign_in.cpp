@@ -250,7 +250,7 @@ bool DriverSessionManager::login_cut(Runtime& rt, std::uint64_t failed_turn, std
     return true;
 }
 
-void DriverSessionManager::start_waits_for_network(Runtime& rt, std::optional<PendingRestart> restart) {
+void DriverSessionManager::start_waits_for_network(Runtime& rt, std::optional<Runtime::PendingRestart> restart) {
     rt.restart = std::move(restart);
     if (rt.restart) {
         rt.restart->since_ms.reset();

@@ -748,7 +748,7 @@ private:
     bool login_cut(Runtime& rt, std::uint64_t failed_turn, std::uint64_t now_ms, bool said_by_harness);
     // A driver ended because its provider could not be asked, and its login is kept: the start it was waits for that, the
     // /restart it belongs to with it.
-    void start_waits_for_network(Runtime& rt, std::optional<PendingRestart> restart);
+    void start_waits_for_network(Runtime& rt, std::optional<Runtime::PendingRestart> restart);
     void end_login_cut(Runtime& rt);
     Status boot_login_refused(Runtime& rt, const proto::Error& said, std::uint64_t now_ms);
     Status retry_login_if_due(Runtime& rt, std::uint64_t now_ms);
