@@ -122,3 +122,9 @@ add_executable(app_transcript_growth_walk transcript_growth_walk.cpp)
 target_compile_definitions(app_transcript_growth_walk PRIVATE ${test_defs})
 target_link_libraries(app_transcript_growth_walk PRIVATE nexus_app_sync)
 target_compile_options(app_transcript_growth_walk PRIVATE ${app_sync_warnings})
+
+# The walk for app/sync/models/AppTranscriptHistoryTrace.tla.
+add_executable(app_transcript_history_walk transcript_history_walk.cpp)
+target_compile_definitions(app_transcript_history_walk PRIVATE ${test_defs})
+target_link_libraries(app_transcript_history_walk PRIVATE nexus_app_sync)
+target_compile_options(app_transcript_history_walk PRIVATE ${app_sync_warnings})

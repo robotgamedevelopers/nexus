@@ -964,6 +964,11 @@ void WindowShell::sync_from_engine(sync::WindowSync& win,
                 prompt_queues_.erase(t.session_id);
             }
             if (auto tx_rec = win.get(sync::kKindSessionTranscript, sid)) {
+                // Older entries that came on request change no head: where the window starts is part of what it saw.
+                const std::uint64_t first = win.history_first(t.session_id);
+                for (unsigned shift = 0; shift < 64; shift += 8) {
+                    tx_rec->value.push_back(static_cast<std::uint8_t>(first >> shift));
+                }
                 auto prev = last_synced_transcript_raw_.find(t.session_id);
                 if (prev == last_synced_transcript_raw_.end() || prev->second != tx_rec->value) {
                     // The head moves whenever an entry record does (transcript_log.h), so

@@ -38,9 +38,19 @@ inline constexpr const char* kSyncDedupKind = "__sync_cmd_dedup";
 inline constexpr std::uint16_t kWireMajor = 2;
 // Wire minor 1 adds BlobRefused (14): a blob request the server will not answer with bytes.
 // Wire minor 2 adds UploadChunk (15) and UploadAnswer (16): a file the window sends the server (an attachment).
-inline constexpr std::uint16_t kWireMinor = 2;
+// Wire minor 3 adds HistoryFloors (17), HistoryRequest (18) and HistoryPage (19): a window that asks for it in its
+// hello is sent the newest entries of each transcript, and the older ones when it asks.
+inline constexpr std::uint16_t kWireMinor = 3;
 inline constexpr std::uint16_t kWireMinorBlobRefused = 1;
 inline constexpr std::uint16_t kWireMinorUploads = 2;
+// What a snapshot carries of each transcript for such a window: v1.0.80's Tail (src/sync/sessions.h:252): the newest
+// entries, at most so many, while their text totals at most so many bytes; the newest always. And one page of older
+// ones: v1's Hub::historyPage (src/sync/hub.cpp:4500).
+inline constexpr std::size_t kHistoryTailEntries = 16;
+inline constexpr std::size_t kHistoryTailBytes = 16u * 1024u;
+inline constexpr std::size_t kHistoryPageEntries = 256;
+inline constexpr std::size_t kHistoryPageBytes = 64u * 1024u;
+inline constexpr std::uint8_t kHelloTailBit = 0x80;     // in the hello's view byte
 inline constexpr std::uint16_t kMinReaderMajor = 1;        // a server reads windows of wire 1 and up
 inline constexpr std::uint16_t kWindowMinServerMajor = 2;  // a window needs a server of wire 2 and up
 inline constexpr std::size_t kMaxFrameBytes = 32u * 1024u * 1024u;
@@ -371,6 +381,7 @@ private:
         std::uint64_t touch = 0;    // logical clock of the last durable write, for the LRU cap
         std::uint64_t drained = 0;  // highest watermark this epoch's window reported (durable)
         TranscriptView view = TranscriptView::Full;
+        bool tails = false;         // its hello asked for each transcript's newest entries, older ones on request
         bool hello_seen = false;    // this link has had a hello for this epoch
         std::deque<store::Bytes> parked;  // commands ahead of last_cmd_seq + 1 before the hello
         std::size_t parked_bytes = 0;
@@ -401,6 +412,9 @@ private:
     bool visible_kind(std::string_view kind) const;
     bool project_head(const ClientSession& client, store::Bytes& value) const;
     Status send_snapshot(ClientSession& client);
+    Status handle_history_request(store::ByteSpan body);
+    static void leave_out_older_entries(std::map<store::RecordKey, store::Record>& assembled,
+                                        std::map<std::uint64_t, std::uint64_t>& first);
     Status send_delta_range(ClientSession& client, std::uint64_t after_seq);
     Status send_blob_payload(const std::string& blob_id, const store::Bytes& data);
     Status send_blob_refusal_unlocked(const std::string& blob_id, const std::string& reason, bool reads_refusal);
@@ -484,6 +498,8 @@ struct WindowOptions {
     SyncVersion version{kWireMajor, kWireMinor, kWindowMinServerMajor};
     SyncObserver* observer = nullptr;
     TranscriptView view = TranscriptView::Full;
+    // Takes the newest entries of each transcript, and the older ones when want_history asks (wire minor 3).
+    bool history_on_request = false;
     bool durable_commands = false; // The window advances both limits after checkpoint persistence.
 };
 
@@ -502,6 +518,12 @@ public:
     [[nodiscard]] Status send_hello(bool force_resync = false);
     [[nodiscard]] Status send_command(const std::string& name, store::ByteSpan payload, std::uint64_t* out_cmd_seq = nullptr);
     [[nodiscard]] Status request_blob(const std::string& blob_id);
+    // The person looks at this session (v1 LinkPort::requestHistory): its older entries are asked for, a page at a
+    // time, newest first, until it is whole, on this link and the next.
+    void want_history(std::uint64_t session_id);
+    // The first entry position this window holds of a session's transcript: 1 when it holds it whole. The entries
+    // before it are the server's still, and are never in get, list or a watch.
+    std::uint64_t history_first(std::uint64_t session_id) const;
     [[nodiscard]] Status tick();
     void on_link_reconnected();
 
@@ -577,6 +599,7 @@ private:
         std::uint32_t got_chunks = 0;
         std::map<store::RecordKey, store::Record> records;
         std::map<std::string, store::SchemaVersion> kinds;
+        std::map<std::uint64_t, std::uint64_t> history_first;
     };
 
     struct StagingBlob {
@@ -598,6 +621,11 @@ private:
     Status handle_snapshot_chunk(store::ByteSpan body);
     Status handle_snapshot_end(store::ByteSpan body);
     Status handle_delta_batch(store::ByteSpan body);
+    Status handle_history_floors(store::ByteSpan body);
+    Status handle_history_page(store::ByteSpan body);
+    void ask_history_unlocked();
+    bool below_history_unlocked(std::string_view kind, std::string_view key) const;
+    void note_transcript_length_unlocked(std::string_view key, const std::uint8_t* value, std::size_t size);
     Status handle_command_ack(store::ByteSpan body);
     Status handle_blob_chunk(store::ByteSpan body);
     Status handle_blob_refused(store::ByteSpan body);
@@ -643,6 +671,9 @@ private:
     std::deque<UploadOut> uploads_out_;
     std::map<std::uint64_t, UploadAnswer> upload_answers_;
     StagingSnapshot staging_;
+    std::map<std::uint64_t, std::uint64_t> history_first_;  // sessions whose older entries are not here, by position
+    std::set<std::uint64_t> history_wanted_;                // sessions the person looks at
+    std::map<std::uint64_t, std::uint64_t> history_asked_;  // asks on this link not yet answered: session, before
     std::vector<Watcher> watchers_;
     std::map<std::string, std::vector<std::uint8_t>> rx_frames_;
     store::Bytes rx_body_scratch_;

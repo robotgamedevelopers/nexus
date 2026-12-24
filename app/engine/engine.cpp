@@ -4903,6 +4903,7 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
         sync::WindowOptions wopts;
         wopts.client_id = cfg_.sync_client_id;
         wopts.view = transcript_view(shell_);
+        wopts.history_on_request = true;
         wopts.durable_commands = !cfg_.composer_checkpoint_path.empty();
         pending = std::make_unique<sync::WindowSync>(*sync_transport, wopts);
     }
@@ -5446,6 +5447,10 @@ sync::Status UnifiedWindowEngine::tick_window_sync() {
         win_sync_->allow_checkpointed_commands(composer_checkpoint_->persisted_commands());
     }
     win_sync_->set_transcript_view(transcript_view(shell_));
+    // Every session a tab shows is held whole, its newest entries first (v1 src/frame_host.cpp:898).
+    for (const auto& tab : shell_.tab_strip().tabs()) {
+        if (tab.group == window::TabGroup::Ai && tab.session_id != 0) win_sync_->want_history(tab.session_id);
+    }
     const auto status = win_sync_->tick();
     advance_draft_uploads();
     apply_draft_submission_results();

@@ -37,6 +37,16 @@ enum class MsgType : std::uint8_t {
     // server -> window (wire 2.2), on sync.blob: upload_id, state (0 more, 1 placed, 2 refused), the bytes taken
     // so far, text (placed: the path; refused: a code the window words, scripts/views/attachments.star).
     UploadAnswer = 16,
+    // Wire 2.3, older entries on request (transcript_log.h), all on sync.state:
+    // server -> window, between a snapshot's begin and its end: count, then session_id and the first entry
+    // position the snapshot holds, for each session whose older entries were left out.
+    HistoryFloors = 17,
+    // window -> server: client_id, session_id, before. The entries just before that position.
+    HistoryRequest = 18,
+    // server -> window: the store sequence it stands at (the window's position, for the stream is brought up to
+    // it first), session_id, before (as asked), first, count, then key, version, schema and value of each entry
+    // record in first..before-1 its view shows. An empty page with first = before: there is nothing to give.
+    HistoryPage = 19,
 };
 
 inline constexpr std::uint8_t kUploadMore = 0;
@@ -61,13 +71,15 @@ store::Bytes encode_window_handover(const SyncVersion& ver, const std::string& c
                                     const std::map<store::RecordKey, store::Record>& records,
                                     const std::vector<SyncCommand>& pending_cmds,
                                     const std::map<std::string, store::Bytes>& blobs,
-                                    std::uint64_t client_epoch = 0);
+                                    std::uint64_t client_epoch = 0,
+                                    const std::map<std::uint64_t, std::uint64_t>& history_first = {});
 [[nodiscard]] Status decode_window_handover(store::ByteSpan data, const SyncVersion& expected_local, SyncVersion& out_ver,
                               std::string& out_client_id, std::uint64_t& out_applied_seq,
                               std::uint64_t& out_next_cmd_seq, std::map<std::string, store::SchemaVersion>& out_kinds,
                               std::map<store::RecordKey, store::Record>& out_records,
                               std::vector<SyncCommand>& out_pending_cmds,
                               std::map<std::string, store::Bytes>& out_blobs,
-                              std::uint64_t* out_client_epoch = nullptr);
+                              std::uint64_t* out_client_epoch = nullptr,
+                              std::map<std::uint64_t, std::uint64_t>* out_history_first = nullptr);
 
 }  // namespace nexus::app::sync::wire
