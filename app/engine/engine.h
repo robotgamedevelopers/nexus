@@ -763,7 +763,6 @@ private:
     void open_window_secrets(sync::ChannelTransport& transport);
     void show_secret_ask();
     void open_vault_dialog(const std::string& request);
-    std::optional<WindowSecrets::Ask> shown_ask_;     // that ask, where it is one
     bool shown_vault_ = false;      // one of the vault's pages that takes no typing is the shell's card
     std::string shown_secret_;      // the ask the dialog holds, empty for none
     std::optional<std::pair<std::uint64_t, std::uint64_t>> roster_revision_;

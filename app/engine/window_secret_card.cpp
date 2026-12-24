@@ -67,7 +67,7 @@ void UnifiedWindowEngine::open_window_secrets(sync::ChannelTransport& transport)
         }
         // No value, or no code: not sent, and the dialog stays for one, still this request's.
         if (!secrets_->answer(*ask, signin::SecretValue(value))) return window::Status::refused("nothing to send");
-        shown_ask_.reset();
+        secrets_->set_on_card({});
         shown_secret_.clear();      // sent once, on this press; the dialog goes with it, as v1's did
         return window::Status::ok();
     });
@@ -91,8 +91,8 @@ void UnifiedWindowEngine::show_secret_ask() {
         // An ask is cancelled by its own name: a page of the vault may have opened since, and an ask that is no longer the
         // server's is not there to cancel.
         if (wanted == shown_secret_ && typed) secrets_->close_vault();
-        else if (shown_ask_) secrets_->cancel(*shown_ask_);
-        shown_ask_.reset();
+        else if (secrets_->on_card()) secrets_->cancel(*secrets_->on_card());
+        secrets_->set_on_card({});
         shown_secret_.clear();
         return;     // the next one, if there is one, opens on the next tick
     }
@@ -101,7 +101,7 @@ void UnifiedWindowEngine::show_secret_ask() {
         return;
     }
     if (showing) {  // answered elsewhere, ended, or the window locked: it goes, and what was typed is wiped
-        shown_ask_.reset();
+        secrets_->set_on_card({});
         shown_secret_.clear();
         (void)shell_.cancel_secret_dialog(false);
         return;
@@ -123,7 +123,7 @@ void UnifiedWindowEngine::show_secret_ask() {
     if (shell_.open_ai_vault_prompt(0, asker, ask->account, name_of(*ask), wanted, *line.as_string(),
                                     ask->own == signin::own_words::kVaultEntry ? signin::kVaultValueBytes : signin::kSecretValueBytes).is_ok()) {
         shown_secret_ = wanted;
-        shown_ask_ = ask;
+        secrets_->set_on_card(ask);
     }
 }
 

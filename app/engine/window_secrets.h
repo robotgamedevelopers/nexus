@@ -81,6 +81,9 @@ public:
     // false, and the card stays.
     bool answer(const Ask& ask, signin::SecretValue value);
     void cancel(const Ask& ask);
+    // The ask the card shows, kept by whoever shows it, so that it is that one which is cancelled when it is put away.
+    const std::optional<Ask>& on_card() const { return on_card_; }
+    void set_on_card(std::optional<Ask> ask) { on_card_ = std::move(ask); }
 
     // ---- The person's own pages of the vault of the AI in front (v1 LinkSecrets::openVault and on). They close, and
     // all they hold is wiped, when another tab or account is in front, the link ends or the window locks.
@@ -174,6 +177,7 @@ private:
     std::set<std::uint64_t> codes_put_away_;                        // Escape, until Sign in is pressed again
     std::set<std::uint64_t> device_wait_said_;
     signin::SignInNotices notices_;                                 // each text a Notice as JSON
+    std::optional<Ask> on_card_;
     Vault vault_;
     signin::SecretValue vault_value_;
     std::uint64_t vault_action_ = 0;    // the one not answered yet
