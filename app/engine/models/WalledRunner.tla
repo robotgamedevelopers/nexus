@@ -7,6 +7,7 @@ CONSTANTS
     MaxDrainSteps,  \* e.g. 2
     MaxChunks,      \* e.g. 1 or 2
     Fault           \* "none" | "reap_before_sweep" | "retired_stream_leak" | "skip_window_kill"
+                    \* | "broker_scratch_early" | "broker_scratch_leak" | "broker_seat_roots"
 
 VARIABLES
     connOpen,                   \* [ConnSlots -> BOOLEAN]
@@ -26,14 +27,26 @@ VARIABLES
     streamDeliveredAfterRetire, \* [1..MaxRuns -> BOOLEAN]
     replyDecided,               \* [1..MaxRuns -> BOOLEAN]
     replyQueued,                \* [1..MaxRuns -> BOOLEAN]
-    repliesDelivered            \* [1..MaxRuns -> 0..2]
+    repliesDelivered,           \* [1..MaxRuns -> 0..2]
+    \* BrokerOwned runs (row 1.12): the broker's own gh and ssh, under a wall of their own.
+    brokerRun,                  \* [1..MaxRuns -> BOOLEAN]  chosen at submit
+    scratch,                    \* [1..MaxRuns -> {"none","made","removed"}]  the run's scratch directory
+    seatRootsGranted            \* [1..MaxRuns -> BOOLEAN]  the plan granted the caller seat's roots
 
 vars == <<connOpen, nextRun, runConn, phase, cancelRegistered, cancelPending,
           groupAlive, leaderExited, leaderReaped, pipesOpen, drainSteps,
           chunksEmitted, streamQueued, retired, streamDeliveredAfterRetire,
-          replyDecided, replyQueued, repliesDelivered>>
+          replyDecided, replyQueued, repliesDelivered, brokerRun, scratch, seatRootsGranted>>
+
+brokerVars == <<brokerRun, scratch, seatRootsGranted>>
 
 Runs == 1..MaxRuns
+Scratch == {"none", "made", "removed"}
+
+\* The scratch directory goes once the run's program has ended (the worker, after the backend returns).
+RemoveScratch(r) ==
+    scratch' = [scratch EXCEPT ![r] =
+        IF brokerRun[r] /\ Fault /= "broker_scratch_leak" THEN "removed" ELSE scratch[r]]
 Phases == {"unused", "submitted", "spawned", "registered", "draining", "completing", "done"}
 
 Init ==
@@ -55,6 +68,9 @@ Init ==
     /\ replyDecided = [r \in Runs |-> FALSE]
     /\ replyQueued = [r \in Runs |-> FALSE]
     /\ repliesDelivered = [r \in Runs |-> 0]
+    /\ brokerRun = [r \in Runs |-> FALSE]
+    /\ scratch = [r \in Runs |-> "none"]
+    /\ seatRootsGranted = [r \in Runs |-> FALSE]
 
 OpenConn(c) ==
     /\ c \in ConnSlots
@@ -64,6 +80,7 @@ OpenConn(c) ==
                    groupAlive, leaderExited, leaderReaped, pipesOpen, drainSteps,
                    chunksEmitted, streamQueued, retired, streamDeliveredAfterRetire,
                    replyDecided, replyQueued, repliesDelivered>>
+    /\ UNCHANGED brokerVars
 
 \* Closing a connection retires every active run on c, purges queued stream chunks
 \* and pending replies, and kills any registered live process group immediately.
@@ -90,15 +107,22 @@ CloseConn(c) ==
     /\ UNCHANGED <<nextRun, runConn, phase, cancelRegistered, leaderReaped,
                    pipesOpen, drainSteps, chunksEmitted, streamDeliveredAfterRetire,
                    repliesDelivered>>
+    /\ UNCHANGED brokerVars
 
-SubmitRun(c) ==
+\* b: a BrokerOwned run. Its plan makes a scratch directory and grants no seat root; a seat run grants its seat's
+\* roots and has no scratch directory.
+SubmitRun(c, b) ==
     /\ c \in ConnSlots
+    /\ b \in BOOLEAN
     /\ connOpen[c]
     /\ nextRun < MaxRuns
     /\ LET r == nextRun + 1 IN
        /\ nextRun' = r
        /\ runConn' = [runConn EXCEPT ![r] = c]
        /\ phase' = [phase EXCEPT ![r] = "submitted"]
+       /\ brokerRun' = [brokerRun EXCEPT ![r] = b]
+       /\ scratch' = [scratch EXCEPT ![r] = IF b THEN "made" ELSE "none"]
+       /\ seatRootsGranted' = [seatRootsGranted EXCEPT ![r] = IF b THEN Fault = "broker_seat_roots" ELSE TRUE]
        /\ UNCHANGED <<connOpen, cancelRegistered, cancelPending, groupAlive,
                       leaderExited, leaderReaped, pipesOpen, drainSteps,
                       chunksEmitted, streamQueued, retired, streamDeliveredAfterRetire,
@@ -111,9 +135,12 @@ SpawnProcess(r) ==
     /\ IF cancelPending[r]
        THEN /\ phase' = [phase EXCEPT ![r] = "completing"]
             /\ UNCHANGED <<groupAlive, pipesOpen>>
+            /\ RemoveScratch(r)
        ELSE /\ phase' = [phase EXCEPT ![r] = "spawned"]
             /\ groupAlive' = [groupAlive EXCEPT ![r] = TRUE]
             /\ pipesOpen' = [pipesOpen EXCEPT ![r] = TRUE]
+            /\ UNCHANGED scratch
+    /\ UNCHANGED <<brokerRun, seatRootsGranted>>
     /\ UNCHANGED <<connOpen, nextRun, runConn, cancelRegistered, cancelPending,
                    leaderExited, leaderReaped, drainSteps, chunksEmitted,
                    streamQueued, retired, streamDeliveredAfterRetire,
@@ -139,6 +166,7 @@ RegisterLiveCancel(r) ==
     /\ UNCHANGED <<connOpen, nextRun, runConn, cancelPending, pipesOpen,
                    chunksEmitted, streamQueued, retired, streamDeliveredAfterRetire,
                    replyDecided, replyQueued, repliesDelivered>>
+    /\ UNCHANGED brokerVars
 
 \* Cancel or deadline expiry can arrive in ANY active phase, including "spawned" (before RegisterLiveCancel)!
 CancelOrTimeout(r) ==
@@ -156,6 +184,10 @@ CancelOrTimeout(r) ==
        THEN /\ replyDecided' = [replyDecided EXCEPT ![r] = TRUE]
             /\ replyQueued' = [replyQueued EXCEPT ![r] = connOpen[runConn[r]]]
        ELSE /\ UNCHANGED <<replyDecided, replyQueued>>
+    \* Reversed witness: removing the scratch directory when the cancel arrives, not when the program has ended.
+    /\ scratch' = [scratch EXCEPT ![r] =
+        IF Fault = "broker_scratch_early" /\ brokerRun[r] THEN "removed" ELSE scratch[r]]
+    /\ UNCHANGED <<brokerRun, seatRootsGranted>>
     /\ UNCHANGED <<connOpen, nextRun, runConn, phase, cancelRegistered, leaderReaped,
                    pipesOpen, drainSteps, chunksEmitted, streamDeliveredAfterRetire,
                    repliesDelivered>>
@@ -171,6 +203,7 @@ LeaderExitGroupAlive(r) ==
                    groupAlive, leaderReaped, pipesOpen, drainSteps, chunksEmitted,
                    streamQueued, retired, streamDeliveredAfterRetire,
                    replyDecided, replyQueued, repliesDelivered>>
+    /\ UNCHANGED brokerVars
 
 \* Behavior 3: Sweep process group (kill_group) strictly BEFORE reaping the zombie leader.
 SweepGroupBeforeReap(r) ==
@@ -184,6 +217,7 @@ SweepGroupBeforeReap(r) ==
                    leaderExited, leaderReaped, pipesOpen, drainSteps, chunksEmitted,
                    streamQueued, retired, streamDeliveredAfterRetire,
                    replyDecided, replyQueued, repliesDelivered>>
+    /\ UNCHANGED brokerVars
 
 ReapLeader(r) ==
     /\ r \in Runs
@@ -200,6 +234,7 @@ ReapLeader(r) ==
     /\ UNCHANGED <<connOpen, nextRun, runConn, cancelPending, groupAlive, leaderExited,
                    pipesOpen, chunksEmitted, streamQueued, retired,
                    streamDeliveredAfterRetire, replyDecided, replyQueued, repliesDelivered>>
+    /\ UNCHANGED brokerVars
 
 \* Behavior 4: Bounded final pipe drain after leader reap (at most MaxDrainSteps slices).
 FinalPipeDrainStep(r, hitEof) ==
@@ -214,6 +249,7 @@ FinalPipeDrainStep(r, hitEof) ==
                    groupAlive, leaderExited, leaderReaped, chunksEmitted,
                    streamQueued, retired, streamDeliveredAfterRetire,
                    replyDecided, replyQueued, repliesDelivered>>
+    /\ UNCHANGED brokerVars
 
 ClosePipesAndFinishWorker(r) ==
     /\ r \in Runs
@@ -221,6 +257,8 @@ ClosePipesAndFinishWorker(r) ==
     /\ (~pipesOpen[r] \/ drainSteps[r] = MaxDrainSteps)
     /\ pipesOpen' = [pipesOpen EXCEPT ![r] = FALSE]
     /\ phase' = [phase EXCEPT ![r] = "completing"]
+    /\ RemoveScratch(r)
+    /\ UNCHANGED <<brokerRun, seatRootsGranted>>
     /\ IF ~replyDecided[r]
        THEN /\ replyDecided' = [replyDecided EXCEPT ![r] = TRUE]
             /\ replyQueued' = [replyQueued EXCEPT ![r] = connOpen[runConn[r]]]
@@ -244,6 +282,7 @@ EmitStreamChunk(r) ==
                    groupAlive, leaderExited, leaderReaped, pipesOpen, drainSteps,
                    retired, streamDeliveredAfterRetire, replyDecided, replyQueued,
                    repliesDelivered>>
+    /\ UNCHANGED brokerVars
 
 DrainStreamOnLoop(r) ==
     /\ r \in Runs
@@ -257,6 +296,7 @@ DrainStreamOnLoop(r) ==
     /\ UNCHANGED <<connOpen, nextRun, runConn, phase, cancelRegistered, cancelPending,
                    groupAlive, leaderExited, leaderReaped, pipesOpen, drainSteps,
                    chunksEmitted, retired, replyDecided, replyQueued, repliesDelivered>>
+    /\ UNCHANGED brokerVars
 
 DeliverCompletion(r) ==
     /\ r \in Runs
@@ -271,6 +311,7 @@ DeliverCompletion(r) ==
     /\ UNCHANGED <<connOpen, nextRun, runConn, cancelRegistered, cancelPending,
                    groupAlive, leaderExited, leaderReaped, pipesOpen, drainSteps,
                    chunksEmitted, streamDeliveredAfterRetire, replyDecided>>
+    /\ UNCHANGED brokerVars
 
 ReclaimCompletedWorker(r) ==
     /\ r \in Runs
@@ -283,9 +324,10 @@ ReclaimCompletedWorker(r) ==
                    groupAlive, leaderExited, leaderReaped, pipesOpen, drainSteps,
                    chunksEmitted, streamDeliveredAfterRetire, replyDecided,
                    replyQueued, repliesDelivered>>
+    /\ UNCHANGED brokerVars
 
 Next ==
-    \/ \E c \in ConnSlots : OpenConn(c) \/ CloseConn(c) \/ SubmitRun(c)
+    \/ \E c \in ConnSlots : OpenConn(c) \/ CloseConn(c) \/ \E b \in BOOLEAN : SubmitRun(c, b)
     \/ \E r \in Runs :
         \/ SpawnProcess(r)
         \/ RegisterLiveCancel(r)
@@ -321,6 +363,9 @@ TypeOK ==
     /\ replyDecided \in [Runs -> BOOLEAN]
     /\ replyQueued \in [Runs -> BOOLEAN]
     /\ repliesDelivered \in [Runs -> 0..2]
+    /\ brokerRun \in [Runs -> BOOLEAN]
+    /\ scratch \in [Runs -> Scratch]
+    /\ seatRootsGranted \in [Runs -> BOOLEAN]
 
 \* Invariant 1: Every run delivers at most one completion reply.
 AtMostOneReply ==
@@ -341,5 +386,21 @@ BoundedFinalDrain ==
 \* Invariant 5: Streaming output (on_output) is NEVER delivered for a retired, cancelled, or closed-connection run.
 NoStreamAfterRetire ==
     \A r \in Runs : ~streamDeliveredAfterRetire[r]
+
+\* Invariant 6 (BrokerOwned): only a broker run has a scratch directory.
+ScratchOnlyForBrokerRuns ==
+    \A r \in Runs : ~brokerRun[r] => scratch[r] = "none"
+
+\* Invariant 7 (BrokerOwned): the scratch directory is never removed under a live program or open pipes.
+ScratchOutlivesProgram ==
+    \A r \in Runs : scratch[r] = "removed" => (~groupAlive[r] /\ ~pipesOpen[r])
+
+\* Invariant 8 (BrokerOwned): a run that has finished has no scratch directory left.
+NoScratchLeak ==
+    \A r \in Runs : (brokerRun[r] /\ phase[r] \in {"completing", "done"}) => scratch[r] = "removed"
+
+\* Invariant 9 (BrokerOwned): a broker run is never granted the caller seat's roots.
+BrokerRunsGetNoSeatRoots ==
+    \A r \in Runs : brokerRun[r] => ~seatRootsGranted[r]
 
 =============================================================================

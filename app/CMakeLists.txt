@@ -79,6 +79,12 @@ add_library(nexus_app_broker STATIC
     broker/confined_io.cpp
     broker/ssh_github.h
     broker/ssh_github.cpp
+    broker/ssh_fleet.h
+    broker/ssh_fleet.cpp
+    broker/ssh_job.h
+    broker/ssh_job.cpp
+    broker/ssh_login.h
+    broker/ssh_login.cpp
     broker/registry_tool.h
     broker/registry_tool.cpp
     broker/social_services.h
@@ -284,6 +290,17 @@ if(NEXUS_UNIFIED_ENGINE)
     target_link_libraries(nexus_app_board_host PUBLIC nexus_app_broker nexus_app_bus nexus_app_store nexus_core_crypto)
     target_compile_options(nexus_app_board_host PRIVATE ${app_warnings})
 
+    # Row 1.19, jobs part 2: the sweep of an AI's nexus_ssh declarations on the owned-work ledger, its asks through the
+    # async job coordinator (app/broker/ssh_job_sweep.h; model app/models/JobSweep.tla).
+    add_library(nexus_app_ssh_job_sweep STATIC
+        broker/ssh_job_sweep.h
+        broker/ssh_job_sweep.cpp)
+    target_include_directories(nexus_app_ssh_job_sweep PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/..
+        ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+    target_link_libraries(nexus_app_ssh_job_sweep PUBLIC nexus_app_broker nexus_app_jobs nexus_app_async_jobs)
+    target_compile_options(nexus_app_ssh_job_sweep PRIVATE ${app_warnings})
+
     add_library(nexus_app_engine STATIC
         engine/engine.h
         engine/engine.cpp
@@ -294,6 +311,8 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/claude_token.h
         engine/claude_token.cpp
         engine/engine_grants.cpp
+        engine/broker_walled_run.h
+        engine/broker_walled_run.cpp
         engine/composer_checkpoint.h
         engine/roster_selection.h
         engine/roster_settings.h
@@ -1145,6 +1164,76 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_walled_runner_functional_test COMMAND app_engine_walled_runner_functional_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_walled_runner_functional_test)
         set_tests_properties(app_engine_walled_runner_functional_test PROPERTIES LABELS functional TIMEOUT 60)
+        if(NOT WIN32)
+            # Row 1.12: the broker's own run (WalledRunMode::BrokerOwned) under the real OS wall.
+            add_executable(app_engine_broker_run_functional_test tests/engine_broker_run_functional_test.cpp)
+            target_link_libraries(app_engine_broker_run_functional_test PRIVATE nexus_app_engine)
+            target_include_directories(app_engine_broker_run_functional_test PRIVATE
+                                       ${CMAKE_CURRENT_SOURCE_DIR}/..
+                                       ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+            target_compile_definitions(app_engine_broker_run_functional_test PRIVATE
+                                       NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+            target_compile_options(app_engine_broker_run_functional_test PRIVATE ${app_warnings})
+            file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_broker_run_functional_test)
+            add_test(NAME app_engine_broker_run_functional_test COMMAND app_engine_broker_run_functional_test
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_broker_run_functional_test)
+            set_tests_properties(app_engine_broker_run_functional_test PROPERTIES LABELS functional TIMEOUT 60)
+            # Row 1.12: nexus_ssh through the engine's own wiring: the registry's address, and whose connection a run is on.
+            add_executable(app_engine_fleet_read_functional_test tests/engine_fleet_read_functional_test.cpp)
+            target_link_libraries(app_engine_fleet_read_functional_test PRIVATE nexus_app_engine)
+            target_include_directories(app_engine_fleet_read_functional_test PRIVATE
+                                       ${CMAKE_CURRENT_SOURCE_DIR}/..
+                                       ${CMAKE_CURRENT_SOURCE_DIR}
+                                       ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+            target_compile_definitions(app_engine_fleet_read_functional_test PRIVATE
+                                       NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+            target_compile_options(app_engine_fleet_read_functional_test PRIVATE ${app_warnings})
+            file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_fleet_read_functional_test)
+            add_test(NAME app_engine_fleet_read_functional_test COMMAND app_engine_fleet_read_functional_test
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_fleet_read_functional_test)
+            set_tests_properties(app_engine_fleet_read_functional_test PROPERTIES LABELS functional TIMEOUT 60)
+            # Row 1.12 part 5: a broker nexus_ssh run's key, a file only its own processes read (real ssh, no network).
+            add_executable(app_engine_ssh_key_functional_test tests/engine_ssh_key_functional_test.cpp)
+            target_link_libraries(app_engine_ssh_key_functional_test PRIVATE nexus_app_engine)
+            target_include_directories(app_engine_ssh_key_functional_test PRIVATE
+                                       ${CMAKE_CURRENT_SOURCE_DIR}/..
+                                       ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+            target_compile_definitions(app_engine_ssh_key_functional_test PRIVATE
+                                       NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+            target_compile_options(app_engine_ssh_key_functional_test PRIVATE ${app_warnings})
+            file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_ssh_key_functional_test)
+            add_test(NAME app_engine_ssh_key_functional_test COMMAND app_engine_ssh_key_functional_test
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_ssh_key_functional_test)
+            set_tests_properties(app_engine_ssh_key_functional_test PROPERTIES LABELS functional TIMEOUT 60)
+        endif()
+
+        # Row 1.12: nexus_ssh and nexus_github planned by the broker and run through the walled runner (fake backend).
+        add_executable(app_broker_walled_run_test tests/broker_walled_run_test.cpp)
+        target_link_libraries(app_broker_walled_run_test PRIVATE nexus_app_engine)
+        target_include_directories(app_broker_walled_run_test PRIVATE
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/..
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_definitions(app_broker_walled_run_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        target_compile_options(app_broker_walled_run_test PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_broker_walled_run_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_broker_walled_run_test)
+        add_test(NAME app_broker_walled_run_test COMMAND app_broker_walled_run_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_broker_walled_run_test)
+        set_tests_properties(app_broker_walled_run_test PROPERTIES LABELS unit TIMEOUT 60)
+        if(NOT WIN32)
+            add_executable(app_broker_walled_run_functional_test tests/broker_walled_run_functional_test.cpp)
+            target_link_libraries(app_broker_walled_run_functional_test PRIVATE nexus_app_engine)
+            target_include_directories(app_broker_walled_run_functional_test PRIVATE
+                                       ${CMAKE_CURRENT_SOURCE_DIR}/..
+                                       ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+            target_compile_options(app_broker_walled_run_functional_test PRIVATE ${app_warnings})
+            file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_broker_walled_run_functional_test)
+            add_test(NAME app_broker_walled_run_functional_test COMMAND app_broker_walled_run_functional_test
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_broker_walled_run_functional_test)
+            set_tests_properties(app_broker_walled_run_functional_test PROPERTIES LABELS functional TIMEOUT 60)
+        endif()
 
         # Build guard: forbid new synchronous spawn/wait/poll/sleep calls above pinned exact per-file counts.
         add_test(NAME app_engine_no_loop_spawn_or_sleep
@@ -1356,6 +1445,12 @@ if(NEXUS_UNIFIED_ENGINE)
                        invariant PROPERTY NoStreamAfterRetire NODEADLOCK)
             engine_tlc(app_engine_tlc_walled_runner_window WalledRunner witnesses/WWalledRunnerSpawnWindowLeak.cfg
                        invariant PROPERTY NoCompletionWithLiveGroup NODEADLOCK)
+            engine_tlc(app_engine_tlc_walled_runner_broker_early WalledRunner witnesses/WWalledRunnerBrokerScratchEarly.cfg
+                       invariant PROPERTY ScratchOutlivesProgram NODEADLOCK)
+            engine_tlc(app_engine_tlc_walled_runner_broker_leak WalledRunner witnesses/WWalledRunnerBrokerScratchLeak.cfg
+                       invariant PROPERTY NoScratchLeak NODEADLOCK)
+            engine_tlc(app_engine_tlc_walled_runner_broker_roots WalledRunner witnesses/WWalledRunnerBrokerSeatRoots.cfg
+                       invariant PROPERTY BrokerRunsGetNoSeatRoots NODEADLOCK)
             engine_tlc(app_engine_tlc_walled_runner_trace WalledRunnerTrace WalledRunnerTrace.cfg pass
                        WALK app_walled_runner_walk DATA WalledRunnerTraceData SEED 1 STEPS 32)
             engine_tlc(app_engine_tlc_walled_runner_trace_bad WalledRunnerTrace WalledRunnerTrace.cfg

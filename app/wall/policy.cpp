@@ -2654,7 +2654,8 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
     }
 
     std::vector<SecretFinding> secret_hits;
-    if (!EnvArgvGuard::check(plan.argv, plan.env, detector, secret_hits)) {
+    if (!EnvArgvGuard::check(spec.scan_argv_for_secrets ? plan.argv : std::vector<std::string>{}, plan.env, detector,
+                             secret_hits)) {
         for (const SecretFinding& sf : secret_hits) {
             plan.refusals.push_back({"secret_in_env_or_argv",
                                      "refused to spawn with secret at " + sf.location + " (" + sf.reason + ")"});
@@ -2753,6 +2754,8 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
            << "(allow process-fork)\n"
            << "(allow signal (target self) (target children))\n"
            << "(allow sysctl-read)\n"
+           // Another process's arguments and environment (every walled program runs as one login), never read from here.
+           << "(deny sysctl-read (sysctl-name \"kern.procargs2\") (sysctl-name \"kern.procargs\"))\n"
            // v1's mach-lookup set (tools/sandbox/darwin.sb.tmpl at v1.0.80): opendirectoryd.libinfo for getpwuid and
            // getaddrinfo, system.logger for os_log, trustd.agent for TLS trust. com.apple.SecurityServer (securityd,
            // the user's Keychain) is left out on purpose, as v1 has since #1823.

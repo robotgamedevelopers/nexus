@@ -108,6 +108,13 @@ public:
     // The provider's list as it is now (engine loop only); wrap_seat_argv takes it back in its request.
     [[nodiscard]] std::vector<std::string> sibling_homes_of(std::string_view seat_name) const override;
 
+    // The broker's own wall (WalledRunMode::BrokerOwned): the run's scratch directory read-write, the request's
+    // read dirs read-only, its TCP ports out, ssh allowed; no seat's home, work, memory or tmp, and never unwalled.
+    [[nodiscard]] core::platform::Status wrap_broker_argv(const BrokerWallRequest& req,
+                                                          std::vector<std::string>& argv,
+                                                          std::vector<std::string>& environment,
+                                                          std::vector<int>& preserve_fds) const override;
+
     [[nodiscard]] core::platform::Status wrap(const jobs::WallSpec& spec,
                                               core::held::SpawnRequest& request) override;
 
@@ -156,7 +163,8 @@ private:
                                                         core::held::SpawnRequest* held_req,
                                                         std::vector<int>* driver_preserve_fds,
                                                         std::vector<std::string>* out_env = nullptr,
-                                                        const std::string& own_account = {}) const;
+                                                        const std::string& own_account = {},
+                                                        const BrokerWallRequest* broker = nullptr) const;
     void populate_sibling_homes(std::string_view seat_name, std::vector<std::string>& out) const;
     static void keep_out_listed_siblings(const std::vector<std::string>& raw_listed, std::vector<std::string>& out);
     [[nodiscard]] bool is_allowed_external_account_home(const std::string& c_raw,

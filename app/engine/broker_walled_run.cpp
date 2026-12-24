@@ -1,0 +1,209 @@
+// nexus_ssh and nexus_github through the walled runner (row 1.12): see broker_walled_run.h.
+#include "app/engine/broker_walled_run.h"
+
+#include <cstdint>
+#include <limits>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "app/broker/confined_io.h"
+
+namespace nexus::app::engine {
+
+WalledRunRequest broker_run_request(const broker::CallerContext& caller, AsyncConnectionTag conn,
+                                    const broker::BrokerRunPlan& plan) {
+    WalledRunRequest req;
+    req.caller_ai = caller.ai_name;
+    req.conn = conn;
+    req.tool_name = plan.tool;
+    // The broker's own run, as v1 runs gh and ssh outside the AI's sandbox: none of the seat's roots, under a wall
+    // of its own that grants a scratch directory (its HOME and working directory) and the plan's broker grant.
+    // The seat is still the server's record for this connection: who asked, never the plan.
+    req.mode = WalledRunMode::BrokerOwned;
+    req.argv = plan.spec.argv;
+    if (req.argv.empty()) req.argv.push_back(plan.spec.program);
+    else req.argv[0] = plan.spec.program;
+    req.server_env = plan.spec.env;
+    req.broker_grant.read_dirs = plan.grant_read_dirs;
+    req.broker_grant.net_tcp = plan.grant_net_tcp;
+    if (plan.copy_in_scratch && plan.action == "copy_to") {
+        req.broker_before = [plan](const std::string& scratch, const std::atomic<bool>& cancel) -> core::platform::Status {
+            std::string why;
+            if (broker::stage_copy_into(plan, scratch, why, &cancel)) return {};
+            return core::platform::Status{core::platform::Code::invalid, 0, why};
+        };
+    } else if (plan.copy_in_scratch && plan.action == "copy_from") {
+        req.broker_after = [plan](const std::string& scratch, const WalledBackendOutcome& out,
+                                   const std::atomic<bool>& cancel) -> core::platform::Status {
+            if (out.signaled || out.exit_code != 0) return {};  // scp failed: nothing to commit, its words answer
+            std::string why;
+            if (broker::commit_copy_from(plan, scratch, why, &cancel)) return {};
+            return core::platform::Status{core::platform::Code::invalid, 0, why};
+        };
+    }
+    if (plan.before_run) {
+        req.broker_before = [plan](const std::string& scratch, const std::atomic<bool>& cancel) -> core::platform::Status {
+            if (plan.before_run(scratch, cancel)) return {};
+            return core::platform::Status{core::platform::Code::invalid, 0,
+                                          plan.refused_before ? *plan.refused_before : std::string("the run was refused")};
+        };
+    }
+    if (!plan.login_key_name.empty()) {
+        // Part 5 (and row 1.19's deploy key for action login): the caller's v1 login key, read here on the runner's worker (never on the loop), from beneath its
+        // directory with no link followed, and given to ssh only as the run's key file
+        // (WalledRunRequest::broker_key_secret). Its name is the connection's caller's (plan_ssh); nothing in the
+        // call's arguments names it.
+        req.broker_key_secret = [root = plan.login_key_root, rel = plan.login_key_name](vault::SecretBytes& out) {
+            std::string bytes;
+            bool too_large = false;
+            std::string why;
+            const bool ok = broker::confined_read_bytes(root, rel, std::numeric_limits<std::uint64_t>::max(), bytes,
+                                                        too_large, why);
+            if (ok) out.assign_utf8(bytes);
+            if (!bytes.empty()) vault::wipe_memory(bytes.data(), bytes.size());
+            if (ok) return core::platform::Status{};
+            return core::platform::Status{core::platform::Code::invalid, 0,
+                                          "SSH REFUSED: this AI's login key (" + rel + ") could not be read: " + why};
+        };
+    }
+    req.timeout_ms = plan.timeout_ms;
+    req.command_hint = plan.what.empty() ? plan.tool : plan.what;
+    return req;
+}
+
+broker::CommandOutput broker_output_from(const WalledRunResult& r) {
+    broker::CommandOutput out;
+    out.stdout_text = r.stdout_text;
+    out.stderr_text = r.stderr_text;
+    if (r.timed_out) {
+        out.timed_out = true;
+        out.exit_code = -1;
+        return out;
+    }
+    if (!r.launched || r.cancelled || r.stopped || !r.error.empty()) {
+        out.spawn_error = r.error.empty() ? std::string("the program did not start") : r.error;
+        out.exit_code = -1;
+        return out;
+    }
+    out.exit_code = r.signaled ? 128 + r.exit_code : r.exit_code;
+    return out;
+}
+
+bool submit_broker_run(WalledProcessRunner& runner, AsyncConnectionTag conn, const broker::CallerContext& caller,
+                       const broker::BrokerRunPlan& plan, const BrokerSecretLookup& secrets,
+                       broker::BrokerRunDone done, std::string& why) {
+    why.clear();
+    if (!plan.ready) {
+        why = "the call was not planned";
+        return false;
+    }
+    if (!done) {
+        why = "no one to answer the call";
+        return false;
+    }
+    WalledRunRequest req = broker_run_request(caller, conn, plan);
+    // Read here, on the loop: the vault is the loop's alone, and a missing secret is this call's answer. The run's start
+    // takes them (WalledRunRequest::fetch_secrets); a run that never starts wipes them with its request.
+    auto held = std::make_shared<std::vector<std::pair<std::string, vault::SecretBytes>>>();
+    for (const auto& [env_name, vault_name] : plan.secret_env) {
+        vault::SecretBytes value;
+        std::string lookup_why;
+        if (!secrets || !secrets(vault_name, value, lookup_why) || value.empty()) {
+            value.clear();
+            why = "the secret " + vault_name + " for " + plan.tool + " is not in the server's vault" +
+                  (lookup_why.empty() ? std::string() : (": " + lookup_why));
+            return false;
+        }
+        req.secret_names.push_back(env_name);
+        held->emplace_back(env_name, std::move(value));
+    }
+    if (!held->empty()) {
+        req.fetch_secrets = [held](std::vector<std::pair<std::string, vault::SecretBytes>>& out) {
+            out = std::move(*held);
+            held->clear();
+            return core::platform::Status{};
+        };
+    }
+    const core::platform::Status st = runner.submit(
+        std::move(req), [done = std::move(done)](WalledRunResult r) { done(broker_output_from(r)); });
+    if (!st.ok()) {
+        why = st.what.empty() ? std::string("the walled runner refused the run") : st.what;
+        return false;
+    }
+    return true;
+}
+
+bool submit_fleet_read(AsyncJobCoordinator& jobs, AsyncConnectionTag conn, const broker::CallerContext& caller,
+                       const std::string& host, const broker::BrokerDirectory& dir,
+                       const std::vector<std::string>& inherited_env, const BrokerFleetRead& with,
+                       std::function<void(broker::FleetSnapshot)> done, std::string& why) {
+    why.clear();
+    if (!done) {
+        why = "no one to answer the call";
+        return false;
+    }
+    if (!with.registry_runner) {
+        why = "no registry runner";
+        return false;
+    }
+    const auto spec = std::make_shared<broker::CommandSpec>();
+    int registry_seconds = 0;
+    if (!broker::fleet_registry_read_spec(caller, dir, inherited_env, *spec, registry_seconds, why)) return false;
+
+    auto slot = std::make_shared<broker::FleetSnapshot>();
+    const std::uint64_t now = with.now_ms ? with.now_ms() : 0ULL;
+    AsyncJobSpec job;
+    job.ai_name = caller.ai_name;
+    job.session_id = caller.session_id;
+    job.conn = conn;
+    job.tool_name = "nexus_ssh";
+    job.started_at_ms = now;
+    // The registry's own time, the ssh -Q probe's 5 s, and a margin for the name lookups and the copy.
+    job.deadline_ms = now + (static_cast<std::uint64_t>(registry_seconds) + 5ULL + 60ULL) * 1000ULL;
+    job.work = [slot, host, spec, registry_seconds, with, source = dir.fleet_known_hosts_source,
+                dest = dir.known_hosts_path](const std::atomic<bool>&) -> std::string {
+        bool want_types = false;
+        if (with.key_types && with.key_types_mu) {
+            std::lock_guard<std::mutex> lock(*with.key_types_mu);
+            want_types = with.key_types->empty();
+        }
+        *slot = broker::read_fleet_for(host, *spec, registry_seconds, *with.registry_runner, with.probe, source, dest,
+                                       want_types);
+        // The registry's password was in it.
+        for (std::string& kv : spec->env) vault::wipe_memory(kv.data(), kv.size());
+        if (want_types && !slot->key_types.empty()) {
+            std::lock_guard<std::mutex> lock(*with.key_types_mu);
+            if (with.key_types->empty()) *with.key_types = slot->key_types;
+        } else if (with.key_types && with.key_types_mu) {
+            std::lock_guard<std::mutex> lock(*with.key_types_mu);
+            slot->key_types = *with.key_types;
+        }
+        return "ok";
+    };
+    job.on_reply = [slot, done = std::move(done), host](std::string kind) {
+        if (kind == "ok") {
+            done(std::move(*slot));
+            return;
+        }
+        broker::FleetSnapshot failed;
+        failed.host = host;
+        failed.why = kind.empty() ? std::string("The fleet's registry could not be read.") : kind;
+        done(std::move(failed));
+    };
+    job.make_timeout_reply = [] { return std::string("The fleet's registry could not be read: it did not answer in time."); };
+    job.make_cancel_reply = [] { return std::string("CANCELLED: nexus_ssh was cancelled while it read the fleet"); };
+    job.make_stop_reply = [] { return std::string("STOPPED: AI seat stopped while nexus_ssh read the fleet"); };
+    job.make_error_reply = [](const std::string& err) {
+        return "The fleet's registry could not be read: " + err;
+    };
+    const core::platform::Status st = jobs.submit(std::move(job));
+    if (!st.ok()) {
+        why = st.what.empty() ? std::string("the fleet read was refused") : st.what;
+        return false;
+    }
+    return true;
+}
+
+}  // namespace nexus::app::engine
