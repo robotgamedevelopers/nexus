@@ -159,6 +159,7 @@ struct Rig {
         const std::string sid = session("alpha").config.session_id;
         std::uint64_t turn = 0;
         require(server->drivers().submit_prompt(sid, "first", &turn, false, clock.now_ms()).is_ok() && turn != 0, "a turn");
+        require(server->drivers().submit_prompt(sid, "second", nullptr, false, clock.now_ms()).is_ok(), "a prompt that waits");
         drivers::proto::Error e;
         e.turn = turn;
         e.code = drivers::proto::ErrorCode::NoCredential;
@@ -166,6 +167,7 @@ struct Rig {
         host.enqueue_stdout("alpha", drivers::proto::encode_driver_message(e));
         until([&] { return session("alpha").sign_in_held; }, "the hold");
         require(server->drivers().account_signed_out("acct-one"), "the account is signed out, for beta too");
+        until([&] { return offered(); }, "the offer");
     }
     void press() {
         const auto tab = desktop->tab("alpha");
@@ -190,6 +192,8 @@ struct Rig {
         clock.advance(60'000);
         for (int i = 0; i < 20; ++i) desktop->pump(1);
         require(session("alpha").next_turn == before + 1, "one turn, and no other");
+        const auto& queue = session("alpha").queue;
+        require(queue.empty(), "the prompt that waited is the one that ran");
     }
     void queue_one() { turns_ = session("alpha").next_turn; }
     std::uint64_t turns_ = 0;
@@ -218,7 +222,7 @@ void codex(const std::string& root) {
           "sleep 0.3; printf '%s' '" + kCodex + "' > \"$CODEX_HOME/auth.json\"", root);
     r.refuse();
     r.queue_one();
-    require(r.offered() && r.pages.empty(), "a sign-in is offered, and no page opens by itself");
+    require(r.pages.empty(), "a sign-in is offered, and no page opens by itself");
     r.press();
     r.until([&] { return r.pages.size() == 1; }, "the page");
     require(r.pages[0].rfind("http://127.0.0.1:", 0) == 0, "the private page, on this machine");

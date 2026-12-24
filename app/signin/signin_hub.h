@@ -115,6 +115,9 @@ public:
         std::function<void(std::uint64_t id, const std::string& account, const SecretValue& code)> code;
         // Whether a linked window signs in in the browser. Unset: yes.
         std::function<bool()> takers;
+        // Whether this server has a program to sign `provider` in with. Unset: yes. One that has none is asked for by a
+        // paste, where its provider has one, as without a runner.
+        std::function<bool(const std::string& provider)> signs_in;
     };
 
     // `keeper` may be null: then this server takes no secrets. Both outlive the hub.

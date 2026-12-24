@@ -51,6 +51,10 @@ void UnifiedServerEngine::open_sign_ins(const std::map<std::string, std::string>
     for (const char* name : {"USER", "LOGNAME"}) {
         if (const auto it = driver_env.find(name); it != driver_env.end()) env.user.insert(*it);
     }
+    for (const auto& [provider, program] : binaries) {
+        const auto harness = drivers::parse_harness(provider);
+        if (harness && *harness != drivers::Harness::Mock && std::filesystem::is_regular_file(program, ec)) env.providers.insert(provider);
+    }
     env.personal_codex = personal_codex_accounts(cfg_.state_dir);
     env.accounts = [this] { return secrets_ ? secrets_->accounts() : std::vector<signin::HubAccount>{}; };
     env.target = [this, root, binaries](const signin::HubAccount& account) -> std::optional<SignInRunner::Target> {

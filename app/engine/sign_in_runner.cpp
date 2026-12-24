@@ -145,6 +145,7 @@ void SignInRunner::sweep_claude() {
 signin::SignInHub::Runner SignInRunner::hooks() {
     signin::SignInHub::Runner r;
     r.start = [this](std::uint64_t id, const std::string& name, bool device) { start(id, name, device); };
+    r.signs_in = [this](const std::string& provider) { return env_.providers.count(provider) != 0; };
     r.stop = [this](const std::string& name) {
         waiting_.erase(name);
         if (const auto it = runs_.find(name); it != runs_.end()) it->second.inbox->stop();

@@ -58,6 +58,7 @@ public:
         const PlatformWallEnforcer* wall = nullptr;
         std::string harness_root;                   // <state>/harness
         std::map<std::string, std::string> user;    // USER and LOGNAME
+        std::set<std::string> providers;            // those whose program is on this machine
         std::set<std::string> personal_codex;       // the Codex accounts listed as paid personal ones (v1 profile config)
         std::function<std::vector<signin::HubAccount>()> accounts;
         std::function<std::optional<Target>(const signin::HubAccount& account)> target;

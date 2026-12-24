@@ -276,7 +276,8 @@ void SignInHub::set_runner(Runner runner, std::string host) {
 
 bool SignInHub::signs_in(const std::string& name) const {
     const std::optional<HubAccount> a = account(name);
-    return runner_.has_value() && keeper_ != nullptr && a && hasSignIn(a->provider);
+    return runner_.has_value() && keeper_ != nullptr && a && hasSignIn(a->provider) &&
+           (!runner_->signs_in || runner_->signs_in(a->provider));
 }
 
 bool SignInHub::paste_instead() const {
