@@ -202,7 +202,7 @@ def prompt_node(state, layer = {}, scale = 1):
             "gap": prompt["caret_gap"] * scale,
             "thin": ui["insertion_caret_width"] * scale,
             "thin_min": ui["insertion_caret_min_width"],
-            # Its light is the scanner's one lamp's, in its colours and its time.
+            # Its light is the scanner's one lamp's, in its colours, half a cycle from it on the bar's own clock.
             "dim": ui["scanner_dim_gain"],
             "core": ui["scanner_core"],
             "peak": style.get("scanner_peak", SCANNER_PEAK),

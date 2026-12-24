@@ -1945,7 +1945,10 @@ void test_c1_stack_overflow_guards() {
         EvalLimits tight{};
         tight.max_steps = 500000;
         tight.max_heap_bytes = 1024u * 1024u; // 1 MiB heap -> ~35k tuple / ~15k list
-        const auto rep = host.load_modules({ModuleSource{"implicit_c1.star", implicit_src}}, tight);
+        // On a thread of its own: starlark keeps a thread's freed heap chunks and counts a whole one, however large, against
+        // the next heap that takes it, so after the game's scripts a heap of 1 MiB could be full before its first line.
+        ReloadResult rep;
+        std::thread([&] { rep = host.load_modules({ModuleSource{"implicit_c1.star", implicit_src}}, tight); }).join();
         if (!rep.ok) std::fprintf(stderr, "the deep-walk module: %s\n", rep.error.c_str());
         CHECK(rep.ok);
 

@@ -129,7 +129,6 @@ struct CaretLook {
     PrColor ink{}, off{};
     float height = 0, width = 0, radius = 0, offset_y = 0, gap = 0, thin = 0, thin_min = 0;
     float dim = 0, core = 0, peak = 1, glow_radius = 0, glow_strength = 0;
-    double since = 0;
     float floor = 0;
     Pulse pulse;
 };
@@ -168,7 +167,6 @@ public:
 
     bool read(Reader& r, const JsonValue& node, const std::string& where) override;
     void commit() override {
-        if (next_.session != spec_.session) entered_ = false;
         spec_ = std::move(next_);
         next_ = {};
     }
@@ -335,7 +333,6 @@ bool Prompt::read(Reader& r, const JsonValue& node, const std::string& where) {
     }
     if (!s.text.read(r, *text, where + ".text")) return false;
     const std::string c = where + ".caret", x = where + ".selection";
-    std::optional<double> since;
     return color(*caret, "ink", s.caret.ink, c) && color(*caret, "off", s.caret.off, c) &&
            length(*caret, "height", s.caret.height, c) && length(*caret, "width", s.caret.width, c) &&
            length(*caret, "radius", s.caret.radius, c) && length(*caret, "offset_y", s.caret.offset_y, c, -kMaxLength) &&
@@ -344,7 +341,6 @@ bool Prompt::read(Reader& r, const JsonValue& node, const std::string& where) {
            number(*caret, "core", 0, 1, s.caret.core, c) && number(*caret, "peak", 1, 100, s.caret.peak, c) &&
            number(*caret, "floor", 0, 1, s.caret.floor, c) && length(*caret, "glow_radius", s.caret.glow_radius, c) &&
            number(*caret, "glow_strength", 0, 1, s.caret.glow_strength, c) &&
-           r.number(*caret, "since", 0, 1e15, since, c) && (s.caret.since = since.value_or(0), true) &&
            s.caret.pulse.read(r, *caret, c) && number(*selection, "opacity", 0, 1, s.selection.opacity, x) &&
            number(*selection, "floor", 0, 1, s.selection.floor, x) &&
            number(*selection, "amplitude", 0, 1, s.selection.amplitude, x) &&
@@ -908,7 +904,7 @@ void Prompt::caret(Frame& f, PrLayoutNode box, PrLayoutNode edit) {
     // Its light (v1: promptLamp, scannerLamp, lampGlow, glowShadows).
     const window::PipPulse pulse{&look.pulse.curve, look.pulse.seconds, look.floor, look.pulse.motion};
     pulsing_ = pulsing_ || spec_.animate;
-    const double lit = spec_.animate ? pulse.opposite(f.time_s - look.since) : 1.0;
+    const double lit = spec_.animate ? pulse.opposite(f.scanner_strips.clock(window::ScannerStrips::session_key(spec_.session), f.time_s)) : 1.0;
     const auto level = static_cast<std::uint8_t>(std::lround(std::clamp(lit, 0.0, 1.0) * 255));
     const double peak = std::lround(std::clamp(headroom(f), 1.0f, look.peak) * 64) / 64.0;
     const double light = level / 255.0;
