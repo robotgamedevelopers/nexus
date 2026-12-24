@@ -230,6 +230,48 @@ std::vector<std::uint8_t> png(std::uint32_t w, std::uint32_t h, std::uint8_t red
     return png_of(w, h, rgba);
 }
 
+// What v1.0.80 shipped (policy/rules/config.json, src/window_app.h, src/style.h), by the look the game makes of it.
+void the_shipped_look_is_v1s(Screen& s) {
+    const auto look = [&](const std::string& kind, const std::string& layer = "{}") {
+        jl::JsonValue json;
+        std::string error;
+        check(jl::parse_json(s.game.call("reply_look", "[" + layer + ",\"" + kind + "\"]"), json, error), error);
+        return json;
+    };
+    // The value at "a.b" of a look, as its JSON.
+    const auto at = [](const jl::JsonValue& of, const std::string& path) {
+        const auto dot = path.find('.');
+        const auto* here = wp::Reader::field(of, path.substr(0, dot).c_str());
+        if (here != nullptr && dot != std::string::npos) here = wp::Reader::field(*here, path.substr(dot + 1).c_str());
+        return here != nullptr ? jl::json_dump(*here) : std::string("nothing");
+    };
+    const auto text = [&](const jl::JsonValue& of, const std::string& path, const std::string& want) {
+        check(at(of, path) == want, path + " is " + at(of, path) + ", v1's " + want);
+    };
+    const auto number = [&](const jl::JsonValue& of, const std::string& path, double want) {
+        check(std::abs(std::atof(at(of, path).c_str()) - want) < 0.001, path + " is " + at(of, path) + ", v1's " + std::to_string(want));
+    };
+    const auto ai = look("ai"), person = look("person"), bus = look("bus");
+    text(ai, "ink", "\"#ffffff\"");
+    text(ai, "link_ink", "\"#86c5ff\"");
+    text(ai, "quote.ink", "\"#f3f3f380\"");
+    text(ai, "table.highlight_fill", "\"oklch(0.86 0.1 235)\"");
+    number(ai, "measure", 2240);
+    number(ai, "width_percent", 66.666667);
+    number(ai, "column_inset", 1 + 22.4 + 29.96);
+    number(ai, "quote.gap", 9.7);
+    number(ai, "quote.edge", 0);
+    // Another AI's message is in one ink; a person's headings show as they typed them, and a quote stands off the
+    // bubble's edge as far as a line of its text.
+    text(bus, "ink", "\"#86c5ff\"");
+    text(bus, "link_ink", "\"#86c5ff\"");
+    text(bus, "keep_breaks", "true");
+    text(person, "headings_as_text", "true");
+    text(person, "images", "false");
+    number(person, "quote.edge", 3.08);
+    text(look("ai", R"({"quote_style":{"show_marks":true}})"), "quote.open", "\"\xE2\x80\x9C\"");
+}
+
 // v1.0.80: a heading's block stands 0.3 of a line under it, a paragraph leads into its list at half a line, a list's
 // items stand a quarter line apart, a quote 21 px from what is round it, and any other two blocks a line apart.
 void spacing(Screen& s) {
@@ -493,6 +535,7 @@ int main(int argc, char** argv) {
         std::ofstream(fs::path(argv[1]) / (std::string(name) + ".png"), std::ios::binary)
             .write(reinterpret_cast<const char*>(file.data()), static_cast<std::streamsize>(file.size()));
     };
+    the_shipped_look_is_v1s(screen);
     part("spacing", spacing);
     part("widths", widths);
     part("orphans", orphans);
