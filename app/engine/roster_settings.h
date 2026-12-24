@@ -122,9 +122,11 @@ inline constexpr std::string_view kImportedMemoryMark = "memory-from-v1";
 // (<home>/working-memory, v1.0.80 src/server/one_home.cpp:193) by one rename. Empty when no import brought one. It
 // stays in <state>/ais/<AI>/memory, and is used there, with a line in `notes`, when the AI has no home of its own, when
 // something other than an empty directory is at that place already (never replaced), or when the rename cannot be made
-// (another volume). Safe to repeat: a stop before or after the rename finds the one memory at the next call.
+// (another volume). With `may_move` false (a driver handed over may be using it) it is found and not moved. Safe to
+// repeat: a stop before or after the rename finds the one memory at the next call.
 [[nodiscard]] std::string imported_memory_dir(const std::string& state_dir, const std::string& ai_name,
-                                              const std::string& home, std::vector<std::string>* notes);
+                                              const std::string& home, bool may_move,
+                                              std::vector<std::string>* notes);
 
 // The login's temporary directories, as v1's wall counts them among the places an AI writes (src/server/drivers.cpp
 // wallTemp): $TMPDIR as given and resolved (with its parent when it is a macOS per-login .../T), /tmp, /private/tmp.
