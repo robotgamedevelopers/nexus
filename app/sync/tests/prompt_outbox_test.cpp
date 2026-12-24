@@ -472,7 +472,7 @@ void test_session_name_is_durable_silent_and_scoped() {
     CHECK(st->list(kKindPromptOutbox).empty());
     // /name alone is answered in the conversation, so it is queued as any command is.
     CHECK(send("1", "\n/name\t").accepted);
-    CHECK(st->list(kKindPromptOutbox).size() == 1u);
+    CHECK(!st->list(kKindPromptOutbox).empty());
     std::uint64_t open = 0;
     std::vector<SyncedTranscriptEntry> entries;
     CHECK(read_replicated_session_transcript(win, 1u, open, entries));

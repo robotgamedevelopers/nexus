@@ -87,6 +87,12 @@ std::uint64_t show_alpha(Desktop& desk) {
     return alpha.session_id;
 }
 
+// The AI's turn ends, so that the next prompt is given to it and not kept behind this one.
+void finish(World& w, Desktop& desk, engine::UnifiedServerEngine& server, std::uint64_t sid) {
+    test::enqueue_completion(w.host, "alpha", "done", "done");
+    require(desk.pump_until([&] { return server.drivers().session(std::to_string(sid))->open_turn == 0; }), "the turn ends");
+}
+
 // Sends `words`, and returns once alpha's driver has them. The rounds draw frames and write files, whose time is the
 // machine's own, so the wait has a bound in rounds and none in seconds.
 void prompt(World& w, Desktop& desk, std::uint64_t sid, const std::string& words) {
@@ -154,14 +160,17 @@ void unwritable(const char* repo_root) {
         Desktop desk(server, w.config);
         const auto sid = show_alpha(desk);
         prompt(w, desk, sid, "written down");
+        finish(w, desk, server, sid);
         require(desk.window().flush_composer_checkpoint_for_test().ok() && fs::exists(w.file()), "the file is written");
         fs::rename(there, away);
         prompt(w, desk, sid, "unkept one");
+        finish(w, desk, server, sid);
         prompt(w, desk, sid, "unkept two");
         require(desk.window().send_session_action(sync::kCmdSessionStop, sid).is_ok(), "a stop is sent");
         require(desk.pump_until([&] { return w.interrupts > 0; }), "and reaches the AI");
         require(desk.pump_until([&] { return says(desk, sid, "is not being saved"); }) && says(desk, sid, w.file().string()),
                 "the conversation says so, once, with the file's name");
+        finish(w, desk, server, sid);
         // A window that takes over has the commands' numbers, and what was typed.
         desk.shell().draft_for_session(sid).text = "typed unkept";
         std::vector<std::uint8_t> handover;
@@ -169,6 +178,7 @@ void unwritable(const char* repo_root) {
         Desktop next(server, w.config, &handover);
         require(next.shell().draft_for_session(sid).text == "typed unkept", "what was typed went over");
         prompt(w, next, sid, "unkept three");
+        finish(w, next, server, sid);
     }
     // The next start has the file from before: its next command has the number of one that was sent since.
     fs::rename(away, there);

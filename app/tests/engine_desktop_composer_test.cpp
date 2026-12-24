@@ -255,8 +255,7 @@ void run(const char* repo_root) {
         p.type(std::string(window::kPromptBytes, 'x'));
         require(p.press(kEnter) == silent && draft().held_text == "kept" && draft().text.size() == window::kPromptBytes,
                 "the draft and the held text stay");
-        const auto& entries = desk.transcript(sid)->committed_entries();
-        require(!entries.empty() && entries.back().text.find("The combined message exceeds 32 KB.") == 0, "and why is said");
+        require(desk.shell().problem_lines().of(sid).find("The combined message exceeds 32 KB.") == 0, "and why is said");
 
         // Command-Delete clears it all, once; then there is nothing to clear.
         require(p.press(kBackspace, kCommand) == discard && draft().held_text.empty() && draft().text.empty(), "cleared");
