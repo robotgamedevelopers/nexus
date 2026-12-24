@@ -39,7 +39,7 @@ void check(bool passed, const std::string& what) {
     ++failures;
 }
 
-std::uint32_t press_clicks = 1;   // what the platform says of a press; core carries it with piece P2
+std::uint32_t press_clicks = 1;   // what the platform says of a press
 
 // ---- The column ----
 
@@ -90,9 +90,7 @@ public:
     }
     void laid_out(Frame& f) override { motion_->laid_out(f, *this); }
     bool event(Frame& f, const PrAppEvent& e) override {
-        PrAppEvent counted = e;
-        if (e.kind == PrAppEventKind_PointerDown) counted.pointer.clicks = press_clicks;
-        return motion_->event(f, *this, counted);
+        return motion_->event(f, *this, e);
     }
     bool wants_frame(double now) const override { return motion_->wants_frame(now); }
 
@@ -271,6 +269,7 @@ struct Rig {
         in.y = y;
         in.dy = dy;
         in.button = button;
+        in.clicks = kind == core::interface::InputKind::pointer_down ? press_clicks : 0;
         const bool taken = window.offer(in);
         if (!taken) window.push(in);
         frame();
