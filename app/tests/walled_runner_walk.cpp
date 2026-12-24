@@ -25,7 +25,7 @@ namespace cp = nexus::core::platform;
 
 namespace {
 
-constexpr int kMaxRuns = 6;
+constexpr int kMaxRuns = 8;
 
 struct ModelRun {
     int conn = 0;
@@ -43,14 +43,35 @@ struct ModelRun {
     bool reply_decided = false;
     bool reply_queued = false;
     int replies_delivered = 0;
+    // BrokerOwned (row 1.12): read from the runner's real objects, never set by hand.
+    bool broker = false;
+    bool seat_roots = false;
+    std::string scratch_path;
 };
 
 class WalkWallBuilder final : public engine::SeatWallBuilder {
 public:
+    mutable int seat_calls = 0;
+    mutable int broker_calls = 0;
+    mutable engine::BrokerWallRequest last_broker;
+
+    cp::Status wrap_broker_argv(const engine::BrokerWallRequest& req,
+                                std::vector<std::string>& argv,
+                                std::vector<std::string>&,
+                                std::vector<int>&) const override {
+        ++broker_calls;
+        last_broker = req;
+        std::vector<std::string> wrapped = {"/usr/bin/fake-broker-wall", "--"};
+        for (const std::string& a : argv) wrapped.push_back(a);
+        argv = std::move(wrapped);
+        return cp::Status{};
+    }
+
     cp::Status wrap_seat_argv(const engine::SeatWallRequest& req,
                               std::vector<std::string>& argv,
                               std::vector<std::string>& environment,
                               std::vector<int>&) const override {
+        ++seat_calls;
         std::vector<std::string> wrapped = {"/usr/bin/fake-wall", "--seat", req.seat_name, "--"};
         for (const std::string& a : argv) wrapped.push_back(a);
         argv = std::move(wrapped);
@@ -102,11 +123,16 @@ int main(int argc, char** argv) {
     const fs::path state_dir = base / "state";
     const fs::path work_emma = state_dir / "work" / "emma";
     const fs::path bin_dir = base / "bin";
+    const fs::path broker_root = base / "broker";
+    const fs::path broker_gh = broker_root / "gh";
     fs::create_directories(work_emma, ec);
     fs::create_directories(bin_dir, ec);
+    fs::create_directories(broker_gh, ec);
 #if !defined(_WIN32)
     (void)::chmod(base.c_str(), 0700);
     (void)::chmod(bin_dir.c_str(), 0755);
+    (void)::chmod(broker_root.c_str(), 0700);
+    (void)::chmod(broker_gh.c_str(), 0700);
 #endif
     {
         std::ofstream ofs(bin_dir / "nova-cairn", std::ios::binary | std::ios::trunc);
@@ -134,6 +160,7 @@ int main(int argc, char** argv) {
     cfg.wall_builder = &wall_builder;
     cfg.backend = backend;
     cfg.clock_ms = [&]() { return now_ms; };
+    cfg.broker_root = broker_root.string();
     cfg.seat_lookup = [&](std::string_view caller, engine::AsyncConnectionTag tag)
         -> std::optional<engine::WalledSeatConfig> {
         if (caller != "emma") return std::nullopt;
@@ -152,6 +179,11 @@ int main(int argc, char** argv) {
     std::array<ModelRun, kMaxRuns + 1> runs{};
 
     std::vector<std::string> records;
+    auto scratch_state = [](const ModelRun& m) -> std::string {
+        if (!m.broker) return "\"none\"";
+        std::error_code sec;
+        return fs::exists(fs::path(m.scratch_path), sec) ? "\"made\"" : "\"removed\"";
+    };
     auto emit = [&](const char* op, int conn, int run, bool eof = false) {
         auto vec_str = [&](auto getter) {
             std::string s = "<<";
@@ -174,6 +206,8 @@ int main(int argc, char** argv) {
         rec += ", conn |-> " + std::to_string(conn);
         rec += ", run |-> " + std::to_string(run);
         rec += ", eof |-> " + std::string(walk::boolean(eof));
+        rec += ", broker |-> " +
+               std::string(walk::boolean(run >= 1 && runs[static_cast<std::size_t>(run)].broker));
         rec += ", connOpen |-> <<" + std::string(walk::boolean(conn_open[1])) + ", " +
                std::string(walk::boolean(conn_open[2])) + ">>";
         rec += ", nextRun |-> " + std::to_string(next_run);
@@ -190,6 +224,10 @@ int main(int argc, char** argv) {
             if (corrupt_run > 0 && &m == &runs[static_cast<std::size_t>(corrupt_run)]) val = 2;
             return std::to_string(val);
         });
+        rec += ", brokerRun |-> " + vec_str([](const ModelRun& m) { return std::string(walk::boolean(m.broker)); });
+        rec += ", scratch |-> " + vec_str(scratch_state);
+        rec += ", seatRootsGranted |-> " +
+               vec_str([](const ModelRun& m) { return std::string(walk::boolean(m.seat_roots)); });
         rec += "]";
         records.push_back(std::move(rec));
     };
@@ -233,18 +271,22 @@ int main(int argc, char** argv) {
     std::array<RunTracker, kMaxRuns + 1> trackers{};
     std::array<std::uint64_t, kMaxRuns + 1> job_ids{};
 
-    auto submit_run = [&](int c, std::uint64_t timeout_ms) -> int {
+    auto submit_run = [&](int c, std::uint64_t timeout_ms, bool broker = false) -> int {
         const int r = ++next_run;
         ModelRun& mr = runs[static_cast<std::size_t>(r)];
         mr.conn = c;
         mr.phase = "submitted";
+        mr.broker = broker;
+        const int seat_calls_before = wall_builder.seat_calls;
+        const int broker_calls_before = wall_builder.broker_calls;
 
         engine::WalledRunRequest req;
         req.caller_ai = "emma";
         req.conn = conn_tags[static_cast<std::size_t>(c)];
-        req.tool_name = "project_shell";
-        req.mode = engine::WalledRunMode::SeatWorkspace;
+        req.tool_name = broker ? "nexus_github" : "project_shell";
+        req.mode = broker ? engine::WalledRunMode::BrokerOwned : engine::WalledRunMode::SeatWorkspace;
         req.argv = {"/bin/echo", "walk"};
+        if (broker) req.broker_grant.read_dirs = {broker_gh.string()};
         req.timeout_ms = timeout_ms;
         req.on_output = [&, r](engine::WalledStreamKind, std::string_view) {
             if (runs[static_cast<std::size_t>(r)].retired) {
@@ -264,6 +306,16 @@ int main(int argc, char** argv) {
             fail_walk("runner.submit failed");
         }
         job_ids[static_cast<std::size_t>(r)] = jid;
+        // What the plan granted, from the wall builder the runner called: a seat run's roots come through
+        // wrap_seat_argv; a broker run must call wrap_broker_argv alone, with no seat root among its reads.
+        mr.seat_roots = wall_builder.seat_calls > seat_calls_before;
+        if (broker) {
+            if (wall_builder.broker_calls != broker_calls_before + 1) fail_walk("broker run did not build a broker wall");
+            mr.scratch_path = wall_builder.last_broker.scratch_dir;
+            for (const std::string& rd : wall_builder.last_broker.read_dirs) {
+                if (rd.find(work_emma.filename().string()) != std::string::npos) mr.seat_roots = true;
+            }
+        }
         emit("submit", c, r);
         return r;
     };
@@ -689,6 +741,127 @@ int main(int argc, char** argv) {
         mr.replies_delivered = 1;
         mr.phase = "done";
         emit("deliver_completion", 1, r6);
+    }
+
+    // -------------------------------------------------------------------------
+    // Run 7 (conn 1): BrokerOwned run (row 1.12). Its scratch directory exists while the program runs and is gone
+    // once the worker has finished; the plan granted no seat root.
+    // -------------------------------------------------------------------------
+    const int r7 = submit_run(1, 30000, /*broker=*/true);
+    backend->next_driver = [&](const engine::WalledBackendCallbacks& cb,
+                               engine::WalledBackendOutcome& out) -> cp::Status {
+        ModelRun& mr = runs[static_cast<std::size_t>(r7)];
+        if (cb.on_spawned) cb.on_spawned();
+        mr.phase = "spawned";
+        mr.group_alive = true;
+        mr.pipes_open = true;
+        emit("spawn", 1, r7);
+
+        if (!cb.register_live_cancel([]() {})) fail_walk("r7 register_live_cancel failed");
+        mr.cancel_registered = true;
+        mr.phase = "registered";
+        emit("register_cancel", 1, r7);
+
+        mr.leader_exited = true;
+        emit("leader_exit", 1, r7);
+        mr.group_alive = false;
+        emit("sweep_group", 1, r7);
+
+        if (cb.clear_live_cancel) cb.clear_live_cancel();
+        mr.cancel_registered = false;
+        mr.leader_reaped = true;
+        mr.phase = "draining";
+        mr.drain_steps = 0;
+        emit("reap_leader", 1, r7);
+
+        mr.drain_steps = 1;
+        mr.pipes_open = false;
+        emit("final_drain", 1, r7, /*eof=*/true);
+
+        out.launched = true;
+        out.exit_code = 0;
+        return cp::Status{};
+    };
+    if (!coord.run_next_manual_work()) fail_walk("r7 manual work did not run");
+    {
+        ModelRun& mr = runs[static_cast<std::size_t>(r7)];
+        mr.phase = "completing";
+        mr.reply_decided = true;
+        mr.reply_queued = true;
+        emit("finish_worker", 1, r7);
+
+        if (coord.drain_completions() != 1 || trackers[r7].complete_callbacks != 1 ||
+            !trackers[r7].result.has_value() || !trackers[r7].result->ok) {
+            fail_walk("r7 expected 1 ok completion");
+        }
+        mr.reply_queued = false;
+        mr.retired = true;
+        mr.replies_delivered = 1;
+        mr.phase = "done";
+        emit("deliver_completion", 1, r7);
+    }
+
+    // -------------------------------------------------------------------------
+    // Run 8 (conn 1): BrokerOwned run cancelled mid-run: the scratch directory stays until the program has ended.
+    // -------------------------------------------------------------------------
+    const int r8 = submit_run(1, 30000, /*broker=*/true);
+    backend->next_driver = [&](const engine::WalledBackendCallbacks& cb,
+                               engine::WalledBackendOutcome& out) -> cp::Status {
+        ModelRun& mr = runs[static_cast<std::size_t>(r8)];
+        if (cb.on_spawned) cb.on_spawned();
+        mr.phase = "spawned";
+        mr.group_alive = true;
+        mr.pipes_open = true;
+        emit("spawn", 1, r8);
+
+        bool killed = false;
+        if (!cb.register_live_cancel([&]() {
+                killed = true;
+                mr.group_alive = false;
+                mr.leader_exited = true;
+            })) {
+            fail_walk("r8 register_live_cancel failed");
+        }
+        mr.cancel_registered = true;
+        mr.phase = "registered";
+        emit("register_cancel", 1, r8);
+
+        if (!coord.cancel_job(job_ids[r8]) || !killed) fail_walk("r8 cancel_job did not kill the group");
+        mr.cancel_pending = true;
+        mr.retired = true;
+        mr.stream_queued = 0;
+        mr.reply_decided = true;
+        mr.reply_queued = true;
+        emit("cancel_or_timeout", 1, r8);
+
+        if (cb.clear_live_cancel) cb.clear_live_cancel();
+        mr.cancel_registered = false;
+        mr.leader_reaped = true;
+        mr.phase = "draining";
+        mr.drain_steps = 0;
+        emit("reap_leader", 1, r8);
+
+        mr.drain_steps = 1;
+        mr.pipes_open = false;
+        emit("final_drain", 1, r8, /*eof=*/true);
+
+        out.launched = true;
+        out.cancelled = true;
+        return cp::Status{};
+    };
+    if (!coord.run_next_manual_work()) fail_walk("r8 manual work did not run");
+    {
+        ModelRun& mr = runs[static_cast<std::size_t>(r8)];
+        mr.phase = "completing";
+        emit("finish_worker", 1, r8);
+        if (coord.drain_completions() != 1 || trackers[r8].complete_callbacks != 1 ||
+            !trackers[r8].result->cancelled) {
+            fail_walk("r8 expected 1 cancelled completion");
+        }
+        mr.reply_queued = false;
+        mr.replies_delivered = 1;
+        mr.phase = "done";
+        emit("deliver_completion", 1, r8);
     }
 
     if (!args.faulty.empty() && !fault_reached) {
