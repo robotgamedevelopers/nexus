@@ -15,6 +15,8 @@ CONSTANTS MaxPrompts, MaxStarts, Fault
 \* again. lost: the running driver was handed over by a swap, so the text its start composed is not in this process.
 \* untold: a prompt that owed them went without them.
 \* restarting: a /restart waits to see its fresh driver up; the AI is stopped till then (AppRestart.tla has the whole of it).
+\* Two moments of it are one step here: the old driver still ending, with the start owed and no wait yet
+\* (app/drivers/tests/restart_test.cpp), and the fresh one up and not yet seen (AppRestart.tla, pending and seen).
 VARIABLES wait, alive, down, stopped, turn, q, given, sent, dropped, spawns, oks, stopEnded, conv, owed, carried, lost, untold, restarting
 
 ride == <<conv, owed, carried, lost, untold>>

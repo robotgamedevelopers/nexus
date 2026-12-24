@@ -66,12 +66,10 @@ void write_file(const fs::path& p, const std::string& data) {
     ofs << data;
 }
 
-#if defined(__linux__)
 std::string read_file(const fs::path& p) {
     std::ifstream in(p, std::ios::binary);
     return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
 }
-#endif
 
 struct Launch {
     drv::HarnessLaunchSpec spec;

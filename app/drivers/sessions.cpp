@@ -3527,8 +3527,8 @@ std::vector<std::string> DriverSessionManager::clear_account_sign_in_hold(std::s
             // A session on the account whose own driver never refused: the mail and wake it kept go now, one turn. One
             // held after its failed starts is let go too (v1 Drivers::signedIn asks held(), drivers.cpp:1678-1688), and
             // one whose start was refused, for want of this login it may be.
-            const bool refused = rt.start_refused && !rt.proc && !rt.snap.credits.holds(now_ms);
-            if (rt.snap.starts_held || refused) {
+            // (Out of credits, the drain and the bus still hold back all but the person's prompt.)
+            if (rt.snap.starts_held || (rt.start_refused && !rt.proc)) {
                 rt.start_refused = false;
                 rt.snap.starts_held = false;
                 rt.snap.failed_starts = 0;
