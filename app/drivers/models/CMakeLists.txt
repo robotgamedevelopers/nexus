@@ -177,7 +177,7 @@ endforeach()
 foreach(fault writesatonce stopforgets)
     app_drivers_tlc(app_drivers_tlc_own_turn_trace_faulty_${fault} AppOwnTurnTrace AppOwnTurnTrace.cfg
                     invariant PROPERTY TraceMatches NODEADLOCK
-                    WALK app_drivers_own_turn_walk DATA AppOwnTurnTraceData SEED 1 STEPS 200 FAULTY ${fault})
+                    WALK app_drivers_own_turn_walk DATA AppOwnTurnTraceData SEED 3 STEPS 200 FAULTY ${fault})
 endforeach()
 
 # Swap row 3.10: an upgrade's drain (app/drivers/upgrade_drain.h). The model, its reversed witnesses, and the trace walk
