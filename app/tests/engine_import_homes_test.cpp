@@ -91,7 +91,11 @@ int stub(const std::string& provider, const std::string& resume) {
                       << R"(","session":{"sessionId":")" << sid << R"("},"thread":{"id":")" << sid << R"("}}})" << std::endl;
         } else if (method == "account/read") {
             std::cout << R"({"jsonrpc":"2.0","id":)" << id.value_or(0)
-                      << R"(,"result":{"account":{"type":"chatgpt","email":"made@up.test","planType":"plus"}}})" << std::endl;
+                      << R"(,"result":{"account":{"type":"chatgpt","email":"made@up.test","planType":"plus"},"state":"accountLogin","credentialRequired":true}})"
+                      << std::endl;
+        } else if (method == "usage/refresh" || method == "_x.ai/billing") {
+            std::cout << R"({"jsonrpc":"2.0","id":)" << id.value_or(0)
+                      << R"(,"result":{"subscriptionActive":true,"tierName":"Fixture","subscription_tier":"SuperGrok"}})" << std::endl;
         } else if (method == "session/new" || method == "thread/start") {
             log << "method=" << method << std::endl;
         } else {

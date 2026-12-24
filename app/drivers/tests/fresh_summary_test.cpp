@@ -159,8 +159,11 @@ void lost(Harness harness, bool is_peer) {
             return {id + ",\"error\":{\"code\":-32002,\"message\":\"Session not found: gone\"}}"};
         }
         if (method == "account/read") {
-            return {id + ",\"result\":{\"account\":{\"type\":\"chatgpt\",\"email\":\"made@up.test\",\"planType\":\"plus\"}}}"};
+            return {id + ",\"result\":{\"account\":{\"type\":\"chatgpt\",\"email\":\"made@up.test\",\"planType\":\"plus\"},"
+                    "\"state\":\"accountLogin\",\"credentialRequired\":true}}"};
         }
+        if (method == "usage/refresh") return {id + ",\"result\":{\"subscriptionActive\":true,\"tierName\":\"Fixture\"}}"};
+        if (method == "_x.ai/billing") return {id + ",\"result\":{\"subscription_tier\":\"SuperGrok\"}}"};
         if (method == "thread/start") return {id + ",\"result\":{\"thread\":{\"id\":\"new-one\"}}}"};
         if (method == "session/new" || method == "session/start") {
             return {id + ",\"result\":{\"sessionId\":\"new-one\",\"session\":{\"sessionId\":\"new-one\"}}}"};
@@ -192,8 +195,12 @@ void lost(Harness harness, bool is_peer) {
     CHECK(after->vendor_session_id == "new-one" && !after->summary_owed && !after->driver_down);
     CHECK(after->open_turn != 0 && after->open_turn_is_peer == is_peer && after->queue.empty() && after->return_owed == 0);
     CHECK(count("session/new") + count("thread/start") + count("session/start") == 1);
-    CHECK(!writes.empty() && writes.back().find("fresh harness session") != std::string::npos);
-    CHECK(writes.back().find("Water them.") != std::string::npos && count("fresh harness session") == 1);
+    CHECK(!writes.empty() && count("fresh harness session") == 1);
+    CHECK(std::any_of(writes.begin(), writes.end(), [](const std::string& w) {
+        const std::size_t summary = w.find("fresh harness session");
+        return summary != std::string::npos && w.find("Water them.") != std::string::npos && w.find("Water them.") > summary;
+    }));
+    CHECK(count("Water them.") == 1);
     CHECK(std::count_if(after->transcript.begin(), after->transcript.end(),
                         [](const Item& i) { return i.text == "Water them."; }) == 1);
 }
