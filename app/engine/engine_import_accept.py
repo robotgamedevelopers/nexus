@@ -167,7 +167,7 @@ def store(v1):
                 following = sid + 1
             s = sessions[sid]
             if kind == 1:
-                s.entries.append(entry(f.d))
+                s.entries.append(entry(f.str()))  # an entry is framed in its change too
             elif kind == 2:
                 s.queue += 1
             elif kind == 3:

@@ -134,7 +134,10 @@ void make_v1(const std::string& v1, bool roster = true) {
     put(v1 + "/house/edges", kEdges);
     const auto snap = encode_v1_snapshot_file(1, encode_v1_snapshot_payload(V1StoreState{}));
     put(v1 + "/store/snapshot", std::string(snap.begin(), snap.end()));
-    put(v1 + "/notes/notes", "nexus-notes 2\n");
+    // With the epoch v1 draws when it begins its notes file: v1's server id comes from it, the same on every import.
+    V1NotesState notes;
+    notes.epoch = nexus::app::migration::testing::kFixtureEpoch;
+    put(v1 + "/notes/notes", encode_v1_notes(notes));
 }
 
 // Every entry under `root` by lstat: path, type, mode, size, mtime, and the bytes' hash or the link's target.
