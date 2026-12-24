@@ -131,8 +131,6 @@ constexpr std::string_view kSprintCoordinateGrant = "sprint.coordinate";
 // A sprint reservation claim's entry in the seat's owned ledger (nexus_own list shows it), and how it is found
 // again to be released: by both texts, so an entry the AI declared itself is never taken.
 constexpr std::string_view kSprintClaimWhat = "sprint card ";
-static std::uint64_t numeric_session_id(std::string_view sid);
-
 constexpr std::string_view kSprintClaimHowToStop = "sprint release";
 
 // Releases every sprint claim entry the seat holds in the owned ledger. Empty when all went; otherwise the
@@ -1578,6 +1576,8 @@ Status UnifiedServerEngine::open(
     if (!status.ok()) close();
     return status;
 }
+
+static std::uint64_t numeric_session_id(std::string_view sid);
 
 Status UnifiedServerEngine::open_components(
     bool is_restart_recovery, const std::map<std::string, drivers::HandoverProcessState>* live_drivers) {
