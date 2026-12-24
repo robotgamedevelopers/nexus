@@ -2537,6 +2537,7 @@ Status DriverSessionManager::clear_session_context(const std::string& session_id
     fresh.snap.config = current.snap.config;
     fresh.snap.next_turn = current.snap.next_turn;
     fresh.snap.sign_in_held = current.snap.sign_in_held;
+    fresh.snap.sign_in_at_open = current.snap.sign_in_at_open;
     fresh.snap.stopped_by_person = current.snap.stopped_by_person;
     fresh.snap.await_person = current.snap.await_person;
     fresh.snap.credits = current.snap.credits;

@@ -127,7 +127,11 @@ Status DriverSessionManager::start_fresh_driver(Runtime& rt, const std::string& 
 }
 
 bool DriverSessionManager::start_after_old_driver(Runtime& rt, const std::string& session_id, std::uint64_t now_ms) {
-    if (rt.start_owed && (rt.proc || !session_is_live(session_id))) rt.start_owed = false;  // started, or closed
+    if (rt.start_owed && rt.proc) rt.start_owed = false;  // started
+    if ((rt.start_owed || rt.restart) && !session_is_live(session_id)) {
+        rt.start_owed = false;  // a tab closed meanwhile: it is owed nothing and has no part in the AI's restart
+        rt.restart.reset();
+    }
     if (!rt.start_owed) return false;
     if (!rt.start_owed_since_ms) rt.start_owed_since_ms = now_ms;
     std::string why;

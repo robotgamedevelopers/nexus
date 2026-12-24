@@ -742,7 +742,8 @@ void test_restart_of_the_harnesses_that_open_a_session() {
         CHECK(r.mgr->session("ai")->sign_in_held);
         CHECK(r.last_notice("ai").find("the start failed: The harness refused ") != std::string::npos);
         CHECK(r.mgr->session("ai")->stopped_by_person);
-        // The person signed in and prompts: the open is tried again.
+        // The person signed in and prompts, a /clear between or not: the open is tried again.
+        if (h == Harness::Muse) CHECK(r.mgr->clear_session_context("ai").is_ok());
         CHECK(r.mgr->submit_prompt("ai", "signed in now", nullptr, false, 2002).is_ok());
         CHECK(!r.mgr->session("ai")->sign_in_held && r.mgr->session("ai")->driver_alive);
     }
