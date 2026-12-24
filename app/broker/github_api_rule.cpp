@@ -96,6 +96,7 @@ const std::set<std::string_view>& mutations() {
 
 // The fields a document may read below its repository or its mutation: the work's own, none that leads to another
 // repository (no repository, headRepository, owner, repositories, organization, closingIssuesReferences, timelineItems).
+// Issues and pull requests are listed only by the repository itself: a person has them too, of every repository.
 const std::set<std::string_view>& fields_below() {
     static const std::set<std::string_view> all = {
         "__typename", "id", "databaseId", "fullDatabaseId", "number", "title", "body", "bodyText", "state", "stateReason",
@@ -103,7 +104,7 @@ const std::set<std::string_view>& fields_below() {
         "isDraft", "isResolved", "isOutdated", "isMinimized", "minimizedReason", "isCollapsed", "locked", "path", "line",
         "startLine", "originalLine", "originalStartLine", "diffHunk", "diffSide", "position", "author", "login", "name",
         "nameWithOwner", "color", "description", "nodes", "edges", "node", "cursor", "pageInfo", "hasNextPage",
-        "hasPreviousPage", "startCursor", "endCursor", "totalCount", "pullRequest", "pullRequests", "issue", "issues",
+        "hasPreviousPage", "startCursor", "endCursor", "totalCount", "pullRequest", "issue",
         "reviewThreads", "thread", "resolvedBy", "comments", "comment", "commentEdge", "subject", "replyTo", "reviews",
         "review", "pullRequestReview", "latestReviews", "latestOpinionatedReviews", "reviewDecision", "reviewRequests",
         "requestedReviewer", "submittedAt", "labels", "label", "assignees", "milestone", "reactions", "reaction",
@@ -142,9 +143,10 @@ bool tokenize(const std::string& d, std::vector<Token>& out) {
                 for (;;) {
                     end = d.find("\"\"\"", end);
                     if (end == std::string::npos) return false;
-                    if (d[end - 1] != '\\' || end == i + 3) break;
-                    ++end;
+                    break;
                 }
+                // Where exactly such a string ends, readers differ on: none that could.
+                if (d.find('\\', i) < end || (end + 3 < d.size() && d[end + 3] == '"')) return false;
                 out.push_back({d.substr(i + 3, end - i - 3), true});
                 i = end + 3;
                 continue;
@@ -237,76 +239,106 @@ private:
         }
         if (!is("{")) return unreadable();
         if (kind == "mutation") reach_.writes = true;
-        selection(kind == "fragment" ? Level::below : kind == "mutation" ? Level::mutation : Level::query);
+        const bool of_repository = kind == "fragment" && t_[at_ - 1].text == "Repository";
+        selection(kind == "mutation" ? Level::mutation
+                  : kind == "query"  ? Level::query
+                  : of_repository    ? Level::repository
+                                     : Level::below);
     }
 
-    enum class Level { query, mutation, viewer, below };
+    enum class Level { query, mutation, viewer, repository, below };
 
-    void selection(Level level) {
+    // One selection set, whole: the sets inside it are kept on a list, never on this program's own stack.
+    void selection(Level top) {
+        std::vector<Level> open{top};
         ++at_;  // {
-        while (why_.empty()) {
+        while (!open.empty() && why_.empty()) {
             if (at_ >= t_.size()) return unreadable();
+            const Level level = open.back();
             if (is("}")) {
                 ++at_;
-                return;
-            }
-            if (is("...")) {
-                ++at_;
-                if (level != Level::below) {
-                    return fail("A GraphQL document names its first fields itself, not through a fragment.");
-                }
-                if (is("on")) at_ += 2;
-                else if (name()) ++at_;
-                directives();
-                if (is("{")) selection(level);
+                open.pop_back();
                 continue;
             }
-            field(level);
+            Level next = level;
+            if (is("...")) {
+                ++at_;
+                if (level != Level::below && level != Level::repository) {
+                    return fail("A GraphQL document names its first fields itself, not through a fragment.");
+                }
+                next = Level::below;
+                if (is("on")) {
+                    ++at_;
+                    if (is("Repository") && level == Level::repository) next = level;
+                    ++at_;
+                } else if (name()) {
+                    ++at_;
+                } else if (is("{") || is("@")) {
+                    next = level;
+                }
+                directives();
+            } else {
+                next = field(level);
+            }
+            if (why_.empty() && is("{")) {
+                ++at_;
+                open.push_back(next);
+            }
         }
     }
 
-    void field(Level level) {
-        if (!name()) return unreadable();
+    // One field, up to the set below it; what that set is.
+    Level field(Level level) {
+        if (!name()) {
+            unreadable();
+            return level;
+        }
         std::string f = t_[at_++].text;
         if (is(":")) {
             ++at_;
-            if (!name()) return unreadable();
+            if (!name()) {
+                unreadable();
+                return level;
+            }
             f = t_[at_++].text;
         }
         const std::size_t args = at_;
         if (is("(")) skip("(", ")");
         const std::size_t end = at_;
         directives();
-        Level next = Level::below;
         switch (level) {
             case Level::query:
                 if (f == "repository") {
                     repository(args, end);
-                } else if (f == "viewer") {
-                    next = Level::viewer;
-                } else if (f != "rateLimit" && f != "__typename") {
-                    return fail("The GraphQL field " + f + " is not offered at the top of a query: name each repository, as "
-                                "repository(owner: ..., name: ...).");
+                    return Level::repository;
+                }
+                if (f == "viewer") return Level::viewer;
+                if (f != "rateLimit" && f != "__typename") {
+                    fail("The GraphQL field " + f + " is not offered at the top of a query: name each repository, as "
+                         "repository(owner: ..., name: ...).");
                 }
                 break;
             case Level::mutation:
                 if (mutations().count(f) == 0) {
-                    return fail("The GraphQL mutation " + f + " is not offered: the mutations are those of pull requests, "
-                                "reviews, issues, comments, labels and reactions.");
+                    fail("The GraphQL mutation " + f + " is not offered: the mutations are those of pull requests, "
+                         "reviews, issues, comments, labels and reactions.");
                 }
                 break;
             case Level::viewer:
-                if (f != "login" && f != "id" && f != "name" && f != "__typename") return below(f);
+                if (f != "login" && f != "id" && f != "name" && f != "__typename") below(f);
+                break;
+            case Level::repository:
+                if (f != "issues" && f != "pullRequests" && fields_below().count(f) == 0) below(f);
                 break;
             case Level::below:
-                if (fields_below().count(f) == 0) return below(f);
+                if (fields_below().count(f) == 0) below(f);
                 break;
         }
-        if (is("{") && why_.empty()) selection(next);
+        return Level::below;
     }
     void below(const std::string& f) {
-        fail("The GraphQL field " + f + " is not offered: a document reads the pull requests, issues, reviews and checks of "
-             "the repository it names, and nothing that leads to another.");
+        fail("The GraphQL field " + f + " is not offered there: a document reads the pull requests, issues, reviews and checks "
+             "of the repository it names, and nothing that leads to another.");
     }
 
     // repository(owner: X, name: Y), each a string or a variable the call gives.
@@ -365,7 +397,10 @@ std::string github_api_offered(const std::string& method, const std::vector<std:
             };
             offered = rest.empty() || std::any_of(kRepoReads.begin(), kRepoReads.end(), under) ||
                       std::any_of(kRepoReadsMore.begin(), kRepoReadsMore.end(), under);
-            if (std::find(rest.begin(), rest.end(), "protection") != rest.end()) offered = false;
+            // A branch's protection is a setting; a timeline gives whole issues of other repositories that name this one.
+            for (const char* no : {"protection", "timeline"}) {
+                if (std::find(rest.begin(), rest.end(), no) != rest.end()) offered = false;
+            }
         } else if (parts.size() == 1) {
             offered = parts[0] == "user" || parts[0] == "rate_limit";
         } else if (parts[0] == "users") {
@@ -373,7 +408,9 @@ std::string github_api_offered(const std::string& method, const std::vector<std:
         } else if (parts[0] == "orgs") {
             offered = parts.size() == 2 || (parts.size() == 3 && parts[2] == "repos");
         } else if (parts[0] == "search") {
-            offered = parts.size() == 2;
+            // Not labels: it looks in a repository named by number.
+            offered = parts.size() == 2 && (parts[1] == "issues" || parts[1] == "code" || parts[1] == "commits" ||
+                                            parts[1] == "repositories" || parts[1] == "users" || parts[1] == "topics");
         }
         if (offered) return {};
         return "SEC-02 REFUSED: gh api: reading " + path + " is not offered. The API offered is a repository's pull requests, "

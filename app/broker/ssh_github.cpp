@@ -1135,15 +1135,30 @@ BrokerRunPlan plan_github(const CallerContext& caller, const JsonValue& args, co
 
     std::string repo;
     bool writes = false;
-    if (const std::string floor_err = github_security_floor(gh_args, repo, writes); !floor_err.empty()) {
+    std::vector<std::string> also;
+    if (const std::string floor_err = github_security_floor(gh_args, repo, writes, &also); !floor_err.empty()) {
         return refused_plan(make_refusal(gh_args[0], repo, "github." + gh_args[0], caller.access_domain(), {}, floor_err));
     }
 
-    if (gh_args[0] == "search" && repo.empty() &&
-        !policy.evaluate(PolicyQuery{caller, "nexus_github", gh_args[0], "mas-bandwidth/*", false, args}).allowed) {
-        // It names no owner: GitHub leaves out the one this caller may not read.
-        if (std::find(gh_args.begin(), gh_args.end(), "--") == gh_args.end()) gh_args.emplace_back("--");
-        gh_args.emplace_back("-user:mas-bandwidth");
+    // The one owner most callers may not reach (policy.cpp).
+    const auto may = [&](const std::string& target, bool writing) {
+        return policy.evaluate(PolicyQuery{caller, "nexus_github", gh_args[0], target, writing, args});
+    };
+    if (!may("mas-bandwidth/*", false).allowed) {
+        if (gh_args[0] == "search") {
+            // Whatever it names as its scope, GitHub leaves that owner out.
+            if (std::find(gh_args.begin(), gh_args.end(), "--") == gh_args.end()) gh_args.emplace_back("--");
+            gh_args.emplace_back("-user:mas-bandwidth");
+        }
+        if (writes && repo.empty()) {
+            return refused_plan(make_refusal(gh_args[0], repo, "github.write", caller.access_domain(), {},
+                "SEC-02 REFUSED: a GraphQL mutation names its object by an id, which does not say whose it is. Use gh pr, gh "
+                "issue, or gh api repos/<owner>/<repo>/..., which do."));
+        }
+    }
+    for (const std::string& other : also) {
+        const PolicyDecision dec = may(other, writes && gh_args[0] == "issue");  // a transfer writes there too
+        if (!dec.allowed) return refused_plan(make_refusal(gh_args[0], other, dec.capability, dec.domain, dec.key_names, dec.reason));
     }
     PolicyQuery pq{caller, "nexus_github", gh_args[0], repo, writes, args};
     const PolicyDecision dec = policy.evaluate(pq);

@@ -145,8 +145,10 @@ bool resolve_ssh_keys(const CallerContext& caller, std::vector<std::string>& out
 
 // SEC-02 hard GitHub safety floor: never bypassed by Starlark policy.
 // What a nexus_github call may be, for every caller: "" and what it reaches (out_repo: <owner>/<repo>, <owner>/* for an
-// owner's whole, "" for no repository or, for `gh search`, no one owner) and whether it writes; else the refusal.
-std::string github_security_floor(const std::vector<std::string>& args, std::string& out_repo, bool& out_writes);
+// owner's whole, "" for no repository or, for `gh search`, no one owner) and whether it writes; else the refusal. `also`:
+// what else it names (<owner>/<repo> or <owner>/*), each of which the caller must be allowed as well.
+std::string github_security_floor(const std::vector<std::string>& args, std::string& out_repo, bool& out_writes,
+                                  std::vector<std::string>* also = nullptr);
 
 // Server-minted HMAC-SHA256 session capability binding CallerContext + Unix socket peer UID verification (F8).
 std::string mint_broker_session_token(std::string_view secret_key, const CallerContext& caller);

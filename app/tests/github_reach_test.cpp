@@ -132,7 +132,61 @@ const std::vector<Case>& cases() {
         {{"auth", "token"}, nullptr},
         {{"secret", "list", "-R", "acme/open"}, nullptr},
         {{"repo", "delete", "acme/open"}, nullptr},
+        // What looks like a scope and is none: everywhere, less the guarded owner (plan_github adds that to every search).
+        {{"search", "issues", "crash", "--", "-user:acme"}, ""},
+        {{"search", "issues", "crash NOT user:acme"}, ""},
+        {{"search", "issues", "\"user:acme\" crash"}, ""},
+        {{"search", "issues", "crash", "--json", "title", "-t", "{{range .}}{{.title}}{{end}} user:acme"}, ""},
+        {{"api", "search/issues?q=crash+-user:acme"}, nullptr},
+        {{"api", "search/issues?q=crash+NOT+user:acme"}, nullptr},
+        {{"api", "search/issues?q=\"user:acme\"+crash"}, nullptr},
+        {{"api", "search/issues?q=crash&x=user:acme"}, nullptr},
+        {{"api", "-X", "GET", "search/issues", "-f", "q=crash", "-f", "x=user:acme"}, nullptr},
+        {{"api", "search/issues?q=user:acme&q=crash"}, nullptr},
+        {{"api", "-X", "GET", "search/issues?q=user:acme", "-f", "q=crash"}, nullptr},
+        {{"api", "search/labels?repository_id=5&q=bug+user:acme"}, nullptr},
+        {{"api", "search/issues?q=repo:acme/open+crash&per_page=5"}, "acme/open"},
+        // A space this program does not know may be one to GitHub.
+        {{"search", "issues", "-R", "acme/open", "x\xc2\xa0user:mas-bandwidth"}, nullptr},
+        {{"search", "issues", "-R", "acme/open", "--", "-user:mas-bandwidth"}, nullptr},
+        // Another owner's branch, issue or labels: its owner's own rule.
+        {{"api", "repos/acme/open/compare/main...bo:fix"}, "acme/open"},
+        {{"api", "repos/acme/open/compare/main...mas-bandwidth:main"}, nullptr},
+        {{"api", "repos/acme/open/compare/mas-bandwidth:next:main...main"}, nullptr},
+        {{"api", "repos/acme/open/pulls", "-f", "title=t", "-f", "base=main", "-f", "head=mas-bandwidth:x"}, nullptr},
+        {{"pr", "create", "-R", "acme/open", "--title", "t", "--body", "b", "--head", "bo:fix"}, "acme/open"},
+        {{"pr", "create", "-R", "acme/open", "--title", "t", "--body", "b", "--head", "mas-bandwidth:x"}, nullptr},
+        {{"pr", "create", "-R", "acme/open", "--title", "t", "--body", "b", "-H", "mas-bandwidth:x"}, nullptr},
+        {{"issue", "transfer", "5", "other/repo", "-R", "acme/open"}, "acme/open"},
+        {{"label", "clone", "mas-bandwidth/next", "-R", "acme/open"}, nullptr},
+        {{"api", "repos/acme/open/issues/5/timeline"}, nullptr},
+        // GraphQL: a word gh reads otherwise, a value inside a variable, a person's own lists, a string whose end is moot.
+        {{"api", "/graphql", "-f", "query=query{viewer{login}}"}, nullptr},
+        {{"api", "graphql?x", "-f", "query=query{viewer{login}}"}, nullptr},
+        {{"api", "graphql", "-f", "query=query($o:String!){repository(owner:$o,name:\"open\"){id}}", "-f", "o=acme", "-f",
+          "variables[o]=mas-bandwidth"}, nullptr},
+        {{"api", "graphql", "-f", "query=query{repository(owner:\"acme\",name:\"open\"){issues(first:9){nodes{title}}"
+          "...on Repository{pullRequests(first:9){nodes{title}}}}}"}, "acme/open"},
+        {{"api", "graphql", "-f", "query=query{repository(owner:\"acme\",name:\"open\"){issue(number:5){author{... on User{"
+          "issues(first:9){nodes{title body}}}}}}}"}, nullptr},
+        {{"api", "graphql", "-f", "query=query{repository(owner:\"acme\",name:\"open\"){issue(number:5){assignees(first:1){nodes{"
+          "pullRequests(first:9){nodes{title}}}}}}}"}, nullptr},
+        {{"api", "graphql", "-f", "query=query{repository(owner:\"acme\",name:\"open\"){issue(number:5){author{...x}}}} "
+          "fragment x on User{issues(first:9){nodes{title}}}"}, nullptr},
+        {{"api", "graphql", "-f", "query=query{repository(owner:\"acme\",name:\"open\"){object(expression:\"\"\"a\"\"\"\"){id}}}"}, nullptr},
+        {{"api", "graphql", "-f", "query=query{repository(owner:\"acme\",name:\"open\"){object(expression:\"\"\"a\\\"\"\"\"){id}}}"}, nullptr},
+        // Ordinary work, as v1 lets it.
+        {{"release", "edit", "v1", "-R", "acme/open", "--draft=false"}, "acme/open"},
+        {{"release", "create", "v1", "-R", "acme/open", "-d", "-t", "env (x) or y", "-n", "notes"}, "acme/open"},
+        {{"pr", "comment", "5", "-R", "acme/open", "--edit-last", "-b", "x"}, "acme/open"},
+        {{"pr", "edit", "5", "-R", "acme/open", "--remove-milestone"}, "acme/open"},
+        {{"pr", "list", "-R", "acme/open", "--json", "title", "-t", "{{range .}}{{if (or .title .title)}}x{{end}}{{end}}"}, "acme/open"},
+        {{"run", "list", "-R", "acme/open", "-a"}, "acme/open"},
+        {{"cache", "delete", "-R", "acme/open", "-a"}, "acme/open"},
+        {{"api", "repos/acme/open/pulls", "--cache", "1h", "-p", "x"}, "acme/open"},
         // The words nexus adds to a search are heard.
+        {{"search", "issues", "crash label:"}, nullptr},
+        {{"search", "issues", "crash -"}, nullptr},
         {{"search", "issues", "crash NOT"}, nullptr},
         {{"search", "issues", "\"crash"}, nullptr},
         // Two owners, however the second is said.
@@ -194,11 +248,38 @@ JsonValue call_args(const Args& args) {
     return out;
 }
 
+// As plan_github decides: the call's own rule, then the policy for everything it names.
+std::string decided(const Args& args, std::string& repo, bool& writes) {
+    BrokerDirectory dir;
+    dir.owner = "pat";
+    dir.github_every_ai_writes = true;
+    const DefaultPolicyEvaluator policy(dir);
+    std::vector<std::string> also;
+    std::string refused = github_security_floor(args, repo, writes, &also);
+    also.push_back(repo);
+    for (const std::string& target : also) {
+        if (!refused.empty()) break;
+        const PolicyDecision d = policy.evaluate(PolicyQuery{caller(), "nexus_github", args[0], target, writes, call_args(args)});
+        if (!d.allowed) refused = d.reason;
+    }
+    return refused;
+}
+
+void test_a_deep_document_does_not_deepen_the_stack() {
+    const std::size_t levels = 300000;
+    std::string doc = "query{repository(owner:\"acme\",name:\"open\"){";
+    for (std::size_t i = 0; i < levels; ++i) doc += "id{";
+    doc += "id" + std::string(levels + 2, '}');
+    std::string repo;
+    bool writes = false;
+    CHECK(github_security_floor({"api", "graphql", "-f", "query=" + doc}, repo, writes).empty() && repo == "acme/open");
+}
+
 void test_the_table() {
     for (const Case& c : cases()) {
         std::string repo;
         bool writes = false;
-        const std::string refused = github_security_floor(c.args, repo, writes);
+        const std::string refused = decided(c.args, repo, writes);
         const bool good = c.target == nullptr ? !refused.empty() : refused.empty() && repo == c.target;
         if (!good) std::fprintf(stderr, "%s: target '%s', '%s'\n", shown(c.args).c_str(), repo.c_str(), refused.c_str());
         CHECK(good);
@@ -351,17 +432,19 @@ void test_what_reaches_github() {
         bd.owner = "pat";
         bd.github_config_dir = (dir / "gh-empty").string();
         bd.github_program = (dir / "gh").string();
+        bd.github_every_ai_writes = true;
         const DefaultPolicyEvaluator policy(bd);
         HostProcessRunner runner;
         int through = 0, told = 0;
         for (const Case& c : cases()) {
-            std::string reaches;
-            bool writes = false;
-            if (github_security_floor(c.args, reaches, writes).empty() && writes) continue;  // its body is text
+            if (c.args[0] == "issue" && c.args[1] == "create") continue;  // its body names the guarded owner, as text
+            // By an id: whose it is nobody can say, so not for this caller.
+            const bool by_id = c.target != nullptr && c.args.size() > 1 && c.args[1] == "graphql" && c.args.back().find("mutation") != std::string::npos;
+            const bool expected = c.target != nullptr && !by_id;
             if (c.args[0] == "status" || c.args[0] == "release") continue;  // the stand-in's one answer is not theirs
             const BrokerRunPlan plan = plan_github(caller(), call_args(c.args), policy, bd, {"PATH=/usr/bin:/bin"});
-            if (plan.ready != (c.target != nullptr)) std::fprintf(stderr, "%s: %s\n", shown(c.args).c_str(), plan.refusal.text.c_str());
-            CHECK(plan.ready == (c.target != nullptr));
+            if (plan.ready != expected) std::fprintf(stderr, "%s: %s\n", shown(c.args).c_str(), plan.refusal.text.c_str());
+            CHECK(plan.ready == expected);
             CommandSpec spec = plan.spec;
             if (!plan.ready) {
                 spec.program = (dir / "gh").string();
@@ -373,15 +456,15 @@ void test_what_reaches_github() {
             spec.env.push_back("GH_TOKEN=made-up-token");
             const CommandOutput out = runner.run(spec, 30, {});
             std::string asked = plain(github.take());
-            const bool everywhere = c.target != nullptr && c.args[0] == "search" && *c.target == '\0';
-            if (everywhere) {
-                // Told to leave the guarded owner out, and nothing else about it.
+            const bool everywhere = plan.ready && c.args[0] == "search" && *c.target == '\0';
+            if (plan.ready && c.args[0] == "search") {
+                // Every search is told to leave the guarded owner out, and says nothing else about it.
                 const std::string out_of_it = "-user:mas-bandwidth";
                 const std::size_t at = asked.find(out_of_it);
                 CHECK(at != std::string::npos);
-                if (at != std::string::npos) asked.replace(at, out_of_it.size(), "[left out: acme]");
+                if (at != std::string::npos) asked.replace(at, out_of_it.size(), everywhere ? "[left out: acme]" : "");
             }
-            const bool nobody = c.target != nullptr && *c.target == '\0' && !everywhere;  // the account's own, or templates
+            const bool nobody = plan.ready && c.target != nullptr && *c.target == '\0' && !everywhere;  // the account's own, or templates
             if (nobody) asked += " [acme]";
             const bool guarded = asked.find("mas-bandwidth") != std::string::npos;
             if (!plan.ready) {
@@ -417,6 +500,7 @@ int main(int argc, char** argv) {
     (void)argc;
     (void)argv;
     test_the_table();
+    test_a_deep_document_does_not_deepen_the_stack();
     test_the_guarded_owner_is_refused_alone_too();
     test_every_ai_does_the_work_when_the_engine_says_so();
     return check::finish("app_github_reach_test");
