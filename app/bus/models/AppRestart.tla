@@ -129,12 +129,19 @@ vars == <<tab, busStop, busAwait, curStop, out, last, ghost>>
 (*            waiting for a driver to take them (Queued, WakeFailed).          *)
 (*   w        messages written to a driver of the tab at least once that are  *)
 (*            still held, waiting or queued somewhere (the host's word).       *)
+(*   fs, sh   SessionSnapshot::failed_starts and starts_held: drivers in a row *)
+(*            that ended before they finished a turn, and whether nexus stopped *)
+(*            starting it after three (app/drivers/peer_start.h).               *)
+(*   fin      Runtime::finished_since_start: this driver finished a turn.       *)
+(*   tr       messages the bus has offered the driver at least once            *)
+(*            (BusMessage::turn): only a new one tries a held start again.     *)
 TabState == [proc : {"live", "none"}, boot : {"ready", "init", "thread"},
              turn : {"none", "person", "peer"}, intr : {"no", "sent", "unsent"},
              q : Seq(SUBSET Ids), stopped : BOOLEAN, awaitP : BOOLEAN,
              pending : BOOLEAN, seen : BOOLEAN, wait : BOOLEAN, down : BOOLEAN,
              wr : {"ok", "closed", "full"}, closing : BOOLEAN, stale : 0..1, said : BOOLEAN,
-             bh : SUBSET Ids, bq : SUBSET Ids, w : SUBSET Ids]
+             bh : SUBSET Ids, bq : SUBSET Ids, w : SUBSET Ids,
+             fs : 0..3, sh : BOOLEAN, fin : BOOLEAN, tr : SUBSET Ids]
 
 Answers == {"none", "ready", "starting", "failed", "waiting", "started"}
 
@@ -186,7 +193,7 @@ Write(C, t, S) ==
 \* start_driver: a fresh process; a Codex one starts its boot.
 Spawn(C, t) ==
     [C EXCEPT !.s[t].proc = "live", !.s[t].boot = IF Codex(t) THEN "init" ELSE "ready",
-              !.s[t].wr = "ok", !.s[t].said = FALSE, !.s[t].down = FALSE,
+              !.s[t].wr = "ok", !.s[t].said = FALSE, !.s[t].down = FALSE, !.s[t].fin = FALSE,
               !.o.spawned[t] = @ + 1]
 
 \* The process ends and the session is reset (the handle's end, then reset_dead_driver).
@@ -211,7 +218,7 @@ OpenTurn(C, t, S) ==
 \* waits on a restart (v2's restart_pending), or waits for the person with another AI's prompt at the front.
 Drain(C, t) ==
     LET x == C.s[t] IN
-    IF x.closing \/ x.wait \/ x.q = <<>> \/ x.turn # "none" \/ x.down \/ x.stopped THEN [c |-> C, ok |-> TRUE]
+    IF x.closing \/ x.wait \/ x.q = <<>> \/ x.turn # "none" \/ x.down \/ x.sh \/ x.stopped THEN [c |-> C, ok |-> TRUE]
     ELSE IF x.awaitP /\ Head(x.q) # {} THEN [c |-> C, ok |-> TRUE]
     ELSE LET C1 == IF Codex(t) /\ x.proc # "live" THEN Spawn(C, t) ELSE C IN
          IF C1.s[t].boot # "ready" THEN [c |-> C1, ok |-> TRUE]
@@ -220,10 +227,14 @@ Drain(C, t) ==
               IN IF R.r = "open" THEN [c |-> R.c, ok |-> TRUE]
                  ELSE [c |-> [R.c EXCEPT !.s[t].q = <<S>> \o @], ok |-> FALSE]
 
+\* Any prompt, the person's or another AI's, tries a held start again from a count of 0 (submit_prompt).
+Retry(C, t) == IF C.s[t].sh THEN [C EXCEPT !.s[t].sh = FALSE, !.s[t].fs = 0] ELSE C
+
 \* submit_prompt, the person's: it ends the stop and goes first, ahead of everything that waited. wrote: the
 \* prompt was written to the driver (else it waits in the queue, or was not accepted).
-SubmitPerson(C, t) ==
-    LET x == C.s[t]
+SubmitPerson(C00, t) ==
+    LET C == Retry(C00, t)
+        x == C.s[t]
         first == x.stopped \/ x.awaitP
         Clear(D) == [D EXCEPT !.s[t].stopped = FALSE, !.s[t].awaitP = FALSE]
     IN
@@ -267,7 +278,7 @@ BlankSlate(C, t) ==
 \* restart_end_and_start (v2): the old driver ended, a fresh one started, then the queue tried (which a stop holds).
 EndStart(C, t) ==
     LET old == C.s[t].proc = "live"
-        K == [Kill(C, t) EXCEPT !.s[t].wait = FALSE, !.s[t].down = FALSE,
+        K == [Kill(C, t) EXCEPT !.s[t].wait = FALSE, !.s[t].down = FALSE, !.s[t].fs = 0, !.s[t].sh = FALSE,
                                 !.s[t].stale = IF Fault = "OldLive" /\ old THEN 1 ELSE 0]
         F == IF Fault = "DeadReady" THEN [K EXCEPT !.o.spawned[t] = @ + 1] ELSE Spawn(K, t)
     IN Drain(F, t).c
@@ -301,11 +312,16 @@ Seen(C, t) ==
              a == AiOf[t]
          IN IF \E u \in TabsOf(a) : C1.s[u].pending /\ ~C1.s[u].seen THEN C1 ELSE Release(C1, a)
 
+\* A driver that ended before it finished a turn is a failed start; after three in a row nothing starts it
+\* (count_failed_start).
+FailedStarts(x) == IF x.fin THEN x.fs ELSE IF x.fs < 3 THEN x.fs + 1 ELSE 3
+
 \* fail_codex_boot (an error reply, a timeout, a boot write that fails, an exit before the thread is ready), and
 \* by the rule the same for any fresh driver not seen alive in time. By the rule a restart that waits on this
 \* driver has failed (LatchOverrides: #2144 returns before observe_pending_restart, so the flag stays).
 BootFail(C, t) ==
-    LET K == [Kill(C, t) EXCEPT !.s[t].down = TRUE] IN
+    LET K == [Kill(C, t) EXCEPT !.s[t].down = TRUE, !.s[t].fs = FailedStarts(C.s[t]),
+                                !.s[t].sh = @ \/ FailedStarts(C.s[t]) = 3] IN
     IF C.s[t].pending /\ ~Is("LatchOverrides") THEN FailGroup(K, AiOf[t]) ELSE K
 
 -----------------------------------------------------------------------------
@@ -346,10 +362,23 @@ BusDispatch(C, t, k) ==
                    ELSE IF k = 1 \/ D.s[t].turn # "none" THEN D ELSE [D EXCEPT !.s[t].q = Append(@, S)]
     IN
     IF C.busStop[a] \/ C.busAwait[a] THEN [C EXCEPT !.s[t] = HoldTab(x)]
-    ELSE LET C1 == [C EXCEPT !.s[t].bh = {}, !.s[t].bq = S]
+    ELSE LET C1 == [C EXCEPT !.s[t].bh = {}, !.s[t].bq = S, !.s[t].tr = @ \cup S]
          IN IF S = {} THEN C1
             ELSE IF x.stopped \/ x.awaitP \/ (x.turn = "none" /\ x.q # <<>> /\ Head(x.q) = {}) THEN C1
-            ELSE IF (x.proc # "live" /\ ~x.closing) \/ x.down THEN C1
+            \* A driver that is not running is started for it (peer start), unless nexus stopped starting it and none
+            \* of S is new.
+            ELSE IF (x.proc # "live" /\ ~x.closing) \/ x.down THEN
+                 IF x.sh /\ S \subseteq x.tr THEN C1
+                 \* One that boots is started, and the message stays the bus's until it takes a prompt.
+                 ELSE IF Codex(t) /\ ~Is("QueuedIsBusy") THEN Spawn([Retry(C1, t) EXCEPT !.s[t].down = FALSE], t)
+                 ELSE LET C2 == [Retry(C1, t) EXCEPT !.s[t].down = FALSE] IN
+                      IF x.q # <<>> THEN
+                          LET D == Drain([C2 EXCEPT !.s[t].q = Append(@, S)], t)
+                          IN Keep(IF D.ok THEN D.c ELSE [D.c EXCEPT !.s[t].down = x.down])
+                      ELSE LET R == OpenTurn(C2, t, S) IN
+                           IF R.r = "open" THEN [R.c EXCEPT !.s[t].bq = {}]
+                           ELSE IF R.r = "queued" THEN Keep(R.c)
+                           ELSE [R.c EXCEPT !.s[t].down = x.down]
             ELSE IF x.turn # "none" THEN
                  IF x.intr # "no" \/ x.wr # "ok" \/ x.closing THEN C1
                  ELSE [Write(C1, t, S) EXCEPT !.s[t].bq = {}]
@@ -372,7 +401,10 @@ BusDispatch(C, t, k) ==
 \* The session of a driver that has exited is reset; a turn it had open leaves it down; what waits in its queue is
 \* tried on a fresh driver (poll_session's closing branch).
 ExitReset(C, t) ==
-    Drain([Kill(C, t) EXCEPT !.s[t].down = C.s[t].down \/ C.s[t].turn # "none"], t).c
+    LET x == C.s[t]
+        n == FailedStarts(x)
+    IN Drain([Kill(C, t) EXCEPT !.s[t].down = x.down \/ x.turn # "none", !.s[t].fs = n,
+                                !.s[t].sh = @ \/ n = 3], t).c
 
 \* poll_session with nothing to read: a Codex restart's fresh driver whose boot is done is seen alive (#2144); a
 \* restart that waited for its stopped turn ends the old driver once the turn is over (v2 restart_step); a waiting
@@ -453,6 +485,7 @@ RestartRule(C, t) ==
             IF u \in kept THEN [B EXCEPT !.s[u].stale = IF B.s[u].proc = "live" THEN 1 ELSE @]
             ELSE LET old == B.s[u].proc = "live"
                      K == [Kill(B, u) EXCEPT !.s[u].pending = FALSE, !.s[u].seen = FALSE, !.s[u].down = FALSE,
+                                             !.s[u].fs = 0, !.s[u].sh = FALSE,
                                              !.s[u].stale = IF Fault = "OldLive" /\ old THEN 1 ELSE @]
                  IN Fresh(K, u)
         C1 == OverTabs(One, BusStopAi(C, a), a)
@@ -486,7 +519,8 @@ DoMail(C, t) ==
 DoOut(C, t) == Seen([C EXCEPT !.s[t].said = TRUE], t)
 
 \* The driver ends the open turn (Done): the queue's oldest prompt opens the next (apply_driver_message).
-DoDone(C, t) == Drain([C EXCEPT !.s[t].turn = "none", !.s[t].intr = "no", !.s[t].said = TRUE], t).c
+DoDone(C, t) == Drain([C EXCEPT !.s[t].turn = "none", !.s[t].intr = "no", !.s[t].said = TRUE,
+                                          !.s[t].fin = TRUE, !.s[t].fs = 0], t).c
 
 \* A Codex boot step answered: initialize, then the thread. The step after initialize is written to the driver;
 \* if that write fails the boot has failed.
@@ -564,7 +598,7 @@ Do(C, op, t) ==
       [] op = "queuedrain" -> DoWr(C, t, "ok")
 
 \* A message written and no longer held, waiting or queued anywhere is gone, and its id free again.
-Forget(x) == [x EXCEPT !.w = x.w \cap Live(x)]
+Forget(x) == [x EXCEPT !.w = x.w \cap Live(x), !.tr = @ \cap Live(x)]
 
 \* pre: what the step gave the prompt's tab before the person's prompt was written to it. A prompt written at all
 \* is written by submit_prompt, before anything else of the step; one that waits, or was not accepted, is behind
@@ -656,7 +690,7 @@ GhostNext(g, op, t, C, N) ==
 Tab0(t) == [proc |-> "live", boot |-> IF Codex(t) THEN "init" ELSE "ready", turn |-> "none",
             intr |-> "no", q |-> <<>>, stopped |-> FALSE, awaitP |-> FALSE, pending |-> FALSE,
             seen |-> FALSE, wait |-> FALSE, down |-> FALSE, wr |-> "ok", closing |-> FALSE, stale |-> 0,
-            said |-> FALSE, bh |-> {}, bq |-> {}, w |-> {}]
+            said |-> FALSE, bh |-> {}, bq |-> {}, w |-> {}, fs |-> 0, sh |-> FALSE, fin |-> FALSE, tr |-> {}]
 
 Init ==
     /\ tab = [a1 |-> Tab0("a1"), a2 |-> Tab0("a2"), b1 |-> Tab0("b1")]

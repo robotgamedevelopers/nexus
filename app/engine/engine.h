@@ -9,6 +9,7 @@
 #include "app/broker/mcp_server.h"
 #include "app/bus/bus.h"
 #include "app/drivers/sessions.h"
+#include "app/drivers/upgrade_drain.h"
 #include "app/edges/edges.h"
 #include "app/engine/ai_facts.h"
 #include "app/engine/animation_clock.h"
@@ -205,6 +206,9 @@ struct ConfiguredRoster {
     std::vector<bool> is_admin;
     std::vector<std::string> accounts;
     std::vector<std::string> account_providers;
+    std::vector<bool> account_api_billed; // accounts.json "billing": "api" (the usage book keeps no windows for it)
+    std::vector<std::string> registry_accounts; // every account accounts.json names (the usage book keeps no other)
+    std::vector<std::string> registry_logins;   // each one's UsageBook::login_key, beside registry_accounts
     std::string admin_name;
     // Row 1.16: each AI's settings from ais.json and accounts.json (app/engine/roster_settings.h), by index as ais.
     std::vector<RosterAiSettings> settings;
@@ -457,7 +461,13 @@ public:
                                        core::platform::native_handle loop_connection = core::platform::invalid_handle);
 
     // Saves/restores A10 cursor & engine handover across live L7 swaps.
-    [[nodiscard]] core::platform::Status save_handover(std::vector<std::uint8_t>& out) const;
+    // save_handover is the drain's one decision (swap row 3.10, as v1.0.80's drain, src/server/drain.h; it asks
+    // drivers::UpgradeDrain). The first call starts the drain; nothing is stopped while any session holds work, and the
+    // call refuses with Code::busy, naming each AI's work. With no work held, every idle driver is stopped quietly
+    // (DriverSessionManager::stop_idle_for_upgrade) and the handover is answered. Work still held at
+    // drivers::kUpgradeDrainMs from the drain's start is not cut: the drain is withdrawn, the refusal begins with
+    // core::interface::kDrainWithdrawn, and this build serves on; a later call starts a new drain.
+    [[nodiscard]] core::platform::Status save_handover(std::vector<std::uint8_t>& out);
     // The drain core asks for (swap row 3.10): the one entry the L6 drain handler ("nexus.runtime.drain") and the tests
     // call. Async jobs in flight refuse it first (async_drain_refusal), then save_handover decides. A refusal is
     // Code::busy and the build serves on; an answer is the handover payload.
@@ -551,6 +561,8 @@ private:
     std::unique_ptr<SeatEndpointManager> seat_endpoints_;
     std::unique_ptr<drivers::DriverSessionManager> drivers_;
     DriverPolling driver_polling_;
+    // Swap row 3.10: the upgrade's drain (app/drivers/upgrade_drain.h), asked by save_handover.
+    drivers::UpgradeDrain upgrade_drain_;
 
     std::unique_ptr<A2StoreBusBackend> bus_backend_;
     std::unique_ptr<bus::Clock> owned_clock_;

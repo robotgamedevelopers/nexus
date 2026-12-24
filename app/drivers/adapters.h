@@ -2,6 +2,7 @@
 
 #include "../store/store.h"
 #include "agent_requests.h"
+#include "claude_child_runs.h"
 #include "json.h"
 #include "meter.h"
 #include "protocol.h"
@@ -199,7 +200,47 @@ public:
     void advance_clock(std::uint64_t now_ms);
     void check_claude_steer_timeout(std::uint64_t active_turn, std::uint64_t now_ms,
                                     std::vector<proto::DriverMessage>& events_out);
-    std::vector<std::string> take_untaken_steers();
+    // A steer written into the turn and not taken in by the harness, given back at the turn's end with whose words it
+    // is (the person's, or another AI's message), so the session can give back only what a stop keeps (row 2.10).
+    struct UntakenSteer {
+        std::string text;
+        bool person = true;
+    };
+    std::vector<UntakenSteer> take_untaken_steers();
+    // Every steer written into the turn and not yet taken in is untaken from now on (the turn failed or the driver is
+    // going): it joins what take_untaken_steers gives back.
+    void withdraw_untaken_steers();
+    // Claude begins a turn of its own to hand over what its background agents and shells finished (v1
+    // drivers/claude/src/driver.ts:1716-1730, take() :2119-2133). That turn is the wake's: the adapter says Wake at its
+    // first line and holds its lines; the manager adopts it (opens the wake turn and writes nothing to Claude) and
+    // replays them, or drops it and quells the rest of that turn (v1's `quelled`).
+    bool adopts_own_turn() const { return harness_ == Harness::Claude; }
+    std::vector<std::string> take_own_turn_lines();
+    void quell_own_turn();
+    // The lines taken for a turn that then did not open are dropped; running: the last own turn among them goes on.
+    void drop_taken_own_turn(bool running);
+    // The open turn's prompt must not reach Claude yet: a turn of Claude's own runs, and what is written into it is
+    // folded into it (v1 begins a send only at that turn's result, driver.ts:1966, 2462-2475).
+    bool prompt_waits() const { return claude_prompt_waits_; }
+    // The person stopped the open turn before its prompt was written: Claude's own turn is all that runs, and its
+    // result ends the open turn (v1 driver.ts:2462, t.stopping).
+    void own_turn_ends_open_turn();
+    // Claude is in a turn of its own (held, dropped, or going ahead of nexus's prompt): a stop interrupts it.
+    bool own_turn_running() const {
+        return claude_own_turn_quelled_ || claude_own_ends_ > 0 ||
+               (!claude_own_turn_lines_.empty() && !claude_own_result_held_);
+    }
+    // Work of the harness's own with no nexus turn open, which an upgrade must not cut: an own turn, or a background
+    // result Claude has queued and will begin a turn for (v1 driver.ts syncBusy, :1115-1125). A result it never begins one
+    // for stops counting after kHandOverMs. One that has ended and waits for the credits' reset is no work.
+    static inline constexpr std::uint64_t kHandOverMs = 60'000;
+    bool harness_busy(std::uint64_t now_ms) const {
+        return own_turn_running() ||
+               (claude_hand_over_ms_ && now_ms < *claude_hand_over_ms_ + kHandOverMs);
+    }
+    // A prompt of nexus's that crossed Claude's own turn: what that turn said so far, for the turn just opened. Claude
+    // ends its own turn first, inside the open one, then runs the prompt (v1 driver.ts:1693-1720, 2462-2475).
+    std::vector<std::string> take_crossed_lines();
     bool handoff_pending() const;
     bool prompt_generating() const { return prompt_generating_; }
     bool can_dispatch_queued_steer(std::uint64_t now_ms);
@@ -284,6 +325,8 @@ private:
     void record_child_start(const std::string& id, std::string_view label,
                             std::string_view model = {}, std::string_view effort = {});
     bool record_child_end(const std::string& id);
+    // Each active Claude child's {model, effort} again from claude_runs_; true when one changed.
+    bool refresh_claude_child_runs();
     void clear_antigravity_turn_children(std::vector<proto::DriverMessage>* events_out);
     void emit_codex_item(const JsonValue& item, std::uint64_t active_turn,
                          std::vector<proto::DriverMessage>& events_out);
@@ -338,8 +381,25 @@ private:
     std::map<std::string, std::string> claude_foreground_;   // foreground local_bash task_id -> run_id
     std::set<std::string> claude_background_;                // non-nested background Claude task_ids
     std::set<std::string> claude_commands_;                  // shell/Monitor Claude task_ids
+    std::vector<std::string> claude_finished_;               // "<label>: <summary>" of each finished background task
+    std::uint32_t claude_finished_commands_ = 0;             // how many of those are shells or Monitors
+    std::vector<std::string> claude_own_turn_lines_;         // Claude's own turn, held until the manager adopts it
+    bool claude_had_turn_ = false;                           // nexus has opened a turn on this Claude
+    bool claude_own_turn_quelled_ = false;                   // the own turn the manager dropped, until its result
+    bool claude_quelled_ends_turn_ = false;                  // and its result ends the open turn, which was stopped
+    bool claude_own_result_held_ = false;                    // the last held own turn has ended (its result is held)
+    std::uint32_t claude_own_results_held_ = 0;              // how many results the held lines have
+    std::uint32_t claude_own_ends_ = 0;                      // own turns that end inside the open turn, before its own
+    bool claude_prompt_waits_ = false;                       // one of them runs: the open turn's prompt is not written
+    std::uint64_t claude_fed_ms_ = 0;                        // when Claude last said something
+    std::vector<std::string> claude_crossed_lines_;          // what it said before that turn opened
+    // A background result Claude has queued and not yet taken in with a request, since when (v1 driver.ts `queued`): at
+    // rest, a turn of its own is to come for it. Counted from the end of the turn it ended in.
+    std::optional<std::uint64_t> claude_hand_over_ms_;
+    bool claude_requested_ = false;                          // Claude has begun a request since its last result
     std::set<std::string> claude_bg_tool_uses_;              // pending background launch tool_use_ids
     std::map<std::string, std::string> claude_fg_tool_to_task_; // foreground Agent tool_use_id -> task_id
+    ClaudeChildRuns claude_runs_;                            // each Claude child's model, effort and label
     // Every task_started tool_use_id, including background. parent_tool_use_id on a
     // sub-agent message is the tool id; the child key is the task id after task_started.
     std::map<std::string, std::string> claude_tool_to_task_;
@@ -386,12 +446,32 @@ private:
     std::set<std::string> muse_open_items_;
     MuseSpawns muse_spawns_;
     std::optional<proto::Error> codex_error_notice_;
+    // The latest reset time of the windows used up in Codex's last rate-limit snapshot (v1 drivers/rpc/nexus_rpc/
+    // backends.py:698-711 codex_quota): what a usage limit then says of when the credits come back.
+    std::optional<std::uint64_t> codex_used_resets_at_;
+    // A window Claude rejected in the open turn (v1 drivers/claude/src/driver.ts:2263-2286): a limit only if the turn
+    // then fails, which it then names (2508-2529); a turn that ends well after it had none.
+    struct ClaudeRejected {
+        std::uint64_t turn = 0;
+        proto::ErrorCode code = proto::ErrorCode::UsageLimit;
+        std::optional<std::uint64_t> resets_at;
+    };
+    std::optional<ClaudeRejected> claude_rejected_;
     std::map<std::string, std::string> codex_text_;
     bool in_text_block_ = false;
     bool turn_active_ = false;
 
     // R249 / R250 Antigravity turn & steer FIFO state:
     std::uint64_t p0_req_id_ = 0;
+    // Row 2.10: the ids of steer calls written and not yet answered (numeric JSON-RPC ids). An answer to one is that
+    // steer's, not the turn's; an answer whose id is neither one of these nor the turn's own prompt is a stray (v1
+    // drivers/rpc/nexus_rpc/driver.py:472-503 and :539-540).
+    std::map<std::uint64_t, std::uint64_t> steer_calls_;  // call id -> steer id
+    // Each steer written and not yet settled, whose words it is with it: one the harness refuses is given back, never lost
+    // (v1 driver.py:472-503, "it stays, for the next turn").
+    std::map<std::uint64_t, UntakenSteer> steer_texts_;
+    std::vector<UntakenSteer> refused_untaken_;
+    void give_back_refused(std::uint64_t steer_id);
     bool ahead_ = false;
     bool turn_is_wake_or_peer_ = false;
     bool tools_used_ = false;
@@ -410,7 +490,7 @@ private:
     std::vector<ClaudeSteer> claude_steers_;
     bool claude_awaiting_steer_ack_ = false;
     std::uint64_t claude_boundary_result_ms_ = 0;
-    std::vector<std::string> claude_untaken_steers_;
+    std::vector<ClaudeSteer> claude_untaken_steers_;
     std::set<std::uint64_t> in_flight_steers_;
     std::vector<std::uint64_t> delivered_steers_;
     std::set<std::uint64_t> refused_steers_;
@@ -451,12 +531,23 @@ struct HarnessAdapter::TurnContextSnapshot {
     std::vector<ClaudeSteer> claude_steers;
     bool claude_awaiting_steer_ack = false;
     std::uint64_t claude_boundary_result_ms = 0;
-    std::vector<std::string> claude_untaken_steers;
+    std::vector<ClaudeSteer> claude_untaken_steers;
     std::set<std::uint64_t> in_flight_steers;
     std::vector<std::uint64_t> delivered_steers;
     std::set<std::uint64_t> refused_steers;
     std::set<std::uint64_t> person_steers;
     bool concurrent_steer_sent = false;
+    std::vector<std::string> claude_own_turn_lines;
+    std::vector<std::string> claude_finished;
+    std::uint32_t claude_finished_commands = 0;
+    bool claude_own_turn_quelled = false;
+    bool claude_quelled_ends_turn = false;
+    bool claude_own_result_held = false;
+    std::uint32_t claude_own_results_held = 0;
+    std::uint32_t claude_own_ends = 0;
+    bool claude_prompt_waits = false;
+    std::optional<std::uint64_t> claude_hand_over_ms;
+    std::vector<UntakenSteer> refused_untaken;
 };
 
 // Per-harness outbound stdin line cap: Mock/nexus-protocol strictly honors docs/driver-protocol.md (1 MiB);

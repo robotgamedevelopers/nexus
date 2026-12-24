@@ -43,6 +43,7 @@
 #include "app/drivers/hook_calls.h"
 #include "app/drivers/protocol.h"
 #include "app/drivers/sessions.h"
+#include "app/engine/claude_token.h"
 #include "app/engine/engine.h"
 #include "app/sync/prompt_outbox.h"
 
@@ -400,6 +401,8 @@ struct TabState {
     std::set<int> held;      // the bus: messages for the tab it holds (MessageStage::Held)
     std::set<int> waiting;   // the bus: messages for the tab not yet taken by a driver (Queued, WakeFailed, TakenPending)
     std::set<int> written;   // of those held, waiting or queued: written to a driver of the tab at least once
+    std::uint32_t failed_starts = 0;  // SessionSnapshot::failed_starts and starts_held
+    bool starts_held = false;
     int steers = 0;          // messages of other AIs accepted as steers and not yet written
     std::set<int> live_ids() const {
         std::set<int> all = held;
@@ -438,7 +441,8 @@ std::string State::text() const {
                walk::boolean(x.stopped) + ", down |-> " + walk::boolean(x.down) + ", wr |-> " + tla_str(x.wr) +
                ", stale |-> " + std::to_string(x.stale) + ", strays |-> " + std::to_string(x.strays) +
                ", said |-> " + walk::boolean(x.said) + ", bh |-> " + tla_set(x.held) + ", bq |-> " +
-               tla_set(x.waiting) + ", w |-> " + tla_set(x.written) + ", steers |-> " + std::to_string(x.steers) +
+               tla_set(x.waiting) + ", w |-> " + tla_set(x.written) + ", fs |-> " + std::to_string(x.failed_starts) + ", sh |-> " +
+               walk::boolean(x.starts_held) + ", steers |-> " + std::to_string(x.steers) +
                "]";
     }
     out += "], busStop |-> [";
@@ -507,9 +511,10 @@ struct Walk {
         cfg.driver_process_host_override = &host;
         eng = std::make_unique<engine::UnifiedServerEngine>(cfg);
         if (!eng->open().ok()) return false;
-        // The walk's Claude has no account: it starts with no sign-in, as a manager outside the engine starts it
-        // (set_claude_token_source). A start refused for want of one is engine_claude_token_test's.
-        eng->drivers().set_claude_token_source(nullptr);
+        // A Claude starts only with a login (claude_token.h): a made-up one, for the walk's answering host.
+        eng->drivers().set_claude_token_source([](const dr::SessionConfig&, int& fd) {
+            return engine::claude_token_pipe("made-up-sign-in-not-real", fd);
+        });
         for (int a = 0; a < 2; ++a) {
             vault::PqIdentity id;
             if (!eng->vault().create_seat_identity(kAiName[a], kAiName[a], vault::Owner{"made-up-owner"}, id, true, false).ok())
@@ -542,7 +547,10 @@ struct Walk {
                 c.harness = dr::Harness::Mock;
             }
             if (!eng->drivers().create_or_update_session(c).is_ok()) return false;
-            if (!eng->drivers().start_driver(c.session_id).is_ok()) return false;
+            if (const auto started = eng->drivers().start_driver(c.session_id); !started.is_ok()) {
+                std::fprintf(stderr, "restart walk: %s did not start: %s\n", c.ai_name.c_str(), started.message().c_str());
+                return false;
+            }
         }
         settle();
         return true;
@@ -591,6 +599,8 @@ struct Walk {
             }
             x.stopped = snap->stopped_by_person;
             x.down = snap->driver_down;
+            x.failed_starts = snap->failed_starts;
+            x.starts_held = snap->starts_held;
             x.wr = !x.live ? "ok" : p->wr == Wr::Ok ? "ok" : p->wr == Wr::Closed ? "closed" : "full";
             x.stale = host.stale(t);
             x.strays = host.strays(t, p != nullptr ? p->pid : -1) + host.beside[t];

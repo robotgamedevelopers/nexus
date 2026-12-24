@@ -88,6 +88,9 @@ def route_slash_command(text):
         return {"op": "usage", "args": []}
     if op == "name":
         return {"op": "name", "args": []}
+    if op == "stop":
+        # "/stop all" and a stop with anything after it are the same stop: every session of the AI (v1 hub.cpp:586-596).
+        return {"op": "stop", "args": []}
     if op == "restart" and args:
         return {"op": "notice", "args": [_RESTART_USAGE]}
     if len(args) > max_args:
@@ -105,6 +108,8 @@ def test_route_slash_command():
         ("  /Extra-Usage\nmore", "notice", [_PURCHASE_NOTICE]),
         ("/buyout", "prompt", []),
         ("/stop", "stop", []),
+        ("/stop all", "stop", []),
+        ("  /stop now please", "stop", []),
         ("  /clear  ", "clear", []),
         ("/clear extra", "notice", ["Use /clear"]),
         ("/restart", "restart", []),
