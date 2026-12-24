@@ -281,3 +281,26 @@ app_check_test(app_broker_host_refuse_unauth_admin "AUTH REFUSED"
     $<TARGET_FILE:nexus_broker_host> --ai emma --owner glenn --session check-unauth --admin)
 app_check_test(app_broker_host_refuse_unauth_stdio "AUTH REFUSED"
     $<TARGET_FILE:nexus_broker_host> --ai emma --owner glenn --session check-unauth --stdio)
+
+add_executable(app_helper_fields_test helper_fields_test.cpp)
+target_compile_definitions(app_helper_fields_test PRIVATE ${test_definitions})
+target_link_libraries(app_helper_fields_test PRIVATE nexus_app_broker)
+target_include_directories(app_helper_fields_test PRIVATE ${PROJECT_SOURCE_DIR}/../core)
+target_compile_options(app_helper_fields_test PRIVATE ${test_warnings})
+add_dependencies(app_test_suite app_helper_fields_test)
+
+function(check_helper_field tool field type)
+    set(case_name app_helper_fields_${tool}_${field})
+    add_test(NAME ${case_name} COMMAND app_helper_fields_test nexus_${tool} ${field} ${type})
+    set_tests_properties(${case_name} PROPERTIES LABELS unit TIMEOUT 30)
+endfunction()
+
+check_helper_field(reserve action string)
+check_helper_field(reserve slots integer)
+check_helper_field(reserve minutes integer)
+check_helper_field(cairn action string)
+check_helper_field(cairn entry string)
+check_helper_field(cairn text string)
+check_helper_field(cairn limit integer)
+check_helper_field(sprint action string)
+check_helper_field(sprint full boolean)
