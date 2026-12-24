@@ -7,7 +7,8 @@ namespace nexus::app::engine {
 
 namespace {
 
-// Drops consumed bytes from the front of a buffer once there are `compact_at` of them (amortized), and gives back
+// Drops consumed bytes from the front of a buffer once there are `compact_at` of them and they are half of it (so a
+// buffer of any size moves each byte once or so, however small the pieces it is taken in), and gives back
 // the memory of one that emptied, so a connection that once held a large answer does not keep its capacity.
 void compact_buffer(std::string& buf, std::size_t& off, std::size_t compact_at) {
     if (off >= buf.size()) {
@@ -19,7 +20,7 @@ void compact_buffer(std::string& buf, std::size_t& off, std::size_t compact_at) 
         off = 0;
         return;
     }
-    if (off >= compact_at) {
+    if (off >= compact_at && off >= buf.size() - off) {
         buf.erase(0, off);
         off = 0;
         if (buf.capacity() > 2u * buf.size() + 64u * 1024u) buf.shrink_to_fit();

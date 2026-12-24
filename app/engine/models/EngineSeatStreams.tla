@@ -77,11 +77,11 @@ LastN(b) == IF \E i \in 1..Len(b) : b[i] = "n"
 \* compact_buffer on the read buffer (compact_rx): rx_off and partial_from move with the erased front.
 CompactRx(s) ==
     IF s.off >= Len(s.rx) THEN [s EXCEPT !.rx = <<>>, !.off = 0, !.pf = 0]
-    ELSE IF s.off >= CompactAt THEN [s EXCEPT !.rx = SubSeq(s.rx, s.off + 1, Len(s.rx)), !.pf = s.pf - s.off, !.off = 0]
+    ELSE IF s.off >= CompactAt /\ 2 * s.off >= Len(s.rx) THEN [s EXCEPT !.rx = SubSeq(s.rx, s.off + 1, Len(s.rx)), !.pf = s.pf - s.off, !.off = 0]
     ELSE s
 CompactTx(s) ==
     IF s.toff >= s.tlen THEN [s EXCEPT !.tlen = 0, !.toff = 0, !.tfirst = 0]
-    ELSE IF s.toff >= CompactAt THEN [s EXCEPT !.tlen = s.tlen - s.toff, !.tfirst = s.tfirst - s.toff, !.toff = 0]
+    ELSE IF s.toff >= CompactAt /\ 2 * s.toff >= s.tlen THEN [s EXCEPT !.tlen = s.tlen - s.toff, !.tfirst = s.tfirst - s.toff, !.toff = 0]
     ELSE s
 
 \* An answer or error line of k bytes at the end of the send buffer: the one now being sent when nothing was unsent.
