@@ -201,6 +201,109 @@ void TerminalCentre::refresh() {
 
 // ---- The server's end ----
 
+// The frames of one state: every terminal in id order, kept as it was or its header, the lines its history gained and the
+// rows that changed; what is not named is gone. Made a frame at a time, from screens that no longer change.
+class TerminalServerLink::StateWriter {
+public:
+    StateWriter(std::vector<TerminalRef> before, std::vector<TerminalRef> now, std::uint64_t number, bool whole)
+        : before_(std::move(before)), now_(std::move(now)), number_(number),
+          flags_(static_cast<std::uint8_t>(kFirst | (whole ? kWhole : 0))) {}
+
+    bool done() const { return done_; }
+
+    // The next frame's body, onto `w`, which names the window it is for.
+    Bytes next(Writer w) {
+        w.u64(number_);
+        const std::size_t flags_at = w.out().size();
+        w.u8(flags_);
+        flags_ = 0;
+        while (view_ < now_.size() && put(w)) {}
+        w.u8(kItemEnd);
+        if (view_ == now_.size()) {
+            done_ = true;
+            w.out()[flags_at] = static_cast<std::uint8_t>(w.out()[flags_at] | kLast);
+        }
+        return w.take();
+    }
+
+private:
+    static bool room(const Writer& w, std::size_t need) { return w.out().size() + need + 1 <= kMaxBody; }
+
+    // Puts what is next of the view at hand; false when the frame has no room for it.
+    bool put(Writer& w) {
+        const TerminalView& v = *now_[view_];
+        if (!opened_) return open(w, v);
+        while (line_ < v.history_end()) {
+            const LineRef& line = (*v.history)[line_ - v.history_first];
+            const bool fits = line->size() <= kMaxRow;
+            if (!room(w, 1 + 4 + (fits ? line->size() : 0))) return false;
+            w.u8(kItemHistory);
+            w.str(fits ? std::string_view(*line) : std::string_view());
+            ++line_;
+        }
+        for (; row_ < v.lines.size(); ++row_) {
+            const LineRef& line = v.lines[row_];
+            if (all_rows_ ? line->empty() : (*had_)->lines[row_] == line || *(*had_)->lines[row_] == *line) continue;
+            const bool fits = line->size() <= kMaxRow;
+            if (!room(w, 1 + 4 + 4 + (fits ? line->size() : 0))) return false;
+            w.u8(kItemRow);
+            w.u32(static_cast<std::uint32_t>(row_));
+            w.str(fits ? std::string_view(*line) : std::string_view());
+        }
+        opened_ = false;
+        ++view_;
+        return true;
+    }
+
+    bool open(Writer& w, const TerminalView& v) {
+        had_ = find_view(before_, v.id);
+        if (had_ != nullptr && (*had_ == now_[view_] || **had_ == v)) {
+            if (!room(w, 1 + 8)) return false;
+            w.u8(kItemKeep);
+            w.u64(v.id);
+            ++view_;
+            return true;
+        }
+        const std::string title = cut(v.title, kMaxText), ended = cut(v.ended, kMaxText);
+        if (!room(w, 1 + 8 + 1 + 8 + 8 + 4 * 5 + v.opener.size() + title.size() + v.modes.size() + ended.size() + 4 * 4 +
+                         2)) {
+            return false;
+        }
+        all_rows_ = had_ == nullptr || (*had_)->lines.size() != v.lines.size();
+        w.u8(kItemTerminal);
+        w.u64(v.id);
+        w.str(v.opener);
+        w.str(title);
+        w.u32(v.columns);
+        w.u32(v.rows);
+        w.u32(v.cursor_column);
+        w.u32(v.cursor_row);
+        w.u8(v.cursor_hidden ? 1 : 0);
+        w.str(v.modes);
+        w.str(ended);
+        w.u8(all_rows_ ? 1 : 0);
+        w.u8(v.alternate ? 1 : 0);
+        // The history: its first line's number, up to which number the window has it, and then the lines after that.
+        line_ = had_ == nullptr ? v.history_first : common_history(**had_, v);
+        w.u64(v.history_first);
+        w.u64(line_);
+        row_ = 0;
+        opened_ = true;
+        return true;
+    }
+
+    const std::vector<TerminalRef> before_, now_;
+    const std::uint64_t number_;
+    std::uint8_t flags_;
+    bool done_ = false;
+    std::size_t view_ = 0;              // the view at hand
+    bool opened_ = false;               // its header is out
+    bool all_rows_ = false;
+    const TerminalRef* had_ = nullptr;  // in before_
+    std::uint64_t line_ = 0;
+    std::size_t row_ = 0;
+};
+
 TerminalServerLink::TerminalServerLink(TerminalCentre& centre, sync::ChannelTransport& transport, bool owner)
     : centre_(centre), transport_(transport), owner_(owner) {}
 
@@ -342,109 +445,6 @@ void TerminalServerLink::take(std::uint8_t type, ByteSpan body) {
     wipe(a.input);
     ack_due_ = true;
 }
-
-// The frames of one state: every terminal in id order, kept as it was or its header, the lines its history gained and the
-// rows that changed; what is not named is gone. Made a frame at a time, from screens that no longer change.
-class TerminalServerLink::StateWriter {
-public:
-    StateWriter(std::vector<TerminalRef> before, std::vector<TerminalRef> now, std::uint64_t number, bool whole)
-        : before_(std::move(before)), now_(std::move(now)), number_(number),
-          flags_(static_cast<std::uint8_t>(kFirst | (whole ? kWhole : 0))) {}
-
-    bool done() const { return done_; }
-
-    // The next frame's body, onto `w`, which names the window it is for.
-    Bytes next(Writer w) {
-        w.u64(number_);
-        const std::size_t flags_at = w.out().size();
-        w.u8(flags_);
-        flags_ = 0;
-        while (view_ < now_.size() && put(w)) {}
-        w.u8(kItemEnd);
-        if (view_ == now_.size()) {
-            done_ = true;
-            w.out()[flags_at] = static_cast<std::uint8_t>(w.out()[flags_at] | kLast);
-        }
-        return w.take();
-    }
-
-private:
-    static bool room(const Writer& w, std::size_t need) { return w.out().size() + need + 1 <= kMaxBody; }
-
-    // Puts what is next of the view at hand; false when the frame has no room for it.
-    bool put(Writer& w) {
-        const TerminalView& v = *now_[view_];
-        if (!opened_) return open(w, v);
-        while (line_ < v.history_end()) {
-            const LineRef& line = (*v.history)[line_ - v.history_first];
-            const bool fits = line->size() <= kMaxRow;
-            if (!room(w, 1 + 4 + (fits ? line->size() : 0))) return false;
-            w.u8(kItemHistory);
-            w.str(fits ? std::string_view(*line) : std::string_view());
-            ++line_;
-        }
-        for (; row_ < v.lines.size(); ++row_) {
-            const LineRef& line = v.lines[row_];
-            if (all_rows_ ? line->empty() : (*had_)->lines[row_] == line || *(*had_)->lines[row_] == *line) continue;
-            const bool fits = line->size() <= kMaxRow;
-            if (!room(w, 1 + 4 + 4 + (fits ? line->size() : 0))) return false;
-            w.u8(kItemRow);
-            w.u32(static_cast<std::uint32_t>(row_));
-            w.str(fits ? std::string_view(*line) : std::string_view());
-        }
-        opened_ = false;
-        ++view_;
-        return true;
-    }
-
-    bool open(Writer& w, const TerminalView& v) {
-        had_ = find_view(before_, v.id);
-        if (had_ != nullptr && (*had_ == now_[view_] || **had_ == v)) {
-            if (!room(w, 1 + 8)) return false;
-            w.u8(kItemKeep);
-            w.u64(v.id);
-            ++view_;
-            return true;
-        }
-        const std::string title = cut(v.title, kMaxText), ended = cut(v.ended, kMaxText);
-        if (!room(w, 1 + 8 + 1 + 8 + 8 + 4 * 5 + v.opener.size() + title.size() + v.modes.size() + ended.size() + 4 * 4 +
-                         2)) {
-            return false;
-        }
-        all_rows_ = had_ == nullptr || (*had_)->lines.size() != v.lines.size();
-        w.u8(kItemTerminal);
-        w.u64(v.id);
-        w.str(v.opener);
-        w.str(title);
-        w.u32(v.columns);
-        w.u32(v.rows);
-        w.u32(v.cursor_column);
-        w.u32(v.cursor_row);
-        w.u8(v.cursor_hidden ? 1 : 0);
-        w.str(v.modes);
-        w.str(ended);
-        w.u8(all_rows_ ? 1 : 0);
-        w.u8(v.alternate ? 1 : 0);
-        // The history: its first line's number, up to which number the window has it, and then the lines after that.
-        line_ = had_ == nullptr ? v.history_first : common_history(**had_, v);
-        w.u64(v.history_first);
-        w.u64(line_);
-        row_ = 0;
-        opened_ = true;
-        return true;
-    }
-
-    const std::vector<TerminalRef> before_, now_;
-    const std::uint64_t number_;
-    std::uint8_t flags_;
-    bool done_ = false;
-    std::size_t view_ = 0;              // the view at hand
-    bool opened_ = false;               // its header is out
-    bool all_rows_ = false;
-    const TerminalRef* had_ = nullptr;  // in before_
-    std::uint64_t line_ = 0;
-    std::size_t row_ = 0;
-};
 
 TerminalServerLink::~TerminalServerLink() = default;
 

@@ -33,7 +33,7 @@ public:
     void write(const char*, std::size_t) override {}
     void resize(std::uint32_t, std::uint32_t) override {}
     void take_answer(std::string&) override {}
-    std::uint64_t revision() const override { return next; }
+    std::uint64_t revision() const override { return static_cast<std::uint64_t>(next); }
     Extent extent() const override { return {10, kRows}; }
     Cursor cursor() const override { return {}; }
     std::string title() const override { return {}; }

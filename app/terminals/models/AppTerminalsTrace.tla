@@ -11,7 +11,7 @@ EXTENDS Integers, Sequences, TLC, AppTerminalsTraceData
 VARIABLES epoch, term, applied, outbox, acked, cursor, went, knows, linked, sends, delivered, kept, made, seen, seenEp, l
 
 T == INSTANCE AppTerminals WITH
-    Clients <- TraceClients, Slots <- TraceSlots, MaxSends <- TraceMaxSends, MaxRestarts <- TraceRestarts, MostKept <- TraceMostKept, Bug <- "none"
+    Clients <- TraceClients, Slots <- TraceSlots, Sizes <- {1, 2}, MaxSends <- TraceMaxSends, MaxRestarts <- TraceRestarts, MostKept <- TraceMostKept, Bug <- "none"
 
 modelVars == <<epoch, term, applied, outbox, acked, cursor, went, knows, linked, sends, delivered, kept, made, seen, seenEp>>
 traceVars == <<epoch, term, applied, outbox, acked, cursor, went, knows, linked, sends, delivered, kept, made, seen, seenEp, l>>

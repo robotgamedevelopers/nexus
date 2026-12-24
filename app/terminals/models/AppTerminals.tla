@@ -28,11 +28,10 @@
    Bug names the reversed witness's fault, "none" for the code's behaviour. *)
 EXTENDS Integers, Sequences, FiniteSets
 
-CONSTANTS Clients, Slots, MaxSends, MaxRestarts, MostKept, Bug
+CONSTANTS Clients, Slots, Sizes, MaxSends, MaxRestarts, MostKept, Bug
 
 States == {"none", "running", "ended", "kept", "closed", "lost"}
 Seen == {"absent", "running", "ended", "restarted"}
-Sizes == {1, 2}
 
 VARIABLES
     epoch,      \* the run of the server
@@ -59,7 +58,7 @@ Live(s) == term[s].state \in {"running", "ended"} /\ term[s].ep = epoch
 
 TypeOK ==
     /\ epoch \in 0..MaxRestarts
-    /\ term \in [Slots -> [state : States, ep : 0..MaxRestarts, size : Sizes]]
+    /\ term \in [Slots -> [state : States, ep : 0..MaxRestarts, size : Sizes \cup {1}]]
     /\ \A c \in Clients :
            /\ sends[c] \in 0..MaxSends
            /\ 0 <= acked[c] /\ acked[c] <= cursor[c] /\ cursor[c] <= Len(outbox[c]) /\ Len(outbox[c]) <= sends[c]
@@ -108,12 +107,12 @@ Resize(c, s, z) ==
     /\ seen[c][s] \in {"running", "ended"} /\ seenEp[c][s] = knows[c]
     /\ Do(c, [kind |-> "resize", slot |-> s, ep |-> seenEp[c][s], key |-> 0, size |-> z])
 
-\* `k` 1: the shell is to be kept for a reopen.
+\* `k`: the most the window has kept for a reopen, this one with them (the code's keep_most); 0 ends the shell.
 Close(c, s, k) ==
     /\ seen[c][s] \in {"running", "ended"} /\ seenEp[c][s] = knows[c]
     /\ Do(c, [kind |-> "close", slot |-> s, ep |-> seenEp[c][s], key |-> 0, size |-> k])
 
-Reopen(c) == Do(c, [kind |-> "reopen", slot |-> 0, ep |-> 0, key |-> 0, size |-> 0])
+Reopen(c) == MostKept > 0 /\ Do(c, [kind |-> "reopen", slot |-> 0, ep |-> 0, key |-> 0, size |-> 0])
 
 \* ---- The server: TerminalServerLink::take, TerminalCentre::apply, TerminalBook::apply ----
 
@@ -143,11 +142,12 @@ Effect(c, a) ==
       [] a.kind = "close" ->
             /\ IF ~(Live(a.slot) /\ a.ep = epoch) THEN UNCHANGED <<term, kept>>
                ELSE IF a.size = 0 \/ term[a.slot].state # "running" THEN term' = Closed(term, a.slot) /\ UNCHANGED kept
-               ELSE LET t == [term EXCEPT ![a.slot].state = "kept"]
-                        q == Append(kept, a.slot) IN
-                    \* Past the most kept, the oldest goes with it.
-                    IF Len(q) > MostKept THEN term' = Closed(t, Head(q)) /\ kept' = Tail(q)
-                    ELSE term' = t /\ kept' = q
+               ELSE LET q == Append(kept, a.slot)
+                        n == IF Len(q) > a.size THEN Len(q) - a.size ELSE 0     \* past the most, the oldest go with it
+                        gone == {q[i] : i \in 1..n} IN
+                    /\ term' = [s \in Slots |-> IF s \in gone THEN [term[s] EXCEPT !.state = "closed"]
+                                                ELSE IF s = a.slot THEN [term[s] EXCEPT !.state = "kept"] ELSE term[s]]
+                    /\ kept' = SubSeq(q, n + 1, Len(q))
             /\ UNCHANGED <<delivered, made>>
       [] a.kind = "reopen" ->
             /\ IF Bug = "reopen_gone" /\ \E s \in Slots : term[s].state = "closed" /\ term[s].ep = epoch
@@ -265,7 +265,7 @@ Dismiss(c, s) ==
 Next ==
     \/ \E c \in Clients :
         \/ Create(c) \/ Reopen(c) \/ Goes(c) \/ Deliver(c) \/ Ack(c) \/ Detach(c) \/ Attach(c) \/ Sync(c)
-        \/ \E s \in Slots : Input(c, s) \/ Close(c, s, 0) \/ Close(c, s, 1) \/ Dismiss(c, s) \/ \E z \in Sizes : Resize(c, s, z)
+        \/ \E s \in Slots : Input(c, s) \/ Dismiss(c, s) \/ (\E k \in 0..MostKept : Close(c, s, k)) \/ \E z \in Sizes : Resize(c, s, z)
     \/ \E s \in Slots : Exit(s) \/ Expire(s)
     \/ Restart
 

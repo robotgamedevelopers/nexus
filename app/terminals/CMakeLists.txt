@@ -115,7 +115,9 @@ if(NEXUS_APP_MODELS)
     endfunction()
 
     # One slot, taken again after a restart: a window's three actions across a restart, two windows' two each without
-    # one, and liveness with one window; and, in the nightly, which has no limit, two windows across a restart.
+    # one, and liveness with one window; two slots, for the order of the kept ones and what goes past the most (_kept);
+    # and, in the nightly, which has no limit, two windows across a restart. A resize is in the one-window instances
+    # alone, and liveness with two windows has no undo close: with both, its graph passed 9 GB in an hour.
     app_terminals_tlc(app_terminals_tlc_model AppTerminals AppTerminals.cfg pass)
     app_terminals_tlc(app_terminals_tlc_two AppTerminals AppTerminalsTwo.cfg pass)
     app_terminals_tlc(app_terminals_tlc_kept AppTerminals AppTerminalsKept.cfg pass)

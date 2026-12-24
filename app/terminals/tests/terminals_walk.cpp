@@ -163,8 +163,8 @@ public:
                 case 'K': {
                     if (!mine || !live) break;
                     if (w.linked) ack(c);
-                    const std::uint32_t keep = below(2);
-                    w.window->close(t.id, keep * 100, kMostKept);
+                    const std::uint32_t keep = below(kMostKept + 1);
+                    w.window->close(t.id, keep == 0 ? 0 : 100, keep);
                     return did(c, "close", x, keep);
                 }
                 case 'o':
