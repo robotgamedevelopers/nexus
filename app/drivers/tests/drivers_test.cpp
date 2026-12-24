@@ -4924,11 +4924,12 @@ void test_throwing_queued_write_consumes_the_turn() {
 
     CHECK(open_test_mgr(*store, host, "uncertain-write", "/srv", mgr).is_ok());
     CHECK(mgr->session(cfg.session_id)->open_turn == 0);
-    CHECK(mgr->session(cfg.session_id)->queue.empty());
+    // The turn was cut at work, so the AI is told to go on; the prompt that may have reached the driver is not sent again.
+    CHECK(mgr->session(cfg.session_id)->queue.size() == 1 && mgr->session(cfg.session_id)->queue.front().is_wake);
     CHECK(mgr->session(cfg.session_id)->transcript.back().text.find("failed after taking the frame") != std::string::npos);
-    std::uint64_t turn = 0;
-    CHECK(mgr->submit_prompt(cfg.session_id, "next", &turn).is_ok());
-    CHECK(turn == 3 && writes == 3);
+    CHECK(mgr->submit_prompt(cfg.session_id, "next").is_ok());
+    CHECK(mgr->session(cfg.session_id)->open_turn == 3 && mgr->session(cfg.session_id)->open_turn_is_wake && writes == 3);
+    CHECK(mgr->session(cfg.session_id)->queue.size() == 1 && mgr->session(cfg.session_id)->queue.front().text == "next");
     std::puts("  PASS test_throwing_queued_write_consumes_the_turn");
 }
 
