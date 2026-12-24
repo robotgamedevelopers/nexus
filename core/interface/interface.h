@@ -124,6 +124,8 @@ struct FrameTick {
     float headroom = 0.0f, potential_headroom = 0.0f;
     // Where the display's camera housing lies over the window, in points from its top left; all 0: nowhere.
     float notch_left = 0.0f, notch_top = 0.0f, notch_right = 0.0f, notch_bottom = 0.0f;
+    // Core could not take the last surface it was given: this tick is answered with one, never with "unchanged".
+    bool must_draw = false;
 };
 
 struct Surface {
@@ -205,6 +207,8 @@ Status encode_manifest(const Manifest& manifest, std::vector<std::uint8_t>& out)
 Status decode_manifest(const void* data, std::size_t size, Manifest& out);
 
 // `minor` is what the reader speaks: a later minor's fields are left out, and a message with no form in it is refused.
+// Refused too_long past max_frame_bytes, as Session::send then is, with nothing sent and the session as it was: a paste
+// of more paths than a frame holds is dropped by its sender, and ends nothing.
 Status encode_message(const Message& message, std::size_t max_frame_bytes, std::vector<std::uint8_t>& out,
                       std::uint32_t minor = kInterfaceMinor);
 Status decode_message(const void* data, std::size_t size, Message& out);

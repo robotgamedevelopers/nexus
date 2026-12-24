@@ -257,6 +257,9 @@ void ProcessPeer::pump(PairId pair, Pair& p, std::int64_t now, bool awaiting_dra
                     ev.surface_handle = m.surface.frame_number;
                     ev.frame_number = m.surface.frame_number;
                     events_.push_back(std::move(ev));
+                    side.must_draw = false;
+                } else {
+                    side.must_draw = true;  // it takes the frame for shown: the next tick asks for one, not "unchanged"
                 }
             } else if (m.kind == interface::MessageKind::channel &&
                        m.channel.name.rfind("app.pair.", 0) == 0 && side.ready &&
@@ -385,6 +388,7 @@ void ProcessPeer::send_frame_tick(PairId pair, std::uint64_t frame_seq) {
     tick.kind = interface::MessageKind::frame_tick;
     tick.frame_tick = {frame_seq, g.width_px, g.height_px, static_cast<float>(g.width_px), static_cast<float>(g.height_px),
                        g.scale};
+    tick.frame_tick.must_draw = side.must_draw;
     if (Status s = side.session->send(side.conn, tick); !s.ok()) {
         ended(pair, side, 1, s.what);
     } else {
@@ -433,7 +437,8 @@ void ProcessPeer::send_input(PairId pair, interface::Message& message) {
         return;
     }
     if (!interface::input_for_minor(message, side.session->agreed_minor())) return;
-    if (Status s = side.session->send(side.conn, message); !s.ok()) {
+    // An input larger than a frame holds was not sent, and the window goes on without it.
+    if (Status s = side.session->send(side.conn, message); !s.ok() && s.code != Code::too_long) {
         ended(pair, side, 1, s.what);
     }
 }
