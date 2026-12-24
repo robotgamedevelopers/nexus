@@ -24,7 +24,8 @@ namespace nexus::app::drivers {
 
 namespace {
 
-bool is_persons(const SessionSnapshot::QueuedPrompt& p) { return !p.is_peer && !p.is_wake; }
+// One an import brought with its entry already written goes as its own turn: joined, it would be shown twice.
+bool is_persons(const SessionSnapshot::QueuedPrompt& p) { return !p.is_peer && !p.is_wake && !p.shown; }
 
 // Whether a steer the harness did not take in comes back at the turn's end (HarnessAdapter::take_untaken_steers). Only
 // Claude's does today; to another harness the queue goes as the next turn, so that no prompt of the person's can be
@@ -149,6 +150,7 @@ std::vector<std::string> DriverSessionManager::untaken_of_turn(Runtime& rt) cons
 }
 
 void DriverSessionManager::give_back_failed_turn(Runtime& rt) {
+    rt.settings.turn_changed.reset();
     auto texts = untaken_of_turn(rt);
     for (auto it = texts.rbegin(); it != texts.rend(); ++it) {
         rt.snap.queue.push_front(SessionSnapshot::QueuedPrompt{*it, false, false});
@@ -174,6 +176,7 @@ void DriverSessionManager::settle_take(Runtime& rt) {
 }
 
 void DriverSessionManager::settle_ended_turn(Runtime& rt) {
+    rt.settings.turn_changed.reset();
     // What the harness did not take in is first in the queue again (Done put it there), its entry shown already. What it
     // did is done with: a later turn's failure is not this one's.
     const auto& refused = rt.adapter->refused_steers();

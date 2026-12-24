@@ -914,6 +914,23 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
         config.project_dir = (root / "work" / ai).string();
         const auto* existing = manager.session(config.session_id);
         if (existing != nullptr) {
+            if (existing->next_account) continue;       // its turn's end takes it there, with that account's settings
+            // The person may have put the session on another of the AI's accounts (session_life.cpp): it stays there.
+            const auto& links = i < roster.account_lists.size() ? roster.account_lists[i] : roster.accounts;
+            const auto chosen = std::find_if(roster.account_records.begin(), roster.account_records.end(),
+                [&](const auto& a) { return a.name == existing->config.account; });
+            if (existing->config.account != config.account && chosen != roster.account_records.end() &&
+                std::find(links.begin(), links.end(), existing->config.account) != links.end()) {
+                const auto its = binaries.find(chosen->provider);
+                const auto its_harness = drivers::parse_harness(chosen->provider);
+                if (its != binaries.end() && its_harness) {
+                    config.account = chosen->name;
+                    config.harness = *its_harness;
+                    config.binary = its->second;
+                    config.account_home =
+                        (root / "harness" / std::string(drivers::harness_name(config.harness)) / ai).string();
+                }
+            }
             if (existing->config.ai_name != ai || existing->config.account != config.account ||
                 existing->config.harness != config.harness) {
                 return Status{Code::invalid, 0, "stored primary driver disagrees with the configured AI or account for " + ai};
@@ -1099,6 +1116,7 @@ Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& o
         if (admin && out.admin_name.empty()) out.admin_name = reg.ais[i].name;
     }
     for (const auto& entry : reg.accounts) out.account_names.push_back(entry.name);
+    out.account_records = reg.accounts;
     if (out.ais.empty()) {
         return Status{Code::invalid, 0, "roster: empty roster"};
     }
@@ -1716,8 +1734,10 @@ Status UnifiedServerEngine::open_components(
     roster_ais_ = loaded.ais;
     roster_is_admin_ = std::move(loaded.is_admin);
     roster_accounts_ = loaded.accounts;
-    roster_account_lists_ = std::move(loaded.account_lists);
+    roster_account_lists_ = loaded.account_lists;
     roster_account_names_ = std::move(loaded.account_names);
+    roster_account_records_ = loaded.account_records;
+    driver_binaries_ = binaries;
     std::error_code ec;
     std::filesystem::create_directories(cfg_.state_dir + "/store", ec);
     std::filesystem::create_directories(cfg_.state_dir + "/vault", ec);
@@ -2230,6 +2250,7 @@ Status UnifiedServerEngine::open_components(
     }
 
     if (!binaries.empty()) {
+        settle_accounts();
         if (const auto provisioned = provision_primary_drivers(loaded, binaries, cfg_.state_dir, cfg_.login_home, cfg_.machine_name,
                                                                  bus_->snapshot(), *drivers_);
             !provisioned.ok()) return provisioned;
@@ -3432,7 +3453,7 @@ const drivers::SessionConfig* UnifiedServerEngine::roster_session_template(
         return nullptr;
     const auto* snap = drivers_->session(sid);
     if (!snap || snap->config.ai_name != ai || snap->config.binary.empty() ||
-        snap->config.account != seat_account(ai)) return nullptr;
+        !account_linked(ai, snap->config.account)) return nullptr;
     return &snap->config;
 }
 
@@ -3505,6 +3526,15 @@ store::Status UnifiedServerEngine::provision_window_sessions() {
             continue;
         }
         drivers::SessionConfig config = *source;
+        if (const auto* like = drivers_->session(std::to_string(row.template_id)); like && like->next_account) {
+            // Its account is chosen and not taken yet: the new session starts on it.
+            const auto& next = *like->next_account;
+            if (config.harness != next.harness) config.model = config.effort = "";
+            config.account = next.account;
+            config.harness = next.harness;
+            config.binary = next.binary;
+            config.account_home = next.account_home;
+        }
         if (!row.allocated_id) {
             std::uint64_t sid = 0;
             bool occupied = false;
@@ -3542,6 +3572,14 @@ store::Status UnifiedServerEngine::provision_window_sessions() {
     }
     retry_failed_login_seed_notice();
     return store::Status::ok();
+}
+
+store::Status UnifiedServerEngine::make_session_like(const std::string& ai, const std::string& sid) {
+    // The same durable request a person's new session is: a crash in between makes it at the next start.
+    const auto asked = store_->transact([&](store::Transaction& tx) {
+        return tx.put(kKindSessionCreate, "closed:" + sid, encode_session_create({ai, numeric_session_id(sid), 0}));
+    });
+    return asked.is_ok() ? provision_window_sessions() : asked;
 }
 
 store::Status UnifiedServerEngine::publish_roster_sessions() {
@@ -3650,6 +3688,7 @@ store::Status UnifiedServerEngine::record_prompt_result(const sync::PromptOutbox
 
 store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms) {
     if (recover_prompts_) {
+        if (const auto settled = settle_closed_sessions(); !settled.is_ok()) return store::Status::failed(settled.message());
         auto recovered = sync::recover_prompt_outbox(*store_, [this](const auto& row) {
             return record_prompt_result(row, nullptr);
         });
@@ -3660,7 +3699,18 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
     // reconciled as uncertain before any later command can run.
     auto drained = sync::drain_prompt_outbox(*store_, [this, now_ms](const auto& row) {
         sync::PromptDispatchOutcome result;
-        if (window_session_allowed(row.session_id, window_prompt_routes())) {
+        if (row.action == sync::kCmdSessionLoad) {
+            // Of an archived session, which no window may act on otherwise.
+            const auto loaded = load_session(row.session_id);
+            result.ok = loaded.is_ok();
+            if (!result.ok) {
+                std::fprintf(stderr, "nexus engine: could not load session %s: %s\n", row.session_id.c_str(),
+                             loaded.message().c_str());
+            }
+            return result;
+        }
+        // A close done again finds the session archived already, and finishes.
+        if (row.action == sync::kCmdSessionClose || window_session_allowed(row.session_id, window_prompt_routes())) {
             const bool is_action = !row.action.empty();
             const bool takes_queue = row.action == sync::kCmdSessionTakeQueue;
             const bool is_stop = row.action == sync::kCmdSessionStop;
@@ -3670,6 +3720,11 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
             if (is_prompt && ai_facts_) {
                 if (const auto* asked = drivers_->session(row.session_id)) ai_facts_->prompted(asked->config.ai_name);
             }
+            // A typed /effort, or /model with one, is judged as the named command is.
+            std::optional<std::string> refusal;
+            if (route && ((route->op == "effort" && route->args.size() == 1) ||
+                          (route->op == "model" && route->args.size() == 2)))
+                refusal = setting_refusal(row.session_id, false, route->args.back());
             const auto* pre_sess = drivers_->session(row.session_id);
             const std::string seat_name = pre_sess ? pre_sess->config.ai_name : std::string{};
             const std::string seat_ai = bus::ascii_lower(seat_name);
@@ -3683,6 +3738,8 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
                 ? drivers_->submit_prompt(row.session_id, row.prompt, &result.turn_id, false, now_ms)
                 : is_action && !is_stop
                 ? carry_out_session_action(row, now_ms)
+                : refusal
+                ? drivers_->append_mid_turn_notice(row.session_id, *refusal)
                 : apply_slash_command(*drivers_, *bus_, row.session_id, route, now_ms);
             if (is_prompt && secrets_) secrets_->prompted(row.session_id);
             if (!is_prompt) {
@@ -3915,7 +3972,8 @@ Status UnifiedServerEngine::start_sync_channel(sync::ChannelTransport& transport
     server_sync_->set_upload_receiver(
         [this](sync::ServerSync::Upload upload) { return receive_window_upload(std::move(upload)); });
     const sync::PromptSessionValidator may_act =
-        [this](const sync::SyncCommand&, const sync::SubmitPromptRequest& req, store::Transaction& tx) {
+        [this](const sync::SyncCommand& cmd, const sync::SubmitPromptRequest& req, store::Transaction& tx) {
+            if (cmd.name == sync::kCmdSessionLoad) return may_load_session(req.session_id, tx);
             if (!tx.get(drivers::DriverSessionManager::kSessionKind, req.session_id))
                 return sync::Status::make(sync::Code::NotFound, "unknown session");
             if (!window_session_allowed(req.session_id, window_prompt_routes(&tx)))
@@ -5846,6 +5904,7 @@ UnifiedWindowEngine::UnifiedWindowEngine(EngineConfig cfg)
             [this] { return sound_scope(); },
             [this] { return shell_.client_lock().draws_content(); }});
     shell_.sounds().set_sink([this](const char* event) { sounds_->raise(event); });
+    wire_session_archive();
 }
 
 UnifiedWindowEngine::~UnifiedWindowEngine() = default;
@@ -6184,6 +6243,7 @@ void UnifiedWindowEngine::sync_roster_tabs() {
             std::fprintf(stderr, "nexus window: cannot assign tab sessions: %s\n",
                          assigned.message().c_str());
         }
+        show_loaded_session(tab.tab_id);
     }
     if (roster_selection_) {
         if (restore_roster_selection_) {

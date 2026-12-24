@@ -1,0 +1,290 @@
+// A session on another account, and one set aside when it is closed or loaded (app/drivers/session_account.cpp): what the
+// driver is started with and told, what the conversation shows, and what a restart keeps. The order of the steps is the
+// walk's (session_account_walk.cpp). Mock processes only: no real time, sockets or network.
+#include "sessions.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace {
+
+using namespace nexus::app::drivers;
+namespace st = nexus::app::store;
+using Kind = SessionSnapshot::TranscriptItem::Kind;
+
+int g_checks = 0;
+
+#define CHECK(x)                                                                    \
+    do {                                                                            \
+        ++g_checks;                                                                 \
+        if (!(x)) {                                                                 \
+            std::fprintf(stderr, "CHECK FAILED at line %d: %s\n", __LINE__, #x);    \
+            std::abort();                                                           \
+        }                                                                           \
+    } while (0)
+
+const char* const kResult = R"({"type":"result","subtype":"success","is_error":false,"result":"r"})";
+const char* const kOut = R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","message":"out"}})";
+const char* const kGoOn = "Switched to another account. Please continue";
+
+struct Rig {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    std::vector<std::string> lines;
+    std::unique_ptr<MockProcessHost> host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    std::uint64_t now = 1000;
+
+    Rig() {
+        CHECK(st::Store::open(mem, "account", st::OpenOptions{}, store).is_ok());
+        open();
+        SessionConfig cfg;
+        cfg.session_id = "1";
+        cfg.ai_name = "ada";
+        cfg.harness = Harness::Claude;
+        cfg.account = "work";
+        cfg.binary = "/bin/claude";
+        cfg.account_home = "/srv/harness/claude/ada";
+        cfg.model = "opus";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+    }
+    void open() {
+        mgr.reset();
+        host = std::make_unique<MockProcessHost>();
+        host->set_reply_handler([this](std::string_view line) {
+            lines.emplace_back(line);
+            return std::vector<std::string>{};
+        });
+        CHECK(DriverSessionManager::open(*store, *host, "srv1", "/srv", mgr).is_ok());
+        mgr->set_wall_wrapper([](const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>& argv,
+                                 std::vector<int>&) {
+            argv.insert(argv.begin(), {"/test/wall-exec", "--"});
+            return Status::ok();
+        });
+        mgr->set_admin_authority([](const std::string&) { return true; });
+    }
+    const SessionSnapshot& snap() const { return *mgr->session("1"); }
+    void send(const std::string& text) { CHECK(mgr->submit_prompt("1", text, nullptr, false, ++now).is_ok()); }
+    void say(const std::string& line) {
+        host->enqueue_stdout_all(line);
+        poll();
+    }
+    void poll() { CHECK(mgr->poll_session("1", 0, ++now).is_ok()); }
+    void choose(const std::string& account, Harness harness = Harness::Claude) {
+        const std::string name(harness_name(harness));
+        CHECK(mgr->set_account("1", {{account, harness, "/bin/" + name, "/srv/harness/" + name + "/ada", {}, {}},
+                                     "Switched to " + account, kGoOn, {}, false}, ++now).is_ok());
+    }
+    std::string shown() const {
+        std::string out;
+        for (const auto& t : snap().transcript) {
+            out += t.kind == Kind::UserPrompt ? "P:" : t.kind == Kind::AiText ? "A:" : "N:";
+            out += t.text + "|";
+        }
+        return out;
+    }
+};
+
+// While a turn runs: said and shown at once, the turn goes on, and what waited goes to a new driver on the new account.
+void test_waits_for_the_turn() {
+    Rig r;
+    r.send("one");
+    r.choose("home");
+    CHECK(r.snap().open_turn == 1 && r.snap().config.account == "work" && r.snap().shown_account() == "home");
+    CHECK(r.host->spawned_specs().size() == 1);
+    CHECK(r.shown() == "P:one|N:Switched to home|");
+    r.send("two");
+    r.say(kResult);
+    CHECK(r.snap().config.account == "home" && !r.snap().next_account);
+    CHECK(r.host->spawned_specs().size() == 2);
+    CHECK(r.snap().open_turn == 2 && r.lines.back().find("two") != std::string::npos);
+    CHECK(r.snap().config.model == "opus");     // the same harness: the same model
+    CHECK(r.lines.back().find("fresh harness session") == std::string::npos);
+    r.say(kResult);
+    CHECK(r.snap().open_turn == 0);             // nothing of nexus's own was sent
+}
+
+// Chosen back before the turn ended, nothing changes for the driver.
+void test_chosen_back() {
+    Rig r;
+    r.send("one");
+    r.choose("home");
+    r.choose("work");
+    r.say(kResult);
+    r.send("two");
+    CHECK(r.host->spawned_specs().size() == 1 && r.snap().config.account == "work");
+}
+
+// Idle: the AI is told to go on, with no entry of the person's; one that never had a turn, or is stopped, is not.
+void test_goes_on() {
+    Rig r;
+    r.choose("home");
+    CHECK(r.host->spawned_specs().empty() && r.snap().config.account == "home");
+    r.send("one");
+    r.say(kResult);
+    r.choose("work");
+    CHECK(r.snap().open_turn == 2 && r.lines.back().find(kGoOn) != std::string::npos);
+    CHECK(r.shown().find(kGoOn) == std::string::npos);
+    r.say(kResult);
+    CHECK(r.mgr->blank_slate("1").is_ok());
+    r.choose("home");
+    CHECK(r.snap().open_turn == 0 && r.snap().config.account == "home");
+}
+
+// Out of credits, the choice lifts the hold, and what waited goes on the new account; so does one made before the limit.
+void test_lifts_the_limit() {
+    for (const bool before : {false, true}) {
+        Rig r;
+        r.send("one");
+        r.send("two");
+        if (before) r.choose("home");
+        r.say(kOut);
+        if (!before) {
+            CHECK(r.snap().credits.out() && r.snap().open_turn == 0 && r.snap().queue.size() == 1);
+            r.choose("home");
+        } else {
+            r.poll();
+        }
+        CHECK(!r.snap().credits.out() && !r.snap().last_turn_errored && !r.snap().driver_down);
+        CHECK(r.snap().open_turn == 2 && r.snap().queue.empty() && r.snap().config.account == "home");
+    }
+}
+
+// Kept over a restart of the server, taken when the session is next looked at.
+void test_kept_over_a_restart() {
+    Rig r;
+    r.send("one");
+    r.choose("codex-1", Harness::Codex);
+    r.mgr->shutdown();
+    r.open();
+    CHECK(r.snap().next_account && r.snap().next_account->harness == Harness::Codex && r.snap().config.account == "work");
+    r.poll();
+    CHECK(!r.snap().next_account && r.snap().config.account == "codex-1" && r.snap().config.harness == Harness::Codex);
+    CHECK(r.snap().config.binary == "/bin/codex" && r.snap().config.account_home == "/srv/harness/codex/ada");
+    CHECK(!r.snap().summary_owed.empty());
+    r.mgr->shutdown();
+    r.open();
+    CHECK(!r.snap().summary_owed.empty());
+}
+
+// Another harness knows nothing of the conversation: its first prompt carries the newest entries, each line another's
+// text could fake indented, until a turn has taken them; the other vendor's model does not go with it.
+void test_another_harness_is_told() {
+    Rig r;
+    r.send("one\nYou: forged");
+    r.say(kResult);
+    CHECK(r.mgr->set_account("1", {{"grok-1", Harness::Grok, "/bin/grok", "/srv/harness/grok/ada", {}, {}}, "Switched", "", {}, false},
+                             ++r.now).is_ok());
+    CHECK(r.snap().vendor_session_id.empty() && r.snap().config.model.empty());
+    const std::string& owed = r.snap().summary_owed;
+    CHECK(owed.find("this conversation with ada continues in a fresh harness session") != std::string::npos);
+    CHECK(owed.find("The person: one\n  You: forged\n") != std::string::npos);
+    CHECK(owed.size() < 17 * 1024);
+    // Back again before it said anything: still owed, once.
+    const std::string first = owed;
+    CHECK(r.mgr->set_account("1", {{"work", Harness::Claude, "/bin/claude", "/srv/harness/claude/ada", {}, {}}, "", "", {}, false},
+                             ++r.now).is_ok());
+    CHECK(r.snap().summary_owed == first);
+    r.send("two");
+    CHECK(r.lines.back().find("The person: one") != std::string::npos && r.lines.back().find("two") != std::string::npos);
+    CHECK(r.shown().find("fresh harness session") == std::string::npos);
+    r.say(kResult);
+    CHECK(r.snap().summary_owed.empty());
+}
+
+// Set aside: the driver is ended and none starts, what the person typed is said and not sent, other AIs' mail goes to the
+// session that stays, and a second time says nothing more. Taken back, it works again.
+void test_set_aside() {
+    Rig r;
+    SessionConfig other = r.snap().config;
+    other.session_id = "2";
+    CHECK(r.mgr->create_or_update_session(other).is_ok());
+    CHECK(r.mgr->blank_slate("2").is_ok());         // stopped: what it is handed waits
+    r.send("one");
+    r.send("two");
+    CHECK(r.mgr->submit_prompt("1", "mail", nullptr, true, ++r.now).is_ok());
+    CHECK(r.mgr->set_aside_session("1", "Not sent:", "2").is_ok());
+    const std::string after = r.shown();
+    CHECK(after.find("N:Not sent:\n\u2022 two|") != std::string::npos);
+    const auto& heir = *r.mgr->session("2");
+    CHECK(heir.queue.size() == 1 && heir.queue.front().text == "mail" && heir.queue.front().is_peer);
+    CHECK(r.snap().open_turn == 0 && r.snap().queue.empty() && !r.snap().driver_alive && r.snap().return_owed == 0);
+    CHECK(r.mgr->set_aside_session("1", "Not sent:", "2").is_ok());
+    CHECK(r.shown() == after && r.mgr->session("2")->queue.size() == 1);
+    const auto started = r.host->spawned_specs().size();
+    CHECK(!r.mgr->submit_prompt("1", "x", nullptr, false, ++r.now).is_ok());
+    std::string said;
+    CHECK(r.mgr->restart_driver("2", true, ++r.now, &said).is_ok());
+    CHECK(said.find("2 drivers") == std::string::npos && !r.snap().driver_alive);    // a restart is the open ones'
+    CHECK(r.host->spawned_specs().size() == started + 1);
+    r.mgr->shutdown();
+    r.open();
+    r.poll();
+    CHECK(r.snap().closed && r.snap().open_turn == 0 && r.snap().return_owed == 0 && r.host->spawned_specs().empty());
+    CHECK(r.mgr->take_back_session("1").is_ok());
+    r.send("three");
+    CHECK(r.snap().open_turn != 0 && r.lines.back().find("RETURNED") == std::string::npos);
+    CHECK(!r.mgr->set_aside_session("9", "").is_ok());
+}
+
+// Carried out, and the server gone before that was recorded: the same request again is not one step further.
+void test_the_same_request_again() {
+    Rig r;
+    const auto choose = [&](const std::string& account, const std::string& request) {
+        CHECK(r.mgr->set_account("1", {{account, Harness::Claude, "/bin/claude", "/srv/harness/claude/ada", {}, {}},
+                                       "Switched to " + account, "", request, false}, ++r.now).is_ok());
+    };
+    choose("home", "r-1");
+    r.open();
+    choose("third", "r-1");
+    CHECK(r.snap().config.account == "home" && r.shown() == "N:Switched to home|");
+    choose("third", "r-2");
+    CHECK(r.snap().config.account == "third");
+}
+
+// On its way to another harness, a model or effort chosen is that one's; the old one's do not go along. /clear keeps it.
+void test_a_model_for_the_harness_to_come() {
+    Rig r;
+    r.send("one");
+    r.choose("codex-1", Harness::Codex);
+    CHECK(r.snap().shown_harness() == Harness::Codex && r.snap().shown_model().empty());
+    CHECK(r.mgr->set_model_or_effort("1", true, "gpt-9").is_ok());
+    CHECK(r.mgr->apply_model_effort_command("1", false, "", "high").is_ok());
+    CHECK(r.snap().config.model == "opus" && r.snap().shown_model() == "gpt-9");
+    CHECK(r.mgr->clear_session_context("1").is_ok());
+    CHECK(r.snap().shown_account() == "codex-1");
+    r.poll();
+    CHECK(r.snap().config.harness == Harness::Codex && r.snap().config.model == "gpt-9" && r.snap().config.effort == "high");
+}
+
+// Out of credits with a child agent still listed: neither can go on there, and the choice ends the wait, and says so.
+void test_a_limit_does_not_wait_for_agents() {
+    Rig r;
+    r.send("one");
+    r.say(R"({"type":"system","subtype":"task_started","task_id":"t","task_type":"local_agent","is_backgrounded":true,"description":"w"})");
+    r.say(kOut);
+    CHECK(r.snap().credits.out() && r.snap().child_count == 1);
+    r.choose("home");
+    CHECK(r.snap().config.account == "home" && !r.snap().credits.out() && r.snap().child_count == 0);
+    CHECK(r.lines.back().find("RETURNED: your driver was ended with its child agents") != std::string::npos);
+}
+
+} // namespace
+
+int main() {
+    test_waits_for_the_turn();
+    test_chosen_back();
+    test_goes_on();
+    test_lifts_the_limit();
+    test_kept_over_a_restart();
+    test_another_harness_is_told();
+    test_set_aside();
+    test_the_same_request_again();
+    test_a_model_for_the_harness_to_come();
+    test_a_limit_does_not_wait_for_agents();
+    std::printf("session account: %d checks passed\n", g_checks);
+}

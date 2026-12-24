@@ -84,6 +84,11 @@ void test_what_is_let_in() {
     CHECK(!r.act(kCmdSessionTakeQueue, "1", "x").accepted);
     CHECK(r.act(kCmdSessionSetModel, "1", "").accepted);            // the harness's default
     CHECK(!r.act(kCmdSessionSetModel, "1", std::string(kMaxPromptBytes + 1, 'm')).accepted);
+    CHECK(r.act(kCmdSessionSetAccount, "1", "work").accepted);
+    CHECK(!r.act(kCmdSessionClose, "1", "archive").accepted);
+    CHECK(!r.act(kCmdSessionLoad, "1", "2").accepted);
+    CHECK(!r.act(kCmdSessionLoad, "2").accepted);
+    CHECK(r.act(kCmdSessionClose, "1").accepted);
     CHECK(!r.act("session.no_such_act", "1").accepted);
     auto payload = encode_session_action_payload({"1", ""});
     payload.push_back(0);
@@ -91,7 +96,8 @@ void test_what_is_let_in() {
     payload = encode_session_action_payload({"1", ""});
     payload.resize(payload.size() - 1);
     CHECK(!r.ask(kCmdSessionStop, payload).accepted);
-    CHECK(r.drain() == (std::vector<std::string>{"session.stop:", "session.set_model:"}));
+    CHECK(r.drain() == (std::vector<std::string>{"session.stop:", "session.set_model:", "session.set_account:work",
+                                                 "session.close:"}));
 }
 
 // A stop is done after the prompt sent before it and before the one sent after, though all three came in one tick.

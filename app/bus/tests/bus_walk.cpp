@@ -418,6 +418,11 @@ int main(int argc, char** argv) {
             const std::uint64_t tab = step == args.steps / 2 ? t4 : t3;
             if (!engine->archive_session(tab).ok) return 1;
             snapshot_rec("close_tab", true, 0, {}, "a", "on", "k1", "none", {}, static_cast<int>(tab));
+            // Between the closes of 3: loaded again, so that its next close is a real one.
+            if (step == args.steps / 2) {
+                if (!engine->restore_session(t3, "a").ok) return 1;
+                snapshot_rec("restore_tab", true, 0, {}, "a", "on", "k1", "none", {}, static_cast<int>(t3));
+            }
             continue;
         }
 

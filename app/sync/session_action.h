@@ -22,6 +22,15 @@ inline constexpr const char* kCmdSessionTakeQueue = "session.take_queue";
 inline constexpr const char* kCmdSessionSetModel = "session.set_model";
 inline constexpr const char* kCmdSessionSetEffort = "session.set_effort";
 
+// v1 ActionKind::SetAccount: `text`, an account linked to the session's AI, or "+next" and "+previous", from its next
+// turn on (app/drivers/session_account.cpp).
+inline constexpr const char* kCmdSessionSetAccount = "session.set_account";
+// v1 ActionKind::Close with kArchiveClose: the session leaves every window and its driver ends; a load brings it back.
+// No text.
+inline constexpr const char* kCmdSessionClose = "session.close";
+// v1 ActionKind::Load: the archived session is open again, under its own ID. No text.
+inline constexpr const char* kCmdSessionLoad = "session.load";
+
 inline constexpr std::uint16_t kSessionActionFormatVersion = 1u;
 
 [[nodiscard]] bool is_session_action(std::string_view command) noexcept;

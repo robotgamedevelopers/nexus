@@ -63,15 +63,25 @@ drivers::Status UnifiedServerEngine::carry_out_session_action(const sync::Prompt
         return drivers_->take_queue(sid, *join->second.as_string(), now_ms);
     }
 
+    if (row.action == sync::kCmdSessionClose) return close_session(sid);
+    if (row.action == sync::kCmdSessionSetAccount) return choose_account(sid, row.prompt, row.request_id, now_ms);
+
     const bool model = row.action == sync::kCmdSessionSetModel;
     if (!model && row.action != sync::kCmdSessionSetEffort)
         return drivers::Status::refused("unknown act on a session: " + row.action);
-    const auto refusal = ask_game(starlark_.get(), "scripts/policy/session_settings.star", "setting_refused",
-                                  std::string("[\"") + (model ? "model" : "effort") + "\"," +
-                                      jl::json_escape(row.prompt) + "]");
-    if (!refusal) return drivers::Status::refused("the session_settings policy failed");
-    if (const auto* words = refusal->as_string()) return drivers_->append_mid_turn_notice(sid, *words);
+    if (const auto words = setting_refusal(sid, model, row.prompt)) return drivers_->append_mid_turn_notice(sid, *words);
     return drivers_->set_model_or_effort(sid, model, row.prompt);
+}
+
+std::optional<std::string> UnifiedServerEngine::setting_refusal(const std::string& sid, bool model,
+                                                                const std::string& text) {
+    const auto* snap = drivers_->session(sid);
+    const auto answer = ask_game(starlark_.get(), "scripts/policy/session_settings.star", "setting_refused",
+                                 std::string("[\"") + (model ? "model" : "effort") + "\"," + jl::json_escape(text) +
+                                     ",\"" + std::string(snap ? drivers::harness_name(snap->shown_harness()) : "") + "\"]");
+    // A script that fails (said in the log) refuses nothing: the harness still judges what it is told.
+    if (!answer || !answer->as_string()) return std::nullopt;
+    return *answer->as_string();
 }
 
 store::Status UnifiedServerEngine::record_action_result(const sync::PromptOutboxRecord& row,
@@ -118,6 +128,8 @@ void UnifiedWindowEngine::apply_session_action_results() {
             // A stop that was not done is always said (handle_session_switch_key says one that could not be sent).
             if (it->second.command == sync::kCmdSessionStop)
                 shell_.append_session_command_notice(it->second.session_id, "Could not stop: " + why);
+            if (it->second.command == sync::kCmdSessionLoad && loading_ && loading_->session_id == it->second.session_id)
+                loading_.reset();
         }
         it = session_action_commands_.erase(it);
     }
