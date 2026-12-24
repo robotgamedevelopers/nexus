@@ -8,11 +8,12 @@ The engine (app/engine/prompt_keys.cpp) calls two functions here, from its key p
                                    goes to the server. `state` is prompt_key's (commands.star, where the LOCKED table
                                    is), with "waits": whether anything of the draft or the held text would go,
                                    "uploading": files of an earlier message are still on their way, "not_loaded": the
-                                   name of an image that cannot go yet, and "too_long":
-                                   the held text and the draft together pass the limit.
+                                   name of an image that cannot go yet, "too_long":
+                                   the held text and the draft together pass the limit, and "sign_in": the account of
+                                   the conversation lost its login, and a send signs it in.
 
 The actions, all in app/engine/window_actions.cpp: sound (cue), nudge, hold, release (interrupt), send_draft (after_files:
-once the files on their way are there), take_queue, clear_prompt, prompt_notice (text). v1.0.80: src/view.cpp promptKey, src/frame_host.cpp submit and sendRefused.
+once the files on their way are there), take_queue, clear_prompt, sign_in, prompt_notice (text). v1.0.80: src/view.cpp promptKey, src/frame_host.cpp submit and sendRefused.
 """
 
 load("scripts/views/attachments.star", "attachment_not_loaded_text", "attachment_uploading_text")

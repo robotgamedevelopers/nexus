@@ -690,6 +690,7 @@ public:
     bool prompt_key(const std::string& key, double now_sec);
     void nudge_shown();
     // The account of the shown session has lost its login: a send signs it in, and what is typed stays (window_secret_card.cpp).
+    std::optional<sync::LinkedAccount> shown_account() const;
     bool sign_in_takes_send() const;
     void sign_in_shown();
     void hold_draft();

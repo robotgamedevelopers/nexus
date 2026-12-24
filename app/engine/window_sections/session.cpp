@@ -48,7 +48,7 @@ std::string session(const WindowStateInput& in) {
     }
     // What a sign-in's notice does not say itself (scripts/views/secret_words.star notice_text): the code the person types on
     // the vendor's page.
-    if (in.secrets != nullptr && in.sync != nullptr) {
+    if (in.secrets != nullptr && in.sync != nullptr && in.secrets->in_a_sign_in()) {
         const auto info = sync::read_replicated_session_info(*in.sync, tab->session_id);
         const std::string code = info ? in.secrets->device_code(info->account) : std::string();
         if (!code.empty()) out += ",\"device_code\":" + jl::json_escape(code);

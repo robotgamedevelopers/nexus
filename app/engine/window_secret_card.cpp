@@ -10,8 +10,10 @@
 #include "app/sync/sync.h"
 #include "app/window/sound_events.h"
 
+#include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace nexus::app::engine {
 
@@ -55,6 +57,19 @@ void UnifiedWindowEngine::open_window_secrets(sync::ChannelTransport& transport)
         }
         return another ? email : std::string();
     };
+    env.account_of = [this](std::uint64_t session) {
+        const auto info = win_sync_ ? sync::read_replicated_session_info(*win_sync_, session) : std::nullopt;
+        return info ? info->account : std::string();
+    };
+    env.needs = [this](const std::string& account) {
+        for (const auto& ai : win_sync_ ? sync::read_replicated_ai_infos(*win_sync_) : std::vector<sync::AiInfoRecord>{}) {
+            for (const auto& a : ai.accounts) {
+                if (a.name == account) return a.needs_sign_in;      // one fact of the account, the same with every AI
+            }
+        }
+        return false;
+    };
+    env.connected = [this] { return win_sync_ && win_sync_->ready(); };
     env.signed_in = [this] {
         (void)shell_.sounds().raise(window::sound_event::kAccountSignedIn, shell_.client_lock().draws_content());
     };
@@ -73,27 +88,26 @@ void UnifiedWindowEngine::open_window_secrets(sync::ChannelTransport& transport)
     });
 }
 
-bool UnifiedWindowEngine::sign_in_takes_send() const {
+// The account of the shown session, as its AI has it: one the AI is no longer given has no sign-in there (v1 activeChoice).
+std::optional<sync::LinkedAccount> UnifiedWindowEngine::shown_account() const {
     const auto info = win_sync_ && secrets_ ? sync::read_replicated_session_info(*win_sync_, shown_session()) : std::nullopt;
-    if (!info) return false;
-    bool needs = false;
+    if (!info) return std::nullopt;
     for (const auto& ai : sync::read_replicated_ai_infos(*win_sync_)) {
-        for (const auto& a : ai.accounts) needs = needs || (a.name == info->account && a.needs_sign_in);
+        if (ai.ai != info->ai) continue;
+        for (const auto& a : ai.accounts) {
+            if (a.name == info->account) return a;
+        }
     }
-    return secrets_->takes_send(info->account, needs);
+    return std::nullopt;
+}
+
+bool UnifiedWindowEngine::sign_in_takes_send() const {
+    const auto account = shown_account();
+    return account && secrets_->takes_send(account->name);
 }
 
 void UnifiedWindowEngine::sign_in_shown() {
-    const auto sid = shown_session();
-    const auto info = win_sync_ && secrets_ ? sync::read_replicated_session_info(*win_sync_, sid) : std::nullopt;
-    if (!info) return;
-    std::string provider = info->harness;
-    for (const auto& ai : sync::read_replicated_ai_infos(*win_sync_)) {
-        for (const auto& a : ai.accounts) {
-            if (a.name == info->account) provider = a.provider;
-        }
-    }
-    secrets_->sign_in(sid, info->account, provider);
+    if (const auto account = shown_account()) secrets_->sign_in(shown_session(), account->name, account->provider);
 }
 
 void UnifiedWindowEngine::show_secret_ask() {

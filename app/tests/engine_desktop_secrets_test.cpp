@@ -301,14 +301,15 @@ void held(const std::string& repo_root, bool works) {
 
 // The provider refused the login: Enter in the tab signs in, and what is typed stays. A code that was not enough is said,
 // the ready sound comes with the login, and an account beside another that is signed in is asked for by its email.
-void enter_signs_in(const std::string& repo_root, const std::string& provider) {
+void enter_signs_in(const std::string& repo_root, const std::string& provider, bool email) {
     const bool claude = provider == "claude";
+    const std::string mail = email ? R"(,"email":"pat@example.com")" : "";
     const std::string address = claude ? kUrl : "https://accounts.google.com/o/oauth2/auth?client_id=fake-client";
     test::Scratch state("nexus-secrets-enter");
     (void)test::write_roster_fixtures(state.path, R"({"version":2,"ais":[{"name":"alpha","accounts":["acct-alpha","acct-more"],"default":"acct-alpha","admin":true}]})");
     test::write_fixture(state.path / "nexus-config" / "accounts.json",
         R"({"version":3,"owner":"pat","accounts":[{"name":"acct-alpha","provider":")" + provider +
-            R"(","billing":"subscription","email":"pat@example.com"},{"name":"acct-more","provider":")" + provider +
+            R"(","billing":"subscription")" + mail + R"(},{"name":"acct-more","provider":")" + provider +
             R"(","billing":"subscription","email":"ada@example.com"}]})");
     test::write_fixture(state.path / "nexus-config" / "driver-launch.json",
                         R"({"version":1,"binaries":{")" + provider + R"(":"/bin/true"}})");
@@ -363,7 +364,7 @@ void enter_signs_in(const std::string& repo_root, const std::string& provider) {
     typed(desktop.window(), "carry on");
     key(desktop.window(), 13);
     require(desktop.pump_until([&] { return pages.size() == 1; }), "Enter opens the page");
-    if (claude) {
+    if (claude && email) {
         require(pages[0].find("?email=pat%40example.com&selectAccount=true") != std::string::npos,
                 "asked for by its email, beside the other account");
     } else {
@@ -391,12 +392,25 @@ void enter_signs_in(const std::string& repo_root, const std::string& provider) {
     require(pages[1] == address, "as it came");
     require(secrets.facts_json().find("code-not-finished") == std::string::npos, "the press ends the notice");
 
-    // Whose login it is, only Claude itself says, and nothing here stands in for it: the end is the other provider's.
-    if (claude) {
+    // Only a login that is there ends well, and only an account with no email needs no word of its provider's on whose it is.
+    if (!claude || email) {
         server.close();
         return;
     }
-    hub.report_signed_in("acct-alpha", true);
+    // Nothing is offered any more, for an AI's ask for the login is open: not signed in, and no sound.
+    const auto nobody = [](const signin::SecretReply&) {};
+    require(server.secrets()->ask(alpha.session_id, "acct-alpha", "oauth-token", "", nobody).empty(), "alpha asks for the login");
+    hub.sign_in_exited("acct-alpha", started[1], "it exited 1");
+    require(desktop.pump_until([&] { return secrets.facts_json().find("\"sign_ins\":[]") != std::string::npos; }), "nothing is offered");
+    for (int i = 0; i < 5; ++i) desktop.pump();
+    require(std::count(heard.begin(), heard.end(), std::string(window::sound_event::kAccountSignedIn)) == 0, "no sound without a login");
+    if (desktop.shell().secret_dialog().is_open()) key(desktop.window(), 27);
+    desktop.pump();
+    hub.report_signed_in("acct-alpha", false);
+    require(desktop.pump_until([&] { return desktop.window().sign_in_takes_send(); }), "offered once more");
+    key(desktop.window(), 13);
+    require(desktop.pump_until([&] { return pages.size() == 3; }), "Enter opens the page");
+    hub.sign_in_printed("acct-alpha", signin::SecretValue(kLogin));
     require(desktop.pump_until([&] { return !heard.empty() && heard.back() == window::sound_event::kAccountSignedIn; }), "the ready sound");
     require(desktop.pump_until([&] { return !desktop.window().sign_in_takes_send(); }), "Enter is the prompt's again");
     server.close();
@@ -409,8 +423,9 @@ int main(int argc, char** argv) {
     try {
         held(argv[1], true);
         held(argv[1], false);
-        enter_signs_in(argv[1], "claude");
-        enter_signs_in(argv[1], "antigravity");
+        enter_signs_in(argv[1], "claude", true);
+        enter_signs_in(argv[1], "claude", false);
+        enter_signs_in(argv[1], "antigravity", false);
         return run(argv[1]);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "engine_desktop_secrets_test: %s\n", e.what());

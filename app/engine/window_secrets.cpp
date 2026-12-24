@@ -77,6 +77,8 @@ void WindowSecrets::took_state() {
         codes_sent_.clear();
         codes_put_away_.clear();
         mine_.clear();
+        declined_.clear();
+        gone_.clear();
         notices_.clear();
         return;
     }
@@ -96,31 +98,51 @@ void WindowSecrets::took_state() {
     }
 }
 
-// What became of the flows this window was in: an account the server offers no more is signed in; one that is offered anew
-// is not, and a code the person gave for it was not enough.
+// What became of the flows this window was in: an account that is offered anew is not signed in, and a code the person gave
+// for it was not enough. One that is offered no more waits for the server's word (settle_gone).
 void WindowSecrets::settle_flows() {
     const std::map<std::string, std::uint64_t> before = std::exchange(mine_, {});
     for (const SignInOffer& o : link_.state().offers) {
         if (mine(o)) mine_[o.account] = o.id;
+        gone_.erase(o.account);
     }
     for (const auto& [account, flow] : before) {
         const SignInOffer* offer = offer_for(account);
         if (offer != nullptr && offer->id == flow) continue;
+        const bool declined = declined_.erase(flow) != 0;
         const bool by_email = asked_by_email_.erase(account) != 0;
         plain_next_.erase(account);
         if (offer == nullptr) {
-            say_for(account, false, std::string());
-            if (env_.signed_in) env_.signed_in();
+            const auto claim = claim_sessions_.find(account);
+            if (!declined && claim != claim_sessions_.end()) gone_[account] = claim->second;
             continue;
         }
         if (by_email) plain_next_.insert(account);
-        if (codes_sent_.count(flow) != 0) say_for(account, false, "code-not-finished");
+        if (!declined && codes_sent_.count(flow) != 0 && still_on(account)) say_for(account, false, "code-not-finished");
     }
 }
 
-bool WindowSecrets::takes_send(const std::string& account, bool needs) const {
+void WindowSecrets::settle_gone() {
+    for (auto it = gone_.begin(); it != gone_.end();) {
+        if (env_.needs && env_.needs(it->first)) {
+            ++it;
+            continue;
+        }
+        if (!env_.account_of || env_.account_of(it->second) == it->first) notices_.end(it->second);
+        it = gone_.erase(it);
+        if (env_.signed_in) env_.signed_in();
+    }
+}
+
+bool WindowSecrets::still_on(const std::string& account) const {
+    const auto it = claim_sessions_.find(account);
+    return it != claim_sessions_.end() && (!env_.account_of || env_.account_of(it->second) == account);
+}
+
+bool WindowSecrets::takes_send(const std::string& account) const {
     if (locked_ || account.empty()) return false;
-    if (!link_.linked()) return needs;
+    const bool needs = env_.needs && env_.needs(account);
+    if (!connected()) return needs;
     const SignInOffer* offer = offer_for(account);
     return offer != nullptr && (needs || mine(*offer));
 }
@@ -224,6 +246,7 @@ bool WindowSecrets::answer(const Ask& asked, SecretValue value) {
     a.account = asked.account;
     a.secret = std::move(code);
     codes_sent_[asked.id] = SentCode{link_.send(std::move(a)), asked.id, asked.account};
+    notices_.end(env_.active().first);      // what was said of the code before it
     return true;
 }
 
@@ -269,6 +292,7 @@ void WindowSecrets::choose(const std::string& account) {
     poll_gate();
     for (const SignInOffer& o : opener_.view()) {
         if (o.account == account || !mine(o) || !owns_active(o.account) || !o.cancelSupported) continue;
+        declined_.insert(o.id);
         if (gate_ && o.id == gate_flow_) {
             SecretValue late;
             if (gate_->stopAndTake(&late)) {
@@ -321,7 +345,7 @@ void WindowSecrets::sign_in(std::uint64_t session, const std::string& account, c
         if (code.empty()) notices_.end(session);
         else say(session, progress, Notice{code, account, provider, {}});
     };
-    if (!link_.linked()) return tell("reconnect", false);
+    if (!connected()) return tell("reconnect", false);
     if (signin::usesLocalSignInPage(provider) && !signin::signsInOnDevicePage(provider) && !can_open_private_page()) {
         return tell("server-machine", false);
     }
@@ -446,6 +470,7 @@ void WindowSecrets::tick() {
     if (link_.revision() != seen_) took_state();
     if (link_.linked() && !locked_) {
         settle_answers();
+        settle_gone();
         step();
         // A progress notice whose sign-in is over ends by itself (models/SignInNotice.tla Sweep).
         notices_.sweep([this](std::uint64_t session) {
