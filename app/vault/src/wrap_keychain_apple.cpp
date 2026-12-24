@@ -10,7 +10,8 @@
 
 #include <string>
 
-// The legacy keychain calls below (SecKeychainOpen, SecKeychainGetStatus, kSecMatchSearchList, kSecUseKeychain) and
+// The legacy keychain calls below (SecKeychainOpen, SecKeychainGetStatus,
+// SecKeychainSetUserInteractionAllowed, kSecMatchSearchList, kSecUseKeychain) and
 // kSecUseAuthenticationUIFail are marked deprecated by macOS, but they are what pins one keychain file and turns
 // every dialog off for a program that is not entitled to the data-protection keychain (wrap_platform.h says why
 // both matter). Their warnings are silenced in this file only.
@@ -64,6 +65,30 @@ CFMutableDictionaryRef item_query(CFStringRef service, CFStringRef account) {
     return q;
 }
 
+// No dialog of any kind while one of these is held: a file keychain asks for its password and for an item's access
+// list through securityd, which kSecUseAuthenticationUIFail is not documented to stop; this switch, for the whole
+// process, is. The earlier setting comes back at the end of the scope.
+class NoKeychainDialog {
+public:
+    NoKeychainDialog() {
+        Boolean was = true;
+        if (SecKeychainGetUserInteractionAllowed(&was) == errSecSuccess) was_ = was;
+        off_ = SecKeychainSetUserInteractionAllowed(false) == errSecSuccess;
+    }
+    ~NoKeychainDialog() {
+        if (off_) (void)SecKeychainSetUserInteractionAllowed(was_);
+    }
+    NoKeychainDialog(const NoKeychainDialog&) = delete;
+    NoKeychainDialog& operator=(const NoKeychainDialog&) = delete;
+    bool off() const { return off_; }
+
+private:
+    Boolean was_ = true;
+    bool off_ = false;
+};
+
+constexpr const char* kDialogsStayOn = "the keychain's dialogs could not be turned off, so it is not asked";
+
 // The pinned keychain file, opened and checked: present, readable and unlocked. Never the session's search list.
 bool open_pinned(const std::string& path, SecKeychainRef* out, std::string& why) {
     *out = nullptr;
@@ -97,6 +122,11 @@ std::string KeychainWrapKeyStore::where(std::string_view id) const {
 
 WrapRead KeychainWrapKeyStore::read(std::string_view id, SecretBytes& key_out, std::string& why) {
     key_out.clear();
+    const NoKeychainDialog quiet;
+    if (!quiet.off()) {
+        why = kDialogsStayOn;
+        return WrapRead::failed;
+    }
     SecKeychainRef kc_ref = nullptr;
     if (!open_pinned(keychain_path_, &kc_ref, why)) return WrapRead::failed;
     Cf<SecKeychainRef> kc(kc_ref);
@@ -133,6 +163,11 @@ WrapRead KeychainWrapKeyStore::read(std::string_view id, SecretBytes& key_out, s
 bool KeychainWrapKeyStore::add(std::string_view id, const SecretBytes& key, std::string& why) {
     if (key.size() != kWrapKeyBytes) {
         why = "malformed wrapping key";
+        return false;
+    }
+    const NoKeychainDialog quiet;
+    if (!quiet.off()) {
+        why = kDialogsStayOn;
         return false;
     }
     SecKeychainRef kc_ref = nullptr;
