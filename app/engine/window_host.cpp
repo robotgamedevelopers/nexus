@@ -212,7 +212,8 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
     bool taken = painter_->input(input, c.time_s, events);
     if (!taken && !events.empty()) {
         // An element that let the input pass first said what it did with it (a menu that closes on a window key): the
-        // window is as that left it before the input goes on.
+        // window is as that left it before the input goes on. The lock has it first, as below.
+        if (!c.shell.header_input(c.time_s, false)) return true;
         dispatch(c, events);
         events.clear();
     }

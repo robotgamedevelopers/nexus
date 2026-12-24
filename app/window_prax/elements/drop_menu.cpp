@@ -123,15 +123,17 @@ public:
         const auto step = menu_.offered(std::move(offer));
         if (step.opened) {
             rows_ = spec_.rows;
-            place_ = true;
+            place_ = came_ = true;
+            went_ = false;
+        } else if (step.closed) {
+            went_ = !came_;   // one that was never said to have opened is not said to have closed
+            place_ = came_ = false;
         }
-        came_ = step.opened;
-        went_ = step.closed && !step.opened;
     }
 
     void declare(Frame& f, PrLayoutNode parent) override {
         if (std::exchange(place_, false) && !anchor(f, anchor_box_, text_inset_)) {
-            went_ = menu_.dismiss().closed;
+            (void)menu_.dismiss();
             came_ = false;
         }
         if (std::exchange(came_, false)) say(f, "menu_opened", "\"tab\":" + jl::json_escape(menu_.tab()) + ",\"by\":\"tab\"");
