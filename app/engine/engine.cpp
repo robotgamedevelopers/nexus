@@ -4010,7 +4010,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
     if (legacy_account_homes_left_) legacy_account_homes_left_ = !move_legacy_account_homes();
     (void)announce_bus_set_aside();
     std::size_t progressed = pump_seat_endpoints();
-    const bool friends_read = read_friends(engine_now_ms());
+    const bool friends_read = false;  // CONTROL: the engine before this change
     progressed += bus_->tick();
     progressed += bus_->dispatch_all();
     // After the mail: what waits for an AI anyway opens its turn, and its friends' news rides on that one.
