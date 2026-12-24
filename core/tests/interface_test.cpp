@@ -12,6 +12,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "check.h"
@@ -924,10 +925,46 @@ void func_slice1_aurora_hardening() {
     }
 }
 
+// ---- begin recorded messages ----
+std::vector<std::pair<const char*, Message>> minor0_messages() {
+    std::vector<std::pair<const char*, Message>> all;
+    Message m;
+    m.kind = MessageKind::hello; m.hello = {Side::window, 1, 0, 0, 0x1122334455667788ull, 1, 2};
+    all.emplace_back("hello", std::move(m)); m = Message{};
+    m.kind = MessageKind::hello_reply; m.hello_reply = {true, 1, 0, "ok"};
+    all.emplace_back("hello_reply", std::move(m)); m = Message{};
+    m.kind = MessageKind::frame_tick; m.frame_tick = {321, 2560, 1440, 1280.0f, 720.0f, 2.0f};
+    all.emplace_back("frame_tick", std::move(m)); m = Message{};
+    m.kind = MessageKind::surface; m.surface = {321, 2560, 1440, 2.0f, SurfaceKind::iosurface, 10240, 2};
+    all.emplace_back("surface", std::move(m)); m = Message{};
+    m.kind = MessageKind::input; m.input = {InputKind::pointer_down, mod::shift, 0, 0, false, false, "", 1.5f, 2.5f, 0.0f, 0.0f, 0, 0, false, 0, 0, 2.0f};
+    all.emplace_back("pointer_down", std::move(m)); m = Message{};
+    m.kind = MessageKind::input; m.input = {InputKind::scroll, 0, 0, 0, false, false, "", 1.5f, 2.5f, 0.0f, -40.0f, 0, 0, false, 0, 0, 1.0f};
+    all.emplace_back("scroll", std::move(m)); m = Message{};
+    m.kind = MessageKind::input; m.input = {InputKind::text, 0, 0, 6, false, true, "\xE6\x97\xA5\xE6\x9C\xAC", 0.0f, 0.0f, 0.0f, 0.0f, 0, 0, false, 0, 0, 1.0f};
+    all.emplace_back("composing", std::move(m)); m = Message{};
+    m.kind = MessageKind::input; m.input = {InputKind::text, 0, 0, 0, false, false, "pasted\ntext", 0.0f, 0.0f, 0.0f, 0.0f, 0, 0, false, 0, 0, 1.0f};
+    all.emplace_back("pasted_text", std::move(m));
+    return all;
+}
+// ---- end recorded messages ----
+
+int record_messages() {
+    for (auto& [name, message] : minor0_messages()) {
+        std::vector<std::uint8_t> bytes;
+        if (!encode_message(message, kMaxFrameBytes, bytes).ok()) return 1;
+        std::printf("RECORD %s ", name);
+        for (const std::uint8_t b : bytes) std::printf("%02x", static_cast<unsigned>(b));
+        std::printf("\n");
+    }
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     const std::string mode = argc > 1 ? argv[1] : "";
+    if (mode == "record") return record_messages();
     const bool run_unit = mode.empty() || mode == "unit";
     const bool run_func = mode.empty() || mode == "functional";
     if (!run_unit && !run_func) {
