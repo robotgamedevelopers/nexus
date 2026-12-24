@@ -145,7 +145,6 @@ std::string mint_broker_session_token(std::string_view secret_key, const CallerC
 bool verify_broker_session_token(std::string_view secret_key, const CallerContext& caller, std::string_view token_hex);
 bool verify_socket_peer_same_uid(core::platform::native_handle fd, std::string& why);
 
-// Workspace floor (`O_NOFOLLOW`/canonicalized `cwd`) and privilege-escalation binary rejection for secrets.exec (F9).
 // H7 hard local-path confinement floor for nexus_ssh copy_to/copy_from.
 //
 // A copy root and what a copy may do there. copy_to reads a local file (needs read); copy_from writes one (needs
@@ -204,10 +203,6 @@ struct SshCopyLocalTarget {
 bool validate_ssh_copy_local_path(const std::string& raw_path, bool is_copy_to, const std::vector<SshCopyRoot>& roots,
                                   SshCopyLocalTarget& out, std::string& why,
                                   const SshCopyFence& fence = SshCopyFence{});
-
-bool validate_secrets_exec_target(const std::string& program, const std::string& cwd,
-                                  const std::vector<std::string>& allowed_roots, std::string& out_resolved_cwd,
-                                  std::string& why);
 
 bool is_nova_bridge_tool_name(std::string_view tool_name);
 

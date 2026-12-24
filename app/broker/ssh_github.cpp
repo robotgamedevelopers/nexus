@@ -1204,6 +1204,131 @@ BrokerInfraResult handle_github(const CallerContext& caller, const JsonValue& ar
     return finish_github(plan, out);
 }
 
+namespace {
+
+// What v1 starts the command from (store_exec.go serverHost): the login's plain environment, its system directories first, so
+// a program in the login's own folders never stands in for one a command handed a secret was meant to find.
+std::vector<std::string> secrets_exec_env(std::string& path) {
+    path = "/opt/nova/sdk/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+    const std::string home = ssh_login_server_home(), login = ssh_login_server_login();
+    if (!home.empty()) path += ":" + home + "/.local/bin:" + home + "/go/bin";
+    std::vector<std::string> env = {"PATH=" + path, "LANG=en_US.UTF-8"};
+    if (!home.empty()) env.push_back("HOME=" + home);
+    if (!login.empty()) {
+        env.push_back("USER=" + login);
+        env.push_back("LOGNAME=" + login);
+    }
+    return env;
+}
+
+// A bare program name as a shell finds it on `path`; a name with a "/" is itself. Empty: not found.
+std::string program_on_path(const std::string& name, const std::string& path) {
+    if (name.find('/') != std::string::npos) return name;
+#if !defined(_WIN32)
+    for (std::size_t at = 0; at <= path.size();) {
+        const std::size_t end = std::min(path.find(':', at), path.size());
+        const std::string file = path.substr(at, end - at) + "/" + name;
+        struct stat st{};
+        if (::stat(file.c_str(), &st) == 0 && S_ISREG(st.st_mode) && ::access(file.c_str(), X_OK) == 0) return file;
+        at = end + 1;
+    }
+#else
+    (void)path;
+#endif
+    return {};
+}
+
+}  // namespace
+
+BrokerRunPlan plan_secrets_exec(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy) {
+    static const std::set<std::string_view> allowed = {"action", "name", "seat", "publicKey", "names", "only",
+                                                       "command", "cwd", "timeoutSeconds"};
+    static const std::set<std::string_view> spoof = {"ai", "account", "owner", "session_id", "is_admin", "admin", "as"};
+    const std::string action = "exec";
+    std::string why;
+    if (!check_unknown_keys(args, allowed, spoof, why)) {
+        return refused_plan(make_refusal(action, "", "secrets.exec", caller.access_domain(), {}, why));
+    }
+    const PolicyDecision dec = policy.evaluate(PolicyQuery{caller, "nexus_secrets", action, "", true, args});
+    if (!dec.allowed) return refused_plan(make_refusal(action, "", dec.capability, dec.domain, dec.key_names, dec.reason));
+    const auto refuse = [&](const std::string& words) {
+        return refused_plan(make_refusal(action, "", dec.capability, dec.domain, {}, words));
+    };
+
+    BrokerRunPlan plan;
+    const JsonValue* cmd_val = args.find("command");
+    if (cmd_val == nullptr || !cmd_val->is_array() || cmd_val->array_val.empty()) {
+        return refuse("nexus_secrets exec: non-empty command array required");
+    }
+    for (const auto& item : cmd_val->array_val) {
+        // The program must be named; an argument may be empty, as in v1.
+        if (!item.is_string() || (item.string_val.empty() && plan.spec.argv.empty()) || has_nul(item.string_val)) {
+            return refuse("nexus_secrets exec: invalid command element");
+        }
+        plan.spec.argv.push_back(item.string_val);
+    }
+    const JsonValue* ov = args.find("only");
+    if (ov == nullptr || !ov->is_array() || ov->array_val.empty()) {
+        return refuse("nexus_secrets exec: non-empty only array of secret names required");
+    }
+    for (const auto& s : ov->array_val) {
+        if (!s.is_string() || !valid_secret_name(s.string_val)) {
+            return refuse("nexus_secrets exec: invalid secret name in only");
+        }
+        if (std::find(plan.key_names.begin(), plan.key_names.end(), s.string_val) != plan.key_names.end()) continue;
+        plan.key_names.push_back(s.string_val);
+        plan.secret_env.emplace_back(s.string_val, s.string_val);
+    }
+    if (!call_seconds(args, 120, 1, plan.timeout_seconds, why)) return refuse("nexus_secrets exec: " + why);
+    plan.timeout_ms = deadline_ms(plan.timeout_seconds, 0);
+
+    std::string path, raw_cwd;
+    plan.spec.env = secrets_exec_env(path);
+    args.get_string("cwd", raw_cwd);
+    // Any absolute directory and any program, as v1's: the admin's own shell has no wall, so a list here would keep out
+    // nothing. No cwd: the runner's, the directory the session works in.
+    if (!raw_cwd.empty()) {
+        std::error_code ec;
+        if (has_nul(raw_cwd) || !std::filesystem::path(raw_cwd).is_absolute() || !std::filesystem::is_directory(raw_cwd, ec)) {
+            return refuse("SECRETS EXEC REFUSED reason=other: the working directory \"" + raw_cwd +
+                          "\" is not an absolute directory");
+        }
+        plan.spec.cwd = raw_cwd;
+    }
+    const std::string program = program_on_path(plan.spec.argv[0], path);
+    if (program.empty()) {
+        return refuse("SECRETS EXEC REFUSED reason=no-command: no program " + plan.spec.argv[0] + " on the PATH " + path);
+    }
+    plan.spec.program = plan.spec.argv[0] = program;
+    plan.tool = "nexus_secrets";
+    plan.as_admin = true;
+    plan.ready = true;
+    plan.action = action;
+    plan.capability = dec.capability;
+    plan.domain = dec.domain;
+    plan.what = "nexus_secrets exec";
+    return plan;
+}
+
+BrokerInfraResult finish_secrets_exec(const BrokerRunPlan& plan, const CommandOutput& out) {
+    if (!out.spawn_error.empty()) {
+        const std::string why = "SECRETS EXEC ERROR: " + out.spawn_error;
+        return BrokerInfraResult{false, false, why, plan.capability, plan.target, plan.action, plan.domain, plan.key_names,
+                                 why};
+    }
+    std::string body = joined_output(out);
+    if (out.timed_out) {
+        body += "\nnexus_secrets exec: timed out after " + std::to_string(plan.timeout_seconds) +
+                " s (the limit, timeoutSeconds), killed";
+    }
+    if (!body.empty() && body.back() != '\n') body.push_back('\n');
+    // v1's status of a command its limit ended: killed by signal 9.
+    const int status = out.timed_out ? 137 : out.exit_code;
+    body += "SECRETS EXEC EXIT " + std::to_string(status);
+    return BrokerInfraResult{status == 0, false, body, plan.capability, plan.target, plan.action, plan.domain,
+                             plan.key_names, (out.timed_out ? "timed out, exit " : "exit ") + std::to_string(status)};
+}
+
 BrokerInfraResult handle_secrets(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,
                                  const BrokerDirectory& dir, ProcessRunner& runner,
                                  const std::vector<std::string>& inherited_env, VaultPromptHost* vault_prompt,
@@ -1232,71 +1357,15 @@ BrokerInfraResult handle_secrets(const CallerContext& caller, const JsonValue& a
     }
 
     if (action == "exec") {
-        const JsonValue* cmd_val = args.find("command");
-        if (cmd_val == nullptr || !cmd_val->is_array() || cmd_val->array_val.empty()) {
-            return make_refusal(action, target, dec.capability, dec.domain, {}, "nexus_secrets exec: non-empty command array required");
+        BrokerRunPlan plan = plan_secrets_exec(caller, args, policy);
+        if (!plan.ready) return std::move(plan.refusal);
+        for (const auto& [env_name, name] : plan.secret_env) {
+            const auto it = dir.raw_secrets_for_tests.find(name);
+            if (it == dir.raw_secrets_for_tests.end() || has_nul(it->second)) continue;
+            if (redactor != nullptr) redactor->register_secret(it->second);
+            plan.spec.env.push_back(env_name + "=" + it->second);
         }
-        std::vector<std::string> argv;
-        for (const auto& item : cmd_val->array_val) {
-            if (!item.is_string() || item.string_val.empty() || has_nul(item.string_val)) {
-                return make_refusal(action, target, dec.capability, dec.domain, {}, "nexus_secrets exec: invalid command element");
-            }
-            argv.push_back(item.string_val);
-        }
-        std::vector<std::string> only;
-        const JsonValue* ov = args.find("only");
-        if (ov == nullptr || !ov->is_array() || ov->array_val.empty()) {
-            return make_refusal(action, target, dec.capability, dec.domain, {}, "nexus_secrets exec: non-empty only array of secret names required");
-        }
-        for (const auto& s : ov->array_val) {
-            if (!s.is_string() || !valid_secret_name(s.string_val)) {
-                return make_refusal(action, target, dec.capability, dec.domain, {}, "nexus_secrets exec: invalid secret name in only");
-            }
-            only.push_back(s.string_val);
-        }
-        int timeout_s = 120;
-        if (const JsonValue* tv = args.find("timeoutSeconds")) {
-            if (!tv->is_int() || tv->int_val < 1 || tv->int_val > 3600) {
-                return make_refusal(action, target, dec.capability, dec.domain, {}, "nexus_secrets exec: timeoutSeconds must be 1..3600");
-            }
-            timeout_s = static_cast<int>(tv->int_val);
-        }
-
-        std::string raw_cwd, resolved_cwd;
-        args.get_string("cwd", raw_cwd);
-        if (!validate_secrets_exec_target(argv[0], raw_cwd, dir.allowed_workspace_roots, resolved_cwd, why)) {
-            return make_refusal(action, target, dec.capability, dec.domain, {}, why);
-        }
-
-        CommandSpec spec;
-        spec.program = argv[0];
-        spec.argv = std::move(argv);
-        spec.cwd = std::move(resolved_cwd);
-        // F9: Scrub inherited broker environment down to safe minimal PATH/HOME/LANG + ONLY secrets named in `only`.
-        spec.env = minimal_safe_env(inherited_env);
-        spec.env.push_back("NEXUS_SECRETS_ONLY=" + join_strings(only, ","));
-        for (const std::string& sec_name : only) {
-            const auto it = dir.raw_secrets_for_tests.find(sec_name);
-            if (it != dir.raw_secrets_for_tests.end() && !has_nul(it->second)) {
-                if (redactor != nullptr) redactor->register_secret(it->second);
-                spec.env.push_back(sec_name + "=" + it->second);
-            }
-        }
-
-        const CommandOutput out = runner.run(spec, timeout_s, {});
-        if (!out.spawn_error.empty()) {
-            return BrokerInfraResult{false, false, "SECRETS EXEC ERROR: " + out.spawn_error, dec.capability, target,
-                                     action, dec.domain, only};
-        }
-        std::string body = out.stdout_text;
-        if (!out.stderr_text.empty()) {
-            if (!body.empty() && body.back() != '\n') body.push_back('\n');
-            body += out.stderr_text;
-        }
-        if (!body.empty() && body.back() != '\n') body.push_back('\n');
-        body += "SECRETS EXEC EXIT " + std::to_string(out.exit_code);
-        return BrokerInfraResult{!out.timed_out && out.exit_code == 0, false, body, dec.capability, target, action,
-                                 dec.domain, only};
+        return finish_secrets_exec(plan, runner.run(plan.spec, sync_seconds(plan.timeout_ms), {}));
     }
 
     if (action == "set") {

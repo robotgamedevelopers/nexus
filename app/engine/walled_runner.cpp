@@ -1238,6 +1238,9 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, WalledP
     const WalledSeatConfig& seat = *seat_opt;
     out_prepared.resolved_session_id = seat.session_id.empty() ? std::string("0") : seat.session_id;
 
+    // nexus_secrets exec, the admin's own command with the values it named: as v1's, a short value is handed over like any
+    // other, and its arguments are not looked through. What it prints is still redacted.
+    const bool admin_exec = req.mode == WalledRunMode::AdminUnwalled && !req.injected_secrets.empty();
     for (const auto& [sec_name, sec_val] : req.injected_secrets) {
         if (!is_valid_env_identifier(sec_name)) {
             return Status{Code::invalid, 0, "walled runner refused: invalid injected secret variable name"};
@@ -1249,7 +1252,7 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, WalledP
             return Status{Code::invalid, 0, "walled runner refused: injected secret contains NUL byte"};
         }
         const std::size_t min_secret_len = vault::RedactorConfig{}.min_secret_len;
-        if (sec_val.size() < min_secret_len) {
+        if (sec_val.size() < min_secret_len && (!admin_exec || sec_val.empty())) {
             return Status{Code::invalid, 0,
                           "walled runner refused: injected secret shorter than redactor minimum length (" +
                               std::to_string(min_secret_len) + " bytes)"};
@@ -1631,7 +1634,7 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, WalledP
             }
 
             std::vector<wall::SecretFinding> findings;
-            if (!wall::EnvArgvGuard::check(req.argv, req.untrusted_env, detector, findings)) {
+            if (!admin_exec && !wall::EnvArgvGuard::check(req.argv, req.untrusted_env, detector, findings)) {
                 const std::string detail =
                     findings.empty() ? "secret detected" : (findings[0].location + ": " + findings[0].reason);
                 return Status{Code::invalid, 0, "wall refused: EnvArgvGuard rejected " + detail};
@@ -1692,6 +1695,8 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
         for (const auto& [name, val] : req.injected_secrets) {
             if (!val.empty()) {
                 per_run_redactor->add_secret(name, val);
+                // One too short for the redactor's own rules, whole wherever it stands, as v1's redact does it.
+                if (req.mode == WalledRunMode::AdminUnwalled) per_run_redactor->add_exact(name, val);
             }
         }
     }

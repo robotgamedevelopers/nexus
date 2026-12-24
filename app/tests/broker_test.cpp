@@ -1079,7 +1079,7 @@ void test_f8_authenticated_hmac_session_peer_uid_and_id_replay() {
 #endif
 }
 
-void test_f9_secrets_exec_env_scrub_cwd_floor_and_privesc_block() {
+void test_secrets_exec_env_cwd_and_audit() {
     RecordingProcessRunner runner;
     runner.next_output.exit_code = 0;
     runner.next_output.stdout_text = "ok\n";
@@ -1089,22 +1089,16 @@ void test_f9_secrets_exec_env_scrub_cwd_floor_and_privesc_block() {
     const std::string allowed_sub = base + "/work";
     const std::string outside_dir = "/tmp/nexus-f9-outside-" + std::to_string(::getpid());
     const std::string link_escape = base + "/escape_etc";
-    const std::string link_sudo = base + "/sneaky_helper";
     CHECK_OK(nexus::core::platform::durable_make_directory(base));
     CHECK_OK(nexus::core::platform::durable_make_directory(allowed_sub));
     CHECK_OK(nexus::core::platform::durable_make_directory(outside_dir));
     ::unlink(link_escape.c_str());
-    ::unlink(link_sudo.c_str());
     CHECK(::symlink("/etc", link_escape.c_str()) == 0);
-    CHECK(::symlink("/usr/bin/sudo", link_sudo.c_str()) == 0);
 #endif
 
     BrokerConfig cfg;
     cfg.directory = sample_directory();
     cfg.directory.raw_secrets_for_tests["UNREQUESTED_SECRET"] = "never-inject-this-999";
-#if !defined(_WIN32)
-    cfg.directory.allowed_workspace_roots = {base};
-#endif
     cfg.process_runner = &runner;
     cfg.inherited_env = {
         "PATH=/usr/bin:/bin",
@@ -1130,32 +1124,38 @@ void test_f9_secrets_exec_env_scrub_cwd_floor_and_privesc_block() {
                        is_err);
     CHECK(is_err);
 
-    // 2. Privilege-escalation & broker binaries (including symlinks to sudo) are refused!
-    std::vector<std::string> bad_progs = {"sudo", "/usr/bin/sudo", "/bin/su", "pkexec", "chown", "chmod",
-                                          "launchctl", "nexus_broker_host", "nova-secrets"};
+    // 2. A cwd that is no absolute directory is refused, in v1's words.
 #if !defined(_WIN32)
-    bad_progs.push_back(link_sudo);
-#endif
-    for (const auto& prog : bad_progs) {
-        (void)extract_text(call_tool_json(srv, admin, id++, "nexus_secrets",
-                                          "{\"action\":\"exec\",\"only\":[\"API_KEY_DEMO\"],\"command\":[\"" + prog + "\",\"id\"]}"),
-                           is_err);
-        CHECK(is_err);
+    for (const std::string& bad_cwd : {std::string("work"), base + "/none"}) {
+        const std::string words = extract_text(
+            call_tool_json(srv, admin, id++, "nexus_secrets",
+                           "{\"action\":\"exec\",\"only\":[\"API_KEY_DEMO\"],\"cwd\":\"" + bad_cwd +
+                               "\",\"command\":[\"/bin/echo\",\"ok\"]}"),
+            is_err);
+        CHECK(is_err && words.find("SECRETS EXEC REFUSED reason=other: the working directory") != std::string::npos);
     }
     CHECK(runner.specs.empty());
 
-#if !defined(_WIN32)
-    // 3. Forbidden / outside / symlink cwds are refused!
-    for (const std::string& bad_cwd : {std::string("/"), std::string("/etc"), outside_dir, link_escape}) {
+    // 3. Any other is taken, and any program: the admin's own shell has no wall (v1 store_exec.go).
+    for (const std::string& cwd : {std::string("/"), std::string("/etc"), outside_dir, link_escape}) {
         (void)extract_text(call_tool_json(srv, admin, id++, "nexus_secrets",
-                                          "{\"action\":\"exec\",\"only\":[\"API_KEY_DEMO\"],\"cwd\":\"" + bad_cwd +
-                                              "\",\"command\":[\"/bin/echo\",\"ok\"]}"),
+                                          "{\"action\":\"exec\",\"only\":[\"API_KEY_DEMO\"],\"cwd\":\"" + cwd +
+                                              "\",\"command\":[\"/bin/chmod\",\"ok\"]}"),
                            is_err);
-        CHECK(is_err);
+        CHECK(!is_err && !runner.specs.empty() && runner.specs.back().cwd == cwd);
     }
-    CHECK(runner.specs.empty());
+    // A failed command's output is in the answer and not in the audit record.
+    runner.next_output.exit_code = 3;
+    runner.next_output.stdout_text = "what the program printed\n";
+    const std::string failed = extract_text(call_tool_json(srv, admin, id++, "nexus_secrets",
+                                                           R"({"action":"exec","only":["API_KEY_DEMO"],"command":["/bin/echo","x"]})"),
+                                            is_err);
+    CHECK(is_err && failed == "what the program printed\nSECRETS EXEC EXIT 3");
+    CHECK(srv.default_audit().snapshot().back().reason == "exit 3");
+    runner.next_output.exit_code = 0;
+    runner.specs.clear();
 
-    // 4. Allowed workspace subdirectory succeeds AND scrubs all inherited host env secrets!
+    // 4. The environment holds nothing of the host's but the named secret.
     (void)extract_text(call_tool_json(srv, admin, id++, "nexus_secrets",
                                       "{\"action\":\"exec\",\"only\":[\"API_KEY_DEMO\"],\"cwd\":\"" + allowed_sub +
                                           "\",\"command\":[\"/bin/echo\",\"ok\"]}"),
@@ -1177,7 +1177,6 @@ void test_f9_secrets_exec_env_scrub_cwd_floor_and_privesc_block() {
     }
 
     ::unlink(link_escape.c_str());
-    ::unlink(link_sudo.c_str());
     ::rmdir(allowed_sub.c_str());
     ::rmdir(outside_dir.c_str());
     ::rmdir(base.c_str());
@@ -2863,7 +2862,7 @@ int main() {
     test_adversarial_jsonrpc_framing_and_redaction_torture();
     test_f7_github_write_gate_and_unknown_tool_fail_closed();
     test_f8_authenticated_hmac_session_peer_uid_and_id_replay();
-    test_f9_secrets_exec_env_scrub_cwd_floor_and_privesc_block();
+    test_secrets_exec_env_cwd_and_audit();
     test_f10_f11_live_pq_tls_toctou_imap_quoting_and_smtp_dot_stuffing();
     test_spot5_host_nova_bridge_real_mock_executables();
     test_h7_ssh_copy_local_path_confinement();

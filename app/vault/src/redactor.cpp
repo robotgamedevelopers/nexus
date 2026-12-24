@@ -95,6 +95,17 @@ void Redactor::add_secret_view(std::string_view name, std::string_view value) {
         add_cand(url_encode(value, true));
         add_cand(url_encode(value, false));
     }
+    add_rules(std::move(added));
+}
+
+void Redactor::add_exact(std::string_view name, const SecretBytes& value) {
+    if (name.empty() || value.empty()) return;
+    std::vector<Candidate> added;
+    added.push_back({std::string(value.view_utf8()), "<" + std::string(name) + ">"});
+    add_rules(std::move(added));
+}
+
+void Redactor::add_rules(std::vector<Candidate> added) {
     std::lock_guard<std::mutex> lk(mu_);
     auto next = std::make_shared<NeedleTable>();
     next->rules = table_->rules;

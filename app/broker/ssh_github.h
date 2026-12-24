@@ -60,6 +60,8 @@ struct BrokerInfraResult {
     std::string action;
     AccessDomain domain = AccessDomain::robotgamedevelopers;
     std::vector<std::string> key_names;
+    // What the audit record says of a call that did not succeed, when it is not a refusal's own text: never the output.
+    std::string audit_reason = {};
 };
 
 BrokerInfraResult handle_own(const CallerContext& caller, const JsonValue& args, OwnedWorkLedger& ledger);
@@ -88,6 +90,9 @@ struct BrokerRunPlan {
     std::string tool;
     CommandSpec spec;
     std::vector<std::pair<std::string, std::string>> secret_env;
+    // nexus_secrets exec, the admin's own command: run as its driver is, in no wall of the broker's (v1 tools/secrets
+    // store_exec.go; the exec_wall.go wall is for an AI that is not the admin, and v2 gives none of those exec).
+    bool as_admin = false;
     // The process's own bound in ms: never 0 for these tools (a value past FOREVER is clamped to it).
     std::uint64_t timeout_ms = 0;
     // The seconds the call asked for, or its default: the number its timed-out words name.
@@ -206,6 +211,14 @@ BrokerInfraResult handle_github(const CallerContext& caller, const JsonValue& ar
                                 const BrokerDirectory& dir, ProcessRunner& runner,
                                 const std::vector<std::string>& inherited_env);
 
+// nexus_secrets exec (v1 tools/secrets/store_exec.go): the command, checked and planned, each name of `only` in secret_env under
+// its own name. The engine looks them up (engine.cpp broker_run): the server's seat of the vault, then the caller's own.
+// The command runs off the loop; the look-ups are made on it. Kept of what it prints: the first 1 MiB of each of its two
+// streams (v1: of both together).
+BrokerRunPlan plan_secrets_exec(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy);
+BrokerInfraResult finish_secrets_exec(const BrokerRunPlan& plan, const CommandOutput& out);
+
+// Every action; exec here is the synchronous path of a server with no walled runner, given only what a test puts in `dir`.
 BrokerInfraResult handle_secrets(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,
                                  const BrokerDirectory& dir, ProcessRunner& runner,
                                  const std::vector<std::string>& inherited_env,

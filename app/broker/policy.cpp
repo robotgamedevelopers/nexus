@@ -252,54 +252,11 @@ bool has_path_component(std::string_view path, std::string_view part) {
     return false;
 }
 
-std::string base_program_name(std::string_view p) {
-    const std::size_t sep = p.find_last_of("/\\");
-    std::string b = to_lower(sep == std::string_view::npos ? p : p.substr(sep + 1));
-    if (b.size() > 4 && b.substr(b.size() - 4) == ".exe") b.resize(b.size() - 4);
-    return b;
-}
-
-bool is_forbidden_exec_basename(std::string_view base) {
-    static constexpr std::array<const char*, 46> kBlocked = {
-        "sudo", "su", "doas", "pkexec", "dzdo", "pfexec", "run0", "gosu", "chroot", "nsenter", "unshare",
-        "mount", "umount", "fusermount", "fusermount3", "passwd", "chsh", "chfn", "newgrp", "gpasswd",
-        "usermod", "useradd", "groupmod", "visudo", "chown", "chmod", "chflags", "setfacl", "chattr",
-        "launchctl", "systemctl", "service", "security", "dscl", "csrutil", "spctl", "kextload", "kmutil",
-        "ssh-agent", "ssh-add", "nexus_broker_host", "nexus_app_host", "nexus-server", "nova-secrets",
-        "gdb", "lldb",
-    };
-    for (const char* b : kBlocked) if (base == b) return true;
-    return base == "strace" || base == "dtrace" || base == "ptrace";
-}
-
 bool under_dir_prefix(std::string_view path, std::string_view root) {
     if (root.empty()) return false;
     while (root.size() > 1 && root.back() == '/') root.remove_suffix(1);
     if (path == root) return true;
     return path.size() > root.size() && path.substr(0, root.size()) == root && path[root.size()] == '/';
-}
-
-bool is_forbidden_cwd_tree(std::string_view canon) {
-    if (canon.empty() || canon == "/") return true;
-    for (const char* comp : {".ssh", ".gnupg", ".aws", ".kube", ".nexus"}) {
-        if (has_path_component(canon, comp)) return true;
-    }
-    static constexpr std::array<const char*, 13> kBlockedTrees = {
-        "/etc", "/private/etc", "/usr", "/bin", "/sbin", "/System", "/Library",
-        "/Volumes", "/root", "/proc", "/sys", "/dev", "/boot",
-    };
-    for (const char* t : kBlockedTrees) if (under_dir_prefix(canon, t)) return true;
-    if (canon == "/Users" || canon == "/home" || canon == "/var" || canon == "/private" || canon == "/private/var") {
-        return true;
-    }
-    // Reject bare /Users/<owner> or /home/<owner> root (require a concrete project/tmp subdirectory).
-    for (std::string_view prefix : {std::string_view("/Users/"), std::string_view("/home/")}) {
-        if (canon.rfind(prefix, 0) == 0) {
-            const std::string_view rest = canon.substr(prefix.size());
-            if (rest.empty() || rest.find('/') == std::string_view::npos) return true;
-        }
-    }
-    return false;
 }
 
 bool has_github_repo_write_grant(const BrokerDirectory& dir, const std::string& ai, std::string_view target_repo) {
@@ -813,140 +770,6 @@ bool validate_ssh_copy_local_path(const std::string& raw_path, bool is_copy_to, 
         canon_target = canon_parent + "/" + fname;
     }
     return ssh_copy_place(canon_target, canon_roots, true, out, why);
-#endif
-}
-
-bool validate_secrets_exec_target(const std::string& program, const std::string& cwd,
-                                  const std::vector<std::string>& allowed_roots, std::string& out_resolved_cwd,
-                                  std::string& why) {
-    why.clear();
-    out_resolved_cwd.clear();
-    if (program.empty() || program.find('\0') != std::string::npos) {
-        why = "SEC REFUSED: invalid program path for nexus_secrets exec";
-        return false;
-    }
-    for (const unsigned char c : program) {
-        if (c < 0x20u || c == 0x7Fu) { why = "SEC REFUSED: control character in program path"; return false; }
-    }
-    if (has_path_component(program, "..")) {
-        why = "SEC REFUSED: path traversal '..' forbidden in nexus_secrets exec program";
-        return false;
-    }
-    if (is_forbidden_exec_basename(base_program_name(program))) {
-        why = "SEC REFUSED: executing privilege-escalation or broker binary '" + program + "' is forbidden";
-        return false;
-    }
-#if !defined(_WIN32)
-    struct stat pst {};
-    if (::stat(program.c_str(), &pst) == 0) {
-        if ((pst.st_mode & (S_ISUID | S_ISGID)) != 0) {
-            why = "SEC REFUSED: setuid/setgid executable '" + program + "' is forbidden in nexus_secrets exec";
-            return false;
-        }
-        char real_prog[PATH_MAX];
-        if (::realpath(program.c_str(), real_prog) != nullptr &&
-            is_forbidden_exec_basename(base_program_name(real_prog))) {
-            why = "SEC REFUSED: symlinked privilege-escalation or broker binary '" + program + "' is forbidden";
-            return false;
-        }
-    }
-#endif
-
-    const std::string target_cwd = !cwd.empty() ? cwd : (!allowed_roots.empty() ? allowed_roots.front() : std::string());
-    if (target_cwd.empty()) return true;
-    if (target_cwd.find('\0') != std::string::npos || has_path_component(target_cwd, "..")) {
-        why = "SEC REFUSED: invalid or traversal cwd '" + target_cwd + "'";
-        return false;
-    }
-#if !defined(_WIN32)
-    if (target_cwd.front() != '/') {
-        why = "SEC REFUSED: nexus_secrets exec cwd must be an absolute path";
-        return false;
-    }
-    const int dir_fd = ::open(target_cwd.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-    if (dir_fd < 0) {
-        why = (errno == ELOOP || errno == ENOTDIR)
-                  ? "SEC REFUSED: nexus_secrets exec cwd cannot be a symlink or non-directory"
-                  : ("SEC REFUSED: nexus_secrets exec cwd inaccessible: " + target_cwd);
-        return false;
-    }
-    struct stat fd_st {};
-    const bool fstat_ok = (::fstat(dir_fd, &fd_st) == 0);
-    ::close(dir_fd);
-    char real_buf[PATH_MAX];
-    if (!fstat_ok || ::realpath(target_cwd.c_str(), real_buf) == nullptr) {
-        why = "SEC REFUSED: failed to canonicalize nexus_secrets exec cwd";
-        return false;
-    }
-    struct stat real_st {};
-    if (::stat(real_buf, &real_st) != 0 || real_st.st_dev != fd_st.st_dev || real_st.st_ino != fd_st.st_ino) {
-        why = "SEC REFUSED: nexus_secrets exec cwd contains symlink traversal or changed during check";
-        return false;
-    }
-    const std::string canon_cwd(real_buf);
-    // Also refuse intermediate symlinks inside any configured allowed_root.
-    if (is_forbidden_cwd_tree(canon_cwd)) {
-        why = "SEC REFUSED: nexus_secrets exec cwd '" + canon_cwd + "' violates workspace confinement floor";
-        return false;
-    }
-    if (!allowed_roots.empty()) {
-        bool in_allowed = false;
-        for (const std::string& r : allowed_roots) {
-            if (r.empty()) continue;
-            char root_buf[PATH_MAX];
-            const std::string canon_root = (::realpath(r.c_str(), root_buf) != nullptr) ? std::string(root_buf) : r;
-            if (under_dir_prefix(canon_cwd, canon_root)) {
-                // Verify no intermediate component between canon_root and target_cwd was a symlink if prefixed by r.
-                if (under_dir_prefix(target_cwd, r) && target_cwd.size() > r.size()) {
-                    std::size_t pos = r.size();
-                    if (target_cwd[pos] == '/') ++pos;
-                    bool bad_link = false;
-                    while (pos < target_cwd.size()) {
-                        const std::size_t sl = target_cwd.find('/', pos);
-                        const std::string sub = target_cwd.substr(0, sl);
-                        struct stat lst {};
-                        if (::lstat(sub.c_str(), &lst) != 0 || S_ISLNK(lst.st_mode)) { bad_link = true; break; }
-                        if (sl == std::string::npos) break;
-                        pos = sl + 1;
-                    }
-                    if (bad_link) {
-                        why = "SEC REFUSED: symlink component inside workspace cwd is forbidden";
-                        return false;
-                    }
-                }
-                in_allowed = true;
-                break;
-            }
-        }
-        if (!in_allowed) {
-            why = "SEC REFUSED: nexus_secrets exec cwd '" + canon_cwd + "' is outside allowed workspace floor";
-            return false;
-        }
-    }
-    out_resolved_cwd = canon_cwd;
-    return true;
-#else
-    std::error_code ec;
-    const auto p = std::filesystem::path(target_cwd);
-    if (!p.is_absolute() || std::filesystem::is_symlink(p, ec) || !std::filesystem::is_directory(p, ec)) {
-        why = "SEC REFUSED: nexus_secrets exec cwd must be an absolute non-symlink directory";
-        return false;
-    }
-    const std::string canon_cwd = std::filesystem::canonical(p, ec).generic_string();
-    if (ec || is_forbidden_cwd_tree(canon_cwd)) {
-        why = "SEC REFUSED: nexus_secrets exec cwd violates workspace confinement floor";
-        return false;
-    }
-    if (!allowed_roots.empty()) {
-        bool ok = false;
-        for (const std::string& r : allowed_roots) {
-            const std::string cr = std::filesystem::weakly_canonical(std::filesystem::path(r), ec).generic_string();
-            if (!ec && under_dir_prefix(canon_cwd, cr)) { ok = true; break; }
-        }
-        if (!ok) { why = "SEC REFUSED: nexus_secrets exec cwd outside allowed workspace floor"; return false; }
-    }
-    out_resolved_cwd = canon_cwd;
-    return true;
 #endif
 }
 
@@ -1556,17 +1379,6 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
                     dec.allowed = false;
                     dec.reason = "SEC REFUSED: nexus_secrets exec requires non-empty only array of secret names";
                     return dec;
-                }
-                const JsonValue* cv = query.arguments.find("command");
-                if (cv != nullptr && cv->is_array() && !cv->array_val.empty() && cv->array_val[0].is_string()) {
-                    std::string cwd, resolved, why;
-                    query.arguments.get_string("cwd", cwd);
-                    if (!validate_secrets_exec_target(cv->array_val[0].string_val, cwd, dir_.allowed_workspace_roots,
-                                                      resolved, why)) {
-                        dec.allowed = false;
-                        dec.reason = why;
-                        return dec;
-                    }
                 }
             }
             dec.allowed = true;
