@@ -4568,7 +4568,8 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
         CHECK(!sent.empty() && sent.back().find("person-after-restart") != std::string::npos);
     }
 
-    // 2. UsageLimit with NO resets_at (reset_at == 0) and NO fallback MUST still refuse (matches admin_start & AppDrivers.tla).
+    // 2. UsageLimit with NO resets_at (reset_at == 0) and NO fallback MUST still hold (matches admin_start &
+    // AppDrivers.tla): nothing starts, and the person's prompt waits in the queue.
     {
         st::MemFs mem;
         std::unique_ptr<st::Store> store;
@@ -4595,8 +4596,10 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
         CHECK(mgr->session("s-ul0")->credits.reset_at() == 0);
 
         std::uint64_t t2 = 0;
-        CHECK(mgr->submit_prompt("s-ul0", "person-probe", &t2, /*is_peer=*/false).code() ==
-              st::Status::Code::Refused);
+        const std::size_t spawned = host.spawned_specs().size();
+        CHECK(mgr->submit_prompt("s-ul0", "person-probe", &t2, /*is_peer=*/false).is_ok());
+        CHECK(host.spawned_specs().size() == spawned);
+        CHECK(mgr->session("s-ul0")->queue.size() == 1 && mgr->session("s-ul0")->queue[0].text == "person-probe");
         CHECK(t2 == 0 && mgr->session("s-ul0")->driver_down && mgr->session("s-ul0")->open_turn == 0);
     }
 
