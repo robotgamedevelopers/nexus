@@ -2368,6 +2368,15 @@ void test_github_floor_h10_all_six_bypasses() {
             is_err);
         CHECK(is_err && text.find("give the gh pr subcommand before --comment") != std::string::npos && runner.specs.empty());
     }
+    // A non-admin's write dressed as a read: gh takes the word after the flag for its value, and the next for the
+    // subcommand.
+    for (const char* args : {R"({"args":["issue","-c","view","close","5","-R","robotgamedevelopers/nexus"]})",
+                             R"({"args":["label","-f","list","create","-R","robotgamedevelopers/nexus"]})",
+                             R"({"args":["run","-v","view","cancel","5","-R","robotgamedevelopers/nexus"]})",
+                             R"({"args":["release","--draft","list","create","v1","-R","robotgamedevelopers/nexus"]})"}) {
+        const std::string text = extract_text(call_tool_json(srv, non_admin, id++, "nexus_github", args), is_err);
+        CHECK(is_err && text.find("subcommand before") != std::string::npos && runner.specs.empty());
+    }
 
     // Positive controls: safe allowlisted reads & admin writes in allowed org succeed cleanly,
     // and gh runs with private 0700 cwd!
