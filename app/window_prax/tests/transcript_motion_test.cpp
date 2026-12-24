@@ -363,6 +363,35 @@ void a_small_scroll_leaves_the_end() {
           "each of its pixels counts: " + std::to_string(r.top(30) - before) + " of 60");
 }
 
+// A wheel's notch is smoothed, and neither the entries arriving meanwhile nor the end it leaves take any of it.
+void a_wheels_notch_glides_all_the_way() {
+    Rig r;
+    lines(r.facts, 1, 60);
+    r.tree();
+    r.frame();
+    const float before = r.top(30);
+    core::interface::Input notch;
+    notch.kind = InputKind::scroll;
+    notch.x = 200;
+    notch.y = 150;
+    notch.dy = 3 * core::interface::kScrollLinePoints;
+    notch.scroll_lines = true;
+    check(!r.window.offer(notch), "a wheel is never taken from Prax");
+    r.window.push(notch);
+    r.frame();
+    r.frame();
+    const float soon = r.top(30) - before;
+    for (int i = 0; i < 60; ++i) {
+        r.facts.add(1, "arriving " + std::to_string(i));
+        r.frame();
+    }
+    const float went = r.top(30) - before;
+    check(soon < went && went > 40, "it glides: " + std::to_string(soon) + " then " + std::to_string(went));
+    const float there = r.top(30);
+    for (int i = 0; i < 10; ++i) r.frame();
+    check(std::fabs(r.top(30) - there) < 0.5f, "and rests");
+}
+
 void the_keys_scroll() {
     Rig r;
     lines(r.facts, 1, 80);
@@ -577,6 +606,7 @@ int main() {
     using namespace nexus::app::window_prax;
     the_view_follows_the_end_and_the_person();
     a_small_scroll_leaves_the_end();
+    a_wheels_notch_glides_all_the_way();
     the_keys_scroll();
     each_session_keeps_its_place();
     find_shows_each_match();

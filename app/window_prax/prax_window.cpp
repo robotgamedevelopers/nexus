@@ -411,7 +411,9 @@ bool PraxWindow::offer(const core::interface::Input& input) {
 
 void PraxWindow::push(const core::interface::Input& input) {
     PrAppEvent event{};
-    if (impl_->ui != nullptr && prax_event(input, event)) prUiPushEvent(impl_->ui, kPrUiViewportMain, &event);
+    if (impl_->ui == nullptr || !prax_event(input, event)) return;
+    event.time = impl_->time_s;   // what tells one turn of a wheel from the next
+    prUiPushEvent(impl_->ui, kPrUiViewportMain, &event);
 }
 
 void PraxWindow::leave() {
