@@ -1367,14 +1367,15 @@ Status ServerSync::handle_blob_request(store::ByteSpan body, const SyncVersion& 
     store::Reader r(body);
     std::string blob_id = r.str();
     if (!r.ok() || !r.done() || blob_id.empty()) return Status::make(Code::Refused, "malformed BlobRequest");
-    // Longer than any path with its session: nothing of it is kept.
-    if (blob_id.size() > kMaxBlobIdBytes) return Status::make(Code::Refused, "a blob id longer than a path can be");
     auto it = blobs_.find(blob_id);
     if (it != blobs_.end()) return send_blob_payload(blob_id, it->second);
     // Already awaited: the one answer coming serves this request too.
     if (blobs_awaited_.count(blob_id) != 0) return Status::ok();
     const bool reads_refusal =
         asker.wire_major > kWireMajor || (asker.wire_major == kWireMajor && asker.wire_minor >= kWireMinorBlobRefused);
+    // Longer than any path with its session. An AI's reply can name one, and the person's window then asks for it: it is
+    // answered as any image that cannot be shown, never an error of the link. Nothing of it is kept.
+    if (blob_id.size() > kMaxBlobIdBytes) return send_blob_refusal_unlocked(blob_id, "path-too-long", reads_refusal);
     BlobResolution resolution;
     if (blob_resolver_) resolution = blob_resolver_(blob_id);
     if (resolution.later) {

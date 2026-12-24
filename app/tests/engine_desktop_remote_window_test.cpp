@@ -234,6 +234,18 @@ void link_life(const char* repo_root) {
             }),
             "each file is put in its AI's folder, and this window told where");
 
+    // A reply can name an image by a path longer than any there is. Each window that shows it is told so, core's own too,
+    // and nobody's link or server ends for it.
+    const std::string endless = sync::reply_image_blob_id(w.session(), "/" + std::string(5000, 'p'));
+    require(own->window_sync()->request_blob(endless).is_ok() && w.window->window_sync()->request_blob(endless).is_ok(), "asked for");
+    require(w.until([&] {
+                if (const auto st = w.server->server_sync()->tick(); !st.is_ok()) throw std::runtime_error("the server's own window's sync failed: " + st.message);
+                return own->window_sync()->blob_refusal(endless) == "path-too-long" &&
+                       w.window->window_sync()->blob_refusal(endless) == "path-too-long";
+            }),
+            "both are told the path is too long");
+    require(w.door->windows() == 1 && w.connected(), "and both go on");
+
     // An image of its AI's folder, asked for by this window and not by core's own: it is given here.
     const auto picture = w.state.path / "work" / "alpha" / "plot.png";
     fs::create_directories(picture.parent_path());

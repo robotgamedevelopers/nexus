@@ -514,8 +514,8 @@ private:
     };
     std::map<std::uint64_t, AttachedWindow> windows_;   // attach_window's, by name
     std::uint64_t next_window_ = 1;
-    // Its link finds no sync at its next turn, and ends (window_door.cpp).
     std::string window_name_key_;   // what names a window's commands where every window reads (ServerOptions::public_name)
+    // A window whose id another says is ended: its link finds no sync at its next turn (window_door.cpp).
     sync::WindowClaims claims_{[this](std::uint64_t window) { detach_window(window); }};
     std::uint64_t next_sync_conn_id_ = 1;
     std::uint64_t active_sync_conn_id_ = 0;
