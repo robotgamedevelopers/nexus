@@ -164,7 +164,7 @@ int stand_in_harness() {
             } else if (method == "session/prompt" || method == "turn/start") {
                 const JsonValue* body = params->find("prompt") != nullptr ? params->find("prompt") : params->find("input");
                 std::string text;
-                if (body != nullptr && !body->array_val.empty()) body->array_val[0].get_string("text", text);
+                if (body != nullptr && !body->array_val.empty()) body->array_val.back().get_string("text", text);
                 const std::size_t at = text.rfind("LINES:");
                 JsonValue calls;
                 if (at == std::string::npos || !broker::parse_json(text.substr(at + 6), calls, why, false, 1u << 26)) {
