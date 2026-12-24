@@ -291,17 +291,17 @@ core_tlc(core_tlc_toggle_every_show_moves WCoreToggleEveryShowMoves witnesses/WC
 core_tlc(core_tlc_toggle_stale_frame WCoreToggleStaleFrame witnesses/WCoreToggleStaleFrame.cfg invariant PROPERTY VeiledIsDark NODEADLOCK)
 foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
     core_tlc(core_tlc_overlay_trace_${seed} CoreOverlayTrace CoreOverlayTrace.cfg pass
-             WALK core_overlay_walk DATA CoreOverlayTraceData SEED ${seed} STEPS 400)
+             WALK core_overlay_walk DATA CoreOverlayTraceData SEED ${seed} STEPS 800)
     core_tlc(core_tlc_toggle_motion_trace_${seed} CoreToggleMotionTrace CoreToggleMotionTrace.cfg pass
-             WALK core_overlay_walk DATA CoreToggleMotionTraceData SEED ${seed} STEPS 400)
+             WALK core_overlay_walk DATA CoreToggleMotionTraceData SEED ${seed} STEPS 800)
 endforeach()
 # Each fault is in the window the walk gives the overlay, or in an input kept from it: the bindings can fail.
 core_tlc(core_tlc_overlay_trace_strand CoreOverlayTrace CoreOverlayTrace.cfg invariant PROPERTY Matches
-         WALK core_overlay_walk DATA CoreOverlayTraceData SEED 1 STEPS 400 FAULTY strand)
+         WALK core_overlay_walk DATA CoreOverlayTraceData SEED 1 STEPS 800 FAULTY strand)
 core_tlc(core_tlc_overlay_trace_switchkept CoreOverlayTrace CoreOverlayTrace.cfg deadlock
-         WALK core_overlay_walk DATA CoreOverlayTraceData SEED 1 STEPS 400 FAULTY switchkept)
+         WALK core_overlay_walk DATA CoreOverlayTraceData SEED 1 STEPS 800 FAULTY switchkept)
 core_tlc(core_tlc_toggle_motion_trace_linger CoreToggleMotionTrace CoreToggleMotionTrace.cfg invariant PROPERTY Matches
-         WALK core_overlay_walk DATA CoreToggleMotionTraceData SEED 1 STEPS 400 FAULTY linger)
+         WALK core_overlay_walk DATA CoreToggleMotionTraceData SEED 1 STEPS 800 FAULTY linger)
 
 # The window host's one scratch buffer (WindowScratch.tla, layer 8: window/shared_scratch.h, used by linux.cpp).
 core_tlc(core_tlc_window_scratch WindowScratch WindowScratch.cfg pass)

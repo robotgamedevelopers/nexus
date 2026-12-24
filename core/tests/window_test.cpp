@@ -127,7 +127,7 @@ public:
         return st;
     }
     void tick_begins(std::uint64_t tick) noexcept override { if (ctrl_ && ctrl_->overlay) ctrl_->overlay->begin_tick(tick); }
-    void frame_shown(std::uint64_t answers) override { if (ctrl_ && ctrl_->overlay) ctrl_->overlay->frame_ready(answers, 0); }
+    void frame_shown(std::uint64_t answers) override { if (ctrl_ && ctrl_->overlay) ctrl_->overlay->frame_ready(answers, 0.01); }
     win::Status readback(const win::SurfaceBacking* backing, const win::SurfaceDesc& desc,
                          std::uint32_t& out_w, std::uint32_t& out_h, std::vector<std::uint8_t>& out_rgba) override {
         return inner_->readback(backing, desc, out_w, out_h, out_rgba);

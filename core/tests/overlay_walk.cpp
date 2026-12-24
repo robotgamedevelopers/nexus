@@ -57,8 +57,8 @@ int main(int argc, char** argv) {
     Port port;
     port.strand = args.faulty == "strand";
     port.linger = args.faulty == "linger";
-    port.grant = [&] { return rng.below(4) != 0; };
-    port.recover = [&] { return rng.below(3) == 0; };
+    port.grant = [&] { return rng.below(3) != 0; };
+    port.recover = [&] { return rng.below(2) == 0; };
     win::Overlay overlay(port);
     Reached reached;
     std::vector<std::string> records;
@@ -112,7 +112,7 @@ int main(int argc, char** argv) {
     const std::size_t want = static_cast<std::size_t>(args.steps) + 1;
     for (int rounds = 0; records.size() < want && rounds < args.steps * 100; ++rounds) {
         now += static_cast<double>(rng.below(20000)) / 1e6;
-        if (rng.below(40) == 0) now += 0.6;  // past the key check
+        if (rng.below(12) == 0) now += 0.6;  // past the key check
         overlay.begin_tick(++tick);
         switch (rng.below(20)) {
             case 0: case 1: case 2:
@@ -130,7 +130,7 @@ int main(int argc, char** argv) {
                     overlay.note_switched_away();
                 }
                 break;
-            case 6:
+            case 6: case 9: case 10:
                 if (!overlay.active()) break;
                 port.keyboard = rng.below(2) == 0 ? Port::Keyboard::prior : Port::Keyboard::other;
                 if (!motion_trace) record("lose", OverlayAct::none);
