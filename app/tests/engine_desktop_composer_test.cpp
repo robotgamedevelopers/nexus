@@ -140,6 +140,7 @@ void run(const char* repo_root) {
         const auto bubbles = [&] { return desk.window().sending_bubbles(sid); };
         const auto settled = [&] { return bubbles().empty() && desk.window_sync()->pending_command_count() == 0; };
         const auto flash = [&] { return desk.shell().cursor_for_session(sid).state().nudge_flash; };
+        const auto nudges = [&] { return desk.shell().scanner_nudges(sid); };
         const auto idle = [&] {
             host.enqueue_stdout("alpha", kResult);
             require(desk.pump_until([&] { return snap()->open_turn == 0 && settled(); }), "the turn ends");
@@ -182,13 +183,17 @@ void run(const char* repo_root) {
         require(desk.transcript(sid)->committed_entries().front().text == said.front(), "and in the transcript");
 
         // Empty, the AI works, nothing unread: the nudge alone.
-        require(p.press(kEnter) == nudge, "a cosmetic nudge");
+        auto flashed = nudges();
+        require(p.press(kEnter) == nudge && nudges() == flashed + 1, "a cosmetic nudge flashes the working bar");
+        require(p.press(kEnter) == nudge && nudges() == flashed + 2, "and every press again");
         desk.pump();
         require(said.size() == 1 && interrupts == 0, "it sends and stops nothing");
 
         // A draft, nothing waiting, Command-Enter: sent normally, no interrupt; the AI reads it in its own time.
         p.type("second");
+        flashed = nudges();
         require(p.press(kEnter, kCommand) == send && desk.pump_until(settled), "Command-Enter sends the draft");
+        require(nudges() == flashed, "a plain send flashes nothing");
         require(snap()->queue.size() == 1 && said.size() == 1, "and it waits for the AI");
 
         // Empty, the AI works with something unread, Enter: taken.
@@ -201,7 +206,9 @@ void run(const char* repo_root) {
         p.press(kEnter);
         require(desk.pump_until(settled) && snap()->queue.size() == 1, "one waits");
         p.type("fourth");
+        flashed = nudges();
         require(p.press(kEnter, kCommand) == nudge && desk.pump_until([&] { return said.size() == 3; }), "the full send");
+        require(nudges() == flashed + 1, "a full send flashes the bar once");
         require(said.back() == "third\n\nfourth", "both, the draft last");
 
         // The same with the first still on its way: the take goes after it.
