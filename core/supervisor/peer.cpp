@@ -383,8 +383,8 @@ void ProcessPeer::send_frame_tick(PairId pair, std::uint64_t frame_seq) {
     const window::WindowGeometry& g = presenter_.geometry();
     interface::Message tick{};
     tick.kind = interface::MessageKind::frame_tick;
-    tick.frame_tick = {frame_seq, g.width_px, g.height_px, static_cast<float>(g.width_px), static_cast<float>(g.height_px),
-                       g.scale};
+    tick.frame_tick = {frame_seq, g.width_px, g.height_px, static_cast<float>(g.width_px) / g.scale,
+                       static_cast<float>(g.height_px) / g.scale, g.scale, 0, g.headroom, g.potential_headroom};
     if (Status s = side.session->send(side.conn, tick); !s.ok()) {
         ended(pair, side, 1, s.what);
     } else {

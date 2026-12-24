@@ -41,6 +41,14 @@ struct WindowGeometry {
     float scale = 1.0f;
     SafeAreaInsets safe_area{};
     bool focused = true;
+    // How many times brighter than white the display shows now, and could: 1 for one that cannot, 0 not known.
+    float headroom = 0.0f, potential_headroom = 0.0f;
+};
+
+// Why Presenter::wait returned.
+struct FrameWake {
+    bool display_ticked = false;     // the display is ready for another frame
+    std::uint64_t present_at_ns = 0; // when it shows it, in nanoseconds of std::chrono::steady_clock; 0: not known
 };
 
 struct WindowOptions {
@@ -94,6 +102,7 @@ struct SurfaceDesc {
     std::uint32_t stride = 0;
     PixelFormat format = PixelFormat::rgba8;
     TextCaret text_caret{};
+    std::uint32_t color_space = interface::color_space::unspecified;
 };
 
 struct PresenterSnapshot {
@@ -158,6 +167,11 @@ public: explicit Presenter(TraceObserver* observer = nullptr);
     Status exit_rescue(OwnerId recovered_owner);
 
     Status tick_frame(interface::FrameTick& out_tick);
+    // Waits, on the window's thread, until there is something to do: the display ticked, the person did something, or
+    // one of `connections` has something to read (they stay the caller's: unwatch() before closing them). In place of a sleep between frames. A window the display does not tick (hidden, covered, headless)
+    // is still woken, more slowly. Only a host with a window's events of its own has it (macOS).
+    Status wait(const std::vector<platform::native_handle>& connections, FrameWake& out);
+    void unwatch() noexcept;
     Status inject_event(const WindowEvent& ev);
     bool pop_input(interface::Message& scratch_msg, OwnerId& out_target, bool& out_is_rescue_toggle);
     Status readback_presented(std::uint32_t& out_w, std::uint32_t& out_h, std::vector<std::uint8_t>& out_rgba);

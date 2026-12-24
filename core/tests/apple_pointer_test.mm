@@ -71,10 +71,10 @@ int main() {
         CHECK(!event.scroll_lines && event.dx == 1.0f && event.dy == -2.0f && event.scroll_phase == sp::change);
         CHECK(!translate_mac_scroll(flipped, NSMakePoint(300, 300), 0, 1, false, sp::none, event));
         CHECK(mac_scroll_phase(NSEventPhaseNone, NSEventPhaseNone) == sp::none);
-        CHECK(mac_scroll_phase(NSEventPhaseMayBegin, NSEventPhaseNone) == sp::none);
+        CHECK(mac_scroll_phase(NSEventPhaseMayBegin, NSEventPhaseNone) == sp::begin);
         CHECK(mac_scroll_phase(NSEventPhaseBegan, NSEventPhaseNone) == sp::begin);
         CHECK(mac_scroll_phase(NSEventPhaseChanged, NSEventPhaseNone) == sp::change);
-        CHECK(mac_scroll_phase(NSEventPhaseStationary, NSEventPhaseNone) == sp::change);
+        CHECK(mac_scroll_phase(NSEventPhaseStationary, NSEventPhaseNone) == sp::none);
         CHECK(mac_scroll_phase(NSEventPhaseEnded, NSEventPhaseNone) == sp::end);
         CHECK(mac_scroll_phase(NSEventPhaseCancelled, NSEventPhaseNone) == sp::end);
         CHECK(mac_scroll_phase(NSEventPhaseNone, NSEventPhaseBegan) == sp::momentum);

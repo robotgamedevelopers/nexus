@@ -69,15 +69,16 @@ inline bool is_mac_pointer_event(NSEventType t) noexcept {
            t == NSEventTypeRightMouseDragged || t == NSEventTypeOtherMouseDragged;
 }
 
-// A trackpad's gesture, then the coast after it, as interface::scroll_phase says; a wheel has neither.
+// A trackpad's gesture, then the coast after it, as interface::scroll_phase says; a wheel has neither. As v1's window
+// was told them (Prax's app_appkit_window.mm): a gesture may begin as the fingers touch, before they move.
 inline std::uint32_t mac_scroll_phase(NSEventPhase phase, NSEventPhase momentum) noexcept {
     namespace sp = interface::scroll_phase;
-    if (momentum != NSEventPhaseNone)
-        return (momentum & (NSEventPhaseEnded | NSEventPhaseCancelled)) != 0 ? sp::end : sp::momentum;
-    if ((phase & NSEventPhaseBegan) != 0) return sp::begin;
+    if ((phase & (NSEventPhaseMayBegin | NSEventPhaseBegan)) != 0) return sp::begin;
+    if ((phase & NSEventPhaseChanged) != 0) return sp::change;
     if ((phase & (NSEventPhaseEnded | NSEventPhaseCancelled)) != 0) return sp::end;
-    if ((phase & (NSEventPhaseChanged | NSEventPhaseStationary)) != 0) return sp::change;
-    return sp::none;  // a wheel, or fingers resting (NSEventPhaseMayBegin)
+    if ((momentum & (NSEventPhaseBegan | NSEventPhaseChanged)) != 0) return sp::momentum;
+    if ((momentum & (NSEventPhaseEnded | NSEventPhaseCancelled)) != 0) return sp::end;
+    return sp::none;
 }
 
 inline bool translate_mac_scroll(NSView* view, NSPoint window_point, CGFloat dx, CGFloat dy,

@@ -101,7 +101,8 @@ inline constexpr std::uint32_t rgba16f = 3;  // minor 1: half floats, 8 bytes a 
 }
 namespace color_space {
 inline constexpr std::uint32_t unspecified = 0;    // as minor 0: the display's own, 8 bits a channel
-inline constexpr std::uint32_t extended_srgb = 1;  // sRGB's curve, carried on past 1.0 for light brighter than white
+inline constexpr std::uint32_t srgb = 1;
+inline constexpr std::uint32_t extended_srgb = 2;  // sRGB's curve, carried on past 1.0 for light brighter than white
 }
 
 struct FrameTick {
