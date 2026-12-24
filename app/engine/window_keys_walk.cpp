@@ -153,7 +153,7 @@ int main(int argc, char** argv) {
             break;
         case 1:
             over(secret, "secret");
-            if (secret) ok = shell.open_secret_prompt(0, "ada", "fixture", "key").is_ok();
+            if (secret) ok = shell.open_secret_prompt(shell.tab_strip().active_tab_id(), "ada", "fixture", "key").is_ok();
             else (void)shell.cancel_secret_dialog();
             break;
         case 2:

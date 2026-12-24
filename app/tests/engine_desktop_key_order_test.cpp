@@ -9,10 +9,8 @@
 #include "app/engine/window_actions.h"
 #include "app/engine/window_host.h"
 #include "app/sync/wire.h"
-#include "app/window_prax/page/page_view.h"
-#include "app/window_prax/prax_painter.h"
+#include "app/window_prax/tests/page_fixture.h"
 
-#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <exception>
@@ -41,25 +39,12 @@ constexpr std::uint32_t kCommand = ci::mod::alt;
 double g_now = 10.0;   // the window's clock, for paint and input alike
 
 // The one page there is. Its colour counts, in green, the keys it heard, and turns red for good at one that is no "p".
-struct World {
-    std::string body = "<!doctype html><style>html,body{margin:0}</style><input id=f style='opacity:0'><script>"
-                       "document.getElementById('f').focus();var n=0,bad=0;function show(){var c='rgb('+(bad?255:16)+','+(n%200+40)+',48)';"
-                       "document.documentElement.style.background=document.body.style.background=c;}show();"
-                       "['keydown','keyup','input'].forEach(function(k){addEventListener(k,function(e){"
-                       "var c=k=='input'?e.data:e.key;if(c!='p')bad=1;n++;show();},true);});</script>";
-    std::atomic<double> ms{0};
-
-    static void answer(void* context, PrFetchInterceptRequest* request) {
-        const World& w = *static_cast<World*>(context);
-        const PrFetchHeader type{"Content-Type", "text/html; charset=utf-8"};
-        const PrFetchInterceptResponse response{.status = 200, .type = PrFetchResponseType_Basic, .headers = &type,
-            .headerCount = 1, .body = PrByteView{reinterpret_cast<const std::uint8_t*>(w.body.data()), w.body.size()},
-            .url = {}};
-        prFetchInterceptRequestRespond(request, &response);
-    }
-    static double now(void* context) { return static_cast<World*>(context)->ms.load(); }
-    static double wall(void* context) { return 1794326567000.0 + now(context); }
-};
+constexpr const char* kPage =
+    "<!doctype html><style>html,body{margin:0}</style><input id=f style='opacity:0'><script>"
+    "document.getElementById('f').focus();var n=0,bad=0;function show(){var c='rgb('+(bad?255:16)+','+(n%200+40)+',48)';"
+    "document.documentElement.style.background=document.body.style.background=c;}show();"
+    "['keydown','keyup','input'].forEach(function(k){addEventListener(k,function(e){"
+    "var c=k=='input'?e.data:e.key;if(c!='p')bad=1;n++;show();},true);});</script>";
 
 void run(const std::string& repo_root) {
     test::Scratch state("nexus-key-order");
@@ -80,9 +65,8 @@ void run(const std::string& repo_root) {
         return engine::AnimationClock::Clock::time_point{} +
                std::chrono::duration_cast<engine::AnimationClock::Clock::duration>(std::chrono::duration<double>(g_now));
     };
-    World world;
-    const window_prax::PageHost pages{World::answer, &world, World::now, World::wall, &world};
-    config.window_painter = window_prax::make_prax_painter(&pages);
+    window_prax::PageFixture world(kPage);
+    config.window_painter = world.make_painter();
     engine::UnifiedServerEngine server(config);
     require(server.open().ok(), "a fresh server");
     Desktop desktop(server, config);
@@ -101,7 +85,7 @@ void run(const std::string& repo_root) {
     const auto draw = [&](int rounds = 1) {
         for (int i = 0; i < rounds; ++i) {
             g_now += 0.02;
-            world.ms = world.ms.load() + 20;
+            world.advance_ms(20);
             server.pump_sync();
             require(window.render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard", "", ++frame, kW, kH,
                                                rgba, 1.0f, nullptr, true).ok(), "a frame");
