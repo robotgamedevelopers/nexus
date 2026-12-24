@@ -8,6 +8,7 @@
 #include "app/engine/dashboard_tabs.h"
 #include "app/engine/roster_selection.h"
 #include "app/engine/tab_layout.h"
+#include "app/sync/ai_info.h"
 #include "app/engine/tab_order.h"
 #include "app/sync/session_action.h"
 #include "app/engine/secret_service.h"
@@ -5684,6 +5685,14 @@ void UnifiedWindowEngine::sync_roster_tabs() {
         tab.group = window::TabGroup::Ai;
         tabs.push_back(std::move(tab));
     }
+    // In the server's order, which is ais.json's (v1.0.80: src/sync/ai_strip.cpp); one it says nothing of yet stands last.
+    std::map<std::string, std::uint32_t> places;
+    for (const auto& ai : sync::read_replicated_ai_infos(*win_sync_)) places[ai.ai] = ai.order;
+    const auto place = [&](const window::TabState& tab) {
+        const auto found = places.find(tab.title);
+        return found == places.end() ? std::numeric_limits<std::uint32_t>::max() : found->second;
+    };
+    std::stable_sort(tabs.begin(), tabs.end(), [&](const auto& a, const auto& b) { return place(a) < place(b); });
     if (tab_order_) tab_order_->arrange(tabs);
     const auto status = shell_.tab_strip().reconcile_roster_tabs(tabs);
     if (!status.is_ok()) {

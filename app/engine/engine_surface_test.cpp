@@ -111,6 +111,11 @@ bool live_selected_tab_opacity(const ae::EngineConfig& config) {
     ae::UnifiedWindowEngine window(config);
     if (!expect(server.start().is_ok() && window.open(&link.window_side()).ok(),
                 "open window with a live settings connection")) return false;
+    nexus::app::window::TabState shown;   // a tab no server's list takes away
+    shown.tab_id = 7;
+    shown.group = nexus::app::window::TabGroup::Terminal;
+    shown.title = "Terminal";
+    if (!expect(window.shell().open_tab(shown).is_ok(), "open a tab to show")) return false;
 
     constexpr std::uint32_t width = 160;
     constexpr std::uint32_t height = 96;

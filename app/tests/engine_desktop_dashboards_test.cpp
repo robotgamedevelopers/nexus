@@ -153,12 +153,37 @@ void test_dashboards_reach_the_window(const char* repo_root) {
     }
 }
 
+// The AIs stand in the order ais.json has them, not in their names'.
+void test_ais_stand_as_the_server_lists_them(const char* repo_root) {
+    Scratch state("nexus-ai-order");
+    write_roster_fixtures(state.path, R"({"version":2,"ais":[{"name":"zed","accounts":["fixture"],"admin":true},)"
+                                      R"({"name":"alpha","accounts":["fixture"]},{"name":"mid","accounts":["fixture"]}]})");
+    PerSessionMockHost host([](const std::string&, std::string_view) -> std::vector<std::string> { return {}; });
+    bus::ManualClock clock;
+    engine::EngineConfig config;
+    config.state_dir = state.path.string();
+    config.game_dir = repo_root;
+    config.day1_bridge_nova_clis = false;
+    config.server_guid = "0193a6f2-4c1e-7d3b-9a52-61f0c8e2b8f5";
+    config.clock_override = &clock;
+    config.driver_process_host_override = &host;
+    config.local_roster_window = true;
+    engine::UnifiedServerEngine server(config);
+    if (const auto o = server.open(); !o.ok()) throw std::runtime_error("open: " + o.what);
+    Desktop desktop(server, config);
+    std::string order;
+    for (const auto& tab : desktop.shell().tab_strip().tabs()) order += tab.title + " ";
+    require(order == "zed alpha mid ", ("as ais.json has them: " + order).c_str());
+    require(desktop.shell().tab_strip().active_tab()->title == "zed", "and the first shows");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     try {
         require(argc == 2, "expected the Nexus source root");
         test_dashboards_reach_the_window(argv[1]);
+        test_ais_stand_as_the_server_lists_them(argv[1]);
         std::cout << "desktop dashboards: the server config's dashboards reach the window: 4/4 phases passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
