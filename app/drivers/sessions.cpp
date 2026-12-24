@@ -7,6 +7,7 @@
 #endif
 #include "common/stop_rule.h"
 #include "common/structural_scan.h"
+#include "driver_messages.h"
 #include "tool_line.h"
 
 #include "json.h"
@@ -642,8 +643,7 @@ Status DriverSessionManager::handle_oversized_lines(Runtime& rt, const std::stri
     rt.snap.last_turn_errored = true;
     rt.snap.last_error_code = terminal_error_code(proto::ErrorCode::Harness);
     rt.snap.last_error_message = cause;
-    rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{
-        SessionSnapshot::TranscriptItem::Kind::Notice, rt.snap.open_turn, cause});
+    tell_failure(rt, rt.snap.open_turn, proto::ErrorCode::Harness, cause, {}, cause);
     if (!rt.proc) return handle_driver_crash(session_id, cause);
     // Stopped as v1 reaps its harness. The exit path (poll_session, closing_since_ms) closes the turn once the driver
     // is gone, owes its return as for any driver that dies mid-turn, and keeps the error above; nothing is sent to
@@ -2575,8 +2575,8 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
             for (char& c : rt.snap.last_error_message) {
                 if (c == '\n' || c == '\r' || c == '\t') c = ' ';
             }
-            rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{
-                SessionSnapshot::TranscriptItem::Kind::Notice, failed_turn, rt.snap.last_error_message});
+            tell_failure(rt, failed_turn, er->code, rt.snap.last_error_message, scrub_text(er->fix),
+                         rt.snap.last_error_message);
         }
         Status ps = persist_session(rt.snap);
         if (!ps.is_ok()) return ps;
@@ -3074,6 +3074,35 @@ Status DriverSessionManager::append_account_switch(const std::string& session_id
     item.account_email_end = end;
     append_items_internal(rt, {std::move(item)});
     return persist_session(rt.snap);
+}
+
+void DriverSessionManager::tell_failure(Runtime& rt, std::uint64_t turn, proto::ErrorCode code,
+                                        std::string_view cause, std::string_view fix, const std::string& text) {
+    // v1's technical text (src/server/supervisor.cpp:1352): whose driver reports it, the cause and the fix.
+    const auto sentence = [](std::string_view s) {
+        while (!s.empty() && (s.back() == '.' || s.back() == ' ')) s.remove_suffix(1);
+        return s.empty() ? std::string() : " " + std::string(s) + ".";
+    };
+    const std::string& ai = rt.snap.config.ai_name;
+    const std::string detail = code == proto::ErrorCode::SessionNotFound
+        ? "The earlier conversation with " + ai + " could not be resumed, so this is a new one:" + sentence(cause)
+        : ai + "'s driver reports:" + sentence(cause) + sentence(fix);
+    SessionSnapshot::TranscriptItem item{SessionSnapshot::TranscriptItem::Kind::Notice, turn, text};
+    if (failure_words_) {
+        const auto id = driver_message_id(driver_error_code_name(code), cause);
+        if (driver_message_shown(id) != MessageShown::Shown) {
+            log_line("nexus drivers[" + rt.snap.config.session_id + "]: failure (" + std::string(id) + "): " + text);
+            return;
+        }
+        const std::string plain = scrub_text(failure_words_(FailureFacts{
+            std::string(id), rt.snap.config.ai_name, std::string(harness_name(rt.snap.config.harness)),
+            cause_in_words(cause)}));
+        if (!plain.empty()) {
+            item.text = plain + "\n\n" + detail;
+            item.detail_start = static_cast<std::uint32_t>(plain.size() + 2);
+        }
+    }
+    rt.snap.transcript.push_back(std::move(item));
 }
 
 void DriverSessionManager::clear_compaction(Runtime& rt, std::string_view why) {

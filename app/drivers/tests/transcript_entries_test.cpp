@@ -3,6 +3,7 @@
 // The expected tool lines are what v1's toolSummary (drivers/claude/src/driver.ts:517) gives for the same input.
 // No process, no real time: a mock host and an in-memory store.
 #include "sessions.h"
+#include "driver_messages.h"
 #include "tool_line.h"
 
 #include <cstdio>
@@ -270,9 +271,60 @@ void test_compaction_message_round_trip() {
     CHECK(!proto::decode_driver_message(R"({"kind":"compaction","phase":"middle"})", m).is_ok());
 }
 
+// A failure is told only where v1 tells it (src/server/driver_messages.cpp driverMessageShown), in plain words with the
+// technical text after them; the rest are logged, and the turn is still an errored one.
+void test_failures_as_v1_tells_them() {
+    struct Case { proto::ErrorCode code; const char* cause; const char* id; MessageShown shown; };
+    using E = proto::ErrorCode;
+    const std::vector<Case> cases{
+        {E::Harness, "could not load the nexus toolbox: RPC failed", "toolbox_failed", MessageShown::Shown},
+        {E::Other, "Claude did not take the model opus-9", "model_unavailable", MessageShown::Shown},
+        {E::SessionNotFound, "", "conversation_not_resumed", MessageShown::Shown},
+        {E::NoCredential, "sign in", "sign_in_needed", MessageShown::Broken},
+        {E::UsageLimit, "limit", "usage_limit", MessageShown::Broken},
+        {E::Harness, "The harness sent an RPC line longer than 5 bytes", "harness_unresponsive", MessageShown::Broken},
+        {E::Harness, "The driver failed the turn: x", "turn_failed", MessageShown::Broken},
+        {E::Other, "Emma is now using paid extra usage", "extra_usage", MessageShown::Quiet},
+        {E::Other, "something new", "unrecognized", MessageShown::Broken},
+    };
+    for (const auto& c : cases) {
+        const auto id = driver_message_id(driver_error_code_name(c.code), c.cause);
+        if (id != c.id) std::fprintf(stderr, "%s: %s\n", c.cause, std::string(id).c_str());
+        CHECK(id == c.id && driver_message_shown(id) == c.shown);
+    }
+
+    Bench b(Harness::Mock);
+    std::vector<std::string> asked;
+    b.mgr->set_failure_words([&](const DriverSessionManager::FailureFacts& f) {
+        asked.push_back(f.id + "/" + f.ai + "/" + f.harness + "/" + f.cause);
+        return std::string("Plain words.");
+    });
+    auto turn = b.prompt("one");
+    proto::Error e;
+    e.turn = turn;
+    e.code = E::Harness;
+    e.cause = "refused the nexus tool nexus_mail";
+    e.fix = "Restart it.";
+    b.say(e);
+    CHECK(asked.size() == 1 && asked[0] == "toolbox_failed/emma/mock/Refused the nexus tool nexus_mail");
+    const Item told = b.items().back();
+    CHECK(told.kind == Kind::Notice && told.text == "Plain words.\n\nemma's driver reports: refused the nexus tool nexus_mail. Restart it.");
+    CHECK(told.text.substr(told.detail_start).rfind("emma's driver reports:", 0) == 0);
+    const auto before = b.items().size();
+    turn = b.prompt("two");
+    e.turn = turn;
+    e.cause = "The driver failed the turn: broken";
+    b.log.clear();
+    b.say(e);
+    CHECK(b.items().size() == before + 1);      // the prompt alone
+    CHECK(b.log.size() == 1 && b.log[0].find("The driver failed the turn: broken") != std::string::npos);
+    CHECK(b.snap().last_turn_errored && b.snap().last_error_message == "The driver failed the turn: broken");
+}
+
 }  // namespace
 
 int main() {
+    test_failures_as_v1_tells_them();
     test_claude_tool_lines_are_v1s();
     test_tools_with_no_line();
     test_tool_line_stands_between_the_texts_around_it();
