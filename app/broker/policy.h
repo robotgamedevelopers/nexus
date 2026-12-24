@@ -110,6 +110,8 @@ struct BrokerDirectory {
     std::string config_sidecar;
     bool enable_host_nova_bridge = true;
     std::map<std::string, SshHostEntry> ssh_hosts;
+    // The fleet's sshd port: 22 always, but for the rehearsal's stand-in machine (a test build's EngineConfig).
+    int ssh_port = 22;
     // Each ssh_hosts entry's registry os, by its name (row 1.12: a non-admin AI has no login on a Darwin machine).
     std::map<std::string, std::string> ssh_host_os;
     // Why a non-admin AI has no shell login on a fleet machine (its name and registry os), or "": the server policy's

@@ -2493,6 +2493,13 @@ Status UnifiedServerEngine::open_components(
         with.key_types = std::make_shared<std::set<std::string>>();
         with.key_types_mu = std::make_shared<std::mutex>();
         with.now_ms = [clk = bus_clock_]() -> std::uint64_t { return clk != nullptr ? clk->now_ms() : 0ULL; };
+#if defined(NEXUS_APP_ENGINE_TESTS)
+        if (cfg_.fleet_ssh_port_for_test != 0) {
+            with.probe = broker::HereProbe{};
+            bcfg.directory.ssh_port = cfg_.fleet_ssh_port_for_test;
+            bcfg.directory.ssh_login_host_is_here = [](const std::string&) { return false; };
+        }
+#endif
         broker::BrokerDirectory fleet_dir = bcfg.directory;
         if (!cfg_.nova_bin_dir.empty()) fleet_dir.nova_bin_dir = cfg_.nova_bin_dir;
         bcfg.ssh_fleet_read = [this, with, dir = std::move(fleet_dir)](

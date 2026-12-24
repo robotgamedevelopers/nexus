@@ -915,6 +915,10 @@ BrokerRunPlan plan_ssh(const CallerContext& caller, const JsonValue& args, const
         spec.argv.emplace_back("-o");
         spec.argv.push_back(std::string(kv.first) + kv.second);
     }
+    if (dir.ssh_port != 22) {
+        spec.argv.emplace_back("-o");
+        spec.argv.push_back("Port=" + std::to_string(dir.ssh_port));
+    }
     if (!entry.host_key_alias.empty()) {
         spec.argv.emplace_back("-o");
         spec.argv.push_back("HostKeyAlias=" + entry.host_key_alias);
@@ -987,7 +991,7 @@ BrokerRunPlan plan_ssh(const CallerContext& caller, const JsonValue& args, const
     plan.key_names = dec.key_names;
     // The broker's wall: its known_hosts directory read-only, ssh's port out.
     plan.grant_read_dirs = {std::filesystem::path(known_hosts).parent_path().string()};
-    plan.grant_net_tcp = {"22"};
+    plan.grant_net_tcp = {std::to_string(dir.ssh_port)};
     return plan;
 }
 

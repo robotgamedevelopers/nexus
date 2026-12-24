@@ -139,6 +139,9 @@ struct EngineConfig {
     std::vector<std::pair<std::string, std::string>> starlark_rpc_exports_extra;
     // Of those extra exports, the ones treated as sprint verbs for test fixtures exercising sprint_store_cas_tx.
     std::vector<std::pair<std::string, std::string>> starlark_sprint_verbs_extra;
+    // The nexus_ssh rehearsal (tests/ssh_rehearsal_nightly_test.cpp): a real sshd on this machine stands in for the
+    // fleet, on a port of its own (0: the fleet's 22), and so nothing is said to be this machine.
+    int fleet_ssh_port_for_test = 0;
 #endif
     // Deterministic manual off-loop executor for unit tests (zero real threads or sleeps).
     bool async_jobs_manual_executor = false;

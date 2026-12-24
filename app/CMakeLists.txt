@@ -818,6 +818,18 @@ if(NEXUS_UNIFIED_ENGINE)
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_broker_walled_run_test)
         set_tests_properties(app_broker_walled_run_test PROPERTIES LABELS unit TIMEOUT 60)
         if(NOT WIN32)
+            # A real sshd on this machine, as an ordinary login (its /proc tells which connections are its own: Linux).
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+                add_executable(app_ssh_rehearsal_nightly_test tests/ssh_rehearsal_nightly_test.cpp)
+                target_link_libraries(app_ssh_rehearsal_nightly_test PRIVATE nexus_app_engine)
+                target_compile_definitions(app_ssh_rehearsal_nightly_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+                target_compile_options(app_ssh_rehearsal_nightly_test PRIVATE ${app_warnings})
+                file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_ssh_rehearsal_nightly_test)
+                add_test(NAME app_ssh_rehearsal_nightly_test COMMAND app_ssh_rehearsal_nightly_test
+                         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_ssh_rehearsal_nightly_test)
+                set_tests_properties(app_ssh_rehearsal_nightly_test PROPERTIES LABELS "functional;nightly" TIMEOUT 300)
+            endif()
+
             add_executable(app_engine_job_ledger_functional_test tests/engine_job_ledger_functional_test.cpp)
             target_link_libraries(app_engine_job_ledger_functional_test PRIVATE nexus_app_engine)
             target_compile_options(app_engine_job_ledger_functional_test PRIVATE ${app_warnings})
