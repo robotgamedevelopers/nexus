@@ -212,11 +212,21 @@ void test_conversation(const char* repo_root) {
             if (e.text == long_words) return true;
         return false;
     };
+    // It waits on the server while the AI works, and is taken when that turn ends.
+    const auto waits = [&] { return said_state().find("\"queued\":[\"Look at this") != std::string::npos; };
+    for (int round = 0; round < 48 && !waits(); ++round) {
+        require(desktop.window().flush_composer_checkpoint_for_test().ok(), "composer checkpoint written");
+        desktop.pump(1);
+        frame();
+        stands("on its way, in round " + std::to_string(round));
+    }
+    require(waits(), ("the server has it waiting: " + said_state()).c_str());
+    test::enqueue_completion(host, "alpha", "Done.", "Done.");
     for (int round = 0; round < 48 && !(is_entry() && said_state().find("[\"Look at this") == std::string::npos); ++round) {
         require(desktop.window().flush_composer_checkpoint_for_test().ok(), "composer checkpoint written");
         desktop.pump(1);
         frame();
-        stands("in round " + std::to_string(round));
+        stands("taken, in round " + std::to_string(round));
     }
     require(is_entry() && said_state().find("Look at this") == std::string::npos,
             ("it is an entry, and nothing else says it: " + said_state()).c_str());
