@@ -133,7 +133,7 @@ public:
         case PrAppEventKind_CompositionEnd: return false;
         case PrAppEventKind_KeyUp:
             // Only of a key whose press it had: the Return that sent a secret comes up when its card is gone.
-            return std::erase(down_, e.keyboard.key) != 0 && page_->event(e);
+            return std::erase(down_, e.keyboard.key) != 0 && keyed(e);
         case PrAppEventKind_PointerDown:
         case PrAppEventKind_Scroll: {
             PrVec2 at{};
@@ -168,14 +168,7 @@ public:
         const PrAppKey key = e.keyboard.key;
         if (e.kind == PrAppEventKind_KeyDown && !e.keyboard.composing) keyed_ = true;
         if (e.kind == PrAppEventKind_KeyDown && std::find(down_.begin(), down_.end(), key) == down_.end()) down_.push_back(key);
-        if (e.kind == PrAppEventKind_KeyDown && e.keyboard.text.size == 0 && key > 0x20 && key < 0x7f) {
-            const bool letter = key >= 'A' && key <= 'Z';
-            const bool upper = ((e.modifiers & PrAppModifierFlag_Shift) != 0) != ((e.modifiers & PrAppModifierFlag_CapsLock) != 0);
-            const char value = static_cast<char>(letter && !upper ? key + 0x20 : key);
-            PrAppEvent said = e;
-            said.keyboard.text = PrStringView{&value, 1};
-            return page_->event(said);   // which keeps a copy of it
-        }
+        if (e.kind == PrAppEventKind_KeyDown) return keyed(e);
         return page_->event(e);
     }
 
@@ -189,6 +182,19 @@ public:
     bool wants_frame(double now_s) const override { return page_ != nullptr && page_->wants_frame(now_s); }
 
 private:
+    // A press or a release with the character of its key, which a page reads as its value: core sends it apart, after the
+    // press, and with no release.
+    bool keyed(const PrAppEvent& e) {
+        const PrAppKey key = e.keyboard.key;
+        if (e.keyboard.text.size != 0 || key <= 0x20 || key >= 0x7f) return page_->event(e);
+        const bool letter = key >= 'A' && key <= 'Z';
+        const bool upper = ((e.modifiers & PrAppModifierFlag_Shift) != 0) != ((e.modifiers & PrAppModifierFlag_CapsLock) != 0);
+        const char value = static_cast<char>(letter && !upper ? key + 0x20 : key);
+        PrAppEvent said = e;
+        said.keyboard.text = PrStringView{&value, 1};
+        return page_->event(said);   // which keeps a copy of it
+    }
+
     void end_composition(PrStringView text) {
         if (!std::exchange(composing_, false)) return;
         PrAppEvent end{};

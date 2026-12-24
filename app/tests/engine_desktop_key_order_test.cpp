@@ -44,7 +44,7 @@ constexpr const char* kPage =
     "document.getElementById('f').focus();var n=0,bad=0;function show(){var c='rgb('+(bad?128+bad%128:16)+','+(n%200+40)+',48)';"
     "document.documentElement.style.background=document.body.style.background=c;}show();"
     "['keydown','keyup','input'].forEach(function(k){addEventListener(k,function(e){"
-    "var c=k=='input'?e.data:e.key;if((''+c).toLowerCase()!='p')bad=(''+c).charCodeAt(0);n++;show();},true);});</script>";
+    "var c=k=='input'?e.data:e.key;if(c!='p')bad=(''+c).charCodeAt(0);n++;show();},true);});</script>";
 
 void run(const std::string& repo_root) {
     test::Scratch state("nexus-key-order");
