@@ -514,9 +514,10 @@ void test_landing_reader_cases() {
     CHECK(judge("kill 50").kind == Kind::allow);
     // The answer says how many, and names three, each cut and valid text, whatever the table held.
     const auto many = judge("pkill -f .");
-    CHECK(many.kind == Kind::kill && many.json.find("\"count\":5") != std::string::npos);
+    CHECK(many.kind == Kind::kill && many.json.find("\"count\":6") != std::string::npos);
     CHECK(many.json.find("codex 3") == std::string::npos && many.json.size() < 1000);
-    CHECK(many.json.find('\xff') == std::string::npos);
+    const auto raw = judge("pkill -f codex");
+    CHECK(raw.json.find('\xff') == std::string::npos && raw.json.find("\\ufffd") != std::string::npos);
 }
 
 /** One tool call judged by both guards, in v1's order, every read a fake. */
