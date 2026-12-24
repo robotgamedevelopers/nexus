@@ -10,6 +10,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -37,6 +38,21 @@ struct SeatStreamLimits {
     // Loop time a connection whose stream ended waits for its open calls before it is closed and they are cancelled
     // (a call with no deadline must not hold a gone peer's connection forever).
     std::uint64_t eof_wait_ms = 0;
+};
+
+// What one pass of the loop may still run, over every connection of every endpoint it serves: the rest waits for the
+// next pass, which starts where this one stopped, so one seat's requests cannot keep the loop from the others.
+struct SeatPassBudget {
+    static constexpr std::size_t kRequest = 64;  // a request's share; an empty line's is 1
+
+    std::size_t left = 0;
+    std::function<bool()> out_of_time;  // asked after each request; may be empty
+
+    [[nodiscard]] bool spent() const noexcept { return left < kRequest; }
+    void take(std::size_t units) {
+        left -= units < left ? units : left;
+        if (units == kRequest && out_of_time && out_of_time()) left = 0;
+    }
 };
 
 struct SeatStream;
@@ -131,9 +147,11 @@ public:
     [[nodiscard]] bool wants_read(std::size_t i) const;
     [[nodiscard]] bool can_dispatch(std::size_t i) const;
 
-    // One pass of the loop: every connection flushed, read, its ready requests run, flushed and ticked; the ones to
-    // close are moved into `closed` for the owner to close. Returns how much moved.
-    std::size_t pump(SeatStreamHost& host, std::uint64_t gap_ms, std::vector<SeatStream>& closed);
+    // One pass of the loop: every connection flushed and read, ready requests run while `budget` lasts, then every
+    // connection flushed and ticked; the ones to close are moved into `closed` for the owner to close. Returns how
+    // much moved. A request the host runs must not change this object: the owner keeps its loop from re-entering here.
+    std::size_t pump(SeatStreamHost& host, std::uint64_t gap_ms, SeatPassBudget& budget,
+                     std::vector<SeatStream>& closed);
 
 private:
     void queue_owed(SeatStream& s, const std::string& line);
@@ -148,6 +166,7 @@ private:
     SeatStreamLimits limits_;
     std::vector<SeatStream> streams_;
     std::size_t held_ = 0;
+    std::size_t run_from_ = 0;  // the connection whose requests run first in the next pass
     std::vector<char> chunk_;
 };
 

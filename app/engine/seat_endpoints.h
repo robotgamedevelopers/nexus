@@ -69,6 +69,10 @@ public:
     static constexpr std::uint64_t kAcceptPauseMs = 100u;
     // Fairness within one pass of the loop (the rest are served on the next), not a limit.
     static constexpr std::size_t kMaxLinesPerClientPump = 64u;
+    // And over every connection of every endpoint: a pass runs at most this many requests, and starts no other once it
+    // has taken kMaxPassMs, so no seat keeps the loop from the others (in v1 each AI's calls ran in its own driver).
+    static constexpr std::size_t kMaxRequestsPerPass = 64u;
+    static constexpr std::uint64_t kMaxPassMs = 10u;
     // A peer with answers waiting that takes none of them for this long (counted only while the loop runs: a gap
     // between passes counts at most kMaxCountedPumpGapMs, so a suspended process or a sleeping laptop is not a stall)
     // has stopped reading altogether, and only then is its connection closed. There is no timer on an unfinished
@@ -158,6 +162,7 @@ private:
         AsyncConnectionTag virtual_tag{};
         SeatStreams streams{SeatStreamLimits{}};  // its connections (ids are engine async connection ids)
         std::uint64_t accept_paused_until_ms = 0;  // after accept ran out of descriptors
+        bool released = false;  // during a pass: no request of it runs any more, and it is closed when the pass ends
     };
 
     class SocketHost;
@@ -166,6 +171,7 @@ private:
     void close_stream(SeatStream& s);
 
     void close_endpoint_record(EndpointRecord& ep);
+    std::size_t pump_pass();
     [[nodiscard]] std::string choose_socket_dir(const std::string& ai_name, std::string& out_error) const;
 
     UnifiedServerEngine& engine_;
@@ -182,6 +188,12 @@ private:
     std::uint64_t fd_reserve_ = kFdReserve;
     bool pumped_once_ = false;
     std::map<EndpointKey, EndpointRecord> endpoints_;
+    // A request can come back to the loop (nexus_game_call ticks the bus, which pumps the endpoints and may stop a
+    // driver). While a pass runs, a nested one does nothing, and an endpoint released is set aside here, where the pass
+    // can still hold it, and closed when the pass ends.
+    bool pumping_ = false;
+    std::vector<std::map<EndpointKey, EndpointRecord>::node_type> set_aside_;
+    EndpointKey pass_from_;  // the endpoint served first in the next pass
     std::shared_ptr<DeferredQueue> deferred_inbox_;
 };
 
