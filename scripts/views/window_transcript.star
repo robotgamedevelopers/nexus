@@ -332,7 +332,7 @@ def goal(state, layer = {}, scale = 1):
     top = ui["footer_padding"] * scale
     return {
         "text": text,
-        "role": "strong",
+        "weight": ui["bold_weight"],
         "ink": style["goal_ink"],
         "fill": style.get("goal_fill", panel_fill),
         "radius": config["prompt_style"]["radius"] * scale,
