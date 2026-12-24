@@ -412,6 +412,17 @@ void test_wall_floor_and_command_preflight(const std::string& base) {
     CHECK(std::find(kept.begin(), kept.end(), login_home + "/.nexus-vault-wrap/0123.key") == kept.end());
     CHECK(dropped.size() == 14);
 
+    // The seats' MCP endpoints, ~/.nexus/mcp/<seat>/ep-*: the floor has no seat to narrow by, so an exception for the
+    // directory would open every seat's endpoints to any grant. No place in it passes, this seat's own included, nor
+    // the server's copy of it, in any case.
+    for (const char* in : {"/.nexus/mcp", "/.nexus/mcp/emma", "/.nexus/mcp/emma/ep-1", "/.nexus/mcp/stella/ep-1",
+                           "/.nexus/MCP/stella/ep-1", "/.nexus/server/mcp", "/.nexus/server/mcp/emma/ep-1",
+                           "/.nexus/server/mcp/stella/ep-1"}) {
+        std::vector<std::string> out;
+        CHECK(wall_floor({login_home + in}, ai_home, login_home, {}, &out).empty());
+        CHECK(out.size() == 1);
+    }
+
     // Command pre-flight refusals.
     for (const char* bad : {
              "find / -name tla2tools.jar",
