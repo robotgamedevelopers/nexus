@@ -15,6 +15,8 @@
 // A refusal is a code, never words: scripts/views/reply_images.star words it for the person.
 #pragma once
 
+#include "app/common/image_extent.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -25,9 +27,9 @@
 namespace nexus::app::engine {
 
 // v1.0.80's bounds on one image a reply shows (src/image_check.h): its bytes, each side, its pixels.
-inline constexpr std::size_t kMaxReplyImageBytes = 10u * 1024u * 1024u;
-inline constexpr std::uint32_t kMaxReplyImageSide = 8192u;
-inline constexpr std::uint64_t kMaxReplyImagePixels = 32ull * 1024ull * 1024ull;
+inline constexpr std::size_t kMaxReplyImageBytes = common::image_extent::kMaxImageBytes;
+inline constexpr std::uint32_t kMaxReplyImageSide = common::image_extent::kMaxImageSide;
+inline constexpr std::uint64_t kMaxReplyImagePixels = common::image_extent::kMaxImagePixels;
 
 enum class ReplyImageKind { None, Png, Jpeg, Gif, Webp };
 

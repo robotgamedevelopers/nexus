@@ -120,8 +120,9 @@ struct Images final : nexus::app::engine::WindowFacts {
 
 struct Look {
     std::string kind = "ai", layer = "{}";
-    bool growing = false;
+    bool growing = false, pieces = false;
     float width = kWidth;
+    std::string beside = {};   // more nodes after the reply
 };
 
 struct Screen {
@@ -134,9 +135,9 @@ struct Screen {
     std::string tree(const std::string& text, const Look& look) {
         return R"({"kind":"panel","key":"window","background":"app","width_percent":100,"height_percent":100,"children":[)"
                R"({"kind":"reply","key":"r","session":"7","link_slop":3,"flex":"fixed","width":)" +
-               std::to_string(look.width) + R"(,"growing":)" + (look.growing ? "true" : "false") + R"(,"text":)" +
+               std::to_string(look.width) + R"(,"growing":)" + (look.growing ? "true" : "false") + R"(,"pieces":)" + (look.pieces ? "true" : "false") + R"(,"text":)" +
                jl::json_escape(text) + R"(,"look":)" +
-               game.call("reply_look", "[" + look.layer + "," + jl::json_escape(look.kind) + "]") + "}]}";
+               game.call("reply_look", "[" + look.layer + "," + jl::json_escape(look.kind) + "]") + "}" + look.beside + "]}";
     }
     void show(const std::string& text, const Look& look = {}) {
         std::string error;
@@ -318,6 +319,16 @@ void widths(Screen& s) {
     check(near(s.box("r").y - s.part(0).y, above), "nor is one plain line another case");
     s.show("Not.", {.kind = "notice", .layer = R"({"ui_style":{"line_pitch":60}})"});
     check(near(s.box("r").y, s.part(0).y), "a notice's stands in its bubble's padding");
+    // A person's message that is just these words is in their ink, and no other is.
+    const Look tagged{.kind = "person", .layer = R"({"transcript_style":{"message_inks":{"Ship it":"#ff00ff"}}})"};
+    s.show("Ship it", tagged);
+    check(count(s.pixels(), s.part(0), 255, 0, 255) > 20, "a message with an ink of its own");
+    s.show("Ship `it`", {.kind = "person", .layer = R"({"transcript_style":{"message_inks":{"Ship `it`":"#ff00ff"},"code_fill":"#000000"}})"});
+    const auto pixels = s.pixels();
+    const auto line = s.part(0);
+    check(count(pixels, NodeBox{"", line.x + 66, line.y, 40, line.h, ""}, 255, 0, 255) > 5, "its code too");
+    s.show("Ship it now", tagged);
+    check(count(s.pixels(), s.part(0), 255, 0, 255) == 0, "and not one that only starts so");
     s.show("Kept\nlines", {.kind = "person"});
     const float two = s.part(0).h;
     s.show("Kept\nlines");
@@ -379,7 +390,15 @@ void links(Screen& s) {
                            R"([{"window":{"width":1000,"height":780,"platform":"linux"},"lock":{"locked":false},"link":{"ready":true},)"
                            R"("tabs":{"tabs":[],"selected":""},"modal":{"open":"","covers":false}},)" + open[0] + ",{}]")
                   .result_json.find("open_link") != std::string::npos,
-          "the game opens it");
+          "the game asks for it to be opened");
+    // Under a layer that covers the window and lets the pointer through, and not under what the layer holds.
+    s.show("Read the [logs](" + url + ") now.",
+           {.beside = R"(,{"kind":"layer","key":"over","align":"start","children":[{"kind":"label","key":"note","text":"a note","margin_top":400}]})"});
+    const auto seen = s.box("r/" + url);
+    check(s.click(seen.x + seen.w / 2, seen.y + seen.h / 2, seen.x + seen.w / 2) == open, "a link opens through a layer");
+    s.show("Read the [logs](" + url + ") now.",
+           {.beside = R"(,{"kind":"layer","key":"over","align":"start","children":[{"kind":"panel","key":"card","fill":"#222222","width":900,"height":300}]})"});
+    check(s.click(seen.x + seen.w / 2, seen.y + seen.h / 2, seen.x + seen.w / 2).empty(), "a card over it does not");
 }
 
 void images(Screen& s) {
@@ -428,6 +447,11 @@ void images(Screen& s) {
     s.show(text);
     s.settle();
     check(count(s.pixels(), s.box("r/image"), 20, 30, 200) > 55000, "a rewritten file shows its new picture");
+
+    // Named twice, it is there twice.
+    s.show(text + "\n\n![a plot](/w/plot.png)");
+    s.settle();
+    check(count(s.pixels(), NodeBox{"", 0, 0, kWidth, kHeight, ""}, 20, 30, 200) > 110000, "the same image twice");
 
     // Wider than the room: the room's width, its shape kept. What does not decode says so.
     const auto wide = png(2000, 100, 10, 200, 10);
@@ -486,6 +510,71 @@ void pieces() {
     check(drawer.pieces(text, look).size() == 1, "one label of plain text is whole");
 }
 
+// A long reply drawn in its pieces is the reply drawn whole: every block at the same place, as wide and as tall, with the
+// same words; and drawn again it shapes nothing.
+void drawn_in_pieces(Screen& s) {
+    Images facts;
+    s.window.set_facts(&facts);
+    std::string code, rows, items;
+    for (int i = 0; i < 300; ++i) code += "line " + std::to_string(i) + (i % 7 == 0 ? ";\n\n    in\n" : ";\n");
+    for (int i = 0; i < 160; ++i) {
+        rows += "| row " + std::to_string(i) + " | " + (i == 90 ? "the longest cell of the whole table" : "some words") +
+                " | " + (i == 140 ? "alongunbrokenword" : "x") + " |\n";
+    }
+    for (int i = 0; i < 90; ++i) items += "- item " + std::to_string(i) + " with a few words after it, enough to add up\n";
+    std::string images;
+    for (int i = 0; i < 9; ++i) images += "\n\n![](/w/" + std::to_string(i) + ".png)";
+    const std::string text = "# Head\n\nUnder it." + images + "\n\n```\n" + code + "```\n\nBetween `them` and [on](https://example.com/on).\n\n"
+                             "| a | b | c |\n|---|---:|---|\n" + rows + "\nA list:\n" + items + "\n> quoted\n\nEnd." +
+                             "\n\n![](/w/last.png)";
+    struct Block { float top, bottom, left, width; std::string words; };
+    const auto blocks = [&](bool pieces) {
+        s.show(text, {.pieces = pieces});
+        std::map<std::string, Block> out;
+        int drawn = 0;
+        for (const auto& b : s.window.boxes()) {
+            if (b.key.rfind("r/", 0) != 0 || b.key == "r/shapings") continue;
+            const std::string name = b.key == "r/image" ? b.key + std::to_string(drawn++) : b.key;
+            auto [at, fresh] = out.try_emplace(name, Block{b.y, b.y + b.h, b.x, b.w, ""});
+            at->second.bottom = b.y + b.h;
+            check(near(at->second.width, b.w), name + " is as wide in every piece: " + std::to_string(b.w));
+            for (const char c : b.text) {
+                if (c != '\n') at->second.words += c;   // the line feed at a cut is the next piece's place
+            }
+        }
+        return out;
+    };
+    const auto whole = blocks(false), cut = blocks(true);
+    check(whole.size() == cut.size() && whole.size() > 95, "the same blocks: " + std::to_string(whole.size()) + " and " + std::to_string(cut.size()));
+    for (const auto& [name, w] : whole) {
+        const auto found = cut.find(name);
+        if (found == cut.end()) {
+            check(false, "the pieces have " + name);
+            continue;
+        }
+        const auto& c = found->second;
+        // A table's sizing rows hold their words too, unseen, in each of its pieces.
+        check(c.words == w.words || (name.size() < 7 && c.words.size() > w.words.size() && c.words.find("row 159") != std::string::npos),
+              name + " says the same");
+        check(near(c.top, w.top, 1.5f) && near(c.bottom, w.bottom, 1.5f) && near(c.left, w.left) && near(c.width, w.width),
+              name + " is at " + std::to_string(c.top) + " to " + std::to_string(c.bottom) + ", whole at " +
+                  std::to_string(w.top) + " to " + std::to_string(w.bottom));
+    }
+    check(cut.count("r/image8") == 1 && cut.at("r/image8").words.find("at most 8") != std::string::npos && cut.count("r/image9") == 0,
+          "images are counted across the pieces");
+    const std::string before = s.box("r/shapings").text;
+    std::string error;
+    check(s.window.refresh(s.time += 0.016, error) && s.box("r/shapings").text == before && before.rfind("0 ", 0) != 0,
+          "drawn again, nothing is shaped or parsed: " + before + " then " + s.box("r/shapings").text);
+    // Nor for a text that holds a quote's own bar, which is parsed a second time to tell the two apart.
+    s.show("a \xE2\x94\x82 b\n\n> quoted \xE2\x94\x82 c");
+    const std::string bars = s.box("r/shapings").text;
+    check(s.window.refresh(s.time += 0.016, error) && s.box("r/shapings").text == bars, "literal bars: " + bars + " then " + s.box("r/shapings").text);
+    check(s.part(0).text == "a \xE2\x94\x82 b" && s.part(1).text == "quoted \xE2\x94\x82 c" && s.part(1).x > s.part(0).x, "and stay in the text");
+    s.show("gone");
+    s.window.set_facts(nullptr);
+}
+
 // The owner's goal: a word, a colour and a layout changed in the Starlark are drawn on the next frame.
 void live_edit(Screen& s) {
     const std::string text = "One.\n\nTwo with `code`.\n\n![](/w/x.png)";
@@ -518,6 +607,7 @@ void refusals(Screen& s) {
     refused(R"x("text":"x","look":{"ink":"oklch(2 0.1 40)"})x", "colour");
     refused(R"("text":"x","look":{"paragraph_gap":-1})", "out of its range");
     refused(R"("text":"x","look":{"image":{"refusals":{"svg":4}}})", "is not text");
+    refused(R"("text":"x","look":{"message_inks":{"hello":3}})", "colour");
     refused(R"("text":"x","session":"7a","look":{})", "session");
     check(s.window.refresh(s.time += 0.016, error) && s.part(0).text == "Still here.", "the last message is still drawn");
     // An empty look and hostile text draw without harm.
@@ -551,6 +641,7 @@ int main(int argc, char** argv) {
     part("links", links);
     part("images", images);
     pieces();
+    part("drawn-in-pieces", drawn_in_pieces);
     part("refusals", refusals);
     part("live", live_edit);   // last: it edits the scripts
     if (failures != 0) {

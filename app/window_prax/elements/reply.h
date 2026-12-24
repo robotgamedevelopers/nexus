@@ -6,7 +6,9 @@
 // the tables' columns and the pictures it keeps make a round that draws the same text again shape nothing. `reply` is
 // also a kind of node of its own (make_reply), one message:
 //
-//   {"kind": "reply", "key", "text", "session": "7", "growing": false, "look": reply_look(layer, "ai"), and place.h's}
+//   {"kind": "reply", "key", "text", "session": "7", "growing": false, "pieces": false, "look": reply_look(layer, "ai"), and place.h's}
+//
+// `pieces`: a long one drawn in its pieces, one under another, as the transcript draws them.
 //
 // A link pressed and let go is the event {"kind": "link", "url"}, which the game answers.
 #pragma once
@@ -154,6 +156,8 @@ public:
 
     // Text layouts made so far: a round that draws what the last one did makes none.
     std::uint64_t shapings() const { return shapings_; }
+    // Texts parsed so far: likewise.
+    std::uint64_t parses() const { return parses_.parses(); }
     PictureLoads& pictures() { return loads_; }
 
 private:

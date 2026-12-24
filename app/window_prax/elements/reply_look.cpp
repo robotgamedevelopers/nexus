@@ -81,6 +81,15 @@ bool ReplyLook::read(Reader& r, const JsonValue& node, const std::string& where)
         .color("ink", ink)
         .color("link_ink", link_ink)
         .color("code_ink", code_ink)
+        .object("message_inks", [&](const JsonValue& inks, const std::string& of) {
+            for (const auto& [words, color] : *inks.as_object()) {
+                const auto* s = color.as_string();
+                const auto parsed = s != nullptr ? parse_color(*s) : std::nullopt;
+                if (!parsed) return r.fail(of + " has a value that is not a colour");
+                message_inks[words] = *parsed;
+            }
+            return true;
+        })
         .number("width_percent", 0.01, 100, width_percent)
         .length("measure", measure)
         .length("column_inset", column_inset)

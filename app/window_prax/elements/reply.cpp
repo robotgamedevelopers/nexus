@@ -182,7 +182,7 @@ void ReplyDrawer::Draw::light(PrLayoutNode leaf, std::size_t start, PrColor colo
 void ReplyDrawer::Draw::light_all(PrLayoutNode node, std::size_t start) {
     if (m.trail == nullptr) return;
     text_leaves(f.tree, node, [&](PrLayoutNode leaf) {
-        light(leaf, start, look.ink);
+        light(leaf, start, own_ink);
         start += prLayoutNodeText(f.tree, leaf).size;
     });
 }
@@ -446,7 +446,7 @@ PrLayoutNode ReplyDrawer::Draw::quote_bar(PrLayoutNode parent, bool above, bool 
     }
     if (!q.open.empty()) {
         const auto mark = span(row, PrKitTextRole_Heading, PrKitWrap_Auto);
-        ink(mark, look.link_ink.value_or(look.ink), true);
+        ink(mark, look.quote.bar, true);
         prLayoutTreeFrameText(f.tree, mark, 0, view_of(q.open));
         PrKitPlace place{};
         place.flex = PrKitFlex_Fixed;
@@ -478,7 +478,7 @@ void ReplyDrawer::Draw::plain(PrLayoutNode parent) {
         const auto half = [&](std::string_view part_text) {
             if (part_text.empty()) return;
             const auto s = span(node, role, PrKitWrap_Wrap);
-            ink(s, look.ink, true);
+            ink(s, own_ink, true);
             prLayoutTreeFrameText(f.tree, s, 0, view_of(part_text));
         };
         half(text.substr(0, at));
@@ -487,7 +487,7 @@ void ReplyDrawer::Draw::plain(PrLayoutNode parent) {
     }
     if (look.prose) place_measure(node, 0);
     light_all(node, 0);
-    ink(node, look.ink, false);
+    ink(node, own_ink, false);
     if (look.prose) {
         seat_by(node, first_line_clearance(PrKitTextRole_Body, f.kit->theme.types[PrKitTextRole_Body].lineHeight));
     }
@@ -555,8 +555,8 @@ void ReplyDrawer::Draw::paragraph_text(PrLayoutNode text, const ChatParagraph& p
         const auto emit = [&](std::string_view piece, bool kept = false) {
             if (piece.empty()) return;
             const auto node = span(text, role_of(run), static_cast<PrKitWrap>(kept ? PrKitWrap_Nowrap : PrKitWrap_Wrap));
-            const PrColor own = run.inline_code ? look.code_ink.value_or(look.ink) : look.ink;
-            const PrColor color = run.href.empty() ? own : look.link_ink.value_or(look.ink);
+            const PrColor own = run.inline_code ? look.code_ink.value_or(own_ink) : own_ink;
+            const PrColor color = run.href.empty() ? own : look.link_ink.value_or(own_ink);
             ink(node, color, true);
             if (quoted) {
                 f.set_ink(node, look.quote.ink);
@@ -627,6 +627,7 @@ void ReplyDrawer::Draw::paragraph_text(PrLayoutNode text, const ChatParagraph& p
 
 // v1: src/view.cpp message :4826.
 void ReplyDrawer::Draw::run(PrLayoutNode parent) {
+    if (const auto tagged = look.message_inks.find(m.source); tagged != look.message_inks.end()) own_ink = tagged->second;
     if (!look.markdown && m.blocks == nullptr) {
         plain(parent);
         return;
@@ -649,16 +650,17 @@ void ReplyDrawer::Draw::run(PrLayoutNode parent) {
     // parser's by a parse in which they are another character.
     std::vector<bool> quotes(paragraphs.size() + 1, false);
     if (!report && m.source.find('>') != m.source.npos) {
-        std::optional<ChatMarkdown> marked;
+        const ChatMarkdown* marked = &paragraphs;
         if (m.source.find(kQuoteMark) != m.source.npos) {
             std::string literals(m.source);
             for (auto i = literals.find(kQuoteMark); i != literals.npos; i = literals.find(kQuoteMark, i + 1)) {
                 literals.replace(i, kQuoteMark.size(), "\xE2\x94\x83 ");
             }
-            marked = parse_chat_markdown(literals, look.keep_breaks);
-            if (marked->size() != paragraphs.size()) marked.reset();
+            // Kept as the other parse is (it stays where it was in the cache, behind this one).
+            const auto& told = d.parses_.get(literals, look.keep_breaks);
+            if (told.size() == paragraphs.size()) marked = &told;
         }
-        for (std::size_t i = 0; i < paragraphs.size(); ++i) quotes[i] = drawn_quote(marked ? (*marked)[i] : paragraphs[i]);
+        for (std::size_t i = 0; i < paragraphs.size(); ++i) quotes[i] = drawn_quote((*marked)[i]);
     }
 
     PrLayoutNode quote = kPrLayoutNodeNone, list = kPrLayoutNodeNone;
@@ -697,7 +699,7 @@ void ReplyDrawer::Draw::run(PrLayoutNode parent) {
             } else {
                 const auto node = label(prose, p.alt.empty() ? "(" + p.image + ")" :
                                                    fill_words(look.image.named, {{"alt", p.alt}, {"path", p.image}}), body);
-                ink(node, look.ink, false);
+                ink(node, own_ink, false);
                 select(node);
             }
             continue;
@@ -736,7 +738,7 @@ void ReplyDrawer::Draw::run(PrLayoutNode parent) {
             row = prKitBox(f.kit, list, {}, item);
             const auto marker = label(row, p.marker, body);
             if (m.trail != nullptr) light_all(marker, 0);
-            ink(marker, look.ink, false);
+            ink(marker, own_ink, false);
             PrKitPlace gutter{};
             gutter.width = prKitPx(look.list_column * static_cast<float>(p.marker_columns) + look.list_gap);
             gutter.flex = PrKitFlex_Fixed;
@@ -750,7 +752,7 @@ void ReplyDrawer::Draw::run(PrLayoutNode parent) {
         paragraph_text(text, p, quoted, i + 1 == paragraphs.size(), from, to, source_at);
         if (quoted && !quotes[i + 1] && !look.quote.close.empty()) {
             const auto mark = span(text, PrKitTextRole_Heading, PrKitWrap_Auto);
-            ink(mark, look.link_ink.value_or(look.ink), true);
+            ink(mark, look.quote.bar, true);
             prLayoutTreeFrameText(f.tree, mark, 0, view_of(look.quote.close));
         }
         // A code block keeps the reply's whole width: its lines are not wrapped by the prose's measure.
@@ -813,9 +815,10 @@ void ReplyDrawer::Draw::image(PrLayoutNode parent, const ChatParagraph& p, std::
     }
     if (!held.picture) held.picture = d.loads_.want(held.bytes, f.images, f.textures);
     d.loads_.poll();   // a load that ended at once (a test's runner)
+    // The place in the key: the same image named twice is two boxes. v1.0.80 keyed both alike, and drew neither.
     PrLayoutNode box = kPrLayoutNodeNone;
     if (!draw_picture(f, parent, held.picture.get(), facts.width_px, facts.height_px, room(), at,
-                      prHashMixKeys(key_of(p.image), m.session), &box)) {
+                      prHashMixKeys(prHashMixKeys(key_of(p.image), m.session), index), &box)) {
         const auto why = fill_words(at.undecodable, {{"status", held.picture ? held.picture->error : std::string()}});
         place_line(parent, fill_words(at.not_shown, {{"image", named}, {"reason", why}}), at.notice_ink);
         return;
@@ -1010,8 +1013,7 @@ std::vector<ReplySpan> ReplyDrawer::pieces(std::string_view source, const ReplyL
 // The link whose text is the topmost thing at `point`: the empty space after a wrapped link is the paragraph's.
 std::string ReplyDrawer::link_at(Frame& f, PrVec2 point) const {
     if (links_.empty()) return {};
-    PrLayoutNode top = kPrLayoutNodeNone;
-    if (prLayoutTreeHitTest(f.tree, prLayoutVecFromPx(point), &top, 1) == 0) return {};
+    const PrLayoutNode top = f.topmost(point);
     for (const auto& link : links_) {
         if (link.leaf == top) return link.url;
     }
@@ -1065,19 +1067,19 @@ void expire_light(const ReplyLook::Glyph& look, GlyphTrail& trail, double now_s)
 
 namespace {
 
-// The reply alone is its own sink: each part of it can be asked for by "<key>/<part>", an image by "<key>/image" and a
-// link by "<key>/<url>".
+// The reply alone is its own sink: each part of it can be asked for by "<key>/<part>", an image by "<key>/image", a link
+// by "<key>/<url>", and what was shaped and parsed so far by "<key>/shapings".
 class Reply final : public Element, private ReplySink {
 public:
     bool read(Reader& r, const JsonValue& node, const std::string& where) override {
         next_ = {};
         std::string session;
-        std::optional<bool> growing;
+        std::optional<bool> growing, pieces;
         std::optional<float> slop;
         const auto* look = Reader::field(node, "look");
         if (look == nullptr) return r.fail(where + " has no look");
         if (!r.text(node, "text", next_.text, where) || !r.text(node, "session", session, where) ||
-            !r.flag(node, "growing", growing, where) || !r.length(node, "link_slop", slop, where) ||
+            !r.flag(node, "growing", growing, where) || !r.flag(node, "pieces", pieces, where) || !r.length(node, "link_slop", slop, where) ||
             !next_.place.read(r, node, where) || !next_.look.read(r, *look, where + ".look")) {
             return false;
         }
@@ -1086,6 +1088,7 @@ public:
             next_.session = next_.session * 10 + static_cast<std::uint64_t>(c - '0');
         }
         next_.growing = growing.value_or(false);
+        next_.pieces = pieces.value_or(false);
         next_.slop = slop.value_or(0.0f);
         return true;
     }
@@ -1106,7 +1109,19 @@ public:
         message.session = spec_.session;
         message.growing = spec_.growing;
         message.column_width = width_ > 0 ? width_ : f.width;
-        drawer_.draw(f, spec_.look.prose ? drawer_.box(f, node_, spec_.look) : node_, spec_.look, message, this);
+        const auto under = [&](PrLayoutNode at) { return spec_.look.prose ? drawer_.box(f, at, spec_.look) : at; };
+        if (!spec_.pieces) {
+            drawer_.draw(f, under(node_), spec_.look, message, this);
+            return;
+        }
+        for (const auto& span : drawer_.pieces(message.source, spec_.look)) {
+            PrKitBoxStyle item{};
+            item.place.margin.top = span.join == ReplyJoin::Paragraph ? spec_.look.paragraph_gap :
+                                    span.join == ReplyJoin::ListItem ? spec_.look.item_gap : 0.0f;
+            item.place.width = prKitPercent(100);
+            message.piece = &span.piece;
+            drawer_.draw(f, under(prKitBox(f.kit, node_, {}, item)), spec_.look, message, this);
+        }
     }
 
     void laid_out(Frame& f) override {
@@ -1119,6 +1134,8 @@ public:
             });
             f.remember(given_key() + "/" + name, node, std::move(shown));
         }
+        f.remember(given_key().empty() ? std::string() : given_key() + "/shapings", node_,
+                   std::to_string(drawer_.shapings()) + " shaped, " + std::to_string(drawer_.parses()) + " parsed");
         const PrRect r = f.bounds(node_);
         const float width = r.right - r.left;
         if (width < 1 || width == width_) return;
@@ -1149,7 +1166,7 @@ private:
     struct Spec {
         std::string text;
         std::uint64_t session = 0;
-        bool growing = false;
+        bool growing = false, pieces = false;
         float slop = 0.0f;
         PlaceSpec place;
         ReplyLook look;
