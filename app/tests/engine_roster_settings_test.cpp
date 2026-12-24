@@ -413,7 +413,7 @@ void every_setting_every_harness() {
 #elif defined(__APPLE__)
             CHECK(any_arg_contains(argv, old_home(s, seat.name)));
             CHECK(!any_arg_contains(argv, done_home(s, seat.name)));
-            CHECK(any_arg_contains(argv, s.kept.string()));
+            CHECK(any_arg_contains(argv, s.kept.string()) == seat.memory_on);  // a limited AI's only
             if (seat.memory_on) CHECK(any_arg_contains(argv, memory));
 #endif
         }
