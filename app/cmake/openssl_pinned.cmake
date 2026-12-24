@@ -6,7 +6,7 @@
 # Where it comes from, in this order:
 #   1. NEXUS_OPENSSL_ROOT (a CMake variable, or the environment's): an install of exactly this pin that a runner keeps
 #      in its machine cache, made once by .github/openssl-pinned.sh. It must hold the stamp that script writes
-#      (nexus-openssl.stamp: the archive's name and SHA-256, the Configure target and the options); any other directory
+#      (nexus-openssl.stamp: the archive's name and SHA-256, the Configure target, the options and the oldest macOS); any other directory
 #      is refused by name, never used.
 #   2. Elsewhere on macOS and Linux, when perl and make are found: built here once per build directory
 #      (ExternalProject, the archive checked against its SHA-256), the same Configure options as the script.
@@ -29,7 +29,10 @@ set(NEXUS_OPENSSL_ROOT "$ENV{NEXUS_OPENSSL_ROOT}" CACHE PATH
 # The Configure target for this platform, or empty when there is none.
 function(nexus_openssl_pin_target out)
     set(t "")
-    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    list(LENGTH CMAKE_OSX_ARCHITECTURES architectures)
+    if(architectures GREATER 1)
+        # One Configure target is one architecture: a universal build has none.
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         if(CMAKE_OSX_ARCHITECTURES MATCHES "x86_64" OR (NOT CMAKE_OSX_ARCHITECTURES AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64"))
             set(t darwin64-x86_64-cc)
         else()
@@ -77,6 +80,9 @@ function(nexus_openssl_pinned result why)
     endif()
     string(REPLACE ";" " " options "${NEXUS_OPENSSL_PIN_OPTIONS}")
     set(stamp "openssl-${NEXUS_OPENSSL_PIN_VERSION}.tar.gz ${NEXUS_OPENSSL_PIN_SHA256} ${target} ${options}")
+    if(APPLE)
+        string(APPEND stamp " macos=${CMAKE_OSX_DEPLOYMENT_TARGET}")
+    endif()
 
     # 1. The runner's own install of the pin.
     if(NOT NEXUS_OPENSSL_ROOT STREQUAL "")

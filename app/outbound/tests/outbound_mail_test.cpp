@@ -201,6 +201,8 @@ void test_mime_writing() {
     CHECK(one("\"Eve <eve@x.com>, \\\" b\" <forms@svc.com>") == "forms@svc.com");
     CHECK(one("(a \" quote) <forms@svc.com>") == "forms@svc.com");
     CHECK(one("(a \\) <eve@x.com>) forms@svc.com") == "forms@svc.com");
+    CHECK(one("=?utf-8?Q?a_<eve@x.com>,?= <forms@svc.com>") == "forms@svc.com");
+    CHECK(one("=?utf-8?Q?eve@x.com,?= <forms@svc.com>") == "forms@svc.com");
     CHECK(one("Eve <eve@x.com> <forms@svc.com>") == "0 addresses");
     CHECK(mime::rfc5322_date(1797955501) == "Tue, 22 Dec 2026 16:05:01 -0000");
     CHECK(mime::rfc5322_date(951782400) == "Tue, 29 Feb 2000 00:00:00 -0000");

@@ -5,10 +5,12 @@
 #   bash .github/openssl-pinned.sh [CACHE_DIR]
 #
 # CACHE_DIR defaults to $NEXUS_CACHES (fleet-build's machine cache), else ~/Library/Caches/nexus-ci (macOS) or
-# ~/.cache/nexus-ci. The install goes to CACHE_DIR/openssl-<version>-<Configure target>. The version, the archive's
+# ~/.cache/nexus-ci. The install goes to CACHE_DIR/openssl-<version>-<Configure target>-<its stamp's hash>, so
+# branches with different pins never replace each other's. MACOSX_DEPLOYMENT_TARGET is the oldest macOS (13.0, the root
+# CMakeLists.txt's for v2, when unset); JOBS the build's width (every core when unset). The version, the archive's
 # URL and SHA-256, and the Configure options are read from app/cmake/openssl_pinned.cmake, never written twice. A
-# finished install holds nexus-openssl.stamp (archive, SHA-256, target, options), which the configure checks; with it present
-# this does nothing. Two jobs on one machine take turns (a lock directory); a half-made install is never used, since
+# finished install holds nexus-openssl.stamp (archive, SHA-256, target, options, oldest macOS), which the configure checks; with it present
+# this does nothing. Two jobs on one machine take turns (a lock file, taken over when it is 10 minutes old: its job was cut off); a half-made install is never used, since
 # the stamp is written last and the install is moved into place whole.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -38,34 +40,39 @@ elif [ "$(uname -s)" = Darwin ]; then
 else
   cache="$HOME/.cache/nexus-ci"
 fi
-dest="$cache/openssl-$version-$target"
 stamp="openssl-$version.tar.gz $sha $target $options"
-if [ -f "$dest/nexus-openssl.stamp" ] && [ "$(head -n 1 "$dest/nexus-openssl.stamp")" = "$stamp" ]; then
+macos=${MACOSX_DEPLOYMENT_TARGET:-13.0}
+if [ "$(uname -s)" = Darwin ]; then stamp="$stamp macos=$macos"; fi
+dest="$cache/openssl-$version-$target-$(printf %s "$stamp" | cksum | cut -d' ' -f1)"
+made() { [ -f "$dest/nexus-openssl.stamp" ] && [ "$(head -n 1 "$dest/nexus-openssl.stamp")" = "$stamp" ]; }
+if made; then
   echo "$dest"
   exit 0
 fi
 
 mkdir -p "$cache"
+# A lock file made with O_EXCL (bash's noclobber), as fleet-build's Rust lock.
 lock="$dest.lock"
-for _ in $(seq 1 1800); do mkdir "$lock" 2>/dev/null && break; sleep 1; done
-[ -d "$lock" ] || { echo "openssl-pinned: $lock held for 30 minutes" >&2; exit 1; }
-work=$(mktemp -d "$cache/openssl-build.XXXXXX")
-trap 'rm -rf "$work"; rmdir "$lock" 2>/dev/null || true' EXIT
-if [ -f "$dest/nexus-openssl.stamp" ] && [ "$(head -n 1 "$dest/nexus-openssl.stamp")" = "$stamp" ]; then
+until (set -o noclobber; echo "$$" >"$lock") 2>/dev/null; do
+  if [ -n "$(find "$lock" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then rm -f "$lock"; continue; fi
+  sleep 1
+done
+work=""
+trap 'rm -f "$lock"; if [ -n "$work" ]; then rm -rf "$work"; fi' EXIT
+if made; then
   echo "$dest"
   exit 0
 fi
+work=$(mktemp -d "$cache/openssl-build.XXXXXX")
 
 curl -fsSL --retry 3 -o "$work/openssl.tar.gz" "$url"
 if command -v sha256sum >/dev/null 2>&1; then have=$(sha256sum "$work/openssl.tar.gz" | cut -d' ' -f1)
 else have=$(shasum -a 256 "$work/openssl.tar.gz" | cut -d' ' -f1); fi
 [ "$have" = "$sha" ] || { echo "openssl-pinned: $url has SHA-256 $have, not $sha" >&2; exit 1; }
 tar -xzf "$work/openssl.tar.gz" -C "$work"
-jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu)
+jobs=${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu)}
 extra=()
-if [ "$(uname -s)" = Darwin ] && [ -n "${MACOSX_DEPLOYMENT_TARGET:-}" ]; then
-  extra=("-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET")
-fi
+if [ "$(uname -s)" = Darwin ]; then extra=("-mmacosx-version-min=$macos"); fi
 (
   cd "$work/openssl-$version"
   # shellcheck disable=SC2086 # the options are words

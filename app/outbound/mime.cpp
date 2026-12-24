@@ -542,6 +542,20 @@ Body extract_body(const Message& m, const std::atomic<bool>* cancel) {
     return out;
 }
 
+namespace {
+// The end of the encoded word "=?charset?e?text?=" at value[at], or 0. One holds no space and at most 75 characters
+// (RFC 2047 2); the search goes no further than 1000, so that a list of unclosed ones stays cheap.
+std::size_t encoded_word_end(std::string_view value, std::size_t at) {
+    std::size_t marks = 0;
+    for (std::size_t i = at + 2; i < value.size() && value[i] != ' ' && i - at < 1000; ++i) {
+        if (value[i] != '?') continue;
+        ++marks;
+        if (marks >= 3 && i + 1 < value.size() && value[i + 1] == '=') return i + 2;
+    }
+    return 0;
+}
+}  // namespace
+
 std::vector<std::string> addresses(std::string_view value) {
     std::vector<std::string> out;
     std::string bare, route;  // an item outside its comments, and what stands in its < >
@@ -571,6 +585,9 @@ std::vector<std::string> addresses(std::string_view value) {
         } else if (quoted) {
             into.push_back(c);
             quoted = c != '"';
+        } else if (!angle && c == '=' && value.substr(i, 2) == "=?" && encoded_word_end(value, i) != 0) {
+            // A whole encoded word is a name, whatever characters it holds unescaped.
+            i = encoded_word_end(value, i) - 1;
         } else if (c == '(') {
             comment = 1;
         } else if (c == '<') {

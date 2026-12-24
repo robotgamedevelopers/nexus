@@ -364,10 +364,11 @@ public:
         if (SSL_CTX_set_min_proto_version(ctx_, TLS1_3_VERSION) != 1 ||
             SSL_CTX_set_max_proto_version(ctx_, TLS1_3_VERSION) != 1 ||
             SSL_CTX_set1_groups_list(ctx_, groups.c_str()) != 1 ||
-            SSL_CTX_set_ciphersuites(ctx_, suites.c_str()) != 1 || SSL_CTX_set_default_verify_paths(ctx_) != 1) {
+            SSL_CTX_set_ciphersuites(ctx_, suites.c_str()) != 1) {
             why = "OpenSSL cannot be held to hybrid post-quantum TLS 1.3: " + last_ssl_error();
             return false;
         }
+        if (!load_system_roots(why)) return false;
         SSL_CTX_set_verify(ctx_, SSL_VERIFY_PEER, nullptr);
 #if defined(__APPLE__)
         // macOS keeps its roots in the system, not in files OpenSSL reads: SecTrust judges the chain.
@@ -466,6 +467,28 @@ private:
     // The dial carries a deadline on the client's clock; the backend keeps its own: the same budget, from now. Without a
     // way to read the client's clock here, the budget is the client's whole timeout, which Connection also enforces.
     static std::uint64_t budget_end(const TlsDial& dial) { return steady_ms() + dial.budget_ms; }
+
+    // The roots Linux trusts. The system's own library knows where they are; the pinned one was built knowing no
+    // directory of this machine, so it takes the distribution's bundle from where each family keeps it.
+    bool load_system_roots(std::string& why) {
+#if defined(__APPLE__)
+        (void)why;  // SecTrust judges the chain (init)
+        return true;
+#elif defined(NEXUS_OUTBOUND_PINNED)
+        for (const char* bundle : {"/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt",
+                                   "/etc/ssl/ca-bundle.pem", "/etc/ssl/cert.pem"}) {
+            if (SSL_CTX_load_verify_file(ctx_, bundle) == 1) return true;
+        }
+        ERR_clear_error();
+        why = "no bundle of trusted roots on this machine (looked for /etc/ssl/certs/ca-certificates.crt, "
+              "/etc/pki/tls/certs/ca-bundle.crt, /etc/ssl/ca-bundle.pem and /etc/ssl/cert.pem)";
+        return false;
+#else
+        if (SSL_CTX_set_default_verify_paths(ctx_) == 1) return true;
+        why = "OpenSSL cannot read the system's trusted roots: " + last_ssl_error();
+        return false;
+#endif
+    }
 
     SSL_CTX* ctx_ = nullptr;
 #if defined(__APPLE__)
