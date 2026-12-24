@@ -12,7 +12,45 @@ namespace {
 
 // Terminal tabs are numbered from here: the window's other tabs are numbered from 1 up, and never get this far.
 constexpr std::uint64_t kFirstTerminalTab = std::uint64_t{1} << 40;
-constexpr std::size_t kMostHeld = 1024u * 1024u;   // typed ahead of a shell that has not started
+constexpr std::size_t kMostTitle = 512;            // a tab strip's bound (app/window/chrome.cpp)
+
+// A program's title as a tab's: whole characters of UTF-8 alone, at most kMostTitle bytes. The state goes to the game as
+// JSON, which takes nothing else, and a title is whatever a program wrote.
+std::string title_of(const std::string& given) {
+    std::string out;
+    for (std::size_t i = 0; i < given.size();) {
+        const auto lead = static_cast<unsigned char>(given[i]);
+        const std::size_t n = lead < 0x80 ? 1 : lead >= 0xC2 && lead < 0xE0 ? 2 : (lead & 0xF0) == 0xE0 ? 3
+                              : lead >= 0xF0 && lead < 0xF5 ? 4 : 0;
+        bool good = n != 0 && i + n <= given.size();
+        for (std::size_t k = 1; good && k < n; ++k) good = (static_cast<unsigned char>(given[i + k]) & 0xC0) == 0x80;
+        if (good && n > 2) {
+            const auto next = static_cast<unsigned char>(given[i + 1]);
+            good = !(lead == 0xE0 && next < 0xA0) && !(lead == 0xED && next >= 0xA0) && !(lead == 0xF0 && next < 0x90) &&
+                   !(lead == 0xF4 && next >= 0x90);
+        }
+        if (!good) {
+            ++i;
+            continue;
+        }
+        if (out.size() + n > kMostTitle) break;
+        out.append(given, i, n);
+        i += n;
+    }
+    return out;
+}
+
+// Appends what was typed, leaving no copy of it where the bytes were before they grew.
+void hold(tm::InputBytes& held, std::string_view bytes) {
+    if (held.size() + bytes.size() > held.capacity()) {
+        tm::InputBytes more;
+        more.reserve(2 * (held.size() + bytes.size()));
+        more.assign(held.begin(), held.end());
+        held.swap(more);
+        tm::wipe(more);
+    }
+    held.insert(held.end(), bytes.begin(), bytes.end());
+}
 
 std::vector<std::uint64_t> terminal_tabs(const window::WindowShell& shell) {
     std::vector<std::uint64_t> out;
@@ -33,6 +71,10 @@ std::size_t first_terminal_index(const window::WindowShell& shell) {
 
 WindowTerminals::WindowTerminals(tm::TerminalWindowLink& link) : link_(link), next_tab_(kFirstTerminalTab) {}
 
+WindowTerminals::~WindowTerminals() {
+    for (auto& [id, t] : tabs_) tm::wipe(t.held);
+}
+
 const WindowTerminals::Tab* WindowTerminals::find(std::uint64_t tab) const {
     const auto it = tabs_.find(tab);
     return it == tabs_.end() ? nullptr : &it->second;
@@ -48,26 +90,70 @@ std::uint64_t WindowTerminals::add_tab(window::WindowShell& shell, const std::st
     return shell.tab_strip().add_background_tab(tab).is_ok() ? tab.tab_id : 0;
 }
 
+// Tabs this object did not make: the window's engine was replaced, and its tabs came over with their terminals' ids.
+void WindowTerminals::adopt(window::WindowShell& shell) {
+    for (const auto& tab : shell.tab_strip().tabs()) {
+        if (tab.group != window::TabGroup::Terminal || tabs_.count(tab.tab_id) != 0) continue;
+        next_tab_ = std::max(next_tab_, tab.tab_id + 1);
+        Tab t;
+        t.terminal = tab.session_id;
+        t.epoch = tm::epoch_of(tab.session_id);
+        if (t.terminal == 0) t.problem = tm::kNoTerminal;   // it had not come yet
+        tabs_.emplace(tab.tab_id, std::move(t));
+    }
+}
+
 void WindowTerminals::bind(window::WindowShell& shell, std::uint64_t tab, Tab& t, const tm::TerminalRef& view) {
     if (auto* of = shell.tab_strip().find_tab_mut(tab)) of->session_id = view->id;
     t.terminal = view->id;
     t.epoch = link_.epoch();
+    bring(t, view);
+}
+
+// Its screen came: what waited for the first of it goes, the size before what was typed.
+void WindowTerminals::bring(Tab& t, const tm::TerminalRef& view) {
     t.view = view;
-    if (!t.held.empty()) {
-        link_.input(t.terminal, std::string_view(reinterpret_cast<const char*>(t.held.data()), t.held.size()));
-        tm::wipe(t.held);
-    }
     send_extent(t);
+    if (t.held.empty()) return;
+    if (view->ended.empty()) {
+        link_.input(t.terminal, std::string_view(reinterpret_cast<const char*>(t.held.data()), t.held.size()));
+    }
+    tm::wipe(t.held);
 }
 
 void WindowTerminals::send_extent(Tab& t) {
-    if (t.terminal == 0 || t.columns == 0 || (t.columns == t.sent_columns && t.rows == t.sent_rows)) return;
+    if (!t.view || t.columns == 0 || (t.columns == t.sent_columns && t.rows == t.sent_rows)) return;
     link_.resize(t.terminal, t.columns, t.rows);
     t.sent_columns = t.columns;
     t.sent_rows = t.rows;
 }
 
+// Takes the tab out of the strip for good: the strip's own undo must not bring back a tab this object has forgotten.
+void WindowTerminals::remove(window::WindowShell& shell, std::uint64_t tab, double now_s) {
+    (void)shell.close_tab(tab, now_s);
+    shell.tab_strip().forget_closed_tab(tab);
+}
+
+void WindowTerminals::note_shown(const window::WindowShell& shell) {
+    const std::uint64_t now = shell.tab_strip().active_tab_id();
+    if (!shown_.empty() && shown_.back() == now) return;
+    shown_.erase(std::remove_if(shown_.begin(), shown_.end(), [&](std::uint64_t id) {
+        return id == now || shell.tab_strip().find_tab(id) == nullptr;
+    }), shown_.end());
+    shown_.push_back(now);
+}
+
+std::uint64_t WindowTerminals::shown_before(const window::WindowShell& shell) const {
+    const std::uint64_t now = shell.tab_strip().active_tab_id();
+    for (auto it = shown_.rbegin(); it != shown_.rend(); ++it) {
+        if (*it != now && shell.tab_strip().find_tab(*it) != nullptr) return *it;
+    }
+    return 0;
+}
+
 bool WindowTerminals::open(window::WindowShell& shell, const std::string& directory, double now_s) {
+    adopt(shell);
+    note_shown(shell);
     const std::uint64_t id = add_tab(shell, "");
     if (id == 0) return false;
     Tab t;
@@ -95,13 +181,13 @@ bool WindowTerminals::close(window::WindowShell& shell, std::uint64_t tab, std::
     }
     tm::wipe(t.held);
     tabs_.erase(it);
-    (void)shell.close_tab(tab, now_s);
+    remove(shell, tab, now_s);
     return true;
 }
 
 void WindowTerminals::reopen() {
     const std::string opener = next_opener();
-    reopening_.insert(opener);
+    reopening_.push_back(opener);
     link_.reopen(opener);
 }
 
@@ -109,13 +195,12 @@ bool WindowTerminals::input(std::uint64_t tab, std::string_view bytes) {
     const auto it = tabs_.find(tab);
     if (it == tabs_.end() || !it->second.problem.empty()) return false;
     Tab& t = it->second;
-    if (t.terminal != 0) {
-        if (t.view && !t.view->ended.empty()) return false;
-        link_.input(t.terminal, bytes);
+    if (!t.view) {
+        hold(t.held, bytes);
         return true;
     }
-    if (t.held.size() + bytes.size() > kMostHeld) return false;
-    t.held.insert(t.held.end(), bytes.begin(), bytes.end());
+    if (!t.view->ended.empty()) return false;
+    link_.input(t.terminal, bytes);
     return true;
 }
 
@@ -129,13 +214,20 @@ bool WindowTerminals::resize(std::uint64_t tab, std::uint32_t columns, std::uint
 }
 
 void WindowTerminals::follow(window::WindowShell& shell, double now_s) {
+    adopt(shell);
+    note_shown(shell);
+    const auto asked = [&](const std::string& opener) { return std::find(reopening_.begin(), reopening_.end(), opener); };
     for (const auto& refused : link_.take_refusals()) {
         if (refused.kind == tm::ActionKind::Reopen) {
-            reopening_.erase(refused.opener);       // none was kept: nothing happens, as in v1
+            if (const auto it = asked(refused.opener); it != reopening_.end()) {
+                reopening_.erase(it);       // none was kept: nothing happens, as in v1
+            }
         } else if (refused.kind == tm::ActionKind::Create) {
             orphans_.erase(refused.opener);
             for (auto& [id, t] : tabs_) {
-                if (t.terminal == 0 && t.opener == refused.opener) t.problem = refused.why;
+                if (t.terminal != 0 || t.opener != refused.opener) continue;
+                t.problem = refused.why;
+                tm::wipe(t.held);
             }
         }
     }
@@ -148,17 +240,11 @@ void WindowTerminals::follow(window::WindowShell& shell, double now_s) {
         }
         return nullptr;
     };
-    for (auto it = closing_.begin(); it != closing_.end();) it = view_of(*it) ? std::next(it) : closing_.erase(it);
-
-    // Tabs this object did not make: the window's engine was replaced, and its tabs came over with their terminals' ids.
-    for (const auto& tab : shell.tab_strip().tabs()) {
-        if (tab.group != window::TabGroup::Terminal || tabs_.count(tab.tab_id) != 0) continue;
-        next_tab_ = std::max(next_tab_, tab.tab_id + 1);
-        Tab t;
-        t.terminal = tab.session_id;
-        t.epoch = tm::epoch_of(tab.session_id);
-        if (t.terminal == 0) t.problem = tm::kNoTerminal;   // it had not come yet
-        tabs_.emplace(tab.tab_id, std::move(t));
+    // Closed: the state no longer holds it, or holds it brought back. The server sends the newest state alone, so one
+    // closed and reopened at once may never have been seen gone.
+    for (auto it = closing_.begin(); it != closing_.end();) {
+        const auto v = view_of(*it);
+        it = v && asked(v->opener) == reopening_.end() ? std::next(it) : closing_.erase(it);
     }
 
     std::set<tm::TerminalId> shown;
@@ -174,33 +260,50 @@ void WindowTerminals::follow(window::WindowShell& shell, double now_s) {
         if (t.problem.empty()) {
             switch (tm::terminal_fate(t.terminal, t.epoch, link_.epoch(), views)) {
                 case tm::TerminalFate::Running:
-                case tm::TerminalFate::Ended: t.view = view_of(t.terminal); break;
-                case tm::TerminalFate::Restarted: t.problem = tm::kRestarted; break;
+                case tm::TerminalFate::Ended: bring(t, view_of(t.terminal)); break;
+                case tm::TerminalFate::Restarted:
+                    t.problem = tm::kRestarted;
+                    tm::wipe(t.held);
+                    break;
                 case tm::TerminalFate::Closed: gone.push_back(id); break;
             }
         }
         auto* tab = shell.tab_strip().find_tab_mut(id);
-        if (tab != nullptr && t.view && tab->title != t.view->title) tab->title = t.view->title.substr(0, 512);
+        if (tab != nullptr && t.view) tab->title = title_of(t.view->title);
     }
     for (const std::uint64_t id : gone) {
+        tm::wipe(tabs_[id].held);
         tabs_.erase(id);
-        (void)shell.close_tab(id, now_s);
+        remove(shell, id, now_s);
     }
+    // Those nobody here asked for first, then the reopened in the order asked.
+    std::vector<tm::TerminalRef> fresh;
     for (const auto& v : views) {
-        if (shown.count(v->id) != 0 || closing_.count(v->id) != 0) continue;
+        if (shown.count(v->id) == 0 && closing_.count(v->id) == 0) fresh.push_back(v);
+    }
+    std::stable_sort(fresh.begin(), fresh.end(), [&](const auto& a, const auto& b) {
+        const auto rank = [&](const auto& v) {
+            const auto at = asked(v->opener);
+            return at == reopening_.end() ? std::ptrdiff_t{-1} : at - reopening_.begin();
+        };
+        return rank(a) < rank(b);
+    });
+    for (const auto& v : fresh) {
         if (orphans_.erase(v->opener) != 0) {
             link_.close(v->id);     // its tab was closed before it came
             closing_.insert(v->id);
             continue;
         }
-        const std::uint64_t id = add_tab(shell, v->title.substr(0, 512));
+        const std::uint64_t id = add_tab(shell, title_of(v->title));
         if (id == 0) continue;
         Tab t;
         t.sent_columns = v->columns;
         t.sent_rows = v->rows;
         bind(shell, id, t, v);
         tabs_.emplace(id, std::move(t));
-        if (reopening_.erase(v->opener) == 0) continue;     // another's: the selection stays
+        const auto mine = asked(v->opener);
+        if (mine == reopening_.end()) continue;     // another's: the selection stays
+        reopening_.erase(mine);
         if (const auto place = places_.find(v->id); place != places_.end()) {
             const std::size_t last = terminal_tabs(shell).size() - 1;
             (void)shell.tab_strip().move_tab(id, first_terminal_index(shell) + std::min(place->second, last));

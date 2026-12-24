@@ -22,12 +22,16 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace nexus::app::engine {
 
 class WindowTerminals {
 public:
     explicit WindowTerminals(terminals::TerminalWindowLink& link);
+    ~WindowTerminals();
+    WindowTerminals(const WindowTerminals&) = delete;
+    WindowTerminals& operator=(const WindowTerminals&) = delete;
 
     // Takes what the link brought into the window's tabs.
     void follow(window::WindowShell& shell, double now_s);
@@ -44,14 +48,16 @@ public:
         terminals::TerminalId terminal = 0; // 0 while it waits
         std::uint32_t epoch = 0;            // the server's run when the state first held it
         std::string problem;                // why it shows no shell, a code: "restarted", or a refusal's
-        terminals::TerminalRef view;        // its screen as last brought
-        terminals::InputBytes held;         // typed while it waits
+        terminals::TerminalRef view;        // its screen as last brought; null until this window's link first does
+        terminals::InputBytes held;         // typed while it waits, for its shell or for the first of its screen
         std::uint32_t columns = 0, rows = 0;            // the extent its view has, 0 before it was laid out
         std::uint32_t sent_columns = 0, sent_rows = 0;  // the last extent the server was told
     };
     const std::map<std::uint64_t, Tab>& tabs() const { return tabs_; }
     const Tab* find(std::uint64_t tab) const;
     bool served() const { return link_.served(); }
+    // The tab shown before the one that is, of those still there; 0 for none.
+    std::uint64_t shown_before(const window::WindowShell& shell) const;
 
     // Typed into the tab's shell, or its view's new extent; false when there is no such tab or no shell to take it.
     bool input(std::uint64_t tab, std::string_view bytes);
@@ -60,8 +66,12 @@ public:
 private:
     std::uint64_t add_tab(window::WindowShell& shell, const std::string& title);
     std::string next_opener();
+    void adopt(window::WindowShell& shell);
     void bind(window::WindowShell& shell, std::uint64_t tab, Tab& t, const terminals::TerminalRef& view);
+    void bring(Tab& t, const terminals::TerminalRef& view);
     void send_extent(Tab& t);
+    void remove(window::WindowShell& shell, std::uint64_t tab, double now_s);
+    void note_shown(const window::WindowShell& shell);
 
     terminals::TerminalWindowLink& link_;
     std::uint64_t seen_ = 0;                // the link's revision last taken in
@@ -70,7 +80,8 @@ private:
     std::map<std::uint64_t, Tab> tabs_;
     std::set<terminals::TerminalId> closing_;               // closed by this window, until the state no longer holds them
     std::set<std::string> orphans_;                         // openers of tabs closed while they waited
-    std::set<std::string> reopening_;                       // openers of the reopens asked for
+    std::vector<std::string> reopening_;                    // openers of the reopens asked for, in that order
+    std::vector<std::uint64_t> shown_;                      // the tabs shown, each once, the last one last
     std::map<terminals::TerminalId, std::size_t> places_;   // of closed terminals, among the terminals' tabs
     std::uint32_t columns_ = 0, rows_ = 0;                  // the extent a view last had: a new terminal starts with it
 };

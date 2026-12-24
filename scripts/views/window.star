@@ -32,9 +32,13 @@ _EVENTS = [terminal_event, tabs_event]
 
 def frame(state, layer = {}):
     """The kit theme and the tree of the whole window."""
-    if state["lock"]["locked"] or state["modal"]["covers"]:
-        # The lock screen and the dialogs are drawn by hand still, over the whole window.
+    if state["lock"]["locked"]:
+        # The lock screen is drawn by hand still, over the whole window.
         return {"theme": kit_theme(layer), "view": window_panel([HAND_DRAWN])}
+    if state["modal"]["covers"]:
+        # So are the dialogs. The terminals stay in the tree, unshown, for their scrollback and what is selected in them.
+        hidden = [dict(n, shown = False, focus = False) for n in terminal_view(state, layer) if n["kind"] == "terminal"]
+        return {"theme": kit_theme(layer), "view": window_panel(hidden + [HAND_DRAWN])}
     # A terminal's tab is the terminal alone, with no prompt; the hand-drawn page is every other tab's. The terminals that
     # do not show stay in the tree, so that each keeps its place in its scrollback.
     page = [] if selected_terminal(state) != None else [HAND_DRAWN]

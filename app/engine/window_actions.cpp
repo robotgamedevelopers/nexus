@@ -146,6 +146,9 @@ bool reopen_terminal(const WindowActionContext& c, const jl::JsonValue&, std::st
     return true;
 }
 
+// {"do": "none"}: the input is the window's and does nothing (a held key's repeat); nothing under it gets it.
+bool none(const WindowActionContext&, const jl::JsonValue&, std::string&) { return true; }
+
 using ActionFn = bool (*)(const WindowActionContext&, const jl::JsonValue&, std::string& why);
 struct Action {
     std::string_view name;
@@ -157,6 +160,7 @@ constexpr Action kActions[] = {
     {"select_tab", select_tab},
     {"move_tab", move_tab},
     {"open_session_menu", open_session_menu},
+    {"none", none},
     {"open_terminal", open_terminal},
     {"close_terminal", close_terminal},
     {"reopen_terminal", reopen_terminal},

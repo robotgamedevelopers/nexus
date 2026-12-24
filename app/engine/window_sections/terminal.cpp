@@ -8,8 +8,9 @@ namespace nexus::app::engine::window_sections {
 // here: its element reads that (WindowFacts::terminal).
 std::string terminal(const WindowStateInput& in) {
     namespace jl = nexus::starlark::detail;
+    const std::uint64_t before = in.terminals != nullptr ? in.terminals->shown_before(in.shell) : 0;
     std::string out = std::string("{\"served\":") + (in.terminals != nullptr && in.terminals->served() ? "true" : "false") +
-                      ",\"tabs\":{";
+                      ",\"before\":\"" + (before != 0 ? std::to_string(before) : std::string()) + "\",\"tabs\":{";
     if (in.terminals != nullptr) {
         bool first = true;
         for (const auto& [id, t] : in.terminals->tabs()) {

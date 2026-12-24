@@ -179,6 +179,26 @@ void test_terminals(const char* repo_root) {
         require(w.until([&] { return w.near(200, 30, 160) > 2000; }), "the program's colours are on the window");
         require(w.until([&] { return w.tabs()[0].title == "my title"; }), "its title is its tab's");
 
+        // A title no state could carry as it is: the window goes on.
+        w.run("t=$(printf '%0600d' 0 | sed 's/0/\303\251/g'); printf '\033]2;x%s\377\007' \"$t\"; echo long-$((6*7))");
+        require(w.shows(first, "long-42"), "a long title");
+        require(w.until([&] { return w.tabs()[0].title.size() == 511; }), "is cut between two characters");
+        w.run("clear; printf '\033]2;my title\007'");
+        require(w.until([&] { return w.tabs()[0].title == "my title"; }), "and the window still follows");
+
+        // Several lines pasted at a prompt are asked about first, as v1's view does.
+        w.type("echo one-$((6*7))\necho two-$((6*7))\n");
+        for (int i = 0; i < 5; ++i) w.step();
+        const auto lines_with = [&](const std::string& text) {
+            std::size_t n = 0;
+            for (const auto& line : w.screen(first)->lines) n += line->find(text) != std::string::npos;
+            return n;
+        };
+        require(lines_with("one-") == 0 && desktop.window().window_terminals()->unanswered() == 0, "nothing ran by itself");
+        w.key(13);
+        require(w.shows(first, "one-42") && w.shows(first, "two-42"), "Enter pastes them");
+        w.run("clear");
+
         // A second one; Command-W takes it, its neighbour is selected, and its shell is kept.
         w.key('t', ci::mod::super);
         const auto second = w.active();
@@ -194,8 +214,7 @@ void test_terminals(const char* repo_root) {
         w.run("sleep 0.2; echo meanwhile-$((6*7))");
         w.key('w', ci::mod::super);
         require(w.tabs().size() == 2 && w.active() == first, "Command-W closes it and shows the one before it");
-        require(w.until([&] { return w.desktop.window().window_terminals()->unanswered() == 0; }), "the server has it");
-        w.key('T', ci::mod::super | ci::mod::shift);
+        w.key('T', ci::mod::super | ci::mod::shift);      // at once: the server may never show the window it was gone
         require(w.until([&] { return w.tabs().size() == 3; }), "Command-Shift-T brings it back");
         require(w.tabs()[1].session_id == shell && w.active() == w.tabs()[1].tab_id, "in its place, selected");
         const auto back = w.active();

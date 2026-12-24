@@ -179,9 +179,20 @@ public:
         return true;
     }
 
-    // Every key and text the game has no binding for is the program's.
-    bool keyboard(const Frame& f, const PrAppEvent&) const override {
-        return view_ != nullptr && node_ != kPrLayoutNodeNone && f.has_keyboard(node_);
+    // Every key and text the game has no binding for is the program's; on a Mac, Command's are the window's but those the
+    // view has a use for (docs/ui-spec/11-toolkit.md 11.14).
+    bool keyboard(const Frame& f, const PrAppEvent& e) const override {
+        if (view_ == nullptr || node_ == kPrLayoutNodeNone || !f.has_keyboard(node_)) return false;
+#if defined(__APPLE__)
+        if ((e.modifiers & PrAppModifierFlag_Super) != 0 && e.kind == PrAppEventKind_KeyDown) {
+            const auto k = e.keyboard.key;
+            return k == 'C' || k == 'V' || k == PrAppKey_Left || k == PrAppKey_Right || k == PrAppKey_Up ||
+                   k == PrAppKey_Down || k == PrAppKey_Backspace;
+        }
+#else
+        (void)e;
+#endif
+        return true;
     }
 
 private:
