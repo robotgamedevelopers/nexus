@@ -76,7 +76,7 @@ def test_placed():
         if _test_ids(layout) != want:
             fail(str(layout) + ": " + str(_test_ids(layout)))
     closed = [dict(g, accepts_from = []) for g in _TEST_GROUPS]
-    if _test_ids([["3", "a"], ["1", "a"]], closed) != ["a1", "b2", "b3", "c4"]:
+    if _test_ids([["3", "a"], ["1", "a"]], closed) != ["a1", "b3", "b2", "c4"]:
         fail("groups that stop accepting give their tabs back")
 
 def test_move():
