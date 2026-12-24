@@ -12,6 +12,7 @@
 #include "app/migration/importer_gate.h"
 #include "app/migration/tests/importer_homes_fixture.h"
 
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -22,6 +23,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <vector>
 
 #if defined(__linux__)
 #include <unistd.h>
@@ -133,7 +135,27 @@ void first_turns(const std::string& self) {
     char host[256] = {};
     (void)::gethostname(host, sizeof host - 1);
     const std::string machine = engine::server_machine("", host);
-    const auto st = fixture::make_v1_with_homes(v1, homes, machine, ",\"old_homes\":[\"" + (root / "bin").string() + "\"]");
+    auto st = fixture::make_v1_with_homes(v1, homes, machine, ",\"old_homes\":[\"" + (root / "bin").string() + "\"]");
+    // cedar has a second tab, with a conversation of its own; maple's session is on the second of its two accounts.
+    fixture::HomeSeat tab = fixture::kHomeSeats[2];
+    tab.session = 7;
+    tab.id = "019a5377-7777-7ccc-8ccc-000000000077";
+    tab.said = "cedar also planted dill";
+    fixture::fixture_put(v1 + "/harness/codex/acct-codex/" + fixture::home_conversation(tab, homes + "/cedar"),
+                         std::string(tab.said) + "\n");
+    mig::V1Session& second = st.sessions[7] = st.sessions[3];
+    second.id = 7;
+    second.driver.session = tab.id;
+    st.next_session = 8;
+    for (const auto& [file, from, with] :
+         {std::array<std::string, 3>{"accounts.json", R"({"name":"acct-muse",)",
+                                     R"({"name":"acct-muse-new","provider":"muse","billing":"subscription"},{"name":"acct-muse",)"},
+          std::array<std::string, 3>{"ais.json", R"(["acct-muse"])", R"(["acct-muse-new","acct-muse"])"}}) {
+        std::string text = slurp(v1 + "/nexus-config/" + file);
+        const std::size_t at = text.find(from);
+        check(at != std::string::npos, "the fixture's " + file);
+        if (at != std::string::npos) fixture::fixture_put(v1 + "/nexus-config/" + file, text.replace(at, from.size(), with));
+    }
     fixture::put_v1_store(v1, st);
 
     mig::ImportOptions o;
@@ -170,8 +192,10 @@ void first_turns(const std::string& self) {
     if (!opened.ok()) return;
 
     std::uint64_t now = 1'800'000'000'000ull;
-    for (const fixture::HomeSeat& s : fixture::kHomeSeats) {
-        const std::string sid = std::to_string(s.session), name = s.ai;
+    std::vector<fixture::HomeSeat> seats(fixture::kHomeSeats.begin(), fixture::kHomeSeats.end());
+    seats.push_back(tab);
+    for (const fixture::HomeSeat& s : seats) {
+        const std::string sid = std::to_string(s.session), name = std::string(s.ai) + " (session " + sid + ")";
         const fs::path home = fs::path(homes) / s.ai;
         const auto* snap = eng.drivers().session(sid);
         check(snap != nullptr && snap->config.project_dir == home.string(), name + " works in its own home");
@@ -192,7 +216,8 @@ void first_turns(const std::string& self) {
                         log.find("fresh harness session") == std::string::npos;
         check(ok, name + "'s first turn goes on in v1's conversation; the stub said:\n" + log);
         const auto* after = eng.drivers().session(sid);
-        check(after != nullptr && after->vendor_session_id == s.id, name + "'s session keeps v1's id");
+        check(after != nullptr && after->vendor_session_id == s.id && after->config.account == fixture::home_account(s),
+              name + " keeps v1's id and account");
     }
     check(slurp(fs::path(homes) / "ash/working-memory/MEMORY.md") == "- beans by the wall\n",
           "ash's memory is in its home");
