@@ -160,7 +160,7 @@ void sessions_end_to_end() {
         drivers::SessionSnapshot snap;
         check(drivers::decode_session_record(store::ByteSpan(r.value), snap).is_ok(),
               "the record " + r.key + " decodes with the manager's own reader");
-        check(snap.global_id.empty(), "the record carries no server id: v2 stamps its own at its first open");
+        check(snap.global_id.size() > 37 && snap.global_id.substr(37) == snap.config.session_id, "the record names v2's server, as v2 itself stamps one");
         snaps[r.key] = snap;
     }
     using K = drivers::SessionSnapshot::TranscriptItem::Kind;
