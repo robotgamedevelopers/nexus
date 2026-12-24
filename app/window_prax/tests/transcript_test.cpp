@@ -497,13 +497,17 @@ void history_as_a_scroll_leaves_the_end_moves_nothing() {
             entries.insert(entries.begin(), page.begin(), page.end());
             ++r.facts.revision;
         }
+        if (!wheel) {   // a trackpad's next movement comes a frame later, and adds to the first
+            r.frames(1);
+            r.window.push(up);
+        }
         r.frames(60);
         return need(mark).at.top - from;
     };
     for (const bool wheel : {false, true}) {
         for (const Last last : {Last::Short, Last::Long, Last::Growing, Last::Closing}) {
             const float alone = top_after(wheel, last, false), with = top_after(wheel, last, true);
-            check(near(alone, with, 1.5f) && alone > 50,
+            check(near(alone, with, 1.5f) && alone > (wheel ? 50 : 170),
                   std::string(wheel ? "a wheel" : "a trackpad") + " over " +
                       (last == Last::Short ? "short replies" : last == Last::Long ? "a long reply"
                                                                         : last == Last::Growing ? "a growing reply" : "a closing reply") +
