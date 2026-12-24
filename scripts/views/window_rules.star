@@ -761,7 +761,9 @@ def event(state, event, layer = {}):
         return []   # a card or a picker has the chord
     if action["do"] == "select_tab":
         # A number with no tab does nothing, nor does the number of the tab already in front.
-        if action["index"] >= len(tabs) or action["index"] == rules["active_tab"]:
+        # But for a dashboard's: chosen again, it goes back to its own address (v1.0.80: src/view.cpp select).
+        front = action["index"] == rules["active_tab"]
+        if action["index"] >= len(tabs) or (front and not tabs[action["index"]].get("url")):
             return [{"do": "none"}]
         return [{"do": "select_tab", "id": tabs[action["index"]]["id"]}]
     if action["do"] == "move_tab":
@@ -952,3 +954,12 @@ def test_session_key():
             want = dict(want, close_menu = False) if want["do"] != "none" else want
         if got != want:
             fail(what + ": " + str(got) + ", not " + str(want))
+
+def test_a_dashboards_own_number_takes_it_home():
+    tabs = [{"id": "7", "kind": "dashboard", "url": "http://a.test/"}, {"id": "8", "kind": "dashboard"}]
+    layer = {"window_keys": {"Command+1": "tab_1", "Command+2": "tab_2"}}
+    for chord, selected, want in [("Command+1", "7", [{"do": "select_tab", "id": "7"}]), ("Command+2", "8", [{"do": "none"}])]:
+        state = {"tabs": {"tabs": tabs, "selected": selected}}
+        got = event(state, {"kind": "key", "chord": chord, "repeat": False}, layer)
+        if got != want:
+            fail(chord + ": " + repr(got))

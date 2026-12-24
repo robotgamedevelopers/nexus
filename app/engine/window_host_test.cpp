@@ -464,20 +464,23 @@ void actions() {
 
     // A link: only a web address, only with something to open it, and never while the window is locked.
     std::vector<std::string> opened;
-    const engine::OpenUrl open = [&](const std::string& url) { opened.push_back(url); };
+    const engine::OpenUrl open = [&](const std::string& url) {
+        opened.push_back(url);
+        return true;
+    };
     engine::WindowActionContext browsing{shell, 0.0, nullptr, nullptr, &open};
-    check(engine::run_window_actions(browsing, R"([{"do":"open_url","url":"https://a.test/x"}])").done == 1 &&
+    check(engine::run_window_actions(browsing, R"([{"do":"open_link","url":"https://a.test/x"}])").done == 1 &&
               opened == std::vector<std::string>{"https://a.test/x"},
           "a web address is opened");
     for (const char* bad : {"file:///etc/passwd", "javascript:1", "-g https://a.test/", "https://", "https://a.test/ b",
                             "nexus-test:open", "https://a.test/<x>", "", "//a.test/"}) {
-        r = engine::run_window_actions(browsing, std::string(R"([{"do":"open_url","url":")") + bad + "\"}]");
+        r = engine::run_window_actions(browsing, std::string(R"([{"do":"open_link","url":")") + bad + "\"}]");
         check(r.done == 0 && r.refused.size() == 1 && opened.size() == 1, std::string("never opened: ") + bad);
     }
-    check(engine::run_window_actions(context, R"([{"do":"open_url","url":"https://a.test/x"}])").refused.size() == 1,
+    check(engine::run_window_actions(context, R"([{"do":"open_link","url":"https://a.test/x"}])").refused.size() == 1,
           "a window with no browser says so");
     shell.client_lock() = window::ClientLock(60.0, true);
-    check(engine::run_window_actions(browsing, R"([{"do":"open_url","url":"https://a.test/x"}])").done == 0 && opened.size() == 1,
+    check(engine::run_window_actions(browsing, R"([{"do":"open_link","url":"https://a.test/x"}])").done == 0 && opened.size() == 1,
           "nor while the window is locked");
     shell.client_lock() = window::ClientLock(60.0, false);
 

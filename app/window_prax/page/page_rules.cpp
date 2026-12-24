@@ -192,6 +192,14 @@ std::string page_style(const PageLook& look, const PanelFit& fit) {
     return style;
 }
 
+bool page_may_ask(std::string_view url) {
+    const std::string_view scheme = url.substr(0, std::min(url.find(':'), url.size()));
+    if (scheme.size() == url.size()) return false;   // none: every request's address is whole
+    std::string name(scheme);
+    for (char& c : name) c = c >= 'A' && c <= 'Z' ? char(c - 'A' + 'a') : c;
+    return name == "https" || name == "http" || name == "data" || name == "blob" || name == "about";
+}
+
 bool web_link(std::string_view url) {
     const auto starts = [&](std::string_view scheme) {
         if (url.size() <= scheme.size()) return false;

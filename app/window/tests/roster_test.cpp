@@ -130,16 +130,20 @@ void reconcile_dashboards() {
     CHECK(strip.add_tab(tab(60, "zsh", TabGroup::Terminal)).is_ok());
     CHECK(strip.select_tab(1).is_ok());
     strip.reconcile_dashboard_tabs({board(10), board(11), board(12)});
-    CHECK(order(strip) == "10 11 12 50 60 " && strip.active_tab_id() == 10);
+    CHECK(order(strip) == "10 11 12 50 60 " && strip.active_tab_id() == 50);
     CHECK(strip.move_tab(12, 0).is_ok() && strip.select_tab(11).is_ok());
     strip.reconcile_dashboard_tabs({board(10), board(13), board(12)});
-    CHECK(order(strip) == "12 10 13 50 60 " && strip.active_tab_id() == 13);
+    CHECK(order(strip) == "12 10 13 50 60 " && strip.active_tab_id() == 10);
     CHECK(strip.select_tab(50).is_ok());
     strip.reconcile_dashboard_tabs({board(12)});
     CHECK(order(strip) == "12 50 60 " && strip.active_tab_id() == 50);
     CHECK(strip.select_tab(12).is_ok());
     strip.reconcile_dashboard_tabs({board(1)});
-    CHECK(order(strip) == "1 50 60 " && strip.active_tab_id() == 1);
+    CHECK(order(strip) == "1 50 60 " && strip.active_tab_id() == 50);
+    TabStrip alone;
+    CHECK(alone.add_tab(board(1)).is_ok());
+    alone.reconcile_dashboard_tabs({board(10), board(11)});
+    CHECK(order(alone) == "10 11 " && alone.active_tab_id() == 10);
 }
 
 }  // namespace

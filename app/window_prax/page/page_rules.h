@@ -108,4 +108,8 @@ constexpr std::string_view kPageStyleId = "nexus-page-style";
 // with something after it, and nothing in it that a shell or a program's arguments could take for its own.
 bool web_link(std::string_view url);
 
+// Whether a page may ask for `url` at all: the web's addresses, and those a page makes itself (data, blob, about). The
+// fetcher under a page answers other schemes too, which are this machine's and never a web page's.
+bool page_may_ask(std::string_view url);
+
 } // namespace nexus::app::window_prax

@@ -156,9 +156,9 @@ bool web_link(std::string_view url) {
     });
 }
 
-// {"do": "open_url", "url"}: in the system's browser. Never while the window is locked (v1.0.80: src/window_lock.h
+// {"do": "open_link", "url"}: in the system's browser. Never while the window is locked (v1.0.80: src/window_lock.h
 // openUnlessLocked): no input reaches the game then, but a page's click may have been on its way.
-bool open_url(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
+bool open_link(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
     const auto* url = text_field(action, "url");
     if (url == nullptr || !web_link(*url)) {
         why = "it is not a web address";   // not said which: it may hold anything
@@ -172,7 +172,10 @@ bool open_url(const WindowActionContext& c, const jl::JsonValue& action, std::st
         why = "this window has no browser to give it to";
         return false;
     }
-    (*c.open_url)(*url);
+    if (!(*c.open_url)(*url)) {
+        why = "the system could not open it";
+        return false;
+    }
     return true;
 }
 
@@ -188,7 +191,7 @@ constexpr Action kActions[] = {
     {"move_tab", move_tab},
     {"open_session_menu", open_session_menu},
     {"reload_dashboard", reload_dashboard},
-    {"open_url", open_url},
+    {"open_link", open_link},
     {"hide_mode", hide_mode},
     {"none", none},
 };

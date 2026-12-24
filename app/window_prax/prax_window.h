@@ -96,6 +96,8 @@ public:
     bool offer(const core::interface::Input& input);
     // A key press or text that neither an element nor the game's bindings took, for an element that is typed into.
     bool typed(const core::interface::Input& input);
+    // The window lost the keyboard.
+    void let_go();
     // Gives an input to Prax's kit, for the next run.
     void push(const core::interface::Input& input);
     // The pointer has left the window, for the next run.

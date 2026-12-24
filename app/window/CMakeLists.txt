@@ -35,6 +35,7 @@ add_library(nexus_app_window STATIC
     window.h
     chrome.h
     dashboard_page.h
+    page_turns.h
     chrome.cpp
     client_lock.h
     client_lock.cpp

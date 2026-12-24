@@ -70,6 +70,7 @@
 
 #include "page_rules.h"
 
+#include "app/window/page_turns.h"
 #include "app/window/scroll_glide.h"
 
 namespace nexus::app::window_prax {
@@ -119,6 +120,8 @@ public:
     // scrolls while it is held, and the page bounces at its ends (scroll_glide.h); a trackpad's pixels scroll it at
     // once. With touch pans (setTouchPans), a finger's pan scrolls it as Safari's does on an iPad (scroll_glide.h pan).
     bool event(const PrAppEvent& event);
+    // The window lost the keyboard: a held arrow's scrolling ends as its release would end it, which never comes.
+    void letGo();
 
     bool show(PrKit* kit, PrLayoutNode parent, PrVec2 extent, std::string* problem);
     // Whether the window has something of the page's to show or to carry out at `seconds`: a newer paint, a load that
@@ -197,8 +200,9 @@ private:
     };
 
     bool showPage(PrKit* kit, PrLayoutNode parent, PrVec2 extent, std::string* problem);
-    // Returns the message's count in posted_: the step whose taken_ reaches it takes the message up.
-    std::uint64_t post(Message message);
+    // Returns the turn that takes the message up (app/window/page_turns.h).
+    // `navigates`: it takes the page to another document, and ends a script that runs.
+    std::uint64_t post(Message message, bool navigates = false);
 
     // The page's thread.
     void run();
@@ -225,6 +229,8 @@ private:
     static double clockNow(void* context);
     static double clockWallNow(void* context);
 
+    // Every request of the page's: only what a web page may ask for goes on to the network (or the test's).
+    static void request(void* context, PrFetchInterceptRequest* request);
     static void loaded(void* context, PrHtmlPage* page, PrStatus status);
     static void windowOpened(void* context, PrHtmlPage* page);
     static void openWindow(void* context, PrHtmlPage* page, PrStringView url);
@@ -249,18 +255,10 @@ private:
     std::mutex mutex_;
     std::condition_variable wake_;          // the page's thread, while it has no page or the page is off screen
     std::condition_variable stepped_;       // a step ended (wait)
-    bool ending_ = false;
-    std::atomic<bool> stopScripts_{false};  // whether a script now running is to end
+    window::PageTurns turns_;
     std::vector<Message> inbox_;
-    std::uint64_t posted_ = 0;              // what was handed over, counted, and what the page's thread took up
-    std::uint64_t taken_ = 0;
-    std::uint64_t done_ = 0;
-    // The step that takes up the last navigation the window asked for (offer, reload): settled() is false until the
-    // page's thread has finished it, so that a settle published for the page before it is never read as the new one's.
-    std::uint64_t navigatedStep_ = 0;
     double time_ = 0;                       // the window's last frame
     PrAppDisplay display_ = prAppDisplayDefault();
-    std::uint64_t refreshStep_ = 0;
     bool backgroundUpdates_ = true;
     // How long after a failed load, or a failed lookup of the address, the board tries again, while it shows
     // (ui_style dashboard_retry_seconds).

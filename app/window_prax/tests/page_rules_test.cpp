@@ -157,6 +157,15 @@ void onlyWebLinksOpen() {
     CHECK(!web_link(""));
 }
 
+// What a page may ask of the network at all: every other scheme the fetcher knows, and any it learns, is refused.
+void onlyTheWebIsAsked() {
+    for (const char* url : {"https://board.test/x", "HTTP://board.test/", "data:text/plain,x", "blob:https://board.test/1", "about:blank"})
+        CHECK(page_may_ask(url));
+    for (const char* url : {"file:///tmp/notes.txt", "FILE:///tmp/notes.txt", "ftp://board.test/", "nexus:state", "javascript:1",
+             " file:///tmp/x", "httpsx://a/", "//board.test/", "board.test/x", "", ":"})
+        CHECK(!page_may_ask(url));
+}
+
 } // namespace
 
 int main() {
@@ -166,6 +175,7 @@ int main() {
     styleStretchesTheOpenPanel();
     linksLeaveForAnotherDocument();
     onlyWebLinksOpen();
+    onlyTheWebIsAsked();
     if (failures != 0) {
         std::fprintf(stderr, "%d checks failed\n", failures);
         return 1;

@@ -269,6 +269,8 @@ public:
         (void)e;
         return false;
     }
+    // The window lost the keyboard: what an element holds down by a key is let go, for its release never comes.
+    virtual void let_go(Frame& f) { (void)f; }
     // A key press, or text, that no element's event() and none of the game's bindings took (the topmost first): for an
     // element that is typed into without Prax's own focus. True: taken.
     virtual bool typed(Frame& f, const PrAppEvent& e) {

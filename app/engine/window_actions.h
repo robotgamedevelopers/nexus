@@ -20,8 +20,8 @@ namespace nexus::app::engine {
 
 class UnifiedWindowEngine;
 
-// Gives a web address to the system's browser.
-using OpenUrl = std::function<void(const std::string& url)>;
+// Gives a web address to the system's browser; false when it could not.
+using OpenUrl = std::function<bool(const std::string& url)>;
 
 // What an action may act on.
 struct WindowActionContext {

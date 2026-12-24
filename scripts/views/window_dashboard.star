@@ -128,7 +128,7 @@ _GLIDE = [
 def event(state, event, layer = {}):
     """A link that leaves the page opens in the system's browser, and the tab stays on the dashboard."""
     if event["kind"] == "link" and event.get("key") == "dashboard":
-        return [{"do": "open_url", "url": event["url"]}]
+        return [{"do": "open_link", "url": event["url"]}]
     return []
 
 _TEST_LAYER = {
@@ -165,7 +165,7 @@ def test_the_page_runs_behind_the_other_tabs():
         fail("a tab with no address has no page")
 
 def test_a_link_opens_outside():
-    if event({}, {"kind": "link", "key": "dashboard", "url": "https://x.test/"}) != [{"do": "open_url", "url": "https://x.test/"}]:
+    if event({}, {"kind": "link", "key": "dashboard", "url": "https://x.test/"}) != [{"do": "open_link", "url": "https://x.test/"}]:
         fail("a link that leaves the page opens in the browser")
     if event({}, {"kind": "link", "key": "transcript", "url": "https://x.test/"}) != []:
         fail("another element's link is not this view's")

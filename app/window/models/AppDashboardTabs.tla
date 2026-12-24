@@ -33,11 +33,12 @@ Taken(s, a, l) ==
         kept == SelectSeq(BoardsOf(s), LAMBDA t : t \in Range(want))
         new == SelectSeq(want, LAMBDA t : t \notin Range(s))
         out == (IF Bug = "reorder" THEN SelectSeq(want, LAMBDA t : t \in Range(kept)) ELSE kept) \o new \o AisOf(s)
-        \* the places left before the active tab: those of the tabs that stay
+        \* those that stay, before the new ones come; and how many of them stand before the active tab
+        stay == kept \o AisOf(s)
         left == Cardinality({i \in 1..(Place(s, a) - 1) : s[i] \in Range(out)})
     IN [strip |-> out,
         active |-> IF a \in Range(out) \/ Bug = "stale" THEN a
-                   ELSE IF Bug = "first" THEN out[1] ELSE out[Min(left + 1, Len(out))]]
+                   ELSE IF Bug = "first" \/ stay = <<>> THEN out[1] ELSE stay[Min(left + 1, Len(stay))]]
 
 Init == /\ strip = <<Own>>
         /\ active = Own
@@ -70,11 +71,13 @@ ShowsOne == active \in Range(strip)
 AsAsked == Range(BoardsOf(strip)) = Range(asked)
 BoardsFirst == strip = BoardsOf(strip) \o AisOf(strip)
 AisStay == AisOf(strip) = AisOf(before.strip)
-\* The person's order of the dashboards that stay is kept, and what shows changes only when its tab goes, to a neighbour.
+\* The person's order of the dashboards that stay is kept, and what shows changes only when its tab goes: to the
+\* one that stood after it, or the last before; to the first of the list when no tab stayed.
 Both(s, o) == SelectSeq(BoardsOf(s), LAMBDA t : t \in Range(o))
 OrderKept == Both(strip, before.strip) = Both(before.strip, strip)
 ChoiceKept == before.active \in Range(strip) => active = before.active
 Neighbour == before.active \notin Range(strip) =>
-    \/ Place(strip, active) = Len(strip)
-    \/ Cardinality({i \in 1..(Place(before.strip, before.active) - 1) : before.strip[i] \in Range(strip)}) = Place(strip, active) - 1
+    LET stay == SelectSeq(before.strip, LAMBDA t : t \in Range(strip))
+        left == Cardinality({i \in 1..(Place(before.strip, before.active) - 1) : before.strip[i] \in Range(strip)})
+    IN IF stay = <<>> THEN active = strip[1] ELSE active = stay[Min(left + 1, Len(stay))]
 =============================================================================

@@ -123,11 +123,6 @@ PrColor16 play(PrLayoutCompositor* compositor, PrDrawList* list) {
 #endif
 }
 
-// Every request passes to the network.
-void passAll(void*, PrFetchInterceptRequest* request) {
-    prFetchInterceptRequestPass(request);
-}
-
 std::string_view withoutFragment(std::string_view url) {
     return url.substr(0, url.find('#'));
 }
@@ -181,7 +176,7 @@ private:
 PageView::PageView(const Desc& desc) : desc_(desc) {
     extent_ = desc.initialExtent;
     prewarming_ = extent_.x > 0 && extent_.y > 0;
-    posted_ = extent_.x > 0 && extent_.y > 0 ? 1 : 0;
+    turns_.posted = extent_.x > 0 && extent_.y > 0 ? 1 : 0;
     const ZoneNames zones = local_zone_names();
     prelude_ = page_prelude(zones.standard, zones.daylight);
     thread_ = std::thread([this] { run(); });
@@ -190,8 +185,7 @@ PageView::PageView(const Desc& desc) : desc_(desc) {
 PageView::~PageView() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        ending_ = true;
-        stopScripts_ = true;
+        turns_.end();
         if (waiting_ != nullptr) {
             prDomAgentStop(waiting_);
         }
@@ -202,13 +196,13 @@ PageView::~PageView() {
     prDrawListRelease(out_.recorded);
 }
 
-std::uint64_t PageView::post(Message message) {
+std::uint64_t PageView::post(Message message, bool navigates) {
     message.time = windowTime_;
     std::uint64_t step;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         inbox_.push_back(std::move(message));
-        step = ++posted_;
+        step = turns_.post(navigates);
         if (waiting_ != nullptr) {
             prDomAgentWake(waiting_);
         }
@@ -224,12 +218,12 @@ void PageView::frame(double seconds, const PrAppDisplay& display) {
     // The frame, for the page's thread: while the page is on screen, and once as it leaves.
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        const bool tick = onScreen || onScreen_ || done_ < refreshStep_ || (backgroundUpdates_ && desc_.now);
+        const bool tick = onScreen || onScreen_ || turns_.done < turns_.refresh || (backgroundUpdates_ && desc_.now);
         time_ = seconds;
         display_ = display;
         onScreen_ = onScreen;
         if (tick) {
-            ++posted_;
+            turns_.post();
             if (waiting_ != nullptr) {
                 prDomAgentWake(waiting_);
             }
@@ -247,7 +241,9 @@ bool PageView::wants_frame(double seconds) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!out_.opens.empty()) return true;
     if (!shown_ || held_) return false;
-    return out_.busy || out_.recorded != showing_ || out_.failed != loadFailedShown_ ||
+    if (out_.failed != loadFailedShown_) return true;
+    if (out_.failed) return seconds >= out_.retryAt;
+    return out_.busy || out_.recorded != showing_ ||
         (out_.nextTask >= 0 && windowTime_ + out_.nextTask / 1000 <= seconds);
 }
 
@@ -265,9 +261,8 @@ void PageView::offer(const std::string& url, const std::string& id, const PageLo
         wake_.notify_one();
         return;
     }
-    stopScripts_ = true;
     // The page's thread owns its address now: another dashboard's is a navigation there, in order with the rest.
-    const std::uint64_t step = post(Message{Message::Kind::Run, {}, {}, [this, url, look](PrHtmlPage*) {
+    post(Message{Message::Kind::Run, {}, {}, [this, url, look](PrHtmlPage*) {
         requestedLook_ = look;
         pageUrl_ = url;
         home_.clear();
@@ -275,9 +270,7 @@ void PageView::offer(const std::string& url, const std::string& id, const PageLo
             endScroll();
             navigate();
         }
-    }});
-    std::lock_guard<std::mutex> lock(mutex_);
-    navigatedStep_ = std::max(navigatedStep_, step);
+    }}, true);
 }
 
 bool PageView::show(PrKit* kit, PrLayoutNode parent, PrVec2 extent, std::string* problem) {
@@ -307,7 +300,7 @@ bool PageView::showPage(PrKit* kit, PrLayoutNode parent, PrVec2 extent, std::str
         std::lock_guard<std::mutex> lock(mutex_);
         if (extent.x != extent_.x || extent.y != extent_.y) {
             extent_ = extent;
-            ++posted_;
+            turns_.post();
             if (waiting_ != nullptr) {
                 prDomAgentWake(waiting_);
             }
@@ -392,7 +385,7 @@ void PageView::setScrollStyle(const window::ScrollTuning& style) {
     static_assert(sizeof(ScrollTuning) == 10 * sizeof(double), "numbers alone, compared as they are");
     if (std::memcmp(&scrollStyle_, &style, sizeof style) == 0) return;
     scrollStyle_ = style;
-    ++posted_;
+    turns_.post();
     if (waiting_ != nullptr) prDomAgentWake(waiting_);
     wake_.notify_all();
 }
@@ -401,7 +394,7 @@ void PageView::setBackgroundUpdates(bool enabled) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (backgroundUpdates_ == enabled) return;
     backgroundUpdates_ = enabled;
-    ++posted_;
+    turns_.post();
     if (waiting_) prDomAgentWake(waiting_);
     wake_.notify_one();
 }
@@ -414,7 +407,7 @@ void PageView::setTextScale(float k) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         zoom_ = k;
-        ++posted_;
+        turns_.post();
         if (waiting_ != nullptr) {
             prDomAgentWake(waiting_);
         }
@@ -426,20 +419,20 @@ void PageView::prepare(PrVec2 extent) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (extent.x > 0 && extent.y > 0) extent_ = extent;
-        refreshStep_ = posted_ + 1;
+        turns_.refresh = turns_.posted + 1;
     }
     post(Message{Message::Kind::Prepare, {}, {}, {}});
 }
 
 void PageView::cancelPreparation() {
     std::lock_guard<std::mutex> lock(mutex_);
-    refreshStep_ = 0;
+    turns_.refresh = 0;
     if (waiting_) prDomAgentWake(waiting_);
 }
 
 bool PageView::prepared() {
     std::lock_guard<std::mutex> lock(mutex_);
-    return done_ >= refreshStep_;
+    return turns_.done >= turns_.refresh;
 }
 
 void PageView::home() {
@@ -447,10 +440,11 @@ void PageView::home() {
 }
 
 void PageView::reload() {
-    stopScripts_ = true;
-    const std::uint64_t step = post(Message{Message::Kind::Reload, {}, {}, {}});
-    std::lock_guard<std::mutex> lock(mutex_);
-    navigatedStep_ = std::max(navigatedStep_, step);
+    post(Message{Message::Kind::Reload, {}, {}, {}}, true);
+}
+
+void PageView::letGo() {
+    if (shown_) post(Message{Message::Kind::WindowKey, {}, {}, {}});
 }
 
 bool PageView::event(const PrAppEvent& e) {
@@ -492,12 +486,12 @@ bool PageView::event(const PrAppEvent& e) {
 
 std::uint64_t PageView::postedStep() {
     std::lock_guard<std::mutex> lock(mutex_);
-    return posted_;
+    return turns_.posted;
 }
 
 bool PageView::readyToReveal(std::uint64_t step) {
     std::lock_guard<std::mutex> lock(mutex_);
-    return done_ >= step;
+    return turns_.done >= step;
 }
 
 bool PageView::settled() {
@@ -505,7 +499,7 @@ bool PageView::settled() {
     // Until the step that takes up the last navigation has published, out_ says how the page before it stood: a step
     // already running when the navigation came (the page's own timer, say) publishes the old page as settled, and the
     // page's thread may answer the new page's request before it publishes at all.
-    return out_.settled && done_ >= navigatedStep_;
+    return out_.settled && turns_.current();
 }
 
 PrColor PageView::canvas() {
@@ -525,9 +519,9 @@ double PageView::overscroll() {
 
 void PageView::wait() {
     std::unique_lock<std::mutex> lock(mutex_);
-    const std::uint64_t posted = posted_;
+    const std::uint64_t posted = turns_.posted;
     wake_.notify_one();
-    stepped_.wait(lock, [&] { return done_ >= posted || ending_; });
+    stepped_.wait(lock, [&] { return turns_.done >= posted || turns_.ending; });
 }
 
 void PageView::onPage(const std::function<void(PrHtmlPage* page)>& fn) {
@@ -565,12 +559,12 @@ void PageView::run() {
         lookupError_ = "waiting for nexus-server to say where this dashboard is";
         // Frames are acknowledged while it waits. The wait has a predicate: a frame posted before this thread first
         // waits must not be missed, or its poster waits for ever (wait()).
-        while (!ending_ && offeredUrl_.empty()) {
-            done_ = posted_;
+        while (!turns_.ending && offeredUrl_.empty()) {
+            turns_.done = turns_.posted;
             stepped_.notify_all();
-            wake_.wait(lock, [&] { return ending_ || !offeredUrl_.empty() || done_ != posted_; });
+            wake_.wait(lock, [&] { return turns_.ending || !offeredUrl_.empty() || turns_.done != turns_.posted; });
         }
-        done_ = posted_;
+        turns_.done = turns_.posted;
         stepped_.notify_all();
         lookupError_.clear();
         pageUrl_ = offeredUrl_;
@@ -578,11 +572,11 @@ void PageView::run() {
     }
     urlTaken_ = true;
     for (;;) {
-        if (ending_) {
+        if (turns_.ending) {
             break;
         }
-        if (inbox_.empty() && taken_ == posted_) {
-            if (agent_ != nullptr && (backgroundUpdates_ || onScreen_ || done_ < refreshStep_ || prewarming_)) {
+        if (inbox_.empty() && !turns_.waiting()) {
+            if (agent_ != nullptr && (backgroundUpdates_ || onScreen_ || turns_.done < turns_.refresh || prewarming_)) {
                 // Until a task can run, a message comes, the layout thread finishes, or the window wakes it.
                 waiting_ = agent_;
                 lock.unlock();
@@ -590,20 +584,18 @@ void PageView::run() {
                 lock.lock();
                 waiting_ = nullptr;
             } else {
-                wake_.wait(lock, [this] { return ending_ || !inbox_.empty() || taken_ != posted_; });
+                wake_.wait(lock, [this] { return turns_.ending || !inbox_.empty() || turns_.waiting(); });
             }
-            if (ending_) {
+            if (turns_.ending) {
                 break;
             }
         }
         std::vector<Message> inbox;
         inbox.swap(inbox_);
-        stopScripts_ = ending_;   // what asked for the thread has it now
-        const std::uint64_t taken = posted_;
-        taken_ = taken;
+        const std::uint64_t turn = turns_.take();
         frameTime_ = time_;
         pageDisplay_ = display_;
-        visible_ = backgroundUpdates_ || onScreen_ || done_ < refreshStep_ || prewarming_;
+        visible_ = backgroundUpdates_ || onScreen_ || turns_.done < turns_.refresh || prewarming_;
 
         pageExtent_ = extent_;
         pageZoom_ = zoom_;
@@ -612,10 +604,10 @@ void PageView::run() {
         step(inbox);
         publish();
         lock.lock();
-        done_ = taken;
+        turns_.finish(turn);
         stepped_.notify_all();
     }
-    done_ = posted_;
+    turns_.done = turns_.posted;
     stepped_.notify_all();
     lock.unlock();
     closePage();
@@ -758,7 +750,7 @@ void PageView::publish() {
         out_.settled = settled;
         if (settled || failed) prewarming_ = false;
         // While a reload holds the old page, the window keeps its frames coming, so that the hold's time runs.
-        out_.busy = dirty_ || scroller_.busy() || delay == 0 || reloading_;
+        out_.busy = !failed && (dirty_ || scroller_.busy() || delay == 0 || reloading_);   // a failed load waits for retryAt
         out_.nextTask = delay;
         for (std::string& url : opens_) {
             out_.opens.push_back(std::move(url));
@@ -786,7 +778,7 @@ void PageView::openPage() {
     if (desc_.answer != nullptr) {
         net_ = prNetNullCreate();
         nullNet_ = true;
-        PrFetchInterceptDesc intercept{.net = net_, .request = desc_.answer, .context = desc_.answerContext};
+        PrFetchInterceptDesc intercept{.net = net_, .request = request, .context = this};
         fetcher_ = prFetchInterceptCreate(&intercept);
     } else {
         net_ = prNetCreate(PrNetBackend_Default);
@@ -796,9 +788,7 @@ void PageView::openPage() {
             http_ = prHttpCreate(PrHttpBackend_Default, &http);
             PrFetchNetworkDesc fetch{.net = net_, .http = http_, .compress = compress_};
             network_ = prFetchNetworkCreate(PrFetchNetworkBackend_Default, &fetch);
-            // An intercepting fetcher in front, passing everything on: the same shape as the test's, so the page's
-            // requests take one path whichever network answers them.
-            PrFetchInterceptDesc intercept{.net = net_, .request = passAll, .next = network_};
+            PrFetchInterceptDesc intercept{.net = net_, .request = request, .context = this, .next = network_};
             fetcher_ = network_ != nullptr ? prFetchInterceptCreate(&intercept) : nullptr;
         }
     }
@@ -904,10 +894,10 @@ void PageView::navigate() {
     }
 }
 
-int PageView::scriptEnds(JSContext*, void* context) { return static_cast<PageView*>(context)->stopScripts_.load() ? 1 : 0; }
+int PageView::scriptEnds(JSContext*, void* context) { return static_cast<PageView*>(context)->turns_.stop.load() ? 1 : 0; }
 
 bool PageView::waitForModule(void* context, double delay) {
-    if (static_cast<PageView*>(context)->stopScripts_.load()) return false;
+    if (static_cast<PageView*>(context)->turns_.stop.load()) return false;
     // In steps, so that it ends soon after it is asked to.
     std::this_thread::sleep_for(std::chrono::duration<double, std::milli>(delay < 0 ? 1.0 : std::clamp(delay, 0.0, 10.0)));
     return true;
@@ -922,6 +912,19 @@ double PageView::clockNow(void* context) {
 double PageView::clockWallNow(void* context) {
     const Desc& d = static_cast<const PageView*>(context)->desc_;
     return d.wallNow(d.clockContext);
+}
+
+// One gate for every request of the page's, whichever network answers: its document, its frames, scripts, sheets and
+// pictures, and what its scripts fetch.
+void PageView::request(void* context, PrFetchInterceptRequest* request) {
+    const Desc& desc = static_cast<const PageView*>(context)->desc_;
+    if (!page_may_ask(std::string_view(request->desc.url.data, request->desc.url.size))) {
+        prFetchInterceptRequestFail(request, PrNetError_Blocked);
+    } else if (desc.answer != nullptr) {
+        desc.answer(desc.answerContext, request);
+    } else {
+        prFetchInterceptRequestPass(request);
+    }
 }
 
 void PageView::loaded(void* context, PrHtmlPage*, PrStatus status) {

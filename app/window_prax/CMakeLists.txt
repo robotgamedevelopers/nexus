@@ -133,8 +133,9 @@ if(NEXUS_APP_TESTS)
         file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/${page_test})
         add_test(NAME app_window_prax_${page_test} COMMAND app_window_prax_${page_test}
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/${page_test})
-        set_tests_properties(app_window_prax_${page_test} PROPERTIES LABELS "unit;functional" TIMEOUT 120)
+        set_tests_properties(app_window_prax_${page_test} PROPERTIES LABELS "functional" TIMEOUT 120)
     endforeach()
+    set_tests_properties(app_window_prax_page_rules_test PROPERTIES LABELS "unit")
 endif()
 
 # application_window: the window role's own module (app/engine/window_module.h), the layer and Prax in one loadable

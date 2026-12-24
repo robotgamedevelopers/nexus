@@ -59,7 +59,7 @@ there. Long data (a transcript's text, an image's bytes) is not in it: the eleme
 window's sync.
 
 An action is `{"do": name, ...}`; the table is `app/engine/window_actions.cpp`: `select_tab` (`id`), `move_tab` (`id`,
-`to`, `strip`, `select`), `open_session_menu`, `reload_dashboard`, `open_url` (`url`, a web address, in the
+`to`, `strip`, `select`), `open_session_menu`, `reload_dashboard`, `open_link` (`url`, a web address, in the
 system's browser). One the engine does not know is refused with a line in the log, and the rest go on.
 
 Each part of the window is a module of its own, `scripts/views/window_<name>.star`, with `view(state, layer)`, its nodes,
@@ -159,6 +159,10 @@ Not yet ported, from v1's `windowTheme` and the strip:
 - the selected pill's HDR lift (only SDR);
 - the camera housing's place, which the Mac window does not measure yet, and the name of the account for the control
   under the selected tab (`centered_account_menu` false), which the state does not carry yet: the header draws both;
+- of a dashboard's page: a link opens nothing until the window has an opener for the system's browser; its fields have no
+  clipboard (core owns the window); the text zoom; staying as it was drawn while the window says it is disconnected;
+  the link's own line under a page that failed; suspending it behind a hidden overlay when
+  `ui_flags.dashboard_background_updates` is off; the order of the dashboards' tabs across launches;
 - moving a tab into another group (`tab_groups` `accepts_from`), and tabs of a fork's own types (v1's
   `src/native_tabs.*`);
 - a closed terminal kept for a while and brought back (v1's `src/terminal_undo.h`), and a terminal's title through an ssh

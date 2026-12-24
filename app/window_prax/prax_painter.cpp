@@ -109,6 +109,7 @@ public:
             std::string error;
             (void)window_->refresh(time_s, error);
         }
+        window_->let_go();
         if (blur) window_->blur();
     }
 

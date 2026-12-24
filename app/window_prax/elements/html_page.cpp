@@ -136,12 +136,36 @@ public:
     }
 
     bool typed(Frame&, const PrAppEvent& e) override {
-        return box_ != kPrLayoutNodeNone && route_page_event(e, false, false) == PageRoute::Page && page_->event(e);
+        if (box_ == kPrLayoutNodeNone || route_page_event(e, false, false) != PageRoute::Page) return false;
+        // Core says what an input method composes and then the text it came to, or nothing more for one given up; the
+        // page's own fields wait for a CompositionEnd, and take no other key until it comes.
+        if (e.kind == PrAppEventKind_CompositionUpdate) {
+            composing_ = true;
+        } else if (e.kind == PrAppEventKind_Text) {
+            end_composition(e.input.text);
+        } else if (e.kind == PrAppEventKind_KeyDown && !e.keyboard.composing) {
+            end_composition({});
+        }
+        return page_->event(e);
+    }
+
+    void let_go(Frame&) override {
+        if (page_ == nullptr) return;
+        end_composition({});
+        page_->letGo();
     }
 
     bool wants_frame(double now_s) const override { return page_ != nullptr && page_->wants_frame(now_s); }
 
 private:
+    void end_composition(PrStringView text) {
+        if (!std::exchange(composing_, false)) return;
+        PrAppEvent end{};
+        end.kind = PrAppEventKind_CompositionEnd;
+        end.input.text = text;
+        (void)page_->event(end);
+    }
+
     static bool read_labels(Reader& r, const JsonValue& node, const std::string& where, PageLook& look) {
         const auto* list = Reader::field(node, "labels");
         if (list == nullptr) return true;
@@ -233,6 +257,7 @@ private:
     PrLayoutNode box_ = kPrLayoutNodeNone;      // the last round's; none while it does not show
     PrVec2 extent_{};
     bool was_shown_ = false;
+    bool composing_ = false;                    // the page was given a composition that has not ended
 };
 
 }  // namespace

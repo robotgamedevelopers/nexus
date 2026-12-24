@@ -405,6 +405,11 @@ bool PraxWindow::offer(const core::interface::Input& input) {
     return false;
 }
 
+void PraxWindow::let_go() {
+    if (!impl_->ran) return;
+    for (Element* element : impl_->elements->elements()) element->let_go(*impl_->frame);
+}
+
 bool PraxWindow::typed(const core::interface::Input& input) {
     Impl& w = *impl_;
     PrAppEvent event{};

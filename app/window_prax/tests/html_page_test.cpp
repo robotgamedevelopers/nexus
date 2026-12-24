@@ -232,6 +232,39 @@ void typed_into() {
     rig.show();
     check(rig.turns(0x101010), "the page is drawn");
     check(rig.input(ci::InputKind::key_down, 0, 0, 'a') && rig.turns(0x0000ff), "a key is the page's");
+    // Text an input method composed, and then a plain key: the page's field takes both.
+    {
+        Rig composed;
+        composed.world.pages[kUrl] = page("#101010", "<input id=f autofocus><script>document.getElementById('f').focus();"
+            "setInterval(function(){if(document.getElementById('f').value==='\\u00e9x')"
+            "document.documentElement.style.background=document.body.style.background='#0000ff';},50)</script>");
+        composed.show();
+        check(composed.turns(0x101010), "a page with a field");
+        const auto text = [&](const std::string& what, bool composing) {
+            ci::Input e;
+            e.kind = ci::InputKind::text;
+            e.text = what;
+            e.composing = composing;
+            if (!composed.window->offer(e)) (void)composed.window->typed(e);
+        };
+        text("\xc2\xb4", true);
+        text("\xc3\xa9", false);
+        text("x", false);
+        check(composed.turns(0x0000ff), "an accent composed, and what is typed after it, are both in the field");
+    }
+    // A held arrow whose release never comes: the window lost the keyboard.
+    {
+        Rig held;
+        held.world.pages[kUrl] = page("#101010", "<div style='height:90000px'></div><script>setInterval(function(){"
+            "var y=document.scrollingElement.scrollTop;var still=y>0&&y===window.last;window.last=y;"
+            "document.documentElement.style.background=still?'#00aaaa':'#101010';document.body.style.background='transparent';},300)</script>");
+        held.show();
+        check(held.turns(0x101010), "a long page");
+        check(held.input(ci::InputKind::key_down, 0, 0, 0xFF54), "Down is held");
+        for (int i = 0; i < 10; ++i) { held.frame(); std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+        held.window->let_go();
+        check(held.turns(0x00aaaa), "the page comes to rest when the window loses the keyboard");
+    }
     // Its own tab was clicked: the strip has no keys while the page shows, so an arrow is the page's too.
     const auto tab = rig.window->box("tab:5");
     check(tab.has_value(), "its tab is there");
