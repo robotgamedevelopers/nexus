@@ -236,7 +236,7 @@ void the_end_of_a_stop_is_no_failure() {
 
 // A program that ends before its first line is a refused start: said once, and not started over and over by its own exit.
 void a_program_that_ends_at_once() {
-    for (const Harness h : {Harness::Muse}) {
+    for (const Harness h : {Harness::Muse, Harness::Claude}) {
         Rig r;
         r.add(h);
         r.host.ends_at_once = true;
