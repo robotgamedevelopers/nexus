@@ -146,11 +146,11 @@ def test_a_conversation_stands_over_the_prompt():
 def test_a_terminal_takes_the_page():
     state = dict(_TEST_STATE)
     state["tabs"] = {"tabs": _TEST_STATE["tabs"]["tabs"] + [{"id": "9", "kind": "terminal", "title": ""}], "selected": "9"}
-    if [n["key"] for n in frame(state)["view"]["children"]] != ["header", "terminal_9"]:
+    if [n["key"] for n in frame(state)["view"]["children"]] != ["header", "terminal_9", "session_menu"]:
         fail("a terminal's tab has no page and no prompt")
     state["tabs"]["selected"] = "1"
     nodes = frame(state)["view"]["children"]
-    if [n["key"] for n in nodes] != ["header", "terminal_9", "page"] or nodes[1]["shown"]:
+    if [n["key"] for n in nodes] != ["header", "page", "terminal_9", "session_menu"] or nodes[2]["shown"]:
         fail("a terminal that does not show keeps its node")
     # The keys are v1's, and a layer's: Command is Alt where there is no Command key (window_config.star normal_chord).
     mac = dict(state, window = dict(state["window"], platform = "macos"))
