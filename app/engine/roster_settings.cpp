@@ -218,13 +218,12 @@ bool roster_limited(const RosterAiSettings& s, const std::vector<std::string>& s
     return !account.empty() && std::find(subscriptions.begin(), subscriptions.end(), account) == subscriptions.end();
 }
 
-const migration::V1Instance* other_instance_at(const RosterAiSettings& s, std::string_view dir, const RosterContext& ctx) {
-    if (dir.empty() || dir.front() != '/') return nullptr;
-    for (std::size_t i = 1; i < s.instances.size(); ++i) {
-        const migration::V1Instance& in = s.instances[i];
-        if (in.dir == dir && same_machine(in.machine, ctx.machine, ctx.host_name)) return &in;
+const migration::V1Instance* instance_of(const RosterAiSettings& s, std::string_view name) {
+    if (s.instances.empty()) return nullptr;
+    for (const migration::V1Instance& in : s.instances) {
+        if (!name.empty() && in.name == name) return &in;
     }
-    return nullptr;
+    return &s.instances.front();
 }
 
 std::string roster_home(const RosterAiSettings& s, const RosterContext& ctx) {
@@ -332,7 +331,7 @@ void apply_roster_settings(const RosterAiSettings& s, std::string_view ai_name, 
             const migration::V1Instance& in = s.instances.front();
             note("nexus-server: " + ai + "'s instance " + in.name + " is on the machine " + in.machine +
                  ", not this one (" + (ctx.machine.empty() ? std::string("which has no name") : ctx.machine) +
-                 "); it works in " + cfg.project_dir + " here");
+                 "); its sessions there do not start here");
         }
     }
 

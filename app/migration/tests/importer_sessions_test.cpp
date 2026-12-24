@@ -153,8 +153,8 @@ void instances() {
     check(uid != 0 && bs.continuing_sessions.count(uid) == 1 && bs.continuing_sessions[uid] == ids[1],
           "the main session is the lowest open one on the default instance");
     const auto barn = v2->get(std::string(drivers::DriverSessionManager::kSessionKind), std::to_string(ids[0]));
-    check(barn && std::string(barn->value.begin(), barn->value.end()).find("/made/up/barn") != std::string::npos,
-          "the barn's tab works in the barn");
+    check(barn && std::string(barn->value.begin(), barn->value.end()).find("\"instance\":\"barn\"") != std::string::npos,
+          "the barn's tab is still the barn's");
 }
 
 void entry_time_codec() {

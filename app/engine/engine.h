@@ -18,6 +18,7 @@
 #include "app/engine/driver_polling.h"
 #include "app/engine/jobs_store.h"
 #include "app/engine/roster_settings.h"
+#include "app/engine/tab_start.h"
 #include "app/engine/window_painter.h"
 #include "app/jobs/jobs.h"
 #include "app/migration/handover.h"
@@ -198,6 +199,7 @@ struct ConfiguredRoster {
     // names: the Claude token search asks the seats of the AIs assigned an account, and refuses names that collide.
     std::vector<std::vector<std::string>> account_lists;
     std::vector<std::string> account_names;
+    std::map<std::string, std::string> provider_of;  // each account's provider
     std::vector<std::string> subscriptions;  // those of account_names that are not API-billed (roster_limited)
 };
 
@@ -580,6 +582,8 @@ private:
     std::vector<bool> roster_is_admin_;
     std::vector<std::string> roster_accounts_;
     std::vector<std::vector<std::string>> roster_account_lists_;
+    LaunchRoster launch_roster_;  // what tab_start_refusal judges each start by; filled at open
+    core::platform::Status fill_launch_roster(const ConfiguredRoster& loaded, const std::map<std::string, std::string>& programs);
     std::vector<std::string> roster_account_names_;
     [[nodiscard]] bool is_sprint_verb_export(const std::string& mod, const std::string& fn) const;
     [[nodiscard]] bool authorize_starlark_rpc(const std::string& caller_ai, const std::string& mod,

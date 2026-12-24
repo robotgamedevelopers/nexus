@@ -72,6 +72,7 @@ Bytes serialize_session(const SessionSnapshot& s) {
     o["binary"] = s.config.binary;
     o["account_home"] = s.config.account_home;
     o["project_dir"] = s.config.project_dir;
+    if (!s.config.instance.empty()) o["instance"] = s.config.instance;
     o["memory_dir"] = s.config.memory_dir;
     o["memory_off"] = s.config.memory_off;
     o["model"] = s.config.model;
@@ -196,6 +197,7 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
     out.config.binary = doc.get_str("binary").value_or("");
     out.config.account_home = doc.get_str("account_home").value_or("");
     out.config.project_dir = doc.get_str("project_dir").value_or("");
+    out.config.instance = doc.get_str("instance").value_or("");
     out.config.memory_dir = doc.get_str("memory_dir").value_or("");
     out.config.memory_off = doc.get_bool("memory_off").value_or(false);
     out.config.model = doc.get_str("model").value_or("");
@@ -559,6 +561,7 @@ void DriverSessionManager::shutdown() {
     set_wall_wrapper(nullptr);
     set_claude_token_source(nullptr);
     set_admin_authority(nullptr);
+    set_start_refusal(nullptr);
     set_turn_redactor_factory(nullptr);
     sessions_.clear();
     // Handles SIGKILL and remember. This drain is the close path; poll_exit is not running.
@@ -1353,6 +1356,9 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
         if (decision == rt.started_key) return Status::ok();
         // Running under a decision that no longer holds (the authority demoted its AI, say): stop it, start again.
         stop_for_wall_change(rt);
+    }
+    if (start_refusal_) {
+        if (std::string why = start_refusal_(rt.snap.config); !why.empty()) return Status::refused(std::move(why));
     }
 
     // A Mock driver is never walled (it speaks the driver protocol itself, with no vendor CLI to wrap), and the host

@@ -536,6 +536,13 @@ void every_tab_is_settled() {
         CHECK(c.limited);
     }
     CHECK(snap->config.model == "model-of-" + second);
+    // cx1's Codex home is for the account it had when the home was first used, whatever the main tab is on now: a tab on
+    // another one is refused in words, and nothing is started.
+    for (const std::string& id : {main_tab, other_account}) {
+        const auto refused = eng.drivers().start_driver(id);
+        CHECK(!refused.is_ok() && refused.message().find("cx1's codex login is the account codex-sub's") != std::string::npos);
+    }
+    CHECK(host2.launches.empty());
     const auto started = eng.drivers().start_driver(second);
     CHECK(started.is_ok());
     if (!started.is_ok()) std::fprintf(stderr, "second tab: %s\n", started.message().c_str());

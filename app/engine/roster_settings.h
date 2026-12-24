@@ -115,10 +115,9 @@ struct RosterContext {
 // empty (the caller's place for it, <state>/work/<AI>).
 [[nodiscard]] std::string roster_home(const RosterAiSettings& s, const RosterContext& ctx);
 
-// The instance of the AI whose directory `dir` is, when it is not its default one and is on this machine; else nullptr.
-// A session of such an instance works there, not in the AI's home (drivers.cpp:713-726, instanceOf).
-[[nodiscard]] const migration::V1Instance* other_instance_at(const RosterAiSettings& s, std::string_view dir,
-                                                             const RosterContext& ctx);
+// The instance a session belongs to (v1 instanceOf, drivers.cpp:768-777, and hub.cpp:3463-3495): the one named, or the
+// AI's default, its first, when none is named or the one named is gone. nullptr when the AI has none.
+[[nodiscard]] const migration::V1Instance* instance_of(const RosterAiSettings& s, std::string_view name);
 
 // The AI's memory directory from its roster entry: the one ais.json names, else nexus's own place under
 // `login_home`; empty with memory off (or no login home and none named).

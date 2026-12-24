@@ -8,7 +8,7 @@
 //                           server id at its first open (engine.cpp resolve_server_guid); v1's sessions stay reachable
 //                           as <v1 server id>.<id> through the predecessor, below v1's next id.
 //   info                    the AI, the harness, the account, the model and the effort; every session is
-//                           this server's ("local"), one on another of its AI's instances with that directory; /name as the bus slug; closed or archived as archived. The AI's
+//                           this server's ("local"), one on another of its AI's instances under that instance's name; /name as the bus slug; closed or archived as archived. The AI's
 //                           continuing session (its lowest-numbered open one on the default instance, where v1's
 //                           Hub::deliverBus sends its mail) takes the roster's account and harness, the ones the engine
 //                           provisions that AI's driver with (engine.cpp provision_primary_drivers), so that the
@@ -247,8 +247,8 @@ private:
             sep.id = id;
             sep.ai_uid = uid;
             sep.ai_name = s.info.ai_name;
-            // Every session is this server's ("local"); one on another of its AI's instances keeps that directory, and
-            // the engine starts it there (provision_primary_drivers).
+            // Every session is this server's ("local"); one on another of its AI's instances keeps its name, and
+            // the engine gives it that instance's directory (provision_primary_drivers).
             const V1Instance* elsewhere = has_roster_ ? other_instance(s.info) : nullptr;
             sep.instance = has_roster_ ? std::string("local") : v2_instance(s.info.instance);
             sep.slug = s.info.name;
@@ -268,7 +268,7 @@ private:
             snap.config.account = s.info.account;
             snap.config.model = s.info.model;
             snap.config.effort = s.info.effort;
-            if (elsewhere != nullptr) snap.config.project_dir = elsewhere->dir;
+            if (elsewhere != nullptr) snap.config.instance = elsewhere->name;
             std::string account, provider;
             if (continuing && roster_primary(s.info.ai_name, account, provider)) {
                 snap.config.account = account;
