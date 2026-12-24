@@ -824,11 +824,11 @@ void test_nexus_ask_secret() {
     CHECK(asked == std::vector<std::string>{"rowan 7 acct-a oauth-token sign in"} && late.empty() && waiting.size() == 1);
     waiting[0]("stored");
     CHECK(late.size() == 1 && late[0].find("\"text\":\"stored\"") != std::string::npos && late[0].find("\"isError\":true") == std::string::npos);
-    CHECK(srv.default_audit().records().back().outcome == "ok");
+    CHECK(srv.default_audit().snapshot().back().outcome == "ok");
     at_once = true;
     CHECK(call(R"({"account":"acct-a","what":"oauth-token","why":""})").empty() && late.size() == 2);
     CHECK(late[1].find("refused: busy") != std::string::npos && late[1].find("\"isError\":true") == std::string::npos);
-    CHECK(srv.default_audit().records().back().outcome == "refused" && srv.default_audit().records().back().reason == "refused: busy");
+    CHECK(srv.default_audit().snapshot().back().outcome == "refused" && srv.default_audit().snapshot().back().reason == "refused: busy");
     // Nobody is asked: an identity of the caller's own making, and what is malformed.
     asked.clear();
     CHECK(call(R"({"account":"acct-a","what":"oauth-token","why":"","ai":"stella"})").find("SEC REFUSED") != std::string::npos);
