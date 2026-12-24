@@ -20,6 +20,7 @@
 #include "app/broker/mcp_server.h"
 #include "app/broker/policy.h"
 #include "app/broker/ssh_github.h"
+#include "../common/v1_check.h"
 
 #include <cstdio>
 #include <filesystem>
@@ -44,13 +45,10 @@ namespace {
 using namespace nexus::app::broker;
 namespace fs = std::filesystem;
 
-int g_failed = 0, g_checks = 0;
-
+// One counted check of the fixture case `id`.
 void expect(bool ok, const std::string& id, const std::string& what) {
-    ++g_checks;
-    if (ok) return;
-    ++g_failed;
-    std::fprintf(stderr, "FAIL %s: %s\n", id.c_str(), what.c_str());
+    v1p::Case kase(id);
+    CHECK_V1(ok, what);
 }
 
 std::string shown(const std::string& s, std::size_t max = 600) {
@@ -224,21 +222,20 @@ void check_schemas(McpServer& srv, const CallerContext& caller, const JsonValue&
 
 }  // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
 #if defined(_WIN32)
     std::puts("v1_parity_ws_tools_test: skipped on Windows (the stubs are POSIX shell scripts)");
     return 0;
 #else
+    v1p::card("v1_parity_ws_tools_test");
+    {
     const fs::path cases_path = argc > 1 ? fs::path(argv[1]) : fs::path(NEXUS_V1_PARITY_WS_TOOLS_CASES);
     const fs::path fixture = cases_path.parent_path();
     JsonValue doc, schemas;
     std::string why;
     if (!parse_json(read_file(cases_path), doc, why, false, 64u * 1024u * 1024u) ||
-        !parse_json(read_file(fixture / "schemas.json"), schemas, why, false, 64u * 1024u * 1024u)) {
-        std::fprintf(stderr, "v1_parity_ws_tools_test: cannot read the fixture at %s: %s\n", fixture.c_str(), why.c_str());
-        return 2;
-    }
+        !parse_json(read_file(fixture / "schemas.json"), schemas, why, false, 64u * 1024u * 1024u))
+        SETUP(false, "cannot read the fixture at " + fixture.string() + ": " + why);
 
     std::error_code ec;
     const fs::path root = fs::weakly_canonical(fs::temp_directory_path(ec), ec) /
@@ -356,8 +353,8 @@ int main(int argc, char** argv) {
         }
     }
     fs::remove_all(root, ec);
-    std::printf("v1_parity_ws_tools_test: %d cases, 3 schemas, %d checks, %d failed\n", cases, g_checks, g_failed);
-    parity_line("v1_parity_ws_tools_test", g_checks - g_failed, g_failed);
-    return g_failed == 0 ? 0 : 1;
+    std::printf("v1_parity_ws_tools_test: %d cases, 3 schemas\n", cases);
+    }  // the server, its runner and the work tree are gone here, before finish()
+    return v1p::finish();
 #endif
 }

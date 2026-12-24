@@ -14,7 +14,7 @@
 #include <string>
 #include <vector>
 
-#include "check.h"
+#include "../common/v1_check.h"
 #include "row54_port.h"
 
 #ifndef ROW54_FIXTURE_DIR
@@ -42,7 +42,7 @@ std::string unescape(const std::string& s) {
 std::vector<Row> rows(const std::string& dir, const char* name, std::size_t columns) {
     std::vector<Row> out;
     std::ifstream in(dir + "/" + name);
-    check::report(static_cast<bool>(in), name, __FILE__, __LINE__, "fixture file missing under " + dir);
+    SETUP(static_cast<bool>(in), std::string(name) + ": fixture file missing under " + dir);
     std::string line;
     while (std::getline(in, line)) {
         if (line.empty() || line[0] == '#') continue;
@@ -54,8 +54,8 @@ std::vector<Row> rows(const std::string& dir, const char* name, std::size_t colu
             if (tab == std::string::npos) break;
             start = tab + 1;
         }
-        check::report(r.size() == columns, name, __FILE__, __LINE__, "bad row: " + line);
-        if (r.size() == columns) out.push_back(r);
+        SETUP(r.size() == columns, std::string(name) + ": bad row: " + line);
+        out.push_back(r);
     }
     return out;
 }
@@ -63,17 +63,18 @@ std::vector<Row> rows(const std::string& dir, const char* name, std::size_t colu
 std::int64_t num(const std::string& s) { return s == "-" || s.empty() ? 0 : static_cast<std::int64_t>(std::stoll(s)); }
 
 void expect(bool ok, const std::string& what, const std::string& got = {}, const std::string& want = {}) {
-    check::report(ok, what.c_str(), __FILE__, __LINE__, ok ? std::string() : "got  " + got + "\n    want " + want);
+    CHECK_V1(ok, what + (ok ? std::string() : "\n    got  " + got + "\n    want " + want));
 }
 
 void missing(const std::string& what) {
-    check::report(false, what.c_str(), __FILE__, __LINE__, "missing in v2 (row54_port.h: NEXUS_APP_JOBS_HK_ADOPT unset)");
+    CHECK_V1(false, what + ": missing in v2 (row54_port.h: NEXUS_APP_JOBS_HK_ADOPT unset)");
 }
 
 // Part A: the adoption decision, as Server::houseAdopt made it, through v2's verify_housekeep_adopt.
 void adoption_decision(const std::string& dir) {
     for (const Row& r : rows(dir, "adopt.tsv", 10)) {
         const std::string& name = r[0];
+        v1p::Case c("adopt/" + name);
         const row54::Run run{num(r[1]), num(r[2]), r[3]};
         std::string why;
         const bool adopted = nexus::app::jobs::verify_housekeep_adopt({run.pid, run.started, run.reason}, r[4] == "1",
@@ -92,6 +93,7 @@ void adoption_decision(const std::string& dir) {
 void status_line(const std::string& dir) {
     for (const Row& r : rows(dir, "status.tsv", 8)) {
         const std::string what = "status.tsv " + r[0];
+        v1p::Case c("status/" + r[0]);
         if (!row54::ported()) { missing(what); continue; }
         const std::string text = unescape(r[6]);
         if (r[1] == "text") {
@@ -112,6 +114,7 @@ void status_line(const std::string& dir) {
 void settings(const std::string& dir) {
     for (const Row& r : rows(dir, "settings.tsv", 2)) {
         const std::string what = "settings.tsv " + r[0];
+        v1p::Case c("settings/" + r[0]);
         if (!row54::ported()) { missing(what); continue; }
         const std::int64_t got = row54::setting(r[0]);
         expect(got == num(r[1]), what, std::to_string(got), r[1]);
@@ -129,12 +132,13 @@ void schedule(const std::string& dir) {
     std::unique_ptr<row54::Schedule> s;
     for (const Row& r : rows(dir, "schedule.tsv", 7)) {
         const std::string what = "schedule.tsv " + r[0] + "#" + r[1] + " " + r[2];
+        v1p::Case c("schedule/" + r[0]);
         if (!row54::ported()) { missing(what); continue; }
         const std::string& op = r[2];
         if (op == "new") {
             s = row54::make_schedule(num(r[3]));
         } else if (!s) {
-            expect(false, what + ": no schedule");
+            SETUP(false, what + ": no schedule");
         } else if (op == "due") {
             const std::string got = s->due(num(r[3]), sp.at(r[4]));
             const std::string want = r[6] == "none" ? std::string() : r[6];
@@ -154,7 +158,7 @@ void schedule(const std::string& dir) {
             const std::string got = row54::busy_refusal(num(r[3]));
             expect(got == r[6], what, got, r[6]);
         } else {
-            expect(false, what + ": unknown op");
+            SETUP(false, what + ": unknown op");
         }
     }
 }
@@ -165,6 +169,7 @@ void swap_walk(const std::string& dir) {
     const auto sp = spaces(dir);
     const std::int64_t before = 1796482200, swap = 1796482800;
     const std::string reason = "pressure: /Volumes/work has 8.0 GiB free of 1800.0 GiB";
+    v1p::Case c("swap-walk");
     if (!row54::ported()) { missing("swap walk: one pass across a swap"); return; }
     int passes = 0;
     auto first = row54::make_schedule(before - 3600);
@@ -188,8 +193,8 @@ void swap_walk(const std::string& dir) {
 
 }  // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
+    v1p::card("v1_parity_row54");
     const std::string dir = argc > 1 ? argv[1] : ROW54_FIXTURE_DIR;
     adoption_decision(dir);
     status_line(dir);
@@ -198,7 +203,5 @@ int main(int argc, char** argv) {
     swap_walk(dir);
     if (!row54::ported())
         std::fprintf(stderr, "row-54: v2 lacks the status line, adoptable schedule and wording (Part B): see README\n");
-    const int parity_rc = check::finish("v1_parity_row54");
-    parity_line("v1_parity_row54", check::passes(), check::failures());
-    return parity_rc;
+    return v1p::finish();
 }
