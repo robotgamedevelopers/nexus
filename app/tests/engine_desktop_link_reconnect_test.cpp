@@ -161,8 +161,17 @@ public:
 
     // The server reads what it was asked for, and its answers go out on the link.
     void answer(std::size_t asks) {
-        require(until([&] { return server_->server_sync() && server_->server_sync()->blobs_awaited() == asks; }),
-                "the server has the asks");
+        if (!until([&] { return server_->server_sync() && server_->server_sync()->blobs_awaited() == asks; })) {
+            std::string why = "the server has " + std::to_string(server_->server_sync()->blobs_awaited()) + " asks of " +
+                              std::to_string(asks) + "; window ready " + std::to_string(window_.window_sync()->ready()) +
+                              ", restarts " + std::to_string(restarts_seen()) + ", last error '" +
+                              window_.window_sync()->last_error().message + "'";
+            for (const auto& [key, slot] : images().slots()) {
+                why += "\n  " + key + ": state " + std::to_string(static_cast<int>(slot.state)) + ", tries " +
+                       std::to_string(slot.tries) + ", '" + slot.refusal_reason + "'";
+            }
+            throw std::runtime_error(why);
+        }
         for (std::size_t i = 0; i < asks; ++i) require(server_->async_jobs().run_next_manual_work(), "a read ran");
         require(server_->drain_async_completions() == asks, "the reads were answered");
     }
@@ -239,7 +248,7 @@ void run(const char* repo_root) {
     want(0);
     rig.wire().cut = true;
     rig.answer(1);
-    for (int i = 0; i < 100; ++i) rig.step();
+    for (int i = 0; i < 600; ++i) rig.step();   // 12 s, past the 8 that the link calls an outage
     require(rig.wire().lost > 0 && !shown(0), "the answer was sent and lost");
     rig.wire().cut = false;
     require(rig.until([&] { return shown(0); }), "after an outage the answer arrives by itself");
