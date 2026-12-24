@@ -18,6 +18,7 @@
 #include "app/engine/roster_settings.h"
 #include "app/engine/window_host.h"
 #include "app/engine/window_key_rules.h"
+#include "app/engine/window_overlay.h"
 #include "app/engine/window_painter.h"
 #include "app/window_audio/ui_audio_output.h"
 #include "app/jobs/jobs.h"
@@ -60,6 +61,9 @@ namespace nexus::core::window { struct TextCaret; }
 namespace nexus::app::store { class Reader; }
 
 namespace nexus::app::engine {
+
+class SecretService;
+class WindowSecrets;
 
 // The server GUID every install shipped with before per-install server ids existed (row 3.2).
 // EngineConfig keeps it as its default value for source compatibility, but the engine treats it
@@ -119,6 +123,8 @@ struct EngineConfig {
     bus::Clock* clock_override = nullptr;
     // Deterministic frame time for pixel comparisons across independent renderers.
     AnimationClock::Clock::time_point (*frame_time_override)(std::uint64_t) = nullptr;
+    // The date the window's clock shows; with the frames' time held and no date given, the window has no clock.
+    std::time_t (*window_date_override)() = nullptr;
     // (actor, grant) pairs written into A2 kind "engine_grant" after the store opens.
     // Empty: no grants. Nothing is implied for any seat name.
     std::vector<std::pair<std::string, std::string>> initial_grants;
@@ -138,7 +144,13 @@ struct EngineConfig {
     std::function<bool(const std::string&, const std::string&)> allow_window_prompt;
     // The local L6 host enables roster-backed prompt routing for its paired window.
     bool local_roster_window = false;
+    // A Claude driver is started with the login the vault holds for its account. False until that is built (roadmap
+    // t-sp-sign-in): app/engine/secret_service.h.
+    bool login_reaches_drivers = false;
     std::string roster_selection_path;
+    // Opens a web address in the system's browser, off this thread: a page's link and a sign-in's page
+    // (app/engine/window_secrets.h); false when it could not. Empty: none is opened, and the log or the card says so.
+    OpenUrl open_url;
     // The window's painter (app/engine/window_painter.h): the Prax window, given by the application module's window
     // side when the build has it (engine/engine_entry.cpp). Null: the hand-drawn window alone.
     std::shared_ptr<WindowPainter> window_painter;
@@ -382,7 +394,11 @@ public:
     [[nodiscard]] core::platform::Status drain_for_upgrade(std::vector<std::uint8_t>& out);
     [[nodiscard]] core::platform::Status restore_handover(const std::vector<std::uint8_t>& data);
 
+    // Secrets and sign-ins (app/engine/secret_service.h); null before open and after close.
+    SecretService* secrets() noexcept { return secrets_.get(); }
+
 private:
+    std::unique_ptr<SecretService> secrets_;
     // A blob the window asks for that the server does not hold: a reply image, judged and read off the loop
     // (app/engine/reply_image_engine.cpp).
     sync::ServerSync::BlobResolution resolve_window_blob(const std::string& blob_id);
@@ -396,6 +412,8 @@ private:
     store::Status dispatch_window_prompts(std::uint64_t now_ms);
     // The person's acts on a session (session_actions.cpp).
     drivers::Status carry_out_session_action(const sync::PromptOutboxRecord& row, std::uint64_t now_ms);
+    // Why the session's harness has no such model or effort, in the game's words; nullopt when it may be tried.
+    std::optional<std::string> setting_refusal(const std::string& sid, bool model, const std::string& text);
     store::Status record_action_result(const sync::PromptOutboxRecord& row, const sync::PromptDispatchOutcome& result);
     store::Status queue_session_create(const sync::SyncCommand& cmd, store::Transaction& tx, sync::CommandResult& res);
     store::Status provision_window_sessions();
@@ -529,6 +547,7 @@ class WindowSounds;
 
 // v1.0.80 View::goalSetText: the goal of a `/goal <text>` line, else empty (app/engine/attachment_send.cpp).
 [[nodiscard]] std::string goal_set_text(const std::string& text);
+class TabOrder;
 
 // Unified Window-Side Engine (A10 WindowSync + A13/ui_kit + S1/S3/S9 Views + A11 WindowShell).
 class UnifiedWindowEngine {
@@ -560,6 +579,7 @@ public:
     void send_draft(bool after_files = false);
     void take_queue();
     void clear_prompt();
+    void clear_draft();
     void prompt_notice(const std::string& text);
     void prompt_cut(const std::string& text);
     // How much was cut from the shown draft, in the game's words, while it is as the cut left it.
@@ -571,6 +591,16 @@ public:
     [[nodiscard]] std::vector<std::string> shown_sending() const { return sending_bubbles(shown_session()); }
     // The window's sounds: the overlay's owner raises its events there (launched, overlay_shown, overlay_hidden).
     WindowSounds& sounds() noexcept { return *sounds_; }
+    // The desktop overlay this window is in, if it is in one (app/engine/window_overlay.h).
+    WindowOverlay& overlay() noexcept { return overlay_; }
+    // Core's word of the overlay: its sound plays. False for a channel that is something else.
+    bool overlay_heard(const core::interface::Channel& channel);
+    // The overlay's settings as the layer and the scripts have them now, once the window has the server's layer. `reload`
+    // looks for edited scripts first, as a frame does, for a window that draws none: once a second, as v1 did.
+    void refresh_overlay(bool reload);
+    // How often the scripts in force changed, and whether the last frame was drawn with them as they are.
+    std::uint64_t script_changes() const noexcept { return script_changes_; }
+    bool scripts_drawn() const noexcept { return drawn_scripts_ == script_changes_; }
     void apply_draft_submission_results();
     // A draft that carries quoted images goes as v1 sent attachments (app/engine/attachment_send.cpp): each image
     // uploaded to the server in turn, its line in the prompt made its path there, then the prompt sent. A message
@@ -583,8 +613,13 @@ public:
     [[nodiscard]] sync::Status send_session_action(const char* command, std::uint64_t session_id,
                                                    const std::string& text = {});
     sync::WindowSync* window_sync() noexcept { return win_sync_.get(); }
+    // Where the screen's camera housing lies over the window, logical px from its top left, y down; all 0 for none. For
+    // each frame tick, before its frame is drawn (core's FrameTick, once it carries it).
+    void set_window_notch(float left, float top, float right, float bottom);
     // The Prax window's host, null without a painter (its counts of calls to the game are what a test of cost reads).
     const WindowHost* window_host() const noexcept { return window_host_.get(); }
+    // Secrets and sign-ins (app/engine/window_secrets.h); null with no sync transport.
+    WindowSecrets* secrets() noexcept { return secrets_.get(); }
 
     sync::Status tick_window_sync();
     void route_input(const core::interface::Input& input);
@@ -627,6 +662,9 @@ private:
     };
     std::map<std::uint64_t, SentAction> session_action_commands_;   // by sequence: sent, their results not read yet
     void sync_roster_tabs();
+    void sync_dashboard_tabs();
+    std::optional<std::uint64_t> dashboards_version_;   // the list the strip's dashboard tabs were made from
+    std::optional<WindowNotch> window_notch_;
     bool dispatch_view_capability(
         const std::string& cap,
         const std::string& args_json,
@@ -638,6 +676,9 @@ private:
     window::WindowShell shell_;
     WindowKeyRules key_rules_;
     std::unique_ptr<WindowSounds> sounds_;
+    WindowOverlay overlay_;
+    AnimationClock::Clock::time_point next_script_look_{};
+    std::uint64_t drawn_scripts_ = 0;     // script_changes_ as of the last frame
     AnimationClock animation_clock_;
     std::unique_ptr<ComposerCheckpoint> composer_checkpoint_;
     std::uint64_t checkpoint_revision_ = 0;
@@ -701,9 +742,16 @@ private:
     std::string attachment_words(const char* fn, const std::string& args_json) const;
     std::string view_words(const char* module, const char* fn, const std::string& args_json) const;
     std::unique_ptr<sync::WindowSync> win_sync_;
+    std::unique_ptr<WindowSecrets> secrets_;
+    // window_secret_card.cpp: what secrets_ asks for, in the shell's own secret dialog.
+    void open_window_secrets(sync::ChannelTransport& transport);
+    void show_secret_ask();
+    std::string shown_secret_;      // the ask the dialog holds, empty for none
     std::optional<std::pair<std::uint64_t, std::uint64_t>> roster_revision_;
     std::size_t roster_visible_tab_count_ = 0;
     std::unique_ptr<RosterSelection> roster_selection_;
+    std::unique_ptr<TabOrder> tab_order_;                  // beside the selection
+    bool reported_tab_order_write_error_ = false;
     bool restore_roster_selection_ = true;
     bool roster_selection_ready_ = false;
     bool reported_roster_selection_write_error_ = false;

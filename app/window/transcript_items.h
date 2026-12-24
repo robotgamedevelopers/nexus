@@ -159,6 +159,8 @@ public:
         float into = 0;
     };
     std::optional<Anchor> anchor(const ItemSource& source, float offset, float inset) const;
+    // Where the items end, and what is drawn below them begins; the gap below the last is counted.
+    float end(const ItemSource& source, float inset) const;
     // The offset at which the same entry stands here; nullopt when it and every entry after it is hidden.
     std::optional<float> offset_of(const ItemSource& source, const Anchor& at, float inset) const;
 
@@ -170,10 +172,18 @@ private:
     void push(Item item);
     void drop_last();
     void uncut_last();
+    void take_back(const ItemSource& source);
     void cut(std::size_t i, std::vector<PieceSpan> spans);
 
     std::vector<Item> items_;
-    std::vector<std::pair<std::uint64_t, float>> kept_;   // by entry number, without the gap below; until the next group()
+    // What clear_for kept, until the next group(): each item, or a cut entry's pieces, by the numbers of its first and last
+    // entry, with its parts, their heights without the gap below.
+    struct Kept {
+        std::uint64_t first, last;
+        std::size_t part, parts;
+    };
+    std::vector<Kept> kept_;
+    std::vector<Item> kept_parts_;
     std::size_t entries_ = 0;
     float width_ = 0;
     // The items the last frame declared: the overscan keeps them at no cost, and takes on at most kOverscanBytes of

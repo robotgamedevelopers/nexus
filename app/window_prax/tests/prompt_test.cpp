@@ -284,7 +284,7 @@ void the_selection_and_the_caret() {
     r.put("one two");
     r.key(kHome);
     r.key(kRight);
-    r.extra = ",\"menu\":{\"open\":\"session\"}";
+    r.extra = ",\"menu\":{\"open\":\"account\"}";
     r.look();
     check(!r.window.box("prompt").has_value(), "the menu has the page");
     r.extra.clear();
@@ -296,6 +296,40 @@ void the_selection_and_the_caret() {
     r.session = "8";
     r.look();
     check(r.drafts.held[8].caret == 3 && r.drafts.held[8].anchor == 3, "the window has the caret that is drawn: " + std::to_string(r.drafts.held[8].caret));
+}
+
+// The pointer picks as in any text: a drag over a word, and a double click on it.
+void the_pointer_selects() {
+    Rig r;
+    const auto pointer = [&](InputKind kind, float x, float y, std::uint32_t clicks) {
+        ci::Input input;
+        input.kind = kind;
+        input.x = x;
+        input.y = y;
+        input.clicks = clicks;
+        r.push(input);
+        r.frames();
+    };
+    r.type("red ");
+    const auto from = r.box("prompt.caret");
+    r.type("blue");
+    const auto to = r.box("prompt.caret");
+    const float y = from.y + from.h / 2;
+    pointer(InputKind::pointer_down, from.x + 0.5f, y, 1);
+    pointer(InputKind::pointer_move, to.x + 2, y, 0);
+    pointer(InputKind::pointer_up, to.x + 2, y, 1);
+    r.type("X");
+    check(r.draft().text == "red X", "a drag over a word: " + r.draft().text);
+    r.put("red blue");
+    r.time += 2;
+    r.frames();
+    const float x = (from.x + to.x) / 2;
+    for (std::uint32_t n = 1; n <= 2; ++n) {
+        pointer(InputKind::pointer_down, x, y, n);
+        pointer(InputKind::pointer_up, x, y, n);
+    }
+    r.type("X");
+    check(r.draft().text == "red X", "a double click takes the word: " + r.draft().text);
 }
 
 void a_quote_is_one_unit() {
@@ -460,6 +494,7 @@ int main(int argc, char** argv) {
         a_long_paste_is_cut();
         a_paste_is_cut_and_not_the_draft();
         the_selection_and_the_caret();
+        the_pointer_selects();
         a_quote_is_one_unit();
         markdown_takes_its_faces();
         the_margins_place_the_caret();

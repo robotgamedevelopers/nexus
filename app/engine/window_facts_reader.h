@@ -15,6 +15,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace nexus::app::engine {
@@ -31,6 +32,9 @@ public:
     bool blob(std::string_view blob_id, const BytesFn& read) const override;
     std::string blob_refusal(std::string_view blob_id) const override;
     ReplyImageHeld reply_image(std::uint64_t session_id, std::string_view path, std::string_view alt) const override;
+    std::string_view secret_text() const override;
+    std::string home() const override { return home_; }
+    void set_home(std::string home) { home_ = std::move(home); }
     bool draft(std::uint64_t session_id, WindowDraft& out) const override;
     bool draft_image(std::uint64_t session_id, std::size_t index, const BytesFn& read) const override;
 
@@ -47,6 +51,7 @@ private:
     mutable std::uint64_t whole_reads_ = 0;             // never starts again: who reads outlives a lock, and compares
     const sync::WindowSync* sync_ = nullptr;            // null while locked
     window::WindowShell* shell_ = nullptr;              // null while locked
+    std::string home_;
     mutable std::map<std::uint64_t, Decoded> transcripts_;   // by session; dropped when locked or the server changes
 };
 
@@ -59,6 +64,7 @@ public:
     }
 
     bool set_draft(std::uint64_t session_id, const WindowDraft& draft) override;
+    bool set_secret(std::string_view text) override;
     bool copy_text(std::string_view text) override;
     bool copy(const WindowClip& clip) override;
     bool hand_over(const std::string& id, WindowClip clip) override;

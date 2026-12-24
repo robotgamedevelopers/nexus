@@ -149,6 +149,7 @@ app_window_tlc(app_window_tlc_items_stack AppTranscriptItems witnesses/WItemsSta
 app_window_tlc(app_window_tlc_items_noshift AppTranscriptItems witnesses/WItemsNoShift.cfg invariant PROPERTY HeldNames)
 app_window_tlc(app_window_tlc_items_nouncut AppTranscriptItems witnesses/WItemsNoUncut.cfg invariant PROPERTY PiecesWhole)
 app_window_tlc(app_window_tlc_items_notrim AppTranscriptItems witnesses/WItemsNoTrim.cfg invariant PROPERTY HeldNames)
+app_window_tlc(app_window_tlc_items_regive AppTranscriptItems witnesses/WItemsRegive.cfg invariant PROPERTY PiecesWhole)
 foreach(seed 1 2 3 4)
     app_window_tlc(app_window_tlc_items_trace_${seed} AppTranscriptItemsTrace AppTranscriptItemsTrace.cfg pass
                    WALK app_window_transcript_items_walk DATA AppTranscriptItemsTraceData SEED ${seed} STEPS 400)
@@ -183,3 +184,63 @@ foreach(seed 1 2 3)
 endforeach()
 app_window_tlc(app_window_tlc_prompt_history_trace_faulty PromptHistoryTrace PromptHistoryTrace.cfg deadlock
                WALK app_window_prompt_history_walk DATA PromptHistoryTraceData SEED 1 STEPS 300 FAULTY overwrite)
+
+# The session menu (session_menu.h, drop_menu.h): the shipped settings, the other ones, its reversed witnesses, each a
+# broken step its property must refuse, and its code's own traces.
+app_window_tlc(app_window_tlc_menu AppSessionMenu AppSessionMenu.cfg pass)
+app_window_tlc(app_window_tlc_menu_stops AppSessionMenu AppSessionMenuWrap.cfg pass)
+foreach(w "click_closes;ClickCloses;AClickLeavesItOpen"
+        "any_tab_opens;AnyTabOpens;OpensOnlyOnTheActiveTab"
+        "sideways_keeps;SidewaysKeeps;SidewaysIsTheTabsMove"
+        "decided_moves;DecidedMoves;DecidedStaysTheMenu"
+        "escape_keeps;EscapeKeeps;EscapeCloses"
+        "arrows_clamp;ArrowsClamp;ArrowsClampUnlessWrap"
+        "arrows_wrap;ArrowsWrap;ArrowsClampUnlessWrap"
+        "outside_keeps;OutsideKeeps;PressOffTheRowsCloses"
+        "command_switches;CommandSwitches;ShownOnlyByPick"
+        "command_opens_top;CommandOpensTop;CommandOpensOnTheShown"
+        "escape_picks;EscapePicks;EscapeRestores"
+        "other_closes;OtherCloses;OpenIsModal"
+        "keyed_loses;KeyedLoses;KeyedAlwaysLit"
+        "follow_stays_on_terminal;FollowStaysOnTerminal;MenuUnderTheSelectedAI"
+        "follow_forgets;FollowForgets;FollowLastsWhileHeld"
+        "follow_switches;FollowSwitches;TabKeyIsStandard"
+        "follow_unasked;FollowUnasked;NoFollowUnasked"
+        "unlisted_passes;UnlistedPasses;OnlyListedLeave"
+        "pass_swallowed;PassSwallowed;PassClosesOnTheAI"
+        "tabs_clamp;TabsClamp;TabKeyIsStandard")
+    list(GET w 0 name)
+    list(GET w 1 module)
+    list(GET w 2 property)
+    app_window_tlc(app_window_tlc_menu_${name} WAppSessionMenu${module} witnesses/WAppSessionMenu${module}.cfg invariant
+                   PROPERTY ${property})
+endforeach()
+foreach(seed 1 2 3 4 5)
+    app_window_tlc(app_window_tlc_menu_trace_${seed} AppSessionMenuTrace AppSessionMenuTrace.cfg pass
+                   WALK app_window_session_menu_walk DATA AppSessionMenuTraceData SEED ${seed} STEPS 1000)
+endforeach()
+foreach(fault sideways click command follow pass told)
+    app_window_tlc(app_window_tlc_menu_trace_${fault} AppSessionMenuTrace AppSessionMenuTrace.cfg deadlock
+                   WALK app_window_session_menu_walk DATA AppSessionMenuTraceData SEED 1 STEPS 1000 FAULTY ${fault})
+endforeach()
+
+app_window_tlc(app_window_tlc_dashboards AppDashboardTabs AppDashboardTabs.cfg pass)
+app_window_tlc(app_window_tlc_dash_stale AppDashboardTabs witnesses/WDashStale.cfg invariant PROPERTY ShowsOne)
+app_window_tlc(app_window_tlc_dash_reorder AppDashboardTabs witnesses/WDashReorder.cfg invariant PROPERTY OrderKept)
+app_window_tlc(app_window_tlc_dash_first AppDashboardTabs witnesses/WDashFirst.cfg invariant PROPERTY Neighbour)
+foreach(seed 1 2 3)
+    app_window_tlc(app_window_tlc_dash_trace_${seed} AppDashboardTabsTrace AppDashboardTabsTrace.cfg pass NODEADLOCK
+                   WALK app_dashboard_tabs_walk DATA AppDashboardTabsTraceData SEED ${seed} STEPS 200)
+endforeach()
+app_window_tlc(app_window_tlc_dash_trace_faulty AppDashboardTabsTrace AppDashboardTabsTrace.cfg invariant PROPERTY Matches
+               NODEADLOCK WALK app_dashboard_tabs_walk DATA AppDashboardTabsTraceData SEED 1 STEPS 1 FAULTY forgetactive)
+
+app_window_tlc(app_window_tlc_page_turns AppPageTurns AppPageTurns.cfg pass NODEADLOCK)
+app_window_tlc(app_window_tlc_page_stop_early AppPageTurns witnesses/WPageStopEarly.cfg invariant PROPERTY NeverHeld NODEADLOCK)
+app_window_tlc(app_window_tlc_page_no_stop AppPageTurns witnesses/WPageNoStop.cfg invariant PROPERTY NeverHeld NODEADLOCK)
+foreach(seed 1 2 3)
+    app_window_tlc(app_window_tlc_page_turns_trace_${seed} AppPageTurnsTrace AppPageTurnsTrace.cfg pass NODEADLOCK
+                   WALK app_page_turns_walk DATA AppPageTurnsTraceData SEED ${seed} STEPS 300)
+endforeach()
+app_window_tlc(app_window_tlc_page_turns_trace_faulty AppPageTurnsTrace AppPageTurnsTrace.cfg invariant PROPERTY Matches
+               NODEADLOCK WALK app_page_turns_walk DATA AppPageTurnsTraceData SEED 1 STEPS 60 FAULTY unstopped)

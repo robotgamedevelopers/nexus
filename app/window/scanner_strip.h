@@ -78,6 +78,9 @@ public:
     double clock(std::uint64_t key, double now) const;
     // The page of a new session becomes the session's: its strip goes on with nothing restarted.
     void adopt(std::uint64_t from, std::uint64_t to);
+    // The time a strip's sweep is at: the seconds since its AI began working, or since the restart after the last nudge,
+    // running on when it stops (v1: src/view.cpp scannerClock). For no strip, `now`.
+    double clock(std::uint64_t key, double now, bool still, const ScannerStyle& style) const;
     // Strips of keys not in `live` are dropped.
     void keep(const std::set<std::uint64_t>& live);
 

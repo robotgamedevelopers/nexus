@@ -241,14 +241,15 @@ void ProcessPeer::pump(PairId pair, Pair& p, std::int64_t now, bool awaiting_dra
                 side.drain_result = {Code::busy, 0, std::string(name_of(r)) + " refused drain: " + m.channel.reason};
                 break;
             } else if (m.kind == interface::MessageKind::surface && m.surface.unchanged) {
-                // Its last surface stays up; its heartbeat says it is alive.
+                // The frame's number is the supervisor's, not a tick of the presenter's.
+                (void)presenter_.frame_unchanged(pair, window::Overlay::kUnknownTick);
             } else if (m.kind == interface::MessageKind::surface) {
                 const auto fmt = window::pixel_format(m.surface.format);
                 const window::SurfaceDesc sd{m.surface.frame_number, m.surface.width_px, m.surface.height_px,
                                              m.surface.scale,        m.surface.kind,     m.surface.stride,
                                              fmt,
                                              {m.surface.caret_x, m.surface.caret_y, m.surface.caret_width,
-                                              m.surface.caret_height}, m.surface.cursor};
+                                              m.surface.caret_height}, m.surface.cursor, m.surface.color_space};
                 if (presenter_.submit_surface(pair, sd, nullptr, std::move(m.handle)).ok()) {
                     AppEvent ev{};
                     ev.pair = pair;
@@ -386,8 +387,9 @@ void ProcessPeer::send_frame_tick(PairId pair, std::uint64_t frame_seq) {
     const window::WindowGeometry& g = presenter_.geometry();
     interface::Message tick{};
     tick.kind = interface::MessageKind::frame_tick;
-    tick.frame_tick = {frame_seq, g.width_px, g.height_px, static_cast<float>(g.width_px), static_cast<float>(g.height_px),
-                       g.scale};
+    tick.frame_tick = {frame_seq, g.width_px, g.height_px, static_cast<float>(g.width_px) / g.scale,
+                       static_cast<float>(g.height_px) / g.scale, g.scale, 0, g.headroom, g.potential_headroom,
+                       g.notch.left, g.notch.top, g.notch.right, g.notch.bottom};
     tick.frame_tick.must_draw = side.must_draw;
     if (Status s = side.session->send(side.conn, tick); !s.ok()) {
         ended(pair, side, 1, s.what);

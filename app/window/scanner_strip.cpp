@@ -82,6 +82,13 @@ bool ScannerStrips::follow(std::uint64_t key, CursorLook away, unsigned agents, 
     return waiting;
 }
 
+double ScannerStrips::clock(std::uint64_t key, double now, bool still, const ScannerStyle& style) const {
+    const auto found = strips_.find(key);
+    if (found == strips_.end()) return now;
+    const ScannerNudge nudge{style.nudge_peak, still ? 0 : style.nudge_seconds, still ? 0 : style.nudge_dark_seconds};
+    return now - nudge.origin(found->second.started, found->second.nudged, now);
+}
+
 ScannerFrame ScannerStrips::show(std::uint64_t key, CursorLook look, unsigned agents, double now, bool still,
                                  const ScannerStyle& style, const ScannerRoom& room) {
     ScannerFrame frame;

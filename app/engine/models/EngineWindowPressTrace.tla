@@ -12,6 +12,7 @@ Do(r) ==
       [] r.op = "cancel" -> Cancel(FALSE)
       [] r.op = "covered" -> Cancel(TRUE)
       [] r.op = "escape" -> Escape
+      [] r.op = "give"   -> Give
       [] OTHER           -> FALSE
 
 TraceInit == Init /\ cursor = 0

@@ -158,6 +158,10 @@ void UnifiedWindowEngine::clear_prompt() {
     (void)composer::clear(shell_.draft_for_session(sid));
 }
 
+void UnifiedWindowEngine::clear_draft() {
+    if (const auto sid = shown_session(); sid != 0) composer::clear_text(shell_.draft_for_session(sid));
+}
+
 void UnifiedWindowEngine::prompt_notice(const std::string& text) {
     if (const auto sid = shown_session(); sid != 0) shell_.append_session_command_notice(sid, text);
 }

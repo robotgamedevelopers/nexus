@@ -496,11 +496,13 @@ void ServerSync::observe(SyncStep step, std::uint64_t seq, std::uint64_t cmd_seq
 
 bool ServerSync::visible_kind(std::string_view kind) const {
     if (!opts_.text_session.empty() && kind != kKindSessionTranscript) return false;
-    // A transcript's entry records and growth pieces go wherever its head goes (transcript_log.h), and so does how far a
-    // session's prompts are applied: it says what the transcript holds.
-    if (kind == kKindSessionTranscriptEntry || kind == kKindSessionTranscriptGrowth || kind == kKindSessionPromptsApplied)
+    if (is_internal_sync_kind(kind)) return false;
+    // How far a session's prompts are applied goes wherever its transcript does: it says what that holds. So do the
+    // transcript's entry records and growth pieces (transcript_log.h).
+    if (kind == kKindSessionPromptsApplied || kind == kKindSessionTranscriptEntry || kind == kKindSessionTranscriptGrowth) {
         kind = kKindSessionTranscript;
-    return !is_internal_sync_kind(kind) && (!opts_.expose_kind || opts_.expose_kind(kind));
+    }
+    return !opts_.expose_kind || opts_.expose_kind(kind);
 }
 
 bool ServerSync::project_head(const ClientSession& client, store::Bytes& value) const {

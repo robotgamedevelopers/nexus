@@ -82,6 +82,13 @@ public:
         (void)session_id; (void)path; (void)alt;
         return {};
     }
+    // What is typed so far in the open secret dialog, for its field alone (elements/card.h secret_field): the dialog's own
+    // bytes, borrowed until the next edit. Empty while locked, and when no dialog is open. Never copied, logged or given
+    // to the game.
+    virtual std::string_view secret_text() const { return {}; }
+    // The window's own directory on this machine, for what an element keeps there (a page's own storage); empty: it
+    // keeps nothing past this run.
+    virtual std::string home() const { return {}; }
     // A session's draft; false when it has none.
     virtual bool draft(std::uint64_t session_id, WindowDraft& out) const { (void)session_id; (void)out; return false; }
     // The file's bytes of the image at `index` of those that go with a session's draft, borrowed for the call; none
@@ -101,6 +108,8 @@ public:
 
     // The session's draft is now this; its caret and anchor are held within its text. Its quoted images and blocks stay.
     virtual bool set_draft(std::uint64_t session_id, const WindowDraft& draft) { (void)session_id; (void)draft; return false; }
+    // What is typed in the open secret dialog is now this; false, and unchanged, when it cannot hold it.
+    virtual bool set_secret(std::string_view text) { (void)text; return false; }
     // Puts plain text on the system's clipboard; false where the window cannot yet.
     virtual bool copy_text(std::string_view text) { (void)text; return false; }
     // Puts a copy on the system's clipboard in every flavour it has: its text, its HTML, an image's own bytes. False

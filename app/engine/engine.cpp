@@ -5,8 +5,11 @@
 #include "app/engine/channel_lines.h"
 #include "app/engine/composer_caret_channel.h"
 #include "app/engine/composer_checkpoint.h"
+#include "app/engine/dashboard_tabs.h"
 #include "app/engine/roster_selection.h"
+#include "app/engine/tab_order.h"
 #include "app/sync/session_action.h"
+#include "app/engine/secret_service.h"
 #include "app/engine/server_dashboards.h"
 #include "app/engine/server_pace.h"
 #include "app/engine/session_facts.h"
@@ -14,6 +17,7 @@
 #include "app/engine/window_host.h"
 #include "app/engine/window_keys.h"
 #include "app/engine/window_sounds.h"
+#include "app/engine/window_secrets.h"
 #include "app/engine/window_facts.h"
 #include "app/engine/window_record_kinds.h"
 #include "app/application/surface_bridge.h"
@@ -2276,6 +2280,21 @@ Status UnifiedServerEngine::open_components(
     (void)announce_failed_login_seeds();
 
     (void)announce_bus_set_aside();
+    secrets_ = std::make_unique<SecretService>(
+        SecretService::Env{store_.get(), vault_.get(), drivers_.get(),
+                           [this](const std::string& fn, const std::string& args) -> std::optional<std::string> {
+                               const auto said = starlark_->call("scripts/views/secret_words.star", fn, args);
+                               starlark::detail::JsonValue value;
+                               std::string why;
+                               if (!said.ok || !starlark::detail::parse_json(said.result_json, value, why) ||
+                                   value.as_string() == nullptr) {
+                                   return std::nullopt;
+                               }
+                               return *value.as_string();
+                           },
+                           [this] { return bus_clock_ ? bus_clock_->now_ms() : std::uint64_t{0}; },
+                           {}, {}, cfg_.login_reaches_drivers},
+        cfg_.state_dir);
 
     // A7: PQ MCP Broker wired to the engine's shared vault::Redactor (retires DefaultSecretRedactor duplicate rules)
     broker_redactor_ = std::make_unique<VaultBrokerRedactorAdapter>(*shared_redactor_);
@@ -2947,6 +2966,7 @@ void UnifiedServerEngine::close() {
         async_conn_sessions_.clear();
     }
     stop_sync_channel();
+    secrets_.reset();
     broker_.reset();
     ui_layer_host_.reset();
     duty_host_.reset();
@@ -3382,7 +3402,8 @@ store::Status UnifiedServerEngine::record_prompt_result(const sync::PromptOutbox
         if (snap == nullptr) return store::Status::failed("session missing after prompt dispatch");
         auto input = driver_projection(*snap, numeric_session_id(row.session_id));
         apply_dispatch_status(input, status);
-        if (const auto published = sync::publish_session_projection(*store_, input, nullptr, &transcript_log_); !published.is_ok()) return published;
+        if (const auto published = sync::publish_session_projection(*store_, input, nullptr, &transcript_log_);
+            !published.is_ok()) return published;
         // And its cursor, before the outbox says the prompt is applied (sync::read_prompts_applied): the window stops
         // showing its press then, and an idle one here would be a grey that is not a stop.
         // Published or not, the driver has the prompt: a cursor that failed is the poll's to write, as below.
@@ -3416,13 +3437,21 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
             const auto route = is_action ? std::make_optional(SlashRoute{is_stop ? "stop" : "action", {}})
                                          : route_slash_command(starlark_.get(), row.prompt);
             const bool is_prompt = route && route->op == "prompt";
+            // A typed /effort, or /model with one, is judged as the named command is.
+            std::optional<std::string> refusal;
+            if (route && ((route->op == "effort" && route->args.size() == 1) ||
+                          (route->op == "model" && route->args.size() == 2)))
+                refusal = setting_refusal(row.session_id, false, route->args.back());
             const auto* pre_sess = drivers_->session(row.session_id);
             const std::string seat_ai = pre_sess ? bus::ascii_lower(pre_sess->config.ai_name) : std::string{};
             const auto submitted = is_prompt
                 ? drivers_->submit_prompt(row.session_id, row.prompt, &result.turn_id, false, now_ms)
                 : is_action && !is_stop
                 ? carry_out_session_action(row, now_ms)
+                : refusal
+                ? drivers_->append_mid_turn_notice(row.session_id, *refusal)
                 : apply_slash_command(*drivers_, *bus_, row.session_id, route, now_ms);
+            if (is_prompt && secrets_) secrets_->prompted(row.session_id);
             if (!is_prompt) {
                 if (submitted.is_ok()) {
                     if (const auto* post_sess = drivers_->session(row.session_id)) {
@@ -3640,6 +3669,8 @@ Status UnifiedServerEngine::start_sync_channel(sync::ChannelTransport& transport
         return !expose || expose(kind);
     };
     active_sync_conn_id_ = (transport.connection_id() != 0) ? transport.connection_id() : next_sync_conn_id_++;
+    // A listener for one conversation's text alone (text_session) is given no secret's card and no sign-in.
+    const bool whole_window = options.text_session.empty();
     server_sync_ = std::make_unique<sync::ServerSync>(*store_, transport, std::move(options));
     server_sync_->set_active_connection(active_sync_conn_id_);
     server_sync_->set_blob_resolver([this](const std::string& blob_id) { return resolve_window_blob(blob_id); });
@@ -3662,10 +3693,12 @@ Status UnifiedServerEngine::start_sync_channel(sync::ChannelTransport& transport
         stop_sync_channel();
         return Status{Code::os, 0, "ServerSync::start failed: " + st.message};
     }
+    if (secrets_ && whole_window) secrets_->attach(transport);
     return Status{};
 }
 
 void UnifiedServerEngine::stop_sync_channel() {
+    if (secrets_) secrets_->detach();
     if (server_sync_) {
         if (active_sync_conn_id_ != 0) {
             server_sync_->unbind_connection(active_sync_conn_id_);
@@ -3686,6 +3719,7 @@ bool UnifiedServerEngine::drivers_at_work() const {
 }
 
 std::size_t UnifiedServerEngine::tick_bus() {
+    if (secrets_) secrets_->tick();
     if (!bus_) return 0;
     if (drivers_) {
         if (const auto provisioned = provision_window_sessions(); !provisioned.is_ok()) {
@@ -4551,7 +4585,8 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
     if (cap == "bus_who") {
         handled = true;
         const std::string seat = (obj.count("seat") && obj.at("seat").as_string()) ? *obj.at("seat").as_string() : "";
-        // Live means an AI of this bus, not removed, with an open session, on duty. A name the bus does not
+        // Live means a message sent now reaches it: an AI of this bus, not removed, with an open session, on duty or
+        // available (the bus delivers to an available AI whenever no turn is open; off, it holds the mail). A name the bus does not
         // know is not live: presence alone answers On for any name (audit 2026-12-22, 06 M6).
         bus::BusState bst;
         bool known = false;
@@ -4562,7 +4597,7 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
                 }
             }
         }
-        const bool live = known && bus_->presence(seat).duty == bus::Duty::On;
+        const bool live = known && bus_->presence(seat).duty != bus::Duty::Off;
         out_json = jl::json_escape(live ? ("live-" + seat) : "");
         return true;
     }
@@ -5238,9 +5273,20 @@ WindowHost::Context UnifiedWindowEngine::window_host_context(std::uint64_t frame
     WindowHost::Context context{shell_, *starlark_};
     context.sync = win_sync_.get();
     context.engine = this;
+    context.open_url = &cfg_.open_url;
+    context.version = NEXUS_WINDOW_VERSION;
+    if (!cfg_.roster_selection_path.empty()) {
+        context.home = std::filesystem::path(cfg_.roster_selection_path).parent_path().string();
+    }
     context.script_error = starlark_last_error();
     context.scripts = script_changes_;
     context.time_s = std::chrono::duration<double>(at.time_since_epoch()).count();
+    context.notch = window_notch_;
+    if (cfg_.window_date_override) {
+        context.calendar = local_calendar(cfg_.window_date_override());
+    } else if (!cfg_.frame_time_override) {
+        context.calendar = local_calendar(std::time(nullptr));
+    }
     return context;
 }
 
@@ -5301,9 +5347,9 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
     }
 
     window::TabState sprint_tab;
-    sprint_tab.tab_id = 1;
+    sprint_tab.tab_id = kBuiltinDashboardTab;
     sprint_tab.group = window::TabGroup::Dashboard;
-    sprint_tab.title = "Dashboard";
+    sprint_tab.title = kBuiltinDashboardName;
     { auto _s = shell_.open_tab(sprint_tab); (void)_s; }
 
     shell_.sounds().set_held(true);
@@ -5311,6 +5357,11 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
     shell_.sounds().set_held(false);
 
     if (!cfg_.roster_selection_path.empty()) {
+        const auto home = std::filesystem::path(cfg_.roster_selection_path).parent_path();
+        tab_order_ = std::make_unique<TabOrder>((home / "tab-order.txt").string());
+        if (const auto status = tab_order_->load(); !status.ok()) {
+            std::fprintf(stderr, "nexus window: the order of the tabs: %s\n", status.what.c_str());
+        }
         roster_selection_ = std::make_unique<RosterSelection>(cfg_.roster_selection_path);
         if (const auto status = roster_selection_->load(); !status.ok()) {
             std::fprintf(stderr, "nexus window: roster selection: %s\n", status.what.c_str());
@@ -5339,6 +5390,7 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
         }
     }
     win_sync_ = std::move(pending);
+    if (sync_transport != nullptr) open_window_secrets(*sync_transport);
     open_ = true;
     return Status{};
 }
@@ -5365,6 +5417,15 @@ bool UnifiedWindowEngine::dispatch_view_capability(
         return false;
     }
     const auto& obj = *parsed.as_object();
+
+    // Locked, a script reads nothing of what the window holds, whatever it asks and wherever it is called from: the
+    // answers are those of a window that holds nothing. The lock's own view needs none of it (window_state.h).
+    if (!shell_.client_lock().draws_content() &&
+        (cap == "sprint_store_get" || cap == "sprint_store_prefix" || cap == "sync_facts" || cap == "host_store_list")) {
+        handled = true;
+        out_json = cap == "sprint_store_get" ? "{\"exists\":false,\"version\":0,\"value\":null}" : "[]";
+        return true;
+    }
 
     if (cap == "sprint_store_get") {
         handled = true;
@@ -5457,6 +5518,23 @@ starlark::ReloadResult UnifiedWindowEngine::reload_starlark_if_changed(bool* out
     return rep;
 }
 
+void UnifiedWindowEngine::sync_dashboard_tabs() {
+    if (!win_sync_->ready()) return;
+    const auto version = win_sync_->record_version(sync::kKindDashboards, sync::kDashboardsKey);
+    if (dashboards_version_ == version) return;
+    dashboards_version_ = version;
+    std::vector<std::string> problems;
+    const auto list = sync::read_replicated_dashboards(*win_sync_);
+    apply_dashboard_tabs(shell_.tab_strip(), shown_dashboards(list.value_or(std::vector<sync::Dashboard>{}), &problems));
+    for (const auto& why : problems) std::fprintf(stderr, "nexus window: %s\n", why.c_str());
+}
+
+void UnifiedWindowEngine::set_window_notch(float left, float top, float right, float bottom) {
+    const bool there = std::isfinite(left) && std::isfinite(top) && std::isfinite(right) && std::isfinite(bottom) &&
+                       right > left && bottom > top;
+    window_notch_ = there ? std::optional<WindowNotch>(WindowNotch{left, top, right, bottom}) : std::nullopt;
+}
+
 void UnifiedWindowEngine::sync_roster_tabs() {
     if (!win_sync_->ready()) return;
     const auto revision = std::make_pair(win_sync_->snapshots_applied(), win_sync_->applied_seq());
@@ -5510,11 +5588,13 @@ void UnifiedWindowEngine::sync_roster_tabs() {
         tab.group = window::TabGroup::Ai;
         tabs.push_back(std::move(tab));
     }
+    if (tab_order_) tab_order_->arrange(tabs);
     const auto status = shell_.tab_strip().reconcile_roster_tabs(tabs);
     if (!status.is_ok()) {
         std::fprintf(stderr, "nexus window: cannot reconcile roster tabs: %s\n", status.message().c_str());
         return;
     }
+    if (tab_order_) tab_order_->seen(shell_.tab_strip());
     roster_visible_tab_count_ = shell_.tab_strip().tabs().size();
     for (const auto& tab : tabs) {
         if (shell_.tab_strip().find_tab(tab.tab_id) == nullptr) continue;
@@ -5546,6 +5626,11 @@ void UnifiedWindowEngine::checkpoint_roster_selection() {
         std::fprintf(stderr, "nexus window: could not save roster selection: %s\n", status.what.c_str());
     }
     reported_roster_selection_write_error_ = !status.ok();
+    const auto ordered = tab_order_->save(shell_.tab_strip());
+    if (!ordered.ok() && !reported_tab_order_write_error_) {
+        std::fprintf(stderr, "nexus window: could not save the order of the tabs: %s\n", ordered.what.c_str());
+    }
+    reported_tab_order_write_error_ = !ordered.ok();
 }
 
 Status UnifiedWindowEngine::render_surface_rgba(
@@ -5573,6 +5658,7 @@ Status UnifiedWindowEngine::render_surface_rgba(
         : animation_clock_.sample();
     if (win_sync_) {
         (void)tick_window_sync();
+        sync_dashboard_tabs();
         sync_roster_tabs();
         window::AnimationPolicy anim{};
         const auto phase = win_sync_->ready() ? sync::LinkPhase::Connected : sync::LinkPhase::Connecting;
@@ -5595,7 +5681,7 @@ Status UnifiedWindowEngine::render_surface_rgba(
             panel_rt_->reserve_steady_state();
         }
 
-        (void)reload_starlark_if_changed(&rules_reloaded);
+        (void)reload_starlark_if_changed();
         const std::string reload_err = starlark_last_error();
         ui_kit::LockedUiPolicy ui_pol{};
         const auto eval_out = panel_rt_->evaluate(*starlark_, ctx_json, ui_pol, height_points);
@@ -5626,6 +5712,8 @@ Status UnifiedWindowEngine::render_surface_rgba(
         panel_rt_.reset();
     }
 
+    // Also what a look between frames found (refresh_overlay): an editor is in front while the overlay is hidden.
+    rules_reloaded = std::exchange(drawn_scripts_, script_changes_) != script_changes_;
     if (rules_reloaded) unnamed_session_.clear();
     if (starlark_ && shell_.active_tab_menu() == window::TabMenuKind::SessionMenu && unnamed_session_.empty()) {
         const auto label = starlark_->call("scripts/views/session_labels.star", "session_unnamed", "[]");
@@ -5689,15 +5777,24 @@ Status UnifiedWindowEngine::render_surface_rgba(
             }
         }
     }
-    const window::RenderedFrame rf = shell_.render_active_frame(animation.step, win_sync_.get(),
-                                                                 unnamed_session_, true);
-    if (text_caret) *text_caret = composer_caret::capture(rf, width_px, height_px, scale);
-    rasterize_rendered_frame(rf, width_px, height_px, out_rgba, scale, canvas_rgba_);
+    // An idle window locks by itself: the time is asked for on each frame, before anything is drawn.
+    const auto lock_at = cfg_.frame_time_override ? cfg_.frame_time_override(frame_seq) : AnimationClock::Clock::now();
+    shell_.tick_lock(std::chrono::duration<double>(lock_at.time_since_epoch()).count());
+    const auto draw_by_hand = [&] {
+        const window::RenderedFrame rf = shell_.render_active_frame(animation.step, win_sync_.get(),
+                                                                     unnamed_session_, true);
+        if (text_caret) *text_caret = composer_caret::capture(rf, width_px, height_px, scale);
+        rasterize_rendered_frame(rf, width_px, height_px, out_rgba, scale, canvas_rgba_);
+    };
+    draw_by_hand();
     if (window_host_ && starlark_) {
         if (surface_module.empty()) (void)reload_starlark_if_changed();   // the branch above did not
         // The Prax window draws the whole window, the hand-drawn picture where the game shows it (window_host.h).
         std::string why;
+        const bool cards = shell_.painter_cards();
         const bool drawn = window_host_->paint(window_host_context(frame_seq), width_px, height_px, scale, out_rgba, why);
+        // The picture above left the open card to the Prax window, which drew nothing: drawn again, with the card in it.
+        if (!drawn && cards && !shell_.painter_cards()) draw_by_hand();
         if (!drawn && why != window_host_error_) {
             std::fprintf(stderr, "nexus window: the Prax window drew nothing: %s\n", why.c_str());
         }
@@ -5720,7 +5817,8 @@ bool UnifiedWindowEngine::handle_session_switch_key(const core::interface::Input
     const auto tab_id = shell_.tab_strip().active_tab_id();
     const auto* tab = shell_.tab_strip().find_tab(tab_id);
     if (starlark_ == nullptr || cfg_.game_root().empty() || !shell_.client_lock().draws_content() ||
-        tab == nullptr || tab->group != window::TabGroup::Ai) {
+        tab == nullptr || tab->group != window::TabGroup::Ai ||
+        (shell_.secret_dialog_covers() && key_may_type(input))) {   // what is typed there is told to no script
         return false;
     }
     const bool menu_open = shell_.active_tab_menu() == window::TabMenuKind::SessionMenu;
@@ -5728,6 +5826,9 @@ bool UnifiedWindowEngine::handle_session_switch_key(const core::interface::Input
                                                !menu_open && shell_.is_prompt_suppressed());
     using Do = SessionKeyAction::Do;
     if (action.what == Do::NotTheirs) return false;
+    // The painted window's session menu took its own keys before this (app/window_prax/elements/drop_menu.cpp): one that
+    // came past it, under a card, does nothing.
+    if (shell_.menus_painted() && action.what != Do::Stop) return true;
     if (!shell_.record_user_input(now_sec)) return true;
     if (action.close_menu) shell_.close_tab_menu(tab_id);
     if (action.what == Do::Step) {
@@ -5784,11 +5885,30 @@ sync::Status UnifiedWindowEngine::tick_window_sync() {
         if (tab.group == window::TabGroup::Ai && tab.session_id != 0) win_sync_->want_history(tab.session_id);
     }
     const auto status = win_sync_->tick();
+    if (secrets_) {
+        secrets_->tick();
+        show_secret_ask();
+    }
     advance_draft_uploads();
     apply_draft_submission_results();
     apply_session_action_results();
     checkpoint_composers();
     return status;
+}
+
+bool UnifiedWindowEngine::overlay_heard(const core::interface::Channel& channel) {
+    if (channel.name != overlay_channel::kFromCore) return false;
+    if (const char* event = overlay_.heard(channel)) sounds_->raise(event, true);
+    return true;
+}
+
+void UnifiedWindowEngine::refresh_overlay(bool reload) {
+    if (!overlay_.asked() || !starlark_ || !win_sync_ || !win_sync_->ready()) return;
+    if (const auto now = AnimationClock::Clock::now(); reload && now >= next_script_look_) {
+        next_script_look_ = now + std::chrono::seconds(1);
+        (void)reload_starlark_if_changed();
+    }
+    overlay_.refresh(*starlark_, win_sync_.get());
 }
 
 void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
@@ -5798,6 +5918,10 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
     const auto input_at = cfg_.frame_time_override ? cfg_.frame_time_override(input_frame_seq_)
                                                    : AnimationClock::Clock::now();
     const double now_sec = std::chrono::duration<double>(input_at.time_since_epoch()).count();
+    shell_.archive_lit_session(0);
+    // Before the window host: a drawn lock card takes every key there is.
+    if (input.kind == InputKind::key_down && !shell_.client_lock().draws_content() && starlark_ && !input.composing &&
+        !input.repeated && overlay_.lock_key(*starlark_, win_sync_.get(), key_chord(input))) return;
     if (input.kind == InputKind::key_down && prompt_edit_key(input)) {
         checkpoint_composers();
         return;
@@ -6096,7 +6220,7 @@ public:
 
     static bool handles(const core::interface::Channel& ch) {
         return ch.name == wire_name(sync::kChannelState) || ch.name == wire_name(sync::kChannelCmd) ||
-               ch.name == wire_name(sync::kChannelBlob);
+               ch.name == wire_name(sync::kChannelBlob) || ch.name == wire_name(signin::kPrivateChannel);
     }
 
     Status accept(const core::interface::Channel& ch) {
@@ -6172,6 +6296,7 @@ private:
         if (name == "app.pair.sync.state") return 256;
         if (name == "app.pair.sync.cmd") return 257;
         if (name == "app.pair.sync.blob") return 258;
+        if (name == "app.pair.sync.private") return 259;
         return 0;
     }
 
@@ -6349,10 +6474,13 @@ public:
 
     Status on_input(const core::interface::Input& input) override {
         win_.route_input(input);
-        return Status{};
+        return say_overlay();
     }
 
     Status on_heartbeat(const core::interface::Heartbeat& beat) override {
+        // Before the answer, so that core has the overlay's settings when it hears the first one.
+        win_.refresh_overlay(/*reload=*/true);
+        if (Status os = say_overlay(); !os.ok()) return os;
         if (Status st = host_.send_heartbeat(conn_, beat.round); !st.ok()) return st;
         return l6_sync_status(win_.tick_window_sync());
     }
@@ -6368,9 +6496,18 @@ public:
         core::window::TextCaret frame_caret{};
         caret = &frame_caret;
 #endif
+        win_.set_window_notch(tick.notch_left, tick.notch_top, tick.notch_right, tick.notch_bottom);
         if (Status rs = win_.render_surface_rgba(
                 surface_mod_, surface_fn_, "", tick.frame_number, w, h, frame_rgba_, scale, caret,
                 /*follow_active_tab=*/true); !rs.ok()) return rs;
+
+        // Nothing changed since the last frame core took: say so, and core keeps showing it (interface minor 1). No
+        // surface is written, and none is shown again.
+        const ShownFrame shown{w, h, scale, caret != nullptr ? *caret : core::window::TextCaret{}};
+        if (host_.agreed_minor() >= 1 && !tick.must_draw && surface_ && shown == shown_ && frame_rgba_ == shown_rgba_) {
+            if (Status us = host_.submit_unchanged(conn_, tick.frame_number); !us.ok()) return us;
+            return host_.send_heartbeat(conn_, tick.frame_number);
+        }
 
         if (!surface_) surface_ = application::make_surface_bridge();
         std::string error;
@@ -6396,13 +6533,21 @@ public:
         if (!surface_->commit_and_export(slot, tick.frame_number, scale, frame, handle, error)) {
             return Status{Code::os, 0, error};
         }
+        frame.caret_x = shown.caret.x;
+        frame.caret_y = shown.caret.y;
+        frame.caret_width = shown.caret.width;
+        frame.caret_height = shown.caret.height;
 #if defined(__APPLE__)
-        if (!(frame_caret == last_sent_caret_)) {
+        if (host_.agreed_minor() < 1 && !(frame_caret == last_sent_caret_)) {   // core before minor 1: on a channel
             if (Status cs = host_.send_channel(conn_, composer_caret::encode(frame_caret)); !cs.ok()) return cs;
             last_sent_caret_ = frame_caret;
         }
 #endif
         if (Status ss = host_.submit_surface(conn_, frame, std::move(handle)); !ss.ok()) return ss;
+        shown_ = shown;
+        shown_rgba_.swap(frame_rgba_);
+        win_.refresh_overlay(/*reload=*/false);
+        if (Status os = say_overlay(); !os.ok()) return os;
         return host_.send_heartbeat(conn_, tick.frame_number);
     }
 
@@ -6410,6 +6555,10 @@ public:
         if (L6SyncTransport::handles(ch)) {
             if (Status st = transport_.accept(ch); !st.ok()) return st;
             return l6_sync_status(win_.tick_window_sync());
+        }
+        if (win_.overlay_heard(ch)) {
+            win_.refresh_overlay(/*reload=*/false);
+            return say_overlay();
         }
         if (ch.op != core::interface::ChannelOp::data) return Status{};
         if (ch.name == "echo") {
@@ -6457,11 +6606,28 @@ private:
 #if defined(__APPLE__)
     core::window::TextCaret last_sent_caret_{};
 #endif
-    std::vector<std::uint8_t> frame_rgba_;
+    // The last frame core took, and the one being drawn.
+    struct ShownFrame {
+        std::uint32_t width_px = 0, height_px = 0;
+        float scale = 0.0f;
+        core::window::TextCaret caret{};
+        bool operator==(const ShownFrame& other) const noexcept {
+            return width_px == other.width_px && height_px == other.height_px && scale == other.scale && caret == other.caret;
+        }
+    };
+    ShownFrame shown_{};
+    std::vector<std::uint8_t> shown_rgba_, frame_rgba_;
     std::string surface_mod_;
     std::string surface_fn_;
     std::uint64_t frame_seq_ = 0;
     std::uint64_t last_gen_ = 0;
+
+    Status say_overlay() {
+        for (const auto& said : win_.overlay().take()) {
+            if (Status st = host_.send_channel(conn_, said); !st.ok()) return st;
+        }
+        return Status{};
+    }
 };
 
 }  // namespace

@@ -30,7 +30,7 @@ load("scripts/views/window_words.star", "say")
 
 # No __exports__: these are the window's own calls (StarlarkHost::call), not functions an AI may call by RPC.
 
-# What prompt_key may ask for that this window does itself. Its other window commands (/help, /load, /new, ...) go to the
+# What prompt_key may ask for that this window does itself. Its other window commands (/load, /new, ...) go to the
 # server as typed, which says what it can do with each, until the piece that shows them carries them out.
 _CARRIED_OUT = ["hold", "release", "nudge", "take_queue", "interrupt", "send", "queue", "notice"]
 
@@ -90,6 +90,8 @@ def prompt_actions(state, layer = {}):
     command = slash_command(text, config)
     ops = prompt_key(state, config)
     names = [op["op"] for op in ops]
+    if names == ["help"]:
+        return [{"do": "show_help"}, {"do": "clear_draft"}]     # it ran, so it leaves the draft; what is held stays
     if [n for n in names if n not in _CARRIED_OUT] or (command and text.split()[0] == "/account"):
         ops = [{"op": "send" if command else "hold"}]
         names = [ops[0]["op"]]
@@ -149,8 +151,10 @@ def _shows(state):
     return bool(state.get("session", {}).get("id", ""))
 
 def _covered(state):
-    """Whether a menu or a card has the keys: the prompt shows no caret and no selection meanwhile."""
-    return bool(state.get("menu", {}).get("open")) or bool(state.get("modal", {}).get("open"))
+    """Whether a menu or a card has the keys: the prompt shows no caret and no selection meanwhile. `link.holds` is the
+    card over a window that lost its server."""
+    return (bool(state.get("menu", {}).get("open")) or bool(state.get("modal", {}).get("open")) or
+            bool(state.get("link", {}).get("holds")))
 
 def _chords(config, name, platform):
     chord = normal_chord(ui_keys(config, platform).get(name, ""), platform)
@@ -335,6 +339,8 @@ def test_the_box():
     covered = prompt_node(dict(_STATE, menu = {"open": "session"}))
     if covered["active"] or prompt_node(dict(_STATE, find = {"open": True}))["focus"]:
         fail("a menu takes the caret, and the find bar the keys")
+    if prompt_node(dict(_STATE, link = {"ready": True, "holds": True}))["active"]:
+        fail("the card of a lost server takes the caret")
     if prompt_node(_STATE, {"prompt_style": {"fill": "#123456"}})["fill"] != "#123456":
         fail("the layer's fill")
 
@@ -384,6 +390,10 @@ def _press(key, text = "", held = False, busy = False, queued = 0, **more):
         name = action["do"]
         out.append(action["cue"] if name == "sound" else name + ("+interrupt" if action.get("interrupt") else "") + ("+after" if action.get("after_files") else ""))
     return out
+
+def test_help_opens_its_sheet():
+    if _press("Enter", "/help") != ["show_help", "clear_draft"]:
+        fail("/help is the window's: " + str(_press("Enter", "/help")))
 
 def test_the_locked_table():
     # The cues are read from window_sounds.star, so that changing one fails no test and is taken live.

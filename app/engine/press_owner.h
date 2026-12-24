@@ -43,6 +43,11 @@ public:
         if (owner != Owner::None) return {owner, false};
         return {taken ? Owner::Element : on_page ? Owner::Page : Owner::Kit, false};
     }
+    // The element that holds the press gives it to the kit, which has its moves and its release from here on (a press on
+    // a tab that was its menu's until it moved sideways: elements/drop_menu.cpp).
+    void give_to_kit() {
+        if (owner_ == Owner::Element) owner_ = Owner::Kit;
+    }
     // The window's press is cancelled, and its hover ends. A press of the page's goes on, unless the window is `covered`:
     // its release then may go to what opened over it, so it is forgotten too. `to` says who held what was let go, and
     // `leave` that a hover ended.

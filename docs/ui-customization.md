@@ -35,12 +35,16 @@ each lists its fields. The game also describes a **kit theme**: the variant, the
 | `panel`, `row`, `column`, `scroll`, `layer` | boxes; the root is a `panel`, and a `layer` lies over the whole window | `elements/box.h` |
 | `label` | a line or a paragraph of text | `elements/label.h` |
 | `button`, `image`, `spacer` | the small generic nodes | `elements/controls.h` |
+| `tab_row` | the header's row: the strips in one place that scrolls, and the clock at its end | `elements/tab_row.h` |
+| `text_field` | a line of text the person edits | `elements/text_field.h` |
 | `tab_strip` | a strip of tabs | `elements/tab_strip.h` |
 | `reply` | the text of one message: Markdown, code, tables, quotes, links and images | `elements/reply.h`, and its look's in `elements/reply_look.h` |
 | `transcript` | a session's conversation, whole: it reads and lays out the entries itself | `elements/transcript.h` |
 | `bubble` | one box of text as a conversation's, for what stands under it | `elements/bubble.h` |
 | `prompt` | the box the person types in: it edits and draws the session's draft itself | `elements/prompt.h` |
 | `stamp` | an image that goes with the next message, small | `elements/stamp.h` |
+| `drop_menu` | the menu that drops from the selected tab, one shape with it | `elements/drop_menu.h` |
+| `html_page` | a dashboard's web page | `elements/html_page.h` |
 | `legacy` | the hand-drawn window, where the node's box is | `elements/legacy.h` |
 
 Where any node sits in its parent (sizes, margins, `flex`, `self`) is the same for all of them: `elements/place.h`.
@@ -57,12 +61,13 @@ The engine names one module, `scripts/views/window.star`, and calls it only when
   (`{"kind": "key", "chord", "repeat"}`).
 
 `state` has one section for each part of the window (`app/engine/window_state.h` lists them): `window`, `lock`, `link`,
-`tabs`, `session`, `prompt`, `menu`, `modal`, `find`, `terminal`. While the window is locked only the first three are
+`clock` (the date and time, which change once a second and so call `frame` once a second), `tabs`, `dashboard` (how often
+the page was asked to go home and to reload), `session`, `prompt`, `menu`, `modal`, `find`, `terminal`. While the window is locked only the first three are
 there. Long data (a transcript's text, an image's bytes) is not in it: the element that shows it reads it from the
 window's sync.
 
 An action is `{"do": name, ...}`; the table is `app/engine/window_actions.cpp`: `select_tab` (`id`), `move_tab` (`id`,
-`to`, `strip`, `select`), `open_session_menu`, `sound` (`cue`), and the prompt's: `nudge`, `hold`, `release`
+`to`, `strip`, `select`), `menu_shown`, `menu_hidden`, `select_session` (`id`), `archive_lit` (`id`), `reload_dashboard`, `open_link` (`url`, a web address, in the system's browser), `sound` (`cue`), and the prompt's: `nudge`, `hold`, `release`
 (`interrupt`), `send_draft`, `take_queue`, `clear_prompt`, `prompt_notice` (`text`). One the engine does not know is refused with a line in the log, and the rest go on.
 
 Each part of the window is a module of its own, `scripts/views/window_<name>.star`, with `view(state, layer)`, its nodes,
@@ -80,13 +85,19 @@ To add a kind of node: one file pair in `app/window_prax/elements/`, its line in
 
 | What | Where | Live by |
 |---|---|---|
-| Any value the settings layer holds (`tab_style`, `ui_colors`, `ui_palette`, `ui_style`, `ui_fonts`, `transcript_style`, `tab_labels`, `reorder_tabs`, `theme_mode`, ...) | your layer (`nexus_ui set`, or the file `~/.nexus/client/ui-layer.json`) | the next frame |
+| Any value the settings layer holds (`tab_style`, `ui_colors`, `ui_palette`, `ui_style`, `transcript_style`, `tab_labels`, `theme_mode`, `clock`, `show_tabs`, ...; `nexus_ui set` says why when it refuses one) | your layer (`nexus_ui set`, or the file `~/.nexus/client/ui-layer.json`) | the next frame |
 | Defaults that `theme.star` carries | `scripts/views/theme.star` (`FIXED_CHROME`, `TYPOGRAPHY`, `PALETTES`, `V1_LAYER_DEFAULTS`) | editing the file |
 | The strip's other v1 defaults (body size, line pitch, weights, letter spacing, the selected tab's pulse and flash, control colours, tab labels) | `scripts/views/window_tabs.star` (`V1_UI_STYLE`, `V1_TRANSCRIPT_STYLE`, `V1_UI_COLORS`, `DEFAULT_TAB_LABELS`) | editing the file |
 | What the window is made of, and in what order | `scripts/views/window.star` (`frame`) | editing the file |
 | What a click, a drag or a key does | the part's `event` (`scripts/views/window_tabs.star` for the strip), and `window.star` (`event`) | the next input |
 | Where Left and Right go at the strip's ends (round to the other end, or stay) | `scripts/views/window_tabs.star` (`event`), and the layer's `tab_navigation_wrap` | the next key |
 | The tab strip: which tabs, their order, their text, which is selected, and how it looks (pill, pulse, reserved width) | `scripts/views/window_tabs.star` (`header`, `tab_title`) | editing the file |
+| The clock: its form, its words, its size and place, or none | the layer's `clock` (`format`, `weekdays`, `months`, `am`, `pm`, `visible`), `ui_style.clock_*`, `ui_colors.clock_ink`; how it is filled in is `clock_text` in `scripts/views/window_rules.star` | the next frame |
+| The order of the groups of tabs (dashboards, AIs, terminals), and which kinds stand together | `_BUILTINS` in `scripts/views/window_rules.star` (`tab_groups` is a locked rule of the layer: only a fork's own settings change it); `in_groups` in `scripts/views/window_tabs.star` | the next frame |
+| The header beside a Mac's camera housing | `_notch_lanes` in `scripts/views/window_tabs.star`; `ui_flags.notch_aware`, `ui_style.notch_margin`, `ui_style.notch_min_lane_width` | the next frame |
+| The session menu: its rows, their words, lights and mark, its look and its sounds | `scripts/views/window_menus.star`, and the layer's `account_menu` | the next time it opens; an open one's look at once |
+| The session menu's keys: which open it, step it, pick, close it, carry it to another tab or go past it | `scripts/views/window_rules.star` (`session_menu_chords`), and the layer's `window_keys`, `session_menu_passes` and `ui_flags` | the next key |
+| What nexus adds to a dashboard's page (a sheet, a script, a panel that fills the first screen), and what it is when its server does not answer | `dashboards` in `scripts/views/window_config.star`, by the dashboard's id (locked for the layer: a script runs in the page); the profile shipped for nova-sprint, and all the rest, is `scripts/views/window_dashboard.star` | the next frame; a changed profile loads the page again |
 | The kit's palette and text roles (v1's `windowTheme` mapping) | `scripts/views/window_tabs.star` (`kit_theme`) | editing the file |
 | Which key does what, by tab, menu and card | `scripts/views/window_config.star` (`WINDOW_KEYS` and the maps under it) and the layer's key maps; the rules are `scripts/views/window_rules.star` (`key_action`) | the next key, for the keys that go through these rules (below) |
 | What a send key and each slash command does | `scripts/views/commands.star` (`prompt_key`, `COMMANDS`); the prompt's table is locked | the next press |
@@ -94,15 +105,19 @@ To add a kind of node: one file pair in `app/window_prax/elements/`, its line in
 | The prompt's box, its caret, selection and faces; the held, sending and unread bubbles above it; the images over it | your layer (`prompt_style`, `ui_style`, `transcript_style.pending_*`); `scripts/views/window_prompt.star` (`prompt_node`, `bubbles`, `tray`) | the next frame |
 | The words of the commands, `/help`, the pickers and the questions | `scripts/views/window_words.star`; the captions of `ui_text` are in `theme.star` | the next time they are shown, once the view that shows them is ported |
 | `/help`: its groups, rows, sizes and colours | `scripts/views/window_help.star`, and the layer's `help` | the next time it opens, once its card is ported |
+| The overlay: its hotkey, how long it zooms and fades and from what size, which apps opening over it hide it, how long a show may be without the keyboard | `scripts/views/window_overlay.star` (`settings`), and the layer's `ui_style.overlay_*` and `hide_when_apps_open`; the layer cannot change the hotkey, which is locked | the next press; a changed hotkey is taken at once |
+| When Escape hides the overlay | `scripts/views/window_rules.star` (`event`), and `window_overlay.star` (`lock_key`) on the lock screen | the next key |
+| The knight rider bar and the state cursor: its colours, sizes, motion, timings, how wide it grows, the badge's word | the layer's `transcript_style.scanner_*`, `ui_style.scanner_*` and `cursor_*`, `prompt_style.caret_*`; their defaults and what they do in `scripts/views/window_scanner.star` | the next frame |
+| Which sound plays when: every event of the window and the cue it plays, or none | `scripts/views/window_sounds.star` (`EVENT_CUES`) | the next press |
+| What each sound is: its pitches, length, level, notes and shape | the layer's `sounds` (`nexus_ui set sounds.tab.gain 0.03`), over the shipped ones in `scripts/views/theme.star` (`V1_LAYER_DEFAULTS`, `V1_COPY_CUE`) | the next press |
+| What `/quiet` and `/loud` answer to words after them | `scripts/views/window_sounds.star` (`QUIET_USAGE`) | the next press |
 | Moving in the transcript: its scroll and find keys, the find bar's layout, what a copy sounds like, what a double-click does, the menu on an image | `scripts/views/window_find.star`; its colours, words, sizes and chords are the layer's (`ui_colors.find_match`, `ui_text.find_*`, `ui_style.scroll_page_fraction`, `find_keys`, `transcript_scroll_keys`, ...). The wheel and the trackpad are never the game's: nothing here can hold the person's scroll | the next frame, once the transcript is ported |
 | How the text of a message looks: its colours, widths, the space between blocks, code, tables, quotes, lists, images | `scripts/views/window_reply.star` (`reply_look`, one look a kind of bubble; `reply_types`, its text roles) and the layer's `transcript_style`, `quote_style`, `ui_style`, `ui_colors` | the next frame |
 | What the place of an image says while it is not shown | the layer's `ui_text` (`image_*`), and `scripts/views/reply_images.star` (`REFUSALS`) for the server's reasons | the next frame |
 | The conversation: its panel, each kind of bubble, tool lines, which entries show, /usage and /info cards | your layer (`transcript_style`, `ui_style`, `ui_colors`, `ui_text`), or `scripts/views/window_transcript.star` (`entry_look`, `transcript_node`) | the next frame |
 | What stands under the entries (a prompt not sent, a paste cut, "Out of credits") | `scripts/views/window_transcript.star` (`foot`) | the next frame |
-| The knight rider bar and the state cursor: its colours, sizes, motion, timings, how wide it grows, the badge's word | the layer's `transcript_style.scanner_*`, `ui_style.scanner_*` and `cursor_*`, `prompt_style.caret_*`; their defaults and what they do in `scripts/views/window_scanner.star` | the next frame |
-| Which sound plays when: every event of the window and the cue it plays, or none | `scripts/views/window_sounds.star` (`EVENT_CUES`) | the next press |
-| What each sound is: its pitches, length, level, notes and shape | the layer's `sounds` (`nexus_ui set sounds.tab.gain 0.03`), over the shipped ones in `scripts/views/theme.star` (`V1_LAYER_DEFAULTS`, `V1_COPY_CUE`) | the next press |
-| What `/quiet` and `/loud` answer to words after them | `scripts/views/window_sounds.star` (`QUIET_USAGE`) | the next press |
+| Where the state's lights stand in the conversation: under the last text, or beside what the person said | `scripts/views/window_transcript.star` (`bar`) | the next frame |
+| The active goal over the conversation: its text's colour, its room, its outline and its light | the layer's `transcript_style.goal_*`, `prompt_style.caret_ink` and `transcript_style.scanner_*` (its pulse), or `scripts/views/window_transcript.star` (`goal`) | the next frame |
 | The line shown when a script fails to compile or to run | `scripts/views/window_tabs.star` (`with_error`, `SCRIPT_ERROR_PREFIX`, `SCRIPT_ERROR_SUFFIX`) | editing the file |
 
 The palette works as in v1. The surface settings set their slots first: `ui_colors`, `tab_style.fill` and opacity,
@@ -112,8 +127,8 @@ one slot whatever the surface settings say, set it in `ui_palette`.
 The rules module answers for every key and every card, and is checked against v1.0.80's own recorded answers. Today the
 window's keys that go through it are the tab keys, hide mode, the session menu's keys and the stop; the hand-drawn window
 still decides the rest. A piece that adds an action to `app/engine/window_actions.cpp` adds its name to `_CARRIED_OUT`
-there, and its keys follow the rules from then on. `nexus_ui set` still refuses `tab_navigation`,
-`tab_navigation_wrap`, `repeating_keys` and `ui_keys`: until it takes them, change their shipped values in the script. A key's name is made in one place, `app/engine/window_keys.h`, for macOS, Linux and Windows.
+there, and its keys follow the rules from then on. `nexus_ui set` takes `tab_navigation` and
+`tab_navigation_wrap`; it still refuses `repeating_keys`, `sounds` and `ui_keys`: until it takes them, change their shipped values in the script. A key's name is made in one place, `app/engine/window_keys.h`, for macOS, Linux and Windows.
 
 ## What happens on an edit
 
@@ -152,9 +167,13 @@ hand-drawn page (`app/engine/window_host.cpp`, `app/window_prax/prax_painter.cpp
   on and leaves the strip the keyboard, and a press outside the header takes it;
 - the selected pill: fill, radius, no rule, its pulse and its flash (SDR);
 - reserved widths, so the tabs do not move when the selection does;
-- reorderable when `reorder_tabs` is on: a drag moves the tab in the window's order;
+- reorderable when `reorder_tabs` is on: a drag moves the tab in the window's order, which is kept across launches
+  (`tab-order.txt` beside the window's other kept files, in the form of v1's; an order kept by v1 is not
+  carried over yet);
+- a strip for each group of tabs; more tabs than fit scroll sideways, the selected one kept in sight;
+- the clock at the row's end, which gives a wide selected tab its room in a narrow window;
 - no dot for work or unread messages, as v1's strip has none (work shows in the knight rider bar);
-- a click on the selected tab opens its session menu, as the hand-drawn strip's does;
+- the session menu, which a click on the selected tab or Command-Up and Down opens, one shape with its tab;
 - a drag stays within its group (dashboards, AIs, terminals): a move out of it is refused, and Escape cancels a drag;
 - the line under it, across the window (v1's `TabDivider`);
 - its theme: palette and text roles, with letter spacing and the `ui_fonts` families.
@@ -167,6 +186,15 @@ Not yet ported, from v1's `windowTheme` and the strip:
 - the text zoom factor `k` (every size is at zoom 1);
 - the overlay's faded `bg0` (`overlay_opacity`);
 - the selected pill's HDR lift (only SDR);
-- the account control under the selected tab;
-- tab groups and their strips;
-- the keyboard's tab selection look (the focus ring);
+- the camera housing's place, which the Mac window does not measure yet, and the name of the account for the control
+  under the selected tab (`centered_account_menu` false), which the state does not carry yet: the header draws both;
+- of a dashboard's page: a link opens nothing until the window has an opener for the system's browser; its fields have no
+  clipboard (core owns the window); the text zoom; staying as it was drawn while the window says it is disconnected;
+  the link's own line under a page that failed; suspending it behind a hidden overlay when
+  `ui_flags.dashboard_background_updates` is off; the order of the dashboards' tabs across launches; and,
+  when the dashboard that shows leaves the server's list, going back to the tab selected before it (its neighbour is
+  shown);
+- moving a tab into another group (`tab_groups` `accepts_from`), and tabs of a fork's own types (v1's
+  `src/native_tabs.*`);
+- a closed terminal kept for a while and brought back (v1's `src/terminal_undo.h`), and a terminal's title through an ssh
+  session: with the terminals (row 4.19);

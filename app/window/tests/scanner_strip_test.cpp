@@ -155,6 +155,9 @@ void nudgeFlashes() {
     const auto flash = idle.at(1, Look::Grey, 1);
     CHECK(flash.lamps.size() == 1 && flash.lamps[0].level == 255 && flash.lamps[0].lit == 255 && flash.animating);
     CHECK(idle.at(1.4, Look::Grey, 1).lamps[0].lit == 0);
+    // The clock the caret and a goal's outline take: from the start of the work, and from the restart after a nudge.
+    CHECK(r.strips.clock(kA, 5, false, kStyle) == 5 - (3.4 + kStyle.nudge_seconds + kStyle.nudge_dark_seconds));
+    CHECK(r.strips.clock(kA, 5, true, kStyle) == 5 - 3.4 && r.strips.clock(kB, 5, false, kStyle) == 5);
     idle.strips.nudge(kB, 1);       // a session with no strip: nothing
     CHECK(idle.strips.size() == 1);
 }

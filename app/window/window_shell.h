@@ -10,6 +10,7 @@
 #include "prompt_history.h"
 #include "secret_dialog.h"
 #include "sound_events.h"
+#include "dashboard_page.h"
 #include "terminal_audio.h"
 #include "transcript_control.h"
 #include "transcript.h"
@@ -129,7 +130,8 @@ public:
                                               std::string ai_name,
                                               std::string account,
                                               std::string key_name,
-                                              std::string request_id);
+                                              std::string request_id,
+                                              std::string line = {});
     [[nodiscard]] Status paste_into_secret_dialog(std::string_view text);
     SecretPromptOutcome submit_secret_dialog(const SecretDialogController::SaveSecretFn& save_fn = {});
     SecretResultNotice cancel_secret_dialog(bool refused = false);
@@ -143,6 +145,16 @@ public:
     using ArchiveSubmitFn = std::function<bool(std::uint64_t, std::uint64_t)>;
     void set_session_archive_handlers(ArchiveTargetFn target, ArchiveSubmitFn submit);
     bool archive_question_open() const noexcept;
+    // The question's words and the session it names (empty for an unnamed one); empty when none is open.
+    std::string archive_question_label() const;
+    // /help's sheet, over the whole window: only a painter that draws the cards shows it, so it is open under no other.
+    void set_help(bool open) noexcept { help_ = open; }
+    bool help_open() const noexcept { return help_ && painter_cards_ && lock_.draws_content(); }
+    // The window's painter draws the cards (the secret dialog, the archive question) and has their input: the hand-drawn
+    // window draws neither. False while the painter has no window to show, when the hand-drawn ones are what the person
+    // sees (app/engine/window_host.h).
+    void set_painter_cards(bool drawn);
+    bool painter_cards() const noexcept { return painter_cards_; }
 
     // R248: Per-tab menus, pickers & popups suppress prompt caret/selection while open and restore on dismissal:
     [[nodiscard]] Status open_tab_menu(std::uint64_t tab_id, TabMenuKind kind);
@@ -215,6 +227,8 @@ public:
     TabStrip& tab_strip() noexcept { return tabs_; }
     // The session menu as the last frame laid it out.
     const SessionMenuOverlay& session_menu() const noexcept { return session_menu_overlay_; }
+    DashboardPageAsks& dashboard_page() noexcept { return dashboard_page_; }
+    const DashboardPageAsks& dashboard_page() const noexcept { return dashboard_page_; }
     // The tab strip as the last frame laid it out (its header band, for the window's painter).
     const StripLayout& rendered_tab_strip() const noexcept { return rendered_tab_strip_; }
     // Whether the last frame showed the header with no lock screen and no dialog or scrim that covers it (the secret
@@ -237,6 +251,16 @@ public:
     // A click on the active tab, as the hand-drawn strip takes one (click_native_tab): on the desktop, an AI tab with
     // two or more sessions opens its session menu (v1.0.80 src/view.cpp routeSessionMenu, anchored on the active tab).
     UiAction click_active_tab(double now_sec);
+    // The window's painter draws the session menu, and has its input (app/window_prax/elements/drop_menu.h): the shell
+    // only knows that one shows, for the prompt under it. False while the painter draws nothing: the hand-drawn menu.
+    void set_menus_painted(bool painted) noexcept { menus_painted_ = painted; }
+    bool menus_painted() const noexcept { return menus_painted_; }
+    // The light of a session's row (v1.0.80 src/frame_host.cpp sessionList): the look its state cursor has, grey for one
+    // that has none, red for one out of credits.
+    sync::CursorLook session_light(const sync::WindowSync& replica, std::uint64_t session_id) const;
+    // An archive asked for by the input being handled is of this session, the one lit in the menu its key closed, and not of
+    // the one the tab shows. The engine clears it with each input (engine.cpp route_input).
+    void archive_lit_session(std::uint64_t session_id) noexcept { archive_lit_ = session_id; }
     const TabStrip& tab_strip() const noexcept { return tabs_; }
     // What the Prax transcript was last asked, and its find bar (transcript_control.h).
     TranscriptControl& transcript_control() noexcept { return transcript_control_; }
@@ -245,16 +269,16 @@ public:
     const ClientLock& client_lock() const noexcept { return lock_; }
     ReplyImageCache& image_cache() noexcept { return images_; }
     const ReplyImageCache& image_cache() const noexcept { return images_; }
-    // The slot of an image a reply names, as a frame that draws it asks for it: a new one is fetched on the next sync.
-    const ReplyImageSlot& want_reply_image(const std::string& blob_id, std::string path, std::string alt) {
-        return images_.want(blob_id, std::move(path), blob_id, std::move(alt), frame_counter_);
-    }
     SoundEvents& sounds() noexcept { return sounds_; }
     // This window sent the session a prompt, or the server refused it: one of its own has no sound when it shows.
     void own_prompt_sent(std::uint64_t session_id) { ++shown_prompts_[session_id].own; }
     void own_prompt_refused(std::uint64_t session_id) {
         auto& own = shown_prompts_[session_id].own;
         if (own != 0) --own;
+    }
+    // The slot of an image a reply names, as a frame that draws it asks for it: a new one is fetched on the next sync.
+    const ReplyImageSlot& want_reply_image(const std::string& blob_id, std::string path, std::string alt) {
+        return images_.want(blob_id, std::move(path), blob_id, std::move(alt), frame_counter_);
     }
     WidgetRenderer& renderer() noexcept { return renderer_; }
     const WidgetRenderer& renderer() const noexcept { return renderer_; }
@@ -358,6 +382,7 @@ private:
     std::map<std::uint64_t, PressedPrompts> pressed_;
     std::map<std::uint64_t, std::uint64_t> nudges_;
     std::map<std::uint64_t, TerminalTabView> terminals_;
+    DashboardPageAsks dashboard_page_;
     std::map<std::uint64_t, DraftState> drafts_;
     std::uint64_t composer_revision_ = 0;
     std::map<std::uint64_t, TranscriptSelection> selections_;
@@ -394,11 +419,14 @@ private:
         std::uint64_t tab_id = 0;
         std::uint64_t session_id = 0;
         std::string title;
+        std::string label;      // the session's own name, empty for one with none
     };
 
     ArchiveTargetFn archive_target_;
     ArchiveSubmitFn archive_submit_;
     std::optional<PendingArchive> pending_archive_;
+    bool painter_cards_ = false;
+    bool help_ = false;
 
 
     struct PromptQueue {
@@ -436,6 +464,8 @@ private:
     std::uint64_t session_menu_heard_ms_ago_ = 0;
     SessionMenuOverlay session_menu_overlay_;
     std::uint64_t rendered_menu_tab_ = 0;
+    bool menus_painted_ = false;
+    std::uint64_t archive_lit_ = 0;
     std::uint64_t pressed_menu_session_ = 0;
     std::map<std::uint64_t, TabMenuKind> tab_menus_;
     std::map<std::uint64_t, std::vector<std::uint64_t>> tab_sessions_;

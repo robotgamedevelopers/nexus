@@ -167,6 +167,51 @@ void run(const char* repo_root) {
         desk.pump();
         require(desk.window_sync()->pending_command_count() == 0 && said.empty(), "and a nudge sends nothing");
 
+#if defined(NEXUS_TEST_PRAX_WINDOW) && defined(__linux__)
+        // The text's own keys, through the whole window, on a PC keyboard: Alt is Command, the Windows key is Option.
+        {
+            constexpr std::uint32_t kUp = 0xff52, kLeft = 0xff51, kHome = 0xff50;
+            constexpr auto kOption = ci::mod::super;
+            const auto is = [&](const std::string& want, const char* what) {
+                require(draft().text == want, (std::string(what) + ": \"" + draft().text + "\"").c_str());
+                p.press('a', kCommand);
+                p.press(kBackspace);
+                require(draft().text.empty(), "all selected and deleted");
+            };
+            p.type("abc");
+            p.press('z', kCommand);
+            require(draft().text.empty(), "undone");
+            p.press('z', kForce);
+            is("abc", "and done again");
+            p.type("abc");
+            p.press(kEnter, ci::mod::shift);
+            p.type("def");
+            p.press(kUp);
+            p.type("X");
+            is("abcX\ndef", "Up in a draft of two lines");
+            p.type("> red\n\n");
+            p.press(kBackspace);
+            is("", "Backspace after a quote takes it whole");
+            p.type("red blue");
+            p.press(kLeft, kOption);
+            p.type("X");
+            is("red Xblue", "a word to the left");
+            p.type("red");
+            p.press('a', ci::mod::control);
+            p.type("X");
+            is("redX", "Control-A selects nothing, as on a Mac");
+            p.type("abc");
+            p.press(kHome, ci::mod::shift);
+            p.type("X");
+            is("X", "Shift-Home selects the line");
+            p.type("abcd");
+            p.press(kLeft);
+            p.press(kLeft);
+            p.press(kEnter, kOption);
+            is("ab\ncd", "Option-Return breaks the line");
+        }
+#endif
+
         // Ordinary text, Enter: held, a paragraph each, exactly as typed. A held key's repeats do nothing.
         p.type("one");
         p.press(kEnter, ci::mod::shift);

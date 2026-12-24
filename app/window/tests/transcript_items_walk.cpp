@@ -5,7 +5,8 @@
 //   transcript_items_walk <seed> <steps> <out.tla> [--faulty-switch]
 //
 // Each step is one of: an entry of some kind arrives and is grouped; a frame looks, at the end or at some offset, one
-// frame on from the last or several, after the last frame's items were given heights; /clear. Odd seeds walk with hide mode
+// frame on from the last or several, after the last frame's items were given heights; an entry comes between the others or
+// before them all, and they are grouped again; /clear. Odd seeds walk with hide mode
 // on. The walk is a pure function of its arguments (splitmix64), with no clock.
 //
 // --faulty-switch does not mark the switches it adds as switches, so the code stacks them, and TLC must reject the trace.
@@ -34,6 +35,7 @@ struct Rng {
     int below(int n) { return static_cast<int>(next() % static_cast<std::uint64_t>(n)); }
 };
 
+constexpr std::uint64_t kApart = 1u << 20;   // between entry numbers: room for the ten that may come between
 constexpr const char* kKinds[] = {"ai", "aic", "long", "tool", "bus", "switch"};
 
 Entry made(const std::string& kind, bool faulty) {
@@ -107,7 +109,7 @@ int main(int argc, char** argv) {
                  places(items.declared()) + "]";
     };
     for (int step = 0; step < steps; ++step) {
-        const int what = rng.below(10);
+        const int what = rng.below(12);
         if (!entries.empty() && (entries.size() >= 10 || rng.below(40) == 0)) {
             entries.clear();
             items = TranscriptItems{};
@@ -115,12 +117,27 @@ int main(int argc, char** argv) {
         } else if (what < 5 || items.empty()) {
             const std::string kind = kKinds[rng.below(6)];
             entries.push_back(made(kind, faulty));
+            entries.back().entry_seq = entries.size() == 1 ? kApart : entries[entries.size() - 2].entry_seq + kApart;
             items.group(ItemSource{entries, entries.size(), rules, sizes, hide, false, false, true}, nullptr);
             record("op |-> \"arrive\", kind |-> \"" + kind + "\"");
         } else {
             std::vector<std::pair<std::size_t, float>> heights;
             for (const auto at : items.declared()) heights.emplace_back(at, static_cast<float>(20 + 10 * rng.below(12)));
             items.laid_out(400, heights, sizes);
+            if (what >= 10) {
+                std::vector<std::uint64_t> seqs;
+                for (const auto& e : entries) seqs.push_back(e.entry_seq);
+                items.clear_for(seqs, sizes);
+                const std::string kind = kKinds[rng.below(6)];
+                const auto at = static_cast<std::size_t>(rng.below(static_cast<int>(entries.size()) + 1));
+                Entry between = made(kind, faulty);
+                const std::uint64_t before = at == 0 ? 0 : entries[at - 1].entry_seq;
+                between.entry_seq = at == entries.size() ? before + kApart : before + (entries[at].entry_seq - before) / 2;
+                entries.insert(entries.begin() + static_cast<std::ptrdiff_t>(at), std::move(between));
+                items.group(ItemSource{entries, entries.size(), rules, sizes, hide, false, false, true}, nullptr);
+                record("op |-> \"regroup\", kind |-> \"" + kind + "\", at |-> " + std::to_string(at));
+                continue;
+            }
             const bool next = rng.below(4) != 0;
             frame += next ? 1 : 5;
             const bool at_end = rng.below(2) == 0;

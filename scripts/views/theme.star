@@ -194,14 +194,13 @@ ALLOWED_ROOT_KEYS = [
 # applies none of them. Refusing them would break recorded v1 cases C04, C07 and C12.
 # The Prax window (row 4.3) is what makes those settings true.
 UNAPPLIED_ROOTS = [
-    "account_auto_label", "account_menu", "account_picker_keys", "account_picker_shortcuts",
+    "account_auto_label", "account_picker_keys", "account_picker_shortcuts",
     "account_shortcuts", "account_switch_keys", "centered_account_menu", "clear_draft_keys",
-    "clock", "close_session", "command_help", "copy_message_keys", "find_bar_keys", "find_keys",
-    "help", "hide_when_apps_open", "limit_choice_keys", "message_card", "modals",
+    "close_session", "command_help", "copy_message_keys", "find_bar_keys", "find_keys", "help",
+    "limit_choice_keys", "message_card", "modals",
     "notification_quiet_ais", "output_selection_keys", "phone", "prompt_commands",
-    "prompt_selection_shortcuts", "prompt_style", "quote_style", "reload_dashboard_keys",
-    "repeating_keys", "session_menu_passes", "show_tabs", "sign_in_on_select",
-    "tab_navigation", "tab_navigation_wrap", "tab_types", "terminal_undo_close_kept",
+    "prompt_selection_shortcuts", "prompt_style", "quote_style", "repeating_keys", "sign_in_on_select",
+    "tab_types", "terminal_undo_close_kept",
     "terminal_undo_close_seconds", "transcript_scroll_keys", "ui_fonts", "ui_keys", "ui_text",
 ]
 
@@ -259,6 +258,45 @@ def _merge_dict(base, overlay):
             out[k] = v
     return out
 
+# The menu that drops from a tab: each number's range and each colour, as v1.0.80 reads them (src/window_app.cpp).
+_ACCOUNT_MENU_RANGES = {
+    "row_height": (44, 128), "gap": (0, 64), "padding_x": (0, 64), "radius": (0, 64), "max_width_em": (4, 80),
+    "tab_move_bias": (0.25, 4), "tab_move_threshold": (4, 128), "dialog_text_em": (4, 80), "hover_opacity": (0, 1),
+    "join_radius": (0, 64),
+}
+_ACCOUNT_MENU_COLORS = ["fill", "ink", "hover_fill", "mark_ink"]
+
+# The window actions that take no argument (src/window_app.cpp plainCommand), and the tab keys: what may pass an open
+# session menu.
+_WINDOW_ACTIONS = [
+    "open_terminal", "reopen_terminal", "close_terminal", "close_tab", "invoke_service", "clear_composer", "stop",
+    "copy_message", "hide_mode", "reload_dashboard", "help", "new_session", "archive_session", "archived_sessions",
+    "select_tab",
+]
+
+def _menu_problem(merged):
+    """What is wrong with the layer's account_menu or session_menu_passes; "" for nothing."""
+    menu = merged.get("account_menu", {})
+    if type(menu) != "dict":
+        return "account_menu must be an object"
+    for name, (low, high) in _ACCOUNT_MENU_RANGES.items():
+        if name in menu and (not _is_num(menu[name]) or menu[name] < low or menu[name] > high):
+            return "account_menu.{} must be a number from {} to {}".format(name, low, high)
+    for name in _ACCOUNT_MENU_COLORS:
+        if name in menu and not (is_hex_color(menu[name]) and len(menu[name]) == 7):
+            return "account_menu." + name + " must be a #rrggbb colour"
+    if type(menu.get("join", True)) != "bool":
+        return "account_menu.join must be true or false"
+    if type(menu.get("mark", "")) != "string" or len(menu.get("mark", "")) > 16:
+        return "account_menu.mark must be text of at most 16 characters"
+    passes = merged.get("session_menu_passes", [])
+    if type(passes) != "list" or len(passes) > 32:
+        return "session_menu_passes must be a list of at most 32 window actions"
+    for i, action in enumerate(passes):
+        if action not in _WINDOW_ACTIONS:
+            return "session_menu_passes entry {} is not a window action (such as \"new_session\")".format(i)
+    return ""
+
 def _validate_merged(merged):
     mode = merged["theme_mode"]
     for key in ["tab_style", "ui_palette", "ui_colors", "transcript_style"]:
@@ -312,6 +350,9 @@ def _validate_merged(merged):
     for k in kinds:
         if k not in ["tool", "bus", "notice"]:
             return {"ok": False, "error": "transcript_style.hide_mode.kinds cannot hide " + str(k)}
+    problem = _menu_problem(merged)
+    if problem:
+        return {"ok": False, "error": problem}
     return {"ok": True, "palette": pal}
 
 # Defaults for the client settings origin/main's table has and this validator did not.
@@ -674,11 +715,44 @@ V1_LAYER_DEFAULTS = {
     },
 }
 
+def _header_problem(layer):
+    """Why the header's settings cannot be drawn with, "" when they can (v1.0.80: src/window_app.cpp clock names and
+    flags, by its limits: 7 weekdays and 12 months of at most 64 bytes, a clock's text of at most 256)."""
+    for name in ["show_tabs", "tab_navigation_wrap"]:
+        if type(layer.get(name, True)) != "bool":
+            return name + " must be true or false"
+    steps = layer.get("tab_navigation", {})
+    if type(steps) != "dict" or any([type(by) != "int" for by in steps.values()]):
+        return "tab_navigation maps a chord to how many tabs it steps, a whole number"
+    keys = layer.get("reload_dashboard_keys", [])
+    if type(keys) != "list" or any([type(k) != "string" for k in keys]):
+        return "reload_dashboard_keys must be a list of chords"
+    clock = layer.get("clock", {})
+    if type(clock) != "dict":
+        return "clock must be an object"
+    for name, value in clock.items():
+        if name == "visible":
+            if type(value) != "bool":
+                return "clock.visible must be true or false"
+        elif name in ["weekdays", "months"]:
+            count = 7 if name == "weekdays" else 12
+            if type(value) != "list" or len(value) != count or any([type(v) != "string" or len(v) > 64 for v in value]):
+                return "clock." + name + " must be " + str(count) + " names of at most 64 bytes"
+        elif name in ["am", "pm", "format"]:
+            if type(value) != "string" or len(value) > (256 if name == "format" else 64):
+                return "clock." + name + " must be a text of at most " + ("256" if name == "format" else "64") + " bytes"
+        else:
+            return "clock." + name + " is no setting the window knows"
+    return ""
+
 def resolve_theme(layer = {}, palette_name = "dark"):
     if type(layer) != "dict":
         return {"ok": False, "error": "layer must be a dict"}
     if "dashboards" in layer:
         return {"ok": False, "error": "dashboards is locked to the client profile"}
+    problem = _header_problem(layer)
+    if problem:
+        return {"ok": False, "error": problem}
     eff_mode = layer.get("theme_mode", palette_name)
     if type(eff_mode) != "string" or eff_mode not in PALETTES:
         return {"ok": False, "error": "theme_mode must be dark or high_contrast"}
@@ -847,8 +921,27 @@ def cue_parts(sounds, name):
         parts.append(one["part"])
     return {"parts": parts}
 
+# The overlay's zoom and fade (scripts/views/window_overlay.star), in v1's ranges (v1.0.80 src/window_app.cpp:1076).
+OVERLAY_RANGES = {"overlay_show_seconds": (0, 1), "overlay_hide_seconds": (0, 1), "overlay_scale_from": (0.5, 1)}
+
+def _check_overlay_style(style):
+    for name, (least, most) in OVERLAY_RANGES.items():
+        v = style.get(name, most) if type(style) == "dict" else most
+        if type(v) not in ["int", "float"] or v < least or v > most:
+            return {"ok": False, "error": "ui_style.{} must be a number from {} to {}".format(name, least, most)}
+    return {"ok": True}
+
+def _check_launchers(apps):
+    if type(apps) != "list" or len(apps) > 64 or any([type(a) != "string" or not a or len(a) > 255 for a in apps]):
+        return {"ok": False, "error": "hide_when_apps_open must be a list of at most 64 bundle ids"}
+    return {"ok": True}
+
 def check_setting(root, layer):
     """Whether `layer`, just given a value under `root`, is one the window can use: {"ok": True}, or the reason."""
+    if root == "ui_style":
+        return _check_overlay_style(layer.get("ui_style", {}))
+    if root == "hide_when_apps_open":
+        return _check_launchers(layer.get("hide_when_apps_open", []))
     if root != "sounds":
         return {"ok": True}
     if type(layer.get("sounds", {})) != "dict":
@@ -916,6 +1009,24 @@ def apply_layer_op(layer, history, op, key = "", value = None, actor = "ai", rea
         entry = {"ts_ms": now_ms, "actor": actor, "op": "unset", "key": key, "had_old": prev["found"], "old_value": prev["value"], "new_value": None, "reason": reason}
         return {"ok": True, "layer": next_layer, "history": hist + [entry], "theme": rt["theme"]}
     return {"ok": False, "error": "unknown nexus_ui op: " + str(op)}
+
+def test_menu_settings():
+    good = {"account_menu": {"fill": "#104020", "row_height": 60, "join": False, "mark": "*"}, "session_menu_passes": ["help", "select_tab"]}
+    if not resolve_theme(good)["ok"]:
+        fail("the menu's settings are taken: " + resolve_theme(good)["error"])
+    for layer, name in [
+        ({"account_menu": 5}, "account_menu"),
+        ({"account_menu": {"fill": "blue"}}, "account_menu.fill"),
+        ({"account_menu": {"row_height": 43}}, "account_menu.row_height"),
+        ({"account_menu": {"tab_move_bias": "2"}}, "account_menu.tab_move_bias"),
+        ({"account_menu": {"join": 1}}, "account_menu.join"),
+        ({"account_menu": {"mark": "a mark that is too long"}}, "account_menu.mark"),
+        ({"session_menu_passes": 5}, "session_menu_passes"),
+        ({"session_menu_passes": ["new_session", "fly"]}, "session_menu_passes entry 1"),
+    ]:
+        got = resolve_theme(layer)
+        if got["ok"] or not got["error"].startswith(name + " "):
+            fail(name + " is refused by name: " + str(got.get("error")))
 
 def test_theme_tokens_and_locked_refusals():
     rt = resolve_theme()
@@ -993,6 +1104,17 @@ def test_theme_tokens_and_locked_refusals():
         good = apply_layer_op({}, [], "set", key, value, "emma", "yes")
         if not good["ok"]:
             fail(key + " must be taken: " + good["error"])
+    for key, value, taken in [
+        ("ui_style.overlay_show_seconds", 0, True),
+        ("ui_style.overlay_hide_seconds", 1.5, False),
+        ("ui_style.overlay_scale_from", 0.4, False),
+        ("hide_when_apps_open", [], True),
+        ("hide_when_apps_open", ["com.example.Launcher"], True),
+        ("hide_when_apps_open", "com.example.Launcher", False),
+        ("hide_when_apps_open", [""], False),
+    ]:
+        if apply_layer_op({}, [], "set", key, value, "emma", "overlay")["ok"] != taken:
+            fail("{} = {} must be {}".format(key, value, "taken" if taken else "refused"))
     mine = {"sounds": {"mine": {"gain": 0.1}, "tab": "mine"}}
     broken = apply_layer_op(mine, [], "unset", "sounds.mine", None, "emma", "no")
     if broken["ok"] or "sounds.tab names" not in broken["error"]:
@@ -1029,3 +1151,14 @@ def test_theme_tokens_and_locked_refusals():
     cleared = apply_layer_op({"sounds": {"tab": "ding"}}, [], "unset", "sounds.tab", None, "emma", "clear")
     if not cleared["ok"] or cleared["layer"].get("sounds", None) != None:
         fail("unset of sounds.tab must still clear it")
+
+def test_header_settings_are_checked():
+    good = {"show_tabs": False, "tab_navigation_wrap": False, "tab_navigation": {"Command+J": 1},
+            "clock": {"visible": False, "format": "{hour24}", "weekdays": ["a"] * 7, "months": ["b"] * 12, "am": "", "pm": ""}}
+    if not resolve_theme(good)["ok"]:
+        fail("the header's settings can be set: " + resolve_theme(good)["error"])
+    for bad in [{"show_tabs": 0}, {"reload_dashboard_keys": "Command+R"}, {"tab_navigation": []}, {"tab_navigation": {"Command+J": "next"}}, {"tab_navigation_wrap": "no"},
+                {"clock": 0}, {"clock": {"weekdays": ["a"] * 6}}, {"clock": {"months": [1] * 12}}, {"clock": {"format": 7}},
+                {"clock": {"am": "x" * 65}}, {"clock": {"zone": "UTC"}}]:
+        if resolve_theme(bad)["ok"]:
+            fail("a value the header cannot be drawn with is refused")

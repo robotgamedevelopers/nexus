@@ -521,6 +521,12 @@ void WindowShell::set_secret_save_handler(SecretDialogController::SaveSecretFn f
     secret_save_fn_ = std::move(fn);
 }
 
+void WindowShell::set_painter_cards(bool drawn) {
+    if (drawn == painter_cards_) return;
+    painter_cards_ = drawn;
+    if (secrets_.is_open()) refresh_secret_overlay();   // the hand-drawn dialog goes, or stands in again
+}
+
 void WindowShell::refresh_secret_overlay() {
     if (!secrets_.is_open()) {
         secret_modal_id_ = kInvalidNode;
@@ -532,6 +538,13 @@ void WindowShell::refresh_secret_overlay() {
     if ((secrets_.card().tab_id == 0 || secrets_.card().tab_id == tabs_.active_tab_id()) &&
         active_tab_menu() == TabMenuKind::SessionMenu) {
         close_tab_menu();
+    }
+    if (painter_cards_) {
+        secret_modal_id_ = kInvalidNode;
+        secret_pill_id_ = kInvalidNode;
+        overlay_tree_.clear();
+        renderer_.set_active_modal_id(kInvalidNode);
+        return;
     }
     overlay_tree_ = live_tree_;
     if (overlay_tree_.root() == kInvalidNode) {
@@ -586,15 +599,17 @@ Status WindowShell::open_ai_vault_prompt(std::uint64_t tab_id,
                                          std::string ai_name,
                                          std::string account,
                                          std::string key_name,
-                                         std::string request_id) {
+                                         std::string request_id,
+                                         std::string line) {
     const TabState* tab = tabs_.find_tab(tab_id);
-    if (tab == nullptr) return Status::not_found("unknown tab_id for AI vault prompt");
-    if (tab->group != TabGroup::Ai) return Status::refused("AI vault prompt requires an AI tab");
+    if (tab_id != 0 && tab == nullptr) return Status::not_found("unknown tab_id for AI vault prompt");
+    if (tab_id != 0 && tab->group != TabGroup::Ai) return Status::refused("AI vault prompt requires an AI tab");
     if (!secrets_.is_open()) {
         pre_secret_focus_id_ = renderer_.focused_widget_id();
     }
     Status s = secrets_.open_ai_vault_prompt(
-        tab_id, std::move(ai_name), std::move(account), std::move(key_name), std::move(request_id));
+        tab_id, std::move(ai_name), std::move(account), std::move(key_name), std::move(request_id),
+        std::move(line));
     if (!s.is_ok()) return s;
     refresh_secret_overlay();
     return Status::ok();
@@ -676,6 +691,10 @@ bool WindowShell::archive_question_open() const noexcept {
     return lock_.draws_content() && pending_archive_ && pending_archive_->tab_id == tabs_.active_tab_id();
 }
 
+std::string WindowShell::archive_question_label() const {
+    return archive_question_open() ? pending_archive_->label : std::string();
+}
+
 QuestionOverlay WindowShell::archive_question(const ResponsiveMetrics& metrics) const noexcept {
     const float w = std::clamp(metrics.viewport_w - 24.0f, 1.0f, 440.0f);
     const float h = std::clamp(metrics.viewport_h - 24.0f, 1.0f, 56.0f);
@@ -691,7 +710,7 @@ UiAction WindowShell::submit_session_archive(std::uint64_t tab_id, std::uint64_t
 
 UiAction WindowShell::request_session_archive(const TabState& tab) {
     if (!archive_target_ || !archive_submit_) return {};
-    const auto target = archive_target_(tab.tab_id, 0);
+    const auto target = archive_target_(tab.tab_id, std::exchange(archive_lit_, 0));
     close_tab_menu(tab.tab_id);
     if (!target || target->session_id == 0) return {};
 
@@ -703,7 +722,8 @@ UiAction WindowShell::request_session_archive(const TabState& tab) {
     }
 
     pending_archive_ = PendingArchive{tab.tab_id, target->session_id,
-                                     "Archive " + (target->label.empty() ? "session" : target->label) + "?"};
+                                     "Archive " + (target->label.empty() ? "session" : target->label) + "?",
+                                     target->label};
     (void)sounds_.raise(sound_event::kQuestionShown, lock_.draws_content());
     return UiAction{UiActionKind::ActivateWidget, kInvalidNode, "ask_archive_session", 0};
 }
@@ -714,7 +734,7 @@ bool WindowShell::is_prompt_suppressed() const noexcept {
     if (secrets_.is_open() && (secrets_.card().tab_id == 0 || secrets_.card().tab_id == tabs_.active_tab_id())) {
         return true;
     }
-    const WidgetTree& active_tree = (secrets_.is_open() && secrets_.card().tab_id == tabs_.active_tab_id())
+    const WidgetTree& active_tree = (secrets_.is_open() && (secrets_.card().tab_id == 0 || secrets_.card().tab_id == tabs_.active_tab_id()))
                                         ? overlay_tree_
                                         : live_tree_;
     return renderer_.has_open_menu_or_popup(active_tree);
@@ -1087,7 +1107,10 @@ void WindowShell::relock(LockReason why) {
 
 void WindowShell::tick_lock(double now_sec) {
     lock_.tick(now_sec);
-    if (!lock_.draws_content()) pending_archive_.reset();
+    if (lock_.draws_content()) return;
+    pending_archive_.reset();
+    cancel_prompt_selection();
+    cancel_transcript_drag();
 }
 
 bool WindowShell::record_user_input(double now_sec) { return lock_.input(now_sec); }
@@ -1211,17 +1234,7 @@ void WindowShell::layout_session_menu(const ResponsiveMetrics& metrics, const sy
         widest = std::max(widest, static_cast<float>(session_label_columns(row.label)) * kSessionLabelCell + kSessionMenuLabelInsets);
         row.selected = row.session_id == tab->session_id;
         row.highlighted = row.session_id == pending;
-        row.cursor = sync::CursorLook::Grey;
-        if (replica) {
-            auto state = sync::replicated_cursor_of(
-                *replica, row.session_id, session_menu_link_phase_, session_menu_heard_ms_ago_);
-            // The shown session's light is the one its cursor shows now, a prompt just pressed with it (v1.0.80
-            // src/frame_host.cpp sessionList).
-            const auto pressed = pressed_.find(row.session_id);
-            if (row.selected && pressed != pressed_.end()) state = pressed->second.shown(state);
-            row.cursor = sync::cursor_look(state);
-            if (row.cursor == sync::CursorLook::None) row.cursor = sync::CursorLook::Grey;
-        }
+        row.cursor = replica ? session_light(*replica, row.session_id) : sync::CursorLook::Grey;
     }
 
     const float width = std::min(available, std::min(widest, std::max(anchor->w, kSessionMenuMaxWidth)));
@@ -1232,6 +1245,17 @@ void WindowShell::layout_session_menu(const ResponsiveMetrics& metrics, const sy
         top += row.rect.h;
     }
     session_menu_overlay_.bounds = {x, y, width, top - y};
+}
+
+sync::CursorLook WindowShell::session_light(const sync::WindowSync& replica, std::uint64_t session_id) const {
+    auto state = sync::replicated_cursor_of(replica, session_id, session_menu_link_phase_, session_menu_heard_ms_ago_);
+    // The shown session's light is the one its cursor shows now, a prompt just pressed with it (v1.0.80
+    // src/frame_host.cpp sessionList). No cursor at rest (out of credits) is the idle light here, never red.
+    const auto* tab = tabs_.active_tab();
+    const auto pressed = pressed_.find(session_id);
+    if (tab != nullptr && tab->session_id == session_id && pressed != pressed_.end()) state = pressed->second.shown(state);
+    const auto look = sync::cursor_look(state);
+    return look != sync::CursorLook::None ? look : sync::CursorLook::Grey;
 }
 
 const SessionMenuRow* WindowShell::session_menu_row_at(float px, float py) const noexcept {
@@ -1260,13 +1284,15 @@ UiAction WindowShell::click_native_tab(float px, float py, double now_sec) {
 bool WindowShell::tab_header_input_clear() const noexcept {
     const bool secret_on_active = secrets_.is_open() &&
                                   (secrets_.card().tab_id == 0 || secrets_.card().tab_id == tabs_.active_tab_id());
-    return lock_.draws_content() && !secret_on_active && !archive_question_open() &&
-           active_tab_menu() == TabMenuKind::None && !renderer_.has_open_menu_or_popup(live_tree_);
+    const TabMenuKind menu = active_tab_menu();
+    return lock_.draws_content() && (painter_cards_ || (!secret_on_active && !archive_question_open())) &&
+           ((menus_painted_ && menu == TabMenuKind::SessionMenu) ||
+            (menu == TabMenuKind::None && !renderer_.has_open_menu_or_popup(live_tree_)));
 }
 
 bool WindowShell::header_input(double now_sec, HeaderInput what) {
     if (what == HeaderInput::Passing) {
-        lock_.tick(now_sec);
+        tick_lock(now_sec);
         return lock_.draws_content();
     }
     if (lock_.draws_content() && lock_.input(now_sec)) return true;
@@ -1315,7 +1341,8 @@ RenderedFrame WindowShell::render_active_frame(std::uint64_t anim_step, const sy
                                                 std::string_view unnamed_session, bool show_native_tabs) {
     if (composing_session_ != 0 && focused_composer_session() != composing_session_) clear_composing_text();
     const ResponsiveMetrics m = responsive_metrics();
-    const bool secret_on_active = secrets_.is_open() &&
+    // The painter's card is its own: here the page is drawn as if nothing were over it.
+    const bool secret_on_active = !painter_cards_ && secrets_.is_open() &&
                                   (secrets_.card().tab_id == 0 || secrets_.card().tab_id == tabs_.active_tab_id());
     WidgetTree& active_tree = secret_on_active ? overlay_tree_ : live_tree_;
     rendered_tab_id_ = tabs_.active_tab_id();
@@ -1348,7 +1375,8 @@ RenderedFrame WindowShell::render_active_frame(std::uint64_t anim_step, const sy
     }
     renderer_.set_active_menu_open(active_tab_menu() != TabMenuKind::None || secret_on_active);
     rendered_menu_tab_ = 0;
-    const bool show_session_menu = lock_.draws_content() && active_tab_menu() == TabMenuKind::SessionMenu;
+    const bool show_session_menu = lock_.draws_content() && !menus_painted_ &&
+                                   active_tab_menu() == TabMenuKind::SessionMenu;
     native_tab_strip_drawn_ = lock_.draws_content() && show_native_tabs && m.show_tab_strip;
     if (native_tab_strip_drawn_ || show_session_menu) {
         rendered_tab_strip_ = tabs_.compute_layout(chrome_, m.viewport_w, safe_, form_factor_);
@@ -1356,7 +1384,7 @@ RenderedFrame WindowShell::render_active_frame(std::uint64_t anim_step, const sy
     if (show_session_menu) {
         layout_session_menu(m, session_replica, unnamed_session);
     }
-    const auto question = archive_question_open() ? std::optional<QuestionOverlay>(archive_question(m)) : std::nullopt;
+    const auto question = archive_question_open() && !painter_cards_ ? std::optional<QuestionOverlay>(archive_question(m)) : std::nullopt;
     const auto* banner = status_banner_for_tab(tabs_.active_tab_id());
     const NativeTabStrip strip{rendered_tab_strip_, tabs_, chrome_.tab_style};
     const auto frame = renderer_.render_frame(active_tree, diagnostics_.data(), diagnostics_.size(), lock_, m, anim_step,
@@ -1567,6 +1595,12 @@ std::uint64_t WindowShell::focused_composer_session() const noexcept {
 bool WindowShell::insert_committed_text(std::string_view text, double now_sec) {
     clear_composing_text();
     if (text.empty() || !lock_.input(now_sec)) return false;
+    if (secrets_.is_open() && (secrets_.card().tab_id == 0 || secrets_.card().tab_id == tabs_.active_tab_id())) {
+        // Typed or pasted, it is the dialog's alone, and goes nowhere else whatever of it the dialog refuses.
+        (void)secrets_.insert_text(text);
+        refresh_secret_overlay();
+        return true;
+    }
     if (insert_transcript_find_text(text)) return true;
     const auto sid = focused_composer_session();
     if (sid == 0) return false;

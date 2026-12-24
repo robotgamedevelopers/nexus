@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstdio>
 
 namespace nexus::app::window_prax {
 
@@ -180,6 +181,13 @@ void Frame::remember(const std::string& key, PrLayoutNode node, std::string show
     if (!key.empty()) keyed_.push_back(Keyed{key, node, std::move(shown)});
 }
 
+PrLayoutNode Frame::find(const std::string& key) const {
+    for (const auto& k : keyed_) {
+        if (k.key == key) return k.node;
+    }
+    return kPrLayoutNodeNone;
+}
+
 void Frame::set_ink(PrLayoutNode node, PrColor ink) {
     restyle_color(node, [&](PrLayoutColorStyle& colors) { colors.color = prColor16FromColor(ink); });
 }
@@ -193,12 +201,12 @@ float Frame::sides(PrLayoutNode node) {
     return inset(PrRectSide_Left) + inset(PrRectSide_Right);
 }
 
-float Frame::advance(std::string_view text, PrKitTextRole role) {
-    if (kit->fonts[role] == nullptr || shaper == nullptr) return 0.0f;
+float Frame::advance(std::string_view text, PrTextFont* font) {
+    if (font == nullptr || shaper == nullptr) return 0.0f;
     if (measure_ == nullptr) measure_ = prTextLayoutCreate();
     PrTextLayoutDesc desc{};
     desc.text = view_of(text);
-    desc.font = kit->fonts[role];
+    desc.font = font;
     desc.shaper = shaper;
     prTextLayoutSet(measure_, &desc);
     return std::ceil(prTextLayoutExtent(measure_).x);
