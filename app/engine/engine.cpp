@@ -4886,6 +4886,7 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
         if (const auto st = pending->send_hello(); !st.is_ok()) {
             return Status{Code::os, 0, "WindowSync::send_hello failed: " + st.message};
         }
+        terminal_link_->tick();     // its own hello, with the sync's
     }
 
     window::TabState sprint_tab;

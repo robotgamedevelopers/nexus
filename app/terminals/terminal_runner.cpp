@@ -45,12 +45,13 @@ void drain(int fd) {
 // Keeps the module this code is in loaded for the process's life: a thread left behind (~TerminalRunner) may wake after
 // the application module was closed, and must find its code.
 void keep_this_module() {
-    static const bool kept = [] {
+    // Null for a program that holds this code itself, a test: that is never unloaded.
+    static void* const kept = [] {
         Dl_info self{};
-        return ::dladdr(reinterpret_cast<const void*>(&keep_this_module), &self) != 0 && self.dli_fname != nullptr &&
-            ::dlopen(self.dli_fname, RTLD_NOW | RTLD_NOLOAD | RTLD_NODELETE) != nullptr;
+        return ::dladdr(reinterpret_cast<const void*>(&keep_this_module), &self) != 0 && self.dli_fname != nullptr
+                   ? ::dlopen(self.dli_fname, RTLD_NOW | RTLD_NOLOAD | RTLD_NODELETE) : nullptr;
     }();
-    if (!kept) std::fprintf(stderr, "nexus engine: the terminals' module could not be kept loaded\n");
+    (void)kept;
 }
 
 void close_pipe(int (&ends)[2]) {
