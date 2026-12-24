@@ -274,6 +274,8 @@ void test_chrome_tabs_groups_drag_pips_undo_and_responsive() {
     CHECK(!ipad_lay.show_clock);
     CHECK(ipad_lay.show_plus);
     CHECK(ipad_lay.pill_height >= 44.0f);
+    // The body begins where the strip ends, which the 44 pt targets push down past the style's own height.
+    CHECK(std::abs(tab_m.content_top - (ipad_lay.divider_y + ipad_lay.divider_height)) < 0.01f);
 
     const ResponsiveMetrics phone_m =
         compute_responsive_metrics(cfg, FormFactor::Phone, 390.0f, 844.0f, SafeInsets{59, 0, 34, 0}, true, true);

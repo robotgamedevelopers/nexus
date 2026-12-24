@@ -426,6 +426,24 @@ const TabState* TabStrip::find_tab(std::uint64_t tab_id) const noexcept {
     return nullptr;
 }
 
+namespace {
+struct StripHeights {
+    float strip;
+    float pill;
+};
+
+// The strip's height and its tabs', for the strip and for the body below it alike: a tablet's tabs are never smaller
+// than a finger needs, so its strip can be taller than the style's.
+StripHeights strip_heights(const ChromeConfig& cfg, float k, FormFactor ff) {
+    StripHeights h{cfg.tab_style.height * k, std::min(cfg.tab_style.tab_height, cfg.tab_style.height) * k};
+    if (ff == FormFactor::Tablet) {
+        h.pill = std::max(h.pill, cfg.min_touch_target);
+        h.strip = std::max(h.strip, h.pill + 6.0f);
+    }
+    return h;
+}
+}  // namespace
+
 StripLayout TabStrip::compute_layout(const ChromeConfig& cfg, float viewport_w, SafeInsets safe, FormFactor ff) const {
     StripLayout out;
     if (ff == FormFactor::Phone || !cfg.tab_style.show_tabs) {
@@ -433,12 +451,9 @@ StripLayout TabStrip::compute_layout(const ChromeConfig& cfg, float viewport_w, 
     }
     const float k = (ff == FormFactor::Desktop) ? cfg.zoom_k : cfg.default_zoom_mobile;
     out.visible = true;
-    out.strip_height = cfg.tab_style.height * k;
-    out.pill_height = std::min(cfg.tab_style.tab_height, cfg.tab_style.height) * k;
-    if (ff == FormFactor::Tablet) {
-        out.pill_height = std::max(out.pill_height, cfg.min_touch_target);
-        out.strip_height = std::max(out.strip_height, out.pill_height + 6.0f);
-    }
+    const StripHeights heights = strip_heights(cfg, k, ff);
+    out.strip_height = heights.strip;
+    out.pill_height = heights.pill;
     out.strip_y = safe.top + cfg.tab_style.strip_border_height;
     out.divider_y = out.strip_y + out.strip_height;
     out.divider_height = cfg.tab_style.tab_divider_height;
@@ -538,7 +553,7 @@ ResponsiveMetrics compute_responsive_metrics(const ChromeConfig& cfg,
         m.focus_prompt_each_frame = false;
     }
     const float header_h = m.show_tab_strip
-                               ? (cfg.tab_style.strip_border_height + cfg.tab_style.height * m.zoom_k +
+                               ? (cfg.tab_style.strip_border_height + strip_heights(cfg, m.zoom_k, ff).strip +
                                   cfg.tab_style.tab_divider_height)
                                : m.phone_back_bar_h;
     m.content_top = safe.top + header_h;
