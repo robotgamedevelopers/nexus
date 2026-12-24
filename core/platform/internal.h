@@ -19,6 +19,11 @@ using StepSeen = void (*)(int step, void* context);
 Status durable_replace_until(const std::string& path, const void* data, std::size_t size, int stop_after,
                              StepSeen seen = nullptr, void* context = nullptr, bool executable = false);
 
+// Stop inside the real append implementation for deterministic recovery tests.
+enum class AppendStop { none, before_write, partial, file_sync, parent_sync };
+Status durable_append_until(const std::string& path, const std::string& bytes, std::uint64_t prefix,
+                      bool repair_tail, AppendProgress& progress, AppendStop stop);
+
 // The name of the temporary file durable_replace writes for `path`.
 std::string temp_path(const std::string& path);
 Status open_spare_handle(Handle& out);

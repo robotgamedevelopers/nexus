@@ -17,6 +17,11 @@ Status durable_replace(const std::string& path, const void* data, std::size_t si
     return internal::durable_replace_until(path, data, size, 0, nullptr, nullptr, executable);
 }
 
+Status durable_append(const std::string& path, const std::string& bytes, std::uint64_t prefix,
+                      bool repair_tail, AppendProgress& progress) {
+    return internal::durable_append_until(path, bytes, prefix, repair_tail, progress, internal::AppendStop::none);
+}
+
 Lock& Lock::operator=(Lock&& other) noexcept {
     if (this != &other) { release(); file_ = std::move(other.file_); }
     return *this;
