@@ -106,6 +106,7 @@ Bytes serialize_session(const SessionSnapshot& s) {
     o["instructions_commit_sha"] = s.instructions_commit_sha;
     o["instructions_sha256"] = s.instructions_sha256;
     if (s.instructions_owed) o["instructions_owed"] = true;
+    if (!s.former_dirs.empty()) o["former_dirs"] = serialize_string_list(s.former_dirs);
     o["credits_out"] = s.credits.out();
     o["credits_reset_at"] = JsonValue(s.credits.reset_at());
     o["credits_account"] = s.credits.out_account();
@@ -241,6 +242,7 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
     out.instructions_commit_sha = doc.get_str("instructions_commit_sha").value_or("");
     out.instructions_sha256 = doc.get_str("instructions_sha256").value_or("");
     out.instructions_owed = doc.get_bool("instructions_owed").value_or(false);
+    if (Status fs = deserialize_string_list(doc.get("former_dirs"), "former_dirs", out.former_dirs); !fs.is_ok()) return fs;
     out.credits.restore(doc.get_bool("credits_out").value_or(false),
                         doc.get_u64("credits_reset_at").value_or(0),
                         doc.get_str("credits_account").value_or(""),
@@ -1169,6 +1171,12 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
     if (it->second.snap.config.harness != cfg.harness || !it->second.adapter) {
         it->second.adapter = std::make_unique<HarnessAdapter>(cfg.harness);
     }
+    auto& former = it->second.snap.former_dirs;
+    const std::string& was = it->second.snap.config.project_dir;
+    former.erase(std::remove(former.begin(), former.end(), cfg.project_dir), former.end());
+    if (!was.empty() && was != cfg.project_dir && std::find(former.begin(), former.end(), was) == former.end()) {
+        former.push_back(was);
+    }
     it->second.snap.config = cfg;
     configure_adapter_context(it->second);
     if (!cfg.binary.empty()) {
@@ -1198,6 +1206,7 @@ std::vector<std::string> DriverSessionManager::written_dirs(std::string_view ai_
         for (const std::string& dir : {rt.snap.config.project_dir, rt.snap.config.account_home}) {
             if (!dir.empty()) out.push_back(dir);
         }
+        out.insert(out.end(), rt.snap.former_dirs.begin(), rt.snap.former_dirs.end());
     }
     return out;
 }
@@ -2317,6 +2326,7 @@ Status DriverSessionManager::clear_session_context(const std::string& session_id
     Runtime fresh;
     fresh.snap.global_id = current.snap.global_id;
     fresh.snap.config = current.snap.config;
+    fresh.snap.former_dirs = current.snap.former_dirs;
     fresh.snap.next_turn = current.snap.next_turn;
     fresh.snap.sign_in_held = current.snap.sign_in_held;
     fresh.snap.stopped_by_person = current.snap.stopped_by_person;

@@ -538,6 +538,9 @@ void one_memory() {
             CHECK(host.launches.empty());
             fs::remove(moved, ec);
             fs::rename(one / "aside", moved, ec);
+            const auto written = eng.drivers().written_dirs("ivy");
+            CHECK(std::find(written.begin(), written.end(), one.string()) != written.end());
+            CHECK(first != nullptr && eng.drivers().session(ivy)->former_dirs == std::vector<std::string>{one.string()});
         }
 #endif
         eng.close();

@@ -2,115 +2,145 @@
 \* Where an AI's memory is once an import brought it (app/engine/imported_memory.cpp imported_memory_dir).
 \*
 \* What is on disk is the whole state: the directory in v2's own state (staged), which homes are there, <home>/working-
-\* memory in each home the AI may be given (place), and the place recorded in the mark. The server is one thread; a move
-\* is two steps, the record and the rename, and the server may end between them ("recorded"). The roster may name another
-\* home, or none, at any open. Outside the server: the person moves a home with what is in it, makes one again, or puts a
-\* directory of somebody else's at a place; the AI writes or removes its memory. Not modelled: somebody else's directory
-\* at the very place recorded, which nothing tells from the memory.
-EXTENDS Naturals
+\* memory in each home the AI may be given (place), what a home that is away holds (away: a disk not mounted), and the
+\* mark's places, the one it is in first. The server is one thread; a move is two steps, the mark and the rename, and the
+\* server may end between them ("recorded"). The roster may name another home, or none, at any open. Outside the server: the
+\* person moves a home with what is in it, takes one away and brings it back, makes one again, or puts a directory of
+\* somebody else's at a place; the AI writes a memory where it was given an empty one, or removes it.
+\* Not modelled (the unit tests have them): a link, a place or a mark that cannot be read, another AI's memory, a rename to
+\* another volume, a driver handed over (nothing moves then), a copy of a home. The disk's own order at a power loss is not
+\* either: the code syncs the mark before it renames.
+EXTENDS Naturals, Sequences
 
-CONSTANTS Homes, Mode   \* Mode "right", or a planted defect: "follow", "exists", "over", "stay"
+CONSTANTS Homes, Disks, \* Disks: the homes that may go away and come back
+          Mode          \* "right", or a planted defect: "follow", "exists", "over", "stay", "jump", "forget", "silent"
 
 VARIABLES
-    staged,    \* "notes" | "empty" | "none"
+    staged,    \* "notes" | "own" | "empty" | "none". "notes": what v1 brought. "own": what the AI wrote since, elsewhere
     there,     \* the homes that are directories now
-    place,     \* [Homes -> "none" | "empty" | "other" | "notes"]
-    record,    \* a home, or "-"
+    place,     \* [Homes -> "none" | "empty" | "other" | "own" | "notes"]
+    away,      \* [Homes -> what the home's place holds while it is away, or "-" when it is not]
+    mark,      \* the places recorded, the memory's first
     home,      \* the home ais.json names now, or "-"
-    kept,      \* the notes were neither removed by the AI nor given up (Adopt)
-    used       \* where the memory is, by the last open: "staged", a home, or "-" (it did not say, or things changed since)
+    kept,      \* the AI did not remove the notes
+    used,      \* where the memory is, by the last open: "staged", a home, or "-" (it did not say, or things changed since)
+    said       \* and whether a line named another place that has something in it too
 
-vars == <<staged, there, place, record, home, kept, used>>
+vars == <<staged, there, place, away, mark, home, kept, used, said>>
 
+Something == {"notes", "own", "other"}
+Holds(h) == place[h] \in Something
 \* The memory still to be moved is in v2's own directory. "exists": a directory there is taken for it, notes or not.
-Staged == staged = "notes" \/ (Mode = "exists" /\ staged = "empty")
+Staged == staged \in Something \/ (Mode = "exists" /\ staged = "empty")
 Free(h) == place[h] \in {"none", "empty"} \/ (Mode = "over" /\ place[h] = "other")
-Moved == IF Mode = "follow" /\ home # "-" THEN home ELSE record
-Holds(h) == place[h] \in {"notes", "other"}
+Marked == {mark[i] : i \in 1..Len(mark)}
+\* h in front of the others. "forget": the places before are not kept.
+First(h) == IF Mode = "forget" THEN <<h>> ELSE <<h>> \o SelectSeq(mark, LAMBDA p : p # h)
+\* The first of the mark's places before this one that holds something.
+Before == {i \in 2..Len(mark) : Holds(mark[i])}
+Back == mark[CHOOSE i \in Before : \A j \in Before : i <= j]
 
-\* The three answers once the notes are not in v2's own directory. Use(h): it is there, made when it is not.
+Says(u) == said' = (Mode # "silent" /\ \E h \in ({mark'[i] : i \in 1..Len(mark')} \cup {home}) \ {"-", u} :
+                                              place'[h] \in Something)
+\* The answers once nothing is to be moved. Use(h): it is there, made when it is not.
 Use(h) ==
     /\ used' = h /\ UNCHANGED staged
     /\ place' = [place EXCEPT ![h] = IF @ = "none" /\ h \in there THEN "empty" ELSE @]
 UseStaged ==
     /\ used' = "staged" /\ UNCHANGED place
     /\ staged' = IF staged = "none" THEN "empty" ELSE staged
-
-\* Nothing where the server put it, and something in the home named now: that is the memory. Files of somebody else's
-\* there are taken for it, which gives up notes that are in neither place.
-Adopt == /\ Use(home) /\ record' = home
-         /\ kept' = (kept /\ place[home] = "notes")
-Keep == UNCHANGED <<record, kept>>
+Found ==
+    LET cur == Head(mark) IN
+    IF Mode = "follow" /\ home # "-" THEN Use(home) /\ UNCHANGED mark
+    ELSE IF Mode = "jump" /\ home # "-" /\ Holds(home) THEN Use(home) /\ mark' = First(home)
+    ELSE IF Holds(cur) \/ Mode = "stay" THEN Use(cur) /\ UNCHANGED mark
+    ELSE IF Before # {} THEN Use(Back) /\ mark' = First(Back)
+    ELSE IF home # "-" /\ Holds(home) THEN Use(home) /\ mark' = First(home)
+    ELSE IF cur \in there THEN Use(cur) /\ UNCHANGED mark
+    ELSE IF home = "-" THEN UseStaged /\ UNCHANGED mark
+    ELSE IF home \in there THEN Use(home) /\ mark' = First(home)
+    ELSE Use(cur) /\ UNCHANGED mark
 
 Open(stop) ==
-    /\ UNCHANGED <<there, home>>
+    /\ UNCHANGED <<there, away, home, kept>>
     /\ IF Staged
-       THEN /\ UNCHANGED kept
-            /\ IF home # "-" /\ Free(home)
-                THEN /\ record' = home
-                     /\ IF stop = "recorded"
-                        THEN used' = "-" /\ UNCHANGED <<staged, place>>
-                        ELSE IF home \in there
-                        THEN /\ used' = home /\ staged' = "none"
-                             /\ place' = [place EXCEPT ![home] = staged]
-                        ELSE used' = "staged" /\ UNCHANGED <<staged, place>>
-                ELSE stop = "end" /\ used' = "staged" /\ UNCHANGED <<staged, place, record>>
+       THEN IF home # "-" /\ Free(home)
+            THEN /\ mark' = First(home)
+                 /\ IF stop = "recorded"
+                    THEN used' = "-" /\ said' = FALSE /\ UNCHANGED <<staged, place>>
+                    ELSE IF home \in there
+                    THEN /\ used' = home /\ staged' = "none" /\ Says(home)
+                         /\ place' = [place EXCEPT ![home] = staged]
+                    ELSE used' = "staged" /\ Says("staged") /\ UNCHANGED <<staged, place>>
+            ELSE stop = "end" /\ used' = "staged" /\ Says("staged") /\ UNCHANGED <<staged, place, mark>>
        ELSE /\ stop = "end"
-            /\ IF Moved = "-" THEN UseStaged /\ Keep
-               ELSE IF Holds(Moved) \/ Mode = "stay" THEN Use(Moved) /\ Keep
-               ELSE IF home # "-" /\ home # Moved /\ Holds(home) THEN Adopt
-               ELSE IF Moved \in there \/ home = Moved THEN Use(Moved) /\ Keep
-               ELSE IF home = "-" THEN UseStaged /\ Keep
-               ELSE IF home \in there THEN Use(home) /\ record' = home /\ UNCHANGED kept
-               ELSE Use(Moved) /\ Keep
+            /\ IF mark = <<>> THEN UseStaged /\ UNCHANGED mark ELSE Found
+            /\ Says(used')
 
-SetHome(h) == home' = h /\ used' = "-" /\ UNCHANGED <<staged, there, place, record, kept>>
+SetHome(h) == home' = h /\ used' = "-" /\ said' = FALSE /\ UNCHANGED <<staged, there, place, away, mark, kept>>
 \* The person moves home h, or what is in it (left), to g.
 Carry(h, g, left) ==
-    /\ h # g /\ h \in there /\ place[h] \in {"notes", "empty"} /\ place[g] = "none"
+    /\ h # g /\ h \in there /\ place[h] \in {"notes", "own", "empty"} /\ place[g] = "none"
     /\ place' = [place EXCEPT ![h] = "none", ![g] = place[h]]
     /\ there' = IF left THEN there \cup {g} ELSE (there \cup {g}) \ {h}
-    /\ used' = "-" /\ UNCHANGED <<staged, record, home, kept>>
-MakeHome(h) == h \notin there /\ there' = there \cup {h} /\ UNCHANGED <<staged, place, record, home, kept, used>>
+    /\ used' = "-" /\ said' = FALSE /\ UNCHANGED <<staged, away, mark, home, kept>>
+GoAway(h) ==
+    /\ h \in Disks \cap there /\ away[h] = "-"
+    /\ away' = [away EXCEPT ![h] = place[h]] /\ place' = [place EXCEPT ![h] = "none"] /\ there' = there \ {h}
+    /\ used' = "-" /\ said' = FALSE /\ UNCHANGED <<staged, mark, home, kept>>
+ComeBack(h) ==
+    /\ h \notin there /\ away[h] # "-"
+    /\ away' = [away EXCEPT ![h] = "-"] /\ place' = [place EXCEPT ![h] = away[h]] /\ there' = there \cup {h}
+    /\ used' = "-" /\ said' = FALSE /\ UNCHANGED <<staged, mark, home, kept>>
+MakeHome(h) == h \notin there /\ there' = there \cup {h}
+               /\ UNCHANGED <<staged, place, away, mark, home, kept, used, said>>
 \* Something else makes a directory with files of its own where there is none.
-Other(h) == h \in there /\ h # record /\ place[h] = "none" /\ place' = [place EXCEPT ![h] = "other"]
-            /\ UNCHANGED <<staged, there, record, home, kept, used>>
+Other(h) == h \in there /\ h \notin Marked /\ place[h] = "none" /\ place' = [place EXCEPT ![h] = "other"]
+            /\ used' = "-" /\ said' = FALSE /\ UNCHANGED <<staged, there, away, mark, home, kept>>
 \* An empty directory appears again in v2's own state.
-Remake == staged = "none" /\ staged' = "empty" /\ UNCHANGED <<there, place, record, home, kept, used>>
-\* The AI removes the memory it was given, whole.
+Remake == staged = "none" /\ staged' = "empty" /\ UNCHANGED <<there, place, away, mark, home, kept, used, said>>
+\* The AI, given an empty memory, writes one; or removes the one it was given, whole.
+Write ==
+    /\ UNCHANGED <<there, away, mark, home, kept, used, said>>
+    /\ CASE used = "staged" /\ staged = "empty" -> staged' = "own" /\ UNCHANGED place
+         [] used \in Homes /\ place[used] = "empty" -> place' = [place EXCEPT ![used] = "own"] /\ UNCHANGED staged
+         [] OTHER -> FALSE
 Remove ==
-    /\ UNCHANGED <<there, record, home, used>>
-    /\ CASE used = "staged" /\ staged = "notes" ->
-              staged' = "none" /\ kept' = FALSE /\ UNCHANGED place
-         [] used \in Homes /\ place[used] = "notes" ->
-              place' = [place EXCEPT ![used] = "none"] /\ kept' = FALSE /\ UNCHANGED staged
+    /\ UNCHANGED <<there, away, mark, home, used, said>>
+    /\ CASE used = "staged" /\ staged \in {"notes", "own"} ->
+              staged' = "none" /\ kept' = (kept /\ staged # "notes") /\ UNCHANGED place
+         [] used \in Homes /\ place[used] \in {"notes", "own"} ->
+              place' = [place EXCEPT ![used] = "none"] /\ kept' = (kept /\ place[used] # "notes") /\ UNCHANGED staged
          [] OTHER -> FALSE
 
-Init == /\ staged = "notes" /\ there = Homes /\ place = [h \in Homes |-> "none"] /\ record = "-" /\ home = "-"
-        /\ kept = TRUE /\ used = "-"
+Init == /\ staged = "notes" /\ there = Homes /\ place = [h \in Homes |-> "none"] /\ away = [h \in Homes |-> "-"]
+        /\ mark = <<>> /\ home = "-" /\ kept = TRUE /\ used = "-" /\ said = FALSE
 Next == \/ \E s \in {"recorded", "end"} : Open(s)
         \/ \E h \in Homes \cup {"-"} : SetHome(h)
         \/ \E h, g \in Homes, left \in BOOLEAN : Carry(h, g, left)
-        \/ \E h \in Homes : Other(h) \/ MakeHome(h)
-        \/ Remake \/ Remove
+        \/ \E h \in Homes : Other(h) \/ MakeHome(h) \/ GoAway(h) \/ ComeBack(h)
+        \/ Remake \/ Write \/ Remove
 Spec == Init /\ [][Next]_vars
 
 TypeOK ==
-    /\ staged \in {"notes", "empty", "none"} /\ there \subseteq Homes
-    /\ place \in [Homes -> {"none", "empty", "other", "notes"}]
+    /\ staged \in {"notes", "own", "empty", "none"} /\ there \subseteq Homes
+    /\ place \in [Homes -> {"none", "empty"} \cup Something] /\ away \in [Homes -> {"-", "none", "empty"} \cup Something]
     /\ \A h \in Homes \ there : place[h] = "none"
-    /\ record \in Homes \cup {"-"} /\ home \in Homes \cup {"-"} /\ kept \in BOOLEAN
-    /\ used \in Homes \cup {"-", "staged"}
+    /\ mark \in UNION {[1..n -> Homes] : n \in 0..3} /\ \A i, j \in 1..Len(mark) : mark[i] = mark[j] => i = j
+    /\ home \in Homes \cup {"-"} /\ kept \in BOOLEAN /\ used \in Homes \cup {"-", "staged"} /\ said \in BOOLEAN
 
 At(d) == IF d = "staged" THEN staged ELSE place[d]
-\* One memory: until the AI removes it, there is exactly one, and an open that says where it is says where the notes are,
-\* as long as they are where the server put them or in the home ais.json names. (A home moved to a place ais.json does not
-\* name yet cannot be found; it is, once ais.json names it.)
-One == {d \in Homes \cup {"staged"} : At(d) = "notes"}
-Findable == One \cap {"staged", record, home} # {}
-MemoryKept == kept => \E d \in One : One = {d}
-MemoryFound == kept /\ used # "-" /\ Findable => At(used) = "notes"
-\* Nobody else's directory is taken for it while it can be found, or written over.
-NotOthers == kept /\ Findable /\ used \in Homes => place[used] # "other"
-OthersKept == [][\A h \in Homes : place[h] = "other" => place'[h] = "other"]_vars
+\* The notes are never lost or doubled: until the AI removes them they are in exactly one place.
+Copies == {<<"at", d>> : d \in {e \in Homes \cup {"staged"} : At(e) = "notes"}}
+          \cup {<<"away", h>> : h \in {g \in Homes : away[g] = "notes"}}
+NotesKept == kept => \E c \in Copies : Copies = {c}
+\* An open that says where the memory is says where the notes are, when they are where the server ever put them or in the home
+\* ais.json names; unless the AI has another memory by then (it wrote one while they could not be found, or was given
+\* somebody else's directory), and then a line named the notes' place too.
+NotesFound == \A d \in {"staged"} \cup Marked \cup {home} \ {"-"} :
+    used # "-" /\ At(d) = "notes" => used = d \/ (At(used) \in {"own", "other"} /\ said)
+\* Nothing is taken or left while the memory has something in it: it stays where it is.
+Stays == [][used' # "-" /\ used' # used /\ ~Staged /\ mark # <<>> /\ Holds(Head(mark)) => used' = Head(mark)]_vars
+\* Nobody else's directory is written over.
+OthersKept == [][\A h \in Homes : "other" \in {place[h], away[h]} => "other" \in {place'[h], away'[h]}]_vars
 =============================================================================

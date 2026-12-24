@@ -9,6 +9,9 @@ Step(r) ==
       [] r.op = "home"   -> SetHome(r.arg)
       [] r.op = "carry"  -> Carry(r.arg, r.to, FALSE)
       [] r.op = "empty-out" -> Carry(r.arg, r.to, TRUE)
+      [] r.op = "away"   -> GoAway(r.arg)
+      [] r.op = "back"   -> ComeBack(r.arg)
+      [] r.op = "write"  -> Write
       [] r.op = "make"   -> MakeHome(r.arg)
       [] r.op = "other"  -> Other(r.arg)
       [] r.op = "remake" -> Remake
@@ -26,6 +29,8 @@ Matches == LET r == Trace[cursor] IN
     /\ staged = r.staged
     /\ there = r.there
     /\ place = r.place
-    /\ record = r.record
+    /\ away = r.away
+    /\ mark = r.mark
     /\ used = r.used
+    /\ said = r.said
 =============================================================================

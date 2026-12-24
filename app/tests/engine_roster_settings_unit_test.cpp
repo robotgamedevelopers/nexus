@@ -10,6 +10,10 @@
 #include <string>
 #include <vector>
 
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
+
 namespace fs = std::filesystem;
 namespace engine = nexus::app::engine;
 namespace migration = nexus::app::migration;
@@ -308,8 +312,24 @@ void imported_memory() {
     // Only what was in it moved, and an empty memory was made again in the old one meanwhile.
     fs::create_directories(home, ec);
     fs::rename(moved_to, place, ec);
-    CHECK(where(moved) == moved_to.string() && notes.size() == 1 && fs::is_empty(moved_to));
-    CHECK(where(home) == place.string() && fs::exists(place / "MEMORY.md"));
+    CHECK(where(moved) == place.string() && notes.size() == 1 && !fs::exists(moved_to));  // back where it was before
+    CHECK(where(home) == place.string() && notes.empty() && fs::exists(place / "MEMORY.md"));
+    // On a disk that is away, the AI writes another meanwhile, and the disk comes back: nothing is put away, both are named.
+    const fs::path desk = root / "desk", off = root / "home.off";
+    fs::create_directories(desk, ec);
+    fs::rename(home, off, ec);
+    CHECK(where(desk) == (desk / "working-memory").string() && notes.size() == 1);
+    fs::rename(off, home, ec);
+    CHECK(where(desk) == place.string() && notes.size() == 1);              // nothing written: the old one again
+    fs::rename(home, off, ec);
+    CHECK(where(desk) == (desk / "working-memory").string());
+    put(desk / "working-memory/MEMORY.md", "three\n");
+    fs::rename(off, home, ec);
+    CHECK(where(home) == (desk / "working-memory").string() && notes.size() == 1 &&
+          notes[0].find(place.string()) != std::string::npos);
+    CHECK(fs::exists(place / "MEMORY.md"));
+    fs::remove_all(desk, ec);
+    CHECK(where(home) == place.string());
     // Gone with its home, and not in the new one: an empty one there, and with no home the state's own.
     fs::remove_all(home, ec);
     CHECK(where(other) == (other / "working-memory").string() && notes.size() == 1);
@@ -320,6 +340,27 @@ void imported_memory() {
     fs::create_directories(other, ec);
     fs::create_directory_symlink(moved, other / "working-memory", ec);
     CHECK(where(moved) == (other / "working-memory").string());
+    // Nor is another AI's memory, or one that cannot be looked into; and with no mark to read there is none to use.
+    fs::remove(other / "working-memory", ec);
+    fs::create_directories(other / "working-memory", ec);
+    fs::create_directories(state / "ais/jan", ec);
+    fs::create_directories(moved_to, ec);
+    put(moved_to / "MEMORY.md", "jan's\n");
+    put(state / "ais/jan" / engine::kImportedMemoryMark, (moved_to.string() + "\n").c_str());
+    CHECK(where(moved) == (other / "working-memory").string());
+    fs::remove_all(state / "ais/jan", ec);
+#if !defined(_WIN32)
+    if (::geteuid() != 0) {
+        fs::permissions(moved_to, fs::perms::none, ec);
+        CHECK(where(moved) == (other / "working-memory").string());
+        fs::permissions(moved_to, fs::perms::owner_all, ec);
+        const fs::path mark = state / "ais/ivy" / engine::kImportedMemoryMark;
+        fs::permissions(mark, fs::perms::none, ec);
+        CHECK(where(moved) == mark.string() && notes.size() == 1);          // no directory: the start is refused
+        fs::permissions(mark, fs::perms::owner_read | fs::perms::owner_write, ec);
+    }
+#endif
+    CHECK(where(moved) == moved_to.string());
     fs::remove_all(root, ec);
 }
 
