@@ -55,22 +55,13 @@ constexpr const char* kLog = "stub.log";
 // ---- The stub harness ----
 
 int stub(const std::string& provider, const std::string& resume) {
-    const fixture::HomeSeat* seat = nullptr;
     const std::string cwd = fs::current_path().string();
-    for (const fixture::HomeSeat& s : fixture::kHomeSeats) {
-        if (provider == s.provider && fs::path(cwd).filename() == s.ai) seat = &s;
-    }
     std::ofstream log(kLog, std::ios::app);
-    if (seat == nullptr) {
-        log << "no seat in " << cwd << std::endl;
-        return 3;
-    }
     const char* base = std::getenv(provider == "claude" ? "CLAUDE_CONFIG_DIR" : "HOME");
     const fs::path home = base != nullptr ? base : "";
     // The harness's own lookup: by the id it was given, under this directory's name where it files by directory.
     const auto held = [&](const std::string& id) {
-        fixture::HomeSeat asked = *seat;
-        asked.id = id.c_str();
+        const fixture::HomeSeat asked{"", provider.c_str(), 0, id.c_str(), ""};
         const std::string said = slurp(home / fixture::home_conversation(asked, cwd));
         log << "id=" << id << " said=" << said.substr(0, said.find('\n')) << std::endl;
         return !said.empty();
@@ -123,19 +114,10 @@ std::string started_as(int argc, char** argv, std::string& resume) {
 
 // ---- The test ----
 
-void first_turns(const std::string& self) {
-    std::error_code ec;
-    const fs::path root = fs::current_path() / "import-homes";
-    fs::remove_all(root, ec);
-    fs::create_directories(root / "bin");
-    fs::create_directories(root / "login");
-    const std::string v1 = (root / "v1").string(), to = (root / "v2").string(), homes = (root / "homes").string();
-    fs::copy_file(self, root / "bin/stub");
-    fs::permissions(root / "bin/stub", fs::perms::owner_all);
-    char host[256] = {};
-    (void)::gethostname(host, sizeof host - 1);
-    const std::string machine = engine::server_machine("", host);
-    auto st = fixture::make_v1_with_homes(v1, homes, machine, ",\"old_homes\":[\"" + (root / "bin").string() + "\"]");
+mig::V1StoreState with_second_tab(const std::string& v1, const std::string& homes, const std::string& machine,
+                                  const std::string& more, std::vector<fixture::LiveTab>& seats) {
+    auto st = fixture::make_v1_with_homes(v1, homes, machine, more);
+    for (const auto& s : fixture::kHomeSeats) seats.push_back({s, s.ai, "main"});
     // cedar has a second tab, with a conversation of its own; maple's session is on the second of its two accounts.
     fixture::HomeSeat tab = fixture::kHomeSeats[2];
     tab.session = 7;
@@ -157,6 +139,32 @@ void first_turns(const std::string& self) {
         if (at != std::string::npos) fixture::fixture_put(v1 + "/nexus-config/" + file, text.replace(at, from.size(), with));
     }
     fixture::fixture_put(v1 + "/harness/muse/acct-muse-new/.config/muse/auth.json", "the first account's");
+    seats.push_back({tab, "cedar", "main"});
+    return st;
+}
+
+// `live`: on the shape of a server in daily use (make_v1_live_shape), where every AI has instances.
+void first_turns(const std::string& self, bool live) {
+    std::error_code ec;
+    const fs::path root = fs::current_path() / (live ? "import-live" : "import-homes");
+    fs::remove_all(root, ec);
+    fs::create_directories(root / "bin");
+    fs::create_directories(root / "login");
+    const std::string v1 = (root / "v1").string(), to = (root / "v2").string(), homes = (root / "homes").string();
+    fs::copy_file(self, root / "bin/stub");
+    fs::permissions(root / "bin/stub", fs::perms::owner_all);
+    char host[256] = {};
+    (void)::gethostname(host, sizeof host - 1);
+    const std::string machine = engine::server_machine("", host);
+    const std::string more = ",\"old_homes\":[\"" + (root / "bin").string() + "\"]";
+    std::vector<fixture::LiveTab> seats;
+    mig::V1StoreState st;
+    if (live) {
+        st = fixture::make_v1_live_shape(v1, homes, machine, more);
+        seats.assign(fixture::kLiveTabs.begin(), fixture::kLiveTabs.end());
+    } else {
+        st = with_second_tab(v1, homes, machine, more, seats);
+    }
     fixture::put_v1_store(v1, st);
 
     mig::ImportOptions o;
@@ -194,11 +202,18 @@ void first_turns(const std::string& self) {
     if (!opened.ok()) return;
 
     std::uint64_t now = 1'800'000'000'000ull;
-    std::vector<fixture::HomeSeat> seats(fixture::kHomeSeats.begin(), fixture::kHomeSeats.end());
-    seats.push_back(tab);
-    for (const fixture::HomeSeat& s : seats) {
+    if (live) {
+        // Mail to ash goes to its main tab, the first on its default instance, and not to the older one in the attic.
+        const auto bus = eng.bus().snapshot();
+        for (const auto& at : bus.sessions) {
+            if (at.id == 7) check(bus.continuing_sessions.at(at.ai_uid) == 7, "ash's main tab is session 7");
+        }
+        check(eng.drivers().session("2")->config.project_dir == homes + "/ash-attic", "the attic's tab works in the attic");
+    }
+    for (const fixture::LiveTab& t : seats) {
+        const fixture::HomeSeat& s = t.seat;
         const std::string sid = std::to_string(s.session), name = std::string(s.ai) + " (session " + sid + ")";
-        const fs::path home = fs::path(homes) / s.ai;
+        const fs::path home = fs::path(homes) / t.dir;
         const auto* snap = eng.drivers().session(sid);
         check(snap != nullptr && snap->config.project_dir == home.string(), name + " works in its own home");
         const std::string prompt = "Water what " + name + " planted.";
@@ -221,11 +236,11 @@ void first_turns(const std::string& self) {
         check(after != nullptr && after->vendor_session_id == s.id && after->config.account == fixture::home_account(s),
               name + " keeps v1's id and account");
     }
-    check(slurp(to + "/harness/muse/maple/.config/muse/auth.json") == fixture::kSignInCanary,
+    check(live || slurp(to + "/harness/muse/maple/.config/muse/auth.json") == fixture::kSignInCanary,
           "maple's home has the login of the account its session is on");
     check(slurp(fs::path(homes) / "ash/working-memory/MEMORY.md") == "- beans by the wall\n",
           "ash's memory is in its home");
-    check(eng.drivers().session("1")->config.memory_dir == homes + "/ash/working-memory", "and is the one it is given");
+    check(eng.drivers().session(live ? "7" : "1")->config.memory_dir == homes + "/ash/working-memory", "and is the one it is given");
     eng.close();
     if (g_fails == 0) fs::remove_all(root, ec);
 }
@@ -238,7 +253,7 @@ int main(int argc, char** argv) {
     char exe[4096];
     const ssize_t n = ::readlink("/proc/self/exe", exe, sizeof exe - 1);
     if (n <= 0) return 2;
-    first_turns(std::string(exe, static_cast<std::size_t>(n)));
+    for (const bool live : {false, true}) first_turns(std::string(exe, static_cast<std::size_t>(n)), live);
     std::printf("app_engine_import_homes_test: %d failed\n", g_fails);
     return g_fails == 0 ? 0 : 1;
 }

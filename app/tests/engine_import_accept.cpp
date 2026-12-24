@@ -413,6 +413,11 @@ int main(int argc, char** argv) {
         mig::testing::make_v1_for_gate(argv[2]);
         return 0;
     }
+    if (mode == "fixture-live") {
+        const std::string v1 = std::filesystem::absolute(argv[2]).string();
+        mig::testing::put_v1_store(v1, mig::testing::make_v1_live_shape(v1, v1 + "-homes", this_host()));
+        return 0;
+    }
     if (mode == "fixture-homes") {
         const std::string v1 = std::filesystem::absolute(argv[2]).string(), homes = v1 + "-homes";
         auto st = mig::testing::make_v1_with_homes(v1, homes, this_host());
@@ -448,6 +453,6 @@ int main(int argc, char** argv) {
         mig::testing::put_v1_store(v1, st);
         return 0;
     }
-    std::fprintf(stderr, "usage: app_engine_import_accept counts|resolve|fixture|fixture-homes <directory>\n");
+    std::fprintf(stderr, "usage: app_engine_import_accept counts|resolve|fixture|fixture-homes|fixture-live <directory>\n");
     return 2;
 }

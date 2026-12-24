@@ -52,13 +52,6 @@ inline std::string home_conversation(const HomeSeat& s, const std::string& dir) 
     return ".local/share/muse/sessions/2026/12/01/" + id + "/session.jsonl";
 }
 
-// Where v1 ran a seat's harness: Claude and Codex in the AI's home; Grok, Antigravity and Muse in the account's own room
-// (drivers/rpc/nexus_rpc/driver.py:1804).
-inline std::string v1_ran_in(const std::string& v1, const std::string& homes, const HomeSeat& s) {
-    const std::string p = s.provider;
-    return p == "claude" || p == "codex" ? home_of(homes, s) : v1 + "/harness/" + p + "/" + home_account(s) + "/room";
-}
-
 inline std::string home_sign_in(const HomeSeat& s) {
     const std::string p = s.provider;
     if (p == "claude") return ".credentials.json";
@@ -66,6 +59,36 @@ inline std::string home_sign_in(const HomeSeat& s) {
     if (p == "grok") return ".grok/auth.json";
     if (p == "antigravity") return ".gemini/antigravity-cli/antigravity-oauth-token";
     return ".config/muse/auth.json";
+}
+
+// Claude and Codex ran in the AI's directory in v1; Grok, Antigravity and Muse in the account's own room
+// (drivers/rpc/nexus_rpc/driver.py:1804).
+//
+// One session of `s`, working in `dir`, with v1's own conversation in the account's home, a sign-in beside it and a cache.
+inline void put_home_session(const std::string& v1, const HomeSeat& s, const std::string& dir,
+                             const std::string& instance, V1StoreState& st) {
+    const std::string p = s.provider, home = v1 + "/harness/" + p + "/" + home_account(s) + "/";
+    fixture_put(home + home_conversation(s, p == "claude" || p == "codex" ? dir : home + "room"), std::string(s.said) + "\n");
+    fixture_put(home + home_sign_in(s), kSignInCanary);
+    fixture_put(home + ".cache/big", "a cache");
+    V1Session& v = st.sessions[s.session];
+    v.id = s.session;
+    v.info.ai_name = s.ai;
+    v.info.harness = s.provider;
+    v.info.account = home_account(s);
+    v.info.instance = instance;  // v1 names the default one too, in every session of an AI that has instances (hub.cpp:3468)
+    v.transcript.push_back(fixture_entry(0, "Plant something.", kT0 + 1000));
+    v.transcript.push_back(fixture_entry(1, s.said, kT0 + 2000));
+    v.driver.next_turn = 2;
+    v.driver.session = s.id;
+    v.driver.session_dir = dir;
+    v.driver.session_account = home_account(s);
+}
+
+inline void put_v1_memory(const std::string& v1) {
+    fixture_put(v1 + "/ais/ash/memory/MEMORY.md", "- beans by the wall\n");
+    fixture_put(v1 + "/ais/ash/memory/more/beans.md", "Runner beans.\n");
+    std::filesystem::create_symlink("MEMORY.md", v1 + "/ais/ash/memory/again.md");
 }
 
 // `homes`: a real path the AIs' homes are made in. `machine`: this machine's name, as ais.json gives it. `more`: further
@@ -91,33 +114,76 @@ inline V1StoreState make_v1_with_homes(const std::string& v1, const std::string&
 
     V1StoreState st;
     st.next_session = 7;
-    for (const HomeSeat& s : kHomeSeats) {
-        const std::string home = v1 + "/harness/" + s.provider + "/" + home_account(s) + "/";
-        fixture_put(home + home_conversation(s, v1_ran_in(v1, homes, s)), std::string(s.said) + "\n");
-        fixture_put(home + home_sign_in(s), kSignInCanary);
-        fixture_put(home + ".cache/big", "a cache");
-        V1Session& v = st.sessions[s.session];
-        v.id = s.session;
-        v.info.ai_name = s.ai;
-        v.info.harness = s.provider;
-        v.info.account = home_account(s);
-        v.info.instance = "main";  // v1 names the default one in every session of an AI that has instances (hub.cpp:3468)
-        v.transcript.push_back(fixture_entry(0, "Plant something.", kT0 + 1000));
-        v.transcript.push_back(fixture_entry(1, s.said, kT0 + 2000));
-        v.driver.next_turn = 2;
-        v.driver.session = s.id;
-        v.driver.session_dir = home_of(homes, s);
-        v.driver.session_account = home_account(s);
-    }
-    fixture_put(v1 + "/ais/ash/memory/MEMORY.md", "- beans by the wall\n");
-    fixture_put(v1 + "/ais/ash/memory/more/beans.md", "Runner beans.\n");
-    std::filesystem::create_symlink("MEMORY.md", v1 + "/ais/ash/memory/again.md");
+    for (const HomeSeat& s : kHomeSeats) put_home_session(v1, s, home_of(homes, s), "main", st);
+    put_v1_memory(v1);
     return st;
 }
 
 inline void put_v1_store(const std::string& v1, const V1StoreState& st) {
     const auto snap = encode_v1_snapshot_file(1, encode_v1_snapshot_payload(st));
     fixture_put(v1 + "/store/snapshot", std::string(snap.begin(), snap.end()));
+}
+
+// The shape of a server in daily use: five AIs, the first admin, every one with instances in ais.json, on eleven accounts of
+// the five vendors. All that is in it is made up, as above.
+//
+//   alder  admin  Claude, on the second of its accounts                             session 1
+//   ash           Claude, on alder's account too; two instances: the oldest tab on   2 (attic), 7 (main), 8 archived (main)
+//                 the second one, so that its main tab is not its first
+//   cedar         Codex, the first of three accounts of two vendors                  3
+//   elm           Grok                                                               4
+//   fir           Antigravity, and a second tab on Muse                              5, 6
+struct LiveTab {
+    HomeSeat seat;
+    const char* dir;       // under `homes`
+    const char* instance;
+};
+inline constexpr std::array<LiveTab, 7> kLiveTabs = {{
+    {{"alder", "claude", 1, "0b51aaaa-1111-4aaa-8aaa-000000000001", "alder planted oaks"}, "alder", "main"},
+    {{"ash", "claude", 2, "0b52bbbb-2222-4bbb-8bbb-000000000002", "ash planted moss"}, "ash-attic", "attic"},
+    {{"ash", "claude", 7, "0b57bbbb-7777-4bbb-8bbb-000000000007", "ash planted beans"}, "ash", "main"},
+    {{"cedar", "codex", 3, "019b53cc-3333-7ccc-8ccc-000000000003", "cedar planted chard"}, "cedar", "main"},
+    {{"elm", "grok", 4, "019b54dd-4444-7ddd-8ddd-000000000004", "elm planted kale"}, "elm", "main"},
+    {{"fir", "antigravity", 5, "0b55eeee-5555-4eee-8eee-000000000005", "fir planted leeks"}, "fir", "main"},
+    {{"fir", "muse", 6, "019b56ff-6666-7fff-8fff-000000000006", "fir planted beets"}, "fir", "main"},
+}};
+
+inline V1StoreState make_v1_live_shape(const std::string& v1, const std::string& homes, const std::string& machine,
+                                       const std::string& more = {}) {
+    std::string accounts;
+    for (const auto& [name, provider] : std::array<std::array<const char*, 2>, 11>{{{"acct-claude", "claude"},
+             {"acct-claude-2", "claude"}, {"acct-claude-3", "claude"}, {"acct-codex", "codex"}, {"acct-codex-2", "codex"},
+             {"acct-codex-3", "codex"}, {"acct-grok", "grok"}, {"acct-grok-2", "grok"},
+             {"acct-antigravity", "antigravity"}, {"acct-antigravity-2", "antigravity"}, {"acct-muse", "muse"}}}) {
+        accounts += std::string(accounts.empty() ? "" : ",") + "{\"name\":\"" + name + "\",\"provider\":\"" + provider +
+                    "\",\"billing\":\"subscription\"}";
+    }
+    fixture_put(v1 + "/nexus-config/accounts.json",
+                "{\"version\":3,\"owner\":\"casey\",\"accounts\":[" + accounts + "]}\n");
+    const auto place = [&](const char* name, const std::string& dir) {
+        std::filesystem::create_directories(homes + "/" + dir);
+        return std::string("{\"name\":\"") + name + "\",\"machine\":\"" + machine + "\",\"dir\":\"" + homes + "/" + dir + "\"}";
+    };
+    const auto ai = [&](const char* name, const char* on, bool admin, const std::string& places) {
+        return std::string("{\"name\":\"") + name + "\",\"accounts\":[" + on + "]" + (admin ? ",\"admin\":true" : more) +
+               ",\"instances\":[" + places + "]}";
+    };
+    fixture_put(v1 + "/nexus-config/ais.json",
+                "{\"version\":2,\"ais\":[" + ai("alder", R"("acct-claude-2","acct-claude")", true, place("main", "alder")) + "," +
+                    ai("ash", R"("acct-claude","acct-codex-2")", false, place("main", "ash") + "," + place("attic", "ash-attic")) +
+                    "," + ai("cedar", R"("acct-codex","acct-codex-3","acct-claude-3")", false, place("main", "cedar")) + "," +
+                    ai("elm", R"("acct-grok","acct-grok-2")", false, place("main", "elm")) + "," +
+                    ai("fir", R"("acct-antigravity","acct-antigravity-2","acct-muse")", false, place("main", "fir")) + "]}\n");
+    V1StoreState st;
+    st.next_session = 9;
+    for (const LiveTab& t : kLiveTabs) put_home_session(v1, t.seat, homes + "/" + t.dir, t.instance, st);
+    V1Session& old = st.sessions[8] = st.sessions[7];
+    old.id = 8;
+    old.driver = {};
+    old.info.closed = old.info.archived = true;  // an archived session is a closed one (src/store/store.cpp:418)
+    old.info.archived_ms = kT0;
+    put_v1_memory(v1);
+    return st;
 }
 
 }  // namespace nexus::app::migration::testing
