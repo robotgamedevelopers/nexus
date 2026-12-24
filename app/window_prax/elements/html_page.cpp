@@ -115,8 +115,9 @@ public:
         f.again();
     }
 
+    // Held (a card stands over the window, or its server is lost), the page is told nothing: no key, no release of one.
     bool event(Frame& f, const PrAppEvent& e) override {
-        if (box_ == kPrLayoutNodeNone) return false;
+        if (box_ == kPrLayoutNodeNone || spec_.held) return false;
         switch (e.kind) {
         case PrAppEventKind_KeyDown:
             // The window's bindings come before the page (typed, below); one of its own ends a held arrow's scrolling.
@@ -136,7 +137,7 @@ public:
     }
 
     bool typed(Frame&, const PrAppEvent& e) override {
-        if (box_ == kPrLayoutNodeNone || route_page_event(e, false, false) != PageRoute::Page) return false;
+        if (box_ == kPrLayoutNodeNone || spec_.held || route_page_event(e, false, false) != PageRoute::Page) return false;
         // Core says what an input method composes and then the text it came to, or nothing more for one given up; the
         // page's own fields wait for a CompositionEnd, and take no other key until it comes.
         if (e.kind == PrAppEventKind_CompositionUpdate) {

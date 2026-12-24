@@ -5926,8 +5926,8 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
                                                    : AnimationClock::Clock::now();
     const double now_sec = std::chrono::duration<double>(input_at.time_since_epoch()).count();
     shell_.archive_lit_session(0);
-    // Before the window host: a drawn lock card takes every key there is.
-    if (input.kind == InputKind::key_down && !shell_.client_lock().draws_content() && starlark_ && !input.composing &&
+    // Before the window host: a drawn lock card takes every key there is. Never one that may be of a password.
+    if (input.kind == InputKind::key_down && !key_may_type(input) && !shell_.client_lock().draws_content() && starlark_ && !input.composing &&
         !input.repeated && overlay_.lock_key(*starlark_, win_sync_.get(), key_chord(input))) return;
     if (window_host_ && starlark_ && window_host_->input(window_host_context(input_frame_seq_), input)) {
         checkpoint_roster_selection();
@@ -6508,6 +6508,10 @@ public:
                 surface_mod_, surface_fn_, "", tick.frame_number, w, h, frame_rgba_, scale, caret,
                 /*follow_active_tab=*/true); !rs.ok()) return rs;
 
+        // Before the answer: a still picture says nothing of the overlay's settings, which may have changed.
+        win_.refresh_overlay(/*reload=*/false);
+        if (Status os = say_overlay(); !os.ok()) return os;
+
         // Nothing changed since the last frame core took: say so, and core keeps showing it (interface minor 1). No
         // surface is written, and none is shown again.
         const ShownFrame shown{w, h, scale, caret != nullptr ? *caret : core::window::TextCaret{}};
@@ -6553,8 +6557,6 @@ public:
         if (Status ss = host_.submit_surface(conn_, frame, std::move(handle)); !ss.ok()) return ss;
         shown_ = shown;
         shown_rgba_.swap(frame_rgba_);
-        win_.refresh_overlay(/*reload=*/false);
-        if (Status os = say_overlay(); !os.ok()) return os;
         return host_.send_heartbeat(conn_, tick.frame_number);
     }
 

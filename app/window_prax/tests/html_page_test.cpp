@@ -86,6 +86,7 @@ struct Rig {
     std::unique_ptr<PraxWindow> window = std::make_unique<PraxWindow>(1.0f);
     std::string selected = "5", layer = "{}";
     bool locked = false;
+    std::string modal = R"({"open":""})", ask = "null", link = R"({"ready":true})";
     int home = 0, reload = 0;
     double time = 100.0;
     std::vector<std::string> events;
@@ -97,9 +98,9 @@ struct Rig {
     }
 
     std::string state() const {
-        const std::string whole = R"({"window":{"width":640,"height":400,"platform":"linux","version":"v9"},"link":{"ready":true},)";
+        const std::string whole = R"({"window":{"width":640,"height":400,"platform":"linux","version":"v9"},"link":)" + link + ",";
         if (locked) return whole + R"("lock":{"locked":true}})";
-        return whole + R"("lock":{"locked":false},"modal":{"open":"","covers":false},"clock":{},"dashboard":{"home":)" +
+        return whole + R"("lock":{"locked":false},"modal":)" + modal + R"(,"secrets":{"ask":)" + ask + R"(},"clock":{},"dashboard":{"home":)" +
                std::to_string(home) + ",\"reload\":" + std::to_string(reload) + R"(},"tabs":{"selected":")" + selected +
                R"(","tabs":[{"id":"5","kind":"dashboard","ai":"","title":"Board","url":"http://board.test/","profile":"board"},)"
                R"({"id":"6","kind":"dashboard","ai":"","title":"Other","url":"http://other.test/","profile":"other"},)"
@@ -303,6 +304,70 @@ void typed_into() {
           "a Command chord and Escape are the window's");
 }
 
+// What a secret's field writes, as the engine keeps it.
+struct Field final : nexus::app::engine::WindowFacts, nexus::app::engine::WindowEdits {
+    std::string typed;
+    std::string_view secret_text() const override { return typed; }
+    bool set_secret(std::string_view text) override {
+        typed.assign(text);
+        return true;
+    }
+};
+
+// A secret is asked for over a dashboard: every key of it is the field's, its press, its text and its release, and the
+// page hears none, then or once the card is gone. So it is with the server lost.
+void a_card_over_it_has_the_keys() {
+    Field field;
+    Rig rig;
+    rig.window->set_facts(&field);
+    rig.window->set_edits(&field);
+    rig.world.pages[kUrl] = page("#101010", "<input id=f><script>document.getElementById('f').focus();"
+        "['keydown','keyup','keypress','input','beforeinput'].forEach(function(k){addEventListener(k,function(){"
+        "document.documentElement.style.background=document.body.style.background='#ff0000';},true);});</script>");
+    rig.show();
+    check(rig.turns(0x101010), "the page is drawn");
+    const auto type = [&](const std::string& what) {
+        for (const char c : what) {
+            for (const auto kind : {ci::InputKind::key_down, ci::InputKind::text, ci::InputKind::key_up}) {
+                ci::Input e;
+                e.kind = kind;
+                if (kind == ci::InputKind::text) e.text = std::string(1, c);
+                else e.key_sym = e.key_code = static_cast<std::uint32_t>(c);
+                if (rig.window->offer(e) || kind == ci::InputKind::key_up) continue;
+                if (!rig.window->typed(e) && rig.window->keyboard(e)) rig.window->push(e);
+                rig.frame();
+            }
+        }
+    };
+    const auto quiet = [&] {
+        for (int i = 0; i < 60; ++i) {
+            rig.frame();
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        return rig.colour() == 0x101010;
+    };
+    rig.modal = R"({"open":"secret"})";
+    rig.ask = R"({"kind":"secret","id":"4","account":"acct-a","what":"oauth-token","asker":"ada","why":"to sign in","own":"","provider":""})";
+    rig.show();
+    rig.frame();
+    rig.frame();
+    type("fakeQm8");
+    check(field.typed == "fakeQm8", "the field has the secret: " + field.typed);
+    rig.modal = R"({"open":""})";
+    rig.ask = "null";
+    rig.show();
+    check(quiet(), "and the page heard nothing of it");
+    rig.link = R"({"ready":false,"holds":true})";
+    rig.show();
+    rig.frame();
+    type("x");
+    rig.link = R"({"ready":true})";
+    rig.show();
+    check(quiet(), "nor of a key while the server was lost");
+    type("x");
+    check(rig.turns(0xff0000), "with nothing over it, it hears one");
+}
+
 void home_reload_and_failure() {
     Rig rig;
     rig.world.pages[kUrl] = page("#204060");
@@ -442,6 +507,7 @@ void the_engine_trusts_no_node() {
 int main() {
     the_page_has_its_tab();
     typed_into();
+    a_card_over_it_has_the_keys();
     home_reload_and_failure();
     a_page_that_means_harm();
     the_engine_trusts_no_node();
