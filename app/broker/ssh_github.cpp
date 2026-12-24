@@ -1665,8 +1665,8 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
         return immediate(make_refusal("", "", "bridge." + std::string(tool_name), caller.access_domain(), {}, why));
     }
     std::vector<std::string> secret_names;
-    if (!parse_fleet_secrets(args, secret_names, why)) {
-        return make_refusal("", "nova-fleet", "bridge.nexus_fleet", caller.access_domain(), {}, why);
+    if (tool_name == "nexus_fleet" && !parse_fleet_secrets(args, secret_names, why)) {
+        return immediate(make_refusal("", "nova-fleet", "bridge.nexus_fleet", caller.access_domain(), {}, why));
     }
 
     std::string action;
@@ -2130,11 +2130,6 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
         std::string arr_err;
         if (!parse_checked_string_array("args", fleet_args, true, 0, arr_err)) {
             return immediate(make_refusal(action, bin_name, "bridge.nexus_fleet", caller.access_domain(), {}, arr_err));
-        }
-        std::string secrets_why;
-        if (!parse_fleet_secrets(args, secret_names, secrets_why)) {
-            return immediate(make_refusal(action, bin_name, "bridge.nexus_fleet", caller.access_domain(), {},
-                                          "nexus-nova: fleet: " + secrets_why));
         }
         const bool ro = secret_names.empty() && read_only_fleet(action, fleet_args);
         writes = !ro;
