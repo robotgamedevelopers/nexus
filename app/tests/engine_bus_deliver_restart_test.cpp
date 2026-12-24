@@ -7,9 +7,9 @@
 // (app/engine/bus_wake_sink.h) answers the bus's probe from the driver's record (app/drivers/bus_given.h).
 //
 // The record is stored before the prompt's line is written, so for a turn or a steer it cannot say whether the driver
-// had the line: the message is Unknown, and the AI is told of it (at once by the engine's tick, WakeSink::tell; with the tab's next mail
-// where only that is dispatched, as here), said to be one it may have had
-// (told at once is row 2.10's). A prompt in the driver's queue is the driver's.
+// had the line: the message is Unknown, and the AI is told of it as one it may have had: at once by the engine's tick
+// (row 2.10, WakeSink::tell), or with the tab's next mail where only that tab is dispatched, as here. A prompt in the
+// driver's queue is the driver's.
 //
 // What would be wrong: a message the driver may have had given again as if it were new (the probe of before, by
 // liveness: Fault::ProbeByLiveness is the negative control and must do that), one that never reached the driver told
