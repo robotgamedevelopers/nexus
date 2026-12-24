@@ -163,3 +163,19 @@ if(MSVC)
     target_compile_definitions(app_bus_bridge_test PRIVATE _CRT_SECURE_NO_WARNINGS)
     target_compile_definitions(app_bus_bridge_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()
+
+# Each AI's outside bus address and the sender wait from the registry's roster (bus_grants.h, models/BusGrants.tla,
+# row 6.1 part 3c): its unit tests, and the walk that binds it to its model (models/CMakeLists.txt).
+add_executable(app_bus_bus_grants_test bus_grants_test.cpp)
+target_link_libraries(app_bus_bus_grants_test PRIVATE nexus_app_bus)
+target_compile_options(app_bus_bus_grants_test PRIVATE ${app_bus_warnings})
+add_test(NAME app_bus_bus_grants_test COMMAND app_bus_bus_grants_test)
+set_tests_properties(app_bus_bus_grants_test PROPERTIES LABELS unit TIMEOUT 30)
+
+add_executable(app_bus_bus_grants_walk bus_grants_walk.cpp walk.h)
+target_link_libraries(app_bus_bus_grants_walk PRIVATE nexus_app_bus)
+target_compile_options(app_bus_bus_grants_walk PRIVATE ${app_bus_warnings})
+if(MSVC)
+    target_compile_definitions(app_bus_bus_grants_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+    target_compile_definitions(app_bus_bus_grants_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
