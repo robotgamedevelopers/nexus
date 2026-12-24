@@ -980,9 +980,7 @@ void WindowShell::sync_from_engine(sync::WindowSync& win,
                                 case sync::SyncedTranscriptKind::Ai:
                                     if (e.sealed) {
                                         const std::uint64_t tid = e.turn_id != 0 ? e.turn_id : 1u;
-                                        dst.begin_ai_turn(tid);
-                                        dst.append_streaming_ai(tid, e.text);
-                                        dst.finish_ai_turn(tid);
+                                        dst.append_sealed_ai(tid, e.text, e.continues);
                                     } else {
                                         const std::uint64_t tid = open_turn != 0 ? open_turn : (e.turn_id != 0 ? e.turn_id : 1u);
                                         dst.begin_ai_turn(tid);
