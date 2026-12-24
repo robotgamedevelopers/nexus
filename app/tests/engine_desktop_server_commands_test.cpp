@@ -150,7 +150,7 @@ void session_info(const char* root) {
     (void)r.answers("/effort high");
     expect(r.answer("/info"), info("` haiku ` \u2192 ` claude-haiku-4-5 `", "high", dir), "/info has what was chosen");
     // The words are the game's, changed while nexus runs.
-    edit(r.game / "scripts/policy/command_answers.star", "**Working directories**", "**Places**");
+    edit(r.game / "scripts/policy/command_answers.star", "DIRECTORIES_TITLE = \"Working directories\"", "DIRECTORIES_TITLE = \"Places\"");
     bool changed = false;
     require(r.server->reload_starlark_if_changed(&changed).ok && changed, "the edited script is taken");
     require(r.answer("/info").find("**Places**") != std::string::npos, "said in the edited words");

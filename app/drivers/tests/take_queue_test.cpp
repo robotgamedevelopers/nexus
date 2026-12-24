@@ -3,6 +3,8 @@
 // checks the order of the prompts. Mock processes only: no real time, sockets or network.
 #include "sessions.h"
 
+#include "json.h"
+
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -48,7 +50,13 @@ struct Rig {
     explicit Rig(Harness harness = Harness::Claude) {
         host.set_reply_handler([this](std::string_view line) {
             lines.emplace_back(line);
-            return std::vector<std::string>{};
+            // A session is opened before the first prompt is given (row 2.3).
+            JsonValue asked;
+            if (!parse_json(line, asked).is_ok() || !asked.get_u64("id")) return std::vector<std::string>{};
+            const auto method = asked.get_str("method").value_or("");
+            if (method != "session/new" && method != "session/start") return std::vector<std::string>{};
+            return std::vector<std::string>{R"({"jsonrpc":"2.0","id":)" + std::to_string(*asked.get_u64("id")) +
+                                            R"(,"result":{"sessionId":"s-1","session":{"id":"s-1"}}})"};
         });
         CHECK(st::Store::open(mem, "take", st::OpenOptions{}, store).is_ok());
         reopen();
@@ -81,6 +89,8 @@ struct Rig {
         const Status sent = mgr->submit_prompt("1", text, nullptr, false, ++now);
         if (!sent.is_ok()) std::fprintf(stderr, "a prompt of %zu bytes: %s\n", text.size(), sent.message().c_str());
         CHECK(sent.is_ok());
+        for (int i = 0; i < 4 && snap().config.harness != Harness::Claude && snap().open_turn == 0; ++i)
+            CHECK(mgr->poll_session("1", 0, ++now).is_ok());
     }
     void say(const std::string& line) {
         host.enqueue_stdout_all(line);

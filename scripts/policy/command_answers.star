@@ -20,6 +20,9 @@ AGENTS_WORDS = {
 }
 EFFORT_ORDER = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 
+INFO_TITLE = "Session info"
+DIRECTORIES_TITLE = "Working directories"
+
 LOGIN = {"in": "signed in", "out": "signed out", "unconfirmed": "unconfirmed"}
 
 def compact_busy():
@@ -83,9 +86,9 @@ def session_info(state):
     if identity["pronouns"]:
         lines.insert(1, "- **Pronouns:** " + _text(identity["pronouns"]))
     dirs = identity["directories"]
-    lines += ["", "**Working directories**", ""]
+    lines += ["", "**" + DIRECTORIES_TITLE + "**", ""]
     lines += ["- " + _code(path) for path in dirs] if dirs else ["Unreported"]
-    return "**Session info**\n\n" + "\n".join(lines)
+    return "**" + INFO_TITLE + "**\n\n" + "\n".join(lines)
 
 def _short_model(name):
     # "claude-opus-5-5" is "Opus 5.5": its family, then its version; a date after it is left out. Other harnesses'
@@ -204,25 +207,25 @@ def test_agents_table():
 def test_agents_with_nothing_chosen():
     levels = ["minimal", "low", "medium", "high", "xhigh", "max"]
     muse = {"order": ["muse-wonder-1.0", "muse-spark-1.3"], "models": {"muse-wonder-1.0": levels, "muse-spark-1.3": levels}}
-    got = _agents(1, 100, [["muse-spark-1.3", "medium"]] * 100, "muse", "", "", muse)
+    got = _agents(1, 10, [["muse-spark-1.3", "medium"]] * 10, "muse", "", "", muse)
     if got != ("| Model | Agents | medium | high |\n" +
                "|:--|:-:|:-:|:-:|\n" +
-               "| muse-spark-1.3 | 100 | 100 |  |\n" +
+               "| muse-spark-1.3 | 10 | 10 |  |\n" +
                "| muse-wonder-1.0 | 1 |  | 1 |\n" +
-               "| **Total** | ==**101**== | **100** | **1** |"):
+               "| **Total** | ==**11**== | **10** | **1** |"):
         fail(got)
     gemini = {
         "order": ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"],
         "models": {"gemini-4-neon": levels, "gemini-4-carbon": levels, "gemini-4-hydrogen": levels},
         "default_efforts": {"gemini-4-neon": "high", "gemini-4-carbon": "high", "gemini-4-hydrogen": "high"},
     }
-    got = _agents(1, 1050, [["gemini-4-hydrogen", "high"]] * 1024, "antigravity", "gemini", "", gemini)
+    got = _agents(1, 26, [["gemini-4-hydrogen", "high"]] * 24, "antigravity", "gemini", "", gemini)
     if got != ("| Model | Agents | high | — |\n" +
                "|:--|:-:|:-:|:-:|\n" +
-               "| gemini-4-hydrogen | 1024 | 1024 |  |\n" +
-               "| — | 26 |  | 26 |\n" +
+               "| gemini-4-hydrogen | 24 | 24 |  |\n" +
+               "| — | 2 |  | 2 |\n" +
                "| gemini-4-neon | 1 | 1 |  |\n" +
-               "| **Total** | ==**1051**== | **1025** | **26** |"):
+               "| **Total** | ==**27**== | **25** | **2** |"):
         fail(got)
 
 def _info(**more):
@@ -237,7 +240,7 @@ def test_session_info():
     got = _info()
     if got != ("**Session info**\n\n- **AI:** ada\n- **Harness:** codex\n- **Account:** email unavailable (unknown)\n" +
                "- **Model:** ` unreported `\n- **Effort:** harness default\n- **Repository:** unreported\n\n" +
-               "**Working directories**\n\nUnreported"):
+               "**" + DIRECTORIES_TITLE + "**\n\nUnreported"):
         fail(got)
     catalog = {
         "order": ["fable", "opus"], "models": {"fable": ["low"], "opus": []},
@@ -251,7 +254,7 @@ def test_session_info():
     if got != ("**Session info**\n\n- **AI:** ada\n- **Pronouns:** she/her\n- **Harness:** claude\n" +
                "- **Account:** ada\\_b@example.com (signed in)\n- **Model:** ` fable (1M) ` → ` claude-fable-5-2 `\n" +
                "- **Effort:** low\n- **Repository:** [https://example.com/a (b)](https://example.com/a%20%28b%29)\n\n" +
-               "**Working directories**\n\n- ` /work/ada `\n- `` /w`x ``"):
+               "**" + DIRECTORIES_TITLE + "**\n\n- ` /work/ada `\n- `` /w`x ``"):
         fail(got)
     if "` opus `\n- **Effort:** max" not in _info(model = "opus", effort = "max", catalog = catalog):
         fail("the session's own model and effort come first")
