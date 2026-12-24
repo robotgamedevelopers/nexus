@@ -491,7 +491,8 @@ void test_what_reaches_github() {
             }
             // A flag newer than this gh asks nobody; and gh's first question may be about GitHub itself, whose answer the
             // stand-in does not have.
-            if (plan.ready && !guarded && (out.stderr_text.find("unknown ") == 0 || out.stderr_text.find("to unmarshal") != std::string::npos)) {
+            if (plan.ready && asked.find("mas-bandwidth") == std::string::npos &&
+                (out.stderr_text.find("unknown ") == 0 || out.stderr_text.find("to unmarshal") != std::string::npos)) {
                 continue;
             }
             const bool nobody = plan.ready && c.target != nullptr && *c.target == '\0' && !everywhere;  // the account's own, or templates
