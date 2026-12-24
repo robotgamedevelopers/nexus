@@ -42,6 +42,9 @@ struct Fd {
     explicit operator bool() const { return fd >= 0; }
 };
 
+// A step whose failure the next one meets: what could not be put back is what the caller names.
+void tried(int) {}
+
 constexpr int kDir = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
 
 // A path's first directory and the name in it: every protected path is `name` or `.git/name`.
@@ -194,7 +197,7 @@ bool same_tree(int parent, const std::string& name, const std::string& as, const
 // others, so a tree of any depth takes two descriptors and no stack.
 void remove_tree_at(int parent, const std::string& name) {
     if (::unlinkat(parent, name.c_str(), 0) == 0 || errno == ENOENT) return;
-    (void)::fchmodat(parent, name.c_str(), 0700, AT_SYMLINK_NOFOLLOW);
+    tried(::fchmodat(parent, name.c_str(), 0700, AT_SYMLINK_NOFOLLOW));
     const Fd top(::openat(parent, name.c_str(), kDir));
     if (top) {
         std::vector<std::string> dirs;
@@ -207,8 +210,8 @@ void remove_tree_at(int parent, const std::string& name) {
             struct stat st{};
             if (::fstatat(dir, n.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISDIR(st.st_mode)) return;
             const Fd sub(::openat(dir, n.c_str(), kDir));
-            if (sub) (void)::fchmod(sub.fd, 0700);
-            else (void)::fchmodat(dir, n.c_str(), 0700, AT_SYMLINK_NOFOLLOW);
+            if (sub) tried(::fchmod(sub.fd, 0700));
+            else tried(::fchmodat(dir, n.c_str(), 0700, AT_SYMLINK_NOFOLLOW));
             if (dir == top.fd) {
                 dirs.push_back(n);
                 return;
@@ -226,19 +229,19 @@ void remove_tree_at(int parent, const std::string& name) {
                     for (const std::string& n : names_in(dir.fd)) drop(dir.fd, n);
                 }
             }
-            (void)::unlinkat(top.fd, at.c_str(), AT_REMOVEDIR);
+            tried(::unlinkat(top.fd, at.c_str(), AT_REMOVEDIR));
         }
     }
-    (void)::unlinkat(parent, name.c_str(), AT_REMOVEDIR);
+    tried(::unlinkat(parent, name.c_str(), AT_REMOVEDIR));
 }
 
 void write_entry(int parent, const std::string& name, const ProtectedPaths::Entry& e) {
     if (e.kind == 'l') {
-        (void)::symlinkat(e.data.c_str(), parent, name.c_str());
+        tried(::symlinkat(e.data.c_str(), parent, name.c_str()));
         return;
     }
     if (e.kind == 'd') {
-        (void)::mkdirat(parent, name.c_str(), 0700);
+        tried(::mkdirat(parent, name.c_str(), 0700));
         return;
     }
     if (e.kind != 'f' || !e.kept) return;
@@ -251,7 +254,7 @@ void write_entry(int parent, const std::string& name, const ProtectedPaths::Entr
         if (n <= 0) return;
         done += static_cast<std::size_t>(n);
     }
-    (void)::fchmod(f.fd, static_cast<mode_t>(e.mode));
+    tried(::fchmod(f.fd, static_cast<mode_t>(e.mode)));
 }
 
 // Writes what is beneath `as` in `tree` into `parent`/`name`, and the directory's own mode last.
@@ -269,7 +272,7 @@ void write_tree(int parent, const std::string& name, const std::string& as, cons
         if (rest.empty() || rest.find('/') != std::string::npos) continue;
         write_tree(dir.fd, rest, it->first, tree);
     }
-    (void)::fchmod(dir.fd, static_cast<mode_t>(at->second.mode));
+    tried(::fchmod(dir.fd, static_cast<mode_t>(at->second.mode)));
 }
 
 }  // namespace
@@ -322,9 +325,9 @@ std::string ProtectedPaths::restore_changed() const {
             // .git itself: a link or a file put in its place goes before anything is written beneath that name.
             struct stat st{};
             if (::fstatat(root.fd, p.dir.c_str(), &st, AT_SYMLINK_NOFOLLOW) == 0 && !S_ISDIR(st.st_mode)) {
-                (void)::unlinkat(root.fd, p.dir.c_str(), 0);
+                tried(::unlinkat(root.fd, p.dir.c_str(), 0));
             }
-            (void)::mkdirat(root.fd, p.dir.c_str(), 0755);
+            tried(::mkdirat(root.fd, p.dir.c_str(), 0755));
         }
         const Fd in(::openat(root.fd, p.dir.empty() ? "." : p.dir.c_str(), kDir));
         if (!in) continue;

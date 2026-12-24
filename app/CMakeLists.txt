@@ -1237,6 +1237,23 @@ if(NEXUS_UNIFIED_ENGINE)
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_seat_endpoint_functional_test)
         set_tests_properties(app_engine_seat_endpoint_functional_test PROPERTIES LABELS functional TIMEOUT 60)
 
+        # project_shell for Muse, Grok and Antigravity: a stand-in harness in the real wall, over its own endpoint.
+        add_executable(app_engine_project_shell_functional_test tests/engine_project_shell_functional_test.cpp)
+        target_link_libraries(app_engine_project_shell_functional_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_project_shell_functional_test PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/..
+            ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_definitions(app_engine_project_shell_functional_test PRIVATE
+            NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        target_compile_options(app_engine_project_shell_functional_test PRIVATE ${app_warnings})
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            add_dependencies(app_engine_project_shell_functional_test nexus-wall-exec)
+        endif()
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_project_shell_functional_test)
+        add_test(NAME app_engine_project_shell_functional_test COMMAND app_engine_project_shell_functional_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_project_shell_functional_test)
+        set_tests_properties(app_engine_project_shell_functional_test PROPERTIES LABELS functional TIMEOUT 300)
+
         add_executable(app_engine_walled_runner_functional_test tests/engine_walled_runner_functional_test.cpp)
         target_link_libraries(app_engine_walled_runner_functional_test PRIVATE nexus_app_engine)
         target_include_directories(app_engine_walled_runner_functional_test PRIVATE
