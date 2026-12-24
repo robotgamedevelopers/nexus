@@ -137,7 +137,11 @@ int main(int argc, char** argv) {
                     return spans;
                 });
                 items.group(ItemSource{entries, entries.size(), rules, sizes, hide, false, false, true}, &other);
-                record("op |-> \"mirror\"");
+                std::vector<std::uint32_t> cut_there;
+                for (const auto& item : other.all()) {
+                    if (item.piece.count > 1) cut_there.push_back(item.first);
+                }
+                record("op |-> \"mirror\", measured |-> " + places(cut_there));
                 continue;
             }
             if (what >= 10) {

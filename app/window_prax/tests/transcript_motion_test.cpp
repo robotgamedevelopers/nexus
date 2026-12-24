@@ -684,6 +684,21 @@ void a_match_in_history_is_waited_for() {
         r.frame();
         check(r.seen(80), "opened again, the bar goes to it");
     }
+    {
+        Rig r;
+        search(r);
+        (void)r.input(InputKind::scroll, 200, 150, 900);
+        r.frame();
+        r.ask("find_next");
+        r.frame();
+        const float held = r.top(30);
+        r.facts.add(1, "a rare word, said now");
+        for (int i = 0; i < 5; ++i) r.frame();
+        check(std::fabs(r.top(30) - held) < 1.0f, "nor after a step with nothing to step to");
+        r.ask("find_next");
+        r.frame();
+        check(r.seen(80), "the next step goes to it");
+    }
 }
 
 void the_field_keeps_to_itself() {

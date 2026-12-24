@@ -31,7 +31,10 @@ TraceNext ==
                                              /\ \A i \in 1..Len(s.items) :
                                                   s.items[i].pieces = 0 => s.items[i].first \notin s.measured
                   [] s.op = "mirror" -> \E cuts \in SUBSET M!UncutPlaces :
-                                            M!Mirror(cuts) \/ (cuts = {} /\ UNCHANGED <<log, items, held, declared, names>>)
+                                            /\ M!Mirror(cuts) \/ (cuts = {} /\ UNCHANGED <<log, items, held, declared, names>>)
+                                            \* One that is cut in the other mode is not left uncut.
+                                            /\ \A i \in 1..Len(s.items) :
+                                                 s.items[i].pieces = 0 => s.items[i].first \notin s.measured
                   [] s.op = "look" -> \E cuts \in SUBSET M!UncutPlaces : M!Look(cuts, s.first, s.end, s.next)
     \/ l > Len(Trace) /\ UNCHANGED <<log, items, held, declared, names, l>>
 

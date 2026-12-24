@@ -470,8 +470,8 @@ private:
             selection_.clear();
         } else if (what == "find_next" || what == "find_previous") {
             what == "find_next" ? find_.next() : find_.previous();
-            reveal_ = true;
-            reveal_upto_ = ~std::uint64_t(0);
+            reveal_matches(column);   // with none to step to, as a search that begins
+            if (find_.current() != nullptr) reveal_upto_ = ~std::uint64_t(0);
         } else if (what == "copy_selection") {
             if (selection_.pieces().empty()) return;
             auto clip = window::clipOfPieces(selection_.pieces(), set_.image_words);
@@ -491,7 +491,7 @@ private:
     // The newest match among the entries there are now, or among the older ones still coming, is to be brought into view.
     void reveal_matches(const TranscriptColumn& column) {
         reveal_ = true;
-        reveal_upto_ = column.entry_count() != 0 ? column.entry(column.entry_count() - 1).entry_seq : 0;
+        reveal_upto_ = column.entry_count() != 0 ? column.entry(column.entry_count() - 1).entry_seq : ~std::uint64_t(0);
     }
 
     // Counts the matches, and where the current one is to be brought into view and its item is outside it, stands the

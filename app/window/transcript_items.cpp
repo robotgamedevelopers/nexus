@@ -176,7 +176,7 @@ void TranscriptItems::mirror(const ItemSource& source, const TranscriptItems& ot
     const auto& theirs = other.items_;
     for (std::size_t i = items_.size(); i-- > 0;) {
         const Item& item = items_[i];
-        if (item.height > 0 || (item.piece.count == 1 && item.count == 1)) continue;   // group() has these
+        if (item.piece.count == 1 && (item.count == 1 || item.height > 0)) continue;   // group() has a whole entry's
         if (source.entries[item.first].kind != EntryKind::Ai || (item.piece.count > 1 && item.piece.index != 0)) continue;
         const auto at = std::lower_bound(theirs.begin(), theirs.end(), item.first,
                                          [](const Item& x, std::uint32_t entry) { return x.first < entry; });
