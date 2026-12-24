@@ -11,8 +11,6 @@
 
 #include <cstdio>
 #include <filesystem>
-#include <fstream>
-#include <sstream>
 #include <string>
 #include <vector>
 
@@ -24,10 +22,17 @@ inline store::Status publish_server_dashboards(store::Store& store, const std::s
     std::error_code ec;
     const bool exists = std::filesystem::exists(path, ec);
     if (ec || exists) {
-        std::ifstream in(path, std::ios::binary);
-        std::ostringstream ss;
-        if (in) ss << in.rdbuf();
-        if (ec || !in || in.bad()) {
+        // stdio, whose ferror says a read failed: a stream read through rdbuf() ends the same way on an error (a
+        // directory, a failed disk) as at the end of the file.
+        std::FILE* in = ec ? nullptr : std::fopen(path.c_str(), "rb");
+        bool whole = in != nullptr;
+        if (in != nullptr) {
+            char buf[4096];
+            for (std::size_t n = 0; (n = std::fread(buf, 1, sizeof buf, in)) != 0;) text.append(buf, n);
+            whole = std::ferror(in) == 0;
+            std::fclose(in);
+        }
+        if (!whole) {
             // A config that is there but cannot be read is not a config with no dashboards: say so loudly and
             // leave the stored list as it is (v1 stopped the server on an unreadable config).
             std::fprintf(stderr,
@@ -35,7 +40,6 @@ inline store::Status publish_server_dashboards(store::Store& store, const std::s
                          path.c_str(), ec ? ec.message().c_str() : "read failed");
             return store::Status::ok();
         }
-        text = ss.str();
     }
     std::vector<std::string> problems;
     const auto list = sync::parse_config_dashboards(text, path, &problems);
