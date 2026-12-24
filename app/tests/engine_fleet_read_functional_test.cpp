@@ -53,6 +53,7 @@ public:
                        engine::WalledBackendOutcome& out) override {
         ++calls;
         out.launched = true;
+        out.exit_code = 0;
         return {};
     }
 };
@@ -161,6 +162,41 @@ void run_suite() {
     CHECK(eng.drain_async_completions() == 1);
     CHECK(replies.size() == 2 && backend->calls == 1);
     CHECK(fs::exists(state / "broker" / "ssh" / "known_hosts"));
+    // A deploy login is the server profile's own list, read at each call: bo's route runs, one switched off is gone, and
+    // a list with a mistake gives none.
+    const fs::path profile = state / "profile" / "config.json";
+    const auto login = [&](int id) {
+        replies.clear();
+        std::string text = eng.handle_rpc_async(
+            "bo",
+            R"({"jsonrpc":"2.0","id":)" + std::to_string(id) +
+                R"(,"method":"tools/call","params":{"name":"nexus_ssh","arguments":{"action":"login","host":"site",)"
+                R"("login":"site-deploy","command":"sites"}}})",
+            open, [&replies](std::string r) { replies.push_back(std::move(r)); });
+        if (!text.empty()) return text;
+        CHECK(eng.async_jobs().run_next_manual_work());
+        CHECK(eng.drain_async_completions() == 1 && replies.size() == 1);
+        return replies.empty() ? std::string() : replies.back();
+    };
+    const auto listed = [&](const char* more) {
+        write_file(profile, std::string(R"({"ssh_logins":{"site":{"host":"192.0.2.77","host_key":"site.fixture.test",)") +
+                                R"("user":"site-deploy","port":2222,"ais":["bo"])" + more + "}}}");
+    };
+    CHECK(login(10).find("Yours: none.") != std::string::npos);
+    listed(R"(,"enabled":true)");
+    write_file(base / "home" / ".ssh" / "nexus-git-mas" / "bo", "fixture-deploy-key-of-bo\n");
+    write_file(base / "home" / ".ssh" / "known_hosts", "site.fixture.test ssh-ed25519 AAAAfixture\n");
+    const std::string ran_login = login(11);
+    if (ran_login.find("Exit 0") == std::string::npos) std::fprintf(stderr, "login: %s\n", ran_login.c_str());
+    CHECK(ran_login.find("Exit 0") != std::string::npos && backend->calls == 2);
+    listed(R"(,"enabled":false)");
+    CHECK(login(12).find("Yours: none.") != std::string::npos);
+    listed(R"(,"enabled":true,"key":"/x")");
+    CHECK(login(13).find("Yours: none.") != std::string::npos);
+    listed(R"(,"enabled":true)");
+    CHECK(::chmod(profile.c_str(), 0666) == 0);
+    CHECK(login(14).find("Yours: none.") != std::string::npos && backend->calls == 2);
+
     // A file others may write is refused, and nothing is run.
     const std::size_t ran = registry->specs.size();
     CHECK(::chmod((conf / "nova-registry.json").c_str(), 0666) == 0);

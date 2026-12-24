@@ -2,6 +2,7 @@
 #include "app/broker/ssh_login.h"
 
 #include "app/broker/confined_io.h"
+#include "app/broker/ssh_fleet.h"
 #include "app/broker/ssh_job.h"
 
 #include <algorithm>
@@ -178,6 +179,22 @@ bool parse_ssh_logins(const JsonValue& config, std::string_view server_login, st
               [](const SshLoginEntry& a, const SshLoginEntry& b) { return a.name < b.name; });
     out = std::move(entries);
     return true;
+}
+
+std::vector<SshLoginEntry> read_ssh_logins(const std::string& path, std::string_view server_login, std::string& why) {
+    why.clear();
+    std::vector<SshLoginEntry> out;
+    std::string text;
+    bool present = false;
+    if (!read_own_config_file(path, "profile/config.json", kSshLoginConfigMost, text, present, why) || !present) return out;
+    JsonValue doc;
+    std::string jwhy;
+    if (!parse_json(text, doc, jwhy) || !doc.is_object()) {
+        why = "config.json must contain a JSON object";
+        return out;
+    }
+    if (!parse_ssh_logins(doc, server_login, out, why)) out.clear();
+    return out;
 }
 
 std::vector<SshLoginEntry> own_ssh_logins(const std::vector<SshLoginEntry>& entries, const CallerContext& caller) {
@@ -439,7 +456,7 @@ bool check_login(const CallerContext& caller, const JsonValue& args, const Polic
     out.domain = dec.domain;
 
     std::string why;
-    if (!ssh_login_route(host, login, own_ssh_logins(dir.ssh_logins, caller), out.route, why)) return refuse(why);
+    if (!ssh_login_route(host, login, own_ssh_logins(dir.ssh_logins_now ? dir.ssh_logins_now() : dir.ssh_logins, caller), out.route, why)) return refuse(why);
     target = out.target = out.route.user + "@" + out.route.name;
     if (!ssh_login_command_ok(out.command, why)) return refuse(why);
     const std::string server_login = ssh_login_server_login();

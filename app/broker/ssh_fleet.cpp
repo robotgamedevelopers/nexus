@@ -291,33 +291,49 @@ std::set<std::string> parse_ssh_key_types(std::string_view text) {
     return out;
 }
 
-bool read_fleet_registry_address(const std::string& path, FleetRegistryAddress& out, std::string& why) {
-    out = FleetRegistryAddress{};
+bool read_own_config_file(const std::string& path, const std::string& name, std::uint64_t most, std::string& text,
+                          bool& present, std::string& why) {
+    text.clear();
+    present = false;
     const std::filesystem::path p(path);
-    const std::string root = p.parent_path().string(), rel = p.filename().string();
     std::error_code ec;
     if (!std::filesystem::exists(std::filesystem::symlink_status(p, ec))) return true;
-    static const char* const kNotOwn = "CONFIG REFUSED: nova-registry.json in the server directory must be this login's, "
-                                       "writable by no one else";
+    present = true;
+    const std::string not_own =
+        "CONFIG REFUSED: " + name + " in the server directory must be this login's, writable by no one else";
 #if !defined(_WIN32)
     struct stat st {};
     if (::lstat(path.c_str(), &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != ::geteuid() || (st.st_mode & 0022) != 0) {
-        why = kNotOwn;
+        why = not_own;
         return false;
     }
 #endif
-    std::string text, cwhy;
+    std::string cwhy;
     bool too_large = false;
-    if (!confined_read_bytes(root, rel, 64u << 10, text, too_large, cwhy)) {
-        why = std::string(kNotOwn) + ": " + cwhy;
+    if (!confined_read_bytes(p.parent_path().string(), p.filename().string(), most, text, too_large, cwhy)) {
+        why = not_own + ": " + cwhy;
         return false;
     }
+    return true;
+}
+
+bool read_fleet_registry_address(const std::string& path, FleetRegistryAddress& out, std::string& why) {
+    out = FleetRegistryAddress{};
+    std::string text, cwhy;
+    bool present = false;
+    if (!read_own_config_file(path, "nova-registry.json", 64u << 10, text, present, why)) return false;
+    if (!present) return true;
     JsonValue doc;
     bool ok = parse_json(text, doc, cwhy) && doc.is_object();
     if (ok) {
-        for (const auto& [key, to] : {std::pair<const char*, std::string*>{"dsn", &out.dsn},
-                                      std::pair<const char*, std::string*>{"passwordSecret", &out.password_secret}}) {
-            if (doc.find(key) != nullptr && !doc.get_string(key, *to)) ok = false;
+        // As Go's encoding/json reads it in v1: a name matches without case, the last one given holds, a null keeps the
+        // default, and other names are nothing to it.
+        for (const auto& [key, value] : doc.object_val) {
+            const std::string name = lower_trimmed(key);
+            std::string* to = name == "dsn" ? &out.dsn : name == "passwordsecret" ? &out.password_secret : nullptr;
+            if (to == nullptr || value.is_null()) continue;
+            if (value.is_string()) *to = value.string_val;
+            else ok = false;
         }
     }
     const auto name_char = [](unsigned char c) { return std::isalnum(c) || c == '_'; };

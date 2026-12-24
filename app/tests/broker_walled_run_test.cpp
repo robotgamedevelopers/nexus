@@ -1380,6 +1380,9 @@ void test_registry_address_file() {
     CHECK(::chmod(path.c_str(), 0600) == 0);
     CHECK(read_fleet_registry_address(path, a, why) && a.dsn == "postgres://x@db.fixture.test/f" &&
           a.password_secret == "FIXTURE_PW");
+    std::ofstream(path, std::ios::trunc) << R"({"DSN":"postgres://y@db.fixture.test/f","passwordsecret":null,"note":7})";
+    CHECK(read_fleet_registry_address(path, a, why) && a.dsn == "postgres://y@db.fixture.test/f" &&
+          a.password_secret == "NOVA_PG_CONFIG_PASSWORD");
     CHECK(::chmod(path.c_str(), 0666) == 0);
     CHECK(!read_fleet_registry_address(path, a, why) && contains(why, "writable by no one else"));
     for (const char* bad : {"[]", R"({"dsn":""})", R"({"passwordSecret":"A B"})", R"({"dsn":7})", "{"}) {
