@@ -55,7 +55,8 @@ int main(int argc, char** argv) {
         const bool had = holder.held();
         const Took took = holder.take({key, 1}, [&](const win::OverlayHotkey& want) {
             registered.clear();
-            if (taken.count(want.code) != 0 || (args.faulty == "losesold" && ++asks == 2)) return false;
+            const bool withheld = ++asks == 2 && args.faulty == "losesold";
+            if (withheld || taken.count(want.code) != 0) return false;
             registered = want.code;
             return true;
         });

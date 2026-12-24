@@ -462,7 +462,6 @@ void test_theme_star_is_the_validator() {
         "find_bar_keys",
         "find_keys",
         "help",
-        "hide_when_apps_open",
         "limit_choice_keys",
         "message_card",
         "modals",
@@ -488,7 +487,7 @@ void test_theme_star_is_the_validator() {
         "ui_keys",
         "ui_text",
     };
-    CHECK(sizeof kUnappliedRoots / sizeof kUnappliedRoots[0] == 40);
+    CHECK(sizeof kUnappliedRoots / sizeof kUnappliedRoots[0] == 39);
     int unapplied_id = 1000;
     for (const char* root : kUnappliedRoots) {
         const std::string args = std::string("{\"action\":\"set\",\"key\":\"") + root +

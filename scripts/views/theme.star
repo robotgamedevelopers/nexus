@@ -197,7 +197,7 @@ UNAPPLIED_ROOTS = [
     "account_auto_label", "account_menu", "account_picker_keys", "account_picker_shortcuts",
     "account_shortcuts", "account_switch_keys", "centered_account_menu", "clear_draft_keys",
     "clock", "close_session", "command_help", "copy_message_keys", "find_bar_keys", "find_keys",
-    "help", "hide_when_apps_open", "limit_choice_keys", "message_card", "modals",
+    "help", "limit_choice_keys", "message_card", "modals",
     "notification_quiet_ais", "output_selection_keys", "phone", "prompt_commands",
     "prompt_selection_shortcuts", "prompt_style", "quote_style", "reload_dashboard_keys",
     "repeating_keys", "session_menu_passes", "show_tabs", "sign_in_on_select",
@@ -847,8 +847,27 @@ def cue_parts(sounds, name):
         parts.append(one["part"])
     return {"parts": parts}
 
+# The overlay's zoom and fade (scripts/views/window_overlay.star), in v1's ranges (v1.0.80 src/window_app.cpp:1076).
+OVERLAY_RANGES = {"overlay_show_seconds": (0, 1), "overlay_hide_seconds": (0, 1), "overlay_scale_from": (0.5, 1)}
+
+def _check_overlay_style(style):
+    for name, (least, most) in OVERLAY_RANGES.items():
+        v = style.get(name, most) if type(style) == "dict" else most
+        if type(v) not in ["int", "float"] or v < least or v > most:
+            return {"ok": False, "error": "ui_style.{} must be a number from {} to {}".format(name, least, most)}
+    return {"ok": True}
+
+def _check_launchers(apps):
+    if type(apps) != "list" or len(apps) > 64 or any([type(a) != "string" or not a or len(a) > 255 for a in apps]):
+        return {"ok": False, "error": "hide_when_apps_open must be a list of at most 64 bundle ids"}
+    return {"ok": True}
+
 def check_setting(root, layer):
     """Whether `layer`, just given a value under `root`, is one the window can use: {"ok": True}, or the reason."""
+    if root == "ui_style":
+        return _check_overlay_style(layer.get("ui_style", {}))
+    if root == "hide_when_apps_open":
+        return _check_launchers(layer.get("hide_when_apps_open", []))
     if root != "sounds":
         return {"ok": True}
     if type(layer.get("sounds", {})) != "dict":
@@ -993,6 +1012,17 @@ def test_theme_tokens_and_locked_refusals():
         good = apply_layer_op({}, [], "set", key, value, "emma", "yes")
         if not good["ok"]:
             fail(key + " must be taken: " + good["error"])
+    for key, value, taken in [
+        ("ui_style.overlay_show_seconds", 0, True),
+        ("ui_style.overlay_hide_seconds", 1.5, False),
+        ("ui_style.overlay_scale_from", 0.4, False),
+        ("hide_when_apps_open", [], True),
+        ("hide_when_apps_open", ["com.example.Launcher"], True),
+        ("hide_when_apps_open", "com.example.Launcher", False),
+        ("hide_when_apps_open", [""], False),
+    ]:
+        if apply_layer_op({}, [], "set", key, value, "emma", "overlay")["ok"] != taken:
+            fail("{} = {} must be {}".format(key, value, "taken" if taken else "refused"))
     mine = {"sounds": {"mine": {"gain": 0.1}, "tab": "mine"}}
     broken = apply_layer_op(mine, [], "unset", "sounds.mine", None, "emma", "no")
     if broken["ok"] or "sounds.tab names" not in broken["error"]:
