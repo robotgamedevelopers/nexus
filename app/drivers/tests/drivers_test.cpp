@@ -1091,7 +1091,10 @@ void test_claude_context_is_its_last_messages() {
         CHECK(a.feed_vendor_line(line, 1, out, 1).is_ok());
         std::string all;
         for (const auto& m : out) {
-            if (const auto* mu = std::get_if<proto::MeterUpdate>(&m)) all += mu->context_window ? "of " + std::to_string(*mu->context_window) + ";" : std::to_string(mu->context_used.value_or(0)) + ";";
+            if (const auto* mu = std::get_if<proto::MeterUpdate>(&m)) {
+                if (mu->context_used) all += std::to_string(*mu->context_used) + (mu->context_window ? " " : ";");
+                if (mu->context_window) all += "of " + std::to_string(*mu->context_window) + ";";
+            }
             if (const auto* dn = std::get_if<proto::Done>(&m)) all += dn->usage && dn->usage->context_used ? "done with it;" : "done;";
         }
         return all;
@@ -1103,6 +1106,16 @@ void test_claude_context_is_its_last_messages() {
     // Its size is the answering model's, among those that ran.
     CHECK(held(R"({"type":"assistant","message":{"id":"m4","model":"claude-opus-5-6","content":[],"usage":{"input_tokens":5}}})") == "5;");
     CHECK(held(R"({"type":"result","subtype":"success","is_error":false,"result":"done","usage":{},"modelUsage":{"claude-haiku-4-5":{"contextWindow":200000},"claude-opus-5-6":{"contextWindow":1000000}}})") == "of 1000000;done;");
+    // Another model's size shows from its first word on, once a result has told it: at the turn's start, or at its message
+    // with or without a usage. One no result has told yet leaves the size as it is.
+    CHECK(held(R"({"type":"system","subtype":"init","session_id":"s1","model":"claude-haiku-4-5"})") == "of 200000;");
+    CHECK(held(R"({"type":"assistant","message":{"id":"m5","model":"claude-opus-5-6","content":[],"usage":{"input_tokens":7}}})") == "7 of 1000000;");
+    CHECK(held(R"({"type":"assistant","message":{"id":"m6","model":"claude-haiku-4-5","content":[]}})") == "of 200000;");
+    CHECK(held(R"({"type":"assistant","parent_tool_use_id":"t1","message":{"id":"m7","model":"claude-opus-5-6","content":[]}})").empty());
+    CHECK(held(R"({"type":"assistant","message":{"id":"m8","model":"claude-fable-5-2","content":[],"usage":{"input_tokens":3}}})") == "3;");
+    // A result that leaves the answering model out goes by what an earlier one told of it.
+    CHECK(held(R"({"type":"assistant","message":{"id":"m9","model":"claude-opus-5-6","content":[]}})") == "of 1000000;");
+    CHECK(held(R"({"type":"result","subtype":"success","is_error":false,"result":"done","usage":{},"modelUsage":{"claude-haiku-4-5":{"contextWindow":200000}}})") == "of 1000000;done;");
 }
 
 void test_harness_adapters_and_catalog_sweep() {

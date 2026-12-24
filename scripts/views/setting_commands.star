@@ -52,8 +52,8 @@ def _list(title, rows):
 
 def setting_command(command, args, harness, model, effort, catalog):
     """`command` is "model" or "effort", `args` the words after it, `model` and `effort` the session's own ("" for the
-    harness's default). {"notice": words}, or {"model", "effort"}: what to set, either or both. Another model does not keep
-    the effort of the one before."""
+    harness's default). {"notice": words}, or {"model", "effort"}: what to set, either or both. A model other than the
+    session's own does not keep its effort, the harness's default chosen by its name neither (v1 hub.cpp, Hub::set)."""
     models = catalog.get("models", {}) if catalog else {}
     order = [m for m in catalog.get("order", []) if m in models] if catalog else []
     if not order:
@@ -86,7 +86,7 @@ def setting_command(command, args, harness, model, effort, catalog):
         return _list("Models", rows)
     chosen = _chosen(args[0], order, resolved)
     if chosen and len(args) == 1:
-        return {"model": chosen} if chosen == current else {"model": chosen, "effort": ""}
+        return {"model": chosen} if chosen == model else {"model": chosen, "effort": ""}
     if chosen and len(args) == 2:
         efforts = models[chosen]
         if not efforts:
@@ -112,7 +112,8 @@ def test_setting_command():
         ("model", ["fable"], "fable", {"model": "fable"}),
         ("model", ["claude-fable-5-2"], "", {"model": "fable", "effort": ""}),
         ("effort", ["low"], "claude-opus-4-1", {"effort": "low"}),
-        ("model", ["Opus"], "", {"model": "opus"}),
+        ("model", ["Opus"], "", {"model": "opus", "effort": ""}),
+        ("model", ["Opus"], "opus", {"model": "opus"}),
         ("model", ["opus", "low"], "", {"model": "opus", "effort": "low"}),
         ("model", ["opus", "high"], "", {"notice": "Available effort levels for opus: low, medium."}),
         ("model", ["fable", "low"], "", {"notice": "fable has no effort levels in claude; use /model fable on its own."}),

@@ -1948,6 +1948,13 @@ void HarnessAdapter::advance_clock(std::uint64_t now_ms) {
     }
 }
 
+std::optional<std::uint64_t> HarnessAdapter::claude_answers_as(const std::optional<std::string>& model) {
+    if (!model || model->empty()) return std::nullopt;
+    claude_model_ = *model;
+    const auto known = claude_windows_.find(claude_model_);
+    return known == claude_windows_.end() ? std::nullopt : std::optional(known->second);
+}
+
 void HarnessAdapter::check_claude_steer_timeout(std::uint64_t active_turn, std::uint64_t now_ms,
                                                 std::vector<proto::DriverMessage>& events_out) {
     if (harness_ != Harness::Claude || active_turn == 0 || !claude_awaiting_steer_ack_ || claude_steers_.empty()) {
@@ -2518,6 +2525,11 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                     vendor_sid_ = *sid;
                     events_out.push_back(proto::Session{*sid});
                 }
+                if (const auto window = claude_answers_as(doc.get_str("model"))) {
+                    proto::MeterUpdate meter;
+                    meter.context_window = window;
+                    events_out.push_back(std::move(meter));
+                }
                 return Status::ok();
             }
             if (subtype == "task_started" && !doc.get_bool("ambient").value_or(false)) {
@@ -2737,6 +2749,8 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             if (const JsonValue* msg = doc.get("message")) {
                 // What the conversation holds, by the AI's own last message (v1 driver.ts meterContextUsed): Claude's
                 // result does not say it.
+                proto::MeterUpdate meter;
+                if (active_turn && !doc.get("error")) meter.context_window = claude_answers_as(msg->get_str("model"));
                 if (const JsonValue* u = msg->get("usage"); u && u->is_object() && active_turn && !doc.get("error")) {
                     std::uint64_t held = 0;
                     bool told = false;
@@ -2745,13 +2759,9 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                         told = told || n.has_value();
                         held += n.value_or(0);
                     }
-                    if (told) {
-                        if (auto model = msg->get_str("model"); model && !model->empty()) claude_model_ = *model;
-                        proto::MeterUpdate meter;
-                        meter.context_used = held;
-                        events_out.push_back(std::move(meter));
-                    }
+                    if (told) meter.context_used = held;
                 }
+                if (meter.context_used || meter.context_window) events_out.push_back(std::move(meter));
                 if (const JsonValue* content = msg->get("content"); content && content->as_array()) {
                     const auto mid = msg->get_str("id").value_or("");
                     const bool fallback = active_turn && !doc.get("error") &&
@@ -2915,9 +2925,18 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             done.session_cost_usd = doc.get_double("total_cost_usd");
             // The context's size, by the model that answered, or by the only one there is (v1 driver.ts recordResultMeter).
             if (const JsonValue* per = doc.get("modelUsage"); per && per->is_object()) {
-                const JsonValue* of = per->get(claude_model_);
-                if (of == nullptr && per->as_object()->size() == 1) of = &per->as_object()->begin()->second;
-                if (const auto window = of ? of->get_u64("contextWindow").value_or(0) : 0) {
+                constexpr std::size_t kMostModels = 64;  // far more than one harness offers
+                for (const auto& [model, use] : *per->as_object()) {
+                    const auto size = use.get_u64("contextWindow").value_or(0);
+                    if (size && !model.empty() && (claude_windows_.size() < kMostModels || claude_windows_.count(model)))
+                        claude_windows_[model] = size;
+                }
+                auto window = claude_answers_as(claude_model_);
+                if (!window && per->as_object()->size() == 1) {
+                    const auto only = claude_windows_.find(per->as_object()->begin()->first);
+                    if (only != claude_windows_.end()) window = only->second;
+                }
+                if (window) {
                     proto::MeterUpdate meter;
                     meter.context_window = window;
                     events_out.push_back(std::move(meter));
