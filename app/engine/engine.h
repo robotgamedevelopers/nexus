@@ -16,6 +16,7 @@
 #include "app/engine/driver_polling.h"
 #include "app/engine/jobs_store.h"
 #include "app/engine/roster_settings.h"
+#include "app/engine/hide_mode_file.h"
 #include "app/engine/window_host.h"
 #include "app/engine/window_key_rules.h"
 #include "app/engine/window_layer.h"
@@ -744,6 +745,7 @@ private:
     std::optional<std::pair<std::uint64_t, std::uint64_t>> roster_revision_;
     std::size_t roster_visible_tab_count_ = 0;
     std::unique_ptr<RosterSelection> roster_selection_;
+    std::unique_ptr<HideModeFile> hide_mode_file_;         // beside the selection too
     std::unique_ptr<TabOrder> tab_order_;                  // beside the selection
     bool reported_tab_order_write_error_ = false;
     bool restore_roster_selection_ = true;

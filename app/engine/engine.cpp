@@ -5368,6 +5368,10 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
         if (const auto status = tab_order_->load(); !status.ok()) {
             std::fprintf(stderr, "nexus window: the order of the tabs: %s\n", status.what.c_str());
         }
+        hide_mode_file_ = std::make_unique<HideModeFile>((home / "hide-mode.txt").string());
+        core::platform::Status hidden;
+        shell_.hide_mode_config().enabled = hide_mode_file_->load(hidden);
+        if (!hidden.ok()) std::fprintf(stderr, "nexus window: %s\n", hidden.what.c_str());
         roster_selection_ = std::make_unique<RosterSelection>(cfg_.roster_selection_path);
         if (const auto status = roster_selection_->load(); !status.ok()) {
             std::fprintf(stderr, "nexus window: roster selection: %s\n", status.what.c_str());
@@ -5626,6 +5630,10 @@ void UnifiedWindowEngine::sync_roster_tabs() {
 }
 
 void UnifiedWindowEngine::checkpoint_roster_selection() {
+    if (hide_mode_file_ && !awaiting_window_handover_) {
+        if (const auto kept = hide_mode_file_->save(shell_.hide_mode()); !kept.ok())
+            std::fprintf(stderr, "nexus window: the hide mode could not be saved: %s\n", kept.what.c_str());
+    }
     if (!roster_selection_ready_ || awaiting_window_handover_) return;
     const auto status = roster_selection_->save(shell_);
     if (!status.ok() && !reported_roster_selection_write_error_) {
