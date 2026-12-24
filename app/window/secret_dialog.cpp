@@ -112,7 +112,8 @@ Status SecretDialogController::open_impl(std::uint64_t tab_id,
                                          std::string request_id,
                                          bool ai_initiated,
                                          std::string line) {
-    if (tab_id == 0) return Status::refused("secret dialog requires non-zero tab_id");
+    // A request in its own words is the whole window's, whichever tab is in front (v1.0.80 src/view.cpp): tab 0.
+    if (tab_id == 0 && line.empty()) return Status::refused("secret dialog requires non-zero tab_id");
     if (!is_safe_ai_name(ai_name)) return Status::refused("invalid vault AI name");
     if (!is_safe_segment(account)) return Status::refused("invalid vault account name");
     if (!is_safe_segment(key_name)) return Status::refused("invalid vault key name");

@@ -59,8 +59,6 @@ void UnifiedWindowEngine::show_secret_ask() {
         return;
     }
     if (wanted == 0 || dialog.is_open()) return;
-    const auto* tab = shell_.tab_strip().active_tab();
-    if (tab == nullptr || tab->group != window::TabGroup::Ai) return;
     const std::string asker = ask->asker.empty() ? std::string("nexus") : ask->asker;
     // Who asks and why, or what nexus says of it, in the game's words (v1 src/view.cpp askLine).
     namespace jl = starlark::detail;
@@ -71,8 +69,9 @@ void UnifiedWindowEngine::show_secret_ask() {
     jl::JsonValue line;
     std::string bad;
     const bool have = said.ok && jl::parse_json(said.result_json, line, bad) && line.as_string() != nullptr;
-    if (shell_.open_ai_vault_prompt(tab->tab_id, asker, ask->account, ask->what, std::to_string(ask->id),
-                                    have ? *line.as_string() : std::string()).is_ok()) {
+    // Tab 0: over the whole window, whichever tab is in front.
+    if (shell_.open_ai_vault_prompt(0, asker, ask->account, ask->what, std::to_string(ask->id),
+                                    have ? *line.as_string() : ask->account + ": " + ask->what).is_ok()) {
         shown_secret_ = wanted;
     }
 }

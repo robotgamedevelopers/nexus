@@ -594,8 +594,8 @@ Status WindowShell::open_ai_vault_prompt(std::uint64_t tab_id,
                                          std::string request_id,
                                          std::string line) {
     const TabState* tab = tabs_.find_tab(tab_id);
-    if (tab == nullptr) return Status::not_found("unknown tab_id for AI vault prompt");
-    if (tab->group != TabGroup::Ai) return Status::refused("AI vault prompt requires an AI tab");
+    if (tab_id != 0 && tab == nullptr) return Status::not_found("unknown tab_id for AI vault prompt");
+    if (tab_id != 0 && tab->group != TabGroup::Ai) return Status::refused("AI vault prompt requires an AI tab");
     if (!secrets_.is_open()) {
         pre_secret_focus_id_ = renderer_.focused_widget_id();
     }

@@ -161,8 +161,6 @@ int run(const std::string& repo_root) {
     require(!server.secrets()->window_linked(), "the window is gone");
     {
         Desktop desktop(server, config);
-        // Its dialog has the keyboard already, so the tab's prompt never gets it (Desktop::select waits for that).
-        require(desktop.shell().select_tab(desktop.tab("alpha").tab_id, 0).is_ok(), "alpha's tab");
         auto& dialog = desktop.shell().secret_dialog();
         require(desktop.pump_until([&] { return dialog.is_open(); }), "the next window shows it");
         key(desktop.window(), 27);
@@ -253,7 +251,6 @@ void held(const std::string& repo_root) {
 
     Desktop desktop(server, config);
     const auto alpha = desktop.tab("alpha");
-    require(desktop.shell().select_tab(alpha.tab_id, 0).is_ok(), "alpha's tab");
     auto& dialog = desktop.shell().secret_dialog();
     require(desktop.pump_until([&] { return dialog.is_open(); }), "the window that comes later is asked");
     require(dialog.card().line == "acct-alpha has no login it can use: paste its oauth-token to sign it in", "in nexus's words");
