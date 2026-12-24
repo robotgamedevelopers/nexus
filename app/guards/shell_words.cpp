@@ -433,10 +433,10 @@ std::vector<SimpleCommand> simple_commands(std::string_view line, bool read_comm
                    (c == '&' && i + 1 < line.size() && line[i + 1] == '>')) {
             // 2>&1, <&3, >|f and &>f: part of the redirection, and no end of the command. An escaped or quoted > is a
             // word's own.
-            if (c == '&' && i + 1 < line.size() && line[i + 1] == '>' && line[i - (i > 0 ? 1 : 0)] != '>') flush();
+            if (c == '&' && i + 1 < line.size() && line[i + 1] == '>' && (i == 0 || line[i - 1] != '>')) flush();
             word += c;
             in_word = true;
-        } else if ((c == '>' || c == '<') && in_word && word != "&" && word.back() != '>' && word.back() != '<' &&
+        } else if ((c == '>' || c == '<') && in_word && !word.empty() && word != "&" && word.back() != '>' && word.back() != '<' &&
                    word.front() != '{' && !std::all_of(word.begin(), word.end(), [](char d) { return d >= '0' && d <= '9'; })) {
             // A redirection starts a word of its own (codex>/dev/null), but for the descriptor before it.
             flush();

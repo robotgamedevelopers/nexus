@@ -596,6 +596,7 @@ void test_landing_reader_cases() {
         CHECK_DETAIL(judge(line).kind == Kind::kill, line);
     }
     CHECK(judge("git status >/dev/null 2>&1").kind == Kind::allow);
+    CHECK(judge("echo \"\">f; ''>f; &>f").kind == Kind::allow);
     CHECK(judge("echo a>b; [ 1 -lt 2 ] && echo $((3>2))").kind == Kind::allow);
     // However it is nested, a line costs a bounded amount of reading, and one past it is refused.
     std::string chain;
