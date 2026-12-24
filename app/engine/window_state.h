@@ -6,7 +6,7 @@
 // The clock is the one thing that moves by itself, once a second, as v1.0.80 asked its rules (src/window_clock.h). Long data (a
 // transcript's text, terminal cells, image bytes, a draft) never goes here: its element reads it through WindowFacts.
 //
-// While the window is locked only `window`, `lock` and `link` are made: nothing of the conversation, not even a tab's
+// While the window is locked only `window`, `lock`, `link` and `text` are made: nothing of the conversation, not even a tab's
 // name, reaches the game.
 #pragma once
 

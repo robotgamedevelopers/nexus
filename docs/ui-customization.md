@@ -60,7 +60,7 @@ The engine names one module, `scripts/views/window.star`, and calls it only when
 
 `state` has one section for each part of the window (`app/engine/window_state.h` lists them): `window`, `lock`, `link`,
 `clock` (the date and time, which change once a second and so call `frame` once a second), `tabs`, `dashboard` (how often
-the page was asked to go home and to reload), `text` (the text scale's `steps`), `session`, `prompt`, `menu`, `modal`, `find`, `terminal`. While the window is locked only the first three are
+the page was asked to go home and to reload), `text` (the text scale's `steps`), `session`, `prompt`, `menu`, `modal`, `find`, `terminal`. While the window is locked only the first three and `text` are
 there. Long data (a transcript's text, an image's bytes) is not in it: the element that shows it reads it from the
 window's sync.
 
@@ -127,6 +127,13 @@ still decides the rest. A piece that adds an action to `app/engine/window_action
 there, and its keys follow the rules from then on. `nexus_ui set` takes `tab_navigation` and
 `tab_navigation_wrap`; it still refuses `repeating_keys`, `sounds` and `ui_keys`: until it takes them, change their shipped values in the script. A key's name is made in one place, `app/engine/window_keys.h`, for macOS, Linux and Windows.
 
+## The text scale
+
+Command-plus and Command-minus make the whole window's text larger or smaller, by `ui_style` `zoom_step` between `zoom_min` and
+`zoom_max`. A part knows nothing of it: `window.star` gives each its settings with every length that goes with the text already
+multiplied, by the table in `scripts/views/window_zoom.star`. Add a new such setting there, or it stays as it is at every scale.
+A length that is no setting is multiplied where it is used, by `ui_style.text_scale` (1 when it is not there).
+
 ## Tabs moved between groups
 
 `tab_groups` says which kinds of tab each group holds and, in `accepts_from`, from which other groups it takes one:
@@ -190,8 +197,8 @@ lives in a module of its own (`application_window`), which only the window role 
 build made.
 
 Not yet ported, from v1's `windowTheme` and the strip:
-- the text zoom factor `k` everywhere but in a dashboard's page (every other size is at zoom 1): the scale is kept, and
-  `window_config.star` `text_scale(state, config)` gives it to any part;
+- the text scale in the hand-drawn prompt, and in the few lengths that are no setting (the find bar's gaps, an image's
+  greatest height, the stroke of a lamp that is out, a table's rules);
 - the overlay's faded `bg0` (`overlay_opacity`);
 - the prompt's selection colour (`textSelection` keeps the palette's);
 - the selected pill's HDR lift (only SDR);
