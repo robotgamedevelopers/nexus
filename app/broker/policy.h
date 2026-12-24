@@ -59,6 +59,8 @@ struct BrokerDirectory {
     std::string broker_agent_socket;
     std::string github_config_dir;
     std::string github_secret_name = "GH_TOKEN";
+    // The gh nexus_github runs; empty: resolve_github_program's fixed list (ssh_github.h).
+    std::string github_program;
     std::vector<std::string> known_secret_names;
     std::set<std::string> github_write_ais;
     std::map<std::string, std::set<std::string>> github_write_repos;

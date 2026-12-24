@@ -192,6 +192,8 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/engine.cpp
         engine/channel_lines.h
         engine/line_buffer.h
+        engine/broker_walled_run.h
+        engine/broker_walled_run.cpp
         engine/composer_checkpoint.h
         engine/roster_selection.h
         engine/roster_settings.h
@@ -722,6 +724,33 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_walled_runner_functional_test COMMAND app_engine_walled_runner_functional_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_walled_runner_functional_test)
         set_tests_properties(app_engine_walled_runner_functional_test PROPERTIES LABELS functional TIMEOUT 60)
+
+        # Row 1.12: nexus_ssh and nexus_github planned by the broker and run through the walled runner (fake backend).
+        add_executable(app_broker_walled_run_test tests/broker_walled_run_test.cpp)
+        target_link_libraries(app_broker_walled_run_test PRIVATE nexus_app_engine)
+        target_include_directories(app_broker_walled_run_test PRIVATE
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/..
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_options(app_broker_walled_run_test PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_broker_walled_run_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_broker_walled_run_test)
+        add_test(NAME app_broker_walled_run_test COMMAND app_broker_walled_run_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_broker_walled_run_test)
+        set_tests_properties(app_broker_walled_run_test PROPERTIES LABELS unit TIMEOUT 60)
+        if(NOT WIN32)
+            add_executable(app_broker_walled_run_functional_test tests/broker_walled_run_functional_test.cpp)
+            target_link_libraries(app_broker_walled_run_functional_test PRIVATE nexus_app_engine)
+            target_include_directories(app_broker_walled_run_functional_test PRIVATE
+                                       ${CMAKE_CURRENT_SOURCE_DIR}/..
+                                       ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+            target_compile_options(app_broker_walled_run_functional_test PRIVATE ${app_warnings})
+            file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_broker_walled_run_functional_test)
+            add_test(NAME app_broker_walled_run_functional_test COMMAND app_broker_walled_run_functional_test
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_broker_walled_run_functional_test)
+            set_tests_properties(app_broker_walled_run_functional_test PROPERTIES LABELS functional TIMEOUT 60)
+        endif()
 
         # Build guard: forbid new synchronous spawn/wait/poll/sleep calls above pinned exact per-file counts.
         add_test(NAME app_engine_no_loop_spawn_or_sleep

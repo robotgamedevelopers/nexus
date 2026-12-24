@@ -2,10 +2,14 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "app/broker/json.h"
@@ -59,6 +63,63 @@ struct BrokerInfraResult {
 
 BrokerInfraResult handle_own(const CallerContext& caller, const JsonValue& args, OwnedWorkLedger& ledger);
 
+// The private staging folder of one nexus_ssh copy and the checked local file it comes from or goes to; removed when
+// the last holder lets go (row 1.12).
+struct ScpStage;
+
+// v1.0.80's own timeoutSeconds (drivers/rpc/nexus_rpc/served.py): any length, no ceiling. A deadline past FOREVER
+// (about 68 years) is the same as none and is never an error. nexus_ssh run and wait give ssh JOB_SLACK more seconds
+// than the call waits (broker_tools.py JOB_SLACK), so timeoutSeconds 0 ("only look") still has a bounded process.
+inline constexpr std::int64_t kBrokerForeverSeconds = 2147483647;
+inline constexpr std::int64_t kSshJobSlackSeconds = 60;
+inline constexpr std::int64_t kSshJobDefaultSeconds = 150;
+inline constexpr std::int64_t kSshCopyDefaultSeconds = 600;
+inline constexpr std::int64_t kGithubDefaultSeconds = 600;
+
+// One nexus_ssh or nexus_github call, checked and planned before anything runs (row 1.12). Not ready: `refusal` is
+// the whole answer. Ready: `spec` is the program the broker runs for the caller (its environment holds no secret),
+// `secret_env` the secrets put in its environment after the plan (environment name, vault name), never in argv,
+// and the rest is what finish_ssh / finish_github need once it has run. The identity is the caller's, which the
+// transport bound; nothing in the arguments chooses it.
+struct BrokerRunPlan {
+    bool ready = false;
+    BrokerInfraResult refusal;
+    std::string tool;
+    CommandSpec spec;
+    std::vector<std::pair<std::string, std::string>> secret_env;
+    // The process's own bound in ms: never 0 for these tools (a value past FOREVER is clamped to it).
+    std::uint64_t timeout_ms = 0;
+    // The seconds the call asked for, or its default: the number its timed-out words name.
+    std::int64_t timeout_seconds = 0;
+    std::string action, target, capability, what, ssh_command, ssh_job;
+    AccessDomain domain = AccessDomain::robotgamedevelopers;
+    std::vector<std::string> key_names;
+    std::shared_ptr<ScpStage> stage;
+};
+
+// What the broker does with a plan's finished run: called once, on the broker's owner thread.
+using BrokerRunDone = std::function<void(const CommandOutput&)>;
+
+// `supported_key_types` are the ssh key types the host's ssh knows (`ssh -Q key`); empty takes the fallback set
+// select_ssh_key_algorithms gives. Nothing here runs a program.
+BrokerRunPlan plan_ssh(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,
+                       const BrokerDirectory& dir, const std::vector<std::string>& inherited_env,
+                       const std::set<std::string>& supported_key_types);
+BrokerInfraResult finish_ssh(const CallerContext& caller, const BrokerRunPlan& plan, const CommandOutput& out,
+                             OwnedWorkLedger& ledger);
+BrokerRunPlan plan_github(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,
+                          const BrokerDirectory& dir, const std::vector<std::string>& inherited_env);
+BrokerInfraResult finish_github(const BrokerRunPlan& plan, const CommandOutput& out);
+
+// The gh the broker runs: dir.github_program when set, else the first of /opt/homebrew/bin/gh, /usr/local/bin/gh and
+// /usr/bin/gh that is a regular file (v1: the server login's gh, else /opt/homebrew/bin/gh), else /usr/bin/gh.
+std::string resolve_github_program(const BrokerDirectory& dir);
+
+// The words a call that ran out of its own time gets (v1.0.80 broker_tools.py timed_out_words).
+std::string broker_timed_out_words(const std::string& what, std::int64_t seconds);
+
+// The synchronous path (a ProcessRunner, as the standalone broker and the tests use): plan, run, finish. Secrets in
+// a plan's secret_env are not looked up here: only the engine's walled path injects them.
 BrokerInfraResult handle_ssh(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,
                              const BrokerDirectory& dir, ProcessRunner& runner, OwnedWorkLedger& ledger,
                              const std::vector<std::string>& inherited_env);
