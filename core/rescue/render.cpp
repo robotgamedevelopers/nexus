@@ -340,7 +340,10 @@ Status RescueSession::on_input(const nexus::core::interface::Input& input, const
         }
         // A printable key reaches the shell as the text event the window sends with it: here only the keys with no
         // text of their own (Enter, the arrows, ...) and control chords are typed, so nothing is typed twice.
-        if (kc == KeyCode::unknown && (input.modifiers & nexus::core::interface::mod::control) == 0) {
+        // Nor is a key that is a name and no character, whatever is held: a modifier (X11's 0xFFxx, Command on a Mac) or
+        // one of AppKit's function keys (0xF7xx).
+        const bool names_a_key = input.key_sym >= 0xF700u && input.key_sym <= 0xFFFFu;
+        if (kc == KeyCode::unknown && (names_a_key || (input.modifiers & nexus::core::interface::mod::control) == 0)) {
             result.consumed = true;
             return {};
         }

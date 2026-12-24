@@ -98,4 +98,20 @@ inline bool translate_mac_scroll(NSView* view, bool& began_inside, NSPoint windo
     return true;
 }
 
+// Command's own press and release, which AppKit reports only as a change of the modifiers: `keysym`s are X11's Super_L and
+// Super_R, as Linux names the same keys. False for every other key. As v1's window heard it (Prax's flagsChanged): the
+// device's own bit tells the two Commands apart, so one let go while the other is held is still a release.
+inline bool translate_mac_command_key(std::uint16_t key_code, NSEventModifierFlags flags, WindowEvent& out) noexcept {
+    constexpr std::uint16_t kLeft = 0x37, kRight = 0x36;                       // kVK_Command, kVK_RightCommand
+    constexpr NSEventModifierFlags kLeftHeld = 0x0008, kRightHeld = 0x0010;    // NX_DEVICELCMDKEYMASK, NX_DEVICERCMDKEYMASK
+    if (key_code != kLeft && key_code != kRight) return false;
+    const NSEventModifierFlags own = key_code == kLeft ? kLeftHeld : kRightHeld;
+    const bool told_apart = (flags & (kLeftHeld | kRightHeld)) != 0;           // a made-up event may carry neither bit
+    const bool down = (flags & NSEventModifierFlagCommand) != 0 && (!told_apart || (flags & own) != 0);
+    out.kind = down ? interface::InputKind::key_down : interface::InputKind::key_up;
+    out.key_code = key_code;
+    out.key_sym = key_code == kLeft ? 0xFFEBu : 0xFFECu;
+    return true;
+}
+
 }  // namespace nexus::core::window
