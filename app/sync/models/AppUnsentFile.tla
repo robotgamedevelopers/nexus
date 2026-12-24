@@ -89,6 +89,13 @@ Send ==
         /\ pend' = [pend EXCEPT ![i].out = TRUE, ![i].ever = TRUE]
     /\ UNCHANGED <<line, last, kept, floor, broken, file, pressed, lines, breaks>>
 
+(* A hello, or the watermark by itself, says what was answered: the server need not keep it. *)
+Report ==
+    /\ srv[line].drained < Floor
+    /\ srv' = [srv EXCEPT ![line].last = Max(@, Floor), ![line].drained = Floor,
+                          ![line].by = [n \in 1..Max(srv[line].last, Floor) |-> IF n \in DOMAIN @ THEN @[n] ELSE 0]]
+    /\ UNCHANGED <<line, last, pend, kept, floor, broken, file, ran, pressed, lines, breaks, crossed>>
+
 Hear ==
     \E i \in DOMAIN pend :
         /\ pend[i].out
@@ -142,7 +149,7 @@ TakeOver ==
     /\ kept' = TRUE /\ floor' = Acked
     /\ UNCHANGED <<line, last, broken, file, srv, ran, pressed, lines, breaks, crossed>>
 
-Next == Press \/ Send \/ Hear \/ Relink \/ Save \/ Break \/ Mend \/ Leave \/ Crash \/ TakeOver
+Next == Press \/ Send \/ Report \/ Hear \/ Relink \/ Save \/ Break \/ Mend \/ Leave \/ Crash \/ TakeOver
 
 Spec == Init /\ [][Next]_vars
 

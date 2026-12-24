@@ -296,6 +296,6 @@ int main(int argc, char** argv) {
     }
     std::fprintf(f, ">>\n====\n");
     if (std::fclose(f) != 0) return 1;
-    std::printf("unsent_file_walk: %zu records\n", records.size());
+    std::printf("unsent_file_walk: seed %s records %zu%s\n", argv[1], records.size(), w.faulty ? " (faulty)" : "");
     return 0;
 }
