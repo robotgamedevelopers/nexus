@@ -113,6 +113,8 @@ public:
 
     // Whether a key or text is for the element that has the keyboard, and taking the keyboard away.
     bool keyboard(const core::interface::Input& input) const;
+    // Whether the element that takes this key says that it types nothing (Element::keeps_text).
+    bool keeps_text(const core::interface::Input& input) const;
     void blur();
 
     // The caret and the cursor, as of the last run.
