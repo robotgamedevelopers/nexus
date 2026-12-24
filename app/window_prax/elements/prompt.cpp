@@ -10,7 +10,7 @@
 #include "scanner_glow.h"
 
 #include "pr/color.h"
-#include "pr/color_transfer.h"
+#include "pr/color_space.h"
 #include "pr/kit_input.h"
 #include "pr/layout_frame.h"
 #include "pr/layout_query.h"
