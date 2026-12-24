@@ -503,7 +503,7 @@ private:
     // model_limit.h: the person chose another model. In memory, for the caller's own write: false when nothing waited.
     bool take_model_choice(Runtime& rt);
     // After that write: what was held goes now, the queue, then a held wake.
-    Status go_on_after_choice(const std::string& session_id, Runtime& rt);
+    void go_on_after_choice(const std::string& session_id, Runtime& rt);
     Status apply_settings(Runtime& rt);
     bool settings_answered(Runtime& rt, std::string_view line);
     void model_of_turn_is_none(Runtime& rt);

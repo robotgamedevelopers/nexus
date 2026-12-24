@@ -138,6 +138,24 @@ void test_the_stop_ends_it_for_good() {
     CHECK(!awaits_choice(b.snap()) && b.mgr->end_stop_by_person("7", 1000).is_ok() && !awaits_choice(b.snap()));
 }
 
+// A sign-in lifts its own hold and no other; another account is the choice made.
+void test_a_sign_in_and_another_account() {
+    Bench b(Harness::Mock, "main");
+    b.limit(b.prompt("one"));
+    CHECK(b.mgr->submit_prompt("7", "two").is_ok());
+    proto::Error refused;
+    refused.code = proto::ErrorCode::NoCredential;
+    refused.cause = "refused";
+    b.say(refused);
+    CHECK(b.snap().sign_in_held && b.mgr->resume_after_sign_in("7", 1000).is_ok());
+    CHECK(awaits_choice(b.snap()) && b.snap().open_turn == 0 && b.snap().queue.size() == 1);
+    auto other = b.snap().config;
+    other.account = "spare";
+    CHECK(b.mgr->create_or_update_session(other).is_ok() && !awaits_choice(b.snap()));
+    other.account = "main";
+    CHECK(b.mgr->create_or_update_session(other).is_ok() && !awaits_choice(b.snap()));
+}
+
 // A write that fails changes nothing: the choice still waits.
 void test_a_failed_write() {
     Bench b(Harness::Mock, "main");
@@ -180,6 +198,7 @@ void test_claude_says_it() {
 int main() {
     test_a_choice_waits();
     test_the_stop_ends_it_for_good();
+    test_a_sign_in_and_another_account();
     test_a_failed_write();
     test_what_is_no_model_limit();
     test_claude_says_it();

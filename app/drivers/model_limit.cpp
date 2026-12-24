@@ -33,13 +33,14 @@ bool DriverSessionManager::take_model_choice(Runtime& rt) {
     return true;
 }
 
-Status DriverSessionManager::go_on_after_choice(const std::string& session_id, Runtime& rt) {
-    if (Status ds = drain_queue_internal(rt, last_now_ms_); !ds.is_ok()) return ds;
-    if (rt.snap.open_turn == 0 && rt.snap.wake_pending && !rt.snap.driver_down && !rt.snap.sign_in_held &&
+void DriverSessionManager::go_on_after_choice(const std::string& session_id, Runtime& rt) {
+    // The choice is made and stored; what it lets go stays held, in the store, when it cannot go now.
+    Status gone = drain_queue_internal(rt, last_now_ms_);
+    if (gone.is_ok() && rt.snap.open_turn == 0 && rt.snap.wake_pending && !rt.snap.driver_down && !rt.snap.sign_in_held &&
         !rt.snap.stopped_by_person) {
-        return send_automated_wake(session_id, "Automated wake: another model was chosen; resuming held work.", last_now_ms_);
+        gone = send_automated_wake(session_id, "Automated wake: another model was chosen; resuming held work.", last_now_ms_);
     }
-    return Status::ok();
+    if (!gone.is_ok()) log_line("nexus drivers[" + session_id + "]: what waited for the model's choice waits on: " + gone.message());
 }
 
 } // namespace nexus::app::drivers

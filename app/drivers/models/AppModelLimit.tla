@@ -3,7 +3,9 @@
 (* turn opens until the person chooses another model, stops the AI, or the     *)
 (* limit is otherwise over, and what came meanwhile waits in the queue, in     *)
 (* order. "person" and "peer" are whose a queued prompt is: a stop keeps the   *)
-(* other AIs' alone.                                                           *)
+(* other AIs' alone. Left out: a hold for a missing login, credits and the    *)
+(* harness's own wakes, whose turns open through the same one gate (sessions.cpp *)
+(* open_turn_internal) and are app_drivers_model_limit's to test.              *)
 EXTENDS Naturals, Sequences
 
 CONSTANTS MaxQueue,

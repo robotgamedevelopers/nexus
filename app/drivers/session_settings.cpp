@@ -49,7 +49,8 @@ Status DriverSessionManager::set_model_or_effort(const std::string& session_id, 
     if (rt.adapter) rt.adapter->set_parent_model_effort(cfg.model, cfg.effort);
     log_line("nexus drivers[" + session_id + "]: model: " + (cfg.model.empty() ? "default" : cfg.model) + ", effort " +
              (cfg.effort.empty() ? "default" : cfg.effort));
-    return chosen ? go_on_after_choice(session_id, rt) : Status::ok();
+    if (chosen) go_on_after_choice(session_id, rt);
+    return Status::ok();
 }
 
 namespace {

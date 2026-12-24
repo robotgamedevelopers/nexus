@@ -1145,6 +1145,7 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
         it->second.snap.config.account_home != cfg.account_home) {
         if (it->second.snap.config.account != cfg.account) {
             it->second.snap.credits.account_changed();
+            it->second.snap.model_limit.waiting = false;    // another account is the choice made
         }
         if (it->second.snap.sign_in_held) {
             it->second.snap.sign_in_held = false;
@@ -1528,6 +1529,8 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     if (rt.snap.driver_down || rt.snap.sign_in_held) {
         return Status::refused("cannot open turn while driver is down or held for sign-in");
     }
+    // Every caller holds its prompt first; this is the one gate behind them all (v1 Supervisor::advance, :2606).
+    if (awaits_choice(rt.snap)) return Status::refused("the model is at its limit: the person chooses first");
     if (Status as = apply_settings(rt); !as.is_ok()) return as;
     // start_driver also re-decides a live driver: one started under a decision that no longer holds is restarted.
     if (!rt.snap.driver_alive || rt.proc == nullptr || launch_key(rt.snap.config) != rt.started_key) {
@@ -2364,7 +2367,8 @@ Status DriverSessionManager::resume_after_sign_in(const std::string& session_id,
     Status ps = persist_session(rt.snap);
     if (!ps.is_ok()) return ps;
 
-    if (!rt.snap.driver_down && rt.snap.open_turn == 0 && stop_rule::opensByItself(rt.snap.stopped_by_person)) {
+    if (!rt.snap.driver_down && rt.snap.open_turn == 0 && stop_rule::opensByItself(rt.snap.stopped_by_person) &&
+        !awaits_choice(rt.snap)) {
         if (!rt.snap.queue.empty()) {
             before_queued_open(rt);
             SessionSnapshot::QueuedPrompt next_p = std::move(rt.snap.queue.front());
@@ -3259,7 +3263,8 @@ Status DriverSessionManager::apply_model_effort_command(const std::string& sessi
         return status;
     }
     if (rt.adapter) rt.adapter->set_parent_model_effort(cfg.model, cfg.effort);
-    return chosen ? go_on_after_choice(session_id, rt) : status;
+    if (chosen) go_on_after_choice(session_id, rt);
+    return status;
 }
 
 Status DriverSessionManager::submit_user_command(const std::string& session_id, std::string command_text,

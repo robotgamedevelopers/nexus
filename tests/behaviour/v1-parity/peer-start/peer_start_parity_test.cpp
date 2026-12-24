@@ -33,8 +33,8 @@
 // v1 behaviour this card does not drive, and why:
 //   * blocked on a prompt with the driver not running: v1's one such state is the person's choice after a model limit
 //     (state_.modelLimitPending, supervisor.cpp:1398, :2606-2609; the message is given to the driver and nothing starts
-//     until the person chooses). v2 has no model-limit choice (app/drivers/sessions.cpp:403 only names the code), so
-//     there is no state to drive. No v1 test pins peer mail in it either.
+//     until the person chooses). v2 holds the message the same way (app/drivers/model_limit.h; its test
+//     is app_drivers_model_limit), with no driver started for it. No v1 test pins peer mail in it either.
 //
 // No real time, sockets, network or processes: a ManualClock, an in-memory scripted ProcessHost, a working directory of
 // the test's own. Every wait is a bounded number of engine passes.
