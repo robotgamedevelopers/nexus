@@ -227,7 +227,14 @@ Status DriverSessionManager::set_aside_session(const std::string& session_id, st
         for (const auto& text : unsent) said += "\n\u2022 " + text;
         snap.transcript.push_back(Item{Item::Kind::Notice, 0, std::move(said)});
     }
-    if (carried == 0) return persist_session(snap);
+    // Done again after a crash, the mail may have been handed on already and not opened a turn yet.
+    const auto hand_on = [&] {
+        return heir == sessions_.end() ? Status::ok() : drain_queue_internal(heir->second, last_now_ms_);
+    };
+    if (carried == 0) {
+        const Status kept = persist_session(snap);
+        return kept.is_ok() ? hand_on() : kept;
+    }
     const Status moved = store_.transact([&](store::Transaction& tx) {
         const auto put = [&](const SessionSnapshot& s) {
             return tx.put(std::string(kSessionKind), s.config.session_id, encode_session_record(s), store::SchemaVersion{1, 1, 1});
@@ -236,7 +243,7 @@ Status DriverSessionManager::set_aside_session(const std::string& session_id, st
         return first.is_ok() ? put(heir->second.snap) : first;
     });
     if (!moved.is_ok()) return moved;       // the store is done for: the server ends, and the next has it as it was
-    return drain_queue_internal(heir->second, last_now_ms_);
+    return hand_on();
 }
 
 } // namespace nexus::app::drivers
