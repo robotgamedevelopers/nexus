@@ -598,12 +598,15 @@ void release_sees() {
     // credentials.json that another login could have written: v1 takes none of it, so nobody gets a secret by it, and the import
     // is released all the same.
     const std::string names = v1 + "/nexus-config/credentials.json";
+    fs::rename(v1 + "/vault/birch/acct-south", home + "/set-aside");  // this vault of its own has the secret as well
+    check(seat(fresh(), "birch").count("MOX_BIRCH") == 1, "birch gets its mailbox's secret by its own login's file");
     check(::chmod(names.c_str(), 0664) == 0, "chmod");
     const std::string open_names = fresh();
     check(seat(open_names, "birch").count("MOX_BIRCH") == 0, "birch gets no mailbox secret by a file another login could write");
     const Status as_read = release(open_names);
     check(as_read.ok(), "and that import is released: " + as_read.message);
     check(::chmod(names.c_str(), 0600) == 0, "chmod");
+    fs::rename(home + "/set-aside", v1 + "/vault/birch/acct-south");
     const std::string whole = fresh();
     const int fd = ::open((v1 + "/store").c_str(), O_RDONLY | O_DIRECTORY);
     check(fd >= 0 && ::flock(fd, LOCK_EX | LOCK_NB) == 0, "a stand-in v1 holds its store lock");
