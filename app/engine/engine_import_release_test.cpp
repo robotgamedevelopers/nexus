@@ -27,6 +27,7 @@
 #include <fstream>
 #include <memory>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -110,13 +111,23 @@ int main() {
         nexus::app::engine::EngineConfig first;
         first.state_dir = to;
         first.clock_override = &first_clock;
-        {
+        const auto open_once = [&] {
             nexus::app::engine::UnifiedServerEngine eng(first);
             const auto opened = eng.open(false);
             check(opened.ok(), "the engine opens the release: " + opened.what);
             eng.close();
+        };
+        open_once();
+        const auto after = records();
+        std::set<std::uint64_t> commits;  // the versions the first open wrote: each tab's launch settings, all in one commit
+        for (const auto& [id, version] : after) {
+            const auto was = before.find(id);
+            if (was == before.end() || was->second != version) commits.insert(version);
         }
-        check(before.size() == 3 && records() == before, "and leaves every session's record as the import made it");
+        check(before.size() == 3 && after.size() == 3 && commits.size() <= 1,
+              "and writes the sessions' launch settings in one commit at most (" + std::to_string(commits.size()) + ")");
+        open_once();
+        check(records() == after, "and the next open leaves every session's record as it is");
     }
 
     const std::string held_text = mig::testing::fixture_held_entry().text;
