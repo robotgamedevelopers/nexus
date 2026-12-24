@@ -193,4 +193,5 @@ finds it as it was; but core replaces the server and the window of its own machi
 window that crashes takes the terminals with it, until core holds their shells (docs/design/nexus-2.md, held processes).
 Only the link core makes on the server's own machine is the owner's; a window on another machine is served no terminal
 until its link carries whose it is. The model is
-`app/terminals/models/AppTerminals.tla`, bound to the code by `tests/terminals_walk.cpp`.
+`app/terminals/models/AppTerminals.tla`, with `AppTerminalHistory.tla` for the lines that left the screen and
+`AppTerminalFrames.tla` for how a state of many frames is sent; each is bound to the code by a walk (`tests/*_walk.cpp`).

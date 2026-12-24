@@ -86,6 +86,7 @@ private:
     std::unique_ptr<TerminalHost> host_;
     std::vector<TerminalRef> reported_;
     std::vector<TerminalRef> views_;
+    std::vector<std::pair<TerminalRef, std::string>> shown_;    // what views_ was made of: each with its reopener's name
     std::uint64_t revision_ = 1;
     std::map<std::string, Client> clients_;
 };
@@ -100,6 +101,14 @@ public:
 
     // Reads what came (at most `max_frames` frames), then sends what is due. Never waits.
     void tick(std::size_t max_frames = static_cast<std::size_t>(-1));
+
+    // The state in flight, for the model's trace check (models/AppTerminalFrames.tla).
+    struct Flow {
+        bool heard = false;         // the window said hello on this link
+        bool going = false;         // a state is in flight
+        std::uint64_t number = 0, sent = 0, taken = 0;
+    };
+    Flow flow() const { return {!token_.empty(), state_ != nullptr, state_number_, frames_sent_, frames_taken_}; }
 
 private:
     void take(std::uint8_t type, store::ByteSpan body);
@@ -166,6 +175,8 @@ public:
     std::uint64_t revision() const { return revision_; }
     std::vector<TerminalRefusal> take_refusals();
     std::size_t unanswered() const { return outbox_.size(); }
+    // Whether the server answered this link's hello.
+    bool linked() const { return linked_; }
     // The frames of the server's taken in so far.
     std::uint64_t taken() const { return taken_; }
 

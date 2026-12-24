@@ -12,6 +12,7 @@
 //   flood    a shell that writes without end leaves the others and the window's keys alone
 //   stop     the server's end ends every shell
 //   asks     a program that asks the emulator and never reads the answers (Prax only)
+//   late     the end of a shell is told with a report that still waits
 //   held     a terminals' thread the system holds does not hold the server's end
 //   none     a server with no emulator, or whose shell is missing, says so in the terminal
 //
@@ -366,6 +367,34 @@ void test_stop() {
 }
 
 // A program that asks and asks, and never reads the answers: they are not kept without end, and keys still reach it.
+// A shell's end is in the report that waits, though the loop has not taken it: a reopen read next must know.
+void test_late() {
+    TerminalRunner runner([] {
+        ShellLaunch s = shell();
+        s.arguments = {"-c", "echo $$ > " + work + "/pid; echo first; sleep 0.3; exit 3"};
+        return s;
+    }, screens());
+    TerminalEffect e;
+    e.kind = TerminalEffect::Kind::Spawn;
+    e.id = 1;
+    e.columns = 40;
+    e.rows = 5;
+    runner.post(std::move(e));
+    const auto end = Clock::now() + std::chrono::seconds(10);
+    pollfd p{runner.ready_fd(), POLLIN, 0};
+    CHECK(::poll(&p, 1, 10000) == 1);       // the first report waits, and is left
+    long pid = 0;
+    while (pid == 0 && Clock::now() < end) {
+        std::ifstream(work + "/pid") >> pid;
+        ::usleep(10000);
+    }
+    CHECK(pid > 0);
+    while (::kill(static_cast<pid_t>(pid), 0) == 0 && Clock::now() < end) ::usleep(10000);
+    ::usleep(200000);                       // reaped: its end is told in the same round
+    TerminalReport report;
+    CHECK(runner.pull(report) && report.ended.size() == 1 && report.ended[0].second == "exit 3");
+}
+
 void test_asks() {
 #if defined(NEXUS_TERMINAL_VTERM)
     Rig r;
@@ -421,7 +450,7 @@ int main(int argc, char** argv) {
     const std::vector<std::pair<std::string, void (*)()>> groups = {
         {"create", test_create}, {"modes", test_modes}, {"resize", test_resize}, {"exit", test_exit},
         {"close", test_close}, {"env", test_env}, {"relink", test_relink}, {"flood", test_flood},
-        {"stop", test_stop}, {"asks", test_asks}, {"held", test_held}, {"none", test_none}};
+        {"stop", test_stop}, {"asks", test_asks}, {"late", test_late}, {"held", test_held}, {"none", test_none}};
     ::signal(SIGPIPE, SIG_IGN);
     for (const auto& [name, run] : groups) {
         if (argc != 2 || name != argv[1]) continue;

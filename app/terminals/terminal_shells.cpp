@@ -369,7 +369,11 @@ void TerminalShells::report(TerminalReport& out) {
     changed_ = false;
     out.views.clear();
     for (auto& [id, t] : running_) out.views.push_back(view(*t));
-    for (auto& e : ended_) out.ended.push_back(std::move(e));
+    take_ended(out.ended);
+}
+
+void TerminalShells::take_ended(std::vector<std::pair<TerminalId, std::string>>& out) {
+    for (auto& e : ended_) out.push_back(std::move(e));
     ended_.clear();
 }
 

@@ -5,6 +5,7 @@
 // the low half of its id; the input's bytes name its window and its number.
 //
 //   app_terminals_walk SEED STEPS OUT.tla [--faulty-count | --faulty-fate | --faulty-epoch]
+//   app_terminals_walk --covers STEPS SEED...     fails unless these walks keep, reopen, expire and evict terminals
 //
 // --faulty-count makes the server forget, on a window's new link, how many of its actions it applied; --faulty-fate
 // asks terminal_fate with the server's epoch for the tab's, so a terminal lost to a restart reads as closed;
@@ -123,6 +124,8 @@ public:
     }
 
     bool fine() const { return fine_; }
+    struct Covers { int kept = 0, reopened = 0, expired = 0, evicted = 0, restarted = 0; };
+    const Covers& covers() const { return covers_; }
     std::size_t records() const { return steps_.size(); }
 
     void step() {
@@ -168,7 +171,7 @@ public:
                     return did(c, "close", x, keep);
                 }
                 case 'o':
-                    if (!room || (!any_kept() && below(8) != 0)) break;     // few with none kept
+                    if (!room || (kept_now().empty() && below(8) != 0)) break;     // few with none kept
                     if (w.linked) ack(c);
                     w.window->reopen("again");
                     return did(c, "reopen", 0, 0);
@@ -199,6 +202,7 @@ public:
                         }
                         ++run_;
                         start_run();
+                        ++covers_.restarted;
                         record("restart", 0);
                         return;
                     }
@@ -331,6 +335,7 @@ private:
         const auto& client = centre_->client(w.token);
         const std::uint64_t before = client.applied;
         now_ms_ += 3;       // no two closes at one time
+        const std::set<TerminalId> kept = kept_now();
         shells_->spawned = 0;
         for (int i = 0; i < 200 && client.applied == before; ++i) w.server->tick(1);
         if (client.applied == before) return false;
@@ -339,23 +344,27 @@ private:
             --w.creates;
             taken_.insert(shells_->spawned);
         }
+        for (const TerminalId id : kept_now()) covers_.kept += kept.count(id) == 0;
+        for (const TerminalId id : kept) {
+            const auto* e = centre_->book().find(id);
+            covers_.evicted += e == nullptr;
+            covers_.reopened += e != nullptr && !e->kept;
+        }
         record("deliver", c, shells_->spawned);
         return true;
     }
 
-    bool any_kept() const {
+    std::set<TerminalId> kept_now() const {
+        std::set<TerminalId> out;
         for (const auto& [id, e] : centre_->book().terminals()) {
-            if (e.kept) return true;
+            if (e.kept) out.insert(id);
         }
-        return false;
+        return out;
     }
 
     // The kept terminals' time passes: the oldest kept goes.
     bool expire() {
-        std::set<TerminalId> before;
-        for (const auto& [id, e] : centre_->book().terminals()) {
-            if (e.kept) before.insert(id);
-        }
+        const std::set<TerminalId> before = kept_now();
         if (before.empty()) return false;
         // Each was closed at a time of its own (deliver), so one goes; the clock is then set back, so that the others do
         // not go with the next step, unrecorded.
@@ -373,6 +382,7 @@ private:
             fine_ = false;
             return false;
         }
+        ++covers_.expired;
         record("expire", 0, static_cast<std::uint32_t>(gone));
         return true;
     }
@@ -460,6 +470,7 @@ private:
     std::uint64_t now_ms_ = 1000;
     int made_ = 0;
     bool fine_ = true;
+    Covers covers_;
     std::set<std::uint32_t> taken_;             // slots taken in this run
     std::vector<Delivered> old_[kSlots + 1];
     std::shared_ptr<Shells> shells_;
@@ -471,7 +482,27 @@ private:
 
 }  // namespace
 
+void run(Walk& walk, std::size_t steps) {
+    walk.record("init", 0);
+    for (std::size_t i = 0; i < 20 * steps && walk.records() < steps; ++i) walk.step();
+}
+
 int main(int argc, char** argv) {
+    if (argc >= 4 && std::strcmp(argv[1], "--covers") == 0) {
+        Walk::Covers all;
+        for (int i = 3; i < argc; ++i) {
+            Walk walk(static_cast<unsigned>(std::strtoul(argv[i], nullptr, 10)), {});
+            run(walk, static_cast<std::size_t>(std::strtoul(argv[2], nullptr, 10)));
+            all.kept += walk.covers().kept;
+            all.reopened += walk.covers().reopened;
+            all.expired += walk.covers().expired;
+            all.evicted += walk.covers().evicted;
+            all.restarted += walk.covers().restarted;
+        }
+        std::printf("app_terminals_walk: kept %d, reopened %d, expired %d, evicted %d, restarted %d\n", all.kept,
+                    all.reopened, all.expired, all.evicted, all.restarted);
+        return all.kept != 0 && all.reopened != 0 && all.expired != 0 && all.evicted != 0 && all.restarted != 0 ? 0 : 1;
+    }
     std::string fault;
     if (argc == 5 && std::strncmp(argv[4], "--faulty-", 9) == 0) fault = argv[4] + 9;
     if (argc < 4 || (argc == 5 && fault != "count" && fault != "fate" && fault != "epoch") || argc > 5) {
@@ -480,8 +511,7 @@ int main(int argc, char** argv) {
     }
     Walk walk(static_cast<unsigned>(std::strtoul(argv[1], nullptr, 10)), fault);
     const auto steps = static_cast<std::size_t>(std::strtoul(argv[2], nullptr, 10));
-    walk.record("init", 0);
-    for (std::size_t i = 0; i < 20 * steps && walk.records() < steps; ++i) walk.step();
+    run(walk, steps);
     if (fault.empty() && !walk.fine()) {
         std::fprintf(stderr, "app_terminals_walk: a window holds other terminals than the server shows\n");
         return 1;
