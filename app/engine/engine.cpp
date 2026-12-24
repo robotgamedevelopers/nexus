@@ -2188,7 +2188,11 @@ Status UnifiedServerEngine::open_components(
                bool& handled) {
             return dispatch_starlark_capability(cap, args, call_ctx, out, handled);
         });
-    starlark_ = std::make_unique<starlark::StarlarkHost>(*starlark_caps_);
+    starlark::EvalLimits script_limits;
+#if defined(NEXUS_APP_ENGINE_TESTS)
+    if (cfg_.starlark_deadline_ms != 0) script_limits.max_duration_ms = cfg_.starlark_deadline_ms;
+#endif
+    starlark_ = std::make_unique<starlark::StarlarkHost>(*starlark_caps_, script_limits);
     const std::string& s_root = cfg_.game_root();
     if (!s_root.empty()) {
         const auto rep = starlark_->load_game_tree(s_root);

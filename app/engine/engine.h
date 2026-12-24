@@ -142,6 +142,9 @@ struct EngineConfig {
     std::vector<std::pair<std::string, std::string>> starlark_rpc_exports_extra;
     // Of those extra exports, the ones treated as sprint verbs for test fixtures exercising sprint_store_cas_tx.
     std::vector<std::pair<std::string, std::string>> starlark_sprint_verbs_extra;
+    // The wall-clock deadline of one script call, for a test whose answer must not depend on how busy the machine is.
+    // 0: the product's own (starlark::EvalLimits).
+    std::uint64_t starlark_deadline_ms = 0;
 #endif
     // Deterministic manual off-loop executor for unit tests (zero real threads or sleeps).
     bool async_jobs_manual_executor = false;
