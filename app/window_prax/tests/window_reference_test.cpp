@@ -59,8 +59,9 @@ constexpr Except kExcept[] = {
 
 // Where the prompt begins at v1.0.80's shipped sizes: its height and the footer's padding above and below it.
 constexpr float kPromptTop = 642.8f;   // 780 less 28, 81.2 and 28
-// The room v1.0.80's state lights take under what stands last: 28 high, and 28 below it, not a whole entry's gap.
-constexpr const char* kLights = R"({"kind":"row","key":"lights","height":28,"margin_top":-16.8,"flex":"fixed"})";
+// The room v1.0.80's state lights take under what stands last: 28 high, and 28.6 below it (the
+// caret's room in the prompt; src/view.cpp, the strip's `above`), not a whole entry's gap.
+constexpr const char* kLights = R"({"kind":"row","key":"lights","height":28,"margin_top":-16.2,"flex":"fixed"})";
 
 int failures = 0;
 

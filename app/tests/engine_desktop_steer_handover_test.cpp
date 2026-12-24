@@ -154,9 +154,12 @@ void test_steer_live_window_handover_and_reopen(const char* repo_root) {
                     const auto cs = window2.shell().cursor_for_session(alpha_id).state();
                     const auto* view = window2.transcript(alpha_id);
                     return drv && drv->open_turn == 1 && cs.look == sync::CursorLook::Pulse &&
-                           view && is_visible_stream_prefix(view->streaming_text(), kTurn1Partial) &&
-                           nexus::app::test::spoken(*view).size() == 1 &&
-                           nexus::app::test::spoken(*view)[0].text == kTurn1Prompt;
+                           // The message was taken in below the words shown so far: those stand above it (v1
+                           // Supervisor::into), and the reply goes on under it.
+                           view && nexus::app::test::spoken(*view).size() == 2 &&
+                           nexus::app::test::spoken(*view)[0].text == kTurn1Prompt &&
+                           is_visible_stream_prefix(nexus::app::test::spoken(*view)[1].text + view->streaming_text(),
+                                                    kTurn1Partial);
                 }),
                 "Window 2 preserved open Turn 1, Pulse cursor, and partial stream across handover");
         require(alpha_human_sends == 1u && alpha_peer_steers == 1u && beta_sends == 0u &&
