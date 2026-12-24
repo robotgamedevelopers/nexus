@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "../common/overrides.h"
+#include "../common/v1_check.h"
 #include "../common/work_dir.h"
 
 #include <filesystem>
@@ -128,27 +129,24 @@ struct Run {
     std::map<std::string, std::string> sender;              // message id -> sending AI
     std::set<std::string> taken;
     std::uint64_t mark_bytes = 0;
-    int checks = 0, failed = 0, case_failed = 0;
     std::map<std::string, bool> case_ok;
     std::vector<std::string> case_order;
     std::uint64_t nonce = 0;
+    std::unique_ptr<v1p::Case> case_scope;  // the cases.txt case the checks belong to
 
-    void fail(int line_no, const std::string& what) {
-        ++failed;
-        ++case_failed;
-        case_ok[case_id] = false;
-        std::fprintf(stderr, "FAIL %s (cases.txt:%d): %s\n", case_id.c_str(), line_no, what.c_str());
-    }
+    // Counted, in the current case.
     void check(bool ok, int line_no, const std::string& what) {
-        ++checks;
-        if (!ok) fail(line_no, what);
+        if (!CHECK_V1(ok, "(cases.txt:" + std::to_string(line_no) + "): " + what)) case_ok[case_id] = false;
     }
+    void fail(int line_no, const std::string& what) { check(false, line_no, what); }
 
     void begin(const std::string& id, const std::string& title) {
         case_id = id;
         case_title = title;
         case_order.push_back(id);
         case_ok[id] = true;
+        case_scope.reset();
+        case_scope = std::make_unique<v1p::Case>(id);
         bus.reset();
         store = std::make_unique<MemoryStoreBackend>();
         clock = std::make_unique<ManualClock>(kStartMs);
@@ -160,7 +158,7 @@ struct Run {
         sender.clear();
         taken.clear();
         mark_bytes = 0;
-        if (!bus->init_home(kGuid).ok) fail(0, "init_home refused");
+        SETUP(bus->init_home(kGuid).ok, id + ": init_home refused");
     }
 
     std::uint64_t durable_bytes() const {
@@ -229,16 +227,17 @@ void Run::op(const std::string& line, int line_no) {
     const auto w = words(line);
     const std::string& v = w[0];
     if (v == "ai") {
-        check(bus->add_ai(w.at(1)).ok, line_no, "add_ai " + w.at(1));
+        SETUP(bus->add_ai(w.at(1)).ok, "cases.txt:" + std::to_string(line_no) + ": add_ai " + w.at(1));
         std::uint64_t sid = 0;
-        check(bus->open_session(w.at(1), sid, "main", "local", true).ok, line_no, "open_session " + w.at(1));
+        SETUP(bus->open_session(w.at(1), sid, "main", "local", true).ok,
+              "cases.txt:" + std::to_string(line_no) + ": open_session " + w.at(1));
         session[w.at(1)] = sid;
     } else if (v == "duty") {
         const Duty d = w.at(2) == "off" ? Duty::Off : Duty::On;
-        check(bus->set_duty(w.at(1), d).ok, line_no, "set_duty " + w.at(1) + " " + w.at(2));
+        SETUP(bus->set_duty(w.at(1), d).ok, "cases.txt:" + std::to_string(line_no) + ": set_duty " + w.at(1) + " " + w.at(2));
     } else if (v == "clock") {
         std::uint64_t ms = 0;
-        if (!parse_ms(w.at(1), ms)) return fail(line_no, "bad duration " + w.at(1));
+        SETUP(parse_ms(w.at(1), ms), "cases.txt:" + std::to_string(line_no) + ": bad duration " + w.at(1));
         clock->advance(ms);
     } else if (v == "mark") {
         mark_bytes = durable_bytes();
@@ -346,10 +345,10 @@ void Run::op(const std::string& line, int line_no) {
                   "growth at most " + w.at(2) + " bytes, v2 grew " + std::to_string(grew) + " (" +
                       std::to_string(now) + " now)");
         } else {
-            fail(line_no, "unknown expectation " + what);
+            SETUP(false, "cases.txt:" + std::to_string(line_no) + ": unknown expectation " + what);
         }
     } else {
-        fail(line_no, "unknown op " + v);
+        SETUP(false, "cases.txt:" + std::to_string(line_no) + ": unknown op " + v);
     }
 }
 
@@ -509,7 +508,6 @@ bool refused_override_fails_load() {
 
 } // namespace
 
-#include "../common/parity_line.h"
 // cases.txt keeps v1.0.80's W1 and B1. The loader is JSON, so this builds one case object for each
 // from its recorded lines (not a second copy of those numbers), applies overrides.json to both in one
 // call (an entry naming a case not given is refused), and rewrites those lines from the patched
@@ -650,20 +648,14 @@ bool apply_b1_override(std::vector<std::pair<int, std::string>>& lines, const B1
 }
 
 int main(int argc, char** argv) {
-    if (!w1_id_does_not_match_w10()) {
-        std::cerr << "case W1 selected W10" << std::endl;
-        return 1;
-    }
-    if (!refused_override_fails_load()) {
-        std::cerr << "a refused override was loaded" << std::endl;
-        return 1;
-    }
+    v1p::card("v1_parity_bus_blob");
+    // The card's own loader checks: a failure is the card's, so the rig's.
+    SETUP(w1_id_does_not_match_w10(), "case W1 selected W10");
+    SETUP(refused_override_fails_load(), "a refused override was loaded");
+    {
     const std::string path = argc > 1 ? argv[1] : BUS_BLOB_CASES;
     std::ifstream in(path);
-    if (!in) {
-        std::fprintf(stderr, "cannot read %s\n", path.c_str());
-        return 2;
-    }
+    SETUP(static_cast<bool>(in), "cannot read " + path);
     std::vector<std::pair<int, std::string>> lines;
     std::string raw;
     for (int n = 1; std::getline(in, raw); ++n) {
@@ -672,7 +664,7 @@ int main(int argc, char** argv) {
         lines.emplace_back(n, raw);
     }
     int named = 0;
-    if (!apply_w1_override(lines, path, named)) return 2;
+    SETUP(apply_w1_override(lines, path, named), "the W1 override could not be applied");
     Run run;
     for (std::size_t i = 0; i < lines.size(); ++i) {
         const auto& [n, line] = lines[i];
@@ -693,8 +685,8 @@ int main(int argc, char** argv) {
         }
         run.op(line, n);
     }
-    std::printf("bus-blob v1 parity: %zu cases, %d checks, %d failed, %d named differences\n", run.case_order.size(), run.checks, run.failed, named);
+    std::printf("bus-blob v1 parity: %zu cases, %d named differences\n", run.case_order.size(), named);
     for (const auto& id : run.case_order) std::printf("  %s %s\n", run.case_ok[id] ? "PASS" : "FAIL", id.c_str());
-    parity_line("v1_parity_bus_blob", run.checks - run.failed, run.failed);
-    return run.failed == 0 ? 0 : 1;
+    }
+    return v1p::finish();
 }

@@ -11,6 +11,7 @@
 
 #include "app/bus/bus.h"
 #include "app/engine/engine.h"
+#include "../common/v1_check.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -32,9 +33,6 @@ using namespace nexus::app;
 
 constexpr std::uint64_t kT0 = 1'796'000'000'000ull;   // 2026-11-30T00:53:20Z, the fixture's T0
 constexpr const char* kGuid = "0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4";
-
-int g_steps = 0;
-int g_failed = 0;
 
 struct Step {
     std::string kase;
@@ -71,12 +69,11 @@ bool load(const std::string& dir, std::vector<Step>& steps) {
 }
 
 void verdict(const Step& s, const std::string& got) {
-    ++g_steps;
-    const bool pass = got == s.expect;
-    if (!pass) ++g_failed;
+    v1p::Case c(s.kase);
+    const bool pass = CHECK_V1(got == s.expect, "t+" + std::to_string(s.t_ms) + " " + s.action + " " + s.arg +
+                                                    "\n\texpected: " + s.expect + "\n\tgot:      " + got);
     std::printf("%s\t%s\tt+%llu\t%s %s\n", pass ? "PASS" : "FAIL", s.kase.c_str(),
                 static_cast<unsigned long long>(s.t_ms), s.action.c_str(), s.arg.c_str());
-    if (!pass) std::printf("\texpected: %s\n\tgot:      %s\n", s.expect.c_str(), got.c_str());
 }
 
 // The value of a JSON string field in a flat response ("key":"..."), unescaped for \" \\ \n \t and \uXXXX below 0x80.
@@ -128,10 +125,7 @@ void run_engine_case(const std::vector<Step>& steps) {
     cfg.driver_process_host_override = &host;
     {
         engine::UnifiedServerEngine eng(cfg);
-        if (!eng.open().ok()) {
-            for (const auto& s : steps) verdict(s, "engine did not open");
-            return;
-        }
+        SETUP(eng.open().ok(), "engine did not open for " + steps.front().kase);
         // The shipped drivers library starts a Mock driver only for an admin AI seat (as engine_bus_delivery_test).
         vault::PqIdentity id;
         (void)eng.vault().create_seat_identity("beta", "beta", vault::Owner::glenn, id, /*is_admin=*/true,
@@ -222,11 +216,9 @@ void run_contract_case(const std::vector<Step>& steps) {
     ScriptedSink sink;
     bus::BusEngine b(store, clock, scanner, sink);   // default BusOptions: pending_lease_ms 600000
     std::uint64_t alpha_sid = 0, beta_sid = 0;
-    if (!b.init_home(kGuid).ok || !b.add_ai("alpha").ok || !b.add_ai("beta").ok ||
-        !b.open_session("alpha", alpha_sid, "main").ok || !b.open_session("beta", beta_sid, "main", "local", true).ok) {
-        for (const auto& s : steps) verdict(s, "bus setup failed");
-        return;
-    }
+    SETUP(b.init_home(kGuid).ok && b.add_ai("alpha").ok && b.add_ai("beta").ok &&
+              b.open_session("alpha", alpha_sid, "main").ok && b.open_session("beta", beta_sid, "main", "local", true).ok,
+          "bus setup failed for " + steps.front().kase);
     std::map<std::string, std::string> ids;
     for (const auto& s : steps) {
         clock.set(kT0 + s.t_ms);
@@ -261,14 +253,11 @@ void run_contract_case(const std::vector<Step>& steps) {
 
 }  // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
+    v1p::card("v1parity_bus_lease_test");
     const std::string dir = argc > 1 ? argv[1] : NEXUS_V1_PARITY_BUS_LEASE_DIR;
     std::vector<Step> steps;
-    if (!load(dir, steps)) {
-        std::fprintf(stderr, "bus_lease_parity_test: no timeline in %s\n", dir.c_str());
-        return 2;
-    }
+    SETUP(load(dir, steps), "bus_lease_parity_test: no timeline in " + dir);
     std::vector<std::vector<Step>> cases;
     for (const auto& s : steps) {
         if (cases.empty() || cases.back().front().kase != s.kase) cases.emplace_back();
@@ -278,7 +267,6 @@ int main(int argc, char** argv) {
         if (c.front().kase.find("engine") != std::string::npos) run_engine_case(c);
         else run_contract_case(c);
     }
-    std::printf("bus_lease_parity_test: %zu cases, %d steps, %d failed\n", cases.size(), g_steps, g_failed);
-    parity_line("v1parity_bus_lease_test", g_steps - g_failed, g_failed);
-    return g_failed == 0 ? 0 : 1;
+    std::printf("bus_lease_parity_test: %zu cases\n", cases.size());
+    return v1p::finish();
 }

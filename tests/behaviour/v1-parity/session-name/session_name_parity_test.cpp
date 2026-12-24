@@ -13,6 +13,7 @@
 
 #include "app/broker/json.h"
 #include "app/broker/mcp_server.h"
+#include "../common/v1_check.h"
 
 #include <cstdio>
 #include <fstream>
@@ -56,9 +57,6 @@ using nexus::app::broker::dump_json;
 using nexus::app::broker::parse_json;
 namespace parity = nexus::v1parity;
 
-int failures = 0;
-int checks = 0;
-
 std::string shown(const std::string& text) {
     std::string out;
     for (char c : text) {
@@ -69,10 +67,8 @@ std::string shown(const std::string& text) {
     return out.size() > 600 ? out.substr(0, 600) + "...(" + std::to_string(text.size()) + " bytes)" : out;
 }
 
-void fail(const std::string& where, const std::string& what) {
-    ++failures;
-    std::fprintf(stderr, "FAIL %s: %s\n", where.c_str(), what.c_str());
-}
+// One counted check of a case: where names the step, what says how it differs from v1.
+bool expect(bool ok, const std::string& where, const std::string& what) { return CHECK_V1(ok, where + ": " + what); }
 
 std::string str(const JsonValue& obj, const char* key) {
     std::string out;
@@ -149,6 +145,7 @@ bool call(parity::Surface& surface, const CallerContext& caller, int id, const J
 // tools/list: nexus_bus_status takes name and show sessions, with v1's arguments and words.
 void check_surface(const JsonValue& surface) {
     const std::string where = "surface";
+    v1p::Case kase(where);
     auto server = parity::make_surface(parity::Seed{});
     CallerContext caller;
     caller.ai_name = "bea";
@@ -158,54 +155,49 @@ void check_surface(const JsonValue& surface) {
     const std::string reply = server->handle_json(caller, R"({"jsonrpc":"2.0","id":1,"method":"tools/list"})");
     JsonValue doc;
     std::string why;
-    ++checks;
-    if (!parse_json(reply, doc, why)) return fail(where, "tools/list reply is not JSON: " + why);
-    const JsonValue* result = doc.find("result");
+    const bool parsed = parse_json(reply, doc, why);
+    const JsonValue* result = parsed ? doc.find("result") : nullptr;
     const JsonValue* tools = result != nullptr ? result->find("tools") : nullptr;
     const JsonValue* tool = nullptr;
     if (tools != nullptr)
         for (const auto& t : tools->array_val)
             if (str(t, "name") == "nexus_bus_status") tool = &t;
-    if (tool == nullptr) return fail(where, "tools/list has no nexus_bus_status");
+    if (!expect(tool != nullptr, where,
+                parsed ? "tools/list has no nexus_bus_status" : "tools/list reply is not JSON: " + why))
+        return;
     const JsonValue* schema = tool->find("inputSchema");
     const JsonValue* props = schema != nullptr ? schema->find("properties") : nullptr;
     const JsonValue* action = props != nullptr ? props->find("action") : nullptr;
     const JsonValue* actions = action != nullptr ? action->find("enum") : nullptr;
     for (const auto& want : surface.find("action_enum_includes")->array_val) {
-        ++checks;
         bool found = false;
         if (actions != nullptr)
             for (const auto& a : actions->array_val) found = found || a.string_val == want.string_val;
-        if (!found) fail(where, "action enum lacks \"" + want.string_val + "\"");
+        expect(found, where, "action enum lacks \"" + want.string_val + "\"");
     }
     for (const auto& want : surface.find("properties_include")->array_val) {
-        ++checks;
-        if (props == nullptr || props->find(want.string_val) == nullptr)
-            fail(where, "inputSchema lacks property \"" + want.string_val + "\"");
+        expect(props != nullptr && props->find(want.string_val) != nullptr, where,
+               "inputSchema lacks property \"" + want.string_val + "\"");
     }
     const JsonValue* after = props != nullptr ? props->find("after") : nullptr;
-    ++checks;
-    if (after == nullptr || str(*after, "pattern") != str(surface, "after_pattern"))
-        fail(where, "after's pattern is not " + str(surface, "after_pattern"));
-    ++checks;
-    if (after == nullptr || str(*after, "description") != str(surface, "after_description"))
-        fail(where, "after's description is not \"" + str(surface, "after_description") + "\"");
+    expect(after != nullptr && str(*after, "pattern") == str(surface, "after_pattern"), where,
+           "after's pattern is not " + str(surface, "after_pattern"));
+    expect(after != nullptr && str(*after, "description") == str(surface, "after_description"), where,
+           "after's description is not \"" + str(surface, "after_description") + "\"");
     const std::string description = str(*tool, "description");
     for (const auto& want : surface.find("description_includes")->array_val) {
-        ++checks;
-        if (description.find(want.string_val) == std::string::npos)
-            fail(where, "description lacks: " + want.string_val);
+        expect(description.find(want.string_val) != std::string::npos, where, "description lacks: " + want.string_val);
     }
 }
 
 void check_case(const JsonValue& c) {
     const std::string id = str(c, "id");
+    v1p::Case kase(id);
     auto surface = parity::make_surface(seed_of(*c.find("seed")));
     const CallerContext caller = caller_of(*c.find("caller"));
     int step = 0;
     for (const auto& s : c.find("steps")->array_val) {
         ++step;
-        ++checks;
         const std::string where = id + " step " + std::to_string(step) + " " + shown(dump_json(*s.find("args")));
         bool want_error = false;
         s.get_bool("is_error", want_error);
@@ -213,19 +205,18 @@ void check_case(const JsonValue& c) {
         bool got_error = false;
         std::string got, why;
         if (!call(*surface, caller, 100 + step, *s.find("args"), got_error, got, why)) {
-            fail(where, why);
+            expect(false, where, why);
             continue;
         }
-        if (got_error != want_error || got != want)
-            fail(where, std::string("\n  want isError=") + (want_error ? "true" : "false") + " text=" + shown(want) +
+        expect(got_error == want_error && got == want, where, std::string("\n  want isError=") + (want_error ? "true" : "false") + " text=" + shown(want) +
                             "\n  got  isError=" + (got_error ? "true" : "false") + " text=" + shown(got));
     }
 }
 
 }  // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
+    v1p::card("v1_parity_session_name");
 #if defined(NEXUS_V1_PARITY_FIXTURE)
     std::string path = NEXUS_V1_PARITY_FIXTURE;
 #else
@@ -237,21 +228,12 @@ int main(int argc, char** argv) {
     text << in.rdbuf();
     JsonValue fixture;
     std::string why;
-    if (!in || !parse_json(text.str(), fixture, why) || fixture.find("cases") == nullptr ||
-        fixture.find("surface") == nullptr) {
-        std::fprintf(stderr, "cannot read the fixture %s: %s\n", path.c_str(), why.c_str());
-        return 2;
-    }
+    SETUP(in && parse_json(text.str(), fixture, why) && fixture.find("cases") != nullptr &&
+              fixture.find("surface") != nullptr,
+          "cannot read the fixture " + path + ": " + why);
     check_surface(*fixture.find("surface"));
     const auto& cases = fixture.find("cases")->array_val;
-    int cases_failed = 0;
-    for (const auto& c : cases) {
-        const int before = failures;
-        check_case(c);
-        if (failures != before) ++cases_failed;
-    }
-    std::printf("v1 parity session-name: %d of %d checks failed; %d of %zu cases failed\n", failures, checks,
-                cases_failed, cases.size());
-    parity_line("v1_parity_session_name", checks - failures, failures);
-    return failures == 0 ? 0 : 1;
+    for (const auto& c : cases) check_case(c);
+    std::printf("v1 parity session-name: %zu cases\n", cases.size());
+    return v1p::finish();
 }
