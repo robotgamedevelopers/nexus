@@ -256,13 +256,14 @@ Tick ==
     /\ UNCHANGED steerVars
     /\ UNCHANGED storeVars
 
+\* The account's fallback credits are a fact of its configuration: they go to the admin start's check (AdminStart) and
+\* mark nothing (create_or_update_session).
 SetFallback(s, val) ==
     /\ openTurns[s] = 0
     /\ hasFallback' = [hasFallback EXCEPT ![s] = val]
     /\ quotaZero' = [quotaZero EXCEPT ![s] = IF val THEN FALSE ELSE @]
-    /\ driverDown' = [driverDown EXCEPT ![s] = IF (~val /\ (quotaZero[s] \/ creditsOut[s]) /\ ~driverAlive[s]) THEN TRUE ELSE @]
     /\ UNCHANGED <<openWake, clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
-                 children, creditsOut, resetAt, wakePending,
+                 children, creditsOut, resetAt, wakePending, driverDown,
                  signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
                  cliCanaryOk, cliUpdating, mcpWait, inFlightSteers>>
     /\ UNCHANGED steerVars
@@ -670,9 +671,9 @@ TakeQueued(s) ==
     /\ ~driverDown[s]
     /\ ~signInHeld[s]
     /\ ~stopped[s]
-    /\ ~Head(q[s]).big
-    /\ q' = [q EXCEPT ![s] = Tail(@)]
-    /\ openedId' = [openedId EXCEPT ![s] = Head(q[s]).id]
+    /\ OpenFailures => ~Head(q[s]).big
+    /\ q' = IF OpenFailures THEN [q EXCEPT ![s] = Tail(@)] ELSE q
+    /\ openedId' = IF OpenFailures THEN [openedId EXCEPT ![s] = Head(q[s]).id] ELSE openedId
     /\ UNCHANGED <<nextId, tooLargeKept, noticed>>
     /\ turnsTotal' = turnsTotal + 1
     /\ driverAlive' = [driverAlive EXCEPT ![s] = TRUE]
@@ -804,9 +805,9 @@ PersonStop(s) ==
 \* 2.7) is refused by WakeNeverQueued; wakeonstopped (opened on a stopped AI, audit F-M2) by StoppedOpensNothing.
 DriverWake(s) ==
     /\ driverAlive[s]
-    /\ LET drop   == openTurns[s] = 1 \/ queueLen[s] > 0 \/ signInHeld[s] \/ (stopped[s] /\ Fault # "wakeonstopped")
+    /\ LET drop   == openTurns[s] = 1 \/ queueLen[s] > 0 \/ (signInHeld[s] /\ Fault # "wakesignedout") \/ (stopped[s] /\ Fault # "wakeonstopped")
            kept   == ~drop /\ IsHeld(s)
-           opens  == ~drop /\ ~IsHeld(s) /\ ~driverDown[s]
+           opens  == ~drop /\ ~IsHeld(s) /\ (~driverDown[s] \/ (signInHeld[s] /\ Fault = "wakesignedout"))
            queues == Fault = "queuewake" /\ openTurns[s] = 1
        IN /\ opens => turnsTotal < MaxTurns
           /\ wakesQueued' = [wakesQueued EXCEPT ![s] = IF queues THEN @ + 1 ELSE @]
@@ -986,7 +987,8 @@ AdminStartRespectsZeroQuota ==
     [][\A s \in Sessions: (NoCredits(s) /\ ~driverDown[s])' =>
           \/ NoCredits(s) /\ ~driverDown[s]
           \/ creditsOut[s] /\ (~creditsOut'[s] \/ (resetAt[s] > 0 /\ resetAt[s] <= clock))
-          \/ signInHeld[s] /\ ~signInHeld'[s]]_vars
+          \/ signInHeld[s] /\ ~signInHeld'[s]
+          \/ hasFallback[s] /\ ~hasFallback'[s]]_vars
 VerifiedCliOnly == cliVerified[cliActive] /\ cliCanaryOk[cliActive]
 SteersSerializedFifo == \A s \in Sessions: inFlightSteers[s] <= 1
 ReturnCarriedRequiresOwed == \A s \in Sessions: returnCarried[s] => returnOwed[s] > 0
