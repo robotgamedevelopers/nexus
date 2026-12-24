@@ -87,17 +87,16 @@ void run(const std::string& dir, unsigned mb) {
         const std::string kind(DriverSessionManager::kSessionKind);
         const auto rec = store->get(kind, "7");
         std::string text(rec->value.begin(), rec->value.end());
-        const std::string empty = "\"transcript\":[]";
-        const auto at = text.find(empty);
-        if (at == std::string::npos) std::exit(3);
+        const std::string empty = "\"transcript\":[],";
+        if (const auto at = text.find(empty); at != std::string::npos) text.erase(at, empty.size());
         std::string items = "\"transcript\":[";
         const std::string words(2000, 'w');
         for (std::size_t i = 0; items.size() < static_cast<std::size_t>(mb) * 1000000u; ++i) {
             if (i != 0) items += ',';
             items += std::string("{\"kind\":\"") + (i % 2 ? "ai" : "user") + "\",\"text\":\"" + words + "\",\"turn\":" + std::to_string(i / 2 + 1) + "}";
         }
-        items += "]";
-        text.replace(at, empty.size(), items);
+        items += "],";
+        text.insert(1, items);
         need(store->transact([&](st::Transaction& tx) {
             return tx.put(kind, "7", st::Bytes(text.begin(), text.end()), st::SchemaVersion{1, 1, 1});
         }), "seed");

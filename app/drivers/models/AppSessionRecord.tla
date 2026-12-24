@@ -68,7 +68,7 @@ Piece == /\ phase = "whole" /\ at < Len(mem) /\ at' = at + 1
 Name == /\ phase = "whole"
         /\ ent' = [ent EXCEPT ![Target] = [k \in 1..MaxLen |-> IF k > at /\ k <= Len(mem) THEN mem[k] ELSE @[k]]]
         /\ gen' = Target /\ count' = Len(mem) /\ Kept
-        /\ phase' = IF gen # 0 /\ gen' # gen THEN "tidy" ELSE "idle" /\ UNCHANGED <<mem, at>>
+        /\ phase' = (IF gen # 0 /\ gen' # gen THEN "tidy" ELSE "idle") /\ UNCHANGED <<mem, at>>
 Tidy == /\ phase = "tidy" /\ phase' = "idle"
         /\ ent' = [ent EXCEPT ![gen - 1] = [k \in 1..MaxLen |-> None]]
         /\ UNCHANGED <<inside, gen, count, mem, same, known, at, truth>>
