@@ -524,7 +524,7 @@ void ApplicationPair::send_held_input() {
     if (keeper_.life(Child::window) != Life::up || keeper_.asked() || recovering_) return;
     if (display_.presenter().wants_frames() && !pacer_.has_surface()) return;
     while (window_ && !held_input_.empty()) {
-        const auto input = std::move(held_input_.front());
+        auto input = std::move(held_input_.front());
         held_input_.pop_front();
         if (!ci::input_for_minor(input, window_->session.agreed_minor())) continue;
         // An input larger than a frame holds was not sent, and the window goes on without it.
@@ -613,7 +613,7 @@ void ApplicationPair::quit_and_wait() {
     take_input();
     if (keeper_.life(Child::window) == Life::up && !keeper_.asked()) {
         while (window_ && !held_input_.empty()) {
-            const auto input = std::move(held_input_.front());
+            auto input = std::move(held_input_.front());
             held_input_.pop_front();
             if (ci::input_for_minor(input, window_->session.agreed_minor())) (void)window_->send(input);
         }
