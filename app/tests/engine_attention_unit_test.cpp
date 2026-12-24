@@ -46,7 +46,10 @@ struct Session {
     engine::AttentionFacts& facts;
     std::uint64_t& now;
 
-    void poll(bool running) { CHECK(facts.session_polled(snap, id, running, now).is_ok()); }
+    void poll(drivers::SessionActivity a) {
+        facts.session_polled(snap, id, a, now);
+        CHECK(facts.flush().is_ok());
+    }
     void say(Item::Kind kind, const std::string& text) {
         Item item;
         item.kind = kind;
@@ -55,19 +58,11 @@ struct Session {
     }
     void turn(const std::string& reply, std::uint64_t ms) {
         ++snap.next_turn;
-        snap.last_turn_errored = false;
         say(Item::Kind::UserPrompt, "go");
-        poll(true);
+        poll(drivers::SessionActivity::Busy);
         now += ms;
         say(Item::Kind::AiText, reply);
-        poll(false);
-    }
-    void fail(const std::string& code) {
-        ++snap.next_turn;
-        poll(true);
-        snap.last_turn_errored = true;
-        snap.last_error_code = code;
-        poll(false);
+        poll(drivers::SessionActivity::Idle);
     }
 };
 
@@ -81,17 +76,21 @@ int main() {
     CHECK(store::Store::open(fs, "/state", opts, st).is_ok());
 
     std::uint64_t now = 1'000'000;
-    engine::AttentionFacts facts(*st, [] { return std::uint64_t{120'000}; });
+    engine::AttentionFacts facts(*st, [] { return std::uint64_t{120'000}; },
+                                 [](std::uint64_t sid) { return sid == 1 || sid == 2; });
     CHECK(facts.open(7).is_ok());
     Session ada{1, {}, facts, now};
     Session bo{2, {}, facts, now};
 
+    const auto view = [&](const char* client, std::uint64_t sid) {
+        return facts.view(client, sid).is_ok() && facts.flush().is_ok();
+    };
+
     // What a session came with is from before the server opened: no mark.
-    ada.snap.last_turn_errored = true;
-    ada.snap.last_error_code = "harness";
-    ada.poll(false);
-    bo.poll(false);
-    ada.poll(false);
+    ada.say(Item::Kind::AiText, "Shall I?");
+    ada.poll(drivers::SessionActivity::Idle);
+    bo.poll(drivers::SessionActivity::Idle);
+    ada.poll(drivers::SessionActivity::Idle);
     CHECK(!mark(*st, 1) && !mark(*st, 2));
 
     // A short turn that asks nothing marks nothing; a question does, with its last line.
@@ -103,56 +102,69 @@ int main() {
     const auto first_seq = m->mark.seq;
 
     // A window views it: cleared for all, and the server says what that window views, and no other.
-    CHECK(facts.view("studio", 2).is_ok());
+    CHECK(view("studio", 2));
     CHECK(!mark(*st, 2) && viewed(*st, "studio") == 2 && viewed(*st, "laptop") == 0);
     // While viewed nothing marks it.
     bo.turn("Shall I?", 1'000);
     CHECK(!mark(*st, 2));
-    CHECK(facts.view("studio", 0).is_ok() && viewed(*st, "studio") == 0);
+    CHECK(view("studio", 0) && viewed(*st, "studio") == 0);
 
     // A long turn without a question.
     bo.turn("Done: all green.", 121'000);
     m = mark(*st, 2);
     CHECK(m && m->mark.reason == AttentionReason::Finished && m->mark.seq > first_seq);
 
-    // An error marks with its code, for the script to word, and once: idle polls add nothing.
-    ada.fail("harness");
+    // A turn that breaks the session (a lost network, a crash) marks nothing, whatever it said: the cursor shows it.
+    ++ada.snap.next_turn;
+    ada.poll(drivers::SessionActivity::Busy);
+    ada.say(Item::Kind::AiText, "Shall I try again?");
+    ada.poll(drivers::SessionActivity::Down);
+    ada.poll(drivers::SessionActivity::Idle);
+    CHECK(!mark(*st, 1));
+    // v2's manager shows a session idle again after most errors: the error itself is what says the turn broke.
+    ada.snap.last_turn_errored = true;
+    ada.turn("Shall I try once more?", 500'000);
+    CHECK(!mark(*st, 1));
+    ada.snap.last_turn_errored = false;
+    // A failure the person is told of marks with its code, for the script to word, and idle polls add nothing.
+    facts.failed(1, "setting_refused");
+    ada.poll(drivers::SessionActivity::Idle);
     m = mark(*st, 1);
-    CHECK(m && m->mark.reason == AttentionReason::Failed && m->code == "harness" && m->mark.text.empty());
+    CHECK(m && m->mark.reason == AttentionReason::Failed && m->code == "setting_refused" && m->mark.text.empty());
     const auto version = st->get(sync::kKindAttention, "1")->version;
-    ada.poll(false);
-    ada.poll(false);
+    ada.poll(drivers::SessionActivity::Idle);
     CHECK(st->get(sync::kKindAttention, "1")->version == version);
-    // The same error in the next turn is another.
-    ada.fail("harness");
-    CHECK(mark(*st, 1)->mark.seq > m->mark.seq);
 
     // A turn that opened and ended between two polls is still a turn.
-    CHECK(facts.view("laptop", 1).is_ok() && facts.view("laptop", 0).is_ok());
+    CHECK(view("laptop", 1) && view("laptop", 0) && !mark(*st, 1));
     ++ada.snap.next_turn;
-    ada.snap.last_turn_errored = false;
     ada.say(Item::Kind::UserPrompt, "go");
     ada.say(Item::Kind::AiText, "Ready?");
-    ada.poll(false);
-    CHECK(mark(*st, 1) && mark(*st, 1)->mark.reason == AttentionReason::Question);
+    ada.poll(drivers::SessionActivity::Idle);
+    m = mark(*st, 1);
+    CHECK(m && m->mark.reason == AttentionReason::Question);
 
-    // Signed out is the sign-in card's to say: no mark.
-    CHECK(facts.view("laptop", 1).is_ok() && facts.view("laptop", 0).is_ok());
-    ada.snap.sign_in_held = true;
-    ada.fail("no-credential");
-    CHECK(!mark(*st, 1));
-    ada.snap.sign_in_held = false;
+    // A write that fails is owed: the mark a view cleared goes from the store with the next that can be written.
+    facts.fail_writes_for_test = true;
+    CHECK(facts.view("laptop", 1).is_ok() && !facts.flush().is_ok());
+    CHECK(mark(*st, 1) && viewed(*st, "laptop") == 0);
+    facts.fail_writes_for_test = false;
+    CHECK(facts.flush().is_ok() && !mark(*st, 1) && viewed(*st, "laptop") == 1);
+
+    // A view of a session the server does not hold is refused, and the window then views nothing.
+    CHECK(!facts.view("laptop", 99).is_ok() && facts.flush().is_ok() && viewed(*st, "laptop") == 0);
 
     // A link that ends takes its windows' views with it, and the session is marked again.
-    CHECK(facts.view("studio", 1).is_ok());
-    CHECK(facts.link_ended().is_ok() && viewed(*st, "studio") == 0);
+    CHECK(view("studio", 1));
+    facts.link_ended();
+    CHECK(facts.flush().is_ok() && viewed(*st, "studio") == 0);
     ada.turn("Merge it?", 1'000);
     CHECK(mark(*st, 1));
     CHECK(!facts.view("", 1).is_ok());
 
     // The server opens again: no marks, no views, a new run.
-    CHECK(facts.view("studio", 2).is_ok());
-    engine::AttentionFacts again(*st, nullptr);
+    CHECK(view("studio", 2));
+    engine::AttentionFacts again(*st, nullptr, nullptr);
     CHECK(again.open(8).is_ok());
     std::uint64_t run = 0;
     CHECK(sync::decode_attention_number(st->get(sync::kKindServerRun, sync::kServerRunKey)->value, run) && run == 8);

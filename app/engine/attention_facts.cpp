@@ -21,8 +21,9 @@ std::string last_reply(const drivers::SessionSnapshot& snap) {
 
 }  // namespace
 
-AttentionFacts::AttentionFacts(store::Store& store, std::function<std::uint64_t()> long_turn_ms)
-    : store_(store), long_turn_ms_(std::move(long_turn_ms)) {}
+AttentionFacts::AttentionFacts(store::Store& store, std::function<std::uint64_t()> long_turn_ms,
+                               std::function<bool(std::uint64_t)> holds)
+    : store_(store), long_turn_ms_(std::move(long_turn_ms)), holds_(std::move(holds)) {}
 
 store::Status AttentionFacts::open(std::uint64_t run) {
     return store_.transact([&](store::Transaction& tx) {
@@ -35,82 +36,97 @@ store::Status AttentionFacts::open(std::uint64_t run) {
     });
 }
 
-store::Status AttentionFacts::session_polled(const drivers::SessionSnapshot& snap, std::uint64_t sid, bool running,
-                                             std::uint64_t now_ms) {
+void AttentionFacts::session_polled(const drivers::SessionSnapshot& snap, std::uint64_t sid,
+                                    drivers::SessionActivity activity, std::uint64_t now_ms) {
+    using drivers::SessionActivity;
+    const auto is_running = [](SessionActivity a) { return a == SessionActivity::Busy || a == SessionActivity::Working; };
     const auto [it, made] = seen_.try_emplace(sid);
-    Seen& was = it->second;
-    const Seen before = was;
-    was.running = running;
-    was.errored = snap.last_turn_errored;
-    was.next_turn = snap.next_turn;
+    const Seen was = it->second;
+    Seen& now = it->second;
+    now.activity = activity;
+    now.next_turn = snap.next_turn;
+    const bool running = is_running(activity);
     if (made) {
         // What the session came with is from before: it tells the person nothing new.
-        was.began_ms = running ? now_ms : 0;
-        return store::Status::ok();
+        now.began_ms = now_ms;
+        return;
     }
-    // A turn may open and end between two polls: its number moved on.
-    const bool turned = snap.next_turn != before.next_turn;
     if (running) {
-        if (!before.running) was.began_ms = now_ms;
-        if (!snap.last_turn_errored || (before.errored && !turned)) return store::Status::ok();
+        if (!is_running(was.activity)) now.began_ms = now_ms;
+        return;
     }
-    AttentionReason reason = AttentionReason::None;
-    std::string text;
-    // Out of credits and signed out are shown by the cursor and the sign-in card, never said as an error (v1 keeps no
-    // notice for either, so they mark nothing).
-    const bool said_elsewhere = snap.credits.out() || snap.sign_in_held;
-    if (snap.last_turn_errored && said_elsewhere) return store::Status::ok();
-    if (snap.last_turn_errored && (!before.errored || turned)) {
-        reason = AttentionReason::Failed;
-    } else if (!running && !snap.last_turn_errored && (before.running || turned)) {
-        const std::uint64_t ran = before.running && now_ms > before.began_ms ? now_ms - before.began_ms : 0;
-        text = last_reply(snap);
-        reason = sync::turnEnded(text, ran, long_turn_ms_ ? long_turn_ms_() : 0);
-    }
-    if (!desk_.event(sid, reason, text)) return store::Status::ok();
-    codes_[sid] = reason == AttentionReason::Failed ? snap.last_error_code : std::string();
-    return write_mark(sid);
+    // The end is the return to idle; a session that went down is told by its cursor. A turn may open and end between
+    // two polls: its number moved on.
+    const bool ran = is_running(was.activity);
+    if (activity != SessionActivity::Idle || (!ran && snap.next_turn == was.next_turn)) return;
+    // v2's driver manager shows a session idle again after most errors, where v1's showed it down.
+    if (snap.last_turn_errored) return;
+    const std::uint64_t took = ran && now_ms > was.began_ms ? now_ms - was.began_ms : 0;
+    const std::string reply = last_reply(snap);
+    mark(sid, sync::turnEnded(reply, took, long_turn_ms_ ? long_turn_ms_() : 0), reply, {});
 }
 
-store::Status AttentionFacts::write_mark(std::uint64_t sid) {
-    const std::string key = std::to_string(sid);
-    const sync::AttentionMark mark = desk_.mark(sid);
-    if (mark.level == sync::AttentionLevel::None) {
-        codes_.erase(sid);
-        if (!store_.get(sync::kKindAttention, key)) return store::Status::ok();
-        return store_.transact([&](store::Transaction& tx) { return tx.erase(sync::kKindAttention, key); });
-    }
-    const store::Bytes value = sync::encode_attention_record({sid, mark, codes_[sid]});
-    return store_.transact([&](store::Transaction& tx) { return tx.put(sync::kKindAttention, key, value); });
+void AttentionFacts::failed(std::uint64_t sid, const std::string& code) {
+    mark(sid, AttentionReason::Failed, {}, code);
+}
+
+void AttentionFacts::mark(std::uint64_t sid, AttentionReason reason, const std::string& text, const std::string& code) {
+    if (!desk_.event(sid, reason, text)) return;
+    codes_[sid] = code;
+    marks_owed_.insert(sid);
 }
 
 store::Status AttentionFacts::view(const std::string& client, std::uint64_t sid) {
     if (client.empty()) return store::Status::refused("a view needs its window's client id");
-    const std::uint64_t was = desk_.viewing(client);
-    const auto cleared = desk_.view(client, sid);
-    if (was != sid) {
-        const auto put = store_.transact([&](store::Transaction& tx) {
-            if (sid == 0) return tx.erase(sync::kKindWindowView, client);
-            return tx.put(sync::kKindWindowView, client, sync::encode_attention_number(sid));
-        });
-        if (!put.is_ok()) return put;
-    }
-    for (const std::uint64_t id : cleared) {
-        if (const auto st = write_mark(id); !st.is_ok()) return st;
-    }
+    const bool held = sid == 0 || (holds_ && holds_(sid));
+    const std::uint64_t views = held ? sid : 0;
+    if (desk_.viewing(client) != views) views_owed_.insert(client);
+    for (const std::uint64_t cleared : desk_.view(client, views)) marks_owed_.insert(cleared);
+    if (views == 0) viewers_.erase(client);
+    else viewers_.insert(client);
+    if (!held) return store::Status::refused("a view of a session this server does not hold");
     return store::Status::ok();
 }
 
-store::Status AttentionFacts::gone(const std::string& client) {
-    if (desk_.viewing(client) == 0) return store::Status::ok();
+void AttentionFacts::gone(const std::string& client) {
+    if (viewers_.erase(client) == 0) return;
     desk_.gone(client);
-    return store_.transact([&](store::Transaction& tx) { return tx.erase(sync::kKindWindowView, client); });
+    views_owed_.insert(client);
 }
 
-store::Status AttentionFacts::link_ended() {
-    for (const store::Record& held : store_.list(sync::kKindWindowView)) {
-        if (const auto st = gone(held.key); !st.is_ok()) return st;
-    }
+void AttentionFacts::link_ended() {
+    const std::set<std::string> clients = viewers_;
+    for (const std::string& client : clients) gone(client);
+}
+
+store::Status AttentionFacts::flush() {
+    if (marks_owed_.empty() && views_owed_.empty()) return store::Status::ok();
+    if (fail_writes_for_test) return store::Status::failed("a write failed for a test");
+    // An empty value is an erase; one of nothing there writes nothing.
+    const auto put = [](store::Transaction& tx, const char* kind, const std::string& key, const store::Bytes& value) {
+        if (!value.empty()) return tx.put(kind, key, value);
+        return tx.get(kind, key) ? tx.erase(kind, key) : store::Status::ok();
+    };
+    const auto written = store_.transact([&](store::Transaction& tx) {
+        for (const std::uint64_t sid : marks_owed_) {
+            const sync::AttentionMark held = desk_.mark(sid);
+            store::Bytes value;
+            if (held.level != sync::AttentionLevel::None) {
+                value = sync::encode_attention_record({sid, held, codes_[sid]});
+            }
+            if (const auto st = put(tx, sync::kKindAttention, std::to_string(sid), value); !st.is_ok()) return st;
+        }
+        for (const std::string& client : views_owed_) {
+            const std::uint64_t sid = desk_.viewing(client);
+            store::Bytes value;
+            if (sid != 0) value = sync::encode_attention_number(sid);
+            if (const auto st = put(tx, sync::kKindWindowView, client, value); !st.is_ok()) return st;
+        }
+        return store::Status::ok();
+    });
+    if (!written.is_ok()) return written;
+    marks_owed_.clear();
+    views_owed_.clear();
     return store::Status::ok();
 }
 

@@ -3,7 +3,8 @@
 // (scripts/views/window.star), at scale 1 and 2; a click on a tab there selects it, and on the selected tab opens its
 // session menu; a drag that began below the header and ends in it stays the hand-drawn window's; a menu or popup keeps
 // the header Prax's but takes its input (read live); focus lost and Escape cancel a press or drag; clicks go through
-// the lock (activity, idle refusal); Left and Right step between tabs once a click gave the strip the keyboard; and
+// the lock (activity, idle refusal); a drag moves a tab within its group; Left and Right step from a dashboard's
+// clicked tab, and are the prompt's on an AI's; and
 // nothing is painted or taken under a dialog's scrim or the lock screen.
 //
 // The frame clock is held at one instant (frame_time_override), so the selected pill is drawn at the moment of its
@@ -46,7 +47,7 @@ void test_prax_header(const char* repo_root) {
     Scratch state("nexus-prax-window");
     write_roster_fixtures(state.path,
         R"({"version":2,"ais":[{"name":"alpha","accounts":["fixture"],"admin":true},)"
-        R"({"name":"beta","accounts":["fixture"]}]})");
+        R"({"name":"beta","accounts":["fixture"]},{"name":"gamma","accounts":["fixture"]}]})");
     PerSessionMockHost host([](const std::string&, std::string_view) { return std::vector<std::string>{}; });
     bus::ManualClock clock;
     engine::EngineConfig config;
@@ -236,9 +237,14 @@ void test_prax_header(const char* repo_root) {
                 "a press cancelled by the focus going chooses no tab on its release");
     }
 
+    const auto order_now = [&] {
+        std::vector<std::uint64_t> order;
+        for (const auto& tab : desktop.shell().tab_strip().tabs()) order.push_back(tab.tab_id);
+        return order;
+    };
     // Escape during a drag in the band cancels the drag: no tab moves.
     {
-        const auto order_before = desktop.shell().tab_strip().tabs().front().tab_id;
+        const auto order_before = order_now();
         ci::Input down;
         down.kind = ci::InputKind::pointer_down;
         down.x = alpha_x + 2.0f;
@@ -257,8 +263,46 @@ void test_prax_header(const char* repo_root) {
         ci::Input up = move;
         up.kind = ci::InputKind::pointer_up;
         desktop.window().route_input(up);
-        require(desktop.shell().tab_strip().tabs().front().tab_id == order_before, "Escape during a drag moves no tab");
+        require(desktop.shell().tab_strip().tabs().size() == order_before.size() && order_now() == order_before,
+                "Escape during a drag moves no tab");
         require(desktop.shell().tab_strip().active_tab_id() == beta.tab_id, "nor selects one");
+    }
+
+    // A drag moves a tab within its group, in the window's order; one that would take it out of its group (alpha, an
+    // AI, ahead of the dashboard) moves nothing and selects nothing.
+    {
+        const auto drag = [&](float from, float to) {
+            render_at(1007);
+            ci::Input e;
+            e.kind = ci::InputKind::pointer_down;
+            e.x = from;
+            e.y = y;
+            desktop.window().route_input(e);
+            e.kind = ci::InputKind::pointer_move;
+            const float step = to > from ? 4.0f : -4.0f;
+            for (float x = from; step > 0.0f ? x < to : x > to; x += step) {
+                e.x = x;
+                desktop.window().route_input(e);
+            }
+            e.x = to;
+            desktop.window().route_input(e);
+            e.kind = ci::InputKind::pointer_up;
+            desktop.window().route_input(e);
+        };
+        const auto before = order_now();
+        const auto index_of = [](const std::vector<std::uint64_t>& order, std::uint64_t id) {
+            return std::find(order.begin(), order.end(), id) - order.begin();
+        };
+        require(index_of(before, alpha.tab_id) == 1 && index_of(before, beta.tab_id) == 2, "Dashboard, alpha, beta");
+        drag(alpha_x, 1.0f);
+        require(order_now() == before, "alpha is not moved ahead of the dashboard");
+        require(desktop.shell().tab_strip().active_tab_id() == beta.tab_id, "and the refused drag selects nothing");
+        drag(beta_x + 6.0f, alpha_x - 2.0f);
+        auto swapped = before;
+        std::swap(swapped[1], swapped[2]);
+        require(order_now() == swapped, "beta dragged onto alpha's place goes ahead of it");
+        require(desktop.shell().tab_strip().move_tab(beta.tab_id, 2).is_ok() && order_now() == before, "and back");
+        require(desktop.shell().select_tab(beta.tab_id, g_now).is_ok(), "beta is selected");
     }
 
     // The band's clicks go through the lock as a click does: each is the window's activity (the idle time starts
@@ -285,21 +329,33 @@ void test_prax_header(const char* repo_root) {
         click_at(alpha_x, false);
         require(!lock.draws_content(), "idle past its time, the window locks on the next click");
         require(desktop.shell().tab_strip().active_tab_id() == beta.tab_id, "and the refused click selects no tab");
+        // A pointer passing over the header is no act of the person's: the idle time runs on through it.
+        lock = window::ClientLock(60.0, true);
+        g_now = 2000.0;
+        require(lock.answer(lock.prompt(), window::LockAnswer::Granted, g_now), "unlocked at 2000 s");
+        render_at(1009);
+        g_now = 2040.0;
+        ci::Input hover;
+        hover.kind = ci::InputKind::pointer_move;
+        hover.x = alpha_x;
+        hover.y = y;
+        desktop.window().route_input(hover);
+        require(lock.draws_content(), "a hover at 2040 s: still unlocked");
+        g_now = 2070.0;
+        click_at(alpha_x, false);
+        require(!lock.draws_content() && desktop.shell().tab_strip().active_tab_id() == beta.tab_id,
+                "at 2070 s, 70 s after the unlock, the window locks: the hover kept nothing awake");
         desktop.shell().client_lock() = window::ClientLock(600.0, false);
         g_now = 0.0;
     }
 
-    // The strip's keys (v1.0.80 src/view.cpp, the strip): a click gives beta's tab the keyboard; Left steps back, and
-    // Left on the first tab steps round to the last (window.star strip_key); another key takes the keyboard back.
+    // The strip's keys (v1.0.80 src/view.cpp, the strip, and tests/window/test_input.cpp plainArrowsOnTheFocusedTabWrap):
+    // a click on the dashboard's tab gives it the keyboard; Right steps to the first AI, and Left, on the first tab,
+    // round to the last (window.star strip_key). On an AI's tab the arrows are its prompt's, whatever was clicked.
     {
-        const auto frame_at = [&](std::uint64_t seq) {
-            require(desktop.window()
-                        .render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard", "", seq, kW, kH,
-                                             rgba, 1.0f, nullptr, true)
-                        .ok(),
-                    "render a frame");
-        };
+        const auto active = [&] { return desktop.shell().tab_strip().active_tab_id(); };
         const auto key = [&](std::uint32_t sym) {
+            render_at(1010);
             ci::Input down;
             down.kind = ci::InputKind::key_down;
             down.key_sym = sym;
@@ -308,44 +364,36 @@ void test_prax_header(const char* repo_root) {
             up.kind = ci::InputKind::key_up;
             desktop.window().route_input(up);
         };
-        // One session again, so a click on the selected tab gives it the keyboard and opens no menu.
+        // One session again, so a click on the selected tab opens no menu.
         require(desktop.shell().set_tab_sessions(beta.tab_id, {beta.session_id}).is_ok(), "beta's tab holds one session");
-        frame_at(1010);
-        ci::Input click;
-        click.kind = ci::InputKind::pointer_down;
-        click.x = beta_x;
-        click.y = y;
-        desktop.window().route_input(click);
-        click.kind = ci::InputKind::pointer_up;
-        desktop.window().route_input(click);
-        require(desktop.shell().tab_strip().active_tab_id() == beta.tab_id, "a click on the selected tab keeps it");
-        // Left steps back through the window's order, one tab a press (with a frame between, as the window draws),
-        // and Left on the first tab steps round to the last.
-        std::vector<std::uint64_t> order;
-        for (const auto& tab : desktop.shell().tab_strip().tabs()) order.push_back(tab.tab_id);
-        const auto at = static_cast<std::size_t>(std::find(order.begin(), order.end(), beta.tab_id) - order.begin());
-        require(at > 0 && at < order.size(), "beta's tab is after the first");
-        for (std::size_t i = at; i-- > 0;) {
-            frame_at(1011);
-            key(i % 2 == 0 ? 0xFF51u : 0xF702u);   // Left, as X11 and AppKit name it
-            require(desktop.shell().tab_strip().active_tab_id() == order[i],
-                    ("Left steps to the tab before, at " + std::to_string(i)).c_str());
+        const auto order = order_now();
+        const auto dashboard = order.front();
+        float dashboard_x = 0.0f;
+        for (float x = 4.0f; x < alpha_x && dashboard_x == 0.0f; x += 6.0f) {
+            click_at(x);
+            if (active() == dashboard) dashboard_x = x;
         }
-        frame_at(1012);
+        require(dashboard_x > 0.0f, "a click left of alpha's tab selects the dashboard");
+
+        key(0xFF53u);   // Right, as X11 names it
+        require(active() == alpha.tab_id, "Right on the dashboard's focused tab selects the first AI");
+        key(0xFF53u);
+        require(active() == alpha.tab_id, "on alpha's tab the arrows are its prompt's");
+        click_at(beta_x);
+        click_at(beta_x);
         key(0xFF51u);
-        require(desktop.shell().tab_strip().active_tab_id() == order.back(),
-                "Left on the first tab steps round to the last, as the game says");
-        // Back to beta for what follows.
-        for (std::size_t i = order.size() - 1; i > at; --i) {
-            frame_at(1012);
-            key(0xFF51u);
-        }
-        require(desktop.shell().tab_strip().active_tab_id() == beta.tab_id, "Left steps back to beta");
-        frame_at(1013);
+        require(active() == beta.tab_id, "even just after a click on that tab");
+
+        click_at(dashboard_x);
+        key(0xF702u);   // Left, as AppKit names it
+        require(active() == order.back(), "Left on the first tab steps round to the last, as the game says");
+        click_at(dashboard_x);
         key('q');
-        key(0xFF51u);
-        require(desktop.shell().tab_strip().active_tab_id() == beta.tab_id,
-                "after another key the strip no longer has the keyboard: Left selects no tab");
+        require(active() == dashboard, "another key moves no tab");
+        key(0xFF53u);
+        require(active() == alpha.tab_id, "and leaves the dashboard's tab the keyboard");
+        click_at(beta_x);
+        require(active() == beta.tab_id, "beta again for what follows");
     }
 
     // Over a modal (the secret dialog) the Prax window paints nothing and takes no click.

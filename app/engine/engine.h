@@ -254,6 +254,8 @@ public:
     sync::SessionCursorEngine& cursor_engine() noexcept { return *cursor_; }
     // Which sessions want the person, and what each window views (app/engine/attention_facts.h).
     AttentionFacts& attention() noexcept { return *attention_; }
+    // What is known of each AI and its accounts (app/engine/ai_facts.h).
+    AiFacts& ai_facts() noexcept { return *ai_facts_; }
     starlark::CapabilityHost& starlark_caps() noexcept { return *starlark_caps_; }
     starlark::StarlarkHost& starlark() noexcept { return *starlark_; }
     broker::McpServer& broker() noexcept { return *broker_; }
@@ -265,6 +267,10 @@ public:
     jobs::ReservePool& reserve_pool() noexcept { return *reserve_pool_; }
     jobs::AuditLog& jobs_audit() noexcept { return *jobs_audit_; }
     std::size_t deliver_pending_ended_work_notices();
+    // Surfaces any failed one-time v1 login copy recorded in <state_dir>/migration/login-seeded/<account>
+    // ("failed\t<ai>\t<provider>") into the conversation transcript and <state_dir>/migration/login-seed-notices.txt,
+    // using person-facing words from scripts/views/session_labels.star.
+    std::size_t announce_failed_login_seeds();
     // Row 3.5: tells the person, once, of bus records a commit moved into bus.quarantine (AppBus NoticeAside):
     // one notice in each admin AI session's transcript, words from scripts/views/bus_notices.star. Runs at open
     // and on every bus tick; what it cannot tell yet (no session, no words) waits, durably (bus.aside_owed), across
@@ -439,6 +445,12 @@ private:
     std::unique_ptr<bus::WakeSink> bus_wake_sink_;
     std::unique_ptr<bus::BusEngine> bus_;
     bool set_aside_words_missing_ = false;
+    bool pending_failed_login_seeds_ = true;
+    std::optional<std::vector<std::string>> seed_notice_tried_with_;  // the sessions there were at the last try
+    bool legacy_account_homes_left_ = false;
+    void retry_failed_login_seed_notice();
+    bool move_legacy_account_homes();
+    std::set<std::pair<std::string, std::string>> logged_failed_seed_notices_;
 
     std::unique_ptr<sync::SessionCursorEngine> cursor_;
     std::unique_ptr<AiFacts> ai_facts_;
@@ -571,21 +583,31 @@ private:
     sync::CommandCheckpointRange checkpoint_commands_;
     bool checkpoint_blocked_ = false;
     bool awaiting_window_handover_ = false;
+    // What Enter took from a draft with quotes: its typed text and the quotes it held then. What the person quotes
+    // after Enter is not in it, and stays.
+    struct TakenDraft {
+        std::string typed;
+        std::vector<std::pair<std::string, std::string>> images;  // each image's path and blob id
+        std::vector<std::string> text_blocks;
+        // Takes these out of `draft`: each quote once, and the text if it is still what was typed.
+        void leave(window::DraftState& draft) const;
+    };
     struct DraftSubmission {
         std::uint64_t command_seq;
         std::string text;
         std::optional<std::size_t> slash_position;
-        // A draft with quotes sends other text than it holds: what it held (its typed text) clears it on accept.
-        std::optional<std::string> took_draft;
+        // A draft with quotes sends other text than it holds: what it took from the draft leaves it on accept.
+        std::optional<TakenDraft> took_draft;
     };
     std::map<std::uint64_t, DraftSubmission> draft_submissions_;
+    std::string window_paint_error_;   // the window painter's last failure, said on stderr when it changes
     struct DraftUploadFile {
         std::string marker;
         std::string name;
         std::vector<std::uint8_t> bytes;
     };
     struct DraftUpload {
-        std::string typed;   // the draft's own text, as it was on Enter
+        TakenDraft taken;    // what the draft held on Enter
         std::string text;    // the prompt to send, its markers made paths as each upload lands
         std::vector<DraftUploadFile> files;
         std::size_t next = 0;
@@ -596,7 +618,7 @@ private:
     // attachment_send.cpp
     bool begin_draft_send_with_quotes(std::uint64_t session_id);
     void advance_draft_uploads();
-    void send_composed_draft(std::uint64_t session_id, const std::string& typed, const std::string& text);
+    void send_composed_draft(std::uint64_t session_id, TakenDraft taken, const std::string& text);
     std::string attachment_words(const char* fn, const std::string& args_json) const;
     std::unique_ptr<sync::WindowSync> win_sync_;
     std::optional<std::pair<std::uint64_t, std::uint64_t>> roster_revision_;

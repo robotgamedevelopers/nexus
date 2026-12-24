@@ -161,7 +161,26 @@ void test_ai_facts(const char* repo_root) {
             }),
             "alpha is not ready, saying so");
 
-    // 6. The words change while nexus runs.
+    // 6. The hold is lifted with no answer (/restart does so): that says nothing of the login, so the account still
+    //    needs its sign-in, until it signs in; alpha is then not shown ready on what it proved before the refusal.
+    const std::string alpha_sid = std::to_string(alpha.session_id);
+    require(server.drivers().resume_after_sign_in(alpha_sid, clock.now_ms()).is_ok(), "alpha's hold is lifted");
+    desktop.pump(16);
+    require(has(call(desktop, "accounts"), "alpha:fixture/Main//True"), "a hold lifted is no sign-in");
+    server.ai_facts().signed_in("fixture");
+    require(desktop.pump_until([&] { return has(call(desktop, "accounts"), "alpha:fixture/Main//False"); }),
+            "nothing says the account is signed out any more");
+    require(has(call(desktop, "ready"), "alpha=unknown"), "and nothing says alpha can run until it answers");
+    drivers::proto::Error again = refused;
+    again.turn = 2;
+    desktop.type_and_submit(alpha, "And now?");
+    host.enqueue_stdout("alpha", drivers::proto::encode_driver_message(again));
+    require(desktop.pump_until([&] {
+                return has(call(desktop, "reasons"), "alpha's account fixture is not signed in.");
+            }),
+            "refused again: not ready again");
+
+    // 7. The words change while nexus runs.
     const fs::path words = game / kWords;
     std::string text = read(words);
     const std::string was = " is not signed in.\"";
@@ -187,7 +206,7 @@ int main(int argc, char** argv) {
     try {
         require(argc == 2, "expected the Nexus source root");
         test_ai_facts(argv[1]);
-        std::cout << "desktop AI facts: 6/6 phases passed\n";
+        std::cout << "desktop AI facts: 7/7 phases passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

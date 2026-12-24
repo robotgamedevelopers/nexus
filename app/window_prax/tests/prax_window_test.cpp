@@ -456,10 +456,10 @@ int main() {
         check(painter->paint(paint, paint_error), "drawn again: " + paint_error);
         nexus::app::engine::WindowPointerResult held;
         check(painter->pointer({Kind::Down, bx, cy}, 13.0, held), "a press");
-        check(painter->cancel(13.1), "cancel says a press was held");
+        check(painter->cancel(13.1, false), "cancel says a press was held");
         check(!painter->pointer({Kind::Up, bx, cy}, 13.2, held) && !held.clicked_selected,
               "its release is not the painter's and clicks nothing");
-        check(!painter->cancel(13.3), "with no press held, cancel says so");
+        check(!painter->cancel(13.3, false), "with no press held, cancel says so");
         check(painter->pointer({Kind::Down, bx, cy}, 13.4, held) && painter->pointer({Kind::Up, bx, cy}, 13.5, held),
               "after a cancel the band still takes a press");
 
@@ -491,7 +491,7 @@ int main() {
 
         // The strip's keys (v1.0.80 src/view.cpp, the strip): a click gives a tab the keyboard; Left and Right then
         // step between tabs, on the press only; at the strip's end the game says where the key goes (window.star
-        // strip_key, tab_navigation_wrap); any other key, or a press elsewhere, takes the keyboard from the strip.
+        // strip_key, tab_navigation_wrap); blur, or a press elsewhere, takes the keyboard from the strip.
         using KeyKind = nexus::app::engine::WindowKey::Kind;
         const auto paint_selected = [&](const std::string& selected, const std::string& layer) {
             fill_magenta();
@@ -528,9 +528,52 @@ int main() {
               "with tab_navigation_wrap false, Right on the last tab stays (a live layer edit, no restart)");
         check(paint_selected("3", "{}"), "the last selected again: " + paint_error);
 
+        // Three tabs: a step round an end takes the keyboard with it, so the next key steps from the tab it reached.
+        const auto paint_three = [&](const std::string& selected) {
+            fill_magenta();
+            paint.state_json = R"({"tabs":[{"id":"2","kind":"ai","ai":"ada","title":"ada"},)"
+                               R"({"id":"3","kind":"ai","ai":"bo","title":"bo"},)"
+                               R"({"id":"4","kind":"ai","ai":"cy","title":"cy"}],"selected":")" + selected + R"("})";
+            return painter->paint(paint, paint_error);
+        };
+        check(paint_three("4"), "three tabs, the last selected: " + paint_error);
+        check(press(KeyKind::Right, false, 10.8, keyed) && keyed.chosen_tab.value_or("") == "2",
+              "Right on the last of three steps round to the first: " + keyed.chosen_tab.value_or("(none)"));
+        check(paint_three("2"), "the first selected: " + paint_error);
+        check(press(KeyKind::Right, false, 10.81, keyed) && keyed.chosen_tab.value_or("") == "3",
+              "Right again steps from the first to the second: " + keyed.chosen_tab.value_or("(none)"));
+        check(paint_three("2"), "the first selected again: " + paint_error);
+        check(press(KeyKind::Left, false, 10.82, keyed) && keyed.chosen_tab.value_or("") == "4",
+              "Left on the first steps round to the last: " + keyed.chosen_tab.value_or("(none)"));
+        check(paint_three("4"), "the last selected: " + paint_error);
+        check(press(KeyKind::Left, false, 10.83, keyed) && keyed.chosen_tab.value_or("") == "3",
+              "Left again steps from the last to the second: " + keyed.chosen_tab.value_or("(none)"));
+
+        // The game's frame fails when it runs: the last good band is drawn, and the caller hears why.
+        const auto good_call = paint.call_view;
+        paint.call_view = [&good_call](const std::string& module, const std::string& fn, const std::string& args,
+                                       std::string& out) {
+            if (fn != "frame") return good_call(module, fn, args, out);
+            out = "frame broke";
+            return false;
+        };
+        paint_error.clear();
+        check(painter->paint(paint, paint_error) && paint_error.find("frame broke") != std::string::npos,
+              "a frame that fails draws the last good band and gives its reason: " + paint_error);
+        paint.call_view = good_call;
+        paint_error.clear();
+        check(paint_selected("3", "{}") && paint_error.empty(), "and a good one gives none: " + paint_error);
+
+        // The tab that had the keyboard is gone from the tree, and the keyboard with it: a click gives it again.
+        check(painter->pointer({Kind::Down, cx, cy}, 10.9, keyed) && painter->pointer({Kind::Up, cx, cy}, 10.95, keyed),
+              "a click gives a tab the keyboard");
+        check(paint_selected("3", "{}"), "the last of two selected: " + paint_error);
         check(!press(KeyKind::Other, false, 11.0, keyed), "any other key is not the strip's");
-        check(!press(KeyKind::Left, false, 11.1, keyed) && !keyed.chosen_tab,
-              "and it took the keyboard from the strip: Left goes on to the window");
+        check(press(KeyKind::Left, false, 11.1, keyed) && keyed.chosen_tab.value_or("") == "2",
+              "and leaves the strip the keyboard, as v1's does");
+        painter->blur();
+        check(!press(KeyKind::Left, false, 11.15, keyed) && !keyed.chosen_tab,
+              "blur takes it: Left goes on to the window");
         check(painter->pointer({Kind::Down, cx, cy}, 11.2, keyed) && painter->pointer({Kind::Up, cx, cy}, 11.3, keyed),
               "a click gives a tab the keyboard again");
         check(paint_selected(keyed.chosen_tab.value_or("3"), "{}"), "drawn: " + paint_error);

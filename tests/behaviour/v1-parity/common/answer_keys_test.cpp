@@ -3,7 +3,7 @@
 
 #include "app/broker/json.h"
 #include "tests/behaviour/v1-parity/common/overrides.h"
-#include "tests/behaviour/v1-parity/common/parity_line.h"
+#include "tests/behaviour/v1-parity/common/v1_check.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -16,13 +16,7 @@ using nexus::app::broker::parse_json;
 using nexus::v1_parity::apply_step_answers;
 using nexus::v1_parity::overrides_equal;
 
-int g_passed = 0;
-int g_failed = 0;
-
-[[noreturn]] void fatal(const std::string& why) {
-    std::fprintf(stderr, "FATAL %s\n", why.c_str());
-    std::exit(2);
-}
+[[noreturn]] void fatal(const std::string& why) { SETUP(false, why); std::abort(); }
 
 struct Attempt {
     bool ok = false;
@@ -52,25 +46,17 @@ Attempt apply(const char* cases_json, const char* answers_json) {
 
 void expect_refusal(const char* name, const char* cases_json, const char* answers_json, const char* want) {
     const Attempt got = apply(cases_json, answers_json);
-    if (!got.ok && got.error == want && overrides_equal(got.target, got.original)) {
-        ++g_passed;
-        return;
-    }
-    ++g_failed;
-    std::fprintf(stderr, "FAIL %s\n  ok %d\n  error: %s\n  want:  %s\n  unchanged %d\n", name, got.ok ? 1 : 0,
-                 got.error.c_str(), want, overrides_equal(got.target, got.original) ? 1 : 0);
+    CHECK_V1(!got.ok && got.error == want && overrides_equal(got.target, got.original),
+             std::string(name) + "\n  ok " + (got.ok ? "1" : "0") + "\n  error: " + got.error + "\n  want:  " + want +
+                 "\n  unchanged " + (overrides_equal(got.target, got.original) ? "1" : "0"));
 }
 
 using Check = bool (*)(const JsonValue&);
 
 void expect_applied(const char* name, const char* cases_json, const char* answers_json, Check check) {
     const Attempt got = apply(cases_json, answers_json);
-    if (got.ok && got.error.empty() && check(got.target) && !overrides_equal(got.target, got.original)) {
-        ++g_passed;
-        return;
-    }
-    ++g_failed;
-    std::fprintf(stderr, "FAIL %s\n  ok %d\n  error: %s\n", name, got.ok ? 1 : 0, got.error.c_str());
+    CHECK_V1(got.ok && got.error.empty() && check(got.target) && !overrides_equal(got.target, got.original),
+             std::string(name) + "\n  ok " + (got.ok ? "1" : "0") + "\n  error: " + got.error);
 }
 
 const JsonValue* step0(const JsonValue& item) {
@@ -115,6 +101,7 @@ bool step_text_when_no_expect(const JsonValue& item) {
 }  // namespace
 
 int main() {
+    v1p::card("v1_parity_answer_keys");
     const char* with_expect =
         "[{\"steps\":[{\"expect\":{\"isError\":true,\"text\":\"old\"}}]}]";
     const char* no_expect = "[{\"steps\":[{\"call\":\"tool\"}]}]";
@@ -168,6 +155,5 @@ int main() {
     expect_applied("isError and text with no expect", step_answer,
                    "[{\"index\":0,\"isError\":false,\"text\":\"new\"}]", step_text_when_no_expect);
 
-    parity_line("v1_parity_answer_keys", g_passed, g_failed);
-    return g_failed == 0 && g_passed > 0 ? 0 : 1;
+    return v1p::finish();
 }

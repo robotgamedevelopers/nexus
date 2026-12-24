@@ -91,7 +91,7 @@ public:
     // TimedSession: every recheck may reach the provider (models/witnesses/WReadyTimedSession).
     enum class Fault { None, TakesStale, TimedSession };
     Fault fault = Fault::None;
-    // How often an AI not ready, and one ready, is checked again from its next verdict on (policy server_limits).
+    // How often an AI not ready, and one ready, is checked again from its next verdict on.
     std::uint64_t notReadyRecheckMs = kNotReadyRecheckMs;
     std::uint64_t readyRecheckMs = kReadyRecheckMs;
 

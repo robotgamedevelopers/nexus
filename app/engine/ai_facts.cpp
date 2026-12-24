@@ -16,6 +16,18 @@ bool has_sign_in(const std::string& provider) {
            provider == "muse" || provider == "mock";
 }
 
+// The newest turn the AI answered in, 0 for none: by the driver's own flag the open one, or the last one opened when it
+// ended well; else the last its text is of, for a turn whose end cleared the flag between two polls.
+std::uint64_t answered_turn(const drivers::SessionSnapshot& snap) {
+    if (snap.turn_answered && snap.open_turn != 0) return snap.open_turn;
+    if (snap.turn_answered && snap.next_turn > 1) return snap.next_turn - 1;
+    using Kind = drivers::SessionSnapshot::TranscriptItem::Kind;
+    for (auto it = snap.transcript.rbegin(); it != snap.transcript.rend(); ++it) {
+        if (it->kind == Kind::AiText) return it->turn;
+    }
+    return 0;
+}
+
 }  // namespace
 
 AiFacts::AiFacts(store::Store& store, AiFactsConfig config, Submit submit)
@@ -43,9 +55,9 @@ const migration::V1Account* AiFacts::account(const std::string& name) const {
     return nullptr;
 }
 
-bool AiFacts::refused(const std::string& name) const {
+bool AiFacts::out_of_credits(const std::string& name) const {
     return !name.empty() && std::any_of(sessions_.begin(), sessions_.end(), [&](const auto& s) {
-        return s.second.held && s.second.account == name;
+        return s.second.credits_out && s.second.account == name;
     });
 }
 
@@ -73,8 +85,6 @@ AiSubject AiFacts::subject(const std::string& name) const {
         s.cwd = newest->cwd;
         s.reads = newest->reads;
         s.needs_program = !newest->mock;
-        s.credits_out = newest->credits_out;
-        s.unreachable = newest->unreachable;
     } else {
         s.account = !ai.preferred.empty() ? ai.preferred : ai.accounts.empty() ? std::string() : ai.accounts.front();
         if (refused(s.account)) {
@@ -92,6 +102,8 @@ AiSubject AiFacts::subject(const std::string& name) const {
         if (s.cwd.empty()) s.cwd = config_.state_dir + "/work/" + name;
     }
     s.signed_in = !refused(s.account);
+    s.credits_out = out_of_credits(s.account);
+    s.unreachable = unreachable_.count(s.account) != 0;
     if (!ai.instances.empty()) {
         s.machine = ai.instances.front().machine;
         s.here = same_machine(s.machine, config_.roster.machine, config_.roster.host_name);
@@ -99,8 +111,7 @@ AiSubject AiFacts::subject(const std::string& name) const {
     if (!config_.roster.login_home.empty()) {
         s.default_home = config_.roster.login_home + "/" + std::string(kDefaultHomeUnderHome) + "/" + name;
     }
-    const auto proven = proven_.find(name);
-    s.proven = proven != proven_.end() && proven->second == ai_subject_fingerprint(s);
+    s.proven = proven_.count(name) != 0;
     return s;
 }
 
@@ -150,36 +161,60 @@ void AiFacts::session_seen(const drivers::SessionSnapshot& snap, std::uint64_t s
     seen.held = snap.sign_in_held;
     seen.credits_out = snap.credits.out();
     seen.unreachable = snap.last_turn_errored && snap.last_error_code == "unreachable";
-    // Alive too: the flag is stored, and one from before a restart proves nothing of this run.
-    seen.answered = snap.driver_alive && snap.turn_answered;
-    auto [it, made] = sessions_.try_emplace(sid, seen);
-    if (!made) {
-        if (it->second == seen) return;
+    const std::uint64_t opened = snap.next_turn == 0 ? 0 : snap.next_turn - 1;
+    const auto [it, made] = sessions_.try_emplace(sid);
+    if (made) {
+        // What it came with is of a former run: a stored hold or answer is no news of the account. A turn still open
+        // and unanswered (a driver handed over in the middle of one) can still answer in this run.
+        seen.answered = snap.open_turn != 0 && !snap.turn_answered ? snap.open_turn - 1 : opened;
         it->second = std::move(seen);
+        dirty_ = true;
+        return;
     }
+    const std::uint64_t answer = snap.last_turn_errored || snap.sign_in_held ? 0 : answered_turn(snap);
+    const bool answers = answer > it->second.answered;
+    // Text of a turn that then failed is no answer, also once the next turn has cleared the error.
+    seen.answered = std::max(it->second.answered, snap.last_turn_errored || snap.sign_in_held ? opened : answer);
+    if (it->second == seen) return;
+    const SeenSession was = std::exchange(it->second, seen);
+    if (answers) {
+        refused_.erase(seen.account);
+        unreachable_.erase(seen.account);
+        answers_.insert(sid);
+    }
+    // The account's facts move when the session's do, never while they only stand (another session may know better).
+    if (seen.held && !was.held) refused_.insert(seen.account);
+    if (seen.unreachable && !was.unreachable) unreachable_.insert(seen.account);
     dirty_ = true;
+}
+
+void AiFacts::signed_in(const std::string& name) {
+    if (refused_.erase(name) != 0) dirty_ = true;
 }
 
 void AiFacts::prompted(const std::string& ai) { (void)book_.prompted(ai); }
 
 void AiFacts::look_again() {
     for (const auto& ai : config_.registry.ais) {
-        AiSubject s = subject(ai.name);
+        const AiSubject s = subject(ai.name);
         const std::string print = ai_subject_fingerprint(s);
-        const bool answered = std::any_of(sessions_.begin(), sessions_.end(), [&](const auto& x) {
-            return x.second.live && x.second.ai == ai.name && x.second.answered && x.second.account == s.account &&
-                   x.second.binary == s.binary && x.second.cwd == s.cwd;
-        });
-        if (answered && !s.proven) {
-            proven_[ai.name] = print;
-            s.proven = true;
+        const auto [it, made] = looked_.try_emplace(ai.name, print);
+        const bool was_proven = s.proven;
+        const bool moved = !made && it->second != print;
+        if (moved) {
+            it->second = print;
+            proven_.erase(ai.name);
         }
-        const std::string now = print + (s.proven ? "|proven" : "|");
-        auto [it, made] = looked_.try_emplace(ai.name, now);
-        if (made || it->second == now) continue;   // the first look: the book already wants its first check
-        it->second = now;
-        book_.changed(ai.name);
+        for (const std::uint64_t sid : answers_) {
+            const SeenSession& x = sessions_.at(sid);
+            if (x.live && x.ai == ai.name && x.account == s.account && x.binary == s.binary && x.cwd == s.cwd) {
+                proven_.insert(ai.name);
+            }
+        }
+        // The first look is no change: the book already wants its first check.
+        if (moved || was_proven != (proven_.count(ai.name) != 0)) book_.changed(ai.name);
     }
+    answers_.clear();
 }
 
 void AiFacts::take(const sync::AiCheckTicket& ticket, const sync::AiVerdict& verdict, std::uint64_t now_ms) {
@@ -201,16 +236,18 @@ void AiFacts::start(const sync::AiCheckTicket& ticket, std::uint64_t now_ms) {
     }
     auto found = std::make_shared<sync::AiVerdict>();
     AsyncJobSpec spec;
-    // The server's own job, never the AI's: a stopped AI is still checked.
-    spec.ai_name = "readiness";
+    // The server's own job, never an AI's (no AI's name holds a '#'): a stopped AI is still checked.
+    spec.ai_name = "#readiness";
     spec.tool_name = "ai-check";
-    spec.started_at_ms = now_ms;
     spec.work = [s = std::move(s), found](const std::atomic<bool>&) {
         *found = check_ai(s, real_ai_files());
         return std::string("ok");
     };
     // A check that failed itself claims nothing: Unknown, until the next one.
     spec.make_error_reply = [](const std::string&) { return std::string("failed"); };
+    spec.make_timeout_reply = [] { return std::string("failed"); };
+    spec.make_stop_reply = [] { return std::string("failed"); };
+    spec.make_cancel_reply = [] { return std::string("failed"); };
     spec.on_reply = [this, ticket, found](std::string outcome) {
         take(ticket, outcome == "ok" ? *found : sync::AiVerdict{}, now_ms_);
     };

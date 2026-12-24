@@ -13,6 +13,7 @@
 
 #include "app/broker/json.h"
 #include "app/broker/mcp_server.h"
+#include "../common/v1_check.h"
 
 #include <algorithm>
 #include <cmath>
@@ -37,22 +38,19 @@ using nexus::app::broker::SessionMeterSnapshot;
 using nexus::app::broker::dump_json;
 using nexus::app::broker::parse_json;
 
-int g_failed = 0;
-int g_passed = 0;
-
-void fail(const std::string& what, const std::string& want, const std::string& got) {
-    ++g_failed;
-    std::fprintf(stderr, "FAIL %s\n  want: %s\n  got:  %s\n", what.c_str(), want.c_str(), got.c_str());
-}
-
 void expect_eq(const std::string& what, const std::string& want, const std::string& got) {
-    if (want == got) ++g_passed;
-    else fail(what, want, got);
+    CHECK_V1(want == got, what + "\n  want: " + want + "\n  got:  " + got);
 }
 
 void expect(const std::string& what, bool ok, const std::string& detail = {}) {
-    if (ok) ++g_passed;
-    else fail(what, "true", detail.empty() ? "false" : detail);
+    CHECK_V1(ok, what + "\n  want: true\n  got:  " + (detail.empty() ? std::string("false") : detail));
+}
+
+// A fixture case's name as a case name: its spaces become '_'.
+std::string case_name(const std::string& kind, std::string name) {
+    for (char& c : name)
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r') c = '_';
+    return kind + ":" + (name.empty() ? std::string("-") : name);
 }
 
 JsonValue load(const std::string& name) {
@@ -63,10 +61,8 @@ JsonValue load(const std::string& name) {
     JsonValue doc;
     std::string why;
     if (!in.good() && !in.eof()) why = "unreadable";
-    if (!parse_json(ss.str(), doc, why, true, 16u * 1024u * 1024u) || !doc.is_object()) {
-        std::fprintf(stderr, "FATAL: fixture %s: %s\n", path.c_str(), why.c_str());
-        std::exit(2);
-    }
+    SETUP(parse_json(ss.str(), doc, why, true, 16u * 1024u * 1024u) && doc.is_object(),
+          "fixture " + path + ": " + why);
     return doc;
 }
 
@@ -213,8 +209,9 @@ std::string one_line(const std::string& s) {
 
 }  // namespace
 
-#include "../common/parity_line.h"
 int main() {
+    v1p::card("v1_parity_health_test");
+    {
     const JsonValue health = load("health_cases.json");
     const JsonValue version = load("version_cases.json");
     const JsonValue tools = load("tools_cases.json");
@@ -233,6 +230,7 @@ int main() {
 
     // tools/list: each tool listed with v1's description and input schema.
     {
+        v1p::Case c("tools/list");
         const std::string raw = srv.handle_json(caller, R"({"jsonrpc":"2.0","id":0,"method":"tools/list"})");
         JsonValue doc;
         std::string why;
@@ -254,6 +252,7 @@ int main() {
     const JsonValue empty_args = JsonValue::make_object();
     for (const JsonValue& k : arr(health.find("cases")).array_val) {
         const std::string name = "nexus_health [" + str(k.find("name")) + "]";
+        v1p::Case c(case_name("nexus_health", str(k.find("name"))));
         adapt_health(k, caller);
         const Reply r = call(srv, caller, id++, "nexus_health", empty_args);
         expect(name + " is a tool result, not an error", !r.rpc_error && !r.is_error, r.raw);
@@ -263,6 +262,7 @@ int main() {
     // nexus_version: every case's answer, word for word, not an error.
     for (const JsonValue& k : arr(version.find("cases")).array_val) {
         const std::string name = "nexus_version [" + str(k.find("name")) + "]";
+        v1p::Case c(case_name("nexus_version", str(k.find("name"))));
         adapt_version(k, caller);
         const Reply r = call(srv, caller, id++, "nexus_version", empty_args);
         expect(name + " is a tool result, not an error", !r.rpc_error && !r.is_error, r.raw);
@@ -272,6 +272,7 @@ int main() {
     // Arguments: what each tool does with fields it does not take.
     for (const JsonValue& k : arr(tools.find("calls")).array_val) {
         const std::string name = "call [" + str(k.find("name")) + "]";
+        v1p::Case c(case_name("call", str(k.find("name"))));
         const std::string tool = str(k.find("tool"));
         bool want_error = false;
         k.get_bool("isError", want_error);
@@ -290,7 +291,6 @@ int main() {
         if (k.find("text") == nullptr || !k.find("text")->is_null()) expect_eq(name, one_line(want_text), one_line(r.text));
     }
 
-    std::printf("v1_parity_health: %d passed, %d failed\n", g_passed, g_failed);
-    parity_line("v1_parity_health_test", g_passed, g_failed);
-    return g_failed == 0 && g_passed > 0 ? 0 : 1;
+    }  // the broker is torn down before the PARITY line
+    return v1p::finish();
 }

@@ -1,6 +1,6 @@
 // Whether an AI can run, looked at before anything is started: v1.0.80's health check up to its probe
 // (src/server/ai_health.h before()). It looks, in v1's order, at what a session's start needs and stops at the first
-// thing missing: its instance is on this machine; its harness has a program in driver-launch.json; it has an account;
+// thing missing: its instance is on this machine; it has a harness, with a program in driver-launch.json; an account;
 // the program is there and executable; its directory is one and can be listed by this process (on macOS never opened
 // where privacy guards it with no grant yet, so that no prompt comes up); its provider can be reached; its account is
 // signed in. What it finds is facts (sync::AiReadyCause); scripts/views/ai_readiness.star words them.
@@ -13,6 +13,7 @@
 
 #include "app/sync/ai_readiness.h"
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -27,7 +28,7 @@ struct AiSubject {
     std::string account;         // the account its sessions run on, else the one a new session starts on
     bool signed_in = true;       // false once the account's provider refused its login
     bool credits_out = false;    // its account is out of credits, which is no break
-    bool unreachable = false;    // its last turn could not reach the provider: the login is kept
+    bool unreachable = false;    // its account's provider could not be reached and none has answered since
     std::string cwd;             // where its sessions work
     std::string machine;         // its default instance's machine; empty: no instance
     bool here = true;            // that instance is on this machine (or it has none)
@@ -57,6 +58,9 @@ public:
 
 // The system's name for an errno the checks meet ("ENOENT"), else its number.
 [[nodiscard]] std::string errno_name(int err);
+
+// How long a check may take before it is given up as Unknown (v1 kProbeMs): a directory on a dead network mount.
+inline constexpr std::uint64_t kAiCheckMs = 20'000;
 
 [[nodiscard]] sync::AiVerdict check_ai(const AiSubject& s, AiFileLook& files);
 

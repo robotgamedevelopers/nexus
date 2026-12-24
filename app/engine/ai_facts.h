@@ -1,6 +1,7 @@
 // The facts of each AI, kept by the server and shown to its windows (PORT.md piece D2): the `ai_info` records
-// (app/sync/ai_info.h). Its accounts come from accounts.json and ais.json at open; an account needs a sign-in while
-// a session on it is held for its login (v1 Hub::refused_); whether the AI can run comes from the checks
+// (app/sync/ai_info.h). Its accounts come from accounts.json and ais.json at open. An account needs a sign-in from the
+// moment its provider refuses it in this run of the server until a session on it answers or it signs in (v1
+// Hub::refused_): one fact per account, which a session's hold lifted or carried over a restart says nothing of. Whether the AI can run comes from the checks
 // (app/engine/ai_checks.h) through v1's readiness book (app/sync/ai_readiness.h). The checks look at the disk, so they
 // run as async jobs, off the engine's loop. A record is written only when it changed.
 #pragma once
@@ -17,6 +18,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -43,6 +45,8 @@ public:
     // A session as the loop's poll left it. `live`: a tab a window may show, whose account judges its AI; every
     // session's hold counts for its account.
     void session_seen(const drivers::SessionSnapshot& snap, std::uint64_t sid, bool live);
+    // The account signed in: nothing refuses it any more.
+    void signed_in(const std::string& account);
     // The person prompted the AI: one shown not ready is checked again now.
     void prompted(const std::string& ai);
     // Starts the checks due, and writes what changed.
@@ -67,7 +71,7 @@ private:
         bool held = false;
         bool credits_out = false;
         bool unreachable = false;
-        bool answered = false;
+        std::uint64_t answered = 0;   // no turn up to this one is news: answered and counted, failed, or of a former run
         bool operator==(const SeenSession& o) const noexcept {
             return ai == o.ai && account == o.account && harness == o.harness && binary == o.binary && cwd == o.cwd &&
                    reads == o.reads &&
@@ -78,7 +82,8 @@ private:
 
     [[nodiscard]] std::size_t index_of(const std::string& ai) const;
     [[nodiscard]] const migration::V1Account* account(const std::string& name) const;
-    [[nodiscard]] bool refused(const std::string& account) const;
+    [[nodiscard]] bool refused(const std::string& account) const { return refused_.count(account) != 0; }
+    [[nodiscard]] bool out_of_credits(const std::string& account) const;
     void look_again();   // the book is told of each AI whose subject changed
     void start(const sync::AiCheckTicket& ticket, std::uint64_t now_ms);
     void take(const sync::AiCheckTicket& ticket, const sync::AiVerdict& verdict, std::uint64_t now_ms);
@@ -91,7 +96,12 @@ private:
     sync::ReadinessBook book_;
     std::map<std::uint64_t, SeenSession> sessions_;
     std::map<std::string, std::string> looked_;          // each AI's subject, as last told to the book
-    std::map<std::string, std::string> proven_;          // the subject under which each AI last answered a turn
+    std::set<std::string> refused_;                      // accounts whose provider refused their login
+    std::set<std::string> unreachable_;                  // accounts whose provider could not be reached
+    std::set<std::uint64_t> answers_;                    // sessions that answered since the last look
+    // AIs that answered since their subject last changed. A change takes the proof away for good: facts that change
+    // back are not the facts it was given under (app/engine/models/EngineAiFacts.tla ReadyIsProven).
+    std::set<std::string> proven_;
     std::uint64_t now_ms_ = 0;                           // the last tick's
     bool dirty_ = true;
 };
