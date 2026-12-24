@@ -26,11 +26,11 @@ struct SourceBinding {
     std::string version;  // empty: what NEXUS-SOURCE says
 };
 
-// One nexus_source call. It reads files (a grep, many), so a server runs it off its loop; `stop` ends a grep early.
 // v1's limit on a grep and its words (drivers/claude/src/house.ts:40, 213-256).
 inline constexpr std::uint64_t kSourceGrepMs = 2000;
 inline constexpr const char* kSourceGrepTimedOut = "grep timed out after 2000 ms; narrow the pattern or the path.";
 
+// One nexus_source call. It reads files (a grep, many), so a server runs it off its loop; `stop` ends a grep early.
 BrokerInfraResult source_call(const SourceBinding& source, const JsonValue& args, const std::atomic<bool>& stop);
 
 class HouseTools {

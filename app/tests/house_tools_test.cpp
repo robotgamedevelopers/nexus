@@ -163,9 +163,9 @@ void test_source_runs_off_the_loop() {
 #endif
 }
 
-// "yes" and "no" are Python's re.search on the same line (v1 greps with it), checked with Python 3 when written.
 const std::atomic<bool> kGoOn{false};
 
+// "yes" and "no" are Python's re.search on the same line (v1 greps with it), checked with Python 3 when written.
 void test_regex() {
     struct Case { const char* pattern; const char* line; bool yes; };
     const Case cases[] = {

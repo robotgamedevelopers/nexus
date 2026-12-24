@@ -184,6 +184,8 @@ else()
 endif()
 
 add_library(nexus_app_walled_runner STATIC
+    engine/helper_pins.h
+    engine/helper_pins.cpp
     engine/walled_runner.h
     engine/walled_runner.cpp)
 target_include_directories(nexus_app_walled_runner PUBLIC
@@ -844,6 +846,21 @@ if(NEXUS_UNIFIED_ENGINE)
             target_compile_definitions(app_walled_runner_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
         endif()
 
+        # Row 1.5: the trace walk of engine/models/EngineHelperCall.tla over the real WalledProcessRunner and HelperPins;
+        # run here as a test too, so every pull request walks it.
+        add_executable(app_engine_helper_call_walk tests/engine_helper_call_walk.cpp)
+        target_link_libraries(app_engine_helper_call_walk PRIVATE nexus_app_walled_runner)
+        target_include_directories(app_engine_helper_call_walk PRIVATE
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/..
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../core
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
+        target_compile_options(app_engine_helper_call_walk PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_helper_call_walk)
+        add_test(NAME app_engine_helper_call_walk_test
+                 COMMAND app_engine_helper_call_walk 1 60 EngineHelperCallTraceData.tla
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_helper_call_walk)
+        set_tests_properties(app_engine_helper_call_walk_test PROPERTIES LABELS unit TIMEOUT 30)
+
         add_executable(app_engine_async_jobs_test tests/engine_async_jobs_test.cpp)
         target_link_libraries(app_engine_async_jobs_test PRIVATE nexus_app_engine)
         target_include_directories(app_engine_async_jobs_test PRIVATE
@@ -952,6 +969,30 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_walled_runner_functional_test COMMAND app_engine_walled_runner_functional_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_walled_runner_functional_test)
         set_tests_properties(app_engine_walled_runner_functional_test PROPERTIES LABELS functional TIMEOUT 60)
+
+        add_executable(app_helper_bridge_probe tests/helper_bridge_probe.cpp)
+        target_compile_options(app_helper_bridge_probe PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_helper_bridge_probe PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+
+        add_executable(app_engine_helper_bridge_functional_test tests/helper_bridge_functional_test.cpp)
+        add_dependencies(app_engine_helper_bridge_functional_test app_helper_bridge_probe)
+        target_link_libraries(app_engine_helper_bridge_functional_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_helper_bridge_functional_test PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/..
+            ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_definitions(app_engine_helper_bridge_functional_test PRIVATE
+            NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/.."
+            NEXUS_HELPER_PROBE_BIN="$<TARGET_FILE:app_helper_bridge_probe>")
+        target_compile_options(app_engine_helper_bridge_functional_test PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_engine_helper_bridge_functional_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_helper_bridge_functional_test)
+        add_test(NAME app_engine_helper_bridge_functional_test COMMAND app_engine_helper_bridge_functional_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_helper_bridge_functional_test)
+        set_tests_properties(app_engine_helper_bridge_functional_test PROPERTIES LABELS functional TIMEOUT 60)
 
         # Build guard: forbid new synchronous spawn/wait/poll/sleep calls above pinned exact per-file counts.
         add_test(NAME app_engine_no_loop_spawn_or_sleep
@@ -1135,6 +1176,20 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_walled_runner_trace_deadlock WalledRunnerTrace WalledRunnerTrace.cfg
                        deadlock
                        WALK app_walled_runner_walk DATA WalledRunnerTraceData SEED 1 STEPS 32 FAULTY disabled-step)
+
+            engine_tlc(app_engine_tlc_helper_call EngineHelperCall EngineHelperCall.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_helper_call_submit EngineHelperCall witnesses/WEngineHelperCheckAtSubmit.cfg
+                       invariant PROPERTY OnlyPinnedRuns NODEADLOCK)
+            engine_tlc(app_engine_tlc_helper_call_once EngineHelperCall witnesses/WEngineHelperCheckOnce.cfg
+                       invariant PROPERTY OnlyPinnedRuns NODEADLOCK)
+            engine_tlc(app_engine_tlc_helper_call_twice EngineHelperCall witnesses/WEngineHelperAnswerTwice.cfg
+                       invariant PROPERTY AnsweredOnce NODEADLOCK)
+            engine_tlc(app_engine_tlc_helper_call_trace EngineHelperCallTrace EngineHelperCallTrace.cfg pass
+                       WALK app_engine_helper_call_walk DATA EngineHelperCallTraceData SEED 1 STEPS 60)
+            engine_tlc(app_engine_tlc_helper_call_trace_bad EngineHelperCallTrace EngineHelperCallTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_helper_call_walk DATA EngineHelperCallTraceData SEED 1 STEPS 60
+                       FAULTY planted-run)
         endif()
 
         add_executable(app_engine_wall_test tests/engine_wall_test.cpp)

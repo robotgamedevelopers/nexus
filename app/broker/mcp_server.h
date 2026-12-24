@@ -43,6 +43,9 @@ struct BrokerConfig {
     AuditSink* audit_sink = nullptr;
     PqTlsTransport* tls_transport = nullptr;
     ProcessRunner* process_runner = nullptr;
+    // One of the server's own credentials (a helper's database or bus password), read when a call needs it; "" when
+    // the server has none. What it returns is wiped as soon as the call is prepared.
+    std::function<std::string(std::string_view name)> service_secret;
     VaultPromptHost* vault_prompt_host = nullptr;
     VaultSecretStore* vault_store = nullptr;
     // Timed messages (nexus_bus_send at/in/every/key; nexus_bus_status scheduled/cancel), answered by the server's
@@ -79,6 +82,9 @@ struct BrokerConfig {
         std::string timed_out;
     };
     std::function<bool(const CallerContext&, const std::string&, ToolWork, AsyncToolAnswer)> run_off_loop;
+    // Off-loop helper-bridge dispatcher (`WalledProcessRunner` `PinnedHelper`), invoked after native board/timer/bus
+    // branches and synchronous validation/grant checks (`prepare_nova_bridge_call`).
+    std::function<bool(const CallerContext&, const std::string&, NovaBridgePreparedCall, AsyncToolAnswer)> async_nova_bridge;
     ClockMsFn clock_ms;
     // nexus_asked and nexus_rough_edge keep their files here (v1's <server dir>/house). Empty: no house, and they say so.
     std::string house_dir;

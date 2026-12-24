@@ -782,7 +782,7 @@ void test_secrets_env_guard_and_split_chunk_redaction() {
 void test_timeouts_cancel_conn_close_stop_and_1024_cap() {
     ScopedTempDir tmp;
     const fs::path bin_dir = tmp.path / "bin";
-    write_regular_file(bin_dir / "helper", "#!/bin/sh\n", 0755);
+    write_regular_file(bin_dir / "nova-helper", "#!/bin/sh\n", 0755);
 #if !defined(_WIN32)
     CHECK_TRUE(::chmod(bin_dir.c_str(), 0755) == 0);
 #endif
@@ -822,7 +822,7 @@ void test_timeouts_cancel_conn_close_stop_and_1024_cap() {
         req.caller_ai = "emma";
         req.conn = c1;
         req.mode = WalledRunMode::PinnedHelper;
-        req.helper_name = "helper";
+        req.helper_name = "nova-helper";
         req.timeout_ms = 0;
 
         std::uint64_t jid = 0;
@@ -845,7 +845,7 @@ void test_timeouts_cancel_conn_close_stop_and_1024_cap() {
         req.caller_ai = "emma";
         req.conn = c_ovf;
         req.mode = WalledRunMode::PinnedHelper;
-        req.helper_name = "helper";
+        req.helper_name = "nova-helper";
         req.timeout_ms = std::numeric_limits<std::uint64_t>::max() - 5ULL;
 
         std::uint64_t jid = 0;
@@ -866,7 +866,7 @@ void test_timeouts_cancel_conn_close_stop_and_1024_cap() {
         req.caller_ai = "emma";
         req.conn = c2;
         req.mode = WalledRunMode::PinnedHelper;
-        req.helper_name = "helper";
+        req.helper_name = "nova-helper";
         req.timeout_ms = 7000;
 
         std::optional<WalledRunResult> got;
@@ -893,7 +893,7 @@ void test_timeouts_cancel_conn_close_stop_and_1024_cap() {
         req.caller_ai = "emma";
         req.conn = old_conn;
         req.mode = WalledRunMode::PinnedHelper;
-        req.helper_name = "helper";
+        req.helper_name = "nova-helper";
         req.on_output = [&](WalledStreamKind, std::string_view) { ++stream_callbacks; };
 
         CHECK_TRUE(runner.submit(std::move(req), [&](WalledRunResult) { ++final_callbacks; }).ok());
@@ -914,7 +914,7 @@ void test_timeouts_cancel_conn_close_stop_and_1024_cap() {
         req.caller_ai = "emma";
         req.conn = c3;
         req.mode = WalledRunMode::PinnedHelper;
-        req.helper_name = "helper";
+        req.helper_name = "nova-helper";
 
         std::optional<WalledRunResult> got;
         CHECK_TRUE(runner.submit(std::move(req), [&](WalledRunResult r) { got = std::move(r); }).ok());
@@ -926,7 +926,7 @@ void test_timeouts_cancel_conn_close_stop_and_1024_cap() {
         blocked.caller_ai = "emma";
         blocked.conn = c3;
         blocked.mode = WalledRunMode::PinnedHelper;
-        blocked.helper_name = "helper";
+        blocked.helper_name = "nova-helper";
         CHECK_TRUE(!runner.submit(std::move(blocked), [](WalledRunResult) {}).ok());
 
         coord.on_ai_resumed("emma");
@@ -943,7 +943,7 @@ void test_timeouts_cancel_conn_close_stop_and_1024_cap() {
             req.caller_ai = "emma";
             req.conn = c4;
             req.mode = WalledRunMode::PinnedHelper;
-            req.helper_name = "helper";
+            req.helper_name = "nova-helper";
             std::uint64_t id = 0;
             CHECK_TRUE(runner.submit(std::move(req), [](WalledRunResult) {}, &id).ok());
             ids.push_back(id);
@@ -954,7 +954,7 @@ void test_timeouts_cancel_conn_close_stop_and_1024_cap() {
         over.caller_ai = "emma";
         over.conn = c4;
         over.mode = WalledRunMode::PinnedHelper;
-        over.helper_name = "helper";
+        over.helper_name = "nova-helper";
         const Status busy = runner.submit(std::move(over), [](WalledRunResult) {});
         CHECK_TRUE(!busy.ok() && busy.code == Code::busy);
         CHECK_TRUE(coord.running_job_count() == 1024);
