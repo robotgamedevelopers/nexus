@@ -36,6 +36,9 @@ and `-` is nothing told.
 `notify.tsv` is the whole reply text, `\n` a newline. `who.tsv` is substrings (`+` must appear, `!` must not), `\t`
 a tab and `\n` a newline; times are not fixed there, only the shape.
 
+`make_v1_notify.py` writes `kinds.txt` and `notify.tsv`: the kinds come from v1.0.80's own `friend_notes.cpp`, the
+answer texts are transcribed from `hub.cpp`. Change either file only by running it; its head says how.
+
 ## Edge cases the fixture pins
 
 - A turn the person's stop ends is the stop alone, never `turn-ended` (X11, O05; `models/FriendPush.tla`
