@@ -353,6 +353,19 @@ void test_failures_as_v1_tells_them() {
     CHECK(b.items().size() == before + 1);      // the prompt alone
     CHECK(b.log.size() == 1 && b.log[0].find("The driver failed the turn: broken") != std::string::npos);
     CHECK(b.snap().last_turn_errored && b.snap().last_error_message == "The driver failed the turn: broken");
+
+    // Of no turn: told too. And the deciding words may stand past where the kept message is cut.
+    e.turn.reset();
+    e.cause = std::string(700, 'x') + " refused the nexus tool nexus_mail";
+    const auto count = b.items().size();
+    b.say(e);
+    CHECK(b.items().size() == count + 1 && b.items().back().turn == 0 && b.items().back().detail_start == 14);
+    // With no words for it, v1's technical text alone.
+    b.mgr->set_failure_words([](const DriverSessionManager::FailureFacts&) { return std::string(); });
+    e.cause = "refused the nexus tool nexus_mail";
+    b.say(e);
+    CHECK(b.items().back().detail_start == 0);
+    CHECK(b.items().back().text == "emma's driver reports: refused the nexus tool nexus_mail. Restart it.");
 }
 
 }  // namespace

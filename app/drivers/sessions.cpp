@@ -452,6 +452,16 @@ const char* terminal_error_code(proto::ErrorCode code) {
     return "other";
 }
 
+// A report as v1 keeps it: at most kReportBytes (src/server/supervisor.cpp), never half a character.
+std::string report_text(std::string s) {
+    constexpr std::size_t kReportBytes = 1024;
+    if (s.size() <= kReportBytes) return s;
+    std::size_t end = kReportBytes;
+    while (end > 0 && (static_cast<unsigned char>(s[end]) & 0xC0) == 0x80) --end;
+    s.resize(end);
+    return s;
+}
+
 // What a steer shows when it becomes a prompt: nothing more, if its entry was made when it was steered.
 std::optional<std::vector<std::string>> shown_already(const SessionSnapshot::PendingSteer& steer) {
     if (!steer.bus_shown) return std::nullopt;
@@ -2589,8 +2599,12 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
             for (char& c : rt.snap.last_error_message) {
                 if (c == '\n' || c == '\r' || c == '\t') c = ' ';
             }
-            tell_failure(rt, failed_turn, er->code, rt.snap.last_error_message, scrub_text(er->fix),
+            tell_failure(rt, failed_turn, er->code, report_text(scrub_text(er->cause)), report_text(scrub_text(er->fix)),
                          rt.snap.last_error_message);
+        } else if (failed_turn == 0 && failure_words_) {
+            // One of no turn, such as a driver that starts without its tools (v1 src/server/supervisor.cpp:1371).
+            const std::string cause = report_text(scrub_text(er->cause));
+            tell_failure(rt, 0, er->code, cause, report_text(scrub_text(er->fix)), cause);
         }
         Status ps = persist_session(rt.snap);
         if (!ps.is_ok()) return ps;
@@ -3108,6 +3122,7 @@ void DriverSessionManager::tell_failure(Runtime& rt, std::uint64_t turn, proto::
         : ai + "'s driver reports:" + sentence(cause) + sentence(fix);
     SessionSnapshot::TranscriptItem item{SessionSnapshot::TranscriptItem::Kind::Notice, turn, text};
     if (failure_words_) {
+        item.text = detail;     // alone when there are no words for it
         const auto id = driver_message_id(driver_error_code_name(code), cause);
         if (driver_message_shown(id) != MessageShown::Shown) {
             log_line("nexus drivers[" + rt.snap.config.session_id + "]: failure (" + std::string(id) + "): " + text);
