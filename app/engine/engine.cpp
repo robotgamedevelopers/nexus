@@ -6621,8 +6621,9 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
             window::handle_window_clipboard_key(shell_, input, now_sec)) break;
         if (shell_.focused_composer_session() != 0) {
             // The prompt's own keys, each once a press: a held key's repeats are its and do nothing.
+            // While the find bar is open they send nothing: the keyboard is its.
             if (const auto name = prompt_key_name(key_chord(input)); !name.empty()) {
-                if (!input.repeated) (void)prompt_key(name, now_sec);
+                if (!input.repeated && !shell_.transcript_control().find_open) (void)prompt_key(name, now_sec);
                 break;
             }
         }

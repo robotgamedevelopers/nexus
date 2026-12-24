@@ -22,7 +22,7 @@ once the files on their way are there), take_queue, clear_prompt, prompt_notice 
 
 load("scripts/views/attachments.star", "attachment_not_loaded_text", "attachment_uploading_text", "paste_too_long_text")
 load("scripts/views/commands.star", "PROMPT_SEND_KEYS", "prompt_key", "slash_command")
-load("scripts/views/window_config.star", "CLEAR_DRAFT_KEYS", "client_config", "normal_chord", "prompt_style", "send_chords", "ui_keys")
+load("scripts/views/window_config.star", "CLEAR_DRAFT_KEYS", "PROMPT_SELECTION_SHORTCUTS", "client_config", "normal_chord", "prompt_style", "send_chords", "ui_keys")
 load("scripts/views/window_reply.star", "IMAGE_CORNER_SHARE", "PROMPT_PADDING_X", "reply_look")
 load("scripts/views/window_transcript.star", "CARET_HEIGHT", "PROMPT_HEIGHT", "entry_look")
 load("scripts/views/window_sounds.star", "EVENT_CUES", sound_event = "event")
@@ -162,6 +162,11 @@ def _chords(config, name, platform):
     chord = normal_chord(ui_keys(config, platform).get(name, ""), platform)
     return [chord] if chord else []
 
+def _edge_chords(config, edge, platform):
+    # The chords that take the selection on to an end of the text (the layer's prompt_selection_shortcuts).
+    bound = config.get("prompt_selection_shortcuts", PROMPT_SELECTION_SHORTCUTS)
+    return [normal_chord(chord, platform) for chord, to in bound.items() if to == edge and chord]
+
 def prompt_node(state, layer = {}, scale = 1):
     """The prompt of the session the window shows."""
     config = client_config(layer)
@@ -203,6 +208,8 @@ def prompt_node(state, layer = {}, scale = 1):
         "text": reply_look(layer, "person", scale),
         "copy": _chords(config, "copy", platform),
         "cut": _chords(config, "cut", platform),
+        "select_start": _edge_chords(config, "start", platform),
+        "select_end": _edge_chords(config, "end", platform),
         "caret": {
             "ink": prompt["caret_ink"],
             "off": prompt["fill"],
@@ -345,6 +352,9 @@ def test_the_box():
         fail("the card of a lost server takes the caret")
     if prompt_node(_STATE, {"prompt_style": {"fill": "#123456"}})["fill"] != "#123456":
         fail("the layer's fill")
+    node = prompt_node(_STATE, {"prompt_selection_shortcuts": {"Control+J": "end"}})
+    if node["select_end"] != ["Control+J"] or node["select_start"] != []:
+        fail("the layer's keys take the selection to an end: " + str([node["select_start"], node["select_end"]]))
 
 def test_the_tray():
     state = dict(_STATE, prompt = {"images": 6})

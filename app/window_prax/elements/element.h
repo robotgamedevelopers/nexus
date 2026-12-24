@@ -319,6 +319,12 @@ public:
     }
     // Whether a key that keyboard() took types nothing: its text goes nowhere, even once the key took this element away.
     virtual bool keeps_text() const { return false; }
+    // Whether the window's facts have moved on from what this element last laid out in a way the next input depends on (a
+    // draft changed by another hand): true has the window laid out again before the input.
+    virtual bool behind(const Frame& f) const {
+        (void)f;
+        return false;
+    }
     // Whether an animation of this element is running.
     virtual bool wants_frame(double now_s) const {
         (void)now_s;

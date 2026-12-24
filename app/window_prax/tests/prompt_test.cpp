@@ -384,6 +384,27 @@ void the_selection_and_the_caret() {
     check(r.drafts.held[8].caret == 3 && r.drafts.held[8].anchor == 3, "the window has the caret that is drawn: " + std::to_string(r.drafts.held[8].caret));
 }
 
+// v1.0.80's tests/window/test_input.cpp commandShiftArrowsSelectPromptEdges, and the keys bound otherwise by the layer.
+void the_selection_goes_on_to_an_end() {
+    Rig r;
+    r.type("first");
+    r.key(kEnter, ci::mod::shift);
+    r.type("second");
+    for (int i = 0; i < 4; ++i) r.key(kLeft);
+    r.key(kLeft, kCommand | ci::mod::shift);
+    check(r.draft().anchor == 8 && r.draft().caret == 0, "to the start: " + std::to_string(r.draft().anchor) + " " +
+          std::to_string(r.draft().caret));
+    r.key(kRight, kCommand | ci::mod::shift);
+    check(r.draft().anchor == 8 && r.draft().caret == 12, "and to the end, from the same place: " +
+          std::to_string(r.draft().anchor) + " " + std::to_string(r.draft().caret));
+    r.type("!");
+    check(r.draft().text == "first\nse!", "what is typed replaces it: " + r.draft().text);
+    r.layer = R"({"prompt_selection_shortcuts":{"Control+J":"start"}})";
+    r.look();
+    r.key('j', ci::mod::control);
+    check(r.draft().anchor == 9 && r.draft().caret == 0, "the layer's key does it");
+}
+
 // v1.0.80 gave its prompt no history to undo from: Command-Z leaves the draft as it is.
 void there_is_no_undo() {
     Rig r;
@@ -637,6 +658,7 @@ int main(int argc, char** argv) {
         a_paste_is_a_file_a_quote_or_a_link();
         up_and_down_move_in_the_draft();
         the_selection_and_the_caret();
+        the_selection_goes_on_to_an_end();
         there_is_no_undo();
         the_windows_keys_pass();
         the_caret_goes_by_the_lights_clock();

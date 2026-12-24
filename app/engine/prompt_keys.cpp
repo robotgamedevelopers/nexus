@@ -105,7 +105,12 @@ bool UnifiedWindowEngine::prompt_key(const std::string& key, double now_sec) {
     const auto& draft = shell_.draft_for_session(sid);
     const auto text = composer::body(draft);
     const bool waits = !composer::blank(text) || composer::holds(draft);
-    if (key != "clear" && waits) shell_.transcript_for_session(sid).jump_to_latest();
+    // A send key with anything typed or held takes the conversation to its end, where it will stand (v1.0.80 src/view.cpp
+    // promptKey, followEndTab).
+    if (key != "clear" && (!text.empty() || !draft.held_text.empty())) {
+        shell_.transcript_for_session(sid).jump_to_latest();
+        if (shell_.transcript_control().session() == sid) shell_.transcript_control().ask("bottom");
+    }
 
     std::size_t queued = 0;
     bool busy = false;
@@ -161,7 +166,12 @@ void UnifiedWindowEngine::clear_prompt() {
 }
 
 void UnifiedWindowEngine::clear_draft() {
-    if (const auto sid = shown_session(); sid != 0) composer::clear_text(shell_.draft_for_session(sid));
+    const auto sid = shown_session();
+    if (sid == 0) return;
+    auto& draft = shell_.draft_for_session(sid);
+    // Up brings it back, as it does a command that was sent.
+    if (!composer::blank(draft.text)) shell_.remember_slash_submission(sid, shell_.prompt_history_position(sid), draft.text);
+    composer::clear_text(draft);
 }
 
 void UnifiedWindowEngine::prompt_notice(const std::string& text) {

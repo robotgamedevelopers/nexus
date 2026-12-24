@@ -150,6 +150,38 @@ void test_moving(const char* repo_root) {
     draw();
     require(page() == held, "nor when it ends");
 
+    // A send key with something typed or held takes it to its end, and with nothing leaves it where it is.
+    const auto at_its_end = [&] {
+        draw(4);
+        const auto now = page();
+        key(kPageDown);
+        return page() == now;
+    };
+    const auto scrolled_up = [&] {
+        wheel(900);
+        draw(40);
+        require(!at_its_end(), "the wheel scrolls it up again");
+        wheel(900);
+        draw(40);
+    };
+    key(13);
+    require(page() == held, "an empty Enter scrolls nothing");
+    type("hold me");
+    key(13);
+    require(page() != held && at_its_end(), "Enter on a draft goes to the end");
+    scrolled_up();
+    key(13);
+    require(at_its_end(), "and so does the Enter that sends what is held");
+    test::enqueue_completion(host, "alpha", "Held.", "Held.");
+    desktop.pump();
+    scrolled_up();
+    type("at once");
+    key(13, kCommand);
+    require(at_its_end(), "and Command-Enter");
+    test::enqueue_completion(host, "alpha", "Sent.", "Sent.");
+    desktop.pump();
+    draw(8);
+
     // The find bar: opened, typed into, and its matches lit, the newest first.
     key('f', kCommand);
     require(desktop.shell().transcript_control().find_open, "Command-F opens the find bar");
@@ -179,6 +211,13 @@ void test_moving(const char* repo_root) {
         require(waiting.text.empty(), "and so is Up");
 #endif
         waiting.quoted_images.clear();
+        waiting.text = "not yet";
+        waiting.caret = waiting.selection_anchor = waiting.text.size();
+        key(13, kCommand);
+        key(13, kCommand | ci::mod::shift);
+        require(waiting.text == "not yet" && desktop.window_sync()->pending_command_count() == 0,
+                "nor does a send key send what is in the prompt");
+        waiting = window::DraftState{};
         draw(8);
     }
 
