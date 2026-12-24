@@ -282,7 +282,7 @@ bool prefix_option_takes_value(std::string_view prefix, std::string_view option)
                  "--command-timeout --chroot"},
         {"env", "-u -C -P --unset --chdir"},
         {"nice", "-n --adjustment"},
-        {"xargs", "-I -L -n -P -s -E -d -a --max-args --max-procs --max-chars --delimiter --arg-file"},
+        {"xargs", "-I -J -L -R -S -n -P -s -E -d -a --max-args --max-procs --max-chars --delimiter --arg-file"},
         {"ionice", "-c -n -p -P -u --class --classdata"},
         {"stdbuf", "-i -o -e"},
         {"caffeinate", "-t -w"},
@@ -308,6 +308,8 @@ bool prefix_option_takes_value(std::string_view prefix, std::string_view option)
     for (size_t j = 1; j < option.size(); ++j) {
         const char name[2] = {'-', option[j]};
         if (listed(std::string_view(name, 2))) return j + 1 == option.size();
+        // GNU xargs's -i, -e and -l take a value only in the same word (-iP): what follows is no option letter.
+        if (prefix == "xargs" && (option[j] == 'i' || option[j] == 'e' || option[j] == 'l')) return false;
     }
     return false;
 }
