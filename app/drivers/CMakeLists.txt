@@ -97,6 +97,8 @@ add_library(nexus_app_drivers_base STATIC
     grok_batch.cpp
     muse_spawns.h
     muse_spawns.cpp
+    muse_boot.h
+    muse_boot.cpp
     muse_resume_read.h
     muse_resume_read.cpp
     child_process.h
