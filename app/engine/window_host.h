@@ -15,10 +15,12 @@
 //   Under one of its cards the game is asked about every key, except that a key that may type a character is never told
 //   to it while a secret's card is open or the window is locked (window_keys.h key_may_type).
 //
-// The order an input goes: something hand-drawn that is over the window has it first (a menu, a dialog, the lock); then
-// what a key that pressed a button types or repeats goes nowhere (kept_key.h); then the elements and Prax's kit; then,
-// for a key, the game's bindings, and then the node with the keyboard; and what is left is the hand-drawn window's (the
-// caller's), until its pieces are ported.
+// Who gets a key, a text or a paste is said by one order, in key_order.h, and asked here once an input: the lock, help, a
+// secret's field, a card, the lost server's card, a menu, the page, the find bar, the terminal, the prompt, the window.
+// Its holder alone is told of it. What a key that pressed a button types or repeats goes nowhere (kept_key.h).
+//
+// Within that, an input goes to the elements and Prax's kit first; then, for a key, to the game's bindings, and then to the
+// node with the keyboard; and what is left is the hand-drawn window's (the caller's), until its pieces are ported.
 #pragma once
 
 #include "app/engine/key_order.h"
