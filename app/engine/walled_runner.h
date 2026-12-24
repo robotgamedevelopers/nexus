@@ -202,9 +202,13 @@ struct WalledRunRequest {
     std::vector<std::string> narrow_rw_paths;
     std::vector<std::string> narrow_ro_paths;
     // Directories the SERVER names for this one run, read only, beside the seat's own (never from a caller's request):
-    // an AI's home checkout as nova-config gives it, when it is not where the AI works. Each passes the same checks as
-    // the seat's own read roots.
+    // an AI's home checkout as nova-config names it, when it is not where the AI works. The grant is its real path and
+    // passes the same checks as the seat's own read roots; one reached through a link the AI could have made (in a
+    // directory it writes) that leads out of its directories is refused.
     std::vector<std::string> server_ro_roots;
+    // The server's own run, behind the seat's wall but not among the AI's jobs (server_job_owner): a stop of the AI
+    // neither ends nor refuses it. Never set from a caller's request.
+    bool server_job = false;
     // Default false denies all outbound TCP (`net_tcp = {}`); true inherits at most the session's
     // configured `net_tcp` egress ports and never opens unrestricted network access.
     bool inherit_session_net_tcp = false;

@@ -15,6 +15,8 @@ Step(e) ==
       [] e.op = "turn"    -> TurnEnds
       [] e.op = "ends"    -> DriverEnds
       [] e.op = "start"   -> Start
+      [] e.op = "restart" -> Restart
+      [] e.op = "reopen"  -> Reopen
       [] OTHER            -> FALSE
 
 TraceInit == Init /\ cursor = 1

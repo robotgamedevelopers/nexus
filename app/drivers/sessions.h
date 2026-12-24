@@ -445,6 +445,9 @@ private:
                               std::uint64_t* turn_out, bool is_peer = false);
     Status drain_queue_internal(Runtime& rt, std::uint64_t now_ms, std::uint64_t* turn_out = nullptr);
     bool needs_definition(const Runtime& rt) const;
+    // A running driver whose instructions ride its first prompt (Grok, Muse) and are not in this process: it was
+    // handed over between its start and that prompt. Nothing was said to it yet, so it is started again.
+    bool owes_unread_definition(const Runtime& rt) const;
     static bool waits_for_definition(const Runtime& rt) {
         return rt.definition == DefinitionWait::Wanted || rt.definition == DefinitionWait::Loading;
     }

@@ -1,10 +1,13 @@
 // Seeded trace walk binding app/engine/models/StartDefinition.tla to the real DriverSessionManager on a mock process
-// host (no process, clock or thread; an in-memory store). The walk is the engine's part: it takes the wanting starts
-// and lands their definitions, also when nobody waits any more. After every step it records the manager's own state.
+// host (no process, clock or thread; an in-memory store). The walk is the engine's part: it takes the wanting starts,
+// puts each read out as the engine does (a job of the server's on the real AsyncJobCoordinator, whose AI the person's
+// stop stops there too) and lands their definitions, also when nobody waits any more. After every step it records the
+// manager's own state.
 //
 // Faults (--faulty-KIND): extra-spawn records one more spawn than the host made, at the first landing (Matches must
 // refuse it); disabled-step records a take when no start wants one (the trace must deadlock).
 #include "app/drivers/sessions.h"
+#include "app/engine/async_jobs.h"
 #include "walk.h"
 
 #include <cstdio>
@@ -15,6 +18,7 @@
 
 namespace drv = nexus::app::drivers;
 namespace st = nexus::app::store;
+namespace engine = nexus::app::engine;
 namespace fs = std::filesystem;
 using Wait = drv::DriverSessionManager::DefinitionWait;
 
@@ -40,13 +44,21 @@ int main(int argc, char** argv) {
         return {};
     });
     std::unique_ptr<drv::DriverSessionManager> mgr;
-    if (!drv::DriverSessionManager::open(*store, host, "guid-walk", root.string(), mgr).is_ok()) return 1;
-    mgr->set_wall_wrapper([](const drv::SessionConfig&, const drv::HarnessLaunchOptions&, std::vector<std::string>& a,
-                             std::vector<int>&) {
-        a.insert(a.begin(), {"/test/wall-exec", "--"});
-        return drv::Status::ok();
-    });
-    mgr->set_definition_required([](const std::string&) { return true; });
+    const auto open = [&] {
+        mgr.reset();
+        if (!drv::DriverSessionManager::open(*store, host, "guid-walk", root.string(), mgr).is_ok()) return false;
+        mgr->set_wall_wrapper([](const drv::SessionConfig&, const drv::HarnessLaunchOptions&, std::vector<std::string>& a,
+                                 std::vector<int>&) {
+            a.insert(a.begin(), {"/test/wall-exec", "--"});
+            return drv::Status::ok();
+        });
+        mgr->set_definition_required([](const std::string&) { return true; });
+        return true;
+    };
+    if (!open()) return 1;
+    engine::AsyncJobCoordinator jobs(/*manual_executor=*/true);
+    const auto conn = jobs.open_connection(1);
+    std::string answer;  // the last read's
     drv::SessionConfig cfg;
     cfg.session_id = "s1";
     cfg.ai_name = "example-ai";
@@ -73,6 +85,13 @@ int main(int argc, char** argv) {
     good.prompt_text = "You are a made-up AI.";
     good.commit_sha = std::string(40, 'a');
 
+    // The read out for the start that waits, answered on the loop: false when a stop of the AI ended it.
+    const auto answered = [&] {
+        while (jobs.run_next_manual_work()) (void)jobs.drain_completions();
+        (void)jobs.drain_completions();
+        return answer == "read";
+    };
+
     walk::Random rnd(args.seed);
     bool fault_reached = false;
     std::uint64_t now = 1000;
@@ -87,22 +106,39 @@ int main(int argc, char** argv) {
             emit("take");
             continue;
         }
-        switch (rnd.below(12)) {
+        switch (rnd.below(15)) {
             case 0:
             case 1:
             case 2:
                 if (!mgr->submit_prompt("s1", "p" + std::to_string(now), nullptr, false, now).is_ok()) return 1;
+                jobs.on_ai_resumed(cfg.ai_name);
                 emit("submit");
                 break;
             case 3:
             case 4:
                 if (w != Wait::Wanted) break;
                 if (mgr->take_wanted_definitions() != std::vector<std::string>{"s1"}) return 1;
+                {
+                    engine::AsyncJobSpec job;
+                    job.ai_name = engine::server_job_owner(cfg.ai_name);
+                    job.conn = conn;
+                    job.tool_name = "registry_definition";
+                    job.work = [](const std::atomic<bool>&) { return std::string("read"); };
+                    job.on_reply = [&answer](std::string reply) { answer = std::move(reply); };
+                    job.make_stop_reply = [] { return std::string("stopped"); };
+                    answer.clear();
+                    if (!jobs.submit(std::move(job)).ok())
+                        (void)mgr->definition_landed("s1", drv::Status::refused("not taken"), {}, now);
+                }
                 emit("take");
                 break;
             case 5:
             case 6:
-                if (!mgr->definition_landed("s1", drv::Status::ok(), good, now).is_ok()) return 1;
+                if (w == Wait::Loading && !answered()) {
+                    (void)mgr->definition_landed("s1", drv::Status::refused("ended"), {}, now);
+                } else if (!mgr->definition_landed("s1", drv::Status::ok(), good, now).is_ok()) {
+                    return 1;
+                }
                 if (args.faulty == "extra-spawn" && !fault_reached) {
                     fault_reached = true;
                     extra = 1;
@@ -115,6 +151,7 @@ int main(int argc, char** argv) {
                 break;
             case 8:
                 if (!mgr->blank_slate("s1").is_ok()) return 1;
+                jobs.on_ai_stopped(cfg.ai_name);
                 emit("stop");
                 break;
             case 9:
@@ -123,6 +160,17 @@ int main(int argc, char** argv) {
                 host.enqueue_stdout_all(R"({"type":"result","subtype":"success","is_error":false,"result":"ok"})");
                 if (!mgr->poll_session("s1", 0, now).is_ok()) return 1;
                 emit("turn");
+                break;
+            case 11:
+            case 12:
+                if (snap().open_turn != 0) break;
+                if (!mgr->restart_driver("s1", true, now).is_ok()) return 1;
+                jobs.on_ai_stopped(cfg.ai_name);  // after the start, as the engine's loop does it
+                emit("restart");
+                break;
+            case 13:
+                if (!open() || !mgr->poll_session("s1", 0, now).is_ok()) return 1;
+                emit("reopen");
                 break;
             default:
                 if (snap().driver_alive) {
@@ -140,6 +188,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     mgr.reset();
+    jobs.shutdown();
     fs::remove_all(root, ec);
     return walk::write(args.out, "StartDefinitionTraceData", records, "") ? 0 : 1;
 }

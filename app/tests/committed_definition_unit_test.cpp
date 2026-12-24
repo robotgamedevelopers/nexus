@@ -333,6 +333,68 @@ void from_the_registry() {
           r.done[1].status.message() == "nova-config could not read nova's definition: it exited 1");
 }
 
+// v1 takes up to 32 files, and with the registry's own run that is the most a load makes.
+void as_many_files_as_v1_takes() {
+    Rig r("many");
+    auto& files = r.backend->checkouts.at(r.home.string()).files;
+    std::string names;
+    for (int i = 0; i < 32; ++i) {
+        const std::string name = "f" + std::to_string(i) + ".md";
+        files[name] = {"100644", "WORD-" + std::to_string(i) + "\n"};
+        names += (i ? ",\"" : "\"") + name + "\"";
+    }
+    (void)r.loader->load_from_registry("7", "nova", "codex");
+    r.pending(true, R"({"result":{"status":"ok"},"items":[{"kind":"friend","fields":{"name":"nova","harness":"codex",)"
+                    R"("enabled":true,"note":"","startup":{"home":")" + r.home.string() + R"(","prefix":"P","files":[)" +
+                        names + "]}}}]}");
+    CHECK(r.run_all() == 98);
+    CHECK(r.done.size() == 1 && r.done[0].status.is_ok());
+    if (!r.done.empty() && !r.done[0].status.is_ok()) std::fprintf(stderr, "many: %s\n", r.done[0].status.message().c_str());
+    CHECK(!r.done.empty() && r.done[0].result.prompt_text.find("WORD-31") != std::string::npos);
+}
+
+// The server's read of a home follows the owner's links, never one the AI could have made: a link in a directory the
+// AI writes that leads out of it is refused before any run.
+void a_home_the_ai_moved() {
+    Rig r("moved");
+    const fs::path other = r.root / "other";
+    fs::create_directories(other / "deep");
+    rig::Checkout k = r.backend->checkouts.at(r.home.string());
+    k.top = fs::canonical(other / "deep").string();
+    r.backend->checkouts[k.top] = k;
+    fs::create_directory_symlink(other, r.home / "sub");
+    auto d = r.def();
+    for (const fs::path& named : {r.home / "sub" / "deep", r.root / "owner-link"}) {
+        // The second is the owner's own link, and it leads through the AI's.
+        std::error_code ec;
+        if (named.filename() == "owner-link") fs::create_directory_symlink(r.home / "sub" / "deep", named, ec);
+        d.home_repo_dir = named.string();
+        const std::size_t before = r.done.size();
+        (void)r.loader->load("7", d);
+        CHECK(r.done.size() == before + 1 && !r.done.back().status.is_ok());
+        CHECK(r.done.back().status.message().find("goes through a link in a directory the AI writes") != std::string::npos);
+    }
+    CHECK(r.backend->argvs.empty());
+    fs::create_directory_symlink(other / "deep", r.root / "owners");
+    d.home_repo_dir = (r.root / "owners").string();
+    (void)r.loader->load("7", d);
+    CHECK(r.run_all() == 8);
+    CHECK(r.done.back().status.is_ok());
+}
+
+// The AI's stop is not the server's: a read under way, or begun while the AI is stopped (/restart), goes on.
+void a_stopped_ai_is_still_read() {
+    Rig r("stopped");
+    (void)r.loader->load("7", r.def());
+    CHECK(r.step());
+    r.coord.on_ai_stopped("nova");
+    CHECK(r.run_all() == 7);
+    CHECK(r.done.size() == 1 && r.done[0].status.is_ok());
+    (void)r.loader->load("7", r.def());
+    CHECK(r.run_all() == 8);
+    CHECK(r.done.size() == 2 && r.done[1].status.is_ok());
+}
+
 void no_git_program() {
     Rig r("no-git", "");
     (void)r.loader->load("7", r.def());
@@ -380,6 +442,9 @@ int main() {
     every_refusal();
     a_home_through_a_link();
     from_the_registry();
+    as_many_files_as_v1_takes();
+    a_home_the_ai_moved();
+    a_stopped_ai_is_still_read();
     no_git_program();
     admin_runs_unwalled_as_in_v1();
     std::printf("app_engine_committed_definition_unit_test: %d checks, %d failed\n", g_checks, g_fails);

@@ -1172,8 +1172,9 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     const bool admin = seat_is_admin(rt.snap.config.ai_name);
     const auto decision = launch_key(rt.snap.config, admin);
     if (rt.snap.driver_alive && rt.proc != nullptr) {
-        if (decision == rt.started_key) return Status::ok();
-        // Running under a decision that no longer holds (the authority demoted its AI, say): stop it, start again.
+        if (decision == rt.started_key && !owes_unread_definition(rt)) return Status::ok();
+        // Running under a decision that no longer holds (the authority demoted its AI, say), or handed over before its
+        // first prompt with its definition left in the process before this one: stop it, start again.
         stop_for_wall_change(rt);
     }
 
@@ -1375,6 +1376,10 @@ bool DriverSessionManager::needs_definition(const Runtime& rt) const {
     return definition_required_ && rt.snap.config.harness != Harness::Mock && definition_required_(rt.snap.config.ai_name);
 }
 
+bool DriverSessionManager::owes_unread_definition(const Runtime& rt) const {
+    return rt.snap.instructions_owed && rt.startup_context.empty() && rt.snap.open_turn == 0 && needs_definition(rt);
+}
+
 DriverSessionManager::DefinitionWait DriverSessionManager::definition_wait(const std::string& session_id) const {
     const auto it = sessions_.find(session_id);
     return it == sessions_.end() ? DefinitionWait::None : it->second.definition;
@@ -1396,6 +1401,9 @@ Status DriverSessionManager::refuse_start(Runtime& rt, std::string reason) {
     rt.snap.last_turn_errored = true;
     rt.snap.last_error_code = "driver_start";
     rt.snap.last_error_message = scrub_text(reason);
+    // The /restart that asked for this start has answered already, so the reason goes in the conversation too.
+    rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::Notice, 0,
+                                                                 "The driver did not start: " + rt.snap.last_error_message});
     Status ps = persist_session(rt.snap);
     return ps.is_ok() ? Status::refused(std::move(reason)) : ps;
 }
@@ -1531,7 +1539,8 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         return Status::refused("cannot open turn while driver is down or held for sign-in");
     }
     // start_driver also re-decides a live driver: one started under a decision that no longer holds is restarted.
-    if (!rt.snap.driver_alive || rt.proc == nullptr || launch_key(rt.snap.config) != rt.started_key) {
+    if (!rt.snap.driver_alive || rt.proc == nullptr || launch_key(rt.snap.config) != rt.started_key ||
+        owes_unread_definition(rt)) {
         Status ss = start_driver(rt.snap.config.session_id);
         if (!ss.is_ok()) return ss;
     }
@@ -2215,6 +2224,10 @@ Status DriverSessionManager::clear_session_context(const std::string& session_id
     fresh.snap.stopped_by_person = current.snap.stopped_by_person;
     fresh.snap.credits = current.snap.credits;
     fresh.snap.wake_pending = current.snap.wake_pending;
+    // A new conversation of the same AI: its committed definition is still what its next start is composed from.
+    fresh.committed_prompt = current.committed_prompt;
+    fresh.snap.instructions_commit_sha = current.snap.instructions_commit_sha;
+    fresh.snap.instructions_sha256 = current.snap.instructions_sha256;
     for (const auto& prompt : current.snap.queue) {
         if (prompt.is_peer || prompt.is_wake) fresh.snap.queue.push_back(prompt);
     }
@@ -2338,17 +2351,8 @@ Status DriverSessionManager::resume_after_sign_in(const std::string& session_id,
     if (!ps.is_ok()) return ps;
 
     if (!rt.snap.driver_down && rt.snap.open_turn == 0 && stop_rule::opensByItself(rt.snap.stopped_by_person)) {
-        if (!rt.snap.queue.empty()) {
-            SessionSnapshot::QueuedPrompt next_p = std::move(rt.snap.queue.front());
-            rt.snap.queue.pop_front();
-            Status os = open_turn_internal(rt, next_p.text, next_p.is_wake, now_ms, nullptr, next_p.is_peer);
-            if (!os.is_ok()) {
-                rt.snap.queue.push_front(std::move(next_p));
-                (void)persist_session(rt.snap);
-                return os;
-            }
-            return Status::ok();
-        }
+        // The queue's own way: a prompt whose driver must start first keeps its place at the front.
+        if (!rt.snap.queue.empty()) return drain_queue_internal(rt, now_ms);
         if (rt.snap.wake_pending) {
             return open_turn_internal(rt, "Sign-in restored; resuming pending work.", true, now_ms, nullptr);
         }

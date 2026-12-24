@@ -94,6 +94,12 @@ public:
             out.detail = "waiting for the person's prompt: " + sid;
             return out;
         }
+        if (const auto wait = drivers_.definition_wait(sid); wait == drivers::DriverSessionManager::DefinitionWait::Wanted ||
+                                                             wait == drivers::DriverSessionManager::DefinitionWait::Loading) {
+            out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
+            out.detail = "driver is starting: " + sid;
+            return out;
+        }
         if (snap == nullptr || !snap->driver_alive || snap->driver_down) {
             out.kind = bus::WakeDeliveryOutcome::Kind::FailedStart;
             out.detail = "driver session offline: " + sid;
@@ -894,7 +900,6 @@ Status load_driver_binaries(const std::string& state_dir, DriverBinaries& binari
     return Status{};
 }
 
-// This machine's host name (gethostname), empty when it cannot be read.
 // v1's profile keeps identities.json beside its policy; v2 keeps it beside ais.json.
 std::string identities_path(const std::string& state_dir) { return state_dir + "/nexus-config/identities.json"; }
 
@@ -917,6 +922,7 @@ bool read_identities(const std::string& state_dir, std::string& text, std::strin
     return true;
 }
 
+// This machine's host name (gethostname), empty when it cannot be read.
 std::string local_host_name() {
 #if !defined(_WIN32)
     char host[256] = {};
@@ -4060,6 +4066,11 @@ core::platform::Status UnifiedServerEngine::ask_registry(const std::string& sess
         std::error_code ec;
         if (std::filesystem::exists(packaged, ec)) command.front() = packaged;
     }
+    if (command.front().find('/') == std::string::npos) {
+        std::string found = find_on_path(command.front());  // v1's launcher ran it by its name
+        if (found.empty()) return Status{Code::invalid, 0, command.front() + " is not in the server's PATH"};
+        command.front() = std::move(found);
+    }
     broker::CommandSpec run;
     run.argv = drivers::registry_show_argv(command, ai);
     run.program = run.argv.front();
@@ -4069,7 +4080,7 @@ core::platform::Status UnifiedServerEngine::ask_registry(const std::string& sess
         if (core::platform::environment_value(name, value) && !value.empty()) run.env.push_back(std::string(name) + "=" + value);
     }
     AsyncJobSpec spec;
-    spec.ai_name = ai;
+    spec.ai_name = server_job_owner(ai);  // a /restart stops the AI's jobs, and this is its start
     spec.session_id = session_id;
     spec.conn = committed_conn(session_id, ai);
     spec.tool_name = "registry_definition";

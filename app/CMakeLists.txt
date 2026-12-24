@@ -707,7 +707,7 @@ if(NEXUS_UNIFIED_ENGINE)
         target_compile_options(app_committed_definition_walk PRIVATE ${app_warnings})
 
         add_executable(app_start_definition_walk tests/start_definition_walk.cpp)
-        target_link_libraries(app_start_definition_walk PRIVATE nexus_app_drivers)
+        target_link_libraries(app_start_definition_walk PRIVATE nexus_app_committed_definition)
         target_include_directories(app_start_definition_walk PRIVATE
                                    ${CMAKE_CURRENT_SOURCE_DIR}/..
                                    ${CMAKE_CURRENT_SOURCE_DIR}/../core
@@ -894,6 +894,10 @@ if(NEXUS_UNIFIED_ENGINE)
                        invariant PROPERTY OneReadPerStart NODEADLOCK)
             engine_tlc(app_engine_tlc_committed_start_refused StartDefinition witnesses/WStartDefinitionRefusedStarts.cfg
                        invariant PROPERTY OneReadPerStart NODEADLOCK)
+            engine_tlc(app_engine_tlc_committed_start_stopped StartDefinition witnesses/WStartDefinitionStopEndsRead.cfg
+                       invariant PROPERTY StopEndsNoRead NODEADLOCK)
+            engine_tlc(app_engine_tlc_committed_start_reopen StartDefinition witnesses/WStartDefinitionReopenForgets.cfg
+                       invariant PROPERTY NoneStranded NODEADLOCK)
             foreach(start_seed 1 2 3)
                 engine_tlc(app_engine_tlc_committed_start_trace_${start_seed} StartDefinitionTrace StartDefinitionTrace.cfg pass
                            WALK app_start_definition_walk DATA StartDefinitionTraceData SEED ${start_seed} STEPS 120)
@@ -965,7 +969,7 @@ if(NEXUS_UNIFIED_ENGINE)
         # Each mode in its own working directory: the scratch state, homes and old homes are made there, never in
         # the login's temporary directories (where v1 refuses an old home).
         foreach(roster_mode IN ITEMS settings acp_model keep_out_wall startup_text committed_definition
-                                   committed_first_start committed_refused committed_registry)
+                                   committed_first_start committed_refused committed_registry committed_restart)
             file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_${roster_mode}_test)
         endforeach()
         add_test(NAME app_engine_roster_settings_test COMMAND app_engine_roster_settings_test
@@ -986,7 +990,7 @@ if(NEXUS_UNIFIED_ENGINE)
         set_tests_properties(app_engine_roster_committed_definition_test PROPERTIES LABELS functional TIMEOUT 60)
         # Each start's own definition: the first start has it, one that cannot be read refuses the start, and the
         # registry's row asked as v1 asks it.
-        foreach(committed_case IN ITEMS first-start refused registry)
+        foreach(committed_case IN ITEMS first-start refused registry restart)
             string(REPLACE "-" "_" committed_name ${committed_case})
             add_test(NAME app_engine_roster_committed_${committed_name}_test
                      COMMAND app_engine_roster_settings_test committed-${committed_case}

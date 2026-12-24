@@ -32,8 +32,9 @@ namespace nexus::app::engine {
 
 // v1's output(): each git run has 10 seconds (subprocess.run timeout=10).
 inline constexpr std::uint64_t kCommittedGitTimeoutMs = 10000;
-// The most git runs one load makes: two rev-parse, then three per file for at most 32 files (v1 resolve's bound).
-inline constexpr std::size_t kCommittedMaxRuns = 2 + 3 * 32;
+// The most runs one load makes: the registry's, two rev-parse, then three per file for at most 32 files (v1 resolve's
+// bound).
+inline constexpr std::size_t kCommittedMaxRuns = 1 + 2 + 3 * 32;
 
 // Asks nova-config for `ai`'s row off the loop and gives its answer on the loop, once: ok with what it printed, or why
 // it could not. A refusal returned here is a run that never went out, and `landed` is not called.
@@ -63,6 +64,9 @@ struct CommittedLoadView {
 using CommittedLoadDone = std::function<void(const std::string& session_id, std::uint64_t generation,
                                              const drivers::Status& status,
                                              const drivers::CommittedInstructionsResult& result)>;
+
+// The absolute path of `name` in the server's PATH, empty when it is not there.
+std::string find_on_path(const std::string& name);
 
 // git's absolute path, as the drivers' git is found: PATH first, then the usual places. Empty when none.
 std::string find_git_program();

@@ -802,6 +802,52 @@ void committed_refused() {
     eng.close();
 }
 
+// The person's /restart, through the window: it stops the AI and its jobs, and the start it asks for still reads its
+// definition and comes up. One that cannot be read says so in the conversation.
+void committed_restart() {
+    CommittedRig r;
+    r.config.allow_window_prompt = [](const std::string&, const std::string& ai) { return ai == "cx1"; };
+    engine::UnifiedServerEngine eng(r.config);
+    CHECK(eng.open().ok());
+    const std::string id = session_of(eng, "cx1");
+    CHECK(eng.drivers().start_driver(id).is_ok());
+    CHECK(r.settle(eng) == 5);
+    CHECK(r.host.launches.size() == 1);
+
+    nexus::app::sync::MemoryChannelPair link;
+    CHECK(eng.start_sync_channel(link.server_side()).ok());
+    engine::UnifiedWindowEngine window(r.config);
+    CHECK(window.open(&link.window_side()).ok());
+    auto* replica = window.window_sync();
+    CHECK(replica != nullptr);
+    if (replica == nullptr) return;
+    const auto pump = [&] {
+        for (int i = 0; i < 6; ++i) {
+            eng.pump_sync();
+            CHECK(replica->tick().is_ok());
+        }
+    };
+    pump();
+    CHECK(window.submit_session_prompt(id, "/restart").is_ok());
+    pump();
+    CHECK(eng.bus().stopped("cx1") && eng.async_jobs().is_ai_stopped("cx1"));
+    (void)r.settle(eng);
+    const auto* snap = eng.drivers().session(id);
+    CHECK(r.host.launches.size() == 2);
+    CHECK(snap->driver_alive && !snap->driver_down);
+    if (snap->driver_down) std::fprintf(stderr, "restart: %s\n", snap->last_error_message.c_str());
+
+    r.backend->checkouts.at(r.home.string()).files.clear();
+    CHECK(window.submit_session_prompt(id, "/restart").is_ok());
+    pump();
+    (void)r.settle(eng);
+    snap = eng.drivers().session(id);
+    CHECK(r.host.launches.size() == 2 && snap->driver_down);
+    CHECK(!snap->transcript.empty() && snap->transcript.back().text.rfind("The driver did not start: ", 0) == 0);
+    window.close();
+    eng.close();
+}
+
 // The production path: <state>/nexus-config/identities.json names the registry command, which is run off the loop as
 // v1 ran it (`<nova-config> friend show <AI> --json <its arguments>`), and its row gives the home and files.
 void committed_from_the_registry() {
@@ -999,6 +1045,8 @@ int main(int argc, char** argv) {
         committed_first_start();
     } else if (mode == "committed-refused") {
         committed_refused();
+    } else if (mode == "committed-restart") {
+        committed_restart();
     } else if (mode == "committed-registry") {
         committed_from_the_registry();
     } else if (mode == "real-wall") {

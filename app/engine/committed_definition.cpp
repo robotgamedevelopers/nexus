@@ -20,7 +20,7 @@ constexpr const char* kPendingRun = "committed definition: git run pending";
 
 }  // namespace
 
-std::string find_git_program() {
+std::string find_on_path(const std::string& name) {
 #if !defined(_WIN32)
     std::string path_env;
     if (core::platform::environment_value("PATH", path_env)) {
@@ -28,10 +28,19 @@ std::string find_git_program() {
         std::string dir;
         while (std::getline(ss, dir, ':')) {
             if (dir.empty() || dir.front() != '/') continue;
-            const std::string cand = dir + "/git";
+            const std::string cand = dir + "/" + name;
             if (::access(cand.c_str(), X_OK) == 0) return cand;
         }
     }
+#else
+    (void)name;
+#endif
+    return {};
+}
+
+std::string find_git_program() {
+#if !defined(_WIN32)
+    if (std::string found = find_on_path("git"); !found.empty()) return found;
     for (const char* p : {"/usr/bin/git", "/opt/homebrew/bin/git", "/usr/local/bin/git"}) {
         if (::access(p, X_OK) == 0) return p;
     }
@@ -212,7 +221,8 @@ void CommittedDefinitionLoader::advance(const std::string& session_id) {
     req.argv = {config_.git_program, "-C", home};
     req.argv.insert(req.argv.end(), missing->begin(), missing->end());
     req.working_directory = home;
-    req.server_ro_roots = {home};  // the registry's home, which need not be where the AI works
+    req.server_ro_roots = {load.def.home_repo_dir};  // as named: it need not be where the AI works
+    req.server_job = true;
     req.timeout_ms = config_.timeout_ms;
     // One byte past the reader's own bound, so a blob it would refuse is seen whole enough to be refused, never cut.
     OutputCapSpec cap;

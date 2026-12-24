@@ -291,6 +291,44 @@ struct VerifiedRoot {
     std::string canonical;
 };
 
+// Whether resolving `named` follows a symbolic link that lies in one of `roots`: one the AI may have made or moved.
+// A path of more links than any system follows counts as one.
+bool goes_through_link_in(const std::string& named, const std::vector<VerifiedRoot>& roots) {
+    std::vector<fs::path> rest;  // the components still to walk, the next one last
+    const auto push = [&rest](const fs::path& p) {
+        std::vector<fs::path> parts;
+        for (const fs::path& c : p.relative_path()) parts.push_back(c);
+        rest.insert(rest.end(), parts.rbegin(), parts.rend());
+    };
+    fs::path at = fs::path(named).root_path();  // always free of links
+    push(fs::path(named));
+    for (int links = 0; !rest.empty();) {
+        const fs::path part = rest.back();
+        rest.pop_back();
+        if (part.empty() || part == ".") continue;
+        if (part == "..") {
+            at = at.parent_path();
+            continue;
+        }
+        std::error_code ec;
+        const fs::path next = at / part;
+        const fs::path target = fs::read_symlink(next, ec);
+        if (ec) {  // not a link
+            at = next;
+            continue;
+        }
+        const std::string dir = normalize_clean_path(at);
+        if (++links > 40 || std::any_of(roots.begin(), roots.end(), [&](const VerifiedRoot& r) {
+                return is_same_or_under(dir, r.canonical);
+            })) {
+            return true;
+        }
+        if (target.is_absolute()) at = target.root_path();
+        push(target);
+    }
+    return false;
+}
+
 bool path_is_leaf_symlink(const fs::path& p) {
 #if !defined(_WIN32)
     struct stat st{};
@@ -1198,13 +1236,21 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, WalledP
         std::vector<std::string> read_roots = seat.ro_roots;
         for (const std::string& named : req.server_ro_roots) {
             // One the seat already reaches adds nothing (and would nest a read grant in a write grant).
+            if (named.empty() || has_nul(named) || !fs::path(named).is_absolute()) {
+                return Status{Code::invalid, 0, "wall refused: server read root must be absolute"};
+            }
             const std::string canon = canonical_or_weak(named);
-            const bool reached = std::any_of(rw_verified.begin(), rw_verified.end(), [&](const VerifiedRoot& r) {
+            const bool written = std::any_of(rw_verified.begin(), rw_verified.end(), [&](const VerifiedRoot& r) {
                 return is_same_or_under(canon, r.canonical);
-            }) || std::any_of(seat.ro_roots.begin(), seat.ro_roots.end(), [&](const std::string& r) {
+            });
+            if (!written && goes_through_link_in(named, rw_verified)) {
+                return Status{Code::invalid, 0,
+                              "wall refused: " + named + " goes through a link in a directory the AI writes, out of it"};
+            }
+            const bool reached = written || std::any_of(seat.ro_roots.begin(), seat.ro_roots.end(), [&](const std::string& r) {
                 return is_same_or_under(canon, canonical_or_weak(r));
             });
-            if (!reached) read_roots.push_back(named);
+            if (!reached) read_roots.push_back(canon);
         }
         for (const std::string& raw_ro : read_roots) {
             if (raw_ro.empty() || has_nul(raw_ro) || !fs::path(raw_ro).is_absolute()) {
@@ -1503,13 +1549,14 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
     state->stream_hub = stream_hub_;
     state->run_seq = run_seq;
     state->conn = req.conn;
-    state->ai_key = ascii_lower_copy(req.caller_ai);
+    const std::string owner = req.server_job ? server_job_owner(req.caller_ai) : req.caller_ai;
+    state->ai_key = ascii_lower_copy(owner);
     state->timeout_ms = req.timeout_ms;
     state->deadline_ms = deadline_ms;
     state->on_output = std::move(req.on_output);
 
     AsyncJobSpec spec;
-    spec.ai_name = std::move(req.caller_ai);
+    spec.ai_name = owner;
     spec.session_id = resolved_session_id;
     spec.conn = req.conn;
     if (!req.tool_name.empty()) {
