@@ -41,8 +41,8 @@ void from_friend_list() {
         "," + row(R"("name":"emma","harness":"codex","enabled":true,"startup":null)") + "," +
         row(R"("name":"off","harness":"codex","enabled":false,"startup":7)") + "," +
         R"({"kind":"machine","fields":{"name":"hulk"}})" + "," +
-        row(R"("name":"ext","harness":"vendor.x:y/z-1","enabled":true,"startup":{"bus_owner":"elsewhere","bus_listener":"nonsense"}})") +
-        "," + row(R"("name":"walled","harness":"grok","enabled":true,"startup":{"no_sandbox":false}})"));
+        row(R"("name":"ext","harness":"vendor.x:y/z-1","enabled":true,"startup":{"bus_owner":"elsewhere","bus_listener":"nonsense"})") +
+        "," + row(R"("name":"walled","harness":"grok","enabled":true,"startup":{"no_sandbox":false})"));
     std::string text, why;
     CHECK(bus_roster_from_friend_list(json, text, why));
     CHECK(text == "nexus-bus-roster-v1\n"

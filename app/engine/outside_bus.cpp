@@ -203,7 +203,16 @@ void OutsideBus::apply(bus::HookEvents events, std::uint64_t now_ms) {
                     if (!s.ok) merge(hooks_.exited(a.inbox, a.generation, false, now_ms, s.why));
                     break;
                 }
-                case bus::HookAction::Kind::Release: runner_.release_hook(a.generation); break;
+                case bus::HookAction::Kind::Release: {
+                    // A delivery it still holds is answered no: its mail stays outside, for the next hook.
+                    const auto w = waiting_.find(a.inbox);
+                    if (w != waiting_.end() && fault_ != OutsideFault::TakeAfterRelease) {
+                        runner_.answer(w->second.generation, w->second.number, OutsideReply::Withhold);
+                        waiting_.erase(w);
+                    }
+                    runner_.release_hook(a.generation);
+                    break;
+                }
                 case bus::HookAction::Kind::Kill: runner_.kill_hook(a.generation); break;
             }
         }
@@ -279,6 +288,12 @@ void OutsideBus::take(OutsideEvent&& event, std::uint64_t now_ms) {
             Waiting w{event.generation, event.number, std::move(event.delivery), event.kept};
             // A hook delivers one message at a time: a later one means the helper of the one before was cut.
             waiting_.erase(event.inbox);
+            const auto hook = hooks_.view(event.inbox);
+            const bool serving = hook && hook->generation == w.generation && hook->phase == bus::HookPhase::Running;
+            if (!serving && fault_ != OutsideFault::TakeAfterRelease) {
+                runner_.answer(w.generation, w.number, OutsideReply::Withhold);  // a hook asked to go takes nothing
+                return;
+            }
             if (!decide(event.inbox, w, now_ms)) waiting_[event.inbox] = std::move(w);
             return;
         }
@@ -350,11 +365,13 @@ void OutsideBus::refresh(std::uint64_t now_ms) {
         apply(hooks_.configure(addresses_, now_ms), now_ms);
     }
     // A delivery that waited for this roster is decided now.
-    for (auto it = waiting_.begin(); it != waiting_.end();) {
-        const std::string inbox = it->first;
+    std::vector<std::string> inboxes;
+    for (const auto& w : waiting_) inboxes.push_back(w.first);
+    for (const std::string& inbox : inboxes) {
+        const auto it = waiting_.find(inbox);
+        if (it == waiting_.end()) continue;
         const Waiting w = it->second;
-        if (decide(inbox, w, now_ms)) it = waiting_.erase(it);
-        else ++it;
+        if (decide(inbox, w, now_ms)) waiting_.erase(inbox);
     }
     refresh_due_ = false;  // one still waiting is looked at again when its query ends, or on the next tick
 }
@@ -469,12 +486,6 @@ void OutsideBus::release(std::uint64_t now_ms) {
     addresses_.clear();
     parked_.clear();
     apply(hooks_.release(now_ms), now_ms);
-    if (fault_ == OutsideFault::TakeAfterRelease) return;
-    for (const auto& [inbox, w] : waiting_) {
-        (void)inbox;
-        runner_.answer(w.generation, w.number, OutsideReply::Withhold);
-    }
-    waiting_.clear();
 }
 
 bool OutsideBus::released() const {

@@ -315,7 +315,7 @@ if(NEXUS_UNIFIED_ENGINE)
     app_check_link_libraries(nexus_app_bus_roster_query)
 
     # The outside message bus (row 6.1): what joins the bus's bridge, hooks and grants, and no program; its model is
-    # app/models/OutsideBus.tla.
+    # app/engine/models/OutsideBus.tla.
     add_library(nexus_app_outside_bus STATIC
         engine/outside_bus.h
         engine/outside_bus.cpp)
@@ -850,6 +850,13 @@ if(NEXUS_UNIFIED_ENGINE)
             NEXUS_TEST_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
         add_test(NAME app_engine_bus_delivery_test COMMAND app_engine_bus_delivery_test)
         set_tests_properties(app_engine_bus_delivery_test PROPERTIES LABELS unit TIMEOUT 60)
+        # The walk that binds the outside bus to its model (engine/models/OutsideBus.tla).
+        add_executable(app_engine_outside_bus_walk tests/outside_bus_walk.cpp)
+        target_link_libraries(app_engine_outside_bus_walk PRIVATE nexus_app_outside_bus)
+        target_compile_options(app_engine_outside_bus_walk PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_engine_outside_bus_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
         # The outside message bus in the running engine (engine/outside_bus.h, row 6.1), with a fake runner.
         add_executable(app_engine_outside_bus_test tests/engine_outside_bus_test.cpp)
         target_link_libraries(app_engine_outside_bus_test PRIVATE nexus_app_engine)
@@ -1495,6 +1502,26 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_grant_path_trace_bad EngineGrantPathTrace EngineGrantPathTrace.cfg
                        invariant PROPERTY Matches
                        WALK app_engine_grant_path_walk DATA EngineGrantPathTraceData SEED 1 STEPS 48 FAULTY skip-revoke)
+
+            # Row 6.1: the outside message bus in the engine (OutsideBus.tla), its reversed witnesses, and the walk of the
+            # real OutsideBus; each faulty walk must leave the model.
+            engine_tlc(app_engine_tlc_outside_bus OutsideBus OutsideBus.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_outside_bus_away OutsideBus witnesses/WOutsideBusAway.cfg
+                       invariant PROPERTY Proper NODEADLOCK)
+            engine_tlc(app_engine_tlc_outside_bus_unasked OutsideBus witnesses/WOutsideBusUnasked.cfg
+                       invariant PROPERTY Proper NODEADLOCK)
+            engine_tlc(app_engine_tlc_outside_bus_released OutsideBus witnesses/WOutsideBusReleased.cfg
+                       invariant PROPERTY Proper NODEADLOCK)
+            engine_tlc(app_engine_tlc_outside_bus_forget OutsideBus witnesses/WOutsideBusForget.cfg
+                       invariant PROPERTY OverMeansEnded NODEADLOCK)
+            foreach(seed 1 2 3 4)
+                engine_tlc(app_engine_tlc_outside_bus_trace_${seed} OutsideBusTrace OutsideBusTrace.cfg pass
+                           WALK app_engine_outside_bus_walk DATA OutsideBusTraceData SEED ${seed} STEPS 400)
+            endforeach()
+            foreach(fault away unasked released forget)
+                engine_tlc(app_engine_tlc_outside_bus_trace_faulty_${fault} OutsideBusTrace OutsideBusTrace.cfg deadlock
+                           WALK app_engine_outside_bus_walk DATA OutsideBusTraceData SEED 1 STEPS 400 FAULTY ${fault})
+            endforeach()
 
             engine_tlc(app_engine_tlc_async_jobs EngineAsyncJobs EngineAsyncJobs.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_async_double_reply EngineAsyncJobs witnesses/WEngineAsyncDoubleReply.cfg

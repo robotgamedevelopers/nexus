@@ -1,6 +1,6 @@
 // The outside message bus in the running engine (roadmap row 6.1, t-sp-bridge): AIs of this server and AIs outside it
 // (nexus v1's while both run, sessions in a terminal) message each other through nova-bus, both ways, as v1.0.80 does
-// (src/server/bus_relay.*, bus_listener.*, bus_grants.*, bus_inbox.*; models/OutsideBus.tla beside app/models).
+// (src/server/bus_relay.*, bus_listener.*, bus_grants.*, bus_inbox.*; models/OutsideBus.tla beside this file).
 //
 // The pieces are the bus's own and unchanged: OutsideBridge (the outbox, at most once out, the dedupe in), BusHooks
 // (one supervised `nova-bus hook` per inbox) and BusGrants (each AI's inbox address, and whether a sender is an AI,

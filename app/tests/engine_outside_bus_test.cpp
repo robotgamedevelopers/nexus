@@ -194,6 +194,7 @@ struct Rig {
         tick();
     }
     ~Rig() {
+        runner->lost = true;  // no test waits out a program nobody ends
         eng.reset();
         std::error_code ec;
         std::filesystem::remove_all(dir, ec);
