@@ -527,6 +527,14 @@ void nexus_says_what_it_ended() {
     w.run();
     const std::string who = w.eng->who("ada", "bo");
     check(has(who, "\nbo\tlast driver end\tended by nexus: its place changed\n"), "who says nexus ended it", who);
+    // One stopped for a line longer than nexus reads, whose exit is seen like any other's.
+    w.start("bo");
+    (void)w.person("bo", "again");
+    w.log("bo").oversized.push_back({});
+    w.run();
+    const std::string over = w.eng->who("ada", "bo");
+    check(has(over, ": ended by nexus: The harness sent an RPC line longer than the ") && !has(over, "ended by itself"),
+          "nor did one stopped for a line too long", over);
 }
 
 void a_kind_turned_off_stays_off() {
