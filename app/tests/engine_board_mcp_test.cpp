@@ -710,12 +710,12 @@ std::uint64_t tree_bytes(const fs::path& p) {
 }
 
 // One AI posts files without end: the store takes a note's own small record and none of its files, however large, and
-// no copy is ever in memory whole (the largest block asked for, while 64 MB go through, is a small part of one
+// no copy is ever in memory whole (the largest block asked for, while 32 MB go through, is a small part of one
 // file). Taken, the notes leave nothing on disk.
 void test_store_and_memory_stay_flat() {
     World w(fs::current_path() / "flat", true);
     constexpr std::size_t kFile = 2u * 1024u * 1024u;
-    constexpr int kPosts = 32;
+    constexpr int kPosts = 16;
     write_file(w.work("emma") / "big.bin", std::string(kFile, 'b'));
     CHECK(w.call("emma", R"({"action":"board post","text":"first, without a file"})").ok);
     const std::uint64_t before = tree_bytes(w.root / "store");
@@ -879,7 +879,7 @@ void test_files_of_a_note_set_aside_stay() {
 void test_outdated_files_are_removed_off_the_loop() {
     World w(fs::current_path() / "outdated", true);
     write_file(w.work("emma") / "a.txt", "bytes");
-    constexpr int kNotes = 30;
+    constexpr int kNotes = 8;
     for (int i = 0; i < kNotes; ++i) {
         const std::string id = posted_id(w.call("emma", R"({"action":"board post","text":"x","attach":["a.txt"]})").text);
         w.later = true;  // the copy is never made

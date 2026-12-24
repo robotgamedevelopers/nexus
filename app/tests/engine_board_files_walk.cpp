@@ -271,7 +271,8 @@ struct Walk {
     }
 
     bool step(walk::Random& rnd) {
-        const int n = 1 + static_cast<int>(rnd.below(kNotes));
+        // At a start, one of the imported notes: only they have files in the store.
+        const int n = 1 + static_cast<int>(rnd.below(phase == "starting" ? kImported : kNotes));
         Note& x = notes[n];
         if (phase == "down") {
             open_store();
@@ -304,7 +305,7 @@ struct Walk {
         }
         if (phase == "starting") {
             const unsigned r = rnd.below(8);
-            const std::string id = x.id;
+            const std::string id = notes[n].id;
             if (r < 2 && in_store(n) && state(n) != "aside" && disk_state(n) != "whole") {
                 // Cut inside or just after put: the first file whole and the second short, or both whole.
                 for (std::size_t f = 0; f < kFiles; ++f)
@@ -313,8 +314,8 @@ struct Walk {
                 else record("moveput", n), cut("cut", 0);
                 return true;
             }
-            // r == 2: this one's place on disk is a plain file, so its files cannot be moved there.
-            const bool blocked = r == 2 && in_store(n) && state(n) != "aside" && disk_state(n) == "none";
+            // Three times in eight: this one's place on disk is a plain file, so its files cannot be moved there.
+            const bool blocked = r >= 2 && r < 5 && in_store(n) && state(n) != "aside" && disk_state(n) == "none";
             if (blocked) put(files() / id, "in the way");
             for (int k = 1; k <= kNotes; ++k)
                 if (in_store(k) && state(k) != "aside") {
