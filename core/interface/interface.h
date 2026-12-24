@@ -36,7 +36,7 @@ enum class ProcessNoticeOp : std::uint8_t { spawned = 1, held, lent, stopped, ex
 enum class SurfaceKind : std::uint8_t { iosurface = 1, dma_buf, shm, dxgi };
 enum class InputKind : std::uint8_t {
     key_down = 1, key_up, text, pointer_down, pointer_up, pointer_move, pointer_cancel, scroll, resize, focus,
-    paste, drop  // minor 1
+    paste, drop, pointer_leave  // minor 1
 };
 enum class Role : std::uint8_t { core = 1, application = 2 };
 enum class Phase : std::uint8_t { awaiting_hello = 1, accepted, ready, refused, closed };
@@ -137,7 +137,9 @@ struct Input {
     bool focused = false;
     std::uint32_t width_px = 0, height_px = 0;
     float scale = 1.0f;
-    // Minor 1. On pointer_down, which click of a run it is: 1, 2 for a double click, 3...
+    // Minor 1. button is 0 for the left (or only) one, 1 for the right, 2 for the middle; minor 0 is sent the left one's
+    // events alone. A pointer that leaves the window with no button held is pointer_leave, at -1, -1.
+    // On pointer_down and pointer_up, which click of a run it is: 1, 2 for a double click, 3...
     std::uint32_t clicks = 0;
     // On scroll: a wheel's lines, kScrollLinePoints points each in dx and dy.
     bool scroll_lines = false;
@@ -195,7 +197,7 @@ Status encode_message(const Message& message, std::size_t max_frame_bytes, std::
 Status decode_message(const void* data, std::size_t size, Message& out);
 
 // Makes `message`, an input, what a peer of `minor` can be sent: a paste's text is minor 0's text, and what it has no
-// form for (a drop; a paste of files or an image alone) is false: send nothing.
+// form for (a drop, a leave, a button that is not the left; a paste of files or an image alone) is false: send nothing.
 bool input_for_minor(Message& message, std::uint32_t minor);
 
 class Session {

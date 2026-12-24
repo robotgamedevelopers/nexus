@@ -54,7 +54,8 @@ enum InputKind
     Resize,
     Focus,
     Paste,
-    Drop
+    Drop,
+    PointerLeave
 }
 
 table Manifest

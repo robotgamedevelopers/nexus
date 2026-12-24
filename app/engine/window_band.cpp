@@ -150,6 +150,7 @@ bool route_window_band_pointer(WindowPainter& painter, window::WindowShell& shel
     using core::interface::InputKind;
     WindowPointer event;
     switch (input.kind) {
+    case InputKind::pointer_leave:   // at -1, -1: a move to outside the band
     case InputKind::pointer_move: event.kind = WindowPointer::Kind::Move; break;
     case InputKind::pointer_down: event.kind = WindowPointer::Kind::Down; break;
     case InputKind::pointer_up: event.kind = WindowPointer::Kind::Up; break;

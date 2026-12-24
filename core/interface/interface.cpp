@@ -42,7 +42,8 @@ static_assert(int(ProcessNoticeOp::spawned) == int(wire::ProcessNoticeOp::Spawne
 static_assert(int(SurfaceKind::iosurface) == int(wire::SurfaceKind::IOSurface) &&
               int(SurfaceKind::dxgi) == int(wire::SurfaceKind::Dxgi));
 static_assert(int(InputKind::key_down) == int(wire::InputKind::KeyDown) && int(InputKind::focus) == int(wire::InputKind::Focus) &&
-              int(InputKind::paste) == int(wire::InputKind::Paste) && int(InputKind::drop) == int(wire::InputKind::Drop));
+              int(InputKind::paste) == int(wire::InputKind::Paste) && int(InputKind::drop) == int(wire::InputKind::Drop) &&
+              int(InputKind::pointer_leave) == int(wire::InputKind::PointerLeave));
 
 Status refuse(Code code, const std::string& what) { Status s; s.code = code; s.what = what; return s; }
 bool is_blocked_input(const Limits& lim, const Input& in) {
@@ -302,7 +303,7 @@ bool direction_ok(Role sender, Side peer, MessageKind k) {
 bool has_form(const Message& m, std::uint32_t minor) {
     if (minor >= 1) return true;
     if (m.kind == MessageKind::surface) return !m.surface.unchanged && m.surface.format != surface_format::rgba16f;
-    return m.kind != MessageKind::input || !is_clipboard(m.input.kind);
+    return m.kind != MessageKind::input || (!is_clipboard(m.input.kind) && m.input.kind != InputKind::pointer_leave);
 }
 
 void write_u32(std::uint8_t* p, std::uint32_t v) {
@@ -422,7 +423,9 @@ Status decode_manifest(const void* data, std::size_t size, Manifest& out) {
 }
 
 bool input_for_minor(Message& m, std::uint32_t minor) {
-    if (m.kind != MessageKind::input || has_form(m, minor)) return true;
+    if (m.kind != MessageKind::input || minor >= 1) return true;
+    const bool press = m.input.kind == InputKind::pointer_down || m.input.kind == InputKind::pointer_up;
+    if (has_form(m, minor)) return !press || m.input.button == 0;
     if (m.input.kind != InputKind::paste || m.input.text.empty()) return false;
     m.input.kind = InputKind::text;
     m.input.files.clear();

@@ -5404,6 +5404,7 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
             shell_.cancel_prompt_selection();
         }
         break;
+    case InputKind::pointer_leave:
     case InputKind::pointer_move:
         shell_.move_session_menu_pointer(input.x, input.y);
         if (!shell_.update_transcript_drag(input.x, input.y, false, now_sec)) {
