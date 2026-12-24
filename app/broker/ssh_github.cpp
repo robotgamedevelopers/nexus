@@ -2570,7 +2570,8 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
         }
         const bool ro = secret_names.empty() && read_only_fleet(action, fleet_args);
         writes = !ro;
-        if (writes && !is_effective_admin) {
+        // Whose call it is decides (a sub-agent asks as its AI). What needs a credential is refused a sub-agent by the engine.
+        if (writes && !caller.is_admin) {
             if (!tool_grants_allow(grants_path, caller.ai_name, "fleet.run")) {
                 return immediate(make_refusal(
                     action, bin_name, "bridge.nexus_fleet", caller.access_domain(), {},

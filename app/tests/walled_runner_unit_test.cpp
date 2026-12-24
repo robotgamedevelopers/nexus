@@ -1011,7 +1011,7 @@ void test_timeouts_cancel_conn_close_stop_and_1024_cap() {
 void test_queued_run_takes_deadline_plan_and_secrets_at_start() {
     ScopedTempDir tmp;
     const fs::path bin_dir = tmp.path / "bin";
-    write_regular_file(bin_dir / "helper", "#!/bin/sh\n", 0755);
+    write_regular_file(bin_dir / "nova-helper", "#!/bin/sh\n", 0755);
 #if !defined(_WIN32)
     CHECK_TRUE(::chmod(bin_dir.c_str(), 0755) == 0);
 #endif
@@ -1053,7 +1053,7 @@ void test_queued_run_takes_deadline_plan_and_secrets_at_start() {
         a.caller_ai = "emma";
         a.conn = conn;
         a.mode = WalledRunMode::PinnedHelper;
-        a.helper_name = "helper";
+        a.helper_name = "nova-helper";
         std::optional<WalledRunResult> got_a;
         CHECK_TRUE(runner.submit(std::move(a), [&](WalledRunResult r) { got_a = std::move(r); }).ok());
 
@@ -1068,7 +1068,7 @@ void test_queued_run_takes_deadline_plan_and_secrets_at_start() {
         b.caller_ai = "emma";
         b.conn = conn;
         b.mode = WalledRunMode::PinnedHelper;
-        b.helper_name = "helper";
+        b.helper_name = "nova-helper";
         b.timeout_ms = 2000;
         name_secrets(b, {{"GH_TOKEN", tok}}, &fetches);
         std::uint64_t b_id = 0;
@@ -1126,7 +1126,7 @@ void test_queued_run_takes_deadline_plan_and_secrets_at_start() {
         c.caller_ai = "emma";
         c.conn = conn;
         c.mode = WalledRunMode::PinnedHelper;
-        c.helper_name = "helper";
+        c.helper_name = "nova-helper";
         WalledRunRequest d = c;
         CHECK_TRUE(runner.submit(std::move(c), [&](WalledRunResult r) { got_c = std::move(r); }).ok());
         CHECK_TRUE(runner.submit(std::move(d), [&](WalledRunResult r) { got_d = std::move(r); }).ok());

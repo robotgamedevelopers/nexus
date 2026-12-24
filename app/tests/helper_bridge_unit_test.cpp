@@ -470,10 +470,11 @@ void test_v1_schemas_typed_fields_grants_and_ports(const fs::path& base) {
                      non_admin, "nexus_fleet", parse_obj(R"({"action":"up"})"), policy, dir, env)
                      .immediate.refused,
                  "non-admin fleet up refused without fleet.run");
-        HB_CHECK(broker::prepare_nova_bridge_call(
-                     admin_child, "nexus_fleet", parse_obj(R"({"action":"up"})"), policy, dir, env)
-                     .immediate.refused,
-                 "child never inherits admin fleet mark");
+        // The admin's sub-agent asks as the admin; what it asks for holds a credential, which the engine starts for no
+        // sub-agent (below, with nexus_sprint).
+        const auto up_child = broker::prepare_nova_bridge_call(
+            admin_child, "nexus_fleet", parse_obj(R"({"action":"up"})"), policy, dir, env);
+        HB_CHECK(!up_child.has_immediate && !up_child.secret_env.empty(), "a sub-agent's fleet up carries the credential");
         auto fl_ro = broker::prepare_nova_bridge_call(
             non_admin, "nexus_fleet", parse_obj(R"({"action":"plays"})"), policy, dir, env);
         HB_CHECK(!fl_ro.has_immediate && (fl_ro.argv_after_bin == std::vector<std::string>{"plays"}) &&

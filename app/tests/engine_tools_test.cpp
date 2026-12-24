@@ -167,7 +167,7 @@ void test_tools_from_a_session() {
     CHECK(rig.call(eng, rig.rowan, "nexus_bus_status", {{"action", "delivery"}, {"id", id}}) ==
           "No message with that id was sent from this conversation's AI.");
     CHECK(has(rig.call(eng, rig.emma, "nexus_bus_send", {{"to", "rowan"}, {"subject", "x"}, {"body", "y"}}, true),
-              "Ask from a configured nexus AI's conversation."));  // a child has no mail of its own
+              "\nQUEUED "));  // a sub-agent sends as its AI does
     const std::string shown = rig.call(eng, rig.emma, "nexus_bus_status", {{"action", "show sessions"}});
     CHECK(has(shown, "nexus-rowan-" + std::to_string(rig.rowan) + "\tmodel-of-rowan\t"));
 
@@ -178,7 +178,7 @@ void test_tools_from_a_session() {
     CHECK(has(health, "Tools: up (this call came over them).\nBus: delivering; 1 message waiting for this turn.\n"));
     CHECK(has(health, "Sub-agents: none running; at most 1024 at once.\nMeter: no usage reported yet."));
     const std::string child = rig.call(eng, rig.rowan, "nexus_health", {}, true);
-    CHECK(has(child, "Bus: none for this AI."));
+    CHECK(has(child, "\nBus: delivering; "));  // its AI's
     const std::string outside = text_of(eng.handle_rpc("rowan", request("nexus_health", {})));
     CHECK(has(outside, "Sub-agents: not known (this call names no session of yours)."));
 
