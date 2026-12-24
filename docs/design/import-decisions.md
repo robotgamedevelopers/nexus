@@ -239,7 +239,8 @@ credits book and the settings layer `ui-layer.json`: they are to be imported, an
   finished runs and their locks.
 - **Share:** the same as kind 10.
 - **Drop:** every profile is installed again and the local history is lost.
-- **Recommendation: Import at the switch**, as for kind 10.
+- **Recommendation: Import at the switch**, as for kind 10. `nova-registry.json` is carried already
+  (`app/migration/importer_registry.cpp`), into `nexus-config/`: nexus_ssh reads it there.
 
 ### 12. Services
 

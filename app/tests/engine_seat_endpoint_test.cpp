@@ -317,7 +317,7 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
 
         // Resume path A (ACP session/load returns {"jsonrpc":"2.0","id":2,"result":{}} WITHOUT sessionId!):
         std::string agy_restart_ans;
-        CHECK(eng.drivers().restart_driver("104", true, 1250, &agy_restart_ans).is_ok());
+        CHECK(eng.drivers().restart_driver("104", 1250, &agy_restart_ans).is_ok());
         // start_driver removed stale mcp_config.json before session/load!
         CHECK(!fs::exists(stale_mcp));
         drivers::JsonValue sload;
@@ -342,11 +342,19 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         CHECK((resumed_arr->back().as_string() ? *resumed_arr->back().as_string() : "") ==
               resumed_child_mcp->mcp_command.args.back());
 
-        // Resume path B (turn starts before session/load ack is observed): room mcp_config.json written pre-turn!
-        CHECK(eng.drivers().restart_driver("104", true, 1270, &agy_restart_ans).is_ok());
+        // Resume path B (the person prompts before the load is answered): the prompt waits for the answer (row 2.3), and
+        // the room's mcp_config.json is there before its line is written.
+        CHECK(eng.drivers().restart_driver("104", 1270, &agy_restart_ans).is_ok());
         CHECK(!fs::exists(stale_mcp));
         CHECK(eng.drivers().submit_prompt("104", "turn after resume", nullptr, false, 1280).is_ok());
+        drivers::JsonValue second_load;
+        CHECK(drivers::parse_json(written_stdin.back(), second_load).is_ok());
+        CHECK(second_load.get_str("method").value_or("") == "session/load");
+        host.enqueue_stdout_all("{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(second_load.get_u64("id").value_or(0)) +
+                                ",\"result\":{}}");
+        CHECK(eng.drivers().poll_session("104", 0, 1290).is_ok());
         CHECK(fs::is_regular_file(stale_mcp));
+        CHECK(written_stdin.back().find("turn after resume") != std::string::npos);
 
 #if !defined(_WIN32)
         // Follow-up D: O_NOFOLLOW symlink refusal on Antigravity pre-boot mcp_config.json removal!
@@ -413,7 +421,7 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
 
         const std::string old_cred = muse_mcp->credential;
         std::string restart_ans;
-        CHECK(eng.drivers().restart_driver("105", true, 1600, &restart_ans).is_ok());
+        CHECK(eng.drivers().restart_driver("105", 1600, &restart_ans).is_ok());
         // Old credential MUST be revoked on restart!
         CHECK(!eng.identity_for_driver_credential(old_cred).has_value());
         CHECK(eng.handle_driver_rpc(old_cred, R"({"jsonrpc":"2.0","id":1,"method":"tools/list"})")

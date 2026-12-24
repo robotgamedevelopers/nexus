@@ -221,6 +221,10 @@ std::string encode_driver_message(const DriverMessage& msg) {
         o["kind"] = "credential";
         o["billing"] = billing_str(cr->billing);
         if (!cr->plan.empty()) o["plan"] = cr->plan;
+    } else if (const auto* gl = std::get_if<Goal>(&msg)) {
+        o["kind"] = "goal";
+        o["state"] = gl->state;
+        if (!gl->text.empty()) o["text"] = gl->text;
     } else if (const auto* ses = std::get_if<Session>(&msg)) {
         o["kind"] = "session";
         o["id"] = ses->id;
@@ -525,6 +529,10 @@ Status decode_driver_message(std::string_view line, DriverMessage& out) {
         bq.name = doc.get_str("name").value_or("");
         bq.attach = parse_str_array(doc.get("attach"));
         out = std::move(bq);
+    } else if (*kind == "goal") {
+        auto state = doc.get_str("state");
+        if (!state || state->empty()) return Status::refused("invalid goal message");
+        out = Goal{*state, doc.get_str("text").value_or("")};
     } else if (*kind == "wake") {
         auto prompt = doc.get_str("prompt");
         if (!prompt) return Status::refused("invalid wake message");
