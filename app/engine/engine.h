@@ -126,6 +126,8 @@ struct EngineConfig {
     std::uint32_t viewport_h = 720;
     // Optional deterministic clock for tests; nullptr uses real wall-clock bus::SystemClock.
     bus::Clock* clock_override = nullptr;
+    // Claude's token endpoint for tests; null: Anthropic's, over post-quantum TLS (claude_renewer.h).
+    std::shared_ptr<class TokenEndpoint> claude_token_endpoint_override;
     // Deterministic frame time for pixel comparisons across independent renderers.
     AnimationClock::Clock::time_point (*frame_time_override)(std::uint64_t) = nullptr;
     // (actor, grant) pairs written into A2 kind "engine_grant" after the store opens.
@@ -212,6 +214,9 @@ struct ConfiguredRoster {
     // names: the Claude token search asks the seats of the AIs assigned an account, and refuses names that collide.
     std::vector<std::vector<std::string>> account_lists;
     std::vector<std::string> account_names;
+    // The configured email of each account that has one: a Claude account with an email signs in with the renewed
+    // login (claude_token.h), one without with its long-lived token.
+    std::map<std::string, std::string> account_emails;
 };
 
 [[nodiscard]] core::platform::Status load_configured_roster(const std::string& state_dir, ConfiguredRoster& out);
@@ -325,6 +330,9 @@ public:
     // and on every bus tick; what it cannot tell yet (no session, no words) waits, durably (bus.aside_owed), across
     // restarts. Returns the sessions told.
     std::size_t announce_bus_set_aside();
+    // A Claude sign-in was stored for `account` (claude_renewer.h store_claude_sign_in, or its oauth-token): its tokens
+    // join the redactor and every session on it goes on, on a fresh driver. On the engine's loop.
+    void claude_sign_in_stored(const std::string& account);
     drivers::DriverSessionManager& drivers() noexcept { return *drivers_; }
     drivers::ProcessHost& driver_proc_host() noexcept { return *driver_proc_host_; }
 
@@ -603,6 +611,15 @@ private:
     std::vector<std::string> roster_accounts_;
     std::vector<std::vector<std::string>> roster_account_lists_;
     std::vector<std::string> roster_account_names_;
+    std::map<std::string, std::string> roster_account_emails_;
+    // Claude's renewed sign-ins (claude_renewals_engine.cpp).
+    std::shared_ptr<struct ClaudeRenewalDesk> claude_desk_;
+    [[nodiscard]] struct ClaudeAccountRoster claude_account_roster(std::string_view account) const;
+    void open_claude_renewals();
+    void tick_claude_renewals(std::uint64_t now_ms);
+    void tell_claude_account(const std::string& account, const std::string& what);
+    void finish_claude_renewal(const std::string& account, struct RenewalResult& result);
+    void hide_claude_sign_in(std::string_view account, std::string_view access, std::string_view refresh);
     [[nodiscard]] bool is_sprint_verb_export(const std::string& mod, const std::string& fn) const;
     [[nodiscard]] bool authorize_starlark_rpc(const std::string& caller_ai, const std::string& mod,
                                               const std::string& fn, std::string& args_json,

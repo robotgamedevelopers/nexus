@@ -254,6 +254,41 @@ public:
     using ClaudeTokenSource = std::function<Status(const SessionConfig&, int& fd_out)>;
     void set_claude_token_source(ClaudeTokenSource fn) { claude_token_source_ = std::move(fn); }
 
+    // The server renews some Claude logins itself (app/engine/claude_renewals.h; sign_in.cpp says what a session does).
+    struct LoginRenewer {
+        // Whether a turn may open on the account's login now. False: an answer is on its way, and login_renewed,
+        // login_free or login_lost brings it.
+        struct Turn {
+            bool starting = false;  // on a driver that has yet to start: the stored token itself is looked at
+            bool refused = false;   // this session's own token was refused
+            bool person = false;    // the person's prompt: it goes on the stored token, if that has life left (v1's
+                                    // supervisor lifts a driver's hold for it)
+        };
+        std::function<bool(const SessionConfig&, const Turn&)> ready;
+        // A driver's token was refused. True: a renewal answers it, and nobody is asked to sign in before it does.
+        std::function<bool(const std::string& account)> refused;
+    };
+    // What a start is refused with while an answer is on its way.
+    static constexpr std::string_view kLoginRenewing =
+        "the account's login is being renewed: the driver starts at the next turn, when that is done";
+    void set_login_renewer(LoginRenewer renewer) { login_renewer_ = std::move(renewer); }
+    // The accounts Claude drivers run on, each with the program they run and whether work holds its token (v1
+    // Drivers::accountUse: a turn or a background agent; a driver whose token was refused holds none).
+    struct LoginUse {
+        std::string account;
+        std::string binary;
+        bool alive = false;
+        bool busy = false;
+    };
+    std::vector<LoginUse> claude_login_uses() const;
+    // The account's stored login works: what waited for it goes on. `renewed`: its token is a new one, so a driver
+    // started before is replaced at its next turn.
+    std::vector<std::string> login_renewed(const std::string& account, bool renewed, std::uint64_t now_ms);
+    // A run ended that nobody was owed an answer of: prompts that came meanwhile go on, and no hold is lifted.
+    void login_free(const std::string& account, std::uint64_t now_ms);
+    // The login is lost: the account is signed out and its sessions without an open turn wait for the person.
+    void login_lost(const std::string& account, std::uint64_t now_ms);
+
     // Whether this build of the library may start a Mock-harness driver for a non-admin session. Only the test
     // variant (nexus_app_drivers_mock_on, compiled with NEXUS_DRIVERS_MOCK_HARNESS=1) answers true: a Mock driver
     // never goes through the wall, so in every other build a non-admin Mock session is refused at start.
@@ -498,6 +533,9 @@ private:
         // sign_in.cpp. The driver running now refused its login itself. started_seq orders its start against the
         // refusals (last_refusal_): the next turn ends one older than its account's last and starts a fresh one.
         bool refused_login = false;
+        // sign_in.cpp. A driver that was to start (a restart, a changed wall) while the login was being renewed: it starts
+        // with the answer, prompt or none, so that another AI's message finds it.
+        bool start_owed = false;
         std::uint64_t started_seq = 0;
         // The running driver's stderr, redacted: made at its first line, dropped when a new driver is spawned or
         // adopted (v1's tail is per harness process). drain_stderr fills it; the exit cause quotes it.
@@ -537,6 +575,9 @@ private:
     static bool login_missing(const Status& st) { return !st.is_ok() && st.message().rfind("no-credential", 0) == 0; }
     void hold_for_sign_in(Runtime& rt, std::uint64_t failed_turn, std::uint64_t now_ms);
     bool held_for_sign_in(const Runtime& rt) const;
+    bool waits_for_login(const Runtime& rt, bool person) const;
+    void start_owed_driver(Runtime& rt);
+    bool hold_for_renewal(Runtime& rt, std::uint64_t failed_turn, std::uint64_t now_ms);
     bool person_first_while_signed_out(Runtime& rt);
     void lift_hold_for_person(Runtime& rt);
     bool driver_older_than_refusal(const Runtime& rt) const;
@@ -563,6 +604,7 @@ private:
     static constexpr std::string_view kSignInGoOn = "The session was interrupted. Please continue";
     // v1's first recovery backoff (drivers.h:167, recoveryBackoff{5'000, 30'000, 120'000}).
     static constexpr std::uint64_t kSignInGoOnBackoffMs = 5000;
+    static constexpr std::string_view kLoginWake = "The login is ready; resuming pending work.";
     static constexpr std::string_view kHeldForSignIn = "held for sign-in: its sender keeps it until the account signs in";
     void sync_steer_tracking(Runtime& rt);
     std::unique_ptr<TurnStreamRedactor> make_turn_redactor() const;
@@ -637,6 +679,7 @@ private:
     SeatMcpProvider seat_mcp_provider_;
     WallEnvWrapper wall_env_wrapper_;
     ClaudeTokenSource claude_token_source_;
+    LoginRenewer login_renewer_;
     AdminAuthority admin_authority_;
     EngineEnvLookup engine_env_;
     std::vector<std::string> walled_system_reach_;

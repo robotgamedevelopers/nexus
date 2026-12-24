@@ -89,6 +89,7 @@ Status DriverSessionManager::restart_driver(const std::string& session_id, bool 
             (void)persist_session(rt.snap);
             continue;
         }
+        rt.restart_requested_by_person = person;
         if (keep_sign_in) {
             restart_end_and_start(rt, sid, now, std::string(), nullptr);  // ends; the hold stops the start below
         } else {
@@ -138,7 +139,9 @@ Status DriverSessionManager::restart_step(Runtime& rt, const std::string& sessio
 
 void DriverSessionManager::restart_end_and_start(Runtime& rt, const std::string& session_id, std::uint64_t now_ms,
                                                  const std::string& cut_line, std::string* why_out) {
-    if (rt.restart_requested_by_person) rt.snap.sign_in_held = false;
+    const bool person = rt.restart_requested_by_person;
+    if (person) rt.snap.sign_in_held = false;
+    if (person) rt.go_on_owed = false;  // a blank slate: nothing goes on by itself
     rt.restart_pending = false;
     rt.restart_requested_by_person = false;
     rt.restart_since_ms.reset();
@@ -191,6 +194,11 @@ void DriverSessionManager::restart_end_and_start(Runtime& rt, const std::string&
     }
     if (Status ps = persist_session(rt.snap); !ps.is_ok()) {
         if (why_out) *why_out = ps.message();
+        return;
+    }
+    // Its login is with the server's renewer: the driver starts once that has answered (start_owed_driver).
+    if (waits_for_login(rt, person)) {
+        rt.start_owed = true;
         return;
     }
     Status ss = start_driver(session_id);
