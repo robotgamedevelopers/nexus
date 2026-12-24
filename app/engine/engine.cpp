@@ -1934,12 +1934,15 @@ Status UnifiedServerEngine::open_components(
         const vault::SeatRecord* rec = v->find_seat(ai_name);
         return rec != nullptr && rec->ai_name == ai_name && rec->is_admin;
     };
+    // Row 1.16: the drivers' server home is the person's login home (v1's HOME: where each AI's memory lives and
+    // what a memory directory is checked against, memory.ts memoryDirRefusal); the state directory when none is known.
+    const std::string driver_home = cfg_.login_home.empty() ? cfg_.state_dir : cfg_.login_home;
     const auto drv_st = live_drivers != nullptr
         ? drivers::DriverSessionManager::open_for_swap(
-            *store_, *driver_proc_host_, server_guid_, cfg_.state_dir,
+            *store_, *driver_proc_host_, server_guid_, driver_home,
             *live_drivers, drivers_, {}, bus_clock_->now_ms(), admin_authority)
         : drivers::DriverSessionManager::open(
-            *store_, *driver_proc_host_, server_guid_, cfg_.state_dir, drivers_, {}, bus_clock_->now_ms());
+            *store_, *driver_proc_host_, server_guid_, driver_home, drivers_, {}, bus_clock_->now_ms());
     if (!drv_st.is_ok()) {
         return Status{Code::os, 0, "A8 DriverSessionManager::open failed: " + drv_st.message()};
     }
@@ -2388,6 +2391,7 @@ Status UnifiedServerEngine::open_components(
         };
         walled_runner_ = std::make_unique<WalledProcessRunner>(*created_jobs, std::move(wrcfg));
     }
+    load_committed_definitions();
 
     bcfg.child_batch_visible = [this](const broker::CallerContext& caller) {
         return child_batch_hooks_.visible && child_batch_hooks_.visible(caller);
@@ -2880,6 +2884,8 @@ void UnifiedServerEngine::close() {
     server_guid_.clear();
     open_ = false;
     if (const auto jobs = shared_async_jobs()) jobs->shutdown();
+    committed_loader_.reset();
+    committed_conns_.clear();
     walled_runner_.reset();
     {
         std::lock_guard<std::mutex> lock(pending_batch_mu_);
@@ -4025,6 +4031,50 @@ bool UnifiedServerEngine::bind_async_connection_session(AsyncConnectionTag conn,
     async_conn_sessions_[conn.connection_id] =
         BoundConnectionSession{conn.generation, std::move(ai_name), std::move(session_id)};
     return true;
+}
+
+// Row 1.16 part 2b: each roster AI's sessions have their committed definition read, with git inside the AI's wall,
+// off the loop (committed_definition.h); the text lands in the session when the last run is answered.
+void UnifiedServerEngine::load_committed_definitions() {
+    if (!cfg_.committed_definition_source || walled_runner_ == nullptr || drivers_ == nullptr) return;
+    if (committed_loader_ == nullptr) {
+        CommittedLoadConfig lcfg;
+        lcfg.git_program = cfg_.git_program.empty() ? find_git_program() : cfg_.git_program;
+        // Connections the engine opens for itself, one per session, above any transport's ids.
+        constexpr std::uint64_t kCommittedConnBase = std::uint64_t{1} << 62;
+        auto conn_for = [this](const std::string& session_id, const std::string& ai) -> AsyncConnectionTag {
+            auto it = committed_conns_.find(session_id);
+            if (it == committed_conns_.end()) {
+                const AsyncConnectionTag tag = open_async_connection(kCommittedConnBase + committed_conns_.size());
+                it = committed_conns_.emplace(session_id, tag).first;
+            }
+            (void)bind_async_connection_session(it->second, ai, session_id);
+            return it->second;
+        };
+        auto done = [this](const std::string& session_id, std::uint64_t, const drivers::Status& status,
+                           const drivers::CommittedInstructionsResult& result) {
+            if (drivers_ == nullptr || drivers_->session(session_id) == nullptr) return;
+            const std::string ai = drivers_->session(session_id)->config.ai_name;
+            if (!status.is_ok()) {
+                std::fprintf(stderr, "nexus-server: %s starts without its committed definition: %s\n", ai.c_str(),
+                             status.message().c_str());
+                return;
+            }
+            if (const auto applied = drivers_->apply_committed_instructions(session_id, result); !applied.is_ok()) {
+                std::fprintf(stderr, "nexus-server: %s's committed definition was not kept: %s\n", ai.c_str(),
+                             applied.message().c_str());
+            }
+        };
+        committed_loader_ = std::make_unique<CommittedDefinitionLoader>(*walled_runner_, std::move(conn_for),
+                                                                        std::move(lcfg), std::move(done));
+    }
+    for (const std::string& id : drivers_->session_ids()) {
+        const auto* snap = drivers_->session(id);
+        if (snap == nullptr) continue;
+        auto def = cfg_.committed_definition_source(snap->config.ai_name);
+        if (!def.has_value()) continue;
+        (void)committed_loader_->load(id, std::move(*def));
+    }
 }
 
 void UnifiedServerEngine::on_async_connection_closed(std::uint64_t connection_id) {

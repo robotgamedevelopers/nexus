@@ -62,6 +62,15 @@ if(APP_DRIVERS_TESTS)
     add_test(NAME app_drivers_mock_refused COMMAND app_drivers_mock_refused_test --mock-refused)
     set_tests_properties(app_drivers_mock_refused PROPERTIES LABELS unit TIMEOUT 60)
 
+    # Row 1.16 part 2: the standing instructions and memory index as v1 composes and hands them over.
+    add_executable(app_drivers_startup_text_test startup_text_test.cpp)
+    target_link_libraries(app_drivers_startup_text_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_startup_text_test PRIVATE ${app_drivers_test_warnings})
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_drivers_startup_text)
+    add_test(NAME app_drivers_startup_text COMMAND app_drivers_startup_text_test
+             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_drivers_startup_text)
+    set_tests_properties(app_drivers_startup_text PROPERTIES LABELS unit TIMEOUT 60)
+
     # v1's shared driver cases (tests/driver/*_cases.json), ported from drivers/rpc/test_{health,subagent_limit}_cases.py:
     # the same corpora, answered by the C++ drivers for every harness (card c-drivers-py).
     add_executable(app_drivers_cases_test driver_cases_test.cpp)
@@ -96,6 +105,17 @@ if(APP_DRIVERS_TESTS)
     target_compile_options(app_drivers_claude_renewal_test PRIVATE ${app_drivers_test_warnings})
     add_test(NAME app_drivers_claude_renewal COMMAND app_drivers_claude_renewal_test)
     set_tests_properties(app_drivers_claude_renewal PROPERTIES LABELS unit TIMEOUT 60)
+
+    # Swap row 1.16 part 3 (rooms.cpp): the Grok profiles and the Antigravity room, each file v1.0.80's byte for byte,
+    # written by start_driver inside the account home only, links refused. Files only in a directory of its own in the
+    # working directory; no network, no real time, no process. POSIX file modes and links: not on Windows.
+    if(NOT WIN32)
+        add_executable(app_drivers_rooms_test rooms_test.cpp)
+        target_link_libraries(app_drivers_rooms_test PRIVATE nexus_app_drivers)
+        target_compile_options(app_drivers_rooms_test PRIVATE ${app_drivers_test_warnings})
+        add_test(NAME app_drivers_rooms COMMAND app_drivers_rooms_test)
+        set_tests_properties(app_drivers_rooms PROPERTIES LABELS unit TIMEOUT 60)
+    endif()
 
     # /restart of one AI (restart.cpp): the stop path, then a fresh driver; never refused; a sign-in hold stands.
     add_executable(app_drivers_restart_test restart_test.cpp)

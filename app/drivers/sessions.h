@@ -93,6 +93,10 @@ struct SessionSnapshot {
     std::string last_return_notice;
     std::string instructions_commit_sha;
     std::string instructions_sha256;
+    // Grok and Muse: the standing instructions ride the first prompt of a conversation the driver began (row 1.16).
+    // Kept with the vendor's session id: a driver that stops between opening the conversation and its first prompt
+    // resumes one that never had them.
+    bool instructions_owed = false;
     bool loaded_from_dirty_tree = false;
     bool open_turn_is_peer = false;
     bool open_turn_is_wake = false;
@@ -268,6 +272,9 @@ public:
     // Loads standing instructions strictly from HEAD^{commit} + safe MEMORY.md; configures Antigravity room if needed.
     Status load_instructions_and_room(const std::string& session_id, const CommittedInstructionsRequest& req,
                                       const GitRunner& git = nullptr, const RealpathFn& realpath_fn = nullptr);
+    // Row 1.16 part 2b: the same with the definition already read (the engine's CommittedDefinitionLoader reads it
+    // with git inside the AI's wall): the committed text becomes the base of the session's startup text.
+    Status apply_committed_instructions(const std::string& session_id, const CommittedInstructionsResult& res);
 
 
     // Spawns driver process (setting durable_live BEFORE spawn so unseen crash preserves RETURNED).
@@ -383,6 +390,10 @@ private:
         };
         std::deque<NoticeCut> notice_cuts;
         std::string startup_context;
+        // Row 1.16: the AI's committed startup definition (load_instructions_and_room), the base of startup_context.
+        std::string committed_prompt;
+        // startup_context without the lines on the AI's own tools: what Antigravity's nexus-worker definition carries.
+        std::string standing_text;
         enum class CodexBoot { Ready, Initialize, OpenThread };
         CodexBoot codex_boot = CodexBoot::Ready;
         std::uint64_t codex_boot_req_id = 0;
@@ -466,6 +477,10 @@ private:
     void append_redacted_text(Runtime& rt, std::string_view text);
     void seal_growing_internal(Runtime& rt, bool cut = false);
     void reset_dead_driver(Runtime& rt);
+    // Row 1.16: composes standing_text and startup_context in v1's order (app/drivers/startup_text.h), from the AI's
+    // committed definition, its project's AGENTS.md, nexus's own words and (Codex, Grok, Antigravity, Muse) its memory
+    // and index.
+    void compose_startup_text(Runtime& rt, bool admin) const;
     // Everything the wall decision for a start depends on, admin from the authority included, as one string.
     std::string launch_key(const SessionConfig& cfg) const;
     // A spawn records the same authority decision it used to build the launch.
