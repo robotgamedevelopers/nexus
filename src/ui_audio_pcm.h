@@ -38,6 +38,18 @@ public:
     virtual const char* name() const = 0;   // "pulse" or "alsa", for the log
 };
 
+// PulseAudio's simple API structs, as libpulse-simple.so.0 takes them (pulse/sample.h, pulse/def.h). Declared here, so
+// that nothing of PulseAudio is needed to build, and so that the unit test's fake pa_simple_new has exactly the
+// parameter types the stream calls through (a call through a different function type is undefined behaviour).
+struct PaSampleSpec {
+    int format;     // pa_sample_format_t
+    std::uint32_t rate;
+    std::uint8_t channels;
+};
+struct PaBufferAttr {
+    std::uint32_t maxlength, tlength, prebuf, minreq, fragsize;
+};
+
 // dlopen, dlsym and dlclose, or a test's fakes. `open` returns null for a library that is not there.
 struct PcmLibrary {
     std::function<void*(const char* file)> open;
