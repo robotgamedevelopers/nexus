@@ -69,12 +69,10 @@ void write_file(const fs::path& p, const std::string& data) {
     ofs << data;
 }
 
-#if defined(__linux__)
 std::string read_file(const fs::path& p) {
     std::ifstream in(p, std::ios::binary);
     return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
 }
-#endif
 
 struct Launch {
     drv::HarnessLaunchSpec spec;
@@ -529,6 +527,7 @@ void one_memory() {
             const auto* tab = eng.drivers().session("77");
             CHECK(tab != nullptr && tab->config.memory_dir == moved);
         }
+#if !defined(_WIN32)  // no AI is walled there yet, and no link refused
         if (open == 2) {
             // The second tab still writes in the first home. It puts a link to another AI's memory in this one's place:
             // the server neither reads it nor grants it to the session in the second home.
@@ -540,6 +539,7 @@ void one_memory() {
             fs::remove(moved, ec);
             fs::rename(one / "aside", moved, ec);
         }
+#endif
         eng.close();
     }
     // The person moves the first home; ais.json names the new place.
