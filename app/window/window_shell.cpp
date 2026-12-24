@@ -2052,22 +2052,6 @@ UiAction WindowShell::key_press(const KeyEvent& ev, double now_sec) {
         if (tab != nullptr && tab->group == TabGroup::Ai) {
             return request_session_archive(*tab);
         }
-        if (tab != nullptr && tab->group == TabGroup::Terminal) {
-            // The key goes to the terminal beside it, the left one first; only with none does the last tab shown decide
-            // (v1.0.80: src/view.cpp WindowCommand::CloseTab).
-            const auto& all = tabs_.tabs();
-            const auto at = static_cast<std::size_t>(tab - all.data());
-            const std::uint64_t closing = tab->tab_id;
-            std::uint64_t beside = 0;
-            if (at > 0 && all[at - 1].group == TabGroup::Terminal) {
-                beside = all[at - 1].tab_id;
-            } else if (at + 1 < all.size() && all[at + 1].group == TabGroup::Terminal) {
-                beside = all[at + 1].tab_id;
-            }
-            if (tab->closable && beside != 0) (void)tabs_.select_tab(beside);
-            (void)close_tab(closing, now_sec);
-            return act;
-        }
         // A terminal closes by the window's own rules alone (scripts/views/window_rules.star), which may have the key unbound.
         if (tab != nullptr && tab->group == TabGroup::Terminal) return {};
         (void)close_tab(tabs_.active_tab_id(), now_sec);

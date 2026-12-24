@@ -688,7 +688,7 @@ void test_live_edits(const char* repo_root) {
     require(header_at(105.25) != header_at(105.75), "it is heard while the window runs");
 
     // On battery, with ten seconds set: the tab breathes until ten seconds after the last key, and again at the next.
-    edited("\"battery_animation_idle_seconds\": 0", "\"battery_animation_idle_seconds\": 10");
+    layer(R"({"transcript_style":{"battery_animation_idle_seconds":10}})");     // the tab's, the prompt's and the cards'
     g_comfort.saving_power = true;
     const auto key_at = [&](double now) {
         g_now = now;

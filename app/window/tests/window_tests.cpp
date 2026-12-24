@@ -3781,17 +3781,6 @@ void test_command_w_archives_sessions_without_closing_the_ai_tab() {
     CHECK(press(close).kind == UiActionKind::None);
     CHECK(shell.tab_strip().find_tab(42) != nullptr);
 
-    // Of several terminals the key goes to the one on the left, not to the last shown; then to the right; then back.
-    for (const std::uint64_t id : {51u, 52u, 53u}) {
-        terminal.tab_id = id;
-        CHECK(shell.open_tab(terminal).is_ok());
-    }
-    CHECK(shell.select_tab(51, 1.0).is_ok() && shell.select_tab(53, 1.0).is_ok());
-    CHECK(press(close).kind == UiActionKind::ShortcutCloseTab && shell.tab_strip().active_tab_id() == 52);
-    CHECK(shell.select_tab(41, 1.0).is_ok() && shell.select_tab(51, 1.0).is_ok());
-    CHECK(press(close).kind == UiActionKind::ShortcutCloseTab && shell.tab_strip().active_tab_id() == 52);
-    CHECK(press(close).kind == UiActionKind::ShortcutCloseTab && shell.tab_strip().active_tab_id() == 41);
-
     WindowShell lockable({}, PlatformAuthKind::AppleLocalAuthentication, 10.0, true);
     CHECK(lockable.open_tab(tab).is_ok());
     const auto attempt = lockable.client_lock().prompt();

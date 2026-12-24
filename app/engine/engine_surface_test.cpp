@@ -425,11 +425,13 @@ int main(int argc, char** argv) {
     ci::Session session(ci::Role::core);
     ci::Hello hello{};
     ci::Message ready{};
+    ci::Channel state;
     const bool passed = expect(session.accept_hello(core_end, hello).ok(), "negotiate L6 interface") &&
         receive(session, core_end, ready) && expect(ready.kind == ci::MessageKind::ready, "wait for app readiness") &&
         receive(session, core_end, ready) &&
         expect(ready.kind == ci::MessageKind::channel && ready.channel.name == "app.pair.sync.state" &&
                !ready.channel.payload.empty(), "receive the window sync hello") &&
+        (state = ready.channel, true) &&
         receive(session, core_end, ready) &&
         expect(ready.kind == ci::MessageKind::channel && ready.channel.name == "app.pair.sync.term" &&
                !ready.channel.payload.empty(), "and the hello of its end of the server's terminals") &&
@@ -442,7 +444,7 @@ int main(int argc, char** argv) {
 #endif
         must_draw_tick(session, core_end, 6, 481, 300, 2.0f) &&
         present_tick(session, core_end, presenter, reference, 7, 640, 400, 2.0f) &&
-        refused_wire(session, core_end, presenter, reference, reference_link, ready.channel);
+        refused_wire(session, core_end, presenter, reference, reference_link, state);
     core_end.reset();
     app.join();
     if (!passed && app_options.error_buf[0] != '\0') std::fprintf(stderr, "%s\n", app_options.error_buf);

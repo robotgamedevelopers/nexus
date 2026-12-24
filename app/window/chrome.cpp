@@ -148,8 +148,11 @@ Status TabStrip::add_background_tab(TabState tab) {
     if (find_tab(tab.tab_id) != nullptr) return Status::refused("duplicate tab_id");
     const std::size_t idx = group_insert_index(tab.group);
     const std::uint64_t tid = tab.tab_id;
+    // The only tab shows (v1.0.80: src/model.cpp add_ai). Never a terminal the server had before its AIs were known: on a
+    // first launch the first AI shows, and with none reconcile_roster_tabs shows the terminal.
+    const bool shows = active_tab_id_ == 0 && tab.group != TabGroup::Terminal;
     tabs_.insert(tabs_.begin() + static_cast<std::ptrdiff_t>(idx), std::move(tab));
-    if (active_tab_id_ == 0) active_tab_id_ = tid;   // the only tab shows (v1.0.80: src/model.cpp add_ai)
+    if (shows) active_tab_id_ = tid;
     note_shown();
     return Status::ok();
 }
