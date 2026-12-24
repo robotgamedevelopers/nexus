@@ -3,17 +3,15 @@
 // and SignOut) over a MemoryStore with a seeded random walk, and writes the trace as LoginSwitchTraceData.tla, for TLC
 // to check against models/LoginSwitch.tla (models/LoginSwitchTrace.tla). No files, no clock, no sockets, no processes.
 //
-//   login_switch_walk <seed> <steps> <out.tla> [--faulty-move-first | --faulty-keep-driver | --faulty-keep-refused]
+//   login_switch_walk <seed> <steps> <out.tla> [--faulty-move-first | --faulty-keep-driver | --faulty-keep-refused | --faulty-stale-turn]
 //
 // AI f has accounts a1, a2 and a3 (claude, each with its own login) and two sessions, s1 on a1 and s2 on a2; a2 is
 // signed in at the start (the probe), a1 and a3 are not.
 //
 // The seams, where the walk plays a part: the sign-in's process (the hub's start hook: it prints a made-up login,
 // Hub::signInPrinted, and exits, or exits with none, Hub::signInExited); the login files (the hub's SecretKeeper, a
-// map); and the drivers: each session's driver is the walk's, started on its account's login while the hub has that
-// account signed in, ended once the hub has told the driver layer the session's new account (Responder::configured),
-// and ended by the sign-out hook before the login goes, as nexus-server wires it (server.cpp signOutWith:
-// Drivers::retireForSignOut, then the login's file removed).
+// set); and the driver processes. The hub's callbacks feed real Supervisors. A simulated driver reads its
+// account from Start argv, answers with Hello, receives decoded sends and exits on CloseInput. No process runs.
 //
 // The steps it records, each with the code's state after it (each session's account, the accounts signed in, each
 // account's sign-in running or not, the switches waiting on each account, each session's driver):
@@ -25,10 +23,13 @@
 //   refuse  the browser reports another account's email while learning this one
 //   as      the helper already filed a login under its actual account
 //   start   a prompt starts the session's driver on its account's login
+//   turn    the driver receives a Send
+//   done    the current turn ends
 //   retire  the session's driver, on an account the session left, is ended
 //   logout  /logout of the session's account (a window's SignOut)
 //
 // The faults, for the tests that show the check can fail:
+//   --faulty-stale-turn   drop the mid-turn configuration callback so the next send uses the old driver
 //   --faulty-move-first   the account picker before the fix: the session is set to the account first (SetAccount), and
 //                         its sign-in claimed after
 //   --faulty-keep-refused the sign-out hook leaves the refused login on disk
@@ -39,7 +40,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <fstream>
+#include <string_view>
+#include <functional>
+#include <utility>
+#include <variant>
 #include <map>
 #include <memory>
 #include <optional>
@@ -49,6 +55,7 @@
 #include <vector>
 
 #include "accounts/registry.h"
+#include "server/supervisor.h"
 #include "sync/actions.h"
 #include "sync/hub.h"
 #include "sync/secrets.h"
@@ -63,7 +70,7 @@ const std::vector<std::string> kAccts{"a1", "a2", "a3"};
 const std::vector<std::string> kSessions{"s1", "s2"};
 const char* const kNone = "none";
 
-enum class Fault { None, MoveFirst, KeepDriver, KeepRefused };
+enum class Fault { None, MoveFirst, KeepDriver, KeepRefused, StaleTurn };
 
 [[noreturn]] void fail(const std::string& why) {
     std::fprintf(stderr, "login_switch_walk: %s\n", why.c_str());
@@ -104,9 +111,10 @@ struct Events : sync::SecretEvents {
     void signInLogged(const std::string&) override {}
 };
 
-// The driver layer, as the hub tells it: each session's account as last configured.
+// Only sessions with an existing supervisor receive a configuration update (Drivers::configured).
 struct Responder : sync::Responder {
-    std::map<sync::SessionId, std::string> configuredAccount;
+    std::function<void(sync::SessionId, const std::string&)> configure;
+    std::function<void(sync::SessionId)> switched;
     sync::SessionInfo defaults(const std::string& aiName) const override {
         return sync::SessionInfo{aiName, sync::kDefaultHarness, "", "", ""};
     }
@@ -114,7 +122,10 @@ struct Responder : sync::Responder {
     std::vector<sync::SessionChange> queue(sync::SessionId, const std::string&) override { return {}; }
     std::vector<sync::SessionChange> stop(sync::SessionId) override { return {}; }
     void sent(sync::SessionId, bool) override {}
-    void configured(sync::SessionId id, const sync::SessionInfo& info) override { configuredAccount[id] = info.account; }
+    void configured(sync::SessionId id, const sync::SessionInfo& info) override {
+        if (configure) configure(id, info.account);
+    }
+    void accountSwitched(sync::SessionId id) override { if (switched) switched(id); }
 };
 
 class Walk {
@@ -140,7 +151,14 @@ public:
             // Drivers::retireForSignOut, then the login's file removed (server.cpp signOutWith).
             if (fault_ != Fault::KeepDriver) {
                 for (auto& [id, d] : driver_) {
-                    if (d == account.name) d = kNone;
+                    if (d != account.name) continue;
+                    auto& sup = *slots_.at(id);
+                    const auto out = sup.retireIdleLogin(now_);
+                    if (out.commands.size() != 1 || out.commands.front().kind != server::Command::Kind::CloseInput)
+                        fail("logout did not retire the idle driver");
+                    if (!sup.exited("exited with status 0", now_).commands.empty() || sup.alive())
+                        fail("logout restarted the driver");
+                    d = kNone;
                 }
             } else {
                 for (auto& [id, d] : driver_) {
@@ -170,8 +188,19 @@ public:
         if (!hub_->apply(set, &why)) fail("set s2 on a2: " + why);
         for (std::size_t k = 0; k < 2; ++k) {
             driver_[ids_[k]] = kNone;
-            responder_.configuredAccount[ids_[k]] = on(k);
         }
+        responder_.configure = [this](sync::SessionId id, const std::string& account) {
+            if (!slots_.contains(id)) return;
+            auto& sup = *slots_.at(id);
+            if (fault_ == Fault::StaleTurn && sup.state().openTurn && account != sup.account()) {
+                fired_ = true;
+                return;
+            }
+            enqueue(id, sup.setAccount(account, now_));
+        };
+        responder_.switched = [this](sync::SessionId id) {
+            if (slots_.contains(id)) enqueue(id, slots_.at(id)->accountSwitched(now_));
+        };
         if (on(0) != "a1" || on(1) != "a2" || hub_->signedIn() != std::set<std::string>{"a2"}) {
             fail("the start is not s1 on a1, s2 on a2, a2 signed in");
         }
@@ -180,6 +209,19 @@ public:
     }
 
     void run(std::size_t steps) {
+        // Require a first send after a mid-turn switch on every clean seed. The old driver may
+        // finish its turn. Only the supervisor can order its retirement and start a replacement.
+        if (fault_ == Fault::None || fault_ == Fault::StaleTurn) {
+            step("prompt", 1, "", "");
+            step("claim", 1, "a3", "");
+            step("ok", 0, "a3", "");
+            step("done", 1, "", "");
+            step("prompt", 1, "", "");
+            if (fault_ == Fault::StaleTurn) return;
+            step("done", 1, "", "");
+            step("claim", 1, "a2", "");   // idle switch, implicit continuation
+            if (!open(1)) fail("idle switch missed its first turn");
+        }
         for (std::size_t n = 0; n < steps; ++n) {
             ++now_;
             struct Op {
@@ -193,15 +235,15 @@ public:
                 for (const std::string& a : kAccts) {
                     if (a != on(k)) ops.push_back({"claim", k, a});
                 }
-                const sync::SessionId id = ids_[k];
-                if (driver_[id] == kNone && hub_->signedIn().contains(on(k))) ops.push_back({"start", k, ""});
-                if (driver_[id] != kNone && driver_[id] != responder_.configuredAccount[id]) {
-                    ops.push_back({"retire", k, ""});
-                }
+                if (open(k)) ops.push_back({"done", k, ""});
+                else if (hub_->signedIn().contains(on(k))) ops.push_back({"prompt", k, ""});
                 // /logout of the session's account, signed in and no sign-in of it running, and (the hub refuses
                 // otherwise, which the model does not) no other conversation on it.
                 const std::string a = on(k);
-                if (hub_->signedIn().contains(a) && !running(a) && on(1 - k) != a) ops.push_back({"logout", k, a});
+                const bool busy = (open(k) && driver_.at(ids_[k]) == a) ||
+                    (open(1 - k) && driver_.at(ids_[1 - k]) == a);
+                if (hub_->signedIn().contains(a) && !running(a) && on(1 - k) != a && !busy)
+                    ops.push_back({"logout", k, a});
             }
             for (const std::string& a : kAccts) {
                 if (running(a)) {
@@ -222,6 +264,7 @@ public:
             }
             const Op& o = ops[pick(ops.size())];
             step(o.op, o.k, o.a, o.c);
+            if (fired_) return;
         }
     }
 
@@ -237,7 +280,8 @@ public:
         out << "---- MODULE LoginSwitchTraceData ----\n"
             << "\\* Written by tests/model/login_switch_walk.cpp, seed " << seed
             << (fault_ == Fault::MoveFirst ? ", --faulty-move-first" : fault_ == Fault::KeepDriver ? ", --faulty-keep-driver" :
-                fault_ == Fault::KeepRefused ? ", --faulty-keep-refused" : "")
+                fault_ == Fault::KeepRefused ? ", --faulty-keep-refused" :
+                fault_ == Fault::StaleTurn ? ", --faulty-stale-turn" : "")
             << ".\nEXTENDS Naturals, Sequences, TLC\nTraceAccounts == {\"a1\", \"a2\", \"a3\"}\n"
             << "TraceSessions == {\"s1\", \"s2\"}\nTraceOn == " << initOn_ << "\nTraceSignedIn == " << initSignedIn_
             << "\nTrace == <<\n";
@@ -263,6 +307,52 @@ private:
     bool apply(sync::Action a, std::string* why) {
         a.num = ++num_;
         return hub_->apply(a, why, "c1");
+    }
+
+    bool open(std::size_t k) const {
+        const auto it = slots_.find(ids_[k]);
+        return it != slots_.end() && it->second->state().openTurn != 0;
+    }
+
+    void enqueue(sync::SessionId id, server::Output output) {
+        for (auto& cmd : output.commands) commands_[id].push_back(std::move(cmd));
+    }
+
+    // Project the hub commit before applying the commands it caused. A CloseInput plus the
+    // synthetic exit is one Retire. The next Start and actual protocol send are separate steps.
+    void drain(std::size_t k) {
+        using Kind = server::Command::Kind;
+        const auto id = ids_[k];
+        auto& queue = commands_[id];
+        while (!queue.empty()) {
+            auto cmd = std::move(queue.front());
+            queue.pop_front();
+            auto& sup = *slots_.at(id);
+            auto& account = driver_.at(id);
+            if (cmd.kind == Kind::CloseInput) {
+                if (open(k) || account == kNone) fail("retired a working or absent driver");
+                account = kNone;
+                enqueue(id, sup.exited("exited with status 0", now_));
+                record("retire", k, "", "");
+                ++retires_;
+            } else if (cmd.kind == Kind::Start) {
+                const auto arg = std::find(cmd.argv.begin(), cmd.argv.end(), "--account");
+                if (account != kNone || arg == cmd.argv.end() || arg + 1 == cmd.argv.end())
+                    fail("overlapping or unbound driver start");
+                account = *(arg + 1);
+                if (account != sup.driverAccount()) fail("launch and supervisor disagree");
+                record("start", k, "", "");
+                enqueue(id, sup.message(driver::Hello{1, "claude", {"limit"}}, now_));
+            } else if (cmd.kind == Kind::Write) {
+                const auto d = driver::decodeServerMessage(std::string_view(cmd.line).substr(0, cmd.line.size() - 1));
+                if (!d.message) fail(d.error);
+                if (const auto* send = std::get_if<driver::Send>(&*d.message)) {
+                    if (send->turn != sup.state().openTurn || !open(k)) fail("send outside its turn");
+                    ++sends_;
+                    record("turn", k, "", "");
+                }
+            } else fail("unexpected driver signal");
+        }
     }
 
     void step(const std::string& op, std::size_t k, const std::string& a, const std::string& c) {
@@ -341,11 +431,30 @@ private:
                 if (store_.find(s)->info.account != c) fail("a session waiting on " + a + " is not on " + c);
                 ++movedOnAs_;
             }
-        } else if (op == "start") {
-            driver_[id] = on(k);
-        } else if (op == "retire") {
-            driver_[id] = kNone;
-            ++retires_;
+        } else if (op == "prompt") {
+            auto& slot = slots_[id];
+            if (!slot) {
+                server::Config config;
+                config.name = "f";
+                config.account = on(k);
+                config.cwd = "/work";
+                config.command = {"synthetic", "--account", config.account};
+                server::Output out;
+                slot = std::make_unique<server::Supervisor>(config, sync::DriverState{}, now_, &out);
+                enqueue(id, std::move(out));
+            }
+            const auto before = sends_;
+            enqueue(id, slot->prompt("prompt", now_));
+            drain(k);
+            if (!open(k) || sends_ != before + 1)
+                fail("prompt did not reach its driver");
+            return;
+        } else if (op == "done") {
+            auto& sup = *slots_.at(id);
+            const auto turn = sup.state().openTurn;
+            if (!turn) fail("no turn to finish");
+            enqueue(id, sup.message(driver::Text{turn, "reply"}, now_));
+            enqueue(id, sup.message(driver::Done{turn, driver::Outcome::Ok, std::nullopt, std::nullopt}, now_));
         } else if (op == "logout") {
             sync::Action out;
             out.kind = sync::ActionKind::SignOut;
@@ -355,6 +464,7 @@ private:
             ++logouts_;
         }
         record(op, k, a, c);
+        for (std::size_t j = 0; j < ids_.size(); ++j) drain(j);
     }
 
     template <class F>
@@ -402,6 +512,7 @@ private:
           << ", c |-> " << q(c.empty() ? kNone : c) << ", on |-> " << fnOf([this](std::size_t j) { return q(on(j)); })
           << ", learned |-> " << setOf(learned) << ", files |-> " << setOf(keeper_.files)
           << ", signedIn |-> " << setOf(hub_->signedIn()) << ", flow |-> " << flow << ", pending |-> " << pending
+          << ", active |-> " << fnOf([this](std::size_t j) { return std::string(open(j) ? "TRUE" : "FALSE"); })
           << ", driver |-> " << fnOf([this](std::size_t j) { return q(driver_.at(ids_[j])); }) << "]";
         trace_.push_back(r.str());
     }
@@ -415,6 +526,8 @@ private:
     std::uint64_t now_ = 1000;
     std::uint64_t num_ = 0;
     std::vector<sync::SessionId> ids_;
+    std::map<sync::SessionId, std::unique_ptr<server::Supervisor>> slots_;
+    std::map<sync::SessionId, std::deque<server::Command>> commands_;
     std::map<sync::SessionId, std::string> driver_;
     std::map<std::string, std::uint64_t> process_;
     std::string initOn_, initSignedIn_;
@@ -422,6 +535,7 @@ private:
     std::size_t movedOnAs_ = 0;         // sessions moved to the account a sign-in ended as
     std::string identity_;
     bool learned_ = false, refused_ = false, declined_ = false, printed_ = false;
+    std::size_t sends_ = 0;
     bool fired_ = false;
     std::vector<std::string> trace_;
 };
@@ -431,17 +545,19 @@ private:
 int main(int argc, char** argv) {
     const bool faultArg = argc == 5 && (std::strcmp(argv[4], "--faulty-move-first") == 0 ||
                                         std::strcmp(argv[4], "--faulty-keep-driver") == 0 ||
-                                        std::strcmp(argv[4], "--faulty-keep-refused") == 0);
+                                        std::strcmp(argv[4], "--faulty-keep-refused") == 0 ||
+                                        std::strcmp(argv[4], "--faulty-stale-turn") == 0);
     if (argc < 4 || argc > 5 || (argc == 5 && !faultArg)) {
         std::fprintf(stderr,
-                     "usage: login_switch_walk <seed> <steps> <out.tla> [--faulty-move-first | --faulty-keep-driver | --faulty-keep-refused]\n");
+                     "usage: login_switch_walk <seed> <steps> <out.tla> [--faulty-move-first | --faulty-keep-driver | --faulty-keep-refused | --faulty-stale-turn]\n");
         return 2;
     }
     const std::uint64_t seed = std::strtoull(argv[1], nullptr, 10);
     const std::size_t steps = std::strtoull(argv[2], nullptr, 10);
     const Fault fault = argc < 5 ? Fault::None
         : std::strcmp(argv[4], "--faulty-move-first") == 0 ? Fault::MoveFirst :
-          std::strcmp(argv[4], "--faulty-keep-driver") == 0 ? Fault::KeepDriver : Fault::KeepRefused;
+          std::strcmp(argv[4], "--faulty-keep-driver") == 0 ? Fault::KeepDriver :
+          std::strcmp(argv[4], "--faulty-keep-refused") == 0 ? Fault::KeepRefused : Fault::StaleTurn;
     // A walk that never did what its check is about would pass for the wrong reason: try the seed's next attempts until
     // one does.
     for (std::uint64_t attempt = 0; attempt < 1000; ++attempt) {
