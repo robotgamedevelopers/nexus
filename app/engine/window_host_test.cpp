@@ -586,6 +586,11 @@ void pickers() {
     (void)rig.shell.cancel_secret_dialog(false);
     check(rig.shell.picker() == nullptr, "the picker went");
     check(rig.paint() && run(kOpen).done == 1 && rig.paint(), "open again");
+    rig.painter->fails = true;
+    check(!rig.paint() && rig.shell.picker() == nullptr, "a frame that fails closes it");
+    rig.painter->fails = false;
+    check(rig.paint() && rig.shell.picker() == nullptr, "and it does not come back with the next that draws");
+    check(run(kOpen).done == 1 && rig.paint(), "open again");
     check(rig.key(0xFFC3u) && rig.shell.picker() == nullptr, "a key its script fails on closes it, and goes no further");
     rig.compile();
     check(rig.paint() && run(kOpen).done == 1, "mended, open again");
@@ -630,6 +635,31 @@ void clock_and_notch() {
     check(!has(engine::window_state_json(in), "clock"), "a locked window has no header, and no clock to draw");
     const auto now = engine::local_calendar(1766620000);
     check(now && now->year == 2025 && now->month == 12 && now->minute < 60, "a time is a date in the person's zone");
+}
+
+// The Disconnected card holds its tab, a failing script or not: a stop goes on, and what is typed does not.
+void lost() {
+    Rig rig;
+    rig.write(kGame);
+    rig.compile();
+    rig.tab(1, "ada");
+    (void)rig.shell.select_tab(1, 0.0);
+    check(rig.paint(), "painted");
+    rig.shell.set_link_refusal("update the server");
+    check(rig.shell.disconnected_holds() && rig.paint(), "held");
+    ci::Input text;
+    text.kind = ci::InputKind::text;
+    text.text = "typed";
+    check(rig.host.input(rig.context(), text), "text goes nowhere");
+    std::string failing = kGame;
+    failing.replace(failing.find("    if event[\"kind\"] == \"pick\":"), 0, "    fail(\"no event\")\n");
+    rig.write(failing);
+    rig.compile();
+    check(rig.paint(), "a script whose events fail");
+    check(rig.key(13) && rig.key('q') && rig.key('v', kCommand) && rig.host.input(rig.context(), text), "holds the tab all the same");
+    check(!rig.key(27, kCommand) && !rig.key(27), "and lets a stop and Escape by");
+    rig.shell.set_link_refusal({});
+    check(rig.paint() && !rig.shell.disconnected_holds(), "heard again");
 }
 
 void actions() {
@@ -706,6 +736,7 @@ int main() {
     clock_and_notch();
     cards();
     pickers();
+    lost();
     actions();
     if (failures != 0) {
         std::cerr << failures << " check(s) failed\n";

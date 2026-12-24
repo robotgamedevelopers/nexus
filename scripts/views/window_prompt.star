@@ -22,7 +22,7 @@ load("scripts/views/window_config.star", "CLEAR_DRAFT_KEYS", "client_config", "n
 load("scripts/views/window_pickers.star", "shown_as", "usable")
 load("scripts/views/window_rules.star", "open_picker")
 load("scripts/views/window_sounds.star", "EVENT_CUES", sound_event = "event")
-load("scripts/views/window_words.star", "ACCOUNTS_KNOWN", "ACCOUNTS_NONE", "NO_SUCH_ACCOUNT", "fill", "say")
+load("scripts/views/window_words.star", "ACCOUNTS_KNOWN", "ACCOUNTS_NONE", "ACT_NEEDS_SERVER", "ACT_REFUSED", "NO_SUCH_ACCOUNT", "fill", "say")
 
 # No __exports__: these are the window's own calls (StarlarkHost::call), not functions an AI may call by RPC.
 
@@ -51,6 +51,12 @@ def _notice(text):
 def refused_text(reason):
     """A message or a command that did not go; its words are the person's again."""
     return "Could not send prompt: " + reason if reason else "The server declined the prompt."
+
+def act_refused_text(command, reason, connected):
+    """A session that was not loaded, or an account not changed: said in the conversation the tab shows."""
+    if not connected:
+        return ACT_NEEDS_SERVER
+    return fill(ACT_REFUSED.get(command, ACT_REFUSED[""]), reason = reason)
 
 def cancelled_text(ai):
     """The AI was stopped with commands still waiting for a message's files."""
@@ -107,15 +113,18 @@ def prompt_actions(state, layer = {}):
     text = state["text"]
     command = slash_command(text, config)
     words = text.split()
-    if words in [["/model"], ["/effort"]]:
+    # Without the Prax window (a build that has none, or a frame it could not draw) no picker opens: the words go to the
+    # server, which answers /model and /effort in the conversation.
+    pickers = state.get("pickers", False)
+    if pickers and words in [["/model"], ["/effort"]]:
         return [{"do": "command_ran", "remember": False}] + open_picker(words[0][1:])
-    if words[:1] == ["/secrets"]:
+    if pickers and words[:1] == ["/secrets"]:
         return _secrets_command(words, config)
-    if words[:1] == ["/account"]:
+    if pickers and words[:1] == ["/account"]:
         return _account_command(words, state, config)
     ops = prompt_key(state, config)
     names = [op["op"] for op in ops]
-    if [n for n in names if n not in _CARRIED_OUT]:
+    if [n for n in names if n not in _CARRIED_OUT or (n == "load" and not pickers)] or (command and words[0] == "/account"):
         ops = [{"op": "send" if command else "hold"}]
         names = [ops[0]["op"]]
     out = []
@@ -127,7 +136,7 @@ def prompt_actions(state, layer = {}):
         elif name == "notice":
             out.append(_notice(op["text"]))
         elif name == "load":
-            out += [{"do": "command_ran", "remember": False}] + open_picker("load")
+            out += [{"do": "command_ran", "remember": True}] + open_picker("load")
         elif name == "take_queue":
             out.append({"do": "take_queue"})
         elif name in ["hold", "release"] and state.get("too_long", False):
@@ -215,7 +224,7 @@ def test_refusals_and_commands():
 
 def test_secrets():
     def do(text):
-        action = prompt_actions({"key": "Enter", "text": text, "held": False, "busy": False, "queued": 0, "waits": True}, {})[0]
+        action = prompt_actions({"key": "Enter", "text": text, "held": False, "busy": False, "queued": 0, "waits": True, "pickers": True}, {})[0]
         return (action["action"], action["name"]) if action["do"] == "vault_open" else action["text"]
     usage = "Use /secrets, /secrets NAME or /secrets set NAME."
     for text, want in [
@@ -233,16 +242,18 @@ def test_chords_follow_the_layer():
         fail("the prompt's keys are the layer's: " + str(chords))
 
 def test_the_commands_that_open_a_picker():
-    # Each is the draft and leaves it; /account alone comes back with Up.
+    # Each is the draft and leaves it; /load and /account come back with Up, as in v1.
     accounts = [{"name": "auto"}, {"name": "a", "label": "Work", "email": ""}, {"name": "b", "label": "", "email": "b@example.com"}, {"name": "c", "label": "work", "email": ""}]
     def do(key, text, **more):
-        return prompt_actions(dict({"key": key, "text": text, "held": False, "busy": False, "queued": 0, "waits": True, "ai": "ada", "accounts": accounts}, **more), {})
+        return prompt_actions(dict({"key": key, "text": text, "held": False, "busy": False, "queued": 0, "waits": True, "ai": "ada", "accounts": accounts, "pickers": True}, **more), {})
     for key, text, kind, remember in [
         ("Enter", "/model", "model", False), ("Command+Enter", " /effort ", "effort", False),
-        ("Enter", "/load", "load", False), ("Enter", "/account", "account", True),
+        ("Enter", "/load", "load", True), ("Enter", "/account", "account", True),
     ]:
         if do(key, text) != [{"do": "command_ran", "remember": remember}] + open_picker(kind):
             fail(text + ": " + str(do(key, text)))
+        if [a["do"] for a in do("Enter", text, pickers = False)] != ["send_draft"]:
+            fail("with no picker to open, " + text + " goes to the server")
     if do("Enter", "/account B@Example.com") != [{"do": "command_ran", "remember": True}, {"do": "set_account", "name": "b"}]:
         fail("/account takes the email in any case")
     for text, more, said in [

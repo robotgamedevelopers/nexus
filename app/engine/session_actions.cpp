@@ -120,6 +120,7 @@ void UnifiedWindowEngine::apply_session_action_results() {
             // A stop that was not done is always said (handle_session_switch_key says one that could not be sent).
             if (it->second.command == sync::kCmdSessionStop)
                 shell_.append_session_command_notice(it->second.session_id, "Could not stop: " + why);
+            else act_refused(it->second.command, why);
         }
         it = session_action_commands_.erase(it);
     }

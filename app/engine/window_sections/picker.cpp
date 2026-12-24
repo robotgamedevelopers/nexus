@@ -24,19 +24,19 @@ void member(std::string& object, const std::string& name, const std::string& jso
     object += (object.empty() ? "" : ",") + jl::json_escape(name) + ":" + json;
 }
 
-// v1's catalog as its rules read it (SessionInfo::catalog).
+// v1's catalog as its rules read it (SessionInfo::catalog), but for its labels, which the game words from the contexts.
 std::string catalog_json(const sync::ModelCatalogRecord& catalog) {
-    std::string order, models, labels, resolved, defaults;
+    std::string order, models, contexts, resolved, defaults;
     for (const auto& m : catalog.models) {
         order += (order.empty() ? "" : ",") + jl::json_escape(m.id);
         std::string efforts;
         for (const auto& e : m.efforts) efforts += (efforts.empty() ? "" : ",") + jl::json_escape(e);
         member(models, m.id, "[" + efforts + "]");
-        if (!m.label.empty()) member(labels, m.id, jl::json_escape(m.label));
+        if (!m.family.empty()) member(contexts, m.id, "{" + text("family", m.family) + "," + text("context", m.context) + "}");
         if (!m.resolved.empty()) member(resolved, m.id, jl::json_escape(m.resolved));
         if (!m.default_effort.empty()) member(defaults, m.id, jl::json_escape(m.default_effort));
     }
-    return "{\"order\":[" + order + "],\"models\":{" + models + "},\"labels\":{" + labels + "},\"resolved\":{" + resolved +
+    return "{\"order\":[" + order + "],\"models\":{" + models + "},\"contexts\":{" + contexts + "},\"resolved\":{" + resolved +
            "},\"default_efforts\":{" + defaults + "}}";
 }
 
@@ -55,6 +55,17 @@ std::string linked_accounts_json(const sync::WindowSync* sync, const std::string
     return out + "]";
 }
 
+std::string archived_sessions_json(const sync::WindowSync* sync, const std::string& ai) {
+    std::string out = "[";
+    if (sync != nullptr) {
+        for (const auto& s : sync::read_replicated_archived_sessions(*sync, ai)) {
+            out += std::string(out.size() == 1 ? "" : ",") + "{\"id\":\"" + std::to_string(s.session_id) + "\"," +
+                   text("label", s.name) + "}";
+        }
+    }
+    return out + "]";
+}
+
 std::string picker(const WindowStateInput& in) {
     const auto* open = in.shell.picker();
     const auto* tab = in.shell.tab_strip().active_tab();
@@ -65,13 +76,7 @@ std::string picker(const WindowStateInput& in) {
     const std::string ai = info ? info->ai : tab->title;
     if (open->kind == "load") {
         // A record goes to a window once, so the whole list is always here (v1 asked for it page by page).
-        out += ",\"archived\":[";
-        const char* comma = "";
-        for (const auto& s : sync::read_replicated_archived_sessions(*in.sync, ai)) {
-            out += std::string(comma) + "{\"id\":\"" + std::to_string(s.session_id) + "\"," + text("label", s.name) + "}";
-            comma = ",";
-        }
-        out += "],\"archived_end\":true";
+        out += ",\"archived\":" + (open->rows.empty() ? "[]" : open->rows) + ",\"archived_end\":true";
     } else if (open->kind == "account") {
         out += "," + text("account", info ? info->account : std::string()) + ",\"accounts\":" + linked_accounts_json(in.sync, ai);
     } else if (info) {

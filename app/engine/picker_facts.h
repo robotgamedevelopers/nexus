@@ -25,12 +25,13 @@ public:
 
 private:
     [[nodiscard]] store::Status publish_catalogs();
-    [[nodiscard]] store::Status publish_archived(const store::Record* register_record);
+    [[nodiscard]] store::Status publish_archived(bool has_register);
 
     store::Store& store_;
     const drivers::DriverSessionManager& drivers_;
     Shown shown_;
     std::optional<std::uint64_t> catalogs_seen_;   // the manager's catalogs_version as last written
+    store::Bytes register_bytes_;                  // reused, so that a tick allocates nothing for it
     std::optional<std::uint64_t> register_seen_;   // the bus register's record version as last written
 };
 

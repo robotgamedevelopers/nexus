@@ -6,10 +6,13 @@
 #include "desktop_test_harness.h"
 
 #include "app/engine/secret_service.h"
+#include "app/engine/ui_layer_store.h"
 #include "app/engine/window_actions.h"
 #include "app/engine/window_host.h"
 #include "app/engine/window_secrets.h"
+#include "app/sync/wire.h"
 #include "app/window_prax/prax_painter.h"
+#include "core/window/window.h"
 
 #include <chrono>
 #include <cstdio>
@@ -265,6 +268,80 @@ void run(const std::string& repo_root) {
     require(!shell.secret_dialog().is_open() && answers.back() == "cancelled", "and it is answered");
     painter->fails = false;
     desktop.pump();
+
+    // The server is lost: what it sends is of a wire this window cannot read. A second later the card holds the tab.
+    const auto text = [&](const std::string& typed) {
+        ci::Input in;
+        in.kind = ci::InputKind::text;
+        in.text = typed;
+        window.route_input(in);
+    };
+    text("kept");
+    require(shell.draft_for_session(alpha.session_id).text == "kept", "a draft before the loss");
+    sync::SyncVersion newer;
+    newer.wire_major = 99;
+    newer.min_reader_major = 99;
+    // A stop on a key of the person's own, set after the window last read its keys.
+    std::string error;
+    require(engine::ui_layer_store::save(server.store(), R"({"settings":{"window_keys":{"Command+K":"stop","Command+1":"tab_1"}}})",
+                                         "[]", error), error.c_str());
+    desktop.pump();
+    const auto caret = [&] {
+        std::vector<std::uint8_t> rgba;
+        nexus::core::window::TextCaret at{};
+        require(window.render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard", "", ++frame, 640, 360,
+                                           rgba, 1.0f, &at, true).ok(), "a frame");
+        return at.width != 0;
+    };
+    require(caret(), "the prompt has its caret");
+    const auto before_loss = draw();
+    const auto alien = sync::wire::encode_frame(newer, sync::wire::MsgType::DeltaBatch, {});
+    desktop.link().inject_server_to_window(sync::kChannelState, store::ByteSpan(alien));
+    // The middle of the window, where the card is and nothing else moves.
+    const auto middle = [](const std::vector<std::uint8_t>& rgba) {
+        std::vector<std::uint8_t> out;
+        for (std::size_t y = 160; y < 200; ++y) out.insert(out.end(), rgba.begin() + (y * 640 + 200) * 4, rgba.begin() + (y * 640 + 440) * 4);
+        return out;
+    };
+    require(shell.set_tab_sessions(alpha.tab_id, {alpha.session_id, alpha.session_id + 1000}).is_ok() &&
+                shell.open_tab_menu(alpha.tab_id, window::TabMenuKind::SessionMenu).is_ok(), "its session menu is open");
+    (void)draw();
+    require(shell.disconnected_holds() && !shell.link_refusal().empty(), "a refusal's card shows at once");
+    require(shell.active_tab_menu() == window::TabMenuKind::None, "and the menu is gone");
+    const auto calm = draw();
+    require(middle(calm) != middle(before_loss), "the card is drawn");
+    g_now += 0.7;
+    require(middle(draw()) == middle(calm), "and still: a later frame is the same");
+    const auto sent = window.window_sync()->command_checkpoint_range().last_sequence;
+    text("lost");
+    key(kEnter);
+    key('x');
+    require(shell.open_tab_menu(alpha.tab_id, window::TabMenuKind::SessionMenu).code() != store::Status::Code::Ok, "no menu opens");
+    require(shell.draft_for_session(alpha.session_id).text == "kept", "the prompt keeps its text and takes none");
+    require(window.window_sync()->command_checkpoint_range().last_sequence == sent, "and nothing was queued to send");
+    require(!window.window_host()->output().has_caret && !caret(), "no caret");
+    const auto command = [&](std::uint32_t sym) {
+        ci::Input in;
+        in.kind = ci::InputKind::key_down;
+        in.key_sym = sym;
+#if defined(__APPLE__)
+        in.modifiers = ci::mod::super;
+#else
+        in.modifiers = ci::mod::alt;
+#endif
+        window.route_input(in);
+    };
+    command('k');
+    require(window.window_sync()->command_checkpoint_range().last_sequence == sent + 1, "a stop always goes");
+    command('1');
+    require(shell.tab_strip().active_tab_id() != alpha.tab_id && shell.disconnected_holds(), "a tab key goes on, to a tab as held");
+    require(shell.select_tab(alpha.tab_id, g_now).is_ok(), "back");
+    window.window_sync()->on_link_reconnected();
+    require(desktop.pump_until([&] { return !shell.disconnected_holds(); }), "heard again, the card goes");
+    require(caret(), "and the caret is back");
+    text("!");
+    require(shell.draft_for_session(alpha.session_id).text == "kept!", "and typing goes on where it was");
+    shell.draft_for_session(alpha.session_id).text.clear();
 
     // Left alone, the window locks by itself, with no input, and an open question goes.
     shell.client_lock() = window::ClientLock(60.0, true);

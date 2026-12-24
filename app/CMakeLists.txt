@@ -735,7 +735,7 @@ if(NEXUS_UNIFIED_ENGINE)
                 cursor_meter bus_peer_notice secret_redaction
                 model_effort_switch scheduled_wake slash_commands board_roundtrip
                 repeating_wake_cancel turn_interrupt
-                child_agents tool_call_lifecycle starlark_reload image_sync usage_meter session_facts sync_facts ai_facts attention dashboards window_keys
+                child_agents tool_call_lifecycle starlark_reload image_sync usage_meter session_facts sync_facts ai_facts attention picker_facts dashboards window_keys
                 session_name reply_image attachment transcript
                 three_ai_concurrent window_handover resize_keyboard session_waits
                 secret_dialog secrets multiline_composer transcript_scroll client_lock
@@ -786,6 +786,13 @@ if(NEXUS_UNIFIED_ENGINE)
                 set_tests_properties(${target} PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
             endforeach()
             unset(target)
+            # The window role's own loop with the Prax window in it: a server of another wire leaves it running, its card up.
+            add_executable(app_engine_surface_prax_test engine/engine_surface_test.cpp)
+            target_link_libraries(app_engine_surface_prax_test PRIVATE nexus_app_engine nexus_app_window_prax)
+            target_compile_options(app_engine_surface_prax_test PRIVATE ${app_warnings})
+            target_compile_definitions(app_engine_surface_prax_test PRIVATE NEXUS_TEST_PRAX_WINDOW=1)
+            add_test(NAME app_engine_surface_prax_test COMMAND app_engine_surface_prax_test "${CMAKE_CURRENT_SOURCE_DIR}/..")
+            set_tests_properties(app_engine_surface_prax_test PROPERTIES LABELS "functional" TIMEOUT 60)
         endif()
         # Swap row 3.10 (t-sp-upgrade-keeps): an upgrade waits only for work, then stops every idle driver, which starts
         # again on its next prompt, as v1.0.80's drain (src/server/drain.h). One test a case, each in its own state

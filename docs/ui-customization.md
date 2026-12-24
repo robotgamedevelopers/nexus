@@ -42,8 +42,8 @@ each lists its fields. The game also describes a **kit theme**: the variant, the
 | `transcript` | a session's conversation, whole: it reads and lays out the entries itself | `elements/transcript.h` |
 | `bubble` | one box of text as a conversation's, for what stands under it | `elements/bubble.h` |
 | `drop_menu` | the menu that drops from the selected tab, one shape with it | `elements/drop_menu.h` |
-| `html_page` | a dashboard's web page | `elements/html_page.h` |
 | `selector` | the rows of a picker, one lit; it stands in a `card` | `elements/selector.h` |
+| `html_page` | a dashboard's web page | `elements/html_page.h` |
 | `legacy` | the hand-drawn window, where the node's box is | `elements/legacy.h` |
 
 Where any node sits in its parent (sizes, margins, `flex`, `self`) is the same for all of them: `elements/place.h`.

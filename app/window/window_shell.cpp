@@ -527,14 +527,14 @@ void WindowShell::set_painter_cards(bool drawn) {
     if (secrets_.is_open()) refresh_secret_overlay();   // the hand-drawn dialog goes, or stands in again
 }
 
-Status WindowShell::open_picker(std::string kind) {
+Status WindowShell::open_picker(std::string kind, std::string rows) {
     const auto* tab = tabs_.active_tab();
-    if (kind.empty() || !painter_cards_ || !lock_.draws_content() || tab == nullptr || tab->group != TabGroup::Ai ||
+    if (kind.empty() || !painter_cards_ || !lock_.draws_content() || disconnected_holds() || tab == nullptr || tab->group != TabGroup::Ai ||
         tab->session_id == 0) {
         return Status::refused("no picker opens here");
     }
     cancel_prompt_selection();
-    picker_ = WindowPicker{std::move(kind), {}, tab->tab_id};
+    picker_ = WindowPicker{std::move(kind), {}, std::move(rows), tab->tab_id};
     renderer_.set_active_menu_open(true);
     return Status::ok();
 }
@@ -561,6 +561,24 @@ const WindowPicker* WindowShell::picker() const noexcept {
     const bool shows = !picker_.kind.empty() && picker_.tab_id == tabs_.active_tab_id() && painter_cards_ &&
                        lock_.draws_content();
     return shows ? &picker_ : nullptr;
+}
+
+bool WindowShell::disconnected_holds() const noexcept {
+    const auto* tab = tabs_.active_tab();
+    if (!painter_cards_ || !lock_.draws_content()) return false;
+    const bool covers = tab != nullptr && disconnect_covers(tab->group);
+    return (disconnect_.shown() && covers) || (!link_refusal_.empty() && (covers || tab == nullptr));
+}
+
+void WindowShell::end_held_tab_input() {
+    if (active_tab_menu() != TabMenuKind::None) close_tab_menu();
+    close_picker();   // what it lists is the server's
+    cancel_prompt_selection();
+    cancel_transcript_drag();
+    clear_composing_text();
+    const auto* tab = tabs_.active_tab();
+    const auto shown = tab != nullptr ? transcripts_.find(tab->session_id) : transcripts_.end();
+    if (shown != transcripts_.end()) shown->second.clear_viewport_selection();
 }
 
 void WindowShell::refresh_secret_overlay() {
@@ -687,6 +705,7 @@ Status WindowShell::open_tab_menu(std::uint64_t tab_id, TabMenuKind kind) {
         if (tab_id == tabs_.active_tab_id()) restore_composer_focus();
         return Status::ok();
     }
+    if (disconnected_holds() && tab_id == tabs_.active_tab_id()) return Status::refused("the server is lost");
     if (kind != TabMenuKind::SessionMenu) pending_sessions_.erase(tab_id);
     tab_menus_[tab_id] = kind;
     if (tab_id == tabs_.active_tab_id()) {
@@ -766,7 +785,7 @@ UiAction WindowShell::request_session_archive(const TabState& tab) {
 }
 
 bool WindowShell::is_prompt_suppressed() const noexcept {
-    if (archive_question_open()) return true;
+    if (archive_question_open() || disconnected_holds()) return true;
     if (active_tab_menu() != TabMenuKind::None || picker() != nullptr) return true;
     if (secrets_.is_open() && (secrets_.card().tab_id == 0 || secrets_.card().tab_id == tabs_.active_tab_id())) {
         return true;
@@ -1405,7 +1424,9 @@ RenderedFrame WindowShell::render_active_frame(std::uint64_t anim_step, const sy
         pending_archive_.reset();
         if (active_tab_menu() == TabMenuKind::SessionMenu) close_tab_menu();
     }
-    renderer_.set_active_menu_open(active_tab_menu() != TabMenuKind::None || secret_on_active || picker() != nullptr);
+    // Held, the prompt has no caret, as under a menu.
+    renderer_.set_active_menu_open(active_tab_menu() != TabMenuKind::None || secret_on_active || disconnected_holds() ||
+                                   picker() != nullptr);
     rendered_menu_tab_ = 0;
     const bool show_session_menu = lock_.draws_content() && !menus_painted_ &&
                                    active_tab_menu() == TabMenuKind::SessionMenu;

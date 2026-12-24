@@ -21,6 +21,7 @@ load("scripts/views/commands.star", "NEXUS_COMMANDS", "nexus_command", "prompt_k
 load("scripts/views/window_accounts.star", "describe_accounts")
 load("scripts/views/window_find.star", find_chords = "key_chords")
 load("scripts/views/window_sounds.star", sound_event = "event")
+load("scripts/views/model_names.star", "catalog_labels")
 load("scripts/views/session_labels.star", "session_unnamed")
 load(
     "scripts/views/window_config.star",
@@ -710,7 +711,7 @@ def key_action(state, key, config):
 
 # The actions the engine carries out from here today (app/engine/window_actions.cpp). A binding whose action is not here is
 # left to the hand-drawn window, which has its own key for it, until the piece that owns it adds the action and its name.
-_CARRIED_OUT = ["select_tab", "move_tab", "hide_mode", "reload_dashboard", "account_action", "archived_sessions"]
+_CARRIED_OUT = ["select_tab", "move_tab", "hide_mode", "account_action", "archived_sessions", "account_picker", "reload_dashboard"]
 
 # The hand-drawn window's own fixed keys for an action above. Where the rules bind such a chord to something else, or to
 # nothing, the window takes it, so that an unbound key does not act all the same.
@@ -775,6 +776,8 @@ def event(state, event, layer = {}):
         return []   # a card or a picker has the chord
     if action["do"] == "archived_sessions":
         return open_picker("load")
+    if action["do"] == "account_picker":
+        return open_picker("account") if action["what"] == "open" else []   # account_picker_shortcuts, none as shipped
     if action["do"] == "account_action":
         what, _, kind = action["what"].partition(":")
         return open_picker(kind) if what == "picker" and kind != "close" else [{"do": "none"}]
@@ -801,6 +804,9 @@ def open_picker(kind):
     """The actions that open the picker `kind`, "model", "effort", "load" or "account" (window_pickers.star), with none open."""
     return [{"do": "picker_open", "kind": kind}] + sound_event("dialog_shown")
 
+def _once(values):
+    return [v for v in {v: True for v in values} if v]
+
 def picker_state(state):
     """The rules' state with the picker that is open: `state["picker"]` is {"kind", "value" (the row lit, "" for the one it
     opens on), "model", "effort", "catalog", "archived", "archived_end", "archived_failed"}, as v1's ui state has them."""
@@ -811,6 +817,12 @@ def picker_state(state):
     for name in ["model", "effort", "catalog", "archived", "archived_end", "archived_failed"]:
         if name in picker:
             ui[name] = picker[name]
+    catalog = ui.get("catalog")
+    if catalog:
+        # A row is known by its value: a harness that names one twice, or one with no name, has it shown once or not at all.
+        ui["catalog"] = dict(catalog, order = _once(catalog.get("order", [])),
+                             labels = dict(catalog_labels(catalog), **catalog.get("labels", {})),
+                             models = {name: _once(efforts) for name, efforts in catalog.get("models", {}).items()})
     unnamed = session_unnamed()
     ui["archived"] = [dict(row, label = row["label"] or unnamed) for row in ui.get("archived", [])]
     rules["ui"] = ui
@@ -856,6 +868,18 @@ def archive_chord(state, chord, config):
 # ---- The session menu's keys, for the window that is not drawn by these rules yet -------------------------------------
 
 _SESSION_ACTIONS = ["step_session", "menu_step", "menu_pick", "menu_close", "stop"]
+
+# What goes on under the Disconnected card: the tab keys, a terminal opened, a tab closed, and a stop, which always goes
+# (v1.0.80 src/frame_host.cpp disconnectedPasses). Escape too, which is no binding.
+_LOST_PASSES = ["select_tab", "open_terminal", "reopen_terminal", "close_terminal", "close_tab", "archive_session", "stop"]
+
+def lost_key_passes(state, chord, layer = {}):
+    """Whether a key goes on to the window while the server is lost and its card stands over the tab in front."""
+    rules = _rules_state(state)
+    if chord == "Escape":
+        return True
+    binding = _bound(_tab_bindings(rules, client_config(layer)), chord, rules["platform"]) if chord else None
+    return binding != None and binding[1] in _LOST_PASSES
 
 def _ai_state(platform, menu_open = False):
     return {"tab": "ai", "active_tab": 0, "tab_count": 1, "prompt_open": True, "has_status": False, "platform": platform,
@@ -1031,6 +1055,13 @@ def test_the_pickers_keys():
             fail("the engine asks about " + chord)
         if press(chord, of = dict(state, session = {}, tabs = dict(state["tabs"], selected = "9"))) != []:
             fail("off an AI's tab " + chord + " is not bound")
+
+def test_the_accounts_own_key():
+    state = {"window": {"platform": "linux"}, "tabs": {"tabs": [{"id": "8", "kind": "ai"}], "selected": "8"},
+             "session": {"id": "31"}, "prompt": {"empty": True}, "find": {"open": False}}
+    got = event(state, {"kind": "key", "chord": "Command+J", "repeat": False}, dict(_TEST_LAYER, account_picker_shortcuts = {"Command+J": "open"}))
+    if got != open_picker("account"):
+        fail(str(got))
 
 def test_session_menu_chords():
     state = {"window": {"platform": "linux"}, "tabs": {"tabs": [{"id": "8", "kind": "ai"}, {"id": "9", "kind": "ai"}, {"id": "10", "kind": "ai"}], "selected": "8"},

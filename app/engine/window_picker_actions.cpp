@@ -2,8 +2,10 @@
 
 #include "app/engine/engine.h"
 #include "app/engine/window_secrets.h"
+#include "app/engine/window_state.h"
 
 #include <charconv>
+#include <utility>
 #include <variant>
 
 namespace nexus::app::engine {
@@ -31,10 +33,11 @@ bool on_a_session(const WindowActionContext& c, std::string& why) {
     return false;
 }
 
-bool sent(const sync::Status& status, std::string& why) {
-    if (status.is_ok()) return true;
-    why = status.message;
-    return false;
+// One that cannot be sent is said to the person, as one the server declines is (session_actions.cpp).
+bool ask_server(const WindowActionContext& c, const char* command, std::uint64_t session, const std::string& text) {
+    const auto status = c.engine->send_session_action(command, session, text);
+    if (!status.is_ok()) c.engine->act_refused(command, status.message);
+    return true;
 }
 
 }  // namespace
@@ -42,7 +45,11 @@ bool sent(const sync::Status& status, std::string& why) {
 bool picker_open(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
     const auto* kind = named_text(action, "kind", why);
     if (kind == nullptr) return false;
-    if (c.shell.open_picker(*kind).is_ok()) return true;
+    // The archived sessions stand as they were when it opened, as v1's rows did: none moves under the light.
+    std::string rows;
+    const auto* tab = c.shell.tab_strip().active_tab();
+    if (*kind == "load" && tab != nullptr) rows = window_sections::archived_sessions_json(c.sync, tab->title);
+    if (c.shell.open_picker(*kind, std::move(rows)).is_ok()) return true;
     why = "no AI's session is in front";
     return false;
 }
@@ -84,13 +91,13 @@ bool load_session(const WindowActionContext& c, const jl::JsonValue& action, std
         why = "that is no session's id";
         return false;
     }
-    return sent(c.engine->send_session_action(kLoad, id), why);
+    return ask_server(c, kLoad, id, {});
 }
 
 bool set_account(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
     const auto* name = named_text(action, "name", why);
     if (name == nullptr || !on_a_session(c, why)) return false;
-    return sent(c.engine->send_session_action(kSetAccount, c.engine->shown_session(), *name), why);
+    return ask_server(c, kSetAccount, c.engine->shown_session(), *name);
 }
 
 bool vault_open(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {

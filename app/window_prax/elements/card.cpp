@@ -180,7 +180,8 @@ public:
             case PrAppEventKind_PointerDown: {
                 const bool on = f.over(card_, e.pointer.position);
                 if (on && !spec_.pressable) return false;   // what it holds takes it
-                if (!on && (!spec_.modal || e.pointer.position.y < spec_.clear_top.value_or(0.0f))) return false;
+                if (!on && !spec_.modal) return shaded(e.pointer.position.y);
+                if (!on && e.pointer.position.y < spec_.clear_top.value_or(0.0f)) return false;
                 if (e.pointer.button == 0) {
                     f.emit(std::string("{\"kind\":\"") + (on ? "card_pressed" : "card_outside") + "\",\"card\":" +
                            jl::json_escape(given_key()) + "}");
@@ -188,7 +189,7 @@ public:
                 return true;
             }
             case PrAppEventKind_Scroll:
-                return spec_.modal && !f.over(card_, e.scroll.position);
+                return (spec_.modal || shaded(e.scroll.position.y)) && !f.over(card_, e.scroll.position);
             default:
                 return false;
         }
@@ -207,6 +208,7 @@ private:
     };
 
     PrUiKey part(std::string_view name) const { return prHashString(view_of(name), ui_key()); }
+    bool shaded(float y) const { return spec_.dim && y >= spec_.dim->top; }
 
     // v1's centreOverWholeWindow and fixedLayer: a box at a place in the window, its child in its middle.
     PrLayoutNode fixed(Frame& f, PrLayoutNode parent, std::string_view name, float x, float y, float width, float height,

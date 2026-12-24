@@ -49,7 +49,7 @@ def shown_as(account):
 def _account_rows(picker, config):
     """/account's rows: every linked account in the server's order, signed in or not; the lit one is `value`, else the one
     in use, else the first (src/view.cpp openAccountDialog)."""
-    accounts = [a for a in picker.get("accounts") or [] if usable(a)]
+    accounts = list({a["name"]: a for a in picker.get("accounts") or [] if usable(a)}.values())
     names = [a["name"] for a in accounts]
     lit = picker.get("value") or picker.get("account", "")
     if lit not in names and names:
@@ -112,7 +112,7 @@ def view(state, layer = {}):
     config = client_config(layer)
     message = window_answer(picker_state(state), config)["message_card"]
     headings, rows = _choices(state, config)
-    strip = 0 if state["picker"]["kind"] == "account" else strip_height(layer)
+    strip = 0 if state["picker"]["kind"] == "account" else strip_height(state, layer)
     return [rows_card(config, PICKER + "_card", state["window"], message, rows_selector(config, message, PICKER, headings, rows), strip)]
 
 # What each happening sounds like (window_sounds.star has the cues); the opening's own is with the action that opens it.
@@ -137,12 +137,15 @@ def _point(rows, value):
     # The light's cue, only when it moves.
     return [{"do": "picker_point", "value": value}] + (sound_event(_MOVED) if value != _lit(rows) else [])
 
+def _is_key(state, chord, name, config):
+    platform = state["window"].get("platform", "macos")
+    own = normal_chord(ui_keys(config, platform).get(name, ""), platform)
+    return own != "" and own == chord
+
 def _account_key(state, chord, repeated, config):
     """/account's keys: Up and Down step the light, always round the ends, Enter picks, Escape closes."""
-    platform = state["window"].get("platform", "macos")
-    keys = ui_keys(config, platform)
     def own(name):
-        return normal_chord(keys.get(name, ""), platform) == chord
+        return _is_key(state, chord, name, config)
     _, rows = _choices(state, config)
     if repeated:
         return []
@@ -176,6 +179,8 @@ def event(state, event, layer = {}):
         return []
     if account:
         return _account_key(state, event["chord"], event["repeat"], config) or [{"do": "none"}]
+    if _is_key(state, event["chord"], "dismiss", config):
+        return [{"do": "none"}] if event["repeat"] else [{"do": "picker_close"}] + sound_event(_CLOSED)
     actions = key_action(picker_state(state), {"chord": event["chord"], "repeated": event["repeat"]}, config)
     if actions and actions[0]["do"] == "select_tab":
         return []   # the rules' own (window_rules.star event)
@@ -213,7 +218,7 @@ def _state(**picker):
         "window": {"width": 1000, "height": 780, "platform": "macos"},
         "lock": {"locked": False},
         "modal": {"open": ""},
-        "tabs": {"tabs": [{"id": "8", "kind": "ai"}, {"id": "9", "kind": "ai"}], "selected": "8"},
+        "tabs": {"tabs": [{"id": "8", "kind": "ai", "ai": "ada", "title": "ada"}, {"id": "9", "kind": "ai", "ai": "bo", "title": "bo"}], "selected": "8"},
         "session": {"id": "31", "ai": "ada"},
         "prompt": {"empty": True},
         "find": {"open": False},
@@ -241,6 +246,12 @@ def test_the_rows():
         if len(got_headings) != headings or got != rows:
             fail(str(picker) + ": " + str(got_headings) + " " + str(got))
 
+def test_a_model_with_two_contexts():
+    catalog = {"order": ["fable", "fable-std"], "models": {"fable": [], "fable-std": []},
+               "contexts": {"fable": {"family": "fable", "context": "1m"}, "fable-std": {"family": "fable", "context": ""}}}
+    if [r[1] for r in _rows(_state(kind = "model", catalog = catalog))[1]] != ["fable (1M)", "fable (standard)"]:
+        fail("each says which it is")
+
 def test_an_archived_session_with_no_name():
     got = _rows(_state(kind = "load", archived = [{"id": "7", "label": ""}], archived_end = True))[1]
     if got != [("7", session_unnamed(), True)]:
@@ -248,9 +259,14 @@ def test_an_archived_session_with_no_name():
 
 def test_the_strip_is_the_accounts_card_alone_to_cover():
     model = view(_state(kind = "model"), _LAYER)[0]
-    strip = strip_height(_LAYER)
+    strip = strip_height(_state(kind = "model"), _LAYER)
     if strip <= 0 or model["clear_top"] != strip or model["dim"]["top"] != strip or model["max_height"] >= 780 - 2 * strip:
         fail("the strip is clear of the model picker")
+    # A camera housing with no room beside it: the tabs stand under it, and are as clear.
+    below = _state(kind = "model")
+    below["window"] = dict(below["window"], width = 300, notch = {"left": 50, "top": 0, "right": 250, "bottom": 32})
+    if view(below, _LAYER)[0]["clear_top"] != strip + 32:
+        fail("the tabs under a camera housing: " + str(view(below, _LAYER)[0]["clear_top"]))
     account = view(_state(kind = "account", accounts = [{"name": "a"}]), _LAYER)[0]
     if "clear_top" in account or "top" in account["dim"] or "max_height" in account:
         fail("the accounts' card is over the whole window")
@@ -299,6 +315,21 @@ def test_a_light_that_stays_is_silent():
     state = _state(kind = "load", archived = [{"id": "7", "label": "tidy up"}])   # the end of the list is not here yet
     if event(state, {"kind": "key", "chord": "ArrowDown", "repeat": False}, _LAYER) != [{"do": "picker_point", "value": "7"}]:
         fail("Down stops at the last row held, with no cue")
+
+def test_a_rebound_way_out():
+    layer = dict(_LAYER, ui_keys = dict(_LAYER["ui_keys"], dismiss = "F2"))
+    for state in [_state(kind = "model"), _state(kind = "account", accounts = [{"name": "a"}])]:
+        if event(state, {"kind": "key", "chord": "F2", "repeat": False}, layer) != [{"do": "picker_close"}] + sound_event(_CLOSED):
+            fail("the layer's own key closes it")
+
+def test_what_comes_twice_is_shown_once():
+    twice = {"order": ["m", "n", "m", ""], "models": {"m": ["low", "low", "", "high"], "n": []}}
+    if [r[0] for r in _rows(_state(kind = "model", model = "m", catalog = twice))[1]] != ["m", "n"]:
+        fail("a model")
+    if [r[0] for r in _rows(_state(kind = "effort", model = "m", catalog = twice))[1]] != ["low", "high"]:
+        fail("an effort")
+    if len(_rows(_state(kind = "account", accounts = [{"name": "a"}, {"name": "a"}]))[1]) != 1:
+        fail("an account")
 
 def test_presses():
     state = _state(kind = "load", archived = [{"id": "7", "label": "tidy up"}, {"id": "5", "label": "notes"}])

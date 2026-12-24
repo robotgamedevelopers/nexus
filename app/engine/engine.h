@@ -600,6 +600,8 @@ public:
     void command_ran(bool remember);
     // /secrets: the names of the vault of the AI in front, an entry of it, or the card that asks for one's value.
     bool open_vault(const std::string& action, const std::string& name);
+    // An act on a session that was not done, said in the conversation in front, in the game's words.
+    void act_refused(const std::string& command, const std::string& why);
     std::uint64_t shown_session() const;     // 0: no AI's tab, or the window is locked
     // What this window sent and the state heard does not show yet.
     const window::SentPrompts& sent_prompts() const noexcept { return sent_prompts_; }
@@ -638,6 +640,7 @@ public:
     WindowSecrets* secrets() noexcept { return secrets_.get(); }
 
     sync::Status tick_window_sync();
+    void follow_link(double now_sec);   // whether the server is lost, for the window's "Disconnected" card
     void route_input(const core::interface::Input& input);
 
     // Feeds replicated store records directly into Starlark view evaluation & renders RGBA frame.
@@ -670,6 +673,7 @@ private:
     core::platform::Status restore_command_recovery(sync::WindowSync& synchronizer, store::Reader& reader);
     // The session menu's keys and the stop, as the game's rules bind them (app/engine/window_key_rules.h).
     bool handle_session_switch_key(const core::interface::Input& input, double now_sec);
+    std::set<std::uint64_t> entered_for_him_;   // commands on their way that a pick entered (enter_command)
     // session_actions.cpp
     void apply_session_action_results();
     struct SentAction {
@@ -749,6 +753,8 @@ private:
     std::string attachment_words(const char* fn, const std::string& args_json) const;
     std::string view_words(const char* module, const char* fn, const std::string& args_json) const;
     std::unique_ptr<sync::WindowSync> win_sync_;
+    bool link_heard_ = false;     // this window has had its server's state
+    sync::Status link_status_;    // the last tick's
     std::unique_ptr<WindowSecrets> secrets_;
     // window_secret_card.cpp: what secrets_ asks for, in the shell's own secret dialog.
     void open_window_secrets(sync::ChannelTransport& transport);
