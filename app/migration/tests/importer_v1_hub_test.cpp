@@ -145,10 +145,10 @@ int main(int argc, char** argv) {
             check(v2.st->list(kV1GatedWakeKind).size() == 2 && v2.st->list("bus.board").size() == 2 &&
                       v2.st->list("bus.board_attachment").size() == 1,
                   "the timers, the notes and the file");
-            // v1 went without ending its drivers, as in a loss of power: its next start would tell each open conversation whose
-            // driver ran that nobody saw it end.
+            // v1 went without ending its drivers, as in a loss of power: its next start would tell each conversation whose driver
+            // ran that nobody saw it end (the archived three as well, were they opened again: v1 takes no word of a closed one).
             const auto ended = v2.st->list(kV1GatedEndedWorkKind);
-            check(ended.size() == 9, "each running driver's notice of ended work is held back (" + std::to_string(ended.size()) + ")");
+            check(ended.size() == 12, "each running driver's notice of ended work is held back (" + std::to_string(ended.size()) + ")");
             for (const auto& r : ended) {
                 check(std::string(r.value.begin(), r.value.end()).find("nexus did not see that driver end") != std::string::npos,
                       "session " + r.key + "'s says so");
