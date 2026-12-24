@@ -59,9 +59,10 @@ core_test(core_overlay_test overlay_test.cpp unit nexus_core_window)
 if(APPLE AND NOT IOS)
     core_test(core_apple_pointer_test apple_pointer_test.mm unit nexus_core_window)
     core_test(core_apple_text_input_test apple_text_input_test.mm unit nexus_core_window)
-    set_source_files_properties(apple_pointer_test.mm apple_text_input_test.mm
+    core_test(core_apple_clipboard_test apple_clipboard_test.mm unit nexus_core_window)
+    set_source_files_properties(apple_pointer_test.mm apple_text_input_test.mm apple_clipboard_test.mm
         PROPERTIES LANGUAGE OBJCXX COMPILE_OPTIONS "-fobjc-arc")
-    set_target_properties(core_apple_pointer_test core_apple_text_input_test
+    set_target_properties(core_apple_pointer_test core_apple_text_input_test core_apple_clipboard_test
         PROPERTIES OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED ON)
     # The macOS overlay on the window server. Always built, and registered with no ctest: the Macs that run v2's jobs
     # are a person's own (display_guard.h). It is run by hand on a fleet Mac: NEXUS_TEST_DISPLAY=1

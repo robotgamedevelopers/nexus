@@ -52,6 +52,8 @@ bool is_v1_transcript_kind(sync_ns::SyncedTranscriptKind k) noexcept {
         case sync_ns::SyncedTranscriptKind::Person:
         case sync_ns::SyncedTranscriptKind::Ai:
         case sync_ns::SyncedTranscriptKind::CommandNotice:
+        case sync_ns::SyncedTranscriptKind::Tool:
+        case sync_ns::SyncedTranscriptKind::Bus:
             return true;
     }
     return false;
@@ -477,6 +479,7 @@ store_ns::Bytes make_raw_submit_ack(std::uint16_t version, std::string_view requ
     store_ns::Writer w;
     w.u16(version);
     w.str(request_id);
+    w.u64(1u);
     return w.take();
 }
 
