@@ -105,7 +105,7 @@ Text ==
 Compose ==
     LET owner == IF composing # None THEN composing ELSE IF types # None THEN types ELSE Holder
     IN /\ op' = "compose" /\ of' = owner /\ to' = (IF Bug = "compose" THEN Holder ELSE Given(owner))
-       /\ bind' = FALSE /\ composing' = owner /\ types' = None /\ Stays /\ UNCHANGED <<press, ended>>
+       /\ bind' = FALSE /\ composing' = owner /\ types' = None /\ ended' = None /\ Stays /\ UNCHANGED press
 
 EndCompose ==
     /\ composing # None

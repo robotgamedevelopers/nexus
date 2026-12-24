@@ -115,6 +115,7 @@ public:
             if (input.composing) {
                 if (!composing_) composing_ = typed_by_.value_or(holder_);
                 const KeyHolder owner = *composing_;
+                after_composition_.reset();
                 if (input.text.empty()) {   // over: what it came to is the next text
                     composing_.reset();
                     after_composition_ = owner;

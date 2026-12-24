@@ -97,7 +97,7 @@ int main(int argc, char** argv) {
         return c;
     };
     const auto settle = [&] {
-        (void)shell.render_active_frame(0, nullptr, 0, true);
+        (void)shell.render_active_frame(0, nullptr, {}, true);
         std::vector<std::uint8_t> rgba(4 * 4 * 4);
         std::string error;
         return host.paint(context(), 4, 4, 1.0f, rgba, error);
