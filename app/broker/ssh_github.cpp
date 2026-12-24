@@ -486,6 +486,14 @@ bool OwnedWorkLedger::declare(const std::string& ai_name, const std::string& wha
     if (!valid_until(until)) { why = "until must match +<N>m/+<N>h or UTC YYYY-MM-DDTHH:MM:SSZ"; return false; }
     if (how_to_stop.size() > 400) { why = "how_to_stop must be at most 400 bytes"; return false; }
     std::lock_guard<std::mutex> lock(mu_);
+    constexpr std::size_t kMaxOwnedPerAi = 32;  // v1.0.80's (src/sync/ledger.h kMaxOwnedPerAI), and its words
+    const auto held = static_cast<std::size_t>(std::count_if(
+        items_.begin(), items_.end(), [&](const OwnedWorkItem& item) { return item.ai_name == ai_name; }));
+    if (held >= kMaxOwnedPerAi) {
+        why = "You hold " + std::to_string(held) + " declarations, the most there may be; release one first (nexus_own "
+              "list shows them).";
+        return false;
+    }
     out_id = "own-" + std::to_string(++next_id_);
     items_.push_back(OwnedWorkItem{out_id, ai_name, what, until, how_to_stop});
     return true;
@@ -1338,21 +1346,23 @@ BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_vi
     if (tool_name == "nexus_registry") {
         return handle_nova_config(caller, tool_name, args, policy, dir, runner, inherited_env);
     }
-    static const std::set<std::string_view> allowed = {
+    static const std::set<std::string_view> allowed_common = {
+        "action", "args", "to", "subject", "body", "re", "id", "tool", "name", "full",
+        "query", "text", "waitSeconds", "timeoutSeconds",
+    };
+    // secrets is nexus_fleet's alone (v1 076cbed36).
+    static const std::set<std::string_view> allowed_fleet = {
         "action", "args", "to", "subject", "body", "re", "id", "tool", "name", "full",
         "query", "text", "waitSeconds", "timeoutSeconds", "secrets",
     };
+    const std::set<std::string_view>& allowed = tool_name == "nexus_fleet" ? allowed_fleet : allowed_common;
     static const std::set<std::string_view> spoof = {
-        "as", "from", "ai", "ai_name", "caller", "caller_ai", "account", "owner", "is_admin", "admin", "session_id",
+        "as", "from", "ai", "ai_name", "caller", "caller_ai", "account", "owner", "is_admin", "admin",
+        "session_id", "is_child",
     };
     std::string why;
     if (!check_unknown_keys(args, allowed, spoof, why)) {
         return make_refusal("", "", "bridge." + std::string(tool_name), caller.access_domain(), {}, why);
-    }
-    // secrets is nexus_fleet's alone (v1 076cbed36).
-    if (tool_name != "nexus_fleet" && args.find("secrets") != nullptr) {
-        return make_refusal("", "", "bridge." + std::string(tool_name), caller.access_domain(), {},
-                            "unknown argument key 'secrets'");
     }
     std::vector<std::string> secret_names;
     if (!parse_fleet_secrets(args, secret_names, why)) {

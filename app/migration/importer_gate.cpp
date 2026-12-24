@@ -259,6 +259,11 @@ public:
             }
             return store::Status::ok();
         });
+        if (done.code() == store::Status::Code::Uncertain) {
+            return Status::Uncertain("release: it is not known whether the v2 store kept the release: " + done.message(),
+                                     "do not start v1: v2 may hold what v1 owed. Run the release again: it finds what is "
+                                     "left, or nothing, and says so");
+        }
         if (!done.is_ok()) return Status::IoError("release: the v2 store refused the release: " + done.message());
         rep_.wakes = wakes_.size();
         for (const auto& [session, msgs] : held_) rep_.held_messages += msgs.size();
@@ -400,7 +405,7 @@ Status release_v1_gate(const GateOptions& opts, GateReport& report) {
     std::unique_ptr<store::Store> st;
     store::OpenOptions so;
     so.create_if_missing = false;
-    if (const auto s = store::Store::open(*os, opts.to + "/store", so, st); !s.is_ok()) {
+    if (const auto s = store::Store::open(opts.store_fs != nullptr ? *opts.store_fs : *os, opts.to + "/store", so, st); !s.is_ok()) {
         return Status::Refused("release: the v2 store does not open (a v2 engine that has it open holds it): " +
                                s.message());
     }

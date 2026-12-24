@@ -20,6 +20,10 @@
 (* and lose the marker file itself (a partial restore), or put it back.    *)
 (* With no active marker and a wrapped seat key on disk the open is        *)
 (* REFUSED: a new id and key would orphan the wrapped keys.                *)
+(* A lease (VaultStore::load with recover false, on a job's worker beside  *)
+(* the server's own store) opens the vault at any moment and writes        *)
+(* nothing: with an active marker it takes the stored key, refused if that *)
+(* is missing or wrong; with none it opens as with no wrapping store.      *)
 (***************************************************************************)
 EXTENDS FiniteSets
 
@@ -31,7 +35,7 @@ CONSTANTS
     BadMode
 
 ASSUME InitPlain \subseteq Seats
-ASSUME BadMode \in {"none", "regenerate", "wrapearly", "openplain", "remint"}
+ASSUME BadMode \in {"none", "regenerate", "wrapearly", "openplain", "remint", "leaseregenerates"}
 
 NoId == "none"
 NoKey == "none"
@@ -216,8 +220,26 @@ RestoreMarker ==
     /\ savedCheck' = NoKey
     /\ UNCHANGED <<phase, store, files, usedIds, firstCheck, refusedWith>>
 
+LeaseOutcome == IF marker # "active" THEN "plain" ELSE IF StoreAt = markerCheck THEN "wrapped" ELSE "refused"
+
+Lease ==
+    /\ LeaseOutcome \in {"plain", "wrapped", "refused"}
+    /\ UNCHANGED vars
+
+\* Reversed witness: a lease that finds the key missing makes a new one, beside a server that has the vault open.
+LeaseRegenerates(k) ==
+    /\ BadMode = "leaseregenerates"
+    /\ marker = "active"
+    /\ StoreAt = NoKey
+    /\ k \notin UsedKeys
+    /\ store' = [store EXCEPT ![markerId] = k]
+    /\ markerCheck' = k
+    /\ UNCHANGED <<phase, marker, markerId, files, usedIds, firstCheck, refusedWith, savedId, savedCheck>>
+
 Next ==
     \/ Begin
+    \/ Lease
+    \/ \E k \in Keys : LeaseRegenerates(k)
     \/ \E id \in Ids : WritePending(id)
     \/ \E k \in Keys : AddKey(k)
     \/ Activate

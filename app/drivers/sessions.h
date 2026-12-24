@@ -3,6 +3,7 @@
 #include "../store/store.h"
 #include "adapters.h"
 #include "bus_given.h"
+#include "grok_batch.h"
 #include "credits.h"
 #include "harness_update.h"
 #include "memory_loader.h"
@@ -101,6 +102,14 @@ struct SessionSnapshot {
     // Kept with the vendor's session id: a driver that stops between opening the conversation and its first prompt
     // resumes one that never had them.
     bool instructions_owed = false;
+    // They rode the open turn's prompt. The record is stored before the prompt is written (row 3.8), so a turn cut
+    // before its end, by a server that died in between too, owes them again (owe_cut_instructions): told twice does no
+    // harm, never told does.
+    bool instructions_carried = false;
+    void owe_cut_instructions() {
+        if (instructions_carried) instructions_owed = true;
+        instructions_carried = false;
+    }
     bool loaded_from_dirty_tree = false;
     bool open_turn_is_peer = false;
     bool open_turn_is_wake = false;
@@ -198,6 +207,22 @@ public:
     // (src/server/supervisor.h Timing::stop, restart.cpp kRestartStopDeadlineMs). Never handed over mid-block.
     static inline constexpr std::uint64_t kStderrHoldHandoverMs = 10'000;
 
+    struct SeatMcpBinding {
+        std::string credential;
+        grok_batch::McpCommand mcp_command;
+        std::string mcp_socket;
+        std::optional<int> dial_fd;
+        std::optional<int> owned_child_fd; // closed in parent process immediately after spawn
+        std::string mcp_bridge_bin;
+        std::string claude_mcp_config_path;
+        std::string mcp_config_dir;
+    };
+
+    struct SeatMcpProvider {
+        std::function<Status(const SessionConfig& cfg, bool admin, bool is_child, SeatMcpBinding& out)> acquire;
+        std::function<void(const std::string& session_id, bool is_child)> release;
+    };
+
     using WallWrapper = std::function<Status(const SessionConfig&, const HarnessLaunchOptions&,
                                              std::vector<std::string>&, std::vector<int>&)>;
     using WallEnvWrapper = std::function<Status(const SessionConfig&, const HarnessLaunchOptions&,
@@ -211,6 +236,11 @@ public:
         wall_env_wrapper_ = std::move(fn);
         wall_wrapper_ = nullptr;
     }
+    void set_seat_mcp_provider(SeatMcpProvider provider) { seat_mcp_provider_ = std::move(provider); }
+    const SeatMcpBinding* active_seat_mcp(const std::string& session_id) const;
+    const SeatMcpBinding* active_child_seat_mcp(const std::string& session_id) const;
+    Status acquire_child_seat_mcp(const std::string& session_id, SeatMcpBinding& out);
+    void release_child_seat_mcp(const std::string& session_id);
 
     // Claude's sign-in, as v1.0.80 hands it (drivers/claude/src/wall.ts spawnWithToken, account.ts): the account's
     // token reaches Claude on a descriptor, never in its environment or arguments. Asked at every Claude start, before
@@ -444,6 +474,10 @@ private:
         bool restart_pending = false;
         bool restart_requested_by_person = false;
         std::optional<std::uint64_t> restart_since_ms;
+        std::optional<SeatMcpBinding> seat_mcp;
+        std::optional<SeatMcpBinding> child_seat_mcp;
+        bool antigravity_mcp_written = false;
+        std::uint64_t antigravity_open_req_id = 0;
         // The running driver's stderr, redacted: made at its first line, dropped when a new driver is spawned or
         // adopted (v1's tail is per harness process). drain_stderr fills it; the exit cause quotes it.
         std::unique_ptr<StderrTail> stderr_tail;
@@ -517,6 +551,8 @@ private:
     void flush_turn_redactor(Runtime& rt);
     void append_redacted_text(Runtime& rt, std::string_view text);
     void seal_growing_internal(Runtime& rt, bool cut = false);
+    void release_runtime_seat_mcp(Runtime& rt);
+    void write_antigravity_seat_mcp_config(Runtime& rt) const;
     void reset_dead_driver(Runtime& rt);
     // Row 1.16: composes standing_text and startup_context in v1's order (app/drivers/startup_text.h), from the AI's
     // committed definition, its project's AGENTS.md, nexus's own words and (Codex, Grok, Antigravity, Muse) its memory
@@ -548,6 +584,7 @@ private:
     std::string bus_give_session_;
     bool closed_ = false;
     WallWrapper wall_wrapper_;
+    SeatMcpProvider seat_mcp_provider_;
     WallEnvWrapper wall_env_wrapper_;
     ClaudeTokenSource claude_token_source_;
     AdminAuthority admin_authority_;

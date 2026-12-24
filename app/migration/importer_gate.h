@@ -45,6 +45,7 @@
 #include <vector>
 
 namespace nexus::app::store {
+class Fs;
 class Store;
 }
 
@@ -64,6 +65,7 @@ struct GateOptions {
     std::string from;          // the v1 server directory
     std::string to;            // the v2 state directory the import wrote (complete)
     GateObserver* observer = nullptr;
+    store::Fs* store_fs = nullptr;  // the v2 store's file system in a test that makes one of its writes fail
 };
 
 struct GateReport {

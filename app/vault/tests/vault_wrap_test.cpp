@@ -535,6 +535,10 @@ void test_resolve_wrap_location() {
         CHECK_REFUSED(resolve_wrap_location("/home/ada/.nexus", open_dir, "", false, loc), ErrorCode::invalid_argument);
     }
     CHECK_OK(resolve_wrap_location("/home/ada/.nexus", "/etcetera/keys", "", false, loc));
+    for (const char* open_dir : {"/opt/homebrew/var/nexus-wrap", "/opt/local/x", "/Library/Developer/x", "/private/etc/x"}) {
+        CHECK_REFUSED(resolve_wrap_location("/Users/ada/.nexus", open_dir, "", true, loc), ErrorCode::invalid_argument);
+        CHECK_OK(resolve_wrap_location("/home/ada/.nexus", open_dir, "", false, loc));
+    }
 }
 
 #if !defined(_WIN32)
