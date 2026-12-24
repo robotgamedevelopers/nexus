@@ -481,6 +481,7 @@ private:
         std::string started_key;
         // The restart's stop is out and the stopped turn has not ended yet (restart.cpp restart_step); since is the
         // first poll after it, from which the stop's deadline runs.
+        bool left_limit = false;  // moved off an account that was out: the next poll goes on (go_on_after_move)
         bool restart_pending = false;
         bool restart_requested_by_person = false;
         std::optional<std::uint64_t> restart_since_ms;
@@ -516,6 +517,9 @@ private:
                               std::uint64_t now_ms = 0);
     void configure_adapter_context(Runtime& rt);
     bool apply_credits_book_if_idle(SessionSnapshot& s, std::uint64_t now_ms);
+    // A session whose account changes: what the old one's limit put on it goes, and what waited goes on.
+    void leave_account(Runtime& rt);
+    Status go_on_after_move(Runtime& rt, std::uint64_t now_ms);
     // release_account: also lift the account's hold on its siblings now (clear_account_credits); a caller that commits
     // this session afterwards passes false and releases the account once its own commit succeeded (row 3.8, DRV-3).
     // Not ok only when that release met a failed commit (fail-stop).

@@ -818,11 +818,36 @@ bool same_launch_settings(const drivers::SessionConfig& a, const drivers::Sessio
            a.memory_off == b.memory_off && a.read_dirs == b.read_dirs && a.keep_out == b.keep_out;
 }
 
+// The account and harness of a stored session of the roster's AI `i`, as v1 settles them (Hub::settleOne, hub.cpp:3523-3545):
+// an account that is its AI's no more gives way to the AI's own, of whatever provider; and a session runs the harness of its
+// account's provider. Another harness takes nothing of the old one's: its program, home, model and effort go. An AI left
+// with no account keeps the name of the one it had, and is refused at its start (tab_start_refusal).
+void settle_account(const ConfiguredRoster& roster, std::size_t i, drivers::SessionConfig& config) {
+    if (config.account.empty() || i >= roster.account_lists.size()) return;
+    const auto& linked = roster.account_lists[i];
+    const bool own = std::find(linked.begin(), linked.end(), config.account) != linked.end();
+    const std::string account = own || roster.accounts[i].empty() ? config.account : roster.accounts[i];
+    if (!own && account == config.account) return;
+    const auto provider = roster.provider_of.find(account);
+    const auto harness = provider == roster.provider_of.end() ? std::nullopt : drivers::parse_harness(provider->second);
+    if (!harness || *harness == drivers::Harness::Mock) return;
+    if (account == config.account && *harness == config.harness) return;
+    std::fprintf(stderr, "nexus-server: session %s (%s): account %s (%s) -> %s (%s)\n", config.session_id.c_str(),
+                 config.ai_name.c_str(), config.account.c_str(), std::string(drivers::harness_name(config.harness)).c_str(),
+                 account.c_str(), std::string(drivers::harness_name(*harness)).c_str());
+    config.account = account;
+    if (*harness == config.harness) return;
+    config.harness = *harness;
+    config.binary.clear();
+    config.account_home.clear();
+    config.model.clear();
+    config.effort.clear();
+}
+
 // Each AI's main session is made when there is none, and every open session of every AI takes what the drivers file and
 // ais.json say now (v1 resolves each session from them, src/server/drivers.cpp:687-812): the program, the home, the
 // directory of its instance, the limit of the account it is on, sub-agents, memory, keep-outs and old homes. A session
-// keeps its own account, harness, model and effort; one on an account its AI no longer has goes to the AI's own, when
-// that is of the same provider (hub.cpp settleOne). One that may not start is refused at its start, in words
+// keeps its own account, harness, model and effort while its AI has that account (settle_account). One that may not start is refused at its start, in words
 // (tab_start_refusal): nothing of one AI keeps the server from opening for the others.
 Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBinaries& binaries,
                                  const std::string& state_dir, const std::string& login_home,
@@ -898,19 +923,14 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
         std::set<std::string> said;  // one line for the AI, not one for each of its tabs
         for (drivers::SessionConfig& config : configs) {
             if (config.harness == drivers::Harness::Mock) continue;
-            const std::vector<std::string>* linked = i < roster.account_lists.size() ? &roster.account_lists[i] : nullptr;
-            if (!config.account.empty() && linked != nullptr &&
-                std::find(linked->begin(), linked->end(), config.account) == linked->end() &&
-                roster.account_providers[i] == drivers::harness_name(config.harness)) {
-                std::fprintf(stderr, "nexus-server: session %s (%s): account %s -> %s\n", config.session_id.c_str(),
-                             ai.c_str(), config.account.c_str(), roster.accounts[i].c_str());
-                config.account = roster.accounts[i];
-            }
+            // The retired shared home of the account it had, whatever it moves to below.
+            const bool legacy_home = config.account_home == (root / "accounts" / config.account).string();
+            settle_account(roster, i, config);
             // No program named: the settings still apply, and the start is refused. No drivers file: the one it has.
             const auto binary = binaries.find(std::string(drivers::harness_name(config.harness)));
             if (!binaries.empty()) config.binary = binary == binaries.end() ? std::string() : binary->second;
             // The AI's own harness home; one on the retired shared accounts/<account> default is moved to it.
-            if (config.account_home.empty() || config.account_home == (root / "accounts" / config.account).string()) {
+            if (config.account_home.empty() || legacy_home) {
                 config.account_home =
                     (root / "harness" / std::string(drivers::harness_name(config.harness)) / ai).string();
             }

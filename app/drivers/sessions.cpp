@@ -1250,6 +1250,32 @@ std::set<std::string> DriverSessionManager::seats_with_live_processes() const {
     return out;
 }
 
+// The session's account is about to change. The credits that ran out were the old account's (v1 Supervisor::setAccount,
+// supervisor.cpp:648-691; OutOfCredits.tla Switch): with them go the hold the limit put on it, its mark and its error, and
+// what waited goes on at the next poll (go_on_after_move). Down for another reason, it stays down.
+void DriverSessionManager::leave_account(Runtime& rt) {
+    if (rt.snap.credits.out()) {
+        if (!rt.snap.sign_in_held) rt.snap.driver_down = false;
+        if (rt.snap.last_error_code == "usage-limit") {
+            rt.snap.last_turn_errored = false;
+            rt.snap.last_error_code.clear();
+            rt.snap.last_error_message.clear();
+        }
+        rt.left_limit = true;
+    }
+    rt.snap.credits.account_changed();
+}
+
+Status DriverSessionManager::go_on_after_move(Runtime& rt, std::uint64_t now_ms) {
+    if (!rt.left_limit || rt.snap.open_turn != 0) return Status::ok();
+    rt.left_limit = false;
+    if (!rt.snap.queue.empty()) return drain_queue_internal(rt, now_ms);
+    if (!rt.snap.wake_pending || rt.snap.driver_down) return Status::ok();
+    const Status sent = send_automated_wake(rt.snap.config.session_id, "The account has changed; resuming the work its limit cut.",
+                                            now_ms);
+    return store_.failed() ? sent : Status::ok();  // refused: it is kept as any wake is
+}
+
 Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) {
     if (cfg.session_id.empty() || cfg.ai_name.empty()) {
         return Status::refused("session_id and ai_name must not be empty");
@@ -1280,9 +1306,7 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
     if (restart) stop_for_wall_change(live);
     if (it->second.snap.config.account != cfg.account ||
         it->second.snap.config.account_home != cfg.account_home) {
-        if (it->second.snap.config.account != cfg.account) {
-            it->second.snap.credits.account_changed();
-        }
+        if (it->second.snap.config.account != cfg.account) leave_account(it->second);
         if (it->second.snap.sign_in_held) {
             it->second.snap.sign_in_held = false;
             if (!it->second.snap.credits.out()) {
@@ -1291,9 +1315,19 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
         }
     }
     if (it->second.snap.config.harness != cfg.harness || !it->second.adapter) {
+        // Another harness knows nothing of the conversation the old one kept: its first start makes a new one.
+        if (it->second.snap.config.harness != cfg.harness) it->second.snap.vendor_session_id.clear();
         it->second.adapter = std::make_unique<HarnessAdapter>(cfg.harness);
     }
+    const bool other_account = it->second.snap.config.account != cfg.account;
     it->second.snap.config = cfg;
+    if (other_account) {
+        // Whether an account may run past its limit is the account's, and the new one has said nothing yet. What the
+        // credits book knows of it holds at once.
+        it->second.snap.config.account_has_fallback = false;
+        if (it->second.snap.meter) it->second.snap.meter->quota.clear();
+        if (last_now_ms_ > 0) (void)apply_credits_book_if_idle(it->second.snap, last_now_ms_);
+    }
     configure_adapter_context(it->second);
     if (!cfg.binary.empty()) {
         updater_.use(std::string(harness_name(cfg.harness)), cfg.binary);
@@ -3116,6 +3150,7 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         (void)reap_failed_codex_boot(rt);
         return Status::ok();
     }
+    if (Status ms = go_on_after_move(rt, now_ms); !ms.is_ok()) return ms;
     if (!rt.proc) return Status::ok();
 
     std::vector<std::string> lines;
