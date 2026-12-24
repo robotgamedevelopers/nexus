@@ -75,12 +75,12 @@ void test_dashboards_reach_the_window(const char* repo_root) {
             for (const auto& tab : desktop.shell().tab_strip().tabs()) out += tab.title + " ";
             return out;
         };
-        require(desktop.pump_until([&] { return titles() == "Sprint Fleet alpha "; }), "a tab for each: " + titles());
+        require(desktop.pump_until([&] { return titles() == "Sprint Fleet alpha "; }), ("a tab for each: " + titles()).c_str());
         const std::string shown =
             engine::window_state_json(engine::WindowStateInput{desktop.shell(), desktop.window_sync(), 1000.0f, 700.0f});
         require(shown.find(R"("title":"Sprint","url":"https://sprint.example.test/board","profile":"sprint")") != std::string::npos &&
                     shown.find(R"("title":"Fleet","url":"http://fleet.example.test:8080/","profile":"Fleet")") != std::string::npos,
-                "the game reads each one's address and profile: " + shown);
+                ("the game reads each one's address and profile: " + shown).c_str());
     }
 
     // 3. A config that is there but cannot be read leaves the stored list alone (v1 stopped the server).

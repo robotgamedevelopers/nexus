@@ -121,7 +121,9 @@ if(NEXUS_APP_TESTS)
     # cases, carried).
     foreach(page_test page_rules_test page_view_test html_page_test)
         add_executable(app_window_prax_${page_test} tests/${page_test}.cpp)
-        target_link_libraries(app_window_prax_${page_test} PRIVATE nexus_app_window_prax nexus_app_starlark ${window_prax_page_libraries})
+        target_link_libraries(app_window_prax_${page_test} PRIVATE nexus_app_window_prax nexus_app_starlark
+            ${window_prax_page_libraries} prax::dom prax::css prax::studio_kit prax::ui prax::layout prax::text
+            prax::text_select prax::font prax::font_select prax::app)
         set_target_properties(app_window_prax_${page_test} PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON
             CXX_EXTENSIONS OFF)
         target_compile_options(app_window_prax_${page_test} PRIVATE ${window_prax_warnings})
