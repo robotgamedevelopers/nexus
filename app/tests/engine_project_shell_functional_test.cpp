@@ -233,6 +233,7 @@ struct Rig {
         write_file(fs::path(state) / "work" / "wren" / "secret.txt", "WREN-ONLY\n");
         write_file(fs::path(state) / "vault" / "probe.txt", "VAULT-ONLY\n");
         write_file(project / "hello.txt", "hello from the project\n");
+        write_file(project / ".git" / "config", "[core]\n");
 
         engine::EngineConfig cfg;
         cfg.state_dir = state;
@@ -455,7 +456,7 @@ void test_harness(drivers::Harness harness, const std::string& name) {
     EXPECT(a, a.text == "Exit 0\nagain\n");  // and no other does, while it is the same
 
     // It commits, as itself.
-    a = rig.one("git init -q . && git add hello.txt && git commit -q -m first && git log -1 --format='%an <%ae>'");
+    a = rig.one("git init -q repo && cd repo && cp ../hello.txt . && git add hello.txt && git commit -q -m first && git log -1 --format='%an <%ae>'");
     EXPECT(a, a.text == "Exit 0\nEmma <emma@robotgamedevelopers.ai>\n");
 
     // The wall: not another AI's home, not the vault, nothing outside written. Each is told with the wall's line.
@@ -510,8 +511,8 @@ void test_harness(drivers::Harness harness, const std::string& name) {
 
     // 64 MB: bounded, and the loop goes on meanwhile.
     rig.slowest_turn_ms = 0;
-    a = rig.run({{"head -c 67108864 /dev/zero | tr '\\0' 'x'; echo END", 0}}, 120)[0];
-    EXPECT(a, !a.error && a.text.size() < 17000 && has(a.text, " of 67108868 were left out here") &&
+    a = rig.run({{"yes 'one line of the sixty-four megabytes' | head -c 67108864; echo; echo END", 0}}, 120)[0];
+    EXPECT(a, !a.error && a.text.size() < 17000 && has(a.text, " of 67108869 were left out here") &&
                   a.text.compare(a.text.size() - 4, 4, "END\n") == 0);
     std::fprintf(stderr, "64 MB: the loop's longest turn %.1f ms\n", rig.slowest_turn_ms);
 
