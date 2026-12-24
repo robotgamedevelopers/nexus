@@ -32,6 +32,8 @@
 #include <string>
 #include <vector>
 
+#include <unistd.h>
+
 namespace {
 
 namespace fs = std::filesystem;
@@ -105,6 +107,13 @@ void put_facts(store::Store& st, const jl::JsonValue& facts) {
             if (cursor.credits_out) {
                 put(sync::kKindSessionCredits, key,
                     sync::encode_session_credits_record({id, true, number(at(s, "credits"), "reset_at"), text(at(s, "credits"), "account")}));
+            }
+            if (const auto& waiting = list(s, "queue"); !waiting.empty()) {
+                store::Writer queue;   // as prompt_outbox.cpp publishes it
+                queue.u8(1u);
+                queue.u32(static_cast<std::uint32_t>(waiting.size()));
+                for (const auto& prompt : waiting) queue.str(*prompt.as_string());
+                put(sync::kKindSessionPromptQueue, key, queue.out());
             }
             sync::TranscriptHead head;
             head.session_id = id;
@@ -211,12 +220,12 @@ struct Window {
             ++drawn;
         }
     }
-    void pointer(ci::InputKind kind, float x, float y) {
+    void pointer(ci::InputKind kind, float x, float y, std::uint32_t click = 1) {
         ci::Input e;
         e.kind = kind;
         e.x = x;
         e.y = y;
-        e.clicks = kind == ci::InputKind::pointer_down || kind == ci::InputKind::pointer_up ? 1 : 0;
+        e.clicks = kind == ci::InputKind::pointer_down || kind == ci::InputKind::pointer_up ? click : 0;
         engine->route_input(e);
     }
 
@@ -272,6 +281,34 @@ struct Window {
             pointer(ci::InputKind::pointer_down, x, y);
             frames(1);
             pointer(ci::InputKind::pointer_up, x, y);
+        } else if (is("double:")) {
+            pointer(ci::InputKind::pointer_move, x, y);
+            for (const std::uint32_t click : {1u, 2u}) {
+                pointer(ci::InputKind::pointer_down, x, y, click);
+                frames(1);
+                pointer(ci::InputKind::pointer_up, x, y, click);
+                frames(1);
+            }
+        } else if (is("lock:")) {
+            auto& lock = engine->shell().client_lock();
+            const double now = 1000.0 + drawn / 60.0;
+            lock.relock(rest == "idle" ? window::LockReason::Idle : rest == "sleep" ? window::LockReason::Sleep
+                                                                                    : window::LockReason::Launch);
+            if (rest == "prompting" || rest == "failed" || rest == "cancelled") {
+                const auto attempt = lock.prompt();
+                if (rest != "prompting") {
+                    (void)lock.answer(attempt, rest == "failed" ? window::LockAnswer::Failed : window::LockAnswer::Cancelled, now);
+                }
+            }
+        } else if (is("attach:")) {
+            const auto comma = rest.find(',');
+            const fs::path file = fs::temp_directory_path() / ("window-referee-" + std::to_string(::getpid())) / rest.substr(0, comma);
+            fs::create_directories(file.parent_path());
+            std::ofstream(file, std::ios::binary) << std::string(std::strtoul(rest.c_str() + comma + 1, nullptr, 10), 'x');
+            ci::Input e;
+            e.kind = ci::InputKind::paste;
+            e.files = {file.string()};
+            engine->route_input(e);
         } else if (is("down:")) {
             pointer(ci::InputKind::pointer_down, x, y);
         } else if (is("move:")) {

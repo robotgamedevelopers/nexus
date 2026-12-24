@@ -16,11 +16,34 @@ growing              | growing
 credits              | credits
 queued               | queued
 markdown             | markdown
-disconnected         | talk | lost
+disconnected         | talk | lost | frames:90
+bar-busy-later       | busy-1 | frames:15
+bar-busy-half        | busy-1 | frames:45
+bar-working-later    | working-9 | frames:30
+empty                | no-ais
+not-ready            | not-ready
+signed-out           | signed-out
 hide-mode            | talk | hide
 dashboard            | dashboard
 long                 | long
 long-scrolled        | long | scroll:500,400,-900
+zoom-in              | talk | key:Command+=
+zoom-out             | talk | key:Command+- | key:Command+-
+#
+# The bubbles
+work                 | work
+work-hidden          | work | hide
+peers                | peers
+peers-hidden         | peers | hide
+notices              | notices
+cards                | cards
+table-code           | table-code
+person-long          | person-long
+#
+# The header
+many-ais             | many-ais
+two-dashboards       | two-dashboards
+tab-next             | sessions | key:Command+ArrowRight
 #
 # The composer
 prompt-typed         | talk | text:Is the nightly green yet?
@@ -32,6 +55,13 @@ prompt-quote         | talk | text:> a quoted line
 prompt-selected      | talk | text:select all of this | key:Command+Shift+ArrowLeft
 prompt-home          | talk | text:the caret goes home | key:Command+A
 prompt-command       | talk | text:/model
+prompt-word          | talk | text:choose one word here | double:180,712
+prompt-undo          | talk | text:one | text: two | key:Command+Z
+prompt-long-line     | talk | text:https://example.com/a/very/long/address/that/has/no/space/in/it/anywhere/and/so/must/be/cut/somewhere/by/the/window/itself
+prompt-attachment    | talk | attach:notes.txt,2048 | text:Read this.
+prompt-attachments   | talk | attach:notes.txt,2048 | attach:the-log-of-last-night.log,3145728
+prompt-enter-busy    | busy-1 | text:Queue this one. | key:Enter
+prompt-history       | long | key:ArrowUp
 prompt-sent          | talk | text:Send this one. | key:Enter
 prompt-queued        | busy-1 | text:Queue this one. | key:Command+Enter
 prompt-busy-typed    | busy-1 | text:typed while it works
@@ -54,6 +84,20 @@ load                 | sessions | key:Command+L
 other-tab            | sessions | click:170,26
 #
 # Cards, lock and help
+lock                 | talk | lock:launch
+lock-prompting       | talk | lock:prompting
+lock-idle            | talk | lock:idle
+lock-failed          | talk | lock:failed
+lock-cancelled       | talk | lock:cancelled
+help-end             | talk | text:/help | key:Enter | scroll:500,400,4000
+account              | talk | text:/account | key:Enter
+account-unknown      | talk | text:/account nobody@example.com | key:Enter
+logout               | talk | text:/logout | key:Enter
+close-all            | sessions | text:/close all | key:Enter
+sign-in              | sign-in
+secret-typed         | secret | text:abcdefgh
+model-error          | talk | text:/model nothing | key:Enter
+stop                 | busy-1 | key:Command+Escape
 help                 | talk | text:/help | key:Enter
 close-ask            | sessions | key:Command+W
 limit                | limit

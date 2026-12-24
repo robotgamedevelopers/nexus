@@ -13,6 +13,9 @@
 //   frames:N        N frames more
 //   hide            hide mode, as Command-H
 //   lost            the server is no longer heard
+//   lock:WHY        the client lock's screen: launch, prompting, idle, sleep, failed or cancelled
+//   attach:NAME,N   a file of N bytes held for the prompt
+//   double:X,Y      a double click
 //   say:PATH        the state becomes the file's
 #include <cstdio>
 #include <cstdlib>
@@ -23,6 +26,7 @@
 #include "pr/font_set.h"
 #include "pr/ui.h"
 
+#include "client_lock.h"
 #include "frame_host.h"
 #include "model.h"
 #include "offscreen.h"
@@ -84,13 +88,13 @@ struct Window {
     void send(const PrAppEvent& e) {
         if (!host.event(e)) prUiPushEvent(off->ui(), kPrUiViewportMain, &e);
     }
-    void pointer(PrAppEventKind kind, PrVec2 at) {
+    void pointer(PrAppEventKind kind, PrVec2 at, std::uint32_t click = 1) {
         PrAppEvent e{};
         e.kind = kind;
         e.pointer.position = at;
         e.pointer.primary = true;
         e.pointer.type = PrAppPointerType_Mouse;
-        e.pointer.clicks = kind == PrAppEventKind_PointerDown ? 1 : 0;
+        e.pointer.clicks = kind == PrAppEventKind_PointerDown ? click : 0;
         send(e);
     }
 
@@ -125,6 +129,29 @@ struct Window {
             pointer(PrAppEventKind_PointerDown, {x, y});
             frames(1);
             pointer(PrAppEventKind_PointerUp, {x, y});
+        } else if (is("double:") && numbers == 2) {
+            pointer(PrAppEventKind_PointerMove, {x, y});
+            for (const std::uint32_t click : {1u, 2u}) {
+                pointer(PrAppEventKind_PointerDown, {x, y}, click);
+                frames(1);
+                pointer(PrAppEventKind_PointerUp, {x, y}, click);
+                frames(1);
+            }
+        } else if (is("lock:")) {
+            // As WindowLock::showScreen words it (src/window_lock.cpp), for a Linux desktop.
+            const LockState state = rest == "prompting" ? LockState::Prompting : LockState::Locked;
+            const LockReason reason = rest == "idle" ? LockReason::Idle : rest == "sleep" ? LockReason::Sleep
+                                      : rest == "failed" ? LockReason::Failed : rest == "cancelled" ? LockReason::Cancelled
+                                      : LockReason::Launch;
+            const UiText& words = look.words;
+            view.lockScreen = View::LockScreen{lockTitle(state, words),
+                                               lockMessage(state, reason, words.lock_method_linux, "", kLockInput, words)};
+        } else if (is("attach:")) {
+            const auto comma = rest.find(',');
+            if (!host.stageFile(rest.substr(0, comma), std::string(std::strtoul(rest.c_str() + comma + 1, nullptr, 10), 'x'))) {
+                *why = "not held: " + rest;
+                return false;
+            }
         } else if (is("down:") && numbers == 2) {
             pointer(PrAppEventKind_PointerDown, {x, y});
         } else if (is("move:") && numbers == 2) {

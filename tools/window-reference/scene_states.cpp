@@ -204,6 +204,91 @@ int main(int argc, char** argv) {
         s.setRequests({SecretRequest{5, "work", "oauth-token", 1, "ada", "To sign in on the second machine"}});
     });
     write("dashboard", one(), [](Sessions& s) { s.setDashboards({Dashboard{"Sprint", "http://127.0.0.1:9/board"}}); });
+    // Every kind of entry, and what a conversation can say of itself (docs/ui-spec/04-transcript.md 4.3).
+    const auto notice = [](std::string text, const std::function<void(SessionEntry&)>& change = {}) {
+        auto e = std::make_shared<SessionEntry>();
+        e->kind = EntryKind::Notice;
+        e->text = std::move(text);
+        if (change) change(*e);
+        return EntryRef(e);
+    };
+    write("work", one([&](SessionView& s) {
+        s.entries = {entry(EntryKind::Person, "Look at the window."), entry(EntryKind::Tool, "Bash: ls"),
+                     entry(EntryKind::Tool, "Read: /src/window/view.cpp"),
+                     entry(EntryKind::Tool, "Bash: curl https://example.com/a/long/path/that/goes/on/past/the/edge/of/the/group"),
+                     entry(EntryKind::AI, "Done.")};
+    }));
+    write("peers", one([&](SessionView& s) {
+        auto reply = std::make_shared<SessionEntry>();
+        reply->kind = EntryKind::AI;
+        reply->text = "Thank you, emma. I will look.";
+        reply->peer = true;
+        s.entries = {entry(EntryKind::Person, "Ask emma."), entry(EntryKind::Bus, "emma\nThe ring test **passes** here."), reply,
+                     entry(EntryKind::Bus, "stella\nI have the second machine until noon. After that it is yours, and the log is at "
+                                           "https://example.com/run/7 when you want it.")};
+    }));
+    write("notices", one([&](SessionView& s) {
+        s.entries = {notice("The model is now opus."),
+                     notice("Switched to ada@example.com (work)", [](SessionEntry& e) { e.accountEmailEnd = 27; }),
+                     entry(EntryKind::Person, "carry on"), notice("Compacted.", [](SessionEntry& e) { e.compaction = true; }),
+                     notice("The harness stopped before it answered.\nexit status 7",
+                            [](SessionEntry& e) { e.detailStart = std::uint32_t(e.text.find('\n') + 1); })};
+    }));
+    write("cards", one([&](SessionView& s) {
+        s.entries = {notice("**Usage**\nWeekly 12% used\nFable 7% used"),
+                     notice("**Session info**\n- **AI:** ada\n- **Model:** `opus`\n- **Session:** 1\n\n"
+                            "**Working directories**\n- `/work/ada`\n- `/work/shared`")};
+    }));
+    write("table-code", one([](SessionView& s) {
+        s.entries = {entry(EntryKind::Person, "Compare the caches, and show me the call."),
+                     entry(EntryKind::AI, "| Cache | Hits | What it holds |\n|---|---:|---|\n| glyphs | 98,211 | one bitmap for each "
+                                          "face, size and subpixel place |\n| pictures | 512 | the decoded pixels |\n\n```cpp\n"
+                                          "for (const auto& cache : caches) {\n    if (cache.misses * 20 > cache.hits) report(cache);\n"
+                                          "}\n```\n\nOnly `pictures` is near the line.")};
+    }));
+    write("person-long", one([](SessionView& s) {
+        s.entries = {entry(EntryKind::Person, "Please look at the ring test on the second machine and tell me what you find there when "
+                                              "you have the time today."),
+                     entry(EntryKind::Person, "one\ntwo\nthree"), entry(EntryKind::Person, "> a quoted line\nand what I say to it")};
+    }));
+    // The strip and the whole window.
+    write("signed-out", one(), [](Sessions& s) {
+        auto ais = s.ais();
+        ais[0].readiness = Readiness::NotReady;
+        ais[0].readyReason = "ada is not signed in.";
+        ais[0].readyFix = "Sign in to work.";
+        ais[0].accounts[0].needsSignIn = true;
+        s.setAIs(std::move(ais));
+    });
+    write("not-ready", one([](SessionView& s) { s.entries.clear(); }), [](Sessions& s) {
+        auto ais = s.ais();
+        ais[0].readiness = Readiness::NotReady;
+        ais[0].readyReason = "claude is not installed on this machine.";
+        ais[0].readyFix = "Install it.";
+        s.setAIs(std::move(ais));
+    });
+    write("no-ais", {}, [](Sessions& s) { s.setAIs({}); });
+    write("many-ais", one(), [](Sessions& s) {
+        std::vector<ServerAI> ais;
+        for (const char* n : {"ada", "brook", "cleo", "margaret-the-second", "eve", "finn", "gale", "hope", "iris", "june", "kit", "lou"}) {
+            ServerAI ai;
+            ai.name = n;
+            ai.readiness = Readiness::Ready;
+            ais.push_back(ai);
+        }
+        s.setAIs(std::move(ais));
+    });
+    write("sign-in", one(), [](Sessions& s) {
+        SignInOffer offer;
+        offer.id = 9;
+        offer.account = "spare";
+        offer.provider = "claude";
+        offer.host = "server.test";
+        s.setOffers({offer});
+    });
+    write("two-dashboards", one(), [](Sessions& s) {
+        s.setDashboards({Dashboard{"Sprint", "http://127.0.0.1:9/board"}, Dashboard{"Builds", "http://127.0.0.1:9/builds"}});
+    });
     write("no-sessions", {});
     return 0;
 }
