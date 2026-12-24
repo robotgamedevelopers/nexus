@@ -2754,8 +2754,12 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
            << "(allow process-fork)\n"
            << "(allow signal (target self) (target children))\n"
            << "(allow sysctl-read)\n"
-           // Another process's arguments and environment (every walled program runs as one login), never read from here.
-           << "(deny sysctl-read (sysctl-name \"kern.procargs2\") (sysctl-name \"kern.procargs\"))\n"
+           // macOS has no wall between the processes of one login here: the kernel never asks the sandbox about
+           // KERN_PROCARGS and KERN_PROCARGS2, so a walled program reads the arguments and the environment of any other
+           // process of its login (all but the environment of one signed `restrict`, such as Apple's own), whatever
+           // this profile says, with no sysctl-read at all too (macOS 27.3 26C5035r, 2026-12-24). No rule is written
+           // here for it: it would promise what is not so. The guard is that a secret stands in neither for longer
+           // than it must: EnvArgvGuard, and secrets given by descriptor.
            // v1's mach-lookup set (tools/sandbox/darwin.sb.tmpl at v1.0.80): opendirectoryd.libinfo for getpwuid and
            // getaddrinfo, system.logger for os_log, trustd.agent for TLS trust. com.apple.SecurityServer (securityd,
            // the user's Keychain) is left out on purpose, as v1 has since #1823.
