@@ -402,7 +402,7 @@ public:
     void pump_sync();
     sync::ServerSync* server_sync() noexcept { return server_sync_.get(); }
     // A window on another machine, over a link of its own (app/engine/window_door.h), beside core's own window: the same
-    // records, commands, images, files and secrets. `window` names it from here on; the transport outlives detach_window.
+    // records, commands, images, files, secrets and terminals. `window` names it from here on; the transport outlives detach_window.
     [[nodiscard]] core::platform::Status attach_window(sync::ChannelTransport& transport, std::uint64_t& window);
     void detach_window(std::uint64_t window);
     const std::string& state_dir() const noexcept { return cfg_.state_dir; }
@@ -648,6 +648,7 @@ private:
                                                        sync::ServerOptions options);
     struct AttachedWindow {
         std::unique_ptr<sync::ServerSync> sync;
+        std::unique_ptr<terminals::TerminalServerLink> terminals;
         std::uint64_t connection = 0;
     };
     std::map<std::uint64_t, AttachedWindow> windows_;   // attach_window's, by name
@@ -655,7 +656,7 @@ private:
     std::string window_name_key_;   // what names a window's commands where every window reads (ServerOptions::public_name)
     // A window whose id another says is ended: its link finds no sync at its next turn (window_door.cpp).
     sync::WindowClaims claims_{[this](std::uint64_t window) { detach_window(window); }};
-    void open_terminals(sync::ChannelTransport& transport);
+    std::unique_ptr<terminals::TerminalServerLink> open_terminals(sync::ChannelTransport& transport);
     std::unique_ptr<terminals::TerminalCentre> terminals_;
     std::unique_ptr<terminals::TerminalServerLink> terminal_link_;
     std::uint64_t next_sync_conn_id_ = 1;

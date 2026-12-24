@@ -3999,7 +3999,7 @@ Status UnifiedServerEngine::start_sync_channel(sync::ChannelTransport& transport
         return Status{Code::os, 0, "ServerSync::start failed: " + st.message};
     }
     if (secrets_ && whole_window) secrets_->attach(0, transport);
-    open_terminals(transport);
+    terminal_link_ = open_terminals(transport);
     return Status{};
 }
 
@@ -4035,6 +4035,7 @@ Status UnifiedServerEngine::attach_window(sync::ChannelTransport& transport, std
     if (const auto st = made.sync->start(); !st.is_ok()) {
         return Status{Code::os, 0, "ServerSync::start failed: " + st.message};
     }
+    made.terminals = open_terminals(transport);
     windows_.emplace(name, std::move(made));
     if (secrets_) secrets_->attach(name, transport);
     window = name;
