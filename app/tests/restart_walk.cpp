@@ -109,6 +109,7 @@ struct Proc {
     std::uint64_t boot_id = 0;      // Codex: the id of the boot request it has not answered
     int boot_kind = 0;              // 1 initialize, 2 thread open
     std::vector<std::string> steer_uuids;  // Claude: the steers written into the open turn, to be taken at its end
+    std::vector<std::uint64_t> steer_calls;  // Codex: the steers written into the open turn, answered as it ends
     std::uint64_t turn = 0;         // Mock: the turn of the last Send line
     std::uint64_t turns = 0;        // turn lines written
     bool turn_open = false;         // a turn line was written and no end was sent for it
@@ -273,6 +274,9 @@ private:
                 p.turn_open = true;
                 p.turn_started = false;
                 p.stop_written = false;
+                p.steer_calls.clear();
+            } else if (line.find("\"method\":\"turn/steer\"") != std::string_view::npos) {
+                p.steer_calls.push_back(json_id(line).value_or(0));
             } else if (line.find("\"method\":\"turn/interrupt\"") != std::string_view::npos) {
                 p.stop_written = true;
             }
@@ -852,6 +856,11 @@ struct Walk {
                     emit(*p, R"({"method":"turn/started","params":{"threadId":")" + thread_id(t) +
                                  R"(","turn":{"id":"vt-)" + std::to_string(p->turns) + R"("}}})");
                 }
+                // Codex answers each steer it took; nexus's turn ends when all are answered (models/HarnessSteers.tla).
+                for (const std::uint64_t id : p->steer_calls)
+                    emit(*p, "{\"id\":" + std::to_string(id) + R"(,"result":{"turnId":"vt-)" + std::to_string(p->turns) +
+                                 R"("}})");
+                p->steer_calls.clear();
                 emit(*p, R"({"method":"turn/completed","params":{"threadId":")" + thread_id(t) +
                              R"(","turn":{"id":"vt-)" + std::to_string(p->turns) + R"(","status":")" +
                              (p->stop_written ? "interrupted" : "completed") + R"("}}})");

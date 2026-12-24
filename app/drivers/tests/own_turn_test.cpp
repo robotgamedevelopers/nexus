@@ -216,6 +216,16 @@ void a_steer_never_answered_does_not_hold_the_turn(Harness h) {
     CHECK(r.snap().open_turn == first + 1 && r.count("MAIL-FROM-BO") == 2);
 }
 
+// v1 driver.py:539-540: an answer to a call nexus never made fails the turn at once, whatever steer is unanswered.
+void an_answer_to_no_call_fails_the_turn_at_once(Harness h) {
+    Rig r(h);
+    const std::uint64_t first = r.person("work");
+    r.takes("t1");
+    r.peer_steer("MAIL-FROM-BO");
+    r.out(R"({"jsonrpc":"2.0","id":987654,"error":{"code":-32603,"message":"no such call"}})");
+    CHECK(r.snap().open_turn != first && r.snap().last_turn_errored);
+}
+
 // v1 backends.py codex_turn, raise_failed: a turn that failed waits as well, and what it did not take is kept.
 void a_failed_turn_gives_the_steer_back() {
     Rig r(Harness::Codex);
@@ -522,6 +532,7 @@ int main(int argc, char** argv) {
         RUN(a_steer_refused_after_the_end_goes_first_in_the_next_turn(h));
         RUN(a_steer_taken_after_the_end_is_given_once(h));
         RUN(a_steer_never_answered_does_not_hold_the_turn(h));
+        RUN(an_answer_to_no_call_fails_the_turn_at_once(h));
     }
     RUN(a_failed_turn_gives_the_steer_back());
     RUN(an_unwritten_steer_outlives_antigravitys_error());

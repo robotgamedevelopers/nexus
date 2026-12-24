@@ -538,6 +538,7 @@ private:
     std::vector<proto::DriverMessage> held_end_;
     std::string held_end_id_;
     std::uint64_t held_end_since_ms_ = 0;
+    bool stray_answer_ = false;  // the line being read answers a call nexus never made: the end it brings waits for nothing
     // Codex's and Muse's own turns: the one that runs or was last seen, and those whose lines wait to be read again.
     std::string own_turn_id_;
     std::set<std::string> own_turn_ids_;

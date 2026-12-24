@@ -249,13 +249,16 @@ void HarnessAdapter::settle_turn_end(std::uint64_t active_turn, std::vector<prot
         return;
     const auto end = std::find_if(events_out.begin(), events_out.end(),
                                   [&](const proto::DriverMessage& e) { return ends_turn(e, active_turn); });
-    if (end != events_out.end()) {
+    const bool end_now = end != events_out.end();
+    if (end_now) {
         if (held_end_.empty()) held_end_since_ms_ = now_ms;
         held_end_.assign(std::make_move_iterator(end), std::make_move_iterator(events_out.end()));
         events_out.erase(end, events_out.end());
         held_end_id_ = harness_ == Harness::Muse ? muse_closed_turn_id_ : codex_last_closed_id_;
     }
-    if (held_end_.empty() || steers_unanswered() != 0) return;
+    // An answer to a call nexus never made fails the turn there and then (v1 driver.py:539-540).
+    const bool at_once = end_now && std::exchange(stray_answer_, false);
+    if (held_end_.empty() || (steers_unanswered() != 0 && !at_once)) return;
     for (auto& e : held_end_) events_out.push_back(std::move(e));
     held_end_.clear();
     held_end_id_.clear();

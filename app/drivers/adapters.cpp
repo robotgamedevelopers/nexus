@@ -2795,6 +2795,7 @@ bool HarnessAdapter::acp_prompt_usage(const JsonValue& usage, proto::Usage& out)
 Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t active_turn,
                                         std::vector<proto::DriverMessage>& events_out,
                                         std::uint64_t now_ms) {
+    stray_answer_ = false;
     Status read = read_vendor_line(line, active_turn, events_out, now_ms);
     if (read.is_ok()) {
         settle_turn_end(active_turn, events_out, now_ms);
@@ -2841,6 +2842,10 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
     if (answer_agent_request(doc, now_ms)) return Status::ok();
     if (take_codex_goal_answer(doc, events_out)) return Status::ok();
     if (take_call_answer(doc)) return Status::ok();
+    {
+        const auto answered = doc.get("method") == nullptr ? doc.get_u64("id") : std::nullopt;
+        stray_answer_ = answered && p0_req_id_ != 0 && *answered != p0_req_id_ && steer_calls_.count(*answered) == 0;
+    }
 
     if ((harness_ == Harness::Claude || harness_ == Harness::Codex) && active_turn != reply_turn_) {
         reply_turn_ = active_turn;
