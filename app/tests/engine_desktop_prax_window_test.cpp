@@ -76,6 +76,7 @@ void test_prax_header(const char* repo_root) {
     if (!opening.ok()) throw std::runtime_error("fresh server: " + opening.what);
 
     Desktop desktop(server, config);
+    desktop.open_board();
     const auto alpha = desktop.tab("alpha");
     const auto beta = desktop.tab("beta");
     desktop.select(alpha);

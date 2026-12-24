@@ -94,7 +94,9 @@ void test_dashboards_reach_the_window(const char* repo_root) {
             for (const auto& tab : window.shell().tab_strip().tabs()) {
                 if (tab.title == title) require(window.shell().select_tab(tab.tab_id, 1.0).is_ok(), "a tab is chosen");
             }
-            window.render_once();
+            nexus::core::interface::Input passing;   // the window keeps what shows at the next input
+            passing.kind = nexus::core::interface::InputKind::pointer_move;
+            window.window().route_input(passing);
             require(showing(window) == title, "and shows");
             return began;
         };

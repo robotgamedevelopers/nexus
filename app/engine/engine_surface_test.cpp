@@ -36,6 +36,11 @@ bool stock_ai_composer(const ae::EngineConfig& config) {
     if (!expect(engine.open().ok(), "open stock script tree")) return false;
     auto& shell = engine.shell();
 
+    nexus::app::window::TabState board;
+    board.tab_id = 1;
+    board.group = nexus::app::window::TabGroup::Dashboard;
+    board.title = "Dashboard";
+    if (!expect(shell.open_tab(board).is_ok(), "open a dashboard's tab")) return false;
     nexus::app::window::TabState tab;
     tab.tab_id = 2;
     tab.session_id = 101;
