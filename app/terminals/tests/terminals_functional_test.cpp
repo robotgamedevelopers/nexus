@@ -371,8 +371,9 @@ void test_asks() {
     Rig r;
     const TerminalId id = r.open();
     r.window.input(id, "stty -echo raw; i=0; while [ $i -lt 15000 ]; do printf '\\033[6n\\033[c'; i=$((i+1)); done;"
-                       " sleep 0.3; stty sane; echo asked-$((6*7)); read x; echo got-$((6*7))\r");
-    CHECK(r.until([&] { const auto v = r.find(id); return v && text_of(*v).find("asked-42") != std::string::npos; }));
+                       " sleep 0.3; stty sane; : > " + work + "/asked; read x; echo got-$((6*7))\r");
+    // A file, not a line: the answers it did not read are echoed next, and may scroll any line away.
+    CHECK(r.until([&] { return ::access((work + "/asked").c_str(), F_OK) == 0; }));
     r.window.input(id, "\x15\r");      // ends the line the kept answers began
     CHECK(r.shows(id, "got-42"));
     r.window.input(id, "echo still-$((6*7))\r");
@@ -429,7 +430,7 @@ int main(int argc, char** argv) {
         if (::mkdtemp(dir) == nullptr || ::realpath(dir, real) == nullptr) return 2;
         work = real;
         run();
-        for (const char* f : {"/pid", "/stubborn", "/while", "/stop"}) ::unlink((work + f).c_str());
+        for (const char* f : {"/pid", "/stubborn", "/while", "/stop", "/asked"}) ::unlink((work + f).c_str());
         ::rmdir(work.c_str());
         if (failures != 0) return 1;
         std::printf("app_terminals_functional_test %s: ok\n", name.c_str());

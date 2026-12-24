@@ -20,6 +20,7 @@
 #pragma once
 
 #include "terminal_book.h"
+#include "terminal_history.h"
 #include "terminal_host.h"
 #include "terminal_modes.h"
 #include "terminal_screen.h"

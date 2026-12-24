@@ -28,11 +28,10 @@
    Bug names the reversed witness's fault, "none" for the code's behaviour. *)
 EXTENDS Integers, Sequences, FiniteSets
 
-CONSTANTS Clients, Slots, MaxSends, MaxRestarts, Bug
+CONSTANTS Clients, Slots, Sizes, MaxSends, MaxRestarts, MostKept, Bug
 
 States == {"none", "running", "ended", "kept", "closed", "lost"}
 Seen == {"absent", "running", "ended", "restarted"}
-Sizes == {1, 2}
 
 VARIABLES
     epoch,      \* the run of the server
@@ -46,19 +45,20 @@ VARIABLES
     linked,     \* per window: its link is up and welcomed
     sends,      \* per window: how many actions it ever made (the bound); each create and key is one of these numbers
     delivered,  \* per slot: the input its shell was given, in order: [c, key, ep]
+    kept,       \* the slots of the kept terminals, in the order they were closed
     made,       \* every terminal made: [c, key] of its create, in order
     seen,       \* per window, per slot: what its tab shows
     seenEp      \* per window, per slot: the epoch of the terminal its tab shows
 
-vars == <<epoch, term, applied, outbox, acked, cursor, went, knows, linked, sends, delivered, made, seen, seenEp>>
-server == <<epoch, term, applied, delivered, made>>
+vars == <<epoch, term, applied, outbox, acked, cursor, went, knows, linked, sends, delivered, kept, made, seen, seenEp>>
+server == <<epoch, term, applied, delivered, kept, made>>
 tabs == <<seen, seenEp>>
 
 Live(s) == term[s].state \in {"running", "ended"} /\ term[s].ep = epoch
 
 TypeOK ==
     /\ epoch \in 0..MaxRestarts
-    /\ term \in [Slots -> [state : States, ep : 0..MaxRestarts, size : Sizes]]
+    /\ term \in [Slots -> [state : States, ep : 0..MaxRestarts, size : Sizes \cup {1}]]
     /\ \A c \in Clients :
            /\ sends[c] \in 0..MaxSends
            /\ 0 <= acked[c] /\ acked[c] <= cursor[c] /\ cursor[c] <= Len(outbox[c]) /\ Len(outbox[c]) <= sends[c]
@@ -66,6 +66,8 @@ TypeOK ==
            /\ knows[c] \in 0..epoch
            /\ (linked[c] => knows[c] = epoch)
            /\ (knows[c] = epoch => acked[c] <= applied[c] /\ applied[c] <= Len(outbox[c]))
+    /\ {kept[i] : i \in 1..Len(kept)} = {s \in Slots : term[s].state = "kept"} /\ Len(kept) <= MostKept
+    /\ \A i, j \in 1..Len(kept) : i # j => kept[i] # kept[j]
     /\ seen \in [Clients -> [Slots -> Seen]]
     /\ seenEp \in [Clients -> [Slots -> 0..MaxRestarts]]
 
@@ -81,6 +83,7 @@ Init ==
     /\ linked = [c \in Clients |-> TRUE]
     /\ sends = [c \in Clients |-> 0]
     /\ delivered = [s \in Slots |-> <<>>]
+    /\ kept = <<>>
     /\ made = <<>>
     /\ seen = [c \in Clients |-> [s \in Slots |-> "absent"]]
     /\ seenEp = [c \in Clients |-> [s \in Slots |-> 0]]
@@ -104,45 +107,56 @@ Resize(c, s, z) ==
     /\ seen[c][s] \in {"running", "ended"} /\ seenEp[c][s] = knows[c]
     /\ Do(c, [kind |-> "resize", slot |-> s, ep |-> seenEp[c][s], key |-> 0, size |-> z])
 
-\* `k` 1: the shell is to be kept for a reopen.
+\* `k`: the most the window has kept for a reopen, this one with them (the code's keep_most); 0 ends the shell.
 Close(c, s, k) ==
     /\ seen[c][s] \in {"running", "ended"} /\ seenEp[c][s] = knows[c]
     /\ Do(c, [kind |-> "close", slot |-> s, ep |-> seenEp[c][s], key |-> 0, size |-> k])
 
-Reopen(c) == Do(c, [kind |-> "reopen", slot |-> 0, ep |-> 0, key |-> 0, size |-> 0])
+Reopen(c) == MostKept > 0 /\ Do(c, [kind |-> "reopen", slot |-> 0, ep |-> 0, key |-> 0, size |-> 0])
 
 \* ---- The server: TerminalServerLink::take, TerminalCentre::apply, TerminalBook::apply ----
 
 \* A slot a create may take: never one used in this run (the code's ids within a run only rise).
 Free == {s \in Slots : term[s].state = "none" \/ (term[s].state \in {"closed", "lost"} /\ term[s].ep # epoch)}
 
+Closed(t, s) == [t EXCEPT ![s].state = "closed"]
+Without(q, s) == SelectSeq(q, LAMBDA x : x # s)
+
 Effect(c, a) ==
     CASE a.kind = "create" ->
-            IF Free = {} THEN UNCHANGED <<term, delivered, made>>     \* outside the instance: the code has no bound
-            ELSE \E s \in Free :
-                    /\ term' = [term EXCEPT ![s] = [state |-> "running", ep |-> epoch, size |-> 1]]
-                    /\ delivered' = [delivered EXCEPT ![s] = <<>>]
-                    /\ made' = Append(made, [c |-> c, key |-> a.key])
+            IF Free = {} THEN UNCHANGED <<term, delivered, kept, made>>  \* outside the instance: the code has no bound
+            ELSE /\ \E s \in Free :
+                       /\ term' = [term EXCEPT ![s] = [state |-> "running", ep |-> epoch, size |-> 1]]
+                       /\ delivered' = [delivered EXCEPT ![s] = <<>>]
+                       /\ made' = Append(made, [c |-> c, key |-> a.key])
+                 /\ UNCHANGED kept
       [] a.kind = "input" ->
             /\ IF /\ term[a.slot].ep = epoch /\ (a.ep = epoch \/ Bug = "any_epoch")
                   /\ (term[a.slot].state = "running" \/ (Bug = "input_after_end" /\ Live(a.slot)))
                THEN delivered' = [delivered EXCEPT ![a.slot] = Append(@, [c |-> c, key |-> a.key, ep |-> a.ep])]
                ELSE UNCHANGED delivered                         \* refused: ended, closed or another run's
-            /\ UNCHANGED <<term, made>>
+            /\ UNCHANGED <<term, kept, made>>
       [] a.kind = "resize" ->
             /\ IF Live(a.slot) /\ a.ep = epoch THEN term' = [term EXCEPT ![a.slot].size = a.size] ELSE UNCHANGED term
-            /\ UNCHANGED <<delivered, made>>
+            /\ UNCHANGED <<delivered, kept, made>>
       [] a.kind = "close" ->
-            /\ IF Live(a.slot) /\ a.ep = epoch
-               THEN term' = [term EXCEPT ![a.slot].state =
-                                IF a.size = 1 /\ term[a.slot].state = "running" THEN "kept" ELSE "closed"]
-               ELSE UNCHANGED term
+            /\ IF ~(Live(a.slot) /\ a.ep = epoch) THEN UNCHANGED <<term, kept>>
+               ELSE IF a.size = 0 \/ term[a.slot].state # "running" THEN term' = Closed(term, a.slot) /\ UNCHANGED kept
+               ELSE LET q == Append(kept, a.slot)
+                        n == IF Len(q) > a.size THEN Len(q) - a.size ELSE 0     \* past the most, the oldest go with it
+                        gone == {q[i] : i \in 1..n} IN
+                    /\ term' = [s \in Slots |-> IF s \in gone THEN [term[s] EXCEPT !.state = "closed"]
+                                                ELSE IF s = a.slot THEN [term[s] EXCEPT !.state = "kept"] ELSE term[s]]
+                    /\ kept' = SubSeq(q, n + 1, Len(q))
             /\ UNCHANGED <<delivered, made>>
       [] a.kind = "reopen" ->
-            /\ LET kept == {s \in Slots : \/ term[s].state = "kept"
-                                          \/ Bug = "reopen_gone" /\ term[s].state = "closed" /\ term[s].ep = epoch} IN
-               IF kept = {} THEN UNCHANGED term                  \* refused: none is kept
-               ELSE \E s \in kept : term' = [term EXCEPT ![s].state = "running"]
+            /\ IF Bug = "reopen_gone" /\ \E s \in Slots : term[s].state = "closed" /\ term[s].ep = epoch
+               THEN /\ \E s \in Slots : /\ term[s].state = "closed" /\ term[s].ep = epoch
+                                        /\ term' = [term EXCEPT ![s].state = "running"]
+                    /\ UNCHANGED kept
+               ELSE IF kept = <<>> THEN UNCHANGED <<term, kept>>         \* refused: none is kept
+               ELSE LET s == IF Bug = "reopen_oldest" THEN Head(kept) ELSE kept[Len(kept)] IN
+                    term' = [term EXCEPT ![s].state = "running"] /\ kept' = Without(kept, s)
             /\ UNCHANGED <<delivered, made>>
 
 \* The window puts what it holds on the link, at once unless the link is full.
@@ -162,7 +176,7 @@ Deliver(c) ==
        IF n = applied[c] + 1
        THEN applied' = [applied EXCEPT ![c] = n] /\ Effect(c, outbox[c][n])
        ELSE /\ UNCHANGED applied
-            /\ IF Bug = "replay" THEN Effect(c, outbox[c][n]) ELSE UNCHANGED <<term, delivered, made>>
+            /\ IF Bug = "replay" THEN Effect(c, outbox[c][n]) ELSE UNCHANGED <<term, delivered, kept, made>>
     /\ UNCHANGED <<epoch, outbox, acked, went, knows, linked, sends, tabs>>
 
 \* The server's word of what it applied reaches the window, which holds those no longer and does not send them again.
@@ -177,12 +191,13 @@ Ack(c) ==
 Exit(s) ==
     /\ term[s].state = "running"
     /\ term' = [term EXCEPT ![s].state = "ended"]
-    /\ UNCHANGED <<epoch, applied, outbox, acked, cursor, went, knows, linked, sends, delivered, made, tabs>>
+    /\ UNCHANGED <<epoch, applied, outbox, acked, cursor, went, knows, linked, sends, delivered, kept, made, tabs>>
 
-\* A kept terminal's time is past, or its shell ends, or it is the oldest past the most kept: it goes.
+\* A kept terminal's time is past, or its shell ends: it goes.
 Expire(s) ==
     /\ term[s].state = "kept"
-    /\ term' = [term EXCEPT ![s].state = "closed"]
+    /\ term' = Closed(term, s)
+    /\ kept' = Without(kept, s)
     /\ UNCHANGED <<epoch, applied, outbox, acked, cursor, went, knows, linked, sends, delivered, made, tabs>>
 
 Detach(c) ==
@@ -191,7 +206,7 @@ Detach(c) ==
     /\ IF Bug = "detach_kills"
        THEN term' = [s \in Slots |-> IF term[s].state = "running" THEN [term[s] EXCEPT !.state = "ended"] ELSE term[s]]
        ELSE UNCHANGED term
-    /\ UNCHANGED <<epoch, applied, outbox, acked, cursor, went, knows, sends, delivered, made, tabs>>
+    /\ UNCHANGED <<epoch, applied, outbox, acked, cursor, went, knows, sends, delivered, kept, made, tabs>>
 
 IsCreate(a) == a.kind = "create"
 
@@ -219,6 +234,7 @@ Restart ==
                                 ELSE term[s]]
     /\ applied' = [c \in Clients |-> 0]
     /\ linked' = [c \in Clients |-> FALSE]
+    /\ kept' = <<>>
     /\ UNCHANGED <<outbox, acked, cursor, went, knows, sends, delivered, made, tabs>>
 
 \* ---- The window takes the state the server sends (terminal_view.h terminal_fate) ----
@@ -249,11 +265,14 @@ Dismiss(c, s) ==
 Next ==
     \/ \E c \in Clients :
         \/ Create(c) \/ Reopen(c) \/ Goes(c) \/ Deliver(c) \/ Ack(c) \/ Detach(c) \/ Attach(c) \/ Sync(c)
-        \/ \E s \in Slots : Input(c, s) \/ Close(c, s, 0) \/ Close(c, s, 1) \/ Dismiss(c, s) \/ \E z \in Sizes : Resize(c, s, z)
+        \/ \E s \in Slots : Input(c, s) \/ Dismiss(c, s) \/ (\E k \in 0..MostKept : Close(c, s, k)) \/ \E z \in Sizes : Resize(c, s, z)
     \/ \E s \in Slots : Exit(s) \/ Expire(s)
     \/ Restart
 
 Fairness == \A c \in Clients : WF_vars(Goes(c)) /\ WF_vars(Bug # "apply_stalls" /\ Deliver(c)) /\ WF_vars(Sync(c))
+
+\* A constraint for the instance with many actions: a window holds at most two at a time (the others hold all of theirs).
+FewHeld == \A c \in Clients : Len(outbox[c]) - acked[c] <= 2
 
 Spec == Init /\ [][Next]_vars /\ Fairness
 SafeSpec == Init /\ [][Next]_vars
@@ -268,6 +287,10 @@ InputOnlyToItsRun ==
     \A s \in Slots : \A i \in 1..Len(delivered[s]) : delivered[s][i].ep = term[s].ep
 
 CreateOnce == \A i, j \in 1..Len(made) : i # j => made[i] # made[j]
+
+\* A reopen brings back the one closed last of those kept.
+NewestFirst ==
+    [][\A s \in Slots : (term[s].state = "kept" /\ term'[s].state = "running") => s = kept[Len(kept)]]_vars
 
 ReopenedLives ==
     [][\A s \in Slots : (term[s].state \in {"closed", "ended", "lost"} /\ term'[s].state = "running")

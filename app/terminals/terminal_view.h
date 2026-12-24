@@ -93,8 +93,9 @@ enum class TerminalFate : std::uint8_t { Running, Ended, Restarted, Closed };
 // changed; the input modes that changed; then the cursor. Safe in an
 // emulator the window owns: autowrap goes off first, so a row wider than the screen is cut and not wrapped; no mode but
 // the input modes and the alternate screen is ever set; and a row holding any control but SGR (clean_row) is dropped rather than written.
+// `most_history`: the lines the emulator keeps, as the server does.
 [[nodiscard]] std::string paint_terminal(const TerminalView* held, const TerminalView& now, std::uint32_t columns,
-                                         std::uint32_t rows);
+                                         std::uint32_t rows, std::uint32_t most_history = kMaxTerminalHistory);
 
 // What is typed: bytes whose moves leave no copy behind, as a short std::string's would.
 using InputBytes = std::vector<std::uint8_t>;

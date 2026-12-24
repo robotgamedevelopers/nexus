@@ -18,7 +18,7 @@ using store::Reader;
 using store::Writer;
 
 constexpr std::uint32_t kMagic = 0x4D54584Eu;   // "NXTM"
-constexpr std::uint16_t kVersion = 1;
+constexpr std::uint16_t kVersion = 2;
 
 // Frame types.
 constexpr std::uint8_t kGreeting = 1;   // server: epoch. To a window that speaks before a hello on this link: say it.
@@ -27,7 +27,7 @@ constexpr std::uint8_t kWelcome = 3;    // server: token, epoch, applied, served
 constexpr std::uint8_t kAction = 4;     // window: epoch, number, acked, the action
 constexpr std::uint8_t kAck = 5;        // server: token, applied, then each refusal not yet acked: number, why
 constexpr std::uint8_t kState = 6;      // server: token, number, flags, items
-constexpr std::uint8_t kStateAck = 7;   // window: number (0: no state, the refusals alone), acked
+constexpr std::uint8_t kStateAck = 7;   // window: number (0: no state, the refusals alone), its frames taken, acked
 
 constexpr std::uint8_t kFirst = 1, kLast = 2, kWhole = 4;       // of kState
 constexpr std::uint8_t kItemKeep = 1, kItemTerminal = 2, kItemRow = 3, kItemHistory = 4, kItemEnd = 0;
@@ -201,6 +201,109 @@ void TerminalCentre::refresh() {
 
 // ---- The server's end ----
 
+// The frames of one state: every terminal in id order, kept as it was or its header, the lines its history gained and the
+// rows that changed; what is not named is gone. Made a frame at a time, from screens that no longer change.
+class TerminalServerLink::StateWriter {
+public:
+    StateWriter(std::vector<TerminalRef> before, std::vector<TerminalRef> now, std::uint64_t number, bool whole)
+        : before_(std::move(before)), now_(std::move(now)), number_(number),
+          flags_(static_cast<std::uint8_t>(kFirst | (whole ? kWhole : 0))) {}
+
+    bool done() const { return done_; }
+
+    // The next frame's body, onto `w`, which names the window it is for.
+    Bytes next(Writer w) {
+        w.u64(number_);
+        const std::size_t flags_at = w.out().size();
+        w.u8(flags_);
+        flags_ = 0;
+        while (view_ < now_.size() && put(w)) {}
+        w.u8(kItemEnd);
+        if (view_ == now_.size()) {
+            done_ = true;
+            w.out()[flags_at] = static_cast<std::uint8_t>(w.out()[flags_at] | kLast);
+        }
+        return w.take();
+    }
+
+private:
+    static bool room(const Writer& w, std::size_t need) { return w.out().size() + need + 1 <= kMaxBody; }
+
+    // Puts what is next of the view at hand; false when the frame has no room for it.
+    bool put(Writer& w) {
+        const TerminalView& v = *now_[view_];
+        if (!opened_) return open(w, v);
+        while (line_ < v.history_end()) {
+            const LineRef& line = (*v.history)[line_ - v.history_first];
+            const bool fits = line->size() <= kMaxRow;
+            if (!room(w, 1 + 4 + (fits ? line->size() : 0))) return false;
+            w.u8(kItemHistory);
+            w.str(fits ? std::string_view(*line) : std::string_view());
+            ++line_;
+        }
+        for (; row_ < v.lines.size(); ++row_) {
+            const LineRef& line = v.lines[row_];
+            if (all_rows_ ? line->empty() : (*had_)->lines[row_] == line || *(*had_)->lines[row_] == *line) continue;
+            const bool fits = line->size() <= kMaxRow;
+            if (!room(w, 1 + 4 + 4 + (fits ? line->size() : 0))) return false;
+            w.u8(kItemRow);
+            w.u32(static_cast<std::uint32_t>(row_));
+            w.str(fits ? std::string_view(*line) : std::string_view());
+        }
+        opened_ = false;
+        ++view_;
+        return true;
+    }
+
+    bool open(Writer& w, const TerminalView& v) {
+        had_ = find_view(before_, v.id);
+        if (had_ != nullptr && (*had_ == now_[view_] || **had_ == v)) {
+            if (!room(w, 1 + 8)) return false;
+            w.u8(kItemKeep);
+            w.u64(v.id);
+            ++view_;
+            return true;
+        }
+        const std::string title = cut(v.title, kMaxText), ended = cut(v.ended, kMaxText);
+        if (!room(w, 1 + 8 + 1 + 8 + 8 + 4 * 5 + v.opener.size() + title.size() + v.modes.size() + ended.size() + 4 * 4 +
+                         2)) {
+            return false;
+        }
+        all_rows_ = had_ == nullptr || (*had_)->lines.size() != v.lines.size();
+        w.u8(kItemTerminal);
+        w.u64(v.id);
+        w.str(v.opener);
+        w.str(title);
+        w.u32(v.columns);
+        w.u32(v.rows);
+        w.u32(v.cursor_column);
+        w.u32(v.cursor_row);
+        w.u8(v.cursor_hidden ? 1 : 0);
+        w.str(v.modes);
+        w.str(ended);
+        w.u8(all_rows_ ? 1 : 0);
+        w.u8(v.alternate ? 1 : 0);
+        // The history: its first line's number, up to which number the window has it, and then the lines after that.
+        line_ = had_ == nullptr ? v.history_first : common_history(**had_, v);
+        w.u64(v.history_first);
+        w.u64(line_);
+        row_ = 0;
+        opened_ = true;
+        return true;
+    }
+
+    const std::vector<TerminalRef> before_, now_;
+    const std::uint64_t number_;
+    std::uint8_t flags_;
+    bool done_ = false;
+    std::size_t view_ = 0;              // the view at hand
+    bool opened_ = false;               // its header is out
+    bool all_rows_ = false;
+    const TerminalRef* had_ = nullptr;  // in before_
+    std::uint64_t line_ = 0;
+    std::size_t row_ = 0;
+};
+
 TerminalServerLink::TerminalServerLink(TerminalCentre& centre, sync::ChannelTransport& transport, bool owner)
     : centre_(centre), transport_(transport), owner_(owner) {}
 
@@ -213,6 +316,8 @@ Writer TerminalServerLink::for_window() const {
 }
 
 void TerminalServerLink::tick(std::size_t max_frames) {
+    // What the shells did first: a reopen must not bring back one that has just ended.
+    centre_.pull();
     receive_all(transport_, rx_);
     std::size_t at = 0;
     for (std::size_t n = 0; n < max_frames; ++n) {
@@ -238,7 +343,6 @@ void TerminalServerLink::tick(std::size_t max_frames) {
         queue(kGreeting, w.out());
     }
 
-    centre_.pull();
     flush();
     if (!token_.empty() && owner_) {
         // One at a time: what waits for the link is not made longer by the same words again.
@@ -258,8 +362,10 @@ void TerminalServerLink::tick(std::size_t max_frames) {
                 w.str(cut(why, kMaxWhy));
             }
             queue(kAck, w.out());
+            flush();        // a state goes only when nothing waits: an action every tick must not hold the screens back
         }
-        if (!state_in_flight_ && (whole_ || sent_revision_ != centre_.revision())) queue_state();
+        if (!state_ && (whole_ || sent_revision_ != centre_.revision())) start_state();
+        send_state();
     }
     flush();
 }
@@ -293,7 +399,7 @@ void TerminalServerLink::take(std::uint8_t type, ByteSpan body) {
         if (knows == centre_.epoch()) c.refusals.erase(c.refusals.begin(), c.refusals.upper_bound(acked));
         sent_.clear();
         whole_ = true;
-        state_in_flight_ = false;
+        state_.reset();
         ack_due_ = true;
         w.u64(c.applied);
         w.u8(1);
@@ -303,9 +409,13 @@ void TerminalServerLink::take(std::uint8_t type, ByteSpan body) {
     if (token_.empty() || !owner_) return;      // before this link's hello, or not the owner's
     if (type == kStateAck) {
         const std::uint64_t number = r.u64();
+        const std::uint64_t frames = r.u64();
         const std::uint64_t acked = r.u64();
         if (!r.ok()) return;
-        if (number != 0 && number == state_number_) state_in_flight_ = false;
+        if (state_ && number == state_number_) {
+            frames_taken_ = std::min(std::max(frames_taken_, frames), frames_sent_);
+            if (state_->done() && frames_taken_ == frames_sent_) state_.reset();
+        }
         TerminalCentre::Client& c = centre_.client(token_);
         c.refusals.erase(c.refusals.begin(), c.refusals.upper_bound(acked));
         if (!c.refusals.empty()) ack_due_ = true;       // those one frame could not hold
@@ -337,80 +447,24 @@ void TerminalServerLink::take(std::uint8_t type, ByteSpan body) {
     ack_due_ = true;
 }
 
-// Every terminal in id order: kept as it was, or its header and the rows that changed; what is not named is gone.
-void TerminalServerLink::queue_state() {
+TerminalServerLink::~TerminalServerLink() = default;
+
+void TerminalServerLink::start_state() {
     ++state_number_;
-    Writer w;
-    std::uint8_t first = static_cast<std::uint8_t>(kFirst | (whole_ ? kWhole : 0));
-    std::size_t flags_at = 0;
-    const auto begin = [&] {
-        w = for_window();
-        w.u64(state_number_);
-        flags_at = w.out().size();
-        w.u8(first);
-        first = 0;
-    };
-    const auto finish = [&](std::uint8_t flags) {
-        w.u8(kItemEnd);
-        w.out()[flags_at] = static_cast<std::uint8_t>(w.out()[flags_at] | flags);
-        queue(kState, w.out());
-    };
-    const auto room = [&](std::size_t need) {
-        if (w.out().size() + need + 1 <= kMaxBody) return;
-        finish(0);
-        begin();
-    };
-    begin();
-    for (const TerminalRef& v : centre_.views()) {
-        const TerminalRef* had = whole_ ? nullptr : find_view(sent_, v->id);
-        if (had != nullptr && (*had == v || **had == *v)) {
-            room(1 + 8);
-            w.u8(kItemKeep);
-            w.u64(v->id);
-            continue;
-        }
-        const bool rows_too = had == nullptr || (*had)->lines.size() != v->lines.size();
-        const std::string title = cut(v->title, kMaxText), ended = cut(v->ended, kMaxText);
-        room(1 + 8 + 1 + 8 + 8 + 4 * 5 + v->opener.size() + title.size() + v->modes.size() + ended.size() + 4 * 4 + 2);
-        w.u8(kItemTerminal);
-        w.u64(v->id);
-        w.str(v->opener);
-        w.str(title);
-        w.u32(v->columns);
-        w.u32(v->rows);
-        w.u32(v->cursor_column);
-        w.u32(v->cursor_row);
-        w.u8(v->cursor_hidden ? 1 : 0);
-        w.str(v->modes);
-        w.str(ended);
-        w.u8(rows_too ? 1 : 0);
-        w.u8(v->alternate ? 1 : 0);
-        // The history: its first line's number, up to which number the window has it, and the lines after that.
-        const std::uint64_t common = had == nullptr ? v->history_first : common_history(**had, *v);
-        w.u64(v->history_first);
-        w.u64(common);
-        for (std::uint64_t n = common; n < v->history_end(); ++n) {
-            const LineRef& line = (*v->history)[n - v->history_first];
-            const bool fits = line->size() <= kMaxRow;
-            room(1 + 4 + (fits ? line->size() : 0));
-            w.u8(kItemHistory);
-            w.str(fits ? std::string_view(*line) : std::string_view());
-        }
-        for (std::size_t i = 0; i < v->lines.size(); ++i) {
-            const LineRef& line = v->lines[i];
-            if (rows_too ? line->empty() : (*had)->lines[i] == line || *(*had)->lines[i] == *line) continue;
-            const bool fits = line->size() <= kMaxRow;
-            room(1 + 4 + 4 + (fits ? line->size() : 0));
-            w.u8(kItemRow);
-            w.u32(static_cast<std::uint32_t>(i));
-            w.str(fits ? std::string_view(*line) : std::string_view());
-        }
-    }
-    finish(kLast);
+    frames_sent_ = frames_taken_ = 0;
+    state_ = std::make_unique<StateWriter>(whole_ ? std::vector<TerminalRef>() : std::move(sent_), centre_.views(),
+                                           state_number_, whole_);
     sent_ = centre_.views();
     sent_revision_ = centre_.revision();
-    state_in_flight_ = true;
     whole_ = false;
+}
+
+void TerminalServerLink::send_state() {
+    while (state_ && !state_->done() && out_.empty() && frames_sent_ < frames_taken_ + kFramesAhead) {
+        queue(kState, state_->next(for_window()));
+        ++frames_sent_;
+        flush();
+    }
 }
 
 // ---- The window's end ----
@@ -437,7 +491,7 @@ void TerminalWindowLink::link_up() {
     broken_ = mute_ = false;
     rx_.clear();
     staging_.reset();
-    state_ack_due_ = 0;
+    state_ack_due_ = state_frames_ = 0;
 }
 
 bool TerminalWindowLink::send(std::uint8_t type, const Bytes& body) {
@@ -476,6 +530,7 @@ void TerminalWindowLink::tick() {
             at = 0;
             break;
         }
+        ++taken_;
         at += size;
     }
     if (at != 0) erase_front(rx_, at);
@@ -493,6 +548,7 @@ void TerminalWindowLink::tick() {
     if (state_ack_due_ != 0 || ack_due_) {
         Writer w;
         w.u64(state_ack_due_);
+        w.u64(state_ack_due_ != 0 ? state_frames_ : 0);
         w.u64(acked_);
         if (send(kStateAck, w.out())) {
             state_ack_due_ = 0;
@@ -676,6 +732,9 @@ bool TerminalWindowLink::take_state(ByteSpan body) {
         if (!staging_->whole && !current_) return false;
     }
     if (!staging_ || staging_->number != number) return false;
+    if ((flags & kFirst) != 0) state_frames_ = 0;
+    ++state_frames_;
+    state_ack_due_ = number;
     Staging& s = *staging_;
     const auto close_open = [&] {
         if (!s.open) return;
@@ -759,7 +818,6 @@ bool TerminalWindowLink::take_state(ByteSpan body) {
     close_open();
     held_ = std::move(s.done);
     staging_.reset();
-    state_ack_due_ = number;
     current_ = true;
     broken_ = false;
     ++revision_;

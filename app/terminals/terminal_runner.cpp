@@ -126,6 +126,7 @@ bool TerminalRunner::pull(TerminalReport& out) {
     s_->reported = false;
     out = std::move(s_->report);
     s_->report = TerminalReport{};
+    ring(s_->wake[1]);
     return true;
 }
 
@@ -153,6 +154,11 @@ void TerminalRunner::run(const std::shared_ptr<Shared>& s) {
         for (TerminalEffect& e : orders) shells.apply(std::move(e));
         orders.clear();
         if (!shells.serve()) continue;
+        {
+            // The loop has not taken the last report: it is told of all of this in one, when it has (pull rings).
+            const std::lock_guard<std::mutex> g(s->mu);
+            if (s->reported) continue;
+        }
         TerminalReport next;
         shells.report(next);
         const std::lock_guard<std::mutex> g(s->mu);

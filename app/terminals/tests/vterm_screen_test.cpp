@@ -1,12 +1,12 @@
 // The server terminals' emulator (vterm/vterm_screen.cpp) as the server loads it: the module inside the application
 // module, a private copy of it loaded. v1.0.80's tests/server/terminals_test.cpp "rows", carried, and what the host
 // reads beside the rows.
+#include "terminal_history.h"
 #include "terminal_view.h"
 #include "vterm/vterm_module.h"
 
 #include <cstdio>
 #include <cstdlib>
-#include <map>
 #include <memory>
 #include <random>
 #include <string>
@@ -101,7 +101,7 @@ void test_facts() {
 
 // The server's emulator followed by a window's through the paint alone, over random output: after every step the
 // window's shows the same screen and keeps the same lines.
-std::shared_ptr<TerminalView> seen(const TerminalScreen& s, const std::shared_ptr<TerminalView>& before) {
+std::shared_ptr<TerminalView> seen(const TerminalScreen& s, KeptLines& kept) {
     auto v = std::make_shared<TerminalView>();
     v->columns = s.extent().columns;
     v->rows = s.extent().rows;
@@ -109,27 +109,22 @@ std::shared_ptr<TerminalView> seen(const TerminalScreen& s, const std::shared_pt
     v->cursor_row = s.cursor().row;
     v->alternate = s.alternate();
     for (std::uint32_t r = 0; r < v->rows; ++r) v->lines.push_back(std::make_shared<const std::string>(s.row(r)));
-    const auto h = s.history();
-    auto lines = std::make_shared<std::vector<LineRef>>();
-    static std::map<std::uint64_t, LineRef> painted;    // by revision, as the shells keep them
-    for (std::uint32_t i = 0; i < h.count; ++i) {
-        LineRef& line = painted[s.history_revision(i)];
-        if (!line) line = std::make_shared<const std::string>(s.history_row(i));
-        lines->push_back(line);
-    }
-    v->history_first = h.first;
-    v->history = lines;
-    (void)before;
+    kept.follow(s);
+    v->history_first = kept.first();
+    v->history = kept.lines();
     return v;
 }
 
-void test_follow() {
-    std::mt19937 rng(7);
+// `ahead`: lines written before the first step; past the most kept, every step works at the limit.
+void test_follow(unsigned seed, int steps, std::uint32_t ahead) {
+    std::mt19937 rng(seed);
+    KeptLines kept;
     std::uint32_t columns = 30, rows = 6;
     Vterm server(columns, rows), window(columns, rows);
     std::shared_ptr<TerminalView> held;
-    int wholes = 0;
-    for (int step = 0; step < 600; ++step) {
+    int wholes = 0, at_most = 0;
+    for (std::uint32_t i = 0; i < ahead; ++i) server.write("ahead " + std::to_string(i) + "\r\n");
+    for (int step = 0; step < steps; ++step) {
         switch (rng() % 12) {
             case 0: server.write("\x1b[" + std::to_string(rng() % 6 + 1) + ";1H"); break;
             case 1: server.write("\x1b[2J\x1b[H"); break;
@@ -151,12 +146,18 @@ void test_follow() {
                                  std::string(rng() % 40, 'x') + "\r\n");
                 }
         }
-        const auto now = seen(*server.s, held);
+        const auto now = seen(*server.s, kept);
         const std::string bytes = paint_terminal(held.get(), *now, columns, rows);
         wholes += bytes.find("\x1b[3J") != std::string::npos;
         window.write(bytes);
         held = now;
-        bool same = window.s->alternate() == now->alternate && window.s->history().count == now->history_size();
+        at_most += now->history_size() == kMaxTerminalHistory;
+        // What the server's follows is what its emulator keeps.
+        bool same = now->history_first == server.s->history().first && now->history_size() == server.s->history().count;
+        for (std::uint32_t i = 0; same && i < now->history_size(); ++i) {
+            same = *(*now->history)[i] == server.s->history_row(i);
+        }
+        same = same && window.s->alternate() == now->alternate && window.s->history().count == now->history_size();
         for (std::uint32_t r = 0; same && r < rows; ++r) same = window.s->row(r) == *now->lines[r];
         for (std::uint32_t i = 0; same && i < now->history_size(); ++i) {
             same = window.s->history_row(i) == *(*now->history)[i];
@@ -168,7 +169,8 @@ void test_follow() {
             return;
         }
     }
-    CHECK(wholes < 300);    // most steps are painted by what changed
+    CHECK(wholes < steps / 2);      // most steps are painted by what changed
+    CHECK(ahead < kMaxTerminalHistory || at_most > steps / 4);
 }
 
 }  // namespace
@@ -176,7 +178,9 @@ void test_follow() {
 int main() {
     test_rows();
     test_facts();
-    test_follow();
+    test_follow(7, 600, 0);
+    test_follow(8, 600, 0);
+    test_follow(9, 60, kMaxTerminalHistory + 50);
     if (failures != 0) return 1;
     std::printf("app_terminals_vterm_test: ok\n");
     return 0;

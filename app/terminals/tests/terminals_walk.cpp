@@ -32,6 +32,7 @@ namespace sync_ns = nexus::app::sync;
 constexpr int kClients = 2;
 constexpr std::uint32_t kSlots = 4;     // creates a run at most
 constexpr std::uint32_t kRestarts = 3;
+constexpr std::uint32_t kMostKept = 2;
 constexpr int kSends = 60;              // actions a window at most
 
 struct Delivered { int client; int key; std::uint32_t run; };
@@ -162,13 +163,13 @@ public:
                 case 'K': {
                     if (!mine || !live) break;
                     if (w.linked) ack(c);
-                    const std::uint32_t keep = below(2);
-                    w.window->close(t.id, keep * 100, 16);
+                    const std::uint32_t keep = below(kMostKept + 1);
+                    w.window->close(t.id, keep == 0 ? 0 : 100, keep);
                     return did(c, "close", x, keep);
                 }
                 case 'o':
-                    if (!room || !w.linked) break;
-                    ack(c);
+                    if (!room || (!any_kept() && below(8) != 0)) break;     // few with none kept
+                    if (w.linked) ack(c);
                     w.window->reopen("again");
                     return did(c, "reopen", 0, 0);
                 case 't':
@@ -257,7 +258,7 @@ public:
         o << "------------------------ MODULE AppTerminalsTraceData ------------------------\n"
           << "\\* Written by app_terminals_walk; do not edit.\nEXTENDS Integers, Sequences\n\n"
           << "TraceClients == 1.." << kClients << "\nTraceSlots == 1.." << kSlots << "\nTraceMaxSends == " << kSends
-          << "\nTraceRestarts == " << kRestarts << "\n\nTrace == <<\n";
+          << "\nTraceRestarts == " << kRestarts << "\nTraceMostKept == " << kMostKept << "\n\nTrace == <<\n";
         for (std::size_t i = 0; i < steps_.size(); ++i) o << "  " << steps_[i] << (i + 1 < steps_.size() ? ",\n" : "\n");
         o << ">>\n=============================================================================\n";
         return o.str();
@@ -342,6 +343,13 @@ private:
         return true;
     }
 
+    bool any_kept() const {
+        for (const auto& [id, e] : centre_->book().terminals()) {
+            if (e.kept) return true;
+        }
+        return false;
+    }
+
     // The kept terminals' time passes: the oldest kept goes.
     bool expire() {
         std::set<TerminalId> before;
@@ -402,8 +410,8 @@ private:
         // Hello and welcome, with no action read by the server yet.
         for (int i = 0; i < 6; ++i) {
             w.window->tick();
+            if (w.window->served() && w.window->current()) break;       // what it holds is on the link now
             w.server->tick(1);
-            if (w.window->served() && w.window->current()) break;
         }
         ack(c);
         if (w.window->epoch() != centre_->epoch()) fine_ = false;

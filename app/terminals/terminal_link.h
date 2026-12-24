@@ -14,7 +14,9 @@
 // same end.
 //
 // The screens: after a window's hello the server sends every terminal whole, then only the rows that changed, one state
-// at a time, the next when the window has the last: a slow link is sent the newest screen and never a backlog.
+// at a time, the next when the window has the last: a slow link is sent the newest screen and never a backlog. A state
+// of many frames (a long history) goes kFramesAhead at a time, each made only when the window has taken one before it, so
+// that no tick makes or sends more than that.
 //
 // A link that is not the owner's is answered so, and nothing it says is read further or kept.
 //
@@ -93,6 +95,8 @@ private:
 class TerminalServerLink {
 public:
     TerminalServerLink(TerminalCentre& centre, sync::ChannelTransport& transport, bool owner);
+    ~TerminalServerLink();
+    static constexpr std::uint64_t kFramesAhead = 4;
 
     // Reads what came (at most `max_frames` frames), then sends what is due. Never waits.
     void tick(std::size_t max_frames = static_cast<std::size_t>(-1));
@@ -101,7 +105,8 @@ private:
     void take(std::uint8_t type, store::ByteSpan body);
     void queue(std::uint8_t type, const store::Bytes& body);
     [[nodiscard]] store::Writer for_window() const;     // a body that names the window it is for
-    void queue_state();
+    void start_state();
+    void send_state();              // the state's next frames, as far as the window has taken those before
     void flush();                   // sends what waits, as far as the link takes it
 
     TerminalCentre& centre_;
@@ -114,7 +119,9 @@ private:
     std::vector<TerminalRef> sent_; // what the window holds once it has the state in flight
     std::uint64_t sent_revision_ = 0;
     std::uint64_t state_number_ = 0;
-    bool state_in_flight_ = false;
+    std::uint64_t frames_sent_ = 0, frames_taken_ = 0;      // of the state in flight
+    class StateWriter;
+    std::unique_ptr<StateWriter> state_;                    // the state in flight; null: none
     bool whole_ = true;             // the next state replaces what the window holds
 };
 
@@ -159,6 +166,8 @@ public:
     std::uint64_t revision() const { return revision_; }
     std::vector<TerminalRefusal> take_refusals();
     std::size_t unanswered() const { return outbox_.size(); }
+    // The frames of the server's taken in so far.
+    std::uint64_t taken() const { return taken_; }
 
 private:
     struct Out {
@@ -192,8 +201,10 @@ private:
     std::vector<TerminalRef> held_;
     struct Staging;
     std::unique_ptr<Staging> staging_;
-    std::uint64_t state_ack_due_ = 0;
+    std::uint64_t state_ack_due_ = 0;       // the state whose frames are to be told as taken, 0 for none
+    std::uint64_t state_frames_ = 0;        // how many of it came
     std::uint64_t revision_ = 1;
+    std::uint64_t taken_ = 0;
 };
 
 }  // namespace nexus::app::terminals

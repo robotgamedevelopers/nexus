@@ -115,15 +115,16 @@ bool clean_row(std::string_view text) {
 }
 
 std::string paint_terminal(const TerminalView* held, const TerminalView& now, std::uint32_t columns,
-                          std::uint32_t rows) {
+                          std::uint32_t rows, std::uint32_t most_history) {
     std::string out;
     // The emulator's scrollback only ever grows, and drops its oldest past the same most as the server's: anything else
-    // (lines taken back, a history cleared or wrapped anew) is painted afresh, as is a change of screen.
+    // (lines taken back, a history cleared or wrapped anew, one that changed behind the alternate screen) is painted afresh.
     const bool whole = held == nullptr || held->columns != now.columns || held->rows != now.rows ||
-        held->lines.size() != now.lines.size() || held->alternate != now.alternate ||
-        common_history(*held, now) != held->history_end() ||
-        (held->history_first < now.history_first && now.history_size() < kMaxTerminalHistory) ||
-        (now.alternate && now.history_end() != held->history_end());
+        held->lines.size() != now.lines.size() || common_history(*held, now) != held->history_end() ||
+        (held->history_first < now.history_first && now.history_size() < most_history) ||
+        ((now.alternate || held->alternate) && now.history_end() != held->history_end());
+    // A change of screen alone: the emulator's own other screen, whose scrollback stays.
+    const bool switched = !whole && held->alternate != now.alternate;
     if (whole) {
         out += "\x1b[?1049l\x1b[?7l\x1b[0m\x1b[H\x1b[2J\x1b[3J";
     }
@@ -140,13 +141,12 @@ std::string paint_terminal(const TerminalView* held, const TerminalView& now, st
         move_to(out, rows > 0 ? rows - 1 : 0, 0);
         out += '\n';
     }
-    if (whole && now.alternate) {
-        out += "\x1b[?1049h\x1b[H\x1b[2J";
-    }
+    if (switched && !now.alternate) out += "\x1b[?1049l";
+    if ((whole || switched) && now.alternate) out += "\x1b[?1049h\x1b[H\x1b[2J";
     const std::size_t shown = std::min<std::size_t>(now.lines.size(), rows);
     for (std::size_t i = 0; i < shown; ++i) {
         const LineRef& line = now.lines[i];
-        if (!whole && !scrolled && (held->lines[i] == line || *held->lines[i] == *line)) {
+        if (!whole && !scrolled && !switched && (held->lines[i] == line || *held->lines[i] == *line)) {
             continue;
         }
         move_to(out, std::uint32_t(i), 0);
