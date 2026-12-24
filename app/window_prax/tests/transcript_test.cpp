@@ -181,10 +181,10 @@ struct Rig {
         std::string children = view.result_json;
         children.pop_back();
         refused.clear();
-        if (!window.set_tree("{\"kind\":\"panel\",\"key\":\"root\",\"children\":" + children + ",{\"kind\":\"probe\"}]}",
-                             refused)) {
-            return;
-        }
+        // In the game's own root, which has the window's size and cuts what is past it.
+        const auto root = game.call("scripts/views/window_tabs.star", "window_panel", "[" + children + ",{\"kind\":\"probe\"}]]");
+        check(root.ok, "the root: " + root.error);
+        if (!window.set_tree(root.result_json, refused)) return;
         frames();
     }
     void frames(int n = 3) {
