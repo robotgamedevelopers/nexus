@@ -14,8 +14,12 @@
 //
 // Nothing here does I/O.
 
+#include "json.h"
+
 #include <cstdint>
+#include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -28,6 +32,20 @@ struct MuseResumeRead {
     std::optional<std::pair<std::int64_t, std::int64_t>> rewound;
     // The children whose last control record is attempt_admitted, or that and then closed, in the log's order.
     std::vector<std::string> dangling;
+};
+
+// The read, one record at a time: the settle (wall_spec.cpp) feeds it from its own pass over the log, which has a time
+// budget, as the log's size is the AI's to choose.
+class MuseResumeReader {
+public:
+    void take(const JsonValue& record);  // a JSON object
+    MuseResumeRead done() const;
+
+private:
+    std::vector<std::optional<std::int64_t>> resumed_;  // each session.resumed record's prior_turn_count, in order
+    std::vector<std::string> order_;                     // each child once, at its first control record
+    std::set<std::string> seen_;
+    std::map<std::string, bool> admitted_;  // child: its last control record is attempt_admitted, or that then closed
 };
 
 // Reads a session.jsonl's whole text. A line that is not JSON makes the whole read empty, and one that is JSON and no

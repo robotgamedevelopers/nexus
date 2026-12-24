@@ -3,8 +3,6 @@
 #include "json.h"
 
 #include <initializer_list>
-#include <map>
-#include <set>
 
 namespace nexus::app::drivers {
 
@@ -28,11 +26,41 @@ std::optional<std::int64_t> prior_turns(const JsonValue& payload) {
 
 } // namespace
 
+void MuseResumeReader::take(const JsonValue& obj) {
+    const std::string pt = obj.get_str("payload_type").value_or("");
+    const JsonValue* payload = obj.get("payload");
+    if (pt == "session.resumed" && payload != nullptr && payload->is_object()) {
+        resumed_.push_back(prior_turns(*payload));
+    }
+    const JsonValue* rec = (payload != nullptr && payload->is_object()) ? payload->get("record") : nullptr;
+    if (rec == nullptr || !rec->is_object()) return;
+    const std::string child = rec->get_str("subagent_id").value_or("");
+    if (child.empty()) return;
+    if (seen_.insert(child).second) order_.push_back(child);
+    if (pt.rfind("subagent.control.", 0) == 0) {
+        // An admission stays dangling until another control record of the child follows it; only a closed one
+        // (the settle's own, or Muse's, which reads the same) leaves it dangling.
+        const bool closing = pt == "subagent.control.status_updated" && rec->get_str("control_status") == "closed";
+        const bool was = admitted_.count(child) != 0 && admitted_[child];
+        admitted_[child] = pt == "subagent.control.attempt_admitted" || (closing && was);
+    }
+}
+
+MuseResumeRead MuseResumeReader::done() const {
+    MuseResumeRead out;
+    const std::size_t n = resumed_.size();
+    if (n >= 2 && resumed_[n - 2] && resumed_[n - 1] && *resumed_[n - 1] < *resumed_[n - 2]) {
+        out.rewound = std::make_pair(*resumed_[n - 2], *resumed_[n - 1]);
+    }
+    for (const auto& child : order_) {
+        const auto it = admitted_.find(child);
+        if (it != admitted_.end() && it->second) out.dangling.push_back(child);
+    }
+    return out;
+}
+
 MuseResumeRead read_muse_session_log(std::string_view content) {
-    std::vector<std::optional<std::int64_t>> resumed;  // each session.resumed record's prior_turn_count, in order
-    std::vector<std::string> order;                     // each child once, at its first control record
-    std::set<std::string> seen;
-    std::map<std::string, bool> admitted;  // child: its last control record is attempt_admitted, or that then closed
+    MuseResumeReader reader;
     std::size_t pos = 0;
     while (pos < content.size()) {
         const std::size_t nl = content.find('\n', pos);
@@ -42,35 +70,9 @@ MuseResumeRead read_muse_session_log(std::string_view content) {
         if (line.empty()) continue;
         JsonValue obj;
         if (!parse_json(line, obj).is_ok()) return {};
-        if (!obj.is_object()) continue;
-        const std::string pt = obj.get_str("payload_type").value_or("");
-        const JsonValue* payload = obj.get("payload");
-        if (pt == "session.resumed" && payload != nullptr && payload->is_object()) {
-            resumed.push_back(prior_turns(*payload));
-        }
-        const JsonValue* rec = (payload != nullptr && payload->is_object()) ? payload->get("record") : nullptr;
-        if (rec == nullptr || !rec->is_object()) continue;
-        const std::string child = rec->get_str("subagent_id").value_or("");
-        if (child.empty()) continue;
-        if (seen.insert(child).second) order.push_back(child);
-        if (pt.rfind("subagent.control.", 0) == 0) {
-            // An admission stays dangling until another control record of the child follows it; only a closed one
-            // (the settle's own, or Muse's, which reads the same) leaves it dangling.
-            const bool closing = pt == "subagent.control.status_updated" && rec->get_str("control_status") == "closed";
-            const bool was = admitted.count(child) != 0 && admitted[child];
-            admitted[child] = pt == "subagent.control.attempt_admitted" || (closing && was);
-        }
+        if (obj.is_object()) reader.take(obj);
     }
-    MuseResumeRead out;
-    const std::size_t n = resumed.size();
-    if (n >= 2 && resumed[n - 2] && resumed[n - 1] && *resumed[n - 1] < *resumed[n - 2]) {
-        out.rewound = std::make_pair(*resumed[n - 2], *resumed[n - 1]);
-    }
-    for (const auto& child : order) {
-        const auto it = admitted.find(child);
-        if (it != admitted.end() && it->second) out.dangling.push_back(child);
-    }
-    return out;
+    return reader.done();
 }
 
 std::vector<std::string> muse_resume_log_lines(std::string_view session_id, const MuseResumeRead& read) {
