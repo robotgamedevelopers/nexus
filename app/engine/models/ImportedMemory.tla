@@ -106,7 +106,7 @@ Write ==
          [] used \in Homes /\ place[used] = "empty" -> place' = [place EXCEPT ![used] = "own"] /\ UNCHANGED staged
          [] OTHER -> FALSE
 Remove ==
-    /\ UNCHANGED <<there, away, mark, home, used, said>>
+    /\ used' = "-" /\ said' = FALSE /\ UNCHANGED <<there, away, mark, home>>
     /\ CASE used = "staged" /\ staged \in {"notes", "own"} ->
               staged' = "none" /\ kept' = (kept /\ staged # "notes") /\ UNCHANGED place
          [] used \in Homes /\ place[used] \in {"notes", "own"} ->
