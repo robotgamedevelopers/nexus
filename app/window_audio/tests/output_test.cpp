@@ -68,7 +68,8 @@ int main() {
     check(layer >= 12 && others > 100, "the sources were not found");
     const auto queue = code(app / "window_audio" / "ui_audio_queue.cpp");
     check(queue.find("\"AudioQueueNewOutput\"") != std::string::npos, "the macOS output is not an AudioQueue made for output");
-    // Every test of the build runs silent, so a window one starts has no device (cmake/v2_silent_tests.cmake).
+    // Every test of the build runs silent, so a window one starts has no device (cmake/v2_silent_tests.cmake);
+    // a test that starts one with an environment of its own puts it there.
     const char* silent = std::getenv("NEXUS_SILENT");
     check(silent != nullptr && std::string(silent) == "1", "this test does not run under NEXUS_SILENT=1");
     if (failures) return 1;

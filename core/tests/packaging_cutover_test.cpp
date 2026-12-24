@@ -104,6 +104,7 @@ std::vector<std::string> make_isolated_env(const std::string& temp_home, const s
     env.push_back("XDG_CONFIG_HOME=" + temp_home + "/.config");
     env.push_back("NEXUS_CORE_HOME=" + core_home);
     env.push_back("NEXUS_CORE_HEADLESS=1");
+    env.push_back("NEXUS_SILENT=1");  // no test plays a sound
     for (const auto& kv : extra) env.push_back(kv.first + "=" + kv.second);
     return env;
 }
