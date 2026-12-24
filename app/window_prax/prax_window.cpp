@@ -18,6 +18,7 @@
 #include "app/engine/window_keys.h"
 
 #include "pr/app_display.h"
+#include "pr/app_user_preferences.h"
 #include "pr/app_window.h"
 #include "pr/compress_select.h"
 #include "pr/draw.h"
@@ -107,6 +108,7 @@ struct PraxWindow::Impl {
     bool warmed[2] = {false, false};                     // its pipelines are made, for 8 bits a channel and for half floats
 #endif
     PrAppDisplay display{};
+    PrAppUserPreferences preferences = prAppUserPreferencesDefault();
     PrVec2 extent{0, 0};
     double time_s = 0.0;
     bool themed = false;                                 // a theme has been set: no frame is drawn before one
@@ -245,6 +247,15 @@ void PraxWindow::set_display(float headroom, float potential_headroom) {
     impl_->display.potentialHeadroom = potential_headroom > 1.0f ? potential_headroom : 1.0f;
 }
 
+void PraxWindow::set_system(const engine::WindowSystem& system) {
+    auto& p = impl_->preferences;
+    p.reducedMotion = system.reduced_motion;
+    // As Prax's app reports them for macOS: one setting decides both.
+    p.scrollbarsTakeSpace = !system.overlay_scrollbars;
+    p.scrollbarVisibility = system.overlay_scrollbars ? PrAppScrollbarVisibility_WhileActive : PrAppScrollbarVisibility_Always;
+    impl_->frame->saving_power = system.saving_power;
+}
+
 bool PraxWindow::set_theme(std::string_view theme_json, std::string& error) {
     Impl& w = *impl_;
     if (w.kit == nullptr) {
@@ -338,6 +349,12 @@ bool PraxWindow::set_theme(std::string_view theme_json, std::string& error) {
     if (!w.ui_family.empty()) theme.ui = family(w.ui_family);
     if (!w.mono_family.empty()) theme.mono = family(w.mono_family);
     if (!w.default_family.empty() && w.fonts != nullptr) prFontSetSetDefaultFamily(w.fonts, family(w.default_family));
+    std::optional<double> battery_idle;
+    if (!r.number(spec, "battery_idle_seconds", 0, 1e9, battery_idle, "theme")) {
+        error = r.error;
+        return false;
+    }
+    w.frame->battery_idle_s = battery_idle.value_or(0.0);
     prKitSetTheme(w.kit, &theme);
     w.theme_json.assign(theme_json.data(), theme_json.size());
     w.themed = true;
@@ -414,6 +431,7 @@ bool PraxWindow::run(double time_s, float width, float height, std::string& erro
         desc.delta = 0.0;
         desc.extent = w.extent;
         desc.display = w.display;
+        desc.preferences = w.preferences;
 #if defined(NEXUS_PRAX_UPSTREAM)
         prUiSetRoundLimit(w.ui, 4);
 #else
@@ -451,6 +469,9 @@ bool PraxWindow::offer(const core::interface::Input& input) {
     if (!prax_event(input, event)) return false;
     if (event.kind == PrAppEventKind_KeyDown) w.frame->keys_last = true;
     if (event.kind == PrAppEventKind_PointerMove || event.kind == PrAppEventKind_PointerDown) w.frame->keys_last = false;
+    if (event.kind == PrAppEventKind_KeyDown || event.kind == PrAppEventKind_Text || event.kind == PrAppEventKind_PointerDown) {
+        w.frame->last_input_s = w.time_s;
+    }
     using core::interface::InputKind;
     const bool key = input.kind == InputKind::key_down || input.kind == InputKind::key_up;
     w.frame->chord = key ? engine::key_chord(input) : std::string();

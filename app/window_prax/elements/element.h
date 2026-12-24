@@ -41,6 +41,7 @@
 #include "pr/texture_cache.h"
 #include "pr/ui.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -143,6 +144,9 @@ public:
     double time_s = 0.0;                          // the window's clock, in real seconds: the same in every round
     float scale = 1.0f;                           // device px per logical px
     float width = 0.0f, height = 0.0f;            // the window, logical px
+    bool saving_power = false;                    // on battery, or in low power mode
+    double battery_idle_s = 0.0;                  // then nothing moves this long after the last input; 0: it goes on
+    double last_input_s = 0.0;                    // the last key, text or press
     bool keys_last = false;                       // the last input was a key: the pointer has not moved or pressed since
     std::uint64_t serial = 0;                     // one more each frame and each input, the same in all its rounds
     std::uint64_t theme = 0;                      // one more each time the theme changes, and the kit's fonts with it
@@ -153,6 +157,14 @@ public:
     bool press_to_kit = false;                    // set by event(): the press this element took is the kit's from here on
     const PageHost* page_host = nullptr;          // a test's network and clocks for a page, null in production
     std::vector<PrLayoutNode> legacy_nodes;       // where it shows, the last round's: its input is not the window's
+
+    // Whether what moves by itself may, for something that began at `since` (v1: src/view.cpp idleAnimation, but for the
+    // setting idle_animations, which the game answers).
+    bool idle_animation(double since) const {
+        return !prUiUserPreferences(ui).reducedMotion &&
+               (!saving_power || battery_idle_s == 0.0 || time_s - std::max(since, last_input_s) < battery_idle_s);
+    }
+    bool idle_animation() const { return idle_animation(last_input_s); }
 
     // The synced data. Never null: a window with none has facts that answer nothing.
     const engine::WindowFacts& facts() const { return *facts_; }

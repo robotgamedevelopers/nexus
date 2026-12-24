@@ -32,6 +32,16 @@ struct FrameSurface {
     bool half_float = false;              // half floats, extended sRGB; else 8 bits a channel
 };
 
+// The person's system settings a window draws by (core/interface/interface.h FrameTick).
+struct WindowSystem {
+    bool reduced_motion = false;       // nothing moves by itself
+    bool saving_power = false;         // on battery, or in low power mode
+    bool overlay_scrollbars = false;   // scroll bars lie over the content and show while it scrolls
+    bool operator==(const WindowSystem& o) const noexcept {
+        return reduced_motion == o.reduced_motion && saving_power == o.saving_power && overlay_scrollbars == o.overlay_scrollbars;
+    }
+};
+
 struct WindowPaint {
     const WindowFacts* facts = nullptr;   // null: no facts. Both outlive the painter's use of them, until the next paint
     WindowEdits* edits = nullptr;         // null: nothing can be written
@@ -42,6 +52,7 @@ struct WindowPaint {
     float scale = 1.0f;                   // device px per logical px
     std::vector<std::uint8_t>* rgba = nullptr;   // the frame out: RGBA8, width_px * 4 bytes a row, height_px rows
     const FrameSurface* surface = nullptr;       // the frame out is this instead, and `rgba` is left alone
+    WindowSystem system;
     float headroom = 1.0f, potential_headroom = 1.0f;   // how much brighter than white the display shows now, and could
 };
 

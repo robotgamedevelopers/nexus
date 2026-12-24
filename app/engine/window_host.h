@@ -73,6 +73,7 @@ public:
         enum class Drawn : std::uint8_t { Pixels, Surface, Unchanged };
         const FrameSurface* surface = nullptr;   // for the GPU, if the painter has one (draws_on_gpu); null: pixels
         float headroom = 1.0f, potential_headroom = 1.0f;
+        WindowSystem system;
         bool may_skip = false;                   // the last frame is still on the screen: say Unchanged and draw nothing
         Drawn drawn = Drawn::Pixels;             // out
     };
@@ -143,10 +144,11 @@ private:
         std::uint32_t width_px = 0, height_px = 0;
         float scale = 0.0f, headroom = 0.0f, potential_headroom = 0.0f;
         std::uint64_t frame_calls = 0, synced = 0, blobs = 0, drafts = 0;
+        WindowSystem system;
         bool operator==(const Drawn& o) const noexcept {
             return width_px == o.width_px && height_px == o.height_px && scale == o.scale && headroom == o.headroom &&
                    potential_headroom == o.potential_headroom && frame_calls == o.frame_calls && synced == o.synced &&
-                   blobs == o.blobs && drafts == o.drafts;
+                   blobs == o.blobs && drafts == o.drafts && system == o.system;
         }
     };
     Drawn drawn_{};

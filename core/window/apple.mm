@@ -19,6 +19,8 @@
 #else
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
+#include <IOKit/ps/IOPSKeys.h>
+#include <IOKit/ps/IOPowerSources.h>
 
 @interface NexusWindowCloseDelegate : NSObject <NSWindowDelegate>
 @property(nonatomic, readonly) BOOL closeRequested;
@@ -280,6 +282,25 @@ WindowGeometry::Notch window_notch(NSWindow* window) noexcept {
     return {};
 }
 
+// On battery, or in low power mode, as v1 asked Prax (src/main.cpp savingPower). Asked of the system every five seconds.
+bool mac_saving_power() noexcept {
+    static CFTimeInterval asked = 0;
+    static bool saving = false;
+    const CFTimeInterval now = CACurrentMediaTime();
+    if (asked != 0 && now - asked < 5) return saving;
+    asked = now;
+    bool low = false;
+    if (@available(macOS 12.0, *)) low = NSProcessInfo.processInfo.lowPowerModeEnabled != NO;
+    bool battery = false;
+    if (CFTypeRef info = IOPSCopyPowerSourcesInfo()) {
+        CFStringRef source = IOPSGetProvidingPowerSourceType(info);   // not ours to release
+        battery = source != nullptr && CFEqual(source, CFSTR(kIOPMBatteryPowerKey));
+        CFRelease(info);
+    }
+    saving = low || battery;
+    return saving;
+}
+
 void read_window_geometry(NSWindow* window, WindowGeometry& geom) noexcept {
     NSView* view = window.contentView;
     const NSRect backing = [view convertRectToBacking:view.bounds];
@@ -293,6 +314,8 @@ void read_window_geometry(NSWindow* window, WindowGeometry& geom) noexcept {
         geom.potential_headroom = static_cast<float>(screen.maximumPotentialExtendedDynamicRangeColorComponentValue);
     }
     geom.notch = window_notch(window);
+    geom.system = {NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion != NO, mac_saving_power(),
+                   NSScroller.preferredScrollerStyle == NSScrollerStyleOverlay};
     if (@available(macOS 12.0, *)) {
         const NSEdgeInsets insets = view.safeAreaInsets;
         geom.safe_area = {static_cast<float>(insets.top), static_cast<float>(insets.left),

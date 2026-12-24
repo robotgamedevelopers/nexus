@@ -155,6 +155,9 @@ table FrameTick
     notch_right        float32
     notch_bottom       float32
     must_draw          bool
+    reduced_motion     bool
+    saving_power       bool
+    overlay_scrollbars bool
 }
 
 table Surface

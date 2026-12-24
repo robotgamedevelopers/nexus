@@ -169,7 +169,7 @@ public:
         const PrLayoutNode face = spec_.extend_x || spec_.extend_y ? reach(f) : card_;
         for (Element* child : spec_.children) f.declare(*child, card_);
         moving_ = spec_.outline && spec_.outline->width > 0 && !spec_.outline->still &&
-                  !prUiUserPreferences(f.ui).reducedMotion;
+                  f.idle_animation();
         if (spec_.outline && spec_.outline->width > 0) ring(f, face);
     }
 

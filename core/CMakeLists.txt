@@ -222,7 +222,7 @@ if(APPLE)
     else()
         target_link_libraries(nexus_core_window PUBLIC
             "-framework AppKit" "-framework QuartzCore" "-framework IOSurface"
-            "-framework CoreGraphics" "-framework Foundation" "-framework Carbon")
+            "-framework CoreGraphics" "-framework Foundation" "-framework Carbon" "-framework IOKit")
     endif()
 elseif(WIN32)
     target_link_libraries(nexus_core_window PUBLIC user32 gdi32)

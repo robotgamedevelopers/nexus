@@ -6502,6 +6502,7 @@ public:
         WindowHost::Target target;
         target.headroom = tick.headroom;
         target.potential_headroom = tick.potential_headroom;
+        target.system = {tick.reduced_motion, tick.saving_power, tick.overlay_scrollbars};
         target.may_skip = minor1 && same_size && !tick.must_draw;
         // With a GPU the window is drawn straight into the surface core shows, in half floats where the display shows
         // light brighter than white (as v1's swap chain: Prax's PrGpuSwapChainIntent_Hdr).

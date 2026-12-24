@@ -49,6 +49,7 @@ public:
         if (f.surface != nullptr && !window_->on_gpu()) return lose_gpu("the GPU gave no renderer", error);
         const float scale = f.scale > 0.0f ? f.scale : 1.0f;
         window_->set_display(f.headroom, f.potential_headroom);
+        window_->set_system(f.system);
         window_->set_scale(scale);
         window_->set_facts(f.facts);
         window_->set_edits(f.edits);

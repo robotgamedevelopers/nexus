@@ -224,7 +224,7 @@ bool WindowHost::paint(const Context& c, std::uint32_t width_px, std::uint32_t h
     const Drawn now{width_px, height_px, ratio, target != nullptr ? target->headroom : 1.0f,
                     target != nullptr ? target->potential_headroom : 1.0f, frame_calls_,
                     c.sync != nullptr ? c.sync->applied_seq() : 0, c.sync != nullptr ? c.sync->blob_answers() : 0,
-                    c.shell.composer_revision()};
+                    c.shell.composer_revision(), target != nullptr ? target->system : WindowSystem{}};
     if (target != nullptr && target->may_skip && shown && !touched_ && now == drawn_ && rgba == drawn_legacy_ &&
         !drawn_moving_ && !painter_->wants_frame(c.time_s)) {
         target->drawn = Target::Drawn::Unchanged;
@@ -243,6 +243,7 @@ bool WindowHost::paint(const Context& c, std::uint32_t width_px, std::uint32_t h
     paint.rgba = &frame_;
     paint.headroom = now.headroom;
     paint.potential_headroom = now.potential_headroom;
+    paint.system = now.system;
     WindowPainter::Events events;
     if (target != nullptr && target->surface != nullptr && painter_->draws_on_gpu()) {
         paint.surface = target->surface;

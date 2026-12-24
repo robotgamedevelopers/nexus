@@ -183,7 +183,7 @@ void GoalBox::declare(Frame& f, PrLayoutNode parent, PrLayoutNode area, bool flu
     untouched(over);
 
     // Its light, the caret's: brightness goes with the square of it.
-    moving_ = !s.lamp.still && !prUiUserPreferences(f.ui).reducedMotion;
+    moving_ = !s.lamp.still && f.idle_animation();
     const window::PipPulse pulse{&s.lamp.curve, s.lamp.seconds, s.lamp.floor, s.lamp.motion};
     const double light = static_cast<double>(std::lround((moving_ ? pulse.opposite(clock) : 1.0) * 255)) / 255.0;
     const double peak =

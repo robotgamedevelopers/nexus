@@ -126,6 +126,9 @@ struct FrameTick {
     float notch_left = 0.0f, notch_top = 0.0f, notch_right = 0.0f, notch_bottom = 0.0f;
     // Core could not take the last surface it was given: this tick is answered with one, never with "unchanged".
     bool must_draw = false;
+    // The person's system settings that a window draws by: less motion; on battery or in low power mode; scroll bars that
+    // lie over the content and show only while it scrolls.
+    bool reduced_motion = false, saving_power = false, overlay_scrollbars = false;
 };
 
 struct Surface {

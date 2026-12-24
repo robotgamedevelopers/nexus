@@ -150,6 +150,8 @@ template <typename V, typename H, typename W> void map_tick(V& v, H& h, W& w) {
         v.val(h.present_at_ns, w.present_at_ns); v.val(h.headroom, w.headroom); v.val(h.potential_headroom, w.potential_headroom);
         v.val(h.notch_left, w.notch_left); v.val(h.notch_top, w.notch_top); v.val(h.notch_right, w.notch_right);
         v.val(h.notch_bottom, w.notch_bottom); v.val(h.must_draw, w.must_draw);
+        v.val(h.reduced_motion, w.reduced_motion); v.val(h.saving_power, w.saving_power);
+        v.val(h.overlay_scrollbars, w.overlay_scrollbars);
     }
 }
 template <typename V, typename H, typename W> void map_surface(V& v, H& h, W& w) {

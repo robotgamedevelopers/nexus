@@ -989,6 +989,7 @@ void unit_minor0_bytes_both_ways() {
         later.hello_reply = message.hello_reply;
         later.frame_tick = message.frame_tick;
         later.frame_tick.present_at_ns = 77; later.frame_tick.headroom = 2.0f; later.frame_tick.potential_headroom = 4.0f; later.frame_tick.notch_right = 9.0f; later.frame_tick.must_draw = true;
+        later.frame_tick.reduced_motion = later.frame_tick.saving_power = later.frame_tick.overlay_scrollbars = true;
         later.surface = message.surface;
         later.surface.color_space = color_space::extended_srgb; later.surface.caret_x = 5; later.surface.caret_width = 2; later.surface.caret_height = 9; later.surface.cursor = cursor::text; later.surface.secret_input = true;
         later.input = message.input;
@@ -1005,6 +1006,7 @@ void unit_minor0_bytes_both_ways() {
         CHECK(read.hello.schema_build == message.hello.schema_build && read.hello_reply.reason == message.hello_reply.reason);
         CHECK(read.frame_tick.frame_number == message.frame_tick.frame_number && read.frame_tick.scale == message.frame_tick.scale);
         CHECK(read.frame_tick.present_at_ns == 0 && read.frame_tick.headroom == 0.0f && read.frame_tick.potential_headroom == 0.0f);
+        CHECK(!read.frame_tick.reduced_motion && !read.frame_tick.saving_power && !read.frame_tick.overlay_scrollbars);
         CHECK(read.surface.stride == message.surface.stride && read.surface.format == message.surface.format);
         CHECK(!read.surface.unchanged && read.surface.color_space == color_space::unspecified && read.surface.caret_width == 0 && read.surface.cursor == cursor::arrow && !read.surface.secret_input);
         CHECK(read.input.kind == message.input.kind && read.input.text == message.input.text && read.input.dy == message.input.dy);
@@ -1017,11 +1019,12 @@ void unit_minor1_messages() {
     std::vector<std::uint8_t> bytes;
     Message m, o;
     m.kind = MessageKind::frame_tick;
-    m.frame_tick = {9, 2560, 1440, 1280.0f, 720.0f, 2.0f, 123456789012345ull, 1.5f, 16.0f, 500.0f, 0.0f, 700.0f, 32.0f, true};
+    m.frame_tick = {9, 2560, 1440, 1280.0f, 720.0f, 2.0f, 123456789012345ull, 1.5f, 16.0f, 500.0f, 0.0f, 700.0f, 32.0f, true, true, true, true};
     CHECK_OK(encode_message(m, kMaxFrameBytes, bytes));
     CHECK_OK(decode_message(bytes.data(), bytes.size(), o));
     CHECK(o.frame_tick.present_at_ns == 123456789012345ull && o.frame_tick.headroom == 1.5f && o.frame_tick.potential_headroom == 16.0f);
     CHECK(o.frame_tick.notch_left == 500.0f && o.frame_tick.notch_top == 0.0f && o.frame_tick.notch_right == 700.0f && o.frame_tick.notch_bottom == 32.0f && o.frame_tick.must_draw);
+    CHECK(o.frame_tick.reduced_motion && o.frame_tick.saving_power && o.frame_tick.overlay_scrollbars);
 
     m = Message{};
     m.kind = MessageKind::surface;

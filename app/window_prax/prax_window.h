@@ -99,6 +99,9 @@ public:
     // How many times brighter than white the display shows now, and could (1: it cannot).
     void set_display(float headroom, float potential_headroom);
 
+    // The person's system settings, from the next frame on.
+    void set_system(const engine::WindowSystem& system);
+
     // Offers an input to the elements, the topmost first; whether one took it. An element that takes a press of the
     // primary button gets its moves and its end alone. Nothing before the first run.
     bool offer(const core::interface::Input& input);

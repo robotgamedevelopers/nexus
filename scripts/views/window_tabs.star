@@ -45,12 +45,16 @@ V1_UI_STYLE = {
     "display_line_height": 1.42,
     "highlight_sdr_pulse": 0.1,
     "highlight_sdr_flash": 0.19,
+    "highlight_hdr_floor": 0.1,
+    "highlight_hdr_pulse": 0.1,
+    "highlight_hdr_flash": 1.25,
 }
 V1_TRANSCRIPT_STYLE = {
     "highlight_energy": 2.5,
     "highlight_seconds": 4,
     "flash_seconds": 0.22,
     "idle_animations": True,
+    "battery_animation_idle_seconds": 0,
     "ink": "#ffffff",
     "person_ink": "#ffffff",
     "notice_ink": "#ffffff",
@@ -171,6 +175,8 @@ def kit_theme(layer = {}):
                              line_height = shipped["meta_line_height"] * shipped["meta_size"]),
         },
         "default_family": DEFAULT_FAMILY,
+        # On battery, how long after the last input nothing moves by itself; 0: it goes on (v1: src/view.cpp idleAnimation).
+        "battery_idle_seconds": transcript["battery_animation_idle_seconds"],
     }
     if fonts["ui"]:
         out["ui_family"] = fonts["ui"]
@@ -253,7 +259,7 @@ def _tab(tab, index, selected, tabs, layer):
         result["height"] = tabs["height"]
     if selected:
         # The selected tab is a filled, rounded pill with no accent rule under it; it breathes, and flashes when chosen
-        # (src/view.cpp strip and highlight, the SDR branch), unless idle animations are off.
+        # (src/view.cpp strip and highlight), unless idle animations are off.
         result["radius"] = tabs["selected_radius"]
         result["bottom_rule"] = False
         energy = transcript["highlight_energy"] if transcript["idle_animations"] else 0
@@ -266,6 +272,9 @@ def _tab(tab, index, selected, tabs, layer):
                 "flash": ui["highlight_sdr_flash"],
                 "period": transcript["highlight_seconds"],
                 "flash_seconds": transcript["flash_seconds"],
+                "hdr_floor": ui["highlight_hdr_floor"],
+                "hdr_pulse": ui["highlight_hdr_pulse"],
+                "hdr_flash": ui["highlight_hdr_flash"],
             }
         else:
             result["background"] = _with_opacity(tabs["selected_fill"], tabs["selected_opacity"])

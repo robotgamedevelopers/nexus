@@ -46,6 +46,8 @@ struct WindowGeometry {
     float headroom = 0.0f, potential_headroom = 0.0f;
     // Where the display's camera housing lies over the window, in points from its top left; all 0: nowhere.
     struct Notch { float left = 0.0f, top = 0.0f, right = 0.0f, bottom = 0.0f; } notch{};
+    // interface::FrameTick's of the same names.
+    struct System { bool reduced_motion = false, saving_power = false, overlay_scrollbars = false; } system{};
 };
 
 // Why Presenter::wait returned.
