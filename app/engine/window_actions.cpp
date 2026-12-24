@@ -103,9 +103,44 @@ bool move_tab(const WindowActionContext& c, const jl::JsonValue& action, std::st
     return true;
 }
 
-// {"do": "open_session_menu"}: the active tab's, where it has two sessions or more; nothing otherwise.
-bool open_session_menu(const WindowActionContext& c, const jl::JsonValue&, std::string&) {
-    (void)c.shell.click_active_tab(c.now_s);
+// {"do": "menu_shown"}: the active tab's session menu shows, so the prompt under it has no caret and takes no text.
+bool menu_shown(const WindowActionContext& c, const jl::JsonValue&, std::string& why) {
+    if (c.shell.open_tab_menu(c.shell.tab_strip().active_tab_id(), window::TabMenuKind::SessionMenu).is_ok()) return true;
+    why = "no tab is selected";
+    return false;
+}
+
+// {"do": "menu_hidden"}: it no longer does.
+bool menu_hidden(const WindowActionContext& c, const jl::JsonValue&, std::string&) {
+    if (c.shell.active_tab_menu() == window::TabMenuKind::SessionMenu) c.shell.close_tab_menu();
+    return true;
+}
+
+// {"do": "select_session", "id"}: the active tab shows that session of its AI's.
+bool select_session(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
+    const std::uint64_t id = id_field(action, "id");
+    if (id != 0 && c.shell.select_session(c.shell.tab_strip().active_tab_id(), id, c.now_s).is_ok()) return true;
+    why = "the tab has no such session";
+    return false;
+}
+
+// {"do": "sound", "cue"}: a cue by its name in the settings' `sounds`. The hand-drawn window's synthesizer has the step
+// alone of those asked for so far; the shipped menu_close is silent. Piece W5 plays every cue from here.
+bool sound(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
+    const auto* cue = text_field(action, "cue");
+    if (cue == nullptr) {
+        why = "it needs a cue";
+        return false;
+    }
+    if (*cue == "step" || *cue == "session_menu_open") {
+        (void)c.shell.audio().play(window::CueSlot::Step, c.shell.client_lock().draws_content(), c.now_s);
+    }
+    return true;
+}
+
+// {"do": "archive_lit", "id"}: the archive this key asks for is of that session, lit in the menu, not of the one shown.
+bool archive_lit(const WindowActionContext& c, const jl::JsonValue& action, std::string&) {
+    c.shell.archive_lit_session(id_field(action, "id"));
     return true;
 }
 
@@ -128,7 +163,11 @@ struct Action {
 constexpr Action kActions[] = {
     {"select_tab", select_tab},
     {"move_tab", move_tab},
-    {"open_session_menu", open_session_menu},
+    {"menu_shown", menu_shown},
+    {"menu_hidden", menu_hidden},
+    {"select_session", select_session},
+    {"archive_lit", archive_lit},
+    {"sound", sound},
     {"hide_mode", hide_mode},
     {"none", none},
 };

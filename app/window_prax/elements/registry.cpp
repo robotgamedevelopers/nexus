@@ -1,6 +1,7 @@
 // The kinds of node the engine draws: one line each, and its header above.
 #include "box.h"
 #include "controls.h"
+#include "drop_menu.h"
 #include "element.h"
 #include "label.h"
 #include "legacy.h"
@@ -26,6 +27,7 @@ constexpr Kind kKinds[] = {
     {"button", make_button},
     {"image", make_image},
     {"tab_strip", make_tab_strip},
+    {"drop_menu", make_drop_menu},
     {"legacy", make_legacy},
 };
 

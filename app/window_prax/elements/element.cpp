@@ -1,9 +1,11 @@
 #include "element.h"
 
+#include "pr/color_space.h"
 #include "pr/layout_query.h"
 #include "pr/layout_value.h"
 
 #include <algorithm>
+#include <cstdio>
 
 namespace nexus::app::window_prax {
 
@@ -19,6 +21,22 @@ int hex_digit(char c) {
 }  // namespace
 
 std::optional<PrColor> parse_color(std::string_view hex) {
+    if (hex.size() < 64 && hex.substr(0, 6) == "oklch(") {
+        // (v1: src/view.cpp cursorFill)
+        const std::string text(hex);
+        double in[3] = {}, out[3] = {};
+        int end = 0;
+        if (std::sscanf(text.c_str(), "oklch(%lf %lf %lf)%n", &in[0], &in[1], &in[2], &end) != 3 ||
+            static_cast<std::size_t>(end) != text.size()) {
+            return std::nullopt;
+        }
+        for (const double v : in) {
+            if (!std::isfinite(v)) return std::nullopt;
+        }
+        prColorConvert(PrColorSpace_Oklch, PrColorSpace_Srgb, in, out);
+        const auto channel = [](double v) { return static_cast<float>(std::clamp(v, 0.0, 1.0)); };
+        return PrColor{channel(out[0]), channel(out[1]), channel(out[2]), 1.0f};
+    }
     if ((hex.size() != 7 && hex.size() != 9) || hex[0] != '#') return std::nullopt;
     std::uint32_t value = 0;
     for (std::size_t i = 1; i < hex.size(); ++i) {
@@ -147,6 +165,13 @@ void Frame::declare(Element& child, PrLayoutNode parent) { child.declare(*this, 
 
 void Frame::remember(const std::string& key, PrLayoutNode node, std::string shown) {
     if (!key.empty()) keyed_.push_back(Keyed{key, node, std::move(shown)});
+}
+
+PrLayoutNode Frame::find(const std::string& key) const {
+    for (const auto& k : keyed_) {
+        if (k.key == key) return k.node;
+    }
+    return kPrLayoutNodeNone;
 }
 
 void Frame::set_ink(PrLayoutNode node, PrColor ink) {

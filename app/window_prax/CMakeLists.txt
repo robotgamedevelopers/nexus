@@ -48,7 +48,11 @@ add_library(nexus_app_window_prax STATIC prax_window.h prax_window.cpp prax_pain
     elements/label.h elements/label.cpp
     elements/controls.h elements/controls.cpp
     elements/tab_strip.h elements/tab_strip.cpp
+    elements/drop_menu.h elements/drop_menu.cpp
+    ../engine/window_keys.h ../engine/window_keys.cpp
     elements/legacy.h elements/legacy.cpp)
+# The key translator (app/engine/window_keys.cpp) is compiled in: a function of its argument alone, for the chord an
+# element matches against the game's.
 # app/sync, app/store and core are here for their types alone (WindowFacts answers with them): nothing of theirs is
 # linked, so the window module holds no second copy of the engine.
 target_include_directories(nexus_app_window_prax PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../..

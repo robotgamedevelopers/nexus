@@ -15,6 +15,8 @@
 #include "elements/kit_names.h"
 #include "input_events.h"
 
+#include "app/engine/window_keys.h"
+
 #include "pr/app_display.h"
 #include "pr/app_window.h"
 #include "pr/compress_select.h"
@@ -376,6 +378,14 @@ bool PraxWindow::offer(const core::interface::Input& input) {
     if (w.stale && !refresh(w.time_s, error)) return false;
     PrAppEvent event{};
     if (!prax_event(input, event)) return false;
+    using core::interface::InputKind;
+    const bool key = input.kind == InputKind::key_down || input.kind == InputKind::key_up;
+    w.frame->chord = key ? engine::key_chord(input) : std::string();
+#if defined(__APPLE__)
+    w.frame->command_held = (input.modifiers & core::interface::mod::super) != 0;
+#else
+    w.frame->command_held = (input.modifiers & core::interface::mod::alt) != 0;
+#endif
     const auto& elements = w.elements->elements();
     for (std::size_t i = elements.size(); i-- > 0;) {
         if (elements[i]->event(*w.frame, event)) return true;
@@ -396,6 +406,8 @@ void PraxWindow::leave() {
     event.pointer.type = PrAppPointerType_Mouse;
     if (impl_->ui != nullptr) prUiPushEvent(impl_->ui, kPrUiViewportMain, &event);
 }
+
+bool PraxWindow::take_press_to_kit() { return std::exchange(impl_->frame->press_to_kit, false); }
 
 std::vector<std::string> PraxWindow::take_events() { return std::exchange(impl_->frame->events_, {}); }
 

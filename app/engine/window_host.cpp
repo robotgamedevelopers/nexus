@@ -166,7 +166,9 @@ bool WindowHost::paint(const Context& c, std::uint32_t width_px, std::uint32_t h
     width_ = static_cast<float>(width_px) / ratio;
     height_ = static_cast<float>(height_px) / ratio;
     if (hand_drawn_covers(c.shell)) (void)painter_->cancel(c.time_s, true);
-    if (!refresh(c, error)) {
+    const bool drawable = refresh(c, error);
+    c.shell.set_menus_painted(drawable);
+    if (!drawable) {
         (void)painter_->cancel(c.time_s, true);
         return false;
     }
@@ -208,6 +210,12 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
     const bool press = input.kind == InputKind::pointer_down;
     WindowPainter::Events events;
     bool taken = painter_->input(input, c.time_s, events);
+    if (!taken && !events.empty()) {
+        // An element that let the input pass first said what it did with it (a menu that closes on a window key): the
+        // window is as that left it before the input goes on.
+        dispatch(c, events);
+        events.clear();
+    }
     if (!taken && input.kind == InputKind::key_down && !input.composing) {
         std::string actions;
         if (ask(c, window_key_event_json(input), actions) && actions != "[]" && actions != "null") {

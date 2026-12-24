@@ -5291,6 +5291,9 @@ bool UnifiedWindowEngine::handle_session_switch_key(const core::interface::Input
                                                !menu_open && shell_.is_prompt_suppressed());
     using Do = SessionKeyAction::Do;
     if (action.what == Do::NotTheirs) return false;
+    // The painted window's session menu took its own keys before this (app/window_prax/elements/drop_menu.cpp): one that
+    // came past it, under a card, does nothing.
+    if (shell_.menus_painted() && action.what != Do::Stop) return true;
     if (!shell_.record_user_input(now_sec)) return true;
     if (action.what == Do::Step) {
         (void)shell_.step_session(tab_id, action.by, now_sec, action.wrap);

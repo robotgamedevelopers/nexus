@@ -60,7 +60,7 @@ class Frame;
 inline constexpr double kMaxLength = 100000.0;
 inline constexpr double kMaxTextSize = 1000.0;
 
-// "#rrggbb" or "#rrggbbaa", sRGB, straight alpha.
+// "#rrggbb" or "#rrggbbaa", sRGB, straight alpha; or "oklch(l c h)", as the settings write the cursor's colours.
 std::optional<PrColor> parse_color(std::string_view hex);
 
 // The kit's key for a name of the game's.
@@ -138,6 +138,9 @@ public:
     float width = 0.0f, height = 0.0f;            // the window, logical px
     std::uint64_t serial = 0;                     // one more each frame and each input, the same in all its rounds
     engine::LegacyPicture legacy;                 // the hand-drawn window's picture (elements/legacy.cpp)
+    std::string chord;                            // the key event's, as the game spells one (app/engine/window_keys.h)
+    bool command_held = false;                    // whether Command is, with a key event
+    bool press_to_kit = false;                    // set by event(): the press this element took is the kit's from here on
     std::vector<PrLayoutNode> legacy_nodes;       // where it shows, the last round's: its input is not the window's
 
     // The synced data. Never null: a window with none has facts that answer nothing.
@@ -152,6 +155,9 @@ public:
 
     // Names a node the round made, so that its box, and the text it shows, can be asked for by key.
     void remember(const std::string& key, PrLayoutNode node, std::string shown = {});
+
+    // The node named by `key` in this round, or in the last one from event() and laid_out(); none for no such name.
+    PrLayoutNode find(const std::string& key) const;
 
     // After laid_out: runs the rounds once more before the frame is drawn, for what depends on where a node came to be.
     // Once a frame: a layout that never settles is drawn as it is.

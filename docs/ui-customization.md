@@ -35,6 +35,7 @@ each lists its fields. The game also describes a **kit theme**: the variant, the
 | `label` | a line or a paragraph of text | `elements/label.h` |
 | `button`, `image`, `spacer` | the small generic nodes | `elements/controls.h` |
 | `tab_strip` | a strip of tabs | `elements/tab_strip.h` |
+| `drop_menu` | the menu that drops from the selected tab, one shape with it | `elements/drop_menu.h` |
 | `legacy` | the hand-drawn window, where the node's box is | `elements/legacy.h` |
 
 Where any node sits in its parent (sizes, margins, `flex`, `self`) is the same for all of them: `elements/place.h`.
@@ -56,7 +57,7 @@ there. Long data (a transcript's text, an image's bytes) is not in it: the eleme
 window's sync.
 
 An action is `{"do": name, ...}`; the table is `app/engine/window_actions.cpp`: `select_tab` (`id`), `move_tab` (`id`,
-`to`, `strip`), `open_session_menu`. One the engine does not know is refused with a line in the log, and the rest go on.
+`to`, `strip`), `menu_shown`, `menu_hidden`, `select_session` (`id`), `archive_lit` (`id`). One the engine does not know is refused with a line in the log, and the rest go on.
 
 Each part of the window is a module of its own, `scripts/views/window_<name>.star`, with `view(state, layer)`, its nodes,
 and `event(state, event, layer)`; `window.star` puts them together.
@@ -75,6 +76,8 @@ To add a kind of node: one file pair in `app/window_prax/elements/`, its line in
 | What a click, a drag or a key does | the part's `event` (`scripts/views/window_tabs.star` for the strip), and `window.star` (`event`) | the next input |
 | Where Left and Right go at the strip's ends (round to the other end, or stay) | `scripts/views/window_tabs.star` (`event`), and the layer's `tab_navigation_wrap` | the next key |
 | The tab strip: which tabs, their order, their text, which is selected, and how it looks (pill, pulse, reserved width) | `scripts/views/window_tabs.star` (`header`, `tab_title`) | editing the file |
+| The session menu: its rows, their words, lights and mark, its look and its sounds | `scripts/views/window_menus.star`, and the layer's `account_menu` | the next time it opens; an open one's look at once |
+| The session menu's keys: which open it, step it, pick, close it, carry it to another tab or go past it | `scripts/views/window_rules.star` (`session_menu_chords`), and the layer's `window_keys`, `ui_keys`, `session_menu_passes` and `ui_flags` | the next key |
 | The kit's palette and text roles (v1's `windowTheme` mapping) | `scripts/views/window_tabs.star` (`kit_theme`) | editing the file |
 | Which key does what, by tab, menu and card | `scripts/views/window_config.star` (`WINDOW_KEYS` and the maps under it) and the layer's key maps; the rules are `scripts/views/window_rules.star` (`key_action`) | the next key, for the keys that go through these rules (below) |
 | What a send key and each slash command does | `scripts/views/commands.star` (`prompt_key`, `COMMANDS`); the prompt's table is locked | as above |
@@ -128,7 +131,7 @@ hand-drawn page (`app/engine/window_host.cpp`, `app/window_prax/prax_painter.cpp
 - reserved widths, so the tabs do not move when the selection does;
 - reorderable when `reorder_tabs` is on: a drag moves the tab in the window's order;
 - no dot for work or unread messages, as v1's strip has none (work shows in the knight rider bar);
-- a click on the selected tab opens its session menu, as the hand-drawn strip's does;
+- the session menu, which a click on the selected tab or Command-Up and Down opens, one shape with its tab;
 - a drag stays within its group (dashboards, AIs, terminals): a move out of it is refused, and Escape cancels a drag;
 - the line under it, across the window (v1's `TabDivider`);
 - its theme: palette and text roles, with letter spacing and the `ui_fonts` families.

@@ -18,6 +18,7 @@ This module only composes. Each part of the window is a module of its own, scrip
 view(state, layer), its nodes, and event(state, event, layer), its actions, [] for an event that is not its own.
 """
 
+load("scripts/views/window_menus.star", menus_event = "event", menus_view = "view")
 load("scripts/views/window_rules.star", rules_event = "event")
 load("scripts/views/window_tabs.star", "kit_theme", "window_panel", tabs_event = "event", tabs_view = "view", tabs_with_error = "with_error")
 
@@ -27,14 +28,14 @@ load("scripts/views/window_tabs.star", "kit_theme", "window_panel", tabs_event =
 HAND_DRAWN = {"kind": "legacy", "key": "page", "flex": "fill", "min_height": 0}
 
 # The parts' event functions, asked in this order until one answers.
-_EVENTS = [tabs_event, rules_event]
+_EVENTS = [menus_event, tabs_event, rules_event]
 
 def frame(state, layer = {}):
     """The kit theme and the tree of the whole window."""
     if state["lock"]["locked"] or state["modal"]["covers"]:
         # The lock screen and the dialogs are drawn by hand still, over the whole window.
         return {"theme": kit_theme(layer), "view": window_panel([HAND_DRAWN])}
-    return {"theme": kit_theme(layer), "view": window_panel(tabs_view(state, layer) + [HAND_DRAWN])}
+    return {"theme": kit_theme(layer), "view": window_panel(tabs_view(state, layer) + [HAND_DRAWN] + menus_view(state, layer))}
 
 def event(state, event, layer = {}):
     """The actions an event asks for, [] for none."""
@@ -58,8 +59,8 @@ _TEST_STATE = {
 
 def test_frame_shows_the_header_and_the_page():
     keys = [n["key"] for n in frame(_TEST_STATE)["view"]["children"]]
-    if keys != ["header", "page"]:
-        fail("the window is its header and its page")
+    if keys != ["header", "page", "session_menu"]:
+        fail("the window is its header, its page and the menu over them: " + str(keys))
 
 def test_a_locked_window_names_nothing():
     locked = {"window": _TEST_STATE["window"], "lock": {"locked": True}, "link": {"ready": True}}
@@ -67,7 +68,9 @@ def test_a_locked_window_names_nothing():
         fail("a locked window has no header")
 
 def test_events_reach_their_part():
-    if event(_TEST_STATE, {"kind": "tab_clicked", "strip": "ai_tabs", "id": "1"}) != [{"do": "open_session_menu"}]:
-        fail("a click on the selected tab opens its session menu")
+    if event(_TEST_STATE, {"kind": "tab_chosen", "strip": "ai_tabs", "id": "1"}) != [{"do": "select_tab", "id": "1"}]:
+        fail("a tab chosen in the strip is selected")
+    if event(_TEST_STATE, {"kind": "menu_picked", "menu": "session_menu", "row": "7"}) != [{"do": "select_session", "id": "7"}]:
+        fail("a row picked in the menu is shown")
     if event(_TEST_STATE, {"kind": "key", "chord": "A", "repeat": False}) != []:
         fail("a key nothing binds asks for nothing")

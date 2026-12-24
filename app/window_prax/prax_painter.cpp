@@ -63,6 +63,7 @@ public:
             return settle(time_s, events);
         case InputKind::pointer_move:
             if (owner_ == Owner::Other) return false;
+            if (window_.take_press_to_kit()) owner_ = Owner::Kit;
             if (taken || owner_ == Owner::Element) return settle(time_s, events);
             if (owner_ == Owner::None && window_.on_legacy(e.x, e.y)) {
                 leave(time_s, events);
