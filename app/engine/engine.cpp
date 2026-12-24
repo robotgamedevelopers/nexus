@@ -1985,12 +1985,28 @@ Status UnifiedServerEngine::open_components(
                 }
             }
             if (drivers_) {
+                std::vector<std::string> own;
+                for (const std::string& sid : drivers_->session_ids()) {
+                    const auto* snap = drivers_->session(sid);
+                    if (snap == nullptr || snap->config.ai_name != seat_name) continue;
+                    for (const std::string& d :
+                         {snap->config.project_dir, snap->config.memory_dir, snap->config.account_home}) {
+                        if (!d.empty()) own.push_back(d);
+                    }
+                }
                 for (const std::string& sid : drivers_->session_ids()) {
                     const auto* snap = drivers_->session(sid);
                     if (snap == nullptr || snap->config.ai_name.empty() || snap->config.ai_name == seat_name) {
                         continue;
                     }
-                    push_if_abs(snap->config.project_dir);
+                    // A work directory that is this seat's too, or holds one of its own, is where the person's config
+                    // put them (two AIs on one project; the admin working above everyone): this seat keeps what is its
+                    // own there, as in v1. The seat whose directory holds another's is the one refused.
+                    const std::string& theirs = snap->config.project_dir;
+                    const bool holds_own = std::any_of(own.begin(), own.end(), [&theirs](const std::string& d) {
+                        return PlatformWallEnforcer::directory_holds(theirs, d);
+                    });
+                    if (!holds_own) push_if_abs(theirs);
                     push_if_abs(snap->config.memory_dir);
                     push_if_abs(snap->config.account_home);
                 }
@@ -2007,6 +2023,7 @@ Status UnifiedServerEngine::open_components(
         });
     platform_wall_ptr->set_on_login_seed_failed([this]() {
         pending_failed_login_seeds_ = true;
+        seed_notice_tried_with_.reset();
     });
     drivers_->set_wall_env_wrapper(
         [platform_wall_ptr](const drivers::SessionConfig& scfg, const drivers::HarnessLaunchOptions& lopts,
@@ -2148,6 +2165,7 @@ Status UnifiedServerEngine::open_components(
                                                                  bus_->snapshot(), *drivers_);
             !provisioned.ok()) return provisioned;
     }
+    legacy_account_homes_left_ = !move_legacy_account_homes();
 
     // Deliver any pending ended-work notices (e.g., jobs marked lost during restart recovery)
     // to the submitting AI via BusEngine so no lost job goes unreported.
@@ -2197,6 +2215,7 @@ Status UnifiedServerEngine::open_components(
         }
     }
     pending_failed_login_seeds_ = true;
+    seed_notice_tried_with_.reset();
     logged_failed_seed_notices_.clear();
     (void)announce_failed_login_seeds();
 
@@ -2616,6 +2635,47 @@ std::size_t UnifiedServerEngine::deliver_pending_ended_work_notices() {
         }
     }
     return delivered;
+}
+
+// A notice that found nobody to tell waits for a new session (or a new failure): the markers are not read again on
+// every tick meanwhile.
+void UnifiedServerEngine::retry_failed_login_seed_notice() {
+    if (!pending_failed_login_seeds_ || !drivers_) return;
+    std::vector<std::string> now = drivers_->session_ids();
+    if (seed_notice_tried_with_ == now) return;
+    (void)announce_failed_login_seeds();
+    seed_notice_tried_with_ = std::move(now);
+}
+
+// Every stored session still on the retired shared default, <state>/accounts/<account>, goes to its AI's own harness
+// home: the wall refuses the shared one, so a second tab (which copied its first tab's settings) would never start
+// again. A session with a turn open keeps its settings until the turn ends; false while one is left.
+bool UnifiedServerEngine::move_legacy_account_homes() {
+    std::error_code ec;
+    const auto root = std::filesystem::absolute(cfg_.state_dir, ec);
+    if (ec || !drivers_) return true;
+    bool all = true;
+    for (const std::string& id : drivers_->session_ids()) {
+        const auto* stored = drivers_->session(id);
+        if (stored == nullptr) continue;
+        drivers::SessionConfig config = stored->config;
+        if (config.ai_name.empty() || config.account.empty() || config.harness == drivers::Harness::Mock ||
+            roster_name_unsafe(config.ai_name) ||
+            config.account_home != (root / "accounts" / config.account).string()) {
+            continue;
+        }
+        config.account_home =
+            (root / "harness" / std::string(drivers::harness_name(config.harness)) / config.ai_name).string();
+        const auto moved = drivers_->create_or_update_session(config);
+        if (moved.is_ok()) continue;
+        if (moved.code() == drivers::Status::Code::Conflict) {
+            all = false;
+            continue;
+        }
+        std::fprintf(stderr, "nexus-server: session %s of %s stays on its old account home: %s\n", id.c_str(),
+                     config.ai_name.c_str(), moved.message().c_str());
+    }
+    return all;
 }
 
 std::size_t UnifiedServerEngine::announce_failed_login_seeds() {
@@ -3239,9 +3299,7 @@ store::Status UnifiedServerEngine::provision_window_sessions() {
         const auto finished = finish_session_create(record, row.allocated_id, row.ai, {});
         if (!finished.is_ok()) return finished;
     }
-    if (pending_failed_login_seeds_) {
-        (void)announce_failed_login_seeds();
-    }
+    retry_failed_login_seed_notice();
     return store::Status::ok();
 }
 
@@ -3614,9 +3672,8 @@ std::size_t UnifiedServerEngine::tick_bus() {
             },
             [] { return std::chrono::steady_clock::now(); });
     }
-    if (pending_failed_login_seeds_) {
-        (void)announce_failed_login_seeds();
-    }
+    retry_failed_login_seed_notice();
+    if (legacy_account_homes_left_) legacy_account_homes_left_ = !move_legacy_account_homes();
     (void)announce_bus_set_aside();
     std::size_t progressed = bus_->tick();
     progressed += bus_->dispatch_all();

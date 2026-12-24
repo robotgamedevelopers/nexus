@@ -1270,7 +1270,17 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
         Status mws = write_muse_room(rt.snap.config.account_home, rt.snap.config.include_project_tools);
         if (!mws.is_ok()) return mws;
         if (!rt.snap.vendor_session_id.empty()) {
-            (void)settle_muse_session_subagents(rt.snap.config.account_home, rt.snap.vendor_session_id);
+            const auto settle_until = std::chrono::steady_clock::now() + kMuseSettleBudget;
+            bool gave_up = false;
+            (void)settle_muse_session_subagents(rt.snap.config.account_home, rt.snap.vendor_session_id,
+                                                [settle_until, &gave_up] {
+                                                    gave_up = std::chrono::steady_clock::now() >= settle_until;
+                                                    return gave_up;
+                                                });
+            if (gave_up) {
+                std::fprintf(stderr, "nexus-server: %s's Muse session tree is too large to settle; it resumes as it is\n",
+                             rt.snap.config.ai_name.c_str());
+            }
         }
     }
     HarnessLaunchSpec spec;
