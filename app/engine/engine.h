@@ -17,6 +17,7 @@
 #include "app/engine/jobs_store.h"
 #include "app/engine/roster_settings.h"
 #include "app/engine/window_host.h"
+#include "app/engine/window_key_rules.h"
 #include "app/engine/window_painter.h"
 #include "app/jobs/jobs.h"
 #include "app/migration/handover.h"
@@ -556,6 +557,7 @@ private:
     core::platform::Status flush_composer_checkpoint();
     core::platform::Status save_command_recovery(sync::WindowSync& synchronizer, store::Bytes& out) const;
     core::platform::Status restore_command_recovery(sync::WindowSync& synchronizer, store::Reader& reader);
+    // The session menu's keys and the stop, as the game's rules bind them (app/engine/window_key_rules.h).
     bool handle_session_switch_key(const core::interface::Input& input, double now_sec);
     void sync_roster_tabs();
     bool dispatch_view_capability(
@@ -567,6 +569,7 @@ private:
     EngineConfig cfg_;
     bool open_ = false;
     window::WindowShell shell_;
+    WindowKeyRules key_rules_;
     AnimationClock animation_clock_;
     std::unique_ptr<ComposerCheckpoint> composer_checkpoint_;
     std::uint64_t checkpoint_revision_ = 0;

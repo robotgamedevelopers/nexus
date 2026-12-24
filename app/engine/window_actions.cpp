@@ -113,6 +113,15 @@ bool open_session_menu(const WindowActionContext& c, const jl::JsonValue&, std::
     return true;
 }
 
+// {"do": "hide_mode"}: hide mode on or off, on every tab.
+bool hide_mode(const WindowActionContext& c, const jl::JsonValue&, std::string&) {
+    c.shell.toggle_hide_mode();
+    return true;
+}
+
+// {"do": "none"}: the input is the window's and does nothing (a held key's repeat); nothing under it gets it.
+bool none(const WindowActionContext&, const jl::JsonValue&, std::string&) { return true; }
+
 using ActionFn = bool (*)(const WindowActionContext&, const jl::JsonValue&, std::string& why);
 struct Action {
     std::string_view name;
@@ -124,6 +133,8 @@ constexpr Action kActions[] = {
     {"select_tab", select_tab},
     {"move_tab", move_tab},
     {"open_session_menu", open_session_menu},
+    {"hide_mode", hide_mode},
+    {"none", none},
 };
 
 const Action* find_action(std::string_view name) {

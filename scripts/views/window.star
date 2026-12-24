@@ -5,7 +5,8 @@ The engine (app/engine/window_host.cpp) calls three functions here and nothing e
   frame(state, layer)          what the window shows: {"theme", "view"}. Called only when the window's state, the settings
                                layer or a script changed; never for a still window, nor for an animation's frames.
   event(state, event, layer)   what an input means: a list of actions ({"do": name, ...}, app/engine/window_actions.h).
-                               Called for what an element says happened, and for a key press no element took
+                               Called for what an element says happened, and for a key press no element took and
+                               window_rules.star key_chords names
                                ({"kind": "key", "chord", "repeat"}).
   with_error(view, error, layer)   the last good view with a line naming a script that failed.
 
@@ -18,6 +19,7 @@ This module only composes. Each part of the window is a module of its own, scrip
 view(state, layer), its nodes, and event(state, event, layer), its actions, [] for an event that is not its own.
 """
 
+load("scripts/views/window_rules.star", rules_event = "event")
 load("scripts/views/window_tabs.star", "kit_theme", "window_panel", tabs_event = "event", tabs_view = "view", tabs_with_error = "with_error")
 
 # No __exports__: these are the window's own calls (StarlarkHost::call), not functions an AI may call by RPC.
@@ -26,7 +28,7 @@ load("scripts/views/window_tabs.star", "kit_theme", "window_panel", tabs_event =
 HAND_DRAWN = {"kind": "legacy", "key": "page", "flex": "fill", "min_height": 0}
 
 # The parts' event functions, asked in this order until one answers.
-_EVENTS = [tabs_event]
+_EVENTS = [tabs_event, rules_event]
 
 def frame(state, layer = {}):
     """The kit theme and the tree of the whole window."""

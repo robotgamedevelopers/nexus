@@ -17,18 +17,6 @@ namespace {
 
 namespace jl = nexus::starlark::detail;
 
-// The settings of the layer this window's sync holds, as JSON; {} for none.
-std::string layer_settings_json(const sync::WindowSync& sync) {
-    const auto record = sync.get(ui_layer_store::kLayerKind, ui_layer_store::kLayerKey);
-    if (!record) return "{}";
-    const auto document = ui_layer_store::record_text(*record);
-    broker::JsonValue layer;
-    std::string why;
-    if (!document || !broker::parse_json(*document, layer, why)) return "{}";
-    const auto* settings = layer.find("settings");
-    return settings != nullptr && settings->is_object() ? broker::ui_json(*settings) : "{}";
-}
-
 // The game's frame: its theme and its tree, each as JSON.
 bool read_frame(const std::string& json, std::string& theme_json, std::string& view_json, std::string& error) {
     jl::JsonValue value;
@@ -43,7 +31,7 @@ bool read_frame(const std::string& json, std::string& theme_json, std::string& v
     return true;
 }
 
-bool is_escape(const core::interface::Input& input) { return input.key_sym == 0xFF1Bu || input.key_sym == 27u; }
+bool is_escape(const core::interface::Input& input) { return key_name(input) == "Escape"; }
 
 // Whether something still drawn by hand covers the whole window: the lock screen, the secret dialog, the archive
 // question. Each goes from here when its piece is ported.
@@ -52,6 +40,18 @@ bool hand_drawn_covers(const window::WindowShell& shell) {
 }
 
 }  // namespace
+
+std::string window_layer_json(const sync::WindowSync* sync) {
+    if (sync == nullptr) return "{}";
+    const auto record = sync->get(ui_layer_store::kLayerKind, ui_layer_store::kLayerKey);
+    if (!record) return "{}";
+    const auto document = ui_layer_store::record_text(*record);
+    broker::JsonValue layer;
+    std::string why;
+    if (!document || !broker::parse_json(*document, layer, why)) return "{}";
+    const auto* settings = layer.find("settings");
+    return settings != nullptr && settings->is_object() ? broker::ui_json(*settings) : "{}";
+}
 
 bool WindowHost::call(const Context& c, const char* fn, const std::string& args, std::string& out) const {
     const auto result = c.game.call(kWindowViewModule, fn, args);
@@ -92,7 +92,7 @@ bool WindowHost::refresh(const Context& c, std::string& error) {
     if (given != nullptr) {
         layer_ = *given;
     } else if (!called_ || layer_version != layer_version_) {
-        layer_ = layer_version != 0 ? layer_settings_json(*c.sync) : "{}";
+        layer_ = layer_version != 0 ? window_layer_json(c.sync) : "{}";
     }
     if (c.scripts != scripts_) event_error_.clear();   // an edited script is not judged by the last one's failure
     called_ = true;
@@ -147,9 +147,9 @@ bool WindowHost::refresh(const Context& c, std::string& error) {
     return true;
 }
 
-bool WindowHost::ask(const Context& c, const std::string& event, std::string& actions) {
+bool WindowHost::ask(const Context& c, const std::string& event, std::string& actions, const std::string* layer) {
     ++event_calls_;
-    if (call(c, "event", "[" + state_ + "," + event + "," + (good_.layer.empty() ? "{}" : good_.layer) + "]", actions)) {
+    if (call(c, "event", "[" + state_ + "," + event + "," + (layer != nullptr ? *layer : good_.layer.empty() ? "{}" : good_.layer) + "]", actions)) {
         event_error_.clear();
         return true;
     }
@@ -239,7 +239,8 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
     if (!taken && input.kind == InputKind::key_down && !input.composing) {
         dispatch(c, std::exchange(events, {}));
         std::string actions;
-        if (ask(c, window_key_event_json(input), actions) && actions != "[]" && actions != "null") {
+        if (keys_.window_binds(c.game, c.sync, key_chord(input)) &&
+            ask(c, window_key_event_json(input), actions, &keys_.layer_json()) && actions != "[]" && actions != "null") {
             if (c.shell.header_input(c.time_s, act_kind)) act(c, actions);
             (void)refresh(c, error);
             return true;

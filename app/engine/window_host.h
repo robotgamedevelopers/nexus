@@ -10,7 +10,8 @@
 //   drawn with the last layer that did, or with v1's own settings before there was one.
 //
 //   event(state, event, layer) gives a list of actions (app/engine/window_actions.h). It is called for what an element
-//   says happened (a tab chosen, a link pressed) and for a key press that no element took.
+//   says happened (a tab chosen, a link pressed) and for a key press that no element took and the key rules bind
+//   (app/engine/window_key_rules.h): typing calls nothing.
 //
 // The order an input goes: something hand-drawn that is over the window has it first (a menu, a dialog, the lock); then
 // the elements and Prax's kit; then, for a key, the game's bindings, and then the node with the keyboard; and what is
@@ -18,6 +19,7 @@
 #pragma once
 
 #include "app/engine/window_facts_reader.h"
+#include "app/engine/window_key_rules.h"
 #include "app/engine/window_painter.h"
 #include "app/starlark/starlark.h"
 #include "app/sync/sync.h"
@@ -35,6 +37,9 @@ namespace nexus::app::engine {
 class UnifiedWindowEngine;
 
 inline constexpr char kWindowViewModule[] = "scripts/views/window.star";
+
+// The settings of the layer this window's sync holds, as JSON; {} for none.
+std::string window_layer_json(const sync::WindowSync* sync);
 
 class WindowHost {
 public:
@@ -85,10 +90,12 @@ private:
     // Gives the game each event and carries out its actions; `asked` counts them.
     void dispatch(const Context& context, const WindowPainter::Events& events);
     // One event's actions, as the game's JSON; false when the call failed.
-    bool ask(const Context& context, const std::string& event, std::string& actions);
+    // `layer` is the settings layer it is asked with, the drawn one for null.
+    bool ask(const Context& context, const std::string& event, std::string& actions, const std::string* layer = nullptr);
     void act(const Context& context, const std::string& actions);
 
     std::shared_ptr<WindowPainter> painter_;
+    WindowKeyRules keys_;   // which keys the game is asked about
     WindowFactsReader facts_;
     WindowEditsWriter edits_;
     float width_ = 0.0f, height_ = 0.0f;   // the last frame's size, logical px
