@@ -435,7 +435,7 @@ void locked() {
     rig.painter->says.clear();
     check(rig.key('q') && rig.shell.draft_for_session(10).text == "typed", "a key goes no further");
     check(rig.shell.client_lock().state() == window::LockState::Locked, "and nothing it did asked to unlock");
-    const engine::WindowActionContext shut{rig.shell, 1.0, nullptr, nullptr, true};
+    const engine::WindowActionContext shut{rig.shell, 1.0, nullptr, nullptr};
     auto r = engine::run_window_actions(shut, R"([{"do":"select_tab","id":"2"},{"do":"card_accept"},{"do":"hide_mode"}])");
     check(r.done == 0 && r.refused.size() == 3, "every action but the lock's own is refused");
     r = engine::run_window_actions(shut, R"([{"do":"ask_unlock"}])");

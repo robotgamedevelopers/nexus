@@ -178,7 +178,7 @@ bool show_help(const WindowActionContext& c, const jl::JsonValue&, std::string&)
 // {"do": "ask_unlock"}: asks the system for the person's own unlock (Touch ID, the login password). It unlocks nothing:
 // only the system's grant does, and nothing here can stand in for it.
 bool ask_unlock(const WindowActionContext& c, const jl::JsonValue&, std::string&) {
-    if (c.locked) (void)c.shell.request_unlock(c.now_s);
+    if (!c.shell.client_lock().draws_content()) (void)c.shell.request_unlock(c.now_s);
     return true;
 }
 
@@ -298,6 +298,7 @@ const Action* find_action(std::string_view name) {
 bool window_action_known(std::string_view name) { return find_action(name) != nullptr; }
 
 WindowActionResult run_window_actions(const WindowActionContext& context, std::string_view actions_json) {
+    const bool locked = !context.shell.client_lock().draws_content();
     WindowActionResult result;
     jl::JsonValue value;
     std::string error;
@@ -329,7 +330,7 @@ WindowActionResult run_window_actions(const WindowActionContext& context, std::s
             ++result.done;
             continue;
         }
-        if (context.locked && !action->while_locked) {
+        if (locked && !action->while_locked) {
             result.refused.push_back("window action " + *name + ": the window is locked");
             continue;
         }
