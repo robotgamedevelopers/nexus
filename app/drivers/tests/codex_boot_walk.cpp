@@ -38,6 +38,7 @@ public:
         return s;
     }
     void say(std::int64_t pid, std::string line) { pending_[pid].push_back(std::move(line)); }
+    void exit_all(int code) { inner_.exit_all(code); }
     // The id of the last request written with this method, if any.
     std::optional<std::uint64_t> last_id(std::string_view method) const {
         for (auto it = written.rbegin(); it != written.rend(); ++it) {
@@ -208,7 +209,15 @@ int main(int argc, char** argv) {
             const Status s = mgr->submit_prompt(sid, "p" + std::to_string(given + 1), nullptr, false, clock);
             if (s.is_ok()) ++given;
             poll();
-            op = s.is_ok() ? "submit" : "submit_refused";
+            if (!s.is_ok()) {
+                std::fprintf(stderr, "codex_boot_walk: a prompt was refused: %s\n", s.message().c_str());
+                return 1;
+            }
+            op = "submit";
+        } else if (pick == 8 && phase == "ready" && next_rand() % 2 == 0) {
+            host.exit_all(1);  // the driver's process ends by itself
+            poll();
+            op = "exit";
         } else if (pick == 9 && phase != "none" && phase != "ready") {
             clock += 30'000;  // the step's deadline passes with no answer
             poll();
@@ -272,6 +281,13 @@ int main(int argc, char** argv) {
     if (bad_queue) {
         std::fprintf(stderr, "codex_boot_walk: a queued prompt that is not the walk's\n");
         return 1;
+    }
+    for (const char* must : {"submit", "init_ok", "init_failed", "account_in", "account_out", "account_failed", "thread_ok",
+                             "thread_failed", "timeout", "done", "signin", "exit"}) {
+        if (faulty.empty() && counts[must] == 0) {
+            std::fprintf(stderr, "codex_boot_walk: the walk never took %s\n", must);
+            return 1;
+        }
     }
     if (trace.size() < min_steps) {
         std::fprintf(stderr, "codex_boot_walk: only %zu records\n", trace.size());

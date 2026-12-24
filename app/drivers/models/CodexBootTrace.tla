@@ -3,7 +3,7 @@
    app/drivers/tests/codex_boot_walk.cpp: one Codex session on a mock process whose answers the walk chooses (each
    kind of v1's account answer among them). Each record is one step the walk took on the code, and what the code
    holds after it: the boot's phase (codex_boot_state), sign_in_held, driver_down, whether a turn is open, and the
-   queue's prompts by number. A refused prompt is a step too: the model must refuse it in the same state. *)
+   queue's prompts by number. *)
 EXTENDS Naturals, Sequences, TLC, CodexBootTraceData
 
 VARIABLES phase, held, down, open, queue, given, taken, inOrder, checked, cursor
@@ -14,7 +14,7 @@ allVars == <<phase, held, down, open, queue, given, taken, inOrder, checked, cur
 
 TraceStep(r) ==
     CASE r.op = "submit"         -> M!Submit
-      [] r.op = "submit_refused" -> M!SubmitRefused
+      [] r.op = "exit"           -> M!Exit
       [] r.op = "init_ok"        -> M!InitOk
       [] r.op = "init_failed"    -> M!InitFailed
       [] r.op = "account_in"     -> M!AccountIn

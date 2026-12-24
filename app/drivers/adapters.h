@@ -117,6 +117,12 @@ public:
     // Codex's account/read with refreshToken false (v1 backends.py:1736), the step of its boot between initialize and
     // the thread (sessions.cpp advance_codex_boot; its answer is read by codex_account_answer, login_words.h).
     std::string encode_account_read(std::uint64_t req_id) const;
+    // The account check this driver has not answered yet (Muse, Grok), by its id; 0 for none.
+    std::uint64_t open_account_check() const;
+    // The check was never answered (sessions.cpp, its deadline): the turn's failure, as a failed check is.
+    proto::Error account_check_unanswered(std::optional<std::uint64_t> turn);
+    // Whether a check failed since the last call: its driver is ended (sign_in.cpp end_unchecked_driver).
+    bool take_account_check_failed() { return std::exchange(account_check_failed_, false); }
 
     inline static constexpr std::uint64_t kAntigravityIdleSettleMs = 250;
 
@@ -273,7 +279,7 @@ private:
     // The requests whose refusal can mean a lost login (login_words.h), by id, until they are answered. Written by
     // encode_session_open, which is const because the encoders are; read and cleared by feed_vendor_line.
     mutable std::map<std::uint64_t, std::string> login_requests_;
-    // The account checks v1 makes before a turn, the adapter's own requests (row 2.5 part 3): Muse's account/read
+    // The account checks, the adapter's own requests (row 2.5 part 3): Muse's account/read
     // after initialize's answer, then usage/refresh (v1 muse_account.py:444-457); Grok's _x.ai/billing after the
     // session's answer (v1 backends.py:2252-2253). By id: the request this adapter waits on and the step it is
     // (initialize, session/new and session/load are written by encode_initialize and encode_session_open, which are
@@ -282,6 +288,7 @@ private:
     static constexpr std::uint64_t kAccountCheckFirstId = std::uint64_t{1} << 40;
     mutable std::map<std::uint64_t, std::string> account_checks_;
     std::uint64_t next_account_check_id_ = kAccountCheckFirstId;
+    bool account_check_failed_ = false;
     void send_account_check(std::string_view method);
     bool account_check_answered(const JsonValue& doc, std::uint64_t active_turn,
                                 std::vector<proto::DriverMessage>& events_out);

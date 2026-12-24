@@ -1426,7 +1426,7 @@ Status DriverSessionManager::fail_codex_boot(Runtime& rt, std::string reason) {
     rt.snap.driver_down = true;
     rt.snap.last_turn_errored = true;
     rt.snap.last_error_code = "codex_startup";
-    rt.snap.last_error_message = reason;
+    rt.snap.last_error_message = scrub_text(reason);     // it may quote the harness
     Status ps = persist_session(rt.snap);
     return ps.is_ok() ? Status::failed(std::move(reason)) : ps;
 }
@@ -2603,6 +2603,7 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
             rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{
                 SessionSnapshot::TranscriptItem::Kind::Notice, failed_turn, rt.snap.last_error_message});
         }
+        if (rt.adapter->take_account_check_failed()) return end_unchecked_driver(rt, *er, failed_turn != 0);
         Status ps = persist_session(rt.snap);
         if (!ps.is_ok()) return ps;
         if (er->code != proto::ErrorCode::NoCredential && er->code != proto::ErrorCode::RateLimit) {
@@ -2780,6 +2781,7 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
             ? "Codex account check timed out (no answer to account/read). Restart the driver to retry."
             : "Codex thread open timed out. Restart the driver to retry.");
     }
+    if (account_check_overdue(rt, now_ms)) return Status::ok();
     {
         std::vector<proto::OversizedLine> over;
         rt.proc->take_oversized_lines(over);

@@ -2020,7 +2020,10 @@ bool HarnessAdapter::account_check_answered(const JsonValue& doc, std::uint64_t 
     account_checks_.erase(it);
     const bool answered = doc.get("result") != nullptr;
     if (step == "initialize") {
-        if (answered) send_account_check("account/read");
+        if (answered) {
+            agent_replies_.push_back(encode_initialized());  // as v1 (muse_account.py check_grant, backends.py muse)
+            send_account_check("account/read");
+        }
         return false;
     }
     if (step == "session/new" || step == "session/load") {
@@ -2032,11 +2035,28 @@ bool HarnessAdapter::account_check_answered(const JsonValue& doc, std::uint64_t 
                                                               : std::nullopt;
     auto failed = harness_ == Harness::Grok ? grok_billing_answer(doc, turn) : muse_account_answer(step, doc, turn);
     if (failed) {
+        account_check_failed_ = true;
         events_out.push_back(std::move(*failed));
     } else if (step == "account/read") {
         send_account_check("usage/refresh");
     }
     return true;
+}
+
+std::uint64_t HarnessAdapter::open_account_check() const {
+    const auto it = account_checks_.lower_bound(kAccountCheckFirstId);
+    return it == account_checks_.end() ? 0 : it->first;
+}
+
+proto::Error HarnessAdapter::account_check_unanswered(std::optional<std::uint64_t> turn) {
+    const auto it = account_checks_.lower_bound(kAccountCheckFirstId);
+    proto::Error out;
+    out.turn = turn;
+    out.code = proto::ErrorCode::Harness;
+    out.cause = "The harness did not answer " + (it == account_checks_.end() ? std::string("its account check") : it->second) + ".";
+    if (it != account_checks_.end()) account_checks_.erase(it);
+    account_check_failed_ = true;
+    return out;
 }
 
 std::string HarnessAdapter::encode_initialized() const {
@@ -2862,7 +2882,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
     const JsonValue* result = doc.get("result");
     const JsonValue* error_obj = doc.get("error");
 
-    // The account checks before a turn (v1 backends.py:2252-2253, muse_account.py:444-457).
+    // The account checks (v1 backends.py:2252-2253, muse_account.py:444-457).
     if (account_check_answered(doc, active_turn, events_out)) return Status::ok();
 
     if (error_obj && error_obj->is_object()) {

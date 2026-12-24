@@ -25,13 +25,17 @@
 // Kept in memory only, as v1 keeps refused_ and its owed recovery: a server restart forgets it (hub.h:1415).
 // The model is models/AppDriversSignIn.tla, bound to this code by tests/sign_in_walk.cpp.
 //
-// The account checks v1 makes before a turn (row 2.5 part 3; login_words.h says each answer's meaning):
+// The account checks (row 2.5 part 3; login_words.h says each answer's meaning). v1 makes them before a turn's prompt
+// is sent:
 //   - Codex reads its account in its boot, after initialize and before the thread (v1 backends.py:1736-1745):
 //     codex_account_answered below. Signed out, the driver is ended and the session held, its queued prompts kept:
 //     the login landing starts a new driver, which reads the account again. The boot is models/CodexBoot.tla, bound to
 //     this code by tests/codex_boot_walk.cpp.
 //   - Muse's account/read and usage/refresh (muse_account.py:444-457) and Grok's _x.ai/billing (backends.py:2252-2253)
-//     are the adapter's (adapters.cpp, account checks): their refusal is a NoCredential like any other.
+//     are the adapter's (adapters.cpp, account checks), made as each driver starts. Until row 2.3 (the boot gate) holds a
+//     first prompt back for these two, it is written before the check is answered, so the check runs beside that one
+//     turn. A check that fails, or is not answered in v1's 45 s, fails the turn and ends its driver there and then:
+//     no second prompt ever goes to an account that did not pass, and the next one starts a driver that is checked.
 #include "sessions.h"
 
 #include "login_words.h"
@@ -118,6 +122,37 @@ Status DriverSessionManager::go_on_if_due(Runtime& rt, std::uint64_t now_ms) {
         return Status::ok();
     }
     return open_turn_internal(rt, std::string(kSignInGoOn), true, now_ms, nullptr);
+}
+
+Status DriverSessionManager::end_unchecked_driver(Runtime& rt, const proto::Error& why, bool had_turn) {
+    if (rt.proc) (void)rt.proc->terminate(true);
+    reset_dead_driver(rt);
+    rt.codex_boot_reaping = rt.proc != nullptr;     // whichever harness it is: a new driver waits for the old one's end
+    (void)reap_failed_codex_boot(rt);
+    rt.snap.driver_down = true;
+    if (!had_turn) {
+        // Its turn had ended already: the failure is still said, and what is queued stays queued.
+        rt.snap.last_turn_errored = true;
+        rt.snap.last_error_code = why.code == proto::ErrorCode::NoCredential ? "no_credential" : "harness";
+        rt.snap.last_error_message = scrub_text(why.cause);
+    }
+    return persist_session(rt.snap);
+}
+
+bool DriverSessionManager::account_check_overdue(Runtime& rt, std::uint64_t now_ms) {
+    constexpr std::uint64_t kAccountCheckMs = 45'000;   // v1's deadline of one request (driver.py Rpc)
+    const std::uint64_t open = rt.adapter->open_account_check();
+    if (open == 0 || open != rt.account_check || now_ms < rt.account_check_since_ms) {
+        rt.account_check = open;
+        rt.account_check_since_ms = now_ms;
+        return false;
+    }
+    if (now_ms - rt.account_check_since_ms < kAccountCheckMs) return false;
+    rt.account_check = 0;
+    const std::optional<std::uint64_t> turn =
+        rt.snap.open_turn != 0 ? std::optional<std::uint64_t>(rt.snap.open_turn) : std::nullopt;
+    (void)apply_driver_message(rt, proto::DriverMessage(rt.adapter->account_check_unanswered(turn)), now_ms);
+    return true;
 }
 
 Status DriverSessionManager::codex_account_answered(Runtime& rt, const JsonValue& reply, std::uint64_t now_ms) {

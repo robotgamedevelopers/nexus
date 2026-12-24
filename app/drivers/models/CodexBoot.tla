@@ -67,10 +67,10 @@ TakeFront(q) ==
     /\ taken' = taken + 1
     /\ inOrder' = (inOrder /\ Head(q) = taken + 1)
 
-\* The person's prompt (submit_prompt): refused while held; else it lifts a down driver (can_admin_start), waits
-\* behind the queue, starts a driver if there is none, and goes at once only on a ready, idle driver.
+\* The person's prompt (submit_prompt): it lifts the session's own hold (lift_hold_for_person: the login is tried once
+\* more) and a down driver (can_admin_start), waits behind the queue, starts a driver if there is none, and goes at once
+\* only on a ready, idle driver.
 Submit ==
-    /\ ~held
     /\ given < MaxPrompts
     /\ given' = given + 1
     /\ down' = FALSE
@@ -80,10 +80,14 @@ Submit ==
        ELSE /\ queue' = q
             /\ UNCHANGED <<open, taken, inOrder>>
             /\ IF phase = "none" THEN Started ELSE UNCHANGED <<phase, checked>>
-    /\ UNCHANGED held
+    /\ held' = FALSE
 
-\* What is refused changes nothing, and the code's refusal is the model's guard (the trace binds both).
-SubmitRefused == held /\ UNCHANGED vars
+\* A ready driver's process ends by itself (handle_driver_crash): its turn is cut, what waits stays, and nothing starts
+\* until the next prompt.
+Exit ==
+    /\ phase = "ready"
+    /\ phase' = "none" /\ open' = FALSE /\ down' = TRUE
+    /\ UNCHANGED <<held, queue, given, taken, inOrder, checked>>
 
 \* initialize answered: initialized and account/read are written (advance_codex_boot).
 InitOk ==
@@ -147,7 +151,7 @@ SignIn ==
     /\ UNCHANGED <<open, given, taken, inOrder>>
 
 Next ==
-    \/ Submit \/ SubmitRefused \/ InitOk \/ InitFailed \/ AccountIn \/ AccountOut \/ AccountFailed
+    \/ Submit \/ Exit \/ InitOk \/ InitFailed \/ AccountIn \/ AccountOut \/ AccountFailed
     \/ ThreadOk \/ ThreadFailed \/ Timeout \/ Done \/ SignIn
 
 Spec == Init /\ [][Next]_vars

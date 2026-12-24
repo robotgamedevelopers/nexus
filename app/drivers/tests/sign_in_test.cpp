@@ -1092,8 +1092,8 @@ void failed_keeping_the_login(Rig& r, std::string_view words) {
 
 // muse_account.py:450-457 (an uncertain answer is a harness failure: the login is kept). v1 test:
 // test_muse_account.py:63 (test_uncertain_subscription_preserves_login: revoked False). v1 raises before session/start,
-// so its prompt is never sent; v2 writes the session's open and the prompt while the checks are answered (the adapter
-// reads them as they come), so the check fails the open turn instead: the same failure, said in v1's words.
+// so its prompt is never sent; v2 writes the session's open and the first prompt while the checks are answered (until
+// row 2.3 holds it back), so the check fails that turn and ends its driver: the same failure, said in v1's words.
 void muse_uncertain_subscription_keeps_the_login() {
     Rig r;
     rpc_turn(r, Harness::Muse,
@@ -1233,6 +1233,43 @@ void codex_account_kinds() {
 // driver.py:518-529 (account/read waits its answer up to 45 s, then TimeoutError: "harness", :1888-1898). v2 bounds
 // each step of the Codex boot at 30 s (sessions.cpp kCodexBootStepTimeoutMs, as initialize and the thread): no answer
 // fails the boot with the login kept and the prompt queued.
+// A check that fails ends the driver it was made on: the prompts after it, one that waited and one given later, go only to
+// a driver that passed its own (v1 raises before each prompt).
+void failed_check_ends_the_driver() {
+    for (const Harness h : {Harness::Grok, Harness::Muse}) {
+        Rig r;
+        bool good = false;
+        const std::string method = h == Harness::Grok ? "_x.ai/billing" : "usage/refresh";
+        rpc_turn(r, h, Answers{{method, [&good, h](std::uint64_t id) {
+                     if (h == Harness::Grok) return rpc_result(id, good ? R"({"subscription_tier":"SuperGrok"})" : R"({"subscription_tier":"Basic"})");
+                     return rpc_result(id, good ? R"({"subscriptionActive":true})" : R"({})");
+                 }}});
+        CHECK(r.s("v1").last_turn_errored && !r.s("v1").sign_in_held && !r.s("v1").driver_alive);
+        CHECK(r.host.wrote("\"" + method + "\"") == 1);
+        good = true;
+        const std::uint64_t turn = r.person("v1", "again", 2000);
+        for (std::uint64_t t = 2001; t < 2006; ++t) r.poll("v1", t);
+        CHECK(turn != 0 || r.s("v1").open_turn != 0);
+        CHECK(r.host.wrote("\"" + method + "\"") == 2);     // the new driver is checked by itself
+        CHECK(r.s("v1").driver_alive && r.s("v1").open_turn != 0);
+    }
+}
+
+// Muse and Grok: a check that is never answered fails the turn at v1's 45 s, and its driver ends.
+void account_check_never_answered() {
+    for (const Harness h : {Harness::Grok, Harness::Muse}) {
+        Rig r;
+        const std::string method = h == Harness::Grok ? "_x.ai/billing" : "account/read";
+        rpc_turn(r, h, Answers{{method, [](std::uint64_t) { return std::string(); }}});
+        CHECK(r.host.wrote("\"" + method + "\"") == 1 && r.s("v1").open_turn != 0);
+        r.poll("v1", 1001 + 44'000);
+        CHECK(r.s("v1").open_turn != 0);
+        r.poll("v1", 1004 + 46'000);
+        failed_keeping_the_login(r, "The harness did not answer " + method);
+        CHECK(!r.s("v1").driver_alive);
+    }
+}
+
 void codex_account_read_never_answered() {
     Rig r;
     rpc_turn(r, Harness::Codex, Answers{{"account/read", [](std::uint64_t) { return std::string(); }}});
@@ -1473,6 +1510,8 @@ const Case kCases[] = {
     {"codex_sign_in_sends_the_oldest_prompt", codex_sign_in_sends_the_oldest_prompt},
     {"muse_account_read_answers", muse_account_read_answers},
     {"grok_billing_answers", grok_billing_answers},
+    {"failed_check_ends_the_driver", failed_check_ends_the_driver},
+    {"account_check_never_answered", account_check_never_answered},
 };
 
 } // namespace

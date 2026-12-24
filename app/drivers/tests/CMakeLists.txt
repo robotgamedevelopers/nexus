@@ -239,7 +239,9 @@ if(APP_DRIVERS_TESTS)
         codex_sign_in_reads_the_account_again
         codex_sign_in_sends_the_oldest_prompt
         muse_account_read_answers
-        grok_billing_answers)
+        grok_billing_answers
+        failed_check_ends_the_driver
+        account_check_never_answered)
     # What v2 does not do yet, each case with why.
     set(app_drivers_sign_in_expected_fail
         # The held driver is left running: ending it waits for row 2.6 (a message starts a driver that is merely not
