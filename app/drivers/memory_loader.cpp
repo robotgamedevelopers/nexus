@@ -606,8 +606,9 @@ std::string compose_startup_context(Harness harness, std::string_view committed_
                    "nexus_project__nexus_child_batch once with action submit, tasks and the requested limit. Batches "
                    "refill automatically. Background children can outlive your reply.\n";
             out += kChildChoice;
-            out += " nexus-worker runs at medium, nexus-worker-<effort> at that effort; a nexus_child_batch task takes "
-                   "an effort.";
+            // v1 also offers nexus-worker-<effort> here. Those types come from the account's catalog, which no Grok
+            // start is given yet (rooms.cpp write_start_room), so an AI is not told of types that are not there.
+            out += " nexus-worker runs at medium; a nexus_child_batch task takes an effort.";
         } else {
             out += "\nYou can start sub-agents with invoke_subagent, TypeName nexus-worker: each has your nexus tools "
                    "and no others.";

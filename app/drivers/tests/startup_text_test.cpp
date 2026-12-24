@@ -239,7 +239,7 @@ void words_as_v1() {
         CHECK(drv::memory_reachable(h, false, true) == (shell || h == H::Codex));
         CHECK(drv::child_choice_line(h).empty() == shell);
     }
-    // v1's own lines, byte for byte, with no catalog (driver.py:36-45, 99-101; grok_account.py child_line; ai_dirs.py
+    // v1's own lines, byte for byte but for the worker types by effort Grok does not have yet (driver.py:36-45, 99-101; grok_account.py child_line; ai_dirs.py
     // place_text), after one another in v1's order.
     const std::string project = "\nYour assigned project is /work. Use the nexus_project project_shell tool there for "
                                 "files, Git, builds, tests and your project initialization.";
@@ -256,8 +256,7 @@ void words_as_v1() {
               "nexus_project__nexus_child_batch once with action submit, tasks and the requested limit. Batches refill "
               "automatically. Background children can outlive your reply.\n" +
               choice +
-              " nexus-worker runs at medium, nexus-worker-<effort> at that effort; a nexus_child_batch task takes an "
-              "effort." +
+              " nexus-worker runs at medium; a nexus_child_batch task takes an effort." +
               place);
     const std::string muse = drv::compose_startup_context(H::Muse, "", "", "/work", true, false);
     CHECK(muse.rfind(project + "\nMuse's own shell and file tools are off here by design: your shell is the nexus MCP "
