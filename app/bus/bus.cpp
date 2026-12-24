@@ -2000,11 +2000,13 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
                 if (!scratch.cached_valid || !store_.peek_keyed_version(peek_ver) ||
                     peek_ver != scratch.cached_version || outside != scratch.cached_outside) {
                     // The state the bus keeps, one pointer a kind; read from the store only when something else wrote.
+                    // The version first: a write between the two is then found at the next look.
+                    scratch.cached_valid = store_.peek_keyed_version(scratch.cached_version);
                     if (const Status ls = load_checked_unlocked(scratch.st); !ls.ok) {
+                        scratch.cached_valid = false;
                         rep.status = ls;
                         return rep;
                     }
-                    scratch.cached_valid = store_.peek_keyed_version(scratch.cached_version);
                     scratch.cached_outside = outside;
                 }
             } else {
@@ -2145,7 +2147,17 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
             }
             if (!waiting.empty()) {
                 if (const auto refused = sink_.refuses_now(session_id, sess->ai_name, drv.turn_open)) {
-                    if (refused->kind != WakeDeliveryOutcome::Kind::FailedStart) return Status::Ok();
+                    if (refused->kind != WakeDeliveryOutcome::Kind::FailedStart) {
+                        // Up and busy: what was marked while it was down waits as any other mail again.
+                        for (const std::size_t i : waiting) {
+                            if (st.messages[i].stage != MessageStage::WakeFailed) continue;
+                            BusMessage& m = st.messages.edit(i);
+                            m.stage = MessageStage::Queued;
+                            m.wake_error.clear();
+                            m.given_at_ms = 0;
+                        }
+                        return Status::Ok();
+                    }
                     // Said once in each message and never again while it stays so: a pass that finds the driver still
                     // down writes nothing.
                     down_why = refused->detail.empty() ? "driver failed to start" : refused->detail;
@@ -2410,7 +2422,11 @@ std::size_t BusEngine::dispatch_all() {
         for (const auto& s : st.sessions) {
             if (s.archived || waited_for.count(s.id) == 0) continue;
             const auto refused = steer_refused_until_.find(s.id);
-            if (refused != steer_refused_until_.end() && now_ms < refused->second) continue;
+            // A clock that stepped back is no reason to wait longer.
+            if (refused != steer_refused_until_.end() && now_ms < refused->second &&
+                refused->second - now_ms <= kSteerRetryMs) {
+                continue;
+            }
             ids.push_back(s.id);
         }
     }

@@ -1579,13 +1579,14 @@ void test_repeated_outages_are_one_line() {
 // while it stays down, however many passes; its sender reads when it failed; it goes when the driver is up.
 void test_mail_for_a_down_ai_is_marked_once() {
     struct DownSink final : WakeSink {
-        bool down = true;
+        bool down = true, busy = false;
         std::size_t delivers = 0;
         WakeDeliveryOutcome deliver(const WakeDeliveryRequest&) override {
             ++delivers;
             return {WakeDeliveryOutcome::Kind::AcceptedInTurn, "vt", {}};
         }
         std::optional<WakeDeliveryOutcome> refuses_now(std::uint64_t, const std::string&, bool) override {
+            if (busy) return WakeDeliveryOutcome{WakeDeliveryOutcome::Kind::BusyRetryLater, {}, "held for credits"};
             if (!down) return std::nullopt;
             return WakeDeliveryOutcome{WakeDeliveryOutcome::Kind::FailedStart, {}, "driver session offline"};
         }
@@ -1617,10 +1618,64 @@ void test_mail_for_a_down_ai_is_marked_once() {
               "WAKE FAILED " + utc_time(failed_at) + ": driver session offline. nexus keeps the message and tries again; "
                                                      "there is no need to send it again.",
           "down: its sender reads when it failed and that it is kept");
-    sink.down = false;
+    // The driver is up and busy: the message waits as any other, and passes write nothing again.
+    sink.busy = true;
+    (void)bus.dispatch_all();
+    check(bus.delivery_status("bo", sent.message_id).rfind("QUEUED ", 0) == 0, "busy: it no longer reads as failed");
+    const auto waits = store.commit_count();
+    for (int i = 0; i < 20; ++i) (void)bus.dispatch_all();
+    check(store.commit_count() == waits && sink.delivers == 0, "busy: passes write nothing and take nothing");
+    sink.busy = sink.down = false;
     (void)bus.dispatch_all();
     check(sink.delivers == 1 && bus.delivery_status("bo", sent.message_id).rfind("DELIVERED", 0) == 0,
           "down: it goes once the driver is up");
+}
+
+// An open turn that does not take its mail (a steer refused): tried again after a second, not on every pass; at once when
+// the turn closes; and a clock that steps back does not make it wait longer.
+void test_a_refused_steer_is_not_tried_on_every_pass() {
+    struct NoSteer final : WakeSink {
+        std::size_t steers = 0, turns = 0;
+        WakeDeliveryOutcome deliver(const WakeDeliveryRequest& req) override {
+            if (req.is_turn_open_steer) {
+                ++steers;
+                return {WakeDeliveryOutcome::Kind::BusyRetryLater, {}, "takes no steer"};
+            }
+            ++turns;
+            return {WakeDeliveryOutcome::Kind::AcceptedInTurn, "vt", {}};
+        }
+        ReconcileProbe probe_attempt(std::uint64_t, std::uint64_t, const std::string&) override {
+            return ReconcileProbe::ConfirmedNotAccepted;
+        }
+    } sink;
+    MemoryStoreBackend store;
+    ManualClock clock(1'796'000'000'000ull);
+    BuiltinSecretScanner scanner;
+    BusEngine bus(store, clock, scanner, sink);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok && bus.add_ai("ada").ok && bus.add_ai("bo").ok, "steer: home");
+    std::uint64_t ada = 0, bo = 0;
+    check(bus.open_session("ada", ada, {}, "local", true).ok && bus.open_session("bo", bo, {}, "local", true).ok, "steer: open");
+    DriverSessionState open_turn;
+    open_turn.driver_running = open_turn.turn_open = true;
+    bus.on_driver_poll(ada, open_turn);
+    check(bus.send(SendRequest{bo, {}, "ada", "Lunch", "Noon", {}, {}}).status.ok, "steer: sent");
+    const auto pass = [&](std::uint64_t ms) {
+        clock.advance(ms);
+        bus.on_driver_poll(ada, open_turn);
+        (void)bus.dispatch_all();
+    };
+    pass(0);
+    check(sink.steers == 1, "steer: tried");
+    for (int i = 0; i < 9; ++i) pass(100);
+    check(sink.steers == 1, "steer: not again within the second");
+    pass(100);
+    check(sink.steers == 2, "steer: again after it");
+    clock.set(clock.now_ms() - 3'600'000);
+    pass(0);
+    check(sink.steers == 3, "steer: a clock an hour back holds nothing up");
+    open_turn.turn_open = false;
+    pass(0);
+    check(sink.turns == 1, "steer: the turn's end gives it at once");
 }
 
 void test_newest_open_notes() {
@@ -2506,6 +2561,7 @@ int main() {
     test_scheduled_and_repeating();
     test_repeated_outages_are_one_line();
     test_mail_for_a_down_ai_is_marked_once();
+    test_a_refused_steer_is_not_tried_on_every_pass();
     test_newest_open_notes();
     test_board_cas_and_concurrency(false);
     test_board_cas_and_concurrency(true);

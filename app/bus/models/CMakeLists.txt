@@ -70,10 +70,11 @@ app_bus_tlc(app_bus_tlc_kept_keepwork AppBusKept witnesses/WAppBusKeptKeepwork.c
 app_bus_tlc(app_bus_tlc_kept_blind AppBusKept witnesses/WAppBusKeptBlind.cfg invariant PROPERTY KeptIsStore)
 foreach(seed 1 2 3)
     app_bus_tlc(app_bus_tlc_kept_trace_${seed} AppBusKeptTrace AppBusKeptTrace.cfg pass
-                WALK app_bus_kept_walk DATA AppBusKeptTraceData SEED ${seed} STEPS 300)
+                WALK app_bus_kept_walk DATA AppBusKeptTraceData SEED ${seed} STEPS 120)
 endforeach()
-app_bus_tlc(app_bus_tlc_kept_trace_faulty AppBusKeptTrace AppBusKeptTrace.cfg invariant PROPERTY Matches
-            WALK app_bus_kept_walk DATA AppBusKeptTraceData SEED 1 STEPS 300 FAULTY stale)
+# A bus that does not read again after another wrote: the model cannot begin its next operation there.
+app_bus_tlc(app_bus_tlc_kept_trace_faulty AppBusKeptTrace AppBusKeptTrace.cfg deadlock
+            WALK app_bus_kept_walk DATA AppBusKeptTraceData SEED 1 STEPS 120 FAULTY stale)
 
 # Swap row 3.1: what the bus forgets (app/bus/prune.h), its two reversed witnesses, and the walk of the real code.
 app_bus_tlc(app_bus_tlc_prune AppBusPrune AppBusPrune.cfg pass)

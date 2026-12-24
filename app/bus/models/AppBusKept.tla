@@ -11,6 +11,9 @@
      work   [on, ver, rows]   the operation's copy
      read   [on, rows, saw]   a reader's copy and what it saw when it took it
 
+   Keys are numbers. The list itself is shared too, and the commit skips the records at its head and tail that are the
+   same objects (delta_records): both only save work, and are left out. A state with records set aside is never kept.
+
    Invariants:
      KeptIsStore   the kept list, where it may be used, reads as the store
      ReadersKeep   a reader's copy never changes
@@ -45,7 +48,7 @@ Usable == kept.on /\ (kept.ver = store.ver \/ Bug = "blind")
 Load ==
     /\ ~Usable /\ ~work.on
     /\ LET here == {k \in Keys : store.recs[k] # None}
-           order == CHOOSE f \in [here -> 1..Cardinality(here)] : \A a, b \in here : f[a] = f[b] => a = b IN
+           order == [k \in here |-> Cardinality({j \in here : j <= k})] IN
        /\ Len(heap) + Cardinality(here) <= MaxHeap
        /\ heap' = heap \o [i \in 1..Cardinality(here) |-> store.recs[CHOOSE k \in here : order[k] = i]]
        /\ kept' = [on |-> TRUE, ver |-> store.ver,
