@@ -54,7 +54,8 @@ public:
     WindowSecrets& operator=(const WindowSecrets&) = delete;
 
     void tick();
-    // The link to the server ended (sync::WindowSync::on_link_reconnected's moment).
+    // The link to the server ended, for whoever makes a window go on over a new one (sync::WindowSync::
+    // on_link_reconnected's moment, which nothing calls yet). A new server under the same link says so itself.
     void link_lost();
     void lock();
     void unlock() { locked_ = false; }

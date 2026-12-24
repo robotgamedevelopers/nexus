@@ -108,7 +108,8 @@ Socket listenOn(int family, std::uint16_t port, std::string* why, int* error) {
     {
         // The last sign-in's connections, closed by this side, hold the port for a minute after it (TIME_WAIT); a provider
         // whose redirect has one fixed port could not sign in again until then. A program that listens there now still
-        // refuses the bind. Windows has no such wait, and there the option would mean another thing.
+        // refuses the bind of the same address (on a Mac a listener on every
+        // address does not, and then the redirect, which names this one, comes here). Windows has no such wait, and there the option would mean another thing.
         int on = 1;
         setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
     }
@@ -266,7 +267,10 @@ void serveGate(const std::shared_ptr<SignInGate::Shared>& shared, SignInTarget t
                 closeSocket(s);
                 continue;
             }
-            connections.push_back(Connection{s, std::string(), slot});
+            Connection made{s, std::string(), slot};
+            // Room for the longest request and one read more: a string that grew would free smaller copies unwiped.
+            made.bytes.reserve(CallbackGate::kRequestBytes + 2048);
+            connections.push_back(std::move(made));
         }
         // The connections polled this round are the first `polled`; any accepted above wait for the next.
         const std::size_t polled = fds.size() - listeners.size();

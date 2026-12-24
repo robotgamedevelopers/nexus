@@ -2109,7 +2109,7 @@ Status UnifiedServerEngine::open_components(
                                return *value.as_string();
                            },
                            [this] { return bus_clock_ ? bus_clock_->now_ms() : std::uint64_t{0}; },
-                           {}},
+                           {}, {}, false},
         cfg_.state_dir);
 
     // A7: PQ MCP Broker wired to the engine's shared vault::Redactor (retires DefaultSecretRedactor duplicate rules)
@@ -3108,6 +3108,7 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
             const auto submitted = is_prompt
                 ? drivers_->submit_prompt(row.session_id, row.prompt, &result.turn_id, false, now_ms)
                 : apply_slash_command(*drivers_, *bus_, row.session_id, route, now_ms);
+            if (is_prompt && secrets_) secrets_->prompted(row.session_id);
             if (!is_prompt) {
                 if (submitted.is_ok()) {
                     if (const auto* post_sess = drivers_->session(row.session_id)) {

@@ -173,6 +173,7 @@ void test_sign_in_held_with_queued_prompt_and_reopen(const char* repo_root) {
         desktop = std::make_unique<Desktop>(server, config);
         const auto alpha2 = desktop->tab("alpha");
         require(alpha2.session_id == alpha_id, "reconnect kept alpha session identity");
+        desktop->put_away_login_ask();
         desktop->select(alpha2);
         desktop->pump(4);
 

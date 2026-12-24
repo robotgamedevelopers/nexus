@@ -15,7 +15,9 @@ constexpr std::uint8_t kVersion = 1;
 constexpr std::uint8_t kMagic[4] = {'N', 'X', 'P', 'V'};
 constexpr std::size_t kHeadBytes = 4 + 1 + 4;
 constexpr std::size_t kNonceBytes = 16;
-constexpr std::size_t kMaxBody = kPrivateStateBytes + vc::kTagBytes;
+// The longest body each end has to read: the window's is a state, the server's an action or the exchange's ciphertext.
+constexpr std::size_t kMaxDown = kPrivateStateBytes + vc::kTagBytes;
+constexpr std::size_t kMaxUp = std::max(kPrivateActionBytes, vc::kMlKem768CtBytes) + vc::kTagBytes;
 // One write at most: far under what the link takes in one (core/link/link.h tx_queue_limit).
 constexpr std::size_t kWriteBytes = 32 * 1024;
 
@@ -106,7 +108,7 @@ void PrivateFrames::flush() {
 
 void PrivateFrames::read() {
     std::uint8_t scratch[16 * 1024];
-    for (int i = 0; i < 64 && in_.size() - in_at_ <= kMaxBody + kHeadBytes; ++i) {
+    while (in_.size() - in_at_ <= max_body_ + kHeadBytes) {
         std::size_t got = 0;
         if (!transport_.receive(kPrivateChannel, scratch, sizeof scratch, got).is_ok() || got == 0) return;
         if (in_at_ > 0) {
@@ -118,13 +120,12 @@ void PrivateFrames::read() {
 }
 
 bool PrivateFrames::next(PrivateFrame& type, std::vector<std::uint8_t>& body) {
-    read();
     if (in_.size() - in_at_ < kHeadBytes) return false;
     const std::uint8_t* p = in_.data() + in_at_;
     std::uint32_t n = 0;
     for (std::size_t i = 0; i < 4; ++i) n |= static_cast<std::uint32_t>(p[5 + i]) << (8 * i);
     if (std::memcmp(p, kMagic, sizeof kMagic) != 0 || p[4] < static_cast<std::uint8_t>(PrivateFrame::Hello) ||
-        p[4] > static_cast<std::uint8_t>(PrivateFrame::Answer) || n > kMaxBody) {
+        p[4] > static_cast<std::uint8_t>(PrivateFrame::Answer) || n > max_body_) {
         // Not this channel's bytes: where a frame starts is lost, so all that was read goes.
         ++malformed_;
         in_.clear();
@@ -153,7 +154,7 @@ void PrivateFrames::clear() {
 // PrivateServer
 
 PrivateServer::PrivateServer(sync::ChannelTransport& transport, Hooks hooks)
-    : frames_(transport), hooks_(std::move(hooks)) {
+    : frames_(transport, kMaxUp), hooks_(std::move(hooks)) {
     ask_open();
 }
 
@@ -165,6 +166,7 @@ void PrivateServer::forget() {
     up_ = PrivateSeal();
     down_ = PrivateSeal();
     dk_.clear();
+    opened_.clear();
     transcript_.clear();
     last_num_ = 0;
     if (!window_.empty()) {
@@ -180,7 +182,14 @@ void PrivateServer::on_open(const std::vector<std::uint8_t>& body) {
         return;
     }
     forget();
+    opened_ = body;     // its key is made at the end of the tick, for the newest alone
+}
+
+void PrivateServer::offer_key() {
+    const std::vector<std::uint8_t> body = std::move(opened_);
+    opened_.clear();
     std::vector<std::uint8_t> ek;
+    ++keys_made_;
     if (!vc::mlkem768_keygen(ek, dk_)) {
         dk_.clear();
         ++refused_;
@@ -240,9 +249,11 @@ void PrivateServer::on_action(const std::vector<std::uint8_t>& body) {
 
 void PrivateServer::tick() {
     frames_.flush();
+    if (!frames_.sending()) frames_.read();
     PrivateFrame type = PrivateFrame::Hello;
     std::vector<std::uint8_t> body;
-    while (frames_.next(type, body)) {
+    // Nothing more of the window's is taken while it has not taken what it was sent.
+    while (!frames_.sending() && frames_.next(type, body)) {
         switch (type) {
             case PrivateFrame::Open: on_open(body); break;
             case PrivateFrame::Keyed: on_keyed(body); break;
@@ -253,6 +264,7 @@ void PrivateServer::tick() {
             case PrivateFrame::Answer: ++refused_; break;
         }
     }
+    if (!opened_.empty() && !frames_.sending()) offer_key();
     // One state at a time: while the link has not taken the last, a newer one replaces nothing, it waits and is made
     // when there is room, from what is so then.
     if (!dirty_ || !down_.ready() || frames_.sending()) return;
@@ -269,7 +281,7 @@ void PrivateServer::tick() {
 // ---------------------------------------------------------------------------------------------------------------------
 // PrivateWindow
 
-PrivateWindow::PrivateWindow(sync::ChannelTransport& transport) : frames_(transport) { open(); }
+PrivateWindow::PrivateWindow(sync::ChannelTransport& transport) : frames_(transport, kMaxDown) { open(); }
 
 void PrivateWindow::open() {
     std::vector<std::uint8_t> body(1 + kNonceBytes, kVersion);
@@ -387,6 +399,7 @@ std::optional<std::string> PrivateWindow::take_answer(std::uint64_t num) {
 
 void PrivateWindow::tick() {
     frames_.flush();
+    frames_.read();
     PrivateFrame type = PrivateFrame::Hello;
     std::vector<std::uint8_t> body;
     while (frames_.next(type, body)) {
