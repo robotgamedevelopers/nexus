@@ -645,9 +645,35 @@ void test_link() {
     {
         // The same from a peer that does not take no for an answer: nothing is done, and nothing more is said or kept.
         Rig r;
-        TerminalAction a = create("mine");
-        CHECK(!r.centre->apply("stranger", 1, a, false) || r.centre->client("stranger").refusals.at(1) == kNotOwner);
-        CHECK(r.shells.spawned == 0);
+        r.window->create("tab-1", "", 80, 24);
+        r.window->tick();                   // an owner's window's own frame, on the link
+        std::vector<std::uint8_t> wire(4096);
+        std::size_t got = 0;
+        CHECK(r.pair.server_side().receive(kChannelTerminals, wire.data(), wire.size(), got).is_ok() && got > 0);
+        r.owner = false;
+        r.drop();
+        r.relink();
+        r.pump();                           // its hello, and the answer that it is not served
+        for (int i = 0; i < 20; ++i) {
+            r.pair.inject_window_to_server(kChannelTerminals, {wire.data(), got});
+            r.server->tick();
+        }
+        std::vector<std::uint8_t> said(4096);
+        CHECK(r.pair.window_side().receive(kChannelTerminals, said.data(), said.size(), got).is_ok() && got == 0);
+        CHECK(r.shells.spawned == 0 && r.centre->client("w").applied == 0 && r.centre->client("w").refusals.empty());
+        // The owner's link again: the window's numbers go on where the server's count is.
+        r.owner = true;
+        r.drop();
+        r.relink();
+        CHECK(r.open("tab-2") != 0 && r.shells.spawned == 1);
+        r.owner = false;
+        r.drop();
+        r.relink();
+        r.pump();
+        r.owner = true;
+        r.drop();
+        r.relink();
+        CHECK(r.open("tab-3") != 0 && r.shells.spawned == 2);
     }
     {
         // More refusals than one frame holds, to a window that has not been heard since: said once while they wait for

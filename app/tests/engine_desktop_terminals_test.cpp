@@ -153,6 +153,8 @@ void test_terminals(const char* repo_root) {
     }
     int pid = 0;
     std::ifstream(home.path / "pid") >> pid;
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+    while (pid > 0 && ::kill(pid, 0) == 0 && std::chrono::steady_clock::now() < end) (void)::poll(nullptr, 0, 10);
     require(pid > 0 && ::kill(pid, 0) != 0, "the server's end ended its shells");
     // The server's next run: another epoch, no terminal, and the old one's fate is told.
     {
