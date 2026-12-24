@@ -711,7 +711,9 @@ _CARRIED_OUT = ["select_tab", "move_tab", "hide_mode"]
 
 # The hand-drawn window's own fixed keys for an action above. Where the rules bind such a chord to something else, or to
 # nothing, the window takes it, so that an unbound key does not act all the same.
-_HAND_DRAWN = {"Command+H": "hide_mode", "Control+H": "hide_mode"}
+_HAND_DRAWN = {
+    "Command+H": "hide_mode", "Command+Shift+H": "hide_mode", "Control+H": "hide_mode", "Control+Shift+H": "hide_mode",
+}
 
 def _rules_state(state):
     """The rules' state from the window's sections (app/engine/window_state.h)."""
