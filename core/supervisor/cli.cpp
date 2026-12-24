@@ -1,5 +1,6 @@
 // nexus core CLI: boot verbs (origin-guarded install) plus locked recovery subcommands (`status`, `logs`, `rollback`,
 // `last-good`, `shun`) usable both inside the bare rescue PTY shell and over ssh.
+#include "supervisor/control_timeout.h"
 #include "supervisor/supervisor.h"
 
 #include <algorithm>
@@ -185,7 +186,7 @@ int cmd_status(const std::vector<std::string>& args, std::FILE* out, std::FILE* 
     record::CoreRecord rec; record::LoadInfo linfo;
     record::StorageStatus st; (void)record::inspect_storage(root, st);
     std::string live;
-    const bool control_up = control_request(root, "status", live).ok();
+    const bool control_up = control_request_timeout(root, "status", live, kControlStatusTimeoutMs).ok();
     bool daemon_up = control_up;
     if (!daemon_up) {
         // Fall back to supervisor.lock when the control channel is unreachable (e.g., Unix socket path

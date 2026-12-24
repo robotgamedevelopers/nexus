@@ -1,9 +1,9 @@
 # v1 parity fixture: notices
 
-This fixture records v1's behaviour (main `01058c7a`, v1.0.73) for:
+This fixture records v1's behaviour at release v1.0.80 (`6f6b54693`) for:
 
 - `nexus_bus_status` action `notify`: showing the kinds an AI gets, and turning kinds on or off.
-- The friend notices that nexus holds for an AI and hands over with its next turn. The block starts `Your friends since your last turn:` and has one line for each change. The kinds are working, turn-ended, session-broke, off-duty, stopped, credits, credits-low, online, account, model, goal, compaction, ai-added, ai-removed, restart, delivery, wake-from-others and blocked.
+- The friend notices that nexus holds for an AI and hands over with its next turn. The block starts `Your friends since your last turn:` and has one line for each change. The kinds are working, turn-ended, session-broke, off-duty, stopped, credits, credits-low, online, account, model, goal, compaction, ai-added, ai-removed, restart, delivery, wake-from-others, blocked and stalled (stalled is new in v1.0.80, 86902f63b).
 
 All names, accounts, ids and times are invented. The acceptance test is `tests/behaviour/v1-parity/notices/`.
 
@@ -11,17 +11,17 @@ All names, accounts, ids and times are invented. The acceptance test is `tests/b
 
 | file | cases | how the expected outputs were made |
 |---|---|---|
-| `notes.jsonl` | 39 scenarios, 60 checked results | **Run, not transcribed.** `gen_v1_notes_fixture.cpp` was built against v1's own `src/sync/friend_notes.{h,cpp}` at `01058c7a` and run once on amd-2. Each `expect` is what v1 returned. |
+| `notes.jsonl` | 39 scenarios, 60 checked results | **Run, not transcribed.** `gen_v1_notes_fixture.cpp` was built against v1's own `src/sync/friend_notes.{h,cpp}`, first at `01058c7a` on amd-2, then again at v1.0.80 on hulk, where its output was the same bytes. Each `expect` is what v1 returned. |
 | `notify.jsonl` | 22 calls in one sequence, plus 1 restart step | Transcribed by `make_v1_transcribed.py` from `src/sync/hub.cpp:1059-1098` and the driver checks. The Hub needs the whole store, so it could not be run standalone. |
 | `prompt.jsonl` | 12 | Transcribed by `make_v1_transcribed.py` from `Hub::notesBlock`, `deliverBus`, `wakeWithNotes` and `notesGivable`. |
 
-To regenerate `notes.jsonl`, build from the root of a `01058c7a` checkout. The generator needs only `friend_notes.cpp` and the inline `busSentLine` in `bus_peer.h`:
+To regenerate `notes.jsonl`, build from the root of a v1.0.80 checkout. The generator needs only `friend_notes.cpp` and the inline `busSentLine` in `bus_peer.h`:
 
     c++ -std=c++20 -I src -I . tests/fixtures/v1-parity/notices/gen_v1_notes_fixture.cpp src/sync/friend_notes.cpp -o gen && ./gen > notes.jsonl
 
 ## v1 behaviour the cases pin, with sources
 
-Unless a path is given, `hub.cpp` is `src/sync/hub.cpp` and `friend_notes.*` is `src/sync/friend_notes.*`, all at `01058c7a`.
+Unless a path is given, `hub.cpp` is `src/sync/hub.cpp` and `friend_notes.*` is `src/sync/friend_notes.*`. Line numbers are at `01058c7a` (v1.0.73), where the cases were first written; the cited code says the same at v1.0.80 except the kind list, which gained `stalled` (`v1.0.80:src/sync/friend_notes.cpp:12-14`).
 
 ### notify (`hub.cpp:1059-1098`)
 
@@ -36,7 +36,7 @@ Unless a path is given, `hub.cpp` is `src/sync/hub.cpp` and `friend_notes.*` is 
   - Turning a kind off also lets go any held notes of that kind (`FriendNotes::turnedOff`, `friend_notes.cpp:406-412`).
 - **Unknown kind.** The whole call is refused and nothing changes:
 
-  `No kind named "<kind>". The kinds: <all 18, ", ">.`
+  `No kind named "<kind>". The kinds: <all 19, ", ">.`
 
   `human`, removed on 2026-12-11, is refused the same way. **v1 returns this as an ordinary result, not as an error** (`src/server/drivers.cpp:2653,2686`: only `error` sets isError). The fixture keeps `is_error:false`.
 - **Driver checks.** These come from the Claude driver, `drivers/claude/src/bus-sender.ts:54-55`, and the rpc driver, `drivers/rpc/nexus_rpc/bus_tool.py:145-148`.
@@ -73,6 +73,7 @@ Unless a path is given, `hub.cpp` is `src/sync/hub.cpp` and `friend_notes.*` is 
 | delivery | Only to the sender: `Your message <id> to <ai> has not reached its turn after 10 minutes.` Later, `… has now reached its turn.` |
 | blocked | `Ada is waiting on a prompt; <n children>.` and later `Ada is past its prompt.` |
 | wake-from-others | Never a line. |
+| stalled | New in v1.0.80 and in no case here: told to each admin AI alone, at once, when an AI's turn stalls (`Ada is stalled: …`) and when it no longer is (`v1.0.80:src/sync/friend_notes.cpp:296-319`). |
 
 `<n children>` is `zero children running`, `1 child running` or `N children running` (`friend_notes.cpp:112-116`).
 

@@ -129,6 +129,14 @@ if(NEXUS_GAME_TESTS)
     add_test(NAME game_cpp_torture_dst COMMAND nexus_game_torture_fuzz)
     set_tests_properties(game_cpp_torture_dst PROPERTIES TIMEOUT 120)
 
+    # An int over 32 bits stays an exact int as a call argument (json_to_star made it a float).
+    add_executable(nexus_game_int64_test tests/game_int64_test.cpp)
+    target_include_directories(nexus_game_int64_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_options(nexus_game_int64_test PRIVATE ${game_cxx_warnings})
+    target_link_libraries(nexus_game_int64_test PRIVATE nexus_game_ffi_static ${game_sys_libs})
+    add_test(NAME game_int64_exact COMMAND nexus_game_int64_test)
+    set_tests_properties(game_int64_exact PROPERTIES TIMEOUT 30)
+
     add_executable(nexus_game_hotpath_bench tests/game_hotpath_bench.cpp)
     target_include_directories(nexus_game_hotpath_bench PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_compile_options(nexus_game_hotpath_bench PRIVATE ${game_cxx_warnings})
