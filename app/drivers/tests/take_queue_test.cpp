@@ -147,14 +147,14 @@ void test_joined_next_turn() {
     CHECK(g.mgr->take_queue("1", " + ", ++g.now).is_ok());      // no turn open: nothing, and nothing kept for later
     CHECK(!g.mgr->joins_next_take("1"));
     g.send("one");
-    g.send("two");
+    g.send("prompt-b");
     CHECK(g.mgr->take_queue("1", " + ", ++g.now).is_ok());
     CHECK(g.mgr->take_queue("1", " + ", ++g.now).is_ok());
     CHECK(g.count("session/cancel") == 1);
     CHECK(g.mgr->joins_next_take("1"));
     g.send("three");
     CHECK(g.snap().queue.size() == 2);
-    CHECK(g.count("two") == 0);
+    CHECK(g.count("prompt-b") == 0);
     // The person's stop takes it back.
     CHECK(g.mgr->blank_slate("1").is_ok());
     CHECK(!g.mgr->joins_next_take("1"));
