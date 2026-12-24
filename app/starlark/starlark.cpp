@@ -102,6 +102,9 @@ std::string json_to_tla_literal(const detail::JsonValue& v) {
     if (const auto* i = std::get_if<int64_t>(&v.data)) {
         return std::to_string(*i);
     }
+    if (const auto* u = std::get_if<uint64_t>(&v.data)) {
+        return std::to_string(*u);
+    }
     if (const auto* d = std::get_if<double>(&v.data)) {
         return std::to_string(static_cast<int64_t>(*d));
     }

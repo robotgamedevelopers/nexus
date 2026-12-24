@@ -1076,11 +1076,22 @@ CmdOutcome run_cli_capture(
     oc.reset();
     ec.reset();
 
-    auto drain_fd = [](nexus::core::platform::Handle& h, std::string& dst) {
+    // What bounds this call is the command's exit, never a quiet spell on its output: a command slower than a read's
+    // wait (place-app signing on a loaded runner) once gave an empty build id here. While it runs its output is read
+    // in slices, so a full stream never blocks it. Once it has exited, all it wrote is already in the streams: they
+    // are read to their end, or to the first empty slice (something it left behind may hold them open).
+    constexpr int kCliExitBoundMs = 20000;
+    std::atomic<bool> exited{false};
+    auto drain_fd = [&exited](nexus::core::platform::Handle& h, std::string& dst) {
         char buf[1024];
         for (;;) {
+            const bool after_exit = exited.load();
             std::size_t got = 0;
-            auto rs = nexus::core::platform::read_some_timeout(h, buf, sizeof(buf), 5000, got);
+            auto rs = nexus::core::platform::read_some_timeout(h, buf, sizeof(buf), 100, got);
+            if (rs.code == nexus::core::platform::Code::busy) {
+                if (after_exit) break;
+                continue;
+            }
             if (!rs.ok() || got == 0) break;
             dst.append(buf, got);
         }
@@ -1088,9 +1099,24 @@ CmdOutcome run_cli_capture(
     CmdOutcome res{};
     std::thread t_out([&]() { drain_fd(op, res.out); });
     std::thread t_err([&]() { drain_fd(ep, res.err); });
-    CUTOVER_CHECK(proc.wait(res.status).ok());
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kCliExitBoundMs);
+    bool ended = false;
+    nexus::core::platform::Status polled{};
+    while ((polled = proc.poll(ended, res.status)).ok() && !ended && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    if (!polled.ok()) (void)proc.kill_group();
+    CUTOVER_CHECK_MSG(polled.ok(), argv.front() + ": poll: " + polled.what);
+    if (!ended) {
+        (void)proc.kill_group();
+        (void)proc.wait(res.status);
+    }
+    exited.store(true);
     t_out.join();
     t_err.join();
+    CUTOVER_CHECK_MSG(ended, argv.front() + (argv.size() > 1 ? " " + argv[1] : std::string()) +
+                                 " did not exit within " + std::to_string(kCliExitBoundMs) +
+                                 " ms (killed); its output so far: " + res.out + res.err);
     return res;
 }
 

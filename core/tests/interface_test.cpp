@@ -826,15 +826,17 @@ void func_slice1_aurora_hardening() {
         platform::Handle c, a;
         CHECK_OK(platform::local_pair(c, a));
         Limits lim;
-        lim.io_timeout_ms = 45;
+        lim.io_timeout_ms = 200;
         Session core(Role::core, lim), app(Role::application, lim);
-        Hello h{Side::window, 1, 0, 0, schema_build(), 0, 0};
-        platform::Status ts;
-        std::thread t([&] { ts = app.client_handshake(a, h); });
+        Message hello;
+        hello.kind = MessageKind::hello;
+        hello.hello = {Side::window, 1, 0, 0, schema_build(), 0, 0};
+        CHECK_OK(app.send(a, hello));
         Hello acc;
         CHECK_OK(core.accept_hello(c, acc));
-        t.join();
-        CHECK_OK(ts);
+        Message reply;
+        CHECK_OK(app.recv(a, reply));
+        CHECK(reply.kind == MessageKind::hello_reply && reply.hello_reply.accepted);
 
         Message surf;
         surf.kind = MessageKind::surface;

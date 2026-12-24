@@ -1,6 +1,9 @@
 # v1 parity fixture: session naming and show sessions
 
-v1's behaviour for two `nexus_bus_status` actions, written as data. Everything comes from main `01058c7a`.
+v1's behaviour for two `nexus_bus_status` actions, written as data. Everything comes from release v1.0.80 (`6f6b54693`).
+
+Line numbers cited here are main `01058c7a`'s (v1.0.73), where the cases were first written; the cited code gives the
+same answers at release v1.0.80 (`6f6b54693`), against which the fixture was checked again on 2026-12-22.
 
 - `name`: an AI names the session it is in. The name is kept lowercase, and its AI's session menu shows it.
 - `show sessions`: every open tab of every nexus AI, one line each: ID, AI, tab name, address, model and effort. There are 32 lines to a page. An optional `name` keeps one AI's tabs, and `after` gives the next page.
@@ -30,7 +33,7 @@ model catalog.
   `isError: Boolean(error)` (`drivers/claude/src/bus-sender.ts:87-88`). A refusal by the driver's own argument check
   has `is_error: true`.
 
-## Rules, and where each comes from (paths at `01058c7a`)
+## Rules, and where each comes from (paths at `01058c7a`, the same at v1.0.80)
 
 | Rule | Source |
 |---|---|

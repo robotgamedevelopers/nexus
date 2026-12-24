@@ -16,3 +16,4 @@ restart
 delivery
 wake-from-others
 blocked
+stalled

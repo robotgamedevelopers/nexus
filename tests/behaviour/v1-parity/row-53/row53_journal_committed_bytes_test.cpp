@@ -10,6 +10,7 @@
 // Exit 0 when every case matches v1, 1 when any does not, and 2 when the fixture cannot be read.
 
 #include "store.h"
+#include "../common/v1_check.h"
 
 #include <cstdio>
 #include <fstream>
@@ -100,10 +101,7 @@ bool read_cases(const char* path, std::vector<Case>& out) {
             continue;
         }
         const auto f = split(line, '\t');
-        if (f.size() != 9) {
-            std::fprintf(stderr, "fixture line has %zu fields, want 9: %s\n", f.size(), line.c_str());
-            return false;
-        }
+        SETUP(f.size() == 9, "fixture line has " + std::to_string(f.size()) + " fields, want 9: " + line);
         out.push_back(Case{f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8]});
     }
     return !out.empty();
@@ -189,27 +187,19 @@ std::vector<std::string> run(const Case& c) {
     {
         std::unique_ptr<Store> s;
         Status so = Store::open(fs, kDir, OpenOptions{}, s);
-        if (!so.is_ok()) {
-            return {"setup open failed: " + so.message()};
-        }
+        SETUP(so.is_ok(), c.name + ": setup open failed: " + so.message());
         if (c.setup != "-") {
             for (const auto& step : split(c.setup, ';')) {
                 if (step == "compact") {
                     Status sc = s->compact();
-                    if (!sc.is_ok()) {
-                        return {"setup compact failed: " + sc.message()};
-                    }
+                    SETUP(sc.is_ok(), c.name + ": setup compact failed: " + sc.message());
                     continue;
                 }
                 Put p;
                 std::uint64_t seq = 0;
-                if (!parse_put(step, p)) {
-                    return {"setup step not understood: " + step};
-                }
+                SETUP(parse_put(step, p), c.name + ": setup step not understood: " + step);
                 Status sp = commit_put(*s, p, seq);
-                if (!sp.is_ok()) {
-                    return {"setup write failed: " + sp.message()};
-                }
+                SETUP(sp.is_ok(), c.name + ": setup write failed: " + sp.message());
             }
         }
         (void)s->close();
@@ -219,30 +209,22 @@ std::vector<std::string> run(const Case& c) {
     // Damage.
     if (c.damage == "remove-log") {
         Status st = put_file(fs, "log", FileState{});
-        if (!st.is_ok()) {
-            return {"damage failed: " + st.message()};
-        }
+        SETUP(st.is_ok(), c.name + ": damage failed: " + st.message());
     } else if (c.damage == "drop-last-log-byte") {
-        if (!committed_log.present || committed_log.bytes.empty()) {
-            return {"damage: no committed log bytes to shorten"};
-        }
+        SETUP(committed_log.present && !committed_log.bytes.empty(), c.name + ": damage: no committed log bytes to shorten");
         FileState shorter = committed_log;
         shorter.bytes.pop_back();
         Status st = put_file(fs, "log", shorter);
-        if (!st.is_ok()) {
-            return {"damage failed: " + st.message()};
-        }
-    } else if (c.damage != "none") {
-        return {"damage not understood: " + c.damage};
+        SETUP(st.is_ok(), c.name + ": damage failed: " + st.message());
+    } else {
+        SETUP(c.damage == "none", c.name + ": damage not understood: " + c.damage);
     }
     const FileState damaged_log = file_state(fs, "log");
     const FileState damaged_snapshot = file_state(fs, "snapshot");
 
     // The write.
     Put w;
-    if (!parse_put(c.write, w)) {
-        return {"write not understood: " + c.write};
-    }
+    SETUP(parse_put(c.write, w), c.name + ": write not understood: " + c.write);
     std::uint64_t seq = 0;
     std::string why;
     const bool accepted = try_write(fs, w, seq, why);
@@ -253,9 +235,7 @@ std::vector<std::string> run(const Case& c) {
         }
     } else {
         std::uint64_t want = 0;
-        if (!parse_seq(c.expect, want)) {
-            return {"expect not understood: " + c.expect};
-        }
+        SETUP(parse_seq(c.expect, want), c.name + ": expect not understood: " + c.expect);
         if (!accepted) {
             fails.push_back("write refused (" + why + "), v1 commits it as seq " + std::to_string(want));
         } else if (seq != want) {
@@ -282,20 +262,16 @@ std::vector<std::string> run(const Case& c) {
             fails.push_back("no journal after the write");
         }
     } else {
-        return {"files_after not understood: " + c.files_after};
+        SETUP(false, c.name + ": files_after not understood: " + c.files_after);
     }
 
     // Retry after restoring the committed journal.
     if (c.retry != "-") {
         std::uint64_t want = 0;
-        if (c.retry.compare(0, 12, "restore-log ") != 0 || !parse_seq(c.retry, want)) {
-            return {"retry not understood: " + c.retry};
-        }
+        SETUP(c.retry.compare(0, 12, "restore-log ") == 0 && parse_seq(c.retry, want),
+              c.name + ": retry not understood: " + c.retry);
         Status st = put_file(fs, "log", committed_log);
-        if (!st.is_ok()) {
-            fails.push_back("restoring the journal failed: " + st.message());
-            return fails;
-        }
+        SETUP(st.is_ok(), c.name + ": restoring the journal failed: " + st.message());
         std::uint64_t retry_seq = 0;
         std::string retry_why;
         if (!try_write(fs, w, retry_seq, retry_why)) {
@@ -311,31 +287,19 @@ std::vector<std::string> run(const Case& c) {
 
 } // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
-    if (argc != 2) {
-        std::fprintf(stderr, "usage: %s <tests/fixtures/v1-parity/row-53/cases.tsv>\n", argv[0]);
-        return 2;
-    }
+    v1p::card("v1_parity_row_53");
+    SETUP(argc == 2, std::string("usage: ") + argv[0] + " <tests/fixtures/v1-parity/row-53/cases.tsv>");
     std::vector<Case> cases;
-    if (!read_cases(argv[1], cases)) {
-        std::fprintf(stderr, "cannot read fixture %s\n", argv[1]);
-        return 2;
-    }
-    int failed = 0;
+    SETUP(read_cases(argv[1], cases), std::string("cannot read fixture ") + argv[1]);
+    // Each run() builds and drops its own in-memory store.
     for (const auto& c : cases) {
         const auto fails = run(c);
-        if (fails.empty()) {
-            std::printf("PASS %s\n", c.name.c_str());
-            continue;
-        }
-        ++failed;
-        std::printf("FAIL %s (%s)\n", c.name.c_str(), c.v1_source.c_str());
-        for (const auto& f : fails) {
-            std::printf("  %s\n", f.c_str());
-        }
+        v1p::Case kase(c.name);
+        std::string detail = "(" + c.v1_source + ")";
+        for (const auto& f : fails) detail += "\n  " + f;
+        if (CHECK_V1(fails.empty(), detail)) std::printf("PASS %s\n", c.name.c_str());
     }
-    std::printf("%d of %zu cases match v1\n", static_cast<int>(cases.size()) - failed, cases.size());
-    parity_line("v1_parity_row_53", static_cast<long long>(cases.size()) - failed, failed);
-    return failed == 0 ? 0 : 1;
+    std::printf("%zu cases\n", cases.size());
+    return v1p::finish();
 }
