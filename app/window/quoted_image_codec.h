@@ -1,7 +1,7 @@
 // How a quoted image is written: in the composer's checkpoint, a window's handover, and the record of what was sent.
 #pragma once
 
-#include "app/store/codec.h"
+#include "codec.h"
 #include "transcript.h"
 
 namespace nexus::app::window {
