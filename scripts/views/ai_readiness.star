@@ -2,8 +2,6 @@
 facts of an ai_info record (sync_facts("ai_info")). v1 said to run `nexus-server config reload` or edit the drivers file;
 v2 reads ais.json and driver-launch.json when it opens, so the words say to restart nexus."""
 
-__exports__ = ("ai_ready_reason", "ai_ready_fix")
-
 _ERRORS = {
     "ENOENT": "No such file or directory",
     "ENOTDIR": "Not a directory",

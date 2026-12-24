@@ -58,7 +58,7 @@ bool ReadinessBook::finish(const AiCheckTicket& ticket, const AiVerdict& verdict
         e.deepWanted = e.deepWanted || e.runDeep;
         return false;
     }
-    const Readiness before = e.shown;
+    const AiReadiness before = e.shown;
     const AiVerdict was = e.verdict;
     e.verdict = verdict;
     if (e.runDeep) {
