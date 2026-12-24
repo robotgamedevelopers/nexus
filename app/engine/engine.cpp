@@ -1582,6 +1582,7 @@ Status UnifiedServerEngine::open(
     owned_driver_proc_host_.reset();
     store_.reset();
     fs_.reset();
+    open_refused_ = true;
     const Status status = open_components(is_restart_recovery, live_drivers);
     if (!status.ok()) close();
     return status;
@@ -1719,6 +1720,8 @@ Status UnifiedServerEngine::open_components(
             }
         }
     }
+
+    open_refused_ = false;  // the files a person mends and the locks others hold are read and held: the rest is ours
 
     // Shared exit-redactor fed live from A3 VaultStore (never logs secret values; zeroed on close).
     shared_redactor_ = std::make_unique<vault::Redactor>();
@@ -6744,7 +6747,7 @@ int run_unified_l6_side(
         if (!hcfg.require_handover) {
             if (Status st = handler.start_server(false); !st.ok()) {
                 write_opt_error(options, st.what);
-                return static_cast<int>(st.code);
+                return server_eng.open_refused() ? core::interface::kOpenRefusedExit : static_cast<int>(st.code);
             }
         }
         if (Status s = host.handshake(borrowed.handle); !s.ok()) {
@@ -6754,7 +6757,7 @@ int run_unified_l6_side(
         while (!host.can_mark_ready()) {
             if (Status s = host.recv_once(borrowed.handle, handler); !s.ok()) {
                 write_opt_error(options, s.what);
-                return static_cast<int>(s.code);
+                return server_eng.open_refused() ? core::interface::kOpenRefusedExit : static_cast<int>(s.code);
             }
         }
         if (Status s = host.mark_ready(borrowed.handle, "nexus-engine-server-ready"); !s.ok()) {

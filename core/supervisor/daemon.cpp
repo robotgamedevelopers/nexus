@@ -44,6 +44,8 @@ const char* phase_word(Phase p) {
             return "restarting";
         case Phase::rescue:
             return "rescue";
+        case Phase::refused:
+            return "refused";
     }
     return "stopped";
 }
@@ -161,7 +163,7 @@ void Daemon::tend_terminal(const std::vector<std::uint8_t>& typed, std::int64_t 
 
 void Daemon::take_queued_swap(std::int64_t now) {
     const Phase phase = supervisor_.snapshot().phase;
-    if (now < queue_retry_ms_ || (phase != Phase::running && phase != Phase::rescue)) {
+    if (now < queue_retry_ms_ || (phase != Phase::running && phase != Phase::rescue && phase != Phase::refused)) {
         return;
     }
     const std::string claimed = options_.root + "/swap.inflight";
@@ -251,7 +253,7 @@ std::string Daemon::control(const std::string& request) {
         return answer(s, "rolling back to " + (arg.empty() ? std::string("the build before last_good") : arg));
     }
     if (verb == "last-good" && words.size() == 1) {
-        if (snap.phase != Phase::rescue) {
+        if (snap.phase != Phase::rescue && snap.phase != Phase::refused) {
             return "ok last_good=" + (snap.last_good.empty() ? std::string("(none)") : snap.last_good);
         }
         if (snap.last_good.empty()) {

@@ -83,6 +83,12 @@ public:
     int drain_requests = 0;
     bool terminal = false;
     bool fail_next_start = false;
+    std::string refuse_next_start;  // the next start fails, the application having refused its open for this
+    std::string refused_start;
+    bool take_refused_start(std::string& why) override {
+        why = std::exchange(refused_start, {});
+        return !why.empty();
+    }
     bool terminal_handover(supervisor::PairId) const override { return terminal; }
     supervisor::PairId presented_pair = 0;
     std::uint64_t presented_surface = 0;
@@ -90,6 +96,10 @@ public:
 
     platform::Status start_pair(supervisor::PairId pair, const std::string& build_id, const std::string& app_dir,
                                 const std::vector<std::uint8_t>& handover) override {
+        if (!refuse_next_start.empty()) {
+            refused_start = std::exchange(refuse_next_start, {});
+            return platform::Status{Code::closed, 0, "the application ended before its hello"};
+        }
         if (fail_next_start) {
             fail_next_start = false;
             return platform::Status{Code::os, 0, "injected start failure"};
@@ -792,6 +802,69 @@ void test_persistent_store_fault_steps_back_then_rescues() {
     CHECK(e.peer.presented_surface == 0);
 }
 
+// An open refused by a person's edit or a held lock is no build's fault: nothing is shunned or counted however often it
+// is refused, the reason is shown, and the same build runs once its open is let through.
+void test_refused_open_never_shuns() {
+    std::printf("-- a refused open never shuns a build\n");
+    Env e("t_refused_open");
+    std::string b1;
+    CHECK_OK(e.sup.place(make_pkg("refused_v1"), b1));
+
+    // A swap whose candidate refuses: rolled back to the running build, not shunned, and it can be asked for again.
+    CHECK_OK(e.sup.swap(b1));
+    e.peer.push(e.sup.snapshot().candidate_pair, supervisor::AppRole::server, supervisor::AppEvent::Kind::open_refused, {0, 0}, 0,
+                "ais.json does not read");
+    CHECK_OK(e.sup.step());
+    CHECK(e.sup.snapshot().phase == supervisor::Phase::running && e.sup.snapshot().last_good == e.base_id);
+    CHECK(!e.sup.is_shunned(b1) && e.sup.snapshot().shun_count == 0);
+    CHECK_OK(e.sup.swap(b1));
+    e.peer.pass_check(e.sup.snapshot().candidate_pair, 300);
+    const supervisor::PairId cid = e.sup.snapshot().candidate_pair;
+    CHECK_OK(e.sup.step());
+    e.sup.on_frame_tick();
+    for (int t = 0; t <= 120000; t += 2000) {
+        e.clock.now += 2000;
+        e.peer.send_heartbeats(cid);
+        CHECK_OK(e.sup.step());
+        e.sup.on_frame_tick();
+    }
+    CHECK(e.sup.snapshot().last_good == b1);
+    const std::vector<std::string> ring = e.sup.snapshot().good_ring;
+
+    // The server ends (a reboot, say) and the edit is still there: twenty refusals, before the hello and after it.
+    e.peer.push(e.sup.snapshot().last_good_pair, supervisor::AppRole::server, supervisor::AppEvent::Kind::exited, {1, 0}, 0, "");
+    CHECK_OK(e.sup.step());
+    for (int n = 0; n < 20; ++n) {
+        CHECK(e.sup.snapshot().phase == supervisor::Phase::restarting_last_good);
+        e.peer.push(e.sup.snapshot().last_good_pair, supervisor::AppRole::server, supervisor::AppEvent::Kind::open_refused, {0, 0},
+                    0, "ais.json does not read");
+        e.clock.now += 1000;
+        CHECK_OK(e.sup.step());
+        const auto snap = e.sup.snapshot();
+        CHECK(snap.phase == supervisor::Phase::refused && snap.last_good == b1 && snap.good_ring == ring);
+        CHECK(snap.shun_count == 0 && snap.lg_crashes_in_window == 1);
+        CHECK(snap.rescue_reason.find("ais.json does not read") != std::string::npos);
+        CHECK_OK(e.sup.step());
+        CHECK(e.sup.snapshot().phase == supervisor::Phase::refused);  // not at once: after its wait
+        e.peer.refuse_next_start = n % 2 == 0 ? "the store's lock is held" : "";
+        e.clock.now += e.opts.refused_retry_ms;
+        CHECK_OK(e.sup.step());
+        if (n % 2 == 0) {
+            CHECK_OK(e.sup.step());
+            CHECK(e.sup.snapshot().phase == supervisor::Phase::refused);
+            CHECK(e.sup.snapshot().rescue_reason.find("the store's lock is held") != std::string::npos);
+            e.clock.now += e.opts.refused_retry_ms;
+            CHECK_OK(e.sup.step());
+        }
+    }
+    // The person mends it: the same build runs.
+    e.peer.pass_check(e.sup.snapshot().last_good_pair, 400);
+    CHECK_OK(e.sup.step());
+    e.sup.on_frame_tick();
+    CHECK(e.sup.snapshot().phase == supervisor::Phase::running && e.sup.snapshot().last_good == b1);
+    CHECK(e.sup.snapshot().shun_count == 0);
+}
+
 void test_unreadable_record_not_clobbered() {
     std::printf("-- unreadable record enters rescue in memory only without clobbering disk\n");
     const std::string root = fs::absolute("t_noclobber_rescue").string();
@@ -1182,6 +1255,7 @@ int main() {
     test_promotion_and_handover();
     test_power_loss_and_rescue();
     test_persistent_store_fault_steps_back_then_rescues();
+    test_refused_open_never_shuns();
     test_unreadable_record_not_clobbered();
     test_large_handover_round_trip();
     test_headless_and_asleep_frame_fallback();

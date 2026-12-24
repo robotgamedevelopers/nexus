@@ -47,6 +47,9 @@ Step(r) ==
                                                                  swapFromRunning, connUp, heldAlive, diskFull, ballast,
                                                                  enospcBricked, recordUnreadable, clobberedUnreadable, crashes,
                                                                  daemon, marked, shell, markDropped, keyReplaced, staleManifestKept>>
+      [] r.op = "cand_refused"            -> CandRefused
+      [] r.op = "lg_refused"              -> RestartLgRefused
+      [] r.op = "lg_retry"                -> RetryRefused
       [] r.op = "power_loss"              -> PowerLoss
       [] r.op = "daemon_mark"             -> DaemonMark
       [] r.op = "daemon_lock_retry"       -> r.flag /\ DaemonLockTransient

@@ -60,6 +60,7 @@ Status ProcessPeer::start_pair_with_window_handover(
     const std::vector<std::uint8_t>& server_handover, const std::vector<std::uint8_t>& window_handover,
     const platform::ResourceLimits& limits) {
     (void)app_dir;  // the child finds its build under the root by its id, and verifies it there
+    refused_start_.clear();
     Pair p;
     p.build_id = build_id;
     for (int r = 0; r < 2; ++r) {
@@ -84,11 +85,11 @@ Status ProcessPeer::start_side(PairId pair, Pair& p, int r, const std::string& b
     if (Status s = platform::self_path(self_exe); !s.ok()) {
         return s;
     }
-    platform::Handle app_conn, said, says;
+    platform::Handle app_conn, says;
     if (Status s = platform::local_pair(side.conn, app_conn); !s.ok()) {
         return s;
     }
-    if (Status s = platform::local_pair(said, says); !s.ok()) {
+    if (Status s = platform::local_pair(side.said, says); !s.ok()) {
         return s;
     }
     platform::SpawnOptions sp{};
@@ -113,17 +114,20 @@ Status ProcessPeer::start_side(PairId pair, Pair& p, int r, const std::string& b
     // The child says IFACE once it has loaded the application, just before the application speaks.
     char buf[64] = {};
     std::size_t got = 0;
-    const Status rs = platform::read_some_timeout(said, buf, sizeof buf - 1, kStartupHandshakeMs, got);
+    const Status rs = platform::read_some_timeout(side.said, buf, sizeof buf - 1, kStartupHandshakeMs, got);
     const std::string line(buf, got);
     if (!rs.ok() || line.find("IFACE") == std::string::npos) {
         const std::string why = rs.ok() ? "it ended before it spoke" : rs.what;
         return refuse(std::string("application ") + name_of(r) + " failed its startup handshake: " + why);
     }
+    if (const std::size_t eol = line.find('\n'); eol != std::string::npos) side.said_text = line.substr(eol + 1);
     interface::Limits il;
     il.io_timeout_ms = kMessageTimeoutMs;
     side.session = std::make_unique<interface::Session>(interface::Role::core, il);
     interface::Hello hello{};
     if (Status s = side.session->accept_hello(side.conn, hello); !s.ok()) {
+        // A cold start opens before it says hello: one that refused said why and ended.
+        if (std::string why; refused_open(side, kMessageTimeoutMs, why)) refused_start_ = std::move(why);
         return s;
     }
     if (hello.side != side_of(r)) {
@@ -157,6 +161,37 @@ void ProcessPeer::push(PairId pair, int r, AppEvent::Kind kind) {
     events_.push_back(std::move(ev));
 }
 
+bool ProcessPeer::take_refused_start(std::string& why) {
+    if (refused_start_.empty()) return false;
+    why = std::move(refused_start_);
+    refused_start_.clear();
+    return true;
+}
+
+// Takes what the side said on its standard output, so that it never fills, and keeps its end. True once that holds a
+// whole REFUSED line.
+bool ProcessPeer::refused_open(Side& side, int wait_ms, std::string& why) {
+    constexpr std::size_t kKept = 4096;
+    for (int n = 0; n < 64 && side.said.valid(); ++n) {
+        char buf[1024];
+        std::size_t got = 0;
+        const Status rs = platform::read_some_timeout(side.said, buf, sizeof buf, wait_ms, got);
+        if (got == 0) {
+            if (!rs.ok() && rs.code != Code::busy) side.said.reset();
+            break;
+        }
+        side.said_text.append(buf, got);
+        if (side.said_text.size() > kKept) side.said_text.erase(0, side.said_text.size() - kKept);
+        if (side.said_text.find("REFUSED ") != std::string::npos && side.said_text.back() == '\n') break;
+    }
+    const std::size_t at = side.said_text.rfind("REFUSED ");
+    if (at == std::string::npos || (at != 0 && side.said_text[at - 1] != '\n')) return false;
+    const std::size_t end = side.said_text.find('\n', at);
+    if (end == std::string::npos) return false;
+    why = side.said_text.substr(at + 8, end - at - 8);
+    return true;
+}
+
 void ProcessPeer::ended(PairId pair, Side& side, int r, const std::string& why, const platform::ExitStatus* known) {
     if (side.ended) {
         return;
@@ -175,6 +210,11 @@ void ProcessPeer::ended(PairId pair, Side& side, int r, const std::string& why, 
     if (known == nullptr && side.proc.running() && side.proc.poll(done, status).ok() && done) {
         ev.exit_status = status;
     }
+    // Its connection closes a moment before its last line comes, when it refused its open.
+    if (std::string refused; !side.ready && refused_open(side, 500, refused)) {
+        ev.kind = AppEvent::Kind::open_refused;
+        ev.detail = std::move(refused);
+    }
     events_.push_back(std::move(ev));
 }
 
@@ -187,6 +227,7 @@ void ProcessPeer::pump(PairId pair, Pair& p, std::int64_t now, bool awaiting_dra
         if (side.ended || side.handed_over) {
             continue;
         }
+        if (std::string unused; side.said.valid()) (void)refused_open(side, 0, unused);
         bool done = false;
         platform::ExitStatus status{};
         // A draining application can exit immediately after writing its reply.
@@ -286,6 +327,7 @@ void ProcessPeer::stop(Pair& p) {
     for (Side& side : p.sides) {
         side.session.reset();
         side.conn.reset();
+        side.said.reset();
         if (side.proc.running()) {
             platform::ExitStatus ex{};
             (void)side.proc.kill_group();

@@ -133,6 +133,11 @@ struct Limits {
 };
 
 const char* kind_name(MessageKind kind);
+// The exit status of an application side whose open was refused by what a person can mend (its configuration does not
+// read, another process holds its lock): the build is not at fault. `core app` then says REFUSED and the reason on its
+// standard output, and the supervisor neither counts a crash nor shuns the build (core/supervisor/supervisor.h).
+inline constexpr int kOpenRefusedExit = 78;
+
 const char* phase_name(Phase phase);
 bool valid_rescue_chord(const RescueChord& rescue);
 bool is_rescue_chord(const Input& input, const RescueChord& rescue = RescueChord{});

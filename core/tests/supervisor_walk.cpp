@@ -275,6 +275,18 @@ public:
         inbox.push_back(std::move(ev));
     }
 
+    // Its open is refused, whatever its plan (a person's edit does not read): no fault of the build's.
+    void refuse_open(supervisor::PairId pair) {
+        auto it = pairs.find(pair);
+        if (it == pairs.end() || !it->second.alive) return;
+        it->second.alive = false;
+        supervisor::AppEvent ev;
+        ev.pair = pair;
+        ev.kind = supervisor::AppEvent::Kind::open_refused;
+        ev.detail = "made-up: ais.json does not read";
+        inbox.push_back(std::move(ev));
+    }
+
     void reset_for_power_loss() {
         pairs.clear();
         inbox.clear();
@@ -341,6 +353,7 @@ std::string phase_name(supervisor::Phase p) {
         case supervisor::Phase::rollback_pending: return "rollbackpending";
         case supervisor::Phase::restarting_last_good: return "restarting";
         case supervisor::Phase::rescue: return "rescue";
+        case supervisor::Phase::refused: return "refused";
         case supervisor::Phase::stopped: return "stopped";
     }
     return "stopped";
@@ -486,6 +499,9 @@ public:
             "power_loss",
             "ring_step_back",
             "promote_retry",
+            "cand_refused",
+            "lg_refused",
+            "lg_retry",
         };
         record(names[static_cast<int>(s)], id, flag);
         if (faulty_earlygood && s == supervisor::Step::frame_switch) faulted = true;
@@ -692,7 +708,9 @@ int main(int argc, char** argv) {
         if (recorder.faulty_earlygood && recorder.faulted) break;
         const supervisor::StatusSnapshot snap = sup->snapshot();
 
-        if (snap.phase == supervisor::Phase::running || snap.phase == supervisor::Phase::rescue) {
+        const bool refused = snap.phase == supervisor::Phase::refused;
+        if (snap.phase == supervisor::Phase::running || snap.phase == supervisor::Phase::rescue ||
+            (refused && random.below(4) == 0)) {
             if (!recorder.faulty_earlygood && snap.phase == supervisor::Phase::running && random.below(10) == 0) {
                 peer.inject_crash(snap.last_good_pair, supervisor::AppRole::server, 11);
                 if (!sup->step().ok()) return 1;
@@ -708,7 +726,7 @@ int main(int argc, char** argv) {
                 peer.plans[predicted] = recorder.faulty_earlygood
                                             ? Plan::good
                                             : candidate_plans[random.below(sizeof(candidate_plans) / sizeof(Plan))];
-                if (snap.phase == supervisor::Phase::rescue) peer.plans[predicted] = Plan::good;
+                if (snap.phase == supervisor::Phase::rescue || refused) peer.plans[predicted] = Plan::good;
                 std::string placed;
                 if (!sup->place(pkg, placed).ok()) return 1;
                 placed_ids.push_back(placed);
@@ -761,6 +779,16 @@ int main(int argc, char** argv) {
         if (snap.phase == supervisor::Phase::ready_to_switch &&
             peer.plans[snap.candidate] == Plan::crash_before_switch) {
             peer.inject_crash(snap.candidate_pair, supervisor::AppRole::server, 17);
+            if (!sup->step().ok()) return 1;
+            continue;
+        }
+
+        // The open refused before the application is ready: the candidate's, or last_good's again and again.
+        const bool cand_opens = snap.phase == supervisor::Phase::checking && random.below(12) == 0;
+        const bool lg_opens = snap.phase == supervisor::Phase::restarting_last_good && random.below(3) == 0 &&
+                              !peer.pairs[snap.last_good_pair].sent_ready;
+        if (!recorder.faulty_earlygood && (cand_opens || lg_opens)) {
+            peer.refuse_open(cand_opens ? snap.candidate_pair : snap.last_good_pair);
             if (!sup->step().ok()) return 1;
             continue;
         }

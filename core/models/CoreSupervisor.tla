@@ -46,7 +46,7 @@ CONSTANTS Apps, Mode, CrashLimit, MaxWorldCrashes, Healthy
 ASSUME Mode \in {
     "supervisor", "earlygood", "noswitchframe", "noshun",
     "badversion", "noheartbeatrollback", "norescue", "noplacesync", "killnoreap",
-    "skipring", "nosigverify", "enospcfail", "clobberunreadable", "deadwarmrollback", "exitonrescue", "nohbsend", "noshell", "activatedirect", "shuninterrupted", "exitonsavefail", "locknoretry", "markdrop", "devnullstop", "noreplacesign"
+    "skipring", "nosigverify", "enospcfail", "clobberunreadable", "deadwarmrollback", "exitonrescue", "nohbsend", "noshell", "activatedirect", "shuninterrupted", "exitonsavefail", "locknoretry", "markdrop", "devnullstop", "noreplacesign", "shunrefused"
 }
 ASSUME Healthy \subseteq Apps
 
@@ -235,7 +235,7 @@ Place(a) ==
 ReplaceTrustKey ==
     /\ Cardinality(Apps) <= 2
     /\ ~keyReplaced
-    /\ phase \in {"running", "rescue"}
+    /\ phase \in {"running", "rescue", "refused"}
     /\ keyReplaced' = TRUE
     /\ placedSigned' = {}
     /\ UNCHANGED <<
@@ -259,7 +259,7 @@ FlushPlace ==
 \* Step 2: Start beside.
 StartSwap(a) ==
     /\ ~recordUnreadable
-    /\ phase \in {"running", "rescue"}
+    /\ phase \in {"running", "rescue", "refused"}
     /\ a \in placedMem
     /\ a \in placedSigned \/ Mode = "nosigverify"
     /\ a \notin shun
@@ -693,6 +693,39 @@ RestartLgFail ==
         candAlive, liveCands, candHbOk, probReady, swapFromRunning, connUp, heldAlive, recordUnreadable, clobberedUnreadable, crashes, daemon, marked, shell
        , markDropped, keyReplaced, staleManifestKept>>
 
+\* An open refused by what a person mends (the configuration does not read, a lock is held): a third answer beside good
+\* and bad, which any build may give, a healthy one too. Mode "shunrefused" is the old core, to which it was a failure.
+CandRefused ==
+    /\ phase = "checking"
+    /\ candAlive
+    /\ shun' = IF Mode = "shunrefused" THEN shun \cup {cand} ELSE shun
+    /\ failed' = IF Mode = "shunrefused" THEN failed \cup {cand} ELSE failed
+    /\ goodRing' = IF Mode = "shunrefused" THEN ShunRing(goodRing, cand, lastGood) ELSE goodRing
+    /\ liveCands' = liveCands \ {cand}
+    /\ probation' = None
+    /\ phase' = IF lgAlive THEN "running" ELSE IF lastGood # None THEN "refused" ELSE "rescue"
+    /\ active' = IF lgAlive THEN "lg" ELSE "none"
+    /\ presentedSurface' = IF lgAlive THEN lastGood ELSE None
+    /\ rescueBuild' = IF lgAlive \/ lastGood # None THEN rescueBuild ELSE cand
+    /\ EmergencyPersist
+    /\ ResetCand
+    /\ UNCHANGED <<placedMem, placedDisk, placedSigned, lastGood, promoted, lgAlive, lgReadyToPresent, lgCrashes, connUp, heldAlive, skippedRing, recordUnreadable, clobberedUnreadable, crashes, daemon, marked, shell, markDropped, keyReplaced, staleManifestKept>>
+
+\* last_good's own open refused: nothing counted, nothing shunned, the ring as it was; shown, and tried again.
+RestartLgRefused ==
+    /\ phase = "restarting"
+    /\ ~lgReadyToPresent
+    /\ phase' = "refused"
+    /\ lgAlive' = FALSE
+    /\ active' = "none"
+    /\ presentedSurface' = None
+    /\ UNCHANGED <<placedMem, placedDisk, placedSigned, lastGood, goodRing, promoted, probation, shun, failed, cand, candCompat, candHello, candSelfCheck, candReady, candHasSurface, candAlive, liveCands, candHbOk, probReady, lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, diskFull, ballast, enospcBricked, skippedRing, rescueBuild, recordUnreadable, clobberedUnreadable, crashes, daemon, marked, shell, markDropped, keyReplaced, staleManifestKept>>
+
+RetryRefused ==
+    /\ phase = "refused"
+    /\ phase' = "restarting"
+    /\ UNCHANGED <<placedMem, placedDisk, placedSigned, lastGood, goodRing, promoted, probation, shun, failed, active, presentedSurface, cand, candCompat, candHello, candSelfCheck, candReady, candHasSurface, candAlive, liveCands, candHbOk, probReady, lgAlive, lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, diskFull, ballast, enospcBricked, skippedRing, rescueBuild, recordUnreadable, clobberedUnreadable, crashes, daemon, marked, shell, markDropped, keyReplaced, staleManifestKept>>
+
 EnospcHit ==
     /\ ~diskFull
     /\ (ballast \/ Mode = "enospcfail")
@@ -756,7 +789,7 @@ PowerLoss ==
 StartUnreadable ==
     /\ ~recordUnreadable
     /\ crashes < MaxWorldCrashes
-    /\ phase \in {"running", "rescue"}
+    /\ phase \in {"running", "rescue", "refused"}
     /\ crashes' = crashes + 1
     /\ placedMem' = placedDisk
     /\ liveCands' = {}
@@ -895,7 +928,7 @@ ShellStart ==
 \* The old `place-app --activate` only: a placed build written straight into last_good and the ring.
 ActivateDirect(a) ==
     /\ Mode = "activatedirect"
-    /\ phase \in {"running", "rescue"}
+    /\ phase \in {"running", "rescue", "refused"}
     /\ a \in placedDisk
     /\ a \notin shun
     /\ a # lastGood
@@ -925,10 +958,11 @@ ShellEnd ==
 
 \* Every step: the view shows from the first step into rescue on, until the daemon restarts (a power loss).
 RescueShownNext ==
-    rescueShown' = IF crashes' # crashes THEN phase' = "rescue" ELSE (rescueShown \/ phase' = "rescue")
+    rescueShown' = IF crashes' # crashes THEN phase' \in {"rescue", "refused"}
+                   ELSE (rescueShown \/ phase' \in {"rescue", "refused"})
 
 SteadyStep ==
-    /\ phase \in {"running", "rescue"}
+    /\ phase \in {"running", "rescue", "refused"}
     /\ UNCHANGED vars
 
 AppNext ==
@@ -940,6 +974,7 @@ AppNext ==
     \/ ProbationAdvance \/ Promote \/ PromoteSaveFails \/ CandCrashProbation \/ CandHbStall
     \/ ProbationHbTimeout \/ FrameRollback \/ LastGoodIdleCrash
     \/ RunningLgCrash \/ RestartLgReady \/ FrameRestartPresent \/ RestartLgFail
+    \/ CandRefused \/ RestartLgRefused \/ RetryRefused
     \/ EnospcHit \/ PowerLoss \/ StartUnreadable \/ RecoverUnreadable \/ SteadyStep
 
 \* Everything else happens only while the daemon is up.
@@ -981,7 +1016,7 @@ TypeOK ==
     /\ promoted \subseteq Apps
     /\ probation \in Apps \cup {None}
     /\ shun \subseteq Apps /\ failed \subseteq Apps
-    /\ phase \in {"running", "checking", "readytoswitch", "probation", "rollbackpending", "restarting", "rescue"}
+    /\ phase \in {"running", "checking", "readytoswitch", "probation", "rollbackpending", "restarting", "rescue", "refused"}
     /\ active \in {"lg", "cand", "none"}
     /\ presentedSurface \in Apps \cup {None}
     /\ cand \in Apps \cup {None}
@@ -1049,8 +1084,8 @@ ShellBehindRescue == rescueShown ~> (shell = "running" \/ ~rescueShown)
 \* And it marks its own build good, whatever the application does (after the last restart of the world).
 MarksGood == <>[]marked
 
-CheckingSettles == (phase = "checking") ~> (phase \in {"running", "probation", "rescue"})
-ProbationSettles == (phase = "probation") ~> (phase \in {"running", "rescue"})
-RollbackSettles == (phase = "rollbackpending") ~> (phase \in {"running", "restarting", "rescue"})
-Settles == []<>(phase \in {"running", "rescue"})
+CheckingSettles == (phase = "checking") ~> (phase \in {"running", "probation", "rescue", "refused"})
+ProbationSettles == (phase = "probation") ~> (phase \in {"running", "rescue", "refused"})
+RollbackSettles == (phase = "rollbackpending") ~> (phase \in {"running", "restarting", "rescue", "refused"})
+Settles == []<>(phase \in {"running", "rescue", "refused"})
 =============================================================================

@@ -64,7 +64,7 @@ class ManagerHeldHost final : public HeldHost { public: using PairLender = std::
     std::set<PairId> staged_; std::map<PairId, platform::Handle> channels_; PairLender lender_; PairId active_pair_ = 0; };
 
 struct AppEvent {
-    enum class Kind { hello, self_check_passed, self_check_failed, ready, surface_frame, heartbeat, handover, exited };
+    enum class Kind { hello, self_check_passed, self_check_failed, ready, surface_frame, heartbeat, handover, exited, open_refused };
     PairId pair = 0; AppRole role = AppRole::server; Kind kind = Kind::heartbeat; SchemaVersion version{};
     std::uint64_t min_readable_state_epoch = 0, current_state_epoch = 0, surface_handle = 0, frame_number = 0;
     std::vector<std::uint8_t> bytes; platform::ExitStatus exit_status{}; std::string detail;
@@ -85,6 +85,8 @@ public: virtual ~AppPeer() = default;
         return start_pair_limited(pair, build_id, app_dir, server_handover, limits);
     }
     virtual Status stop_pair(PairId pair) = 0;
+    // After a start that failed: whether the application refused its open (AppEvent::Kind::open_refused), and why.
+    virtual bool take_refused_start(std::string& why) { (void)why; return false; }
     virtual Status request_handover(PairId pair, std::vector<std::uint8_t>& out) = 0;
     virtual Status request_pair_handover(PairId pair, std::vector<std::uint8_t>& server,
                                          std::vector<std::uint8_t>& window) {
@@ -148,12 +150,16 @@ const char* window_module_name();
 Status place_package(const std::string& root, RecordStore& store, PackageVerifier& verifier, const AppPackage& pkg, std::string& out_id);
 Status place_application(const std::string& root, RecordStore& store, PackageVerifier& verifier, const AppPackage& pkg, std::string& out_id);
 
-enum class Phase { stopped, running, checking, ready_to_switch, probation, rollback_pending, restarting_last_good, rescue };
+enum class Phase { stopped, running, checking, ready_to_switch, probation, rollback_pending, restarting_last_good, rescue,
+    // last_good refused its open, for a reason a person mends (interface::kOpenRefusedExit): nothing is counted or
+    // shunned, the rescue view shows the reason, and it is tried again every Options::refused_retry_ms.
+    refused };
 enum class Step {
     place = 1, start_swap, cand_hello, cand_self_check, cand_ready, cand_surface, cand_crash_check, check_timeout,
     finish_check, cand_crash_before_switch, frame_switch, probation_advance, promote, cand_crash_probation,
     cand_hb_stall, probation_hb_timeout, frame_rollback, lg_idle_crash, lg_crash, lg_restart_ready,
     lg_restart_present, lg_restart_fail, power_loss, ring_step_back, promote_retry,
+    cand_refused, lg_refused, lg_retry,
 };
 
 class Observer {
@@ -166,6 +172,7 @@ struct Options {
     std::int64_t check_timeout_ms = 30000, probation_ms = kProbationMs, heartbeat_timeout_ms = 5000;
     std::int64_t crash_loop_window_ms = 300000, max_frame_wait_ms = 32;
     int crash_loop_limit = 3;
+    std::int64_t refused_retry_ms = 5000;
     bool monitor_running_heartbeats = true, headless = false, monitor_idle_heartbeats = false;
     platform::ResourceLimits candidate_limits{};
     std::size_t emergency_fd_reserve = 8;
@@ -228,7 +235,8 @@ private: friend struct WalkFaultAccess;
     void push_good_ring(const std::string& build_id);
     Status save_record_durable();
     void fail_checking_candidate(const std::string& reason, Step obs_step, std::int64_t now,
-                                 bool restore_held_owner = false);
+                                 bool restore_held_owner = false, bool refused = false);
+    void refuse_last_good(const std::string& why, std::int64_t now);
     void fail_restart_last_good(const std::string& reason, std::int64_t now);
     void advance_good_ring_or_rescue(const std::string& failing_id, const std::string& reason, std::int64_t now);
     void begin_restart_last_good(const std::string& reason, std::int64_t now);
@@ -245,6 +253,9 @@ private: friend struct WalkFaultAccess;
     bool update_peer_event(bool is_cand, const AppEvent& ev, std::int64_t now, bool update_surface);
     bool handle_check_event(const AppEvent& ev, CheckState& st, bool is_candidate, std::int64_t now, Step& fail_step, std::string& fail_reason);
 
+    std::string refused_why_;          // Phase::refused: what the application said
+    std::string pending_refusal_;      // a start refused before its hello, judged at the next step
+    std::int64_t refused_at_ms_ = 0;
     std::string root_;
     RecordStore& store_;
     HeldHost& held_;

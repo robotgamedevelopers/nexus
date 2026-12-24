@@ -75,6 +75,7 @@ const char* phase_label(nexus::core::supervisor::Phase p) noexcept {
     case P::stopped: return "stopped"; case P::running: return "running"; case P::checking: return "checking";
     case P::ready_to_switch: return "ready_to_switch"; case P::probation: return "probation";
     case P::rollback_pending: return "rollback_pending"; case P::restarting_last_good: return "restarting_last_good"; case P::rescue: return "rescue";
+    case P::refused: return "refused";
     }
     return "unknown";
 }
@@ -299,7 +300,7 @@ Status RescueSession::init(std::uint16_t cols, std::uint16_t rows, std::uint16_t
 
 void RescueSession::sync_supervisor(const nexus::core::supervisor::StatusSnapshot& snap, std::uint32_t restart_budget) noexcept {
     banner_ = banner_from_snapshot(snap, restart_budget);
-    if (snap.phase == nexus::core::supervisor::Phase::rescue) {
+    if (snap.phase == nexus::core::supervisor::Phase::rescue || snap.phase == nexus::core::supervisor::Phase::refused) {
         active_ = pty_open_ = true; good_build_ready_ = false;
         trigger_ = snap.last_good.empty() ? Trigger::no_good_build : Trigger::crash_loop;
         emit(trigger_ == Trigger::no_good_build ? "ActivateNoGoodBuild" : "ActivateCrashLoop");
