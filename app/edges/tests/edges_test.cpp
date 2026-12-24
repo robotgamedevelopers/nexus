@@ -2016,6 +2016,83 @@ void forge_ci_status_reads_every_page() {
     }
 }
 
+// Audit r2 (identity), finding C: the cross-domain checks fail closed. The git edge refuses a mas repo to a
+// caller whose workspace_org is empty (it used to skip the workspace check); the forge edge checks the workspace
+// as the git edge does (it checked only the owner); and the forge refuses a repo name that is not one plain path
+// segment before it builds a URL from it.
+void cross_domain_checks_fail_closed(const std::string& git_bin, const std::string& ssh_bin) {
+    phase("cross_domain_checks_fail_closed");
+    ManualClock clock{1700035000};
+    MemoryAuditSink sink;
+    AuditLog audit(clock, &sink);
+    AllowAllCaps caps;
+    TagWallEnforcer wall;
+    nexus::core::held::Manager held;
+    CHECK_OK(held.open());
+    nexus::core::held::Epoch ep = 0;
+    CHECK_OK(held.begin_app(ep));
+    JobManager jobs(held, clock, audit, nullptr, &caps, &wall);
+
+    GitPolicy pol;
+    pol.pinned_git_path = git_bin;
+    pol.pinned_ssh_path = ssh_bin;
+    pol.wall.profile_id = "git-wall";
+    GitEngine git(jobs, clock, audit, pol);
+
+    RepoRef mas_repo{"mas-bandwidth", "nexus"};
+    RepoRef robot_repo{"robotgamedevelopers", "arena"};
+    CallerIdentity emma{"emma", "EMMA", AiOwner::glenn, "s1", "mas-bandwidth"};
+    CallerIdentity emma_no_ws{"emma", "EMMA", AiOwner::glenn, "s2", ""};
+    CallerIdentity bob_robot_ws{"bob", "BOB", AiOwner::glenn, "s3", "robotgamedevelopers"};
+    CallerIdentity bob_mixed_ws{"bob", "BOB", AiOwner::glenn, "s4", "mas-bandwidth,robotgamedevelopers"};
+
+    // Git: an empty workspace is no workspace, so it never reaches mas; a robot repo stays readable.
+    DomainDecision dec;
+    CHECK_REFUSED(git.authorize_domain(emma_no_ws, mas_repo, {}, dec), Code::invalid);
+    CHECK_OK(git.authorize_domain(emma_no_ws, robot_repo, {}, dec));
+    CHECK_OK(git.authorize_domain(emma, mas_repo, {}, dec));
+
+    // Forge: a glenn-owned caller in a robot, mixed or empty workspace is refused a mas repo, before any request.
+    MockForgeHttp http;
+    StaticCreds creds;
+    ForgeClient forge(http, creds, audit);
+    PullRequestInfo pr;
+    CHECK_REFUSED(forge.view_pr(bob_robot_ws, mas_repo, 42, pr), Code::invalid);
+    CHECK_REFUSED(forge.view_pr(bob_mixed_ws, mas_repo, 42, pr), Code::invalid);
+    CHECK_REFUSED(forge.view_pr(emma_no_ws, mas_repo, 42, pr), Code::invalid);
+    CreatePrRequest cpr{mas_repo, "t", "b", "feat/x", "main", false};
+    CHECK_REFUSED(forge.create_pr(bob_robot_ws, cpr, pr), Code::invalid);
+    MergePrRequest mreq;
+    mreq.repo = mas_repo;
+    mreq.pr_number = 42;
+    mreq.expected_head_sha = http.pr_head_sha;
+    MergeResult mres;
+    CHECK_REFUSED(forge.merge_pr(bob_robot_ws, mreq, mres), Code::invalid);
+    CHECK(!mres.merged);
+    CHECK(http.seen.empty());
+    CHECK(creds.token_calls == 0);
+    // The rightful mas caller, and a robot repo for the robot-workspace caller, still go through.
+    CHECK_OK(forge.view_pr(emma, mas_repo, 42, pr));
+    CHECK_OK(forge.view_pr(bob_robot_ws, robot_repo, 42, pr));
+    CHECK(http.seen.size() == 2);
+
+    // Forge: a repo name that is not one plain segment never reaches a URL path.
+    const std::size_t seen_before = http.seen.size();
+    for (const std::string& bad : {std::string("."), std::string(".."), std::string("a/b"), std::string("../x"),
+                                   std::string("x?y=1"), std::string("x#f"), std::string("x%2f.."),
+                                   std::string("x y"), std::string("x\\y"), std::string("x\ny")}) {
+        RepoRef r{"robotgamedevelopers", bad};
+        CHECK_REFUSED(forge.view_pr(emma, r, 42, pr), Code::invalid);
+        std::vector<PullRequestInfo> prs;
+        CHECK_REFUSED(forge.list_prs(emma, r, "open", prs), Code::invalid);
+    }
+    CHECK(http.seen.size() == seen_before);
+    CHECK_OK(forge.view_pr(emma, RepoRef{"robotgamedevelopers", "arena.v2_x-y"}, 42, pr));
+    CHECK(http.seen.size() == seen_before + 1);
+
+    CHECK_OK(held.shutdown());
+}
+
 void headless_bench_worker_reserve_wall_and_paths(const std::string& git_bin) {
     phase("headless_bench_worker_reserve_wall_and_paths");
     const std::string base = abs_work("work_bench");
@@ -2360,6 +2437,7 @@ int main(int argc, char** argv) {
         real_git_clone_branch_merge_push_and_push_guard(git_bin, ssh_bin);
         native_forge_pq_tls_ci_and_merge_gate();
         forge_ci_status_reads_every_page();
+        cross_domain_checks_fail_closed(git_bin, ssh_bin);
         headless_bench_worker_reserve_wall_and_paths(git_bin);
         pinned_plays_runner_inventory_check_idempotency_and_cancel(git_bin, ssh_bin);
     }

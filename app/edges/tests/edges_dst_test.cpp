@@ -152,6 +152,8 @@ int main(int argc, char** argv) {
         caller.principal = "stella";
         caller.owner = rng.coin(30) ? AiOwner::patrick : AiOwner::glenn;
         RepoRef repo{rng.coin(40) ? "mas-bandwidth" : "robotgamedevelopers", "nexus"};
+        // The workspace counts as the owner does (audit r2, identity C): only a mas workspace reaches mas.
+        caller.workspace_org = rng.coin(70) ? "mas-bandwidth" : (rng.coin(50) ? "robotgamedevelopers" : "");
 
         const bool stale_head = rng.coin(20);
         http.ci_green = !rng.coin(20);
@@ -169,7 +171,8 @@ int main(int argc, char** argv) {
         MergeResult mres;
         const Status ms = forge.merge_pr(caller, mreq, mres);
 
-        const bool cross_owner_denied = (repo.org == "mas-bandwidth" && caller.owner != AiOwner::glenn);
+        const bool cross_owner_denied = (repo.org == "mas-bandwidth" &&
+                                         (caller.owner != AiOwner::glenn || caller.workspace_org != "mas-bandwidth"));
         const bool classical_tls = (http.tls.kex_group != "X25519MLKEM768");
         const bool should_fail = cross_owner_denied || classical_tls || http.inject_corrupt_json ||
                                  stale_head || !http.ci_green;

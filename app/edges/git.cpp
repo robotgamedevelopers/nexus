@@ -398,14 +398,13 @@ Status GitEngine::authorize_domain(const CallerIdentity& caller, const RepoRef& 
                           "non-glenn owner denied mas access");
             return Status{Code::invalid, 0, "git domain: robot/patrick owner cannot read mas-bandwidth"};
         }
-        if (!caller.workspace_org.empty()) {
-            AccessDomain ws_dom = AccessDomain::robot;
-            if (!lookup_domain_grant(policy_.domain_grants, caller.workspace_org, ws_dom) ||
-                ws_dom != AccessDomain::mas) {
-                (void)audit_.record(AuditKind::capability_refused, caller.principal, "git:domain:" + repo.org, "refused",
-                              "robot/unknown workspace denied mas access");
-                return Status{Code::invalid, 0, "git domain: robot workspace cannot cross into mas-bandwidth"};
-            }
+        // Fail closed: an empty workspace is no mas workspace (audit r2, identity C).
+        AccessDomain ws_dom = AccessDomain::robot;
+        if (caller.workspace_org.empty() ||
+            !lookup_domain_grant(policy_.domain_grants, caller.workspace_org, ws_dom) || ws_dom != AccessDomain::mas) {
+            (void)audit_.record(AuditKind::capability_refused, caller.principal, "git:domain:" + repo.org, "refused",
+                                "robot/unknown/empty workspace denied mas access");
+            return Status{Code::invalid, 0, "git domain: robot workspace cannot cross into mas-bandwidth"};
         }
     }
 
