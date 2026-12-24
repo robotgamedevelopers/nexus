@@ -175,12 +175,25 @@ void test_a_cut_turn_says_so() {
     CHECK(r.count("two") == 1);
 }
 
-// The record that takes the prompts off the queue is the one that shows them: nothing between can lose them.
-void test_one_write_moves_them() {
+// No record the store ever holds lacks them: each write has them queued or shown, so a crash after any one loses none.
+void test_no_write_lacks_them() {
     Rig r;
     r.send("one");
     r.send("two");
+    unsigned writes = 0;
+    unsigned lacking = 0;
+    st::WatchFilter sessions;
+    sessions.kind = std::string(DriverSessionManager::kSessionKind);
+    const auto watcher = r.store->watch(sessions, [&](const st::WatchBatch& batch) {
+        for (const auto& event : batch.events) {
+            ++writes;
+            const std::string record(event.value.begin(), event.value.end());
+            lacking += record.find("\"two\"") == std::string::npos ? 1 : 0;
+        }
+    });
     CHECK(r.mgr->take_queue("1", "\n\n", ++r.now).is_ok());
+    r.store->unwatch(watcher);
+    CHECK(writes >= 1 && lacking == 0);
     r.mgr.reset();
     CHECK(DriverSessionManager::open(*r.store, r.host, "srv1", "/srv", r.mgr).is_ok());
     CHECK(r.snap().queue.empty());
@@ -244,7 +257,7 @@ int main(int argc, char** argv) {
     if (argc != 1) return 2;
     test_a_failed_turn_gives_it_back();
     test_a_cut_turn_says_so();
-    test_one_write_moves_them();
+    test_no_write_lacks_them();
     test_written_into_the_turn();
     test_given_back_is_shown_once();
     test_joined_next_turn();

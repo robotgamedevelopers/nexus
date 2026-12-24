@@ -2790,13 +2790,13 @@ void DriverSessionManager::stop_for_wall_change(Runtime& rt) {
 }
 
 void DriverSessionManager::reset_dead_driver(Runtime& rt) {
-    say_cut_with_turn(rt);
     rt.closing_since_ms.reset();
     rt.closing_polls = 0;
     rt.stopped_for_oversized_line = false;
     rt.codex_boot = Runtime::CodexBoot::Ready;
     rt.codex_boot_reaping = false;
     seal_growing_internal(rt, false);
+    say_cut_with_turn(rt);
     rt.snap.driver_alive = false;
     rt.snap.durable_live = false;
     rt.snap.last_driver_pid = 0;
