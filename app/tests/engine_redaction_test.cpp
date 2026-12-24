@@ -3,6 +3,7 @@
 //  (b) live VaultStore observer feeds secrets accepted/minted/rekeyed AFTER open()
 //  (c) corrupt seat key fails open() loudly rather than running with an empty redactor
 //  (d) short (< 6 byte) secrets keep the 6-byte floor without crashing
+#include "app/engine/claude_token.h"
 #include "app/engine/engine.h"
 
 #include <algorithm>
@@ -733,6 +734,9 @@ void test_driver_env_allow_list_from_engine() {
         vault::VaultStore pre((base / "vault").string());
         CHECK(pre.load().ok());
         CHECK(pre.create_seat_identity("emma", "emma", vault::Owner::glenn, emma_id, true, true).ok());
+        // The Claude start's account login (app/engine/claude_token.h), made up: without one the start is refused.
+        CHECK(pre.accept_secret("emma", engine::claude_token_secret_name("claude"),
+                                to_secret("made-up-env-test-sign-in-not-real"), emma_id).ok());
     }
     const std::string planted = "ghp_plantedEngineToken0123456789abcdef";
     const std::map<std::string, std::string> engine_env = {
@@ -792,7 +796,8 @@ void test_driver_env_allow_list_from_engine() {
     };
     if (const auto* env = start("claude", drv::Harness::Claude)) {
         std::set<std::string> expected = common;
-        expected.insert({"CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", "CLAUDE_CODE_TMPDIR", "CLAUDE_CONFIG_DIR", "LOGNAME", "SHELL", "TERM", "USER"});
+        expected.insert({"CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR",
+                         "CLAUDE_CODE_TMPDIR", "CLAUDE_CONFIG_DIR", "LOGNAME", "SHELL", "TERM", "USER"});
         CHECK(env_names(*env) == expected);
         CHECK(env->count("PATH") == 1 && env->at("PATH") == "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin");
         CHECK(env->count("USER") == 1 && env->at("USER") == "person");
@@ -826,6 +831,8 @@ void test_driver_env_from_real_process_env() {
         vault::VaultStore pre((base / "vault").string());
         CHECK(pre.load().ok());
         CHECK(pre.create_seat_identity("emma", "emma", vault::Owner::glenn, emma_id, true, true).ok());
+        CHECK(pre.accept_secret("emma", engine::claude_token_secret_name("acct"),
+                                to_secret("made-up-env-test-sign-in-not-real"), emma_id).ok());
     }
     auto saved = [](const char* name) -> std::optional<std::string> {
         const char* v = std::getenv(name);
