@@ -67,6 +67,11 @@ int main() {
     check(!refuses("awk '/[0-9]+/ {print}' f; sed -e 's/a/b/' f; awk -F / '{print $1}' f", kAi, no_disk),
           "a program's text is no path");
     check(refuses("awk -f / f", kAi, no_disk), "a program's file is one");
+    // A line that goes ever deeper is read in no more time than its length, and one told to stop is refused.
+    std::string deeper;
+    for (int i = 0; i < 26000; ++i) deeper += "cd x;";
+    check(!refuses(deeper, kAi, no_disk), "cd again and again");
+    check(g::root_refusal("ls", kAi, kAi, kHome, no_disk, []() { return true; }).has_value(), "told to stop");
     // What a line that ends in the middle of something reads as.
     for (const char* cut : {"'", "\\", "<<", "<<'", "<<A", "<<A\n", "cat <<A\nA", "$(", ""}) (void)refuses(cut, kAi, no_disk);
     std::printf("roots_test: %d checks, %d failed\n", checked, failed);

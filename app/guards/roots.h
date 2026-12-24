@@ -9,6 +9,7 @@
 // the rule answers (tests/roots_test.cpp).
 #pragma once
 
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -25,8 +26,10 @@ extern const std::string_view kRootRule;
 std::vector<std::vector<std::string>> root_rule_commands(std::string_view line);
 
 /** Why the rule refuses a shell line run in `cwd` by the AI whose directory is `ai_dir`, or nothing. It asks `realpath`
- *  for each word that could be a path, so with the disk's own it is called off the engine's loop. */
+ *  for each word that could be a path, so with the disk's own it is called off the engine's loop. `stop` ends a long
+ *  line's reading: it is refused. */
 std::optional<std::string> root_refusal(std::string_view line, const std::string& cwd, const std::string& ai_dir,
-                                        const std::string& home, const RealPath& realpath);
+                                        const std::string& home, const RealPath& realpath,
+                                        const std::function<bool()>& stop = {});
 
 }  // namespace nexus::guards

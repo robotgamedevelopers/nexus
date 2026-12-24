@@ -268,7 +268,7 @@ Status ProjectShell::start(Shared& shared, Run& run, WalledRunRequest& request, 
     if (seat.rw_roots.empty()) return refused("wall refused: seat has no configured writable workspace root");
     const std::string root = real_path(seat.rw_roots.front());
     const std::string home = shared.config.login_home;
-    if (const auto why = guards::root_refusal(run.ask.command, root, root, home, os_realpath())) return refused(*why);
+    if (const auto why = guards::root_refusal(run.ask.command, root, root, home, os_realpath(), [&cancel]() { return cancel.load(); })) return refused(*why);
     if (!seat.is_admin) {
         if (const std::string link = protected_path_that_is_a_link(root); !link.empty()) {
             return refused("Refused: protected path " + link + " cannot be a symbolic link");
@@ -313,6 +313,8 @@ Status ProjectShell::start(Shared& shared, Run& run, WalledRunRequest& request, 
     if (!home.empty()) {
         for (const char* sub : kProtected) kept_out.push_back(home + "/" + sub);
     }
+    // Nor one the AI writes: a link it made there would have its target read.
+    kept_out.insert(kept_out.end(), seat.rw_roots.begin(), seat.rw_roots.end());
     for (std::string& p : kept_out) p = real_path(p);
     const std::string real_home = home.empty() ? std::string() : real_path(home);
 #if defined(__APPLE__)
@@ -346,14 +348,18 @@ Status ProjectShell::start(Shared& shared, Run& run, WalledRunRequest& request, 
     }
 #if defined(__APPLE__)
     for (const std::string_view rel : kProtectedProjectPaths) seat.deny_write.push_back(root + "/" + std::string(rel));
-#elif !defined(_WIN32)
+#endif
+#if !defined(_WIN32)
     {
         std::lock_guard<std::mutex> lock(shared.projects_mu);
         std::shared_ptr<ProtectedProject>& p = shared.projects[root];
         if (!p) p = std::make_shared<ProtectedProject>(root);
         run.guarded = p;
     }
-    run.guarded->enter();
+    if (!run.guarded->enter(cancel)) {
+        run.guarded.reset();
+        return refused("cancelled");
+    }
 #endif
     return {};
 }

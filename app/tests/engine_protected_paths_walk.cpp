@@ -4,6 +4,7 @@
 #include "core/tests/walk.h"
 
 #include <array>
+#include <atomic>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -35,6 +36,7 @@ int main(int argc, char** argv) {
         return text.str();
     };
     nexus::app::engine::ProtectedProject project(dir.string());
+    const std::atomic<bool> cancel{false};
     std::array<bool, 4> inside{};
     bool said = false, corrupted = false;
     std::vector<std::string> records;
@@ -51,7 +53,7 @@ int main(int argc, char** argv) {
     while (static_cast<int>(records.size()) <= args.steps) {
         const unsigned r = 1 + random.below(3);
         if (!inside[r]) {
-            project.enter();
+            if (!project.enter(cancel)) return 1;
             inside[r] = true;
             emit("enter", r);
         } else if (random.below(2) == 0) {

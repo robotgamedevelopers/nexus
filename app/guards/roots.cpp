@@ -196,7 +196,8 @@ std::vector<std::vector<std::string>> root_rule_commands(std::string_view line) 
 }
 
 std::optional<std::string> root_refusal(std::string_view line, const std::string& cwd, const std::string& ai_dir,
-                                        const std::string& home, const RealPath& realpath) {
+                                        const std::string& home, const RealPath& realpath,
+                                        const std::function<bool()>& stop) {
     static constexpr std::array<std::string_view, 5> kSearch = {"grep", "egrep", "fgrep", "rg", "ag"};
     const std::string own = realpath(ai_dir).value_or(ai_dir);
     const std::string real_home = realpath(home).value_or(home);
@@ -211,6 +212,7 @@ std::optional<std::string> root_refusal(std::string_view line, const std::string
     std::string here = landing(cwd, "/", home, realpath);
     if (forbidden(here)) return refuse("the command would run in " + here);
     for (const std::vector<std::string>& words : root_rule_commands(line)) {
+        if (stop && stop()) return refuse("its reading was ended");
         const std::string name = basename_posix(words[0]);
         if (name == "mdfind") return refuse("mdfind searches the whole machine");
         if (name == "cd" || name == "pushd") {
@@ -227,7 +229,8 @@ std::optional<std::string> root_refusal(std::string_view line, const std::string
                 for (const std::string& w : words) said += (said.empty() ? "" : " ") + w;
                 return refuse(said + " goes to " + at);
             }
-            here = at;
+            // Past any path there can be the shell stays where it is, and so does this.
+            if (at.size() <= 4096) here = at;
             continue;
         }
         std::vector<std::string> args = without_scripts(name, {words.begin() + 1, words.end()});

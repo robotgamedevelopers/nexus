@@ -204,6 +204,10 @@ int stand_in_harness() {
                 } else {
                     std::ofstream(answers, std::ios::app) << "{\"id\":" << n << ",\"refused\":true}\n";
                     if (owed > 0) --owed;
+                    if (owed == 0 && !turn.empty()) {
+                        send_line(1, turn + "{\"stopReason\":\"end_turn\"}}");
+                        turn.clear();
+                    }
                 }
                 asked.erase(at);
                 continue;
@@ -441,7 +445,10 @@ struct Rig {
         for (const std::int64_t i : ids) out.push_back(answer(i));
         return out;
     }
-    Answer one(const std::string& command, std::int64_t limit = 0) { return run({{command, limit}})[0]; }
+    Answer one(const std::string& command, std::int64_t limit = 0) {
+        std::fprintf(stderr, "- %.70s\n", command.c_str());
+        return run({{command, limit}})[0];
+    }
 };
 
 bool has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }

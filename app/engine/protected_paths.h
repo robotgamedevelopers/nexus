@@ -8,11 +8,17 @@
 // step here is taken beneath the project's own directory, one name at a time, following no link: v1 wrote through
 // whatever path the AI had left there.
 //
+// What this cannot do: a process that left its group and outlived a command that ended by itself (as in v1) may change
+// them while no command runs, and what it left is then what the next command finds. Nor does it know a repository of the
+// AI's own beneath the project. So nothing outside a wall may run git in an AI's folder as if it were the person's.
+//
 // It reads and writes files: for a worker thread, never the engine's loop.
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -30,12 +36,16 @@ std::string protected_path_that_is_a_link(const std::string& project);
 
 class ProtectedPaths {
 public:
+    // Asked again and again by what may take long: true ends it where it is.
+    using Stop = std::function<bool()>;
+    static bool never() { return false; }
+
     // Reads them as they are now.
-    explicit ProtectedPaths(std::string project);
+    explicit ProtectedPaths(std::string project, const Stop& stop = never);
 
     // Compares them with what was read, puts back every one that differs, and names the first; empty when none does.
     // (v1 put back only the one it named.)
-    std::string restore_changed() const;
+    std::string restore_changed(const Stop& stop = never) const;
 
     struct Entry {
         char kind = 'f';  // f file, d directory, l link, o anything else (never opened)
@@ -48,6 +58,8 @@ public:
 private:
     std::string project_;
     std::array<Tree, kProtectedProjectPaths.size()> before_;  // empty: it was not there
+    bool was_folder_ = false;  // .git was; else git_ is what it was, empty for nothing
+    Tree git_;
 };
 
 // One project's protected paths while commands run in it, several at once: all are held to what the first of them found,
@@ -56,7 +68,7 @@ private:
 class ProtectedProject {
 public:
     explicit ProtectedProject(std::string project) : project_(std::move(project)) {}
-    void enter();         // before a command
+    bool enter(const std::atomic<bool>& cancel);  // before a command; false: cancelled, and not entered
     std::string leave();  // once every process of it has ended: ProtectedPaths::restore_changed
 
 private:

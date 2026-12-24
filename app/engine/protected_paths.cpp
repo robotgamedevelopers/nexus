@@ -1,5 +1,7 @@
 #include "app/engine/protected_paths.h"
 
+#include <chrono>
+
 #if !defined(_WIN32)
 #include <dirent.h>
 #include <fcntl.h>
@@ -17,8 +19,8 @@ namespace nexus::app::engine {
 #if defined(_WIN32)
 
 std::string protected_path_that_is_a_link(const std::string&) { return {}; }
-ProtectedPaths::ProtectedPaths(std::string project) : project_(std::move(project)) {}
-std::string ProtectedPaths::restore_changed() const { return {}; }
+ProtectedPaths::ProtectedPaths(std::string project, const Stop&) : project_(std::move(project)) {}
+std::string ProtectedPaths::restore_changed(const Stop&) const { return {}; }
 
 #else
 
@@ -61,21 +63,22 @@ Place place_of(std::string_view rel) {
 
 Fd open_project(const std::string& project) { return Fd(::open(project.c_str(), kDir)); }
 
-std::vector<std::string> names_in(int dir) {
-    std::vector<std::string> out;
+// Each name in the directory open as `dir`, one at a time: a directory may hold more than there is memory for. Ends
+// when `on` says so.
+template <typename On>
+void each_name(int dir, On&& on) {
     const int copy = ::openat(dir, ".", kDir);
-    if (copy < 0) return out;
+    if (copy < 0) return;
     DIR* d = ::fdopendir(copy);
     if (d == nullptr) {
         ::close(copy);
-        return out;
+        return;
     }
     while (const dirent* e = ::readdir(d)) {
         const std::string n = e->d_name;
-        if (n != "." && n != "..") out.push_back(n);
+        if (n != "." && n != ".." && !on(n)) break;
     }
     ::closedir(d);
-    return out;
 }
 
 std::string times_of(const struct stat& st) {
@@ -114,9 +117,14 @@ Fd open_file(int parent, const std::string& name) {
     return f;
 }
 
-// `room` is what may still be held of all the files together.
+// What one entry costs beside its bytes: its key and the map's own.
+constexpr std::size_t kEntryCost = 256;
+
+// `room` is what may still be held of the whole: the files' bytes, the names and the entries. A directory whose names do
+// not fit is told by its own times, as one too deep is. A directory's files come before its folders, so that what is
+// left out is what lies deeper.
 void read_tree(int parent, const std::string& name, const std::string& as, int depth, std::size_t& room,
-               ProtectedPaths::Tree& out) {
+               const ProtectedPaths::Stop& stop, ProtectedPaths::Tree& out) {
     struct stat st{};
     if (::fstatat(parent, name.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0) return;
     ProtectedPaths::Entry e;
@@ -127,18 +135,34 @@ void read_tree(int parent, const std::string& name, const std::string& as, int d
     } else if (S_ISDIR(st.st_mode)) {
         e.kind = 'd';
         const Fd dir(depth < kDepth ? ::openat(parent, name.c_str(), kDir) : -1);
-        if (!dir) {
+        std::vector<std::string> files, folders;
+        bool fits = static_cast<bool>(dir);
+        if (dir) {
+            std::size_t cost = 0;
+            each_name(dir.fd, [&](const std::string& n) {
+                cost += as.size() + n.size() + kEntryCost;
+                if (cost > room || stop()) return fits = false;
+                struct stat child{};
+                const bool folder = ::fstatat(dir.fd, n.c_str(), &child, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(child.st_mode);
+                (folder ? folders : files).push_back(n);
+                return true;
+            });
+            if (fits) room -= cost;
+        }
+        if (!fits) {
             out[as] = unkept('d', st);
             return;
         }
         out[as] = e;
-        for (const std::string& n : names_in(dir.fd)) {
-            read_tree(dir.fd, n, as.empty() ? n : as + "/" + n, depth + 1, room, out);
+        for (const auto* names : {&files, &folders}) {
+            for (const std::string& n : *names) {
+                read_tree(dir.fd, n, as.empty() ? n : as + "/" + n, depth + 1, room, stop, out);
+            }
         }
         return;
     } else if (S_ISREG(st.st_mode)) {
         const std::uint64_t size = static_cast<std::uint64_t>(st.st_size);
-        const Fd f = size <= kKeptBytes && size <= room ? open_file(parent, name) : Fd();
+        const Fd f = size <= kKeptBytes && size <= room && !stop() ? open_file(parent, name) : Fd();
         if (f) {
             char buf[65536];
             while (e.data.size() <= size) {
@@ -173,44 +197,36 @@ bool same_bytes(int parent, const std::string& name, const std::string& was) {
     }
 }
 
-// Removes `name` in `parent`, whatever it is, following no link. Each directory met is first moved up beside the
-// others, so a tree of any depth takes two descriptors and no stack.
-void remove_tree_at(int parent, const std::string& name) {
+// Removes `name` in `parent`, whatever it is, following no link. A folder met in it is emptied by moving its own folders
+// up beside it, so a tree of any depth takes no stack and one of any width no memory. It goes on until the folder is
+// empty or `stop` says so: something left running may be filling it.
+void remove_tree_at(int parent, const std::string& name, const ProtectedPaths::Stop& stop) {
     if (::unlinkat(parent, name.c_str(), 0) == 0 || errno == ENOENT) return;
     tried(::fchmodat(parent, name.c_str(), 0700, AT_SYMLINK_NOFOLLOW));
     const Fd top(::openat(parent, name.c_str(), kDir));
-    if (top) {
-        std::vector<std::string> dirs;
-        // A name nothing there has: the command could have made any name it could guess.
-        std::random_device random;
-        const std::string gone = ".nexus-gone-" + std::to_string(random()) + std::to_string(random()) + "-";
-        std::uint64_t moved = 0;
-        auto drop = [&](int dir, const std::string& n) {
-            if (::unlinkat(dir, n.c_str(), 0) == 0 || ::unlinkat(dir, n.c_str(), AT_REMOVEDIR) == 0) return;
-            struct stat st{};
-            if (::fstatat(dir, n.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISDIR(st.st_mode)) return;
-            const Fd sub(::openat(dir, n.c_str(), kDir));
-            if (sub) tried(::fchmod(sub.fd, 0700));
-            else tried(::fchmodat(dir, n.c_str(), 0700, AT_SYMLINK_NOFOLLOW));
-            if (dir == top.fd) {
-                dirs.push_back(n);
-                return;
-            }
-            const std::string up = gone + std::to_string(++moved);
-            if (::renameat(dir, n.c_str(), top.fd, up.c_str()) == 0) dirs.push_back(up);
-        };
-        for (const std::string& n : names_in(top.fd)) drop(top.fd, n);
-        while (!dirs.empty()) {
-            const std::string at = std::move(dirs.back());
-            dirs.pop_back();
-            {
-                const Fd dir(::openat(top.fd, at.c_str(), kDir));
-                if (dir) {
-                    for (const std::string& n : names_in(dir.fd)) drop(dir.fd, n);
-                }
-            }
-            tried(::unlinkat(top.fd, at.c_str(), AT_REMOVEDIR));
-        }
+    // A name nothing there has: the command could have made any name it could guess.
+    std::random_device random;
+    const std::string gone = ".nexus-gone-" + std::to_string(random()) + std::to_string(random()) + "-";
+    std::uint64_t moved = 0;
+    auto drop = [](int dir, const std::string& n) {
+        return ::unlinkat(dir, n.c_str(), 0) == 0 || ::unlinkat(dir, n.c_str(), AT_REMOVEDIR) == 0;
+    };
+    for (bool more = static_cast<bool>(top); more && !stop();) {
+        more = false;
+        each_name(top.fd, [&](const std::string& n) {
+            if (drop(top.fd, n)) return !stop();
+            tried(::fchmodat(top.fd, n.c_str(), 0700, AT_SYMLINK_NOFOLLOW));
+            const Fd dir(::openat(top.fd, n.c_str(), kDir));
+            if (!dir) return !stop();
+            each_name(dir.fd, [&](const std::string& in) {
+                if (drop(dir.fd, in)) return !stop();
+                tried(::fchmodat(dir.fd, in.c_str(), 0700, AT_SYMLINK_NOFOLLOW));
+                if (::renameat(dir.fd, in.c_str(), top.fd, (gone + std::to_string(++moved)).c_str()) == 0) more = true;
+                return !stop();
+            });
+            if (::unlinkat(top.fd, n.c_str(), AT_REMOVEDIR) == 0) more = true;
+            return !stop();
+        });
     }
     tried(::unlinkat(parent, name.c_str(), AT_REMOVEDIR));
 }
@@ -258,12 +274,13 @@ void write_tree(int parent, const std::string& name, const std::string& as, cons
 // Makes `parent`/`name` what `before` has as `as`, touching only what differs, and says whether anything did. What
 // could not be held is compared by its times and left as it is, never removed for another file's sake. Nothing of what
 // is there now is held, so a command that filled a protected directory costs no memory.
-bool put_back(int parent, const std::string& name, const std::string& as, const ProtectedPaths::Tree& before) {
+bool put_back(int parent, const std::string& name, const std::string& as, const ProtectedPaths::Tree& before,
+              const ProtectedPaths::Stop& stop) {
     struct stat st{};
     const bool there = ::fstatat(parent, name.c_str(), &st, AT_SYMLINK_NOFOLLOW) == 0;
     const auto at = before.find(as);
     if (at == before.end()) {
-        if (there) remove_tree_at(parent, name);
+        if (there) remove_tree_at(parent, name, stop);
         return there;
     }
     const ProtectedPaths::Entry& was = at->second;
@@ -276,14 +293,18 @@ bool put_back(int parent, const std::string& name, const std::string& as, const 
         const Fd dir(::openat(parent, name.c_str(), kDir));
         if (!dir) return true;
         const std::string beneath = as.empty() ? std::string() : as + "/";
-        for (const std::string& n : names_in(dir.fd)) changed = put_back(dir.fd, n, beneath + n, before) || changed;
-        for (auto it = before.upper_bound(beneath); it != before.end(); ++it) {
+        each_name(dir.fd, [&](const std::string& n) {
+            if (before.find(beneath + n) == before.end()) {
+                remove_tree_at(dir.fd, n, stop);
+                changed = true;
+            }
+            return !stop();
+        });
+        for (auto it = before.upper_bound(beneath); it != before.end() && !stop(); ++it) {
             if (it->first.compare(0, beneath.size(), beneath) != 0) break;
             const std::string n = it->first.substr(beneath.size());
-            struct stat child{};
-            if (n.find('/') != std::string::npos || ::fstatat(dir.fd, n.c_str(), &child, AT_SYMLINK_NOFOLLOW) == 0) continue;
-            write_tree(dir.fd, n, it->first, before);
-            changed = true;
+            if (n.find('/') != std::string::npos) continue;
+            changed = put_back(dir.fd, n, it->first, before, stop) || changed;
         }
         if (!same_mode) tried(::fchmod(dir.fd, static_cast<mode_t>(was.mode)));
         return changed;
@@ -293,7 +314,7 @@ bool put_back(int parent, const std::string& name, const std::string& as, const 
         same_bytes(parent, name, was.data)) {
         return false;
     }
-    if (there) remove_tree_at(parent, name);
+    if (there) remove_tree_at(parent, name, stop);
     write_tree(parent, name, as, before);
     return true;
 }
@@ -316,50 +337,80 @@ std::string protected_path_that_is_a_link(const std::string& project) {
     return {};
 }
 
-ProtectedPaths::ProtectedPaths(std::string project) : project_(std::move(project)) {
+ProtectedPaths::ProtectedPaths(std::string project, const Stop& stop) : project_(std::move(project)) {
     const Fd root = open_project(project_);
     if (!root) return;
     std::size_t room = kKeptOfAll;
+    struct stat git{};
+    was_folder_ = ::fstatat(root.fd, ".git", &git, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(git.st_mode);
+    if (!was_folder_) read_tree(root.fd, ".git", "", 0, room, stop, git_);
     for (std::size_t i = 0; i < kProtectedProjectPaths.size(); ++i) {
         const Place p = place_of(kProtectedProjectPaths[i]);
         const Fd in(::openat(root.fd, p.dir.empty() ? "." : p.dir.c_str(), kDir));
-        if (in) read_tree(in.fd, p.name, "", 0, room, before_[i]);
+        if (in) read_tree(in.fd, p.name, "", 0, room, stop, before_[i]);
     }
 }
 
-std::string ProtectedPaths::restore_changed() const {
+std::string ProtectedPaths::restore_changed(const Stop& stop) const {
     const Fd root = open_project(project_);
     if (!root) return {};
     std::string first;
+    // .git itself: a file or a link in its place names another folder as the repository, hooks, configuration and all.
+    struct stat st{};
+    const bool there = ::fstatat(root.fd, ".git", &st, AT_SYMLINK_NOFOLLOW) == 0;
+    const bool folder = there && S_ISDIR(st.st_mode);
+    if (was_folder_ && !folder) {
+        if (there) tried(::unlinkat(root.fd, ".git", 0));
+        tried(::mkdirat(root.fd, ".git", 0755));
+        first = ".git";
+    } else if (!was_folder_ && !(folder && git_.empty()) && put_back(root.fd, ".git", "", git_, stop)) {
+        first = ".git";
+    }
     for (std::size_t i = 0; i < kProtectedProjectPaths.size(); ++i) {
         const std::string rel(kProtectedProjectPaths[i]);
         const Place p = place_of(rel);
-        const Tree& before = before_[i];
-        if (!p.dir.empty() && !before.empty()) {
-            // .git itself: a link or a file put in its place goes before anything is written beneath that name.
-            struct stat st{};
-            if (::fstatat(root.fd, p.dir.c_str(), &st, AT_SYMLINK_NOFOLLOW) == 0 && !S_ISDIR(st.st_mode)) {
-                tried(::unlinkat(root.fd, p.dir.c_str(), 0));
-            }
-            tried(::mkdirat(root.fd, p.dir.c_str(), 0755));
-        }
         const Fd in(::openat(root.fd, p.dir.empty() ? "." : p.dir.c_str(), kDir));
-        if (in && put_back(in.fd, p.name, "", before) && first.empty()) first = rel;
+        if (in && put_back(in.fd, p.name, "", before_[i], stop) && first.empty()) first = rel;
     }
     return first;
 }
 
 #endif
 
-void ProtectedProject::enter() {
+namespace {
+
+// How long the reading, and the putting back, of one project's protected paths may take. Past it something the AI left
+// running is outpacing the server, and the engine's close waits for this.
+constexpr std::chrono::seconds kAtMost{10};
+
+ProtectedPaths::Stop after(std::chrono::seconds time, const std::atomic<bool>* cancel) {
+    return [end = std::chrono::steady_clock::now() + time, cancel]() {
+        return (cancel != nullptr && cancel->load()) || std::chrono::steady_clock::now() >= end;
+    };
+}
+
+}  // namespace
+
+bool ProtectedProject::enter(const std::atomic<bool>& cancel) {
     std::lock_guard<std::mutex> lock(mu_);
-    if (inside_++ == 0) before_.emplace(project_);
+    if (!before_.has_value()) {
+        const auto stop = after(kAtMost, &cancel);
+        before_.emplace(project_, stop);
+        if (cancel.load()) {  // read in part: no command is held to it
+            before_.reset();
+            return false;
+        }
+    }
+    ++inside_;
+    return true;
 }
 
 std::string ProtectedProject::leave() {
     std::lock_guard<std::mutex> lock(mu_);
-    const std::string changed = before_->restore_changed();
-    if (--inside_ == 0) before_.reset();
+    const auto stop = after(kAtMost, nullptr);
+    const std::string changed = before_->restore_changed(stop);
+    // Cut short, what was found is kept: the next command's end goes on with it.
+    if (--inside_ == 0 && !stop()) before_.reset();
     return changed;
 }
 

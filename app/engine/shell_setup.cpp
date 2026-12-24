@@ -134,8 +134,8 @@ std::vector<std::string> toolchain_reads(const std::string& path, const std::vec
         if (folder.empty() || folder[0] != '/') continue;
         const fs::path d = fs::canonical(fs::path(folder), ec);
         if (ec || !fs::is_directory(d, ec)) continue;
+        if (in_system(d.string()) || !granted(d.string())) continue;
         add(d);
-        if (in_system(d.string())) continue;
         std::vector<fs::path> links;
         for (fs::directory_iterator it(d, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end;
              it.increment(ec)) {

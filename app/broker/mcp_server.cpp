@@ -281,6 +281,7 @@ bool McpServer::can_use_child_batch(const CallerContext& caller) const {
 
 std::set<std::string> McpServer::served_names(const CallerContext& caller) const {
     std::set<std::string> names;
+    if (config_.project_shell != nullptr && config_.project_shell->serves(caller)) names.insert(kProjectShell);
     for (const ToolSpec& tool : tools_) names.insert(tool.name);
     if (can_use_child_batch(caller)) names.insert(child_batch_tool_spec().name);
     return names;
@@ -348,7 +349,7 @@ std::string McpServer::make_tool_response(const JsonValue* id, const std::string
     if (tool_name == kProjectShell) {
         // A failed command's answer is its output, which is the AI's own: the record keeps how it ended.
         BrokerInfraResult ended = scrubbed;
-        ended.text = scrubbed.text.substr(0, scrubbed.text.find('\n'));
+        ended.text = scrubbed.text.substr(0, std::min<std::size_t>(scrubbed.text.find('\n'), 512));
         emit_audit(caller, tool_name, ended, outcome, dur);
     } else {
         emit_audit(caller, tool_name, scrubbed, outcome, dur);

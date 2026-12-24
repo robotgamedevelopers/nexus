@@ -1846,6 +1846,7 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
     spec.ai_name = std::move(req.caller_ai);
     spec.session_id = resolved_session_id;
     spec.conn = req.conn;
+    spec.own_room = req.own_command;
     if (!req.tool_name.empty()) {
         spec.tool_name = std::move(req.tool_name);
     } else if (req.mode == WalledRunMode::PinnedHelper && !req.helper_name.empty()) {

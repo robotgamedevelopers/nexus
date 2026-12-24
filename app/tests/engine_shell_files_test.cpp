@@ -139,7 +139,7 @@ void test_protected_paths() {
     const engine::ProtectedPaths was(p.string());
     fs::rename(p / ".git", p / "moved");
     fs::create_symlink(outside, p / ".git");
-    CHECK(was.restore_changed() == ".git/hooks");
+    CHECK(was.restore_changed() == ".git");
     CHECK(picture(outside) == outside_before);
     CHECK(!fs::is_symlink(p / ".git") && fs::exists(p / ".git" / "hooks" / "pre-commit"));
 
@@ -165,6 +165,32 @@ void test_protected_paths() {
     put(tree / ".git", "gitdir: ../p1/.git/worktrees/t\n");
     const engine::ProtectedPaths of_tree(tree.string());
     CHECK(of_tree.restore_changed().empty());
+    put(tree / ".git", "gitdir: evil\n");
+    CHECK(of_tree.restore_changed() == ".git" && fs::file_size(tree / ".git") == 34u);
+    // Where there was none, a file that names a repository of the AI's own does not stay; a folder may.
+    const fs::path none = base / "none";
+    put(none / "work.txt", "");
+    const engine::ProtectedPaths of_none(none.string());
+    put(none / ".git", "gitdir: evil\n");
+    CHECK(of_none.restore_changed() == ".git" && !fs::exists(none / ".git"));
+    fs::create_directories(none / ".git" / "objects");
+    CHECK(of_none.restore_changed().empty() && fs::exists(none / ".git" / "objects"));
+    // Many entries cost no more than files of that size: what does not fit is told by its folder, and stays.
+    const fs::path wide = base / "wide";
+    const std::string name(200, 'n');
+    for (int d = 0; d < 4; ++d) {
+        for (int i = 0; i < 40000; ++i) put(wide / ".claude" / std::to_string(d) / (name + std::to_string(i)), "");
+    }
+    put(wide / ".claude" / "settings.json", "{}");
+    const engine::ProtectedPaths of_wide(wide.string());
+    CHECK(of_wide.restore_changed().empty());
+    put(wide / ".claude" / "settings.json", "{\"x\":1}");
+    CHECK(of_wide.restore_changed() == ".claude" && fs::file_size(wide / ".claude" / "settings.json") == 2u);
+    CHECK(fs::exists(wide / ".claude" / "3" / (name + "39999")));
+    // One told to stop, stops, and the next goes on.
+    engine::ProtectedProject held(none.string());
+    std::atomic<bool> cancel{true};
+    CHECK(!held.enter(cancel));
     fs::remove(tree / ".git");
     fs::create_symlink(outside, tree / ".git");
     CHECK(engine::protected_path_that_is_a_link(tree.string()) == ".git");
