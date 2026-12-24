@@ -266,6 +266,15 @@ void test_session_walled_and_unguarded() {
     // nexus-wall-exec: app/wall/wall_exec_main.cpp), so its shells are below it.
     CHECK(!r.judged.empty() && r.judged[0].harness_pid == r.mgr->driver_pid("w") && r.judged[0].harness_pid > 0);
 
+    // The same behind the wall wrapper the engine sets (set_wall_env_wrapper, which clears the other): guarded too.
+    Rig env(true);
+    env.mgr->set_wall_env_wrapper([](const SessionConfig& c, const HarnessLaunchOptions& lo, std::vector<std::string>& argv,
+                                     std::vector<int>& fds, std::map<std::string, std::string>&) {
+        return pass_through_wall(c, lo, argv, fds);
+    });
+    env.open("w", "walled");
+    CHECK(env.registered());
+
     Rig none(false);
     none.open("adm", "admin");
     CHECK(!none.registered());  // no judge: no hook

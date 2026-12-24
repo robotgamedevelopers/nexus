@@ -14,7 +14,7 @@
 // Every value here is made up and could never be a real sign-in.
 #include "app/engine/claude_token.h"
 #include "app/engine/engine.h"
-#include "app/migration/handover.h"
+#include "app/migration/v1_json.h"
 #include "app/wall/wall.h"
 
 #include <algorithm>
@@ -317,10 +317,12 @@ drv::SessionConfig session(const fs::path& base, const char* id, const char* ai,
     scfg.account = account;
     // A program that exists, as the wall resolves the command it wraps; the stand-in spawn never runs it.
     scfg.binary = fs::exists("/usr/bin/true") ? "/usr/bin/true" : "/bin/true";
-    scfg.account_home = (base / "accounts" / account).string();
+    // The AI's own harness home, the only account home a walled seat may be given.
+    scfg.account_home = (base / "harness" / (harness == drv::Harness::Codex ? "codex" : "claude") / ai).string();
     scfg.project_dir = (base / "work" / ai).string();
     std::error_code ec;
     fs::create_directories(scfg.account_home, ec);
+    fs::permissions(scfg.account_home, fs::perms::owner_all, fs::perm_options::replace, ec);
     fs::create_directories(scfg.project_dir, ec);
     return scfg;
 }
@@ -454,12 +456,19 @@ void test_walled_start_keeps_the_descriptor() {
     engine::UnifiedServerEngine eng(engine_config(base.path, host));
     CHECK(eng.open().ok());
     CHECK(!eng.seat_is_admin("noor"));
+    // Behind the wall the engine itself sets, Claude is told of nexus's shell guards in its first line.
+    bool guards_registered = false;
+    host.set_reply_handler([&guards_registered](std::string_view line) {
+        if (line.find("nexus_admin_guards") != std::string_view::npos) guards_registered = true;
+        return std::vector<std::string>{};
+    });
 
     unsigned freed = 0;
     const auto scfg = session(base.path, "s-walled", "noor", drv::Harness::Claude, "acct-shared");
     const drv::Status st = start(eng, host, scfg, kSharedToken, freed);
     if (!st.is_ok()) std::fprintf(stderr, "walled start: %s\n", st.message().c_str());
     CHECK(st.is_ok());
+    CHECK(guards_registered);
     const Handed h = host.last;
     CHECK(h.spawned);
     CHECK(h.env_fd >= 3);

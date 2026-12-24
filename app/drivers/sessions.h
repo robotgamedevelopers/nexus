@@ -507,6 +507,8 @@ private:
     DriverFaultToggles faults_;
     std::map<std::string, Runtime> sessions_;
     bool closed_ = false;
+    // The engine's wall is set, by either setter (each clears the other's).
+    bool has_wall() const { return static_cast<bool>(wall_wrapper_) || static_cast<bool>(wall_env_wrapper_); }
     WallWrapper wall_wrapper_;
     WallEnvWrapper wall_env_wrapper_;
     ClaudeTokenSource claude_token_source_;
