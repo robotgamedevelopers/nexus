@@ -7,6 +7,7 @@
 // Count: the memories. SHA-256 over "<path under --to>\n<length>\n<sha256>\n" for each file, in order.
 #include "importer.h"
 #include "importer_v1_state.h"
+#include "v1_parsers.h"
 #include "v1_types.h"
 
 #include <algorithm>

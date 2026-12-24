@@ -297,7 +297,9 @@ private:
                 case HomeResume::NoAccount: line += "v1 did not record whose the conversation is"; break;
                 case HomeResume::OtherDirectory: line += "the conversation was held in another directory"; break;
                 case HomeResume::NotFound: line += "the conversation's files are not in its account's home"; break;
-                default: line += "v1 is still running"; break;
+                case HomeResume::V1Running: line += "v1 is still running"; break;
+                case HomeResume::None:
+                case HomeResume::Resume: break;
             }
             line += " (";
             for (std::size_t i = 0; i < ids.size() && i < 20; ++i) line += (i == 0 ? "" : ", ") + std::to_string(ids[i]);

@@ -2,7 +2,7 @@
 // summary of it (src/server/drivers.cpp:275-347 summaryOf, src/sync/bus_envelope.cpp:93 summaryLines).
 #pragma once
 
-#include "app/drivers/sessions.h"
+#include "sessions.h"
 
 #include <cstddef>
 #include <string>

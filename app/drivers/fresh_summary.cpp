@@ -1,4 +1,4 @@
-#include "app/drivers/fresh_summary.h"
+#include "fresh_summary.h"
 
 namespace nexus::app::drivers {
 
