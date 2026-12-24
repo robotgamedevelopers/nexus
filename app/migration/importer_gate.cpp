@@ -15,6 +15,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <deque>
+#include <filesystem>
 #include <iterator>
 #include <map>
 #include <memory>
@@ -143,8 +144,9 @@ Status v1_as_imported(store::Fs& os, const GateOptions& opts, std::vector<std::s
     }
     {
         const std::string file = opts.to + "/nexus-config/identities.json";
-        struct stat put {};
-        const bool there = ::lstat(file.c_str(), &put) == 0;
+        std::error_code ec;
+        const auto put = std::filesystem::symlink_status(file, ec).type();
+        const bool there = put != std::filesystem::file_type::not_found && put != std::filesystem::file_type::none;
         for (std::string& line : definitions) {
             if (there && line.rfind(kNoDefinition, 0) == 0) {
                 line = file + " was put there after the import, which found none in v1: check that v2 reads it, and that the "

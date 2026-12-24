@@ -164,6 +164,8 @@ void none() {
         check(st.ok() && r.count() == 0 && !fs::exists(r.to + "/nexus-config/identities.json"), what + ": none is carried: " + st.message);
         check(!said.empty() && starts(said[0], "NO DEFINITION: alder, birch will start on v2 with no definition"),
               what + ": both are named first: " + (said.empty() ? "" : said[0]));
+        check(what != "a line in a form not known" || (!said.empty() && said[0].find("of a form this import knows") != std::string::npos),
+              what + ": and why");
         const std::string receipt = slurp(r.to + "/" + kImportReceiptName);
         check(receipt.find("note\tno_definition\talder\n") != std::string::npos &&
                   receipt.find("note\tno_definition\tbirch\n") != std::string::npos,
@@ -186,6 +188,20 @@ void some() {
               said[1].find("birch (codex in v1, claude in v2)") != std::string::npos &&
               said[2].find("alder (claude), birch (claude)") != std::string::npos,
           "the one without is named, and that v2 runs her on another harness: " + (said.empty() ? st.message : said[0]));
+}
+
+// An AI of the roster with no account and no `ai` line runs on nothing in v1 (docs/accounts.md).
+void no_account() {
+    Run r;
+    std::string ais = fixture_ais();
+    ais.insert(ais.rfind("]}"), ",{\"name\":\"cedar\",\"accounts\":[],\"admin\":false}");
+    fixture_put(r.v1 + "/nexus-config/ais.json", ais);
+    const Status st = r.import();
+    const auto said = r.said();
+    check(st.ok() && said.size() == 2 && starts(said[0], "NO DEFINITION in v1 for cedar with no account: ") &&
+              said[1].find("cedar (no account)") != std::string::npos &&
+              slurp(r.to + "/" + kImportReceiptName).find("note\tno_definition\tcedar\n") != std::string::npos,
+          "it is named as what it is: " + (said.empty() ? st.message : said[0]));
 }
 
 // birch has two accounts, claude's first: v1 runs a conversation of hers on each, by each harness's own line.
@@ -328,6 +344,7 @@ int main() {
     carried();
     none();
     some();
+    no_account();
     two_harnesses();
     refused();
     since();

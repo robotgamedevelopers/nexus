@@ -103,12 +103,12 @@ public:
         for (const V1Ai& ai : roster.ais) {
             all.push_back(ai.name);
             const std::string first = provider[ai.preferred.empty() && !ai.accounts.empty() ? ai.accounts.front() : ai.preferred];
-            asked.push_back(ai.name + " (" + first + ")");
+            asked.push_back(ai.name + " (" + (first.empty() ? "no account" : first) + ")");
             std::set<std::string> harnesses{first};
             for (const std::string& account : ai.accounts) harnesses.insert(provider[account]);
             if (const auto line = harness_of.find(ai.name); line != harness_of.end()) {
                 harnesses = {line->second};
-                if (line->second != first) other_harness.push_back(ai.name + " (" + line->second + " in v1, " + first + " in v2)");
+                if (line->second != first) other_harness.push_back(ai.name + " (" + line->second + " in v1, " + (first.empty() ? std::string("no account") : first) + " in v2)");
             }
             bool all_have = true;
             for (const std::string& harness : harnesses) {
@@ -139,7 +139,7 @@ public:
                 }
                 if (dir.empty() || of_profile[dir].empty()) {
                     all_have = false;
-                    without.push_back(ai.name + " on " + harness);
+                    without.push_back(ai.name + (harness.empty() ? " with no account" : " on " + harness));
                 }
             }
             if (!all_have) notes_.push_back("no_definition\t" + ai.name);
@@ -157,8 +157,8 @@ public:
             }
         } else {
             if (!without.empty()) {
-                notices_.push_back("NO DEFINITION in v1 for " + joined(without) + ": that harness's line in v1's drivers names no "
-                                   "profile with an " + std::string(kFile) + ". With the file v2 asks the registry for every AI's, "
+                notices_.push_back("NO DEFINITION in v1 for " + joined(without) + ": no line of that harness in v1's drivers names "
+                                   "a profile with an " + std::string(kFile) + ". With the file v2 asks the registry for every AI's, "
                                    "and starts no conversation it has none for on that harness");
             }
             if (!other_harness.empty()) {

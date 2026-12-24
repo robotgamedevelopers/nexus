@@ -461,7 +461,7 @@ def main():
     known, files = known.get("ais", known.get("friends", [])), []
     for ai in known:
         name = ai["name"].encode()
-        runs = {says[name]} if name in says else {provider.get(a, "").encode() for a in ai.get("accounts", [])}
+        runs = {says[name]} if name in says else {provider.get(a, "").encode() for a in ai.get("accounts", [])} or {b""}
         mine = []
         for words in (by.get(harness, []) for harness in runs):
             cut = next((n for n in range(len(words) - 6) if words[n:n + 3] == [b"-I", b"-m", b"nexus_policy"] and
