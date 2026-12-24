@@ -106,6 +106,7 @@ struct PraxWindow::Impl {
     Element* captured = nullptr;                         // the element whose event() took the press being held
     std::optional<engine::KeyHolder> told_keys;          // who has the keys, as the host says; none told: the first of what is open here
     engine::KeyHolder keys = engine::KeyHolder::Window;  // for the input being offered
+    std::string field;                                   // the name of the field that has, or last had, the keyboard
     std::string kept_field;                              // the name of the field that had the keyboard before something came over it
     bool stale = false;                                  // the tree in force is newer than the one laid out
     std::string theme_json;                              // the theme in force, as the game wrote it
@@ -397,6 +398,9 @@ bool PraxWindow::run(double time_s, float width, float height, std::string& erro
     w.ran = true;
     w.stale = false;
     settle_keys();
+    for (const Element* element : w.elements->elements()) {
+        if (element->key_part() == engine::KeyHolder::FindBar && element->keys_open(f)) w.field = element->given_key();
+    }
     return true;
 }
 
@@ -482,11 +486,8 @@ void PraxWindow::keys_go_to(engine::KeyHolder holder) {
     }
     // The field that had the keyboard when something came over it has it again after: by its name, for what stood over it
     // may have taken it out of the tree meanwhile. Unless the person has gone somewhere else.
-    if (engine::tab_has_keys(before) && !engine::tab_has_keys(holder)) {
-        w.kept_field.clear();
-        for (const Element* element : w.elements->elements()) {
-            if (element->key_part() == before && element->keys_open(*w.frame)) w.kept_field = element->given_key();
-        }
+    if (engine::tab_has_keys(before)) {
+        w.kept_field = before == engine::KeyHolder::FindBar && !engine::tab_has_keys(holder) ? w.field : std::string();
     } else if (engine::tab_has_keys(holder) && !w.kept_field.empty()) {
         const PrLayoutNode kept = w.frame->find(std::exchange(w.kept_field, {}));
         const PrLayoutNode now = prUiFocus(w.ui);
