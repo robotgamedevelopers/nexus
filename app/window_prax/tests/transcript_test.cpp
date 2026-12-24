@@ -865,6 +865,7 @@ Gesture drag(bool touch, bool link, bool move) {
     check(transcript_element && drawn_frame, "a transcript and its frame");
     if (!transcript_element || !drawn_frame) return result;
 
+    if (!find("alpha") || (!link && !find("bravo"))) return result;
     PrVec2 from{first.left + 1, (first.top + first.bottom) / 2};
     PrVec2 to{last.left + 24, (last.top + last.bottom) / 2};
     if (link) {
@@ -879,14 +880,16 @@ Gesture drag(bool touch, bool link, bool move) {
         const auto start = hit(from.x);
         while (from.x + 3 < first.right && hit(from.x + 3) == start) ++from.x;
         check(from.x + 3 < first.right, "a caret boundary on the link");
+        if (from.x + 3 >= first.right) return result;
         to = {from.x + 3, from.y};
     }
     r.window.take_events();
     PrAppEvent e{};
-    e.pointer.type = touch ? PrAppPointerType_Touch : PrAppPointerType_Mouse;
-    e.pointer.clicks = 1;
+    e.pointer.type = static_cast<PrAppPointerType>(touch ? PrAppPointerType_Touch : PrAppPointerType_Mouse);
+    e.pointer.primary = true;
     const auto send = [&](PrAppEventKind kind, PrVec2 point) {
         e.kind = kind;
+        e.pointer.clicks = kind == PrAppEventKind_PointerDown ? 1u : 0u;
         e.pointer.position = point;
         check(transcript_element->event(*drawn_frame, e), "gesture reaches the transcript");
         for (const auto& event : r.window.take_events()) {
