@@ -377,7 +377,9 @@ void test_prax_header(const char* repo_root) {
         require(lock.answer(lock.prompt(), window::LockAnswer::Granted, g_now), "unlocked at 3000 s");
         g_now = 3059.0;
         render_at(1010);
-        require(lock.draws_content() && count_near(rgba, kW, band, 83, 122, 158, 40) > 200, "at 3059 s the selected tab shows");
+        require(lock.draws_content(), "at 3059 s it is unlocked still");
+        const auto pill = count_near(rgba, kW, band, 83, 122, 158, 40);
+        require(pill > 200, ("at 3059 s the selected tab shows: " + std::to_string(pill) + " pixels of it").c_str());
         g_now = 3060.0;
         render_at(1011);
         require(!lock.draws_content() && lock.reason() == window::LockReason::Idle, "idle for its 60 s, it locks on the frame");
