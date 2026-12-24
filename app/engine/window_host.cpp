@@ -147,9 +147,9 @@ bool WindowHost::refresh(const Context& c, std::string& error) {
     return true;
 }
 
-bool WindowHost::ask(const Context& c, const std::string& event, std::string& actions) {
+bool WindowHost::ask(const Context& c, const std::string& event, std::string& actions, const std::string* layer) {
     ++event_calls_;
-    if (call(c, "event", "[" + state_ + "," + event + "," + (good_.layer.empty() ? "{}" : good_.layer) + "]", actions)) {
+    if (call(c, "event", "[" + state_ + "," + event + "," + (layer != nullptr ? *layer : good_.layer.empty() ? "{}" : good_.layer) + "]", actions)) {
         event_error_.clear();
         return true;
     }
@@ -239,7 +239,8 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
     if (!taken && input.kind == InputKind::key_down && !input.composing) {
         dispatch(c, std::exchange(events, {}));
         std::string actions;
-        if (ask(c, window_key_event_json(input), actions) && actions != "[]" && actions != "null") {
+        if (keys_.window_binds(c.game, c.sync, key_chord(input)) &&
+            ask(c, window_key_event_json(input), actions, &keys_.layer_json()) && actions != "[]" && actions != "null") {
             if (c.shell.header_input(c.time_s, act_kind)) act(c, actions);
             (void)refresh(c, error);
             return true;
