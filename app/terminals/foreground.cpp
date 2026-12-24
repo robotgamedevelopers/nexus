@@ -61,6 +61,20 @@ std::vector<std::string> arguments_of_cmdline(std::string_view cmdline) {
     return argv;
 }
 
+namespace {
+
+bool is_program(std::string_view argv0, std::string_view program) {
+    const std::size_t slash = argv0.rfind('/');
+    return (slash == std::string_view::npos ? argv0 : argv0.substr(slash + 1)) == program;
+}
+
+void overwrite(char* bytes, std::size_t size) {
+    volatile char* p = bytes;
+    for (std::size_t i = 0; i < size; ++i) p[i] = 0;
+}
+
+} // namespace
+
 #if defined(__APPLE__)
 
 namespace {
@@ -82,7 +96,7 @@ int foreground_group(int shell) {
     return info.kp_eproc.e_tpgid;
 }
 
-std::vector<std::string> process_arguments(int leader) {
+std::vector<std::string> arguments_of(int leader, std::string_view program) {
     if (leader <= 0) {
         return {};
     }
@@ -101,6 +115,12 @@ std::vector<std::string> process_arguments(int leader) {
     int mib[3] = {CTL_KERN, KERN_PROCARGS2, leader};
     if (sysctl(mib, 3, buffer.data(), &size, nullptr, 0) != 0 || size < sizeof(int))
         return {};
+    // The environment is in it too: nothing of it is left behind.
+    struct Wipe {
+        char* p;
+        std::size_t n;
+        ~Wipe() { overwrite(p, n); }
+    } wipe{buffer.data(), size};
     int argc = 0;
     std::memcpy(&argc, buffer.data(), sizeof(argc));
     const char* p = buffer.data() + sizeof(argc);
@@ -114,6 +134,8 @@ std::vector<std::string> process_arguments(int leader) {
         const char* s = p;
         while (p < end && *p != 0)
             ++p;
+        if (i == 0 && !is_program(std::string_view(s, std::size_t(p - s)), program))
+            return {};
         argv.emplace_back(s, std::size_t(p - s));
         ++p;
     }
@@ -161,10 +183,18 @@ int foreground_group(int shell) {
     return terminal_group_of_stat(stat);
 }
 
-std::vector<std::string> process_arguments(int leader) {
+std::vector<std::string> arguments_of(int leader, std::string_view program) {
     std::string cmdline;
+    // Its name first, alone: what else it was given is read of `program` only.
+    if (leader <= 0 || !read_proc(leader, "cmdline", 4096, &cmdline))
+        return {};
+    const bool its = is_program(std::string_view(cmdline).substr(0, cmdline.find('\0')), program);
+    overwrite(cmdline.data(), cmdline.size());
+    cmdline.clear();
+    if (!its)
+        return {};
     // The system's argument limit is 2 MiB at most on Linux (a quarter of the stack limit, capped): more is never read.
-    if (leader <= 0 || !read_proc(leader, "cmdline", std::size_t(4) << 20, &cmdline)) {
+    if (!read_proc(leader, "cmdline", std::size_t(4) << 20, &cmdline)) {
         return {};
     }
     return arguments_of_cmdline(cmdline);

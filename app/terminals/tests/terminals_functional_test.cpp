@@ -474,6 +474,24 @@ void test_ssh() {
     CHECK(titled(id, "own"));
     r.window.input(id, "sleep 0.7; " + title("later") + "\r");
     CHECK(titled(id, "later"));
+    // A shell that ends with its ssh still in front has its own title again.
+    r.window.input(id, work + "/ssh -c 'echo $PPID > " + work + "/pid; read x' nova@space\r");
+    CHECK(titled(id, "space"));
+    long pid = 0;
+    CHECK(r.until([&] { std::ifstream(work + "/pid") >> pid; return pid > 1; }));
+    CHECK(::kill(static_cast<pid_t>(pid), SIGKILL) == 0);
+    CHECK(r.until([&] { const auto v = r.find(id); return v && !v->ended.empty(); }));
+    CHECK(titled(id, "later"));
+    // A title that comes from what a shell left behind, after its own end.
+    const TerminalId left = r.open();
+    r.window.input(left, "(sleep 0.5; " + title("behind") + "; sleep 0.5) & exit\r");
+    CHECK(r.until([&] { const auto v = r.find(left); return v && !v->ended.empty(); }));
+#if defined(__linux__)
+    CHECK(titled(left, "behind"));     // elsewhere the terminal ends with its shell
+#endif
+    const TerminalId next = r.open();
+    r.window.input(next, "echo still-$((6*7))\r");
+    CHECK(r.shows(next, "still-42"));
 }
 
 }  // namespace
