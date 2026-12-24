@@ -71,7 +71,7 @@ HelperPins::HelperPins(std::string trusted_dir)
                            for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
                                const std::string name = it->path().filename().string();
                                const std::string_view n = name;
-                               if (n.substr(0, 5) != "nova-" && n.substr(0, 6) != "nexus-") continue;
+                               if (n.substr(0, 5) != "nova-" && n.substr(0, 6) != "nexus-" && n != "gh") continue;
                                std::string hex;
                                if (hash_helper_file(it->path().string(), hex).ok()) pins.emplace(name, std::move(hex));
                            }

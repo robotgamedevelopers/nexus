@@ -1,4 +1,4 @@
-// The helper programs' pins: the SHA-256 of every nova-* and nexus-* program in the pinned helper directory, taken once
+// The helper programs' pins: the SHA-256 of every nova-* and nexus-* program, and gh, in the pinned helper directory, taken once
 // when the server starts, off the engine loop. A helper runs only while its file still has the bytes it had then: the
 // worker about to start it hashes it through one open descriptor, and checks that the path still names that very file.
 // The program is then started by its path, not by the descriptor (macOS has no way to, and nexus-wall-exec closes every
