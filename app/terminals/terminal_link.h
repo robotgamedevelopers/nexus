@@ -1,0 +1,186 @@
+// The server's terminals over a link to a window (roadmap row 4.19): the window's actions up, the screens down, on a
+// named channel of their own ("sync.term") beside sync's, over the same transport (app/sync/sync.h ChannelTransport).
+//
+// Why not sync's own records and commands: a record is written to the store, and a window's unanswered command to its
+// checkpoint file, and v1's rule is that nothing a terminal shows or is sent is ever written to a file. So both halves
+// here are in memory only.
+//
+// Exactly once (models/AppTerminals.tla). A window (its token) numbers its actions from 1 within one run of the server
+// (its epoch), and holds each until the server says it was applied. The server keeps, for its run, how many of each
+// window's it applied: it takes the next one and no other, so an action a window sends again on a new link is not done
+// twice. When the server starts again its terminals are gone with their shells, and so is that count; the epoch tells
+// both ends. An action sent to the earlier run is never sent to the new one: whether it was done or not, what it was
+// for is gone, and the window is told so (kTerminalRestarted). v1 kept its count in the store across a restart, to the
+// same end.
+//
+// The screens: after a window's hello the server sends every terminal whole, then only the rows that changed, one state
+// at a time, the next when the window has the last: a slow link is sent the newest screen and never a backlog.
+//
+// No frame is larger than one message of the transport between core's children (64 KiB), so a window or a server that
+// goes away never leaves half a frame behind. A frame that cannot be read ends the link's state, and the window says
+// hello again.
+#pragma once
+
+#include "terminal_book.h"
+#include "terminal_host.h"
+#include "terminal_view.h"
+
+#include "sync.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace nexus::app::terminals {
+
+inline constexpr const char* kChannelTerminals = "sync.term";
+inline constexpr std::size_t kMaxTerminalFrame = 64u * 1024u;
+
+// What a window is told of an action whose terminal, or whose server's run, is gone with a restart (v1's words are
+// scripts/views/window_words.star's; this is a code the window words).
+inline constexpr const char* kTerminalRestarted = "restarted";
+
+// Every terminal of this run of the server, whoever is linked: the book, the host and each window's count.
+class TerminalCentre {
+public:
+    // `make_host` is called at the first create: a server nobody opens a terminal on starts no thread.
+    TerminalCentre(std::uint32_t epoch, std::function<std::unique_ptr<TerminalHost>()> make_host);
+
+    std::uint32_t epoch() const { return book_.epoch(); }
+    const TerminalBook& book() const { return book_; }
+
+    // Takes in what the host reports.
+    void pull();
+    // The terminals to show, in id order, and a number that grows whenever they change.
+    const std::vector<TerminalRef>& views() const { return views_; }
+    std::uint64_t revision() const { return revision_; }
+    // Readable while the host has something to pull; -1 for none.
+    int ready_fd() const { return host_ ? host_->ready_fd() : -1; }
+
+    struct Client {
+        std::uint64_t applied = 0;                      // the number of its last action applied
+        std::map<std::uint64_t, std::string> refusals;  // of the applied, why refused, until the window has them
+    };
+    Client& client(const std::string& token) { return clients_[token]; }
+    // Applies action `number` of the window `token`: the next one only. False when it is not the next.
+    bool apply(const std::string& token, std::uint64_t number, TerminalAction& action, bool owner);
+
+private:
+    void refresh();
+    TerminalBook book_;
+    std::function<std::unique_ptr<TerminalHost>()> make_host_;
+    std::unique_ptr<TerminalHost> host_;
+    std::vector<TerminalRef> reported_;
+    std::vector<TerminalRef> views_;
+    std::uint64_t revision_ = 1;
+    std::map<std::string, Client> clients_;
+};
+
+// The server's end of one link. `owner`: the link was made by the server's owner, which the caller knows from the
+// transport; any other link is shown no terminal and gets no shell.
+class TerminalServerLink {
+public:
+    TerminalServerLink(TerminalCentre& centre, sync::ChannelTransport& transport, bool owner);
+
+    // Reads what came (at most `max_frames` frames), then sends what is due. Never waits.
+    void tick(std::size_t max_frames = static_cast<std::size_t>(-1));
+
+private:
+    void take(std::uint8_t type, store::ByteSpan body);
+    void queue(std::uint8_t type, const store::Bytes& body);
+    void queue_state();
+
+    TerminalCentre& centre_;
+    sync::ChannelTransport& transport_;
+    bool owner_;
+    bool greeted_ = false;
+    std::string token_;             // empty until the window's hello on this link
+    bool ack_due_ = false;
+    std::vector<std::uint8_t> rx_;
+    std::deque<store::Bytes> out_;  // frames the link has not taken yet, in order
+    std::vector<TerminalRef> sent_; // what the window holds once it has the state in flight
+    std::uint64_t sent_revision_ = 0;
+    std::uint64_t state_number_ = 0;
+    bool state_in_flight_ = false;
+    bool whole_ = true;             // the next state replaces what the window holds
+};
+
+struct TerminalRefusal {
+    ActionKind kind = ActionKind::Create;
+    TerminalId terminal = 0;        // for Input, Resize and Close
+    std::string opener;             // for Create
+    std::string why;                // a line of the server's, or kTerminalRestarted
+};
+
+// The window's end.
+class TerminalWindowLink {
+public:
+    // `token` names this window among the server's; empty for one from the system's random source.
+    explicit TerminalWindowLink(sync::ChannelTransport& transport, std::string token = {});
+    ~TerminalWindowLink();
+    TerminalWindowLink(const TerminalWindowLink&) = delete;
+    TerminalWindowLink& operator=(const TerminalWindowLink&) = delete;
+
+    // The transport is a new link: everything not known to be applied goes again.
+    void link_up();
+    // Reads what came and sends what waits. Never waits.
+    void tick();
+
+    // Asks for a terminal; its tab knows it by `opener` (TerminalView::opener). Each goes when the link can take it.
+    void create(const std::string& opener, const std::string& directory, std::uint32_t columns, std::uint32_t rows);
+    void input(TerminalId id, std::string_view bytes);
+    void resize(TerminalId id, std::uint32_t columns, std::uint32_t rows);
+    void close(TerminalId id);
+
+    // Whether the server answered this link and runs terminals for it.
+    bool served() const { return served_; }
+    std::uint32_t epoch() const { return epoch_; }
+    const std::vector<TerminalRef>& terminals() const { return held_; }
+    // Whether the terminals held are this link's (a state came since the last hello).
+    bool current() const { return current_; }
+    // Grows whenever terminals(), epoch() or served() changes.
+    std::uint64_t revision() const { return revision_; }
+    std::vector<TerminalRefusal> take_refusals();
+    std::size_t unanswered() const { return outbox_.size(); }
+
+private:
+    struct Out {
+        std::uint64_t number = 0;
+        TerminalAction action;
+        bool sent = false;          // on this link
+        bool ever_sent = false;     // to this run of the server
+    };
+    void add(TerminalAction action);
+    bool take(std::uint8_t type, store::ByteSpan body);
+    bool take_state(store::ByteSpan body);
+    void welcome(std::uint32_t epoch, std::uint64_t applied, bool served);
+    bool send(std::uint8_t type, const store::Bytes& body);
+    void say_hello();
+
+    sync::ChannelTransport& transport_;
+    std::string token_;
+    std::uint32_t epoch_ = 0;
+    bool hello_due_ = true;
+    bool linked_ = false;           // the server answered this link's hello
+    bool served_ = false;
+    bool current_ = false;
+    bool broken_ = false;           // a frame could not be read since the last good state
+    bool mute_ = false;             // and again after a new hello: nothing more until a new link
+    std::uint64_t next_ = 1;
+    std::uint64_t acked_ = 0;
+    std::deque<Out> outbox_;
+    std::vector<TerminalRefusal> refusals_;
+    std::vector<std::uint8_t> rx_;
+    std::vector<TerminalRef> held_;
+    struct Staging;
+    std::unique_ptr<Staging> staging_;
+    std::uint64_t state_ack_due_ = 0;
+    std::uint64_t revision_ = 1;
+};
+
+}  // namespace nexus::app::terminals

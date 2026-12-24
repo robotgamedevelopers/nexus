@@ -190,6 +190,12 @@ if(NEXUS_UNIFIED_ENGINE)
     else()
         message(STATUS "nexus: the Prax window layer (app/window_prax) is off (NEXUS_PRAX_WINDOW=OFF)")
     endif()
+    # Loads nexus's own modules from checked bytes (engine/private_module.h): the window's and the terminals' emulator.
+    add_library(nexus_app_private_module STATIC engine/private_module.h engine/private_module.cpp)
+    target_include_directories(nexus_app_private_module PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
+    target_link_libraries(nexus_app_private_module PUBLIC ${CMAKE_DL_LIBS})
+    target_compile_options(nexus_app_private_module PRIVATE ${app_warnings})
+    add_subdirectory(terminals)
     add_subdirectory(ui_kit)
     add_subdirectory(migration)
     add_subdirectory(application)
@@ -225,6 +231,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/window_module.cpp
         engine/window_painter.h
         engine/window_record_kinds.h
+        engine/terminals_engine.cpp
         engine/wall_enforcer.h
         engine/wall_enforcer.cpp
         engine/jobs_store.h
@@ -270,6 +277,8 @@ if(NEXUS_UNIFIED_ENGINE)
         nexus_app_drivers
         nexus_app_bus
         nexus_app_sync
+        nexus_app_terminals
+        nexus_app_private_module
         nexus_app_window
         nexus_app_starlark
         nexus_ui_kit
@@ -303,6 +312,11 @@ if(NEXUS_UNIFIED_ENGINE)
         NEXUS_APP_VERSION_STR="2.0.0")
     target_link_libraries(application PRIVATE nexus_app_engine)
     target_compile_options(application PRIVATE ${app_warnings})
+    if(TARGET nexus_app_terminal_screens)
+        # The server role's terminals' emulator, inside this module (terminals/vterm/vterm_module.h).
+        target_link_libraries(application PRIVATE nexus_app_terminal_screens)
+        target_compile_definitions(application PRIVATE NEXUS_TERMINAL_MODULE=1)
+    endif()
     # The window role draws with the Prax window (row 4.3) from a module of its own, application_window, which only the
     # window role's entry loads (engine/engine_entry.cpp, app/engine/window_module.h): the application module itself,
     # which the server role loads too, holds no Prax and needs none of Prax's libraries. The window module's SHA-256 is
@@ -349,7 +363,7 @@ if(NEXUS_UNIFIED_ENGINE)
             target_sources(app_window_module_load_test PRIVATE "${window_module_sha_header}")
             target_include_directories(app_window_module_load_test PRIVATE
                 ${CMAKE_CURRENT_SOURCE_DIR}/.. ${CMAKE_CURRENT_SOURCE_DIR}/../core "${window_module_sha_dir}")
-            target_link_libraries(app_window_module_load_test PRIVATE nexus_core_crypto nexus_core_platform ${CMAKE_DL_LIBS})
+            target_link_libraries(app_window_module_load_test PRIVATE nexus_app_private_module nexus_core_crypto nexus_core_platform ${CMAKE_DL_LIBS})
             target_compile_options(app_window_module_load_test PRIVATE ${app_warnings})
             target_compile_definitions(app_window_module_load_test PRIVATE
                 NEXUS_WINDOW_MODULE_PATH="$<TARGET_FILE:application_window>")

@@ -1,0 +1,94 @@
+// The server's terminals' processes and screens: v1.0.80's src/server/terminal_host.h, carried. Each terminal is a
+// login shell on a pseudoterminal of the server's own, so that it keeps running while no window is linked.
+//
+// It does what the book decides (terminal_book.h): starts a shell for a create, writes a window's input to its shell,
+// resizes its pseudoterminal, ends it on a close. It reads every shell's output into a terminal emulator of its own
+// (terminal_screen.h), keeps the input modes the program set (terminal_modes.h), and gives the screens as rows of
+// painted text, each row painted again only when the emulator says it changed. A shell that ends is reaped, and its
+// terminal shows how it ended, on its screen and in TerminalView::ended, until a window closes it.
+//
+// The shell is v1's: the person's login shell (SHELL, else the password database's, else /bin/sh) with -l, in the
+// directory asked for when it is one, else the home directory, with TERM=xterm-256color and COLORTERM=truecolor, and
+// the server's environment less every NEXUS_ variable.
+//
+// Nothing a terminal shows or is sent is written to the store, a log or a file.
+//
+// One thread uses it, and no call waits (terminal_runner.h gives it a thread of its own, never the engine's loop):
+// output is read without blocking, at most kReadBudget bytes a terminal a serve; input the pseudoterminal cannot take
+// now waits in order, up to kPendingLimit bytes, past which it is refused with a line in the log. POSIX only.
+#pragma once
+
+#include "terminal_book.h"
+#include "terminal_host.h"
+#include "terminal_modes.h"
+#include "terminal_screen.h"
+
+#include "core/platform/platform.h"
+
+#include <poll.h>
+
+#include <chrono>
+#include <cstddef>
+#include <map>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace nexus::app::terminals {
+
+struct ShellLaunch {
+    std::string program;
+    std::vector<std::string> arguments;     // after argv[0], which is `program`
+    std::vector<std::string> environment;   // NAME=value each
+    std::string home;
+};
+
+// The login shell from `environment` (NAME=value each) and the password database, as above.
+[[nodiscard]] ShellLaunch login_shell(const std::vector<std::string>& environment);
+
+class TerminalShells {
+public:
+    static constexpr std::size_t kReadBudget = 64u * 1024u;
+    static constexpr std::size_t kPendingLimit = 1024u * 1024u;
+
+    TerminalShells(ShellLaunch launch, ScreenFactory screens);
+    ~TerminalShells();  // ends every shell: SIGHUP to its process group, then SIGKILL 200 ms later to what is left
+    TerminalShells(const TerminalShells&) = delete;
+    TerminalShells& operator=(const TerminalShells&) = delete;
+
+    void apply(TerminalEffect effect);
+
+    // The pseudoterminals to poll, added to `out`: each for input, and for output while input waits for it.
+    void fds(std::vector<pollfd>& out) const;
+    // How long the poll may wait for the terminals alone: 50 ms while a shell is still to be reaped, -1 otherwise.
+    int wait_ms() const;
+    // Reads what each shell wrote, writes what waits for each, reaps each that ended. True when a screen changed since
+    // the last report.
+    bool serve();
+    // What the server's loop is told; serve() is false again until something changes.
+    void report(TerminalReport& out);
+
+private:
+    struct Running;
+    struct Closing {
+        std::unique_ptr<core::platform::Process> process;
+        std::chrono::steady_clock::time_point closed_at{};
+        bool termed = false;
+        bool killed = false;
+    };
+    void spawn(const TerminalEffect& e);
+    void flush(Running& t);
+    void end(Running& t, const std::string& how);
+    void hang_up(Running& t);
+    TerminalRef view(Running& t);
+
+    ShellLaunch launch_;
+    ScreenFactory screens_;
+    std::map<TerminalId, std::unique_ptr<Running>> running_;
+    std::vector<Closing> closing_;       // shells of closed terminals, signalled and not yet reaped
+    std::vector<std::pair<TerminalId, std::string>> ended_;
+    bool changed_ = false;
+};
+
+}  // namespace nexus::app::terminals
