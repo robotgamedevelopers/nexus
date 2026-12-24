@@ -27,6 +27,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <vector>
 
 #include <fcntl.h>
 #include <limits.h>
@@ -97,9 +98,15 @@ struct Rig {
 
     bool run() {
         put_v1_store(v1, st);
+        // These kinds alone: the roster kind seeds one AI with each account's login (importer_roster.cpp), these never do.
+        std::vector<std::unique_ptr<ImportKind>> kinds;
+        kinds.push_back(make_sessions_kind());
+        kinds.push_back(make_vendor_homes_kind());
+        kinds.push_back(make_memory_kind());
         ImportOptions o;
         o.from = v1;
         o.to = to;
+        o.kinds = &kinds;
         rep = ImportReport{};
         const Status s = run_import(o, rep);
         check(s.ok(), "the import: " + s.message);

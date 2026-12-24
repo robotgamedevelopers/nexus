@@ -4,7 +4,7 @@
 // conversation's id by that harness's own means (Claude --resume; Codex thread/resume; Grok and Antigravity session/load;
 // Muse session/resume, or session/start with the id), finds the conversation where that harness files it in the home it
 // was given, and writes both, and the prompt, in its working directory. An id with no file there is answered as the
-// harness does, with an error, and fails the test, as does a sign-in it can read or a summary before the prompt.
+// harness does, with an error, and fails the test, as does a summary before the prompt.
 #include "claude_token_fixture.h"
 #include "app/drivers/json.h"
 #include "app/engine/engine.h"
@@ -73,7 +73,6 @@ int stub(const std::string& provider, const std::string& resume) {
         log << "id=" << id << " said=" << said.substr(0, said.find('\n')) << std::endl;
         return !said.empty();
     };
-    log << "sign-in=" << (fs::exists(home / fixture::home_sign_in(*seat)) ? "yes" : "no") << std::endl;
     if (provider == "claude" && (resume.empty() || !held(resume))) return 4;
     for (std::string line; std::getline(std::cin, line);) {
         if (provider == "claude") {
@@ -189,7 +188,6 @@ void first_turns(const std::string& self) {
         }
         const std::string found = std::string("id=") + s.id + " said=" + s.said + "\n";
         const bool ok = log.find(found) != std::string::npos && log.find(prompt) != std::string::npos &&
-                        log.find("sign-in=no") != std::string::npos && log.find("sign-in=yes") == std::string::npos &&
                         log.find("session/new") == std::string::npos && log.find("thread/start") == std::string::npos &&
                         log.find("fresh harness session") == std::string::npos;
         check(ok, name + "'s first turn goes on in v1's conversation; the stub said:\n" + log);

@@ -365,7 +365,7 @@ def homes(v1, sessions):
         here = named[0]["dir"].encode() if named else d.dir
         held = []
         if (free and d.session and d.account is not None and d.account.decode() == account and
-                provider.get(account, kind) == kind and (not d.dir or d.dir == here)):
+                (s.closed or provider.get(account, kind) == kind) and (not d.dir or d.dir == here)):
             own = re.sub("[^0-9A-Za-z]", "-", os.path.realpath(here).decode()) if kind == "claude" else None
             held = conversation(os.path.join(v1, "harness", kind, account, HELD_IN[kind]), d.session.decode(), own)
         if held:

@@ -62,7 +62,7 @@ struct HomesPlan {
 };
 
 // The account a session of v1 runs on in v2, and its provider: its own while ais.json lists it, else, for the session an
-// AI goes on in, the one ais.json gives the AI (as the engine takes it, engine.cpp fill_roster_from_config).
+// AI goes on in, the one ais.json gives the AI (as the engine takes it, engine.cpp fill_roster_from_config). A closed or archived one keeps what it had.
 struct SessionAccount {
     std::string account;
     std::string provider;  // empty when accounts.json does not name the account

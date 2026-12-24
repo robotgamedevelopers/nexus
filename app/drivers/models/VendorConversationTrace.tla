@@ -17,13 +17,18 @@ Step(r) ==
 Is(r) ==
     /\ dir = r.dir /\ id = r.id /\ held = r.held /\ made = r.made
     /\ hist = r.hist /\ owed = r.owed /\ alive = r.alive /\ knows = r.knows /\ lost = r.lost
-\* Of the model's first states, the one the walk begins in: with none, TLC finds no initial state and fails.
-TraceInit == Init /\ cursor = 1 /\ Is(Trace[1])
+\* The walk's own first state, whatever it is: that it is one of the model's is checked (Begins), since with no first state
+\* TLC would check nothing and pass.
+TraceInit ==
+    /\ cursor = 1 /\ dir = Trace[1].dir /\ id = Trace[1].id /\ held = Trace[1].held /\ made = Trace[1].made
+    /\ hist = Trace[1].hist /\ owed = Trace[1].owed /\ alive = Trace[1].alive /\ knows = Trace[1].knows
+    /\ lost = Trace[1].lost
 TraceNext == IF cursor < Len(Trace)
     THEN /\ cursor' = cursor + 1
          /\ Step(Trace[cursor'])
     ELSE UNCHANGED allVars
 TraceSpec == TraceInit /\ [][TraceNext]_allVars
 
+Begins == cursor = 1 => Init
 Matches == Is(Trace[cursor])
 =============================================================================

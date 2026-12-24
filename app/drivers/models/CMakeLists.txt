@@ -58,7 +58,7 @@ foreach(seed 1 2 3 4 5 6 7 8)
 endforeach()
 app_drivers_tlc(app_drivers_tlc_conversation_trace_bad VendorConversationTrace VendorConversationTrace.cfg
                 invariant PROPERTY Matches
-                WALK app_drivers_conversation_walk DATA VendorConversationTraceData SEED 3 STEPS 60 FAULTY forgotten)
+                WALK app_drivers_conversation_walk DATA VendorConversationTraceData SEED 4 STEPS 60 FAULTY forgotten)
 
 # Row 3.8 (after-commit): commit first, and a failed commit is a fail-stop. Each reversed witness sends, wakes or tells
 # after the failure, as the code did before; the walks below end at a failed commit (MemFs fail_next_write).

@@ -400,7 +400,7 @@ std::string HomeFile::to(const std::string& to_root) const {
 }
 
 SessionAccount session_account(const V1Registry* roster, const V1SessionInfo& info, bool continuing) {
-    if (roster == nullptr) return {info.account, info.harness};
+    if (roster == nullptr || info.closed || info.archived) return {info.account, info.harness};
     const auto provider_of = [&](const std::string& account) -> std::string {
         for (const V1Account& a : roster->accounts) {
             if (a.name == account) return a.provider;
