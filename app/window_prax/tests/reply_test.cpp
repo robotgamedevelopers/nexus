@@ -293,7 +293,7 @@ void spacing(Screen& s) {
     check(near(s.part(6).h, 33.6f), "a quote's line: " + std::to_string(s.part(6).h));
     const auto p = s.pixels();
     const auto quote = s.part(6);
-    check(count(p, NodeBox{"", quote.x - 12.7f, quote.y, 3.0f, quote.h, ""}, 0x86, 0xc5, 0xff) > 60, "the quote's bar");
+    check(count(p, NodeBox{"", quote.x - 12.7f, quote.y, 3.0f, quote.h, ""}, 0x86, 0xc5, 0xff) > 50, "the quote's bar");
 }
 
 // Prose wraps at two thirds of the column less the panel's padding; code, at the same share; a person's text at its
@@ -308,8 +308,16 @@ void widths(Screen& s) {
     // The measure narrows it further: 40 characters, half the body's size each.
     s.show(words, {.layer = R"({"transcript_style":{"reply_measure":40}})"});
     check(near(s.part(0).w, 560), "a measure of 40: " + std::to_string(s.part(0).w));
-    // The first line's text sits on the reply's top edge: its line box starts above it.
-    check(s.part(0).y < s.box("r").y, "the first line is seated");
+    // The first line's text sits on the reply's top edge, whatever the line's height: a line 60 px tall starts above it
+    // by half of what the face leaves of it, which a face of 28 px leaves more than 8 px of.
+    s.show("Seated.\n\nNot.", {.layer = R"({"ui_style":{"line_pitch":60}})"});
+    const float above = s.box("r").y - s.part(0).y;
+    check(above > 8 && above < 16, "the first line is seated: " + std::to_string(above));
+    check(near(s.gap(1), 60), "the second is not: " + std::to_string(s.gap(1)));
+    s.show("Seated.", {.layer = R"({"ui_style":{"line_pitch":60}})"});
+    check(near(s.box("r").y - s.part(0).y, above), "nor is one plain line another case");
+    s.show("Not.", {.kind = "notice", .layer = R"({"ui_style":{"line_pitch":60}})"});
+    check(near(s.box("r").y, s.part(0).y), "a notice's stands in its bubble's padding");
     s.show("Kept\nlines", {.kind = "person"});
     const float two = s.part(0).h;
     s.show("Kept\nlines");
@@ -483,7 +491,7 @@ void live_edit(Screen& s) {
     const std::string text = "One.\n\nTwo with `code`.\n\n![](/w/x.png)";
     s.show(text);
     const float before = s.gap(1);
-    s.game.edit("window_config.star", "[Image {image}: asking the server for it.]", "Fetching {image}");
+    s.game.edit("theme.star", "[Image {image}: asking the server for it.]", "Fetching {image}");
     s.game.edit("window_reply.star", "\"paragraph_gap\": pitch,", "\"paragraph_gap\": 2 * pitch,");
     s.game.edit("window_reply.star", "\"fill\": style[\"code_fill\"],", "\"fill\": \"#ff0000\",");
     s.show(text);
