@@ -60,6 +60,7 @@ public:
         double time_s = 0.0;                       // the window's clock, in real seconds
         std::optional<WindowCalendar> calendar;    // the person's date and time, none for a window that shows no clock
         std::optional<WindowNotch> notch;          // the camera housing over the window
+        std::optional<WindowLinkElsewhere> elsewhere;   // the link to a server on another machine
     };
 
     // Draws the whole window over `rgba`, which holds the hand-drawn picture of the same size (the game's `legacy` node

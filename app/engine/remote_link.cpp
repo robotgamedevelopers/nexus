@@ -314,6 +314,7 @@ std::optional<sync::ChannelTransport::Standing> RemoteLink::standing() const {
     s.connected = newest != nullptr && newest->heard_seq != 0 && !redial_.lost(now);
     if (s.connected) s.heard_ms_ago = now - static_cast<std::uint64_t>(heard_at_);
     if (failed_) s.problem = problem_;
+    s.host = options_.bootstrap.target;
     return s;
 }
 

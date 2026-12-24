@@ -21,6 +21,7 @@ view(state, layer), its nodes, and event(state, event, layer), its actions, [] f
 
 load("scripts/views/window_reply.star", "reply_types", reply_event = "event")
 load("scripts/views/window_menus.star", menus_event = "event", menus_view = "view")
+load("scripts/views/window_link.star", "link_types", link_view = "view")
 load("scripts/views/window_cards.star", "lock_view", cards_event = "event", cards_view = "view")
 load("scripts/views/window_rules.star", rules_event = "event")
 load("scripts/views/window_transcript.star", transcript_event = "event", transcript_shows = "shows", transcript_view = "view")
@@ -47,6 +48,9 @@ def _transcript_shows(state):
 
 def _page(state, layer):
     """What is under the header: the conversation, and the prompt, which is drawn by hand still, under it."""
+    waiting = link_view(state, layer)
+    if waiting:
+        return waiting
     if not _transcript_shows(state):
         return [HAND_DRAWN]
     prompt = dict(HAND_DRAWN, flex = "fixed", height = max(0, state["window"]["height"] - state["prompt"]["top"]))
@@ -57,8 +61,11 @@ def frame(state, layer = {}):
     if state["lock"]["locked"]:
         # The lock's card and nothing else: no tab, no page, no word of a conversation is in the tree.
         return {"theme": _theme(layer), "view": window_panel(lock_view(state, layer))}
+    theme = _theme(layer)
+    if link_view(state, layer):
+        theme["types"].update(link_types(layer))
     parts = tabs_view(in_groups(state, layer), layer) + _page(state, layer) + menus_view(state, layer) + cards_view(state, layer)
-    return {"theme": _theme(layer), "view": window_panel(parts)}
+    return {"theme": theme, "view": window_panel(parts)}
 
 def event(state, event, layer = {}):
     """The actions an event asks for, [] for none."""

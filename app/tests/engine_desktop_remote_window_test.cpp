@@ -4,6 +4,7 @@
 // its server ends, finds the next one by itself, and sends once what was sent meanwhile. The clock is the system's, moved
 // on by hand where a silence is played.
 #include "desktop_test_harness.h"
+#include "reply_image_id.h"
 
 #include "app/engine/remote_link.h"
 #include "app/engine/window_door.h"
@@ -194,6 +195,24 @@ void link_life(const char* repo_root) {
     require(w.until([&] { return w.sent.size() == 1; }), "the AI has the prompt");
     enqueue_completion(w.host, "alpha", "Glad you called.", "Glad you called.");
     require(w.until([&] { return w.shows("Glad you called."); }), "the reply shows");
+
+    // An image of its AI's folder, asked for by this window and not by core's own: it is given here.
+    const auto picture = w.state.path / "work" / "alpha" / "plot.png";
+    fs::create_directories(picture.parent_path());
+    const std::string bytes("\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x02\0\0\0\x90wS\xde\0\0\0\x0c"
+                            "IDAT\x08\xd7\x63\xf8\xcf\xc0\0\0\x03\x01\x01\0\x18\xdd\x8d\xb0\0\0\0\0IEND\xae\x42\x60\x82", 69);
+    write_fixture(picture, bytes);
+    auto& images = w.window->shell().image_cache();
+    const auto shown = [&] {
+        const auto* slot = images.find(picture.string());
+        return slot != nullptr && slot->state == window::ReplyImageState::Shown;
+    };
+    (void)images.want(picture.string(), picture.string(), sync::reply_image_blob_id(std::to_string(w.session()), picture.string()), "", 1);
+    require(w.until([&] {
+                (void)w.server->drain_async_completions();
+                return shown();
+            }),
+            "an image it asks for comes to it");
 
     // The server goes: told at once, not after a silence. The transcript stays, and what is sent waits.
     const auto first = w.link->connection_id();

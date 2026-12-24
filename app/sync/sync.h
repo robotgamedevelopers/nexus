@@ -126,6 +126,7 @@ public:
         bool connected = false;         // a session whose server is heard; false from the first moment it is lost
         std::uint64_t heard_ms_ago = 0; // with connected
         std::string problem;            // why the latest attempt failed, while there is no session
+        std::string host;               // the machine, as the person named it
     };
     virtual std::optional<Standing> standing() const { return std::nullopt; }
 };

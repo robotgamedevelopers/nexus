@@ -5325,6 +5325,11 @@ WindowHost::Context UnifiedWindowEngine::window_host_context(std::uint64_t frame
     context.scripts = script_changes_;
     context.time_s = std::chrono::duration<double>(at.time_since_epoch()).count();
     context.notch = window_notch_;
+    if (sync_transport_ != nullptr) {
+        if (auto standing = sync_transport_->standing()) {
+            context.elsewhere = WindowLinkElsewhere{std::move(standing->host), standing->connected, std::move(standing->problem)};
+        }
+    }
     if (cfg_.window_date_override) {
         context.calendar = local_calendar(cfg_.window_date_override());
     } else if (!cfg_.frame_time_override) {
