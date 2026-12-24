@@ -3,6 +3,7 @@
 #include "help_plan.h"
 
 #include "pr/color_space.h"
+#include "pr/kit_text.h"
 #include "pr/layout_query.h"
 #include "pr/text_font.h"
 
