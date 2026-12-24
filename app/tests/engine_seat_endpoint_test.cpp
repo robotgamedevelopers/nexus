@@ -291,7 +291,7 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         CHECK(agy_child_id.has_value() && agy_child_id->is_child);
 
         drivers::JsonValue snew;
-        CHECK(drivers::parse_json(written_stdin.back(), snew).is_ok());
+        CHECK(drivers::parse_json(last_open(written_stdin), snew).is_ok());
         CHECK(snew.get_str("method").value_or("") == "session/new");
         const auto* srvs = snew.get("params")->get("mcpServers")->as_array();
         CHECK(srvs != nullptr && srvs->size() == 1);
@@ -331,7 +331,7 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         // start_driver removed stale mcp_config.json before session/load!
         CHECK(!fs::exists(stale_mcp));
         drivers::JsonValue sload;
-        CHECK(drivers::parse_json(written_stdin.back(), sload).is_ok());
+        CHECK(drivers::parse_json(last_open(written_stdin), sload).is_ok());
         CHECK(sload.get_str("method").value_or("") == "session/load");
         const std::uint64_t load_id = sload.get_u64("id").value_or(0);
         CHECK(load_id != 0);
