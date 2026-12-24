@@ -102,9 +102,16 @@ std::string argv_value_after(const std::vector<std::string>& argv, std::string_v
 // The last line that opened a session: what a driver is asked after it (its models) is not looked at here.
 std::string last_open(const std::vector<std::string>& lines) {
     for (auto it = lines.rbegin(); it != lines.rend(); ++it) {
-        for (const char* method : {"\"session/new\"", "\"session/load\"", "\"initialize\"", "\"thread/start\"", "\"session/start\""}) {
+        for (const char* method : {"\"session/new\"", "\"session/load\"", "\"initialize\"", "\"thread/start\"", "\"session/start\"", "\"session/resume\""}) {
             if (it->find(method) != std::string::npos) return *it;
         }
+    }
+    return {};
+}
+
+std::string last_initialize(const std::vector<std::string>& lines) {
+    for (auto it = lines.rbegin(); it != lines.rend(); ++it) {
+        if (it->find("\"initialize\"") != std::string::npos) return *it;
     }
     return {};
 }
@@ -209,7 +216,6 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         const auto lines = written_stdin;
         CHECK(!lines.empty());
         drivers::JsonValue init_doc;
-        for (const auto& w : lines) std::fprintf(stderr, "W %s\n", w.substr(0, 200).c_str());
         CHECK(drivers::parse_json(last_open(lines), init_doc).is_ok());
         CHECK(init_doc.get_str("method").value_or("") == "initialize");
         const auto* caps = init_doc.get("params") ? init_doc.get("params")->get("capabilities") : nullptr;
@@ -238,7 +244,6 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         const auto lines = written_stdin;
         CHECK(lines.size() >= 2);
         drivers::JsonValue snew;
-        for (const auto& w : lines) std::fprintf(stderr, "W %s\n", w.substr(0, 200).c_str());
         CHECK(drivers::parse_json(last_open(lines), snew).is_ok());
         CHECK(snew.get_str("method").value_or("") == "session/new");
         const auto* srvs = snew.get("params") ? snew.get("params")->get("mcpServers")->as_array() : nullptr;
@@ -293,7 +298,6 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         CHECK(agy_child_id.has_value() && agy_child_id->is_child);
 
         drivers::JsonValue snew;
-        for (const auto& w : written_stdin) std::fprintf(stderr, "W %s\n", w.substr(0, 200).c_str());
         CHECK(drivers::parse_json(last_open(written_stdin), snew).is_ok());
         CHECK(snew.get_str("method").value_or("") == "session/new");
         const auto* srvs = snew.get("params")->get("mcpServers")->as_array();
@@ -334,7 +338,6 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         // start_driver removed stale mcp_config.json before session/load!
         CHECK(!fs::exists(stale_mcp));
         drivers::JsonValue sload;
-        for (const auto& w : written_stdin) std::fprintf(stderr, "W %s\n", w.substr(0, 200).c_str());
         CHECK(drivers::parse_json(last_open(written_stdin), sload).is_ok());
         CHECK(sload.get_str("method").value_or("") == "session/load");
         const std::uint64_t load_id = sload.get_u64("id").value_or(0);
@@ -403,8 +406,8 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         const auto lines = written_stdin;
         CHECK(lines.size() >= 2);
         drivers::JsonValue init_doc, start_doc;
-        CHECK(drivers::parse_json(lines[lines.size() - 2], init_doc).is_ok());
-        CHECK(drivers::parse_json(lines[lines.size() - 1], start_doc).is_ok());
+        CHECK(drivers::parse_json(last_initialize(lines), init_doc).is_ok());
+        CHECK(drivers::parse_json(last_open(lines), start_doc).is_ok());
 
         const auto* req_caps = init_doc.get("params")->get("capabilities")->get("requestedCapabilities")->as_array();
         CHECK(req_caps != nullptr && req_caps->size() == 1 && ((*req_caps)[0].as_string() ? *(*req_caps)[0].as_string() : "") == "sessionMcp");
