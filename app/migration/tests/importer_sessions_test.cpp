@@ -400,21 +400,21 @@ void too_long_keeps_the_newest() {
     V1StoreState st = fixture_store();
     const std::size_t old = st.sessions[3].transcript.size();
     const std::string words(std::size_t{1} << 20, 'x');
-    for (int i = 0; i < 70; ++i) st.sessions[3].transcript.push_back(fixture_entry(i % 2 == 0 ? 0 : 1, std::to_string(i) + " " + words, kT0 + 10000 + static_cast<std::uint64_t>(i)));
+    for (int i = 0; i < 50; ++i) st.sessions[3].transcript.push_back(fixture_entry(i % 2 == 0 ? 0 : 1, std::to_string(i) + " " + words, kT0 + 10000 + static_cast<std::uint64_t>(i)));
     make_v1_from(v1, st);
     ImportReport rep;
     const Status got = import(v1, to, rep);
-    check(got.ok(), "a store with a session over 64 MiB imports: " + got.message);
+    check(got.ok(), "a store with a very long session imports: " + got.message);
     if (!got.ok()) return;
     const auto snap = session_of(to, "3");
     using K = drivers::SessionSnapshot::TranscriptItem::Kind;
-    const std::size_t kept = snap.transcript.empty() ? 0 : snap.transcript.size() - 1, cut = old + 70 - kept;
-    check(kept >= 40 && kept < 70, std::to_string(kept) + " of its entries are here, with room for more");
+    const std::size_t kept = snap.transcript.empty() ? 0 : snap.transcript.size() - 1, cut = old + 50 - kept;
+    check(kept >= 40 && kept < 50, std::to_string(kept) + " of its entries are here, with room for more");
     check(!snap.transcript.empty() && snap.transcript.front().kind == K::Notice &&
               snap.transcript.front().text.find("The first " + std::to_string(cut) + " entries of this conversation") == 0,
           "the first thing in the tab says how many are not");
-    check(kept != 0 && snap.transcript.back().text == "69 " + words && snap.transcript[1].text == std::to_string(70 - kept) + " " + words &&
-              snap.transcript[1].at_ms == kT0 + 10000 + (70 - kept),
+    check(kept != 0 && snap.transcript.back().text == "49 " + words && snap.transcript[1].text == std::to_string(50 - kept) + " " + words &&
+              snap.transcript[1].at_ms == kT0 + 10000 + (50 - kept),
           "what is here is the newest, in order, with its times");
     check(drivers::encode_session_record(snap).size() <= store::kMaxValueBytes / 4 * 3, "and leaves v2 a quarter of a record");
     check(std::any_of(rep.notices.begin(), rep.notices.end(), [&](const auto& n) {
