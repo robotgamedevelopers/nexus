@@ -200,7 +200,7 @@ void test_queued_prompt_survives_crash_and_reopen(const char* repo_root) {
         require(desktop.pump_until([&] {
                     const auto* drv = server.drivers().session(alpha_sid);
                     const auto* status = desktop.shell().session_status_for(alpha_id);
-                    return drv && drv->open_turn == 2 && !drv->driver_down &&
+                    return drv && drv->open_turn == 3 && !drv->driver_down &&
                            drv->queue.size() == 1u && drv->queue.front().text == kRecoveryPrompt &&
                            status && !status->driver_down && !status->has_terminal_error &&
                            desktop.shell().cursor_for_session(alpha_id).state().look == sync::CursorLook::Pulse;
@@ -213,7 +213,7 @@ void test_queued_prompt_survives_crash_and_reopen(const char* repo_root) {
                     (void)server.tick_bus();
                     const auto* drv = server.drivers().session(alpha_sid);
                     const auto* view = desktop.transcript(alpha_id);
-                    return recovery_sends == 1u && drv && drv->open_turn == 3 && drv->queue.empty() &&
+                    return recovery_sends == 1u && drv && drv->open_turn == 4 && drv->queue.empty() &&
                            view && is_visible_stream_prefix(view->streaming_text(), kRecoveryPartial);
                 }, 64),
                 "recovery prompt drained next in strict FIFO order on reopened host");
@@ -225,14 +225,14 @@ void test_queued_prompt_survives_crash_and_reopen(const char* repo_root) {
                     const auto* drv = server.drivers().session(alpha_sid);
                     const auto* view = desktop.transcript(alpha_id);
                     const auto* status = desktop.shell().session_status_for(alpha_id);
-                    return drv && drv->open_turn == 0 && drv->next_turn == 4 && drv->queue.empty() &&
+                    return drv && drv->open_turn == 0 && drv->next_turn == 5 && drv->queue.empty() &&
                            !drv->driver_down &&
                            status && !status->driver_down && !status->has_terminal_error &&
                            desktop.shell().cursor_for_session(alpha_id).state().look == sync::CursorLook::Grey &&
                            view && view->streaming_text().empty() &&
                            view->committed_entries().size() >= 5;
                 }),
-                "both queued Turn 2 and recovery Turn 3 settled cleanly");
+                "both queued Turn 2 and recovery prompt settled cleanly");
 
         const auto* view = desktop.transcript(alpha_id);
         require(view != nullptr, "settled transcript present");
