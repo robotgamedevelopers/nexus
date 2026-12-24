@@ -178,7 +178,7 @@ if(NEXUS_UNIFIED_ENGINE)
     # does not have), as v1's window always did. On by default with Clang and AppleClang, off by default with GCC; asked
     # for with GCC, the configure stops. CI says which on every leg (-DNEXUS_PRAX_WINDOW=ON or OFF, v2-unified.yml).
     set(prax_window_default OFF)
-    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT WIN32)   # the window module has no loader on Windows yet
         set(prax_window_default ON)
     endif()
     option(NEXUS_PRAX_WINDOW "Build the Prax window layer (app/window_prax), which fetches Prax" ${prax_window_default})
@@ -575,6 +575,7 @@ if(NEXUS_UNIFIED_ENGINE)
         target_link_libraries(app_engine_bridge_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_bridge_test PRIVATE ${app_warnings})
         add_test(NAME app_engine_bridge_test COMMAND app_engine_bridge_test)
+<<<<<<< HEAD
         set_tests_properties(app_engine_bridge_test PROPERTIES LABELS "unit;functional" TIMEOUT 30)
         if(NOT WIN32)
             # Functional: the server child's loop pushes a driver's words with no message from its parent (piece D1).
@@ -584,6 +585,10 @@ if(NEXUS_UNIFIED_ENGINE)
             add_test(NAME app_engine_server_pace_test COMMAND app_engine_server_pace_test "${CMAKE_CURRENT_SOURCE_DIR}/..")
             set_tests_properties(app_engine_server_pace_test PROPERTIES LABELS functional TIMEOUT 60)
         endif()
+=======
+        # Functional: it forks real tools and drivers and reads the real clock.
+        set_tests_properties(app_engine_bridge_test PROPERTIES LABELS "functional" TIMEOUT 30)
+>>>>>>> gh/v2
         add_executable(app_engine_starlark_reload_test engine/engine_starlark_reload_test.cpp)
         target_link_libraries(app_engine_starlark_reload_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_starlark_reload_test PRIVATE ${app_warnings})

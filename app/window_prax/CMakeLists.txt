@@ -36,7 +36,7 @@ endif()
 
 # The Prax side: C++20, as Prax's headers are. Its header has no Prax in it, so C++17 code holds a PraxWindow.
 # The painter (prax_painter.h) is what the window engine holds (app/engine/window_painter.h): only the window child's
-# application module links this layer (app/CMakeLists.txt, app_check_prax_only_through).
+# application module links this layer (app/CMakeLists.txt, app_window_prax_module_checks).
 add_library(nexus_app_window_prax STATIC prax_window.h prax_window.cpp prax_painter.h prax_painter.cpp)
 target_include_directories(nexus_app_window_prax PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../..
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../starlark)
