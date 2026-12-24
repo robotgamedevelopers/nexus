@@ -74,11 +74,11 @@ struct Session {
 }  // namespace
 
 int main() {
-    auto fs = store::make_mem_fs();
+    store::MemFs fs;
     store::OpenOptions opts;
     opts.create_if_missing = true;
     std::unique_ptr<store::Store> st;
-    CHECK(store::Store::open(*fs, "/state", opts, st).is_ok());
+    CHECK(store::Store::open(fs, "/state", opts, st).is_ok());
 
     std::uint64_t now = 1'000'000;
     engine::AttentionFacts facts(*st, [] { return std::uint64_t{120'000}; });
