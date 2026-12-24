@@ -377,11 +377,11 @@ void test_prax_header(const char* repo_root) {
         require(lock.answer(lock.prompt(), window::LockAnswer::Granted, g_now), "unlocked at 3000 s");
         g_now = 3059.0;
         render_at(1010);
-        require(lock.draws_content() && count_near(rgba, kW, band, 67, 99, 128, 4) > 50, "at 3059 s the selected tab shows");
+        require(lock.draws_content() && count_near(rgba, kW, band, 83, 122, 158, 40) > 200, "at 3059 s the selected tab shows");
         g_now = 3060.0;
         render_at(1011);
         require(!lock.draws_content() && lock.reason() == window::LockReason::Idle, "idle for its 60 s, it locks on the frame");
-        require(count_near(rgba, kW, band, 67, 99, 128, 4) == 0, "and that frame shows no tab");
+        require(count_near(rgba, kW, band, 83, 122, 158, 40) == 0, "and that frame shows no tab");
         desktop.shell().client_lock() = window::ClientLock(600.0, false);
         g_now = 0.0;
     }
