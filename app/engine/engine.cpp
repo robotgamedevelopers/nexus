@@ -5871,7 +5871,7 @@ bool UnifiedWindowEngine::handle_session_switch_key(const core::interface::Input
         const auto status = send_session_action(sync::kCmdSessionStop, tab->session_id);
         if (!status.is_ok()) {
             shell_.problem_lines().say(
-                tab->session_id, view_words("scripts/views/window_prompt.star", "stop_refused_text", "[" + jl::json_escape(status.message) + "]"));
+                tab->session_id, view_words("scripts/views/window_prompt.star", "stop_refused_text", "[" + nexus::starlark::detail::json_escape(status.message) + "]"));
         }
     }
     return true;
