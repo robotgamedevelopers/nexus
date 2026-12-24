@@ -33,16 +33,17 @@ void ok(const Status& s, const char* what) {
     if (!s.is_ok()) fail(std::string(what) + ": " + s.message());
 }
 
+// An entry says 1 or 2 by its length, so that text put on its end makes one of the other.
 SessionSnapshot::TranscriptItem item(int x) {
     SessionSnapshot::TranscriptItem out;
     out.kind = SessionSnapshot::TranscriptItem::Kind::AiText;
-    out.text = std::to_string(x);
+    out.text = std::string(static_cast<std::size_t>(x), 'a');
     return out;
 }
 
 std::string says(const SessionSnapshot& snap) {
     std::string out = "<<";
-    for (std::size_t i = 0; i < snap.transcript.size(); ++i) out += (i ? ", " : "") + snap.transcript[i].text;
+    for (std::size_t i = 0; i < snap.transcript.size(); ++i) out += (i ? ", " : "") + std::to_string(snap.transcript[i].text.size());
     return out + ">>";
 }
 
@@ -79,6 +80,7 @@ struct World {
 struct Seen {
     st::MemFs disk;
     std::string reads;
+    std::string aside = "<<>>";     // what a session set aside still says
     std::uint64_t generation = 0;
 };
 
@@ -90,6 +92,22 @@ Seen look(const st::MemFs& disk) {
     w.open(false);
     out.reads = says(w.snap);
     out.generation = w.generation();
+    for (const auto& rec : w.store->list(kTranscriptAsideKind)) {
+        st::Reader r(st::ByteSpan(rec.value));
+        (void)r.str();
+        const st::Bytes log = r.bytes();
+        st::Reader l{st::ByteSpan(log)};
+        (void)l.u8();
+        char prefix[40];
+        std::snprintf(prefix, sizeof prefix, "7/%016llx/", static_cast<unsigned long long>(l.u64()));
+        SessionSnapshot kept;
+        for (const auto& e : w.store->list(kTranscriptEntryKind, prefix)) {
+            SessionSnapshot::TranscriptItem i;
+            ok(decode_transcript_item(st::ByteSpan(e.value), i), "an entry set aside");
+            kept.transcript.push_back(i);
+        }
+        out.aside = says(kept);
+    }
     return out;
 }
 
@@ -107,13 +125,14 @@ int main(int argc, char** argv) {
     w.open(false);
     Seen now = look(w.disk);
     std::uint64_t most = 1;
-    std::size_t whole = 0, cut_whole = 0, joined = 0;
+    std::size_t whole = 0, cut_whole = 0, joined = 0, refused_whole = 0;
+    bool aside = false, knows_older = false;    // knows_older: the session's record has an older build's transcript in it
     std::vector<std::string> trace;
     const auto record = [&](const std::string& op, std::size_t k = 0, int x = 0) {
         trace.push_back("[op |-> \"" + op + "\", k |-> " + std::to_string(k) + ", x |-> " + std::to_string(x) + ", mem |-> " +
-                        says(w.snap) + ", reads |-> " + now.reads + ", gen |-> " + std::to_string(now.generation) + "]");
+                        says(w.snap) + ", same |-> " + std::to_string(w.snap.transcript.same()) + ", aside |-> " + now.aside + ", reads |-> " + now.reads + ", gen |-> " + std::to_string(now.generation) + "]");
     };
-    const auto enough = [&] { return faulty || (whole >= 5 && cut_whole != 0 && joined != 0); };
+    const auto enough = [&] { return faulty || (whole >= 5 && cut_whole != 0 && joined != 0 && refused_whole != 0 && aside); };
     // Longer than asked when it has not yet done what its check is about.
     while (trace.size() < steps || (!enough() && trace.size() < 20 * steps)) {
         auto& list = w.snap.transcript;
@@ -127,14 +146,15 @@ int main(int argc, char** argv) {
         } else if (pick == 5 && k != 0 && len < kMaxLen) {
             list.insert(list.begin() + static_cast<std::ptrdiff_t>(k - 1), item(x));
             record("insert", k, x);
-        } else if (pick < 8 && k != 0 && list[k - 1].text != std::to_string(x)) {
+        } else if (pick < 8 && k != 0 && list[k - 1].text.size() != static_cast<std::size_t>(x)) {
             const auto as = list.stored_as();
             const bool stores = list.same() == len;
-            // The list has no way to set an entry: it goes and comes back changed, and what follows it with it.
-            std::vector<SessionSnapshot::TranscriptItem> rest(list.begin() + static_cast<std::ptrdiff_t>(k), list.end());
-            list.resize(k - 1);
-            list.push_back(item(x));
-            for (auto& r : rest) list.push_back(std::move(r));
+            if (x == 2) {
+                list.append_text(k - 1, "a");
+            } else {    // the list has no way to shorten an entry: it goes, and another comes in its place
+                list.erase(list.begin() + static_cast<std::ptrdiff_t>(k - 1));
+                list.insert(list.begin() + static_cast<std::ptrdiff_t>(k - 1), item(x));
+            }
             if (faulty && stores) list.stored(as);
             record("edit", k, x);
         } else if (pick < 10 && len != 0) {
@@ -143,11 +163,37 @@ int main(int argc, char** argv) {
         } else if (pick == 10) {
             list = {};
             record("fresh");
+        } else if (pick == 11) {
+            // The last transaction is refused: whatever went before it, the server goes on with what it holds.
+            const auto refuse = [](st::Transaction&) { return Status::refused("not now"); };
+            // What was seen in between is what is seen after: the pieces are nobody's.
+            const bool is_whole = list.stored_as() == 0;
+            if (w.records->commit(w.snap, refuse).is_ok()) fail("a refused commit is not kept");
+            now = look(w.disk);
+            if (is_whole) {
+                record("begin");
+                for (std::size_t i = 0; i < len; ++i) record("piece");
+                ++refused_whole;
+            }
+            record("refused");
+        } else if (pick == 12 && now.generation != 0 && !aside && !knows_older) {
+            aside = true;
+            ok(w.store->transact([&](st::Transaction& tx) {
+                   if (Status s = w.records->set_aside(tx, "7", "7@1#1"); !s.is_ok()) return s;
+                   return tx.erase(std::string(DriverSessionManager::kSessionKind), "7");
+               }), "set aside");
+            const SessionConfig config = w.snap.config;
+            w.snap = SessionSnapshot{};
+            w.snap.config = config;
+            now = look(w.disk);
+            record("aside");
         } else if (pick < 17) {
             // The commit, seen after each of its transactions, and cut after one of them now and then.
             std::vector<Seen> after;
+            const bool knows_older_before = knows_older;
             const auto watcher = w.store->watch({}, [&](const st::WatchBatch&) { after.push_back(look(w.disk)); });
             ok(w.records->commit(w.snap), "commit");
+            knows_older = false;
             w.store->unwatch(watcher);
             const std::uint64_t was = now.generation, is = after.back().generation;
             most = std::max(most, is);
@@ -173,6 +219,7 @@ int main(int argc, char** argv) {
             if (stop < after.size()) {
                 cut_whole += was != is && !named;
                 w.disk = now.disk;
+                knows_older = knows_older_before && !named && was != is;
                 w.open(true);
                 now = look(w.disk);
                 record("open");
@@ -198,6 +245,7 @@ int main(int argc, char** argv) {
                }), "the older build writes it");
             w.open(true);
             now = look(w.disk);
+            knows_older = true;
             record("older", 0, x);
         }
     }

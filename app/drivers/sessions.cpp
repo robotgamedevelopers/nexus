@@ -1024,6 +1024,7 @@ Status DriverSessionManager::recover_from_store(
                     qkey = r.key + "@" + std::to_string(now_ms) + "#" + std::to_string(suffix++);
                 } while (tx.get(std::string(kQuarantinedSessionKind), qkey).has_value());
                 qseq = suffix;
+                if (Status as = records_.set_aside(tx, r.key, qkey); !as.is_ok()) return as;
                 return tx.put(std::string(kQuarantinedSessionKind), qkey, qpayload, store::SchemaVersion{1, 0, 1});
             });
             if (!qst.is_ok()) return recover_failure(qst);
@@ -1144,10 +1145,8 @@ Status DriverSessionManager::recover_from_store(
             }
         }
     }
-    std::set<std::string> set_aside;
-    for (const auto& rec : corrupt_sessions_) set_aside.insert(rec.key);
     // The entries of a transcript whose writing or erasing was cut. Not worth a refusal: they are never read.
-    if (Status ss = records_.sweep([&](const std::string& sid) { return set_aside.count(sid) != 0; }); !ss.is_ok()) {
+    if (Status ss = records_.sweep(); !ss.is_ok()) {
         log_line("nexus drivers: what a cut write left was not erased: " + ss.message());
     }
     // No drain here. poll_exit sweeps a child this swap SIGKILLed; close is what drains.

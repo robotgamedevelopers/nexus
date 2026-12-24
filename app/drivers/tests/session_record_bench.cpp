@@ -98,6 +98,10 @@ void run(const std::string& dir, unsigned mb) {
         items += "],";
         text.insert(1, items);
         need(store->transact([&](st::Transaction& tx) {
+            // A store of a build before the log: there is none, where this build has one.
+            if (tx.get("driver_transcript", "7")) {
+                if (Status s = tx.erase("driver_transcript", "7"); !s.is_ok()) return s;
+            }
             return tx.put(kind, "7", st::Bytes(text.begin(), text.end()), st::SchemaVersion{1, 1, 1});
         }), "seed");
     }

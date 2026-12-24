@@ -244,7 +244,7 @@ public:
                     !s.is_ok()) {
                     return s;
                 }
-                if (auto s = drivers::put_session_whole(tx, snap); !s.is_ok()) return s;
+                if (auto s = transcripts_.put_whole(tx, snap); !s.is_ok()) return s;
             }
             for (const auto& [id, o] : owed_) {
                 if (auto s = tx.erase(kV1PendingKind, id); !s.is_ok()) return s;
@@ -277,7 +277,7 @@ private:
         }
         drivers::SessionSnapshot snap;
         bool move_over = false;
-        if (const auto ds = drivers::SessionRecords(st_).load(rec, snap, move_over); !ds.is_ok()) {
+        if (const auto ds = transcripts_.load(rec, snap, move_over); !ds.is_ok()) {
             return Status::Corrupt("release: session " + id + "'s record does not decode: " + ds.message());
         }
         std::deque<Queued> front;
@@ -357,6 +357,7 @@ private:
     }
 
     store::Store& st_;
+    drivers::SessionRecords transcripts_{st_};
     GateReport& rep_;
     std::vector<store::Record> wakes_;
     std::set<std::string> archived_;

@@ -131,12 +131,13 @@ foreach(fault anylaunch keepold twice resetcount)
                     WALK app_drivers_hook_calls_walk DATA HookCallsTraceData SEED 1 STEPS 300 FAULTY ${fault})
 endforeach()
 # How a session's transcript is kept (app/drivers/session_record.h): a server cut between any two writes finds the last
-# transcript committed. Four reversed witnesses; the walk over the real records and store, cut at every write; and a walk
+# transcript committed. Five reversed witnesses; the walk over the real records and store, cut at every write; and a walk
 # whose list forgot a change.
 app_drivers_tlc(app_drivers_tlc_session_record AppSessionRecord AppSessionRecord.cfg pass NODEADLOCK)
 app_drivers_tlc(app_drivers_tlc_session_record_in_place AppSessionRecord witnesses/WAppSessionRecordInPlace.cfg invariant PROPERTY Whole NODEADLOCK)
 app_drivers_tlc(app_drivers_tlc_session_record_early AppSessionRecord witnesses/WAppSessionRecordEarly.cfg invariant PROPERTY Whole NODEADLOCK)
 app_drivers_tlc(app_drivers_tlc_session_record_tidy_first AppSessionRecord witnesses/WAppSessionRecordTidyFirst.cfg invariant PROPERTY Whole NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_session_record_reuse AppSessionRecord witnesses/WAppSessionRecordReuse.cfg invariant PROPERTY AsideKept NODEADLOCK)
 app_drivers_tlc(app_drivers_tlc_session_record_mark AppSessionRecord witnesses/WAppSessionRecordMark.cfg invariant PROPERTY SameIsStored NODEADLOCK)
 foreach(seed 1 2 3)
     app_drivers_tlc(app_drivers_tlc_session_record_trace_${seed} AppSessionRecordTrace AppSessionRecordTrace.cfg pass

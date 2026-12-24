@@ -142,7 +142,7 @@ void test_an_older_build_in_between() {
     CHECK(b.items().size() == 2);
 }
 
-void test_a_fresh_conversation_and_a_failed_write() {
+void test_a_fresh_conversation() {
     Bench b;
     b.manage();
     b.create();
@@ -170,11 +170,96 @@ void test_what_is_broken_is_set_aside() {
     CHECK(b.store->list(kTranscriptEntryKind).size() == 2);     // kept, for whoever mends it
     b.manage();
     CHECK(b.store->list(kTranscriptEntryKind).size() == 2);
-    // A session made anew under the id is not mixed up with it.
+    // A session made anew under the id, as the engine makes a primary one at once, is not mixed up with it, and takes
+    // nothing of it away: what could be read is still there.
     b.create();
     CHECK(b.mgr->append_mid_turn_notice("7", "anew").is_ok());
+    const auto kept = [&] {
+        std::size_t n = 0;
+        for (const auto& e : b.store->list(kTranscriptEntryKind)) n += e.key == entries[0].key || e.key == entries[2].key;
+        return n;
+    };
+    CHECK(kept() == 2 && b.store->list(kTranscriptAsideKind).size() == 1);
+    for (int i = 0; i < 2; ++i) {
+        b.reopen_store();
+        b.manage();
+        CHECK(b.items().size() == 1 && b.items()[0].text == "anew" && kept() == 2);
+    }
+}
+
+// A commit that fails keeps nothing, and the next one keeps everything: a write the disk refused, and a value too large.
+void test_writes_that_are_not_kept() {
+    Bench b;
+    b.manage();
+    b.create();
+    CHECK(b.mgr->append_mid_turn_notice("7", "one").is_ok());
+    CHECK(!b.mgr->append_mid_turn_notice("7", std::string(65u << 20, 'x')).is_ok());
+    const auto after = b.items().size();
+    if (after == 2) CHECK(!b.mgr->append_mid_turn_notice("7", "two").is_ok());      // it is held, and still too large
+    b.reopen_store();
+    b.manage();
+    CHECK(b.items().size() == 1 && b.items()[0].text == "one");
+
+    // The records alone: entries refused with their transaction, twice, then kept with what came since.
+    SessionRecords records(*b.store);
+    SessionSnapshot snap;
+    bool move_over = false;
+    CHECK(records.load(*b.store->get(DriverSessionManager::kSessionKind, "7"), snap, move_over).is_ok());
+    const auto refuse = [](st::Transaction&) { return Status::refused("not now"); };
+    snap.transcript.push_back(entry("two"));
+    CHECK(!records.commit(snap, refuse).is_ok());
+    snap.transcript.append_text(0, "!");
+    CHECK(!records.commit(snap, refuse).is_ok());
+    snap.transcript.push_back(entry("three"));
+    CHECK(records.commit(snap).is_ok());
+    snap.transcript.resize(1);      // and one that is cut back after a refusal, as a turn's end is
+    CHECK(!records.commit(snap, refuse).is_ok());
+    snap.transcript.push_back(entry("four"));
+    CHECK(records.commit(snap).is_ok());
+    b.manage();
+    CHECK(b.items().size() == 2 && b.items()[0].text == "one!" && b.items()[1].text == "four");
+    CHECK(b.store->list(kTranscriptEntryKind).size() == 2);
+}
+
+// One session's log that cannot be read (a later build's, or cut short) sets that session aside and stops nothing.
+void test_an_unreadable_log_stops_nothing() {
+    Bench b;
+    b.manage();
+    b.create();
+    CHECK(b.mgr->append_mid_turn_notice("7", "line").is_ok());
+    b.mgr.reset();
+    CHECK(b.store->transact([](st::Transaction& tx) { return tx.put(kTranscriptLogKind, "7", st::Bytes{9, 9, 9}); }).is_ok());
+    b.manage();
+    CHECK(b.mgr->session("7") == nullptr && b.mgr->corrupt_sessions().size() == 1);
+    b.create();
+    CHECK(b.mgr->append_mid_turn_notice("7", "anew").is_ok());
+    b.reopen_store();
     b.manage();
     CHECK(b.items().size() == 1 && b.items()[0].text == "anew");
+    CHECK(b.store->list(kTranscriptEntryKind).size() == 2);     // the old one's too: which were its is not known
+}
+
+void test_an_id_with_a_slash() {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "slash", st::OpenOptions{}, store).is_ok());
+    SessionRecords records(*store);
+    SessionSnapshot a, other;
+    a.config.session_id = "a";
+    a.config.ai_name = other.config.ai_name = "emma";
+    other.config.session_id = "a/0000000000000001";
+    a.transcript.push_back(entry("one"));
+    a.transcript.push_back(entry("two"));
+    other.transcript.push_back(entry("not a's"));
+    CHECK(records.commit({&a, &other}).is_ok());
+    SessionRecords again(*store);
+    CHECK(again.sweep().is_ok() && store->list(kTranscriptEntryKind).size() == 3);
+    for (const SessionSnapshot* s : {&a, &other}) {
+        SessionSnapshot read;
+        bool move_over = false;
+        CHECK(again.load(*store->get(DriverSessionManager::kSessionKind, s->config.session_id), read, move_over).is_ok());
+        CHECK(read.transcript.size() == s->transcript.size() && read.transcript[0].text == s->transcript[0].text);
+    }
 }
 
 void test_nobodys_entries_go() {
@@ -223,7 +308,10 @@ int main() {
     test_a_change_writes_what_changed();
     test_an_old_store_opens_and_is_moved_over();
     test_an_older_build_in_between();
-    test_a_fresh_conversation_and_a_failed_write();
+    test_a_fresh_conversation();
+    test_writes_that_are_not_kept();
+    test_an_unreadable_log_stops_nothing();
+    test_an_id_with_a_slash();
     test_what_is_broken_is_set_aside();
     test_nobodys_entries_go();
     std::puts("session record: ok");
