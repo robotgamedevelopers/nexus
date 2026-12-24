@@ -3677,7 +3677,9 @@ bool UnifiedServerEngine::authorize_starlark_rpc(const std::string& caller_ai, c
     auto refuse = [&](std::string reason) {
         if (jobs_audit_ != nullptr) {
             (void)jobs_audit_->record(jobs::AuditKind::capability_refused, caller_ai.empty() ? "-" : caller_ai,
-                                      "starlark.call", "refused", mod + ":" + fn + ": " + reason);
+                                      "starlark.call", "refused",
+                                      // The caller chose the names, up to a whole request long; the record is kept.
+                                      mod.substr(0, 256) + ":" + fn.substr(0, 256) + ": " + reason.substr(0, 512));
         }
         why = "REFUSED: forbidden: " + std::move(reason);
         return false;
