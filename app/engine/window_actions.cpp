@@ -260,7 +260,6 @@ struct Action {
 constexpr Action kActions[] = {
     {"select_tab", select_tab},
     {"move_tab", move_tab},
-    {"open_session_menu", open_session_menu},
     {"scroll_transcript", scroll_transcript},
     {"find", find_in_transcript},
     {"copy_selection", copy_selection},
