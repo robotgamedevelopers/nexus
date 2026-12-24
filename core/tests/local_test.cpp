@@ -16,7 +16,9 @@
 
 #if !defined(_WIN32)
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
+#include <unistd.h>
 #endif
 
 using namespace nexus::core::platform;
@@ -122,6 +124,13 @@ void listen_accept_connect() {
     const std::string name = endpoint("one");
     Listener listener;
     CHECK_OK(Listener::listen(name, listener));
+#if !defined(_WIN32)
+    // Owner-only on a made-up path: another user must not be able to connect.
+    struct stat mode;
+    CHECK(::lstat(name.c_str(), &mode) == 0);
+    CHECK(S_ISSOCK(mode.st_mode));
+    CHECK((mode.st_mode & 0777) == 0600);
+#endif
     // Two clients one after the other, each accepted.
     for (int i = 0; i < 2; ++i) {
         Handle client, server;
@@ -242,6 +251,17 @@ void refusals() {
     ::close(dead);
     CHECK(fs::exists("work/dead.socket"));
     CHECK_OK(Listener::listen("work/dead.socket", l));
+    struct stat dead_mode;
+    CHECK(::lstat("work/dead.socket", &dead_mode) == 0 && S_ISSOCK(dead_mode.st_mode) &&
+          (dead_mode.st_mode & 0777) == 0600);
+    // A symlink is not a socket, and listen must not chmod what it points at. Made-up names.
+    std::ofstream("work/mode-victim") << "made-up";
+    CHECK(::chmod("work/mode-victim", 0644) == 0);
+    CHECK(::symlink("mode-victim", "work/mode-link.socket") == 0);
+    CHECK_REFUSED(Listener::listen("work/mode-link.socket", l), Code::exists);
+    struct stat victim;
+    CHECK(::lstat("work/mode-victim", &victim) == 0 && (victim.st_mode & 0777) == 0644);
+    CHECK(fs::is_symlink("work/mode-link.socket"));
     Handle client, server;
     CHECK_OK(connect_local("work/dead.socket", client));
     CHECK_OK(l.accept(server));
