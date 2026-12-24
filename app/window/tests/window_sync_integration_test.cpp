@@ -111,9 +111,30 @@ void test_mobile_conversation(window::FormFactor form) {
     pump(srv, win, shell);
     CHECK(win.ready());
 
-    const auto has_text = [](const window::RenderedFrame& frame, std::string_view text) {
+    // A matching string alone could be offscreen or inside a clipped-out row.
+    // Check its box against the safe viewport and every enclosing clip. Keep
+    // reporting even clipped matches so negative assertions reject them too.
+    const auto has_text = [&shell](const window::RenderedFrame& frame, std::string_view text) {
+        const auto m = shell.responsive_metrics();
+        std::vector<window::Rect> clips{{m.safe.left, m.safe.top,
+                                        m.viewport_w - m.safe.left - m.safe.right,
+                                        m.viewport_h - m.safe.top - m.safe.bottom}};
         for (std::size_t i = 0; i < frame.cmd_count; ++i) {
-            if (frame.cmds[i].text == text) return true;
+            const auto& cmd = frame.cmds[i];
+            if (cmd.kind == window::DrawCmdKind::ClipPush) {
+                clips.push_back(cmd.rect);
+            } else if (cmd.kind == window::DrawCmdKind::ClipPop) {
+                CHECK(clips.size() > 1);
+                if (clips.size() > 1) clips.pop_back();
+            } else if (cmd.text == text) {
+                const auto& r = cmd.rect;
+                CHECK(r.w > 0 && r.h > 0);
+                for (const auto& clip : clips) {
+                    CHECK(r.x >= clip.x && r.x + r.w <= clip.x + clip.w);
+                    CHECK(r.y >= clip.y && r.y + r.h <= clip.y + clip.h);
+                }
+                return true;
+            }
         }
         return false;
     };
