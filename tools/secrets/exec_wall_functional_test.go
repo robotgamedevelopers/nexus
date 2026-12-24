@@ -52,6 +52,13 @@ func TestWalledExecReadsNoServerFileAndRunsInItsOwnDirectory(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "sk-sealed-two\n", string(made))
 
+	// Killed inside a value it was printing: none of that value, and the wall's line that says so stays.
+	text, status = walled("/bin/sh", "-c", "printf 'before sk-sealed-t'; kill -9 $$")
+	assert.Equal(t, 137, status, text)
+	assert.Contains(t, text, "before ")
+	assert.NotContains(t, text, "sealed")
+	assert.Contains(t, text, "nova-sandbox: command killed by signal 9 (exit 137)")
+
 	// The server's login files: not read, not written.
 	text, status = walled("/bin/cat", token)
 	assert.NotEqual(t, 0, status, text)
