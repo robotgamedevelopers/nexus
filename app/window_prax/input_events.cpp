@@ -122,15 +122,14 @@ bool prax_event(const core::interface::Input& input, PrAppEvent& out) {
             out.input.selection = PrAppTextRange{std::min(a, b), std::max(a, b)};
         }
         return true;
-    case InputKind::focus:
-    case InputKind::resize:
-    case InputKind::drop:            // files, which are the engine's
-    case InputKind::pointer_leave: return false;
     case InputKind::paste:
-        if (text.size == 0) return false;   // a picture or files, the engine's too
         out.kind = PrAppEventKind_Paste;
         out.input.text = text;
-        return true;
+        return !input.text.empty();
+    case InputKind::focus:
+    case InputKind::resize:
+    case InputKind::pointer_leave:   // PraxWindow::leave
+    case InputKind::drop: return false;
     }
     return false;
 }

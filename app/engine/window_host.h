@@ -125,6 +125,7 @@ private:
     bool painted_locked_ = false;   // and it was the lock's
     bool drawable_ = false;     // the painter holds a tree for the state as it is
     std::string failure_;       // why not
+    bool mac_mode_ = true;      // the game's: a PC keyboard's text fields edit as a Mac's (window_edit_keys.h)
     std::string said_;          // what say() last said, empty once it is over
     std::vector<std::uint8_t> frame_;
     std::uint64_t frame_calls_ = 0;

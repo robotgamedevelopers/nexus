@@ -33,6 +33,7 @@ std::string session(const WindowStateInput& in) {
     if (tab == nullptr || tab->group != window::TabGroup::Ai || tab->session_id == 0) return "{}";
     std::string out = "{\"id\":\"" + std::to_string(tab->session_id) + "\",\"ai\":" + jl::json_escape(tab->title) +
                       ",\"hide\":" + (in.shell.hide_mode() ? "true" : "false");
+    if (!in.cut.empty()) out += ",\"cut\":" + jl::json_escape(in.cut);
     if (const auto credits = in.shell.out_of_credits_for_session(tab->session_id)) {
         out += ",\"credits\":{\"account\":" + jl::json_escape(credits->account);
         const std::string resets = local_parts(credits->reset_at);

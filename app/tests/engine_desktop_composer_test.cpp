@@ -1,9 +1,15 @@
 // The prompt, from the key to the driver, through the real window and server (rows 4.4 and 4.5, piece W3): the LOCKED
 // table of docs/ui-configuration.md ("In the composer | Press | Result") row by row, with its sound; then what is held
 // and sent across a tab switch, a refusal, a reopened window and a handover; then a rule and a key changed live.
+//
+// Built twice: with the hand-drawn window, on every compiler, and with the Prax window (NEXUS_TEST_PRAX_WINDOW), where
+// each key goes through the drawn prompt (app/window_prax/elements/prompt.cpp) and the game's event.
 #include "desktop_test_harness.h"
 #include "app/drivers/json.h"
 #include "app/engine/ui_layer_store.h"
+#if defined(NEXUS_TEST_PRAX_WINDOW)
+#include "app/window_prax/prax_painter.h"
+#endif
 #include "window_ear.h"
 
 #include <chrono>
@@ -53,7 +59,7 @@ class Person {
 public:
     Person(engine::UnifiedServerEngine& server, const engine::EngineConfig& config, std::shared_ptr<wa::Tape> tape,
            const std::vector<wa::sound_fixture::Cue>& v1, const std::vector<std::uint8_t>* handover = nullptr)
-        : desk(server, config, handover), ear(desk.window(), std::move(tape), v1) {}
+        : desk(server, drawn(config), handover), ear(desk.window(), std::move(tape), v1) {}
     void type(const std::string& text) {
         ci::Input input;
         input.kind = ci::InputKind::text;
@@ -72,6 +78,14 @@ public:
         auto heard = ear.since();
         require(desk.window().flush_composer_checkpoint_for_test().ok(), "composer checkpoint written");
         return heard;
+    }
+
+    // Each window has a painter of its own.
+    static engine::EngineConfig drawn(engine::EngineConfig config) {
+#if defined(NEXUS_TEST_PRAX_WINDOW)
+        config.window_painter = window_prax::make_prax_painter();
+#endif
+        return config;
     }
 
     Desktop desk;
@@ -152,6 +166,51 @@ void run(const char* repo_root) {
         require(p.press(kEnter, kCommand) == nudge && draft().text.empty(), "spaces are nothing typed");
         desk.pump();
         require(desk.window_sync()->pending_command_count() == 0 && said.empty(), "and a nudge sends nothing");
+
+#if defined(NEXUS_TEST_PRAX_WINDOW) && defined(__linux__)
+        // The text's own keys, through the whole window, on a PC keyboard: Alt is Command, the Windows key is Option.
+        {
+            constexpr std::uint32_t kUp = 0xff52, kLeft = 0xff51, kHome = 0xff50;
+            constexpr auto kOption = ci::mod::super;
+            const auto is = [&](const std::string& want, const char* what) {
+                require(draft().text == want, (std::string(what) + ": \"" + draft().text + "\"").c_str());
+                p.press('a', kCommand);
+                p.press(kBackspace);
+                require(draft().text.empty(), "all selected and deleted");
+            };
+            p.type("abc");
+            p.press('z', kCommand);
+            require(draft().text.empty(), "undone");
+            p.press('z', kForce);
+            is("abc", "and done again");
+            p.type("abc");
+            p.press(kEnter, ci::mod::shift);
+            p.type("def");
+            p.press(kUp);
+            p.type("X");
+            is("abcX\ndef", "Up in a draft of two lines");
+            p.type("> red\n\n");
+            p.press(kBackspace);
+            is("", "Backspace after a quote takes it whole");
+            p.type("red blue");
+            p.press(kLeft, kOption);
+            p.type("X");
+            is("red Xblue", "a word to the left");
+            p.type("red");
+            p.press('a', ci::mod::control);
+            p.type("X");
+            is("redX", "Control-A selects nothing, as on a Mac");
+            p.type("abc");
+            p.press(kHome, ci::mod::shift);
+            p.type("X");
+            is("X", "Shift-Home selects the line");
+            p.type("abcd");
+            p.press(kLeft);
+            p.press(kLeft);
+            p.press(kEnter, kOption);
+            is("ab\ncd", "Option-Return breaks the line");
+        }
+#endif
 
         // Ordinary text, Enter: held, a paragraph each, exactly as typed. A held key's repeats do nothing.
         p.type("one");
