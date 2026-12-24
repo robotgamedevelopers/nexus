@@ -5,11 +5,14 @@
 //
 // Unit test: no clock (a frame's time is an argument), no socket, no network; it works in its own directory, on a copy of
 // the scripts. A picture's load is a thread of the drawer's own, waited for with a bound.
+//
+//   app_window_prax_reply_test [<directory>]      with one, what each part of it last drew is written there as a PNG
 #include "elements/reply.h"
 #include "prax_window.h"
 #include "starlark.h"
 
 #include "app/engine/window_element_facts.h"
+#include "core/interface/interface.h"
 #include "json_lite.h"
 
 #include "pr/compress_select.h"
@@ -163,6 +166,7 @@ struct Screen {
         while (window.wants_frame(time) && std::chrono::steady_clock::now() < until) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
             check(window.refresh(time += 0.016, error), "the frame: " + error);
+            (void)pixels();   // a frame that is not drawn is still wanted
         }
         check(!window.wants_frame(time), "the picture loaded in time");
     }
@@ -207,9 +211,7 @@ float ink_right(const Pixels& p, const NodeBox& b, float height) {
     return right;
 }
 
-std::vector<std::uint8_t> png(std::uint32_t w, std::uint32_t h, std::uint8_t red, std::uint8_t green, std::uint8_t blue) {
-    std::vector<std::uint8_t> rgba;
-    for (std::size_t i = 0; i < std::size_t(w) * h; ++i) rgba.insert(rgba.end(), {red, green, blue, 255});
+std::vector<std::uint8_t> png_of(std::uint32_t w, std::uint32_t h, const std::vector<std::uint8_t>& rgba) {
     PrCompressCodecSet* compress = prCompressCodecSetCreateDefault();
     PrImageCodecSet* images = prImageCodecSetCreateDefault(compress);
     const PrPixelView view{rgba.data(), std::size_t(w) * 4u, PrUVec2{w, h}};
@@ -220,6 +222,12 @@ std::vector<std::uint8_t> png(std::uint32_t w, std::uint32_t h, std::uint8_t red
     prImageCodecSetDestroy(images);
     prCompressCodecSetDestroy(compress);
     return out;
+}
+
+std::vector<std::uint8_t> png(std::uint32_t w, std::uint32_t h, std::uint8_t red, std::uint8_t green, std::uint8_t blue) {
+    std::vector<std::uint8_t> rgba;
+    for (std::size_t i = 0; i < std::size_t(w) * h; ++i) rgba.insert(rgba.end(), {red, green, blue, 255});
+    return png_of(w, h, rgba);
 }
 
 // v1.0.80: a heading's block stands 0.3 of a line under it, a paragraph leads into its list at half a line, a list's
@@ -302,6 +310,7 @@ void tables(Screen& s) {
     for (int i = 0; i < 30; ++i) wide += "several words here ";
     s.show(wide + "| " + std::string(90, 'x') + " | short |\n");
     check(s.part(0).w <= (kWidth * 2 / 3) + 1, "a wide table keeps the reply's width: " + std::to_string(s.part(0).w));
+    s.show("| Name | Count |\n|---|---:|\n| alpha `code` | 12 |\n| ==**total**== | a == b |\n\n" + wide + "| short | *it* |\n");
 }
 
 void links(Screen& s) {
@@ -336,6 +345,7 @@ void images(Screen& s) {
     s.show(text);
     check(s.box("r/image").text == "[Image not shown: a plot (/w/plot.png): /w/plot.png is 9000 x 10 pixels, past the 8192 a "
                                    "side and 32 million pixels an image in a reply may be.]", s.box("r/image").text);
+    (void)s.pixels();
     check(!s.window.wants_frame(s.time), "a refusal waits for nothing");
 
     const auto red = png(300, 200, 200, 20, 30);
@@ -454,8 +464,8 @@ void refusals(Screen& s) {
     refused(R"("text":"x")", "has no look");
     refused(R"("text":"x","look":3)", "is not an object");
     refused(R"("text":"x","look":{"ink":"white"})", "colour");
-    refused(R"("text":"x","look":{"ink":"oklch(0.5 0.1)"})", "colour");
-    refused(R"("text":"x","look":{"ink":"oklch(2 0.1 40)"})", "colour");
+    refused(R"x("text":"x","look":{"ink":"oklch(0.5 0.1)"})x", "colour");
+    refused(R"x("text":"x","look":{"ink":"oklch(2 0.1 40)"})x", "colour");
     refused(R"("text":"x","look":{"paragraph_gap":-1})", "out of its range");
     refused(R"("text":"x","look":{"image":{"refusals":{"svg":4}}})", "is not text");
     refused(R"("text":"x","session":"7a","look":{})", "session");
@@ -471,19 +481,27 @@ void refusals(Screen& s) {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
     Game game;
     Screen screen(game);
     check(screen.window.ready(), "Prax is ready");
-    spacing(screen);
-    widths(screen);
-    orphans(screen);
-    tables(screen);
-    links(screen);
-    images(screen);
+    const auto part = [&](const char* name, void (*checks)(Screen&)) {
+        checks(screen);
+        if (argc < 2) return;
+        const auto p = screen.pixels();
+        const auto file = png_of(p.width_px, p.height_px, p.rgba);
+        std::ofstream(fs::path(argv[1]) / (std::string(name) + ".png"), std::ios::binary)
+            .write(reinterpret_cast<const char*>(file.data()), static_cast<std::streamsize>(file.size()));
+    };
+    part("spacing", spacing);
+    part("widths", widths);
+    part("orphans", orphans);
+    part("tables", tables);
+    part("links", links);
+    part("images", images);
     pieces();
-    refusals(screen);
-    live_edit(screen);   // last: it edits the scripts
+    part("refusals", refusals);
+    part("live", live_edit);   // last: it edits the scripts
     if (failures != 0) {
         std::cerr << failures << " check(s) failed\n";
         return 1;

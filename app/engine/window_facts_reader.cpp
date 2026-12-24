@@ -164,6 +164,17 @@ bool WindowEditsWriter::copy_text(std::string_view text) {
 #endif
 }
 
+bool WindowEditsWriter::copy(const WindowClip& clip) {
+    if (shell_ == nullptr || !shell_->client_lock().draws_content()) return false;
+#if defined(__APPLE__)
+    return core::window::write_native_clipboard(
+        core::window::ClipboardContent{clip.text, clip.html, clip.image, clip.image_type});
+#else
+    (void)clip;   // as copy_text
+    return false;
+#endif
+}
+
 bool WindowEditsWriter::hand_over(const std::string& id, WindowClip clip) {
     if (shell_ == nullptr || !shell_->client_lock().draws_content()) return false;
     clips_.insert_or_assign(id, std::move(clip));

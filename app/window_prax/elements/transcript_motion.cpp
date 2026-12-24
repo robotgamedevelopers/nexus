@@ -281,9 +281,7 @@ public:
             return false;
         }
         if (menu_event(f, e)) return true;
-        // A press on something that lies over the transcript is not the transcript's: it lets the selection go.
-        const bool covered = e.kind == PrAppEventKind_PointerDown && !f.over(scroller_, e.pointer.position);
-        const bool taken = selection_.event(e, covered ? kPrLayoutNodeNone : scroller_);
+        const bool taken = selection_.event(f, e, scroller_);
         if (auto quote = selection_.take_quote()) quote_it(f, column, std::move(*quote));
         tell_selection(f);
         return taken;
@@ -357,13 +355,13 @@ private:
             if (selection_.pieces().empty()) return;
             auto clip = window::clipOfPieces(selection_.pieces(), set_.image_words);
             if (!set_.rich) clip.html.clear();
-            hand_over(f, "copied", engine::WindowClip{std::move(clip.text), std::move(clip.html), nullptr, {}, {}, {}});
-            selection_.clear();
+            // Refused, it stays selected, to be copied again.
+            if (copy(f, "copied", {std::move(clip.text), std::move(clip.html), nullptr, {}, {}, {}})) selection_.clear();
         } else if (what == "copy_message") {
             // The newest of the AI's messages, as its Markdown source.
             for (std::size_t i = column.entry_count(); i-- > 0;) {
                 if (!column.is_ai(i)) continue;
-                hand_over(f, "copied", engine::WindowClip{column.entry(i).text, {}, nullptr, {}, {}, {}});
+                (void)copy(f, "copied", {column.entry(i).text, {}, nullptr, {}, {}, {}});
                 break;
             }
         }
@@ -496,6 +494,14 @@ private:
         f.emit(std::string("{\"kind\":\"transcript_selection\",\"selected\":") + (told_selected_ ? "true}" : "false}"));
     }
 
+    // The game hears of a copy the system took: it is what sounds.
+    static bool copy(Frame& f, const char* kind, const engine::WindowClip& clip) {
+        const bool plain = clip.html.empty() && clip.image == nullptr;
+        if (!(plain ? f.edits().copy_text(clip.text) : f.edits().copy(clip))) return false;
+        f.emit(std::string("{\"kind\":\"") + kind + "\"}");
+        return true;
+    }
+
     void hand_over(Frame& f, const char* kind, engine::WindowClip clip) {
         const std::string id = "transcript-" + std::to_string(++clips_);
         if (!f.edits().hand_over(id, std::move(clip))) return;
@@ -529,7 +535,7 @@ private:
 
     void pick(Frame& f, const ImageMenuGesture::Step& step) {
         if (!step.chosen) return;
-        hand_over(f, "image_copied", clip_of(menu_image_, set_.image_words));
+        if (!copy(f, "image_copied", clip_of(menu_image_, set_.image_words))) return;
         flash_box_ = menu_box_;
         flash_start_ = f.time_s;
     }
@@ -544,7 +550,7 @@ private:
             const bool secondary = e.pointer.button == 1;
             std::optional<window::ClipImage> image;
             PrLayoutNode box = kPrLayoutNodeNone;
-            if (secondary && set_.menu && f.over(scroller_, p)) image = selection_.image_at(p, scroller_, &box);
+            if (secondary && set_.menu && f.over(scroller_, p)) image = selection_.image_at(f, p, &box);
             if (image && !image->bytes) image.reset();
             if (!menu_.open() && !image) return false;
             step = menu_.down(p.x, p.y, secondary, image.has_value(), menu_layout_);

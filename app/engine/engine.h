@@ -395,6 +395,7 @@ private:
     store::Status project_driver(const drivers::SessionSnapshot& snap, std::uint64_t sid);
     bool recover_prompts_ = true;
     std::map<std::uint64_t, sync::SessionActivityInputs> published_activity_;
+    std::map<std::uint64_t, std::string> published_stamp_;  // what each session was when its projection was last published
     // What each session's transcript records hold, so a projection writes only what changed.
     sync::TranscriptLog transcript_log_;
     bool dispatch_starlark_capability(

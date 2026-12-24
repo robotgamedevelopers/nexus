@@ -218,7 +218,6 @@ constexpr Action kActions[] = {
     {"copy_selection", copy_selection},
     {"copy_message", copy_message},
     {"transcript_selected", transcript_selected},
-    {"copy", copy_clip},
     {"quote", quote_clip},
     {"hide_mode", hide_mode},
     {"none", none},

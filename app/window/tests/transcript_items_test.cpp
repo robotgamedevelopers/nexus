@@ -277,10 +277,10 @@ void the_overscan_fills_over_frames() {
     auto& items = t.group(true);
     items.laid_out(900, {}, t.size);
     const ItemSource source = t.source(true);
-    const auto first = items.in_sight(source, true, 0, 4000, 0, 10, {});
-    const auto second = items.in_sight(source, true, 0, 4000, 0, 11, {});
+    const auto first = items.in_sight(source, true, 0, 6000, 0, 10, {});
+    const auto second = items.in_sight(source, true, 0, 6000, 0, 11, {});
     CHECK(second.first < first.first);
-    const auto after_a_gap = items.in_sight(source, true, 0, 4000, 0, 20, {});
+    const auto after_a_gap = items.in_sight(source, true, 0, 6000, 0, 20, {});
     CHECK(after_a_gap.first == first.first);
 }
 

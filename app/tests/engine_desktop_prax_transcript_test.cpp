@@ -6,6 +6,7 @@
 #include "desktop_test_harness.h"
 
 #include "app/engine/ui_layer_store.h"
+#include "app/engine/window_state.h"
 #include "app/window_prax/prax_painter.h"
 
 #include <chrono>
@@ -84,6 +85,10 @@ void test_conversation(const char* repo_root) {
     const auto* window_host = desktop.window().window_host();
     require(window_host != nullptr, "the window has its host");
     const auto calls = window_host->frame_calls();
+    const auto state_now = [&] {
+        return engine::window_state_json(engine::WindowStateInput{desktop.shell(), desktop.window_sync(), kW, kH});
+    };
+    const std::string state_before = state_now();
     auto last = rgba;
     int drawn = 0;
     for (int i = 0; i < 100; ++i) {
@@ -94,7 +99,11 @@ void test_conversation(const char* repo_root) {
         last = rgba;
     }
     require(drawn > 90, "a reply is drawn as it grows");
-    require(window_host->frame_calls() == calls, "and a chunk of it calls no Starlark");
+    if (window_host->frame_calls() != calls) {
+        throw std::runtime_error("a chunk of a reply calls no Starlark; " +
+                                 std::to_string(window_host->frame_calls() - calls) + " calls, from " + state_before +
+                                 " to " + state_now());
+    }
 
     host.enqueue_stdout("alpha", R"({"type":"system","subtype":"status","status":"compacting"})");
     host.enqueue_stdout("alpha", R"({"type":"system","subtype":"status","status":null,"compact_result":"success"})");

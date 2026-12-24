@@ -158,7 +158,7 @@ bool WindowHost::ask(const Context& c, const std::string& event, std::string& ac
 }
 
 void WindowHost::act(const Context& c, const std::string& actions) {
-    const auto result = run_window_actions(WindowActionContext{c.shell, c.time_s, c.sync, c.engine, &edits_, c.write_clip}, actions);
+    const auto result = run_window_actions(WindowActionContext{c.shell, c.time_s, c.sync, c.engine, &edits_}, actions);
     for (const auto& why : result.refused) std::fprintf(stderr, "nexus window: %s\n", why.c_str());
 }
 

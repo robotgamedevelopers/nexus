@@ -1093,7 +1093,7 @@ public:
     void commit() override { spec_ = std::move(next_); }
 
     void declare(Frame& f, PrLayoutNode parent) override {
-        frame_ = &f;
+        parts_.clear();
         drawer_.begin(f);
         PrKitBoxStyle style{};
         style.align = PrKitAlign_Start;
@@ -1107,10 +1107,18 @@ public:
         message.growing = spec_.growing;
         message.column_width = width_ > 0 ? width_ : f.width;
         drawer_.draw(f, spec_.look.prose ? drawer_.box(f, node_, spec_.look) : node_, spec_.look, message, this);
-        frame_ = nullptr;
     }
 
     void laid_out(Frame& f) override {
+        // The parts' words are read once they are laid out: until then a node may still hold the last tree's children.
+        for (const auto& [name, node] : parts_) {
+            std::string shown;
+            text_leaves(f.tree, node, [&](PrLayoutNode leaf) {
+                const auto text = prLayoutNodeText(f.tree, leaf);
+                shown.append(text.data, text.size);
+            });
+            f.remember(given_key() + "/" + name, node, std::move(shown));
+        }
         const PrRect r = f.bounds(node_);
         const float width = r.right - r.left;
         if (width < 1 || width == width_) return;
@@ -1126,13 +1134,8 @@ public:
     bool wants_frame(double now_s) const override { return drawer_.wants_frame(now_s); }
 
 private:
-    void remember(PrLayoutNode node, std::string_view name) {
-        std::string shown;
-        text_leaves(frame_->tree, node, [&](PrLayoutNode leaf) {
-            const auto text = prLayoutNodeText(frame_->tree, leaf);
-            shown.append(text.data, text.size);
-        });
-        if (!given_key().empty()) frame_->remember(given_key() + "/" + std::string(name), node, std::move(shown));
+    void remember(PrLayoutNode node, std::string name) {
+        if (!given_key().empty()) parts_.emplace_back(std::move(name), node);
     }
     void paragraph(PrLayoutNode node, std::optional<std::size_t> part) override {
         remember(node, part ? std::to_string(*part) : "image");
@@ -1153,7 +1156,7 @@ private:
     };
     Spec spec_, next_;
     ReplyDrawer drawer_;
-    Frame* frame_ = nullptr;   // while it declares
+    std::vector<std::pair<std::string, PrLayoutNode>> parts_;   // the last round's
     PrLayoutNode node_ = kPrLayoutNodeNone;
     float width_ = 0.0f;
 };

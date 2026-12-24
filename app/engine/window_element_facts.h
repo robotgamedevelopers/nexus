@@ -100,7 +100,10 @@ public:
     virtual bool set_draft(std::uint64_t session_id, const WindowDraft& draft) { (void)session_id; (void)draft; return false; }
     // Puts plain text on the system's clipboard; false where the window cannot yet.
     virtual bool copy_text(std::string_view text) { (void)text; return false; }
-    // Text or an image for an action to put on the clipboard or into the draft (window_clip.h), under the id the
+    // Puts a copy on the system's clipboard in every flavour it has: its text, its HTML, an image's own bytes. False
+    // where the window cannot, or the system refused.
+    virtual bool copy(const WindowClip& clip) { (void)clip; return false; }
+    // Text or an image for an action to put into the draft (window_clip.h), under the id the
     // element's event names it by; kept until that event's actions are done.
     virtual bool hand_over(const std::string& id, WindowClip clip) { (void)id; (void)clip; return false; }
 };

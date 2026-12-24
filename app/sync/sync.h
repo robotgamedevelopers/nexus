@@ -35,6 +35,8 @@ inline constexpr const char* kSyncDedupKind = "__sync_cmd_dedup";
 // min_reader_major 2, so a wire-1 server refuses it with a SyncError (VersionMismatch) and the
 // window says, in one line, that the server is too old. min_reader_major is the oldest peer
 // major an end works with; SyncVersion::compatible applies it both ways.
+// The records themselves (transcript_log.h, session_info.h) are of one build: window and server are swapped as a pair
+// (docs/design/nexus-2.md), so a record a newer server writes is not promised to an older window.
 inline constexpr std::uint16_t kWireMajor = 2;
 // Wire minor 1 adds BlobRefused (14): a blob request the server will not answer with bytes.
 // Wire minor 2 adds UploadChunk (15) and UploadAnswer (16): a file the window sends the server (an attachment).

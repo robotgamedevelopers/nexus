@@ -58,6 +58,7 @@ public:
 
     bool set_draft(std::uint64_t session_id, const WindowDraft& draft) override;
     bool copy_text(std::string_view text) override;
+    bool copy(const WindowClip& clip) override;
     bool hand_over(const std::string& id, WindowClip clip) override;
 
     // What an element handed over under `id`, or null; and letting all of it go.

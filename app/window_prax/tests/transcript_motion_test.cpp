@@ -195,6 +195,13 @@ struct Facts final : engine::WindowFacts {
 
 struct Edits final : engine::WindowEdits {
     std::map<std::string, engine::WindowClip> clips;
+    engine::WindowClip copied;
+    bool refuse = false;
+    bool copy_text(std::string_view text) override { return copy({std::string(text), {}, nullptr, {}, {}, {}}); }
+    bool copy(const engine::WindowClip& clip) override {
+        if (!refuse) copied = clip;
+        return !refuse;
+    }
     bool hand_over(const std::string& id, engine::WindowClip clip) override {
         clips[id] = std::move(clip);
         return true;
@@ -242,7 +249,8 @@ struct Rig {
                         "\",\"motion\":" + call("motion", state) + "}";
         }
         std::string error;
-        check(window.set_tree("{\"kind\":\"panel\",\"key\":\"root\",\"children\":" + children + "]}", error), error);
+        const auto root = game.call("scripts/views/window_tabs.star", "window_panel", "[" + children + "]]");
+        check(root.ok && window.set_tree(root.result_json, error), "the tree: " + root.error + error);
     }
     void frame() {
         std::string error;
@@ -281,6 +289,14 @@ struct Rig {
     bool seen(std::size_t item) {
         const auto box = *window.box("item-" + std::to_string(item)), view = *window.box("scroller");
         return box.y >= view.y - 0.5f && box.y + box.h <= view.y + view.h + 0.5f;
+    }
+    // Where everything is, for a failure's sake.
+    void show(const char* when) {
+        std::cerr << when << ":";
+        for (const auto& b : window.boxes()) {
+            if (b.key == "scroller" || b.key.size() > 6) std::cerr << ' ' << b.key << '@' << b.y << '+' << b.h;
+        }
+        std::cerr << '\n';
     }
     // The last event of a kind, "" for none; and forgets them all.
     std::string said(const std::string& kind) {
@@ -438,8 +454,13 @@ void a_drag_selects_and_copies() {
     (void)r.input(InputKind::pointer_move, last.x + 390, last.y + last.h - 2);
     check(r.input(InputKind::pointer_up, last.x + 390, last.y + last.h - 2), "and its lift");
     check(r.said("transcript_selection").find("true") != std::string::npos, "the game hears something is selected");
+    r.edits.refuse = true;
     r.ask("copy_selection");
-    const auto mixed = r.clip(r.said("copied"));
+    check(r.said("copied").empty(), "a copy the system refused is not one");
+    r.edits.refuse = false;
+    r.ask("copy_selection");
+    check(!r.said("copied").empty(), "it stays selected, and copies when asked again");
+    const auto mixed = r.edits.copied;
     check(mixed.text == "First paragraph.\n\n[Image: a chart (/ai/ada/chart.png)]\n\nSecond paragraph.",
           "text, with the image's words in place: " + mixed.text);
     check(mixed.html.find("<img src=\"data:image/png;base64,") != std::string::npos, "and HTML with the image itself");
@@ -447,7 +468,7 @@ void a_drag_selects_and_copies() {
     check(r.said("copied").empty(), "a copy lets the selection go");
 
     r.ask("copy_message");
-    check(r.clip(r.said("copied")).text == "Second paragraph.", "the newest message, as its source");
+    check(!r.said("copied").empty() && r.edits.copied.text == "Second paragraph.", "the newest message, as its source");
 
     press_clicks = 2;
     (void)r.input(InputKind::pointer_down, first.x + 5, first.y + 5);
@@ -468,8 +489,8 @@ void a_drag_selects_and_copies() {
         (void)r.input(InputKind::pointer_down, menu->x + 10, menu->y + 20);
         (void)r.input(InputKind::pointer_up, menu->x + 10, menu->y + 20);
     }
-    const auto copied = r.clip(r.said("image_copied"));
-    check(copied.image != nullptr && copied.image_type == "image/png", "the row copies the image");
+    const auto copied = r.edits.copied;
+    check(!r.said("image_copied").empty() && copied.image != nullptr && copied.image_type == "image/png", "the row copies the image");
     check(!r.window.box("image-menu"), "and closes the menu");
     (void)r.input(InputKind::pointer_down, image.x + 5, image.y + 5, 0, 1);
     check(!r.input(InputKind::scroll, 200, 150, 40) && !r.window.box("image-menu"), "a scroll closes it, and scrolls");

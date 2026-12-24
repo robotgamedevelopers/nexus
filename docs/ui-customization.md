@@ -66,8 +66,9 @@ Each part of the window is a module of its own, `scripts/views/window_<name>.sta
 and `event(state, event, layer)`; `window.star` puts them together.
 
 What an element must keep while its node is out of the tree goes in `Frame::kept` (nothing of the conversation: it outlives
-the lock). Long text or an image that an element gives to an action goes through `WindowEdits::hand_over`, never through
-Starlark: the event and the action name it (`"clip"`).
+the lock). An element copies through `Frame::edits()` (`copy_text`, or `copy` with HTML or an image) and tells the game it did.
+Long text or an image for the draft goes through `WindowEdits::hand_over`, never through Starlark: the event and the action
+name it (`"clip"`).
 
 To add a kind of node: one file pair in `app/window_prax/elements/`, its line in `elements/registry.cpp`, and its files in
 `app/window_prax/CMakeLists.txt`. To add an action or a section of the state: one function and its line in the table.
