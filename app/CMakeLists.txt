@@ -226,6 +226,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/window_facts_reader.cpp
         engine/window_host.h
         engine/window_host.cpp
+        engine/window_edit_keys.h
         engine/window_key_rules.h
         engine/window_key_rules.cpp
         engine/window_keys.h
