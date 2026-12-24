@@ -5,6 +5,7 @@
 
 #include "app/engine/window_secrets.h"
 #include "app/sync/session_info.h"
+#include "app/starlark/json_lite.h"
 #include "app/sync/sync.h"
 
 #include <string>
@@ -17,6 +18,10 @@ namespace {
 // An ask's name in the dialog: its own among secrets and codes both.
 std::string request_of(const WindowSecrets::Ask& ask) {
     return (ask.kind == WindowSecrets::AskKind::Code ? "code-" : "secret-") + std::to_string(ask.id);
+}
+
+std::string name_of(const WindowSecrets::Ask& ask) {
+    return ask.kind == WindowSecrets::AskKind::Code ? std::string("sign-in-code") : ask.what;
 }
 
 }  // namespace
@@ -33,12 +38,16 @@ void UnifiedWindowEngine::open_window_secrets(sync::ChannelTransport& transport)
         return {tab->session_id, info ? info->account : std::string()};
     };
     secrets_ = std::make_unique<WindowSecrets>(transport, std::move(env));
-    shell_.set_secret_save_handler([this](const std::string&, const std::string&, const std::string& value) {
+    shell_.set_secret_save_handler([this](const std::string&, const std::string& name, const std::string& value) {
         const auto ask = secrets_ ? secrets_->ask() : std::nullopt;
-        if (!ask || request_of(*ask) != shown_secret_) return window::Status::not_found("the request is no longer open");
-        // Sent once, on this press; the dialog goes with it, as v1's did. What is no value, or no code, is not sent.
+        // The very request the dialog shows, by its kind and names too: sign-ins count their own numbers.
+        if (!ask || request_of(*ask) != shown_secret_ || name_of(*ask) != name ||
+            ask->account != shell_.secret_dialog().card().account) {
+            return window::Status::not_found("the request is no longer open");
+        }
+        // No value, or no code: not sent, and the dialog stays for one, still this request's.
         if (!secrets_->answer(*ask, signin::SecretValue(value))) return window::Status::refused("nothing to send");
-        shown_secret_.clear();
+        shown_secret_.clear();      // sent once, on this press; the dialog goes with it, as v1's did
         return window::Status::ok();
     });
 }
@@ -63,11 +72,21 @@ void UnifiedWindowEngine::show_secret_ask() {
         return;
     }
     if (wanted.empty() || dialog.is_open()) return;
-    const auto* tab = shell_.tab_strip().active_tab();
-    if (tab == nullptr || tab->group != window::TabGroup::Ai) return;
     const std::string asker = ask->asker.empty() ? std::string("nexus") : ask->asker;
-    const std::string what = ask->kind == WindowSecrets::AskKind::Code ? std::string("sign-in-code") : ask->what;
-    if (shell_.open_ai_vault_prompt(tab->tab_id, asker, ask->account, what, wanted).is_ok()) shown_secret_ = wanted;
+    // Who asks and why, or what nexus says of it, in the game's words (v1 src/view.cpp askLine).
+    namespace jl = starlark::detail;
+    const auto said = call_view("scripts/views/secret_words.star", "ask_line",
+                                "[" + jl::json_escape(ask->asker) + "," + jl::json_escape(ask->account) + "," +
+                                    jl::json_escape(name_of(*ask)) + "," + jl::json_escape(ask->why) + "," +
+                                    jl::json_escape(ask->own) + "]");
+    jl::JsonValue line;
+    std::string bad;
+    // Without its words the card would not say who asks, or that it is a vault's entry: it waits for them.
+    if (!said.ok || !jl::parse_json(said.result_json, line, bad) || line.as_string() == nullptr) return;
+    // Tab 0: over the whole window, whichever tab is in front.
+    if (shell_.open_ai_vault_prompt(0, asker, ask->account, name_of(*ask), wanted, *line.as_string()).is_ok()) {
+        shown_secret_ = wanted;
+    }
 }
 
 }  // namespace nexus::app::engine

@@ -125,16 +125,24 @@ void places() {
     check(rig.show(state(R"({"open":"secret"})", kAsk), R"({"message_card":{"ask_width_em":20}})"), "a narrower one");
     const auto narrow = rig.window.box("secret");
     check(narrow && std::fabs(narrow->w - 20 * 28) < 0.5f, "as wide as the layer says");
-    // The question's, which has no field: a field's caret blinks for itself.
-    check(rig.show(state(R"({"open":"archive","session":"tidy up"})", "null"), R"({"transcript_style":{"idle_animations":false}})"),
-          "held lit");
-    // Prax settles what the change itself moved; from then on nothing asks.
-    for (int i = 0; i < 4 && rig.window.wants_frame(rig.now); ++i) {
-        rig.now += 1.0;
-        check(rig.show(state(R"({"open":"archive","session":"tidy up"})", "null"), R"({"transcript_style":{"idle_animations":false}})"),
-              "the same again");
+    // The question's, which has no field (a caret blinks for itself), over a window with no tab (one that shows pulses).
+    std::string bare = state(R"({"open":"archive","session":"tidy up"})", "null");
+    const std::string one = R"([{"id":"1","kind":"ai","ai":"ada","title":"ada"}],"selected":"1")";
+    bare.replace(bare.find(one), one.size(), R"([],"selected":"")");
+    // Held lit, one frame is the next; breathing, it is not.
+    for (const bool lit : {true, false}) {
+        Rig over;
+        const std::string layer = std::string(R"({"transcript_style":{"idle_animations":)") + (lit ? "false}}" : "true}}");
+        check(over.show(bare, layer), "a card over a bare window");
+        std::string error;
+        Pixels first, later;
+        check(over.window.frame(over.view, over.now + 1.0, kW, kH, error) && over.window.render(first, error) &&
+                  over.window.frame(over.view, over.now + 3.0, kW, kH, error) && over.window.render(later, error),
+              "drawn " + error);
+        check((first.rgba == later.rgba) == lit, lit ? "a still outline does not move" : "an outline breathes");
+        // Drawn (Prax's compositor asks for a frame until its last tree has been played), a still card costs nothing.
+        check(over.window.wants_frame(over.now + 3.0) == !lit, lit ? "a still card asks for no frame" : "a breathing one does");
     }
-    check(!rig.window.wants_frame(rig.now), "a still outline asks for no frame");
 }
 
 void help() {
@@ -158,6 +166,12 @@ void help() {
     check(rig.show(open, R"({"help":{"title":"KEYS","colors":{"title":"#ff0000"},"layout":{"max_columns":1}}})"), "a layer of its own");
     const auto narrow = rig.window.box("help");
     check(narrow && narrow->w < card->w, "one column is narrower");
+    // Another family for the interface, while the sheet is open, is measured and drawn at once.
+    check(rig.show(open), "v1's fonts");
+    const auto sans = rig.window.box("help");
+    check(rig.show(open, R"({"ui_fonts":{"ui":"monospace"}})"), "another family");
+    const auto mono = rig.window.box("help");
+    check(sans && mono && std::fabs(sans->w - mono->w) + std::fabs(sans->h - mono->h) > 1.0f, "the sheet follows it");
     const auto bad = rig.game.call("scripts/views/window.star", "frame", "[" + open + R"(,{"help":{"colors":{"title":"red"}}}])");
     nexus::starlark::detail::JsonValue value;
     std::string error;
@@ -180,6 +194,15 @@ void typing() {
     for (const auto& said : rig.window.take_events()) check(!has(said, kTyped), "no event holds it");
     check(!has(rig.view, kTyped) && has(rig.view, "secret_field"), "nor does the tree");
     for (const auto& box : rig.window.boxes()) check(!has(box.text, kTyped), "nor what the window says it shows");
+    check(rig.window.output().has_caret && rig.window.output().secret, "the platform is told a secret is typed");
+    // More than one line is refused whole, not joined; a line end at the end is only dropped.
+    text.text = "first\nsecond";
+    check(rig.window.offer(text) && rig.show(state(R"({"open":"secret"})", kAsk)) && rig.dialog.typed == kTyped &&
+              rig.dialog.writes == 1, "no part of two lines");
+    text.text = "NAME\tvalue";
+    check(rig.window.offer(text), "nor of one with a tab");
+    text.text = "\r\n";
+    check(!rig.window.offer(text), "a line end alone is the field's to drop");
     // One the dialog refuses stays as it was.
     rig.dialog.full = true;
     text.text = "more";

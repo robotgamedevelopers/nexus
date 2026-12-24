@@ -796,26 +796,6 @@ Status stage_all_into_a2_store(const V1World& world,
     return Status::Ok();
 }
 
-} // namespace
-
-std::string canonical_vault_secret_name(std::string_view account, std::string_view what) {
-    std::string out = "ACCT_";
-    auto append_norm = [&](std::string_view s) {
-        for (unsigned char c : s) {
-            if (c >= 'a' && c <= 'z') out.push_back(static_cast<char>(c - 'a' + 'A'));
-            else if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) out.push_back(static_cast<char>(c));
-            else out.push_back('_');
-        }
-    };
-    append_norm(account);
-    out.push_back('_');
-    append_norm(what);
-    if (out.size() > 120) out.resize(120);
-    return out;
-}
-
-namespace {
-
 std::string resolve_seat_for_account(const V1Registry& reg, std::string_view account) {
     for (const V1Ai& ai : reg.ais) {
         if (std::find(ai.accounts.begin(), ai.accounts.end(), account) != ai.accounts.end()) {
@@ -829,6 +809,7 @@ Status stage_secrets_into_a3_vault(const V1World& world,
                                    const std::string& vault_dir,
                                    HandoverCounts& counts) {
     using namespace nexus::app::vault;
+    if (Status cst = check_vault_secret_names_distinct(world.secrets); !cst.ok()) return cst;
     VaultStore vault(vault_dir);
     auto vst = vault.load();
     if (!vst.ok()) {
@@ -863,7 +844,12 @@ Status stage_secrets_into_a3_vault(const V1World& world,
     for (const V1SecretFile& sec : world.secrets) {
         const std::string seat = resolve_seat_for_account(world.registry, sec.account);
         const std::string key_name = canonical_vault_secret_name(sec.account, sec.what);
-        per_seat[seat].emplace(key_name, SecretBytes(sec.value.data(), sec.value.size()));
+        const auto [it_ins, inserted] =
+            per_seat[seat].emplace(key_name, SecretBytes(sec.value.data(), sec.value.size()));
+        (void)it_ins;
+        if (!inserted) {
+            return Status::Refused("duplicate vault secret key " + key_name + " for seat " + seat);
+        }
     }
 
     for (const auto& [seat, entries] : per_seat) {
@@ -1315,6 +1301,7 @@ HandoverReport HandoverEngine::dry_run(const HandoverOptions& opts) {
     }
 
     rep.status = stage_all_into_a2_store(world, *mem_store, rep.counts, "", /*write_disk_blobs=*/false);
+    if (rep.status.ok()) rep.status = check_vault_secret_names_distinct(world.secrets);
     if (rep.status.ok()) {
         rep.counts.vault_secrets = world.secrets.size();
         A2BusStoreBackend bus_backend(*mem_store);

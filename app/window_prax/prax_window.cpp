@@ -296,8 +296,10 @@ bool PraxWindow::set_theme(std::string_view theme_json, std::string& error) {
     if (!w.mono_family.empty()) theme.mono = family(w.mono_family);
     if (!w.default_family.empty() && w.fonts != nullptr) prFontSetSetDefaultFamily(w.fonts, family(w.default_family));
     prKitSetTheme(w.kit, &theme);
+    ++w.frame->theme_serial;
     w.theme_json.assign(theme_json.data(), theme_json.size());
     w.themed = true;
+    ++w.frame->theme;
     return true;
 }
 
@@ -403,6 +405,8 @@ bool PraxWindow::offer(const core::interface::Input& input) {
     if (w.stale && !refresh(w.time_s, error)) return false;
     PrAppEvent event{};
     if (!prax_event(input, event)) return false;
+    if (event.kind == PrAppEventKind_KeyDown) w.frame->keys_last = true;
+    if (event.kind == PrAppEventKind_PointerMove || event.kind == PrAppEventKind_PointerDown) w.frame->keys_last = false;
     using core::interface::InputKind;
     const bool key = input.kind == InputKind::key_down || input.kind == InputKind::key_up;
     w.frame->chord = key ? engine::key_chord(input) : std::string();
@@ -432,8 +436,12 @@ bool PraxWindow::offer(const core::interface::Input& input) {
 
 void PraxWindow::push(const core::interface::Input& input) {
     PrAppEvent event{};
-    if (impl_->ui != nullptr && prax_event(input, event)) prUiPushEvent(impl_->ui, kPrUiViewportMain, &event);
+    if (impl_->ui == nullptr || !prax_event(input, event)) return;
+    event.time = impl_->time_s;   // what tells one turn of a wheel from the next
+    prUiPushEvent(impl_->ui, kPrUiViewportMain, &event);
 }
+
+void PraxWindow::set_time(double time_s) { impl_->time_s = impl_->frame->time_s = time_s; }
 
 void PraxWindow::leave() {
     PrAppEvent event{};
@@ -466,6 +474,7 @@ engine::WindowOutput PraxWindow::output() const {
     out.cursor = static_cast<std::uint8_t>(said.cursor);
     out.has_caret = said.hasTextInput;
     if (out.has_caret) {
+        out.secret = said.textInputKind == PrAppTextInputKind_Password;
         out.caret_x = said.textInput.left;
         out.caret_y = said.textInput.top;
         out.caret_w = said.textInput.right - said.textInput.left;

@@ -67,8 +67,22 @@ const VaultSecretKeeper::Account* VaultSecretKeeper::find(const std::string& nam
 bool VaultSecretKeeper::takes(const std::string& account, const std::string& what, bool vault) const {
     if (vault) {
         // The accounts' own secrets and the AI's minted keys live in the same seat under these names: an AI's ask for an
-        // entry never takes their place.
-        return what.rfind("ACCT_", 0) != 0 && what.rfind("ID_", 0) != 0;
+        // entry never takes their place, however it is spelt. Nor may it be spelt as an account's login is, which the
+        // person would take it for.
+        const auto fold = [](std::string_view s) {
+            std::string out;
+            for (const char c : s) {
+                out += c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c == '-' || c == '.' ? '_' : c;
+            }
+            return out;
+        };
+        const std::string name = fold(what);
+        const auto is_login = [&](const Account& a) {
+            const std::vector<std::string> files = signin::secretFiles(a.facts.provider);
+            return std::any_of(files.begin(), files.end(), [&](const std::string& f) { return fold(f) == name; });
+        };
+        return name.rfind("ACCT_", 0) != 0 && name.rfind("ID_", 0) != 0 &&
+               std::none_of(accounts_.begin(), accounts_.end(), is_login);
     }
     // The vault's name folds case, '.', '-' and '_': two accounts that meet there would take each other's login.
     const std::string mine = migration::canonical_vault_secret_name(account, what);
@@ -88,7 +102,12 @@ signin::Kept VaultSecretKeeper::put(const std::string& seat, const std::string& 
     if (const vault::Status st = vault_.load_local_identity(seat, identity); !st.ok()) return fail(st);
     const std::string& b = value.bytes();
     const vault::SecretBytes bytes(reinterpret_cast<const std::uint8_t*>(b.data()), b.size());
-    if (const vault::Status st = vault_.accept_secret(seat, name, bytes, identity); !st.ok()) return fail(st);
+    if (const vault::Status st = vault_.accept_secret(seat, name, bytes, identity); !st.ok()) {
+        // The desk holds an account's value itself and writes it again, and tells an entry's asker it was not stored: the
+        // vault keeps no copy of its own behind that answer.
+        vault_.forget_pending(seat, name);
+        return fail(st);
+    }
     return signin::Kept::Durable;
 }
 
@@ -162,10 +181,15 @@ SecretService::SecretService(Env env, const std::string& state_dir) : env_(std::
     h.switch_account = [this](signin::SessionId id, const std::string& account) {
         if (env_.switch_account) env_.switch_account(session_name(id), account);
     };
-    // No session is held for it: its provider's last word was not a refusal.
-    h.probe = [this](const std::string& account) { return held_.count(account) == 0; };
+    // Its provider answers it: a turn on it was answered just now, or the providers' own check says so.
+    h.probe = [this](const std::string& account) {
+        return account == answered_ || (env_.probe && env_.probe(account));
+    };
+    h.pastes_sign_in = env_.login_reaches_drivers;
     h.signed_in = [this](const std::string& account) {
-        if (env_.drivers != nullptr) (void)env_.drivers->clear_account_sign_in_hold(account, env_.now_ms ? env_.now_ms() : 0);
+        // A session goes on only with a login its next driver is started with: without one it would be refused again at
+        // once.
+        if (env_.login_reaches_drivers && env_.drivers != nullptr) (void)env_.drivers->clear_account_sign_in_hold(account, env_.now_ms ? env_.now_ms() : 0);
     };
     h.tell = [this](signin::SessionId id, const std::string& fn, const std::vector<std::string>& args) {
         if (!env_.words || env_.drivers == nullptr) return;
@@ -201,7 +225,11 @@ void SecretService::attach(sync::ChannelTransport& transport) {
     hooks.state = [this](const std::string& window) { return hub_->state_for(window); };
     hooks.act = [this](const std::string& window, const signin::PrivateAction& action) { return hub_->act(window, action); };
     hooks.gone = [this](const std::string& window) { hub_->window_gone(window); };
-    hooks.come = [this] { hub_->windows_changed(); };
+    hooks.come = [this] {
+        hub_->windows_changed();
+        // What was refused while no window could show it, or was put away unanswered with the last one.
+        for (const std::string& a : held_) ask_again(a);
+    };
     link_ = std::make_unique<signin::PrivateServer>(transport, std::move(hooks));
 }
 
@@ -210,19 +238,50 @@ void SecretService::detach() {
     const std::unique_ptr<signin::PrivateServer> going = std::move(link_);
 }
 
+void SecretService::ask_again(const std::string& account) { hub_->report_signed_in(account, false); }
+
+void SecretService::prompted(const std::string& session_id) {
+    const drivers::SessionSnapshot* s = env_.drivers != nullptr ? env_.drivers->session(session_id) : nullptr;
+    if (s != nullptr && s->sign_in_held && !s->config.account.empty()) ask_again(s->config.account);
+}
+
 void SecretService::follow_holds() {
     if (env_.drivers == nullptr) return;
     std::set<std::string> held;
+    std::set<std::string> answered;
+    std::map<std::string, Seen> now;
     for (const std::string& sid : env_.drivers->session_ids()) {
         const drivers::SessionSnapshot* s = env_.drivers->session(sid);
-        if (s != nullptr && s->sign_in_held && !s->config.account.empty()) held.insert(s->config.account);
+        if (s == nullptr || s->config.account.empty()) continue;
+        const std::string& account = s->config.account;
+        if (s->sign_in_held) held.insert(account);
+        const Seen seen{account, s->turn_answered && !s->sign_in_held};
+        // An answered turn is the provider's word that the login works. A hold that merely ended is not: /restart, a
+        // move to another account and a closed session end one too.
+        const auto before = seen_.find(sid);
+        const bool first = !followed_;
+        if (seen.answered && (first || (before != seen_.end() && before->second.account == account && !before->second.answered))) {
+            answered.insert(account);
+        }
+        now.emplace(sid, seen);
     }
+    seen_ = std::move(now);
     const std::set<std::string> before = std::exchange(held_, held);
-    for (const std::string& a : held) {
-        if (before.count(a) == 0) hub_->report_signed_in(a, false);
+    if (!std::exchange(followed_, true)) {
+        // And those the provider confirms, whose sessions are all on another account (v1's probe at its start).
+        for (const auto& a : accounts_) {
+            if (env_.probe && held.count(a.facts.name) == 0 && env_.probe(a.facts.name)) answered.insert(a.facts.name);
+        }
+        hub_->start_signed_in(answered);
+    } else {
+        for (const std::string& a : answered) {
+            answered_ = a;
+            hub_->report_signed_in(a, true);
+            answered_.clear();
+        }
     }
-    for (const std::string& a : before) {
-        if (held.count(a) == 0) hub_->report_signed_in(a, true);
+    for (const std::string& a : held) {
+        if (before.count(a) == 0) ask_again(a);
     }
 }
 

@@ -200,6 +200,7 @@ core_tlc(core_tlc_interface_duphello CoreInterface witnesses/WInterfaceDupHello.
 core_tlc(core_tlc_interface_rescueleak CoreInterface witnesses/WInterfaceRescueLeak.cfg invariant PROPERTY RescueNeverDelivered)
 core_tlc(core_tlc_interface_badframe CoreInterface witnesses/WInterfaceBadFrame.cfg invariant PROPERTY FramesBounded)
 core_tlc(core_tlc_interface_badhandle CoreInterface witnesses/WInterfaceBadHandle.cfg invariant PROPERTY FramesBounded)
+core_tlc(core_tlc_interface_oldpeer CoreInterface witnesses/WInterfaceNewToOld.cfg invariant PROPERTY NewOnlyToNew)
 foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
     core_tlc(core_tlc_interface_trace_${seed} CoreInterfaceTrace CoreInterfaceTrace.cfg pass
              WALK core_interface_walk DATA CoreInterfaceTraceData SEED ${seed} STEPS 300)

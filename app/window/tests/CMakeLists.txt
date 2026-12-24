@@ -35,6 +35,10 @@ add_executable(app_window_walk window_walk.cpp)
 target_link_libraries(app_window_walk PRIVATE nexus_app_window)
 target_compile_options(app_window_walk PRIVATE ${app_window_warnings})
 
+add_executable(app_window_reply_images_walk reply_images_walk.cpp)
+target_link_libraries(app_window_reply_images_walk PRIVATE nexus_app_window)
+target_compile_options(app_window_reply_images_walk PRIVATE ${app_window_warnings})
+
 add_test(NAME build_unit_app_window_probe COMMAND app_window_probe)
 set_tests_properties(build_unit_app_window_probe PROPERTIES LABELS "unit" TIMEOUT 30)
 
@@ -77,6 +81,44 @@ target_link_libraries(app_transcript_search_test PRIVATE nexus_app_window)
 target_compile_options(app_transcript_search_test PRIVATE ${app_window_warnings})
 add_test(NAME app_transcript_search_test COMMAND app_transcript_search_test)
 set_tests_properties(app_transcript_search_test PROPERTIES LABELS "unit" TIMEOUT 30)
+
+# The knight rider bar (roadmap rows 4.6, 4.11): its lamps' light, v1.0.80's own cases, and the strip's state.
+foreach(part scanner_glow scanner_strip)
+    add_executable(app_window_${part}_test ${part}_test.cpp)
+    target_link_libraries(app_window_${part}_test PRIVATE nexus_app_window)
+    target_compile_options(app_window_${part}_test PRIVATE ${app_window_warnings})
+    add_test(NAME app_window_${part}_test COMMAND app_window_${part}_test)
+    set_tests_properties(app_window_${part}_test PROPERTIES LABELS "unit" TIMEOUT 60)
+endforeach()
+
+# The real window's look after a press, for models/PressedLookTrace.tla.
+add_executable(app_window_pressed_look_walk pressed_look_walk.cpp)
+target_link_libraries(app_window_pressed_look_walk PRIVATE nexus_app_window)
+target_compile_options(app_window_pressed_look_walk PRIVATE ${app_window_warnings})
+
+# The transcript's moving parts (nexus_app_window_motion): v1.0.80's own cases, and the walks its models check.
+foreach(motion_test scroll_glide_test transcript_motion_test transcript_items_test)
+    add_executable(app_window_${motion_test} ${motion_test}.cpp)
+    target_link_libraries(app_window_${motion_test} PRIVATE nexus_app_window_motion)
+    target_compile_options(app_window_${motion_test} PRIVATE ${app_window_warnings})
+    add_test(NAME app_window_${motion_test} COMMAND app_window_${motion_test})
+    set_tests_properties(app_window_${motion_test} PROPERTIES LABELS "unit" TIMEOUT 30)
+endforeach()
+foreach(motion_walk glide_walk find_walk image_menu_walk transcript_items_walk)
+    add_executable(app_window_${motion_walk} ${motion_walk}.cpp)
+    target_link_libraries(app_window_${motion_walk} PRIVATE nexus_app_window_motion)
+    target_compile_options(app_window_${motion_walk} PRIVATE ${app_window_warnings})
+endforeach()
+
+# The prompt's texts, held and sent (composer.h), and its walk for models/AppComposerTrace.tla.
+add_executable(app_window_composer_test composer_test.cpp)
+target_link_libraries(app_window_composer_test PRIVATE nexus_app_window)
+target_compile_options(app_window_composer_test PRIVATE ${app_window_warnings})
+add_test(NAME app_window_composer_test COMMAND app_window_composer_test)
+set_tests_properties(app_window_composer_test PROPERTIES LABELS "unit" TIMEOUT 30)
+add_executable(app_window_composer_walk composer_walk.cpp)
+target_link_libraries(app_window_composer_walk PRIVATE nexus_app_window)
+target_compile_options(app_window_composer_walk PRIVATE ${app_window_warnings})
 
 # The menus that drop from the header (session_menu.h, drop_menu.h, joined_shape.h).
 add_executable(app_window_drop_menu_test drop_menu_test.cpp)

@@ -112,6 +112,27 @@ void test_prax_header(const char* repo_root) {
         g_now = 0.0;
     }
 
+    // A camera housing over the window's top: the strip and its pill stand clear of it, and come back when it goes.
+    {
+        const auto draw = [&](std::uint64_t frame) {
+            require(desktop.window()
+                        .render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard", "", frame, kW, kH,
+                                             rgba, 1.0f, nullptr, true)
+                        .ok(),
+                    "render a frame under a camera housing");
+        };
+        draw(2199);
+        const std::vector<std::uint8_t> clear = rgba;
+        desktop.window().set_window_notch(220.0f, 0.0f, 420.0f, 32.0f);
+        draw(2200);
+        require(count_near(rgba, kW, 32, 99, 145, 188, 8) == 0,
+                "the window is too narrow for tabs beside the housing: nothing is drawn as high as it is");
+        require(count_near(rgba, kW, band + 32, 99, 145, 188, 8) > 50, "the header stands under it");
+        desktop.window().set_window_notch(0.0f, 0.0f, 0.0f, 0.0f);
+        draw(2201);
+        require(rgba == clear, "with none the header is where it was");
+    }
+
     // A click in the strip: across its middle, left to right, until the window's selected tab is beta.
     namespace ci = nexus::core::interface;
     const float y = static_cast<float>(band) / 2.0f;

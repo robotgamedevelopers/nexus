@@ -28,7 +28,7 @@ def main():
     cwd = Path.cwd()
     if cwd.name != "codex-seat":
         sys.exit("Codex desktop fixture must run in codex-seat")
-    expected_home = cwd.parent.parent / "accounts" / "codex-fixture"
+    expected_home = cwd.parent.parent / "harness" / "codex" / "codex-seat"
     if (Path(os.environ["HOME"]).resolve() != expected_home or
             Path(os.environ["CODEX_HOME"]).resolve() != expected_home / ".codex"):
         sys.exit("Codex desktop fixture requires the isolated Codex account home")

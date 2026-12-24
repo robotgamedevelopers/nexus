@@ -12,7 +12,7 @@ ExpectedLook(pending, trying, broken, liveWork, credits, linkLost) ==
     IF linkLost THEN "outline"
     ELSE IF broken /\ ~liveWork THEN "red"
     ELSE IF trying THEN "pulse"
-    ELSE IF credits THEN "none"
+    ELSE IF credits THEN "grey"
     ELSE IF pending THEN "pulse"
     ELSE "grey"
 
@@ -22,13 +22,13 @@ ValidRecord(r) ==
     /\ r.primaryOpen     \* PrimaryIsOpen: the primary is an open session
     /\ r.act \in {"idle", "busy", "working", "down"}
     /\ r.winLook = ExpectedLook(r.pending, r.trying, r.broken, r.liveWork, r.credits, r.linkLost)
-    /\ (r.winLook = "grey") => (~r.pending /\ ~r.broken /\ ~r.credits /\ ~r.linkLost)
+    /\ (r.winLook = "grey") => (~r.trying /\ (~r.pending \/ r.credits) /\ ~r.broken /\ ~r.linkLost)
     /\ (r.pending /\ ~r.broken /\ ~r.credits /\ ~r.linkLost) =>
            (r.winLook = "pulse" /\ r.srvLook = "pulse" /\ r.act \in {"busy", "working"})
     /\ (r.trying /\ ~r.broken /\ r.credits /\ ~r.linkLost) =>
            (r.winLook = "pulse" /\ r.srvLook = "pulse" /\ r.act \in {"busy", "working"})
     /\ (~r.trying /\ ~r.broken /\ r.credits /\ ~r.linkLost) =>
-           (r.winLook = "none" /\ r.srvLook = "none" /\ r.act = "idle")
+           (r.winLook = "grey" /\ r.srvLook = "grey" /\ r.act = "idle")
     /\ (~r.linkLost) => (r.winLook = r.srvLook)
 
 Init ==

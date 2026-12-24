@@ -1,11 +1,17 @@
 #include "app/engine/window_actions.h"
 
+#include "app/engine/engine.h"
+#include "app/engine/window_sounds.h"
+
+#include "app/engine/window_transcript_actions.h"
+
 #include "app/starlark/json_lite.h"
 
 #include <algorithm>
 #include <charconv>
 #include <cstdint>
 #include <optional>
+#include <utility>
 #include <variant>
 
 namespace nexus::app::engine {
@@ -128,20 +134,6 @@ bool select_session(const WindowActionContext& c, const jl::JsonValue& action, s
     return false;
 }
 
-// {"do": "sound", "cue"}: a cue by its name in the settings' `sounds`. The hand-drawn window's synthesizer has the step
-// alone of those asked for so far; the shipped menu_close is silent. Piece W5 plays every cue from here.
-bool sound(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
-    const auto* cue = text_field(action, "cue");
-    if (cue == nullptr) {
-        why = "it needs a cue";
-        return false;
-    }
-    if (*cue == "step" || *cue == "session_menu_open") {
-        (void)c.shell.audio().play(window::CueSlot::Step, c.shell.client_lock().draws_content(), c.now_s);
-    }
-    return true;
-}
-
 // {"do": "archive_lit", "id"}: the archive this key asks for is of that session, lit in the menu, not of the one shown.
 bool archive_lit(const WindowActionContext& c, const jl::JsonValue& action, std::string&) {
     c.shell.archive_lit_session(id_field(action, "id"));
@@ -186,12 +178,76 @@ bool show_help(const WindowActionContext& c, const jl::JsonValue&, std::string&)
 // {"do": "ask_unlock"}: asks the system for the person's own unlock (Touch ID, the login password). It unlocks nothing:
 // only the system's grant does, and nothing here can stand in for it.
 bool ask_unlock(const WindowActionContext& c, const jl::JsonValue&, std::string&) {
-    if (c.locked) (void)c.shell.request_unlock(c.now_s);
+    if (!c.shell.client_lock().draws_content()) (void)c.shell.request_unlock(c.now_s);
     return true;
 }
 
 // {"do": "none"}: the input is the window's and does nothing (a held key's repeat); nothing under it gets it.
 bool none(const WindowActionContext&, const jl::JsonValue&, std::string&) { return true; }
+
+// The prompt's acts, on the session the active tab shows (scripts/views/window_prompt.star prompt_actions, which says
+// when; app/engine/prompt_keys.cpp, which does them).
+bool with_engine(const WindowActionContext& c, std::string& why) {
+    if (c.engine == nullptr) why = "there is no window to act on";
+    return c.engine != nullptr;
+}
+bool nudge(const WindowActionContext& c, const jl::JsonValue&, std::string& why) {
+    if (!with_engine(c, why)) return false;
+    c.engine->nudge_shown();
+    return true;
+}
+bool hold(const WindowActionContext& c, const jl::JsonValue&, std::string& why) {
+    if (!with_engine(c, why)) return false;
+    c.engine->hold_draft();
+    return true;
+}
+// {"do": "release", "interrupt"}: the held text and the draft are sent; with `interrupt` the AI is woken to read them.
+bool release(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
+    if (!with_engine(c, why)) return false;
+    const auto& object = *action.as_object();
+    const auto found = object.find("interrupt");
+    c.engine->submit_active_draft(found != object.end() && found->second == jl::JsonValue(true));
+    return true;
+}
+// {"do": "send_draft", "after_files"}: the draft alone; with `after_files`, after a message whose files are on their way.
+bool send_draft(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
+    if (!with_engine(c, why)) return false;
+    const auto& object = *action.as_object();
+    const auto found = object.find("after_files");
+    c.engine->send_draft(found != object.end() && found->second == jl::JsonValue(true));
+    return true;
+}
+bool take_queue(const WindowActionContext& c, const jl::JsonValue&, std::string& why) {
+    if (!with_engine(c, why)) return false;
+    c.engine->take_queue();
+    return true;
+}
+bool clear_prompt(const WindowActionContext& c, const jl::JsonValue&, std::string& why) {
+    if (!with_engine(c, why)) return false;
+    c.engine->clear_prompt();
+    return true;
+}
+// {"do": "prompt_notice", "text"}: one line for the person; what he typed stays.
+bool prompt_notice(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
+    if (!with_engine(c, why)) return false;
+    const auto* text = text_field(action, "text");
+    if (text == nullptr || text->empty()) {
+        why = "it needs a text";
+        return false;
+    }
+    c.engine->prompt_notice(*text);
+    return true;
+}
+
+// {"do": "sound", "cue"}: a cue of the layer's `sounds` (app/engine/window_sounds.h).
+bool sound(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
+    const auto* cue = text_field(action, "cue");
+    if (cue == nullptr) {
+        why = "it needs the cue's name";
+        return false;
+    }
+    return c.engine == nullptr || c.engine->sounds().play(*cue, why);
+}
 
 using ActionFn = bool (*)(const WindowActionContext&, const jl::JsonValue&, std::string& why);
 struct Action {
@@ -204,17 +260,30 @@ struct Action {
 constexpr Action kActions[] = {
     {"select_tab", select_tab},
     {"move_tab", move_tab},
+    {"scroll_transcript", scroll_transcript},
+    {"find", find_in_transcript},
+    {"copy_selection", copy_selection},
+    {"copy_message", copy_message},
+    {"transcript_selected", transcript_selected},
+    {"quote", quote_clip},
     {"menu_shown", menu_shown},
     {"menu_hidden", menu_hidden},
     {"select_session", select_session},
     {"archive_lit", archive_lit},
-    {"sound", sound},
     {"hide_mode", hide_mode},
+    {"none", none, true},
     {"show_help", show_help},
     {"card_accept", card_accept},
     {"card_dismiss", card_dismiss},
     {"ask_unlock", ask_unlock, true},
-    {"none", none, true},
+    {"sound", sound},
+    {"nudge", nudge},
+    {"hold", hold},
+    {"release", release},
+    {"send_draft", send_draft},
+    {"take_queue", take_queue},
+    {"clear_prompt", clear_prompt},
+    {"prompt_notice", prompt_notice},
 };
 
 const Action* find_action(std::string_view name) {
@@ -229,6 +298,7 @@ const Action* find_action(std::string_view name) {
 bool window_action_known(std::string_view name) { return find_action(name) != nullptr; }
 
 WindowActionResult run_window_actions(const WindowActionContext& context, std::string_view actions_json) {
+    const bool locked = !context.shell.client_lock().draws_content();
     WindowActionResult result;
     jl::JsonValue value;
     std::string error;
@@ -243,6 +313,12 @@ WindowActionResult run_window_actions(const WindowActionContext& context, std::s
         return result;
     }
     result.asked = list->size();
+    // Of the cues asked for at once the voice plays the newest: the others are let go before they cost anything.
+    std::size_t last_sound = list->size();
+    for (std::size_t i = 0; i < list->size(); ++i) {
+        const auto* name = text_field((*list)[i], "do");
+        if (name != nullptr && *name == "sound") last_sound = i;
+    }
     for (const auto& item : *list) {
         const auto* name = text_field(item, "do");
         const auto* action = name != nullptr ? find_action(*name) : nullptr;
@@ -250,7 +326,11 @@ WindowActionResult run_window_actions(const WindowActionContext& context, std::s
             result.refused.push_back("no window action is named '" + (name != nullptr ? *name : std::string()) + "'");
             continue;
         }
-        if (context.locked && !action->while_locked) {
+        if (action->run == sound && &item != list->data() + last_sound) {
+            ++result.done;
+            continue;
+        }
+        if (locked && !action->while_locked) {
             result.refused.push_back("window action " + *name + ": the window is locked");
             continue;
         }

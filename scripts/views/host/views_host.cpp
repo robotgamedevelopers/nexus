@@ -245,8 +245,27 @@ std::vector<detail::JsonValue> CapabilityHost::traces() const {
     return traces_;
 }
 
+void CapabilityHost::answer_for_test(const std::string& capability, bool ok, const std::string& out) {
+    std::lock_guard<std::mutex> lock(mu_);
+    forced_answers_[capability] = std::make_pair(ok, out);
+}
+
+std::string CapabilityHost::last_args_for_test(const std::string& capability) const {
+    std::lock_guard<std::mutex> lock(mu_);
+    const auto it = forced_args_.find(capability);
+    return it == forced_args_.end() ? std::string() : it->second;
+}
+
 bool CapabilityHost::dispatch(
     const std::string& capability, const std::string& args_json, std::string& out) {
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (const auto it = forced_answers_.find(capability); it != forced_answers_.end()) {
+            forced_args_[capability] = args_json;
+            out = it->second.second;
+            return it->second.first;
+        }
+    }
     detail::JsonValue args;
     std::string perr;
     if (!detail::parse_json(args_json, args, perr) || !args.as_object()) {

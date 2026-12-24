@@ -11,19 +11,24 @@
 //     `core::platform::self_path`), checked via `lstat` (regular executable file, non-symlink,
 //     owned by engine UID or root, not group/world-writable), with zero `PATH` or environment fallback.
 //  3. Secrets & Streaming Redaction: Untrusted argv and environment entries pass `wall::EnvArgvGuard`
-//     before plan construction; authorized `vault::SecretBytes` (`injected_secrets`) are registered in
-//     a per-run `vault::Redactor`, injected post-plan into the child spawn buffer, wiped from parent
-//     RAM immediately after `Process::spawn`, and scrubbed across arbitrary chunk boundaries via
-//     chained `vault::StreamRedactor`s (per-run secrets + shared vault redactor).
+//     before plan construction; authorized secrets are named at submit (`secret_names`, checked then)
+//     and fetched as `vault::SecretBytes` only when the run starts (`fetch_secrets`, inside the job's
+//     work, never while it waits for a worker), registered in a per-run `vault::Redactor`, injected
+//     post-plan into the child spawn buffer, wiped from parent RAM immediately after `Process::spawn`,
+//     and scrubbed across arbitrary chunk boundaries via chained `vault::StreamRedactor`s (per-run
+//     secrets + shared vault redactor).
 //  4. Bounded Head+Tail Capture: Stdout and stderr are truncated incrementally in O(head + tail) RAM
 //     matching v1's per-tool byte limits (`project_shell` 12288+4096, `nexus_fleet`/`nexus_sandbox`/
 //     `nexus_go_cache_clean` 0+131072, default/helper tools 131072+0).
-//  5. Worker Thread Bound (Rowan #2163 note): `WalledProcessRunner` spawns zero threads of its own.
-//     Every job executes inside `AsyncJobCoordinator`'s shared worker pool, gated by two hard 1,024
-//     ceilings (`running_count_locked() < 1024` and `workers_.size() < 1024`): idle threads park on
-//     `worker_cv_` and are reused by subsequent jobs (`idle_workers_ > 0` spawns no thread), so live
-//     worker threads never exceed the peak concurrent job count (<= 1,024) and join cleanly on
-//     `AsyncJobCoordinator::shutdown()`.
+//  5. Worker Thread Bound: `WalledProcessRunner` spawns zero threads of its own. Every job executes
+//     inside `AsyncJobCoordinator`'s shared worker pool of at most 1,024 threads (`kMaxAsyncWorkers`, a
+//     bound on threads, never a refusal): a run submitted while every worker is busy is queued in
+//     submission order and starts when one frees (row 3.9). A queued run holds no wall plan, no
+//     descriptor and no secret: the plan is built, the secrets fetched and the deadline taken
+//     (`clock_ms() + timeout_ms`) inside its work, when it starts. The seat itself (its roots, denies and
+//     siblings) is read at submit, on the loop, and carried by value: the work reads none of the engine's state.
+//     Submit still checks the request
+//     in full (it builds the plan once and releases it at once), so refusals stay synchronous.
 #pragma once
 
 #include "app/engine/async_jobs.h"
@@ -101,6 +106,8 @@ struct SeatWallRequest {
     std::vector<std::string> keep_out;
     std::vector<std::string> deny_write;
     std::vector<std::string> net_tcp;
+    // Other AIs' directories, as WalledSeatConfig::sibling_homes: the builder keeps them out, and asks no one else.
+    std::vector<std::string> sibling_homes;
 };
 
 // Bridge interface implemented by `PlatformWallEnforcer` so `WalledProcessRunner` reuses the
@@ -113,6 +120,9 @@ public:
                                                                 std::vector<std::string>& argv,
                                                                 std::vector<std::string>& environment,
                                                                 std::vector<int>& preserve_fds) const = 0;
+    // The other AIs' directories the seat is kept out of, read from the engine's live state: engine loop only.
+    // `wrap_seat_argv` may run on a worker and reads none of that state; it is given this list in the request.
+    [[nodiscard]] virtual std::vector<std::string> sibling_homes_of(std::string_view /*seat_name*/) const { return {}; }
 };
 
 struct WalledSeatConfig {
@@ -125,9 +135,12 @@ struct WalledSeatConfig {
     std::vector<std::string> keep_out;
     std::vector<std::string> deny_write;
     std::vector<std::string> net_tcp{"443"};
+    std::vector<std::string> sibling_homes;  // filled by the runner at submit (SeatWallBuilder::sibling_homes_of)
 };
 
-// Resolves the seat and session strictly from the server-side connection tag (never caller arguments).
+// Resolves the seat and session strictly from the server-side connection tag (never caller arguments). It reads the
+// engine's live sessions, vault and roster, which only the engine loop may touch: the runner calls it in `submit`
+// alone and keeps the answer by value for the run's start on a worker.
 using SeatConfigLookup =
     std::function<std::optional<WalledSeatConfig>(std::string_view caller_ai, AsyncConnectionTag conn)>;
 
@@ -211,11 +224,16 @@ struct WalledRunRequest {
     // Trusted server-owned base environment (`NAME=VALUE`, e.g. for PinnedHelper / admin unwalled runs).
     std::vector<std::string> server_env;
 
-    // Authorized server-injected secrets (e.g. `nexus_secrets exec` or `GH_TOKEN`): appended post-plan,
-    // wiped from parent RAM right after `Process::spawn`, and scrubbed across all output streams.
-    std::vector<std::pair<std::string, vault::SecretBytes>> injected_secrets;
+    // Authorized server-injected secrets (e.g. `nexus_secrets exec` or `GH_TOKEN`). Their names are checked at
+    // submit. Their values are fetched by `fetch_secrets` only when the run starts, inside the job's work on a
+    // worker thread (never while the run waits for a worker); it must give exactly `secret_names`. They are
+    // appended post-plan, wiped from parent RAM right after `Process::spawn`, and scrubbed across all output.
+    std::vector<std::string> secret_names;
+    std::function<core::platform::Status(std::vector<std::pair<std::string, vault::SecretBytes>>& out)>
+        fetch_secrets;
 
-    // 0 means unbounded (`deadline_ms = 0`); > 0 produces `"Timed out after N s"` on expiry.
+    // 0 means unbounded (`deadline_ms = 0`); > 0 produces `"Timed out after N s"` on expiry. It counts from the
+    // run's start (its work), as v1.0.80's helper timeout starts at spawn, never from submit.
     std::uint64_t timeout_ms = 0;
 
     // Optional override for output truncation; `std::nullopt` uses `OutputCapSpec::for_tool(tool_name)`.
@@ -288,10 +306,15 @@ public:
 
 private:
     struct StreamHub;
+    // Lets a started job's work reach this runner (to build its plan) only while the runner lives.
+    struct Link;
 
     [[nodiscard]] std::uint64_t now_ms() const;
     [[nodiscard]] core::platform::Status prepare_request(const WalledRunRequest& req,
+                                                         const WalledSeatConfig& seat,
                                                          WalledPreparedSpawn& out_prepared) const;
+    // Engine loop only: the caller's seat as it is now, by value.
+    [[nodiscard]] core::platform::Status resolve_seat(const WalledRunRequest& req, WalledSeatConfig& out) const;
     std::size_t drain_stream_chunks_internal(std::optional<std::uint64_t> only_job_id);
 
     AsyncJobCoordinator& coordinator_;
@@ -300,6 +323,7 @@ private:
     core::platform::Status helper_dir_status_;
     std::shared_ptr<WalledProcessBackend> backend_;
     std::shared_ptr<StreamHub> stream_hub_;
+    std::shared_ptr<Link> link_;
 };
 
 }  // namespace nexus::app::engine

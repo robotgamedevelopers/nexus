@@ -138,8 +138,6 @@ void test_desktop_slash_command_suite(const char* repo_root) {
                                 "malformed /model with extra args produced usage notice");
         submit_expecting_notice("/info extra", "Use /info",
                                 "malformed /info with extra arg produced usage notice");
-        submit_expecting_notice("/select example", "Use /account",
-                                "/select produced account hint notice");
         submit_expecting_notice("/help", "/help is unavailable in this client",
                                 "/help produced unavailable notice");
 
@@ -151,6 +149,24 @@ void test_desktop_slash_command_suite(const char* repo_root) {
 
         // 4. Path-like non-slash prompt (/tmp/example ...) routes as a normal Turn 2 prompt.
         const std::size_t before_t2 = desktop.transcript(alpha_id)->committed_entries().size();
+        // A command that is gone: the window says so itself, and the words stay to be mended. The line is the window's own, until the server's next.
+        {
+            namespace ci = nexus::core::interface;
+            ci::Input input;
+            input.kind = ci::InputKind::text;
+            input.text = "/select example";
+            desktop.window().route_input(input);
+            input = {};
+            input.kind = ci::InputKind::key_down;
+            input.key_sym = 13;
+            desktop.window().route_input(input);
+            const auto& said = desktop.transcript(alpha_id)->committed_entries().back();
+            require(said.kind == window::TranscriptEntryKind::Notice && said.text.find("Use /account") != std::string::npos,
+                    "/select produced account hint notice");
+            auto& draft = desktop.shell().draft_for_session(alpha_id);
+            require(draft.text == "/select example" && desktop.window_sync()->pending_command_count() == 0, "and was not sent");
+            draft = window::DraftState{};
+        }
         desktop.type_and_submit(alpha, kTurn2PathPrompt);
         require(desktop.pump_until([&] {
                     const auto* view = desktop.transcript(alpha_id);

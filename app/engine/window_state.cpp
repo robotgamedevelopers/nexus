@@ -15,13 +15,16 @@ constexpr Section kSections[] = {
     {"window", window_sections::window, true},
     {"lock", window_sections::lock, true},
     {"link", window_sections::link, true},
+    {"clock", window_sections::clock, false},
     {"tabs", window_sections::tabs, false},
     {"session", window_sections::session, false},
+    {"cursor", window_sections::cursor, false},
     {"prompt", window_sections::prompt, false},
     {"menu", window_sections::menu, false},
     {"modal", window_sections::modal, false},
     {"secrets", window_sections::secrets, false},
     {"find", window_sections::find, false},
+    {"transcript", window_sections::transcript, false},
     {"terminal", window_sections::terminal, false},
 };
 

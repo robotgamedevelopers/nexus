@@ -131,6 +131,7 @@ if(NOT NEXUS_V1_LEGACY)
         install(TARGETS nexus_app BUNDLE DESTINATION .)
     endif()
 
+    include(cmake/v2_silent_tests.cmake)
     include(cmake/no_test_timeouts.cmake)
     return()
 endif()

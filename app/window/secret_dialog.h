@@ -49,6 +49,7 @@ struct AskCardState {
     std::string vault_scope;
     std::string request_id;
     bool ai_initiated = false;
+    std::string line;                   // what the request says of itself, in its asker's name; empty for none
     AskPillState pill;
     std::string error_message;
     // R240: VaultPage::Message ("Stored...") is permanently removed.
@@ -79,7 +80,8 @@ public:
                                               std::string ai_name,
                                               std::string account,
                                               std::string key_name,
-                                              std::string request_id);
+                                              std::string request_id,
+                                              std::string line = {});
 
     // R240: Paste populates centered masked pill WITHOUT closing before Enter.
     [[nodiscard]] Status paste(std::string_view text);
@@ -87,6 +89,9 @@ public:
     // The field now holds `text`, as a text field with a caret of its own gives it: all of it, empty too. A line end at
     // its end goes, as in a paste; one inside it, or more than the field holds, is refused and nothing changes.
     [[nodiscard]] Status set_typed(std::string_view text);
+    // What the keyboard or a paste brought, after what is there: all of it, or, when any of it cannot be, none, and the
+    // card says why. A value is never stored as less than what was given.
+    [[nodiscard]] Status insert_text(std::string_view text);
     void backspace();
 
     // R240: Enter saves; success closes immediately with zero confirmation popup;
@@ -111,7 +116,8 @@ private:
                      std::string account,
                      std::string key_name,
                      std::string request_id,
-                     bool ai_initiated);
+                     bool ai_initiated,
+                     std::string line);
 
     AskCardState card_;
     std::optional<SecretResultNotice> last_notice_;

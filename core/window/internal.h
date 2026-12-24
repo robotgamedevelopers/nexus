@@ -57,10 +57,14 @@ inline void copy_rows_rgba(const std::uint8_t* src, std::uint32_t src_stride,
     }
 }
 
-inline Status validate_surface_upload(const SurfaceDesc& desc, bool has_pixels, std::uint32_t& out_row_bytes, std::size_t& out_need) noexcept {
+// `half_floats`: the host can show rgba16f from this surface; one that cannot refuses it rather than read it as bytes.
+inline Status validate_surface_upload(const SurfaceDesc& desc, bool has_pixels, std::uint32_t& out_row_bytes, std::size_t& out_need,
+                                      bool half_floats = false) noexcept {
+    if (desc.format == PixelFormat::rgba16f && !half_floats)
+        return Status{Code::invalid, 0, "surface upload: this host shows no half-float surface"};
     if (desc.width_px == 0 || desc.height_px == 0 || desc.width_px > kMaxSurfaceDimension || desc.height_px > kMaxSurfaceDimension)
         return Status{Code::invalid, 0, "surface upload: dimensions out of bounds"};
-    const std::uint64_t rb = static_cast<std::uint64_t>(desc.width_px) * 4ull;
+    const std::uint64_t rb = static_cast<std::uint64_t>(desc.width_px) * bytes_per_pixel(desc.format);
     const std::uint64_t need = rb * static_cast<std::uint64_t>(desc.height_px);
     if (rb > 0x7fffffffull || need > 0x7fffffffull) return Status{Code::too_long, 0, "surface upload: byte size overflow"};
     if (has_pixels) {

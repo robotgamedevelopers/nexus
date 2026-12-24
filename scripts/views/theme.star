@@ -187,7 +187,7 @@ ALLOWED_ROOT_KEYS = [
 ]
 
 # show, unset and undo still read these. Set is refused: the frame does not apply them.
-# The 39 are origin/main's client settings this list added. ui_fonts and ui_keys were already
+# These are origin/main's client settings this list added. ui_fonts and ui_keys were already
 # listed; the frame applies the canvas colour and the selected-tab opacity, and nothing from those two.
 # overlay_opacity, ui_flags, ui_style, transcript_style, tab_labels, window_keys,
 # lock_idle_minutes and the other tab_style fields can still be set, though v2's frame
@@ -196,12 +196,11 @@ ALLOWED_ROOT_KEYS = [
 UNAPPLIED_ROOTS = [
     "account_auto_label", "account_picker_keys", "account_picker_shortcuts",
     "account_shortcuts", "account_switch_keys", "centered_account_menu", "clear_draft_keys",
-    "clock", "close_session", "command_help", "copy_message_keys", "find_bar_keys", "find_keys",
+    "close_session", "command_help", "copy_message_keys", "find_bar_keys", "find_keys",
     "help", "hide_when_apps_open", "limit_choice_keys", "message_card", "modals",
     "notification_quiet_ais", "output_selection_keys", "phone", "prompt_commands",
     "prompt_selection_shortcuts", "prompt_style", "quote_style", "reload_dashboard_keys",
-    "repeating_keys", "show_tabs", "sign_in_on_select", "sounds",
-    "tab_navigation", "tab_navigation_wrap", "tab_types", "terminal_undo_close_kept",
+    "repeating_keys", "sign_in_on_select", "tab_types", "terminal_undo_close_kept",
     "terminal_undo_close_seconds", "transcript_scroll_keys", "ui_fonts", "ui_keys", "ui_text",
 ]
 
@@ -716,11 +715,41 @@ V1_LAYER_DEFAULTS = {
     },
 }
 
+def _header_problem(layer):
+    """Why the header's settings cannot be drawn with, "" when they can (v1.0.80: src/window_app.cpp clock names and
+    flags, by its limits: 7 weekdays and 12 months of at most 64 bytes, a clock's text of at most 256)."""
+    for name in ["show_tabs", "tab_navigation_wrap"]:
+        if type(layer.get(name, True)) != "bool":
+            return name + " must be true or false"
+    steps = layer.get("tab_navigation", {})
+    if type(steps) != "dict" or any([type(by) != "int" for by in steps.values()]):
+        return "tab_navigation maps a chord to how many tabs it steps, a whole number"
+    clock = layer.get("clock", {})
+    if type(clock) != "dict":
+        return "clock must be an object"
+    for name, value in clock.items():
+        if name == "visible":
+            if type(value) != "bool":
+                return "clock.visible must be true or false"
+        elif name in ["weekdays", "months"]:
+            count = 7 if name == "weekdays" else 12
+            if type(value) != "list" or len(value) != count or any([type(v) != "string" or len(v) > 64 for v in value]):
+                return "clock." + name + " must be " + str(count) + " names of at most 64 bytes"
+        elif name in ["am", "pm", "format"]:
+            if type(value) != "string" or len(value) > (256 if name == "format" else 64):
+                return "clock." + name + " must be a text of at most " + ("256" if name == "format" else "64") + " bytes"
+        else:
+            return "clock." + name + " is no setting the window knows"
+    return ""
+
 def resolve_theme(layer = {}, palette_name = "dark"):
     if type(layer) != "dict":
         return {"ok": False, "error": "layer must be a dict"}
     if "dashboards" in layer:
         return {"ok": False, "error": "dashboards is locked to the client profile"}
+    problem = _header_problem(layer)
+    if problem:
+        return {"ok": False, "error": problem}
     eff_mode = layer.get("theme_mode", palette_name)
     if type(eff_mode) != "string" or eff_mode not in PALETTES:
         return {"ok": False, "error": "theme_mode must be dark or high_contrast"}
@@ -806,6 +835,106 @@ def _unset_path(obj, parts):
             trail[i][parts[i]] = trail[i + 1]
     return trail[0]
 
+# The window's sounds (scripts/views/window_sounds.star plays them): the shipped cues, each field a layer names changed.
+# V1_COPY_CUE is the one cue v1.0.80 ships outside its config.json (src/window_app.h copyChirp).
+V1_COPY_CUE = {"from_hz": 1600, "to_hz": 480, "duration_ms": 32, "gain": 0.04}
+
+def merged_sounds(layer):
+    shipped = dict(V1_LAYER_DEFAULTS["sounds"], copy = V1_COPY_CUE)
+    yours = layer.get("sounds", {}) if type(layer) == "dict" else {}
+    return _merge_dict(shipped, yours) if type(yours) == "dict" else shipped
+
+# A part's fields and their ranges (v1.0.80 src/window_app.cpp, `sounds`).
+_CUE_NUMBERS = {
+    "from_hz": (40, 8000),
+    "to_hz": (40, 8000),
+    "duration_ms": (5, 1500),
+    "gain": (0, 1),
+    "notes": (1, 4),
+    "attack_ms": (0, 100),
+    "decay_ms": (0, 4000),
+    "sweep_ms": (0, 1000),
+    "gap_ms": (0, 1000),
+}
+_CUE_FLAGS = ["synth", "noise"]
+_CUE_SHAPE = ["attack_ms", "decay_ms", "sweep_ms", "noise"]
+
+def _cue_part(where, given):
+    if type(given) != "dict":
+        return {"error": where + " must be an object"}
+    part = {}
+    for field, bounds in _CUE_NUMBERS.items():
+        least, most = bounds
+        if field in given:
+            v = given[field]
+            if not _is_num(v) or v < least or v > most:
+                return {"error": "{}.{} must be a number from {} to {}".format(where, field, least, most)}
+            part[field] = v
+    for field in _CUE_FLAGS:
+        if field in given:
+            if type(given[field]) != "bool":
+                return {"error": "{}.{} must be true or false".format(where, field)}
+            part[field] = given[field]
+    notes = part.get("notes", 1)
+    if notes != int(notes):
+        return {"error": where + ".notes must be a whole number"}
+    if notes != 1 and [f for f in _CUE_SHAPE if part.get(f, 0)]:
+        return {"error": where + ".notes must be 1 with attack_ms, decay_ms, sweep_ms or noise"}
+    return {"part": part}
+
+def cue_parts(sounds, name):
+    """The cue `name` of `sounds`, as v1.0.80 reads one: an object is one part; {"parts": [...]} is two to four, each an
+    object or the name of a cue that is one part; a string is another cue's name. {"parts": [...]}, none for a name with
+    no entry (silent), or {"error": why}."""
+    where = "sounds." + name
+    if name not in sounds:
+        return {"parts": []}
+    given = sounds[name]
+    if type(given) == "string":
+        if type(sounds.get(given, None)) != "dict":
+            return {"error": "{} names {}, which is no cue of its own".format(where, repr(given))}
+        given = sounds[given]
+    if type(given) != "dict":
+        return {"error": where + " must be a cue or the name of one"}
+    if "parts" not in given:
+        one = _cue_part(where, given)
+        return {"parts": [one["part"]]} if "part" in one else one
+    rows = given["parts"]
+    if type(rows) != "list" or len(rows) < 2 or len(rows) > 4 or len(given) != 1:
+        return {"error": where + ".parts must be a list of 2 to 4 parts, with nothing beside it"}
+    parts = []
+    for i in range(len(rows)):
+        row = rows[i]
+        at = "{}.parts[{}]".format(where, i)
+        if type(row) == "string":
+            row = sounds.get(row, None)
+            if type(row) != "dict" or "parts" in row:
+                return {"error": "{} names {}, which is no cue of one part".format(at, repr(rows[i]))}
+        one = _cue_part(at, row)
+        if "part" not in one:
+            return one
+        if one["part"].get("gain", 0) <= 0:
+            return {"error": at + ".gain must be above 0"}
+        parts.append(one["part"])
+    return {"parts": parts}
+
+def check_setting(root, layer):
+    """Whether `layer`, just given a value under `root`, is one the window can use: {"ok": True}, or the reason."""
+    if root != "sounds":
+        return {"ok": True}
+    if type(layer.get("sounds", {})) != "dict":
+        return {"ok": False, "error": "sounds must be an object"}
+    sounds = merged_sounds(layer)
+    for name in sounds:
+        got = cue_parts(sounds, name)
+        if "error" in got:
+            return {"ok": False, "error": got["error"]}
+    return {"ok": True}
+
+def _still_fits(root, before, after):
+    # Taking a value back may not break a layer that fitted; one that did not fit can always be taken back.
+    return check_setting(root, after) if check_setting(root, before)["ok"] else {"ok": True}
+
 def apply_layer_op(layer, history, op, key = "", value = None, actor = "ai", reason = "", now_ms = 0):
     hist = list(history)
     if op == "show":
@@ -820,6 +949,9 @@ def apply_layer_op(layer, history, op, key = "", value = None, actor = "ai", rea
         if not lk["ok"]:
             return lk
         next_layer = _set_path(layer, last["key"].split("."), last["old_value"]) if last["had_old"] else _unset_path(layer, last["key"].split("."))
+        fits = _still_fits(last["key"].split(".")[0], layer, next_layer)
+        if not fits["ok"]:
+            return fits
         return {"ok": True, "layer": next_layer, "history": hist[:-1], "reverted": last}
 
     sp = _split_key(key)
@@ -839,6 +971,9 @@ def apply_layer_op(layer, history, op, key = "", value = None, actor = "ai", rea
         rt = resolve_theme(next_layer)
         if not rt["ok"]:
             return rt
+        fits = check_setting(parts[0], next_layer)
+        if not fits["ok"]:
+            return fits
         entry = {"ts_ms": now_ms, "actor": actor, "op": "set", "key": key, "had_old": prev["found"], "old_value": prev["value"], "new_value": value, "reason": reason}
         return {"ok": True, "layer": next_layer, "history": hist + [entry], "theme": rt["theme"]}
     if op == "unset":
@@ -846,6 +981,9 @@ def apply_layer_op(layer, history, op, key = "", value = None, actor = "ai", rea
         rt = resolve_theme(next_layer)
         if not rt["ok"]:
             return rt
+        fits = _still_fits(parts[0], layer, next_layer)
+        if not fits["ok"]:
+            return fits
         entry = {"ts_ms": now_ms, "actor": actor, "op": "unset", "key": key, "had_old": prev["found"], "old_value": prev["value"], "new_value": None, "reason": reason}
         return {"ok": True, "layer": next_layer, "history": hist + [entry], "theme": rt["theme"]}
     return {"ok": False, "error": "unknown nexus_ui op: " + str(op)}
@@ -932,11 +1070,62 @@ def test_theme_tokens_and_locked_refusals():
             fail("ui_keys.dismiss must be refused as locked: " + bad.get("error", ""))
 
     refused_sound = apply_layer_op({}, [], "set", "sounds.tab", "ding", "emma", "no")
-    if refused_sound["ok"] or refused_sound["error"] != "v2's window does not apply sounds yet.":
-        fail("set of sounds must be refused")
+    if refused_sound["ok"] or refused_sound["error"] != "sounds.tab names \"ding\", which is no cue of its own":
+        fail("a cue that names nothing must be refused")
+    for key, value in [
+        ("sounds.tab.gain", 0.2),
+        ("sounds.send", {"from_hz": 40, "to_hz": 8000, "notes": 4, "gain": 1}),
+        ("sounds.menu_open", {"parts": ["chick", {"from_hz": 500, "gain": 0.1}]}),
+        ("sounds.menu_open", "step"),
+        ("sounds.hold.gain", 0.05),
+    ]:
+        good = apply_layer_op({}, [], "set", key, value, "emma", "yes")
+        if not good["ok"]:
+            fail(key + " must be taken: " + good["error"])
+    mine = {"sounds": {"mine": {"gain": 0.1}, "tab": "mine"}}
+    broken = apply_layer_op(mine, [], "unset", "sounds.mine", None, "emma", "no")
+    if broken["ok"] or "sounds.tab names" not in broken["error"]:
+        fail("an unset that leaves a cue naming nothing must be refused")
+    added = {"key": "sounds.mine", "had_old": False, "old_value": None}
+    if apply_layer_op(mine, [added], "undo")["ok"]:
+        fail("and so must an undo")
+    if not apply_layer_op({"sounds": {"tab": "ding"}}, [dict(added, key = "sounds.tab")], "undo")["ok"]:
+        fail("a layer that did not fit can be taken back")
+    for key, value in [
+        ("sounds", []),
+        ("sounds.send.from_hz", 39),
+        ("sounds.send.to_hz", 8001),
+        ("sounds.send.duration_ms", 1501),
+        ("sounds.send.gain", 1.5),
+        ("sounds.send.gain", "loud"),
+        ("sounds.send.notes", 2.5),
+        ("sounds.send.synth", 1),
+        ("sounds.cancel.notes", 2),
+        ("sounds.menu_open", {"parts": ["chick"]}),
+        ("sounds.menu_open", {"parts": ["chick", "session_close"]}),
+        ("sounds.menu_open", {"parts": ["chick", {"from_hz": 500}]}),
+        ("sounds.menu_open", {"parts": ["chick", "step"], "gain": 1}),
+        # As v1, a shipped cue of one part keeps its fields under the layer's, so parts beside them are refused.
+        ("sounds.send", {"parts": ["chick", "step"]}),
+        ("sounds.send", 3),
+    ]:
+        bad_sound = apply_layer_op({}, [], "set", key, value, "emma", "no")
+        if bad_sound["ok"]:
+            fail(key + " must be refused: " + repr(value))
     refused_font = apply_layer_op({}, [], "set", "ui_fonts.body", "Serif", "emma", "no")
     if refused_font["ok"] or refused_font["error"] != "v2's window does not apply ui_fonts yet.":
         fail("set of ui_fonts must be refused")
     cleared = apply_layer_op({"sounds": {"tab": "ding"}}, [], "unset", "sounds.tab", None, "emma", "clear")
     if not cleared["ok"] or cleared["layer"].get("sounds", None) != None:
         fail("unset of sounds.tab must still clear it")
+
+def test_header_settings_are_checked():
+    good = {"show_tabs": False, "tab_navigation_wrap": False, "tab_navigation": {"Command+J": 1},
+            "clock": {"visible": False, "format": "{hour24}", "weekdays": ["a"] * 7, "months": ["b"] * 12, "am": "", "pm": ""}}
+    if not resolve_theme(good)["ok"]:
+        fail("the header's settings can be set: " + resolve_theme(good)["error"])
+    for bad in [{"show_tabs": 0}, {"tab_navigation": []}, {"tab_navigation": {"Command+J": "next"}}, {"tab_navigation_wrap": "no"},
+                {"clock": 0}, {"clock": {"weekdays": ["a"] * 6}}, {"clock": {"months": [1] * 12}}, {"clock": {"format": 7}},
+                {"clock": {"am": "x" * 65}}, {"clock": {"zone": "UTC"}}]:
+        if resolve_theme(bad)["ok"]:
+            fail("a value the header cannot be drawn with is refused")

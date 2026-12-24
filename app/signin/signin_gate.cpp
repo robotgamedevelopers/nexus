@@ -89,6 +89,14 @@ bool noSuchFamily(int e) {
 #endif
 }
 
+bool inUse(int e) {
+#if defined(_WIN32)
+    return e == WSAEADDRINUSE;
+#else
+    return e == EADDRINUSE;
+#endif
+}
+
 // Listens on `port` at the loopback address of `family`; kNoSocket, with why and the error, when it cannot.
 Socket listenOn(int family, std::uint16_t port, std::string* why, int* error) {
     *error = 0;
@@ -108,7 +116,8 @@ Socket listenOn(int family, std::uint16_t port, std::string* why, int* error) {
     {
         // The last sign-in's connections, closed by this side, hold the port for a minute after it (TIME_WAIT); a provider
         // whose redirect has one fixed port could not sign in again until then. A program that listens there now still
-        // refuses the bind. Windows has no such wait, and there the option would mean another thing.
+        // refuses the bind of the same address (on a Mac a listener on every
+        // address does not, and then the redirect, which names this one, comes here). Windows has no such wait, and there the option would mean another thing.
         int on = 1;
         setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
     }
@@ -200,7 +209,14 @@ void serveGate(const std::shared_ptr<SignInGate::Shared>& shared, SignInTarget t
     std::string why;
     int error = 0;
     std::vector<Socket> listeners;
-    const Socket v4 = listenOn(AF_INET, target.port, &why, &error);
+    // The gate before this one, of the same port, may still be closing: it is asked to stop, and does within kPollMs. A
+    // port that is held longer is another program's.
+    const std::uint64_t until = nowMs() + 10 * SignInGate::kPollMs;
+    Socket v4 = listenOn(AF_INET, target.port, &why, &error);
+    while (v4 == kNoSocket && inUse(error) && !shared->stop.load() && nowMs() < until) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        v4 = listenOn(AF_INET, target.port, &why, &error);
+    }
     if (v4 == kNoSocket) {
         fail("the sign-in's callback cannot be received on this machine: " + why);
         return;
@@ -208,7 +224,11 @@ void serveGate(const std::shared_ptr<SignInGate::Shared>& shared, SignInTarget t
     listeners.push_back(v4);
     // [::1] too: a browser may send `localhost` there first, and a port another program holds there would take the
     // callback. Bound, or the gate fails; only a machine with no IPv6 loopback at all goes on with 127.0.0.1 alone.
-    const Socket v6 = listenOn(AF_INET6, target.port, &why, &error);
+    Socket v6 = listenOn(AF_INET6, target.port, &why, &error);
+    while (v6 == kNoSocket && inUse(error) && !shared->stop.load() && nowMs() < until) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        v6 = listenOn(AF_INET6, target.port, &why, &error);
+    }
     if (v6 != kNoSocket) {
         listeners.push_back(v6);
     } else if (!noSuchFamily(error)) {
@@ -266,7 +286,10 @@ void serveGate(const std::shared_ptr<SignInGate::Shared>& shared, SignInTarget t
                 closeSocket(s);
                 continue;
             }
-            connections.push_back(Connection{s, std::string(), slot});
+            Connection made{s, std::string(), slot};
+            // Room for the longest request and one read more: a string that grew would free smaller copies unwiped.
+            made.bytes.reserve(CallbackGate::kRequestBytes + 2048);
+            connections.push_back(std::move(made));
         }
         // The connections polled this round are the first `polled`; any accepted above wait for the next.
         const std::size_t polled = fds.size() - listeners.size();

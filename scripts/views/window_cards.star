@@ -8,7 +8,7 @@ view(state, layer) gives the card that shows, [] for none; lock_view(state, laye
 What is typed is never here: the field's node names no value, and the state holds none (app/engine/window_state.h).
 """
 
-load("scripts/views/secret_words.star", "own_words")
+load("scripts/views/secret_words.star", words_of_ask = "ask_line")
 load("scripts/views/window_config.star", "client_config", "normal_chord", "ui_keys")
 load("scripts/views/window_help.star", "help_sheet")
 load("scripts/views/window_rules.star", "modals")
@@ -76,13 +76,10 @@ def _line(text, role, align = "center"):
     return {"kind": "label", "text": text, "role": role, "tone": "inverse", "wrap": "wrap", "align": align}
 
 def ask_line(ask):
-    """What an ask's card says: its reason, else what it is for; an AI's name before it (src/view.cpp askLine)."""
+    """What an ask's card says (secret_words.star ask_line); a sign-in's code has its own words."""
     if ask["kind"] == "code":
         return ""
-    line = ask["why"] or own_words(ask["own"], ask["account"], ask["what"])
-    if not line:
-        line = ask["account"] + ": " + ask["what"] if ask["account"] else ask["what"]
-    return ask["asker"] + ": " + line if ask["asker"] else line
+    return words_of_ask(ask["asker"], ask["account"], ask["what"], ask["why"], ask["own"])
 
 def _pill(config):
     ui = config["ui_style"]

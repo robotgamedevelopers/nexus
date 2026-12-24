@@ -122,6 +122,7 @@ struct Pair {
         window = std::make_unique<PrivateWindow>(link.window);
         serve();
     }
+    ~Pair() { server.reset(); }     // while what its end tells is still here
     void serve() {
         server.reset();
         PrivateServer::Hooks h;
@@ -278,6 +279,58 @@ void slow_link() {
     CHECK(states == 2 && p.window->state().requests.at(0).id == 50);
 }
 
+// A window that sends without end, and one that never reads: each costs the server a bounded piece a tick, and only its
+// own channel stops.
+void flood() {
+    std::vector<std::uint8_t> open{'N', 'X', 'P', 'V', static_cast<std::uint8_t>(PrivateFrame::Open), 17, 0, 0, 0};
+    open.resize(open.size() + 17, 1);
+    {
+        Pair p;
+        p.settle();
+        const std::uint64_t before = p.server->keys_made();
+        for (int i = 0; i < 5000; ++i) p.link.up.sent.push_back(open);
+        OneFrameLink::let_all(p.link.up);
+        for (int i = 0; i < 4; ++i) p.server->tick();
+        CHECK(p.server->keys_made() - before <= 4);
+    }
+    {
+        // Its link takes nothing: nothing is queued past the one frame it would not take, and nothing more is read.
+        Pair p;
+        p.settle();
+        p.link.down.refuse = true;
+        const std::uint64_t before = p.server->keys_made();
+        for (int round = 0; round < 50; ++round) {
+            for (int i = 0; i < 100; ++i) p.link.up.sent.push_back(open);
+            OneFrameLink::let_all(p.link.up);
+            p.server->tick();
+        }
+        CHECK(p.server->keys_made() - before <= 1);
+        CHECK(p.link.up.open.size() - p.link.up.at > 4000 * open.size());
+        const std::size_t all = p.link.down.all.size();
+        p.link.down.refuse = false;
+        p.server->tick();
+        CHECK(p.link.down.all.size() - all < 4096);
+        // What it sent is still a window's: a real one begun after it is served.
+        p.link.cut();
+        p.window->lost();
+        p.serve();
+        p.settle();
+        CHECK(p.window->linked());
+    }
+    {
+        // A body longer than any action is refused at its head, not gathered.
+        Pair p;
+        p.settle();
+        const std::uint64_t before = p.server->refused_frames();
+        const std::uint32_t n = kPrivateActionBytes + 1000;
+        p.link.up.sent.push_back({'N', 'X', 'P', 'V', 5, static_cast<std::uint8_t>(n), static_cast<std::uint8_t>(n >> 8),
+                                  static_cast<std::uint8_t>(n >> 16), 0});
+        OneFrameLink::let_all(p.link.up);
+        p.server->tick();
+        CHECK(p.server->refused_frames() == before + 1);
+    }
+}
+
 // The whole way of a value and of a sign-in's URL, through the hub: from the window's field to the keeper, and from the
 // runner to the window that holds the flow. Neither is in the bytes on the way, nor left in memory when it is freed.
 void nothing_left() {
@@ -379,6 +432,7 @@ int main() {
     new_server();
     hostile();
     slow_link();
+    flood();
     nothing_left();
     if (failures != 0) std::fprintf(stderr, "private_link_test: %d checks failed\n", failures);
     return failures == 0 ? 0 : 1;

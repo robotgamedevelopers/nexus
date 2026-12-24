@@ -5,6 +5,7 @@
 #include "pr/layout_value.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstdio>
 
 namespace nexus::app::window_prax {
@@ -18,25 +19,30 @@ int hex_digit(char c) {
     return -1;
 }
 
+// "oklch(0.86 0.1 235)": three numbers between spaces, L 0 to 1, C 0 to 1, H in degrees; what sRGB cannot show is
+// clamped channel by channel, as v1 shows it (src/view.cpp cursorFill).
+std::optional<PrColor> parse_oklch(std::string_view text) {
+    const std::string numbers(text.substr(6, text.size() - 7));
+    double lch[3] = {};
+    const char* at = numbers.c_str();
+    for (double& value : lch) {
+        char* next = nullptr;
+        value = std::strtod(at, &next);
+        if (next == at || !std::isfinite(value)) return std::nullopt;
+        at = next;
+    }
+    while (*at == ' ') ++at;
+    if (at != numbers.c_str() + numbers.size() || lch[0] < 0 || lch[0] > 1 || lch[1] < 0 || lch[1] > 1 || std::abs(lch[2]) > 360) return std::nullopt;
+    double rgb[3] = {};
+    prColorConvert(PrColorSpace_Oklch, PrColorSpace_Srgb, lch, rgb);
+    const auto channel = [](double v) { return static_cast<float>(std::clamp(v, 0.0, 1.0)); };
+    return PrColor{channel(rgb[0]), channel(rgb[1]), channel(rgb[2]), 1.0f};
+}
+
 }  // namespace
 
 std::optional<PrColor> parse_color(std::string_view hex) {
-    if (hex.size() < 64 && hex.substr(0, 6) == "oklch(") {
-        // (v1: src/view.cpp cursorFill)
-        const std::string text(hex);
-        double in[3] = {}, out[3] = {};
-        int end = 0;
-        if (std::sscanf(text.c_str(), "oklch(%lf %lf %lf)%n", &in[0], &in[1], &in[2], &end) != 3 ||
-            static_cast<std::size_t>(end) != text.size()) {
-            return std::nullopt;
-        }
-        for (const double v : in) {
-            if (!std::isfinite(v)) return std::nullopt;
-        }
-        prColorConvert(PrColorSpace_Oklch, PrColorSpace_Srgb, in, out);
-        const auto channel = [](double v) { return static_cast<float>(std::clamp(v, 0.0, 1.0)); };
-        return PrColor{channel(out[0]), channel(out[1]), channel(out[2]), 1.0f};
-    }
+    if (hex.size() > 7 && hex.substr(0, 6) == "oklch(" && hex.back() == ')') return parse_oklch(hex);
     if ((hex.size() != 7 && hex.size() != 9) || hex[0] != '#') return std::nullopt;
     std::uint32_t value = 0;
     for (std::size_t i = 1; i < hex.size(); ++i) {
@@ -103,7 +109,7 @@ bool Reader::color(const JsonValue& node, const char* name, std::optional<PrColo
     if (value == nullptr) return true;
     const auto* s = value->as_string();
     const auto parsed = s != nullptr ? parse_color(*s) : std::nullopt;
-    if (!parsed) return fail(where + "." + name + " is not a #rrggbb or #rrggbbaa colour");
+    if (!parsed) return fail(where + "." + name + " is not a #rrggbb, #rrggbbaa or oklch(L C H) colour");
     out = parsed;
     return true;
 }
@@ -195,12 +201,12 @@ float Frame::sides(PrLayoutNode node) {
     return inset(PrRectSide_Left) + inset(PrRectSide_Right);
 }
 
-float Frame::advance(std::string_view text, PrKitTextRole role) {
-    if (kit->fonts[role] == nullptr || shaper == nullptr) return 0.0f;
+float Frame::advance(std::string_view text, PrTextFont* font) {
+    if (font == nullptr || shaper == nullptr) return 0.0f;
     if (measure_ == nullptr) measure_ = prTextLayoutCreate();
     PrTextLayoutDesc desc{};
     desc.text = view_of(text);
-    desc.font = kit->fonts[role];
+    desc.font = font;
     desc.shaper = shaper;
     prTextLayoutSet(measure_, &desc);
     return std::ceil(prTextLayoutExtent(measure_).x);
