@@ -286,14 +286,12 @@ void run(const std::string& self, const std::string& root) {
     require(nexus.pair().done(), "nexus has quit");
     require(took < std::chrono::seconds(9), "neither child had to be ended");
     must(nexus.draft() == "last keys", "the last keys are saved: '" + nexus.draft() + "'");
-    ae::EngineConfig config;
-    config.state_dir = nexus.state().string();
-    config.repo_root = root;
-    config.login_home = config.state_dir + "/home";
-    config.day1_bridge_nova_clis = false;
-    ae::UnifiedServerEngine again(config);
-    const auto opened = again.open();
-    must(opened.ok(), "the store was left closed: " + opened.what);
+    // The store's one owner has let it go: another takes it at once.
+    namespace store = nexus::app::store;
+    const auto files = store::make_os_fs();
+    std::unique_ptr<store::Store> again;
+    const auto opened = store::Store::open(*files, (nexus.state() / "store").string(), store::OpenOptions{}, again);
+    must(opened.is_ok(), "the store was left closed: " + opened.message());
 }
 
 }  // namespace

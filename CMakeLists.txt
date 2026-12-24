@@ -69,6 +69,12 @@ if(NOT NEXUS_V1_LEGACY)
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/tests/vendor_provenance_test.cmake")
     set_tests_properties(v2_vendor_provenance_check PROPERTIES LABELS check)
 
+    # vendor/crates holds exactly the locked crates, with licences that allow it (cmake/cargo_vendor.cmake).
+    add_test(NAME cargo_vendor_manifest_test
+        COMMAND "${CMAKE_COMMAND}" "-DREPO_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/tests/cargo_vendor_manifest_test.cmake")
+    set_tests_properties(cargo_vendor_manifest_test PROPERTIES LABELS check)
+
     # Tier 2 & Tier 3: Engine (app/ A1-A13 + nexus-engine + application.{dylib,so} + Nexus.app)
     # and Scripts (scripts/ S1-S9) on macOS client + macOS/Linux server cutover targets.
     if(_nexus_v2_mode STREQUAL "UNIFIED")

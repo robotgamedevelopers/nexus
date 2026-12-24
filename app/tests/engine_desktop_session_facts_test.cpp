@@ -4,6 +4,7 @@
 // window shows them (the /usage card, the working bar's pips and /agents).
 #include "desktop_test_harness.h"
 #include "app/sync/session_info.h"
+#include "app/sync/sync_facts.h"
 
 #include <cstdint>
 #include <iostream>
@@ -169,6 +170,29 @@ void test_usage_and_child_agents_reach_the_window(const char* repo_root) {
         host.enqueue_stdout("alpha", tool_result("tu-2"));
         require(desktop.pump_until([&] { return desktop.shell().agents_for_session(alpha_id) == nullptr; }),
                 "the window holds no agents at work once the last child ended");
+
+        // The goal its harness says it holds reaches the window and its scripts, and goes when it is met (v1
+        // SessionInfo::goal). The harness holding none, there is no record.
+        const auto shown_goal = [&](std::uint64_t sid) {
+            const auto g = sync::read_replicated_session_goal(*desktop.window_sync(), sid);
+            return g ? g->goal : std::string();
+        };
+        const auto goal_record = [&] { return server.store().get(sync::kKindSessionGoal, std::to_string(alpha_id)); };
+        require(!goal_record().has_value(), "no goal, no record");
+        host.enqueue_stdout(
+            "alpha", R"({"type":"system","subtype":"local_command_output","content":"Goal set: every test passes"})");
+        require(desktop.pump_until([&] { return shown_goal(alpha_id) == "every test passes"; }),
+                "the goal the harness holds reached the window");
+        require(shown_goal(beta_id).empty(), "alpha's goal did not reach beta");
+        require(sync::record_facts_json(sync::kKindSessionGoal, *goal_record()).value_or("").find(
+                    R"("goal":"every test passes")") != std::string::npos,
+                "a script reads the goal");
+        const auto goal_version = goal_record()->version;
+        desktop.pump(16);
+        require(goal_record()->version == goal_version, "idle ticks do not rewrite the goal");
+        host.enqueue_stdout("alpha", R"({"type":"active_goal","value":null})");
+        require(desktop.pump_until([&] { return shown_goal(alpha_id).empty(); }), "a goal that is met leaves the window");
+        require(!goal_record().has_value(), "and its record goes");
 
         // /model changes what the session is: the info record is rewritten and the window follows.
         const auto before_model = info_version();

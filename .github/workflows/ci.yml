@@ -129,12 +129,18 @@ jobs:
       # A build directory sees the shared checkout's sources with the times it last saw them (fleet-build).
       - name: Source times, as planted
         run: bash .github/source-times.sh --selftest
+      # The v2 per-area jobs' kept build directories do the same: a header another job gave an old time is rebuilt.
+      - name: A kept v2 build directory rebuilds a changed source whatever its time, as planted
+        run: bash tests/ci/v2-build-env-test.sh
       # The self-tests below need no nexus build, so they run here rather than in the linux job, whose 2 minutes go to
       # the build and the tier_pr tests (8 s of it, serially, in run 47249788595).
       # The ctest wrapper every CI ctest call goes through fails a skipped or disabled test and a selection of none:
       # its planted cases (tests/ci/ctest-skips) say so.
       - name: The ctest wrapper refuses a skipped test and an empty selection
         run: bash .github/ctest-selftest.sh
+      # nightly.yml v2-models ends a cut run's checks and removes their TLC states with this script.
+      - name: A cut model check is ended and its states removed, as planted
+        run: bash .github/tlc-states-selftest.sh
       # The tailscale jobs' cache prune, eight at once over planted stale directories, as two jobs on one machine run it.
       - name: The tailscale cache prune holds under concurrent jobs
         run: bash .github/tailscale-cache.sh --selftest
@@ -146,6 +152,10 @@ jobs:
       # planted leg results (timed out, no runner, cancelled, missing, optional), no network.
       - name: The everywhere verdict, as planted
         run: python3 -I .github/everywhere_test.py
+      # cancel-stale deletes a cancelled run on a ready pull request's head only when a newer run of the same workflow on
+      # that head superseded it and no job in it failed: planted runs, no network.
+      - name: The superseded-run sweep, as planted
+        run: python3 -I .github/cancel_stale_test.py
       # Each per-area workflow's legs start on a pull request only when it changes a path the area builds from
       # (.github/areas.txt): the answer for planted changed files (tests/ci/area-paths), and every pattern names a
       # tracked file (git's index, so this runs after the v2 trees are removed from the working tree as well).

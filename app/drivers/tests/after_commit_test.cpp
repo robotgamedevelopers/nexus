@@ -18,6 +18,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -50,7 +51,7 @@ public:
     }
     Status close_stdin() override { return Status::ok(); }
     Status read_lines(int, std::vector<std::string>& lines_out, bool& eof_out) override {
-        lines_out.clear();
+        lines_out = std::exchange(to_read, {});
         eof_out = false;
         return Status::ok();
     }
@@ -58,6 +59,7 @@ public:
     Status terminate(bool) override { return Status::ok(); }
     std::int64_t pid() const override { return 4848; }
     std::vector<std::string> written;
+    std::vector<std::string> to_read;
 
 private:
     const bool* fail_;
@@ -113,6 +115,11 @@ void preempt_yield_write_fails() {
     mgr->set_wall_wrapper(pass_through_wall);
     admin_only(*mgr);
     CHECK(mgr->create_or_update_session(made_up_config("agy", Harness::Antigravity, "")).is_ok());
+    // Antigravity opens its session (request 2, after initialize) before its first prompt (row 2.3).
+    CHECK(mgr->start_driver("agy").is_ok() && host.last != nullptr);
+    if (host.last == nullptr) return;
+    host.last->to_read = {R"({"jsonrpc":"2.0","id":2,"result":{"sessionId":"made-up-session"}})"};
+    CHECK(mgr->poll_session("agy", 0, 1).is_ok());
     std::uint64_t turn = 0;
     CHECK(mgr->submit_prompt("agy", "made-up first prompt", &turn, false, 1).is_ok() && turn != 0);
     CHECK(mgr->begin_mcp_wait("agy", "made-up-nonce", "nexus_bus_status").is_ok());

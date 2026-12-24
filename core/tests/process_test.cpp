@@ -196,6 +196,25 @@ void left_group() {
     CHECK(gone(pid));
 }
 
+#if !defined(_WIN32)
+// Each child leads a group of its own once spawn returns, on the fork path too (macOS takes it for a descriptor
+// limit): the parent alone sets the group while the child waits at a gate before exec (internal.h).
+void own_group() {
+    for (int i = 0; i < 50; ++i) {
+        SpawnOptions options;
+        if (i % 2 == 1) options.limits.max_open_files = 256;
+        Child c;
+        CHECK_OK(start({"wait-exit", "0"}, c, options));
+        const pid_t pid = static_cast<pid_t>(c.process.pid());
+        CHECK(pid > 0 && ::getpgid(pid) == pid);
+        c.input.reset();  // the child reads to the end of its input, then exits
+        ExitStatus status;
+        CHECK_OK(c.process.wait(status));
+        CHECK(!status.signaled && status.code == 0);
+    }
+}
+#endif
+
 // Dropped unreaped: killed and reaped, no zombie left.
 void drop_reaps() {
     std::int64_t pid = 0;
@@ -545,6 +564,8 @@ int main(int argc, char** argv) {
     phase("drop_reaps");
     drop_reaps();
 #if !defined(_WIN32)
+    phase("own_group");
+    own_group();
     phase("foreground_reap_lost");
     foreground_reap_lost();
     phase("deferred_reap_isolated");

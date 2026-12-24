@@ -1,0 +1,130 @@
+// PORT.md piece D2: which sessions want the person reaches the window's Starlark through the real engine, ServerSync
+// and WindowSync: a turn that ends in a question marks its session, a window that views it clears the mark, the window
+// reads what the server holds it to view, and a window whose link ends views nothing.
+#include "desktop_test_harness.h"
+#include "app/sync/attention_record.h"
+
+#include <iostream>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace {
+
+using namespace nexus::app;
+namespace fs = std::filesystem;
+using nexus::app::test::Desktop;
+using nexus::app::test::PerSessionMockHost;
+using nexus::app::test::Scratch;
+using nexus::app::test::make_text_delta;
+using nexus::app::test::require;
+using nexus::app::test::write_fixture;
+using nexus::app::test::write_roster_fixtures;
+
+constexpr char kProbe[] = "scripts/views/attention_probe.star";
+constexpr char kPrompt[] = "Look at the two fixes.";
+constexpr char kBreak[] = "Now break.";
+constexpr char kQuestion[] = "Which one should I land?";
+
+std::string call(Desktop& desktop, const char* fn) {
+    const auto result = desktop.window().call_view(kProbe, fn);
+    if (!result.ok) throw std::runtime_error(std::string(fn) + " failed: " + result.error);
+    return result.result_json;
+}
+
+void test_attention(const char* repo_root) {
+    Scratch state("nexus-attention");
+    write_roster_fixtures(state.path,
+                          R"({"version":2,"ais":[{"name":"alpha","accounts":["fixture"],"admin":true}]})");
+    const fs::path game = state.path / "game-copy";
+    fs::create_directories(game);
+    fs::copy(fs::path(repo_root) / "scripts", game / "scripts", fs::copy_options::recursive);
+    write_fixture(game / kProbe,
+                  "def marks():\n"
+                  "    return [r[\"facts\"][\"reason\"] + \"/\" + r[\"facts\"][\"text\"] for r in sync_facts(\"session_attention\")]\n"
+                  "def views():\n"
+                  "    return [r[\"facts\"][\"session_id\"] for r in sync_facts(\"window_view\")]\n"
+                  "def runs():\n"
+                  "    return [r[\"facts\"][\"run\"] > 0 for r in sync_facts(\"server_run\")]\n");
+    PerSessionMockHost host([](const std::string&, std::string_view line) -> std::vector<std::string> {
+        if (line.find(kBreak) != std::string_view::npos) {
+            return {
+                R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"at-2"}}})",
+                make_text_delta("Shall I try again?"),
+                R"({"type":"result","subtype":"error_during_execution","is_error":true,"result":"the harness broke"})",
+            };
+        }
+        if (line.find(kPrompt) == std::string_view::npos) return {};
+        return {
+            R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"at-1"}}})",
+            make_text_delta(kQuestion),
+            R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_stop","index":0}})",
+            R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_stop"}})",
+            std::string(R"({"type":"result","subtype":"success","is_error":false,"result":")") + kQuestion + R"("})",
+        };
+    });
+    bus::ManualClock clock;
+    engine::EngineConfig config;
+    config.state_dir = state.path.string();
+    config.game_dir = game.string();
+    config.day1_bridge_nova_clis = false;
+    config.server_guid = "0193a6f2-4c1e-7d3b-9a52-61f0c8e2b8f6";
+    config.clock_override = &clock;
+    config.driver_process_host_override = &host;
+    config.local_roster_window = true;
+    engine::UnifiedServerEngine server(config);
+    const auto opening = server.open();
+    if (!opening.ok()) throw std::runtime_error("fresh server: " + opening.what);
+
+    std::uint64_t id = 0;
+    std::string client;
+    {
+        Desktop desktop(server, config);
+        const auto alpha = desktop.tab("alpha");
+        id = alpha.session_id;
+        client = desktop.window_sync()->client_id();
+        require(desktop.pump_until([&] { return call(desktop, "runs") == "[true]"; }), "the window reads the server's run");
+        require(call(desktop, "marks") == "[]" && call(desktop, "views") == "[]", "no mark and no view at first");
+
+        desktop.type_and_submit(alpha, kPrompt);
+        require(desktop.pump_until([&] {
+                    return call(desktop, "marks") == std::string("[\"question/") + kQuestion + "\"]";
+                }),
+                "the question marks the session, with its text");
+
+        require(server.attention().view(client, id).is_ok(), "the window views the session");
+        require(desktop.pump_until([&] {
+                    return call(desktop, "marks") == "[]" && call(desktop, "views") == "[" + std::to_string(id) + "]";
+                }),
+                "the mark is cleared, and the window reads what it is held to view");
+
+        // A turn that breaks marks nothing, whatever it said last: the real driver manager shows the session idle again.
+        require(server.attention().view(client, 0).is_ok(), "the window looks away");
+        desktop.type_and_submit(alpha, kBreak);
+        require(desktop.pump_until([&] {
+                    const auto* snap = server.drivers().session(std::to_string(id));
+                    return snap->last_turn_errored && snap->open_turn == 0;
+                }),
+                "the turn broke");
+        desktop.pump(16);
+        require(call(desktop, "marks") == "[]", "a broken turn is no question to the person");
+        require(server.attention().view(client, id).is_ok(), "the window views it again");
+    }
+    server.stop_sync_channel();
+    require(server.attention().desk().viewers() == 0, "a window whose link ended views nothing");
+    require(!server.store().get(sync::kKindWindowView, client).has_value(), "and its record is gone");
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    try {
+        require(argc == 2, "expected the Nexus source root");
+        test_attention(argv[1]);
+        std::cout << "desktop attention: passed\n";
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}
