@@ -146,10 +146,16 @@ std::vector<std::string> DriverSessionManager::untaken_of_turn(Runtime& rt) cons
 void DriverSessionManager::give_back_failed_turn(Runtime& rt) {
     rt.settings.turn_changed.reset();
     auto texts = untaken_of_turn(rt);
+    // A goal command goes back as one (goal_command.cpp); its entry is no prompt's to wait for.
+    const auto is_command = [&](const std::string& text) {
+        return harness_holds_goals(rt.snap.config.harness) && text.rfind("/goal ", 0) == 0;
+    };
     for (auto it = texts.rbegin(); it != texts.rend(); ++it) {
-        rt.snap.queue.push_front(SessionSnapshot::QueuedPrompt{*it, false, false});
+        rt.snap.queue.push_front(SessionSnapshot::QueuedPrompt{*it, false, false, is_command(*it), is_command(*it)});
     }
-    for (auto& text : texts) rt.take.returned.push_back(std::move(text));
+    for (auto& text : texts) {
+        if (!is_command(text)) rt.take.returned.push_back(std::move(text));
+    }
 }
 
 void DriverSessionManager::say_cut_with_turn(Runtime& rt) {

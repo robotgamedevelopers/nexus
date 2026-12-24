@@ -236,13 +236,43 @@ void test_the_clear_is_owed_until_done() {
     CHECK(!m.snap().goal_clear_owed);
 }
 
-// Refused: nothing is shown, and the AI is told before its next prompt, which shows it to nobody.
+// Refused, or never answered: nothing is shown, and the AI is told before its next prompt, which shows it to nobody.
 void test_a_refusal_is_told_to_the_ai() {
-    Rig r(Harness::Mock);
+    Rig r(Harness::Claude);
     r.send("one");
-    r.say(proto::encode_driver_message(proto::Goal{"refused", "goals are off"}));
+    r.goal("win");
+    r.claude_says("Goals are off");
+    r.claude_says("Compacted");                 // no answer to a goal command
     CHECK(r.snap().goal.empty());
-    CHECK(r.snap().summary_owed.find("did not take the goal command: goals are off. No goal is set.") != std::string::npos);
+    r.send("two");
+    r.done("two");                              // the turn it was refused in had not told the AI
+    CHECK(r.lines.back().find("did not take the goal command: Goals are off. No goal is set.") != std::string::npos);
+    CHECK(r.count("Compacted") == 0 && r.shown().find("Goals are off") == std::string::npos);
+    r.done("two");
+    r.send("three");
+    CHECK(r.lines.back().find("Goals are off") == std::string::npos);      // told once
+    r.done("three");
+    r.goal("draw");
+    r.say(kResult);
+    r.send("four");
+    CHECK(r.lines.back().find("without running its /goal command") != std::string::npos);
+}
+
+// Written into a turn that hits a limit, it waits for the next one, a command still; into one whose driver goes, the person
+// is told that it may not have arrived.
+void test_a_goal_in_a_turn_that_fails() {
+    Rig r(Harness::Claude);
+    r.send("one");
+    r.goal("win");
+    r.say(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","message":"out"}})");
+    CHECK(r.snap().open_turn == 0 && r.snap().queue.size() == 1 && r.snap().queue.front().command);
+    CHECK(r.shown() == "one|/goal win|");
+    Rig g(Harness::Claude);
+    g.send("one");
+    g.goal("win");
+    g.host.exit_all(1);
+    g.poll();
+    CHECK(g.snap().queue.empty() && g.snap().transcript.back().text.find("may not have reached ada") != std::string::npos);
 }
 
 // Another harness: a goal that waited for the old one is kept by nexus for one that holds none, never sent as a word.
@@ -301,6 +331,10 @@ void test_codex_is_asked_on_its_thread() {
         break;
     }
     CHECK(!r.snap().goal_clear_owed);
+    // Stopped before Codex has answered: the clear goes all the same.
+    r.goal("late");
+    CHECK(r.mgr->blank_slate("1").is_ok());
+    CHECK(r.count("thread/goal/clear") == 3 && r.snap().goal_clear_owed);
 }
 
 // A harness with no goals of its own: the text goes now, and again when due, once however late, never while it waits,
@@ -350,6 +384,7 @@ int main() {
     test_a_stop_ends_it();
     test_the_clear_is_owed_until_done();
     test_a_refusal_is_told_to_the_ai();
+    test_a_goal_in_a_turn_that_fails();
     test_a_waiting_goal_and_another_harness();
     test_a_stop_while_it_is_set();
     test_codex_is_asked_on_its_thread();

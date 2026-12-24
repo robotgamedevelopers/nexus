@@ -2577,6 +2577,9 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                     events_out.push_back(proto::Goal{"set", content.substr(kSet.size())});
                 } else if (content.compare(0, 12, "Goal cleared") == 0 || content == "No goal set") {
                     events_out.push_back(proto::Goal{"cleared", {}});
+                } else {
+                    // Why it did not take a goal command, when one waits for its answer (session_goal.cpp).
+                    events_out.push_back(proto::Goal{"said", content.substr(0, 400)});
                 }
             }
             if (subtype == "init") {

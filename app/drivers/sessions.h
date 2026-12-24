@@ -175,6 +175,10 @@ struct SessionSnapshot {
     std::string account_request;    // the request that last chose an account: one done again changes nothing
     // Closed by the person (session_account.cpp): nothing starts its driver until it is loaded.
     bool closed = false;
+    // What the AI is told before its next prompt, shown nowhere, until a turn has carried it; and how much of it the open
+    // turn carries.
+    std::string note_owed;
+    std::uint64_t note_carried = 0;
     // What a harness that has none of this conversation is told before its first prompt, until a turn has carried it.
     std::string summary_owed;
     // The account the person sees: the chosen one, even before it is taken.
@@ -572,6 +576,7 @@ private:
             std::uint64_t goal_turn = 0;        // the turn whose goal command the harness has not answered
             std::uint32_t goal_waits = 0;       // how many it has and has not answered
             bool goal_clears = false;           // a clear is among them
+            bool codex_asked = false;           // Codex was asked to set one and has said nothing of its goal since
             std::string first = {};             // with none chosen, the model this driver runs on: the first it was offered
             std::string given = {};             // Claude: the model it was last given, by its own value; empty: none
         };
@@ -655,7 +660,8 @@ private:
     // goal_command.cpp
     void end_goal_on_stop(Runtime& rt) const;
     void note_goal_command(Runtime& rt, std::uint64_t turn, std::string_view command) const;
-    void settle_goal_turn(Runtime& rt, std::uint64_t turn, bool carried_out) const;
+    void settle_goal_turn(Runtime& rt, std::uint64_t turn, bool carried_out, std::size_t given_back) const;
+    void goal_refused(Runtime& rt, const std::string& why) const;
     // One command into Claude's running turn; `written` says whether it has it.
     Status goal_into_turn(Runtime& rt, const std::string& command, std::uint64_t now_ms, bool& written);
     Status write_codex_goal(Runtime& rt, const std::string& command, bool shown);

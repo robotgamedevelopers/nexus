@@ -130,6 +130,7 @@ Status DriverSessionManager::goal_into_turn(Runtime& rt, const std::string& comm
     if (!written) return ss;
     note_goal_command(rt, rt.snap.open_turn, command);
     if (command != kGoalClear) show_in_turn(rt, command, was_peer);
+    rt.take.steered.push_back({steer_id, command});     // given back when the turn fails, and said when its driver goes
     return persist_session(rt.snap);
 }
 
@@ -143,12 +144,21 @@ void DriverSessionManager::note_goal_command(Runtime& rt, std::uint64_t turn, st
     if (command == kGoalClear) rt.settings.goal_clears = true;
 }
 
-void DriverSessionManager::settle_goal_turn(Runtime& rt, std::uint64_t turn, bool carried_out) const {
+void DriverSessionManager::settle_goal_turn(Runtime& rt, std::uint64_t turn, bool carried_out, std::size_t given_back) const {
     if (rt.settings.goal_turn != turn) return;
+    const bool cut = rt.discard_steers_for_turn == turn || rt.take.stopped_turn == turn;
+    if (rt.snap.config.harness == Harness::Claude && !cut && !rt.settings.goal_clears && rt.settings.goal_waits > given_back)
+        goal_refused(rt, "Claude ended the turn without running its /goal command");
     // A clear whose turn ended is carried out, whatever the harness said of it; one the stop cut may not be.
-    if (carried_out && rt.settings.goal_clears && rt.settings.command_turn == turn && rt.discard_steers_for_turn != turn)
+    if (carried_out && rt.settings.goal_clears && rt.settings.command_turn == turn && !cut)
         rt.snap.goal_clear_owed = false;
     rt.settings.goal_turn = 0;
+}
+
+void DriverSessionManager::goal_refused(Runtime& rt, const std::string& why) const {
+    // Nothing is shown and nothing said in the conversation: the AI is told before its next prompt (v1 Hub::goalReported).
+    log_line("nexus drivers[" + rt.snap.config.session_id + "]: goal command refused by the harness: " + why);
+    rt.snap.note_owed += "[nexus: Your harness did not take the goal command: " + why + ". No goal is set.]\n\n";
 }
 
 void DriverSessionManager::end_goal_on_stop(Runtime& rt) const {
@@ -156,7 +166,7 @@ void DriverSessionManager::end_goal_on_stop(Runtime& rt) const {
     auto& snap = rt.snap;
     const bool held = !snap.goal.empty() && snap.goal_next_ms == 0;
     const bool asked = snap.open_turn != 0 && rt.settings.goal_turn == snap.open_turn && rt.settings.goal_waits != 0;
-    if ((held || asked) && harness_holds_goals(snap.config.harness)) snap.goal_clear_owed = true;
+    if ((held || asked || rt.settings.codex_asked) && harness_holds_goals(snap.config.harness)) snap.goal_clear_owed = true;
     snap.goal.clear();
     snap.goal_next_ms = 0;
     rt.goal_clear_tried = false;
@@ -166,7 +176,11 @@ Status DriverSessionManager::write_codex_goal(Runtime& rt, const std::string& co
     const std::string line = rt.adapter->encode_goal_command(command);
     if (line.empty()) return Status::refused("not a goal command");
     const auto entries = rt.snap.transcript.size();
-    if (command == kGoalClear) rt.goal_clear_tried = true;
+    if (command == kGoalClear) {
+        rt.goal_clear_tried = true;
+    } else {
+        rt.settings.codex_asked = true;
+    }
     if (!shown && rt.snap.open_turn != 0) {
         show_in_turn(rt, command, rt.snap.open_turn_is_peer);
     } else if (!shown) {

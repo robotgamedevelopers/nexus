@@ -103,6 +103,7 @@ Bytes serialize_session(const SessionSnapshot& s) {
     if (!s.account_request.empty()) o["account_request"] = s.account_request;
     if (s.closed) o["closed"] = true;
     if (!s.summary_owed.empty()) o["summary_owed"] = s.summary_owed;
+    if (!s.note_owed.empty()) o["note_owed"] = s.note_owed;
     if (s.last_turn_errored) {
         o["last_turn_errored"] = true;
         o["last_error_code"] = s.last_error_code;
@@ -248,6 +249,7 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
     out.account_request = doc.get_str("account_request").value_or("");
     out.closed = doc.get_bool("closed").value_or(false);
     out.summary_owed = doc.get_str("summary_owed").value_or("");
+    out.note_owed = doc.get_str("note_owed").value_or("");
     out.durable_live = doc.get_bool("durable_live").value_or(false);
     out.driver_down = doc.get_bool("driver_down").value_or(false);
     if (const auto lp = doc.get_u64("last_driver_pid")) out.last_driver_pid = static_cast<std::int64_t>(*lp);
@@ -1786,6 +1788,7 @@ std::string DriverSessionManager::turn_prompt(const Runtime& rt, std::string_vie
         const std::string repeat = rt.snap.return_sent_count > 0 ? " (possibly repeated)" : "";
         full_prompt += "[" + rt.snap.last_return_notice + repeat + "]\n\n";
     }
+    full_prompt += rt.snap.note_owed;
     full_prompt += rt.snap.summary_owed;
     full_prompt += prompt;
     return full_prompt;
@@ -1809,6 +1812,7 @@ bool DriverSessionManager::queued_prompt_fits(const Runtime& rt, std::string_vie
     // make the open's own line larger.
     std::string full_prompt;
     if (rt.snap.return_owed > 0) full_prompt += "[" + rt.snap.last_return_notice + " (possibly repeated)]\n\n";
+    full_prompt += rt.snap.note_owed;
     full_prompt += rt.snap.summary_owed;
     full_prompt += prompt;
     const std::string line = turn_line(rt, full_prompt, proto::kMaxTurn, proto::kMaxInteger, false, is_peer);
@@ -1930,6 +1934,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     }
     rt.snap.instructions_carried = rt.snap.instructions_owed;  // they ride this prompt, and its record says so
     rt.snap.instructions_owed = instructions_wait;
+    rt.snap.note_carried = command ? 0 : rt.snap.note_owed.size();
     rt.settings.command_turn = command ? turn : 0;
     if (command) note_goal_command(rt, turn, prompt);
     if (command && prompt == kGoalClear) rt.goal_clear_tried = true;
@@ -3168,6 +3173,8 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         rt.snap.mcp_wait_active = false;
         rt.snap.mcp_wait_nonce.clear();
         rt.snap.mcp_wait_tool.clear();
+        if (dn->outcome != proto::Outcome::Error) rt.snap.note_owed.erase(0, rt.snap.note_carried);     // said later, owed still
+        rt.snap.note_carried = 0;
         if (dn->outcome != proto::Outcome::Error && rt.settings.command_turn != dn->turn) rt.snap.summary_owed.clear();     // the harness has it
         if (dn->outcome == proto::Outcome::Ok && !rt.snap.turn_errored) {
             (void)mark_turn_answered(rt, now_ms, true, /*release_account=*/false);  // releases nothing: cannot fail
@@ -3186,12 +3193,14 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         // Only discard returns belonging to the stopped turn. A fresh prompt may
         // already have arrived while its interrupt was in flight.
         if (rt.discard_steers_for_turn == dn->turn) untaken.clear();
+        std::size_t goals_back = 0;
         for (auto uit = untaken.rbegin(); uit != untaken.rend(); ++uit) {
             // A goal command goes back as one; what it showed is shown.
             const bool command = harness_holds_goals(rt.snap.config.harness) && uit->rfind("/goal ", 0) == 0;
+            goals_back += command ? 1 : 0;
             rt.snap.queue.push_front(SessionSnapshot::QueuedPrompt{std::move(*uit), false, false, command, command});
         }
-        settle_goal_turn(rt, dn->turn, dn->outcome != proto::Outcome::Error);
+        settle_goal_turn(rt, dn->turn, dn->outcome == proto::Outcome::Ok, goals_back);
         settle_ended_turn(rt);
         Status ps = persist_session(rt.snap);
         if (!ps.is_ok()) {

@@ -17,13 +17,14 @@ Status DriverSessionManager::goal_reported(Runtime& rt, const proto::Goal& said)
         next = scrub_text(said.text);
         if (next.empty()) return Status::ok();
     } else if (said.state != "cleared") {
-        // Nothing is shown and nothing said in the conversation: the AI is told before its next prompt, which shows it to
-        // nobody (v1 Hub::goalReported).
-        const std::string why = said.text.empty() ? std::string("it gave no reason") : scrub_text(said.text);
-        log_line(head + "command refused by the harness: " + why);
-        rt.snap.summary_owed += "[nexus: Your harness did not take the goal command: " + why + ". No goal is set.]\n\n";
+        // Claude answers its other commands in the same way: only one it was given for a goal is an answer to it.
+        if (said.state == "said" && (rt.settings.goal_waits == 0 || rt.settings.goal_turn != rt.snap.open_turn)) return Status::ok();
+        if (rt.settings.goal_waits != 0) --rt.settings.goal_waits;
+        rt.settings.codex_asked = false;
+        goal_refused(rt, said.text.empty() ? std::string("it gave no reason") : scrub_text(said.text));
         return persist_session(rt.snap);
     }
+    rt.settings.codex_asked = false;
     if (rt.settings.goal_waits != 0) --rt.settings.goal_waits;
     if (next.empty()) {
         rt.settings.goal_clears = false;
