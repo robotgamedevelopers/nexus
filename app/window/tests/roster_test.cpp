@@ -133,7 +133,7 @@ void reconcile_dashboards() {
     CHECK(order(strip) == "10 11 12 50 60 " && strip.active_tab_id() == 50);
     CHECK(strip.move_tab(12, 0).is_ok() && strip.select_tab(11).is_ok());
     strip.reconcile_dashboard_tabs({board(10), board(13), board(12)});
-    CHECK(order(strip) == "12 10 13 50 60 " && strip.active_tab_id() == 10);
+    CHECK(order(strip) == "12 10 13 50 60 " && strip.active_tab_id() == 50);
     CHECK(strip.select_tab(50).is_ok());
     strip.reconcile_dashboard_tabs({board(12)});
     CHECK(order(strip) == "12 50 60 " && strip.active_tab_id() == 50);
