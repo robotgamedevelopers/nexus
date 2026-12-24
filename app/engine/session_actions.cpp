@@ -119,8 +119,7 @@ void UnifiedWindowEngine::apply_session_action_results() {
             std::fprintf(stderr, "nexus window: the server declined %s: %s\n", it->second.command.c_str(), why.c_str());
             // A stop that was not done is always said (handle_session_switch_key says one that could not be sent).
             if (it->second.command == sync::kCmdSessionStop)
-                shell_.append_session_command_notice(it->second.session_id, view_words("scripts/views/window_prompt.star", "stop_refused_text",
-                                                                                             "[" + nexus::starlark::detail::json_escape(why) + "]"));
+                shell_.append_session_command_notice(it->second.session_id, "Could not stop: " + why);
         }
         it = session_action_commands_.erase(it);
     }

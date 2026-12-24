@@ -44,9 +44,6 @@ std::string session(const WindowStateInput& in) {
     if (const auto banner = in.shell.session_status_banner_for(tab->session_id); banner && banner->active && !credits_alone) {
         out += ",\"problem\":" + jl::json_escape(banner->summary);
     }
-    if (const auto& notice = in.shell.window_notice(tab->tab_id); !notice.empty()) {
-        out += ",\"notice\":" + jl::json_escape(notice);
-    }
     return out + "}";
 }
 

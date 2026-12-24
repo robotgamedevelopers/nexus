@@ -7,8 +7,6 @@
 #include "desktop_test_harness.h"
 #include "reply_image_id.h"
 
-#include "app/engine/window_state.h"
-
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -64,14 +62,6 @@ bool notice_says(Desktop& desktop, std::uint64_t sid, const std::string& words) 
         if (e.text.find(words) != std::string::npos) return true;
     }
     return false;
-}
-
-// Whether the line under the conversation in front says it: what the game draws the Prax window from (window_state.h; the
-// kept test follows it into the view).
-bool line_says(Desktop& desktop, const std::string& words) {
-    const auto state = engine::window_state_json(engine::WindowStateInput{desktop.shell(), desktop.window_sync()});
-    const auto at = state.find("\"notice\":\"");
-    return at != std::string::npos && state.compare(at + 10, words.size(), words) == 0;
 }
 
 // Runs the one placement job the server started for an upload and delivers its answer on the loop.
@@ -291,32 +281,9 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const engine:
         require(!desktop.window().draft_upload_pending(alpha) && desktop.window().sending_bubbles(alpha).empty(),
                 "the message is off its way on the press");
         require(notice_says(desktop, alpha, "Queued commands for alpha were cancelled."), "and the window says what else went");
-        require(line_says(desktop, "Queued commands for alpha were cancelled."), "under the conversation, though the stop itself went");
         run_placement(desktop, server);
         desktop.pump();
         require(given("never sent") < 0 && snap()->config.model == "opus" && draft().held_text.empty(), "nothing goes later");
-    }
-
-    // An upload that fails with a setting waiting behind it: the setting goes, by itself, and the line that says what failed
-    // stands until the person's next key.
-    {
-        const fs::path elsewhere = state_path / "elsewhere";
-        fs::remove_all(alpha_work / "incoming");
-        fs::create_directory_symlink(elsewhere, alpha_work / "incoming");
-        with_image("never placed");
-        type("/model sonnet");
-        press_enter(desktop);
-        run_placement(desktop, server);
-        require(desktop.pump_until([&] { return snap()->config.model == "sonnet"; }), "the setting went");
-        require(line_says(desktop, "Attachment upload failed for shot.png."), "and the line still says what failed");
-        type("x");
-        nexus::core::interface::Input key;
-        key.kind = nexus::core::interface::InputKind::key_down;
-        key.key_sym = 'x';
-        desktop.window().route_input(key);
-        require(!line_says(desktop, "Attachment upload failed"), "the next key takes it away");
-        fs::remove(alpha_work / "incoming");
-        draft() = window::DraftState{};
     }
 
     // 6. A message whose files landed and that the server then refuses, and one sent after it: both are the person's

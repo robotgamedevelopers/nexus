@@ -5600,7 +5600,6 @@ void UnifiedWindowEngine::sync_roster_tabs() {
     }
     if (tab_order_) tab_order_->arrange(tabs);
     const auto status = shell_.tab_strip().reconcile_roster_tabs(tabs);
-    shell_.drop_problem_lines();
     if (!status.is_ok()) {
         std::fprintf(stderr, "nexus window: cannot reconcile roster tabs: %s\n", status.message().c_str());
         return;
@@ -5848,8 +5847,7 @@ bool UnifiedWindowEngine::handle_session_switch_key(const core::interface::Input
         cancel_uploads();
         const auto status = send_session_action(sync::kCmdSessionStop, tab->session_id);
         if (!status.is_ok()) {
-            shell_.append_session_command_notice(tab->session_id, view_words("scripts/views/window_prompt.star", "stop_refused_text",
-                                                                              "[" + nexus::starlark::detail::json_escape(status.message) + "]"));
+            shell_.append_session_command_notice(tab->session_id, "Could not stop: " + status.message);
         }
     }
     return true;
@@ -5941,8 +5939,6 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
                                                    : AnimationClock::Clock::now();
     const double now_sec = std::chrono::duration<double>(input_at.time_since_epoch()).count();
     shell_.archive_lit_session(0);
-    // First of all, whatever the key does: a modifier alone, which has no chord, is no act of the person's.
-    if (input.kind == InputKind::key_down && !key_chord(input).empty()) shell_.person_acted();
     // Before the window host: a drawn lock card takes every key there is.
     if (input.kind == InputKind::key_down && !shell_.client_lock().draws_content() && starlark_ && !input.composing &&
         !input.repeated && overlay_.lock_key(*starlark_, window_layer(), key_chord(input))) return;
