@@ -1748,11 +1748,13 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, const W
                 return Status{Code::invalid, 0, "wall refused: EnvArgvGuard rejected " + detail};
             }
 
-            if (req.mode == WalledRunMode::AdminUnwalled && !seat.is_admin) {
+            // nexus_secrets exec is the admin AI's and its sub-agents', as in v1; nothing else runs unwalled for those.
+            const bool unwalled = seat.is_admin || (seat.of_admin && is_admin_exec(req));
+            if (req.mode == WalledRunMode::AdminUnwalled && !unwalled) {
                 return Status{Code::invalid, 0, "wall refused: non-admin caller cannot request AdminUnwalled"};
             }
 
-            if (seat.is_admin) {
+            if (unwalled) {
                 if (!fs::path(req.argv[0]).is_absolute()) {
                     return Status{Code::invalid, 0, "wall refused: admin unwalled program path must be absolute"};
                 }

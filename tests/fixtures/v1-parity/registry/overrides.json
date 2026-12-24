@@ -6,8 +6,8 @@
       "reason": "An AI plans by what it reads, and v2 refuses this to every other AI until such a helper runs outside every seat's reach. Row 1.5."
     },
     "nexus_config": {
-      "adds": " In v2 friend watch is not served.",
-      "reason": "It streams until its deadline, so v2 refuses it. Row 1.5."
+      "adds": " Not served in v2 yet: use nexus_registry.",
+      "reason": "The server configures no local config helper, so every action is refused; nexus_registry has the same records. Row 1.5."
     }
   },
   "overrides": [

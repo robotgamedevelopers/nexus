@@ -152,6 +152,7 @@ struct WalledSeatConfig {
     std::string seat_name;
     std::string session_id = "0";
     bool is_admin = false;
+    bool of_admin = false;  // the AI is admin, whether it asks itself or a sub-agent of it does
     std::string account_home;
     std::vector<std::string> rw_roots;
     std::vector<std::string> ro_roots;

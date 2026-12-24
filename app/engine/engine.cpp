@@ -2355,6 +2355,21 @@ Status UnifiedServerEngine::open_components(
         }
         return out;
     };
+    // A secret a call names for a play (nexus_fleet secrets): where nexus_secrets exec finds it, the server's seat and then
+    // the calling AI's own, and never an account's sign-in.
+    bcfg.directory.handed_secret = [this](const broker::CallerContext& caller, std::string_view name, std::string& out) {
+        if (!vault_ || name.substr(0, 5) == "ACCT_") return false;
+        vault::SecretBytes value;
+        auto st = vault_->unwrap_secret("server", "server", name, server_pq_id_, value);
+        if (st.code == vault::ErrorCode::secret_not_found) {
+            vault::PqIdentity own;
+            st = vault_->load_local_identity(caller.ai_name, own);
+            if (st.ok()) st = vault_->unwrap_secret(caller.ai_name, caller.ai_name, name, own, value);
+        }
+        if (!st.ok()) return false;
+        out = std::string(value.view_utf8());
+        return true;
+    };
     // nexus_ssh copy: each AI's only root is its own <state_dir>/work/<ai> (the broker appends the caller's name),
     // never the shared work/ that holds every AI's dir. repo_root is no root at all: it holds scripts/*.star, which the
     // engine reloads and runs before every script call, and the human's checkout.
@@ -2549,6 +2564,7 @@ Status UnifiedServerEngine::open_components(
             out.session_id = resolved_session_id;
             // The admin's sub-agents are walled as any other AI's: the mark is the seat's own, not its children's.
             out.is_admin = seat_is_admin(caller_ai) && !async_connection_is_child(conn.connection_id);
+            out.of_admin = seat_is_admin(caller_ai);
             if (matched_scfg != nullptr) {
                 out.account_home = matched_scfg->account_home;
                 if (!matched_scfg->project_dir.empty()) {
@@ -2566,8 +2582,7 @@ Status UnifiedServerEngine::open_components(
             }
             // The store the person's ais.json gives the AI for its cairns, when it is outside the roots above. One inside
             // them needs no root of its own, and must not be one: the AI could put a link there to anywhere.
-            if (const auto own = roster_cairns_.find(bus::ascii_lower(caller_ai)); own != roster_cairns_.end() && !out.rw_roots.empty() &&
-                                                                                    !async_connection_is_child(conn.connection_id)) {
+            if (const auto own = roster_cairns_.find(bus::ascii_lower(caller_ai)); own != roster_cairns_.end() && !out.rw_roots.empty()) {
                 const std::string dir = std::filesystem::path(own->second).lexically_normal().generic_string();
                 const bool inside = std::any_of(out.rw_roots.begin(), out.rw_roots.end(), [&dir](const std::string& root) {
                     return PlatformWallEnforcer::directory_holds(root, dir);
@@ -2955,7 +2970,7 @@ Status UnifiedServerEngine::open_components(
             for (auto& [k, v] : prep.secret_env) vault::wipe_memory(v.data(), v.size());
             broker::BrokerInfraResult no;
             no.refused = true;
-            no.text = tool_name + ": not in v2 yet for an AI other than the admin: it needs a credential of the server's, "
+            no.text = tool_name + ": not in v2 yet for anyone but the admin AI itself, its sub-agents neither: it needs a credential of the server's, "
                                   "which never enters a seat's wall";
             no.capability = prep.capability;
             no.target = prep.target;

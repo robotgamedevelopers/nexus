@@ -261,6 +261,7 @@ void run_helper_bridge_functional_suite() {
 
     install_probe_copy(probe_bin, bin_dir / "nova-cairn");
     install_probe_copy(probe_bin, bin_dir / "nova-sprint");
+    install_probe_copy(probe_bin, bin_dir / "nova-fleet");
 
     LoopbackResponder sprint_srv("PONG_SPRINT\n");
     LoopbackResponder redis_srv("PONG_REDIS\n");
@@ -350,6 +351,40 @@ void run_helper_bridge_functional_suite() {
         const McpReply rep = call_mcp_tool(eng, "emma", conn, 3, "nexus_reserve", args);
         CHECK_HF(rep.is_error && rep.text.find("not in v2 yet") != std::string::npos);
         CHECK_HF(redis_srv.hits.load() == 0);
+    }
+
+    // 3b. nexus_secrets exec is the admin's and its sub-agents' (v1), through the runner and out of the vault; an ordinary
+    //     AI's sub-agent has none. And a play's secrets are looked for in the same place.
+    {
+        const engine::AsyncConnectionTag worker = eng.open_async_connection(304, /*child=*/true);
+        const engine::AsyncConnectionTag admin = eng.open_async_connection(305);
+        broker::JsonValue args = broker::JsonValue::make_object();
+        args.set("action", broker::JsonValue::make_string("exec"));
+        broker::JsonValue only = broker::JsonValue::make_array();
+        only.array_val.push_back(broker::JsonValue::make_string("NOVA_BUS_PASSWORD"));
+        args.set("only", std::move(only));
+        broker::JsonValue command = broker::JsonValue::make_array();
+        for (const char* word : {"/bin/sh", "-c", "echo handed ${#NOVA_BUS_PASSWORD}"}) {
+            command.array_val.push_back(broker::JsonValue::make_string(word));
+        }
+        args.set("command", std::move(command));
+        const std::string handed = "handed " + std::to_string(kBusPw.size());
+        const McpReply own = call_mcp_tool(eng, "rowan", worker, 31, "nexus_secrets", args);
+        if (own.is_error) std::fprintf(stderr, "a sub-agent's exec: %s\n", own.raw.c_str());
+        CHECK_HF(!own.is_error && own.text.find(handed) != std::string::npos);
+        const McpReply others = call_mcp_tool(eng, "emma", eng.open_async_connection(306, /*child=*/true), 32, "nexus_secrets", args);
+        CHECK_HF(others.is_error && others.text.find(handed) == std::string::npos);
+
+        for (const auto& [name, there] : {std::pair{"NOVA_BUS_PASSWORD", true}, std::pair{"NO_SUCH_SECRET", false}}) {
+            broker::JsonValue play = broker::JsonValue::make_object();
+            play.set("action", broker::JsonValue::make_string("plays"));
+            broker::JsonValue names = broker::JsonValue::make_array();
+            names.array_val.push_back(broker::JsonValue::make_string(name));
+            play.set("secrets", std::move(names));
+            const McpReply rep = call_mcp_tool(eng, "rowan", admin, there ? 33 : 34, "nexus_fleet", play);
+            CHECK_HF((rep.text.find("not in the store") == std::string::npos) == there);
+            CHECK_HF(rep.raw.find(kBusPw) == std::string::npos);
+        }
     }
 
     // 4. Forged `--as` word inside arguments is refused word-by-word before spawning.

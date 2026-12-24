@@ -1965,20 +1965,25 @@ bool parse_fleet_secrets(const JsonValue& args, std::vector<std::string>& names,
     return true;
 }
 
-// The values of the secrets a call hands a program, read where nexus_secrets exec reads them today
-// (dir.raw_secrets_for_tests, handle_secrets) and registered with the redactor; when that read becomes the vault's,
-// this follows. A name with no value, or a value holding a NUL, is named in `missing` and nothing is handed.
-bool read_handed_secrets(const BrokerDirectory& dir, const std::vector<std::string>& names, SecretRedactor* redactor,
+// The values of the secrets a call hands a program, read where nexus_secrets exec reads them (dir.handed_secret, the
+// vault; dir.raw_secrets_for_tests where a test sets none) and registered with the redactor. A name with no value, or a value holding a NUL, is named in `missing` and nothing is handed.
+bool read_handed_secrets(const CallerContext& caller, const BrokerDirectory& dir, const std::vector<std::string>& names, SecretRedactor* redactor,
                          std::vector<std::pair<std::string, std::string>>& out, std::string& missing) {
     out.clear();
     std::vector<std::string> lacking;
     for (const std::string& name : names) {
-        const auto it = dir.raw_secrets_for_tests.find(name);
-        if (it == dir.raw_secrets_for_tests.end() || it->second.empty() || has_nul(it->second)) {
+        std::string value;
+        if (dir.handed_secret) {
+            if (!dir.handed_secret(caller, name, value)) value.clear();
+        } else if (const auto it = dir.raw_secrets_for_tests.find(name); it != dir.raw_secrets_for_tests.end()) {
+            value = it->second;
+        }
+        if (value.empty() || has_nul(value)) {
+            wipe_secret(value);
             lacking.push_back(name);
             continue;
         }
-        out.emplace_back(name, it->second);
+        out.emplace_back(name, std::move(value));
     }
     if (!lacking.empty()) {
         for (auto& kv : out) wipe_secret(kv.second);
@@ -2922,7 +2927,7 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
     if (!secret_names.empty()) {
         std::vector<std::pair<std::string, std::string>> handed;
         std::string missing;
-        if (!read_handed_secrets(dir, secret_names, redactor, handed, missing)) {
+        if (!read_handed_secrets(caller, dir, secret_names, redactor, handed, missing)) {
             for (auto& kv : secret_env) wipe_secret(kv.second);
             return immediate(make_refusal(policy_action, bin_name, dec.capability, dec.domain, secret_names,
                                           "secrets: not in the store: " + missing));
