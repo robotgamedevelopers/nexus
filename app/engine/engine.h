@@ -289,6 +289,8 @@ public:
     void pump_sync();
     sync::ServerSync* server_sync() noexcept { return server_sync_.get(); }
     std::size_t tick_bus();
+    // Whether a driver has a turn open, child agents running or prompts waiting: words may come at any moment.
+    [[nodiscard]] bool drivers_at_work() const;
     DriverPollSlice last_driver_poll_slice() const noexcept { return driver_polling_.last_slice(); }
 
     // Dispatches unified Engine + A7 MCP + A13/Starlark S2/S4/S5/S7 JSON-RPC or verb calls.

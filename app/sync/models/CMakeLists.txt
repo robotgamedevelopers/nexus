@@ -171,3 +171,24 @@ foreach(seed 1 2 3)
 endforeach()
 app_sync_tlc(app_transcript_trace_faulty AppTranscriptTrace AppTranscriptTrace.cfg invariant PROPERTY Matches
              NODEADLOCK WALK app_transcript_walk DATA AppTranscriptTraceData SEED 1 STEPS 1 FAULTY stale)
+
+# Port piece D1, the growing reply in pieces (AppTranscriptGrowth.tla): capacity 3, three transactions, both views;
+# each reversed witness refused by its invariant; the trace walk over the real objects at capacity 4.
+app_sync_tlc(app_transcript_growth_tlc_model AppTranscriptGrowth AppTranscriptGrowth.cfg pass)
+app_sync_tlc(app_transcript_growth_tlc_noprefix AppTranscriptGrowth witnesses/WAppTranscriptGrowthNoPrefix.cfg invariant
+             PROPERTY StoreReads)
+app_sync_tlc(app_transcript_growth_tlc_noerase AppTranscriptGrowth witnesses/WAppTranscriptGrowthNoErase.cfg invariant
+             PROPERTY NoStray)
+app_sync_tlc(app_transcript_growth_tlc_stalecache AppTranscriptGrowth witnesses/WAppTranscriptGrowthStaleCache.cfg invariant
+             PROPERTY CacheTruth)
+app_sync_tlc(app_transcript_growth_tlc_whole AppTranscriptGrowth witnesses/WAppTranscriptGrowthWhole.cfg invariant
+             PROPERTY OnlyNew)
+app_sync_tlc(app_transcript_growth_tlc_readall AppTranscriptGrowth witnesses/WAppTranscriptGrowthReadAll.cfg invariant
+             PROPERTY WindowReads)
+foreach(seed 1 2 3)
+    app_sync_tlc(app_transcript_growth_trace_${seed} AppTranscriptGrowthTrace AppTranscriptGrowthTrace.cfg pass
+                 WALK app_transcript_growth_walk DATA AppTranscriptGrowthTraceData SEED ${seed} STEPS 200)
+endforeach()
+app_sync_tlc(app_transcript_growth_trace_faulty AppTranscriptGrowthTrace AppTranscriptGrowthTrace.cfg invariant
+             PROPERTY Matches NODEADLOCK WALK app_transcript_growth_walk DATA AppTranscriptGrowthTraceData SEED 1
+             STEPS 1 FAULTY extra)

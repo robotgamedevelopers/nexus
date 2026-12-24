@@ -7,6 +7,7 @@
 #include "app/engine/composer_checkpoint.h"
 #include "app/engine/roster_selection.h"
 #include "app/engine/server_dashboards.h"
+#include "app/engine/server_pace.h"
 #include "app/engine/session_facts.h"
 #include "app/engine/ui_layer_store.h"
 #include "app/engine/window_band.h"
@@ -3361,6 +3362,15 @@ void UnifiedServerEngine::stop_sync_channel() {
     }
 }
 
+bool UnifiedServerEngine::drivers_at_work() const {
+    if (!drivers_) return false;
+    for (const auto& id : drivers_->session_ids()) {
+        const auto* snap = drivers_->session(id);
+        if (snap && (snap->open_turn != 0 || snap->child_count != 0 || !snap->queue.empty())) return true;
+    }
+    return false;
+}
+
 std::size_t UnifiedServerEngine::tick_bus() {
     if (!bus_) return 0;
     if (drivers_) {
@@ -5790,6 +5800,12 @@ public:
     Status on_heartbeat(const core::interface::Heartbeat& beat) override {
         if (Status st = host_.send_heartbeat(conn_, beat.round); !st.ok()) return st;
         if (Status fs = flush_deferred_replies(); !fs.ok()) return fs;
+        return push_drivers();
+    }
+
+    // What the drivers have said, published and sent in this step: the publish first, then the push.
+    Status push_drivers() {
+        if (!eng_.server_sync()) return Status{};
         (void)eng_.tick_bus();
         return l6_sync_status(eng_.server_sync()->tick());
     }
@@ -5812,9 +5828,9 @@ public:
     Status on_channel(const core::interface::Channel& ch) override {
         if (L6SyncTransport::handles(ch)) {
             if (Status st = transport_.accept(ch); !st.ok()) return st;
+            // The command first, then what it did: a prompt's bubble goes back in the step that took it.
             if (Status st = l6_sync_status(eng_.server_sync()->tick()); !st.ok()) return st;
-            (void)eng_.tick_bus();
-            return Status{};
+            return push_drivers();
         }
         if (ch.op == core::interface::ChannelOp::open) {
             if (ch.name == "nexus.mcp" || ch.name == "nexus.engine.rpc") {
@@ -6171,16 +6187,6 @@ int run_unified_l6_side(
                 write_opt_error(options, fs.what);
                 return static_cast<int>(fs.code);
             }
-            if (!server_eng.has_active_async_work() &&
-                !handler.has_deferred_replies()) {
-                Status s = host.recv_once(borrowed.handle, handler);
-                if (!s.ok()) {
-                    if (s.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
-                    write_opt_error(options, s.what);
-                    return static_cast<int>(s.code);
-                }
-                continue;
-            }
             bool got_msg = false;
             Status s = host.poll_recv_once(borrowed.handle, handler, got_msg);
             if (!s.ok()) {
@@ -6197,6 +6203,18 @@ int run_unified_l6_side(
                 !server_eng.has_pending_async_completions() &&
                 !handler.has_deferred_replies()) {
                 server_eng.wait_for_async_wakeup(2);
+            }
+            if (!got_msg && host.phase() == runtime::AppPhase::ready) {
+                // Nothing from the parent: look at the drivers, on this loop's own pace and not the heartbeat's.
+                if (Status ps = handler.push_drivers(); !ps.ok()) {
+                    write_opt_error(options, ps.what);
+                    return static_cast<int>(ps.code);
+                }
+                if (!server_eng.has_active_async_work() && !handler.has_deferred_replies()) {
+                    wait_for_message(borrowed.handle, server_wait_ms(server_eng.drivers_at_work()));
+                }
+            } else if (!got_msg) {
+                wait_for_message(borrowed.handle, kDriversQuietWaitMs);
             }
         }
         return 0;

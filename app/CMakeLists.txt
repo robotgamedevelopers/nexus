@@ -149,6 +149,7 @@ endif()
 
 add_library(nexus_app_walled_runner STATIC
     engine/walled_runner.h
+    engine/server_pace.cpp
     engine/walled_runner.cpp)
 target_include_directories(nexus_app_walled_runner PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/..

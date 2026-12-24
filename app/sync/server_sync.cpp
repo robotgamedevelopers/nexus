@@ -479,8 +479,8 @@ void ServerSync::observe(SyncStep step, std::uint64_t seq, std::uint64_t cmd_seq
 
 bool ServerSync::visible_kind(std::string_view kind) const {
     if (!opts_.text_session.empty() && kind != kKindSessionTranscript) return false;
-    // A transcript's entry records go wherever its head goes (transcript_log.h).
-    if (kind == kKindSessionTranscriptEntry) kind = kKindSessionTranscript;
+    // A transcript's entry records and growth pieces go wherever its head goes (transcript_log.h).
+    if (kind == kKindSessionTranscriptEntry || kind == kKindSessionTranscriptGrowth) kind = kKindSessionTranscript;
     return !is_internal_sync_kind(kind) && (!opts_.expose_kind || opts_.expose_kind(kind));
 }
 
@@ -637,6 +637,9 @@ Status ServerSync::send_snapshot(ClientSession& client) {
             if (rec.kind == kKindSessionTranscriptEntry &&
                 !transcript_entry_visible(client.view, store::ByteSpan(rec.value.data(), rec.value.size())))
                 continue;
+            if (rec.kind == kKindSessionTranscriptGrowth &&
+                !transcript_growth_visible(client.view, store::ByteSpan(rec.value.data(), rec.value.size())))
+                continue;
             records.push_back(std::move(rec));
         }
         break;
@@ -733,6 +736,13 @@ Status ServerSync::send_delta_range(ClientSession& client, std::uint64_t after_s
             auto& ev = events[k];
             if (!visible_kind(ev.kind)) continue;
             if (!opts_.text_session.empty() && ev.key != opts_.text_session) {
+                ev.kind.clear();
+                continue;
+            }
+            if (ev.kind == kKindSessionTranscriptGrowth && ev.op == store::HistoryOp::Put &&
+                !transcript_growth_visible(client.view, store::ByteSpan(ev.value.data(), ev.value.size()))) {
+                // Not sent at all: the head this view gets counts no pieces, so one the window still holds from
+                // an older reply is never read, and its erase is sent as any other.
                 ev.kind.clear();
                 continue;
             }

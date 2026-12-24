@@ -12,6 +12,12 @@ constexpr std::uint8_t kFlagContinues = 1u << 1;
 constexpr std::uint8_t kFlagPeer = 1u << 2;
 constexpr std::uint8_t kEntryFlagsKnown = kFlagSealed | kFlagContinues | kFlagPeer | kTranscriptEntryFoldShown |
                                           kTranscriptEntryAnswer | kTranscriptEntryCompaction | kTranscriptEntryPlaces;
+// A growth reference: pieces(8) bytes(8) rev(8).
+struct GrowthRef {
+    std::uint64_t pieces = 0;
+    std::uint64_t bytes = 0;
+    std::uint64_t rev = 0;
+};
 // An entry body: seq(8) turn(8) kind(1) flags(1) text length(4).
 constexpr std::size_t kEntryBodyMinBytes = 22u;
 
@@ -27,30 +33,43 @@ std::uint8_t entry_flags(const SyncedTranscriptEntry& e, bool fold_shown) {
     return flags;
 }
 
-void write_body(store::Writer& w, const SyncedTranscriptEntry& e, bool fold_shown) {
+void write_body(store::Writer& w, const SyncedTranscriptEntry& e, bool fold_shown, const GrowthRef* growth = nullptr) {
     w.u64(e.entry_seq);
     w.u64(e.turn_id);
     w.u8(static_cast<std::uint8_t>(e.kind));
-    w.u8(entry_flags(e, fold_shown));
+    w.u8(static_cast<std::uint8_t>(entry_flags(e, fold_shown) | (growth ? kTranscriptEntryInPieces : 0u)));
     w.str(e.text);
     if (e.detail_start != 0 || e.account_email_end != 0) {
         w.u32(e.detail_start);
         w.u32(e.account_email_end);
     }
+    if (growth) {
+        w.u64(growth->pieces);
+        w.u64(growth->bytes);
+        w.u64(growth->rev);
+    }
 }
 
-bool read_body(store::Reader& r, SyncedTranscriptEntry& e, bool& fold_shown) {
+bool read_body(store::Reader& r, SyncedTranscriptEntry& e, bool& fold_shown, GrowthRef* growth = nullptr) {
     e.entry_seq = r.u64();
     e.turn_id = r.u64();
     const std::uint8_t kind = r.u8();
-    const std::uint8_t flags = r.u8();
+    std::uint8_t flags = r.u8();
     e.text = r.str();
+    const bool in_pieces = growth != nullptr && (flags & kTranscriptEntryInPieces) != 0;
+    if (in_pieces) flags = static_cast<std::uint8_t>(flags & ~kTranscriptEntryInPieces);
     if (!r.ok() || kind > static_cast<std::uint8_t>(SyncedTranscriptKind::Bus) || (flags & ~kEntryFlagsKnown) != 0) {
         return false;
     }
     e.detail_start = (flags & kTranscriptEntryPlaces) != 0 ? r.u32() : 0u;
     e.account_email_end = (flags & kTranscriptEntryPlaces) != 0 ? r.u32() : 0u;
     if (!r.ok() || e.detail_start > e.text.size() || e.account_email_end > e.text.size()) return false;
+    if (in_pieces) {
+        growth->pieces = r.u64();
+        growth->bytes = r.u64();
+        growth->rev = r.u64();
+        if (!r.ok() || growth->pieces == 0 || growth->bytes < growth->pieces || !e.text.empty()) return false;
+    }
     e.answer = (flags & kTranscriptEntryAnswer) != 0;
     e.compaction = (flags & kTranscriptEntryCompaction) != 0;
     e.kind = static_cast<SyncedTranscriptKind>(kind);
@@ -106,7 +125,8 @@ std::string transcript_entry_key(std::uint64_t session_id, std::uint64_t entry_s
 bool TranscriptHead::operator==(const TranscriptHead& o) const noexcept {
     if (session_id != o.session_id || open_turn_id != o.open_turn_id || sealed_count != o.sealed_count ||
         entries_rev != o.entries_rev || view != o.view || reply_turn != o.reply_turn || reply_from != o.reply_from ||
-        reply_to != o.reply_to || tail.size() != o.tail.size()) {
+        reply_to != o.reply_to || tail.size() != o.tail.size() || growth_pieces != o.growth_pieces ||
+        growth_bytes != o.growth_bytes || growth_rev != o.growth_rev) {
         return false;
     }
     for (std::size_t i = 0; i < tail.size(); ++i) {
@@ -130,7 +150,10 @@ store::Bytes encode_transcript_head(const TranscriptHead& head) {
     w.u64(head.reply_from);
     w.u64(head.reply_to);
     w.u32(static_cast<std::uint32_t>(head.tail.size()));
-    for (const auto& e : head.tail) write_body(w, e, false);
+    const GrowthRef growth{head.growth_pieces, head.growth_bytes, head.growth_rev};
+    for (std::size_t i = 0; i < head.tail.size(); ++i) {
+        write_body(w, head.tail[i], false, i + 1 == head.tail.size() && growth.pieces != 0 ? &growth : nullptr);
+    }
     return w.take();
 }
 
@@ -152,7 +175,12 @@ bool decode_transcript_head(store::ByteSpan data, TranscriptHead& out) {
     for (std::uint32_t i = 0; i < count; ++i) {
         SyncedTranscriptEntry e;
         bool fold = false;
-        if (!read_body(r, e, fold) || fold) return false;
+        GrowthRef growth;
+        if (!read_body(r, e, fold, &growth) || fold) return false;
+        if (growth.pieces != 0 && (i + 1 != count || e.sealed)) return false;  // the growing reply is the last
+        head.growth_pieces = growth.pieces;
+        head.growth_bytes = growth.bytes;
+        head.growth_rev = growth.rev;
         head.tail.push_back(std::move(e));
     }
     if (!r.done() || head.reply_from > head.reply_to || head.reply_to > head.sealed_count ||
@@ -189,6 +217,35 @@ bool decode_transcript_entry(store::ByteSpan data, std::uint64_t& out_session_id
     out = std::move(e);
     if (out_fold_shown) *out_fold_shown = fold;
     return true;
+}
+
+store::Bytes encode_transcript_growth(std::uint64_t session_id, bool peer, std::string_view text) {
+    store::Writer w;
+    w.u8(kTranscriptGrowthFormat);
+    w.u64(session_id);
+    w.u8(peer ? 1u : 0u);
+    w.str(std::string(text));
+    return w.take();
+}
+
+bool decode_transcript_growth(store::ByteSpan data, std::uint64_t& out_session_id, bool& out_peer,
+                              std::string& out_text) {
+    store::Reader r(data);
+    if (r.u8() != kTranscriptGrowthFormat) return false;
+    const std::uint64_t sid = r.u64();
+    const std::uint8_t peer = r.u8();
+    std::string text = r.str();
+    if (!r.done() || peer > 1 || text.empty()) return false;
+    out_session_id = sid;
+    out_peer = peer != 0;
+    out_text = std::move(text);
+    return true;
+}
+
+bool transcript_growth_visible(TranscriptView view, store::ByteSpan growth_record) {
+    if (view != TranscriptView::FoldPeers) return true;  // hide mode keeps the AI's words in a peer turn
+    // format(1) session(8) peer(1): a reply still growing in a peer turn asks nothing yet.
+    return growth_record.size() > 9 && growth_record[9] == 0;
 }
 
 bool transcript_entry_visible(TranscriptView view, store::ByteSpan entry_record) {
@@ -232,6 +289,9 @@ bool project_transcript_head(TranscriptView view, bool text_only, store::Bytes& 
         const bool fold = e.sealed && fold_shows_peer_reply(e, next, head.open_turn_id);
         if (transcript_visible_in(view, e, fold)) tail.push_back(e);
     }
+    if (tail.empty() || tail.back().entry_seq != head.tail.back().entry_seq) {
+        head.growth_pieces = head.growth_bytes = head.growth_rev = 0;  // the growing reply is not shown
+    }
     head.tail = std::move(tail);
     head.view = static_cast<std::uint8_t>(view);
     value = encode_transcript_head(head);
@@ -239,9 +299,13 @@ bool project_transcript_head(TranscriptView view, bool text_only, store::Bytes& 
 }
 
 bool TranscriptLog::load(const store::Store& store, std::uint64_t session_id, Known& out,
-                         std::vector<std::string>& stray) const {
+                         std::vector<std::string>& stray, std::vector<std::string>& growth_stray) const {
     out = Known{};
     stray.clear();
+    growth_stray.clear();
+    for (const auto& rec : store.list(kKindSessionTranscriptGrowth, transcript_entry_prefix(session_id))) {
+        growth_stray.push_back(rec.key);
+    }
     const auto head_rec = store.get(kKindSessionTranscript, std::to_string(session_id));
     auto listed = store.list(kKindSessionTranscriptEntry, transcript_entry_prefix(session_id));
     if (!head_rec.has_value()) {
@@ -267,6 +331,13 @@ bool TranscriptLog::load(const store::Store& store, std::uint64_t session_id, Kn
             out.entries.push_back(std::move(entry));
         }
     }
+    if (whole && head.growth_pieces != 0 && growth_stray.size() == head.growth_pieces &&
+        read_transcript_growth(store, head, out.growth.text)) {
+        out.growth.pieces = head.growth_pieces;
+        out.growth.rev = head.growth_rev;
+        out.growth.peer = head.tail.back().peer;
+        growth_stray.clear();
+    }
     if (!whole) {
         // A legacy whole record (format 1), or entry records that do not line up with their head:
         // nothing stored is trusted, every position is written again and every other key erased.
@@ -275,6 +346,35 @@ bool TranscriptLog::load(const store::Store& store, std::uint64_t session_id, Kn
         for (auto& rec : listed) stray.push_back(std::move(rec.key));
     }
     return whole;
+}
+
+// The pieces that make the stored growth equal the growing reply: one more when its text only grew, none
+// when it is as it was, else the whole text as piece 1. Pieces past those are erased.
+void TranscriptLog::plan_growth(std::uint64_t session_id, const SyncedTranscriptEntry* growing, const Growth& cur,
+                                std::vector<std::string> stray, Growth& next, TranscriptWrites& out) {
+    next = Growth{};
+    if (growing != nullptr && !growing->text.empty()) {
+        next.peer = growing->peer;
+        next.text = growing->text;
+        const bool grew = cur.pieces != 0 && cur.peer == next.peer && next.text.size() >= cur.text.size() &&
+                          next.text.compare(0, cur.text.size(), cur.text) == 0;
+        next.pieces = grew ? cur.pieces : 0;
+        next.rev = cur.rev;
+        const std::size_t from = grew ? cur.text.size() : 0;
+        if (next.text.size() > from) {
+            ++next.pieces;
+            ++next.rev;
+            out.growth_puts.emplace_back(
+                transcript_entry_key(session_id, next.pieces),
+                encode_transcript_growth(session_id, next.peer, std::string_view(next.text).substr(from)));
+        }
+    }
+    for (std::uint64_t i = next.pieces + 1; i <= cur.pieces; ++i) {
+        out.growth_erases.push_back(transcript_entry_key(session_id, i));
+    }
+    for (auto& key : stray) {
+        if (out.growth_puts.empty() || out.growth_puts.front().first != key) out.growth_erases.push_back(std::move(key));
+    }
 }
 
 store::Status TranscriptLog::plan(const store::Store& store, std::uint64_t session_id, std::uint64_t open_turn_id,
@@ -287,6 +387,7 @@ store::Status TranscriptLog::plan(const store::Store& store, std::uint64_t sessi
 
     // What the store holds: the memory of it if the head is the one this log last wrote.
     std::vector<std::string> stray;
+    std::vector<std::string> growth_stray;
     const auto head_rec = store.get(kKindSessionTranscript, std::to_string(session_id));
     out.expected_head_version = head_rec.has_value() ? head_rec->version : 0;
     auto known_it = known_.find(session_id);
@@ -294,7 +395,7 @@ store::Status TranscriptLog::plan(const store::Store& store, std::uint64_t sessi
                        head_rec->version == known_it->second.head_version && head_rec->value == known_it->second.head;
     if (!fresh) {
         Known loaded;
-        (void)load(store, session_id, loaded, stray);
+        (void)load(store, session_id, loaded, stray, growth_stray);
         known_it = known_.insert_or_assign(session_id, std::move(loaded)).first;
     }
     const Known& cur = known_it->second;
@@ -359,6 +460,14 @@ store::Status TranscriptLog::plan(const store::Store& store, std::uint64_t sessi
         e.entry_seq = n + 1 + i;
         head.tail.push_back(std::move(e));
     }
+    const bool growing = !tail.empty() && !tail.back().sealed;
+    plan_growth(session_id, growing ? &tail.back() : nullptr, cur.growth, std::move(growth_stray), next.growth, out);
+    if (next.growth.pieces != 0) {
+        head.tail.back().text.clear();
+        head.growth_pieces = next.growth.pieces;
+        head.growth_bytes = next.growth.text.size();
+        head.growth_rev = next.growth.rev;
+    }
     next.head = encode_transcript_head(head);
     if (!head_rec.has_value() || head_rec->value != next.head) out.head = next.head;
     planned_.insert_or_assign(session_id, std::move(next));
@@ -376,6 +485,14 @@ store::Status TranscriptLog::stage(store::Transaction& tx, std::uint64_t session
     }
     for (const auto& key : writes.erases) {
         store::Status st = tx.erase(kKindSessionTranscriptEntry, key);
+        if (!st.is_ok()) return st;
+    }
+    for (const auto& [key, value] : writes.growth_puts) {
+        store::Status st = tx.put(kKindSessionTranscriptGrowth, key, value);
+        if (!st.is_ok()) return st;
+    }
+    for (const auto& key : writes.growth_erases) {
+        store::Status st = tx.erase(kKindSessionTranscriptGrowth, key);
         if (!st.is_ok()) return st;
     }
     if (writes.head) return tx.put(kKindSessionTranscript, std::to_string(session_id), *writes.head);
@@ -396,6 +513,7 @@ void TranscriptLog::settle(const store::Store& store, std::uint64_t session_id, 
     k.entries.resize(p.length);
     for (auto& [i, entry] : p.changed) k.entries[i] = std::move(entry);
     k.entries_rev = p.entries_rev;
+    k.growth = std::move(p.growth);
     k.head = std::move(p.head);
     planned_.erase(planned);
     const auto head_rec = store.get(kKindSessionTranscript, std::to_string(session_id));
