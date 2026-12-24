@@ -705,7 +705,7 @@ void the_images_sent_stand_above_the_message() {
     r.add(Kind::Person, text);
     r.look();
     if (!loaded(2)) return;
-    const auto edge = need("[notes.txt (12 bytes) #2]").bubble;
+    const auto edge = need("[notes.txt (12 bytes) #2]\nCompare these.").bubble;
     check(shows("Compare these.") && !shows("A.png") && !shows("B.png") && !shows("incoming/"), "the images' lines are not words");
     check(near(pictures[0].right, kRight) && near(pictures[1].right, kRight) && near(edge.right, kRight), "on the message's edge");
     check(near(pictures[0].right - pictures[0].left, 300) && near(pictures[1].right - pictures[1].left, 120), "at their own sizes");

@@ -149,7 +149,16 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const engine:
         const auto* sent = desktop.shell().sent_pictures().find(alpha, path);
         require(sent != nullptr && *sent->bytes == std::string(one_pixel_png().begin(), one_pixel_png().end()),
                 "the image is kept under its place");
-        const std::string as_sent = path + "\nline one\nline two\n\nwhat is this?";
+        // By the text of the server's own entry, which is what the conversation draws from.
+        std::string as_sent;
+        require(desktop.pump_until([&] {
+                    const auto* t = desktop.transcript(alpha);
+                    if (t == nullptr) return false;
+                    for (const auto& e : t->committed_entries())
+                        if (e.text.rfind(path + "\n", 0) == 0) as_sent = e.text;
+                    return !as_sent.empty();
+                }),
+                "the message is an entry");
         const std::string as_shown = desktop.shell().sent_pictures().words(alpha, as_sent);
         require(as_shown.rfind("[plot.png (" + std::to_string(one_pixel_png().size()) + " bytes) #", 0) == 0,
                 as_shown.c_str());
