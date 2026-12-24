@@ -62,9 +62,8 @@ inline constexpr std::size_t kMaxFrameBytes = store::kMaxValueBytes + 1024u * 10
 inline constexpr std::size_t kCatchUpBytes = 4u * 1024u * 1024u;
 inline constexpr std::size_t kDefaultChunkBytes = 32u * 1024u;
 // One upload (an attachment) at most: v1.0.80's bound (tools/nexus-receive MAX_BYTES). It goes in chunks of at most
-// kUploadChunkBytes, one at a time: the window sends the next only when the server has answered the last. A chunk's
-// frame must fit what a link takes in one write: the UDP link refuses a write past its queue (core/link/link.h
-// tx_queue_limit, 262,144 bytes), for ever, so the chunk is half of that (engine.cpp checks it as it compiles).
+// kUploadChunkBytes, one at a time: the window sends the next only when the server has answered the last. Half
+// of what the UDP link's queue holds (core/link/link.h tx_queue_limit, 262,144 bytes).
 inline constexpr std::size_t kMaxUploadBytes = 32u * 1024u * 1024u;
 inline constexpr std::size_t kUploadChunkBytes = 128u * 1024u;
 inline constexpr std::size_t kMaxUploadNameBytes = 255u;

@@ -911,6 +911,14 @@ private:
 // The UDP link as the server sees it: a queue of `limit` bytes a channel, which takes a write whole or not at all, and
 // empties when the test says so. Frames go through FramePieces, as engine's SspSyncBridge sends them.
 class QueueLink final : public sync_ns::ChannelTransport {
+    auto writer(const std::string& channel) {
+        return [this, &q = queued_[channel]](const std::uint8_t* bytes, std::size_t n) {
+            if (n > limit_ || q.size() > limit_ - n) return false;
+            q.insert(q.end(), bytes, bytes + n);
+            return true;
+        };
+    }
+
 public:
     QueueLink(sync_ns::ChannelTransport& to, std::size_t limit) : to_(to), limit_(limit) {}
     sync_ns::Status send(const std::string& channel, const void* data, std::size_t len) override {
@@ -929,13 +937,6 @@ public:
     }
 
 private:
-    auto writer(const std::string& channel) {
-        return [this, &q = queued_[channel]](const std::uint8_t* bytes, std::size_t n) {
-            if (n > limit_ || q.size() > limit_ - n) return false;
-            q.insert(q.end(), bytes, bytes + n);
-            return true;
-        };
-    }
     sync_ns::ChannelTransport& to_;
     std::size_t limit_;
     sync_ns::FramePieces pieces_;
