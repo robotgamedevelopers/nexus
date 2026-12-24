@@ -1965,7 +1965,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     // A slash command is the harness's own and opens no turn that reads what rides.
     TurnRider rider;
     const auto first = prompt.find_first_not_of(" \t\r\n");
-    if (turn_rider_ && !is_wake && first != std::string::npos && prompt[first] != '/') {
+    if (turn_rider_ && (first == std::string::npos ? is_wake : prompt[first] != '/')) {
         rider = turn_rider_(rt.snap.config.ai_name, rt.snap.config.session_id);
     }
     if (!rider.text.empty()) {
@@ -2749,6 +2749,11 @@ Status DriverSessionManager::clear_session_context(const std::string& session_id
     fresh.snap.await_person = current.snap.await_person;
     fresh.snap.credits = current.snap.credits;
     fresh.snap.wake_pending = current.snap.wake_pending;
+    // Counts friends read go on: a new conversation is no end of a driver, no word of one and no report of usage.
+    fresh.snap.heard = current.snap.heard;
+    fresh.snap.quota_reports = current.snap.quota_reports;
+    fresh.snap.driver_ends = current.snap.driver_ends;
+    fresh.snap.last_end = current.snap.last_end;
     for (const auto& prompt : current.snap.queue) {
         if (prompt.is_peer || prompt.is_wake) fresh.snap.queue.push_back(prompt);
     }
@@ -3092,15 +3097,17 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
     if (const auto* q = std::get_if<proto::Quota>(&msg)) {
         if (!rt.snap.meter.has_value()) rt.snap.meter = SessionMeter{};
         bool found = false;
+        const std::uint64_t report = ++rt.snap.quota_reports;
         for (auto& eq : rt.snap.meter->quota) {
             if (eq.minutes == q->minutes && eq.model == q->model) {
                 eq.used_percent = static_cast<double>(q->used_percent);
+                eq.report = report;
                 found = true;
                 break;
             }
         }
         if (!found) {
-            rt.snap.meter->quota.push_back(MeterQuota{q->minutes, static_cast<double>(q->used_percent), q->model});
+            rt.snap.meter->quota.push_back(MeterQuota{q->minutes, static_cast<double>(q->used_percent), q->model, report});
         }
         if (q->has_fallback_credits) {
             rt.snap.config.account_has_fallback = true;
@@ -3453,11 +3460,13 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         // The driver is gone: its stderr's last lines are read and redacted to the end, for the cause (row 2.12).
         drain_stderr(rt, session_id, true);
         const std::string said = stderr_ends(rt);
-        // As v1's supervisor says it (supervisor.cpp:1885): how, and that nothing of nexus's ended it.
+        // As v1's supervisor says it (supervisor.cpp:1885): how, and who ended it.
+        const bool by_nexus = rt.stopped_for_oversized_line || rt.guard_version_refused;
         note_driver_end(rt, (ex.signal ? "was ended by signal " + std::to_string(*ex.signal)
                              : ex.status ? "exited with status " + std::to_string(*ex.status)
                                          : std::string("closed its output")) +
-                                ": it ended by itself, with nobody ending it");
+                                (by_nexus ? ": ended by nexus: " + rt.snap.last_error_message
+                                          : std::string(": it ended by itself, with nobody ending it")));
         if (rt.codex_boot != Runtime::CodexBoot::Ready) {
             if (rt.snap.config.harness != Harness::Codex) {
                 // v1's words for a harness that ended its stream, and how it ended (driver.py:386, 1860-1863).

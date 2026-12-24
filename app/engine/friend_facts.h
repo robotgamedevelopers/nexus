@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -62,6 +63,7 @@ private:
         Rank rank = Rank::Idle;
         std::uint32_t pips = 0;
         bool credits_out = false;
+        bool signed_out = false;             // its account's provider refused the login
         bool fallback = false;
         std::uint64_t reset_at = 0;
         std::uint64_t tool_at_ms = 0;
@@ -76,6 +78,7 @@ private:
         unsigned restarts = 0;               // on that day
         std::size_t transcript = 0;
         std::uint64_t heard = 0;
+        std::uint64_t quota_reports = 0;     // of its driver, taken into quota_
         std::size_t into_turn = 0;           // messages that came into the open turn, at the last look
         TurnStall stall;
         std::map<std::uint64_t, std::uint64_t> untaken;  // steer id -> when it was first seen written and not taken in
@@ -92,6 +95,7 @@ private:
     std::map<std::string, std::map<Window, unsigned>> quota_;       // percent used, by account
     std::map<std::string, unsigned> context_resets_;                // by AI
     std::map<std::string, std::uint64_t> last_online_ms_;           // by AI
+    std::set<std::string> online_;                                  // the AIs the last reading found online
     bool dirty_ = true;
 };
 

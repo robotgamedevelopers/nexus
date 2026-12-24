@@ -329,6 +329,133 @@ void an_ai_added_while_the_server_was_down() {
     check(rig.mail->friend_notes_ready("bo").notes.empty(), "bo hears of nobody");
 }
 
+// An account's usage is its last report, whichever of its sessions heard it, and never another account's.
+void usage_is_the_accounts_last_report() {
+    engine::FriendFacts facts{engine::FriendFactsConfig{}};
+    drivers::SessionSnapshot one, two;
+    one.config.ai_name = "ada";
+    two.config.ai_name = "bo";
+    one.config.account = two.config.account = "shared";
+    std::uint64_t now = 1'796'000'000'000;
+    const auto hears = [](drivers::SessionSnapshot& s, double used) {
+        s.meter = drivers::SessionMeter{};
+        s.meter->quota = {drivers::MeterQuota{300, used, "", ++s.quota_reports}};
+    };
+    const auto look = [&] {
+        facts.session_seen(one, 1, true, drivers::SessionActivity::Idle, now);
+        facts.session_seen(two, 2, true, drivers::SessionActivity::Idle, now);
+        return facts.read(now += 1000);
+    };
+    (void)look();
+    hears(one, 50);
+    (void)look();
+    hears(two, 100);
+    for (int i = 0; i < 3; ++i) {
+        const auto read = look();
+        check(read.size() == 2 && read[0].least_left == 0u && read[1].least_left == 0u && read[0].offline == "0% credits left (5h 0% left)",
+              "the older report never comes back");
+    }
+    two.config.account = "other";
+    const auto moved = look();
+    check(!moved[1].least_left && moved[1].offline.empty(), "a session that changed its account brings no usage with it");
+    // Offline since then: the last time it was seen online stays.
+    const auto before = look()[0].last_online_ms;
+    now += 3'600'000;
+    check(before && look()[0].last_online_ms == before, "last online stays where it was while it is offline");
+}
+
+// A failed health check is told as it is found, with its own time, and the tab says the same.
+void a_failed_health_check() {
+    bool fails = false;
+    engine::FriendFactsConfig config;
+    config.not_ready = [&](const std::string&) { return fails ? std::string("its health check cwd failed: ENOENT") : std::string(); };
+    engine::FriendFacts facts{config};
+    drivers::SessionSnapshot snap;
+    snap.config.ai_name = "bo";
+    std::uint64_t now = 1'796'000'000'000;
+    facts.session_seen(snap, 1, true, drivers::SessionActivity::Idle, now);
+    (void)facts.read(now);
+    (void)facts.take_changed();
+    now += 3'600'000;
+    fails = true;
+    facts.session_seen(snap, 1, true, drivers::SessionActivity::Idle, now);
+    check(facts.take_changed(), "a check that fails is a change");
+    const auto read = facts.read(now);
+    check(read[0].state == "down" && read[0].offline == "driver down since " + bus::utc_time(now) + ": its health check cwd failed: ENOENT",
+          "down from when the check failed", read[0].offline);
+    check(facts.down(1) == "its health check cwd failed: ENOENT", "and the tab says why");
+}
+
+// /clear is told as such, and is no recovery of the driver that ended before it.
+void a_clear_is_no_recovery() {
+    friends_rig::Rig rig;
+    rig.add("ada");
+    rig.add("bo");
+    rig.observe();
+    (void)rig.person("bo", "one");
+    rig.observe();
+    rig.log("bo").exits = 9;
+    rig.poll("bo");
+    rig.observe();
+    rig.start("bo");
+    (void)rig.person("bo", "two");
+    rig.observe();
+    check(rig.facts->read(rig.clock.now_ms())[1].restarts_today == 1, "one recovery");
+    check(rig.sessions->clear_session_context(rig.id("bo")).is_ok(), "clear");
+    rig.observe();
+    rig.start("bo");
+    rig.observe();
+    const auto read = rig.facts->read(rig.clock.now_ms())[1];
+    check(read.restarts_today == 1 && read.context_resets == 1, "still one, and one clear",
+          std::to_string(read.restarts_today) + " restarts, " + std::to_string(read.context_resets) + " clears");
+}
+
+// What changed a moment ago is on the turn that opens now, though the bus read its friends less than a second before.
+void a_turn_carries_the_latest_news() {
+    World w("friends_latest");
+    w.add("ada");
+    w.add("bo");
+    (void)w.person("bo", "work");
+    w.run();
+    w.log("bo").exits = 9;
+    w.clock.advance(100);
+    (void)w.eng->tick_bus();
+    check(has(w.person("ada", "now"), "Bo offline (driver down)"), "a tenth of a second on, ada hears it");
+}
+
+// Restarted by the person and waiting for their prompt, its mail held: its stop is not over.
+void a_restarted_ai_is_still_stopped() {
+    friends_rig::Rig rig;
+    rig.add("ada");
+    rig.add("bo");
+    rig.observe();
+    check(rig.mail->stop_by_person("bo").ok, "stop");
+    rig.observe();
+    check(rig.mail->hold_for_person("bo").ok, "a restart is ready");
+    rig.observe();
+    check(has(rig.mail->who_for("ada", {}, rig.facts->read(rig.clock.now_ms())), "\nbo\tstopped\t"), "who says stopped");
+    rig.clock.advance(bus::kCoalesceMs);
+    const auto notes = rig.mail->friend_notes_ready("ada").notes;
+    check(notes.size() == 1 && has(notes[0], "bo is stopped") && !has(notes[0], "prompted again"), "friends are not told it is over");
+    check(rig.mail->prompted_by_person("bo").ok, "the person prompts");
+    rig.observe();
+    check(has(rig.mail->friend_notes_ready("ada").notes[0], "bo was prompted again: its stop is over."), "and then they are");
+}
+
+// A driver nexus stopped did not end by itself.
+void nexus_says_what_it_ended() {
+    World w("friends_ended");
+    w.add("ada");
+    w.add("bo");
+    w.run();
+    (void)w.person("bo", "work");
+    w.run();
+    check(w.eng->drivers().handle_driver_crash(w.id("bo"), "its place changed").is_ok(), "nexus ends bo's driver");
+    w.run();
+    const std::string who = w.eng->who("ada", "bo");
+    check(has(who, "\nbo\tlast driver end\tended by nexus: its place changed\n"), "who says nexus ended it", who);
+}
+
 void a_kind_turned_off_stays_off() {
     World w("friends_notify");
     w.add("ada");
@@ -357,6 +484,12 @@ int main() {
     who_tells_one_ai_in_full();
     the_persons_queue_goes_first();
     an_ai_added_while_the_server_was_down();
+    usage_is_the_accounts_last_report();
+    a_failed_health_check();
+    a_clear_is_no_recovery();
+    a_turn_carries_the_latest_news();
+    a_restarted_ai_is_still_stopped();
+    nexus_says_what_it_ended();
     a_kind_turned_off_stays_off();
     std::printf("engine_friends_test: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;

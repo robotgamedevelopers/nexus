@@ -55,6 +55,10 @@ void BusEngine::complete_friend(const BusState& st, FriendStatus& f) const {
         f.state = "stopped";
         f.since_ms.reset();
         if (stop->second != 0) f.since_ms = stop->second;
+    } else if (st.await_person.count(low) != 0) {
+        // Restarted by the person and ready: its mail is still held until they prompt it, so its stop is not over.
+        f.state = "stopped";
+        f.since_ms.reset();
     }
     for (const auto& m : st.messages) {
         if (m.from_timer || m.stage == MessageStage::Held || !undelivered_stage(m.stage)) continue;
@@ -95,6 +99,12 @@ bool BusEngine::friends_due(bool changed) {
     if (!friends_read_at_ || now_ms < *friends_read_at_) return true;
     return now_ms >= *friends_read_at_ + kFriendsHeartbeatMs ||
            (friends_dirty_ && now_ms >= *friends_read_at_ + kFriendsEveryMs);
+}
+
+bool BusEngine::friends_changed(bool changed) {
+    std::lock_guard<std::mutex> lock(mu_);
+    friends_dirty_ = friends_dirty_ || changed;
+    return friends_dirty_ && friends_read_at_.has_value();
 }
 
 // v1 Hub::undelivered: the messages from another AI not yet in their recipient's turn, each stuck once kStuckMs has

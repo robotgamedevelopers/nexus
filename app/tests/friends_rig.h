@@ -9,6 +9,7 @@
 #include "app/drivers/sessions.h"
 #include "app/engine/bus_wake_sink.h"
 #include "app/engine/friend_facts.h"
+#include "app/engine/friend_turns.h"
 #include "app/store/fs.h"
 
 #include <cstdint>
@@ -96,8 +97,8 @@ struct Rig {
     std::unique_ptr<engine::EngineBusWakeSink> sink;
     std::unique_ptr<bus::BusEngine> mail;
     std::unique_ptr<engine::FriendFacts> facts;
+    std::unique_ptr<engine::FriendTurns> turns;
     std::map<std::string, std::uint64_t> sid;
-    bool waking = false;
 
     explicit Rig(engine::FriendFactsConfig config = {}) {
         store::OpenOptions opts;
@@ -112,14 +113,10 @@ struct Rig {
         mail = std::make_unique<bus::BusEngine>(bus_store, clock, scanner, *sink);
         if (!mail->init_home("0193a6f2-4c1e-7d3b-9a52-0000000f21e4").ok) rig_fail("bus");
         facts = std::make_unique<engine::FriendFacts>(std::move(config));
-        sessions->set_turn_rider([this](const std::string& ai, const std::string&) {
-            drivers::TurnRider rider;
-            if (waking) return rider;
-            const auto ready = mail->friend_notes_ready(ai);
-            rider.text = bus::friend_notes_block(ready.notes);
-            if (!rider.text.empty()) rider.taken = [this, ai, at = ready.at_ms] { mail->friend_notes_given(ai, at); };
-            return rider;
-        });
+        turns = std::make_unique<engine::FriendTurns>(
+            *mail, *sink, [](const std::string& text) { return text; },
+            [this] { if (mail->friends_changed(facts->take_changed())) mail->update_friends(facts->read(clock.now_ms())); });
+        sessions->set_turn_rider([this](const std::string& ai, const std::string&) { return turns->rider(ai); });
     }
 
     // An AI with one tab and a running driver.
@@ -175,20 +172,9 @@ struct Rig {
     }
     // The first note that wakes an AI now, given to it; the AI's name, or "" for none.
     std::string wake_one() {
-        for (const auto& wake : mail->friend_wakes()) {
-            bus::WakeDeliveryRequest req;
-            req.session_id = wake.session_id;
-            req.recipient_ai = wake.ai_name;
-            req.recipient_address = wake.address;
-            req.prompt = wake.prompt;
-            waking = true;
-            const auto outcome = sink->deliver(req);
-            waking = false;
-            if (outcome.kind != bus::WakeDeliveryOutcome::Kind::AcceptedInTurn) continue;
-            mail->friend_notes_given(wake.ai_name, wake.at_ms);
-            return wake.ai_name;
-        }
-        return {};
+        std::string woken;
+        (void)turns->wake(1, [&](const std::string& ai) { woken = ai; });
+        return woken;
     }
 };
 

@@ -13,6 +13,8 @@
 #include <utility>
 #include <vector>
 
+#include "records.h"
+
 namespace nexus::app::bus {
 
 // A message's subject and body. The body is at most 1 MiB of UTF-8 and may be empty, as v1.0.80's
@@ -391,14 +393,14 @@ struct BusState {
     std::map<std::uint64_t, std::uint64_t> continuing_sessions; // ai_uid -> live session_id
     std::map<std::string, std::string> last_holders;            // lower(short_addr) -> identity
     std::vector<RetiredBridgeStream> retired_bridges;
-    std::set<std::string> seen_upstream_ids;
+    Shared<std::set<std::string>> seen_upstream_ids;
     std::map<std::string, Presence> presences;                  // lower(ai) -> Presence
     std::map<std::uint64_t, std::uint64_t> session_turns;       // session_id -> turn counter
     std::map<std::uint64_t, std::uint64_t> interrupted_turns;   // session_id -> pending restart/interruption notice flag
-    std::vector<BusMessage> messages;
-    std::vector<ScheduledWake> wakes;
+    Records<BusMessage> messages;
+    Records<ScheduledWake> wakes;
     std::set<std::string> fired_occurrences;                    // "<wake_id>@<due_ms>"
-    std::vector<BoardNote> board;
+    Records<BoardNote> board;
     // Runtime-only: records set aside at load. Never encoded into the meta record;
     // the bytes themselves persist under the bus.quarantine store kind.
     std::vector<QuarantinedRecord> quarantined;
@@ -491,6 +493,8 @@ std::string format_wake_prompt(const ScheduledWake& w, std::string_view from_lab
 std::string message_stage_name(MessageStage stage);
 std::string encode_state(const BusState& state);
 Status decode_state(std::string_view bytes, BusState& out);
+// Everything but what has records of its own: messages, wakes, board notes and seen_upstream_ids (bus.seen). A meta
+// written before bus.seen still holds its ids, and decode_meta reads them.
 std::string encode_meta(const BusState& state);
 Status decode_meta(std::string_view bytes, BusState& out);
 std::string encode_message(const BusMessage& msg);

@@ -372,7 +372,10 @@ void test_due_batch_preserves_order() {
     const auto pending = bus.snapshot();
     check(pending.wakes.size() == 5 && pending.wakes[2].due_at_ms == clock.now_ms() + 5 * 60000,
           "coalesced periodic timer preserves its phase");
-    check(bus.dispatch_session(sid).delivered_messages == 4, "deliver the original four occurrences");
+    // Each on time takes a turn of its own; the overdue ones share one after them (v1 Drivers::serveWakes).
+    std::size_t given = 0, turns = 0;
+    for (std::size_t n = 1; n != 0; given += n, turns += n != 0) n = bus.dispatch_session(sid).delivered_messages;
+    check(given == 4 && turns > 1, "deliver the original four occurrences, not in one turn");
     clock.advance(5 * 60000);
     check(bus.tick() == 1, "periodic timer fires after delivery at next boundary");
 }
@@ -1629,7 +1632,8 @@ void test_scheduled_and_repeating() {
     check(bus.cancel_wake("emma", self_wake.id).code == "not_found", "second cancel finds no pending wake");
     check(bus.who().find("waiting until") == std::string::npos, "cancel clears self-wake waiting state");
 
-    check(bus.dispatch_session(r2).delivered_messages == 2, "deliver pending peer one-shots");
+    check(bus.dispatch_session(r2).delivered_messages == 1, "deliver the first pending peer one-shot");
+    check(bus.dispatch_session(r2).delivered_messages == 1, "deliver the second in a turn of its own");
     check(bus.dispatch_session(e1).delivered_messages >= 1, "deliver the current repeat before cancellation");
     const auto prior = bus.messages_for_session(e1).size();
     check(bus.cancel_wake("emma", k2.id).ok, "cancel repeating timer after it fired");
@@ -1649,6 +1653,172 @@ void test_scheduled_and_repeating() {
     check(later.status.ok && bus.cancel_wake("rowan", later.id).ok, "recipient cancels pending timer");
     clock.advance(5ull * 60'000);
     check(bus.tick() == 0, "recipient cancellation prevents delivery");
+}
+
+// v1 friend_notes.cpp outagesLine (tests/store/durable_test.cpp:1354): a friend down and back six times is one line, with
+// how often, the first and last cause and where it is now; other news is kept as it came; once is said as it came.
+void test_repeated_outages_are_one_line() {
+    FriendNotes notes;
+    const auto off = [](const std::string&) { return KindsOff{0}; };
+    const auto ai = [](const char* name) {
+        FriendStatus f;
+        f.name = name;
+        f.state = "idle";
+        f.model = "opus";
+        return f;
+    };
+    FriendStatus johnny = ai("johnny");
+    const FriendStatus bo = ai("bo");
+    std::uint64_t now = 1'796'000'000'000;  // 2026-11-30T00:53:20Z
+    notes.observe(now, {johnny, bo}, {}, off);
+    FriendStatus down = johnny;
+    down.state = "down";
+    for (int i = 0; i < 6; ++i) {
+        down.offline = "driver down since 2026-11-30T00:5" + std::to_string(i) + ":00Z: " +
+                       (i == 0 ? "its harness exited with status 1" : "The ACP harness ended the turn before completion");
+        notes.observe(now += 60'000, {down, bo}, {}, off);
+        down.restarts_today = ++johnny.restarts_today;
+        notes.observe(now += 1'000, {johnny, bo}, {}, off);
+    }
+    auto said = notes.ready("bo", now);
+    check(said.size() == 1 &&
+              said[0] == "Your friends since your last turn:\n- Johnny went offline and came back 6 times since your last "
+                         "turn (first at 2026-11-30T00:54:20Z: its harness exited with status 1; last at "
+                         "2026-11-30T00:59:25Z: The ACP harness ended the turn before completion); its driver was "
+                         "restarted to recover it 6 times, so its background work may be gone; online now.",
+          "six outages are one line");
+    down.offline = "driver down since 2026-11-30T01:00:00Z: starts held after 3 failed starts";
+    notes.observe(now += 60'000, {down, bo}, {}, off);
+    said = notes.ready("bo", now);
+    check(said.size() == 1 && said[0].find("- Johnny went offline 7 times and came back 6 times since") != std::string::npos &&
+              said[0].find("; offline now (driver down since 2026-11-30T01:00:00Z: starts held after 3 failed starts).") !=
+                  std::string::npos,
+          "still down: the same line says so");
+    // Off duty twice, back twice (Stella's row).
+    notes.observe(now += 1'000, {johnny, bo}, {}, off);
+    notes.given("bo", now);
+    FriendStatus rests = johnny;
+    rests.off_duty = true;
+    for (int i = 0; i < 2; ++i) {
+        notes.observe(now += 1'000, {rests, bo}, {}, off);
+        notes.observe(now += 1'000, {johnny, bo}, {}, off);
+    }
+    said = notes.ready("bo", now);
+    check(said.size() == 1 && said[0].find("Johnny went offline and came back 2 times") != std::string::npos &&
+              said[0].find(": off duty); online now.") != std::string::npos &&
+              said[0].find('\n') == said[0].rfind('\n'),
+          "off duty and back twice is one line");
+    // Once is said as it came: two lines.
+    notes.given("bo", now);
+    notes.observe(now += 1'000, {rests, bo}, {}, off);
+    notes.observe(now += 1'000, {johnny, bo}, {}, off);
+    said = notes.ready("bo", now);
+    check(said.size() == 1 && said[0].find("went offline") == std::string::npos &&
+              said[0].find("Johnny is back online.") != std::string::npos,
+          "one outage is said as it came");
+}
+
+// Mail for an AI whose driver is down (WakeSink::refuses_now): marked once, with the time and why, and written no more
+// while it stays down, however many passes; its sender reads when it failed; it goes when the driver is up.
+void test_mail_for_a_down_ai_is_marked_once() {
+    struct DownSink final : WakeSink {
+        bool down = true, busy = false;
+        std::size_t delivers = 0;
+        WakeDeliveryOutcome deliver(const WakeDeliveryRequest&) override {
+            ++delivers;
+            return {WakeDeliveryOutcome::Kind::AcceptedInTurn, "vt", {}};
+        }
+        std::optional<WakeDeliveryOutcome> refuses_now(std::uint64_t, const std::string&, bool) override {
+            if (busy) return WakeDeliveryOutcome{WakeDeliveryOutcome::Kind::BusyRetryLater, {}, "held for credits"};
+            if (!down) return std::nullopt;
+            return WakeDeliveryOutcome{WakeDeliveryOutcome::Kind::FailedStart, {}, "driver session offline"};
+        }
+        ReconcileProbe probe_attempt(std::uint64_t, std::uint64_t, const std::string&) override {
+            return ReconcileProbe::ConfirmedNotAccepted;
+        }
+    } sink;
+    MemoryStoreBackend store;
+    ManualClock clock(1'796'000'000'000ull);
+    BuiltinSecretScanner scanner;
+    BusEngine bus(store, clock, scanner, sink);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok && bus.add_ai("ada").ok && bus.add_ai("bo").ok, "down: home");
+    std::uint64_t ada = 0, bo = 0;
+    check(bus.open_session("ada", ada, {}, "local", true).ok && bus.open_session("bo", bo, {}, "local", true).ok, "down: open");
+    const auto sent = bus.send(SendRequest{bo, {}, "ada", "Lunch", "Noon", {}, {}});
+    check(sent.status.ok, "down: sent");
+    clock.advance(60'000);
+    const std::uint64_t failed_at = clock.now_ms();
+    (void)bus.tick();
+    (void)bus.dispatch_all();
+    const auto commits = store.commit_count();
+    for (int i = 0; i < 50; ++i) {
+        clock.advance(60'000);
+        (void)bus.tick();
+        (void)bus.dispatch_all();
+    }
+    check(store.commit_count() == commits && sink.delivers == 0, "down: fifty passes write nothing and take nothing");
+    check(bus.delivery_status("bo", sent.message_id) ==
+              "WAKE FAILED " + utc_time(failed_at) + ": driver session offline. nexus keeps the message and tries again; "
+                                                     "there is no need to send it again.",
+          "down: its sender reads when it failed and that it is kept");
+    // The driver is up and busy: the message waits as any other, and passes write nothing again.
+    sink.busy = true;
+    (void)bus.dispatch_all();
+    check(bus.delivery_status("bo", sent.message_id).rfind("QUEUED ", 0) == 0, "busy: it no longer reads as failed");
+    const auto waits = store.commit_count();
+    for (int i = 0; i < 20; ++i) (void)bus.dispatch_all();
+    check(store.commit_count() == waits && sink.delivers == 0, "busy: passes write nothing and take nothing");
+    sink.busy = sink.down = false;
+    (void)bus.dispatch_all();
+    check(sink.delivers == 1 && bus.delivery_status("bo", sent.message_id).rfind("DELIVERED", 0) == 0,
+          "down: it goes once the driver is up");
+}
+
+// An open turn that does not take its mail (a steer refused): tried again after a second, not on every pass; at once when
+// the turn closes; and a clock that steps back does not make it wait longer.
+void test_a_refused_steer_is_not_tried_on_every_pass() {
+    struct NoSteer final : WakeSink {
+        std::size_t steers = 0, turns = 0;
+        WakeDeliveryOutcome deliver(const WakeDeliveryRequest& req) override {
+            if (req.is_turn_open_steer) {
+                ++steers;
+                return {WakeDeliveryOutcome::Kind::BusyRetryLater, {}, "takes no steer"};
+            }
+            ++turns;
+            return {WakeDeliveryOutcome::Kind::AcceptedInTurn, "vt", {}};
+        }
+        ReconcileProbe probe_attempt(std::uint64_t, std::uint64_t, const std::string&) override {
+            return ReconcileProbe::ConfirmedNotAccepted;
+        }
+    } sink;
+    MemoryStoreBackend store;
+    ManualClock clock(1'796'000'000'000ull);
+    BuiltinSecretScanner scanner;
+    BusEngine bus(store, clock, scanner, sink);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok && bus.add_ai("ada").ok && bus.add_ai("bo").ok, "steer: home");
+    std::uint64_t ada = 0, bo = 0;
+    check(bus.open_session("ada", ada, {}, "local", true).ok && bus.open_session("bo", bo, {}, "local", true).ok, "steer: open");
+    DriverSessionState open_turn;
+    open_turn.driver_running = open_turn.turn_open = true;
+    bus.on_driver_poll(ada, open_turn);
+    check(bus.send(SendRequest{bo, {}, "ada", "Lunch", "Noon", {}, {}}).status.ok, "steer: sent");
+    const auto pass = [&](std::uint64_t ms) {
+        clock.advance(ms);
+        bus.on_driver_poll(ada, open_turn);
+        (void)bus.dispatch_all();
+    };
+    pass(0);
+    check(sink.steers == 1, "steer: tried");
+    for (int i = 0; i < 9; ++i) pass(100);
+    check(sink.steers == 1, "steer: not again within the second");
+    pass(100);
+    check(sink.steers == 2, "steer: again after it");
+    clock.set(clock.now_ms() - 3'600'000);
+    pass(0);
+    check(sink.steers == 3, "steer: a clock an hour back holds nothing up");
+    open_turn.turn_open = false;
+    pass(0);
+    check(sink.turns == 1, "steer: the turn's end gives it at once");
 }
 
 void test_newest_open_notes() {
@@ -2602,6 +2772,9 @@ int main() {
     test_timer_notice_waits_for_idle();
     test_lone_overdue_wake();
     test_scheduled_and_repeating();
+    test_repeated_outages_are_one_line();
+    test_mail_for_a_down_ai_is_marked_once();
+    test_a_refused_steer_is_not_tried_on_every_pass();
     test_newest_open_notes();
     test_board_cas_and_concurrency(false);
     test_board_cas_and_concurrency(true);

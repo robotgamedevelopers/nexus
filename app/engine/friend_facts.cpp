@@ -72,7 +72,7 @@ std::string FriendFacts::Seen::shown_as() const {
         all += child;
         all += '\x1e';
     }
-    for (const std::uint64_t n : {static_cast<std::uint64_t>(rank), std::uint64_t{pips}, std::uint64_t{credits_out},
+    for (const std::uint64_t n : {static_cast<std::uint64_t>(rank), std::uint64_t{pips}, std::uint64_t{credits_out}, std::uint64_t{signed_out},
                                   reset_at, std::uint64_t{restarts}, restart_day}) {
         all += std::to_string(n) + ",";
     }
@@ -133,7 +133,7 @@ void FriendFacts::session_seen(const drivers::SessionSnapshot& snap, std::uint64
     const Rank rank_before = s.rank;
     const auto resets_before = context_resets_[snap.config.ai_name];
     // Online until this look finds otherwise.
-    if (!made && s.rank != Rank::Down && !s.credits_out) last_online_ms_[s.ai] = now_ms;
+    if (!made && online_.count(s.ai) != 0) last_online_ms_[s.ai] = now_ms;
 
     s.ai = snap.config.ai_name;
     look(s, snap, made, now_ms);
@@ -149,20 +149,26 @@ void FriendFacts::session_seen(const drivers::SessionSnapshot& snap, std::uint64
              : shown == drivers::SessionActivity::Down && !merely_not_running(snap)                ? Rank::Down
                                                                                                    : Rank::Idle;
     s.down_why = s.rank == Rank::Down ? down_why(snap) : std::string();
+    // One at rest whose AI the last health check found cannot run shows down from then on (v1 Hub::refresh).
+    if (s.rank == Rank::Idle && config_.not_ready) s.down_why = cut(config_.not_ready(s.ai), 300);
+    if (!s.down_why.empty()) s.rank = Rank::Down;
+    s.signed_out = config_.signed_out && config_.signed_out(s.account);
     s.pips = s.rank == Rank::Working ? std::max(1u, snap.child_count + (snap.open_turn != 0 ? 1u : 0u)) : 0u;
     s.children = snap.child_labels;
     s.children.resize(std::min<std::size_t>(snap.child_count, 1024));
     s.tool = snap.open_turn != 0 ? cut(snap.tool, 80) : std::string();
     s.tool_at_ms = snap.tool_at_ms;
     if (made || s.rank != rank_before) s.since_ms = now_ms;
-    if (snap.meter) {
-        auto& windows = quota_[s.account];
+    // An account's usage is what was last reported of it, by whichever of its sessions (v1 Hub::reportQuota): a session
+    // that only still holds an older report says nothing.
+    if (snap.meter && snap.quota_reports != s.quota_reports) {
         for (const auto& q : snap.meter->quota) {
-            const auto used = static_cast<unsigned>(std::clamp(std::lround(q.used_percent), 0L, 100L));
-            const auto [window, fresh] = windows.try_emplace(Window{q.minutes, q.model}, used);
-            if (fresh || window->second != used) dirty_ = true;
-            window->second = used;
+            if (q.report <= s.quota_reports) continue;
+            quota_[s.account][Window{q.minutes, q.model}] =
+                static_cast<unsigned>(std::clamp(std::lround(q.used_percent), 0L, 100L));
         }
+        s.quota_reports = snap.quota_reports;
+        dirty_ = true;
     }
     dirty_ = dirty_ || made || before != s.shown_as() || resets_before != context_resets_[s.ai];
 }
@@ -204,17 +210,13 @@ void FriendFacts::read_session(bus::FriendStatus& f, const Seen& s, std::uint64_
             if (used >= 100 && spent.empty()) spent = f.credits.back();
         }
     }
-    std::string not_ready;
-    if (s.rank == Rank::Idle && config_.not_ready) not_ready = config_.not_ready(s.ai);
-    if (!not_ready.empty()) f.state = "down";
     if (f.state == "down") {
-        const std::string why = not_ready.empty() ? s.down_why : cut(not_ready, 300);
-        f.offline = "driver down since " + bus::utc_time(s.since_ms) + (why.empty() ? "" : ": " + why);
+        f.offline = "driver down since " + bus::utc_time(s.since_ms) + (s.down_why.empty() ? "" : ": " + s.down_why);
         if (!spent.empty() && f.offline.find("0% credits") == std::string::npos &&
             f.offline.find("out of credits") == std::string::npos) {
             f.offline += " (0% credits left)";
         }
-    } else if (config_.signed_out && config_.signed_out(s.account)) {
+    } else if (s.signed_out) {
         f.offline = "signed out of " + f.account;
     } else if (s.credits_out) {
         f.offline = "out of credits, back " + bus::reset_text(s.reset_at);
@@ -273,7 +275,12 @@ std::vector<bus::FriendStatus> FriendFacts::read(std::uint64_t now_ms) {
         }
         if (shown == nullptr) f.offline = "never started";
         else read_session(f, *shown, now_ms);
-        if (f.offline.empty()) last_online_ms_[f.name] = now_ms;
+        if (f.offline.empty()) {
+            last_online_ms_[f.name] = now_ms;
+            online_.insert(f.name);
+        } else {
+            online_.erase(f.name);
+        }
         if (const auto seen = last_online_ms_.find(f.name); seen != last_online_ms_.end()) f.last_online_ms = seen->second;
         out.push_back(std::move(f));
     }

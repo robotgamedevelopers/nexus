@@ -1181,6 +1181,7 @@ bus::Status A2StoreBusBackend::load_keyed(bus::KeyedSnapshot& out) {
         for (const auto& rec : store_.list("bus.wake")) {
             out.wakes[rec.key].assign(reinterpret_cast<const char*>(rec.value.data()), rec.value.size());
         }
+        for (const auto& rec : store_.list("bus.seen")) out.seen.insert(rec.key);
         for (const auto& rec : store_.list("bus.board")) {
             out.board[rec.key].assign(reinterpret_cast<const char*>(rec.value.data()), rec.value.size());
         }
@@ -1286,6 +1287,9 @@ bus::Status A2StoreBusBackend::commit_keyed_staged(
         }
         for (const auto& id : delta.aside_owed_dels) {
             if (const auto s = tx.erase("bus.aside_owed", id); !s.is_ok()) return s;
+        }
+        for (const auto& id : delta.seen_puts) {
+            if (const auto s = tx.put("bus.seen", id, str_to_bytes("1")); !s.is_ok()) return s;
         }
         if (delta.delete_legacy) {
             if (const auto s = tx.erase("bus_state", "primary"); !s.is_ok()) return s;
@@ -1633,6 +1637,10 @@ Status resolve_server_guid(store::Store& store, const EngineConfig& cfg, std::st
                                            legacy_rec.version);
               })
             : store.transact([&](store::Transaction& tx) {
+                  // encode_meta leaves these out: a meta from before bus.seen had them.
+                  for (const auto& id : *to_write.seen_upstream_ids) {
+                      if (const auto s = tx.put("bus.seen", id, str_to_bytes("1")); !s.is_ok()) return s;
+                  }
                   if (has_meta) return tx.put_if_version("bus.meta", "state",
                                                          str_to_bytes(bus::encode_meta(to_write)),
                                                          meta_rec.version);
@@ -3162,6 +3170,8 @@ void UnifiedServerEngine::close() {
     board_host_.reset();
     starlark_.reset();
     starlark_caps_.reset();
+    if (drivers_) drivers_->set_turn_rider({});
+    friend_turns_.reset();
     friend_facts_.reset();
     ai_facts_.reset();
     attention_.reset();
@@ -4016,7 +4026,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
     progressed += bus_->tick();
     progressed += bus_->dispatch_all();
     // After the mail: what waits for an AI anyway opens its turn, and its friends' news rides on that one.
-    if (friends_read) progressed += wake_friends();
+    if (friends_read) progressed += friend_turns_->wake(roster_ais_.size() + drivers_->session_ids().size());
     return progressed;
 }
 

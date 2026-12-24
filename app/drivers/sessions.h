@@ -164,6 +164,7 @@ struct SessionSnapshot {
     std::uint64_t tool_at_ms = 0;
     std::string last_end;              // how its last driver ended, and why
     std::uint32_t driver_ends = 0;     // ends told in last_end
+    std::uint64_t quota_reports = 0;   // usage reports heard (MeterQuota::report)
 };
 
 // A session's durable record (DriverSessionManager::kSessionKind), as the manager writes and reads it: the importer
@@ -325,7 +326,8 @@ public:
     // Late starts must remain refusals until the engine constructs a new manager.
     void shutdown();
     void set_turn_redactor_factory(TurnRedactorFactory factory);
-    // Asked each time a prompt of the person's or another AI's opens a turn (not a slash command, not a driver's wake).
+    // Asked each time a prompt opens a turn: the person's, another AI's, or a wake (v1 gives them on wakes too,
+    // src/server/supervisor.cpp:2414). Never on a slash command, and never on a turn nothing is written for.
     void set_turn_rider(TurnRiderFn fn) { turn_rider_ = std::move(fn); }
 
     static Status open(store::Store& store, ProcessHost& host, std::string server_guid, std::string server_home,

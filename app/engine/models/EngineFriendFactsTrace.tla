@@ -12,7 +12,9 @@ Step(r) ==
       [] r.op = "close" -> Close
       [] r.op = "say" -> Say
       [] r.op = "kids" -> Kids(r.n)
-      [] r.op = "message" -> Message
+      [] r.op = "message" -> Message(TRUE)
+      [] r.op = "untaken" -> Message(FALSE)
+      [] r.op = "take" -> Take
       [] r.op = "crash" -> Ends(TRUE)
       [] r.op = "ended" -> Ends(FALSE)
       [] r.op = "start" -> Start

@@ -12,6 +12,7 @@
 #include "app/edges/edges.h"
 #include "app/engine/ai_facts.h"
 #include "app/engine/friend_facts.h"
+#include "app/engine/friend_turns.h"
 #include "app/engine/animation_clock.h"
 #include "app/engine/async_jobs.h"
 #include "app/engine/committed_definition.h"
@@ -573,12 +574,10 @@ private:
     std::unique_ptr<AiFacts> ai_facts_;
     std::unique_ptr<FriendFacts> friend_facts_;
     bool friends_seeded_ = false;  // every session was looked at once: the poll takes a few at a tick
-    bool waking_friends_ = false;  // the turn being opened is the notes' own: they do not ride on it too
+    std::unique_ptr<FriendTurns> friend_turns_;
     void open_friend_facts(const migration::V1Registry& registry, const std::vector<RosterAiSettings>& settings);
     void see_friend(const drivers::SessionSnapshot& snap, std::uint64_t sid, std::uint64_t now_ms);
-    drivers::TurnRider friend_rider(const std::string& ai);
     bool read_friends(std::uint64_t now_ms);  // true when a reading was due
-    std::size_t wake_friends();
     std::unique_ptr<AttentionFacts> attention_;
     std::unique_ptr<sync::ServerSync> server_sync_;
     std::uint64_t next_sync_conn_id_ = 1;

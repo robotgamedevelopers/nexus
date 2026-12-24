@@ -36,6 +36,7 @@ int main(int argc, char** argv) {
     std::uint64_t steer = 0;
     std::vector<std::string> records;
     std::size_t stalls = 0;
+    std::size_t held = 0;
     std::size_t restarts = 0;
     const auto look = [&](const std::string& op) {
         const bool working = snap.open_turn != 0 || snap.child_count != 0;
@@ -44,6 +45,7 @@ int main(int argc, char** argv) {
         const bool stalled = read.size() == 1 && read[0].state == "stalled";
         const bool shows = read.size() == 1 && (stalled || read[0].state == "working");
         if (stalled) ++stalls;
+        if (stalled && read[0].stalled_held) ++held;
         restarts = read.size() == 1 ? read[0].restarts_today : 0;
         records.push_back("[op |-> \"" + op + ", working |-> " + (shows ? "TRUE" : "FALSE") + ", stalled |-> " +
                           (stalled ? "TRUE" : "FALSE") + ", restarts |-> " + std::to_string(restarts) + "]");
@@ -56,7 +58,7 @@ int main(int argc, char** argv) {
     };
     look("init\"");
     while (records.size() <= steps) {
-        const unsigned pick = rng() % 12;
+        const unsigned pick = rng() % 13;
         if (pick == 0 && snap.driver_alive && snap.open_turn == 0) {
             snap.open_turn = snap.next_turn++;
             look("open\"");
@@ -72,9 +74,14 @@ int main(int argc, char** argv) {
             heard();
             look("kids\", n |-> " + std::to_string(snap.child_count));
         } else if (pick >= 4 && pick <= 6 && snap.open_turn != 0) {
-            // Written into the turn, and taken in by its harness: what is not answered is the turn's silence.
-            snap.delivered_steers.push_back(++steer);
-            look("message\"");
+            // Written into the turn, and taken in by its harness or not.
+            const bool taken = pick != 6;
+            (taken ? snap.delivered_steers : snap.in_flight_steers).push_back(++steer);
+            look(taken ? "message\"" : "untaken\"");
+        } else if (pick == 12 && !snap.in_flight_steers.empty()) {
+            snap.delivered_steers.push_back(snap.in_flight_steers.front());
+            snap.in_flight_steers.erase(snap.in_flight_steers.begin());
+            look("take\"");
         } else if (pick == 7 && snap.driver_alive && rng() % 3 == 0) {
             const bool itself = rng() % 2 == 0;
             end_turn();
@@ -89,16 +96,16 @@ int main(int argc, char** argv) {
             snap.driver_alive = true;
             ++snap.last_driver_pid;
             look("start\"");
-        } else if (pick >= 9 && now < last_tick) {
+        } else if (pick >= 9 && pick <= 11 && now < last_tick) {
             now += engine::kTurnStallMs / 2;
             look("tick\"");
         } else if (now >= last_tick && pick >= 9) {
             break;  // the day is over: enough of it was walked
         }
     }
-    if (!deaf && (stalls == 0 || restarts == 0)) {
-        std::fprintf(stderr, "app_engine_friend_facts_walk: seed %s saw %zu stalls and %zu restarts: it shows nothing\n",
-                     argv[1], stalls, restarts);
+    if (!deaf && (stalls == 0 || held == 0 || restarts == 0)) {
+        std::fprintf(stderr, "app_engine_friend_facts_walk: seed %s saw %zu stalls, %zu held and %zu restarts: it shows nothing\n",
+                     argv[1], stalls, held, restarts);
         return 1;
     }
     std::ofstream out(argv[3]);

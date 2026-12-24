@@ -50,24 +50,18 @@ void UnifiedServerEngine::open_friend_facts(const migration::V1Registry& registr
         return "its health check " + cause.check + " failed" + (cause.error.empty() ? "" : ": " + cause.error);
     };
     friend_facts_ = std::make_unique<FriendFacts>(std::move(config));
-    drivers_->set_turn_rider([this](const std::string& ai, const std::string&) { return friend_rider(ai); });
+    friend_turns_ = std::make_unique<FriendTurns>(
+        *bus_, *bus_wake_sink_, [this](const std::string& text) { return shared_redactor_ ? shared_redactor_->scrub(text) : text; },
+        [this] {
+            if (bus_->friends_changed(friend_facts_->take_changed())) bus_->update_friends(friend_facts_->read(engine_now_ms()));
+        });
+    drivers_->set_turn_rider([this](const std::string& ai, const std::string&) { return friend_turns_->rider(ai); });
 }
 
 void UnifiedServerEngine::see_friend(const drivers::SessionSnapshot& snap, std::uint64_t sid, std::uint64_t now_ms) {
     if (!friend_facts_) return;
     friend_facts_->session_seen(snap, sid, !bus_->session_archived(sid),
                                 drivers_->shown_activity(snap.config.session_id, now_ms), now_ms);
-}
-
-drivers::TurnRider UnifiedServerEngine::friend_rider(const std::string& ai) {
-    drivers::TurnRider rider;
-    if (waking_friends_ || !bus_) return rider;
-    const auto ready = bus_->friend_notes_ready(ai);
-    rider.text = bus::friend_notes_block(ready.notes);
-    if (rider.text.empty()) return rider;
-    if (shared_redactor_) rider.text = shared_redactor_->scrub(rider.text);
-    rider.taken = [this, ai, at = ready.at_ms] { bus_->friend_notes_given(ai, at); };
-    return rider;
 }
 
 bool UnifiedServerEngine::read_friends(std::uint64_t now_ms) {
@@ -84,25 +78,6 @@ bool UnifiedServerEngine::read_friends(std::uint64_t now_ms) {
     if (!bus_->friends_due(friend_facts_->take_changed())) return false;
     bus_->update_friends(friend_facts_->read(now_ms));
     return true;
-}
-
-std::size_t UnifiedServerEngine::wake_friends() {
-    std::size_t opened = 0;
-    for (const auto& wake : bus_->friend_wakes()) {
-        bus::WakeDeliveryRequest req;
-        req.session_id = wake.session_id;
-        req.recipient_ai = wake.ai_name;
-        req.recipient_address = wake.address;
-        req.prompt = shared_redactor_ ? shared_redactor_->scrub(wake.prompt) : wake.prompt;
-        waking_friends_ = true;
-        const auto outcome = bus_wake_sink_->deliver(req);
-        waking_friends_ = false;
-        // Only once given: a refusal keeps them for its next turn, or the next pass.
-        if (outcome.kind != bus::WakeDeliveryOutcome::Kind::AcceptedInTurn) continue;
-        bus_->friend_notes_given(wake.ai_name, wake.at_ms);
-        ++opened;
-    }
-    return opened;
 }
 
 std::string UnifiedServerEngine::who(const std::string& caller, const std::string& asked) {

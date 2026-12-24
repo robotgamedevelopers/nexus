@@ -158,6 +158,9 @@ public:
     // Friend notes (friends.cpp; presence.h FriendNotes; models/FriendPush.tla). The engine reads its drivers and gives
     // the reading here whenever friends_due says so; changed: something it reads changed since it last asked.
     bool friends_due(bool changed);
+    // Whether something changed since the last reading, however lately that was: a turn about to open is given the news
+    // as it is now (v1 observes before it gives). False before the first reading.
+    bool friends_changed(bool changed);
     void update_friends(const std::vector<FriendStatus>& read);
     // The AIs the bus did not know before this run: their friends are told of them at the first reading.
     void new_at_start(std::set<std::string> ais);
@@ -313,6 +316,9 @@ private:
     std::set<std::uint64_t> woke_from_off_;
     std::set<std::uint64_t> active_deliveries_;
     std::map<std::uint64_t, UnrecordedFinish> unrecorded_finishes_;  // by session id; one take per tab at a time
+    // Sessions whose open turn did not take their mail: not tried again by dispatch_all in that turn before this time,
+    // since each try writes the mail twice.
+    std::map<std::uint64_t, std::uint64_t> steer_refused_until_;
     FriendNotes friend_notes_;
     std::uint64_t started_ms_ = 0;
     bool friends_dirty_ = false;                         // something friends read of an AI changed since the last reading

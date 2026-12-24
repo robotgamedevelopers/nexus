@@ -329,6 +329,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/ai_facts.cpp
         engine/friend_facts.h
         engine/friend_facts.cpp
+        engine/friend_turns.h
         engine/turn_stall.h
         engine/attention_facts.h
         engine/attention_facts.cpp
