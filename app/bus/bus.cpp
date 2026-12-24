@@ -5,6 +5,7 @@
 #include "common/stop_rule.h"
 
 #include <algorithm>
+#include <iterator>
 #include <exception>
 #include <optional>
 #include <random>
@@ -237,6 +238,7 @@ Status decode_keyed_snapshot(const KeyedSnapshot& snap, BusState& out, bool stri
     if (!snap.meta_bytes.empty()) {
         if (const Status ms = decode_meta(snap.meta_bytes, out); !ms.ok) return ms;
     }
+    out.seen_upstream_ids.insert(snap.seen.begin(), snap.seen.end());
     // Records already set aside come back listed. Only these are retried for
     // revival (a record set aside by this very load was just decoded and failed):
     // one this build can now decode, whose decoded id equals its store key and
@@ -385,10 +387,18 @@ Status decode_keyed_snapshot(const KeyedSnapshot& snap, BusState& out, bool stri
     return Status::Ok();
 }
 
+// A meta written before bus.seen holds ids that have no record yet: the next commit writes them (build_keyed_delta reads
+// the snapshot), and until then the state is not kept, whose deltas could not tell.
+bool seen_all_keyed(const KeyedSnapshot& snap, const BusState& st) {
+    return snap.seen.size() == st.seen_upstream_ids.size();
+}
+
 KeyedDelta build_keyed_delta(const KeyedSnapshot& before, const BusState& after, bool delete_legacy) {
     KeyedDelta d;
     d.meta_bytes = encode_meta(after);
     d.delete_legacy = delete_legacy;
+    std::set_difference(after.seen_upstream_ids.begin(), after.seen_upstream_ids.end(), before.seen.begin(),
+                        before.seen.end(), std::back_inserter(d.seen_puts));
 
     std::set<std::string> seen_msgs;
     for (const auto& m : after.messages) {
@@ -458,7 +468,7 @@ KeyedDelta build_keyed_delta(const KeyedSnapshot& before, const BusState& after,
 // True when committing the delta would leave every bus record exactly as the snapshot holds it.
 // Quarantine copies and owed notices count: a commit that only moves, revives or drops one of them is a change.
 bool keyed_delta_unchanged(const KeyedSnapshot& before, const KeyedDelta& d) {
-    return !d.delete_legacy && d.msg_puts.empty() && d.msg_dels.empty() && d.wake_puts.empty() &&
+    return !d.delete_legacy && d.seen_puts.empty() && d.msg_puts.empty() && d.msg_dels.empty() && d.wake_puts.empty() &&
            d.wake_dels.empty() && d.board_puts.empty() && d.board_dels.empty() && d.quarantine_puts.empty() &&
            d.quarantine_dels.empty() && d.aside_owed_puts.empty() && d.aside_owed_dels.empty() &&
            d.meta_bytes == before.meta_bytes;
@@ -511,6 +521,12 @@ KeyedDelta build_delta_from_decoded(const BusState& before, const BusState& afte
     KeyedDelta d;
     if (!before.quarantined.empty() || !after.quarantined.empty()) repeated = true;
     d.meta_bytes = encode_meta(after);
+    // Ids are only ever added.
+    if (after.seen_upstream_ids.size() != before.seen_upstream_ids.size()) {
+        std::set_difference(after.seen_upstream_ids.begin(), after.seen_upstream_ids.end(),
+                            before.seen_upstream_ids.begin(), before.seen_upstream_ids.end(),
+                            std::back_inserter(d.seen_puts));
+    }
     delta_records(before.messages, after.messages, same_message, encode_message, d.msg_puts, d.msg_dels, repeated);
     delta_records(before.wakes, after.wakes, same_wake, encode_wake, d.wake_puts, d.wake_dels, repeated);
     delta_records(before.board, after.board, same_board_note, encode_board_note, d.board_puts, d.board_dels, repeated);
@@ -518,7 +534,7 @@ KeyedDelta build_delta_from_decoded(const BusState& before, const BusState& afte
 }
 
 bool delta_has_records(const KeyedDelta& d) {
-    return d.delete_legacy || !d.msg_puts.empty() || !d.msg_dels.empty() || !d.wake_puts.empty() ||
+    return d.delete_legacy || !d.seen_puts.empty() || !d.msg_puts.empty() || !d.msg_dels.empty() || !d.wake_puts.empty() ||
            !d.wake_dels.empty() || !d.board_puts.empty() || !d.board_dels.empty() || !d.quarantine_puts.empty() ||
            !d.quarantine_dels.empty() || !d.aside_owed_puts.empty() || !d.aside_owed_dels.empty();
 }
@@ -562,6 +578,7 @@ void BusEngine::cache_after_commit_unlocked(std::uint64_t version, std::uint64_t
     kept.messages = std::move(st.messages);
     kept.wakes = std::move(st.wakes);
     kept.board = std::move(st.board);
+    kept.seen_upstream_ids = std::move(st.seen_upstream_ids);
     order_like_load(kept);
     cache_.valid = true;
     cache_.version = version;
@@ -584,7 +601,8 @@ Status BusEngine::load_checked_unlocked(BusState& out) const {
         const Status ds = decode_keyed_snapshot(snap, out, opts_.strict_quarantine);
         // Never keep a state that has records set aside (or copies in bus.quarantine): their moves and revivals
         // are written by build_keyed_delta from the snapshot, which the kept state does not carry.
-        if (ds.ok && snap.has_meta && snap.quarantine.empty() && snap.aside_owed.empty() && out.quarantined.empty()) {
+        if (ds.ok && snap.has_meta && snap.quarantine.empty() && snap.aside_owed.empty() && out.quarantined.empty() &&
+            seen_all_keyed(snap, out)) {
             cache_set_unlocked(snap.meta_version, outside, snap.meta_bytes, out);
         }
         return ds;
@@ -669,7 +687,8 @@ Status BusEngine::mutate(const std::function<Status(BusState&)>& fn, const Keyed
                 if (const Status ds = decode_keyed_snapshot(snap, st, opts_.strict_quarantine); !ds.ok) return ds;
                 // Set-aside records and quarantine copies are moved and revived from the snapshot (build_keyed_delta):
                 // a state with any of them is never kept.
-                keepable = snap.quarantine.empty() && snap.aside_owed.empty() && st.quarantined.empty();
+                keepable = snap.quarantine.empty() && snap.aside_owed.empty() && st.quarantined.empty() &&
+                           seen_all_keyed(snap, st);
                 if (snap.has_meta && keepable) cache_set_unlocked(snap.meta_version, outside, snap.meta_bytes, st);
                 base_version = snap.meta_version;
                 if (const Status fs = fn(st); !fs.ok) return fs;

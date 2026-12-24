@@ -1,10 +1,13 @@
 // What one message costs the store does not grow with the messages before it (Stella's soak, 24 December: the whole
 // metadata record is written at every commit). A counting backend counts the bytes of every commit while ten AIs get
-// 5,000 messages from each other, 5,000 timed ones and 5,000 from the outside bus: the last hundred cost what the first
-// hundred did.
+// 1,000 messages from each other, 1,000 timed ones and 1,000 from the outside bus: the last hundred cost what the first
+// hundred did. By hand with the number as its argument: 5000 takes minutes, as each commit still reads every message.
 #include "bus.h"
 
+#include <algorithm>
 #include <cstdio>
+#include <cstdlib>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -12,6 +15,7 @@ namespace {
 
 using namespace nexus::app::bus;
 
+int g_messages = 1000;
 int g_checks = 0;
 int g_failed = 0;
 
@@ -57,6 +61,7 @@ public:
         for (const auto& kv : d.msg_puts) bytes += kv.first.size() + kv.second.size();
         for (const auto& kv : d.wake_puts) bytes += kv.first.size() + kv.second.size();
         for (const auto& kv : d.board_puts) bytes += kv.first.size() + kv.second.size();
+        for (const auto& id : d.seen_puts) bytes += id.size();
         for (const auto& id : d.msg_dels) bytes += id.size();
         for (const auto& id : d.wake_dels) bytes += id.size();
         for (const auto& id : d.board_dels) bytes += id.size();
@@ -100,29 +105,35 @@ Fleet make_fleet(BusEngine& bus) {
 
 template <class Send>
 void cost(const char* what, CountingStore& store, BusEngine& bus, Send&& send) {
-    constexpr int kMessages = 5000, kSample = 100;
+    constexpr int kSample = 100;
     std::size_t first = 0, last = 0;
-    for (int i = 0; i < kMessages; ++i) {
+    for (int i = 0; i < g_messages; ++i) {
         store.reset();
         send(i);
         (void)bus.tick();
         (void)bus.dispatch_all();
         if (i < kSample) first += store.bytes;
-        if (i >= kMessages - kSample) last += store.bytes;
+        if (i >= g_messages - kSample) last += store.bytes;
     }
-    std::printf("%s: a message costs %zu bytes at first and %zu after %d\n", what, first / kSample, last / kSample, kMessages);
+    std::printf("%s: a message costs %zu bytes at first and %zu after %d\n", what, first / kSample, last / kSample, g_messages);
     (void)std::fflush(stdout);
     // Ids and counters grow by a digit or two; nothing else may.
     check(last < first + first / 4, what);
 }
 
-void run() {
+template <class Kind>
+void on_a_new_bus(Kind&& kind) {
     CountingStore store;
     ManualClock clock(1'796'000'000'000ull);
     BuiltinSecretScanner scanner;
     AcceptingSink sink;
     BusEngine bus(store, clock, scanner, sink);
     const Fleet f = make_fleet(bus);
+    kind(store, clock, bus, f);
+}
+
+void run() {
+    on_a_new_bus([](CountingStore& store, ManualClock& clock, BusEngine& bus, const Fleet& f) {
     cost("between AIs", store, bus, [&](int i) {
         SendRequest req;
         req.from_session = f.sessions[static_cast<std::size_t>(i) % f.ais.size()];
@@ -132,6 +143,8 @@ void run() {
         check(bus.send(req).status.ok, "bytes: sent");
         clock.advance(1000);
     });
+    });
+    on_a_new_bus([](CountingStore& store, ManualClock& clock, BusEngine& bus, const Fleet& f) {
     cost("timed", store, bus, [&](int i) {
         ScheduleRequest req;
         req.from_session = f.sessions[static_cast<std::size_t>(i) % f.ais.size()];
@@ -143,6 +156,8 @@ void run() {
         check(bus.schedule(req).status.ok, "bytes: scheduled");
         clock.advance(60000);
     });
+    });
+    on_a_new_bus([](CountingStore& store, ManualClock& clock, BusEngine& bus, const Fleet& f) {
     cost("from the outside bus", store, bus, [&](int i) {
         BridgeReceiveRequest req;
         req.stream_name = "nexus/" + f.ais[static_cast<std::size_t>(i) % f.ais.size()];
@@ -153,11 +168,52 @@ void run() {
         check(bus.receive_bridge(req).status.ok, "bytes: received");
         clock.advance(1000);
     });
+    });
+}
+
+// A store from before bus.seen has the ids in its meta record. They are known at once, have records after the next
+// commit, and are known still after it and after a restart.
+void ids_in_an_older_meta_are_kept() {
+    CountingStore store;
+    ManualClock clock(1'796'000'000'000ull);
+    BuiltinSecretScanner scanner;
+    AcceptingSink sink;
+    BridgeReceiveRequest req;
+    req.sender_name = "outside";
+    req.subject = "Subject";
+    req.body = "Words.";
+    const auto duplicate = [&](BusEngine& bus, const char* id) {
+        req.upstream_id = id;
+        const auto rc = bus.receive_bridge(req);
+        return rc.status.ok && rc.status_line.rfind("DUPLICATE", 0) == 0;
+    };
+    {
+        BusEngine bus(store, clock, scanner, sink);
+        const Fleet f = make_fleet(bus);
+        req.stream_name = "nexus/" + f.ais[0];
+        BusState old = bus.snapshot();
+        old.seen_upstream_ids = {"1-0", "2-0"};
+        KeyedSnapshot snap;
+        check(store.load_keyed(snap).ok, "older meta: read");
+        KeyedDelta plant;
+        plant.meta_bytes = encode_state(old);  // no messages: the meta as it was, SEEN and all
+        check(old.messages.empty() && store.commit_keyed(snap.meta_version, plant).ok, "older meta: planted");
+    }
+    BusEngine bus(store, clock, scanner, sink);
+    check(duplicate(bus, "1-0"), "older meta: its ids are known");
+    check(!duplicate(bus, "3-0"), "older meta: a new id is taken");
+    KeyedSnapshot snap;
+    check(store.load_keyed(snap).ok && snap.seen == std::set<std::string>{"1-0", "2-0", "3-0"}, "older meta: each id has its record");
+    check(!duplicate(bus, "4-0") && duplicate(bus, "2-0") && duplicate(bus, "3-0"), "older meta: known after two commits");
+    BusEngine again(store, clock, scanner, sink);
+    check(duplicate(again, "2-0") && duplicate(again, "4-0") && !duplicate(again, "5-0"), "older meta: known after a restart");
 }
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc > 1) g_messages = std::max(200, std::atoi(argv[1]));
+    ids_in_an_older_meta_are_kept();
     run();
     std::printf("app_bus_send_bytes_test: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;

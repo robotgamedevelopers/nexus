@@ -442,7 +442,6 @@ void write_meta_records(Writer& w, const BusState& s) {
     for (const auto& rb : s.retired_bridges) {
         w.rec("RETBR"); w.s(rb.stream_name); w.u(rb.session_id); w.s(rb.ai_name); w.u(rb.retired_at_ms);
     }
-    for (const auto& uid : s.seen_upstream_ids) { w.rec("SEEN"); w.s(uid); }
     for (const auto& kv : s.presences) {
         w.rec("PRES"); w.s(kv.first); w.u(static_cast<std::uint64_t>(kv.second.duty));
         w.u(kv.second.since_ms); w.u(kv.second.until_ms); w.s(kv.second.note); w.u(kv.second.generation);
@@ -636,6 +635,7 @@ Status decode_stream(std::string_view bytes, BusState& out, bool allow_items) {
 std::string encode_state(const BusState& s) {
     Writer w;
     write_meta_records(w, s);
+    for (const auto& uid : s.seen_upstream_ids) { w.rec("SEEN"); w.s(uid); }
     for (const auto& m : s.messages) write_msg_record(w, m);
     for (const auto& wk : s.wakes) write_wake_record(w, wk);
     for (const auto& bn : s.board) write_board_record(w, bn);

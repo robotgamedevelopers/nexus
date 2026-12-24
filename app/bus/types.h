@@ -442,6 +442,8 @@ std::string format_wake_prompt(const ScheduledWake& w, std::string_view from_lab
 std::string message_stage_name(MessageStage stage);
 std::string encode_state(const BusState& state);
 Status decode_state(std::string_view bytes, BusState& out);
+// Everything but what has records of its own: messages, wakes, board notes and seen_upstream_ids (bus.seen). A meta
+// written before bus.seen still holds its ids, and decode_meta reads them.
 std::string encode_meta(const BusState& state);
 Status decode_meta(std::string_view bytes, BusState& out);
 std::string encode_message(const BusMessage& msg);

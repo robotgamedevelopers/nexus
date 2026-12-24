@@ -1247,6 +1247,7 @@ bus::Status A2StoreBusBackend::load_keyed(bus::KeyedSnapshot& out) {
         for (const auto& rec : store_.list("bus.wake")) {
             out.wakes[rec.key].assign(reinterpret_cast<const char*>(rec.value.data()), rec.value.size());
         }
+        for (const auto& rec : store_.list("bus.seen")) out.seen.insert(rec.key);
         for (const auto& rec : store_.list("bus.board")) {
             out.board[rec.key].assign(reinterpret_cast<const char*>(rec.value.data()), rec.value.size());
         }
@@ -1347,6 +1348,9 @@ bus::Status A2StoreBusBackend::commit_keyed(
         }
         for (const auto& id : delta.aside_owed_dels) {
             if (const auto s = tx.erase("bus.aside_owed", id); !s.is_ok()) return s;
+        }
+        for (const auto& id : delta.seen_puts) {
+            if (const auto s = tx.put("bus.seen", id, str_to_bytes("1")); !s.is_ok()) return s;
         }
         if (delta.delete_legacy) {
             if (const auto s = tx.erase("bus_state", "primary"); !s.is_ok()) return s;
@@ -1700,6 +1704,10 @@ Status resolve_server_guid(store::Store& store, const EngineConfig& cfg, std::st
                                            legacy_rec.version);
               })
             : store.transact([&](store::Transaction& tx) {
+                  // encode_meta leaves these out: a meta from before bus.seen had them.
+                  for (const auto& id : to_write.seen_upstream_ids) {
+                      if (const auto s = tx.put("bus.seen", id, str_to_bytes("1")); !s.is_ok()) return s;
+                  }
                   if (has_meta) return tx.put_if_version("bus.meta", "state",
                                                          str_to_bytes(bus::encode_meta(to_write)),
                                                          meta_rec.version);
