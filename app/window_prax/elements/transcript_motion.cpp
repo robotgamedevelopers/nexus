@@ -211,14 +211,17 @@ public:
 
     // ---- A round ----
 
+    void take_up(Frame& f) override {
+        const auto kept = f.kept<ScrollPlaces>("transcript.places");
+        if (places_ == kept) return;
+        for (const auto& [id, offset] : places_->offsets) kept->offsets.insert_or_assign(id, offset);
+        places_ = kept;
+    }
+
     TranscriptPlace place(Frame& f, const TranscriptColumn& column, PrLayoutNode scroller, float viewport) override {
         const std::uint64_t session = column.session();
         now_ = f.time_s;
-        const auto kept = f.kept<ScrollPlaces>("transcript.places");
-        if (places_ != kept) {
-            for (const auto& [id, offset] : places_->offsets) kept->offsets.insert_or_assign(id, offset);
-            places_ = kept;
-        }
+        take_up(f);
         const bool came = session != shown_ || moved_;
         if (session != shown_) {
             menu_.cancel();

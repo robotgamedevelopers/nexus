@@ -6,6 +6,7 @@
 #include "desktop_test_harness.h"
 
 #include "app/engine/ui_layer_store.h"
+#include "app/engine/window_facts_reader.h"
 #include "app/engine/window_state.h"
 #include "app/window_prax/prax_painter.h"
 
@@ -89,6 +90,13 @@ void test_conversation(const char* repo_root) {
         return engine::window_state_json(engine::WindowStateInput{desktop.shell(), desktop.window_sync(), kW, kH});
     };
     const std::string state_before = state_now();
+    engine::WindowFactsReader facts;
+    const auto sealed = [&] {
+        facts.set_source(desktop.window_sync(), desktop.shell());
+        const auto held = facts.transcript(alpha.session_id);
+        return held ? held->sealed_revision : 0;
+    };
+    const auto whole = sealed();
     auto last = rgba;
     int drawn = 0;
     for (int i = 0; i < 100; ++i) {
@@ -98,6 +106,7 @@ void test_conversation(const char* repo_root) {
         last = rgba;
     }
     require(drawn > 90, "a reply is drawn as it grows");
+    require(whole != 0 && sealed() == whole, "a reply that grew changed none of the entries before it");
     if (window_host->frame_calls() != calls) {
         throw std::runtime_error("a chunk of a reply calls no Starlark; " +
                                  std::to_string(window_host->frame_calls() - calls) + " calls, from " + state_before +
@@ -111,6 +120,29 @@ void test_conversation(const char* repo_root) {
     draw();
     const std::size_t blue = near(0x14, 0x79, 0xb0);
     require(blue > 2000, "a compaction is a light blue bubble");
+
+    require(sealed() != whole, "an entry that came did");
+    // What went wrong with a session is said, beside its credits being out.
+    {
+        sync::SessionStatusRecord wrong;
+        wrong.session_id = std::to_string(alpha.session_id);
+        wrong.driver_alive = true;
+        wrong.credits_out = true;
+        wrong.uncertain_dispatch = true;
+        require(sync::write_session_status_record(server.store(), wrong).is_ok(), "a status is stored");
+        desktop.shell().set_session_credits_out(alpha.session_id, window::OutOfCreditsStatus{true, 0, "fixture"});
+        server.pump_sync();
+        desktop.shell().sync_from_engine(*desktop.window_sync(), sync::LinkPhase::Connected, 0, 0.0, window::AnimationPolicy{});
+        const std::string said = state_now();
+        require(said.find("\"problem\":\"Prompt delivery unconfirmed") != std::string::npos,
+                ("a prompt whose delivery is not known is said: " + said).c_str());
+        desktop.shell().set_session_credits_out(alpha.session_id, window::OutOfCreditsStatus{});
+        wrong.uncertain_dispatch = false;
+        require(sync::write_session_status_record(server.store(), wrong).is_ok(), "and another");
+        server.pump_sync();
+        desktop.shell().sync_from_engine(*desktop.window_sync(), sync::LinkPhase::Connected, 0, 0.0, window::AnimationPolicy{});
+        require(state_now().find("\"problem\"") == std::string::npos, "credits alone have their own bubble");
+    }
 
     // The owner's goal: a word and a layout in the settings layer, then a colour in the script, each on the next frame.
     const auto layer = [&](const std::string& settings) {
@@ -163,6 +195,10 @@ void test_conversation(const char* repo_root) {
     draw();
     require(near(0x25, 0x25, 0x25) < 100 && near(0x15, 0x17, 0x1b) < 100 && near(0x14, 0x79, 0xb0) < 100,
             "locked, nothing of the conversation is drawn: no message, no panel");
+    const auto before = sealed();
+    require(before == 0, "nor read");
+    desktop.shell().client_lock() = window::ClientLock(600.0, false);
+    require(sealed() > whole + 1, "what is read after the lock never has a revision from before it");
 }
 
 }  // namespace

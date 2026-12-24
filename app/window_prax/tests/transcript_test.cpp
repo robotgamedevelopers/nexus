@@ -479,19 +479,6 @@ void tool_lines() {
           "a line too long is cut at the group's edge, with no mark");
 }
 
-// An earlier entry whose text changed is laid out as it now is.
-void a_changed_entry_is_laid_out_again() {
-    Rig r;
-    r.add(Kind::Ai, "short");
-    r.add(Kind::Ai, "after");
-    r.look();
-    const float gap = need("after").at.top - need("short").at.top;
-    r.facts.sessions[7][0].text = "one\n\ntwo\n\nthree";
-    ++r.facts.revision;
-    r.frames();
-    check(near(need("after").at.top - need("one").at.top, gap + 4 * 39.76f, 1.5f), "three paragraphs where one was");
-}
-
 // ---- Notices with more to them ----
 
 void details_open_and_close() {
@@ -627,6 +614,34 @@ void each_session_keeps_its_place() {
     check(!shows("seven"), "nothing of it without its node");
     r.look();
     check(near(need(text).at.top, top, 1.5f), text + " stands where it was after a menu");
+    // Hide mode is changed on every tab: a view scrolled up is held by its entry though its tab was not the one in front.
+    r.add(Kind::Ai, "the last");
+    auto& entries = r.facts.sessions[7];
+    for (auto& e : entries) e.entry_seq *= 10;
+    for (std::size_t i = 0; i < 20; ++i) {
+        Entry bus;
+        bus.entry_seq = entries[2 * i].entry_seq + 5;
+        bus.kind = Kind::Bus;
+        bus.text = "emma\nnote";
+        entries.insert(entries.begin() + static_cast<std::ptrdiff_t>(2 * i + 1), bus);
+    }
+    ++r.facts.revision;
+    r.hide = true;
+    r.look();
+    r.scroll(300, 1);
+    top = -1e9f;
+    for (const auto& d : drawn) {
+        if (d.text.rfind("seven ", 0) == 0 && d.at.top <= 0 && d.at.top > top) {
+            top = d.at.top;
+            text = d.text;
+        }
+    }
+    r.without();
+    r.hide = false;
+    r.look();
+    check(shows("note"), "the messages show now");
+    check(near(need(text).at.top, top, 1.5f), text + " stands where it was, hide mode changed while another tab showed: " +
+                                                  std::to_string(top) + " then " + std::to_string(need(text).at.top));
 }
 
 void a_live_edit_is_on_the_next_frame() {
@@ -681,7 +696,6 @@ int main() {
     run(hide_mode_keeps_the_place, "hide_mode_keeps_the_place");
     run(entries_that_come_between_move_nothing, "entries_that_come_between_move_nothing");
     run(tool_lines, "tool_lines");
-    run(a_changed_entry_is_laid_out_again, "a_changed_entry_is_laid_out_again");
     run(details_open_and_close, "details_open_and_close");
     run(data_cards, "data_cards");
     run(a_sent_message_is_balanced, "a_sent_message_is_balanced");

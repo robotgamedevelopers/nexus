@@ -97,6 +97,20 @@ struct ItemsInSight {
     float above = 0, below = 0;
 };
 
+// An entry as it was grouped, enough to tell whether it still is what it was.
+struct EntrySign {
+    std::uint64_t seq = 0;
+    std::size_t bytes = 0;
+    EntryKind kind = EntryKind::Ai;
+
+    bool operator==(const EntrySign& o) const { return seq == o.seq && bytes == o.bytes && kind == o.kind; }
+};
+inline EntrySign entry_sign(const Entry& e) { return {e.entry_seq, e.text.size(), e.kind}; }
+// The numbers of the entries `was` signs that are the same among the first `count` of `now`; 0 for one that changed or went.
+// Both rise by number.
+std::vector<std::uint64_t> unchanged_entries(const std::vector<EntrySign>& was, const std::vector<Entry>& now,
+                                             std::size_t count);
+
 class TranscriptItems {
 public:
     std::size_t size() const noexcept { return items_.size(); }
