@@ -93,11 +93,11 @@ JobReply job_reply(std::string_view host, std::string_view job, std::int64_t sec
 
 // "Wait for it with nexus_ssh action wait, host <host>, job <job> (...). Nothing was stopped." (v1 job_reply).
 std::string wait_again_words(std::string_view host, std::string_view job);
-// The script said it started `job` (in its first eight lines), whatever came after.
+// The script said it started `job`, whatever came before (a noisy login shell) or after: it says so before the command runs.
 bool said_started(std::string_view output, std::string_view job);
-// ssh's own words for a connection lost once it was logged in (OpenSSH clientloop.c): what it was asked to run may have
-// begun. A connection that never got that far says something else.
-bool session_was_cut(std::string_view output);
+// ssh's own words for a connection that was never logged in, so that nothing was asked of the machine. Only the sure
+// ones: "Connection closed by <address>", say, comes before the login and after it.
+bool never_logged_in(std::string_view output);
 
 // The line that tells the AI a call ran out of the time it had, and how to ask for more (v1 timed_out_words).
 std::string timed_out_words(std::string_view what, std::int64_t seconds);

@@ -68,9 +68,14 @@ private:
 // stopped, the connection cut) may have asked for the script, and the machine may still be starting it.
 inline constexpr std::int64_t kNoRecordBelievedAfterSeconds = 120;
 
+// v1 kMaxOwnedPerAI: the declarations an AI may hold by nexus_own. Its nexus_ssh jobs do not count and are never refused:
+// one that runs is on the ledger, however many there are.
+inline constexpr std::size_t kMaxOwnDeclarations = 32;
+
 // What `ai` left running, one line each in v1's words (src/sync/ledger.cpp renderLedger): for its return summary and
-// nexus_own list.
-std::vector<std::string> left_running_lines(const jobs::OwnedLedger& ledger, const std::string& ai);
+// nexus_own list. `states`: by own id, what a job's machine last said of it, in place of "unknown to nexus".
+std::vector<std::string> left_running_lines(const jobs::OwnedLedger& ledger, const std::string& ai,
+                                            const std::map<std::string, std::string>& states = {});
 
 // A sweeper per AI (broker::ssh_job::JobSweeper), kicked at each turn's start and end and ticked with the engine.
 class JobSweeps {
@@ -92,23 +97,35 @@ public:
           started_(now_()),
           believed_after_(believed_after) {}
 
-    // A turn of `ai` began or ended: its sweep starts at the next tick (never inside the caller).
-    void turn_edge(const std::string& ai) { kicked_.insert(ai); }
+    // A turn of `ai` began or ended: its sweep starts at the next tick (never inside the caller), or once the ask under
+    // way is answered, so that no ssh is left behind and no job loses its place; an ask that takes over kAskMost is
+    // dropped.
+    void turn_edge(const std::string& ai) { (void)kicked_.try_emplace(ai, now_()); }
     // Where a session of `ai`'s stands, at each poll: a turn_edge when it is not where it was, whatever moved it (a
     // prompt or a message opens a turn outside the poll). A session first seen is one only with a turn open.
     void turn_seen(const std::string& ai, const std::string& session, std::uint64_t open_turn, std::uint64_t next_turn) {
         const std::pair<std::uint64_t, std::uint64_t> now{open_turn, next_turn};
         const auto [it, first] = turns_.try_emplace(session, now);
         if (first ? open_turn != 0 : it->second != now) turn_edge(ai);
+        if (open_turn != 0 && (first || it->second.first != open_turn)) said_[ai].ended.clear();  // its summary had them
         it->second = now;
     }
     void tick();
-    // No sweep until the next turn edge; answers still on their way are dropped.
-    void close();
+    // left_running_lines with what the machines said (v1 reconcile_summary's words), and a line for each job the sweeps
+    // found ended since the AI's last turn began.
+    [[nodiscard]] std::vector<std::string> lines(const std::string& ai) const;
+    // No sweep for `seconds`, then again for every AI whose jobs were being asked about; answers still on their way are
+    // dropped (an upgrade that finds other work, and may be tried again soon).
+    void pause(std::int64_t seconds);
     [[nodiscard]] const broker::ssh_job::JobSweeper* sweeper(const std::string& ai) const;
 
 private:
+    struct Said {
+        std::map<std::string, std::string> states;  // by own id, of jobs still on the ledger
+        std::vector<std::string> ended;             // whole lines
+    };
     broker::ssh_job::JobSweeper& for_ai(const std::string& ai);
+    void note(const std::string& ai, const jobs::OwnedEntry& job, const broker::ssh_job::MachineAnswer& said);
     bool ask(const std::string& ai, const broker::ssh_job::SweepAsk& ask);
 
     jobs::OwnedLedger& ledger_;
@@ -117,9 +134,12 @@ private:
     std::function<std::int64_t()> now_;
     std::int64_t started_;
     std::int64_t believed_after_;
-    std::set<std::string> kicked_;
+    static constexpr std::int64_t kAskMost = 120;
+    std::map<std::string, std::int64_t> kicked_;  // when
+    std::int64_t paused_until_ = 0;
+    std::map<std::string, Said> said_;
     std::map<std::string, std::pair<std::uint64_t, std::uint64_t>> turns_;  // per session: its open turn, its next
-    // Shared so that an answer that comes after close() or a removal finds nothing.
+    // Shared so that an answer that comes after pause() or a removal finds nothing.
     std::map<std::string, std::shared_ptr<broker::ssh_job::JobSweeper>> sweepers_;
 };
 

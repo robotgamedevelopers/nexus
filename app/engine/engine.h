@@ -420,8 +420,8 @@ private:
     AsyncConnectionTag sweep_conn_;
     [[nodiscard]] broker::CallerContext seat_caller(const std::string& ai) const;
     void open_job_sweeps();
-    // Ends the asks in flight (an upgrade does not wait for them); the next turn edge starts again.
-    void end_job_sweeps();
+    // Ends the asks in flight (an upgrade does not wait for them); they start again a minute after the last try.
+    void pause_job_sweeps();
     std::unique_ptr<jobs::ReservePool> reserve_pool_;
     std::unique_ptr<edges::Redactor> edges_redactor_;
     std::unique_ptr<edges::GitEngine> git_engine_;

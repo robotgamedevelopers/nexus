@@ -52,8 +52,9 @@ struct MachineAnswer {
 };
 
 // Reads what the remote job script printed to a wait (ssh_job::job_command's): the first of its own lines among the
-// first eight. `code` is ssh's exit code, none when the call's deadline cut it.
-MachineAnswer read_machine_answer(std::optional<int> code, std::string_view output);
+// first eight, or, past those (a login shell that says more), the first that names `job`. `code` is ssh's exit code, none
+// when the call's deadline cut it.
+MachineAnswer read_machine_answer(std::optional<int> code, std::string_view output, std::string_view job = {});
 
 // Whether the sweep is done with the job (v1 job_ended): exited, or unknown to its machine.
 bool done_with(MachineSays says);

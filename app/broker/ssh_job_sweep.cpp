@@ -52,13 +52,21 @@ const char* sweep_phase_name(SweepPhase phase) {
     return "idle";
 }
 
-MachineAnswer read_machine_answer(std::optional<int> /*code*/, std::string_view output) {
+MachineAnswer read_machine_answer(std::optional<int> /*code*/, std::string_view output, std::string_view job) {
     // v1 _call (broker_tools.py:1966-1975) and job_state (:1689-1704): the script's own line, among the first eight,
     // whatever ssh's code; a refused job, and no such line, are the machine not reached.
     std::size_t at = 0;
-    for (int line_no = 0; line_no < 8 && at <= output.size(); ++line_no) {
+    for (int line_no = 0; (line_no < 8 || !job.empty()) && at <= output.size(); ++line_no) {
         const std::size_t nl = output.find('\n', at);
         const std::string_view line = output.substr(at, nl == std::string_view::npos ? std::string_view::npos : nl - at);
+        if (line_no >= 8) {
+            const std::vector<std::string_view> named = words_of(line);
+            if (named.size() < 2 || named[1] != job) {
+                if (nl == std::string_view::npos) break;
+                at = nl + 1;
+                continue;
+            }
+        }
         if (starts_with(line, "nexus-job-exit ")) {
             MachineAnswer a{MachineSays::exited, {}};
             const std::vector<std::string_view> said = words_of(line);

@@ -471,7 +471,7 @@ std::string build_return_summary(const BusState& state, std::uint64_t session_id
                                  const std::map<std::uint64_t, DriverSessionState>& drivers,
                                  const std::function<bool(const std::string&, const std::string&)>& relies_on,
                                  bool woke_from_off_duty, std::uint64_t now_ms,
-                                 const std::vector<std::string>& left_running) {
+                                 const std::vector<std::string>& left_running, std::size_t left_folded) {
     const auto* sess = find_session(state, session_id);
     if (!sess || !sess->has_replied) return {}; // Fresh session gets zero summary (docs/coming-back.md).
 
@@ -539,7 +539,8 @@ std::string build_return_summary(const BusState& state, std::uint64_t session_id
         return ait != avail_map.end() ? ait->second.person_queued : 0;
     }();
     const bool anything = !waiting_lines.empty() || !sent_pending.empty() || !unavailable.empty() || person_q > 0;
-    if (!restarted && !woke_from_off_duty && !anything) return {};
+    const bool left = !left_running.empty() || left_folded != 0;
+    if (!restarted && !woke_from_off_duty && !anything && !(long_gap && left)) return {};
 
     Presence p;
     if (const auto pit = state.presences.find(ascii_lower(sess->ai_name)); pit != state.presences.end()) p = pit->second;
@@ -569,9 +570,13 @@ std::string build_return_summary(const BusState& state, std::uint64_t session_id
             out += "\n- and " + std::to_string(waiting_lines.size() - kMaxReturnMail) + " more";
         if (person_q > 0) out += "\n- " + std::to_string(person_q) + " queued person prompt(s).";
     }
-    if (!left_running.empty()) {   // v1 src/sync/ledger.cpp renderLedger
+    if (left) {   // v1 src/sync/ledger.cpp renderLedger
         out += "\nWhat you left running:";
         for (const auto& line : left_running) out += "\n- " + line;
+        if (left_folded != 0) {
+            out += "\n- and " + std::to_string(left_folded) +
+                   " more you declared, named in an earlier summary and unchanged since; nexus_own list names every one";
+        }
     }
     out += "\nYour presence: " + presence_line(p, now_ms);
     return out;

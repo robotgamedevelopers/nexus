@@ -1525,9 +1525,7 @@ Status BusEngine::set_duty(std::string_view ai_name, Duty duty, std::string_view
                     const auto relies = [&](const std::string& r, const std::string& c) {
                         return (relies_on_fn_ && relies_on_fn_(r, c)) || default_relies_on(st, r, c);
                     };
-                    *return_summary_out = build_return_summary(st, caller_session, friend_notes_.last(),
-                                                               avail_, drivers_, relies, true, now_ms,
-                                                               left_running_locked(st, caller_session));
+                    *return_summary_out = return_summary_locked(st, caller_session, relies, true, now_ms);
                 } else {
                     woke_from_off_.insert(caller_session);
                 }
@@ -1665,9 +1663,21 @@ void BusEngine::set_left_running_fn(LeftRunningFn fn) {
     left_running_fn_ = std::move(fn);
 }
 
-std::vector<std::string> BusEngine::left_running_locked(const BusState& st, std::uint64_t session_id) const {
+std::string BusEngine::return_summary_locked(const BusState& st, std::uint64_t session_id, const ReliesOnFn& relies,
+                                             bool woke_from_off_duty, std::uint64_t now_ms) {
     const auto* sess = find_session(st, session_id);
-    return left_running_fn_ && sess != nullptr ? left_running_fn_(sess->ai_name) : std::vector<std::string>{};
+    const std::vector<std::string> all =
+        left_running_fn_ && sess != nullptr ? left_running_fn_(sess->ai_name) : std::vector<std::string>{};
+    std::set<std::string>& told = told_running_[session_id];
+    std::vector<std::string> fresh;
+    for (const std::string& line : all) {
+        if (told.count(line) == 0) fresh.push_back(line);
+    }
+    std::string text = build_return_summary(st, session_id, friend_notes_.last(), avail_, drivers_, relies,
+                                            woke_from_off_duty, now_ms, fresh, all.size() - fresh.size());
+    if (!text.empty()) told = std::set<std::string>(all.begin(), all.end());
+    if (told.empty()) told_running_.erase(session_id);
+    return text;
 }
 
 void BusEngine::set_outside_relay_fn(OutsideRelayFn fn) {
@@ -1953,9 +1963,7 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
 
             scratch.combined.clear();
             if (!drv.turn_open) {
-                const std::string rs = build_return_summary(st, session_id, friend_notes_.last(),
-                                                            avail_, drivers_, relies, woke_off, now_ms,
-                                                            left_running_locked(st, session_id));
+                const std::string rs = return_summary_locked(st, session_id, relies, woke_off, now_ms);
                 if (!rs.empty()) {
                     scratch.combined += rs;
                     scratch.combined += "\n\n";

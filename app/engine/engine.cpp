@@ -2203,7 +2203,9 @@ Status UnifiedServerEngine::open_components(
     broker_timer_port_ = std::make_unique<broker::BusTimerPort>(*bus_);
     bcfg.timer_port = broker_timer_port_.get();
     const auto left_running = [this](const std::string& ai) {
-        return owned_ledger_ ? left_running_lines(*owned_ledger_, ai) : std::vector<std::string>{};
+        return job_sweeps_     ? job_sweeps_->lines(ai)
+               : owned_ledger_ ? left_running_lines(*owned_ledger_, ai)
+                               : std::vector<std::string>{};
     };
     bus_->set_left_running_fn(left_running);
     duty_host_ = std::make_unique<broker::BusDutyHost>(*bus_, *bus_clock_, left_running);
@@ -3881,23 +3883,25 @@ void UnifiedServerEngine::open_job_sweeps() {
                 ~Restore() { slot = prev; }
             } restore{active_async_conn_, active_async_conn_};
             active_async_conn_ = sweep_conn_;
-            return broker_->look_at_ssh_job(caller, host, job, [answer = std::move(answer)](const broker::CommandOutput* out) {
+            return broker_->look_at_ssh_job(caller, host, job, [answer = std::move(answer), job](const broker::CommandOutput* out) {
                 if (out == nullptr || out->timed_out || !out->spawn_error.empty()) {
                     answer(broker::ssh_job::MachineAnswer{});  // the machine was not reached
                     return;
                 }
-                answer(broker::ssh_job::read_machine_answer(out->exit_code, out->stdout_text));
+                answer(broker::ssh_job::read_machine_answer(out->exit_code, out->stdout_text, job));
             });
         },
         [this](const std::string& ai, const std::string& host, const std::string& job) {
             return broker_ledger_ ? broker_ledger_->call_ended(ai, host, job) : std::optional<std::int64_t>{0};
         },
         [this] { return jobs_clock_->now_seconds(); });
+    // What became of each AI's jobs while the server was away: known by its next turn's summary.
+    for (const std::string& ai : roster_ais_) job_sweeps_->turn_edge(ai);
 }
 
-void UnifiedServerEngine::end_job_sweeps() {
+void UnifiedServerEngine::pause_job_sweeps() {
     if (!job_sweeps_) return;
-    job_sweeps_->close();
+    job_sweeps_->pause(60);
     if (const auto jobs = shared_async_jobs()) jobs->on_connection_closed(kSweepConnectionId);
     sweep_conn_ = open_async_connection(kSweepConnectionId);
 }
@@ -4979,7 +4983,7 @@ Status UnifiedServerEngine::save_handover(std::vector<std::uint8_t>& out) const 
 
 Status UnifiedServerEngine::drain_for_upgrade(std::vector<std::uint8_t>& out) {
     out.clear();
-    end_job_sweeps();
+    pause_job_sweeps();
     if (const std::string busy = async_drain_refusal(); !busy.empty()) return Status{Code::busy, 0, busy};
     return save_handover(out);
 }

@@ -222,11 +222,14 @@ void test_the_replies_say_what_the_machine_found() {
     CHECK(r.is_error && r.said == "exit killed");
     CHECK(r.text == "Ended on bench with no exit code: job " + J + "'s process is gone (killed, or ended with its "
                     "session) without writing one.\nhello");
-    // A shell's own words before the script's line; a line past the eighth is not the script's.
+    // A shell's own words before the script's line. Past the eighth line v1 reads none; here one that names this job is
+    // the script's (a login shell that says a lot hid every job's end), and one that names another is not.
     r = job_reply("bench", J, 0, 0, "dash: 1: set: Illegal option -m\nnexus-job-exit " + J + " 0 2\nok");
     CHECK(r.text == "Exit 0\nok" && r.said == "exit 0");
     r = job_reply("bench", J, 0, 0, "1\n2\n3\n4\n5\n6\n7\n8\nnexus-job-exit " + J + " 0 2\nok");
-    CHECK(r.said == "exit 0" && r.text.rfind("Exit 0\n1\n2\n", 0) == 0);
+    CHECK(r.said == "exit 0" && r.completed && r.text == "Exit 0\nok");
+    r = job_reply("bench", J, 0, 0, "1\n2\n3\n4\n5\n6\n7\n8\nnexus-job-exit 00000000000000ff 0 2\nok");
+    CHECK(r.said == "exit 0" && !r.completed && r.text.rfind("Exit 0\n1\n2\n", 0) == 0);
     // An exit code that is no number reads -1; a negative one is its own; leading zeros go.
     r = job_reply("bench", J, 0, 0, "nexus-job-exit " + J + " x 0\n");
     CHECK(r.said == "exit -1" && r.is_error);

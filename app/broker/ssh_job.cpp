@@ -427,21 +427,21 @@ std::string wait_again_words(std::string_view host, std::string_view job) {
 }
 
 bool said_started(std::string_view output, std::string_view job) {
-    const std::vector<std::string_view> lines = split_lines(output);
     const std::string want = "nexus-job-started " + std::string(job);
-    for (std::size_t i = 0; i < lines.size() && i < 8; ++i) {
-        if (lines[i] == want) return true;
+    for (const std::string_view line : split_lines(output)) {
+        if (line == want) return true;
     }
     return false;
 }
 
-bool session_was_cut(std::string_view output) {
+bool never_logged_in(std::string_view output) {
     for (const std::string_view line : split_lines(output)) {
-        if (starts_with(line, "client_loop: ") || starts_with(line, "Read from remote host ") ||
-            starts_with(line, "Timeout, server ")) {
-            return true;
+        for (const std::string_view sure :
+             {"ssh: connect to host ", "ssh: Could not resolve hostname ", "Host key verification failed.",
+              "kex_exchange_identification: ", "Unable to negotiate with ", "Connection timed out during banner exchange"}) {
+            if (starts_with(line, sure)) return true;
         }
-        if (starts_with(line, "Connection to ") && line.find(" closed by remote host") != std::string_view::npos) return true;
+        if (line.find(": Permission denied (") != std::string_view::npos) return true;
     }
     return false;
 }
@@ -460,6 +460,13 @@ JobReply job_reply(std::string_view host, std::string_view job, std::int64_t sec
             (starts_with(lines[i], "nexus-job-exit ") || starts_with(lines[i], "nexus-job-running ") ||
              starts_with(lines[i], "nexus-job-unknown ") || starts_with(lines[i], "nexus-job-refused "))) {
             head = i;
+        }
+    }
+    // Past the eight lines v1 reads: a login shell that says more. The job's own id tells the script's line there.
+    for (std::size_t i = first; !head.has_value() && i < lines.size(); ++i) {
+        if (lines[i] == "nexus-job-started " + j) started = true;
+        for (const char* kind : {"nexus-job-exit ", "nexus-job-running ", "nexus-job-unknown ", "nexus-job-refused "}) {
+            if (lines[i] == kind + j || starts_with(lines[i], kind + j + " ")) head = i;
         }
     }
     const std::string wait_again = wait_again_words(h, j);

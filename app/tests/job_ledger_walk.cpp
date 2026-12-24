@@ -200,7 +200,7 @@ private:
                 if (s.remote == "running" || s.remote == "ended") can.emplace_back("running", d);
                 if (s.remote == "ended") can.emplace_back("ended", d);
                 if (s.remote == "none" || s.remote == "never") can.emplace_back("notreached", d);
-                if (s.remote != "none" && rng_.below(3) == 0) can.emplace_back("cut", d);
+                if (rng_.below(3) == 0) can.emplace_back("cut", d);
             }
             if (s.call == "closed" && !rowed(s) && !s.answer && s.remote != "starting" && s.remote != "running") {
                 can.emplace_back("reuse", d);
@@ -225,7 +225,8 @@ private:
         if (can.empty()) return fail("no step can be taken");
         const auto [op, d] = can[rng_.below(static_cast<unsigned>(can.size()))];
         Slot& s = slots_[d];
-        const std::string first = rng_.below(2) == 0 ? "" : "dash: set -m said something\n";
+        static const char* const kSays[] = {"", "dash: set -m said something\n", "Welcome\n1\n2\n3\n4\n5\n6\n7\n8\n9\n"};
+        const std::string first = kSays[rng_.below(3)];  // the login shell's own words
         if (op == "start") {
             if (!start()) return false;
         } else if (op == "crash") {
@@ -264,17 +265,20 @@ private:
         } else if (op == "ended") {
             finish(s, said(0, first + "nexus-job-started " + s.job + "\nnexus-job-exit " + s.job + " 3 2\nhi"));
         } else if (op == "notreached") {
-            finish(s, said(255, rng_.below(2) == 0 ? "ssh: connect to host 192.0.2.9 port 22: Connection refused\n"
-                                                   : "Connection closed by 192.0.2.9 port 22\n"));
+            static const char* const kNot[] = {"ssh: connect to host 192.0.2.9 port 22: Connection refused\n",
+                                               "Host key verification failed.\n",
+                                               "bo@192.0.2.9: Permission denied (publickey).\n"};
+            const unsigned which = rng_.below(4);
+            finish(s, which == 3 ? said(1, "This account is currently not available.\n") : said(255, kNot[which]));
             s.remote = "never";
         } else if (op == "cut") {
             const bool begun = s.remote == "running" || s.remote == "ended";
             static const char* const kCut[] = {"client_loop: send disconnect: Broken pipe\n",
                                                "Connection to 192.0.2.9 closed by remote host.\n",
-                                               "Timeout, server 192.0.2.9 not responding.\n",
-                                               "Read from remote host 192.0.2.9: Connection reset by peer\n"};
-            finish(s, said(255, first + (begun && rng_.below(2) == 0 ? "nexus-job-started " + s.job + "\n" : std::string()) +
-                                    kCut[rng_.below(4)]));
+                                               "Connection closed by 192.0.2.9 port 22\n", ""};
+            finish(s, said(rng_.below(3) == 0 ? 137 : 255,  // 137: the local ssh was killed
+                           first + (begun && rng_.below(2) == 0 ? "nexus-job-started " + s.job + "\n" : std::string()) +
+                               kCut[rng_.below(4)]));
         } else if (op == "none") {
             broker::CommandOutput out;
             const unsigned how = rng_.below(3);
