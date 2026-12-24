@@ -9,7 +9,10 @@
 namespace nexus::app::broker::ssh_job {
 namespace {
 
-// v1.0.80's JOB_SCRIPT_TEMPLATE (drivers/rpc/nexus_rpc/broker_tools.py:1249-1345), byte for byte: @OUT_CAP@ and
+// v1.0.80's JOB_SCRIPT_TEMPLATE (drivers/rpc/nexus_rpc/broker_tools.py:1249-1345), byte for byte but for one thing: the
+// job ignores a hangup by the shell's own trap, which what it starts inherits, and not by nohup. Apple's nohup detaches
+// from the console first and, in the session of a system daemon that runs as a login (a CI runner's, an sshd's), gives up
+// with "can't detach from console": the command never began, and nothing said so. @OUT_CAP@ and
 // @DRAIN_SECONDS@ are filled by job_script. It is POSIX sh, run by the login shell ssh starts; the command itself runs
 // in that login shell ($SHELL -c), in the home directory, as a plain ssh command does. Its arguments: $1 run|wait,
 // $2 the job id, $3 the seconds to wait, $4 a run's command, $5 a private process (never given here), $6 the jobs'
@@ -55,9 +58,9 @@ run)
     cap='n=0; while dd bs=65536 count=1 conv=notrunc 2>/dev/null >> "$2"; do m=$(wc -c < "$2"); [ $m -eq $n ] && break; n=$m
       if [ $n -ge "$1" ]; then : > "$2.capped"; cat > /dev/null; break; fi; done; : > "$2.done"'
     set -m 2>/dev/null
-    $s nohup /bin/sh -c '{ "$1" -c "$2" 2>&1 < /dev/null; echo $? > "$3/exit.tmp"; mv -f "$3/exit.tmp" "$3/exit"; } \
+    ( trap '' HUP; exec $s /bin/sh -c '{ "$1" -c "$2" 2>&1 < /dev/null; echo $? > "$3/exit.tmp"; mv -f "$3/exit.tmp" "$3/exit"; } \
       | /bin/sh -c "$4" nexus-job-cap @OUT_CAP@ "$3/out"' \
-      nexus-job "${SHELL:-/bin/sh}" "$4" "$d" "$cap" > /dev/null 2>&1 < /dev/null &
+      nexus-job "${SHELL:-/bin/sh}" "$4" "$d" "$cap" ) > /dev/null 2>&1 < /dev/null &
     echo $! > "$d/pid"
     set +m 2>/dev/null
   fi
