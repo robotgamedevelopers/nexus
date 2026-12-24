@@ -137,6 +137,16 @@ void places() {
                      : still.window.frame(still.view, still.now, kW, kH, error), "held lit " + error);
     }
     check(!still.window.wants_frame(still.now), "a still outline asks for no frame: " + still.view);
+    Rig none;
+    for (int i = 0; i < 3; ++i) {
+        none.now += 1.0;
+        std::string error;
+        std::string empty = bare;
+        const std::string open = R"({"open":"archive","session":"tidy up"})";
+        empty.replace(empty.find(open), open.size(), R"({"open":""})");
+        check(i == 0 ? none.show(empty) : none.window.frame(none.view, none.now, kW, kH, error), "bare " + error);
+    }
+    check(!none.window.wants_frame(none.now), "a bare window asks for no frame");
 }
 
 void help() {
