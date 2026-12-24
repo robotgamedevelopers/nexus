@@ -752,6 +752,7 @@ void test_left_running_is_told_when_it_is_given() {
           "a long gap with work running is reason enough; what was named is counted");
     send("fourth");
     (void)bus.dispatch_session(r1);
+    if (has("What you left running")) std::fprintf(stderr, "delivered %zu: %s\n", sink.delivered.size(), sink.delivered.back().prompt.c_str());
     check(!has("What you left running"), "no summary when nothing changed");
 }
 
