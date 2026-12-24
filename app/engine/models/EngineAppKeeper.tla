@@ -16,7 +16,7 @@
 (* whenever what they wait for has not happened: how long they are is not  *)
 (* in the model. Bug names one change of the rules, "none" for none.       *)
 (***************************************************************************)
-EXTENDS Sequences, TLC
+EXTENDS Integers, Sequences, TLC
 
 CONSTANT Bug
 
