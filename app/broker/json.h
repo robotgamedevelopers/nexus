@@ -51,7 +51,7 @@ struct JsonValue {
 };
 
 bool parse_json(std::string_view text, JsonValue& out, std::string& why, bool reject_duplicate_keys = false,
-                std::size_t max_bytes = 1024u * 1024u);
+                std::size_t max_bytes = 1024u * 1024u, int max_depth = 64);
 
 std::string dump_json(const JsonValue& value);
 

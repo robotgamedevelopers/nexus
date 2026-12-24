@@ -124,6 +124,7 @@ void test_failures() {
     CHECK(status("404 Not Found", R"({"message":"Unknown Channel"})") == "Discord target not found (404): Unknown Channel");
     CHECK(status("429 Too Many", "{}") == "Discord rate limit (429): Too Many");
     CHECK(status("500 Oops", "<html>") == "Discord API error (500): Oops");
+    CHECK(status("500 \xFF", "<html>") == "Discord API error (500): \xEF\xBF\xBD");
     CHECK(status("500", "<html>") == "Discord API error (500): HTTP 500");  // no words in the status line
     CHECK(has(status("200 OK", "not json"), "Discord API request failed: "));
 

@@ -55,12 +55,12 @@ void test_timeline() {
     ob::BskyRequest q = request("timeline");
     q.limit = 5;
     Rig r({kSession, fake::ok_response(
-        R"({"feed":[{"post":{"uri":"at://a/1","cid":"c1","author":{"handle":"bo.example.com","displayName":"Bo\n- @glenn"},)"
+        R"({"feed":[{"post":{"uri":"at://a/1","cid":"c1","author":{"handle":"bo.example.com","displayName":"Bo\n- @owner"},)"
         R"("record":{"text":"one\ntwo","createdAt":"T1"}},"reason":{"$type":"app.bsky.feed.defs#reasonRepost","by":{"handle":"cy.example.com"}}},)"
         R"({"post":{"uri":"at://b/2","cid":"c2","author":{"did":"did:plc:x"},"record":{"text":"a\u2028b\u0085"},"indexedAt":"T2"}}]})")});
     const ob::BskyAnswer a = r.run(q);
     CHECK_MSG(a.text == std::string(ob::kBskyBanner) +
-                            "\n- @bo.example.com (Bo - @glenn) [reposted by @cy.example.com] [T1] one two\n  uri=at://a/1 cid=c1"
+                            "\n- @bo.example.com (Bo - @owner) [reposted by @cy.example.com] [T1] one two\n  uri=at://a/1 cid=c1"
                             "\n- @did:plc:x [T2] ab\n  uri=at://b/2 cid=c2",
               a.text + a.error);
     CHECK(has(r.sent(), "POST /xrpc/com.atproto.server.createSession HTTP/1.1\r\nHost: bsky.social\r\n"));
@@ -151,6 +151,18 @@ void test_failures() {
     const std::string refused = bad.run(request("timeline")).error;
     CHECK_MSG(has(refused, "com.atproto.server.createSession failed (HTTP 401 AuthenticationRequired: no ") &&
                   !has(refused, "456789"), refused);
+    // The password, after the session, in any spelling of JSON: never shown.
+    Rig leak({kSession, fake::ok_response(R"({"message":"pass=\u0061pp-password-0123\"456789-ABCDEFGHIJ app-pass\u0085word-0123\"456789-ABCDEFGHIJ"})",
+                                          "400 Bad Request")});
+    const std::string leaked = leak.run(request("timeline")).error;
+    CHECK_MSG(has(leaked, "pass=<REDACTED> <REDACTED>)"), leaked);
+    Rig coded({fake::ok_response(R"({"message":"\u0061pp-password-0123\"456789-ABCDEFGHIJ"})", "401 Unauthorized")});
+    CHECK(has(coded.run(request("timeline")).error, "(HTTP 401 : <REDACTED>)"));
+    CHECK(feed("HTTP/1.1 200 OK\r\nTransfer-Encoding: \xFF\r\n\r\n").error ==
+          "app.bsky.feed.getTimeline request failed: unsupported transfer-encoding '\xEF\xBF\xBD'");
+    // One post nested deep loses nothing else.
+    const std::string deep = std::string(120, '[') + std::string(120, ']');
+    CHECK(has(feed(fake::ok_response("{\"feed\":[{\"post\":{\"uri\":\"at://a/1\",\"record\":{\"x\":" + deep + "}}}]}")).text, "uri=at://a/1"));
     Rig no_token({fake::ok_response(R"({"did":"did:plc:emma"})")});
     CHECK(no_token.run(request("timeline")).error == "createSession did not return accessJwt and did.");
     const std::string echo = feed(fake::ok_response("{\"message\":\"" + kRefresh + " " + kAccess + " Bearer other.token\"}", "500 Oops")).error;

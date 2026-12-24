@@ -43,14 +43,16 @@ bool valid_emoji(std::string_view s) {
 
 bool names_credential(std::string_view s) { return s.find("DISCORD_") != std::string_view::npos; }
 
-// The first `limit` characters, each control character a space (newlines and tabs too, unless `lines`).
+// The first `limit` characters, each control character a space (newlines and tabs too, unless `lines`) and each byte
+// that is no UTF-8 U+FFFD, as v1 decoded an answer: what the tool says is always UTF-8.
 std::string shown(std::string_view s, std::size_t limit, bool lines) {
     std::string out;
     std::size_t count = 0;
     for (std::size_t i = 0; i < s.size() && count < limit; ++count) {
-        const std::size_t n = std::max<std::size_t>(1, utf8_step(s, i));
+        const std::size_t valid = utf8_step(s, i), n = std::max<std::size_t>(1, valid);
         const unsigned char c = static_cast<unsigned char>(s[i]);
         if ((c < 0x20u && !(lines && (c == '\n' || c == '\t'))) || c == 0x7Fu) out.push_back(' ');
+        else if (valid == 0) out += "\xEF\xBF\xBD";
         else out.append(s.data() + i, n);
         i += n;
     }
@@ -133,10 +135,9 @@ public:
             case Outcome::failed: return fail("Discord API request failed: " + one_line(a.error, 300));
         }
         std::string why;
-        const std::string answered = replace_invalid_utf8(a.body);
         if (a.status >= 200 && a.status < 300) {
-            if (a.status == 204 || answered.empty()) return std::nullopt;
-            if (broker::parse_json(answered, out, why, false, kDiscordMaxResponseBytes)) return std::nullopt;
+            if (a.status == 204 || a.body.empty()) return std::nullopt;
+            if (broker::parse_json(a.body, out, why, false, kDiscordMaxResponseBytes, kServiceJsonDepth)) return std::nullopt;
             return fail("Discord API request failed: " + one_line(why, 300));
         }
         const std::string code = std::to_string(a.status);
@@ -146,7 +147,7 @@ public:
         }
         JsonValue err;
         std::string message;
-        if (broker::parse_json(answered, err, why, false, kDiscordMaxResponseBytes)) message = field(err, "message");
+        if (broker::parse_json(a.body, err, why, false, kDiscordMaxResponseBytes, kServiceJsonDepth)) message = field(err, "message");
         message = one_line(message.empty() ? (a.reason.empty() ? "HTTP " + code : a.reason) : message, 300);
         if (a.status == 401 || a.status == 403) {
             return fail("Discord API rejected authentication or permissions (" + code + "): " + message);

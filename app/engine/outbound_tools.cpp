@@ -380,7 +380,7 @@ bool resolve_discord_account(const OutboundTools& tools, const std::string& ai, 
         why = "Refused: Discord bot credential must come from ais.<ai>.discord with a DISCORD_ secret.";
         return false;
     }
-    if (!api.empty() && api.rfind("https://", 0) != 0) {
+    if (!api.empty() && api.rfind("https://", 0) != 0) {  // the policy, v1's, still takes its tests' http://127.0.0.1
         why = "Discord API endpoint must be an https:// URL.";
         return false;
     }
@@ -407,7 +407,7 @@ bool resolve_bsky_account(const OutboundTools& tools, const std::string& ai, con
         why = "Invalid Bluesky credential resolution.";
         return false;
     }
-    if (pds.rfind("https://", 0) != 0) {
+    if (pds.rfind("https://", 0) != 0) {  // the policy, v1's, still takes its tests' http://127.0.0.1:<port>
         why = "The Bluesky server (pds) must be an https:// URL.";
         return false;
     }
@@ -505,6 +505,7 @@ std::optional<AsyncMcpToolPlan> plan_discord(const std::shared_ptr<OutboundTools
     }
     AsyncMcpToolPlan plan;
     plan.timeout_ms = outbound::kDiscordTimeoutMs + kDeadlineSlackMs;
+    plan.holds_descriptor = true;
     plan.work = [tools, account, req, caller](const std::atomic<bool>& cancel) {
         const outbound::DiscordAnswer a = tools->discord->run(account, req, cancel);
         const bool ok = a.outcome == outbound::Outcome::ok;
@@ -538,6 +539,7 @@ std::optional<AsyncMcpToolPlan> plan_bsky(const std::shared_ptr<OutboundTools>& 
     }
     AsyncMcpToolPlan plan;
     plan.timeout_ms = outbound::kBskyTimeoutMs + kDeadlineSlackMs;
+    plan.holds_descriptor = true;
     plan.work = [tools, account, req, caller](const std::atomic<bool>& cancel) {
         const outbound::BskyAnswer a = tools->bsky->run(account, req, cancel);
         const bool ok = a.outcome == outbound::Outcome::ok;

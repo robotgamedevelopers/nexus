@@ -199,6 +199,7 @@ void test_plan(Policy& policy) {
 
     auto plan = eng::plan_outbound_tool(tools, caller("emma"), "nexus_mail", json(R"({"action":"list"})"));
     CHECK(plan && plan->work && plan->timeout_ms > ob::kMailTimeoutMs);
+    CHECK(plan->holds_descriptor);  // every call that opens a socket waits for a descriptor slot
     CHECK(fake_backend.connects == 0);  // nothing is dialled on the loop
     const broker::BrokerInfraResult r = plan->work(cancel);
     CHECK_MSG(r.ok && r.text == std::string(ob::kMailBanner) + "\n(no messages in INBOX)", r.text);
@@ -214,7 +215,7 @@ void test_plan(Policy& policy) {
         token.value = kPassword;
         tools->discord = std::make_shared<const ob::DiscordClient>(discord_backend, &token, [] { return std::uint64_t{0}; });
         auto guilds = eng::plan_outbound_tool(tools, caller("emma"), "nexus_discord", json(R"({"action":"guilds"})"));
-        CHECK(guilds && guilds->work && discord_backend.connects == 0);
+        CHECK(guilds && guilds->work && guilds->holds_descriptor && discord_backend.connects == 0);
         const broker::BrokerInfraResult g = guilds->work(cancel);
         CHECK_MSG(g.ok && g.text == "No guilds." && g.capability == "discord.guilds", g.text);
         CHECK(g.key_names == std::vector<std::string>{"DISCORD_EMMA"});
@@ -239,7 +240,7 @@ void test_plan(Policy& policy) {
         tools->bsky = std::make_shared<const ob::BskyClient>(sky, &password, [] { return std::uint64_t{0}; },
                                                              [] { return std::int64_t{0}; });
         auto feed = eng::plan_outbound_tool(tools, caller("emma"), "nexus_bsky", json(R"({"action":"timeline"})"));
-        CHECK(feed && feed->work && feed->timeout_ms > ob::kBskyTimeoutMs && sky.connects == 0);
+        CHECK(feed && feed->work && feed->holds_descriptor && feed->timeout_ms > ob::kBskyTimeoutMs && sky.connects == 0);
         const broker::BrokerInfraResult t = feed->work(cancel);
         CHECK_MSG(t.ok && t.text == std::string(ob::kBskyBanner) + "\n(no timeline posts)", t.text);
         CHECK(t.capability == "bsky.timeline" && t.target == "emma.example.com" && sky.last_dial.host == "bsky.social");

@@ -81,11 +81,16 @@ std::string replace_all(std::string s, std::string_view from, std::string_view t
 }
 
 // v1's sanitize without its secrets: a control character is a space (a newline too, unless `lines`), C1 controls and
-// the Unicode line separators go. Valid UTF-8 in, valid UTF-8 out.
+// the Unicode line separators go. A byte that is no UTF-8 is U+FFFD.
 std::string clean(std::string_view s, bool lines) {
     std::string out;
     for (std::size_t i = 0; i < s.size();) {
-        const std::size_t n = std::max<std::size_t>(1, utf8_step(s, i));
+        const std::size_t n = utf8_step(s, i);
+        if (n == 0) {
+            out += "\xEF\xBF\xBD";
+            ++i;
+            continue;
+        }
         const std::uint32_t cp = code_point(s, i, n);
         if (cp < 0x20u) out.push_back(cp == '\t' || (lines && cp == '\n') ? s[i] : ' ');
         else if (cp != 0x7Fu && !(cp >= 0x80u && cp <= 0x9Fu) && cp != 0x2028u && cp != 0x2029u) out.append(s.data() + i, n);
@@ -145,6 +150,21 @@ vault::SecretBytes take_token(std::string& body, std::string_view key) {
     return token;
 }
 
+// The vault's password, with a copy kept until the call ends, to take it out of whatever the server says (v1 did).
+class KeptPassword final : public SecretSource {
+public:
+    explicit KeptPassword(SecretSource* vault) : vault_(vault) {}
+    vault::SecretBytes kept;
+    bool lease(std::string_view seat, std::string_view name, vault::SecretBytes& out, std::string& why) override {
+        if (!vault_->lease(seat, name, out, why)) return false;
+        kept = out;
+        return true;
+    }
+
+private:
+    SecretSource* vault_;
+};
+
 // The session's token, for the requests after createSession: HttpsClient leases, scrubs and wipes it as any credential.
 class SessionToken final : public SecretSource {
 public:
@@ -164,7 +184,7 @@ class Session {
 public:
     Session(TlsBackend& backend, SecretSource* secrets, const ClockMsFn& clock, const BskyAccount& account,
             const std::atomic<bool>& cancel)
-        : first_(backend, secrets, clock), rest_(backend, &session_, clock), clock_(clock), account_(account),
+        : password_(secrets), first_(backend, &password_, clock), rest_(backend, &session_, clock), clock_(clock), account_(account),
           cancel_(cancel), end_(now() + kBskyTimeoutMs) {
         while (!account_.pds.empty() && account_.pds.back() == '/') account_.pds.pop_back();
     }
@@ -210,7 +230,7 @@ public:
     bool over() const { return cancel_.load(std::memory_order_acquire) || now() >= end_; }
 
     bool fail(const std::string& why, Outcome outcome = Outcome::failed) {
-        std::string line = clean(redacted(why), false);
+        std::string line = redacted(clean(why, false));
         const std::size_t first = line.find_first_not_of(' ');
         line = first == std::string::npos ? std::string() : line.substr(first, line.find_last_not_of(' ') - first + 1);
         stop = BskyAnswer{outcome, {}, cut(std::move(line), 400)};
@@ -219,7 +239,7 @@ public:
 
     // v1's last pass over an answer: no token in it, bounded, no newline at its end.
     BskyAnswer answer(const std::string& text) const {
-        std::string out = cut(clean(redacted(text), true), kBskyMaxAnswerBytes);
+        std::string out = cut(redacted(clean(text, true)), kBskyMaxAnswerBytes);
         while (!out.empty() && out.back() == '\n') out.pop_back();
         return BskyAnswer{Outcome::ok, out.empty() ? "ok" : std::move(out), {}};
     }
@@ -271,14 +291,14 @@ private:
         std::string why;
         if (a.status >= 200 && a.status < 300) {
             if (body.empty()) return true;
-            if (!broker::parse_json(body, out, why, false, 4 * kDefaultMaxResponseBytes)) {
+            if (!broker::parse_json(body, out, why, false, 4 * kDefaultMaxResponseBytes, kServiceJsonDepth)) {
                 return fail(name + " failed: the answer is not JSON (" + why + ")");
             }
             return out.is_object() || fail(name + " failed: the answer is not a JSON object");
         }
         std::string detail = "HTTP " + std::to_string(a.status);
         JsonValue said;
-        if (broker::parse_json(body, said, why, false, 4 * kDefaultMaxResponseBytes) && said.is_object()) {
+        if (broker::parse_json(body, said, why, false, 4 * kDefaultMaxResponseBytes, kServiceJsonDepth) && said.is_object()) {
             const std::string error = field(said, "error"), message = field(said, "message");
             if (!error.empty() || !message.empty()) detail += " " + error + ": " + message;
             while (detail.back() == ':' || detail.back() == ' ') detail.pop_back();
@@ -288,8 +308,10 @@ private:
         return fail(name + " failed (" + detail + ")");
     }
 
-    // v1's sanitize's secrets: both tokens, and whatever follows "Bearer".
+    // v1's sanitize's secrets: the password, both tokens, and whatever follows "Bearer". Of cleaned text, as it is shown: a
+    // character that cleaning drops cannot hide one.
     std::string redacted(std::string s) const {
+        s = replace_all(std::move(s), password_.kept.view_utf8(), "<REDACTED>");
         s = replace_all(std::move(s), session_.token.view_utf8(), "<REDACTED>");
         s = replace_all(std::move(s), refresh_.view_utf8(), "<REDACTED>");
         for (std::size_t at = 0; (at = s.find("Bearer", at)) != std::string::npos;) {
@@ -305,7 +327,8 @@ private:
         return s;
     }
 
-    SessionToken session_;  // before the client that holds its address
+    KeptPassword password_;  // these two before the clients that hold their addresses
+    SessionToken session_;
     vault::SecretBytes refresh_;
     HttpsClient first_;  // createSession: the vault's password
     HttpsClient rest_;   // everything after: the session's token
@@ -418,6 +441,9 @@ bool create(Session& s, const char* collection, JsonValue record, JsonValue& cre
     return s.call("POST", "com.atproto.repo.createRecord", {}, &body, created);
 }
 
+// Differences from v1 besides: a text that is not UTF-8 is refused by name; an answer over 256 KiB is refused as too large
+// (v1 cut it, and its JSON then failed); an entry of an odd shape is shown with empty fields (v1 failed); the words for an
+// answer that is not JSON are nexus's own.
 // One field on one line. v1 kept a newline in a name, which could forge a line of the list; here it is a space.
 std::string one_line(const std::string& s) { return clean(s, false); }
 
