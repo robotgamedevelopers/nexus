@@ -543,23 +543,28 @@ Body extract_body(const Message& m, const std::atomic<bool>* cancel) {
 }
 
 namespace {
-// The end of the encoded word "=?charset?e?text?=" at value[at], or 0. One holds no space and at most 75 characters
-// (RFC 2047 2); the search goes no further than 1000, so that a list of unclosed ones stays cheap.
-std::size_t encoded_word_end(std::string_view value, std::size_t at) {
-    std::size_t marks = 0;
-    for (std::size_t i = at + 2; i < value.size() && value[i] != ' ' && i - at < 1000; ++i) {
-        if (value[i] != '?') continue;
-        ++marks;
-        if (marks >= 3 && i + 1 < value.size() && value[i + 1] == '=') return i + 2;
+// The end of the encoded word "=?charset?e?text?=" at value[at], or 0. RFC 2047 allows no space in one, but Python's
+// reader, which v1 used, takes one with spaces as a word too, so a sender's bad encoder adds no address here either.
+// `possible` turns false once no later word can close, so a list of unclosed ones is read once.
+std::size_t encoded_word_end(std::string_view value, std::size_t at, bool& possible) {
+    const std::size_t q1 = value.find('?', at + 2);
+    if (q1 == std::string_view::npos) {
+        possible = false;
+        return 0;
     }
-    return 0;
+    if (q1 + 2 >= value.size() || value[q1 + 2] != '?') return 0;
+    const char encoding = lower_char(value[q1 + 1]);
+    if (encoding != 'q' && encoding != 'b') return 0;
+    const std::size_t end = value.find("?=", q1 + 3);
+    if (end == std::string_view::npos) possible = false;
+    return possible ? end + 2 : 0;
 }
 }  // namespace
 
 std::vector<std::string> addresses(std::string_view value) {
     std::vector<std::string> out;
     std::string bare, route;  // an item outside its comments, and what stands in its < >
-    bool quoted = false, angle = false, routed = false, twice = false;
+    bool quoted = false, angle = false, routed = false, twice = false, words_possible = true;
     int comment = 0;
     auto flush = [&]() {
         const std::string addr(trim(routed ? std::string_view(route) : std::string_view(bare)));
@@ -585,9 +590,11 @@ std::vector<std::string> addresses(std::string_view value) {
         } else if (quoted) {
             into.push_back(c);
             quoted = c != '"';
-        } else if (!angle && c == '=' && value.substr(i, 2) == "=?" && encoded_word_end(value, i) != 0) {
+        } else if (const std::size_t end = !angle && words_possible && value.substr(i, 2) == "=?"
+                                               ? encoded_word_end(value, i, words_possible) : 0;
+                   end != 0) {
             // A whole encoded word is a name, whatever characters it holds unescaped.
-            i = encoded_word_end(value, i) - 1;
+            i = end - 1;
         } else if (c == '(') {
             comment = 1;
         } else if (c == '<') {

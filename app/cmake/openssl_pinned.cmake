@@ -73,6 +73,12 @@ endfunction()
 function(nexus_openssl_pinned result why)
     set(${result} OFF PARENT_SCOPE)
     nexus_openssl_pin_target(target)
+    list(LENGTH CMAKE_OSX_ARCHITECTURES architectures)
+    if(architectures GREATER 1)
+        set(${why} "a universal build (${CMAKE_OSX_ARCHITECTURES}) has no pinned OpenSSL: its Configure targets are one architecture each"
+            PARENT_SCOPE)
+        return()
+    endif()
     if(target STREQUAL "")
         set(${why} "no Configure target of the pinned OpenSSL for ${CMAKE_SYSTEM_NAME} ${CMAKE_SYSTEM_PROCESSOR}"
             PARENT_SCOPE)

@@ -51,14 +51,24 @@ if made; then
 fi
 
 mkdir -p "$cache"
+[ -w "$cache" ] || { echo "openssl-pinned: $cache is not writable by $(id -un)" >&2; exit 1; }
 # A lock file made with O_EXCL (bash's noclobber), as fleet-build's Rust lock.
 lock="$dest.lock"
+waited=0
 until (set -o noclobber; echo "$$" >"$lock") 2>/dev/null; do
-  if [ -n "$(find "$lock" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then rm -f "$lock"; continue; fi
+  if made; then echo "$dest"; exit 0; fi
+  # An old lock is moved aside, not deleted: of two that see it, one moves it and the other finds it gone.
+  if [ -n "$(find "$lock" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then
+    if mv "$lock" "$lock.old.$$" 2>/dev/null; then rm -f "$lock.old.$$"; fi
+    continue
+  fi
+  waited=$((waited + 1))
+  [ "$waited" -le 900 ] || { echo "openssl-pinned: no turn at $lock after 15 minutes" >&2; exit 1; }
   sleep 1
 done
 work=""
-trap 'rm -f "$lock"; if [ -n "$work" ]; then rm -rf "$work"; fi' EXIT
+# The lock is removed only while it is still this job's.
+trap 'if [ "$(cat "$lock" 2>/dev/null)" = "$$" ]; then rm -f "$lock"; fi; if [ -n "$work" ]; then rm -rf "$work"; fi' EXIT
 if made; then
   echo "$dest"
   exit 0
@@ -81,7 +91,11 @@ if [ "$(uname -s)" = Darwin ]; then extra=("-mmacosx-version-min=$macos"); fi
   make install_dev >"$work/install.log" 2>&1
 ) || { tail -n 40 "$work"/*.log >&2; exit 1; }
 echo "$stamp" >"$work/install/nexus-openssl.stamp"
-rm -rf "$dest"
-mv "$work/install" "$dest"
+# Another job may have finished the same install meanwhile (it took over this one's lock): a finished one is kept, since
+# a build may be compiling against it.
+if ! made; then
+  rm -rf "$dest"
+  mv "$work/install" "$dest"
+fi
 echo "openssl-pinned: built $dest" >&2
 echo "$dest"
