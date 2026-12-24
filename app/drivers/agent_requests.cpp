@@ -398,7 +398,7 @@ void MuseApprovals::sweep(const Context& ctx, Answer& out) {
     std::string line = JsonValue(std::move(o)).dump();
     ++sweeps_;
     open_sweeps_.insert(sweeps_);
-    while (open_sweeps_.size() > capacity_) open_sweeps_.erase(open_sweeps_.begin());
+    while (open_sweeps_.size() > kMaxDecided) open_sweeps_.erase(open_sweeps_.begin());
     last_sweep_ms_ = ctx.now_ms;
     push_line(ctx, out, std::move(line), {}, "the approval/listPending read");
 }

@@ -155,7 +155,7 @@ private:
     std::unordered_map<std::string, std::uint64_t> decided_at_;
     std::uint64_t decided_seq_ = 0;
     std::map<std::uint64_t, Deciding> deciding_;  // by the decide's number
-    std::set<std::uint64_t> open_sweeps_;         // sent and not answered; at most capacity_
+    std::set<std::uint64_t> open_sweeps_;         // sent and not answered; at most kMaxDecided
     std::uint64_t entries_read_ = 0;
     std::uint64_t decisions_ = 0;
     std::uint64_t sweeps_ = 0;
