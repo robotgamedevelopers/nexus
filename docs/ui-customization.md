@@ -35,6 +35,7 @@ each lists its fields. The game also describes a **kit theme**: the variant, the
 | `panel`, `row`, `column`, `scroll`, `layer` | boxes; the root is a `panel`, and a `layer` lies over the whole window | `elements/box.h` |
 | `label` | a line or a paragraph of text | `elements/label.h` |
 | `button`, `image`, `spacer` | the small generic nodes | `elements/controls.h` |
+| `text_field` | a line of text the person edits | `elements/text_field.h` |
 | `tab_strip` | a strip of tabs | `elements/tab_strip.h` |
 | `reply` | the text of one message: Markdown, code, tables, quotes, links and images | `elements/reply.h`, and its look's in `elements/reply_look.h` |
 | `transcript` | a session's conversation, whole: it reads and lays out the entries itself | `elements/transcript.h` |

@@ -92,6 +92,8 @@ public:
     bool offer(const core::interface::Input& input);
     // Gives an input to Prax's kit, for the next run.
     void push(const core::interface::Input& input);
+    // The window's clock, for the inputs that follow: a pause in the frames is not a pause in them.
+    void set_time(double time_s);
     // The pointer has left the window, for the next run.
     void leave();
 

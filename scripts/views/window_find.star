@@ -72,6 +72,8 @@ def motion(state, layer = {}):
             "query": find.get("query", ""),
             "match": colors["find_match"],
             "current": colors["find_current"],
+            # What decides which text the transcript shows and how it reads: when it changes, find reads it again.
+            "of": str([state.get("session", {}).get("hide"), config["transcript_style"], config["ui_text"]["bus_label"]]),
         },
         "selection": _faded(config.get("prompt_style", {}).get("selection", SELECTION), style["transcript_selection_opacity"]),
         "page_fraction": style["scroll_page_fraction"],
