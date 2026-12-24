@@ -91,7 +91,7 @@ public:
     bool takes = false, has_keyboard = false, holds = false, fails = false, writes = false;
     bool menus = false;
     const engine::WindowFacts* facts = nullptr;
-    WindowComfort comfort;
+    engine::WindowComfort comfort;
     double last_input_s = 0.0;
     engine::WindowEdits* edits = nullptr;
     std::uint64_t seen_in_cancel = 0;
@@ -146,7 +146,7 @@ struct Rig {
     std::uint64_t scripts = 1;
     std::string script_error;
     double now = 1.0;
-    WindowComfort said;
+    engine::WindowComfort said;
     std::vector<std::uint8_t> rgba;
 
     void write(const std::string& text) {
