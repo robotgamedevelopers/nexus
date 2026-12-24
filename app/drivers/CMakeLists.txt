@@ -68,6 +68,8 @@ add_library(nexus_app_drivers_base STATIC
     claude_renewal.cpp
     grok_batch.h
     grok_batch.cpp
+    muse_spawns.h
+    muse_spawns.cpp
     process.h
     process_mock.cpp
     ${drivers_os_process}
