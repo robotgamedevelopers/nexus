@@ -72,8 +72,7 @@ public:
 
     bool main() {
         if (!start()) return false;
-        record_ = {};
-        for (int k = 0; k < steps_; ++k) {
+        for (int k = 0; k <= steps_; ++k) {  // walk::write counts one record as the start
             if (!step()) return false;
         }
         // Every kind of step was taken: a walk that never cut a connection says nothing about cuts.

@@ -818,6 +818,13 @@ if(NEXUS_UNIFIED_ENGINE)
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_broker_walled_run_test)
         set_tests_properties(app_broker_walled_run_test PROPERTIES LABELS unit TIMEOUT 60)
         if(NOT WIN32)
+            add_executable(app_engine_job_ledger_functional_test tests/engine_job_ledger_functional_test.cpp)
+            target_link_libraries(app_engine_job_ledger_functional_test PRIVATE nexus_app_engine)
+            target_compile_options(app_engine_job_ledger_functional_test PRIVATE ${app_warnings})
+            add_test(NAME app_engine_job_ledger_functional_test COMMAND app_engine_job_ledger_functional_test
+                     "${CMAKE_CURRENT_SOURCE_DIR}/..")
+            set_tests_properties(app_engine_job_ledger_functional_test PROPERTIES LABELS functional TIMEOUT 60)
+
             add_executable(app_broker_walled_run_functional_test tests/broker_walled_run_functional_test.cpp)
             target_link_libraries(app_broker_walled_run_functional_test PRIVATE nexus_app_engine)
             target_include_directories(app_broker_walled_run_functional_test PRIVATE
