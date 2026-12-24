@@ -3,6 +3,7 @@
 // Re-Verification, macOS launchd / Linux systemd ServiceController, and Instant Rollback.
 #pragma once
 
+#include "v1_json.h"
 #include "v1_parsers.h"
 #include "v1_types.h"
 #if defined(NEXUS_MIGRATION_TEST_SEAM) && NEXUS_MIGRATION_TEST_SEAM
@@ -284,5 +285,10 @@ private:
     V1ChecksumManifest captured_manifest_;
     std::vector<AdvisoryFileLock> quiesce_locks_;
 };
+
+// The vault name a v1 account secret is imported under (accounts/<account>/<what>): ACCT_, the account, _, the file's
+// name, each folded to upper-case letters, digits and '_', the whole cut at 120 bytes. The engine stores a pasted one
+// under the same name (app/engine/secret_service.h), so the two cannot drift.
+std::string canonical_vault_secret_name(std::string_view account, std::string_view what);
 
 } // namespace nexus::app::migration

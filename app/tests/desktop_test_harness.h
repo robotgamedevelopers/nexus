@@ -2,6 +2,7 @@
 
 #include "app/engine/engine.h"
 #include "app/engine/window_record_kinds.h"
+#include "desktop_send.h"
 #include "desktop_stream_wait.h"
 
 #include <atomic>
@@ -285,6 +286,19 @@ public:
         require(shell.focused_composer_session() == t.session_id, "selected tab composer owns focus");
     }
 
+    // nexus asks for the login of an account a session is held on: the card is over the window, with its keys, until
+    // the person answers it or, as here, puts it away with Escape.
+    void put_away_login_ask() {
+        const auto& dialog = window_.shell().secret_dialog();
+        require(pump_until([&] { return dialog.is_open(); }), "nexus asks for the held account's login");
+        nexus::core::interface::Input escape;
+        escape.kind = nexus::core::interface::InputKind::key_down;
+        escape.key_sym = 27;
+        window_.route_input(escape);
+        pump();
+        require(!dialog.is_open(), "Escape puts the ask away");
+    }
+
     void type_and_submit(const window::TabState& t, std::string_view prompt) {
         namespace ci = nexus::core::interface;
         auto& shell = window_.shell();
@@ -297,10 +311,9 @@ public:
         ci::Input enter;
         enter.kind = ci::InputKind::key_down;
         enter.key_sym = 13;
-        window_.route_input(enter);
-        // The window sends a command only once its composer checkpoint thread has written it: wait for that write
-        // (through the test hook) before each round, rather than on how fast eight rounds run.
-        for (int round = 0; round < 8 && !shell.draft_for_session(t.session_id).text.empty(); ++round) {
+        send_with_enter(window_, enter);
+        // Wait for each write (through the test hook) before each round, rather than on how fast eight rounds run.
+        for (int round = 0; round < 8 && window_.window_sync()->pending_command_count() != 0; ++round) {
             require(window_.flush_composer_checkpoint_for_test().ok(), "composer checkpoint written");
             pump(1);
         }
@@ -320,6 +333,7 @@ public:
     const window::WindowShell& shell() const { return window_.shell(); }
     engine::UnifiedWindowEngine& window() { return window_; }
     sync::WindowSync* window_sync() { return window_.window_sync(); }
+    sync::MemoryChannelPair& link() { return link_; }
     void verify_render_clean() {
         const auto frame = window_.shell().render_active_frame(++frame_, window_.window_sync());
         require(!frame.arena_overflow, "render_active_frame must not overflow arena");

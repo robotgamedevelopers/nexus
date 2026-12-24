@@ -1,3 +1,4 @@
+#include "app/tests/spoken_entries.h"
 #include "desktop_test_harness.h"
 
 #include <iostream>
@@ -93,8 +94,8 @@ void test_mid_tool_call_stop_and_reopen(const char* repo_root) {
                     const auto* view = desktop.transcript(alpha_id);
                     return drv && drv->open_turn == 1 && cs.look == sync::CursorLook::Pulse &&
                            view && view->streaming_text().empty() &&
-                           view->committed_entries().size() == 2 &&
-                           view->committed_entries()[1].text == kPreToolText;
+                           nexus::app::test::spoken(*view).size() == 2 &&
+                           nexus::app::test::spoken(*view)[1].text == kPreToolText;
                 }),
                 "ToolCall sealed pre-tool text while keeping turn 1 open and Pulse");
         desktop.verify_render_clean();
@@ -111,9 +112,9 @@ void test_mid_tool_call_stop_and_reopen(const char* repo_root) {
                            cs.look == sync::CursorLook::Grey &&
                            (!st || (!st->has_terminal_error && !st->driver_down)) &&
                            view && view->streaming_text().empty() &&
-                           view->committed_entries().size() == 2 &&
-                           view->committed_entries()[0].text == kTurn1Prompt &&
-                           view->committed_entries()[1].text == kPreToolText;
+                           nexus::app::test::spoken(*view).size() == 2 &&
+                           nexus::app::test::spoken(*view)[0].text == kTurn1Prompt &&
+                           nexus::app::test::spoken(*view)[1].text == kPreToolText;
                 }),
                 "mid-tool-call /stop interrupted turn 1 cleanly to Grey/Idle with zero errors");
         require(sends == 1u && stop_requests == 1u && host.spawned_specs().size() == 1u,
@@ -132,9 +133,9 @@ void test_mid_tool_call_stop_and_reopen(const char* repo_root) {
                     const auto* view = desktop.transcript(alpha_id);
                     return drv && drv->open_turn == 0 && drv->next_turn == 3 &&
                            view && view->streaming_text().empty() &&
-                           view->committed_entries().size() == 4 &&
-                           view->committed_entries()[2].text == kTurn2Prompt &&
-                           view->committed_entries()[3].text == kTurn2Answer;
+                           nexus::app::test::spoken(*view).size() == 4 &&
+                           nexus::app::test::spoken(*view)[2].text == kTurn2Prompt &&
+                           nexus::app::test::spoken(*view)[3].text == kTurn2Answer;
                 }),
                 "turn 2 settled cleanly (4 total entries)");
         desktop.verify_render_clean();
@@ -152,11 +153,11 @@ void test_mid_tool_call_stop_and_reopen(const char* repo_root) {
         desktop.select(alpha);
 
         const auto* view = desktop.transcript(alpha_id);
-        require(view && view->streaming_text().empty() && view->committed_entries().size() == 4 &&
-                    view->committed_entries()[0].text == kTurn1Prompt &&
-                    view->committed_entries()[1].text == kPreToolText &&
-                    view->committed_entries()[2].text == kTurn2Prompt &&
-                    view->committed_entries()[3].text == kTurn2Answer,
+        require(view && view->streaming_text().empty() && nexus::app::test::spoken(*view).size() == 4 &&
+                    nexus::app::test::spoken(*view)[0].text == kTurn1Prompt &&
+                    nexus::app::test::spoken(*view)[1].text == kPreToolText &&
+                    nexus::app::test::spoken(*view)[2].text == kTurn2Prompt &&
+                    nexus::app::test::spoken(*view)[3].text == kTurn2Answer,
                 "reopened desktop window preserved both turns verbatim");
         desktop.verify_render_clean();
         require(sends == 2u && stop_requests == 1u && host.spawned_specs().size() == 1u,

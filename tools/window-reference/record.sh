@@ -41,6 +41,7 @@ for state in "$work"/*.state; do
         empty) ;;   # it has no tab to select
         session-menu) flags=(--tab 1 --session-menu) ;;
         other-tab) flags=(--tab 2) ;;
+        hidden) flags=(--tab 1 --hide-mode) ;;
         help-sheet) flags=(--tab 1 --help-sheet) ;;
         *) flags=(--tab 1) ;;
     esac

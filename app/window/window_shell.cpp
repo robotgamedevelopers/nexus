@@ -1,6 +1,8 @@
 #include "window_shell.h"
+#include "composer.h"
 #include "draft_edit.h"
 #include "prompt_outbox.h"
+#include "quoted_image_codec.h"
 
 #include <cmath>
 #include <cstring>
@@ -14,7 +16,7 @@ namespace nexus::app::window {
 
 namespace {
 inline constexpr std::uint32_t kHandoverMagic = 0x3148574Eu;  // "NWH1"
-inline constexpr std::uint16_t kHandoverVersion = 6u;
+inline constexpr std::uint16_t kHandoverVersion = 7u;
 
 std::uint32_t float_to_bits(float v) noexcept {
     std::uint32_t bits = 0;
@@ -81,8 +83,11 @@ store::Bytes encode_window_handover(const WindowHandoverState& st) {
     store::Writer w;
     const bool has_text_quotes = std::any_of(st.session_drafts.begin(), st.session_drafts.end(),
         [](const auto& draft) { return !draft.second.quoted_text_blocks.empty(); });
+    const bool has_held = std::any_of(st.session_drafts.begin(), st.session_drafts.end(),
+        [](const auto& draft) { return !draft.second.held_text.empty(); });
     w.u32(kHandoverMagic);
-    w.u16(has_text_quotes ? kHandoverVersion : 5u);
+    // The oldest version that holds it all, so that an older window takes it over.
+    w.u16(has_held ? kHandoverVersion : has_text_quotes ? 6u : 5u);
     w.u8(st.lock_enabled ? 1 : 0);
     w.u8(st.locked ? 1 : 0);
     w.u64(st.active_tab_id);
@@ -117,19 +122,15 @@ store::Bytes encode_window_handover(const WindowHandoverState& st) {
     for (const auto& kv : st.session_drafts) {
         w.u64(kv.first);
         w.str(kv.second.text);
+        if (has_held) {
+            w.str(kv.second.held_text);
+            w.u64(kv.second.held_returned);
+        }
         w.u64(kv.second.caret);
         w.u64(kv.second.selection_anchor);
         w.u32(static_cast<std::uint32_t>(kv.second.quoted_images.size()));
-        for (const QuotedImageRef& img : kv.second.quoted_images) {
-            w.str(img.path);
-            w.str(img.blob_id);
-            w.str(img.alt);
-            w.u8(static_cast<std::uint8_t>(img.header.format));
-            w.u32(img.header.width_px);
-            w.u32(img.header.height_px);
-            w.bytes(store::ByteSpan(img.original_bytes));
-        }
-        if (has_text_quotes) {
+        for (const QuotedImageRef& img : kv.second.quoted_images) write_quoted_image(w, img);
+        if (has_text_quotes || has_held) {
             w.u32(static_cast<std::uint32_t>(kv.second.quoted_text_blocks.size()));
             for (const auto& quote : kv.second.quoted_text_blocks) w.str(quote);
         }
@@ -285,22 +286,17 @@ Status decode_window_handover(store::ByteSpan data, WindowHandoverState& out) {
         const std::uint64_t sid = r.u64();
         DraftState d;
         d.text = r.str();
+        if (version >= 7u) {
+            d.held_text = r.str();
+            d.held_returned = static_cast<std::size_t>(std::min<std::uint64_t>(r.u64(), d.held_text.size()));
+        }
         d.caret = static_cast<std::size_t>(r.u64());
         d.selection_anchor = static_cast<std::size_t>(r.u64());
         const std::uint32_t qcnt = r.u32();
         if (!r.ok() || qcnt > 128) return Status::refused("window handover invalid quote count");
         for (std::uint32_t q = 0; q < qcnt; ++q) {
             QuotedImageRef img;
-            img.path = r.str();
-            img.blob_id = r.str();
-            img.alt = r.str();
-            const std::uint8_t fmt = r.u8();
-            img.header.format = fmt <= static_cast<std::uint8_t>(ImageFormat::Webp)
-                                    ? static_cast<ImageFormat>(fmt)
-                                    : ImageFormat::Unknown;
-            img.header.width_px = r.u32();
-            img.header.height_px = r.u32();
-            img.original_bytes = r.bytes();
+            (void)read_quoted_image(r, img);
             d.quoted_images.push_back(std::move(img));
         }
         if (version >= 6u) {
@@ -512,8 +508,7 @@ void WindowShell::on_ai_turn_finished(std::uint64_t session_id) {
     if (session_id == 0) return;
     auto it = cursors_.find(session_id);
     if (it != cursors_.end()) {
-        it->second.clear_optimistic_send();
-        it->second.apply_sync_cursor(sync::CursorState::None, 0, true);
+        it->second.apply_sync_cursor(sync::CursorState::Idle, 0, true);
     }
     for (const TabState& t : tabs_.tabs()) {
         if (t.session_id == session_id) {
@@ -524,6 +519,12 @@ void WindowShell::on_ai_turn_finished(std::uint64_t session_id) {
 
 void WindowShell::set_secret_save_handler(SecretDialogController::SaveSecretFn fn) {
     secret_save_fn_ = std::move(fn);
+}
+
+void WindowShell::set_painter_cards(bool drawn) {
+    if (drawn == painter_cards_) return;
+    painter_cards_ = drawn;
+    if (secrets_.is_open()) refresh_secret_overlay();   // the hand-drawn dialog goes, or stands in again
 }
 
 void WindowShell::refresh_secret_overlay() {
@@ -537,6 +538,13 @@ void WindowShell::refresh_secret_overlay() {
     if ((secrets_.card().tab_id == 0 || secrets_.card().tab_id == tabs_.active_tab_id()) &&
         active_tab_menu() == TabMenuKind::SessionMenu) {
         close_tab_menu();
+    }
+    if (painter_cards_) {
+        secret_modal_id_ = kInvalidNode;
+        secret_pill_id_ = kInvalidNode;
+        overlay_tree_.clear();
+        renderer_.set_active_modal_id(kInvalidNode);
+        return;
     }
     overlay_tree_ = live_tree_;
     if (overlay_tree_.root() == kInvalidNode) {
@@ -591,15 +599,17 @@ Status WindowShell::open_ai_vault_prompt(std::uint64_t tab_id,
                                          std::string ai_name,
                                          std::string account,
                                          std::string key_name,
-                                         std::string request_id) {
+                                         std::string request_id,
+                                         std::string line) {
     const TabState* tab = tabs_.find_tab(tab_id);
-    if (tab == nullptr) return Status::not_found("unknown tab_id for AI vault prompt");
-    if (tab->group != TabGroup::Ai) return Status::refused("AI vault prompt requires an AI tab");
+    if (tab_id != 0 && tab == nullptr) return Status::not_found("unknown tab_id for AI vault prompt");
+    if (tab_id != 0 && tab->group != TabGroup::Ai) return Status::refused("AI vault prompt requires an AI tab");
     if (!secrets_.is_open()) {
         pre_secret_focus_id_ = renderer_.focused_widget_id();
     }
     Status s = secrets_.open_ai_vault_prompt(
-        tab_id, std::move(ai_name), std::move(account), std::move(key_name), std::move(request_id));
+        tab_id, std::move(ai_name), std::move(account), std::move(key_name), std::move(request_id),
+        std::move(line));
     if (!s.is_ok()) return s;
     refresh_secret_overlay();
     return Status::ok();
@@ -681,6 +691,10 @@ bool WindowShell::archive_question_open() const noexcept {
     return lock_.draws_content() && pending_archive_ && pending_archive_->tab_id == tabs_.active_tab_id();
 }
 
+std::string WindowShell::archive_question_label() const {
+    return archive_question_open() ? pending_archive_->label : std::string();
+}
+
 QuestionOverlay WindowShell::archive_question(const ResponsiveMetrics& metrics) const noexcept {
     const float w = std::clamp(metrics.viewport_w - 24.0f, 1.0f, 440.0f);
     const float h = std::clamp(metrics.viewport_h - 24.0f, 1.0f, 56.0f);
@@ -688,29 +702,29 @@ QuestionOverlay WindowShell::archive_question(const ResponsiveMetrics& metrics) 
                            Rect{(metrics.viewport_w - w) * 0.5f, (metrics.viewport_h - h) * 0.5f, w, h}};
 }
 
-UiAction WindowShell::submit_session_archive(std::uint64_t tab_id, std::uint64_t session_id,
-                                             CueSlot cue, double now_sec) {
+UiAction WindowShell::submit_session_archive(std::uint64_t tab_id, std::uint64_t session_id, const char* event) {
     if (!archive_submit_(tab_id, session_id)) return {};
-    (void)audio_.play(cue, lock_.draws_content(), now_sec);
+    (void)sounds_.raise(event, lock_.draws_content());
     return UiAction{UiActionKind::ActivateWidget, kInvalidNode, "archive_session", 0};
 }
 
-UiAction WindowShell::request_session_archive(const TabState& tab, double now_sec) {
+UiAction WindowShell::request_session_archive(const TabState& tab) {
     if (!archive_target_ || !archive_submit_) return {};
-    const auto target = archive_target_(tab.tab_id, 0);
+    const auto target = archive_target_(tab.tab_id, std::exchange(archive_lit_, 0));
     close_tab_menu(tab.tab_id);
     if (!target || target->session_id == 0) return {};
 
     const auto draft = drafts_.find(target->session_id);
     const bool shown_dirty = tab.session_id == target->session_id &&
                              (tab.dirty || !tab.draft_text.empty());
-    if (!target->dirty && !shown_dirty && (draft == drafts_.end() || draft->second.text.empty())) {
-        return submit_session_archive(tab.tab_id, target->session_id, CueSlot::Close, now_sec);
+    if (!target->dirty && !shown_dirty && (draft == drafts_.end() || !composer::unsent(draft->second))) {
+        return submit_session_archive(tab.tab_id, target->session_id, sound_event::kSessionClosed);
     }
 
     pending_archive_ = PendingArchive{tab.tab_id, target->session_id,
-                                     "Archive " + (target->label.empty() ? "session" : target->label) + "?"};
-    (void)audio_.play(CueSlot::Open, lock_.draws_content(), now_sec);
+                                     "Archive " + (target->label.empty() ? "session" : target->label) + "?",
+                                     target->label};
+    (void)sounds_.raise(sound_event::kQuestionShown, lock_.draws_content());
     return UiAction{UiActionKind::ActivateWidget, kInvalidNode, "ask_archive_session", 0};
 }
 
@@ -720,7 +734,7 @@ bool WindowShell::is_prompt_suppressed() const noexcept {
     if (secrets_.is_open() && (secrets_.card().tab_id == 0 || secrets_.card().tab_id == tabs_.active_tab_id())) {
         return true;
     }
-    const WidgetTree& active_tree = (secrets_.is_open() && secrets_.card().tab_id == tabs_.active_tab_id())
+    const WidgetTree& active_tree = (secrets_.is_open() && (secrets_.card().tab_id == 0 || secrets_.card().tab_id == tabs_.active_tab_id()))
                                         ? overlay_tree_
                                         : live_tree_;
     return renderer_.has_open_menu_or_popup(active_tree);
@@ -759,7 +773,7 @@ void WindowShell::sync_active_draft_to_tree(WidgetTree& tree) const {
     }
 }
 
-Status WindowShell::select_tab(std::uint64_t tab_id, double now_sec) {
+Status WindowShell::select_tab(std::uint64_t tab_id, double /*now_sec*/) {
     cancel_prompt_selection();
     const std::uint64_t previous = tabs_.active_tab_id();
     if (tabs_.active_tab_id() != tab_id) cancel_transcript_drag();
@@ -773,7 +787,11 @@ Status WindowShell::select_tab(std::uint64_t tab_id, double now_sec) {
         renderer_.set_focused_widget_id(kInvalidNode);
     }
     if (transcript_find_tab_ != tabs_.active_tab_id()) transcript_find_.reset();
-    (void)audio_.play(CueSlot::Tab, lock_.draws_content(), now_sec);
+    // The person's selection moved: none for the tab already selected, nor when the one selected before is gone (closed:
+    // its own cue spoke on the press).
+    if (previous != tab_id && tabs_.find_tab(previous) != nullptr) {
+        (void)sounds_.raise(sound_event::kTabSelected, lock_.draws_content());
+    }
     return Status::ok();
 }
 
@@ -819,24 +837,25 @@ const std::vector<std::uint64_t>* WindowShell::tab_sessions(std::uint64_t tab_id
     return it == tab_sessions_.end() ? nullptr : &it->second;
 }
 
-Status WindowShell::select_session(std::uint64_t tab_id, std::uint64_t session_id, double now_sec) {
+Status WindowShell::select_session(std::uint64_t tab_id, std::uint64_t session_id, double /*now_sec*/) {
     TabState* tab = tabs_.find_tab_mut(tab_id);
     const auto* sessions = tab_sessions(tab_id);
     if (tab == nullptr || sessions == nullptr ||
         std::find(sessions->begin(), sessions->end(), session_id) == sessions->end()) {
         return Status::not_found("session is not in this AI tab's live roster");
     }
+    // Before the pick is carried out: whether a cue is heard goes by the conversation it was made in (/quiet).
+    (void)sounds_.raise(sound_event::kSessionPicked, lock_.draws_content());
     if (tab_menu_for(tab_id) == TabMenuKind::SessionMenu) close_tab_menu(tab_id);
     if (tab->session_id != session_id) {
         tab->session_id = session_id;
         tab->working_agents = 0;
         tab->unread_count = 0;
     }
-    (void)audio_.play(CueSlot::Select, lock_.draws_content(), now_sec);
     return Status::ok();
 }
 
-Status WindowShell::step_session(std::uint64_t tab_id, int direction, double now_sec, bool wrap) {
+Status WindowShell::step_session(std::uint64_t tab_id, int direction, double /*now_sec*/, bool wrap) {
     if (direction != -1 && direction != 1) return Status::refused("session step must be -1 or 1");
     const TabState* tab = tabs_.active_tab();
     const auto* sessions = tab_sessions(tab_id);
@@ -861,8 +880,10 @@ Status WindowShell::step_session(std::uint64_t tab_id, int direction, double now
         next = current != sessions->begin() ? *std::prev(current) : (wrap ? sessions->back() : *current);
     }
     pending_sessions_[tab_id] = next;
-    if (menu == TabMenuKind::None || next != pending) {
-        (void)audio_.play(CueSlot::Step, lock_.draws_content(), now_sec);
+    if (menu == TabMenuKind::None) {
+        (void)sounds_.raise(sound_event::kSessionMenuOpened, lock_.draws_content());
+    } else if (next != pending) {   // a menu a click opened has no row lit until now
+        (void)sounds_.raise(sound_event::kSessionMenuMoved, lock_.draws_content());
     }
     return Status::ok();
 }
@@ -878,13 +899,17 @@ Status WindowShell::commit_session_selection(std::uint64_t tab_id, double now_se
     }
     const auto pending = pending_session(tab_id);
     if (pending == 0) {
-        close_tab_menu(tab_id);
+        close_tab_menu(tab_id);     // opened by a click, and no row lit: nothing is picked, and nothing plays
         return Status::ok();
     }
     return select_session(tab_id, pending, now_sec);
 }
 
-Status WindowShell::close_tab(std::uint64_t tab_id, double now_sec) {
+Status WindowShell::close_tab(std::uint64_t tab_id, double /*now_sec*/) {
+    // Before the close, which selects another tab: whether it is heard goes by the one selected on the press (/quiet).
+    if (const TabState* tab = tabs_.find_tab(tab_id); tab != nullptr && tab->closable) {
+        (void)sounds_.raise(sound_event::kTabClosed, lock_.draws_content());
+    }
     Status s = tabs_.close_tab(tab_id);
     if (!s.is_ok()) return s;
     end_prompt_history();
@@ -892,15 +917,14 @@ Status WindowShell::close_tab(std::uint64_t tab_id, double now_sec) {
     close_tab_menu(tab_id);
     tab_sessions_.erase(tab_id);
     if (transcript_find_tab_ != tabs_.active_tab_id()) transcript_find_.reset();
-    (void)audio_.play(CueSlot::Close, lock_.draws_content(), now_sec);
     return Status::ok();
 }
 
-Status WindowShell::undo_close_tab(double now_sec, std::uint64_t* out_id) {
+Status WindowShell::undo_close_tab(double /*now_sec*/, std::uint64_t* out_id) {
     Status s = tabs_.undo_close_tab(out_id);
     if (!s.is_ok()) return s;
     end_prompt_history();
-    (void)audio_.play(CueSlot::Open, lock_.draws_content(), now_sec);
+    (void)sounds_.raise(sound_event::kTabSelected, lock_.draws_content());   // the tab that came back is the selected one
     return Status::ok();
 }
 
@@ -917,6 +941,8 @@ void WindowShell::sync_from_engine(sync::WindowSync& win,
             ++it;
         }
     }
+    ++sync_pass_;
+    const std::uint64_t mark = win.catch_up_mark();
     const ResponsiveMetrics metrics = responsive_metrics();
     session_menu_link_phase_ = link_phase;
     session_menu_heard_ms_ago_ = heard_ms_ago;
@@ -925,7 +951,12 @@ void WindowShell::sync_from_engine(sync::WindowSync& win,
             KnightRiderBar& bar = cursor_for_session(t.session_id);
             bar.set_layout_policy(metrics.scanner_share_percent, metrics.person_bubble_max_percent);
             bar.set_row_width(metrics.panel_width, metrics.zoom_k);
-            bar.apply_window_sync(win, t.session_id, link_phase, heard_ms_ago);
+            // What the state heard says, and over its idle a prompt just sent (v1.0.80 cursorShown).
+            auto& pressed = pressed_[t.session_id];
+            if (!pressed.empty()) pressed.hear(sync::read_prompts_applied(win, t.session_id));
+            std::uint32_t agents = 0;
+            const auto served = sync::replicated_cursor_of(win, t.session_id, link_phase, heard_ms_ago, &agents);
+            bar.apply_sync_cursor(pressed.shown(served), agents);
             bar.tick(dt_sec, anim);
             (void)tabs_.set_tab_activity(t.tab_id,
                                          bar.state().look == sync::CursorLook::Pulse ? bar.state().requested_agents : 0u,
@@ -963,16 +994,30 @@ void WindowShell::sync_from_engine(sync::WindowSync& win,
             } else {
                 prompt_queues_.erase(t.session_id);
             }
+            // A prompt that shows has the send's sound, unless this window sent it: its press had it (v1.0.80
+            // src/frame_host.cpp pollLink). Only one that comes while the session shows and the link holds: what is there
+            // when a tab turns to a session, or the link comes back, is no news.
+            auto& shown = shown_prompts_[t.session_id];
+            const bool news = shown.heard + 1 == sync_pass_ && shown.mark == mark;
+            if (link_phase == sync::LinkPhase::Connected && (mark & 1u) == 0) shown.heard = sync_pass_;
+            shown.mark = mark;
             if (auto tx_rec = win.get(sync::kKindSessionTranscript, sid)) {
+                // Older entries that came on request change no head: where the window starts is part of what it saw.
+                const std::uint64_t first = win.history_first(t.session_id);
+                for (unsigned shift = 0; shift < 64; shift += 8) {
+                    tx_rec->value.push_back(static_cast<std::uint8_t>(first >> shift));
+                }
                 auto prev = last_synced_transcript_raw_.find(t.session_id);
                 if (prev == last_synced_transcript_raw_.end() || prev->second != tx_rec->value) {
-                    std::uint64_t parsed_sid = 0;
+                    // The head moves whenever an entry record does (transcript_log.h), so
+                    // comparing it is enough to know the transcript changed.
                     std::uint64_t open_turn = 0;
                     std::vector<sync::SyncedTranscriptEntry> entries;
-                    if (sync::decode_synced_transcript(tx_rec->value, parsed_sid, open_turn, entries) &&
-                        parsed_sid == t.session_id) {
+                    if (sync::read_replicated_session_transcript(win, t.session_id, open_turn, entries)) {
                         SessionTranscript dst;
+                        std::size_t prompts = 0;
                         for (const auto& e : entries) {
+                            if (e.kind == sync::SyncedTranscriptKind::Person && !e.peer) ++prompts;
                             switch (e.kind) {
                                 case sync::SyncedTranscriptKind::Person:
                                     dst.append_person_message(e.text);
@@ -980,9 +1025,7 @@ void WindowShell::sync_from_engine(sync::WindowSync& win,
                                 case sync::SyncedTranscriptKind::Ai:
                                     if (e.sealed) {
                                         const std::uint64_t tid = e.turn_id != 0 ? e.turn_id : 1u;
-                                        dst.begin_ai_turn(tid);
-                                        dst.append_streaming_ai(tid, e.text);
-                                        dst.finish_ai_turn(tid);
+                                        dst.append_sealed_ai(tid, e.text, e.continues);
                                     } else {
                                         const std::uint64_t tid = open_turn != 0 ? open_turn : (e.turn_id != 0 ? e.turn_id : 1u);
                                         dst.begin_ai_turn(tid);
@@ -990,10 +1033,25 @@ void WindowShell::sync_from_engine(sync::WindowSync& win,
                                     }
                                     break;
                                 case sync::SyncedTranscriptKind::CommandNotice:
-                                    dst.append_command_notice(e.text, false);
+                                    // The plain sentence; its technical detail is one click away, not in the line.
+                                    dst.append_command_notice(
+                                        e.detail_start > 1 ? e.text.substr(0, e.text.find_last_not_of('\n', e.detail_start - 1) + 1)
+                                                           : e.text,
+                                        e.answer);
+                                    break;
+                                case sync::SyncedTranscriptKind::Tool:
+                                    dst.append_tool_line(e.text, e.peer);
+                                    break;
+                                case sync::SyncedTranscriptKind::Bus:
+                                    dst.append_bus_message(e.text, e.peer);
                                     break;
                             }
                         }
+                        for (; shown.count < prompts; ++shown.count) {
+                            if (shown.own != 0) --shown.own;
+                            else if (news) (void)sounds_.raise(sound_event::kPromptShown, lock_.draws_content());
+                        }
+                        shown.count = prompts;      // fewer: the conversation was cleared
                         if (open_turn != 0 && !dst.has_open_turn()) {
                             dst.begin_ai_turn(open_turn);
                         }
@@ -1005,13 +1063,24 @@ void WindowShell::sync_from_engine(sync::WindowSync& win,
             } else if (auto prev = last_synced_transcript_raw_.find(t.session_id);
                        prev != last_synced_transcript_raw_.end()) {
                 last_synced_transcript_raw_.erase(prev);
+                shown.count = 0;
                 if (auto it = transcripts_.find(t.session_id); it != transcripts_.end()) {
                     it->second.clear();
                 }
             }
         }
     }
-    images_.sync_with_window(win, ++frame_counter_);
+    images_.sync_with_window(win);
+    ++frame_counter_;
+}
+
+void WindowShell::press_prompt(std::uint64_t session_id, std::uint64_t id) {
+    auto& pressed = pressed_[session_id];
+    pressed.press(id);
+    // On the press, not at the next state heard.
+    auto& bar = cursor_for_session(session_id);
+    const auto& state = bar.state();
+    bar.apply_sync_cursor(pressed.shown(state.cursor_state), std::max(1u, state.requested_agents), true);
 }
 
 std::uint64_t WindowShell::request_unlock(double now_sec) {
@@ -1157,15 +1226,7 @@ void WindowShell::layout_session_menu(const ResponsiveMetrics& metrics, const sy
         widest = std::max(widest, static_cast<float>(session_label_columns(row.label)) * kSessionLabelCell + kSessionMenuLabelInsets);
         row.selected = row.session_id == tab->session_id;
         row.highlighted = row.session_id == pending;
-        row.cursor = sync::CursorLook::Grey;
-        if (replica) {
-            row.cursor = sync::cursor_look(sync::replicated_cursor_of(
-                *replica, row.session_id, session_menu_link_phase_, session_menu_heard_ms_ago_));
-            if (row.cursor == sync::CursorLook::None) {
-                const auto record = sync::read_replicated_session_cursor(*replica, row.session_id);
-                row.cursor = record && record->credits_out ? sync::CursorLook::Red : sync::CursorLook::Grey;
-            }
-        }
+        row.cursor = replica ? session_light(*replica, row.session_id) : sync::CursorLook::Grey;
     }
 
     const float width = std::min(available, std::min(widest, std::max(anchor->w, kSessionMenuMaxWidth)));
@@ -1176,6 +1237,17 @@ void WindowShell::layout_session_menu(const ResponsiveMetrics& metrics, const sy
         top += row.rect.h;
     }
     session_menu_overlay_.bounds = {x, y, width, top - y};
+}
+
+sync::CursorLook WindowShell::session_light(const sync::WindowSync& replica, std::uint64_t session_id) const {
+    auto state = sync::replicated_cursor_of(replica, session_id, session_menu_link_phase_, session_menu_heard_ms_ago_);
+    // The shown session's light is the one its cursor shows now, a prompt just pressed with it (v1.0.80
+    // src/frame_host.cpp sessionList). No cursor at rest (out of credits) is the idle light here, never red.
+    const auto* tab = tabs_.active_tab();
+    const auto pressed = pressed_.find(session_id);
+    if (tab != nullptr && tab->session_id == session_id && pressed != pressed_.end()) state = pressed->second.shown(state);
+    const auto look = sync::cursor_look(state);
+    return look != sync::CursorLook::None ? look : sync::CursorLook::Grey;
 }
 
 const SessionMenuRow* WindowShell::session_menu_row_at(float px, float py) const noexcept {
@@ -1204,8 +1276,10 @@ UiAction WindowShell::click_native_tab(float px, float py, double now_sec) {
 bool WindowShell::tab_header_input_clear() const noexcept {
     const bool secret_on_active = secrets_.is_open() &&
                                   (secrets_.card().tab_id == 0 || secrets_.card().tab_id == tabs_.active_tab_id());
-    return lock_.draws_content() && !secret_on_active && !archive_question_open() &&
-           active_tab_menu() == TabMenuKind::None && !renderer_.has_open_menu_or_popup(live_tree_);
+    const TabMenuKind menu = active_tab_menu();
+    return lock_.draws_content() && (painter_cards_ || (!secret_on_active && !archive_question_open())) &&
+           ((menus_painted_ && menu == TabMenuKind::SessionMenu) ||
+            (menu == TabMenuKind::None && !renderer_.has_open_menu_or_popup(live_tree_)));
 }
 
 bool WindowShell::header_input(double now_sec, HeaderInput what) {
@@ -1227,18 +1301,22 @@ UiAction WindowShell::click_active_tab(double now_sec) {
     const auto* ids = tab_sessions(active);
     if (form_factor_ == FormFactor::Desktop && ids && ids->size() >= 2 &&
         open_tab_menu(active, TabMenuKind::SessionMenu).is_ok()) {
+        (void)sounds_.raise(sound_event::kSessionMenuOpened, lock_.draws_content());
         return UiAction{UiActionKind::ActivateWidget, kInvalidNode, "session.open", 0};
     }
     return {};
 }
 
-void WindowShell::move_session_menu_pointer(float px, float py) {
+void WindowShell::move_session_menu_pointer(float px, float py, bool press) {
     if (!lock_.draws_content()) return;
     if (const auto* row = session_menu_row_at(px, py)) {
         const auto active = tabs_.active_tab_id();
         const auto* ids = tab_sessions(active);
         if (ids && std::find(ids->begin(), ids->end(), row->session_id) != ids->end()) {
+            const bool moved = row->session_id != pending_session(active);
             pending_sessions_[active] = row->session_id;
+            // A press lights its row in silence: its lift is the pick, which has the cue.
+            if (moved && !press) (void)sounds_.raise(sound_event::kSessionMenuMoved, lock_.draws_content());
         }
     }
 }
@@ -1255,7 +1333,8 @@ RenderedFrame WindowShell::render_active_frame(std::uint64_t anim_step, const sy
                                                 std::string_view unnamed_session, bool show_native_tabs) {
     if (composing_session_ != 0 && focused_composer_session() != composing_session_) clear_composing_text();
     const ResponsiveMetrics m = responsive_metrics();
-    const bool secret_on_active = secrets_.is_open() &&
+    // The painter's card is its own: here the page is drawn as if nothing were over it.
+    const bool secret_on_active = !painter_cards_ && secrets_.is_open() &&
                                   (secrets_.card().tab_id == 0 || secrets_.card().tab_id == tabs_.active_tab_id());
     WidgetTree& active_tree = secret_on_active ? overlay_tree_ : live_tree_;
     rendered_tab_id_ = tabs_.active_tab_id();
@@ -1288,7 +1367,8 @@ RenderedFrame WindowShell::render_active_frame(std::uint64_t anim_step, const sy
     }
     renderer_.set_active_menu_open(active_tab_menu() != TabMenuKind::None || secret_on_active);
     rendered_menu_tab_ = 0;
-    const bool show_session_menu = lock_.draws_content() && active_tab_menu() == TabMenuKind::SessionMenu;
+    const bool show_session_menu = lock_.draws_content() && !menus_painted_ &&
+                                   active_tab_menu() == TabMenuKind::SessionMenu;
     native_tab_strip_drawn_ = lock_.draws_content() && show_native_tabs && m.show_tab_strip;
     if (native_tab_strip_drawn_ || show_session_menu) {
         rendered_tab_strip_ = tabs_.compute_layout(chrome_, m.viewport_w, safe_, form_factor_);
@@ -1296,7 +1376,7 @@ RenderedFrame WindowShell::render_active_frame(std::uint64_t anim_step, const sy
     if (show_session_menu) {
         layout_session_menu(m, session_replica, unnamed_session);
     }
-    const auto question = archive_question_open() ? std::optional<QuestionOverlay>(archive_question(m)) : std::nullopt;
+    const auto question = archive_question_open() && !painter_cards_ ? std::optional<QuestionOverlay>(archive_question(m)) : std::nullopt;
     const auto* banner = status_banner_for_tab(tabs_.active_tab_id());
     const NativeTabStrip strip{rendered_tab_strip_, tabs_, chrome_.tab_style};
     const auto frame = renderer_.render_frame(active_tree, diagnostics_.data(), diagnostics_.size(), lock_, m, anim_step,
@@ -1389,7 +1469,9 @@ bool WindowShell::transfer_transcript_selection(double now_sec, bool (*write_tex
     if (focused >= live_tree_.nodes().size() || live_tree_.nodes()[focused].transcript != transcript ||
         !lock_.input(now_sec)) return false;
     const auto bundle = transcript->copy_viewport_selection();
-    return bundle.has_content && write_text(bundle.plain_text);
+    if (!bundle.has_content || !write_text(bundle.plain_text)) return false;
+    (void)sounds_.raise(sound_event::kCopied, lock_.draws_content());
+    return true;
 }
 
 UiAction WindowShell::click(float px, float py, double now_sec, bool extend_selection,
@@ -1406,13 +1488,14 @@ UiAction WindowShell::click(float px, float py, double now_sec, bool extend_sele
     if (archive_question_open()) {
         if (archive_question(responsive_metrics()).card.contains(px, py)) return {};
         pending_archive_.reset();
+        (void)sounds_.raise(sound_event::kModalCancelled, lock_.draws_content());
         return UiAction{UiActionKind::DismissModal, kInvalidNode, "archive_session_cancelled", 0};
     }
     if (active_tab_menu() == TabMenuKind::SessionMenu) {
         if (const auto* row = session_menu_row_at(px, py)) {
             const auto sid = row->session_id;
             if (wait_for_session_release) {
-                move_session_menu_pointer(px, py);
+                move_session_menu_pointer(px, py, true);
                 pressed_menu_session_ = sid;
                 return {};
             }
@@ -1462,7 +1545,6 @@ UiAction WindowShell::click(float px, float py, double now_sec, bool extend_sele
     if (act.kind == UiActionKind::SendDiagnosticToAi && act.diag_index < diagnostics_.size()) {
         const DiagnosticBannerState& d = diagnostics_[act.diag_index];
         ai_diagnostics_.push_back("Panel '" + d.panel_name + "' Starlark error: " + d.summary + "\n" + d.error_detail);
-        (void)audio_.play(CueSlot::Send, lock_.draws_content(), now_sec);
     }
     if (act.kind == UiActionKind::ActivateWidget && !is_prompt_suppressed() &&
         rendered_tab_id_ == tabs_.active_tab_id() && act.widget_id < live_tree_.nodes().size()) {
@@ -1488,6 +1570,16 @@ UiAction WindowShell::click(float px, float py, double now_sec, bool extend_sele
     return act;
 }
 
+std::optional<float> WindowShell::composer_top() const noexcept {
+    const TabState* active = tabs_.find_tab(tabs_.active_tab_id());
+    if (!lock_.draws_content() || active == nullptr || active->tab_id != rendered_tab_id_) return std::nullopt;
+    for (const WidgetNode& node : live_tree_.nodes()) {
+        if (node.kind != WidgetKind::Composer || !node.visible) continue;
+        if (const auto rect = renderer_.drawn_rect(node.id)) return rect->y;
+    }
+    return std::nullopt;
+}
+
 std::uint64_t WindowShell::focused_composer_session() const noexcept {
     if (!lock_.draws_content() || is_prompt_suppressed() ||
         (transcript_find_open() && transcript_find_->focused)) return 0;
@@ -1505,6 +1597,13 @@ std::uint64_t WindowShell::focused_composer_session() const noexcept {
 bool WindowShell::insert_committed_text(std::string_view text, double now_sec) {
     clear_composing_text();
     if (text.empty() || !lock_.input(now_sec)) return false;
+    if (secrets_.is_open() && (secrets_.card().tab_id == 0 || secrets_.card().tab_id == tabs_.active_tab_id())) {
+        // Typed or pasted, it is the dialog's alone, and goes nowhere else whatever of it the dialog refuses.
+        while (!text.empty() && (text.back() == '\r' || text.back() == '\n')) text.remove_suffix(1);
+        for (const char c : text) (void)secrets_.type_char(c);
+        refresh_secret_overlay();
+        return true;
+    }
     if (insert_transcript_find_text(text)) return true;
     const auto sid = focused_composer_session();
     if (sid == 0) return false;
@@ -1753,6 +1852,7 @@ UiAction WindowShell::key_press(const KeyEvent& ev, double now_sec) {
         if (ev.repeated) return {};
         if (ev.key == KeyCode::Escape) {
             pending_archive_.reset();
+            (void)sounds_.raise(sound_event::kModalCancelled, lock_.draws_content());
             return UiAction{UiActionKind::DismissModal, kInvalidNode, "archive_session_cancelled", 0};
         }
         if (ev.key != KeyCode::Enter || ev.super_or_cmd || ev.ctrl || ev.alt || ev.shift) return {};
@@ -1761,10 +1861,12 @@ UiAction WindowShell::key_press(const KeyEvent& ev, double now_sec) {
         pending_archive_.reset();
         const auto target = archive_target_(tab_id, session_id);
         if (!target || target->session_id != session_id) return {};
-        return submit_session_archive(tab_id, session_id, CueSlot::Select, now_sec);
+        return submit_session_archive(tab_id, session_id, sound_event::kQuestionAccepted);
     }
     if (active_tab_menu() != TabMenuKind::None) {
         if (ev.key == KeyCode::Escape) {
+            if (active_tab_menu() == TabMenuKind::SessionMenu)
+                (void)sounds_.raise(sound_event::kSessionMenuDismissed, lock_.draws_content());
             close_tab_menu();
             return UiAction{UiActionKind::DismissModal, kInvalidNode, "tab_menu_dismissed", 0};
         }
@@ -1887,7 +1989,7 @@ UiAction WindowShell::key_press(const KeyEvent& ev, double now_sec) {
         if (ev.repeated || secret_on_active) return {};
         const TabState* tab = tabs_.active_tab();
         if (tab != nullptr && tab->group == TabGroup::Ai) {
-            return request_session_archive(*tab, now_sec);
+            return request_session_archive(*tab);
         }
         (void)close_tab(tabs_.active_tab_id(), now_sec);
     } else if (act.kind == UiActionKind::ShortcutToggleHideMode) {
@@ -2193,10 +2295,6 @@ void WindowShell::clear_account_credits(std::string_view account) {
         if (kv.second.account == account && kv.second.out) {
             kv.second.out = false;
             kv.second.reset_at = 0;
-            auto cit = cursors_.find(kv.first);
-            if (cit != cursors_.end() && cit->second.state().cursor_state == sync::CursorState::None) {
-                cit->second.apply_sync_cursor(sync::CursorState::Idle, 0, true);
-            }
         }
     }
 }

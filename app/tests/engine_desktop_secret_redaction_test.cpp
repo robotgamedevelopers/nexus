@@ -10,6 +10,7 @@
 //      server + desktop reopen), the raw dummy secret NEVER appears anywhere while benign
 //      surrounding text ("Result: " and " done.") and "<SYNTHETIC_TOKEN>" survive cleanly.
 #include "app/engine/engine.h"
+#include "desktop_send.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -138,7 +139,7 @@ public:
         ci::Input enter;
         enter.kind = ci::InputKind::key_down;
         enter.key_sym = 13;
-        window_.route_input(enter);
+        nexus::app::test::send_with_enter(window_, enter);
         pump();
         require(sh.draft_for_session(t.session_id).text.empty(), "accepted command cleared draft");
     }
@@ -181,7 +182,7 @@ void verify_redacted_everywhere(engine::UnifiedServerEngine& server,
             "benign surrounding text and <SYNTHETIC_TOKEN> marker survived intact");
 
     // 2. Replicated kKindSessionTranscript raw bytes in A2 Store
-    const auto tx_rec = server.store().get(sync::kKindSessionTranscript, std::to_string(alpha_id));
+    const auto tx_rec = sync::whole_transcript_record(server.store(), std::to_string(alpha_id));
     require(tx_rec.has_value(), "replicated kKindSessionTranscript record exists");
     require(!bytes_contain(tx_rec->value, kDummySecret),
             "raw dummy secret NEVER appears in kKindSessionTranscript store bytes");

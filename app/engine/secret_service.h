@@ -1,0 +1,137 @@
+// Secrets and sign-ins on the server (swap row 4.13, piece D5): the hub that decides (app/signin/signin_hub.h) over this
+// engine's own store, vault, drivers and words, and the sealed channel to the window (app/signin/private_link.h).
+//
+// The engine holds one of these from open to close and gives it three calls: attach and detach with the window's
+// transport, and tick on its loop. Nothing here waits, runs a program or reads the disk but for the vault's one write
+// of a value the person gave, which the vault makes durable before it answers, as it does for every other caller.
+//
+// Where a value goes: from the sealed channel into the desk, and from the desk into the vault. It is in no record, no
+// log line, no Starlark call and no reply. Its vault name is the importer's (migration::canonical_vault_secret_name),
+// in the seat the importer would have chosen: the first AI in ais.json that lists the account, else the server's.
+//
+// An account is refused, and so offered to be signed in, when a driver of a session on it says it has no login (the
+// session is held for its sign-in, drivers::SessionSnapshot::sign_in_held). The person is asked then, again when a window
+// links while it is still held, and again at each prompt sent to a held session. It is signed in again when a turn on it
+// is answered, or when its login is stored here, which lets every session on it go on
+// (DriverSessionManager::clear_account_sign_in_hold) where a stored login reaches the drivers
+// (Env::login_reaches_drivers; roadmap t-sp-sign-in, not built yet: until it is, the hold stays and nothing is asked
+// for twice).
+//
+// What runs a provider's sign-in is set_runner's (the providers' half: app/signin/signin_hub.h Runner). Until it is
+// set, this server signs nobody in, and asks for a paste where a provider has one, as v1 does without its helper.
+#pragma once
+
+#include "app/signin/private_link.h"
+#include "app/signin/signin_hub.h"
+#include "core/platform/platform.h"
+
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace nexus::app::store { class Store; }
+namespace nexus::app::vault { class VaultStore; }
+namespace nexus::app::drivers { class DriverSessionManager; }
+
+namespace nexus::app::engine {
+
+// The account's own secret, or an AI's named entry, in the engine's vault.
+class VaultSecretKeeper final : public signin::SecretKeeper {
+public:
+    struct Account {
+        signin::HubAccount facts;
+        std::string seat;       // whose vault seat holds its secrets
+    };
+    VaultSecretKeeper(vault::VaultStore& vault, std::vector<Account> accounts)
+        : vault_(vault), accounts_(std::move(accounts)) {}
+
+    bool takes(const std::string& account, const std::string& what, bool vault) const override;
+    bool supportsVault() const override { return true; }
+    signin::Kept keep(const std::string& account, const std::string& what, const signin::SecretValue& value,
+                      std::string* why) override;
+    signin::Kept keepVault(const std::string& ai, const std::string& account, const std::string& name,
+                           const signin::SecretValue& value, std::string* why) override;
+
+private:
+    const Account* find(const std::string& name) const;
+    signin::Kept put(const std::string& seat, const std::string& name, const signin::SecretValue& value,
+                     std::string* why);
+    vault::VaultStore& vault_;
+    std::vector<Account> accounts_;
+};
+
+class SecretService {
+public:
+    struct Env {
+        store::Store* store = nullptr;
+        vault::VaultStore* vault = nullptr;
+        drivers::DriverSessionManager* drivers = nullptr;
+        // A function of scripts/views/secret_words.star with its JSON argument list, and its text; nothing when the
+        // words could not be had, and then nothing is said.
+        std::function<std::optional<std::string>(const std::string& fn, const std::string& args_json)> words;
+        std::function<std::uint64_t()> now_ms;
+        // Moves a session to another of its AI's accounts, as the person's own choice of it does. Unset: a sign-in to
+        // another account leaves the session where it is.
+        std::function<void(const std::string& session_id, const std::string& account)> switch_account;
+        // Whether the provider confirms an enrolled account's login now. Unset: only an answered turn does.
+        std::function<bool(const std::string& account)> probe;
+        // A driver is started with the login the vault holds for its account.
+        bool login_reaches_drivers = false;
+    };
+    // Reads accounts.json and ais.json of `state_dir`; with neither there, no account is known and nothing is asked.
+    SecretService(Env env, const std::string& state_dir);
+    ~SecretService();
+    SecretService(const SecretService&) = delete;
+    SecretService& operator=(const SecretService&) = delete;
+
+    void attach(sync::ChannelTransport& transport);
+    void detach();
+    void tick();
+    // The person sent this session a prompt: one held for its sign-in asks for it again, as v1's next start did.
+    void prompted(const std::string& session_id);
+
+    // An AI's ask, on behalf of the session its connection is bound to: a secret of an account, or a named entry of the
+    // AI's vault. A code when it is refused at once (signin::refusal); else empty, and `done` is called once, later,
+    // with the answer: stored, or refused with v1's reason. It never carries the value.
+    using Answered = std::function<void(const signin::SecretReply& reply)>;
+    std::string ask(std::uint64_t session, const std::string& account, const std::string& what, const std::string& why,
+                    Answered done);
+    std::string ask_vault(std::uint64_t session, const std::string& name, Answered done);
+    // The session's asker went (its connection closed): its answer is told to nobody.
+    void forget_asker(std::uint64_t session);
+
+    signin::SignInHub& hub() { return *hub_; }
+    void set_runner(signin::SignInHub::Runner runner, const std::string& host) { hub_->set_runner(std::move(runner), host); }
+    bool window_linked() const { return link_ && link_->linked(); }
+
+private:
+    struct Seen {
+        std::string account;
+        bool answered = false;
+    };
+    void ask_again(const std::string& account);
+    void follow_holds();
+    std::string session_name(signin::SessionId id) const;
+
+    Env env_;
+    std::vector<VaultSecretKeeper::Account> accounts_;
+    std::map<std::string, std::set<std::string>> linked_;   // each AI's accounts
+    std::unique_ptr<VaultSecretKeeper> keeper_;
+    std::unique_ptr<signin::SignInHub> hub_;
+    std::unique_ptr<signin::PrivateServer> link_;
+    std::set<std::string> held_;                            // the accounts a session is held for, as last seen
+    std::set<std::string> kept_;                            // held ones whose login is in the vault already
+    std::map<std::string, Seen> seen_;                      // each session, as last seen
+    bool followed_ = false;
+    std::string answered_;                                  // the account whose turn was answered, while that is told
+    std::map<std::uint64_t, Answered> waiting_;             // by the ask's own number
+    std::map<std::uint64_t, std::uint64_t> asker_of_;       // the ask's number to its session
+    std::uint64_t next_ask_ = 0;
+};
+
+}  // namespace nexus::app::engine

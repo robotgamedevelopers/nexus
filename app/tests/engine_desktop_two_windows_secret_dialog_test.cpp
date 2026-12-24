@@ -99,7 +99,7 @@ public:
         ci::Input enter;
         enter.kind = ci::InputKind::key_down;
         enter.key_sym = 13u;
-        window_.route_input(enter);
+        nexus::app::test::send_with_enter(window_, enter);
         pump_all();
         test::require(window_.shell().draft_for_session(t.session_id).text.empty(),
                       "accepted command cleared draft on window peer");
@@ -164,7 +164,7 @@ void verify_no_raw_secret_anywhere(engine::UnifiedServerEngine& server,
     check_win(win_b);
 
     const std::string key = std::to_string(sid);
-    if (const auto raw = server.store().get(sync::kKindSessionTranscript, key); raw.has_value()) {
+    if (const auto raw = sync::whole_transcript_record(server.store(), key); raw.has_value()) {
         const std::string_view sv(reinterpret_cast<const char*>(raw->value.data()), raw->value.size());
         test::require(sv.find(kDummySecret) == std::string_view::npos, label);
     }

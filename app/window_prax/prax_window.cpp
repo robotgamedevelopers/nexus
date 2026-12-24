@@ -15,6 +15,8 @@
 #include "elements/kit_names.h"
 #include "input_events.h"
 
+#include "app/engine/window_keys.h"
+
 #include "pr/app_display.h"
 #include "pr/app_window.h"
 #include "pr/compress_select.h"
@@ -43,6 +45,22 @@ namespace nexus::app::window_prax {
 namespace {
 
 const engine::WindowFacts kNoFacts;
+
+// Whether Command, by key position (app/engine/window_keys.h), is held with a key event: not with its own press or
+// release (v1: src/view.cpp routeSessionMenu, isCommandKey).
+bool command_held(const core::interface::Input& input) {
+    namespace mod = core::interface::mod;
+#if defined(__APPLE__)
+    const bool own = input.key_sym == 0xFFEBu || input.key_sym == 0xFFECu;   // as core names it (X11's Super)
+    return !own && (input.modifiers & mod::super) != 0;
+#elif defined(_WIN32)
+    const bool own = input.key_sym == 0x12u || input.key_sym == 0xA4u || input.key_sym == 0xA5u;   // VK_MENU
+    return !own && (input.modifiers & mod::alt) != 0;
+#else
+    const bool own = input.key_sym == 0xFFE9u || input.key_sym == 0xFFEAu;   // Alt
+    return !own && (input.modifiers & mod::alt) != 0;
+#endif
+}
 engine::WindowEdits g_no_edits;   // holds nothing and does nothing
 
 // The kit's palette slots by their names in pr/kit_theme.h.
@@ -280,6 +298,7 @@ bool PraxWindow::set_theme(std::string_view theme_json, std::string& error) {
     prKitSetTheme(w.kit, &theme);
     w.theme_json.assign(theme_json.data(), theme_json.size());
     w.themed = true;
+    ++w.frame->theme;
     return true;
 }
 
@@ -385,7 +404,12 @@ bool PraxWindow::offer(const core::interface::Input& input) {
     if (w.stale && !refresh(w.time_s, error)) return false;
     PrAppEvent event{};
     if (!prax_event(input, event)) return false;
+    if (event.kind == PrAppEventKind_KeyDown) w.frame->keys_last = true;
+    if (event.kind == PrAppEventKind_PointerMove || event.kind == PrAppEventKind_PointerDown) w.frame->keys_last = false;
     using core::interface::InputKind;
+    const bool key = input.kind == InputKind::key_down || input.kind == InputKind::key_up;
+    w.frame->chord = key ? engine::key_chord(input) : std::string();
+    w.frame->command_held = command_held(input);
     if (w.captured != nullptr && input.kind == InputKind::pointer_down && input.button == 0) {
         // Its release never came: the press it held is over before this one begins.
         PrAppEvent over{};
@@ -397,6 +421,7 @@ bool PraxWindow::offer(const core::interface::Input& input) {
     if (w.captured != nullptr && (ends || input.kind == InputKind::pointer_move)) {
         Element* const holder = ends ? std::exchange(w.captured, nullptr) : w.captured;
         (void)holder->event(*w.frame, event);
+        if (w.frame->press_to_kit) w.captured = nullptr;
         return true;
     }
     const auto& elements = w.elements->elements();
@@ -410,7 +435,9 @@ bool PraxWindow::offer(const core::interface::Input& input) {
 
 void PraxWindow::push(const core::interface::Input& input) {
     PrAppEvent event{};
-    if (impl_->ui != nullptr && prax_event(input, event)) prUiPushEvent(impl_->ui, kPrUiViewportMain, &event);
+    if (impl_->ui == nullptr || !prax_event(input, event)) return;
+    event.time = impl_->time_s;   // what tells one turn of a wheel from the next
+    prUiPushEvent(impl_->ui, kPrUiViewportMain, &event);
 }
 
 void PraxWindow::leave() {
@@ -421,6 +448,8 @@ void PraxWindow::leave() {
     event.pointer.type = PrAppPointerType_Mouse;
     if (impl_->ui != nullptr) prUiPushEvent(impl_->ui, kPrUiViewportMain, &event);
 }
+
+bool PraxWindow::take_press_to_kit() { return std::exchange(impl_->frame->press_to_kit, false); }
 
 std::vector<std::string> PraxWindow::take_events() { return std::exchange(impl_->frame->events_, {}); }
 

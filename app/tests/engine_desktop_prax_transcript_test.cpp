@@ -1,0 +1,179 @@
+// The conversation in the window child, drawn by the Prax window (scripts/views/window_transcript.star,
+// app/window_prax/elements/transcript.*), through the real desktop engine: a prompt typed and a reply streamed from a mock
+// harness are drawn; a hundred chunks of the reply call no Starlark; a word, a colour and a layout edited while the engine
+// runs, in a script and in the settings layer, are drawn on the next frame; and nothing of it is drawn once the window
+// locks. The frame clock is held; no sleep, no socket.
+#include "desktop_test_harness.h"
+
+#include "app/engine/ui_layer_store.h"
+#include "app/engine/window_state.h"
+#include "app/window_prax/prax_painter.h"
+
+#include <chrono>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace {
+
+using namespace nexus::app;
+using namespace nexus::app::test;
+
+constexpr std::uint32_t kW = 1000, kH = 780;
+
+void test_conversation(const char* repo_root) {
+    namespace fs = std::filesystem;
+    Scratch state("nexus-prax-conversation");
+    Scratch game("nexus-prax-conversation-game");
+    fs::copy(fs::path(repo_root) / "scripts", game.path / "scripts", fs::copy_options::recursive);
+    write_roster_fixtures(state.path,
+        R"({"version":2,"ais":[{"name":"alpha","accounts":["fixture"],"admin":true}]})");
+    PerSessionMockHost host([](const std::string&, std::string_view) { return std::vector<std::string>{}; });
+    bus::ManualClock clock;
+    engine::EngineConfig config;
+    config.state_dir = state.path.string();
+    config.game_dir = game.path.string();
+    config.day1_bridge_nova_clis = false;
+    config.server_guid = "0193a6f2-4c1e-7d3b-9a52-61f0c8e2b845";
+    config.clock_override = &clock;
+    config.driver_process_host_override = &host;
+    config.local_roster_window = true;
+    config.frame_time_override = [](std::uint64_t) {
+        return engine::AnimationClock::Clock::time_point{} + std::chrono::seconds(20);
+    };
+    config.window_painter = window_prax::make_prax_painter();
+    engine::UnifiedServerEngine server(config);
+    require(server.open().ok(), "a fresh server");
+    Desktop desktop(server, config);
+    const auto alpha = desktop.tab("alpha");
+    desktop.select(alpha);
+
+    std::vector<std::uint8_t> rgba;
+    const auto draw = [&](int rounds = 4) {
+        for (int round = 0; round < rounds; ++round) {
+            server.pump_sync();
+            require(desktop.window()
+                        .render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard", "", 1000, kW, kH,
+                                             rgba, 1.0f, nullptr, true)
+                        .ok(),
+                    "render a frame");
+        }
+    };
+    const auto near = [&](int r, int g, int b) {
+        std::size_t n = 0;
+        for (std::size_t i = 0; i + 3 < rgba.size(); i += 4) {
+            n += std::abs(rgba[i] - r) <= 3 && std::abs(rgba[i + 1] - g) <= 3 && std::abs(rgba[i + 2] - b) <= 3 ? 1 : 0;
+        }
+        return n;
+    };
+
+    desktop.type_and_submit(alpha, "hello there");
+    host.enqueue_stdout("alpha", make_text_delta("Hi. "));
+    desktop.pump(2);
+    draw();
+    const std::size_t bubble = near(0x25, 0x25, 0x25);
+    require(near(0x15, 0x17, 0x1b) > 100000, "the conversation's panel is drawn");
+    require(bubble > 8000, "with the person's message in it");
+
+    // The reply grows: each chunk is drawn, and none of them calls the game.
+    const auto* window_host = desktop.window().window_host();
+    require(window_host != nullptr, "the window has its host");
+    const auto calls = window_host->frame_calls();
+    const auto state_now = [&] {
+        return engine::window_state_json(engine::WindowStateInput{desktop.shell(), desktop.window_sync(), kW, kH});
+    };
+    const std::string state_before = state_now();
+    auto last = rgba;
+    int drawn = 0;
+    for (int i = 0; i < 100; ++i) {
+        host.enqueue_stdout("alpha", make_text_delta("word" + std::to_string(i) + " "));
+        draw(2);   // at the one size: the harness's own pump draws a smaller window
+        drawn += rgba != last ? 1 : 0;
+        last = rgba;
+    }
+    require(drawn > 90, "a reply is drawn as it grows");
+    if (window_host->frame_calls() != calls) {
+        throw std::runtime_error("a chunk of a reply calls no Starlark; " +
+                                 std::to_string(window_host->frame_calls() - calls) + " calls, from " + state_before +
+                                 " to " + state_now());
+    }
+
+    host.enqueue_stdout("alpha", R"({"type":"system","subtype":"status","status":"compacting"})");
+    host.enqueue_stdout("alpha", R"({"type":"system","subtype":"status","status":null,"compact_result":"success"})");
+    test::enqueue_completion(host, "alpha", "Done.", "Done.");
+    desktop.pump();
+    draw();
+    const std::size_t blue = near(0x14, 0x79, 0xb0);
+    require(blue > 2000, "a compaction is a light blue bubble");
+
+    // The owner's goal: a word and a layout in the settings layer, then a colour in the script, each on the next frame.
+    const auto layer = [&](const std::string& settings) {
+        std::string error;
+        require(engine::ui_layer_store::save(server.store(), "{\"settings\":" + settings + "}", "[]", error), error.c_str());
+        draw();
+    };
+    layer(R"({"transcript_style":{"compaction":{"done":"Compacted, and a good deal more is said"}}})");
+    require(near(0x14, 0x79, 0xb0) > blue * 2, "a word is changed while the window runs");
+    layer(R"({"transcript_style":{"caption_padding_y":40}})");
+    require(near(0x14, 0x79, 0xb0) > blue * 3 / 2, "and a layout");
+    layer("{}");
+    // Another message, since the reply has taken the first one out of sight.
+    desktop.type_and_submit(alpha, "and once more");
+    desktop.pump(2);
+    draw();
+    const auto file = game.path / "scripts" / "views" / "window_transcript.star";
+    std::string source;
+    {
+        std::ifstream in(file, std::ios::binary);
+        source.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    int step = 0;
+    const auto save = [&](const std::string& text) {
+        const auto was = fs::last_write_time(file);
+        std::ofstream(file, std::ios::binary | std::ios::trunc) << text;
+        fs::last_write_time(file, was + std::chrono::seconds(2 * ++step));   // seen on a file system with coarse times
+        draw();
+    };
+    const std::string from = "    message = {\n        \"raised\": True,\n        \"fill\": style[\"fill\"],\n";
+    const auto at = source.find(from);
+    require(at != std::string::npos, "window_transcript.star has a message's fill");
+    std::string edited = source;
+    edited.replace(at, from.size(), "    message = {\n        \"raised\": True,\n        \"fill\": \"#aa2200\",\n");
+    save(edited);
+    require(desktop.window().starlark_last_error().empty(), desktop.window().starlark_last_error().c_str());
+    require(near(0xaa, 0x22, 0x00) > 8000, "a colour edited in Starlark is drawn on the next frame");
+    save(edited + "\ndef broken(:\n");
+    require(!desktop.window().starlark_last_error().empty() && near(0xaa, 0x22, 0x00) > 8000,
+            "a broken edit leaves the last good window");
+    save(source);
+    require(near(0xaa, 0x22, 0x00) == 0, "and v1's come back with it gone");
+
+    require(near(0x25, 0x25, 0x25) > 8000 && near(0x15, 0x17, 0x1b) > 100000, "the conversation is in sight");
+    desktop.shell().client_lock() = window::ClientLock(60.0, true);
+    desktop.shell().set_authenticator(window::make_platform_authenticator(
+        window::PlatformAuthKind::LinuxPamPolkit, [](std::uint64_t attempt, window::LockAuthenticator::Callback cb) {
+            cb(attempt, window::LockAnswer::Cancelled, "cancelled");
+        }));
+    draw();
+    require(near(0x25, 0x25, 0x25) < 100 && near(0x15, 0x17, 0x1b) < 100 && near(0x14, 0x79, 0xb0) < 100,
+            "locked, nothing of the conversation is drawn: no message, no panel");
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    try {
+        require(argc == 2, "expected the Nexus source root");
+        test_conversation(argv[1]);
+        std::cout << "desktop Prax conversation passed\n";
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

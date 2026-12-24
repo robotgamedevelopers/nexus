@@ -8,6 +8,7 @@
 #include "app/broker/ui_tool.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <fstream>
 #include <sstream>
@@ -239,6 +240,7 @@ void test_missing_lock_decision_refuses_changes() {
         [](const std::string& fn, const std::string&, std::string& result, std::string&) {
             if (fn == "check_locked") result = "{}";
             else if (fn == "window_applies") result = R"({"applies":true})";
+            else if (fn == "check_setting") result = R"({"ok":true})";
             else result = R"({"ok":true,"theme":{}})";
             return true;
         },
@@ -435,21 +437,24 @@ void test_theme_star_is_the_validator() {
             R"json(","locked":null,"note":"not in the config: the window's rules (scripts/views/theme.star) give its default"}})json");
     }
 
-    // A migrated key shows its shipped default. Set is refused: the frame does not apply it.
+    // A migrated key shows its shipped default.
     t = text_of(call_tool(srv, emma(), 188, R"({"action":"show","key":"sounds.tab"})"), err);
     CHECK(!err);
     CHECK(t == pre + R"({"ok":true,"show":{"effective":"select","key":"sounds.tab","locked":null,"shipped":"select"}})");
+    // Set is taken for a cue v1 would take, and refused, with the reason, for one it would not (roadmap row 4.6).
+    t = text_of(call_tool(srv, emma(), 189, R"({"action":"set","key":"sounds.tab","value":"ding","who":"Glenn"})"), err);
+    CHECK(err && has(t, "sounds.tab names \"ding\", which is no cue of its own"));
+    t = text_of(call_tool(srv, emma(), 190, R"({"action":"set","key":"sounds.send.gain","value":"2","who":"Glenn"})"), err);
+    CHECK(err && has(t, "sounds.send.gain must be a number from 0 to 1"));
     // Every root the frame does not apply. The sentence names that root, so dropping one from theme.star fails here.
     static const char* const kUnappliedRoots[] = {
         "account_auto_label",
-        "account_menu",
         "account_picker_keys",
         "account_picker_shortcuts",
         "account_shortcuts",
         "account_switch_keys",
         "centered_account_menu",
         "clear_draft_keys",
-        "clock",
         "close_session",
         "command_help",
         "copy_message_keys",
@@ -469,12 +474,7 @@ void test_theme_star_is_the_validator() {
         "quote_style",
         "reload_dashboard_keys",
         "repeating_keys",
-        "session_menu_passes",
-        "show_tabs",
         "sign_in_on_select",
-        "sounds",
-        "tab_navigation",
-        "tab_navigation_wrap",
         "tab_types",
         "terminal_undo_close_kept",
         "terminal_undo_close_seconds",
@@ -483,7 +483,7 @@ void test_theme_star_is_the_validator() {
         "ui_keys",
         "ui_text",
     };
-    CHECK(sizeof kUnappliedRoots / sizeof kUnappliedRoots[0] == 41);
+    CHECK(sizeof kUnappliedRoots / sizeof kUnappliedRoots[0] == 34);
     int unapplied_id = 1000;
     for (const char* root : kUnappliedRoots) {
         const std::string args = std::string("{\"action\":\"set\",\"key\":\"") + root +
@@ -511,6 +511,18 @@ void test_theme_star_is_the_validator() {
     t = text_of(call_tool(srv, emma(), 183,
         R"({"action":"set","key":"transcript_style.scanner_motion","value":"wobbly","who":"Glenn"})"), err);
     CHECK(err && has(t, "transcript_style.scanner_motion must be"));
+    CHECK(mem.saves == 0 && !mem.layer_exists);
+
+    // The session menu's settings apply, each with v1's range; a bad one is refused, so it never costs the window the
+    // rest of the person's layer.
+    int menu_id = 2000;
+    for (const auto& [key, value, why] : {std::array<const char*, 3>{"account_menu.fill", "blue", "account_menu.fill must be a #rrggbb colour"},
+                                          std::array<const char*, 3>{"account_menu.row_height", "12", "account_menu.row_height must be a number from 44 to 128"},
+                                          std::array<const char*, 3>{"session_menu_passes", "5", "session_menu_passes must be a list"}}) {
+        t = text_of(call_tool(srv, emma(), menu_id++, std::string(R"({"action":"set","who":"Glenn","key":")") + key +
+                                                     R"(","value":")" + value + "\"}"), err);
+        CHECK(err && has(t, why));
+    }
     CHECK(mem.saves == 0 && !mem.layer_exists);
 
     // A good change: v1's answer, number printed as 0.8, layer and log kept as v1 kept them.
@@ -632,6 +644,17 @@ void test_theme_star_is_the_validator() {
     t = text_of(call_tool(srv, emma(), 313, "{\"action\":\"undo\",\"who\":\"Glenn\"}"), err);
     CHECK(!err && has(t, R"(Undid change 0: sounds.tab is \"beep\" again.)"));
     CHECK(mem.layer == "{\n  \"settings\": {\n    \"sounds\": {\n      \"tab\": \"beep\"\n    }\n  },\n  \"version\": 1\n}\n");
+    // A layer that fits is not broken by taking a value back: the cue "mine" goes only when nothing names it.
+    const std::string mine = "{\n  \"settings\": {\n    \"sounds\": {\n      \"mine\": {\n        \"gain\": 0.1\n      },\n"
+                             "      \"tab\": \"mine\"\n    }\n  },\n  \"version\": 1\n}\n";
+    mem.layer = mine;
+    mem.history = "{\"after\":{\"gain\":0.1},\"ai\":\"emma\",\"key\":\"sounds.mine\",\"n\":0,"
+                  "\"time\":\"2026-12-15T09:30:00Z\",\"verb\":\"set\",\"who\":\"Glenn\"}\n";
+    const std::string kept = "sounds.tab names \"mine\", which is no cue of its own";
+    t = text_of(call_tool(srv, emma(), 314, R"({"action":"unset","key":"sounds.mine","who":"Glenn"})"), err);
+    CHECK(err && has(t, kept) && mem.layer == mine);
+    t = text_of(call_tool(srv, emma(), 315, R"({"action":"undo","who":"Glenn"})"), err);
+    CHECK(err && has(t, kept) && mem.layer == mine);
 }
 
 void test_large_history_is_returned_without_saving() {

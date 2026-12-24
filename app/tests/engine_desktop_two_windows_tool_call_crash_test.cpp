@@ -1,3 +1,4 @@
+#include "app/tests/spoken_entries.h"
 #include "desktop_test_harness.h"
 
 #include <cstddef>
@@ -63,8 +64,8 @@ struct TranscriptSnapshot {
 std::vector<TranscriptSnapshot> snapshot_transcript(const window::SessionTranscript* tx) {
     test::require(tx != nullptr && tx->streaming_text().empty(), "settled transcript exists");
     std::vector<TranscriptSnapshot> out;
-    out.reserve(tx->committed_entries().size());
-    for (const auto& entry : tx->committed_entries()) {
+    out.reserve(nexus::app::test::spoken(*tx).size());
+    for (const auto& entry : nexus::app::test::spoken(*tx)) {
         out.push_back(TranscriptSnapshot{entry.kind, entry.closed, entry.text});
     }
     return out;
@@ -132,7 +133,7 @@ public:
         ci::Input enter;
         enter.kind = ci::InputKind::key_down;
         enter.key_sym = 13u;
-        window_.route_input(enter);
+        nexus::app::test::send_with_enter(window_, enter);
         pump_all();
         test::require(window_.shell().draft_for_session(t.session_id).text.empty(),
                       "accepted command cleared draft on window peer");
@@ -285,9 +286,9 @@ void test_desktop_two_windows_tool_call_crash(const char* repo_root) {
             const auto* va = win_a.transcript(alpha_id);
             const auto* vb = win_b.transcript(alpha_id);
             if (va && vb && va->streaming_text().empty() && vb->streaming_text().empty() &&
-                va->committed_entries().size() == 2u && vb->committed_entries().size() == 2u &&
-                va->committed_entries().back().text == kTurn1PreTool &&
-                vb->committed_entries().back().text == kTurn1PreTool) {
+                nexus::app::test::spoken(*va).size() == 2u && nexus::app::test::spoken(*vb).size() == 2u &&
+                nexus::app::test::spoken(*va).back().text == kTurn1PreTool &&
+                nexus::app::test::spoken(*vb).back().text == kTurn1PreTool) {
                 break;
             }
         }
@@ -332,7 +333,7 @@ void test_desktop_two_windows_tool_call_crash(const char* repo_root) {
         win_b.verify_render_clean();
 
         // Phase 3: Window B submits recovery Turn 2 (clean tool_use + tool_result + reply) -> fresh driver #2.
-        const std::size_t before_t2 = win_a.transcript(alpha_id)->committed_entries().size();
+        const std::size_t before_t2 = nexus::app::test::spoken(*win_a.transcript(alpha_id)).size();
         win_b.type_and_submit(alpha_b, kTurn2Prompt, [&] { pump_all(4); });
         test::require(sends == 2u && host.spawned_specs().size() == 2u,
                       "Phase 3: recovery Turn 2 spawned fresh driver #2");
@@ -346,10 +347,10 @@ void test_desktop_two_windows_tool_call_crash(const char* repo_root) {
             const auto* va = win_a.transcript(alpha_id);
             const auto* vb = win_b.transcript(alpha_id);
             if (va && vb && va->streaming_text().empty() && vb->streaming_text().empty() &&
-                va->committed_entries().size() == before_t2 + 2u &&
-                vb->committed_entries().size() == before_t2 + 2u &&
-                va->committed_entries().back().text == kTurn2PreTool &&
-                vb->committed_entries().back().text == kTurn2PreTool) {
+                nexus::app::test::spoken(*va).size() == before_t2 + 2u &&
+                nexus::app::test::spoken(*vb).size() == before_t2 + 2u &&
+                nexus::app::test::spoken(*va).back().text == kTurn2PreTool &&
+                nexus::app::test::spoken(*vb).back().text == kTurn2PreTool) {
                 break;
             }
         }

@@ -10,6 +10,7 @@
 // Linux alone: a Mac sets the text in other fonts, with another antialiasing. On a difference it writes what it drew to
 // <name>-<scale>x.png in its own directory.
 #include "prax_window.h"
+#include "session_cursor.h"
 #include "starlark.h"
 
 #include "json_lite.h"
@@ -21,6 +22,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -49,15 +51,103 @@ struct Except {
     const char* why;
 };
 constexpr Except kExcept[] = {
-    {"", 0, 55, kWidth, kHeight, "everything under the header is drawn by hand still (pieces W1 to W10)"},
-    {"empty", 0, 0, kWidth, 55, "a window with no tab has no header, and its page is drawn by hand still (W1)"},
-    {"session-menu", 0, 0, 122, 55, "the open menu and its tab are one shape in v1.0.80 (piece W6)"},
-    {"session-menu", 0, 50, 332, 55, "the top of the open menu (piece W6)"},
-    {"help-sheet", 0, 0, kWidth, 55, "the help sheet covers the header (piece W7)"},
+    // Under every AI's conversation.
+    {"", 0, 642, kWidth, kHeight, "the prompt is drawn by hand still (piece W3)"},
+    {"", 25, 580, 60, 630, "the state's lights are piece W4's; their room is kept (kLights)"},
+    // Pages that are not a conversation at rest.
+    {"empty", 0, 0, kWidth, kHeight, "a window with no tab has no header, and its page is drawn by hand still"},
+    {"busy-9", 0, 55, kWidth, kHeight, "nine lights beside the person's message (piece W4)"},
+    {"session-menu", 0, 0, kWidth, kHeight, "the menu lies over the page, one shape with its tab (piece W6)"},
+    {"help-sheet", 0, 0, kWidth, kHeight, "the help sheet covers the window (piece W7)"},
 };
 
+// Where the prompt begins at v1.0.80's shipped sizes: its height and the footer's padding above and below it.
+constexpr float kPromptTop = 642.8f;   // 780 less 28, 81.2 and 28
+// The room v1.0.80's state lights take under what stands last: 28 high, and 28.6 below it (the
+// caret's room in the prompt; src/view.cpp, the strip's `above`), not a whole entry's gap.
+constexpr const char* kLights = R"({"kind":"row","key":"lights","height":28,"margin_top":-16.2,"flex":"fixed"})";
+
 int failures = 0;
+std::size_t still_wrong[std::size(kExcept)] = {};   // by exception, over every picture
 int not_yet = 0;   // pictures of which nothing is ported, so nothing is compared
+
+// The reference's conversation, as v2's sync has it.
+struct Conversation final : nexus::app::engine::WindowFacts {
+    std::vector<nexus::app::sync::SyncedTranscriptEntry> entries;
+    std::optional<nexus::app::engine::TranscriptFacts> transcript(std::uint64_t) const override {
+        return nexus::app::engine::TranscriptFacts{1, 0, &entries};
+    }
+};
+
+const jl::JsonValue* member(const jl::JsonValue& value, const char* name) {
+    const auto* object = value.as_object();
+    if (object == nullptr) return nullptr;
+    const auto at = object->find(name);
+    return at == object->end() ? nullptr : &at->second;
+}
+std::int64_t number(const jl::JsonValue& value, const char* name) {
+    const auto* found = member(value, name);
+    const auto* n = found != nullptr ? std::get_if<std::int64_t>(&found->data) : nullptr;
+    return n != nullptr ? *n : 0;
+}
+
+void read_entries(const jl::JsonValue& facts, Conversation& out) {
+    using Kind = nexus::app::sync::SyncedTranscriptKind;
+    const auto* list = member(facts, "entries");
+    if (list == nullptr || list->as_array() == nullptr) return;
+    for (const auto& one : *list->as_array()) {
+        nexus::app::sync::SyncedTranscriptEntry e;
+        e.entry_seq = out.entries.size() + 1;
+        const std::string kind = *member(one, "kind")->as_string();
+        e.kind = kind == "person" ? Kind::Person : kind == "ai" ? Kind::Ai : kind == "tool" ? Kind::Tool
+                                                             : kind == "bus" ? Kind::Bus : Kind::CommandNotice;
+        e.text = *member(one, "text")->as_string();
+        e.account_email_end = static_cast<std::uint32_t>(number(one, "account_email_end"));
+        e.detail_start = static_cast<std::uint32_t>(number(one, "detail_start"));
+        const auto* compaction = member(one, "compaction");
+        e.compaction = compaction != nullptr && *compaction == jl::JsonValue(true);
+        out.entries.push_back(std::move(e));
+    }
+}
+
+// The state's session section (app/engine/window_sections/session.cpp): the reset's time in parts, as in UTC.
+std::string session_state(const jl::JsonValue& facts) {
+    const auto* session = member(facts, "session");
+    if (session == nullptr) return "{}";
+    jl::JsonObject out = *session->as_object();
+    if (const auto* credits = member(*session, "credits")) {
+        const auto at = static_cast<std::time_t>(number(*credits, "reset_at"));
+        std::tm utc{};
+        (void)gmtime_r(&at, &utc);
+        const auto part = [](int n) { return jl::JsonValue(static_cast<std::int64_t>(n)); };
+        out["credits"] = jl::JsonValue(jl::JsonObject{
+            {"account", *member(*credits, "account")},
+            {"resets", jl::JsonValue(jl::JsonObject{{"weekday", part(utc.tm_wday)}, {"day", part(utc.tm_mday)},
+                                                    {"month", part(utc.tm_mon)}, {"year", part(utc.tm_year + 1900)},
+                                                    {"hour", part(utc.tm_hour)}, {"minute", part(utc.tm_min)}})}});
+    }
+    return jl::json_dump(jl::JsonValue(out));
+}
+
+// A tree with the room of the lights in its transcript, if it has one.
+std::string with_lights(const jl::JsonValue& view) {
+    jl::JsonValue lights;
+    std::string error;
+    (void)jl::parse_json(kLights, lights, error);
+    jl::JsonObject root = *view.as_object();
+    jl::JsonArray children = *root.at("children").as_array();
+    for (auto& child : children) {
+        const auto* kind = member(child, "kind");
+        if (kind == nullptr || *kind != jl::JsonValue(std::string("transcript"))) continue;
+        jl::JsonObject node = *child.as_object();
+        jl::JsonArray foot = *node.at("children").as_array();
+        foot.push_back(lights);
+        node["children"] = jl::JsonValue(foot);
+        child = jl::JsonValue(node);
+    }
+    root["children"] = jl::JsonValue(children);
+    return jl::json_dump(jl::JsonValue(root));
+}
 
 void check(bool passed, const std::string& message) {
     if (passed) return;
@@ -129,7 +219,10 @@ void compare(nexus::starlark::StarlarkHost& game, const Codecs& codecs, const fs
     const auto frames = std::get<std::int64_t>(fields.at("frames").data);
     const std::string state = R"({"window":{"width":1000,"height":780,"platform":"linux"},"lock":{"locked":false},)"
                               R"("link":{"ready":true},"modal":{"open":"","covers":false},"tabs":)" +
-                              jl::json_dump(fields.at("tabs")) + "}";
+                              jl::json_dump(fields.at("tabs")) + R"(,"prompt":{"empty":true,"focused":true,"top":)" +
+                              std::to_string(kPromptTop) + "},\"session\":" + session_state(facts) + "}";
+    Conversation conversation;
+    read_entries(facts, conversation);
     const auto made = game.call("scripts/views/window.star", "frame", "[" + state + "," + layer + "]");
     jl::JsonValue frame;
     if (!made.ok || !jl::parse_json(made.result_json, frame, error)) {
@@ -137,8 +230,9 @@ void compare(nexus::starlark::StarlarkHost& game, const Codecs& codecs, const fs
         return;
     }
     PraxWindow window(static_cast<float>(scale));
+    window.set_facts(&conversation);
     if (!window.set_theme(jl::json_dump(frame.as_object()->at("theme")), error) ||
-        !window.set_tree(jl::json_dump(frame.as_object()->at("view")), error)) {
+        !window.set_tree(with_lights(frame.as_object()->at("view")), error)) {
         check(false, what + ": " + error);
         return;
     }
@@ -156,7 +250,6 @@ void compare(nexus::starlark::StarlarkHost& game, const Codecs& codecs, const fs
               std::to_string(want.width_px) + "x" + std::to_string(want.height_px));
     if (got.rgba.size() != want.rgba.size()) return;
     std::size_t compared = 0, wrong = 0, differing = 0;
-    std::size_t still_wrong[std::size(kExcept)] = {};
     int worst = 0;
     std::uint32_t x0 = got.width_px, y0 = got.height_px, x1 = 0, y1 = 0;
     for (std::uint32_t y = 0; y < got.height_px; ++y) {
@@ -183,10 +276,6 @@ void compare(nexus::starlark::StarlarkHost& game, const Codecs& codecs, const fs
             x1 = std::max(x1, x);
             y1 = std::max(y1, y);
         }
-    }
-    for (std::size_t e = 0; e < std::size(kExcept); ++e) {
-        check(!of(kExcept[e], name) || still_wrong[e] > 0,
-              what + ": this is v1.0.80's by now, so take it from the exceptions: " + kExcept[e].why);
     }
     if (compared == 0) {
         std::cout << what << ": nothing of it is ported yet, and nothing is compared\n";
@@ -218,9 +307,12 @@ int main(int argc, char** argv) {
         for (const int scale : {1, 2}) compare(game, codecs, entry.path(), scale, argc > 2 ? argv[2] : "{}");
         ++compared;
     }
-    check(compared == 7, "the seven references are there: " + std::to_string(compared));
-    // `empty` and `help-sheet` at two scales: fewer once a piece ports one, never more.
-    check(not_yet <= 4, "more pictures are compared than this: " + std::to_string(not_yet) + " are not");
+    check(compared == 13, "the thirteen references are there: " + std::to_string(compared));
+    for (std::size_t e = 0; e < std::size(kExcept); ++e) {
+        check(still_wrong[e] > 0, std::string("this is v1.0.80's by now, so take it from the exceptions: ") + kExcept[e].why);
+    }
+    // `empty`, `help-sheet` and `session-menu` at two scales: fewer once a piece ports one, never more.
+    check(not_yet <= 6, "more pictures are compared than this: " + std::to_string(not_yet) + " are not");
     if (failures != 0) {
         std::cerr << failures << " check(s) failed\n";
         return 1;

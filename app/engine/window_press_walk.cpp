@@ -41,7 +41,7 @@ int main(int argc, char** argv) {
         const bool taken = rng() % 4u == 0, page = rng() % 2u == 0;
         PressOwner::Route route;
         const char* op = "move";
-        switch (rng() % 8u) {
+        switch (rng() % 9u) {
         case 0:
         case 1: op = "down"; route = press.down(taken, page); break;
         case 2: op = "up"; route = press.up(taken, page); break;
@@ -50,6 +50,7 @@ int main(int argc, char** argv) {
             op = "escape";   // window_host.cpp input: Escape cancels only a press the window holds
             if (press.held()) route = press.cancel(false);
             break;
+        case 5: op = "give"; press.give_to_kit(); break;
         default: route = press.move(taken, page); break;
         }
         bool hover = press.hovering();
