@@ -10,9 +10,10 @@
 #include "json.h"
 #include "protocol.h"
 
+#include <unordered_map>
+#include <map>
 #include <cstddef>
 #include <cstdint>
-#include <deque>
 #include <optional>
 #include <set>
 #include <string>
@@ -90,8 +91,9 @@ bool answer_jsonrpc_request(const JsonValue& doc, const Context& ctx, Answer& ou
 // or the approval/listPending sweep tells of it first, each current requirement once (decided); a decide Muse refuses
 // is forgotten so the next sweep decides it again; approval/resolved forgets it. The sweep is sent after kQuietMs of
 // no line from Muse, and at least every kSweepMs while it is busy, by the injected clock (tick). Both ledgers keep at
-// most `capacity` entries, the oldest dropped first (v1 MAX_DECIDED). models/MuseApprovals.tla is its model, bound
-// to this code by tests/muse_approvals_walk.cpp.
+// most `capacity` entries, the oldest dropped first (v1 MAX_DECIDED), and each entry is found by its key: a line can list
+// as many approvals as it has room for, and it is read on the server's one loop. A sweep's answer is read once, and only
+// for a sweep that was sent. models/MuseApprovals.tla is its model, bound to this code by tests/muse_approvals_walk.cpp.
 // Faults the trace walk injects into MuseApprovals, each of which the model must reject; never set outside it.
 struct MuseApprovalFaults {
     bool no_dedupe = false;   // decide again what is already decided
@@ -131,8 +133,11 @@ public:
     // The clock: the sweep, when it is due.
     void tick(const Context& ctx, Answer& out);
 
-    const std::deque<Decided>& decided() const { return decided_; }
-    const std::deque<Deciding>& deciding() const { return deciding_; }
+    // Oldest first.
+    std::vector<Decided> decided() const;
+    std::vector<Deciding> deciding() const;
+    // How many ledger entries were looked at since the start, whatever was asked of them (the tests' count of the work).
+    std::uint64_t entries_read() const { return entries_read_; }
     std::uint64_t decisions() const { return decisions_; }
     std::uint64_t sweeps() const { return sweeps_; }
     std::optional<std::uint64_t> last_sweep_ms() const { return last_sweep_ms_; }
@@ -141,12 +146,17 @@ public:
 
 private:
     void sweep(const Context& ctx, Answer& out);
-    void forget(std::string_view approval);
+    void forget(const std::string& approval);
 
     std::size_t capacity_;
     Faults faults_;
-    std::deque<Decided> decided_;
-    std::deque<Deciding> deciding_;
+    // By age, and each approval's place by its name.
+    std::map<std::uint64_t, Decided> decided_;
+    std::unordered_map<std::string, std::uint64_t> decided_at_;
+    std::uint64_t decided_seq_ = 0;
+    std::map<std::uint64_t, Deciding> deciding_;  // by the decide's number
+    std::set<std::uint64_t> open_sweeps_;         // sent and not answered; at most capacity_
+    std::uint64_t entries_read_ = 0;
     std::uint64_t decisions_ = 0;
     std::uint64_t sweeps_ = 0;
     std::optional<std::uint64_t> last_sweep_ms_;

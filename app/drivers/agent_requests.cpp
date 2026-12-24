@@ -2,6 +2,7 @@
 
 #include "adapters.h"
 
+#include <charconv>
 #include <algorithm>
 #include <cstddef>
 #include <cstdio>
@@ -100,11 +101,13 @@ std::string refused(std::string_view method, const JsonValue& err) {
     return "The harness refused " + std::string(method) + (words.empty() ? std::string(".") : ": " + words);
 }
 
-std::size_t find_decided(const std::deque<MuseApprovals::Decided>& d, std::string_view approval) {
-    for (std::size_t i = 0; i < d.size(); ++i) {
-        if (d[i].approval == approval) return i;
-    }
-    return d.size();
+// The number of one of nexus's own requests, from its id; nothing for an id nexus never makes.
+std::optional<std::uint64_t> own_number(std::string_view id, std::string_view prefix) {
+    const std::string_view digits = id.substr(prefix.size());
+    std::uint64_t n = 0;
+    const auto r = std::from_chars(digits.data(), digits.data() + digits.size(), n);
+    if (r.ec != std::errc{} || r.ptr != digits.data() + digits.size() || std::to_string(n) != digits) return std::nullopt;
+    return n;
 }
 
 } // namespace
@@ -304,9 +307,24 @@ bool MuseApprovals::sweeping(const Context& ctx) {
     return ctx.harness == Harness::Muse && !ctx.session.empty() && ctx.served && !ctx.served->empty();
 }
 
-void MuseApprovals::forget(std::string_view approval) {
-    const std::size_t at = find_decided(decided_, approval);
-    if (at < decided_.size()) decided_.erase(decided_.begin() + static_cast<std::ptrdiff_t>(at));
+std::vector<MuseApprovals::Decided> MuseApprovals::decided() const {
+    std::vector<Decided> out;
+    for (const auto& [_, d] : decided_) out.push_back(d);
+    return out;
+}
+
+std::vector<MuseApprovals::Deciding> MuseApprovals::deciding() const {
+    std::vector<Deciding> out;
+    for (const auto& [_, d] : deciding_) out.push_back(d);
+    return out;
+}
+
+void MuseApprovals::forget(const std::string& approval) {
+    ++entries_read_;
+    const auto at = decided_at_.find(approval);
+    if (at == decided_at_.end()) return;
+    decided_.erase(at->second);
+    decided_at_.erase(at);
 }
 
 void MuseApprovals::decide(const JsonValue& params, std::string_view source, const Context& ctx, Answer& out) {
@@ -316,8 +334,9 @@ void MuseApprovals::decide(const JsonValue& params, std::string_view source, con
     const JsonValue* requirement_v = params.get("currentRequirementId");
     const JsonValue requirement = requirement_v ? *requirement_v : JsonValue(nullptr);
     const std::string key = requirement.dump();  // objects keep their keys sorted: v1's json.dumps(sort_keys=True)
-    const std::size_t had = find_decided(decided_, *approval);
-    if (!faults_.no_dedupe && had < decided_.size() && decided_[had].requirement == key) return;
+    ++entries_read_;
+    const auto had = decided_at_.find(*approval);
+    if (!faults_.no_dedupe && had != decided_at_.end() && decided_.at(had->second).requirement == key) return;
     static const std::set<std::string> kNone;
     const auto choice = muse_choice(params, ctx.session, ctx.served ? *ctx.served : kNone);
     if (!choice) return;
@@ -345,16 +364,19 @@ void MuseApprovals::decide(const JsonValue& params, std::string_view source, con
     }
     // v1: the oldest go first while the ledger is at its capacity, then the approval's requirement is set (in its
     // place when it is there still, else at the end).
-    while (faults_.evict_late ? decided_.size() > capacity_ : decided_.size() >= capacity_) decided_.pop_front();
-    const std::size_t at = find_decided(decided_, *approval);
-    if (at < decided_.size()) {
-        decided_[at].requirement = key;
+    while (faults_.evict_late ? decided_.size() > capacity_ : decided_.size() >= capacity_)
+        forget(std::string(decided_.begin()->second.approval));
+    ++entries_read_;
+    if (const auto at = decided_at_.find(*approval); at != decided_at_.end()) {
+        decided_.at(at->second).requirement = key;
     } else {
-        decided_.push_back(Decided{*approval, key});
+        decided_at_[*approval] = ++decided_seq_;
+        decided_.emplace(decided_seq_, Decided{*approval, key});
     }
     decisions_ = n;
-    while (faults_.evict_late ? deciding_.size() > capacity_ : deciding_.size() >= capacity_) deciding_.pop_front();
-    deciding_.push_back(Deciding{ident, *approval, tool});
+    while (faults_.evict_late ? deciding_.size() > capacity_ : deciding_.size() >= capacity_)
+        deciding_.erase(deciding_.begin());
+    deciding_.emplace(n, Deciding{ident, *approval, tool});
     if (source != "approval/request") {
         out.log.push_back("muse: approval " + proto::sanitize_child_label(*approval) + " for " +
                           proto::sanitize_child_label(tool) +
@@ -375,6 +397,8 @@ void MuseApprovals::sweep(const Context& ctx, Answer& out) {
     o["params"] = JsonValue(std::move(p));
     std::string line = JsonValue(std::move(o)).dump();
     ++sweeps_;
+    open_sweeps_.insert(sweeps_);
+    while (open_sweeps_.size() > capacity_) open_sweeps_.erase(open_sweeps_.begin());
     last_sweep_ms_ = ctx.now_ms;
     push_line(ctx, out, std::move(line), {}, "the approval/listPending read");
 }
@@ -403,13 +427,13 @@ bool MuseApprovals::on_line(const JsonValue& doc, const Context& ctx, Answer& ou
         // it is said, and forgotten so the next sweep decides it again.
         std::string approval = "None", tool = "?";
         bool known = false;
-        for (auto it = deciding_.begin(); it != deciding_.end(); ++it) {
-            if (it->id != *sid) continue;
-            approval = it->approval;
-            tool = it->tool;
+        ++entries_read_;
+        const auto n = own_number(*sid, kDecideIdPrefix);
+        if (const auto it = n ? deciding_.find(*n) : deciding_.end(); it != deciding_.end()) {
+            approval = it->second.approval;
+            tool = it->second.tool;
             known = true;
             deciding_.erase(it);
-            break;
         }
         if (const JsonValue* err = doc.get("error")) {
             if (known && !faults_.no_forget) forget(approval);
@@ -420,7 +444,13 @@ bool MuseApprovals::on_line(const JsonValue& doc, const Context& ctx, Answer& ou
         return true;
     }
     if (!method && sid && sid->compare(0, kPendingIdPrefix.size(), kPendingIdPrefix) == 0) {
-        // The answer to a sweep: each pending approval not yet decided is decided now.
+        // The answer to a sweep nexus sent, once: each pending approval not yet decided is decided now. Any other line that
+        // says it is one is nobody's answer.
+        const auto n = own_number(*sid, kPendingIdPrefix);
+        if (!n || open_sweeps_.erase(*n) == 0) {
+            out.log.push_back("muse: an answer to an approval/listPending nexus did not ask was not read");
+            return true;
+        }
         if (const JsonValue* err = doc.get("error")) out.log.push_back("muse: " + refused("approval/listPending", *err));
         const JsonValue* result = doc.get("result");
         const JsonValue* rows = (result && result->is_object()) ? result->get("approvals") : nullptr;
