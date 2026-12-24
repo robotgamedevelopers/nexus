@@ -506,7 +506,7 @@ std::optional<BrokerInfraResult> begin_board(const CallerContext& caller, const 
                     return;
                 }
                 left -= got.size;
-                done->files.push_back(BoardFileInfo{s.name, got.size, got.sha256, stage->place(s.name)});
+                done->files.push_back(BoardFileInfo{s.name, got.size, got.sha256, stage->place(s.name), {}});
             }
             if (!stage->sync()) {
                 done->why = "Nothing was posted: the files could not be kept.";

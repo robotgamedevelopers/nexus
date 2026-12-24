@@ -42,7 +42,7 @@ BoardNoteInfo info_of(const bus::BoardNote& n) {
     i.posted_ms = n.posted_at_ms;
     i.text = n.text;
     for (const bus::NoteAttachment& f : n.files) 
-        i.files.push_back(BoardFileInfo{f.name, f.size_bytes, f.sha256_hex, place_of(n, f)});
+        i.files.push_back(BoardFileInfo{f.name, f.size_bytes, f.sha256_hex, place_of(n, f), {}});
     i.taken_by = n.taken_by;
     i.taken_ms = n.taken_at_ms;
     return i;
