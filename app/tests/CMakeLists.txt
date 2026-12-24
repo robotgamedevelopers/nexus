@@ -304,5 +304,11 @@ endif()
 
 app_check_test(app_broker_host_refuse_unauth_admin "AUTH REFUSED"
     $<TARGET_FILE:nexus_broker_host> --ai emma --owner glenn --session check-unauth --admin)
-app_check_test(app_broker_host_refuse_unauth_stdio "AUTH REFUSED"
-    $<TARGET_FILE:nexus_broker_host> --ai emma --owner glenn --session check-unauth --stdio)
+app_check_test(app_broker_host_refuse_admin_stdio "AUTH REFUSED"
+    $<TARGET_FILE:nexus_broker_host> --ai emma --owner glenn --session check-unauth --admin --stdio)
+# The pinned admin+child digest from broker_test.cpp (fixture key, made-up caller). A token minted
+# for a key in this process's environment must not grant --admin.
+app_check_test(app_broker_host_refuse_self_minted_admin "AUTH REFUSED"
+    $<TARGET_FILE:nexus_broker_host> --ai aria --owner owner-a --org example-org --account account-b --session sess-pin --admin --child)
+set_tests_properties(app_broker_host_refuse_self_minted_admin PROPERTIES
+    ENVIRONMENT "NEXUS_BROKER_HMAC_KEY=fixture-server-key-0123456789abcdef;NEXUS_BROKER_AUTH_TOKEN=26e853fe62f26ed2cb40a178dd2820a0f6e3ad2ecb7653f7f13a4e04924c6a20")

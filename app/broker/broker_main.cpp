@@ -95,16 +95,16 @@ int main(int argc, char** argv) {
         return usage();
     }
 
-    // F8: Immediately extract and scrub server HMAC key + session capability token from process environment.
-    std::string hmac_key = take_and_scrub_env("NEXUS_BROKER_HMAC_KEY");
-    std::string auth_token = take_and_scrub_env("NEXUS_BROKER_AUTH_TOKEN");
+    // Scrub a key and token if the environment carried them. A match is not a server-minted
+    // session: whoever starts this process can mint the token for a key it also sets. v1's broker
+    // helper does not check a token against a key it holds.
+    (void)take_and_scrub_env("NEXUS_BROKER_HMAC_KEY");
+    (void)take_and_scrub_env("NEXUS_BROKER_AUTH_TOKEN");
 
-    // Require cryptographic server-minted session authentication for all active transport modes or --admin privilege.
-    if (use_stdio || has_dial || caller.is_admin) {
-        if (!nexus::app::broker::verify_broker_session_token(hmac_key, caller, auth_token)) {
-            std::cerr << "nexus_broker_host: AUTH REFUSED: valid server-minted NEXUS_BROKER_AUTH_TOKEN required\n";
-            return 1;
-        }
+    // --admin is the server's seat bit. This host is not the server and does not take it.
+    if (caller.is_admin) {
+        std::cerr << "nexus_broker_host: AUTH REFUSED: standalone host does not take --admin\n";
+        return 1;
     }
 
     HostProcessRunner host_runner;
@@ -113,8 +113,6 @@ int main(int argc, char** argv) {
     cfg.directory.server_dir = std::move(server_dir);
     cfg.directory.config_sidecar = std::move(config_sidecar);
     cfg.process_runner = &host_runner;
-    cfg.broker_hmac_key = std::move(hmac_key);
-    cfg.presented_auth_token = std::move(auth_token);
     collect_safe_host_env(cfg.inherited_env);
     McpServer server(std::move(cfg));
 
