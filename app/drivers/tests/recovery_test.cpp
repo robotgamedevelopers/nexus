@@ -417,7 +417,7 @@ void a_failed_commit_leaves_it_owed() {
     prompt(r, "work", 10'000);
     r.host.inject_crash_all(9);
     CHECK(poll(r, 10'100));
-    r.mem.fail_next_write(0);
+    r.mem.fail_next_write();
     CHECK(!poll(r, 15'100) && r.mgr->store_failed());
     CHECK(r.snap().driver_down && r.snap().last_turn_errored && r.snap().go_on_owed && r.snap().queue.empty());
     CHECK(r.refusing.tries == 1 && r.count(kGoOn) == 0);

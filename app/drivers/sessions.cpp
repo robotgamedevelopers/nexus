@@ -1804,6 +1804,7 @@ Status DriverSessionManager::start_for_turn(Runtime& rt) {
     if (!ss.is_ok() && !rt.proc && rt.snap.failed_starts == before) {
         rt.finished_since_start = false;
         count_failed_start(rt, ss.message());
+        if (!store_.failed()) owe_recovery(rt, false, last_now_ms_);  // what it leaves shown is cleared (v1 abandon)
         if (rt.snap.starts_held && !store_.failed()) {
             // There was no process whose end says what failed.
             rt.snap.last_turn_errored = true;
@@ -2341,7 +2342,7 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
             Status ss = start_for_turn(rt);
             if (!ss.is_ok()) {
                 // A boot that failed has its own wait (fail_codex_boot); a start with no process is tried by the polls.
-                if (!rt.proc && !rt.recovery.owed && !faults_.strand_failed_start) start_what_waits(rt);
+                if (!rt.proc && !rt.snap.driver_down && !faults_.strand_failed_start) start_what_waits(rt);
                 return ss;
             }
             if (rt.codex_boot != Runtime::CodexBoot::Ready) return Status::ok();

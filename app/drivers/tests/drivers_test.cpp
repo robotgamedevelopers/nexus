@@ -5908,12 +5908,11 @@ void test_terminal_projection_persists_until_next_turn() {
         CHECK(st::Store::open(mem, "terminal", st::OpenOptions{}, store).is_ok());
         CHECK(open_test_mgr(*store, host, "terminal-server", "/terminal", mgr).is_ok());
     };
-    auto check_failure = [&] {
-        const auto* snap = mgr->session("terminal");
-        CHECK(snap->last_turn_errored);
-        CHECK(snap->last_error_code == "driver_turn_failed");
-        CHECK(snap->last_error_message == "Synthetic failure");
-        CHECK(snap->last_exit_status == -9);
+    auto check_failure = [&](const SessionSnapshot& snap) {
+        CHECK(snap.last_turn_errored);
+        CHECK(snap.last_error_code == "driver_turn_failed");
+        CHECK(snap.last_error_message == "Synthetic failure");
+        CHECK(snap.last_exit_status == -9);
     };
     auto check_empty = [&](const char* id) {
         const auto* snap = mgr->session(id);
@@ -5922,32 +5921,52 @@ void test_terminal_projection_persists_until_next_turn() {
         CHECK(snap->last_error_message.empty());
         CHECK(!snap->last_exit_status);
     };
+    // The record itself holds the failure, and gives back what the writer put.
+    const auto stored = [&](const char* id) {
+        const auto rec = store->get(kind, id);
+        CHECK(rec.has_value());
+        SessionSnapshot s;
+        CHECK(decode_session_record(st::ByteSpan(rec->value), s).is_ok());
+        return s;
+    };
+    check_failure(stored("terminal"));
+    {
+        SessionSnapshot again;
+        const st::Bytes raw = encode_session_record(stored("terminal"));
+        CHECK(decode_session_record(st::ByteSpan(raw), again).is_ok());
+        check_failure(again);
+    }
+    CHECK(stored("zero").last_exit_status == 0);
+    // A new server shows nothing failed now (v1 keeps the marks in memory), and stores that.
+    for (int i = 0; i < 2; ++i) {
+        reopen();
+        for (const char* id : {"old", "malformed", "terminal", "zero"}) check_empty(id);
+        CHECK(!stored("terminal").last_turn_errored && !stored("terminal").last_exit_status);
+        CHECK(mgr->session("old")->global_id == "terminal-server.old");
+        CHECK(mgr->corrupt_sessions().empty());
+    }
 
-    reopen(); // Cold recovery rewrites records that had a live driver.
-    check_failure();
-    check_empty("old");
-    CHECK(mgr->session("old")->global_id == "terminal-server.old");
-    check_empty("malformed");
-    CHECK(mgr->session("zero")->last_exit_status == 0);
-    CHECK(mgr->corrupt_sessions().empty());
-    reopen(); // Read what the new writer produced.
-    CHECK(mgr->session("zero")->last_exit_status == 0);
-    check_failure();
-
-    CHECK(mgr->start_driver("terminal").is_ok());
-    check_failure();
+    // This server's own failure stays shown through an open that fails, and goes when a turn opens.
+    CHECK(mgr->submit_prompt("terminal", "fails").is_ok());
+    CHECK(mgr->session("terminal")->open_turn == 2);
+    proto::Error failure;
+    failure.turn = 2;
+    failure.code = proto::ErrorCode::Harness;
+    failure.cause = "Synthetic failure";
+    proto::LineReader lr;
+    CHECK(mgr->feed_raw_chunk("terminal", lr, proto::encode_driver_message(failure) + "\n", 1000).is_ok());
+    const auto shown = [&] {
+        const auto* snap = mgr->session("terminal");
+        CHECK(snap->open_turn == 0 && snap->last_turn_errored);
+        CHECK(snap->last_error_code == "driver_turn_failed" && snap->last_error_message == "Synthetic failure");
+    };
+    shown();
     host.fail_writes = true;
     CHECK(!mgr->submit_prompt("terminal", "fails before delivery").is_ok());
-    CHECK(mgr->session("terminal")->open_turn == 0);
-    check_failure();
-    reopen();
-    check_failure();
-
+    shown();
     host.fail_writes = false;
     CHECK(mgr->submit_prompt("terminal", "next turn").is_ok());
-    CHECK(mgr->session("terminal")->open_turn == 2);
-    check_empty("terminal");
-    reopen();
+    CHECK(mgr->session("terminal")->open_turn == 3);
     check_empty("terminal");
 }
 

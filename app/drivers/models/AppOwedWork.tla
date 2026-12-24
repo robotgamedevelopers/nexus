@@ -101,8 +101,17 @@ Open(t, k) ==
 
 Start(t) == IF t.alive THEN t ELSE [t EXCEPT !.alive = TRUE, !.done = FALSE]
 
+\* v1 owe: `w`, the AI was at work and is told to go on.
+Owe(t, w) ==
+    IF Fault = "norecovery" \/ (t.runs >= MaxRuns /\ Fault # "recoversforever") THEN t
+    ELSE LET wait == IF Fault = "atonce" THEN 0 ELSE Backoff[Min(t.runs + 1, MaxRuns)] IN
+         [t EXCEPT !.rec = TRUE, !.work = t.work \/ w,
+                   !.left = IF t.rec THEN t.left ELSE wait, !.waited = IF t.rec THEN t.waited ELSE 0]
+
+\* A failed start leaves the session broken: a recovery is owed that clears it, with nothing to go on with (v1 abandon,
+\* phase Starting).
 FailedStart(t) ==
-    [t EXCEPT !.fails = Min(t.fails + 1, MaxFails + 1),
+    [Owe(t, FALSE) EXCEPT !.fails = Min(t.fails + 1, MaxFails + 1),
               !.held = t.held \/ (t.fails + 1 >= MaxFails /\ Fault # "startsforever")]
 
 \* drain_queue_internal: the first that waits opens, on a driver started for it where none runs.
@@ -111,13 +120,6 @@ Drain(t, starts) ==
     THEN t
     ELSE IF t.alive \/ starts THEN Open([Start(t) EXCEPT !.queue = Tail(t.queue)], Head(t.queue))
     ELSE FailedStart(t)
-
-\* v1 owe: `w`, the AI was at work and is told to go on.
-Owe(t, w) ==
-    IF Fault = "norecovery" \/ (t.runs >= MaxRuns /\ Fault # "recoversforever") THEN t
-    ELSE LET wait == IF Fault = "atonce" THEN 0 ELSE Backoff[Min(t.runs + 1, MaxRuns)] IN
-         [t EXCEPT !.rec = TRUE, !.work = t.work \/ w,
-                   !.left = IF t.rec THEN t.left ELSE wait, !.waited = IF t.rec THEN t.waited ELSE 0]
 
 Runnable(t) == t.rec /\ t.turn = "none" /\ ~t.ending /\ ~t.held /\ ~t.stopped
 Due(t) == Runnable(t) /\ t.left = 0
@@ -150,12 +152,12 @@ Gone(t0) ==
     [t EXCEPT !.alive = FALSE, !.ending = FALSE, !.endLeft = 0, !.turn = "none", !.kids = FALSE,
               !.stopping = FALSE, !.stopLeft = 0, !.owed = t.queue # <<>>, !.seen = TRUE]
 
-Aged(t, n) == [t EXCEPT !.left = Less(t.left, n), !.window = Less(t.window, n), !.stopLeft = Less(t.stopLeft, n),
-                        !.endLeft = Less(t.endLeft, n),
-                        !.waited = IF t.rec THEN Min(t.waited + n, Backoff[MaxRuns]) ELSE 0]
 \* v1 forgetDue: the window passes with nothing owed and the AI well.
 Forgot(t) == IF t.runs > 0 /\ ~t.rec /\ ~t.err /\ ~t.down /\ t.window = 0 THEN [t EXCEPT !.runs = 0] ELSE t
 
+Aged(t, n) == [t EXCEPT !.left = Less(t.left, n), !.window = Less(t.window, n), !.stopLeft = Less(t.stopLeft, n),
+                        !.endLeft = Less(t.endLeft, n),
+                        !.waited = IF t.rec THEN Min(t.waited + n, Backoff[MaxRuns]) ELSE 0]
 \* A poll, n units after the last. `starts`: whether a driver can start now.
 Polled(t0, starts) ==
     LET t == Forgot(t0) IN
@@ -206,12 +208,13 @@ Peer ==
 TurnOver(t) == [t EXCEPT !.turn = "none", !.stopping = FALSE, !.stopLeft = 0, !.fails = 0, !.done = TRUE]
 
 \* The driver ends its turn; the next that waits opens, but not on a stopped AI.
-EndTurn == s.turn # "none" /\ s' = Drain(TurnOver(s), TRUE)
+\* This step and the next three come with a poll of their own, at the time of the last.
+EndTurn == s.turn # "none" /\ s' = Drain(TurnOver(Forgot(s)), TRUE)
 
 \* The turn ends in an error of the harness's, no limit and no login. One the person had stopped is not told to go on.
 FailTurn ==
     /\ s.turn # "none"
-    /\ s' = Drain([Owe(TurnOver(s), ~s.stopping) EXCEPT !.err = TRUE, !.lost = ~s.stopping], TRUE)
+    /\ s' = Drain([Owe(TurnOver(Forgot(s)), ~s.stopping) EXCEPT !.err = TRUE, !.lost = ~s.stopping], TRUE)
 
 \* The driver dies. One that had been ended with nothing open goes as it would have.
 Crash ==
@@ -219,10 +222,10 @@ Crash ==
     /\ s' = IF s.ending THEN StartOwed(Gone(s), TRUE)
             ELSE LET cut == s.turn # "none"
                      goes == cut /\ ~s.stopping
-                     t == IF s.done THEN Gone(s) ELSE FailedStart(Gone(s))
+                     t == IF s.done THEN Gone(Forgot(s)) ELSE FailedStart(Gone(Forgot(s)))
                  IN Drain([Owe(t, goes) EXCEPT !.err = TRUE, !.down = cut \/ s.kids, !.lost = s.lost \/ goes], TRUE)
 
-Kids == s.alive /\ ~s.ending /\ s' = [s EXCEPT !.kids = ~s.kids]
+Kids == s.alive /\ ~s.ending /\ s' = [Forgot(s) EXCEPT !.kids = ~s.kids]
 
 \* The person's /stop: only other AIs' messages are kept, and a recovery owed tells nobody to go on. The turn runs on
 \* until its driver ends it, for StopWait at most.
