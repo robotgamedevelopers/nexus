@@ -21,6 +21,7 @@
 #include "app/engine/window_facts_reader.h"
 #include "app/engine/window_key_rules.h"
 #include "app/engine/window_painter.h"
+#include "app/engine/window_state.h"
 #include "app/starlark/starlark.h"
 #include "app/sync/sync.h"
 #include "app/window/window_shell.h"
@@ -28,6 +29,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -56,6 +58,8 @@ public:
         std::string script_error;                  // why the last edit of the scripts was not taken, empty for none
         std::uint64_t scripts = 0;                 // changes whenever the scripts in force do
         double time_s = 0.0;                       // the window's clock, in real seconds
+        std::optional<WindowCalendar> calendar;    // the person's date and time, none for a window that shows no clock
+        std::optional<WindowNotch> notch;          // the camera housing over the window
     };
 
     // Draws the whole window over `rgba`, which holds the hand-drawn picture of the same size (the game's `legacy` node

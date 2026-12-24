@@ -5,6 +5,7 @@
 #include "label.h"
 #include "legacy.h"
 #include "scanner.h"
+#include "tab_row.h"
 #include "tab_strip.h"
 
 namespace nexus::app::window_prax {
@@ -26,6 +27,7 @@ constexpr Kind kKinds[] = {
     {"label", make_label},
     {"button", make_button},
     {"image", make_image},
+    {"tab_row", make_tab_row},
     {"tab_strip", make_tab_strip},
     {"legacy", make_legacy},
     {"scanner", make_scanner},

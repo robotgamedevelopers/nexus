@@ -385,6 +385,8 @@ bool PraxWindow::offer(const core::interface::Input& input) {
     if (w.stale && !refresh(w.time_s, error)) return false;
     PrAppEvent event{};
     if (!prax_event(input, event)) return false;
+    if (event.kind == PrAppEventKind_KeyDown) w.frame->keys_last = true;
+    if (event.kind == PrAppEventKind_PointerMove || event.kind == PrAppEventKind_PointerDown) w.frame->keys_last = false;
     using core::interface::InputKind;
     if (w.captured != nullptr && input.kind == InputKind::pointer_down && input.button == 0) {
         // Its release never came: the press it held is over before this one begins.

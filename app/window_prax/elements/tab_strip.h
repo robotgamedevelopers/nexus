@@ -4,6 +4,7 @@
 // What it says to the game (window.star event):
 //   {"kind": "tab_chosen", "strip", "id"}             a click on a tab the tree does not select, or Left or Right
 //   {"kind": "tab_clicked", "strip", "id"}            a click, with no drag, on the one it does
+//   {"kind": "tab_caption", "strip", "id"}            a click on the control under a tab's title
 //   {"kind": "tab_moved", "strip", "id", "to", "order"}  a tab dragged to place `to`, counted without it; `order` is the
 //                                                     strip's tabs in the tree's order. The kit chose it too: no
 //                                                     tab_chosen follows
@@ -19,6 +20,27 @@
 #include <memory>
 
 namespace nexus::app::window_prax {
+
+// Where the selected tab stands along the strips declared so far in a round, px from the first one's start (v1:
+// src/view.cpp HeaderSpan).
+struct TabSpan {
+    float left = 0.0f, right = 0.0f;
+    bool measured = true;    // every width up to it is known before the layout
+    bool selected = false;   // the selected tab was among them
+};
+
+// What the row the strips share (tab_row.h) asks of each and tells it.
+class TabRun {
+public:
+    virtual ~TabRun() = default;
+    // Adds this round's tabs, up to the selected one.
+    virtual void add_to(TabSpan& span) const = 0;
+    virtual const std::string* selected_id() const = 0;       // null for none
+    virtual PrLayoutNode selected_node() const = 0;           // the last round's
+    virtual bool holds(PrLayoutNode tab) const = 0;
+    virtual const std::string& chosen_id() const = 0;         // the tab last chosen in the strip itself
+    virtual void set_quiet(bool quiet) = 0;                   // tabs that are not selected show no hover
+};
 
 std::unique_ptr<Element> make_tab_strip();
 

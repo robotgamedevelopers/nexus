@@ -82,7 +82,7 @@ bool WindowHost::refresh(const Context& c, std::string& error) {
     edits_.set_target(c.shell);
     const std::uint64_t layer_version =
         c.sync != nullptr ? c.sync->record_version(ui_layer_store::kLayerKind, ui_layer_store::kLayerKey) : 0;
-    std::string state = window_state_json(WindowStateInput{c.shell, c.sync, width_, height_});
+    std::string state = window_state_json(WindowStateInput{c.shell, c.sync, width_, height_, c.calendar, c.notch});
     const std::string* const given = c.layer_json;
     if (called_ && layer_version == layer_version_ && (given == nullptr || *given == layer_) && c.scripts == scripts_ &&
         c.script_error == script_error_ && event_error_ == drawn_event_error_ && state == state_) {

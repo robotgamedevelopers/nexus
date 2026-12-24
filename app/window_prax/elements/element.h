@@ -142,6 +142,7 @@ public:
     double time_s = 0.0;                          // the window's clock, in real seconds: the same in every round
     float scale = 1.0f;                           // device px per logical px
     float width = 0.0f, height = 0.0f;            // the window, logical px
+    bool keys_last = false;                       // the last input was a key: the pointer has not moved or pressed since
     std::uint64_t serial = 0;                     // one more each frame and each input, the same in all its rounds
     engine::LegacyPicture legacy;                 // the hand-drawn window's picture (elements/legacy.cpp)
     window::ScannerStrips scanner_strips;         // the knight rider bars' time: it goes on while no bar is in the tree
@@ -212,7 +213,8 @@ public:
     // The left and right padding and border of a node, in px (v1: src/view.cpp strip, `sides`).
     float sides(PrLayoutNode node);
     // The advance of `text` in the kit's font of `role`, whole px (v1: src/view.cpp tabAdvance).
-    float advance(std::string_view text, PrKitTextRole role);
+    float advance(std::string_view text, PrKitTextRole role) { return advance(text, kit->fonts[role]); }
+    float advance(std::string_view text, PrTextFont* font);
 
     // Whether the topmost thing at a point that takes the pointer is `node` or inside it, as last laid out: false
     // where a layer or a later node covers it.

@@ -455,7 +455,6 @@ void test_theme_star_is_the_validator() {
         "account_switch_keys",
         "centered_account_menu",
         "clear_draft_keys",
-        "clock",
         "close_session",
         "command_help",
         "copy_message_keys",
@@ -476,10 +475,7 @@ void test_theme_star_is_the_validator() {
         "reload_dashboard_keys",
         "repeating_keys",
         "session_menu_passes",
-        "show_tabs",
         "sign_in_on_select",
-        "tab_navigation",
-        "tab_navigation_wrap",
         "tab_types",
         "terminal_undo_close_kept",
         "terminal_undo_close_seconds",
@@ -488,7 +484,7 @@ void test_theme_star_is_the_validator() {
         "ui_keys",
         "ui_text",
     };
-    CHECK(sizeof kUnappliedRoots / sizeof kUnappliedRoots[0] == 40);
+    CHECK(sizeof kUnappliedRoots / sizeof kUnappliedRoots[0] == 36);
     int unapplied_id = 1000;
     for (const char* root : kUnappliedRoots) {
         const std::string args = std::string("{\"action\":\"set\",\"key\":\"") + root +

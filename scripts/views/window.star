@@ -20,7 +20,7 @@ view(state, layer), its nodes, and event(state, event, layer), its actions, [] f
 """
 
 load("scripts/views/window_rules.star", rules_event = "event")
-load("scripts/views/window_tabs.star", "kit_theme", "window_panel", tabs_event = "event", tabs_view = "view", tabs_with_error = "with_error")
+load("scripts/views/window_tabs.star", "in_groups", "kit_theme", "window_panel", tabs_event = "event", tabs_view = "view", tabs_with_error = "with_error")
 
 # No __exports__: these are the window's own calls (StarlarkHost::call), not functions an AI may call by RPC.
 
@@ -35,10 +35,11 @@ def frame(state, layer = {}):
     if state["lock"]["locked"] or state["modal"]["covers"]:
         # The lock screen and the dialogs are drawn by hand still, over the whole window.
         return {"theme": kit_theme(layer), "view": window_panel([HAND_DRAWN])}
-    return {"theme": kit_theme(layer), "view": window_panel(tabs_view(state, layer) + [HAND_DRAWN])}
+    return {"theme": kit_theme(layer), "view": window_panel(tabs_view(in_groups(state, layer), layer) + [HAND_DRAWN])}
 
 def event(state, event, layer = {}):
     """The actions an event asks for, [] for none."""
+    state = in_groups(state, layer)   # the tabs in the order the person sees, for the keys that count them
     for of_part in _EVENTS:
         actions = of_part(state, event, layer)
         if actions:
@@ -66,6 +67,13 @@ def test_a_locked_window_names_nothing():
     locked = {"window": _TEST_STATE["window"], "lock": {"locked": True}, "link": {"ready": True}}
     if [n["key"] for n in frame(locked)["view"]["children"]] != ["page"]:
         fail("a locked window has no header")
+
+def test_keys_count_the_tabs_as_they_are_shown():
+    tabs = [{"id": "1", "kind": "dashboard", "title": "d"}, {"id": "2", "kind": "ai", "ai": "ada", "title": "ada"}]
+    state = dict(_TEST_STATE, tabs = {"tabs": tabs, "selected": "1"})
+    layer = {"tab_groups": [{"id": "ais", "types": ["ai"]}], "window_keys": {"Command+1": "tab_1"}}
+    if event(state, {"kind": "key", "chord": "Command+1", "repeat": False}, layer) != [{"do": "select_tab", "id": "2"}]:
+        fail("the first tab is the first one shown")
 
 def test_events_reach_their_part():
     if event(_TEST_STATE, {"kind": "tab_clicked", "strip": "ai_tabs", "id": "1"}) != [{"do": "open_session_menu"}]:

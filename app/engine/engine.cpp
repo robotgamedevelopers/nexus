@@ -6,6 +6,7 @@
 #include "app/engine/composer_caret_channel.h"
 #include "app/engine/composer_checkpoint.h"
 #include "app/engine/roster_selection.h"
+#include "app/engine/tab_order.h"
 #include "app/engine/server_dashboards.h"
 #include "app/engine/session_facts.h"
 #include "app/engine/ui_layer_store.h"
@@ -5186,6 +5187,12 @@ WindowHost::Context UnifiedWindowEngine::window_host_context(std::uint64_t frame
     context.script_error = starlark_last_error();
     context.scripts = script_changes_;
     context.time_s = std::chrono::duration<double>(at.time_since_epoch()).count();
+    context.notch = window_notch_;
+    if (cfg_.window_date_override) {
+        context.calendar = local_calendar(cfg_.window_date_override());
+    } else if (!cfg_.frame_time_override) {
+        context.calendar = local_calendar(std::time(nullptr));
+    }
     return context;
 }
 
@@ -5255,6 +5262,11 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
     shell_.sounds().set_held(false);
 
     if (!cfg_.roster_selection_path.empty()) {
+        const auto home = std::filesystem::path(cfg_.roster_selection_path).parent_path();
+        tab_order_ = std::make_unique<TabOrder>((home / "tab-order.txt").string());
+        if (const auto status = tab_order_->load(); !status.ok()) {
+            std::fprintf(stderr, "nexus window: the order of the tabs: %s\n", status.what.c_str());
+        }
         roster_selection_ = std::make_unique<RosterSelection>(cfg_.roster_selection_path);
         if (const auto status = roster_selection_->load(); !status.ok()) {
             std::fprintf(stderr, "nexus window: roster selection: %s\n", status.what.c_str());
@@ -5401,6 +5413,12 @@ starlark::ReloadResult UnifiedWindowEngine::reload_starlark_if_changed(bool* out
     return rep;
 }
 
+void UnifiedWindowEngine::set_window_notch(float left, float top, float right, float bottom) {
+    const bool there = std::isfinite(left) && std::isfinite(top) && std::isfinite(right) && std::isfinite(bottom) &&
+                       right > left && bottom > top;
+    window_notch_ = there ? std::optional<WindowNotch>(WindowNotch{left, top, right, bottom}) : std::nullopt;
+}
+
 void UnifiedWindowEngine::sync_roster_tabs() {
     if (!win_sync_->ready()) return;
     const auto revision = std::make_pair(win_sync_->snapshots_applied(), win_sync_->applied_seq());
@@ -5454,11 +5472,13 @@ void UnifiedWindowEngine::sync_roster_tabs() {
         tab.group = window::TabGroup::Ai;
         tabs.push_back(std::move(tab));
     }
+    if (tab_order_) tab_order_->arrange(tabs);
     const auto status = shell_.tab_strip().reconcile_roster_tabs(tabs);
     if (!status.is_ok()) {
         std::fprintf(stderr, "nexus window: cannot reconcile roster tabs: %s\n", status.message().c_str());
         return;
     }
+    if (tab_order_) tab_order_->seen(shell_.tab_strip());
     roster_visible_tab_count_ = shell_.tab_strip().tabs().size();
     for (const auto& tab : tabs) {
         if (shell_.tab_strip().find_tab(tab.tab_id) == nullptr) continue;
@@ -5490,6 +5510,11 @@ void UnifiedWindowEngine::checkpoint_roster_selection() {
         std::fprintf(stderr, "nexus window: could not save roster selection: %s\n", status.what.c_str());
     }
     reported_roster_selection_write_error_ = !status.ok();
+    const auto ordered = tab_order_->save(shell_.tab_strip());
+    if (!ordered.ok() && !reported_tab_order_write_error_) {
+        std::fprintf(stderr, "nexus window: could not save the order of the tabs: %s\n", ordered.what.c_str());
+    }
+    reported_tab_order_write_error_ = !ordered.ok();
 }
 
 Status UnifiedWindowEngine::render_surface_rgba(

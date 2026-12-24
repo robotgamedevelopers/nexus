@@ -115,6 +115,8 @@ struct EngineConfig {
     bus::Clock* clock_override = nullptr;
     // Deterministic frame time for pixel comparisons across independent renderers.
     AnimationClock::Clock::time_point (*frame_time_override)(std::uint64_t) = nullptr;
+    // The date the window's clock shows; with the frames' time held and no date given, the window has no clock.
+    std::time_t (*window_date_override)() = nullptr;
     // (actor, grant) pairs written into A2 kind "engine_grant" after the store opens.
     // Empty: no grants. Nothing is implied for any seat name.
     std::vector<std::pair<std::string, std::string>> initial_grants;
@@ -502,6 +504,7 @@ class WindowSounds;
 
 // v1.0.80 View::goalSetText: the goal of a `/goal <text>` line, else empty (app/engine/attachment_send.cpp).
 [[nodiscard]] std::string goal_set_text(const std::string& text);
+class TabOrder;
 
 // Unified Window-Side Engine (A10 WindowSync + A13/ui_kit + S1/S3/S9 Views + A11 WindowShell).
 class UnifiedWindowEngine {
@@ -536,6 +539,9 @@ public:
                                                      std::uint64_t* out_cmd_seq = nullptr);
     [[nodiscard]] sync::Status create_session_for_ai(const std::string& ai, std::uint64_t* out_cmd_seq = nullptr);
     sync::WindowSync* window_sync() noexcept { return win_sync_.get(); }
+    // Where the screen's camera housing lies over the window, logical px from its top left, y down; all 0 for none. For
+    // each frame tick, before its frame is drawn (core's FrameTick, once it carries it).
+    void set_window_notch(float left, float top, float right, float bottom);
     // The Prax window's host, null without a painter (its counts of calls to the game are what a test of cost reads).
     const WindowHost* window_host() const noexcept { return window_host_.get(); }
 
@@ -573,6 +579,7 @@ private:
     // The session menu's keys and the stop, as the game's rules bind them (app/engine/window_key_rules.h).
     bool handle_session_switch_key(const core::interface::Input& input, double now_sec);
     void sync_roster_tabs();
+    std::optional<WindowNotch> window_notch_;
     bool dispatch_view_capability(
         const std::string& cap,
         const std::string& args_json,
@@ -630,6 +637,8 @@ private:
     std::optional<std::pair<std::uint64_t, std::uint64_t>> roster_revision_;
     std::size_t roster_visible_tab_count_ = 0;
     std::unique_ptr<RosterSelection> roster_selection_;
+    std::unique_ptr<TabOrder> tab_order_;                  // beside the selection
+    bool reported_tab_order_write_error_ = false;
     bool restore_roster_selection_ = true;
     bool roster_selection_ready_ = false;
     bool reported_roster_selection_write_error_ = false;

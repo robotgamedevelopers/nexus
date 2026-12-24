@@ -213,6 +213,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/line_buffer.h
         engine/composer_checkpoint.h
         engine/roster_selection.h
+        engine/tab_order.h
         engine/roster_settings.h
         engine/roster_settings.cpp
         engine/session_facts.h
@@ -242,6 +243,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/window_sections/modal.cpp
         engine/window_sections/prompt.cpp
         engine/window_sections/session.cpp
+        engine/window_sections/clock.cpp
         engine/window_sections/tabs.cpp
         engine/window_sections/terminal.cpp
         engine/window_sections/window.cpp
@@ -616,6 +618,10 @@ if(NEXUS_UNIFIED_ENGINE)
         add_executable(app_engine_window_press_walk engine/window_press_walk.cpp)
         target_include_directories(app_engine_window_press_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
         target_compile_options(app_engine_window_press_walk PRIVATE ${app_warnings})
+        # The kept order of the AI tabs, walked (app/engine/models/EngineTabOrderTrace.tla).
+        add_executable(app_engine_tab_order_walk engine/tab_order_walk.cpp)
+        target_link_libraries(app_engine_tab_order_walk PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_tab_order_walk PRIVATE ${app_warnings})
         # Its walk (app/engine/models/EngineWindowHostTrace.tla).
         add_executable(app_engine_window_host_walk engine/window_host_walk.cpp)
         target_link_libraries(app_engine_window_host_walk PRIVATE nexus_app_engine)
@@ -1041,6 +1047,18 @@ if(NEXUS_UNIFIED_ENGINE)
                        invariant PROPERTY LockedNamesNothing NODEADLOCK)
             engine_tlc(app_engine_tlc_window_host_silent EngineWindowHost witnesses/WEngineWindowHostSilent.cfg
                        invariant PROPERTY SaysWhenItIsOld NODEADLOCK)
+            engine_tlc(app_engine_tlc_tab_order EngineTabOrder EngineTabOrder.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_tab_order_ignored EngineTabOrder witnesses/WEngineTabOrderIgnored.cfg
+                       invariant PROPERTY FirstRoster NODEADLOCK)
+            engine_tlc(app_engine_tlc_tab_order_roster EngineTabOrder witnesses/WEngineTabOrderRosterSaves.cfg
+                       invariant PROPERTY KeepsTheMove NODEADLOCK)
+            foreach(seed 1 2 3)
+                engine_tlc(app_engine_tlc_tab_order_trace_${seed} EngineTabOrderTrace EngineTabOrderTrace.cfg pass NODEADLOCK
+                           WALK app_engine_tab_order_walk DATA EngineTabOrderTraceData SEED ${seed} STEPS 200)
+            endforeach()
+            engine_tlc(app_engine_tlc_tab_order_trace_bad EngineTabOrderTrace EngineTabOrderTrace.cfg
+                       invariant PROPERTY Matches NODEADLOCK
+                       WALK app_engine_tab_order_walk DATA EngineTabOrderTraceData SEED 1 STEPS 20 FAULTY unread)
             engine_tlc(app_engine_tlc_window_press EngineWindowPress EngineWindowPress.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_window_press_cancel EngineWindowPress witnesses/WEngineWindowPressCancelForgets.cfg
                        invariant PROPERTY HeldWhereItBegan NODEADLOCK)
