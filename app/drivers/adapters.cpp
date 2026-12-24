@@ -1921,7 +1921,8 @@ void HarnessAdapter::give_back_refused(std::uint64_t steer_id) {
     refused_untaken_.push_back(std::move(it->second));
     steer_texts_.erase(it);
     in_flight_steers_.erase(steer_id);
-    std::erase(delivered_steers_, steer_id);
+    delivered_steers_.erase(std::remove(delivered_steers_.begin(), delivered_steers_.end(), steer_id),
+                            delivered_steers_.end());
     refused_steers_.insert(steer_id);
 }
 
