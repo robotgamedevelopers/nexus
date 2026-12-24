@@ -352,6 +352,14 @@ void AppleOverlay::configure(const OverlaySettings& next) {
     present();
 }
 
+void AppleOverlay::set_there(bool there) {
+    if (there) return;
+    if (window_.isVisible) dismiss();
+    unregister_hotkey();
+    holder_ = {};
+    notices_.clear();
+}
+
 bool AppleOverlay::take_notice(OverlayNotice& out) {
     if (notices_.empty()) return false;
     out = notices_.front();

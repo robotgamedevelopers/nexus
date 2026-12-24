@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -36,6 +37,10 @@ struct BackendHost {
     virtual void configure_overlay(const OverlaySettings& settings) { (void)settings; }
     virtual void hide_overlay(bool hand_off) { (void)hand_off; }
     virtual void show_overlay() {}
+    virtual void set_there(bool there) { (void)there; }
+    virtual bool take_reopened() { return false; }
+    virtual bool take_quit_asked() { return false; }
+    virtual void on_terminate(std::function<void()> prepare) { (void)prepare; }
     virtual bool take_overlay_notice(OverlayNotice& out) { (void)out; return false; }
     // Whether the application has anything to draw for: not while its overlay is hidden.
     virtual bool wants_frames() const noexcept { return true; }

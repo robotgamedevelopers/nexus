@@ -66,6 +66,9 @@ public:
     void press() { overlay_.hotkey(now()); }
     void dismiss(bool hand_off = false) { overlay_.dismiss(now(), hand_off); }
     void present() { overlay_.present(now()); }
+    // Gone with its hotkey while its process stays (the window was quit), or there again, hidden, for the settings that
+    // follow to register a hotkey as a launch's do.
+    void set_there(bool there);
     bool take_notice(OverlayNotice& out);
     const Overlay& state() const noexcept { return overlay_; }
     // The application draws while the window is on the screen, and not while it is hidden.

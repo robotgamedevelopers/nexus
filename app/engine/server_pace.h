@@ -16,7 +16,8 @@ inline constexpr int server_wait_ms(bool drivers_at_work) {
     return drivers_at_work ? kDriversAtWorkWaitMs : kDriversQuietWaitMs;
 }
 
-// Returns when `connection` has something to read (or has ended), or after `timeout_ms`.
-void wait_for_message(const core::platform::Handle& connection, int timeout_ms);
+// Returns when `connection` has something to read (or has ended), or after `timeout_ms`: false only when it is known
+// that nothing came.
+bool wait_for_message(const core::platform::Handle& connection, int timeout_ms);
 
 }  // namespace nexus::app::engine
