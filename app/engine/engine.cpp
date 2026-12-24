@@ -5572,6 +5572,9 @@ namespace {
 constexpr std::uint32_t kWindowEngineHandover = 0x3145574eu;  // NWE1
 constexpr std::uint32_t kPositionsByCommand = 0xffffffffu;
 constexpr std::uint32_t kSentWithFiles = 0xfffffffeu;
+// The most of the images' bytes that record holds, half its file: past it a message is kept as it was sent, with its
+// files' places on the server, and no command waits for a checkpoint that cannot be written.
+constexpr std::size_t kSentImageBytes = ComposerCheckpoint::kMaxBytes / 2;
 }
 
 Status UnifiedWindowEngine::save_command_recovery(sync::WindowSync& synchronizer,
@@ -5607,17 +5610,23 @@ Status UnifiedWindowEngine::save_command_recovery(sync::WindowSync& synchronizer
         }
     }
     // The words and images of a message whose files the server has: his again if it is refused.
-    const auto with_files = std::count_if(unanswered.begin(), unanswered.end(),
-                                          [](const auto& sent) { return sent.with_files(); });
-    if (with_files != 0) {
+    std::vector<const window::SentPrompt*> with_files;
+    std::size_t image_bytes = 0;
+    for (const auto& sent : unanswered) {
+        std::size_t bytes = 0;
+        for (const auto& image : sent.images) bytes += image.original_bytes.size();
+        if (!sent.with_files() || bytes > kSentImageBytes - image_bytes) continue;
+        image_bytes += bytes;
+        with_files.push_back(&sent);
+    }
+    if (!with_files.empty()) {
         w.u32(kSentWithFiles);
-        w.u32(static_cast<std::uint32_t>(with_files));
-        for (const auto& sent : unanswered) {
-            if (!sent.with_files()) continue;
-            w.u64(sent.id);
-            w.str(sent.typed);
-            w.u32(static_cast<std::uint32_t>(sent.images.size()));
-            for (const auto& image : sent.images) window::write_quoted_image(w, image);
+        w.u32(static_cast<std::uint32_t>(with_files.size()));
+        for (const auto* sent : with_files) {
+            w.u64(sent->id);
+            w.str(sent->typed);
+            w.u32(static_cast<std::uint32_t>(sent->images.size()));
+            for (const auto& image : sent->images) window::write_quoted_image(w, image);
         }
     }
     out = w.take();
@@ -5681,7 +5690,10 @@ Status UnifiedWindowEngine::restore_command_recovery(sync::WindowSync& synchroni
     }
     sent_prompts_.clear();
     for (auto& prompt : sent) {
-        if (!prompt.slash_position) shell_.press_prompt(prompt.session, prompt.id);
+        if (!prompt.slash_position) {
+            shell_.press_prompt(prompt.session, prompt.id);
+            shell_.own_prompt_sent(prompt.session);
+        }
         sent_prompts_.sent(std::move(prompt));
     }
     return {};

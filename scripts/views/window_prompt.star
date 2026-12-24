@@ -74,7 +74,7 @@ def cancelled_text(ai):
     return "Queued commands for " + ai + " were cancelled."
 
 # The commands that do not wait for a message's files: these alone only ask, and a stop ends the files too.
-_NEVER_WAIT = ["/info", "/usage", "/name", "/model", "/effort", "/agents", "/stop", "/stop all"]
+_NEVER_WAIT = ["/info", "/usage", "/name", "/model", "/effort", "/agents", "/stop"]
 
 def _is_goal(text):
     # `/goal <text>` is a send like any other: its text goes to the AI.
@@ -420,6 +420,7 @@ def test_refusals_and_commands():
         ("a question while files go", _press("Enter", "/model", uploading = True), ["send_draft"]),
         ("a setting while files go", _press("Enter", "/model opus", uploading = True), ["send_draft+after"]),
         ("a stop while files go", _press("Enter", "/stop", uploading = True), ["send_draft"]),
+        ("a stop the server does not know while files go", _press("Enter", "/stop all", uploading = True), ["send_draft+after"]),
         ("a goal while files go", _press("Enter", "/goal win", uploading = True), [SEND_CUE, "send_draft+after"]),
         ("a goal", _press("Enter", "/goal win"), [SEND_CUE, "send_draft"]),
         ("a goal cleared", _press("Enter", "/goal clear"), ["send_draft"]),
