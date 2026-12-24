@@ -40,6 +40,8 @@ add_library(nexus_app_sync STATIC
     sync_facts.cpp
     session_info.h
     session_info.cpp
+    transcript_log.h
+    transcript_log.cpp
     wire.h
     wire.cpp
     server_sync.cpp

@@ -181,7 +181,7 @@ void verify_redacted_everywhere(engine::UnifiedServerEngine& server,
             "benign surrounding text and <SYNTHETIC_TOKEN> marker survived intact");
 
     // 2. Replicated kKindSessionTranscript raw bytes in A2 Store
-    const auto tx_rec = server.store().get(sync::kKindSessionTranscript, std::to_string(alpha_id));
+    const auto tx_rec = sync::whole_transcript_record(server.store(), std::to_string(alpha_id));
     require(tx_rec.has_value(), "replicated kKindSessionTranscript record exists");
     require(!bytes_contain(tx_rec->value, kDummySecret),
             "raw dummy secret NEVER appears in kKindSessionTranscript store bytes");
