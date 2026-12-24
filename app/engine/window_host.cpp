@@ -178,7 +178,7 @@ bool WindowHost::paint(const Context& c, std::uint32_t width_px, std::uint32_t h
     width_ = static_cast<float>(width_px) / ratio;
     height_ = static_cast<float>(height_px) / ratio;
     const bool drawable = refresh(c, error);
-    if (!drawable || hand_drawn_covers(c.shell)) painter_->cancel(c.time_s, true);
+    if (!drawable || hand_drawn_covers(c.shell)) painter_->cancel(c.time_s, true, true);
     if (!drawable) return false;
     WindowPaint paint;
     paint.facts = &facts_;
@@ -208,19 +208,19 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
     if (input.kind == InputKind::focus) {
         // The window lost the focus: a press it held is cancelled (a drag goes back) and its hover leaves. The
         // hand-drawn window hears of it too.
-        if (!input.focused) painter_->cancel(c.time_s, false);
+        if (!input.focused) painter_->cancel(c.time_s, false, false);
         return false;
     }
     // Read live, not from the last frame: a hand-drawn menu, popup, question or dialog opened since, or the lock, has
     // every input (the painter lets go of a press it held). So has the hand-drawn window while it is what shows.
     std::string error;
     if (!painted_ || !c.shell.tab_header_input_clear() || !refresh(c, error)) {
-        painter_->cancel(c.time_s, !painted_ || hand_drawn_covers(c.shell));
+        painter_->cancel(c.time_s, true, !painted_ || hand_drawn_covers(c.shell));
         return false;
     }
     // Escape during a drag cancels the drag (the kit's own rule) and goes no further. A drag of the page's is the page's.
     if (input.kind == InputKind::key_down && is_escape(input) && painter_->holds_press()) {
-        painter_->cancel(c.time_s, false);
+        painter_->cancel(c.time_s, false, false);
         return true;
     }
 
@@ -248,7 +248,7 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
     }
     // A lock that refuses it (idle too long) takes nothing the person chose, and a press asks to unlock.
     if (!c.shell.header_input(c.time_s, act_kind)) {
-        painter_->cancel(c.time_s, true);
+        painter_->cancel(c.time_s, false, true);
         return true;
     }
     dispatch(c, events);

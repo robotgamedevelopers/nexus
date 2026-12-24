@@ -469,7 +469,7 @@ int main() {
         // cancel: a held press goes, no click is said, and the next press is taken.
         check(send(Kind::pointer_down, bx, cy, 13.0), "a press");
         check(painter->holds_press(), "is held");
-        painter->cancel(13.1, false);
+        painter->cancel(13.1, false, false);
         (void)send(Kind::pointer_up, bx, cy, 13.2);
         check(events.empty(), "its release clicks nothing: " + all());
         check(!painter->holds_press(), "and nothing is held");
@@ -491,7 +491,7 @@ int main() {
         constexpr std::uint32_t kLeft = 0xFF51, kRight = 0xFF53;
         check(send(Kind::pointer_down, bx, cy, 13.4) && send(Kind::pointer_up, bx, cy, 13.45), "a click on an AI's tab");
         check(!press(kLeft, false, 13.5) && events.empty(), "leaves the arrows to its prompt");
-        painter->cancel(13.6, true);
+        painter->cancel(13.6, false, true);
         keys = true;
         check(show(state_first) && paint(14.0), "the first tab is selected: " + paint_error);
         check(!press(kRight, false, 14.1), "before a click no tab has the keyboard");
@@ -506,9 +506,10 @@ int main() {
         check(press(kLeft, false, 14.8) && said(R"("kind":"tab_chosen","strip":"ai_tabs","id":"2")") == 1,
               "Left on the last chooses the first: " + all());
         check(!press('q', false, 15.0), "any other key is not the strip's");
+        check(paint(15.05), "drawn, the choice not taken: " + paint_error);
         check(press(kLeft, false, 15.1) && said("tab_chosen") == 1, "and leaves it the keyboard, as v1's does");
         // The selection moved by the window takes the keyboard along: the next key steps from there.
-        check(show(state_first) && paint(15.15) && paint(15.16), "the first tab selected by the window: " + paint_error);
+        check(show(state_first) && paint(15.15), "the first tab selected by the window: " + paint_error);
         check(press(kLeft, false, 15.17) && said(R"("kind":"strip_end","strip":"ai_tabs","key":"left")") == 1,
               "Left is the first tab's, at the strip's other end: " + all());
         check(show(state) && paint(15.18), "the second again: " + paint_error);
