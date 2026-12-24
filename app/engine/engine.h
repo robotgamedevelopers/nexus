@@ -10,6 +10,7 @@
 #include "app/bus/bus.h"
 #include "app/drivers/sessions.h"
 #include "app/edges/edges.h"
+#include "app/engine/tab_layout.h"
 #include "app/engine/ai_facts.h"
 #include "app/engine/session_facts.h"
 #include "app/engine/animation_clock.h"
@@ -673,7 +674,6 @@ class WindowSounds;
 [[nodiscard]] std::string goal_set_text(const std::string& text);
 class TabOrder;
 class TextScale;
-class TabLayoutFile;
 
 // Unified Window-Side Engine (A10 WindowSync + A13/ui_kit + S1/S3/S9 Views + A11 WindowShell).
 class UnifiedWindowEngine {
@@ -786,6 +786,7 @@ private:
     };
     std::map<std::uint64_t, SentAction> session_action_commands_;   // by sequence: sent, their results not read yet
     void sync_roster_tabs();
+    void sync_tabs();
     void sync_dashboard_tabs();
     std::optional<std::uint64_t> dashboards_version_;   // the list the strip's dashboard tabs were made from
     std::optional<WindowNotch> window_notch_;
@@ -880,6 +881,8 @@ private:
     std::unique_ptr<RosterSelection> roster_selection_;
     std::unique_ptr<TextScale> text_scale_;                // beside the selection
     std::unique_ptr<TabLayoutFile> tab_layout_;            // beside the selection
+    KeptDashboard kept_dashboard_;
+    bool order_handed_tabs_ = false;                       // a strip an older window handed over is put in the server's order
     std::unique_ptr<TabOrder> tab_order_;                  // beside the selection
     bool reported_tab_order_write_error_ = false;
     bool restore_roster_selection_ = true;

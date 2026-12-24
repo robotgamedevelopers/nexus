@@ -234,7 +234,7 @@ foreach(seed 1 2 3)
                    WALK app_dashboard_tabs_walk DATA AppDashboardTabsTraceData SEED ${seed} STEPS 200)
 endforeach()
 app_window_tlc(app_window_tlc_dash_trace_faulty AppDashboardTabsTrace AppDashboardTabsTrace.cfg invariant PROPERTY Matches
-               NODEADLOCK WALK app_dashboard_tabs_walk DATA AppDashboardTabsTraceData SEED 1 STEPS 1 FAULTY forgetactive)
+               NODEADLOCK WALK app_dashboard_tabs_walk DATA AppDashboardTabsTraceData SEED 1 STEPS 20 FAULTY forgetactive)
 
 app_window_tlc(app_window_tlc_page_turns AppPageTurns AppPageTurns.cfg pass NODEADLOCK)
 app_window_tlc(app_window_tlc_page_stop_early AppPageTurns witnesses/WPageStopEarly.cfg invariant PROPERTY NeverHeld NODEADLOCK)

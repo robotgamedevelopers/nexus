@@ -19,7 +19,7 @@ namespace {
 TabState tab(const std::string& name) {
     TabState t;
     const bool ai = name == "x" || name == "y";
-    t.tab_id = name == "own" ? 1u : static_cast<std::uint64_t>(name[0]);
+    t.tab_id = static_cast<std::uint64_t>(name[0]);
     t.session_id = ai ? t.tab_id + 100u : 0u;
     t.group = ai ? TabGroup::Ai : TabGroup::Dashboard;
     t.title = name;
@@ -40,7 +40,6 @@ int main(int argc, char** argv) {
     const int steps = std::atoi(argv[2]);
     const bool faulty = argc > 4 && std::string(argv[4]) == "--faulty-forgetactive";
     TabStrip strip;
-    if (!strip.add_tab(tab("own")).is_ok()) return 1;
     std::ofstream out(argv[3], std::ios::binary | std::ios::trunc);
     out << "---- MODULE AppDashboardTabsTraceData ----\nEXTENDS Integers, Sequences\nTrace == <<\n";
     for (int i = 0; i < steps; ++i) {
@@ -56,14 +55,21 @@ int main(int argc, char** argv) {
             }
             std::vector<TabState> wanted;
             for (const auto& name : list) wanted.push_back(tab(name));
-            if (wanted.empty()) wanted.push_back(tab("own"));
             strip.reconcile_dashboard_tabs(wanted);
             did = "op |-> \"list\", list |-> " + quoted(list);
         } else if (roll < 6) {
+            if (tabs.empty()) {
+                --i;
+                continue;
+            }
             const TabState chosen = tabs[rng() % tabs.size()];
             if (!strip.select_tab(chosen.tab_id).is_ok()) return 1;
             did = "op |-> \"choose\", tab |-> \"" + chosen.title + "\"";
         } else if (roll == 6) {
+            if (boards == 0) {
+                --i;
+                continue;
+            }
             const std::size_t from = rng() % boards, to = rng() % boards;
             if (!strip.move_tab(tabs[from].tab_id, to).is_ok()) return 1;
             did = "op |-> \"move\", from |-> " + std::to_string(from + 1) + ", to |-> " + std::to_string(to + 1);

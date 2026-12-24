@@ -387,6 +387,11 @@ void test_window_prompt_turn(bool recover_uncertain) {
     }
     pump();
     CHECK(replica->ready());
+    window::TabState board;
+    board.tab_id = 1;
+    board.group = window::TabGroup::Dashboard;
+    board.title = "Dashboard";
+    CHECK(window.shell().open_tab(board).is_ok());
     window::TabState selected;
     selected.tab_id = 42;
     selected.group = window::TabGroup::Ai;

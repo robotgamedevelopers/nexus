@@ -147,7 +147,10 @@ Status TabStrip::add_background_tab(TabState tab) {
     if (tab.title.size() > 512) return Status::refused("tab title exceeds 512 bytes (R/3.2.5)");
     if (find_tab(tab.tab_id) != nullptr) return Status::refused("duplicate tab_id");
     const std::size_t idx = group_insert_index(tab.group);
+    const std::uint64_t tid = tab.tab_id;
     tabs_.insert(tabs_.begin() + static_cast<std::ptrdiff_t>(idx), std::move(tab));
+    if (active_tab_id_ == 0) active_tab_id_ = tid;   // the only tab shows (v1.0.80: src/model.cpp add_ai)
+    note_shown();
     return Status::ok();
 }
 
@@ -254,6 +257,10 @@ void TabStrip::reconcile_dashboard_tabs(const std::vector<TabState>& dashboards)
         changed = true;
     }
     if (went) show_the_last();
+    // Nor is a dashboard the server does not list brought back by the undo of a close: an older window's own tab could be closed.
+    undo_stack_.erase(std::remove_if(undo_stack_.begin(), undo_stack_.end(),
+                                     [&](const ClosedEntry& e) { return e.tab.group == TabGroup::Dashboard && !wanted(e.tab); }),
+                      undo_stack_.end());
     for (const TabState& tab : dashboards) {
         if (find_tab(tab.tab_id) != nullptr) continue;
         const std::size_t at = group_insert_index(TabGroup::Dashboard);

@@ -3,8 +3,8 @@
 (* The dashboards' tabs of the window's strip as the server's list changes *)
 (* (app/window/chrome.h TabStrip::reconcile_dashboard_tabs; v1.0.80's      *)
 (* models/Window.tla, its board part). The dashboards stand first, then    *)
-(* the AIs. A list with no dashboard in it leaves the window's own tab     *)
-(* (Own). The person chooses tabs and moves dashboards among themselves;   *)
+(* the AIs. A list with no dashboard in it leaves none, and a strip with   *)
+(* no tab shows None. The person chooses tabs and moves dashboards among themselves;   *)
 (* AIs come, and go or are closed (reconcile_roster_tabs, close_tab).      *)
 (*                                                                         *)
 (* A tab is its name. `active` is the tab that shows. `asked` is a ghost:  *)
@@ -14,7 +14,7 @@
 (***************************************************************************)
 EXTENDS Integers, Sequences, FiniteSets
 
-CONSTANTS Boards, Ais, Own, Bug
+CONSTANTS Boards, Ais, None, Bug
 
 VARIABLES strip, active, seen, asked, before
 vars == <<strip, active, seen, asked, before>>
@@ -34,32 +34,32 @@ After(s, a, stay) ==
         back == SelectSeq(seen, LAMBDA t : t \in Range(stay))
     IN IF Bug # "neighbour" /\ back # <<>> THEN Last(back) ELSE stay[Min(left + 1, Len(stay))]
 \* `seen` once the strip is `s` and `a` shows.
-Shown(h, s, a) == Append(SelectSeq(h, LAMBDA t : t # a /\ t \in Range(s)), a)
+Shown(h, s, a) == IF s = <<>> THEN <<>> ELSE Append(SelectSeq(h, LAMBDA t : t # a /\ t \in Range(s)), a)
 
 \* The strip and the active tab once the list `l` is taken.
 Taken(s, a, l) ==
-    LET want == IF l = <<>> THEN <<Own>> ELSE l
+    LET want == l
         kept == SelectSeq(BoardsOf(s), LAMBDA t : t \in Range(want))
         new == SelectSeq(want, LAMBDA t : t \notin Range(s))
         out == (IF Bug = "reorder" THEN SelectSeq(want, LAMBDA t : t \in Range(kept)) ELSE kept) \o new \o AisOf(s)
         \* those that stay, before the new ones come
         stay == kept \o AisOf(s)
     IN [strip |-> out,
-        active |-> IF a \in Range(out) \/ Bug = "stale" THEN a
+        active |-> IF out = <<>> THEN None ELSE IF a \in Range(out) \/ Bug = "stale" THEN a
                    ELSE IF Bug = "first" \/ stay = <<>> THEN out[1]
                    ELSE After(s, a, stay)]
 
-Init == /\ strip = <<Own>>
-        /\ active = Own
-        /\ seen = <<Own>>
-        /\ asked = <<Own>>
-        /\ before = [strip |-> <<Own>>, active |-> Own, seen |-> <<Own>>]
+Init == /\ strip = <<>>
+        /\ active = None
+        /\ seen = <<>>
+        /\ asked = <<>>
+        /\ before = [strip |-> <<>>, active |-> None, seen |-> <<>>]
 
 List(l) == LET t == Taken(strip, active, l)
            IN /\ strip' = t.strip
               /\ active' = t.active
               /\ seen' = Shown(seen, t.strip, t.active)
-              /\ asked' = IF l = <<>> THEN <<Own>> ELSE l
+              /\ asked' = l
               /\ before' = [strip |-> strip, active |-> active, seen |-> seen]
 
 Still == asked' = asked /\ seen' = Shown(seen, strip', active') /\ before' = [strip |-> strip', active |-> active', seen |-> seen']
@@ -71,10 +71,10 @@ Move(i, j) == /\ i \in 1..Len(BoardsOf(strip)) /\ j \in 1..Len(BoardsOf(strip))
               /\ UNCHANGED active /\ Still
 Leave(t) == /\ t \in Ais \cap Range(strip)
             /\ LET stay == SelectSeq(strip, LAMBDA u : u # t)
-                   shows == IF active = t THEN After(strip, t, stay) ELSE active
+                   shows == IF stay = <<>> THEN None ELSE IF active = t THEN After(strip, t, stay) ELSE active
                IN strip' = stay /\ active' = shows /\ seen' = Shown(seen, stay, shows)
             /\ asked' = asked /\ before' = [strip |-> strip, active |-> active, seen |-> seen]
-Arrive(t) == t \in Ais \ Range(strip) /\ strip' = Append(strip, t) /\ UNCHANGED active /\ Still
+Arrive(t) == t \in Ais \ Range(strip) /\ strip' = Append(strip, t) /\ active' = (IF strip = <<>> THEN t ELSE active) /\ Still
 
 Next == \/ \E l \in Lists : List(l)
         \/ \E t \in Range(strip) : Choose(t)
@@ -83,8 +83,8 @@ Next == \/ \E l \in Lists : List(l)
 Spec == Init /\ [][Next]_vars
 
 OneOfEach == Cardinality(Range(strip)) = Len(strip)
-ShowsOne == active \in Range(strip)
-SeenOpen == Last(seen) = active /\ Range(seen) \subseteq Range(strip) /\ Cardinality(Range(seen)) = Len(seen)
+ShowsOne == IF strip = <<>> THEN active = None ELSE active \in Range(strip)
+SeenOpen == IF strip = <<>> THEN seen = <<>> ELSE Last(seen) = active /\ Range(seen) \subseteq Range(strip) /\ Cardinality(Range(seen)) = Len(seen)
 AsAsked == Range(BoardsOf(strip)) = Range(asked)
 BoardsFirst == strip = BoardsOf(strip) \o AisOf(strip)
 \* Only the one that left, if any, is gone.
@@ -96,7 +96,7 @@ AisStay == /\ AisOf(strip) = SelectSeq(AisOf(before.strip), LAMBDA t : t \in Ran
 Both(s, o) == SelectSeq(BoardsOf(s), LAMBDA t : t \in Range(o))
 OrderKept == Both(strip, before.strip) = Both(before.strip, strip)
 ChoiceKept == before.active \in Range(strip) => active = before.active
-GoesBack == before.active \notin Range(strip) =>
+GoesBack == before.active \notin Range(strip) /\ before.strip # <<>> /\ strip # <<>> =>
     LET stay == SelectSeq(before.strip, LAMBDA t : t \in Range(strip))
         left == Cardinality({i \in 1..(Place(before.strip, before.active) - 1) : before.strip[i] \in Range(strip)})
         back == {i \in DOMAIN before.seen : before.seen[i] \in Range(strip)}

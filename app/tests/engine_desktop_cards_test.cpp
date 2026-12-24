@@ -76,6 +76,7 @@ void run(const std::string& repo_root) {
     const auto opened = server.open();
     if (!opened.ok()) throw std::runtime_error("server: " + opened.what);
     Desktop desktop(server, config);
+    desktop.open_board();
     const auto alpha = desktop.tab("alpha");
     desktop.select(alpha);
     auto& window = desktop.window();

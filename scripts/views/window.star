@@ -25,6 +25,7 @@ load("scripts/views/window_reply.star", "reply_types", reply_event = "event")
 load("scripts/views/window_menus.star", menus_event = "event", menus_view = "view")
 load("scripts/views/window_cards.star", "lock_view", cards_event = "event", cards_view = "view")
 load("scripts/views/window_dashboard.star", "shows_page", dashboard_event = "event", dashboard_kept = "KEPT", dashboard_view = "view")
+load("scripts/views/window_empty.star", "has_no_tab", empty_types = "types", empty_view = "view")
 load("scripts/views/window_rules.star", rules_event = "event")
 load("scripts/views/window_transcript.star", transcript_event = "event", transcript_shows = "shows", transcript_view = "view")
 load("scripts/views/window_tabs.star", "in_groups", "kit_theme", "window_panel", tabs_event = "event", tabs_view = "view", tabs_with_error = "with_error")
@@ -51,6 +52,8 @@ def _transcript_shows(state):
 def _page(state, layer):
     """What is under the header: a dashboard's page; or the conversation, with what the person said that is not in it yet,
     and the prompt. The page of a dashboard that is not selected stays in the tree, out of sight."""
+    if has_no_tab(state):
+        return empty_view(state, layer)
     board = dashboard_view(state, layer)
     if shows_page(state):
         return board
@@ -68,7 +71,10 @@ def frame(state, layer = {}):
         return {"theme": _theme(layer), "view": window_panel(lock_view(state, layer) + [dashboard_kept]), "mac_mode": mac}
     state = in_groups(state, layer)
     parts = tabs_view(state, layer) + _page(state, layer) + menus_view(state, layer) + cards_view(state, layer)
-    return {"theme": _theme(layer), "view": window_panel(parts), "mac_mode": mac}
+    theme = _theme(layer)
+    if has_no_tab(state):
+        theme["types"].update(empty_types(layer))
+    return {"theme": theme, "view": window_panel(parts), "mac_mode": mac}
 
 def event(state, event, layer = {}):
     """The actions an event asks for, [] for none."""
@@ -97,6 +103,11 @@ def test_frame_shows_the_header_and_the_page():
     keys = [n["key"] for n in frame(_TEST_STATE)["view"]["children"]]
     if keys != ["header", "page", "session_menu"]:
         fail("the window is its header, its page and the menu over them: " + str(keys))
+
+def test_a_window_with_no_tab_has_no_page():
+    keys = [n["key"] for n in frame(dict(_TEST_STATE, tabs = {"tabs": [], "selected": ""}))["view"]["children"]]
+    if "page" in keys or "no_tabs" not in keys:
+        fail("nothing drawn by hand, and a line that says why: " + str(keys))
 
 def test_the_whole_window_takes_the_text_scale():
     layer = {"ui_style": {"zoom_step": 0.5, "zoom_min": 0.5, "zoom_max": 2, "default_zoom_desktop": 1}}

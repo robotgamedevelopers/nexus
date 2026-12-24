@@ -6,15 +6,10 @@
 #include "app/sync/dashboards.h"
 #include "app/window/window_shell.h"
 
-#include <cstdint>
 #include <string>
 #include <vector>
 
 namespace nexus::app::engine {
-
-// The id of the tab the window has while the server lists no dashboard, and its name.
-inline constexpr std::uint64_t kBuiltinDashboardTab = 1;
-inline constexpr char kBuiltinDashboardName[] = "Dashboard";
 
 // A dashboard's own key for its profile: its id, or its name when it has none (v1 Dashboard::profileId).
 inline const std::string& dashboard_profile(const sync::Dashboard& d) { return d.id.empty() ? d.name : d.id; }
@@ -24,7 +19,7 @@ inline const std::string& dashboard_profile(const sync::Dashboard& d) { return d
 std::vector<sync::Dashboard> shown_dashboards(const std::vector<sync::Dashboard>& list,
                                               std::vector<std::string>* problems = nullptr);
 
-// Makes the strip's dashboard tabs those of `list`.
+// Makes the strip's dashboard tabs those of `list`: none for an empty one.
 void apply_dashboard_tabs(window::TabStrip& strip, const std::vector<sync::Dashboard>& list);
 
 }  // namespace nexus::app::engine

@@ -36,6 +36,11 @@ bool stock_ai_composer(const ae::EngineConfig& config) {
     if (!expect(engine.open().ok(), "open stock script tree")) return false;
     auto& shell = engine.shell();
 
+    nexus::app::window::TabState board;
+    board.tab_id = 1;
+    board.group = nexus::app::window::TabGroup::Dashboard;
+    board.title = "Dashboard";
+    if (!expect(shell.open_tab(board).is_ok(), "open a dashboard's tab")) return false;
     nexus::app::window::TabState tab;
     tab.tab_id = 2;
     tab.session_id = 101;
@@ -106,6 +111,11 @@ bool live_selected_tab_opacity(const ae::EngineConfig& config) {
     ae::UnifiedWindowEngine window(config);
     if (!expect(server.start().is_ok() && window.open(&link.window_side()).ok(),
                 "open window with a live settings connection")) return false;
+    nexus::app::window::TabState shown;   // a tab no server's list takes away
+    shown.tab_id = 7;
+    shown.group = nexus::app::window::TabGroup::Terminal;
+    shown.title = "Terminal";
+    if (!expect(window.shell().open_tab(shown).is_ok(), "open a tab to show")) return false;
 
     constexpr std::uint32_t width = 160;
     constexpr std::uint32_t height = 96;
@@ -208,7 +218,7 @@ bool present_tick(ci::Session& session, const cp::Handle& connection, cw::Presen
     std::vector<std::uint8_t> expected;
     if (!expect(presenter.readback_presented(actual_width, actual_height, actual).ok(), "read presented pixels") ||
         !expect(reference.render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard",
-                                              "", sequence, width, height, expected, scale).ok(), "render reference") ||
+                                              "", sequence, width, height, expected, scale, nullptr, true).ok(), "render reference") ||
         !expect(actual_width == width && actual_height == height && actual == expected,
                 "match presented RGBA pixels to rendered frame")) return false;
 
@@ -337,7 +347,7 @@ bool refused_wire(ci::Session& session, const cp::Handle& connection, cw::Presen
     const auto alien = sync::wire::encode_frame(newer, sync::wire::MsgType::DeltaBatch, {});
     std::vector<std::uint8_t> before;
     if (!expect(reference.render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard", "", 7, 640, 400,
-                                              before, 1.0f).ok(), "the reference before")) return false;
+                                              before, 1.0f, nullptr, true).ok(), "the reference before")) return false;
     reference_link.inject_server_to_window(sync::kChannelState, nexus::app::store::ByteSpan(alien));
     ci::Message message{};
     message.kind = ci::MessageKind::channel;
@@ -365,7 +375,7 @@ bool refused_wire(ci::Session& session, const cp::Handle& connection, cw::Presen
     std::vector<std::uint8_t> after;
     if (!expect(reference.shell().disconnected_holds(), "its card is up") ||
         !expect(reference.render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard", "", 10, 640, 400,
-                                              after, 1.0f).ok() && after != before, "and drawn")) return false;
+                                              after, 1.0f, nullptr, true).ok() && after != before, "and drawn")) return false;
 #endif
     return true;
 }

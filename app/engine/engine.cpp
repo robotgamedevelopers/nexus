@@ -13,6 +13,7 @@
 #include "app/engine/dashboard_tabs.h"
 #include "app/engine/roster_selection.h"
 #include "app/engine/tab_layout.h"
+#include "app/sync/ai_info.h"
 #include "app/engine/tab_order.h"
 #include "app/sync/session_action.h"
 #include "app/engine/secret_service.h"
@@ -5958,16 +5959,7 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
         }
     }
 
-    window::TabState sprint_tab;
-    sprint_tab.tab_id = kBuiltinDashboardTab;
-    sprint_tab.group = window::TabGroup::Dashboard;
-    sprint_tab.title = kBuiltinDashboardName;
-    { auto _s = shell_.open_tab(sprint_tab); (void)_s; }
-
-    shell_.sounds().set_held(true);
-    { auto _s = shell_.select_tab(1, 0.0); (void)_s; }
-    shell_.sounds().set_held(false);
-
+    // No tab yet: the dashboards and the AIs are the server's, and come with its state (v1.0.80: src/main.cpp).
     if (!cfg_.roster_selection_path.empty()) {
         const auto home = std::filesystem::path(cfg_.roster_selection_path).parent_path();
         tab_order_ = std::make_unique<TabOrder>((home / "tab-order.txt").string());
@@ -5979,7 +5971,10 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
             std::fprintf(stderr, "nexus window: the text scale: %s\n", status.what.c_str());
         }
         tab_layout_ = std::make_unique<TabLayoutFile>((home / "tab-layout.json").string());
-        if (const auto status = tab_layout_->load(shell_.tab_places()); !status.ok()) {
+        std::string kept;
+        const auto layout_read = tab_layout_->load(shell_.tab_places(), kept);
+        kept_dashboard_.read(std::move(kept));
+        if (const auto& status = layout_read; !status.ok()) {
             std::fprintf(stderr, "nexus window: the groups of the tabs: %s\n", status.what.c_str());
         }
         roster_selection_ = std::make_unique<RosterSelection>(cfg_.roster_selection_path);
@@ -6140,6 +6135,17 @@ starlark::ReloadResult UnifiedWindowEngine::reload_starlark_if_changed(bool* out
     return rep;
 }
 
+void UnifiedWindowEngine::sync_tabs() {
+    kept_dashboard_.look(shell_.tab_strip());
+    sync_roster_tabs();      // the AIs first: on a first launch the first of them shows (v1.0.80: src/frame_host.cpp)
+    sync_dashboard_tabs();
+    if (const auto kept = kept_dashboard_.arrived(shell_.tab_strip()); kept != 0) {
+        shell_.sounds().set_held(true);
+        (void)shell_.select_tab(kept, 0.0);
+        shell_.sounds().set_held(false);
+    }
+}
+
 void UnifiedWindowEngine::sync_dashboard_tabs() {
     if (!win_sync_->ready()) return;
     const auto version = win_sync_->record_version(sync::kKindDashboards, sync::kDashboardsKey);
@@ -6205,16 +6211,33 @@ void UnifiedWindowEngine::sync_roster_tabs() {
         // The primary session can change when it is archived. Preserve the AI tab,
         // including a closed tab's identity, so membership fallback can use its prior order.
         const auto existing_id = shell_.tab_strip().roster_tab_id(tab.title);
-        tab.tab_id = existing_id != 0 ? existing_id : session_id + 1; // Dashboard is tab 1.
+        tab.tab_id = existing_id != 0 ? existing_id : session_id + 1;
         tab.session_id = session_id;
         tab.group = window::TabGroup::Ai;
         tabs.push_back(std::move(tab));
     }
+    // In the server's order, which is ais.json's (v1.0.80: src/sync/ai_strip.cpp); one it says nothing of yet stands last.
+    std::map<std::string, std::uint32_t> places;
+    for (const auto& ai : sync::read_replicated_ai_infos(*win_sync_)) places[ai.ai] = ai.order;
+    const auto place = [&](const window::TabState& tab) {
+        const auto found = places.find(tab.title);
+        return found == places.end() ? std::numeric_limits<std::uint32_t>::max() : found->second;
+    };
+    std::stable_sort(tabs.begin(), tabs.end(), [&](const auto& a, const auto& b) { return place(a) < place(b); });
     if (tab_order_) tab_order_->arrange(tabs);
     const auto status = shell_.tab_strip().reconcile_roster_tabs(tabs);
     if (!status.is_ok()) {
         std::fprintf(stderr, "nexus window: cannot reconcile roster tabs: %s\n", status.message().c_str());
         return;
+    }
+    if (std::exchange(order_handed_tabs_, false)) {
+        // An older window's strip had them in the order of their names.
+        const auto& all = shell_.tab_strip().tabs();
+        auto at = static_cast<std::size_t>(
+            std::find_if(all.begin(), all.end(), [](const auto& t) { return t.group == window::TabGroup::Ai; }) - all.begin());
+        for (const auto& tab : tabs) {
+            if (shell_.tab_strip().find_tab(tab.tab_id) != nullptr) (void)shell_.tab_strip().move_tab(tab.tab_id, at++);
+        }
     }
     if (tab_order_) tab_order_->seen(shell_.tab_strip());
     roster_visible_tab_count_ = shell_.tab_strip().tabs().size();
@@ -6258,7 +6281,7 @@ void UnifiedWindowEngine::checkpoint_roster_selection() {
         std::fprintf(stderr, "nexus window: could not save the order of the tabs: %s\n", ordered.what.c_str());
     }
     reported_tab_order_write_error_ = !ordered.ok();
-    if (const auto placed = tab_layout_->save(shell_.tab_places()); !placed.ok()) {
+    if (const auto placed = tab_layout_->save(shell_.tab_places(), kept_dashboard_.to_keep(shell_.tab_strip())); !placed.ok()) {
         std::fprintf(stderr, "nexus window: could not save the groups of the tabs: %s\n", placed.what.c_str());
     }
 }
@@ -6293,8 +6316,7 @@ Status UnifiedWindowEngine::render_surface_rgba(
     shell_.tick_lock(now_sec);
     if (win_sync_) {
         (void)tick_window_sync();
-        sync_dashboard_tabs();
-        sync_roster_tabs();
+        sync_tabs();
         window::AnimationPolicy anim{};
         const auto phase = win_sync_->ready() ? sync::LinkPhase::Connected : sync::LinkPhase::Connecting;
         shell_.sync_from_engine(*win_sync_, phase, 0, animation.delta_sec, anim);
@@ -6305,7 +6327,8 @@ Status UnifiedWindowEngine::render_surface_rgba(
 
     const auto* tab = shell_.tab_strip().active_tab();
     const bool show_ai = follow_active_tab && tab && tab->group == window::TabGroup::Ai && tab->session_id != 0;
-    const std::string surface_module = show_ai ? "scripts/views/workspace.star" : default_module;
+    // With no tab there is no page: the window says what it waits for (scripts/views/window_empty.star).
+    const std::string surface_module = show_ai ? "scripts/views/workspace.star" : follow_active_tab && !tab ? "" : default_module;
     const std::string surface_fn = show_ai ? "render_ai_session" : default_fn;
 
     bool rules_reloaded = false;
@@ -6838,7 +6861,11 @@ Status UnifiedWindowEngine::restore_handover(const std::vector<std::uint8_t>& da
     }
     shell_.restore_handover_state(std::move(shell_state));
     roster_revision_.reset();
-    restore_roster_selection_ = false;
+    dashboards_version_.reset();   // an older window's strip may hold a tab this one has none for
+    kept_dashboard_.handed_over(shell_.tab_strip());
+    // A strip handed over before the server's state came has shown nothing yet: what is kept still counts.
+    restore_roster_selection_ = shell_.tab_strip().tabs().empty();
+    order_handed_tabs_ = true;
     roster_selection_ready_ = false;
     awaiting_window_handover_ = false;
     checkpoint_composers();

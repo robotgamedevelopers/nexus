@@ -291,7 +291,7 @@ def _strips(shown, selected, theme, layer, last_grows):
                 "exchange": exchange,
                 # An AI's tab has a prompt and a terminal's a shell, which hold the keyboard whatever was clicked: Left and
                 # Right are the caret's there (v1: the prompt takes the focus back every round). A
-                # dashboard's page has them too; only the window's own tab, which has no page, leaves them to the strip.
+                # dashboard's page has them too; only one with no page leaves them to the strip.
                 "keys": any([t["id"] == selected and t.get("kind") == "dashboard" and not t.get("url") for t in shown]),
                 "height": tabs["height"] + theme["strip_border_height"],
                 "tabs": [],
