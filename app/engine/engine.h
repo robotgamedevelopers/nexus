@@ -40,6 +40,7 @@
 #include "app/starlark/starlark.h"
 #include "app/store/fs.h"
 #include "app/store/store.h"
+#include "app/sync/link_heard.h"
 #include "app/sync/session_cursor.h"
 #include "app/sync/sync.h"
 #include "app/sync/window_claims.h"
@@ -943,13 +944,15 @@ private:
     std::string view_words(const char* module, const char* fn, const std::string& args_json) const;
     std::unique_ptr<sync::WindowSync> win_sync_;
     bool link_heard_ = false;     // this window has had its server's state
+    sync::LinkHeard last_heard_;  // and when it last said anything
+    sync::LinkHeard::Reading link_now_;   // as this frame found it: what the pips and follow_link read
+    sync::ChannelTransport* sync_transport_ = nullptr;   // the one win_sync_ borrows
     sync::Status link_status_;    // the last tick's
     std::unique_ptr<WindowSecrets> secrets_;
     // window_secret_card.cpp: what secrets_ asks for, in the shell's own secret dialog.
     void open_window_secrets(sync::ChannelTransport& transport);
     void show_secret_ask();
     std::string shown_secret_;      // the ask the dialog holds, empty for none
-    sync::ChannelTransport* sync_transport_ = nullptr;   // the one win_sync_ borrows
     std::uint64_t sync_link_id_ = 0;                     // its connection when win_sync_ last spoke on it
     std::unique_ptr<terminals::TerminalWindowLink> terminal_link_;
     std::unique_ptr<WindowTerminals> terminal_tabs_;

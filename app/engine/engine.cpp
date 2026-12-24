@@ -6188,8 +6188,8 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
         }
     }
     win_sync_ = std::move(pending);
-    if (sync_transport != nullptr) open_window_secrets(*sync_transport);
     sync_transport_ = sync_transport;
+    if (sync_transport != nullptr) open_window_secrets(*sync_transport);
     sync_link_id_ = sync_transport != nullptr ? sync_transport->connection_id() : 0;
     open_ = true;
     return Status{};
@@ -6507,12 +6507,14 @@ Status UnifiedWindowEngine::render_surface_rgba(
         (void)tick_window_sync();
         sync_tabs();
         window::AnimationPolicy anim{};
-        // Core's own server child is there as long as its state is; one on another machine says how its link stands.
-        const auto standing = sync_transport_->standing();
-        const auto phase = (standing ? standing->connected : true) && win_sync_->ready() ? sync::LinkPhase::Connected
-                           : standing && !standing->problem.empty()                      ? sync::LinkPhase::Failed
-                                                                                         : sync::LinkPhase::Connecting;
-        shell_.sync_from_engine(*win_sync_, phase, standing ? standing->heard_ms_ago : 0, animation.delta_sec, anim);
+        const auto heard_at = cfg_.frame_time_override ? cfg_.frame_time_override(frame_seq) : AnimationClock::Clock::now();
+        if (!awaiting_window_handover_) {
+            link_now_ = last_heard_.read(sync_transport_->standing(), win_sync_->ready(), win_sync_->arrivals(),
+                                         static_cast<std::uint64_t>(std::max<std::int64_t>(0,
+                std::chrono::duration_cast<std::chrono::milliseconds>(heard_at.time_since_epoch()).count())));
+            if (link_now_.ask) win_sync_->ask_heard();
+        }
+        shell_.sync_from_engine(*win_sync_, link_now_.phase, link_now_.heard_ms_ago, animation.delta_sec, anim);
         settle_sent_prompts();
     }
 
@@ -6828,12 +6830,11 @@ void UnifiedWindowEngine::refresh_overlay(bool reload) {
     overlay_.refresh(*starlark_, window_layer());
 }
 
-// v1.0.80 src/frame_host.cpp stepDisconnect. Lost, as this window can tell today: its link gives no state, or what it
-// gives cannot be read (another wire version). A server that only goes silent is not seen: nothing says when the link
-// was last heard yet.
+// v1.0.80 src/frame_host.cpp stepDisconnect. Lost: the link gives no state, or what it gives cannot be read (another
+// wire version), or the server is not heard (app/sync/link_heard.h, which asks the transport where that knows).
 void UnifiedWindowEngine::follow_link(double now_sec) {
     if (!win_sync_ || awaiting_window_handover_) return;
-    const bool lost = !link_status_.is_ok() || !win_sync_->ready();
+    const bool lost = !link_status_.is_ok() || link_now_.lost();
     // A wire neither end can read says so in its own words, at once, whether a server was ever heard or not (v1.0.80
     // src/frame_host.cpp, View::refusal).
     shell_.set_link_refusal(link_status_.code == sync::Code::VersionMismatch ? link_status_.message : std::string());

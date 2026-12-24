@@ -264,6 +264,32 @@ void run(const std::string& repo_root) {
     require(shell.draft_for_session(alpha.session_id).text == "kept!", "and typing goes on where it was");
     shell.draft_for_session(alpha.session_id).text.clear();
 
+    // A server that stops without a word: frames drawn, half a second apart, and it takes no turn.
+    const auto silence = [&](int halves) {
+        for (int i = 0; i < halves; ++i) {
+            g_now += 0.5;
+            (void)draw();
+        }
+    };
+    desktop.pump();
+    for (int i = 0; i < 20; ++i) {
+        g_now += 0.5;
+        desktop.pump(1);
+    }
+    require(!shell.disconnected_holds(), "a server that runs is not lost for having nothing to say");
+    desktop.pump();
+    silence(8);     // the question is on its way
+    g_now += 3600.0;
+    (void)draw();
+    require(!shell.disconnected_holds(), "nor for the hour in which the window drew nothing");
+    desktop.pump();
+    silence(13);    // lost at the twelfth
+    require(!shell.disconnected_holds(), "the card waits its second");
+    silence(1);
+    require(shell.disconnected_holds() && shell.link_refusal().empty(), "then it stands, with no refusal to tell");
+    desktop.pump();
+    require(!shell.disconnected_holds(), "the server goes on, and its answer takes the card away");
+
     // Left alone, the window locks by itself, with no input, and an open question goes.
     shell.client_lock() = window::ClientLock(60.0, true);
     require(shell.client_lock().answer(shell.client_lock().prompt(), window::LockAnswer::Granted, g_now), "unlocked for a minute");
