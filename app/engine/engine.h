@@ -591,8 +591,6 @@ public:
     // One of the person's acts on a session, by its command's name (app/sync/session_action.h).
     [[nodiscard]] sync::Status send_session_action(const char* command, std::uint64_t session_id,
                                                    const std::string& text = {});
-    // The window's sounds: the overlay's owner raises its events there (launched, overlay_shown, overlay_hidden).
-    WindowSounds& sounds() noexcept { return *sounds_; }
     sync::WindowSync* window_sync() noexcept { return win_sync_.get(); }
     // Where the screen's camera housing lies over the window, logical px from its top left, y down; all 0 for none. For
     // each frame tick, before its frame is drawn (core's FrameTick, once it carries it).
