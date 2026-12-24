@@ -384,10 +384,12 @@ public:
             const char c = here.front();
             if (rest_ != Rest::none) {
                 show();
-                const bool stops = c == '-' ? t.starts(0, kKeyBegin) : rest_ == Rest::auth && c != ' ' && begins_auth(t, 0);
+                const bool url = c == ':' && rest_ == Rest::userinfo && t.starts(0, "://");
+                const bool stops = c == '-' ? t.starts(0, kKeyBegin) : url || (rest_ == Rest::auth && c != ' ' && begins_auth(t, 0));
                 if (t.open() != Rest::none && !last) break;
                 if (stops) {
                     rest_ = Rest::none;
+                    if (url) scheme_ = 2;  // another URL begins in this one's password
                     continue;
                 }
                 if (rest_ == Rest::auth && c != ' ') rest_ = Rest::token;
