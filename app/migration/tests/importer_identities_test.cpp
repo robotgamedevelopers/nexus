@@ -122,7 +122,7 @@ void carried() {
           "and reads nothing else of the profile");
     const auto said = r.said();
     check(said.size() == 2 && said[0].find("/made/up/nova-config answers") != std::string::npos &&
-              said[0].find("alder, birch") != std::string::npos && said[1].find("work-routes.json") != std::string::npos,
+              said[0].find("alder (claude), birch (claude)") != std::string::npos && said[1].find("work-routes.json") != std::string::npos,
           "what is to be checked is said, and the routes v2 has not");
     check(receipt.find("no_definition") == std::string::npos, "no AI is left without one");
     std::vector<std::string> again;
@@ -280,8 +280,10 @@ void since() {
     // put into v2's own directory by the person, as the notice says
     Run r;
     fs::remove(r.v1 + "/drivers");
-    check(r.import().ok() && r.said()[0].find("; put one at " + r.to + "/nexus-config/identities.json") != std::string::npos,
-          "the notice says where to put one: " + r.said()[0]);
+    const Status st = r.import();
+    const std::string said = r.said().empty() ? st.message : r.said()[0];
+    check(st.ok() && said.find("; put one at " + r.to + "/nexus-config/identities.json") != std::string::npos,
+          "the notice says where to put one: " + said);
     fixture_put(r.to + "/nexus-config/identities.json", kFixtureIdentities);
     std::vector<std::string> notices;
     check(r.release(notices).ok() && !notices.empty() && notices[0].find("NO DEFINITION") == std::string::npos &&
