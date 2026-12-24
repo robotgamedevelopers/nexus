@@ -61,7 +61,7 @@ const ToolSpec& project_shell_tool() {
             "on its own).";
         std::string why;
         (void)parse_json(
-            R"({"type":"object","properties":{"command":{"type":"string"},"timeoutSeconds":{"type":"integer","minimum":1,"description":"How long the command may run before it is stopped (default 600; no upper limit)"}},"required":["command"],"additionalProperties":false})",
+            R"J({"type":"object","properties":{"command":{"type":"string"},"timeoutSeconds":{"type":"integer","minimum":1,"description":"How long the command may run before it is stopped (default 600; no upper limit)"}},"required":["command"],"additionalProperties":false})J",
             t.input_schema, why);
         return t;
     }();
