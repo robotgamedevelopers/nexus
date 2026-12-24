@@ -91,7 +91,11 @@ public:
                 die("a session record does not decode");
             }
             if (s.open_turn != 0 || !s.queue.empty()) h.live.insert("owed:" + rec.key);
+            if (s.return_owed != 0 && s.last_return_notice.find("notice ended-work-") != std::string::npos) {
+                h.live.insert("ended:" + rec.key);
+            }
         }
+        for (const auto& rec : st.list(kV1GatedEndedWorkKind)) h.gated.insert("ended:" + rec.key);
         for (const auto& rec : st.list(kV1GatedMailKind)) h.gated.insert("held:" + rec.key);
         for (const auto& rec : st.list("bus.msg")) {
             bus::BusMessage m;
@@ -321,7 +325,10 @@ int main(int argc, char** argv) {
     fs::create_directories(base);
     char resolved[PATH_MAX];
     const std::string root = ::realpath(base.c_str(), resolved) != nullptr ? std::string(resolved) : base;
-    nexus::app::migration::testing::make_v1_for_gate(root + "/v1");
+    // With a notice of ended work v1 owes alder, so that each kind of thing the import holds back is one of the walk's.
+    auto kept = nexus::app::migration::testing::fixture_store_for_gate();
+    kept.sessions[1].driver.ended_work = {"sleep (pid 42): finished on its own before 2026-09-21T13:00:00Z"};
+    nexus::app::migration::testing::make_v1_from(root + "/v1", kept);
 
     nexus::app::store::Rng rng(seed);
     {

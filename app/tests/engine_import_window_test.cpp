@@ -5,12 +5,15 @@
 //                   unsent text is in its open conversation's prompt, in v1's order; birch's tab is selected; the order is
 //                   the layout's, not the older file's; what is dropped is named, no text of his is
 //   older_files     with no tab-layout.json: tab-order.txt and selected-tab.txt count
+//   as_v1_reads_them  a layout v1 does not take is not taken, an order v1 reads is; the primary conversation is a notice
+//   typed_since     text typed in v1's window after the import is a notice of the release
 //   damaged         files v1 would not read are left, each with a notice, and the import goes on
 //   not_given       with no --client: nothing written, one notice a kind
 #include "app/engine/composer_checkpoint.h"
 #include "app/engine/roster_selection.h"
 #include "app/engine/ui_layer_store.h"
 #include "app/migration/importer.h"
+#include "app/migration/importer_gate.h"
 #include "app/migration/tests/importer_v1_fixture.h"
 #include "app/store/fs.h"
 #include "app/store/store.h"
@@ -142,7 +145,8 @@ void as_he_left_it() {
     const std::string said = notices_of(rep, "window");
     check(said.find("no open conversation is not carried (cedar)") != std::string::npos &&
               said.find("1 unsent text typed in a window linked to another server") != std::string::npos &&
-              said.find("hide-mode.txt") != std::string::npos && said.find("does not read yet") != std::string::npos,
+              said.find("hide-mode.txt") != std::string::npos && said.find("order of the tabs is carried") != std::string::npos &&
+              said.find("text size is carried") != std::string::npos && said.find("primary") == std::string::npos,
           "what is left is named: " + said);
     check(said.find("Hm.") == std::string::npos && said.find("There") == std::string::npos, "without his words");
 }
@@ -153,6 +157,59 @@ void older_files() {
     (void)t.import();
     check(slurp(t.path + "/v2/tab-order.txt") == "nexus tab order 1\nalder\nbirch\n", "tab-order.txt is the order");
     check(selected(t.path + "/v2") == 1, "selected-tab.txt names the tab");
+}
+
+// Files v1 reads in ways of its own: a layout it does not take, so that the older files count; an order with a blank line and
+// no newline at its end; and its primary conversation.
+void as_v1_reads_them() {
+    const char* bad[] = {
+        "{\"version\":2,\"selected\":\"ai:birch\",\"tabs\":[[\"ai:birch\",\"ais\",\"\"]]}",
+        "{\"version\":1,\"selected\":\"ai:birch\",\"tabs\":[[\"ai:birch\",\"ais\",\"\"],[\"friend:birch\",\"ais\",\"\"]]}",
+        "{\"version\":1,\"selected\":\"ai:birch\",\"tabs\":[[\"ai:alder\",\"ais\",\"\"]]}",
+        "{\"version\":1,\"selected\":\"\",\"tabs\":[[\"made-up\",\"ais\",\"\"]]}",
+        "{\"version\":1,\"tabs\":[[\"ai:birch\",\"ais\",\"\"]]}",
+    };
+    for (const char* layout : bad) {
+        TempDir t;
+        mig::testing::fixture_put(t.path + "/client/tab-layout.json", layout);
+        mig::testing::fixture_put(t.path + "/client/tab-order.txt", "nexus tab order 1\nalder\n\nbirch");
+        const auto rep = t.import();
+        check(slurp(t.path + "/v2/tab-order.txt") == "nexus tab order 1\nalder\nbirch\n" && selected(t.path + "/v2") == 1 &&
+                  notices_of(rep, "window").find("tab-layout.json does not read") != std::string::npos,
+              std::string("v1 takes its older files for ") + layout);
+    }
+    TempDir t;
+    mig::testing::fixture_put(t.path + "/client/tab-layout.json",
+                              "{\"version\":1,\"selected\":\"primary\",\"tabs\":[[\"primary\",\"ais\",\"\"],"
+                              "[\"friend:birch\",\"friends\",\"\"]]}");
+    mig::testing::fixture_put(t.path + "/client/composers.txt", "nexus composers 1\ncomposer localhost @primary 0 4\n\nOak.\n");
+    const auto rep = t.import();
+    const std::string said = notices_of(rep, "window");
+    check(slurp(t.path + "/v2/tab-order.txt") == "nexus tab order 1\nbirch\n" && !fs::exists(t.path + "/v2/l6-roster-selection.bin"),
+          "the AIs' order is kept, and v2 chooses the tab");
+    check(said.find("v1's primary conversation") != std::string::npos && said.find("no open conversation") == std::string::npos &&
+              said.find("Oak.") == std::string::npos,
+          "the primary conversation is named as what it is: " + said);
+}
+
+// The window stayed open after the import: the release says that what was typed since is not in v2.
+void typed_since() {
+    for (const bool typed : {false, true}) {
+        TempDir t;
+        (void)t.import();
+        if (typed) mig::testing::fixture_put(t.path + "/client/composers.txt", "nexus composers 1\ncomposer localhost birch 0 5\n\nLate.\n");
+        mig::GateOptions g;
+        g.from = t.path + "/v1";
+        g.to = t.path + "/v2";
+        mig::GateReport rep;
+        const auto st = mig::release_v1_gate(g, rep);
+        check(st.ok(), "the release succeeds: " + st.message);
+        std::string said;
+        for (const auto& line : rep.notices) said += line + "\n";
+        check((said.find("composers.txt in ") != std::string::npos) == typed && said.find("Late.") == std::string::npos &&
+                  said.find("kept-drafts.txt") == std::string::npos,
+              std::string(typed ? "text typed since is named: " : "nothing was typed since: ") + said);
+    }
 }
 
 void damaged() {
@@ -188,6 +245,8 @@ void not_given() {
 int main() {
     as_he_left_it();
     older_files();
+    as_v1_reads_them();
+    typed_since();
     damaged();
     not_given();
     if (failures != 0) {

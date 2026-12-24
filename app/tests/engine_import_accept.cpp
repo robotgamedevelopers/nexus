@@ -108,16 +108,18 @@ int counts(const std::string& dir) {
     std::printf("entries person %zu bus %zu ai %zu other %zu\n", person, peer, ai, other);
 
     std::vector<std::string> lines, ended;
+    for (const auto& r : st->list(mig::kV1GatedEndedWorkKind)) {
+        store::SchemaVersion v;
+        store::AdditiveRecordView f;
+        if (!store::AdditiveRecordView::parse(store::ByteSpan(r.value), v, f).is_ok()) return fail("a notice does not read");
+        ended.push_back(r.key + " " + mig::sha256_hex_str("[" + f.str(0).value_or("") + "]") + "\n");
+    }
     std::size_t delivered = 0, returned = 0, held = 0;
     for (const char* kind : {"bus.msg", mig::kV1GatedMailKind}) {
         for (const auto& r : st->list(kind)) {
             bus::BusMessage m;
             if (!bus::decode_message(text_of(r.value), m).ok) return fail("a message does not decode");
             const bool gated = kind == std::string(mig::kV1GatedMailKind);
-            if (gated && m.from_session == 0 && m.from_ai == "nexus") {  // a notice of ended work v1 still owes
-                ended.push_back(std::to_string(m.to_session) + " " + mig::sha256_hex_str(m.body) + "\n");
-                continue;
-            }
             ++(gated ? held : m.stage == bus::MessageStage::Returned ? returned : delivered);
             // Another tab's copy has an id of its own: the message's is in its prompt.
             const std::string id = !m.upstream_id.empty() ? m.upstream_id : mig::v1_native_id(m.prompt);

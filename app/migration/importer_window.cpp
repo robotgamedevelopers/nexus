@@ -13,10 +13,14 @@
 //   l6-roster-selection.bin  the selected AI and its continuing session. Any other tab selected (the sprint tab, a
 //     (roster_selection.h)    terminal): no file, and v2 opens where it does by itself.
 //   tab-order.txt            the AIs in their order, in v1's own form, which v2's window reads (rowan/v2-port-w8,
-//                             app/engine/tab_order.h).
+//                             app/engine/tab_order.h). Until that is in, nothing does: a notice.
 //   text-scale.txt           the steps, in v1's own form. Nothing in v2 reads it yet: a notice.
+//   not carried            v1's primary conversation (the installing AI's, no AI of the roster): its place, its selection and
+//                             its unsent text are a notice.
 //   dropped, by decision     terminals, hide mode, the sounds: named in one notice when there are any.
-// v1 leaves a file it cannot read as it is and starts without it; so does the import, with a notice. No text the person
+// A window that is still open goes on writing these files with v1's server stopped: the receipt names the directory they were
+// read in (note window_dir), and the gate says which have changed since (importer_gate.cpp). v1 leaves a file it cannot read
+// as it is and starts without it; so does the import, with a notice. No text the person
 // typed is in a notice.
 #include "importer.h"
 #include "importer_v1_state.h"
@@ -35,6 +39,7 @@ namespace nexus::app::migration {
 namespace {
 
 constexpr std::string_view kKind = "window";
+constexpr std::string_view kPrimaryTab = "primary";  // src/tab_order.cpp keyOf
 // composer_checkpoint.h: "NCP1", and the most its reader takes.
 constexpr std::uint32_t kComposerFormat = 0x3150434Eu;
 constexpr std::size_t kComposerMaxBytes = 64u * 1024u * 1024u;
@@ -50,6 +55,8 @@ public:
     Status read(V1Source& v1) override {
         files_.clear();
         notices_.clear();
+        dir_.clear();
+        primary_ = false;
         count_ = 0;
         V1Source* client = v1.client();
         if (client == nullptr) {
@@ -57,6 +64,7 @@ public:
                                "selected tab and the text size are not carried");
             return Status::Ok();
         }
+        dir_ = client->root();
         // The conversation an AI's tab shows: its lowest-numbered open one on its default instance, which the sessions kind
         // makes the bus's continuing session.
         V1StoreState store;
@@ -70,6 +78,11 @@ public:
         if (const Status st = read_tabs(*client, session_of); !st.ok()) return st;
         if (const Status st = read_scale(*client); !st.ok()) return st;
         if (const Status st = read_drafts(*client, session_of); !st.ok()) return st;
+        if (primary_) {
+            notices_.push_back("v1's primary conversation, the installing AI's own, is no AI of the roster and has no tab in v2's "
+                               "window: its place among the tabs, that it was selected and its unsent text are not carried, "
+                               "and are still in v1's files");
+        }
         return name_dropped(*client);
     }
 
@@ -87,6 +100,9 @@ public:
 
     KindTally tally() const override { return tally_; }
     std::vector<std::string> notices() const override { return notices_; }
+    std::vector<std::string> notes() const override {
+        return dir_.empty() ? std::vector<std::string>{} : std::vector<std::string>{std::string(kV1WindowDirNote) + "\t" + dir_};
+    }
 
 private:
     // A file of v1's window: Ok with `text` when it is there and `parse` takes it; a notice when it is there and does not.
@@ -105,13 +121,61 @@ private:
         return Status::Ok();
     }
 
+    // What v1's own reader asks of a layout (src/tab_order.cpp parseLayout) and parse_v1_tab_layout_json does not: else v1
+    // takes the older files.
+    static Status as_v1_reads(const std::string& text, const V1ClientHomeState& home) {
+        const Status bad = Status::Corrupt("it is not a layout v1 takes");
+        JsonValue doc;
+        if (const Status st = parse_json(text, doc); !st.ok()) return st;
+        const JsonValue* version = doc.find("version");
+        const JsonValue* tabs = doc.find("tabs");
+        if (version == nullptr || !version->is_int() || version->i != 1 || tabs == nullptr || !tabs->is_array() ||
+            doc.find("selected") == nullptr) {
+            return bad;
+        }
+        std::set<std::string> seen;
+        for (const V1LayoutTab& tab : home.layout_tabs) {
+            const auto colon = tab.key.find(':');
+            const std::string sort = tab.key.substr(0, colon), of = colon == std::string::npos ? "" : tab.key.substr(colon + 1);
+            if (!seen.insert(sort == "friend" ? "ai:" + of : tab.key).second) return bad;
+            if (sort == "terminal" || sort == "extension") {
+                if (of.empty() || of.size() > 20 || of[0] == '0' || of.find_first_not_of("0123456789") != std::string::npos ||
+                    (sort == "extension" && tab.detail.empty())) {
+                    return bad;
+                }
+            } else if (!(tab.key == "sprint" || tab.key == kPrimaryTab || ((sort == "ai" || sort == "friend") && is_v1_name(of))) ||
+                       !tab.detail.empty()) {
+                return bad;
+            }
+        }
+        const std::string& at = home.layout_selected;
+        const std::string selected = at.compare(0, 7, "friend:") == 0 ? "ai:" + at.substr(7) : at;
+        return selected.empty() || seen.count(selected) != 0 ? Status::Ok() : bad;
+    }
+
+    // v1's parseTabOrder: the header, then a name a line; blank lines and a last one without its newline are read.
+    static Status order_of(const std::string& text, std::vector<std::string>& order) {
+        constexpr std::string_view kHeader = "nexus tab order 1";
+        if (text.compare(0, text.find('\n'), kHeader) != 0) return Status::Corrupt("tab-order.txt: invalid header");
+        for (std::size_t at = kHeader.size() + 1; at < text.size();) {
+            const std::size_t nl = std::min(text.find('\n', at), text.size());
+            const std::string name = text.substr(at, nl - at);
+            if (is_v1_name(name) && std::find(order.begin(), order.end(), name) == order.end()) order.push_back(name);
+            at = nl + 1;
+        }
+        return Status::Ok();
+    }
+
     Status read_tabs(V1Source& client, const std::map<std::string, std::uint64_t>& session_of) {
         V1ClientHomeState home;
         std::vector<std::string> order;
         std::string selected;
         bool layout = false, has_order = false, has_selected = false;
         if (const Status st = take(client, "tab-layout.json", layout,
-                                   [&](const std::string& t) { return parse_v1_tab_layout_json(t, home); });
+                                   [&](const std::string& t) {
+                                       const Status st = parse_v1_tab_layout_json(t, home);
+                                       return st.ok() ? as_v1_reads(t, home) : st;
+                                   });
             !st.ok()) {
             return st;
         }
@@ -123,6 +187,7 @@ private:
         };
         if (layout) {
             for (const V1LayoutTab& tab : home.layout_tabs) {
+                primary_ = primary_ || tab.key == kPrimaryTab;
                 const std::string ai = ai_of(tab.key);
                 if (is_v1_name(ai) && std::find(order.begin(), order.end(), ai) == order.end()) order.push_back(ai);
             }
@@ -130,7 +195,7 @@ private:
             selected = ai_of(home.layout_selected);
         } else {
             if (const Status st = take(client, "tab-order.txt", has_order,
-                                       [&](const std::string& t) { return parse_v1_tab_order(t, order); });
+                                       [&](const std::string& t) { return order_of(t, order); });
                 !st.ok()) {
                 return st;
             }
@@ -149,6 +214,7 @@ private:
             std::string text = "nexus tab order 1\n";
             for (const std::string& ai : order) text += ai + "\n";
             add("tab-order.txt", text);
+            notices_.push_back("the order of the tabs is carried as tab-order.txt, which v2's window does not read yet");
         }
         if (selected.empty()) return Status::Ok();
         const auto session = session_of.find(selected);
@@ -235,6 +301,10 @@ private:
         std::string homeless;
         for (const auto& [ai, texts] : parts) {
             const auto session = session_of.find(ai);
+            if (ai == "@primary") {  // src/model.h kPrimaryChat
+                primary_ = true;
+                continue;
+            }
             if (session == session_of.end()) {
                 homeless += (homeless.empty() ? "" : ", ") + ai;
                 continue;
@@ -299,6 +369,8 @@ private:
     std::vector<std::pair<std::string, std::string>> files_;
     std::vector<std::string> notices_;
     std::size_t count_ = 0;
+    std::string dir_;       // v1's window directory
+    bool primary_ = false;  // v1's window had something of the primary conversation
     KindTally tally_;
 };
 
