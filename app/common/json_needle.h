@@ -18,7 +18,9 @@ inline std::string json_escape_needle(std::string_view s, bool hex_ctrl, bool es
     static constexpr std::string_view kCtrl = "\b\f\n\r\t";
     static constexpr std::string_view kEsc = "bfnrt";
     std::string out;
-    out.reserve(s.size() + 8);
+    // The longest it can come out (a control byte as \u00XX, six for one), so it never grows: a growth would free a
+    // copy of the secret's bytes unwiped.
+    out.reserve(s.size() * 6);
     for (std::size_t i = 0; i < s.size();) {
         const unsigned char c = static_cast<unsigned char>(s[i]);
         if (c == '"' || c == '\\') {

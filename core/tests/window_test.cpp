@@ -11,6 +11,7 @@
 #include <cstring>
 #include <limits>
 #include <new>
+#include <utility>
 #include <vector>
 
 #if defined(_WIN32)
@@ -18,6 +19,7 @@
 #endif
 
 #include "check.h"
+#include "overlay_fake.h"
 #include "window/internal.h"
 #if defined(__linux__) && !defined(__ANDROID__)
 #include <fcntl.h>
@@ -81,6 +83,9 @@ struct FaultControl {
     std::uint64_t present_attempts = 0;
     std::uint64_t present_calls = 0;
     win::WindowGeometry last_present_geom{};
+    win::Overlay* overlay = nullptr;  // driven as window/apple.mm drives it
+    bool press_hotkey = false;        // in the next tick's events
+    double now = 0;                   // the overlay's clock
 };
 
 class MockBackendHost final : public win::BackendHost {
@@ -116,8 +121,15 @@ public:
             in_out_geom = ctrl_->next_geom;
             ctrl_->inject_geom = false;
         }
+        if (ctrl_ && ctrl_->overlay) {
+            if (std::exchange(ctrl_->press_hotkey, false)) ctrl_->overlay->hotkey(ctrl_->now);
+            ctrl_->overlay->frame(ctrl_->now += 0.01);
+        }
         return st;
     }
+    bool wants_frames() const noexcept override { return !ctrl_ || !ctrl_->overlay || ctrl_->overlay->visible(); }
+    void tick_begins(std::uint64_t tick) noexcept override { if (ctrl_ && ctrl_->overlay) ctrl_->overlay->begin_tick(tick); }
+    void frame_shown(std::uint64_t answers) override { if (ctrl_ && ctrl_->overlay) ctrl_->overlay->frame_ready(answers, ctrl_->now); }
     win::Status readback(const win::SurfaceBacking* backing, const win::SurfaceDesc& desc,
                          std::uint32_t& out_w, std::uint32_t& out_h, std::vector<std::uint8_t>& out_rgba) override {
         return inner_->readback(backing, desc, out_w, out_h, out_rgba);
@@ -1143,6 +1155,53 @@ void test_linux_external_shm_no_sigbus() {
 #endif
 }
 
+// The presenter tells the overlay which frame may reveal it: one drawn for a tick from the press on, at the window's
+// size, or the rescue view's. Never one that was already on its way, nor one stretched from the size before.
+void test_overlay_is_revealed_by_a_fresh_frame() {
+    phase("test_overlay_is_revealed_by_a_fresh_frame");
+    for (const bool rescue : {false, true}) {
+        overlay_fake::Port port;
+        win::Overlay overlay(port);
+        FaultControl ctrl;
+        ctrl.overlay = &overlay;
+        win::Presenter p;
+        win::WindowOptions opts;
+        opts.initial = {16, 16, 1.0f, {}, true};
+        CHECK_OK(p.open_with_host(opts, std::make_unique<MockBackendHost>(win::make_headless_backend_host(), &ctrl)));
+        CHECK_OK(p.activate_initial(1));
+        const auto px = solid_rgba(32, 32, 0xAAu, 0x10u, 0x20u, 0xFFu);
+        const auto submit = [&](std::uint64_t answers, std::uint32_t side) {
+            win::SurfaceDesc d{answers, side, side, 1.0f, iface::SurfaceKind::shm, side * 4u, win::PixelFormat::rgba8};
+            d.answers_tick = answers;
+            CHECK_OK(p.submit_surface(1, d, px.data()));
+        };
+        iface::FrameTick before{}, tick{};
+        CHECK_OK(p.tick_frame(before));
+        CHECK(!p.wants_frames());
+        // The press, with a frame of the tick before it ready, and the window given a larger screen.
+        submit(before.frame_number, 16);
+        ctrl.press_hotkey = true;
+        ctrl.inject_geom = true;
+        ctrl.next_geom = {32, 32, 1.0f, {}, true};
+        CHECK_OK(p.tick_frame(tick));
+        // The tick of the press itself asks for the frame that will reveal it.
+        CHECK(p.wants_frames() && overlay.veiled() && port.on && port.alpha == 0);
+        submit(before.frame_number, 32);  // the right size, but asked for before the press
+        CHECK_OK(p.tick_frame(before));
+        CHECK(overlay.veiled());
+        if (rescue) {
+            CHECK_OK(p.enter_rescue());
+        } else {
+            submit(tick.frame_number, 16);  // after the press, but stretched
+            CHECK_OK(p.tick_frame(before));
+            CHECK(overlay.veiled());
+            submit(tick.frame_number, 32);
+        }
+        CHECK_OK(p.tick_frame(tick));
+        CHECK(!overlay.veiled() && port.alpha > 0 && overlay.active());
+    }
+}
+
 int main() {
     test_geometry_and_refusals();
     test_invalid_custom_rescue_chord_refused();
@@ -1157,5 +1216,6 @@ int main() {
     test_zero_alloc_10000_frames_240hz();
     test_slice1_surface_bounds_and_last_frame_preservation();
     test_linux_external_shm_no_sigbus();
+    test_overlay_is_revealed_by_a_fresh_frame();
     return check::finish("window");
 }

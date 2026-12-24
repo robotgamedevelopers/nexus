@@ -73,7 +73,7 @@ int probe_crypto_and_pq() {
     seed[0] = 0x42u;
     crypto::Bytes pq_pk, pq_sk, pq_sig;
     PROBE_OK(crypto::mldsa65_keypair_from_seed(seed, pq_pk, pq_sk));
-    PROBE_OK(crypto::mldsa65_sign(pt, sizeof(pt), pq_sk.data(), pq_sk.size(), pq_sig));
+    PROBE_OK(crypto::mldsa65_sign_deterministic(pt, sizeof(pt), pq_sk.data(), pq_sk.size(), pq_sig));
     PROBE_TRUE(crypto::mldsa65_verify(pt, sizeof(pt), pq_sig.data(), pq_sig.size(), pq_pk.data(), pq_pk.size()));
     return 0;
 }

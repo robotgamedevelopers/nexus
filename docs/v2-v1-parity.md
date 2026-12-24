@@ -139,7 +139,7 @@ MISSING (no v2 code, no naming task): #1316 lone overdue timed message marked wi
 covers only #1138's two-or-more case); v1.0.69 extra per-AI git routes (`6e32fe0a3`); #1701/#1703 UI bundle
 from the server (v2's one-binary design may obsolete the mechanism, but nothing in the tree states that);
 #2044 `nexus_child_batch`, #2054 GrokChildBatch model, #2049 per-AI git identity from the launcher, and #1823
-sandbox hardening (v2 `app/wall/policy.cpp` still grants `com.apple.SecurityServer` and keeps `/dev/shm` execute).
+sandbox hardening (v2 `app/wall/policy.cpp` keeps `/dev/shm` execute; its `com.apple.SecurityServer` lookup is gone, as in v1).
 
 Settled 2026-12-15 (behaviour-level pass, prompt/session items first; each item checked against the v1
 commit and v2 code/tests, not grep alone). VERIFIED: #1846 phone/tablet widths

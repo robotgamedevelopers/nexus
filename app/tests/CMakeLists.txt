@@ -76,6 +76,19 @@ target_compile_options(app_registry_tool_test PRIVATE ${test_warnings})
 add_test(NAME app_registry_tool_test COMMAND app_registry_tool_test)
 set_tests_properties(app_registry_tool_test PROPERTIES LABELS unit TIMEOUT 30)
 
+# nexus_fleet secrets (v1 076cbed36): unit on a recording runner; functional runs a stand-in nova-fleet script.
+add_executable(app_broker_fleet_secrets_test broker_fleet_secrets_test.cpp)
+target_compile_definitions(app_broker_fleet_secrets_test PRIVATE ${test_definitions})
+target_link_libraries(app_broker_fleet_secrets_test PRIVATE nexus_app_broker)
+target_include_directories(app_broker_fleet_secrets_test PRIVATE ${PROJECT_SOURCE_DIR}/../core ${PROJECT_SOURCE_DIR}/..)
+target_compile_options(app_broker_fleet_secrets_test PRIVATE ${test_warnings})
+add_test(NAME app_broker_fleet_secrets_test COMMAND app_broker_fleet_secrets_test)
+set_tests_properties(app_broker_fleet_secrets_test PROPERTIES LABELS unit TIMEOUT 30)
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/fleet_secrets_functional)
+add_test(NAME app_broker_fleet_secrets_functional_test COMMAND app_broker_fleet_secrets_test functional
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/fleet_secrets_functional)
+set_tests_properties(app_broker_fleet_secrets_functional_test PROPERTIES LABELS functional TIMEOUT 60)
+
 add_test(NAME app_host_check_only
     COMMAND $<TARGET_FILE:nexus_app_host> server --check-only --module $<TARGET_FILE:nexus_application>)
 add_test(NAME app_host_check_bad_major
@@ -122,7 +135,7 @@ add_test(NAME app_walled_runner_unit_test COMMAND app_walled_runner_unit_test)
 set_tests_properties(app_walled_runner_unit_test PROPERTIES LABELS unit TIMEOUT 60)
 
 add_custom_target(app_test_suite
-    DEPENDS app_runtime_test app_broker_test app_ui_tool_test app_registry_tool_test
+    DEPENDS app_runtime_test app_broker_test app_ui_tool_test app_registry_tool_test app_broker_fleet_secrets_test
             app_async_jobs_unit_test app_async_jobs_functional_test
             app_walled_runner_unit_test
             app_runtime_walk app_broker_walk
@@ -175,6 +188,18 @@ app_check_test(app_inputs_planted_ssl "forbidden in app runtime A1"
     ${CMAKE_COMMAND} -DPLATFORM=linux -DLIBRARIES=libc.so.6,libssl.so.3 -P ${inputs_script})
 app_check_test(app_inputs_planted_other "not on app A1 list"
     ${CMAKE_COMMAND} -DPLATFORM=linux -DLIBRARIES=libc.so.6,libgtk-4.so.1 -P ${inputs_script})
+
+# ALSO_ALLOWED lets exactly the names it gives through: with the application module's TLS library allowed, a window
+# library, Prax, and another version of the same library are still refused.
+app_check_test(app_inputs_planted_also_window "not on app A1 list"
+    ${CMAKE_COMMAND} -DPLATFORM=linux -DALSO_ALLOWED=libssl.so.3,libcrypto.so.3
+    -DLIBRARIES=libc.so.6,libssl.so.3,libcrypto.so.3,libfontconfig.so.1 -P ${inputs_script})
+app_check_test(app_inputs_planted_also_prax "links no Prax"
+    ${CMAKE_COMMAND} -DPLATFORM=linux -DALSO_ALLOWED=libssl.so.3,libcrypto.so.3
+    -DLIBRARIES=libc.so.6,libssl.so.3,libprax.so -P ${inputs_script})
+app_check_test(app_inputs_planted_also_other_ssl "forbidden in app runtime A1"
+    ${CMAKE_COMMAND} -DPLATFORM=linux -DALSO_ALLOWED=libssl.so.3,libcrypto.so.3
+    -DLIBRARIES=libc.so.6,libssl.so.1.1 -P ${inputs_script})
 
 app_check_test(app_inputs_planted_prax_san "links no Prax"
     ${CMAKE_COMMAND} -DPLATFORM=linux -DSANITIZED=ON -DLIBRARIES=libc.so.6,libasan.so.8,libprax.so -P ${inputs_script})
