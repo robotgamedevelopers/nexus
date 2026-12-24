@@ -76,7 +76,7 @@ int walk(const std::string& root, std::uint64_t seed, int steps, const char* pat
     require(secrets.vault().page == engine::WindowSecrets::VaultPage::None, "kept");
 
     std::mt19937_64 rng(seed);
-    bool ask = false, tab = true, locked = false;
+    bool ask = false, tab = true, locked = false, unlocked_since = false;
     int reads = 0, saves = 0, waits = 0;
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
     out << "---- MODULE VaultCardTraceData ----\nEXTENDS Integers, Sequences\nTrace == <<\n";
@@ -87,12 +87,19 @@ int walk(const std::string& root, std::uint64_t seed, int steps, const char* pat
         const bool card = shell.vault_card();
         const Page page = secrets.vault().page;
         std::string op;
-        switch (rng() % 12u) {
+        // Mostly the pages; away from them, mostly the way back.
+        unsigned pick = static_cast<unsigned>(rng() % 20u);
+        if (!tab && pick < 5) pick = 11;
+        else if (locked && pick < 10) pick = 12;
+        switch (pick) {
         case 0:
         case 1:
-        case 2: {
+        case 2:
+        case 3:
+        case 4:
+        case 5: {
             // Nothing in the prompt's way, nor put away since the last beat: the person types a command.
-            if (!tab || locked || card || dialog.is_open() || page != Page::None || (ask && !dialog.is_open() && records > 0)) continue;
+            if (!tab || locked || unlocked_since || card || dialog.is_open() || page != Page::None || (ask && !dialog.is_open() && records > 0)) continue;
             constexpr const char* kOps[][3] = {{"open_names", "names", ""}, {"open_show", "show", "THERE"}, {"open_missing", "show", "MISSING"},
                                                {"open_set", "set", "OTHER"}, {"open_taken", "set", "ACCT_FIXTURE_OAUTH_TOKEN"}};
             const auto& one = kOps[rng() % 5u];
@@ -100,37 +107,40 @@ int walk(const std::string& root, std::uint64_t seed, int steps, const char* pat
             require(window.open_vault(one[1], one[2]), "a page opens");
             break;
         }
-        case 3:
-        case 4:
+        case 6:
+        case 7:
+        case 8:
             if (page != Page::Write || !dialog.is_open() || locked) continue;
             op = "save";
             send();
             ++saves;
             break;
-        case 5:
+        case 9:
             if (locked || (!card && !dialog.is_open())) continue;
             op = "dismiss";
             act("card_dismiss");
             break;
-        case 6:
+        case 10:
             if (ask) continue;
             op = "ask";
             clock.advance(60'000);   // not among the few a minute an AI may make
             require(server.secrets()->ask(alpha.session_id, "fixture", "oauth-token", "", [&](const signin::SecretReply&) { ask = false; }).empty(), "asked");
             ask = true;
             break;
-        case 7:
+        case 11:
             tab = !tab;
             op = tab ? "tab" : "tab_away";
             require(shell.select_tab(tab ? alpha.tab_id : 1, 0.0).is_ok(), "a tab");
             break;
-        case 8:
+        case 12:
             locked = !locked;
+            unlocked_since = true;    // the window hears of it with its next beat
             op = locked ? "lock" : "unlock";
             shell.client_lock() = window::ClientLock(1e12, locked);
             break;
         default:
             op = "beat";
+            unlocked_since = false;
             desktop.pump(6);
             break;
         }
