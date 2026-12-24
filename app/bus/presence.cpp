@@ -470,7 +470,8 @@ std::string build_return_summary(const BusState& state, std::uint64_t session_id
                                  const std::map<std::string, RuntimeAvailability>& avail_map,
                                  const std::map<std::uint64_t, DriverSessionState>& drivers,
                                  const std::function<bool(const std::string&, const std::string&)>& relies_on,
-                                 bool woke_from_off_duty, std::uint64_t now_ms) {
+                                 bool woke_from_off_duty, std::uint64_t now_ms,
+                                 const std::vector<std::string>& left_running) {
     const auto* sess = find_session(state, session_id);
     if (!sess || !sess->has_replied) return {}; // Fresh session gets zero summary (docs/coming-back.md).
 
@@ -567,6 +568,10 @@ std::string build_return_summary(const BusState& state, std::uint64_t session_id
         if (waiting_lines.size() > kMaxReturnMail)   // as v1: src/sync/ledger.cpp:258-259
             out += "\n- and " + std::to_string(waiting_lines.size() - kMaxReturnMail) + " more";
         if (person_q > 0) out += "\n- " + std::to_string(person_q) + " queued person prompt(s).";
+    }
+    if (!left_running.empty()) {   // v1 src/sync/ledger.cpp renderLedger
+        out += "\nWhat you left running:";
+        for (const auto& line : left_running) out += "\n- " + line;
     }
     out += "\nYour presence: " + presence_line(p, now_ms);
     return out;

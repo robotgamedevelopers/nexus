@@ -1526,7 +1526,8 @@ Status BusEngine::set_duty(std::string_view ai_name, Duty duty, std::string_view
                         return (relies_on_fn_ && relies_on_fn_(r, c)) || default_relies_on(st, r, c);
                     };
                     *return_summary_out = build_return_summary(st, caller_session, friend_notes_.last(),
-                                                               avail_, drivers_, relies, true, now_ms);
+                                                               avail_, drivers_, relies, true, now_ms,
+                                                               left_running_locked(st, caller_session));
                 } else {
                     woke_from_off_.insert(caller_session);
                 }
@@ -1657,6 +1658,16 @@ void BusEngine::set_health_unknown(std::string ai_name, bool unknown) {
 void BusEngine::set_relies_on_fn(ReliesOnFn fn) {
     std::lock_guard<std::mutex> lock(mu_);
     relies_on_fn_ = std::move(fn);
+}
+
+void BusEngine::set_left_running_fn(LeftRunningFn fn) {
+    std::lock_guard<std::mutex> lock(mu_);
+    left_running_fn_ = std::move(fn);
+}
+
+std::vector<std::string> BusEngine::left_running_locked(const BusState& st, std::uint64_t session_id) const {
+    const auto* sess = find_session(st, session_id);
+    return left_running_fn_ && sess != nullptr ? left_running_fn_(sess->ai_name) : std::vector<std::string>{};
 }
 
 void BusEngine::set_outside_relay_fn(OutsideRelayFn fn) {
@@ -1943,7 +1954,8 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
             scratch.combined.clear();
             if (!drv.turn_open) {
                 const std::string rs = build_return_summary(st, session_id, friend_notes_.last(),
-                                                            avail_, drivers_, relies, woke_off, now_ms);
+                                                            avail_, drivers_, relies, woke_off, now_ms,
+                                                            left_running_locked(st, session_id));
                 if (!rs.empty()) {
                     scratch.combined += rs;
                     scratch.combined += "\n\n";

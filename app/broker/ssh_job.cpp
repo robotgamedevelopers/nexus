@@ -421,6 +421,20 @@ std::string utf8_replace(std::string_view bytes) {
     return out;
 }
 
+std::string wait_again_words(std::string_view host, std::string_view job) {
+    return "Wait for it with nexus_ssh action wait, host " + std::string(host) + ", job " + std::string(job) +
+           " (timeoutSeconds 0 only looks; any length, no upper limit). Nothing was stopped.";
+}
+
+bool said_started(std::string_view output, std::string_view job) {
+    const std::vector<std::string_view> lines = split_lines(output);
+    const std::string want = "nexus-job-started " + std::string(job);
+    for (std::size_t i = 0; i < lines.size() && i < 8; ++i) {
+        if (lines[i] == want) return true;
+    }
+    return false;
+}
+
 JobReply job_reply(std::string_view host, std::string_view job, std::int64_t seconds, std::optional<int> code,
                    std::string_view output, bool truncated) {
     const std::string h(host), j(job);
@@ -437,8 +451,7 @@ JobReply job_reply(std::string_view host, std::string_view job, std::int64_t sec
             head = i;
         }
     }
-    const std::string wait_again = "Wait for it with nexus_ssh action wait, host " + h + ", job " + j +
-                                   " (timeoutSeconds 0 only looks; any length, no upper limit). Nothing was stopped.";
+    const std::string wait_again = wait_again_words(h, j);
     if (!head.has_value()) {
         if (!code.has_value()) {
             if (started) {

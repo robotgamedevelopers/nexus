@@ -91,6 +91,11 @@ struct JobReply {
 JobReply job_reply(std::string_view host, std::string_view job, std::int64_t seconds, std::optional<int> code,
                    std::string_view output, bool truncated = false);
 
+// "Wait for it with nexus_ssh action wait, host <host>, job <job> (...). Nothing was stopped." (v1 job_reply).
+std::string wait_again_words(std::string_view host, std::string_view job);
+// The script said it started `job` (in its first eight lines), whatever came after.
+bool said_started(std::string_view output, std::string_view job);
+
 // The line that tells the AI a call ran out of the time it had, and how to ask for more (v1 timed_out_words).
 std::string timed_out_words(std::string_view what, std::int64_t seconds);
 

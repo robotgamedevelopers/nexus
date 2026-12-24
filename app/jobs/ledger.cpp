@@ -210,7 +210,7 @@ Status OwnedLedger::note_ssh_job_started(const std::string& owner, const std::st
             return Status{};
         }
     }
-    std::string what = "nexus_ssh job " + job_id + " on " + host + ": " + command_preview;
+    std::string what = "nexus_ssh job " + job_id + " on " + host + (command_preview.empty() ? "" : ": ") + command_preview;
     for (char& c : what) {
         if (c == '\n' || c == '\r' || c == '\0') c = ' ';
     }

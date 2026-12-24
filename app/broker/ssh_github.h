@@ -32,17 +32,30 @@ struct OwnedWorkItem {
     std::string how_to_stop;
 };
 
+// What each AI declared it owns, its nexus_ssh jobs among it. This one is kept in memory (a broker of its own, its tests);
+// the engine's is the store's (app/engine/job_ledger.h).
 class OwnedWorkLedger {
 public:
-    bool declare(const std::string& ai_name, const std::string& what, const std::string& until,
-                 const std::string& how_to_stop, std::string& out_id, std::string& why);
-    bool release(const std::string& ai_name, const std::string& id, std::string& why);
-    std::vector<OwnedWorkItem> list(const std::string& ai_name) const;
+    virtual ~OwnedWorkLedger() = default;
+    virtual bool declare(const std::string& ai_name, const std::string& what, const std::string& until,
+                         const std::string& how_to_stop, std::string& out_id, std::string& why);
+    virtual bool release(const std::string& ai_name, const std::string& id, std::string& why);
+    virtual std::vector<OwnedWorkItem> list(const std::string& ai_name) const;
 
-    void link_ssh_job(const std::string& ai_name, const std::string& host, const std::string& job_id,
-                      const std::string& own_id);
-    bool take_ssh_job_own_id(const std::string& ai_name, const std::string& host, const std::string& job_id,
-                             std::string& out_own_id);
+    // A nexus_ssh job of `ai_name`'s on `host` is on the ledger once, however often it is started here; and off it.
+    // Started false: it is not on the ledger, and `why` says why.
+    virtual bool ssh_job_started(const std::string& ai_name, const std::string& host, const std::string& job_id,
+                                 const std::string& command, std::string& why);
+    virtual void ssh_job_finished(const std::string& ai_name, const std::string& host, const std::string& job_id);
+    // The run that starts the job is in flight for as long as what this gives lives: until then a machine that has no
+    // record of the job may only not have it yet. Dropped with the call, however the call ends.
+    virtual std::shared_ptr<void> ssh_job_call(const std::string& ai_name, const std::string& host,
+                                               const std::string& job_id) {
+        (void)ai_name;
+        (void)host;
+        (void)job_id;
+        return {};
+    }
 
 private:
     mutable std::mutex mu_;

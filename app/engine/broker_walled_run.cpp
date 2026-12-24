@@ -82,6 +82,7 @@ broker::CommandOutput broker_output_from(const WalledRunResult& r) {
     }
     if (!r.launched || r.cancelled || r.stopped || !r.error.empty()) {
         out.spawn_error = r.error.empty() ? std::string("the program did not start") : r.error;
+        out.interrupted = r.cancelled || r.stopped;
         out.exit_code = -1;
         return out;
     }

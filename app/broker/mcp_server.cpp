@@ -343,6 +343,52 @@ std::string McpServer::make_tool_response(const JsonValue* id, const std::string
     return dump_json(resp);
 }
 
+bool McpServer::take_fleet(FleetSnapshot snap, std::string& why) {
+    if (!snap.ok) {
+        why = std::move(snap.why);
+        return false;
+    }
+    std::map<std::string, std::string> os_by_name;
+    std::map<std::string, SshHostEntry> hosts = ssh_hosts_from_rows(snap.rows, &os_by_name);
+    if (find_ssh_host(hosts, snap.host) != nullptr && snap.here) {
+        why = this_machine_words(snap.host);
+        return false;
+    }
+    config_.directory.ssh_hosts = hosts;
+    config_.directory.ssh_host_os = std::move(os_by_name);
+    default_policy_.set_ssh_hosts(std::move(hosts));
+    if (!snap.key_types.empty()) config_.directory.supported_ssh_key_algorithms = std::move(snap.key_types);
+    return true;
+}
+
+bool McpServer::look_at_ssh_job(const CallerContext& caller, const std::string& host, const std::string& job,
+                                std::function<void(const CommandOutput*)> done) {
+    if (!config_.broker_run || !config_.ssh_fleet_read || !done) return false;
+    auto shared = std::make_shared<std::function<void(const CommandOutput*)>>(std::move(done));
+    auto on_fleet = [this, caller, host, job, shared](FleetSnapshot snap) {
+        std::string why;
+        if (take_fleet(std::move(snap), why)) {
+            JsonValue args = JsonValue::make_object();
+            args.set("action", JsonValue::make_string("wait"));
+            args.set("host", JsonValue::make_string(host));
+            args.set("job", JsonValue::make_string(job));
+            args.set("timeoutSeconds", JsonValue::make_int(0));
+            const PolicyEvaluator& policy = config_.policy_override != nullptr
+                                                ? *config_.policy_override
+                                                : static_cast<const PolicyEvaluator&>(default_policy_);
+            const BrokerRunPlan plan = plan_ssh(caller, args, policy, config_.directory, config_.inherited_env,
+                                                config_.directory.supported_ssh_key_algorithms, /*copy_in_scratch=*/true);
+            if (plan.ready &&
+                config_.broker_run(caller, plan, [shared](const CommandOutput& out) { (*shared)(&out); }, why)) {
+                return;
+            }
+        }
+        (*shared)(nullptr);
+    };
+    std::string why;
+    return config_.ssh_fleet_read(caller, host, std::move(on_fleet), why);
+}
+
 std::string McpServer::plan_and_run_broker_call(const CallerContext& caller, const std::string& tool_name,
                                                 const JsonValue& tool_args, const JsonValue& request_id,
                                                 std::uint64_t start_ms, std::shared_ptr<Reply> shared_reply) {
@@ -354,17 +400,28 @@ std::string McpServer::plan_and_run_broker_call(const CallerContext& caller, con
                        config_.directory.supported_ssh_key_algorithms, /*copy_in_scratch=*/true)
             : plan_github(caller, tool_args, policy, config_.directory, config_.inherited_env));
     if (!plan->ready) return make_tool_response(&request_id, tool_name, plan->refusal, caller, start_ms);
-    BrokerRunDone done = [this, caller, tool_name, request_id, start_ms, shared_reply, plan](const CommandOutput& out) {
+    // The job is on the ledger, committed, before ssh starts: a server that ends during the call does not forget it. One the
+    // ledger cannot take is run all the same, and the reply says so (v1: the ledger never fails nexus_ssh).
+    const bool runs_job = tool_name == "nexus_ssh" && plan->action == "run";
+    std::string why;
+    std::shared_ptr<void> in_flight;
+    if (runs_job) {
+        in_flight = ledger().ssh_job_call(caller.ai_name, plan->target, plan->ssh_job);
+        (void)ledger().ssh_job_started(caller.ai_name, plan->target, plan->ssh_job, plan->ssh_command, why);
+        why.clear();
+    }
+    BrokerRunDone done = [this, caller, tool_name, request_id, start_ms, shared_reply, plan,
+                          in_flight = std::move(in_flight)](const CommandOutput& out) {
         const BrokerInfraResult result =
-            tool_name == "nexus_ssh" ? finish_ssh(caller, *plan, out, ledger_) : finish_github(*plan, out);
+            tool_name == "nexus_ssh" ? finish_ssh(caller, *plan, out, ledger()) : finish_github(*plan, out);
         if (*shared_reply) {
             auto fn = std::move(*shared_reply);
             *shared_reply = {};
             fn(make_tool_response(&request_id, tool_name, result, caller, start_ms));
         }
     };
-    std::string why;
     if (config_.broker_run(caller, *plan, std::move(done), why)) return {};
+    if (runs_job) ledger().ssh_job_finished(caller.ai_name, plan->target, plan->ssh_job);
     const BrokerInfraResult refused{false, true, "REFUSED: " + why, plan->capability, plan->target, plan->action,
                                     plan->domain, plan->key_names};
     return make_tool_response(&request_id, tool_name, refused, caller, start_ms);
@@ -591,26 +648,13 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
             tool_args.get_string("host", host);
             BrokerConfig::FleetReadDone on_fleet = [this, caller, tool_name, tool_args, request_id = *id, start_ms,
                                                     shared_reply](FleetSnapshot snap) {
-                std::string now;
-                if (!snap.ok) {
-                    const BrokerInfraResult refused{false, true, snap.why, "ssh", snap.host, "", caller.access_domain(),
-                                                    {}};
-                    now = make_tool_response(&request_id, tool_name, refused, caller, start_ms);
+                std::string now, why;
+                const std::string named = snap.host;
+                if (take_fleet(std::move(snap), why)) {
+                    now = plan_and_run_broker_call(caller, tool_name, tool_args, request_id, start_ms, shared_reply);
                 } else {
-                    std::map<std::string, std::string> os_by_name;
-                    std::map<std::string, SshHostEntry> hosts = ssh_hosts_from_rows(snap.rows, &os_by_name);
-                    const SshHostEntry* entry = find_ssh_host(hosts, snap.host);
-                    if (entry != nullptr && snap.here) {
-                        const BrokerInfraResult refused{false, true, this_machine_words(snap.host), "ssh", snap.host,
-                                                        "", caller.access_domain(), {}};
-                        now = make_tool_response(&request_id, tool_name, refused, caller, start_ms);
-                    } else {
-                        config_.directory.ssh_hosts = hosts;
-                        config_.directory.ssh_host_os = std::move(os_by_name);
-                        default_policy_.set_ssh_hosts(std::move(hosts));
-                        if (!snap.key_types.empty()) config_.directory.supported_ssh_key_algorithms = snap.key_types;
-                        now = plan_and_run_broker_call(caller, tool_name, tool_args, request_id, start_ms, shared_reply);
-                    }
+                    const BrokerInfraResult refused{false, true, why, "ssh", named, "", caller.access_domain(), {}};
+                    now = make_tool_response(&request_id, tool_name, refused, caller, start_ms);
                 }
                 if (!now.empty() && *shared_reply) {
                     auto fn = std::move(*shared_reply);
@@ -632,7 +676,7 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
     } else if (tool_name == "nexus_version") {
         result = handle_version(caller, tool_args);
     } else if (tool_name == "nexus_own") {
-        result = handle_own(caller, tool_args, ledger_);
+        result = handle_own(caller, tool_args, ledger());
         if (result.ok && result.action == "list" && config_.peer_bus_host != nullptr &&
             !config_.directory.enable_host_nova_bridge && !caller.is_child) {
             const PolicyDecision decision = policy.evaluate(PolicyQuery{caller, tool_name, "list", "", false, tool_args});
@@ -643,15 +687,19 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
                 const DutyAnswer native = config_.peer_bus_host->peer_ledger(caller);
                 result.ok = native.ok;
                 result.refused = !native.ok;
-                if (native.ok && !ledger_.list(caller.ai_name).empty()) result.text = native.text + "\n" + result.text;
-                else result.text = native.text;
+                // The engine's host names what the AI left running itself.
+                if (native.ok && config_.owned_ledger == nullptr && !ledger_.list(caller.ai_name).empty()) {
+                    result.text = native.text + "\n" + result.text;
+                } else {
+                    result.text = native.text;
+                }
             }
         }
     } else if (tool_name == "nexus_secrets") {
         result = handle_secrets(caller, tool_args, policy, config_.directory, runner, config_.inherited_env,
                                 config_.vault_prompt_host, config_.vault_store, &red);
     } else if (tool_name == "nexus_ssh") {
-        result = handle_ssh(caller, tool_args, policy, config_.directory, runner, ledger_, config_.inherited_env);
+        result = handle_ssh(caller, tool_args, policy, config_.directory, runner, ledger(), config_.inherited_env);
     } else if (tool_name == "nexus_github") {
         result = handle_github(caller, tool_args, policy, config_.directory, runner, config_.inherited_env);
     } else if (tool_name == "nexus_bsky") {

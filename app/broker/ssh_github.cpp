@@ -517,20 +517,33 @@ std::vector<OwnedWorkItem> OwnedWorkLedger::list(const std::string& ai_name) con
     return out;
 }
 
-void OwnedWorkLedger::link_ssh_job(const std::string& ai_name, const std::string& host, const std::string& job_id,
-                                   const std::string& own_id) {
+bool OwnedWorkLedger::ssh_job_started(const std::string& ai_name, const std::string& host, const std::string& job_id,
+                                      const std::string& command, std::string& why) {
+    const std::string key = ssh_job_key(ai_name, host, job_id);
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (ssh_jobs_.count(key) != 0) return true;
+    }
+    std::string id;
+    if (!declare(ai_name, ssh_job::job_what(host, job_id, command), "",
+                 "nexus_ssh action wait, host " + host + ", job " + job_id, id, why)) {
+        return false;
+    }
     std::lock_guard<std::mutex> lock(mu_);
-    ssh_jobs_[ssh_job_key(ai_name, host, job_id)] = own_id;
+    ssh_jobs_[key] = id;
+    return true;
 }
 
-bool OwnedWorkLedger::take_ssh_job_own_id(const std::string& ai_name, const std::string& host, const std::string& job_id,
-                                          std::string& out_own_id) {
-    std::lock_guard<std::mutex> lock(mu_);
-    const auto it = ssh_jobs_.find(ssh_job_key(ai_name, host, job_id));
-    if (it == ssh_jobs_.end()) return false;
-    out_own_id = it->second;
-    ssh_jobs_.erase(it);
-    return true;
+void OwnedWorkLedger::ssh_job_finished(const std::string& ai_name, const std::string& host, const std::string& job_id) {
+    std::string id, why;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        const auto it = ssh_jobs_.find(ssh_job_key(ai_name, host, job_id));
+        if (it == ssh_jobs_.end()) return;
+        id = it->second;
+        ssh_jobs_.erase(it);
+    }
+    (void)release(ai_name, id, why);
 }
 
 BrokerInfraResult handle_own(const CallerContext& caller, const JsonValue& args, OwnedWorkLedger& ledger) {
@@ -1034,7 +1047,15 @@ BrokerInfraResult finish_ssh(const CallerContext& caller, const BrokerRunPlan& p
     const std::string& host = plan.target;
     if (action == "login") return finish_ssh_login(plan, out);
     if (!out.spawn_error.empty()) {
-        return BrokerInfraResult{false, false, "SSH ERROR: " + out.spawn_error, plan.capability, host, action, plan.domain, plan.key_names};
+        std::string text = "SSH ERROR: " + out.spawn_error;
+        if (action == "run" && !out.interrupted) {
+            ledger.ssh_job_finished(caller.ai_name, host, plan.ssh_job);  // ssh was never started
+        } else if (action == "run" || (action == "wait" && out.interrupted)) {
+            // v1's interrupted reply names the job: it runs on, or was never begun, and a look says which.
+            text += "\nThe job is " + plan.ssh_job + " on " + host + "; it may still be running there. " +
+                    ssh_job::wait_again_words(host, plan.ssh_job);
+        }
+        return BrokerInfraResult{false, false, std::move(text), plan.capability, host, action, plan.domain, plan.key_names};
     }
     if (action == "copy_from" && !out.timed_out && out.exit_code == 0 && plan.stage && !plan.copy_in_scratch) {
         std::string commit_err;
@@ -1057,29 +1078,27 @@ BrokerInfraResult finish_ssh(const CallerContext& caller, const BrokerRunPlan& p
     }
     std::string body = joined_output(out);
     if (action == "run" || action == "wait") {
-        // v1 job_reply, and v1 _record_ssh_ledger: a run the machine may still be running is declared in the caller's
-        // ledger until a wait finds it ended.
-        const ssh_job::JobReply r = ssh_job::job_reply(
+        // v1 job_reply. The ledger (v1 _record_ssh_ledger): a run's job is on it since before ssh started, and stays while
+        // it runs or may run; it comes off when the machine says it ended or never began, or ssh failed before the script
+        // said it had started.
+        ssh_job::JobReply r = ssh_job::job_reply(
             host, plan.ssh_job, plan.timeout_seconds,
             out.timed_out ? std::optional<int>() : std::optional<int>(out.exit_code), body, out.truncated);
-        if (action == "run" && r.said == "running") {
-            std::string own_id, own_err;
-            if (ledger.declare(caller.ai_name, ssh_job::job_what(host, plan.ssh_job, plan.ssh_command), "",
-                               "nexus_ssh action wait, host " + host + ", job " + plan.ssh_job, own_id, own_err)) {
-                ledger.link_ssh_job(caller.ai_name, host, plan.ssh_job, own_id);
+        const bool cut_off = action == "run" && !r.completed && r.said != "running" && r.said != "timeout" &&
+                             r.said != "refused" && ssh_job::said_started(body, plan.ssh_job);
+        if (cut_off) {
+            r.text += (r.text.empty() || r.text.back() == '\n' ? "" : "\n");
+            r.text += "The connection was cut after the command started on " + host + " as job " + plan.ssh_job + ". " +
+                      ssh_job::wait_again_words(host, plan.ssh_job);
+        }
+        if (action == "run" && (r.said == "running" || cut_off)) {
+            // Again, for a sweep that asked before the script had made the job and was told there is none.
+            std::string why;
+            if (!ledger.ssh_job_started(caller.ai_name, host, plan.ssh_job, plan.ssh_command, why)) {
+                r.text += "\n[nexus: the job is not on your ledger: " + why + "]";
             }
-        } else if (action == "wait" && r.completed) {
-            std::string own_id, rel_err;
-            if (!ledger.take_ssh_job_own_id(caller.ai_name, host, plan.ssh_job, own_id)) {
-                const std::string prefix = "nexus_ssh job " + plan.ssh_job + " on " + host;
-                for (const OwnedWorkItem& item : ledger.list(caller.ai_name)) {
-                    if (item.what == prefix || item.what.rfind(prefix + ":", 0) == 0) {
-                        own_id = item.id;
-                        break;
-                    }
-                }
-            }
-            if (!own_id.empty()) (void)ledger.release(caller.ai_name, own_id, rel_err);
+        } else if (r.completed || (action == "run" && r.said != "timeout")) {
+            ledger.ssh_job_finished(caller.ai_name, host, plan.ssh_job);
         }
         return BrokerInfraResult{!r.is_error, false, r.text, plan.capability, host, action, plan.domain, plan.key_names};
     }
@@ -1107,6 +1126,8 @@ BrokerInfraResult handle_ssh(const CallerContext& caller, const JsonValue& args,
                                   dir.supported_ssh_key_algorithms.empty() ? cached_host_ssh_key_algorithms()
                                                                            : dir.supported_ssh_key_algorithms);
     if (!plan.ready) return std::move(plan.refusal);
+    std::string unkept;
+    if (plan.action == "run") (void)ledger.ssh_job_started(caller.ai_name, plan.target, plan.ssh_job, plan.ssh_command, unkept);
     const CommandOutput out = runner.run(plan.spec, sync_seconds(plan.timeout_ms), {});
     return finish_ssh(caller, plan, out, ledger);
 }

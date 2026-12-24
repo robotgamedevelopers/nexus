@@ -77,6 +77,8 @@ struct BrokerConfig {
     // and `why` says what refused it. Unset: nexus_ssh plans with directory.ssh_hosts as configured.
     using FleetReadDone = std::function<void(FleetSnapshot)>;
     std::function<bool(const CallerContext&, const std::string& host, FleetReadDone, std::string& why)> ssh_fleet_read;
+    // Where nexus_own and nexus_ssh's jobs are kept (the engine's, in its store). Null: the server's own, in memory.
+    OwnedWorkLedger* owned_ledger = nullptr;
     ClockMsFn clock_ms;
     std::vector<std::string> inherited_env;
     std::string broker_hmac_key;
@@ -89,7 +91,7 @@ public:
     explicit McpServer(BrokerConfig config);
 
     const std::vector<ToolSpec>& tools() const { return tools_; }
-    OwnedWorkLedger& ledger() { return ledger_; }
+    OwnedWorkLedger& ledger() { return config_.owned_ledger != nullptr ? *config_.owned_ledger : ledger_; }
     const MemoryAuditSink& default_audit() const { return default_audit_; }
     const SecretRedactor& redactor() const;
     // The directory this server was built with (read-only): what its tools check callers against.
@@ -100,6 +102,11 @@ public:
     // A transport providing `reply` keeps this server alive through the response and owns its connection state.
     using Reply = std::function<void(std::string)>;
     std::string handle_json(const CallerContext& caller, std::string_view json_text, Reply reply = {});
+
+    // Looks at one of `caller`'s nexus_ssh jobs as its own `wait` of no seconds does, for the sweep (ssh_job_sweep.h): no
+    // reply, no ledger change. True: `done` is called once, on the owner thread; null when the machine was not asked.
+    bool look_at_ssh_job(const CallerContext& caller, const std::string& host, const std::string& job,
+                         std::function<void(const CommandOutput*)> done);
 
     // Serves newline-delimited JSON-RPC frames over a Core Layer 1 local stream handle.
     core::platform::Status serve_stream(const core::platform::Handle& stream, const CallerContext& caller);
@@ -120,6 +127,8 @@ private:
                                    const CallerContext& caller, std::uint64_t start_ms);
     void emit_audit(const CallerContext& caller, const std::string& tool, const BrokerInfraResult& res,
                     const std::string& outcome, std::uint64_t duration_ms);
+    // Takes a fleet read into the directory a nexus_ssh call plans with. False: the call is refused with `why`.
+    bool take_fleet(FleetSnapshot snap, std::string& why);
     // Row 1.12: plans a nexus_ssh or nexus_github call and hands it to broker_run; the reply goes out when it ends.
     // Empty: deferred. Otherwise the reply now (a refusal).
     std::string plan_and_run_broker_call(const CallerContext& caller, const std::string& tool_name,

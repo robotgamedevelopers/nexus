@@ -306,6 +306,8 @@ public:
                                        std::string ai_name,
                                        std::string session_id);
     void on_async_connection_closed(std::uint64_t connection_id);
+    // The sweeps of the AIs' nexus_ssh jobs, or null before open.
+    [[nodiscard]] JobSweeps* job_sweeps() noexcept { return job_sweeps_.get(); }
     void stop_ai_async_jobs(std::string_view ai_name);
     void resume_ai_async_jobs(std::string_view ai_name);
     std::size_t check_async_deadlines();
@@ -408,6 +410,14 @@ private:
     std::unique_ptr<jobs::JobManager> job_mgr_;
     std::unique_ptr<jobs::TimerWheel> timer_wheel_;
     std::unique_ptr<jobs::OwnedLedger> owned_ledger_;
+    // The broker's view of it, and the sweeps of its nexus_ssh jobs (app/engine/job_ledger.h).
+    std::unique_ptr<EngineOwnedLedger> broker_ledger_;
+    std::unique_ptr<JobSweeps> job_sweeps_;
+    AsyncConnectionTag sweep_conn_;
+    [[nodiscard]] broker::CallerContext seat_caller(const std::string& ai) const;
+    void open_job_sweeps();
+    // Ends the asks in flight (an upgrade does not wait for them); the next turn edge starts again.
+    void end_job_sweeps();
     std::unique_ptr<jobs::ReservePool> reserve_pool_;
     std::unique_ptr<edges::Redactor> edges_redactor_;
     std::unique_ptr<edges::GitEngine> git_engine_;

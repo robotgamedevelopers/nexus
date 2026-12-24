@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -40,7 +41,9 @@ inline bool v1_one_line(std::string_view text, std::size_t bytes) {
 
 class BusDutyHost final : public DutyHost, public PeerBusHost {
 public:
-    BusDutyHost(bus::BusEngine& bus, const bus::Clock& clock) : bus_(bus), clock_(clock) {}
+    using LeftRunning = std::function<std::vector<std::string>(const std::string& ai)>;
+    BusDutyHost(bus::BusEngine& bus, const bus::Clock& clock, LeftRunning left_running = {})
+        : bus_(bus), clock_(clock), left_running_(std::move(left_running)) {}
 
     DutyAnswer duty(const DutyAsk& ask) override {
         std::lock_guard<std::mutex> lock(mu_);
@@ -216,6 +219,11 @@ private:
                 last_from[m.from_ai] = sent;
             }
         }
+        const std::vector<std::string> running = left_running_ ? left_running_(ai) : std::vector<std::string>{};
+        if (!running.empty()) {
+            text += "\nWhat you left running:";
+            for (const std::string& line : running) text += "\n- " + line;
+        }
         if (!out_msgs.empty()) {
             const std::size_t named = std::min(kMaxLedgerMail, out_msgs.size());
             text += "\n";
@@ -232,7 +240,7 @@ private:
                 text += ": " + bus_.delivery_status(ai, m.id);
             }
         }
-        if (in.empty() && out_msgs.empty()) text += "\nNothing is in flight.";
+        if (in.empty() && out_msgs.empty() && running.empty()) text += "\nNothing is in flight.";
         text += "\nYour presence: " + bus::presence_line(presence, now) + ".";
         return text;
     }
@@ -248,6 +256,7 @@ private:
     std::mutex mu_;
     bus::BusEngine& bus_;
     const bus::Clock& clock_;
+    LeftRunning left_running_;
 };
 
 }  // namespace nexus::app::broker

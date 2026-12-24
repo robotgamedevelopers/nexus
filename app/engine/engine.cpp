@@ -2202,7 +2202,13 @@ Status UnifiedServerEngine::open_components(
     bcfg.redactor_override = broker_redactor_.get();
     broker_timer_port_ = std::make_unique<broker::BusTimerPort>(*bus_);
     bcfg.timer_port = broker_timer_port_.get();
-    duty_host_ = std::make_unique<broker::BusDutyHost>(*bus_, *bus_clock_);
+    const auto left_running = [this](const std::string& ai) {
+        return owned_ledger_ ? left_running_lines(*owned_ledger_, ai) : std::vector<std::string>{};
+    };
+    bus_->set_left_running_fn(left_running);
+    duty_host_ = std::make_unique<broker::BusDutyHost>(*bus_, *bus_clock_, left_running);
+    broker_ledger_ = std::make_unique<EngineOwnedLedger>(*owned_ledger_);
+    bcfg.owned_ledger = broker_ledger_.get();
     bcfg.duty_host = duty_host_.get();
 
     auto created_jobs = std::make_shared<AsyncJobCoordinator>(cfg_.async_jobs_manual_executor);
@@ -2598,6 +2604,7 @@ Status UnifiedServerEngine::open_components(
     };
 
     broker_ = std::make_unique<broker::McpServer>(std::move(bcfg));
+    open_job_sweeps();
 
     open_ = true;
     return Status{};
@@ -2700,7 +2707,9 @@ void UnifiedServerEngine::close() {
         async_conn_sessions_.clear();
     }
     stop_sync_channel();
+    job_sweeps_.reset();
     broker_.reset();
+    broker_ledger_.reset();
     ui_layer_host_.reset();
     duty_host_.reset();
     broker_timer_port_.reset();
@@ -3471,6 +3480,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
                 dstate.active_children = snap->child_count;
                 if (prior_open_turn != snap->open_turn || prior_next_turn != snap->next_turn) {
                     dstate.last_turn_at_ms = now_ms;
+                    if (job_sweeps_) job_sweeps_->turn_edge(snap->config.ai_name);
                 }
                 dstate.is_human_turn = snap->open_turn != 0 && !snap->open_turn_is_peer && !snap->open_turn_is_wake;
                 bus_->on_driver_poll(bus_sid, dstate);
@@ -3480,6 +3490,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
             },
             [] { return std::chrono::steady_clock::now(); });
     }
+    if (job_sweeps_) job_sweeps_->tick();
     (void)announce_bus_set_aside();
     std::size_t progressed = bus_->tick();
     progressed += bus_->dispatch_all();
@@ -3834,6 +3845,54 @@ void UnifiedServerEngine::on_async_connection_closed(std::uint64_t connection_id
         async_conn_sessions_.erase(connection_id);
     }
     if (const auto jobs = shared_async_jobs()) jobs->on_connection_closed(connection_id);
+}
+
+broker::CallerContext UnifiedServerEngine::seat_caller(const std::string& ai) const {
+    broker::CallerContext caller;
+    caller.ai_name = ai;
+    caller.owner = roster_owner_;
+    caller.account = seat_account(ai);
+    caller.workspace_org = roster_org_;
+    caller.is_admin = seat_is_admin(ai);
+    caller.session_id = "0";  // This authenticates the seat without an originating tab.
+    return caller;
+}
+
+// The sweeps' own connection: no client's id (they are counted up from 1).
+constexpr std::uint64_t kSweepConnectionId = ~std::uint64_t{0};
+
+void UnifiedServerEngine::open_job_sweeps() {
+    sweep_conn_ = open_async_connection(kSweepConnectionId);
+    job_sweeps_ = std::make_unique<JobSweeps>(
+        *owned_ledger_,
+        [this](const std::string& ai, const std::string& host, const std::string& job, JobSweeps::Answer answer) {
+            const broker::CallerContext caller = seat_caller(ai);
+            if (!broker_ || !caller.is_valid()) return false;
+            struct Restore {
+                AsyncConnectionTag& slot;
+                AsyncConnectionTag prev;
+                ~Restore() { slot = prev; }
+            } restore{active_async_conn_, active_async_conn_};
+            active_async_conn_ = sweep_conn_;
+            return broker_->look_at_ssh_job(caller, host, job, [answer = std::move(answer)](const broker::CommandOutput* out) {
+                if (out == nullptr || out->timed_out || !out->spawn_error.empty()) {
+                    answer(broker::ssh_job::MachineAnswer{});  // the machine was not reached
+                    return;
+                }
+                answer(broker::ssh_job::read_machine_answer(out->exit_code, out->stdout_text));
+            });
+        },
+        [this](const std::string& ai, const std::string& host, const std::string& job) {
+            return broker_ledger_ && broker_ledger_->in_flight(ai, host, job);
+        },
+        [this] { return jobs_clock_->now_seconds(); });
+}
+
+void UnifiedServerEngine::end_job_sweeps() {
+    if (!job_sweeps_) return;
+    job_sweeps_->close();
+    if (const auto jobs = shared_async_jobs()) jobs->on_connection_closed(kSweepConnectionId);
+    sweep_conn_ = open_async_connection(kSweepConnectionId);
 }
 
 void UnifiedServerEngine::stop_ai_async_jobs(std::string_view ai_name) {
@@ -4588,13 +4647,7 @@ std::string UnifiedServerEngine::handle_rpc_inner(
             }
             (void)args_str;
         }
-        broker::CallerContext caller;
-        caller.ai_name = caller_ai;
-        caller.owner = roster_owner_;
-        caller.account = seat_account(caller_ai);
-        caller.workspace_org = roster_org_;
-        caller.is_admin = seat_is_admin(caller_ai);
-        caller.session_id = "0"; // This RPC authenticates the seat without an originating tab.
+        const broker::CallerContext caller = seat_caller(caller_ai);
         if (!caller.is_valid()) {
             return R"({"jsonrpc":"2.0","error":{"code":-32001,"message":"REFUSED: missing or invalid server-authenticated caller"}})";
         }
@@ -4919,6 +4972,7 @@ Status UnifiedServerEngine::save_handover(std::vector<std::uint8_t>& out) const 
 
 Status UnifiedServerEngine::drain_for_upgrade(std::vector<std::uint8_t>& out) {
     out.clear();
+    end_job_sweeps();
     if (const std::string busy = async_drain_refusal(); !busy.empty()) return Status{Code::busy, 0, busy};
     return save_handover(out);
 }

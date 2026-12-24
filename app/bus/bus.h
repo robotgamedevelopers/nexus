@@ -117,6 +117,9 @@ public:
     // restart history across other polls.
     void on_driver_poll(std::uint64_t session_id, DriverSessionState st);
     void set_relies_on_fn(ReliesOnFn fn);
+    // What an AI declared it owns, one line each, for its return summary (the engine's ledger).
+    using LeftRunningFn = std::function<std::vector<std::string>(const std::string& ai)>;
+    void set_left_running_fn(LeftRunningFn fn);
     void set_outside_relay_fn(OutsideRelayFn fn);
     void set_redactor(RedactorFn fn);
     void update_friends(const std::vector<FriendStatus>& friends,
@@ -200,11 +203,13 @@ private:
         std::uint64_t since_ms = 0;
         std::string why;
     };
+    [[nodiscard]] std::vector<std::string> left_running_locked(const BusState& st, std::uint64_t session_id) const;
     mutable std::map<std::uint64_t, PipState> pips_;
     std::set<std::uint64_t> woke_from_off_;
     std::set<std::uint64_t> active_deliveries_;
     FriendNotes friend_notes_;
     ReliesOnFn relies_on_fn_;
+    LeftRunningFn left_running_fn_;
     OutsideRelayFn outside_relay_fn_;
     RedactorFn redactor_;
     BusFault fault_ = BusFault::None;

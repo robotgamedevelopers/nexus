@@ -20,19 +20,13 @@
 // round: declarations never asked first, in the order they were made, then the one asked longest ago.
 //
 // Time is an argument; nothing here runs a program or waits. An ask goes out through AskFn and its answer comes back
-// later through answer(), on the engine's loop: SweepAsker sends each through the async job coordinator, whose work
-// runs a MachineRunner off the loop. Not wired yet, and walled_machine_runner() has none to give: nexus_ssh declares its
-// jobs on the broker's own in-memory ledger (ssh_github.h OwnedWorkLedger), not on this one, so the two must be one
-// first; then an ask is the AI's own nexus_ssh wait of no seconds (plan_ssh, submit_broker_run), and the kicks are a
-// turn's start and end and the engine's tick.
+// later through answer(), on the engine's loop: the engine (app/engine/job_ledger.h JobSweeps) asks as the AI's own
+// nexus_ssh wait of no seconds does, and kicks a sweep at each turn's start and end.
 
-#include "app/engine/async_jobs.h"
 #include "jobs/jobs.h"
 
-#include <atomic>
 #include <cstdint>
 #include <functional>
-#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -153,60 +147,6 @@ private:
     std::uint64_t tickets_ = 0;
     std::vector<std::string> asked_;     // own ids in the order last asked, oldest first (may name released ones)
     std::vector<SweepAsk> sent_faulty_;  // with stale_acts only: every ask sent
-};
-
-// ---- The asks through the async job coordinator ----
-
-// What ssh brought back from a machine: its exit code (none: the call's deadline cut it) and what it printed.
-struct MachineReply {
-    std::optional<int> code;
-    std::string output;
-};
-
-// Runs one remote command on a fleet machine as the AI reaches it, off the engine's loop, and returns what came back.
-class MachineRunner {
-public:
-    virtual ~MachineRunner() = default;
-    virtual MachineReply run(const std::string& ai, const std::string& host, const std::string& remote_command,
-                             std::int64_t deadline_seconds, const std::atomic<bool>& cancel) = 0;
-};
-
-// The runner that reaches a machine as the AI's own nexus_ssh does, as the broker's walled run. Not wired yet: null.
-std::shared_ptr<MachineRunner> walled_machine_runner();
-
-// The coordinator's reply for an ask, and its reading (the reply's first line is ssh's code, or "-" for none; a job
-// that ended other than by its work, cancelled, timed out, stopped or failed, is no answer).
-std::string encode_machine_reply(const MachineReply& reply);
-MachineAnswer decode_machine_reply(std::string_view payload);
-
-// The sweeper's AskFn: each ask a job of the coordinator on `conn` (a connection of the sweeper's own; closing it, or
-// the AI's stop, cancels its asks), its work the runner's wait of no seconds (job_command("wait", job, 0)) with
-// ssh_job::kSlackSeconds to answer (the coordinator's deadline, on the engine's clock `now_ms`), its reply given to the
-// sweeper on the engine's loop, at now_ms() / 1000 seconds. A reply the coordinator drops (its connection closed)
-// leaves the ask unanswered: the next kick starts afresh.
-class SweepAsker {
-public:
-    SweepAsker(engine::AsyncJobCoordinator& coordinator, engine::AsyncConnectionTag conn, std::string ai,
-               std::shared_ptr<MachineRunner> runner, std::function<std::uint64_t()> now_ms);
-    ~SweepAsker();
-    SweepAsker(const SweepAsker&) = delete;
-    SweepAsker& operator=(const SweepAsker&) = delete;
-
-    // The sweeper the answers go to (null: none; answers then go nowhere).
-    void bind(JobSweeper* sweeper);
-    bool operator()(const SweepAsk& ask);
-    JobSweeper::AskFn fn();
-
-private:
-    struct Target {
-        JobSweeper* sweeper = nullptr;
-        std::function<std::uint64_t()> now_ms;
-    };
-    engine::AsyncJobCoordinator& coordinator_;
-    engine::AsyncConnectionTag conn_;
-    std::string ai_;
-    std::shared_ptr<MachineRunner> runner_;
-    std::shared_ptr<Target> target_;
 };
 
 }  // namespace nexus::app::broker::ssh_job
