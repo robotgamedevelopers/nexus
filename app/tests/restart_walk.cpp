@@ -42,6 +42,7 @@
 #include "app/bus/tests/walk.h"
 #include "app/drivers/protocol.h"
 #include "app/drivers/sessions.h"
+#include "app/engine/claude_token.h"
 #include "app/engine/engine.h"
 #include "app/sync/prompt_outbox.h"
 
@@ -154,7 +155,8 @@ std::string hello_line() {
 
 // The first line the Claude CLI writes: its session.
 std::string claude_init_line(int tab) {
-    return std::string(R"({"type":"system","subtype":"init","session_id":"vend-)") + kTabLabel[tab] + R"("})";
+    return std::string(R"({"type":"system","subtype":"init","session_id":"vend-)") + kTabLabel[tab] +
+           R"(","claude_code_version":"2.1.322"})";
 }
 
 // The value of a string field in a line of JSON the adapters wrote (no escapes in what the walk looks for).
@@ -512,6 +514,10 @@ struct Walk {
         cfg.driver_process_host_override = &host;
         eng = std::make_unique<engine::UnifiedServerEngine>(cfg);
         if (!eng->open().ok()) return false;
+        // A Claude starts only with a login (claude_token.h): a made-up one, for the walk's answering host.
+        eng->drivers().set_claude_token_source([](const dr::SessionConfig&, int& fd) {
+            return engine::claude_token_pipe("made-up-sign-in-not-real", fd);
+        });
         for (int a = 0; a < 2; ++a) {
             vault::PqIdentity id;
             if (!eng->vault().create_seat_identity(kAiName[a], kAiName[a], vault::Owner{"made-up-owner"}, id, true, false).ok())
@@ -544,7 +550,10 @@ struct Walk {
                 c.harness = dr::Harness::Mock;
             }
             if (!eng->drivers().create_or_update_session(c).is_ok()) return false;
-            if (!eng->drivers().start_driver(c.session_id).is_ok()) return false;
+            if (const auto started = eng->drivers().start_driver(c.session_id); !started.is_ok()) {
+                std::fprintf(stderr, "restart walk: %s did not start: %s\n", c.ai_name.c_str(), started.message().c_str());
+                return false;
+            }
         }
         settle();
         return true;
