@@ -272,6 +272,12 @@ Status TabStrip::close_tab(std::uint64_t tab_id) {
     return Status::not_found("unknown tab_id");
 }
 
+void TabStrip::forget_closed_tab(std::uint64_t tab_id) {
+    undo_stack_.erase(std::remove_if(undo_stack_.begin(), undo_stack_.end(),
+                                     [&](const ClosedEntry& entry) { return entry.tab.tab_id == tab_id; }),
+                      undo_stack_.end());
+}
+
 Status TabStrip::undo_close_tab(std::uint64_t* out_restored_id) {
     if (undo_stack_.empty()) return Status::not_found("undo-close stack is empty");
     ClosedEntry entry = std::move(undo_stack_.back());

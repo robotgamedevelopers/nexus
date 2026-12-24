@@ -13,7 +13,7 @@
 #include "app/engine/session_facts.h"
 #include "app/engine/store_health.h"
 #include "app/engine/ui_layer_store.h"
-#include "app/engine/window_band.h"
+#include "app/engine/window_host.h"
 #include "app/engine/window_facts.h"
 #include "app/engine/window_record_kinds.h"
 #include "app/application/surface_bridge.h"
@@ -2851,6 +2851,7 @@ void UnifiedServerEngine::close() {
         async_conn_sessions_.clear();
     }
     stop_sync_channel();
+    terminals_.reset();     // ends every shell
     broker_.reset();
     ui_layer_host_.reset();
     duty_host_.reset();
@@ -3582,10 +3583,12 @@ Status UnifiedServerEngine::start_sync_channel(sync::ChannelTransport& transport
         stop_sync_channel();
         return Status{Code::os, 0, "ServerSync::start failed: " + st.message};
     }
+    open_terminals(transport);
     return Status{};
 }
 
 void UnifiedServerEngine::stop_sync_channel() {
+    terminal_link_.reset();
     if (server_sync_) {
         if (active_sync_conn_id_ != 0) {
             server_sync_->unbind_connection(active_sync_conn_id_);
@@ -3663,6 +3666,7 @@ void UnifiedServerEngine::pump_sync() {
     if (server_sync_) {
         (void)server_sync_->tick();
     }
+    tick_terminals();
     if (bus_) {
         (void)tick_bus();
     }
@@ -5435,6 +5439,7 @@ static sync::TranscriptView transcript_view(const window::WindowShell& shell) {
 UnifiedWindowEngine::UnifiedWindowEngine(EngineConfig cfg)
     : cfg_(std::move(cfg)),
       shell_(window::ChromeConfig{}, window::PlatformAuthKind::AppleLocalAuthentication, 600.0, false) {
+    if (cfg_.window_painter) window_host_ = std::make_unique<WindowHost>(cfg_.window_painter);
     if (cfg_.fold_peer_talk) shell_.hide_mode_config().peer_talk = window::PeerTalkMode::Fold;
     // The client lock is off (the desktop asks for no separate unlock), and the shell keeps its platform
     // authenticator, which never grants by itself: no stand-in that grants every request is compiled in here.
@@ -5446,6 +5451,19 @@ UnifiedWindowEngine::UnifiedWindowEngine(EngineConfig cfg)
 
 UnifiedWindowEngine::~UnifiedWindowEngine() = default;
 
+WindowHost::Context UnifiedWindowEngine::window_host_context(std::uint64_t frame_seq) {
+    // Real seconds, on the clock input is stamped with (route_input), or the test's held frame time.
+    const auto at = cfg_.frame_time_override ? cfg_.frame_time_override(frame_seq) : AnimationClock::Clock::now();
+    WindowHost::Context context{shell_, *starlark_};
+    context.sync = win_sync_.get();
+    context.engine = this;
+    context.terminals = terminal_tabs_.get();
+    context.script_error = starlark_last_error();
+    context.scripts = script_changes_;
+    context.time_s = std::chrono::duration<double>(at.time_since_epoch()).count();
+    return context;
+}
+
 Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool await_handover) {
     if (open_) return Status{};
     std::unique_ptr<sync::WindowSync> pending;
@@ -5456,6 +5474,8 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
         wopts.view = transcript_view(shell_);
         wopts.durable_commands = !cfg_.composer_checkpoint_path.empty();
         pending = std::make_unique<sync::WindowSync>(*sync_transport, wopts);
+        terminal_link_ = std::make_unique<terminals::TerminalWindowLink>(*sync_transport);
+        terminal_tabs_ = std::make_unique<WindowTerminals>(*terminal_link_);
     }
 
     if (!cfg_.composer_checkpoint_path.empty()) {
@@ -5492,6 +5512,7 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
         if (const auto st = pending->send_hello(); !st.is_ok()) {
             return Status{Code::os, 0, "WindowSync::send_hello failed: " + st.message};
         }
+        terminal_link_->tick();     // its own hello, with the sync's
     }
 
     window::TabState sprint_tab;
@@ -5644,6 +5665,7 @@ starlark::ReloadResult UnifiedWindowEngine::reload_starlark_if_changed(bool* out
             starlark_last_error_ = rep.error;
         }
     }
+    if (changed) ++script_changes_;
     if (out_changed) *out_changed = changed;
     return rep;
 }
@@ -5879,24 +5901,15 @@ Status UnifiedWindowEngine::render_surface_rgba(
                                                                  unnamed_session_, true);
     if (text_caret) *text_caret = composer_caret::capture(rf, width_px, height_px, scale);
     rasterize_rendered_frame(rf, width_px, height_px, out_rgba, scale, canvas_rgba_);
-    if (cfg_.window_painter && starlark_) {
-        // The Prax window draws the header over the hand-drawn one (row 4.3, part 2; app/engine/window_band.h).
-        // Real seconds, on the clock input is stamped with (route_input), or the test's held frame time.
-        const auto at = cfg_.frame_time_override ? cfg_.frame_time_override(frame_seq) : AnimationClock::Clock::now();
-        const double paint_s = std::chrono::duration<double>(at.time_since_epoch()).count();
-        std::string paint_error;
-        const bool drew = paint_window_band(*cfg_.window_painter, shell_, *starlark_, win_sync_.get(),
-                                            starlark_last_error(), paint_s, width_px, height_px, scale, out_rgba,
-                                            paint_error);
-        if (paint_error != window_paint_error_) {   // said once, not on every frame it lasts
-            if (!paint_error.empty()) {
-                std::fprintf(stderr, "nexus window: %s: %s\n",
-                             drew ? "the header's script failed, the last good header is shown"
-                                  : "the Prax window drew nothing",
-                             paint_error.c_str());
-            }
-            window_paint_error_ = paint_error;
+    if (window_host_ && starlark_) {
+        if (surface_module.empty()) (void)reload_starlark_if_changed();   // the branch above did not
+        // The Prax window draws the whole window, the hand-drawn picture where the game shows it (window_host.h).
+        std::string why;
+        const bool drawn = window_host_->paint(window_host_context(frame_seq), width_px, height_px, scale, out_rgba, why);
+        if (!drawn && why != window_host_error_) {
+            std::fprintf(stderr, "nexus window: the Prax window drew nothing: %s\n", why.c_str());
         }
+        window_host_error_ = drawn ? std::string() : why;
     }
     return Status{};
 }
@@ -6000,7 +6013,12 @@ Status UnifiedWindowEngine::flush_composer_checkpoint() {
 }
 
 sync::Status UnifiedWindowEngine::tick_window_sync() {
+    if (terminal_link_) terminal_link_->tick();
     if (!win_sync_ || awaiting_window_handover_) return sync::Status::ok();
+    if (terminal_tabs_) {
+        const auto at = cfg_.frame_time_override ? cfg_.frame_time_override(input_frame_seq_) : AnimationClock::Clock::now();
+        terminal_tabs_->follow(shell_, std::chrono::duration<double>(at.time_since_epoch()).count());
+    }
     if (composer_checkpoint_) {
         win_sync_->allow_checkpointed_commands(composer_checkpoint_->persisted_commands());
     }
@@ -6019,8 +6037,7 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
     const auto input_at = cfg_.frame_time_override ? cfg_.frame_time_override(input_frame_seq_)
                                                    : AnimationClock::Clock::now();
     const double now_sec = std::chrono::duration<double>(input_at.time_since_epoch()).count();
-    if (cfg_.window_painter && (route_window_band_pointer(*cfg_.window_painter, shell_, input, now_sec) ||
-                                route_window_band_key(*cfg_.window_painter, shell_, input, now_sec))) {
+    if (window_host_ && starlark_ && window_host_->input(window_host_context(input_frame_seq_), input)) {
         checkpoint_roster_selection();
         return;
     }
@@ -6241,7 +6258,7 @@ public:
 
     static bool handles(const core::interface::Channel& ch) {
         return ch.name == wire_name(sync::kChannelState) || ch.name == wire_name(sync::kChannelCmd) ||
-               ch.name == wire_name(sync::kChannelBlob);
+               ch.name == wire_name(sync::kChannelBlob) || ch.name == wire_name(terminals::kChannelTerminals);
     }
 
     Status accept(const core::interface::Channel& ch) {
@@ -6317,6 +6334,7 @@ private:
         if (name == "app.pair.sync.state") return 256;
         if (name == "app.pair.sync.cmd") return 257;
         if (name == "app.pair.sync.blob") return 258;
+        if (name == "app.pair.sync.term") return 259;
         return 0;
     }
 
@@ -6366,6 +6384,7 @@ public:
         if (Status st = host_.send_heartbeat(conn_, beat.round); !st.ok()) return st;
         if (Status fs = flush_deferred_replies(); !fs.ok()) return fs;
         (void)eng_.tick_bus();
+        eng_.tick_terminals();
         if (Status stop = eng_.fail_stop(); !stop.ok()) return stop;
         const Status synced = l6_sync_status(eng_.server_sync()->tick());
         if (Status stop = eng_.fail_stop(); !stop.ok()) return stop;
@@ -6397,6 +6416,7 @@ public:
             const Status synced = l6_sync_status(eng_.server_sync()->tick());
             if (Status stop = eng_.fail_stop(); !stop.ok()) return stop;
             if (!synced.ok()) return synced;
+            eng_.tick_terminals();
             (void)eng_.tick_bus();
             return eng_.fail_stop();
         }
@@ -6761,6 +6781,10 @@ int run_unified_l6_side(
             write_opt_error(options, s.what);
             return static_cast<int>(s.code);
         }
+        // How long the parent may be silent before the read, with the limit of its own, is asked: shells that write
+        // meanwhile do not put that off.
+        const int silent_ms = host.config().limits.io_timeout_ms;
+        auto heard = std::chrono::steady_clock::now();
         while (host.phase() == runtime::AppPhase::ready || host.phase() == runtime::AppPhase::draining) {
             if (Status fs = handler.flush_deferred_replies(); !fs.ok()) {
                 if (fs.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
@@ -6770,7 +6794,17 @@ int run_unified_l6_side(
             if (!server_eng.has_active_async_work() &&
                 !server_eng.has_open_seat_endpoints() &&
                 !handler.has_deferred_replies()) {
+                if (const int shells = server_eng.terminals_ready_fd(); shells >= 0) {
+                    const auto quiet = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - heard).count();
+                    const int left = silent_ms < 0 ? -1 : quiet < silent_ms ? static_cast<int>(silent_ms - quiet) : 0;
+                    if (left != 0 && !message_before_shells(borrowed.handle, shells, left)) {
+                        server_eng.tick_terminals();
+                        continue;
+                    }
+                }
                 Status s = host.recv_once(borrowed.handle, handler);
+                heard = std::chrono::steady_clock::now();
                 if (!s.ok()) {
                     if (s.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
                     write_opt_error(options, s.what);
@@ -6790,6 +6824,8 @@ int run_unified_l6_side(
                 write_opt_error(options, fs.what);
                 return static_cast<int>(fs.code);
             }
+            if (got_msg) heard = std::chrono::steady_clock::now();
+            else server_eng.tick_terminals();
             if (!got_msg &&
                 (server_eng.has_active_async_work() || server_eng.has_open_seat_endpoints()) &&
                 !server_eng.has_pending_async_completions() &&

@@ -1,0 +1,117 @@
+#include "app/engine/window_facts_reader.h"
+
+#include "core/window/clipboard_shortcut.h"
+
+#include <algorithm>
+#include <utility>
+
+namespace nexus::app::engine {
+
+void WindowFactsReader::set_source(const sync::WindowSync* sync, const window::WindowShell& shell) {
+    const bool locked = !shell.client_lock().draws_content();
+    shell_ = locked ? nullptr : &shell;
+    const auto* next = locked ? nullptr : sync;
+    if (next != sync_) transcripts_.clear();
+    sync_ = next;
+}
+
+std::uint64_t WindowFactsReader::version(std::string_view kind, std::string_view key) const {
+    return sync_ != nullptr ? sync_->record_version(kind, key) : 0;
+}
+
+bool WindowFactsReader::record(std::string_view kind, std::string_view key, const BytesFn& read) const {
+    if (sync_ == nullptr || !read) return false;
+    return sync_->read_record_span(
+        kind, key,
+        [](store::ByteSpan bytes, void* context) {
+            (*static_cast<const BytesFn*>(context))(bytes.data(), bytes.size());
+            return true;
+        },
+        const_cast<BytesFn*>(&read));
+}
+
+std::optional<TranscriptFacts> WindowFactsReader::transcript(std::uint64_t session_id) const {
+    if (sync_ == nullptr || session_id == 0) return std::nullopt;
+    const std::string key = std::to_string(session_id);
+    const std::uint64_t revision = sync_->record_version(sync::kKindSessionTranscript, key);
+    if (revision == 0) {
+        transcripts_.erase(session_id);
+        return std::nullopt;
+    }
+    auto held = transcripts_.find(session_id);
+    if (held == transcripts_.end() || held->second.revision != revision) {
+        Decoded next;
+        next.revision = revision;
+        std::uint64_t of = 0;
+        bool good = false;
+        (void)record(sync::kKindSessionTranscript, key, [&](const std::uint8_t* data, std::size_t size) {
+            good = sync::decode_synced_transcript(store::ByteSpan(data, size), of, next.open_turn_id, next.entries);
+        });
+        if (!good || of != session_id) return std::nullopt;
+        held = transcripts_.insert_or_assign(session_id, std::move(next)).first;
+    }
+    TranscriptFacts out;
+    out.revision = held->second.revision;
+    out.open_turn_id = held->second.open_turn_id;
+    out.entries = &held->second.entries;
+    return out;
+}
+
+bool WindowFactsReader::blob(std::string_view blob_id, const BytesFn& read) const {
+    if (sync_ == nullptr || !read) return false;
+    const auto bytes = sync_->get_blob(std::string(blob_id));
+    if (!bytes) return false;
+    read(bytes->data(), bytes->size());
+    return true;
+}
+
+std::string WindowFactsReader::blob_refusal(std::string_view blob_id) const {
+    if (sync_ == nullptr) return {};
+    return sync_->blob_refusal(std::string(blob_id)).value_or(std::string());
+}
+
+bool WindowFactsReader::draft(std::uint64_t session_id, WindowDraft& out) const {
+    if (shell_ == nullptr) return false;
+    const auto& drafts = shell_->composer_drafts();
+    const auto held = drafts.find(session_id);
+    if (held == drafts.end()) return false;
+    out = WindowDraft{held->second.text, held->second.caret, held->second.selection_anchor};
+    return true;
+}
+
+bool WindowEditsWriter::set_draft(std::uint64_t session_id, const WindowDraft& draft) {
+    if (shell_ == nullptr || session_id == 0 || !shell_->client_lock().draws_content()) return false;
+    auto& held = shell_->draft_for_session(session_id);
+    held.text = draft.text;
+    held.caret = std::min(draft.caret, held.text.size());
+    held.selection_anchor = std::min(draft.anchor, held.text.size());
+    return true;
+}
+
+std::shared_ptr<const terminals::TerminalView> WindowFactsReader::terminal(std::uint64_t tab) const {
+    if (shell_ == nullptr || terminals_ == nullptr) return nullptr;
+    const auto* held = terminals_->find(tab);
+    return held != nullptr ? held->view : nullptr;
+}
+
+bool WindowEditsWriter::terminal_input(std::uint64_t tab, std::string_view bytes) {
+    return shell_ != nullptr && terminals_ != nullptr && shell_->client_lock().draws_content() &&
+           terminals_->input(tab, bytes);
+}
+
+bool WindowEditsWriter::terminal_resize(std::uint64_t tab, std::uint32_t columns, std::uint32_t rows) {
+    return shell_ != nullptr && terminals_ != nullptr && shell_->client_lock().draws_content() &&
+           terminals_->resize(tab, columns, rows);
+}
+
+bool WindowEditsWriter::copy_text(std::string_view text) {
+    if (shell_ == nullptr || !shell_->client_lock().draws_content()) return false;
+#if defined(__APPLE__)
+    return core::window::write_native_clipboard_text(text);
+#else
+    (void)text;   // core's window has no clipboard to write to there yet (app/window/prompt_clipboard.h)
+    return false;
+#endif
+}
+
+}  // namespace nexus::app::engine

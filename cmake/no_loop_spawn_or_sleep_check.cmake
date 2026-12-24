@@ -44,6 +44,9 @@ set(PINNED_ALLOW_ENTRIES
     "app/engine/engine.h=1"
     # Non-blocking child_batch_hooks_.wait member (x1), wait_for_async_wakeup wrapper + wait_for_wakeup delegation (x2), run_unified_l6_side outer loop wait_for_async_wakeup (x1), run_ssp_server_loop sleep_for polls (x3, Row 3.6), and standalone CLI/SSP probe sleep_for loops (x4).
     "app/engine/engine.cpp=11"
+    # message_before_shells: the server child's own idle wait (a ::poll on its connection and the shells' descriptor),
+    # in place of the blocking receive it had; bounded by the connection's own receive limit.
+    "app/engine/terminals_engine.cpp=1"
     # Client-side macOS app launcher (Process::spawn, ::poll, sleep_for x2), not the server RPC loop.
     "app/engine/macos_client_main.mm=4"
     # Event-loop wakeup multiplexer ::poll on non-blocking per-seat MCP listeners/streams (wait_for_io, <=5ms).

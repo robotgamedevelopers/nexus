@@ -876,6 +876,14 @@ bool WindowSync::read_record_span(std::string_view kind, std::string_view key,
     return fn(store::ByteSpan(it->second.value), ctx);
 }
 
+std::uint64_t WindowSync::record_version(std::string_view kind, std::string_view key) const {
+    std::lock_guard<std::mutex> g(mu_);
+    lookup_scratch_.kind.assign(kind.data(), kind.size());
+    lookup_scratch_.key.assign(key.data(), key.size());
+    const auto it = records_.find(lookup_scratch_);
+    return it == records_.end() ? 0 : it->second.version;
+}
+
 std::vector<store::Record> WindowSync::list(const std::string& kind, const std::string& key_prefix) const {
     std::lock_guard<std::mutex> g(mu_);
     std::vector<store::Record> out;
