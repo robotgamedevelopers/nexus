@@ -132,7 +132,12 @@ inline DutyAnswer BusDutyHost::peer_query(const CallerContext& caller, const Pee
         if (low == "live" || low == "offline") {
             return {true, "The native roster has no live/offline split."};
         }
-        const std::string roster = bus_.who(query.name);
+        std::map<std::uint64_t, bus::BusEngine::TabSettings> settings;
+        for (const auto& tab : st.sessions) {
+            if (query.name.empty() || tab.archived || !tab_settings_) continue;
+            if (const auto runs = tab_settings_(tab.id)) settings[tab.id] = {runs->first, runs->second};
+        }
+        const std::string roster = bus_.who(query.name, settings);
         if (roster.rfind("ERROR [", 0) == 0) return {false, roster};
         if (!query.name.empty()) {
             const std::string needle = std::string(1, '\n') + bus::ascii_lower(query.name) + "	";

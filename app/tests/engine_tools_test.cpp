@@ -150,6 +150,8 @@ void test_tools_from_a_session() {
     const std::string shown = rig.call(eng, rig.emma, "nexus_bus_status", {{"action", "show sessions"}});
     CHECK(has(shown, "nexus-rowan-" + std::to_string(rig.rowan) + "\tmodel-of-rowan\t"));
 
+    CHECK(has(rig.call(eng, rig.emma, "nexus_bus_status", {{"action", "who"}, {"name", "rowan"}}), "\tmodel model-of-rowan\t"));
+
     // Health is the caller's own session and mail.
     const std::string health = rig.call(eng, rig.rowan, "nexus_health", {});
     CHECK(has(health, "Tools: up (this call came over them).\nBus: delivering; 1 message waiting for this turn.\n"));

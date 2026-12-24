@@ -2480,22 +2480,19 @@ Status UnifiedServerEngine::open_components(
     };
     configure_house(bcfg);
 
-    auto duty = std::make_unique<broker::BusDutyHost>(*bus_, *bus_clock_);
+    const auto tab_settings = [this](std::uint64_t id) -> std::optional<std::pair<std::string, std::string>> {
+        const auto* snap = drivers_ ? drivers_->session(std::to_string(id)) : nullptr;
+        if (snap == nullptr) return std::nullopt;
+        return std::make_pair(snap->config.model, snap->config.effort);
+    };
+    auto duty = std::make_unique<broker::BusDutyHost>(*bus_, *bus_clock_, tab_settings);
     bcfg.duty_host = duty.get();
     bcfg.peer_bus_host = duty.get();
     duty_host_ = std::move(duty);
     // start and restart are not served yet: with no callback the tool says so, and never calls admin_start or
     // restart_driver, which do not keep the person's stop as v1's adminRestart does.
     session_tools_ = std::make_unique<broker::BusSessionTools>(
-        *bus_,
-        [this](std::uint64_t id) -> std::optional<std::pair<std::string, std::string>> {
-            if (drivers_ == nullptr) return std::nullopt;
-            const auto* snap = drivers_->session(std::to_string(id));
-            if (snap == nullptr) return std::nullopt;
-            return std::make_pair(snap->config.model, snap->config.effort);
-        },
-        broker::BusSessionTools::AnswerFn{},
-        broker::BusSessionTools::AnswerFn{});
+        *bus_, tab_settings, broker::BusSessionTools::AnswerFn{}, broker::BusSessionTools::AnswerFn{});
     bcfg.session_tools = session_tools_.get();
     broker_ = std::make_unique<broker::McpServer>(std::move(bcfg));
 

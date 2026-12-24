@@ -112,7 +112,11 @@ inline std::optional<DutyAnswer> bus_session_gate(const CallerContext& caller, c
 
 class BusDutyHost final : public DutyHost, public PeerBusHost {
 public:
-    BusDutyHost(bus::BusEngine& bus, const bus::Clock& clock) : bus_(bus), clock_(clock) {}
+    // A tab's model and effort as its driver runs them, for who <name>; nullopt when no driver holds the tab.
+    using TabSettingsFn = std::function<std::optional<std::pair<std::string, std::string>>(std::uint64_t)>;
+
+    BusDutyHost(bus::BusEngine& bus, const bus::Clock& clock, TabSettingsFn tab_settings = {})
+        : bus_(bus), clock_(clock), tab_settings_(std::move(tab_settings)) {}
 
     DutyAnswer duty(const DutyAsk& ask) override {
         std::lock_guard<std::mutex> lock(mu_);
@@ -300,6 +304,7 @@ private:
     std::mutex mu_;
     bus::BusEngine& bus_;
     const bus::Clock& clock_;
+    TabSettingsFn tab_settings_;
 };
 
 #include "app/broker/bus_query_impl.inl"
