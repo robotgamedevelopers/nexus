@@ -339,7 +339,7 @@ void test_stale_generation_ignored() {
 void test_real_bridge() {
     std::printf("-- real_bridge\n");
     MemoryStoreBackend bus_store;
-    MemoryStoreBackend bridge_store;
+    MemoryOutboxStore bridge_store;
     ManualClock clock;
     BuiltinSecretScanner scanner;
     NullWakeSink sink;

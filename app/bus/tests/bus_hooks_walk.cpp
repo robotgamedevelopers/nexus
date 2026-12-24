@@ -384,7 +384,7 @@ private:
 
     HookFault fault_;
     FlakyStore bus_store_;
-    MemoryStoreBackend bridge_store_;
+    MemoryOutboxStore bridge_store_;
     ManualClock clock_{1'796'000'000'000ull};
     BuiltinSecretScanner scanner_;
     NullWakeSink sink_;
