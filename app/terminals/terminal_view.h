@@ -39,7 +39,8 @@ using HistoryRef = std::shared_ptr<const std::vector<LineRef>>;
 struct TerminalView {
     TerminalId id = 0;
     std::string opener;             // the token of the create that made it
-    std::string title;              // the title the program set (OSC 0 or 2); empty: none
+    std::string title;              // where its ssh goes, else what its program set, else its name
+    std::string directory;          // where its foreground program works; empty: not known
     std::uint32_t columns = 0;
     std::uint32_t rows = 0;
     std::uint32_t cursor_column = 0;

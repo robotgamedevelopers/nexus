@@ -6,6 +6,7 @@
 #include <cstring>
 
 #if defined(__APPLE__)
+#include <libproc.h>
 #include <sys/sysctl.h>
 #include <unistd.h>
 #else
@@ -48,6 +49,30 @@ int terminal_group_of_stat(std::string_view stat) {
         rest = rest.substr(end);
     }
     return -1;
+}
+
+std::string path_of_url(std::string_view url, std::string_view host) {
+    constexpr std::string_view scheme = "file://";
+    if (url.substr(0, scheme.size()) != scheme) return {};
+    url.remove_prefix(scheme.size());
+    const std::size_t slash = url.find('/');
+    if (slash == std::string_view::npos) return {};
+    const std::string_view named = url.substr(0, slash);
+    if (!named.empty() && named != "localhost" && named != host) return {};
+    std::string out;
+    const auto digit = [](char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10
+                                           : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; };
+    for (std::size_t i = slash; i < url.size(); ++i) {
+        if (url[i] != '%') {
+            out += url[i];
+            continue;
+        }
+        const int high = i + 2 < url.size() ? digit(url[i + 1]) : -1, low = i + 2 < url.size() ? digit(url[i + 2]) : -1;
+        if (high < 0 || low < 0 || high + low == 0) return {};
+        out += static_cast<char>(high * 16 + low);
+        i += 2;
+    }
+    return out;
 }
 
 std::vector<std::string> arguments_of_cmdline(std::string_view cmdline) {
@@ -142,7 +167,22 @@ std::vector<std::string> arguments_of(int leader, std::string_view program) {
     return argv;
 }
 
+std::string directory_of(int leader) {
+    proc_vnodepathinfo info{};
+    if (leader <= 0 || proc_pidinfo(leader, PROC_PIDVNODEPATHINFO, 0, &info, sizeof info) != static_cast<int>(sizeof info))
+        return {};
+    const char* path = info.pvi_cdir.vip_path;
+    return std::string(path, ::strnlen(path, sizeof info.pvi_cdir.vip_path));
+}
+
 #else
+
+std::string directory_of(int leader) {
+    if (leader <= 0) return {};
+    char path[4097];
+    const ssize_t n = ::readlink(("/proc/" + std::to_string(leader) + "/cwd").c_str(), path, sizeof path);
+    return n > 0 && n < static_cast<ssize_t>(sizeof path) ? std::string(path, static_cast<std::size_t>(n)) : std::string();
+}
 
 namespace {
 
@@ -155,6 +195,11 @@ bool read_proc(int pid, const char* what, std::size_t limit, std::string* out) {
         return false;
     }
     char buffer[4096];
+    struct Wipe {
+        char* p;
+        std::size_t n;
+        ~Wipe() { overwrite(p, n); }
+    } wipe{buffer, sizeof buffer};
     while (out->size() < limit) {
         const ssize_t n = ::read(fd, buffer, sizeof buffer);
         if (n == 0) {

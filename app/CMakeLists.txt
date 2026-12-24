@@ -325,6 +325,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/window_element_facts.h
         engine/window_facts_reader.h
         engine/window_facts_reader.cpp
+        engine/terminals_file.h
         engine/window_terminals.h
         engine/window_terminals.cpp
         engine/window_host.h
@@ -786,7 +787,9 @@ if(NEXUS_UNIFIED_ENGINE)
         add_executable(app_engine_window_terminals_test engine/window_terminals_test.cpp)
         target_link_libraries(app_engine_window_terminals_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_window_terminals_test PRIVATE ${app_warnings})
-        add_test(NAME app_engine_window_terminals_test COMMAND app_engine_window_terminals_test)
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_window_terminals_test)
+        add_test(NAME app_engine_window_terminals_test COMMAND app_engine_window_terminals_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_window_terminals_test)
         set_tests_properties(app_engine_window_terminals_test PROPERTIES LABELS "unit" TIMEOUT 30)
 
         add_executable(app_engine_window_layout_parity_test engine/window_layout_parity_test.cpp)

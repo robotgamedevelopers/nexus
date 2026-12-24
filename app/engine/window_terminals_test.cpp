@@ -3,7 +3,11 @@
 // closed while it waits, several reopened at once, another window's, and tabs that came over from an engine before.
 #include "app/engine/window_terminals.h"
 
+#include "app/engine/terminals_file.h"
+
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <stdexcept>
@@ -55,6 +59,7 @@ public:
                 auto v = std::make_shared<terminals::TerminalView>();
                 v->id = e.id;
                 v->opener = e.opener;
+                v->directory = e.directory;
                 v->columns = e.columns;
                 v->rows = e.rows;
                 v->lines.assign(e.rows, std::make_shared<const std::string>("row"));
@@ -307,6 +312,114 @@ void test_another_windows() {
     CHECK(other.strip() == std::vector<TerminalId>{1} && other.active() == 1);
 }
 
+void test_the_next_launch() {
+    using Kept = WindowTerminals::Kept;
+    const auto open_in = [](Rig& r, const std::string& directory) {
+        CHECK(r.tabs->open(r.shell, directory, 0));
+        r.pump();
+        return r.active();
+    };
+    Rig r;
+    CHECK(r.tabs->kept(r.shell) && r.tabs->kept(r.shell)->empty());
+    const auto a = open_in(r, "/a"), b = open_in(r, "/b");
+    r.shells.change(r.tabs->find(b)->terminal, "", "exit 0");      // ended: not one to open again
+    const auto c = open_in(r, "/c \xFF");                          // no JSON could carry it: opened in the home directory
+    CHECK(r.shell.select_tab(a, 0).is_ok());
+    r.pump();
+    auto kept = *r.tabs->kept(r.shell);
+    CHECK(kept.size() == 2 && kept[0] == (Kept{a, r.tabs->find(a)->terminal, "/a", true}) && kept[1].tab == c &&
+          kept[1].directory.empty() && !kept[1].selected);
+
+    // The file gives back what it was given; one that is not whole gives nothing and says so.
+    const std::string path = "terminals.json";
+    std::filesystem::remove(path);
+    {
+        engine::TerminalsFile file(path);
+        std::vector<Kept> read;
+        CHECK(file.load(read).ok() && read.empty() && file.save(kept, 10).ok());
+        kept[0].directory = "/a \"b\"";
+        CHECK(file.save(kept, 10.5).ok());
+        CHECK(engine::TerminalsFile(path).load(read).ok() && read[0].directory == "/a");     // not again within a second
+        CHECK(file.save(kept, 11.5).ok() && engine::TerminalsFile(path).load(read).ok() && read == kept);
+        for (const char* bad : {"", "{}", "{\"version\":2,\"terminals\":[]}", "{\"version\":1,\"terminals\":[[\"7\",\"0\",\"\"]]}",
+                                "{\"version\":1,\"terminals\":[[\"1099511627776\",\"-1\",\"\"]]}"}) {
+            std::ofstream(path, std::ios::trunc) << bad;
+            std::vector<Kept> none;
+            CHECK(!engine::TerminalsFile(path).load(none).ok() && none.empty());
+        }
+        std::filesystem::remove(path);
+    }
+
+    // The same run of the server: each its own tab again, none opened, and one closed since stays closed.
+    const auto strip_without = [](Rig& of) {
+        of.shell.tab_strip() = window::TabStrip{};
+        window::TabState ai;
+        ai.tab_id = ai.session_id = 1;
+        ai.group = window::TabGroup::Ai;
+        ai.title = "ai1";
+        CHECK(of.shell.open_tab(ai).is_ok() && of.shell.select_tab(1, 0).is_ok());
+    };
+    strip_without(r);
+    r.window("w2");
+    kept.push_back({c + 1, (TerminalId{3} << 32) | 99, "/gone", false});
+    r.tabs->restore(kept);
+    CHECK(!r.tabs->kept(r.shell));      // nothing is written over what was not yet taken up
+    r.pump();
+    CHECK(r.strip() == (std::vector<TerminalId>{1, 3, 2}));      // the ended one, which nobody kept, last
+    CHECK(r.tabs->find(a) != nullptr && r.tabs->find(a)->terminal == kept[0].terminal && r.active() == a);
+    CHECK(r.tabs->find(c + 1) == nullptr && r.shells.views.size() == 3);
+
+    // Another run: a new shell in each directory, under the tab's own number, the one that was selected shown.
+    Rig next(4);
+    strip_without(next);
+    next.window("w3");
+    kept.pop_back();
+    next.tabs->restore(kept);
+    next.pump();
+    CHECK(next.shells.views.size() == 2 && next.active() == a && next.tabs->find(a) != nullptr && next.tabs->find(c) != nullptr);
+    CHECK(next.tabs->find(a)->view && next.tabs->find(a)->view->directory == kept[0].directory);
+    CHECK(next.tabs->find(a)->problem.empty() && next.open() > c);
+    // The roster's own choice came after: the restored one shows once more, and once only.
+    CHECK(next.shell.select_tab(1, 0).is_ok());
+    next.tabs->show_restored(next.shell, 0);
+    CHECK(next.active() == a && next.shell.select_tab(1, 0).is_ok());
+    next.tabs->show_restored(next.shell, 0);
+    CHECK(next.active() == 1);
+
+    // An engine that was replaced together with the server: the tabs came over, and have new shells in place.
+    Rig over(5);
+    strip_without(over);
+    window::TabState tab;
+    tab.tab_id = a;
+    tab.session_id = kept[0].terminal;
+    tab.group = window::TabGroup::Terminal;
+    CHECK(over.shell.open_tab(tab).is_ok());
+    over.window("w4");
+    over.tabs->restore(kept);
+    over.tabs->follow(over.shell, 0);
+    CHECK(over.tabs->input(a, "for the old one"));
+    over.pump();
+    CHECK(over.tabs->find(a)->problem.empty() && over.tabs->find(a)->view && over.shells.told.empty());
+
+    // At most as many as v1.
+    Rig many(6);
+    many.window("w5");
+    std::vector<Kept> forty;
+    for (std::uint64_t i = 0; i < 40; ++i) forty.push_back({WindowTerminals::kFirstTab + i, 1, "/", false});
+    many.tabs->restore(forty);
+    many.pump();
+    CHECK(many.shells.views.size() == WindowTerminals::kMostRestored);
+}
+
+void test_places_come_over() {
+    window::WindowHandoverState state, back;
+    state.tab_places = {{"terminal:1099511627776", "ais"}, {"ai:one", ""}};
+    CHECK(window::decode_window_handover(window::encode_window_handover(state), back).is_ok());
+    CHECK(back.tab_places == state.tab_places);
+    state.tab_places.clear();
+    CHECK(window::decode_window_handover(window::encode_window_handover(state), back).is_ok() && back.tab_places.empty());
+}
+
 }  // namespace
 
 int main() {
@@ -318,6 +431,8 @@ int main() {
     test_reopened_in_order_and_place();
     test_shown_before();
     test_another_windows();
+    test_the_next_launch();
+    test_places_come_over();
     if (failures != 0) return 1;
     std::printf("app_engine_window_terminals_test: ok\n");
     return 0;

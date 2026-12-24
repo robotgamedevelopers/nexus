@@ -474,6 +474,15 @@ void test_ssh() {
     CHECK(titled(id, "own"));
     r.window.input(id, "sleep 0.7; " + title("later") + "\r");
     CHECK(titled(id, "later"));
+    // Where it works, by the process, and by its own word before that.
+    const auto in = [&](TerminalId of, const std::string& directory) {
+        return r.until([&] { const auto v = r.find(of); return v && v->directory == directory; });
+    };
+    CHECK(in(id, work));
+    r.window.input(id, "cd /\r");
+    CHECK(in(id, "/"));
+    r.window.input(id, "printf '\\033]7;file://%s/said%%20so\\007' \"$(hostname)\"\r");
+    CHECK(in(id, "/said so"));
     // A shell that ends with its ssh still in front has its own title again.
     r.window.input(id, work + "/ssh -c 'echo $PPID > " + work + "/pid; read x' nova@space\r");
     CHECK(titled(id, "space"));

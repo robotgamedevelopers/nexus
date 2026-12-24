@@ -162,6 +162,10 @@ public:
         const PrStringView t = prVtermTitle(vterm_);
         return t.data != nullptr ? std::string(t.data, t.size) : std::string();
     }
+    std::string directory_url() const override {
+        const PrStringView url = prVtermWorkingDirectory(vterm_);
+        return url.data != nullptr ? std::string(url.data, url.size) : std::string();
+    }
     std::uint64_t row_revision(std::uint32_t row) const override {
         return prVtermLine(vterm_, prVtermScrollbackCount(vterm_) + row).revision;
     }

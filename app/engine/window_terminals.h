@@ -19,6 +19,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -43,10 +44,32 @@ public:
                double now_s);
     void reopen();
 
+    // The terminals a window had, as the next launch takes them up (terminals_file.h).
+    struct Kept {
+        std::uint64_t tab = 0;                  // its tab's number, which it has again: the tabs' places name it by that
+        terminals::TerminalId terminal = 0;     // 0: it had not come yet
+        std::string directory;
+        bool selected = false;
+        bool operator==(const Kept& o) const {
+            return tab == o.tab && terminal == o.terminal && directory == o.directory && selected == o.selected;
+        }
+    };
+    // Terminal tabs are numbered from here: the window's other tabs are numbered from 1 up, and never get this far.
+    static constexpr std::uint64_t kFirstTab = std::uint64_t{1} << 40;
+    static constexpr std::size_t kMostRestored = 32;    // new shells at a launch, v1.0.80's
+    // Before the first follow(): at the server's first state, those of its run still there have their own tabs, and those
+    // of an earlier run a new shell each, in the directory it was in.
+    void restore(std::vector<Kept> kept);
+    // Once more after the AIs' tabs came and one of them was selected: the restored tab that was selected.
+    void show_restored(window::WindowShell& shell, double now_s);
+    // The terminals now, in the strip's order; nothing before restore's were taken up.
+    std::optional<std::vector<Kept>> kept(const window::WindowShell& shell) const;
+
     struct Tab {
         std::string opener;                 // this window's name for it; empty for one adopted
         terminals::TerminalId terminal = 0; // 0 while it waits
         std::uint32_t epoch = 0;            // the server's run when the state first held it
+        std::string directory;              // where its shell was asked to start
         std::string problem;                // why it shows no shell, a code: "restarted", or a refusal's
         terminals::TerminalRef view;        // its screen as last brought; null until this window's link first does
         terminals::InputBytes held;         // typed while it waits, for its shell or for the first of its screen
@@ -64,7 +87,8 @@ public:
     bool resize(std::uint64_t tab, std::uint32_t columns, std::uint32_t rows);
 
 private:
-    std::uint64_t add_tab(window::WindowShell& shell, const std::string& title);
+    std::uint64_t add_tab(window::WindowShell& shell, const std::string& title, std::uint64_t id = 0);
+    void take_up(window::WindowShell& shell, double now_s);
     std::string next_opener();
     void adopt(window::WindowShell& shell);
     void bind(window::WindowShell& shell, std::uint64_t tab, Tab& t, const terminals::TerminalRef& view);
@@ -81,6 +105,9 @@ private:
     // Closed by this window, each with its opener as it was then, until the state no longer holds it, or holds it under
     // another's: a reopen's.
     std::map<terminals::TerminalId, std::string> closing_;
+    std::vector<Kept> restored_;            // to take up
+    bool taken_up_ = false;
+    std::uint64_t restored_selected_ = 0;
     std::set<std::string> orphans_;                         // openers of tabs closed while they waited
     std::vector<std::string> reopening_;                    // openers of the reopens asked for, in that order
     std::vector<std::uint64_t> shown_;                      // the tabs shown, each once, the last one last

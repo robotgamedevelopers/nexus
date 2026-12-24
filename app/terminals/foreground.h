@@ -16,6 +16,12 @@ int foreground_group(int shell);
 // it on the way is overwritten.
 std::vector<std::string> arguments_of(int leader, std::string_view program);
 
+// The directory the process `leader` works in; empty if it is gone or the system will not say.
+std::string directory_of(int leader);
+// The path in `url`, a program's word for its directory (OSC 7): of a file URL that names this machine, `host`, or none.
+// Empty for any other: a shell beyond an ssh speaks of a directory that is not here. Pure.
+std::string path_of_url(std::string_view url, std::string_view host);
+
 // The terminal's foreground group in /proc/<pid>/stat's line (tpgid, the eighth field, read after the last ")", since the
 // command name between parentheses may hold spaces and parentheses): -1 for no terminal, or no stat line. Pure.
 int terminal_group_of_stat(std::string_view stat);

@@ -10,6 +10,7 @@
 #include "app/engine/composer_checkpoint.h"
 #include "app/engine/roster_selection.h"
 #include "app/engine/tab_layout.h"
+#include "app/engine/terminals_file.h"
 #include "app/engine/tab_order.h"
 #include "app/engine/server_dashboards.h"
 #include "app/engine/session_facts.h"
@@ -5628,6 +5629,14 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
         if (const auto status = tab_layout_->load(shell_.tab_places()); !status.ok()) {
             std::fprintf(stderr, "nexus window: the groups of the tabs: %s\n", status.what.c_str());
         }
+        if (terminal_tabs_) {
+            terminals_file_ = std::make_unique<TerminalsFile>((home / "terminals.json").string());
+            std::vector<WindowTerminals::Kept> kept;
+            if (const auto status = terminals_file_->load(kept); !status.ok()) {
+                std::fprintf(stderr, "nexus window: the terminals of the last launch: %s\n", status.what.c_str());
+            }
+            terminal_tabs_->restore(std::move(kept));
+        }
         roster_selection_ = std::make_unique<RosterSelection>(cfg_.roster_selection_path);
         if (const auto status = roster_selection_->load(); !status.ok()) {
             std::fprintf(stderr, "nexus window: roster selection: %s\n", status.what.c_str());
@@ -5854,7 +5863,10 @@ void UnifiedWindowEngine::sync_roster_tabs() {
         }
     }
     if (roster_selection_) {
-        if (restore_roster_selection_) roster_selection_->restore(shell_);
+        if (restore_roster_selection_) {
+            roster_selection_->restore(shell_);
+            if (terminal_tabs_) terminal_tabs_->show_restored(shell_, 0.0);
+        }
         restore_roster_selection_ = false;
         roster_selection_ready_ = true;
     }
@@ -6094,7 +6106,13 @@ sync::Status UnifiedWindowEngine::tick_window_sync() {
     if (!win_sync_ || awaiting_window_handover_) return sync::Status::ok();
     if (terminal_tabs_) {
         const auto at = cfg_.frame_time_override ? cfg_.frame_time_override(input_frame_seq_) : AnimationClock::Clock::now();
-        terminal_tabs_->follow(shell_, std::chrono::duration<double>(at.time_since_epoch()).count());
+        const double now_s = std::chrono::duration<double>(at.time_since_epoch()).count();
+        terminal_tabs_->follow(shell_, now_s);
+        if (const auto kept = terminal_tabs_->kept(shell_); terminals_file_ && kept) {
+            if (const auto status = terminals_file_->save(*kept, now_s); !status.ok()) {
+                std::fprintf(stderr, "nexus window: could not save the terminals: %s\n", status.what.c_str());
+            }
+        }
     }
     if (composer_checkpoint_) {
         win_sync_->allow_checkpointed_commands(composer_checkpoint_->persisted_commands());

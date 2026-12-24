@@ -6,7 +6,7 @@
 namespace nexus::app::terminals {
 
 bool TerminalView::operator==(const TerminalView& x) const {
-    if (id != x.id || opener != x.opener || title != x.title || columns != x.columns || rows != x.rows ||
+    if (id != x.id || opener != x.opener || title != x.title || directory != x.directory || columns != x.columns || rows != x.rows ||
             cursor_column != x.cursor_column || cursor_row != x.cursor_row || cursor_hidden != x.cursor_hidden ||
             modes != x.modes || ended != x.ended || lines.size() != x.lines.size() || alternate != x.alternate ||
             history_first != x.history_first || history_size() != x.history_size()) {

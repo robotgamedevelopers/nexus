@@ -18,7 +18,7 @@ using store::Reader;
 using store::Writer;
 
 constexpr std::uint32_t kMagic = 0x4D54584Eu;   // "NXTM"
-constexpr std::uint16_t kVersion = 2;
+constexpr std::uint16_t kVersion = 3;
 
 // Frame types.
 constexpr std::uint8_t kGreeting = 1;   // server: epoch. To a window that speaks before a hello on this link: say it.
@@ -271,7 +271,9 @@ private:
             return true;
         }
         const std::string title = cut(v.title, kMaxText), ended = cut(v.ended, kMaxText);
-        if (!room(w, 1 + 8 + 1 + 8 + 8 + 4 * 5 + v.opener.size() + title.size() + v.modes.size() + ended.size() + 4 * 4 +
+        // One cut short would be another directory.
+        const std::string directory = v.directory.size() <= kMaxText ? v.directory : std::string();
+        if (!room(w, 1 + 8 + 1 + 8 + 8 + 4 * 5 + v.opener.size() + title.size() + v.modes.size() + ended.size() + directory.size() + 4 * 5 +
                          2)) {
             return false;
         }
@@ -280,6 +282,7 @@ private:
         w.u64(v.id);
         w.str(v.opener);
         w.str(title);
+        w.str(directory);
         w.u32(v.columns);
         w.u32(v.rows);
         w.u32(v.cursor_column);
@@ -784,6 +787,7 @@ bool TerminalWindowLink::take_state(ByteSpan body) {
         v->id = id;
         v->opener = r.str_at_most(kMaxToken);
         v->title = r.str_at_most(kMaxText);
+        v->directory = r.str_at_most(kMaxText);
         v->columns = r.u32();
         v->rows = r.u32();
         v->cursor_column = r.u32();

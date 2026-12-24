@@ -218,6 +218,15 @@ void argumentsAreReadUntilSettled() {
     CHECK(foreground_unsettled(11, 12, 10, "space"));   // one ssh after another
 }
 
+void aDirectoryIsReadOfItsUrl() {
+    CHECK(path_of_url("file:///work/a%20b", "here") == "/work/a b");
+    CHECK(path_of_url("file://here/work", "here") == "/work" && path_of_url("file://localhost/", "here") == "/");
+    CHECK(path_of_url("file://beyond/work", "here").empty());
+    CHECK(path_of_url("/work", "here").empty() && path_of_url("file://here", "here").empty());
+    CHECK(path_of_url("file:///a%2", "").empty() && path_of_url("file:///a%zz", "").empty() &&
+          path_of_url("file:///a%00b", "").empty());
+}
+
 void aHostIsShownPlain() {
     CHECK(remote_label("nova@a\033]0;b\007\n", {}) == "a]0;b");
     CHECK(remote_label(std::string(4000, 'x'), {}).size() == 255);
@@ -237,6 +246,7 @@ int main() {
     cmdlineGivesTheArguments();
     argumentsAreReadUntilSettled();
     aHostIsShownPlain();
+    aDirectoryIsReadOfItsUrl();
     if (failures != 0) return 1;
     std::printf("app_terminal_label_test: ok\n");
     return 0;

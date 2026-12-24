@@ -39,6 +39,7 @@ struct TerminalShells::Running {
     bool looked = false;
     std::string remote;             // where that group's ssh goes; empty when it is not ssh
     TabLabel label;
+    std::string directory;          // where the foreground worked at the last look
     std::uint32_t columns = 0, rows = 0;
     TerminalRef shown;              // the view last given, while nothing it shows changed
     std::uint64_t shown_revision = 0;
@@ -71,6 +72,14 @@ bool gone(platform::Process& p, platform::ExitStatus& status) {
 }
 
 double seconds() { return std::chrono::duration<double>(Clock::now().time_since_epoch()).count(); }
+
+const std::string& host_name() {
+    static const std::string name = [] {
+        char given[256] = {};
+        return ::gethostname(given, sizeof given - 1) == 0 ? std::string(given) : std::string();
+    }();
+    return name;
+}
 
 // A directory a shell can start in.
 bool can_enter(const std::string& path) { return is_directory(path) && ::access(path.c_str(), X_OK) == 0; }
@@ -209,6 +218,7 @@ void TerminalShells::spawn(const TerminalEffect& e) {
         return;
     }
     t.process = std::move(process);
+    t.directory = o.directory;
 }
 
 void TerminalShells::flush(Running& t) {
@@ -286,7 +296,12 @@ void TerminalShells::watch(Running& t) {
     t.foreground = group;
     t.title = own_title(t);
     t.label.observe(t.remote, t.title, seconds());
-    if (t.shown && t.shown->title != t.label.label(t.title)) changed_ = true;
+    // Its own word for it, else the process's (v1: prTerminalWorkingDirectory); the last known where neither says.
+    std::string directory = path_of_url(t.screen->directory_url(), host_name());
+    if (directory.empty()) directory = directory_of(group);
+    if (directory.empty()) directory = directory_of(shell);
+    if (!directory.empty()) t.directory = std::move(directory);
+    if (t.shown && (t.shown->title != t.label.label(t.title) || t.shown->directory != t.directory)) changed_ = true;
 }
 
 bool TerminalShells::serve() {
@@ -374,6 +389,7 @@ TerminalRef TerminalShells::view(Running& t) {
     const std::uint64_t revision = t.screen ? t.screen->revision() : 0;
     const std::string title = t.screen ? t.label.label(own_title(t)) : std::string();
     if (t.shown && t.shown_revision == revision && t.shown->title == title &&
+        t.shown->directory == t.directory &&
         t.shown->modes == modes && t.shown->ended == t.ended &&
         t.shown->columns == t.columns && t.shown->rows == t.rows) {
         return t.shown;
@@ -382,6 +398,7 @@ TerminalRef TerminalShells::view(Running& t) {
     v->id = t.id;
     v->opener = t.opener;
     v->title = title;
+    v->directory = t.directory;
     v->modes = modes;
     v->ended = t.ended;
     v->columns = t.columns;

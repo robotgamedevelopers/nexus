@@ -310,12 +310,61 @@ void test_terminals(const char* repo_root) {
     }
 }
 
+// A launch after another: the shell of each terminal tab starts where the last one worked, in the tab's place, selected.
+void test_next_launch(const char* repo_root) {
+    Scratch state("nexus-prax-launch"), home("nexus-prax-launch-home"), kept("nexus-prax-launch-window");
+    ::setenv("SHELL", "/bin/sh", 1);
+    ::setenv("HOME", home.path.c_str(), 1);
+    ::setenv("PS1", "$ ", 1);
+    const auto sub = std::filesystem::canonical(home.path) / "a place";
+    std::filesystem::create_directories(sub);
+    write_roster_fixtures(state.path, R"({"version":2,"ais":[{"name":"alpha","accounts":["fixture"],"admin":true}]})");
+    PerSessionMockHost host([](const std::string&, std::string_view) { return std::vector<std::string>{}; });
+    bus::ManualClock clock;
+    engine::EngineConfig config;
+    config.state_dir = state.path.string();
+    config.game_dir = repo_root;
+    config.day1_bridge_nova_clis = false;
+    config.server_guid = "0193a6f2-4c1e-7d3b-9a52-61f0c8e2b845";
+    config.clock_override = &clock;
+    config.driver_process_host_override = &host;
+    config.local_roster_window = true;
+    config.window_painter = window_prax::make_prax_painter();
+    config.terminal_screens = terminals::vterm_screens();
+    config.roster_selection_path = (kept.path / "roster-selection").string();
+    std::uint64_t tab = 0;
+    for (const bool first : {true, false}) {
+        engine::UnifiedServerEngine server(config);
+        const auto opening = server.open();
+        if (!opening.ok()) throw std::runtime_error("server: " + opening.what);
+        Desktop desktop(server, config);
+        Rig w{server, desktop, {}};
+        w.step();
+        if (first) {
+            w.key('t', ci::mod::super);
+            require(w.tabs().size() == 1, "a terminal");
+            tab = w.active();
+            w.run("cd 'a place'; echo there-$((6*7))");
+            require(w.shows(tab, "there-42"), "it goes to a directory");
+            require(w.until([&] { return read_file(kept.path / "terminals.json").find("a place") != std::string::npos; }),
+                    "which the window keeps");
+        } else {
+            require(w.until([&] { return w.tabs().size() == 1 && w.screen(w.tabs()[0].tab_id) != nullptr; }),
+                    "the next launch has the terminal again");
+            require(w.tabs()[0].tab_id == tab && w.active() == tab, "under its number, selected");
+            w.run("pwd");
+            require(w.shows(tab, "a place"), "and its shell is where the last one was");
+        }
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     try {
         require(argc == 2, "expected the Nexus source root");
         test_terminals(argv[1]);
+        test_next_launch(argv[1]);
         std::cout << "engine_desktop_prax_terminal_test: ok\n";
         return 0;
     } catch (const std::exception& e) {

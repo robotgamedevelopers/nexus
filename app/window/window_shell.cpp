@@ -14,7 +14,7 @@ namespace nexus::app::window {
 
 namespace {
 inline constexpr std::uint32_t kHandoverMagic = 0x3148574Eu;  // "NWH1"
-inline constexpr std::uint16_t kHandoverVersion = 6u;
+inline constexpr std::uint16_t kHandoverVersion = 7u;
 
 std::uint32_t float_to_bits(float v) noexcept {
     std::uint32_t bits = 0;
@@ -82,7 +82,8 @@ store::Bytes encode_window_handover(const WindowHandoverState& st) {
     const bool has_text_quotes = std::any_of(st.session_drafts.begin(), st.session_drafts.end(),
         [](const auto& draft) { return !draft.second.quoted_text_blocks.empty(); });
     w.u32(kHandoverMagic);
-    w.u16(has_text_quotes ? kHandoverVersion : 5u);
+    // The oldest version that holds it, for a window of an earlier build: 6 has quotes, 7 the places too.
+    w.u16(!st.tab_places.empty() ? kHandoverVersion : has_text_quotes ? 6u : 5u);
     w.u8(st.lock_enabled ? 1 : 0);
     w.u8(st.locked ? 1 : 0);
     w.u64(st.active_tab_id);
@@ -129,7 +130,7 @@ store::Bytes encode_window_handover(const WindowHandoverState& st) {
             w.u32(img.header.height_px);
             w.bytes(store::ByteSpan(img.original_bytes));
         }
-        if (has_text_quotes) {
+        if (has_text_quotes || !st.tab_places.empty()) {
             w.u32(static_cast<std::uint32_t>(kv.second.quoted_text_blocks.size()));
             for (const auto& quote : kv.second.quoted_text_blocks) w.str(quote);
         }
@@ -209,6 +210,14 @@ store::Bytes encode_window_handover(const WindowHandoverState& st) {
         w.u8(kv.second.out ? 1u : 0u);
         w.u64(kv.second.reset_at);
         w.str(kv.second.account);
+    }
+
+    if (!st.tab_places.empty()) {
+        w.u32(static_cast<std::uint32_t>(st.tab_places.size()));
+        for (const TabPlace& place : st.tab_places) {
+            w.str(place.key);
+            w.str(place.group);
+        }
     }
 
     const std::uint32_t crc = store::crc32c(store::ByteSpan(w.out()));
@@ -436,6 +445,18 @@ Status decode_window_handover(store::ByteSpan data, WindowHandoverState& out) {
                 if (!r.ok()) return Status::refused("window handover corrupt credits status");
                 st.session_credits[sid] = std::move(cr);
             }
+        }
+    }
+
+    if (version >= 7u) {
+        const std::uint32_t places = r.u32();
+        if (!r.ok() || places > 4096u) return Status::refused("window handover invalid place count");
+        for (std::uint32_t i = 0; i < places; ++i) {
+            TabPlace place;
+            place.key = r.str();
+            place.group = r.str();
+            if (!r.ok()) return Status::refused("window handover corrupt place");
+            st.tab_places.push_back(std::move(place));
         }
     }
 
@@ -1917,6 +1938,7 @@ store::Bytes WindowShell::save_handover() const {
         st.session_transcripts[kv.first] = kv.second.export_handover();
     }
     st.session_credits = session_credits_;
+    st.tab_places = tab_places_;
     return encode_window_handover(st);
 }
 
@@ -1963,6 +1985,7 @@ void WindowShell::restore_handover_state(WindowHandoverState st) {
         transcripts_.emplace(kv.first, std::move(tx));
     }
     session_credits_ = std::move(st.session_credits);
+    if (!st.tab_places.empty()) tab_places_ = std::move(st.tab_places);
     if (st.lock_enabled && st.locked) {
         lock_.relock(LockReason::Launch);
     }

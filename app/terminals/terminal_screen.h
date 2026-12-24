@@ -27,6 +27,8 @@ public:
     virtual Extent extent() const = 0;
     virtual Cursor cursor() const = 0;
     virtual std::string title() const = 0;
+    // The directory the program last said it works in (OSC 7), as the file URL it gave; empty: none.
+    virtual std::string directory_url() const { return {}; }
     // Changes whenever row `row` (0 is the top) does; no two contents of any row share one.
     virtual std::uint64_t row_revision(std::uint32_t row) const = 0;
     // Row `row` as text with SGR sequences from the default pen (terminal_view.h clean_row).

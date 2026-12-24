@@ -27,17 +27,20 @@ aw::TabState tab(char name) {
     aw::TabState t;
     t.tab_id = static_cast<std::uint64_t>(name);
     t.title = std::string(1, name);
-    t.group = name == 'a' ? aw::TabGroup::Ai : name == 'd' ? aw::TabGroup::Dashboard : aw::TabGroup::Terminal;
+    t.group = name == 'a' ? aw::TabGroup::Ai : name == 'd' ? aw::TabGroup::Dashboard : name == 'm' ? aw::TabGroup::Terminal
+              : aw::TabGroup::Ai;
+    t.ai_opened_secondary = name == 't';
     return t;
 }
 
 std::string row(const std::string& name, const std::string& group) { return "<<\"" + name + "\", \"" + group + "\">>"; }
 
-// The places in the model's names: an AI's and a dashboard's tab by name, the terminal's by its id.
+// The places in the model's names: an AI's and a dashboard's tab by name, the terminal's and the one an AI opened by id.
 std::string rows(const std::vector<aw::TabPlace>& places) {
     std::string out = "<<";
     for (const auto& p : places) {
-        const std::string name = p.key == "ai:a" ? "a" : p.key == "dashboard:d" ? "d" : p.key == ae::tab_key(tab('t')) ? "t" : p.key;
+        const std::string name = p.key == "ai:a" ? "a" : p.key == "dashboard:d" ? "d" : p.key == ae::tab_key(tab('t')) ? "t"
+                                 : p.key == ae::tab_key(tab('m')) ? "m" : p.key;
         out += (out.size() > 2 ? ", " : "") + row(name, p.group);
     }
     return out + ">>";
@@ -65,7 +68,7 @@ int main(int argc, char** argv) {
         std::string did;
         const auto roll = rng() % 10u;
         if (roll < 4) {
-            const char name = "adt"[rng() % 3u];
+            const char name = "admt"[rng() % 4u];
             const bool there = strip->find_tab(static_cast<std::uint64_t>(name)) != nullptr;
             const auto done = there ? strip->close_tab(static_cast<std::uint64_t>(name)) : strip->add_tab(tab(name));
             if (!done.is_ok()) return 1;

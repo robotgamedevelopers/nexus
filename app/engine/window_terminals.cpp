@@ -1,6 +1,7 @@
 #include "app/engine/window_terminals.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <utility>
 #include <vector>
 
@@ -10,13 +11,11 @@ namespace tm = nexus::app::terminals;
 
 namespace {
 
-// Terminal tabs are numbered from here: the window's other tabs are numbered from 1 up, and never get this far.
-constexpr std::uint64_t kFirstTerminalTab = std::uint64_t{1} << 40;
 constexpr std::size_t kMostTitle = 512;            // a tab strip's bound (app/window/chrome.cpp)
 
 // A program's title as a tab's: whole characters of UTF-8 alone, at most kMostTitle bytes. The state goes to the game as
 // JSON, which takes nothing else, and a title is whatever a program wrote.
-std::string title_of(const std::string& given) {
+std::string title_of(const std::string& given, std::size_t most = kMostTitle) {
     std::string out;
     for (std::size_t i = 0; i < given.size();) {
         const auto lead = static_cast<unsigned char>(given[i]);
@@ -33,7 +32,7 @@ std::string title_of(const std::string& given) {
             ++i;
             continue;
         }
-        if (out.size() + n > kMostTitle) break;
+        if (out.size() + n > most) break;
         out.append(given, i, n);
         i += n;
     }
@@ -69,7 +68,7 @@ std::size_t first_terminal_index(const window::WindowShell& shell) {
 
 }  // namespace
 
-WindowTerminals::WindowTerminals(tm::TerminalWindowLink& link) : link_(link), next_tab_(kFirstTerminalTab) {}
+WindowTerminals::WindowTerminals(tm::TerminalWindowLink& link) : link_(link), next_tab_(kFirstTab) {}
 
 WindowTerminals::~WindowTerminals() {
     for (auto& [id, t] : tabs_) tm::wipe(t.held);
@@ -82,9 +81,10 @@ const WindowTerminals::Tab* WindowTerminals::find(std::uint64_t tab) const {
 
 std::string WindowTerminals::next_opener() { return link_.token() + "/" + std::to_string(next_name_++); }
 
-std::uint64_t WindowTerminals::add_tab(window::WindowShell& shell, const std::string& title) {
+std::uint64_t WindowTerminals::add_tab(window::WindowShell& shell, const std::string& title, std::uint64_t id) {
     window::TabState tab;
-    tab.tab_id = next_tab_++;
+    tab.tab_id = id != 0 ? id : next_tab_;
+    next_tab_ = std::max(next_tab_, tab.tab_id + 1);
     tab.group = window::TabGroup::Terminal;
     tab.title = title;
     return shell.tab_strip().add_background_tab(tab).is_ok() ? tab.tab_id : 0;
@@ -108,6 +108,73 @@ void WindowTerminals::bind(window::WindowShell& shell, std::uint64_t tab, Tab& t
     t.terminal = view->id;
     t.epoch = link_.epoch();
     bring(t, view);
+}
+
+void WindowTerminals::restore(std::vector<Kept> kept) {
+    restored_ = std::move(kept);
+    for (const Kept& k : restored_) next_tab_ = std::max(next_tab_, k.tab + 1);
+}
+
+void WindowTerminals::take_up(window::WindowShell& shell, double now_s) {
+    taken_up_ = true;
+    std::size_t started = 0, left = 0;
+    for (const Kept& k : std::exchange(restored_, {})) {
+        const auto had = tabs_.find(k.tab);     // over from an engine before, or none
+        if (had != tabs_.end() && had->second.terminal != k.terminal) continue;
+        if (tm::epoch_of(k.terminal) == link_.epoch()) {
+            // The same run: its own tab again where it is still there. One closed since stays closed.
+            const auto& views = link_.terminals();
+            const auto v = std::find_if(views.begin(), views.end(), [&](const auto& x) { return x->id == k.terminal; });
+            if (v == views.end() || had != tabs_.end() || add_tab(shell, title_of((*v)->title), k.tab) == 0) continue;
+            Tab t;
+            t.sent_columns = (*v)->columns;
+            t.sent_rows = (*v)->rows;
+            bind(shell, k.tab, t, *v);
+            tabs_.emplace(k.tab, std::move(t));
+        } else {
+            if (started == kMostRestored) {
+                ++left;
+                continue;
+            }
+            if (had == tabs_.end() && add_tab(shell, "", k.tab) == 0) continue;
+            ++started;
+            Tab& t = tabs_[k.tab];
+            t.opener = next_opener();
+            t.terminal = 0;
+            t.epoch = 0;
+            t.problem.clear();
+            tm::wipe(t.held);       // typed for the shell that is gone
+            t.directory = k.directory;
+            t.sent_columns = t.columns;
+            t.sent_rows = t.rows;
+            link_.create(t.opener, k.directory, t.columns, t.rows);
+            if (auto* tab = shell.tab_strip().find_tab_mut(k.tab)) tab->session_id = 0;
+        }
+        if (k.selected) restored_selected_ = k.tab;
+    }
+    if (left != 0) {
+        std::fprintf(stderr, "nexus window: %zu terminals of the last launch are not opened again: %zu is the most\n", left,
+                     kMostRestored);
+    }
+    if (restored_selected_ != 0) (void)shell.select_tab(restored_selected_, now_s);
+}
+
+void WindowTerminals::show_restored(window::WindowShell& shell, double now_s) {
+    if (restored_selected_ != 0) (void)shell.select_tab(std::exchange(restored_selected_, 0), now_s);
+}
+
+std::optional<std::vector<WindowTerminals::Kept>> WindowTerminals::kept(const window::WindowShell& shell) const {
+    if (!taken_up_) return std::nullopt;
+    std::vector<Kept> out;
+    for (const std::uint64_t id : terminal_tabs(shell)) {
+        const Tab* t = find(id);
+        // One that says why it has no shell, or whose shell has ended, is not opened again.
+        if (t == nullptr || !t->problem.empty() || (t->view && !t->view->ended.empty())) continue;
+        const std::string& directory = t->view ? t->view->directory : t->directory;
+        out.push_back({id, t->terminal, title_of(directory, directory.size()) == directory ? directory : std::string(),
+                       id == shell.tab_strip().active_tab_id()});
+    }
+    return out;
 }
 
 // Its screen came: what waited for the first of it goes, the size before what was typed.
@@ -158,6 +225,7 @@ bool WindowTerminals::open(window::WindowShell& shell, const std::string& direct
     if (id == 0) return false;
     Tab t;
     t.opener = next_opener();
+    t.directory = directory;
     link_.create(t.opener, directory, columns_, rows_);
     t.sent_columns = columns_;
     t.sent_rows = rows_;
@@ -268,6 +336,8 @@ void WindowTerminals::follow(window::WindowShell& shell, double now_s) {
         if (v && it->second.empty() && asked(v->opener) == reopening_.end()) it->second = v->opener;
         it = v && v->opener == it->second ? std::next(it) : closing_.erase(it);
     }
+
+    if (!taken_up_) take_up(shell, now_s);
 
     std::set<tm::TerminalId> shown;
     std::vector<std::uint64_t> gone;
