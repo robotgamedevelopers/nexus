@@ -1,4 +1,9 @@
-"""The prompt: which keys send, hold and clear, and what each does, as a list of actions.
+"""The prompt: its box, the bubbles that stand above it, which keys send, hold and clear, and what each does.
+
+The window composes three things from here: view(state, layer), the prompt's box under the conversation; bubbles(state,
+layer), what the person said that the conversation does not show yet, which stand under its last entry; and event(state,
+event, layer). The draft itself never comes here: the engine's prompt (app/window_prax/elements/prompt.h names every field
+of its node) edits it, and draws it, from the look below.
 
 The engine (app/engine/prompt_keys.cpp) calls two functions here, from its key press:
 
@@ -16,7 +21,9 @@ clear_prompt, prompt_notice (text). v1.0.80: src/view.cpp promptKey, src/frame_h
 
 load("scripts/views/attachments.star", "attachment_uploading_text")
 load("scripts/views/commands.star", "PROMPT_SEND_KEYS", "prompt_key", "slash_command")
-load("scripts/views/window_config.star", "CLEAR_DRAFT_KEYS", "client_config", "normal_chord", "send_chords")
+load("scripts/views/window_config.star", "CLEAR_DRAFT_KEYS", "client_config", "normal_chord", "prompt_style", "send_chords", "ui_keys")
+load("scripts/views/window_reply.star", "PROMPT_PADDING_X", "reply_look")
+load("scripts/views/window_transcript.star", "CARET_HEIGHT", "PROMPT_HEIGHT", "entry_look")
 load("scripts/views/window_words.star", "say")
 
 # No __exports__: these are the window's own calls (StarlarkHost::call), not functions an AI may call by RPC.
@@ -26,6 +33,7 @@ NUDGE_CUE = "nudge"
 HOLD_CUE = "hold"
 SEND_CUE = "send"
 CLEAR_CUE = "discard"
+COPY_CUE = "copy"                    # a copy or a cut of a quote
 
 # What prompt_key may ask for that this window does itself. Its other window commands (/help, /load, /new, ...) go to the
 # server as typed, which says what it can do with each, until the piece that shows them carries them out.
@@ -93,6 +101,206 @@ def prompt_actions(state, layer = {}):
                 continue
             out += ([_sound(SEND_CUE)] if _is_goal(text) or not command else []) + [{"do": "send_draft"}]
     return out
+
+# ---- The box ----------------------------------------------------------------------------------------------------------
+
+# What v1.0.80 kept in code (src/window_app.h PromptStyle and TranscriptStyle, src/style.h, src/view.cpp), each the default
+# of a setting of the same name.
+MAX_LINES = 8                        # prompt_style.max_lines: it grows this far, then scrolls
+TEXT_LIMIT = 32 * 1024               # bytes of a draft, the server's own limit
+STYLED_SPANS = 64                    # the Markdown spans that take their faces
+BOLD_WEIGHT = 700                    # ui_style.bold_weight
+SCANNER_CURVE = [[0, 0], [0.5, 1], [1, 0]]
+SCANNER_SECONDS = 1.5
+SCANNER_PEAK = 3
+SCANNER_PULSE_FLOOR = 0.12
+
+def _shows(state):
+    return bool(state.get("session", {}).get("id", ""))
+
+def _covered(state):
+    """Whether a menu or a card has the keys: the prompt shows no caret and no selection meanwhile."""
+    return bool(state.get("menu", {}).get("open")) or bool(state.get("modal", {}).get("open"))
+
+def _chords(config, name, platform):
+    chord = normal_chord(ui_keys(config, platform).get(name, ""), platform)
+    return [chord] if chord else []
+
+def prompt_node(state, layer = {}, scale = 1):
+    """The prompt of the session the window shows."""
+    config = client_config(layer)
+    ui, style, prompt = config["ui_style"], config["transcript_style"], prompt_style(config)
+    platform = state.get("window", {}).get("platform", "macos")
+    caret = prompt.get("caret_height", CARET_HEIGHT) * scale
+    return {
+        "kind": "prompt",
+        "key": "prompt",
+        "session": state["session"]["id"],
+        "active": not _covered(state),
+        # Typing anywhere in an AI's tab types here, but while the find bar or a selected message has the keys.
+        "focus": not state.get("find", {}).get("open", False) and not state.get("transcript", {}).get("selected", False),
+        "animate": style["idle_animations"] == True,
+        "limit": TEXT_LIMIT,
+        "spans": STYLED_SPANS,
+        "width_percent": prompt["width"],
+        "height": prompt.get("height", PROMPT_HEIGHT) * scale,
+        "padding_x": prompt.get("padding_x", PROMPT_PADDING_X) * scale,
+        "line_pitch": ui["line_pitch"] * scale,
+        "max_lines": prompt.get("max_lines", MAX_LINES),
+        "fill": prompt["fill"],
+        "border": prompt["border"],
+        "border_width": ui["prompt_border_width"],
+        "radius": prompt["radius"] * scale,
+        "ink": prompt["ink"],
+        "bold": prompt["bold"],
+        "bold_weight": ui.get("bold_weight", BOLD_WEIGHT),
+        "strong_weight": config.get("message_card", {}).get("email_weight", BOLD_WEIGHT),
+        "normal_weight": ui["normal_weight"],
+        "markup_opacity": ui["prompt_markup_opacity"],
+        "text_peak": prompt["text_peak"],
+        # Its quotes, code and links as the message it will be shows them.
+        "text": reply_look(layer, "person", scale),
+        "copy": _chords(config, "copy", platform),
+        "cut": _chords(config, "cut", platform),
+        "caret": {
+            "ink": prompt["caret_ink"],
+            "off": prompt["fill"],
+            "height": caret,
+            "width": caret * prompt["caret_aspect"],
+            "radius": prompt["caret_radius"] * scale,
+            "offset_y": prompt["caret_offset_y"] * scale,
+            "gap": prompt["caret_gap"] * scale,
+            "thin": ui["insertion_caret_width"] * scale,
+            "thin_min": ui["insertion_caret_min_width"],
+            # Its light is the scanner's one lamp's, half a cycle from it.
+            "dim": ui["scanner_dim_gain"],
+            "core": ui["scanner_core"],
+            "peak": style.get("scanner_peak", SCANNER_PEAK),
+            "glow_radius": ui["scanner_glow_radius"] * scale,
+            "glow_strength": ui["scanner_glow_strength"],
+            "curve": style.get("scanner_curve", SCANNER_CURVE),
+            "motion": style.get("scanner_motion", "ease"),
+            "seconds": style.get("scanner_seconds", SCANNER_SECONDS),
+            "floor": style.get("scanner_pulse_floor", SCANNER_PULSE_FLOOR),
+        },
+        "selection": {
+            "opacity": ui["selection_opacity"],
+            "floor": ui["caret_floor"],
+            "amplitude": ui["selection_pulse_amplitude"],
+            "peak": prompt["caret_peak"],
+            "curve": prompt["caret_curve"],
+            "motion": prompt["caret_motion"],
+            "seconds": prompt["caret_seconds"],
+        },
+    }
+
+def view(state, layer = {}):
+    """The foot of the window: the prompt, centred, with its room above and below."""
+    if not _shows(state):
+        return []
+    room = client_config(layer)["ui_style"]["footer_padding"]
+    return [{"kind": "column", "key": "footer", "flex": "fixed", "align": "center", "padding_top": room, "padding_bottom": room,
+             "children": [prompt_node(state, layer)]}]
+
+# ---- The bubbles above it ---------------------------------------------------------------------------------------------
+
+def bubbles(state, layer = {}, scale = 1):
+    """What the person said that the conversation does not show yet, top to bottom: what waits unread on the server and
+    what is on its way, as sent messages, and what is held, dashed, always the lowest."""
+    prompt = state.get("prompt", {})
+    config = client_config(layer)
+    ui, style = config["ui_style"], config["transcript_style"]
+    look = entry_look("person", {}, layer, scale)
+    # A bubble of the foot has no ink of its own for a word that is a whole message (entry_look's inks).
+    look.pop("inks", None)
+    out = []
+    for name in ["queued", "sending"]:
+        for i, text in enumerate(prompt.get(name, [])):
+            out.append({"kind": "bubble", "key": name + "." + str(i), "look": look, "text": text})
+    held = prompt.get("held", "")
+    if held:
+        pending = {
+            "width": style["pending_outline_width"] * scale,
+            "ink": config["prompt_style"]["caret_ink"],
+            "dash": ui["pending_dash_length"],
+            "gap": ui["pending_dash_gap"],
+            "seconds": style["pending_dash_seconds"],
+            "breath": style["pending_text_pulse"],
+            "breath_seconds": style["pending_text_seconds"],
+            "still": style["idle_animations"] != True,
+        }
+        out.append({"kind": "bubble", "key": "held", "look": dict(look, pending = pending), "text": held})
+    return out
+
+# ---- Its events -------------------------------------------------------------------------------------------------------
+
+def _grouped(n):
+    """1048576 as "1,048,576"."""
+    digits = str(n)
+    parts = []
+    for end in range(len(digits), 0, -3):
+        parts.append(digits[max(0, end - 3):end])
+    return ",".join(reversed(parts))
+
+def event(state, event, layer = {}):
+    """The prompt's own keys, and what its box says happened; [] for another's event."""
+    if not _shows(state) or _covered(state):
+        return []
+    kind = event["kind"]
+    if kind == "prompt_cut":
+        said = say(client_config(layer), "cut_prompt", omitted = _grouped(event["given"] - event["kept"]), given = _grouped(event["given"]))
+        return [_notice(said)]
+    if kind == "prompt_copied":
+        return [_sound(COPY_CUE)]
+    if kind != "key" or state.get("find", {}).get("open", False):
+        return []
+    name = prompt_chords(layer, state.get("window", {}).get("platform", "macos")).get(event["chord"])
+    if name == None:
+        return []
+    return [{"do": "none"}] if event["repeat"] else [{"do": "prompt_key", "key": name}]
+
+# ---- Tests ------------------------------------------------------------------------------------------------------------
+
+_STATE = {
+    "window": {"width": 1000, "height": 780, "platform": "linux"},
+    "session": {"id": "7", "ai": "ada"},
+    "prompt": {"empty": True, "held": "one", "sending": ["two"], "queued": ["three", "four"]},
+}
+
+def test_the_box():
+    node = view(_STATE)[0]["children"][0]
+    if node["session"] != "7" or not node["active"] or not node["focus"]:
+        fail("the prompt of the shown session has the keys")
+    if view({"session": {}}) != []:
+        fail("a dashboard has no prompt")
+    covered = prompt_node(dict(_STATE, menu = {"open": "session"}))
+    if covered["active"] or prompt_node(dict(_STATE, find = {"open": True}))["focus"]:
+        fail("a menu takes the caret, and the find bar the keys")
+    if prompt_node(_STATE, {"prompt_style": {"fill": "#123456"}})["fill"] != "#123456":
+        fail("the layer's fill")
+
+def test_the_bubbles_order():
+    nodes = bubbles(_STATE)
+    if [n["text"] for n in nodes] != ["three", "four", "two", "one"]:
+        fail("unread, then on its way, then held: " + str([n["text"] for n in nodes]))
+    if [n["key"] for n in nodes if "pending" in n["look"]] != ["held"]:
+        fail("only what is held is dashed")
+    if bubbles(dict(_STATE, prompt = {"empty": True})) != []:
+        fail("nothing waits")
+
+def test_events():
+    if event(_STATE, {"kind": "prompt_cut", "given": 40000, "kept": 32768})[0]["do"] != "prompt_notice":
+        fail("a cut is said")
+    layer = {"ui_keys": {"submit": "Command+J"}}
+    press = {"kind": "key", "chord": "Command+J", "repeat": False}
+    if event(_STATE, press, layer) != [{"do": "prompt_key", "key": "Enter"}]:
+        fail("the layer's key sends")
+    if event(_STATE, dict(press, repeat = True), layer) != [{"do": "none"}]:
+        fail("a held key's repeat is taken and does nothing")
+    if event(dict(_STATE, menu = {"open": "session"}), press, layer) != [] or event(_STATE, dict(press, chord = "A"), layer) != []:
+        fail("a key that is not the prompt's")
+    if _grouped(1048576) != "1,048,576" or _grouped(999) != "999":
+        fail("digits in threes")
 
 def _press(key, text = "", held = False, busy = False, queued = 0, **more):
     state = {"key": key, "text": text, "held": held, "busy": busy, "queued": queued, "waits": held or bool(text.strip())}

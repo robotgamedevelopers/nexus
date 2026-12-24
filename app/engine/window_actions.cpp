@@ -132,6 +132,17 @@ bool with_engine(const WindowActionContext& c, std::string& why) {
     if (c.engine == nullptr) why = "there is no window to act on";
     return c.engine != nullptr;
 }
+// {"do": "prompt_key", "key"}: a press of one of the prompt's keys, by the game's name for it (window_prompt.star
+// prompt_chords); the game is asked what it does, with the draft's words, which its state does not hold.
+bool prompt_key(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
+    if (!with_engine(c, why)) return false;
+    const auto* key = text_field(action, "key");
+    if (key == nullptr || !c.engine->prompt_key(*key, c.now_s)) {
+        why = "the prompt has no such key now";
+        return false;
+    }
+    return true;
+}
 bool nudge(const WindowActionContext& c, const jl::JsonValue&, std::string& why) {
     if (!with_engine(c, why)) return false;
     c.engine->nudge_shown();
@@ -212,6 +223,7 @@ constexpr Action kActions[] = {
     {"hide_mode", hide_mode},
     {"none", none},
     {"sound", sound},
+    {"prompt_key", prompt_key},
     {"nudge", nudge},
     {"hold", hold},
     {"release", release},

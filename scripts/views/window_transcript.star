@@ -291,7 +291,8 @@ def shows(state):
     """Whether the selected tab is a conversation the transcript draws."""
     return bool(state.get("session", {}).get("id", ""))
 
-def transcript_node(state, layer = {}, scale = 1):
+def transcript_node(state, layer = {}, scale = 1, under = []):
+    """The conversation; `under` are more nodes to stand under its entries."""
     config = client_config(layer)
     session = state["session"]
     return {
@@ -306,12 +307,12 @@ def transcript_node(state, layer = {}, scale = 1):
         "rules": _rules(config),
         "cards": _cards(config, layer, scale),
         "motion": motion(state, layer),
-        "children": foot(state, layer, scale),
+        "children": foot(state, layer, scale) + under,
     }
 
-def view(state, layer = {}):
+def view(state, layer = {}, under = []):
     """The find bar, while it is open, and the conversation under it."""
-    return find_bar(state, layer) + [transcript_node(state, layer)]
+    return find_bar(state, layer) + [transcript_node(state, layer, under = under)]
 
 def event(state, event, layer = {}):
     """The transcript's keys and the find bar's, while it shows."""

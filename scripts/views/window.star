@@ -18,6 +18,8 @@ This module only composes. Each part of the window is a module of its own, scrip
 view(state, layer), its nodes, and event(state, event, layer), its actions, [] for an event that is not its own.
 """
 
+load("scripts/views/window_config.star", "client_config", "mac_mode")
+load("scripts/views/window_prompt.star", prompt_bubbles = "bubbles", prompt_event = "event", prompt_view = "view")
 load("scripts/views/window_reply.star", "reply_types", reply_event = "event")
 load("scripts/views/window_rules.star", rules_event = "event")
 load("scripts/views/window_transcript.star", transcript_event = "event", transcript_shows = "shows", transcript_view = "view")
@@ -29,7 +31,7 @@ load("scripts/views/window_tabs.star", "kit_theme", "window_panel", tabs_event =
 HAND_DRAWN = {"kind": "legacy", "key": "page", "flex": "fill", "min_height": 0}
 
 # The parts' event functions, asked in this order until one answers.
-_EVENTS = [tabs_event, reply_event, transcript_event, rules_event]
+_EVENTS = [tabs_event, reply_event, transcript_event, prompt_event, rules_event]
 
 def _theme(layer):
     theme = kit_theme(layer)
@@ -37,23 +39,22 @@ def _theme(layer):
     return theme
 
 def _transcript_shows(state):
-    """Whether the conversation is drawn here: a tab with one, whose prompt the hand-drawn window has laid out, and no menu
-    of the hand-drawn window's over it."""
-    return transcript_shows(state) and state.get("prompt", {}).get("top") != None and not state.get("menu", {}).get("open")
+    """Whether the conversation and the prompt are drawn here: a tab with one, and no menu of the hand-drawn window's over
+    it."""
+    return transcript_shows(state) and not state.get("menu", {}).get("open")
 
 def _page(state, layer):
-    """What is under the header: the conversation, and the prompt, which is drawn by hand still, under it."""
+    """What is under the header: the conversation, what the person said that is not in it yet, and the prompt."""
     if not _transcript_shows(state):
         return [HAND_DRAWN]
-    prompt = dict(HAND_DRAWN, flex = "fixed", height = max(0, state["window"]["height"] - state["prompt"]["top"]))
-    return transcript_view(state, layer) + [prompt]
+    return transcript_view(state, layer, prompt_bubbles(state, layer)) + prompt_view(state, layer)
 
 def frame(state, layer = {}):
-    """The kit theme and the tree of the whole window."""
-    if state["lock"]["locked"] or state["modal"]["covers"]:
-        # The lock screen and the dialogs are drawn by hand still, over the whole window.
-        return {"theme": _theme(layer), "view": window_panel([HAND_DRAWN])}
-    return {"theme": _theme(layer), "view": window_panel(tabs_view(state, layer) + _page(state, layer))}
+    """The kit theme and the tree of the whole window, and whether a PC keyboard's text fields edit as a Mac's."""
+    covered = state["lock"]["locked"] or state["modal"]["covers"]
+    # The lock screen and the dialogs are drawn by hand still, over the whole window.
+    nodes = [HAND_DRAWN] if covered else tabs_view(state, layer) + _page(state, layer)
+    return {"theme": _theme(layer), "view": window_panel(nodes), "mac_mode": mac_mode(client_config(layer))}
 
 def event(state, event, layer = {}):
     """The actions an event asks for, [] for none."""
@@ -83,10 +84,12 @@ def test_frame_shows_the_header_and_the_page():
         fail("the window is its header and its page")
 
 def test_a_conversation_stands_over_the_prompt():
-    state = dict(_TEST_STATE, session = {"id": "7", "ai": "ada"}, prompt = {"empty": True, "focused": True, "top": 700})
+    state = dict(_TEST_STATE, session = {"id": "7", "ai": "ada"}, prompt = {"empty": True, "focused": True, "held": "wait"})
     nodes = frame(state)["view"]["children"]
-    if [n["key"] for n in nodes] != ["header", "transcript", "page"] or nodes[2]["height"] != 80:
+    if [n["key"] for n in nodes] != ["header", "transcript", "footer"] or nodes[2]["children"][0]["kind"] != "prompt":
         fail("the conversation, and the prompt under it")
+    if nodes[1]["children"][-1]["text"] != "wait":
+        fail("what is held stands under the conversation's last entry")
     if [n["key"] for n in frame(dict(state, menu = {"open": "session"}))["view"]["children"]] != ["header", "page"]:
         fail("a menu drawn by hand has the page to itself")
 

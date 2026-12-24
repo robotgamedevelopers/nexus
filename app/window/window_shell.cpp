@@ -1513,16 +1513,6 @@ UiAction WindowShell::click(float px, float py, double now_sec, bool extend_sele
     return act;
 }
 
-std::optional<float> WindowShell::composer_top() const noexcept {
-    const TabState* active = tabs_.find_tab(tabs_.active_tab_id());
-    if (!lock_.draws_content() || active == nullptr || active->tab_id != rendered_tab_id_) return std::nullopt;
-    for (const WidgetNode& node : live_tree_.nodes()) {
-        if (node.kind != WidgetKind::Composer || !node.visible) continue;
-        if (const auto rect = renderer_.drawn_rect(node.id)) return rect->y;
-    }
-    return std::nullopt;
-}
-
 std::uint64_t WindowShell::focused_composer_session() const noexcept {
     if (!lock_.draws_content() || is_prompt_suppressed() ||
         (transcript_find_open() && transcript_find_->focused)) return 0;

@@ -107,6 +107,7 @@ private:
     bool painted_ = false;      // the last frame drawn is the window's, not the hand-drawn picture alone
     bool drawable_ = false;     // the painter holds a tree for the state as it is
     std::string failure_;       // why not
+    bool mac_mode_ = true;      // the game's: a PC keyboard's text fields edit as a Mac's (window_edit_keys.h)
     std::vector<std::uint8_t> frame_;
     std::uint64_t frame_calls_ = 0;
     std::uint64_t event_calls_ = 0;

@@ -123,6 +123,16 @@ if(NEXUS_APP_TESTS)
     add_test(NAME app_window_prax_transcript_test COMMAND app_window_prax_transcript_test)
     set_tests_properties(app_window_prax_transcript_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
 
+    # The prompt's box, typed into: v1.0.80's own cases, and a run of its quotes deleted at random (#2378).
+    add_executable(app_window_prax_prompt_test tests/prompt_test.cpp)
+    target_link_libraries(app_window_prax_prompt_test PRIVATE nexus_app_window_prax nexus_app_starlark)
+    set_target_properties(app_window_prax_prompt_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF)
+    target_compile_options(app_window_prax_prompt_test PRIVATE ${window_prax_warnings})
+    target_compile_definitions(app_window_prax_prompt_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/../..")
+    add_test(NAME app_window_prax_prompt_test COMMAND app_window_prax_prompt_test)
+    set_tests_properties(app_window_prax_prompt_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+
     # The transcript's moving part over a made-up column: the test has its own table of kinds in place of
     # elements/registry.cpp's, with one more kind, its column.
     add_executable(app_window_prax_motion_test tests/transcript_motion_test.cpp)

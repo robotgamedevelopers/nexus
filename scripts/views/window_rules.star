@@ -40,6 +40,7 @@ load(
     "WINDOW_KEYS",
     "client_config",
     "normal_chord",
+    "prompt_style",
     "send_chords",
     "ui_keys",
 )
@@ -255,25 +256,6 @@ def _clock(state, config):
     for key, value in values.items():
         text = text.replace("{" + key + "}", value)
     return text
-
-def _prompt_style(config):
-    """prompt_style with the caret's curve: [fraction of the cycle, level] points, eased between unless caret_motion is
-    "linear"."""
-    style = dict(config.get("prompt_style", {}))
-    if "caret_curve" not in style:
-        seconds = style.get("caret_seconds", 1.5)
-        top = min(style.get("caret_hold", 0.1) / seconds, 0.45)
-        bottom = min(style.get("caret_bottom_hold", style.get("caret_hold", 0.1)) / seconds, 0.45)
-        rise = (1.0 - top - bottom) / (1.0 + style.get("caret_fall_ratio", 0.5))
-        points = [[0, 0], [rise, 1]]
-        if top > 0:
-            points.append([rise + top, 1])
-        if bottom > 0:
-            points.append([1.0 - bottom, 0])
-        style["caret_curve"] = points + [[1, 0]]
-    if "caret_motion" not in style:
-        style["caret_motion"] = "ease"
-    return style
 
 def _transcript_style(config):
     style = dict(config.get("transcript_style", {}))
@@ -576,7 +558,7 @@ def window_answer(state, config):
         "account_auto_label": config.get("account_auto_label", "auto"),
         "show_tabs": config.get("show_tabs", True),
         "reorder_tabs": config.get("reorder_tabs", True),
-        "prompt_style": _prompt_style(config),
+        "prompt_style": prompt_style(config),
         "tab_style": config.get("tab_style", {}),
         "notification_quiet_ais": config.get("notification_quiet_ais", []),
         "hide_when_apps_open": config.get("hide_when_apps_open", []),

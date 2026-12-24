@@ -107,7 +107,7 @@ target_link_libraries(app_window_composer_walk PRIVATE nexus_app_window)
 target_compile_options(app_window_composer_walk PRIVATE ${app_window_warnings})
 
 # The transcript's moving parts (nexus_app_window_motion): v1.0.80's own cases, and the walks its models check.
-foreach(motion_test scroll_glide_test transcript_motion_test transcript_items_test)
+foreach(motion_test scroll_glide_test transcript_motion_test transcript_items_test prompt_quotes_test)
     add_executable(app_window_${motion_test} ${motion_test}.cpp)
     target_link_libraries(app_window_${motion_test} PRIVATE nexus_app_window_motion)
     target_compile_options(app_window_${motion_test} PRIVATE ${app_window_warnings})

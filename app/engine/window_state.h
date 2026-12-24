@@ -13,6 +13,7 @@
 #include "app/window/window_shell.h"
 
 #include <string>
+#include <vector>
 
 namespace nexus::app::engine {
 
@@ -21,6 +22,7 @@ struct WindowStateInput {
     const sync::WindowSync* sync = nullptr;   // null: no server yet
     float width = 0.0f;                       // the window's size, logical px
     float height = 0.0f;
+    std::vector<std::string> sending = {};    // the shown session's messages on their way, oldest first
 };
 
 // Each returns one JSON object.
