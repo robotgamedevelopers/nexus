@@ -88,12 +88,6 @@ nexus::app::broker::CallerContext person(const std::string& ai, bool admin) {
     return c;
 }
 
-bool false_phrase(const std::string& text) {
-    return text.find("the server login's store") != std::string::npos ||
-           text.find("an AI granted secrets.exec may call it") != std::string::npos ||
-           text.find("an AI granted the explicit secrets.exec capability") != std::string::npos;
-}
-
 void test_tool_catalog() {
     using namespace nexus::app::broker;
     McpServer server{BrokerConfig{}};
@@ -160,15 +154,14 @@ void test_ws_tools() {
         const bool is_error = jbool(*exp, "is_error", false, &present);
         if (present) expect(result.ok == !is_error, id + " is_error");
         if (const JsonValue* text = exp->find("text"); text && text->is_string()) {
-            expect_eq(result.text, v2_toolkit_text(text->string_val), id + " text");
+            expect_eq(result.text, text->string_val, id + " text");
         }
         if (const JsonValue* file = exp->find("text_file"); file && file->is_string()) {
             std::string read_err;
             const std::string want = read_file(root + "/" + file->string_val, read_err);
             if (!read_err.empty()) fail(id + " " + read_err);
-            else expect_eq(result.text, v2_toolkit_text(want), id + " file");
+            else expect_eq(result.text, want, id + " file");
         }
-        expect(!false_phrase(result.text), id + " secrets sentence");
         if (const JsonValue* calls = exp->find("calls"); calls && calls->is_array() && !calls->array_val.empty()) {
             fail(id + " would run a program");
         }
@@ -228,7 +221,6 @@ void test_embedded() {
     const BrokerInfraResult show_f = handle_toolkit(caller, tool_args("show", "fleet", "health"), policy, files);
     expect(show_e.ok && show_f.ok, "show health ok");
     expect_eq(show_e.text, show_f.text, "show health embed matches directory");
-    expect(!false_phrase(plays_e.text) && !false_phrase(show_e.text), "embed secrets sentence");
 
     const BrokerInfraResult plan =
         handle_toolkit(caller, tool_args("plan", "fleet", "health"), policy, embedded);

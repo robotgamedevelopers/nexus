@@ -302,7 +302,7 @@ BrokerInfraResult handle_status(const CallerContext& caller, const JsonValue& ar
         }
         bool blank = true;
         for (const char ch : text) if (ch != ' ' && ch != '\t' && ch != '\n' && ch != '\r') blank = false;
-        if (blank) return refuse(kStatusRefusal);
+        if (blank || !utf8_text(text)) return refuse(kStatusRefusal);
         // v1 (src/sync/hub.cpp:944) answers the word clear with this, an answer and no error.
         if (session_name_key(text) == "clear") {
             return answer(caller, true, "Give the name as some words.", cap, "", action);
@@ -328,7 +328,7 @@ BrokerInfraResult handle_status(const CallerContext& caller, const JsonValue& ar
             if (!args.get_string("text", query.text)) return refuse(kStatusSetRefusal);
             bool blank = true;
             for (const char ch : query.text) if (ch != ' ' && ch != '\t' && ch != '\n' && ch != '\r') blank = false;
-            if (blank || query.text.size() > 65536) return refuse(kStatusSetRefusal);
+            if (blank || query.text.size() > 65536 || !utf8_text(query.text)) return refuse(kStatusSetRefusal);
             query.has_text = true;
         }
         if (has_taking) {

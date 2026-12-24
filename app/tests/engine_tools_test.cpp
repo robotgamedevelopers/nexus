@@ -190,6 +190,18 @@ void test_tools_from_a_session() {
     CHECK(eng.async_jobs().run_next_manual_work());
     CHECK(eng.drain_async_completions() == 1);
     CHECK(late.size() == 1 && has(text_of(late.front()), "build: build-7\nversion: 2.0.0\ncommit: 0123abc"));
+    // A grep past v1's 2 seconds is stopped and says so, in v1's words.
+    CHECK(eng.seat_endpoints()->send_virtual_request(
+        std::to_string(rig.emma), false, request("nexus_source", {{"action", "grep"}, {"pattern", "commit"}}),
+        [&late](std::string r) { late.push_back(std::move(r)); }).empty());
+    rig.clock.now += 1'999;
+    (void)eng.check_async_deadlines();
+    (void)eng.drain_async_completions();
+    CHECK(late.size() == 1);
+    rig.clock.now += 2;
+    (void)eng.check_async_deadlines();
+    (void)eng.drain_async_completions();
+    CHECK(late.size() == 2 && text_of(late.back()) == "grep timed out after 2000 ms; narrow the pattern or the path.");
     eng.close();
 }
 
@@ -215,6 +227,7 @@ void test_a_fixed_rough_edge_is_told_once() {
         const std::string receipt = rig.call(eng, rig.emma, "nexus_rough_edge",
                                              {{"did", "sent mail"}, {"happened", "it hung"}, {"expected", "an answer"}});
         CHECK(has(receipt, edge));
+        CHECK(has(read_file(fs::path(rig.cfg.state_dir) / "house" / "edges"), "harness=claude"));
         (void)eng.tick_bus();
         CHECK(tells(eng) == 0);  // this build does not list it
         eng.close();
@@ -245,10 +258,40 @@ void test_a_fixed_rough_edge_is_told_once() {
     eng.close();
 }
 
+// asked-every in the server home's config, and a turn that failed on this build: the three questions go out, once each.
+void test_a_build_that_stops_an_ai_is_asked_about() {
+    Rig rig;
+    write_file(fs::path(rig.cfg.state_dir) / "config", "machine studio\nasked-every 7\n");
+    rig.place("build-3", "");
+    engine::UnifiedServerEngine eng(rig.cfg);
+    CHECK(eng.open().ok());
+    rig.sessions(eng);
+    (void)eng.tick_bus();
+    CHECK(!has(rig.call(eng, rig.emma, "nexus_asked", {{"action", "show"}}), "Is nexus comfortable for you?"));
+    (void)rig.call(eng, rig.emma, "nexus_bus_send", {{"to", "rowan"}, {"subject", "plan"}, {"body", "ready?"}});
+    CHECK(eng.drivers().session(std::to_string(rig.rowan))->open_turn != 0);
+    rig.host.enqueue_stdout("rowan", R"({"type":"result","subtype":"error_during_execution","is_error":true,"result":"it broke"})");
+    (void)eng.tick_bus();
+    CHECK(eng.drivers().session(std::to_string(rig.rowan))->last_turn_errored);
+    std::size_t asked = 0;
+    for (int minute = 0; minute < 3; ++minute) {
+        rig.clock.now += 61'000;
+        (void)eng.tick_bus();
+        asked = 0;
+        for (const auto& m : eng.bus().snapshot().messages) {
+            if (m.from_ai == "nexus" && m.subject == "Three questions from nexus") ++asked;
+        }
+        CHECK(asked == 2);  // emma and rowan, however often the pass runs
+    }
+    CHECK(has(rig.call(eng, rig.emma, "nexus_asked", {{"action", "show"}}), "Is nexus comfortable for you?"));
+    eng.close();
+}
+
 }  // namespace
 
 int main() {
     test_tools_from_a_session();
     test_a_fixed_rough_edge_is_told_once();
+    test_a_build_that_stops_an_ai_is_asked_about();
     return check::finish("app_engine_tools_test");
 }

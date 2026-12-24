@@ -592,9 +592,14 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
                                                                        "", action, decision.domain, {}}, caller, start_ms);
         }
         if (house_tool) return make_tool_response(id, tool_name, house_.call(caller, tool_name, tool_args), caller, start_ms);
-        auto work = [source = house_.source(), args = tool_args](const std::atomic<bool>& stop) {
+        BrokerConfig::ToolWork work;
+        work.run = [source = house_.source(), args = tool_args](const std::atomic<bool>& stop) {
             return source_call(source, args, stop);
         };
+        if (action == "grep") {
+            work.limit_ms = kSourceGrepMs;
+            work.timed_out = kSourceGrepTimedOut;
+        }
         if (config_.run_off_loop && reply) {
             auto shared_reply = std::make_shared<Reply>(std::move(reply));
             auto answer = [this, caller, tool_name, request_id = *id, start_ms, shared_reply](const BrokerInfraResult& done) {
@@ -602,7 +607,7 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
             };
             if (config_.run_off_loop(caller, tool_name, work, std::move(answer))) return {};
         }
-        return make_tool_response(id, tool_name, work(std::atomic<bool>{false}), caller, start_ms);
+        return make_tool_response(id, tool_name, work.run(std::atomic<bool>{false}), caller, start_ms);
     }
 
     BrokerInfraResult result;

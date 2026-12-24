@@ -320,8 +320,15 @@ void test_native_bus_tools() {
     CHECK(!bad.first && has(bad.second, std::string("No kind named ") + quote + "nope" + quote) &&
           has(bad.second, "working"));
 
+    CHECK(has(notes.second, "This server sends no friend note yet, and forgets this choice when it restarts."));
+    // A broken byte never reaches the store or another AI's answer.
+    const std::string broken = std::string("half ") + static_cast<char>(0xC3);
+    CHECK(call(srv, emma, "nexus_bus_status", obj2("action", "status", "text", broken)).first);
+    CHECK(call(srv, emma, "nexus_bus_status", obj2("action", "name", "text", broken)).first);
+    CHECK(!has(call(srv, rowan, "nexus_bus_status", obj2("action", "who", "name", "emma")).second, "half"));
+
     auto agents = call(srv, emma, "nexus_bus_status", obj1("action", "show agents"));
-    CHECK(!agents.first && has(agents.second, "Set reply_to"));
+    CHECK(!agents.first && has(agents.second, "Set reply_to") && !has(agents.second, "outside nexus"));
     auto wake = call(srv, rowan, "nexus_bus_status", obj1("action", "show codex-wake"));
     CHECK(wake.first && has(wake.second, "has not reported"));
     bus::DriverSessionState turned;

@@ -354,33 +354,6 @@ std::string stem_of(const std::string& filename) {
 
 }  // namespace
 
-std::string v2_toolkit_text(std::string text) {
-    auto replace_all = [](std::string& s, const std::string& from, const std::string& to) {
-        if (from.empty()) return;
-        std::size_t at = 0;
-        while ((at = s.find(from, at)) != std::string::npos) {
-            s.replace(at, from.size(), to);
-            at += to.size();
-        }
-    };
-    const std::string honest =
-        "not served in this build; secrets exec waits for a later runner and this server does not run it";
-    replace_all(text,
-                "nexus_secrets exec (only, command, cwd): the server login's store and seat; output returned with each "
-                "value printed as-is replaced by its name (hygiene, not a wall); or a named operator job",
-                honest);
-    replace_all(text, "nexus_secrets exec (only, command, cwd): the server login's store and seat", honest);
-    replace_all(text,
-                "The admin AI, and an AI granted the explicit secrets.exec capability; runs on the server in the "
-                "session's directory; a named job needs secrets.exec.JOB",
-                "not available in this build");
-    replace_all(text, "the server login's store", "no store read by this server");
-    replace_all(text, "an AI granted secrets.exec may call it", "secrets exec is not in this build");
-    replace_all(text, "an AI granted the explicit secrets.exec capability",
-                "not this build, which does not run secrets exec");
-    return text;
-}
-
 static int embedded_nybble(unsigned char c) {
     if (c >= '0' && c <= '9') return c - '0';
     if (c >= 'a' && c <= 'f') return c - 'a' + 10;
@@ -492,7 +465,7 @@ BrokerInfraResult handle_toolkit(const CallerContext& caller, const JsonValue& a
     if (!have_assets()) return refused(caller, action, "toolkit assets are not on this server");
 
     auto serve = [&](std::string body) {
-        return answered(caller, action, true, v2_toolkit_text(std::move(body)));
+        return answered(caller, action, true, std::move(body));
     };
 
     if (action == "catalog") {

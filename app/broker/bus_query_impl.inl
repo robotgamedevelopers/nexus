@@ -159,10 +159,10 @@ inline DutyAnswer BusDutyHost::peer_query(const CallerContext& caller, const Pee
         if (continuing && *continuing != 0 && *continuing != mine->id) {
             std::string line = "nexus delivers incoming peer messages to " + mine->ai_name +
                                "'s session " + std::to_string(*continuing) +
-                               ", not to this one; a wake you set here for yourself comes back to this session. Send with nexus_bus_send, to another nexus AI or to an AI outside nexus in your message bus roster. Set reply_to to the received message ID when replying.";
+                               ", not to this one; a wake you set here for yourself comes back to this session. Send with nexus_bus_send, to another nexus AI. Set reply_to to the received message ID when replying.";
             return {true, line};
         }
-        return {true, std::string("nexus delivers incoming peer messages to this conversation. Send with nexus_bus_send, to another nexus AI or to an AI outside nexus in your message bus roster. Set reply_to to the received message ID when replying. In a turn another AI") + "'s message opens (peer talk), hide mode hides incoming bus messages and tool calls while showing any text you write to the person: answer that AI with nexus_bus_send, write text when the person should see what you are doing or asking, and you may end a routine peer turn with no text when nothing needs to be reported to the person."};
+        return {true, std::string("nexus delivers incoming peer messages to this conversation. Send with nexus_bus_send, to another nexus AI. Set reply_to to the received message ID when replying. In a turn another AI") + "'s message opens (peer talk), hide mode hides incoming bus messages and tool calls while showing any text you write to the person: answer that AI with nexus_bus_send, write text when the person should see what you are doing or asking, and you may end a routine peer turn with no text when nothing needs to be reported to the person."};
     }
     if (query.action == "show codex-wake") {
         if (const auto refused = bus_session_gate(caller, st, session)) return *refused;
@@ -228,6 +228,7 @@ inline DutyAnswer BusDutyHost::peer_query(const CallerContext& caller, const Pee
         std::string line = "Friend notes you get: " + on_list + ".";
         line.push_back('\n');
         line += "Off: " + off_list + ".";
+        line += " This server sends no friend note yet, and forgets this choice when it restarts.";
         return {true, line};
     }
     return {false, "Unknown bus action."};

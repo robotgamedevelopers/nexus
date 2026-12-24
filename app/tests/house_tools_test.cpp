@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 #if !defined(_WIN32)
@@ -142,13 +143,14 @@ void test_source_runs_off_the_loop() {
     const JsonValue args = object({{"action", "grep"}, {"pattern", "if \\(x\\) {"}});
     std::string late;
     const std::string now = srv.handle_json(caller(), request("nexus_source", args), [&](std::string r) { late = std::move(r); });
-    CHECK(now.empty() && late.empty() && held);  // nothing was read on the loop
-    if (!held) return;
+    CHECK(now.empty() && late.empty() && held.run);  // nothing was read on the loop
+    CHECK(held.limit_ms == 2000 && held.timed_out == "grep timed out after 2000 ms; narrow the pattern or the path.");
+    if (!held.run) return;
     std::atomic<bool> stop{false};
-    finish(held(stop));
+    finish(held.run(stop));
     CHECK(read(late).text == "src/a.txt:1: if (x) {");
     stop = true;
-    CHECK(held(stop).text == "The grep was stopped.");
+    CHECK(held.run(stop).text == "The grep was stopped.");
 
     // A transport that takes no later reply is answered at once. A bad byte is shown as U+FFFD, never passed on.
     const Answer bad = call(srv, "nexus_source", {{"action", "grep"}, {"pattern", "bad"}});
@@ -162,6 +164,8 @@ void test_source_runs_off_the_loop() {
 }
 
 // "yes" and "no" are Python's re.search on the same line (v1 greps with it), checked with Python 3 when written.
+const std::atomic<bool> kGoOn{false};
+
 void test_regex() {
     struct Case { const char* pattern; const char* line; bool yes; };
     const Case cases[] = {
@@ -177,13 +181,16 @@ void test_regex() {
         {"[\\d.]", "a.", true}, {"a\\.b", "axb", false}, {"\\(\\)", "f()", true}, {"\xC3\xA9+", "caf\xC3\xA9", true},
         {"[\xC3\xA0-\xC3\xBF]", "caf\xC3\xA9", true}, {"x()y", "xy", true}, {"x(|)y", "xy", true}, {"()*", "a", true},
         {"(^)*b", "ab", true}, {"(a*)*b", "aab", true}, {"(a*)+$", "b", true}, {"(?:ab|c)d", "cd", true}, {"", "a", true},
+        {"\\x41\\u0042", "AB", true}, {"[\\x30-\\x39]", "x7", true}, {"(?i)hello", "say HeLLo", true},
+        {"(?i)[a-c]X", "Bx", true}, {"(?i)[^a]", "A", false}, {"(?i)k{2}", "kK", true}, {"[a-cb-e]", "e", true},
+        {"[a-cb-e]", "f", false}, {"[ca-b]", "c", true},
     };
     for (const Case& c : cases) {
         LineRegex regex;
         std::string why;
         std::uint64_t steps = 0;
         const bool good = regex.compile(c.pattern, why);
-        const bool yes = good && regex.search(c.line, steps, 1u << 20) == LineRegex::Hit::Yes;
+        const bool yes = good && regex.search(c.line, steps, 1u << 20, kGoOn) == LineRegex::Hit::Yes;
         const bool holds = std::string(c.line).find(regex.required()) != std::string::npos;
         if (!good || yes != c.yes || (yes && !holds)) {
             std::fprintf(stderr, "regex /%s/ on \"%s\": %s%s required \"%s\"\n", c.pattern, c.line,
@@ -195,7 +202,7 @@ void test_regex() {
     LineRegex regex;
     std::string why;
     CHECK(regex.compile("(a|b)hello+ world", why) && regex.required() == " world");
-    for (const char* bad : {"a(", "a)", "*a", "a**", "[a", "[z-a]", "a{3,2}", "(?=a)", "(?i)a", "\\1", "\\q", "\\", "a{2000}"}) {
+    for (const char* bad : {"a(", "a)", "*a", "a**", "[a", "[z-a]", "a{3,2}", "(?=a)", "a(?i)b", "(?x)a", "\\x4", "\\1", "\\q", "\\", "a{2000}"}) {
         CHECK(!regex.compile(bad, why) && !why.empty());
     }
 }
@@ -206,10 +213,10 @@ void test_regex_is_bounded() {
     std::string why;
     const std::string line = std::string(40, 'a') + "!";
     std::uint64_t steps = 0;
-    CHECK(regex.compile("(a+)+$", why) && regex.search(line, steps, 1u << 20) == LineRegex::Hit::No);
+    CHECK(regex.compile("(a+)+$", why) && regex.search(line, steps, 1u << 20, kGoOn) == LineRegex::Hit::No);
     CHECK(steps < 1000);
     steps = 0;
-    CHECK(regex.search(line, steps, 20) == LineRegex::Hit::Budget);
+    CHECK(regex.search(line, steps, 20, kGoOn) == LineRegex::Hit::Budget);
     CHECK(!regex.compile(std::string(3000, '('), why));
     CHECK(!regex.compile(std::string(5000, 'a'), why));
     CHECK(regex.compile(std::string(4096, 'a'), why));
@@ -222,6 +229,55 @@ void test_regex_is_bounded() {
     CHECK(!regex.compile(empty, why) && why == "its repeats are too large");
 }
 
+// A class of many ranges in a repeat of many: the ranges are kept once, joined, and each look through them is counted.
+void test_a_class_costs_what_it_costs() {
+    LineRegex regex;
+    std::string why, many = "[<";
+    for (int i = 0; i < 2000; ++i) many += "\\w";
+    CHECK(regex.compile("(?:" + many + "]{1000}){19}", why));
+    CHECK(regex.bytes() < 2u * 1024u * 1024u);
+    // 600 ranges that do not touch: ten looks for a character, not one and not 600.
+    std::string apart = "[";
+    for (int c = 0x100; c < 0x100 + 1200; c += 2) {
+        apart.push_back(static_cast<char>(0xC0 | (c >> 6)));
+        apart.push_back(static_cast<char>(0x80 | (c & 0x3F)));
+    }
+    std::uint64_t few = 0, lots = 0;
+    const std::string line(1000, 'a');
+    CHECK(regex.compile("[b]", why) && regex.search(line, few, 1u << 20, kGoOn) == LineRegex::Hit::No);
+    CHECK(regex.compile(apart + "]", why) && regex.search(line, lots, 1u << 20, kGoOn) == LineRegex::Hit::No);
+    CHECK(lots >= few + 9 * line.size() && lots <= few + 11 * line.size());
+}
+
+// A stop is seen inside one long line, not only between files.
+void test_stop_inside_a_line() {
+    LineRegex regex;
+    std::string why;
+    CHECK(regex.compile("a+b", why));
+    const std::string line(1u << 20, 'a');
+    std::atomic<bool> stop{false};
+    std::uint64_t whole = 0;
+    CHECK(regex.search(line, whole, std::uint64_t(1) << 40, stop) == LineRegex::Hit::No);
+    std::uint64_t steps = 0;
+    stop = true;
+    CHECK(regex.search(line, steps, std::uint64_t(1) << 40, stop) == LineRegex::Hit::Stopped && steps == 0);
+    stop = false;
+    // Set while the search runs. Whichever comes first, the search ends; it says Stopped unless it had already ended.
+    LineRegex::Hit hit = LineRegex::Hit::Yes;
+    std::atomic<bool> begun{false};
+    std::thread searching([&] {
+        begun = true;
+        do {
+            steps = 0;
+            hit = regex.search(line, steps, std::uint64_t(1) << 40, stop);
+        } while (hit == LineRegex::Hit::No);
+    });
+    while (!begun) std::this_thread::yield();
+    stop = true;
+    searching.join();
+    CHECK(hit == LineRegex::Hit::Stopped);
+}
+
 }  // namespace
 
 int main() {
@@ -230,5 +286,7 @@ int main() {
     test_source_runs_off_the_loop();
     test_regex();
     test_regex_is_bounded();
+    test_a_class_costs_what_it_costs();
+    test_stop_inside_a_line();
     return check::finish("app_house_tools_test");
 }

@@ -2537,8 +2537,8 @@ Status UnifiedServerEngine::open_components(
             err.domain = domain;
             answer(err);
         };
-        spec.make_timeout_reply = [tool_name]() {
-            return "TIMEOUT: async tool '" + tool_name + "' exceeded deadline";
+        spec.make_timeout_reply = [tool_name, said = std::move(plan->timed_out)]() {
+            return said.empty() ? "TIMEOUT: async tool '" + tool_name + "' exceeded deadline" : said;
         };
         spec.make_cancel_reply = [tool_name]() {
             return "CANCELLED: async tool '" + tool_name + "' was cancelled";
@@ -2578,7 +2578,9 @@ Status UnifiedServerEngine::open_components(
                                           broker::BrokerConfig::ToolWork work,
                                           broker::BrokerConfig::AsyncToolAnswer answer) -> bool {
         AsyncMcpToolPlan plan;
-        plan.work = std::move(work);
+        plan.work = std::move(work.run);
+        plan.timeout_ms = work.limit_ms;
+        plan.timed_out = std::move(work.timed_out);
         return submit_tool_job(caller, tool_name, std::move(plan), std::move(answer));
     };
     configure_house(bcfg);
@@ -3694,6 +3696,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
                 if (prior_open_turn != snap->open_turn || prior_next_turn != snap->next_turn) {
                     dstate.last_turn_at_ms = now_ms;
                 }
+                if (prior_open_turn != 0 && snap->open_turn == 0) tell_house_turn_ended(*snap);
                 dstate.is_human_turn = snap->open_turn != 0 && !snap->open_turn_is_peer && !snap->open_turn_is_wake;
                 bus_->on_driver_poll(bus_sid, dstate);
                 if (!dstate.driver_running) {
@@ -5083,6 +5086,10 @@ std::string UnifiedServerEngine::handle_rpc_inner(
         caller.is_child = bound_is_child || async_connection_is_child(conn.connection_id);
         if (conn.connection_id != 0) {
             caller.connection = std::to_string(conn.connection_id) + "." + std::to_string(conn.generation);
+        }
+        if (const auto* tab = drivers_ ? drivers_->session(caller.session_id) : nullptr;
+            tab != nullptr && tab->config.ai_name == caller_ai) {
+            caller.harness = std::string(drivers::harness_name(tab->config.harness));
         }
         if (!caller.is_valid()) {
             return R"({"jsonrpc":"2.0","error":{"code":-32001,"message":"REFUSED: missing or invalid server-authenticated caller"}})";

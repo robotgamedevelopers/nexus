@@ -27,6 +27,10 @@ struct SourceBinding {
 };
 
 // One nexus_source call. It reads files (a grep, many), so a server runs it off its loop; `stop` ends a grep early.
+// v1's limit on a grep and its words (drivers/claude/src/house.ts:40, 213-256).
+inline constexpr std::uint64_t kSourceGrepMs = 2000;
+inline constexpr const char* kSourceGrepTimedOut = "grep timed out after 2000 ms; narrow the pattern or the path.";
+
 BrokerInfraResult source_call(const SourceBinding& source, const JsonValue& args, const std::atomic<bool>& stop);
 
 class HouseTools {
@@ -44,6 +48,8 @@ public:
     // What House owes the AIs now, and one of them recorded as delivered (house.h).
     std::vector<house::Message> pass(std::uint64_t now, const std::vector<std::string>& ais);
     bool delivered(const house::Message& message, std::uint64_t now, std::string* why);
+    // A turn of `ai` ended on the running build: well, or in a harness's own failure (house.h turnEnded).
+    void turn_ended(const std::string& ai, bool ok) { if (house_) house_->turnEnded(ai, ok, now()); }
 
     // Tests: the server started again on another build, and the next record's write failing.
     void restart(house::Source running);

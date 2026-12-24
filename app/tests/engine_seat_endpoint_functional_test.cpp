@@ -1508,6 +1508,23 @@ void test_live_unix_socket_roundtrip_and_eof_cancels_async_job() {
     CHECK(got_p1 && pline1.find("\"tools\"") != std::string::npos);
     CHECK(got_p2 && pline2.find("live-rowan-sid-71-child-0") != std::string::npos);
     CHECK(got_c1 && cline1.find("live-rowan-sid-71-child-1") != std::string::npos);
+    // A line that is not UTF-8 is not JSON, answered as v1 answers one, with its id; the connection stays up. So one
+    // seat's broken byte never reaches another AI's answer.
+    CHECK(write_line_fd(cfd, "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":"
+                             "\"nexus_bus_status\",\"arguments\":{\"action\":\"status\",\"text\":\"half \xC3\"}}}"));
+    CHECK(write_line_fd(cfd, R"({"jsonrpc":"2.0","id":5,"method":"ping"})"));
+    std::string refused, pong;
+    bool got_refused = false, got_pong = false;
+    for (int i = 0; i < 400 && !got_pong; ++i) {
+        eng.pump_seat_endpoints();
+        if (!got_refused) got_refused = try_read_line_nonblocking(cfd, crx, refused);
+        if (got_refused) got_pong = try_read_line_nonblocking(cfd, crx, pong);
+        if (!got_pong) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    CHECK(got_refused && refused.find("\"id\":4") != std::string::npos && refused.find("-32700") != std::string::npos);
+    CHECK(refused.find("The request is not JSON ('utf-8' codec can't decode byte 0xc3 in position 115: invalid "
+                       "continuation byte), so it was not run.") != std::string::npos);
+    CHECK(got_pong && pong.find("\"id\":5") != std::string::npos);
     ::close(cfd);
 
     // 2. As v1 (answer_each): the end of the client's stream does not cancel a call still running. It finishes and

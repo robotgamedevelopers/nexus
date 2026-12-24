@@ -22,10 +22,6 @@ struct ToolkitEmb {
 
 const ToolkitEmb* toolkit_embedded_rows(int& count);
 
-// v1 sentences that are false on this server, replaced when the answer is served.
-// The asset files stay v1's.
-std::string v2_toolkit_text(std::string text);
-
 bool copy_embedded_toolkit_asset(std::string_view rel, std::string& out);
 const std::vector<std::string_view>& embedded_toolkit_asset_paths();
 

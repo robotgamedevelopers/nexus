@@ -253,6 +253,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/session_facts.h
         engine/session_facts.cpp
         engine/engine_status.cpp
+        engine/house_pass.h
         engine/server_dashboards.h
         engine/ui_layer_store.h
         engine/seat_endpoints.h
@@ -802,6 +803,27 @@ if(NEXUS_UNIFIED_ENGINE)
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_seat_streams_walk)
         set_tests_properties(app_engine_seat_streams_walk_test PROPERTIES LABELS unit TIMEOUT 30)
 
+        # The house's rough edges, from the report to the one tell (engine/models/EngineHouse.tla); run here as a test
+        # too, so every pull request walks it.
+        add_executable(app_engine_house_walk tests/engine_house_walk.cpp)
+        target_link_libraries(app_engine_house_walk PRIVATE nexus_app_broker nexus_app_bus)
+        target_include_directories(app_engine_house_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+        target_compile_options(app_engine_house_walk PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_engine_house_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_house_walk)
+        add_test(NAME app_engine_house_walk_test COMMAND app_engine_house_walk 1 40 EngineHouseTraceData.tla
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_house_walk)
+        set_tests_properties(app_engine_house_walk_test PROPERTIES LABELS unit TIMEOUT 60)
+
+        # nexus_source, and the tell that a rough edge is fixed, read the source v1's setup stages into each build
+        # (src/server/setup.cpp:700-740). No step of v2's install does (row 1.8), so neither works in an installed v2.
+        add_test(NAME app_package_source_test COMMAND ${CMAKE_COMMAND}
+                 -DREPO=${CMAKE_CURRENT_SOURCE_DIR}/.. -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/package_source_check.cmake)
+        set_tests_properties(app_package_source_test PROPERTIES LABELS "unit;expected-fail" TIMEOUT 30
+            PASS_REGULAR_EXPRESSION "PACKAGE-SOURCE staged V1-NOT-MET")
+
         add_executable(app_engine_async_jobs_walk tests/engine_async_jobs_walk.cpp)
         target_link_libraries(app_engine_async_jobs_walk PRIVATE nexus_app_async_jobs)
         target_include_directories(app_engine_async_jobs_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core
@@ -1048,6 +1070,25 @@ if(NEXUS_UNIFIED_ENGINE)
                            invariant PROPERTY Matches
                            WALK app_engine_login_seed_walk DATA LoginSeedTraceData SEED 2 STEPS 40 FAULTY heard)
             endif()
+
+            # The house: its walk over the real House, pass and bus (three seeds), and what the spec must refuse.
+            engine_tlc(app_engine_tlc_house EngineHouse EngineHouse.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_house_early EngineHouse witnesses/WEngineHouseEarly.cfg
+                       invariant PROPERTY NeverLost NODEADLOCK)
+            engine_tlc(app_engine_tlc_house_any_build EngineHouse witnesses/WEngineHouseAnyBuild.cfg
+                       invariant PROPERTY ToldOnlyIfFixed NODEADLOCK)
+            engine_tlc(app_engine_tlc_house_twice EngineHouse witnesses/WEngineHouseTwice.cfg
+                       invariant PROPERTY TellOnce NODEADLOCK)
+            engine_tlc(app_engine_tlc_house_quiet EngineHouse witnesses/WEngineHouseQuiet.cfg
+                       temporal PROPERTY Told NODEADLOCK)
+            foreach(seed 1 2 3)
+                engine_tlc(app_engine_tlc_house_trace_${seed} EngineHouseTrace EngineHouseTrace.cfg pass
+                           WALK app_engine_house_walk DATA EngineHouseTraceData SEED ${seed} STEPS 40)
+            endforeach()
+            foreach(fault early wrongbuild twice)
+                engine_tlc(app_engine_tlc_house_trace_${fault} EngineHouseTrace EngineHouseTrace.cfg deadlock
+                           WALK app_engine_house_walk DATA EngineHouseTraceData SEED 1 STEPS 40 FAULTY ${fault})
+            endforeach()
 
             engine_tlc(app_engine_tlc_async_jobs EngineAsyncJobs EngineAsyncJobs.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_async_double_reply EngineAsyncJobs witnesses/WEngineAsyncDoubleReply.cfg

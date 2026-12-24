@@ -72,7 +72,12 @@ struct BrokerConfig {
     // thread before destroying the broker; returns false for synchronous tools.
     std::function<bool(const CallerContext&, const std::string&, const JsonValue&, AsyncToolAnswer)> async_tool_call;
     // Runs `work` off the owner's loop and answers as async_tool_call does. Unset or false: the call runs at once.
-    using ToolWork = std::function<BrokerInfraResult(const std::atomic<bool>& stop)>;
+    // After limit_ms (0: none) `stop` is set and the answer is an error whose text is timed_out.
+    struct ToolWork {
+        std::function<BrokerInfraResult(const std::atomic<bool>& stop)> run;
+        std::uint64_t limit_ms = 0;
+        std::string timed_out;
+    };
     std::function<bool(const CallerContext&, const std::string&, ToolWork, AsyncToolAnswer)> run_off_loop;
     ClockMsFn clock_ms;
     // nexus_asked and nexus_rough_edge keep their files here (v1's <server dir>/house). Empty: no house, and they say so.

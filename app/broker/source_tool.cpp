@@ -1,7 +1,7 @@
 // nexus_source (docs/house.md): the source of the running build, read from the folder it was staged in. v1.0.80:
 // drivers/rpc/nexus_rpc/house_tool.py and drivers/claude/src/house.ts, whose words these are. It reads files, so the
-// server runs it off its loop. A grep matches in linear time (line_regex.h) and stops at a count of steps, which v1's
-// clock (2 seconds) stood for.
+// server runs it off its loop, a grep under v1's limit of 2 seconds (kSourceGrepMs). A grep matches in linear time
+// (line_regex.h) and stops by itself at a count of steps, for a caller with no clock.
 #include "app/broker/house_tools.h"
 #include "app/broker/line_regex.h"
 
@@ -368,7 +368,11 @@ std::string do_grep(const LineRegex& regex, const fs::path& real, const std::str
         const auto lines = split_lines(data);
         for (std::size_t n = 0; n < lines.size(); ++n) {
             if (lines[n].find(required) == std::string::npos) continue;
-            const LineRegex::Hit h = regex.search(lines[n], steps, kStepBudget);
+            const LineRegex::Hit h = regex.search(lines[n], steps, kStepBudget, stop);
+            if (h == LineRegex::Hit::Stopped) {
+                err = "The grep was stopped.";
+                return {};
+            }
             if (h == LineRegex::Hit::Budget) {
                 err = budget_text();
                 return {};

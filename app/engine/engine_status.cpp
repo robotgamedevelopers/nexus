@@ -4,9 +4,14 @@
 // does not have is left out or said to be unknown; none is made up.
 #include "app/broker/bus_duty_host.h"
 #include "app/engine/engine.h"
+#include "app/engine/house_pass.h"
 
 #include <cstdio>
+#include <fstream>
+#include <set>
+#include <sstream>
 #include <string>
+#include <string_view>
 
 #ifndef NEXUS_ENGINE_VERSION_STR
 #define NEXUS_ENGINE_VERSION_STR ""
@@ -38,6 +43,26 @@ broker::SessionMeterSnapshot meter_of(const drivers::SessionMeter& in) {
         out.quota.push_back(std::move(row));
     }
     return out;
+}
+
+// `asked-every <days>` in the server home's config (v1.0.80 src/server/home.cpp:268-275; the file is where
+// server_dashboards.h reads it). Not a whole number of at most three digits: named on stderr, and never asked.
+std::uint64_t asked_every_days(const std::string& path) {
+    std::ifstream in(path);
+    std::string line, days;
+    while (std::getline(in, line)) {
+        std::istringstream words(line);
+        std::string key, value, more;
+        if (words >> key && key == "asked-every") {
+            words >> value;
+            days = words >> more ? value + " " + more : value;
+        }
+    }
+    if (days.empty()) return 0;
+    if (days.size() <= 3 && days.find_first_not_of("0123456789") == std::string::npos) return std::stoull(days);
+    std::fprintf(stderr, "nexus engine: %s: asked-every %s is not a whole number of days (0 for never)\n", path.c_str(),
+                 days.c_str());
+    return 0;
 }
 
 }  // namespace
@@ -86,43 +111,38 @@ void UnifiedServerEngine::configure_house(broker::BrokerConfig& config) const {
     // v1.0.80 src/server/server.cpp:812-838: the files in <server dir>/house, the source in the running build.
     config.clock_ms = [clock = bus_clock_]() { return clock != nullptr ? clock->now_ms() : 0ULL; };
     if (!cfg_.state_dir.empty()) config.house_dir = cfg_.state_dir + "/house";
+    config.asked_every_days = asked_every_days(cfg_.state_dir + "/config");
     config.house_running = house::readSource(cfg_.app_dir, cfg_.build_id);
     config.source_dir = config.house_running.dir;
     config.source_build = config.house_running.build;
     config.source_version = config.house_running.version;
 }
 
-// v1.0.80 src/server/server.cpp:2271-2296 (Server::housePass): each minute, what the house owes goes to each AI as a
-// message from nexus. The bus takes one id once per AI (upstream_id), so a crash before the house's own record tells
-// nobody twice; a message refused now is tried at the next pass.
+// Each minute (v1 kHousePassMs), what the house owes goes out: house_pass.h.
 std::size_t UnifiedServerEngine::pass_house(std::uint64_t now_ms) {
     constexpr std::uint64_t kHousePassMs = 60'000;
     if (!broker_ || !bus_ || now_ms < next_house_pass_ms_) return 0;
     next_house_pass_ms_ = now_ms + kHousePassMs;
-    std::size_t sent = 0;
-    for (const house::Message& m : broker_->house().pass(now_ms, roster_ais_)) {
-        bus::SendRequest ask;
-        ask.from_ai = house::kSender;
-        ask.to = m.to;
-        ask.subject = m.kind == house::Message::Kind::Tell ? "Your rough edge is fixed" : "Three questions from nexus";
-        ask.body = "From nexus itself (not a person or another AI):\n\n" + m.body;
-        ask.upstream_id = m.id + "/" + m.to;
-        const bus::Status took = bus_->send(ask).status;
+    broker::HouseTools& house = broker_->house();
+    return send_house_messages(house.pass(now_ms, roster_ais_), *bus_, [&](const house::Message& m) {
         std::string why;
-        if (!took.ok && took.code != "duplicate_upstream") {
-            if (house_refused_.insert(ask.upstream_id).second) {
-                std::fprintf(stderr, "nexus engine: house: %s for %s waits: %s\n", m.id.c_str(), m.to.c_str(),
-                             took.message.c_str());
-            }
-            continue;
-        }
-        if (took.ok) ++sent;
-        if (!broker_->house().delivered(m, now_ms, &why)) {
+        if (!house.delivered(m, now_ms, &why)) {
             std::fprintf(stderr, "nexus engine: house: %s went to %s, not recorded (%s); the next pass records it\n",
                          m.id.c_str(), m.to.c_str(), why.c_str());
         }
-    }
-    return sent;
+    }, house_refused_);
+}
+
+// v1.0.80 src/server/drivers.cpp:2869-2875: a turn done well, or ended by the harness's own failure. A stop, a limit
+// and a sign-in say nothing of the build. A turn whose end and the next one's start came in one poll is passed over:
+// what the snapshot says is then the new turn's.
+void UnifiedServerEngine::tell_house_turn_ended(const drivers::SessionSnapshot& snap) {
+    if (!broker_) return;
+    static const std::set<std::string_view> kHarnessFailed = {"driver_turn_failed", "protocol", "driver_exit",
+                                                              "driver_crash"};
+    const bool failed = snap.last_turn_errored && kHarnessFailed.count(snap.last_error_code) != 0;
+    if (failed) broker_->house().turn_ended(snap.config.ai_name, false);
+    else if (!snap.last_turn_errored && snap.turn_answered) broker_->house().turn_ended(snap.config.ai_name, true);
 }
 
 }  // namespace nexus::app::engine

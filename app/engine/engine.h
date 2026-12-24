@@ -65,6 +65,7 @@ struct AsyncMcpToolPlan {
     std::function<broker::BrokerInfraResult(const std::atomic<bool>& cancel_requested)> work;
     AsyncJobSpec::CancelFn on_cancel;
     std::function<void(std::uint64_t job_id)> on_submitted;
+    std::string timed_out{};  // the answer at timeout_ms; empty: the engine's own words
 };
 using AsyncMcpToolPlanner = std::function<std::optional<AsyncMcpToolPlan>(
     const broker::CallerContext& caller, const std::string& tool_name, const broker::JsonValue& arguments)>;
@@ -426,6 +427,7 @@ private:
     void fill_caller_from_server(broker::CallerContext& caller) const;
     void configure_house(broker::BrokerConfig& config) const;
     std::size_t pass_house(std::uint64_t now_ms);
+    void tell_house_turn_ended(const drivers::SessionSnapshot& snap);
     std::uint64_t next_house_pass_ms_ = 0;
     std::set<std::string> house_refused_;  // the messages whose wait was logged, once each
 

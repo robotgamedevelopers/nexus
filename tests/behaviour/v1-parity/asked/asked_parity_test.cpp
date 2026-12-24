@@ -14,7 +14,6 @@
 #include "../common/v1_check.h"
 
 #include <cstdint>
-#include <exception>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -153,33 +152,6 @@ void run_scenario(const JsonValue& sc, const fs::path& seeds, int* id) {
     fs::create_directories(house);
     if (sc.get_string("seed", seed)) fs::copy(seeds / seed, house, fs::copy_options::recursive);
 
-    const JsonValue* overlay = sc.find("v2_steps");
-    if (overlay != nullptr) {
-        const JsonValue* step_list = sc.find("steps");
-        const std::size_t nsteps = step_list != nullptr && step_list->is_array() ? step_list->array_val.size() : 0;
-        if (!overlay->is_object()) {
-            fail(name, "v2_steps is not an object");
-        } else {
-            for (const auto& kv : overlay->object_val) {
-                bool digits = !kv.first.empty();
-                for (char ch : kv.first) {
-                    const unsigned char c = static_cast<unsigned char>(ch);
-                    digits = digits && c >= '0' && c <= '9';
-                }
-                unsigned long idx = 0;
-                if (digits) {
-                    try {
-                        idx = std::stoul(kv.first);
-                    } catch (const std::exception&) {
-                        digits = false;
-                    }
-                }
-                if (!digits || idx >= nsteps)
-                    fail(name, "v2_steps key " + kv.first + " is outside the steps");
-            }
-        }
-    }
-
     Broker b;
     b.start(house.string());
     const JsonValue* steps = sc.find("steps");
@@ -197,13 +169,6 @@ void run_scenario(const JsonValue& sc, const fs::path& seeds, int* id) {
         st.get_string("ai", ai);
         st.get_string("text", want_text);
         st.get_bool("isError", want_err);
-        if (overlay != nullptr && overlay->is_object()) {
-            if (const JsonValue* one = overlay->find(std::to_string(i))) {
-                one->get_bool("isError", want_err);
-                std::string over_text;
-                if (one->get_string("text", over_text)) want_text = over_text;
-            }
-        }
         if (st.get_int("now_ms", now)) b.now = static_cast<std::uint64_t>(now);
 
         JsonValue params = JsonValue::make_object();

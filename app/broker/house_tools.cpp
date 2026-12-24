@@ -165,7 +165,7 @@ BrokerInfraResult HouseTools::call(const CallerContext& caller, std::string_view
             often = how->string_val;
         }
         if (!house_) return err_text(kNoHouse);
-        const auto reply = house_->report(caller.ai_name, "", field_or_empty(args, "did"),
+        const auto reply = house_->report(caller.ai_name, caller.harness, field_or_empty(args, "did"),
                                                  field_or_empty(args, "happened"), field_or_empty(args, "expected"),
                                                  often, now());
         return reply.error.empty() ? ok_text(reply.receipt) : err_text(reply.error);
@@ -190,7 +190,7 @@ BrokerInfraResult HouseTools::call(const CallerContext& caller, std::string_view
     }
     if (!any) return err_text("An answer needs at least one of good, comfortable and love.");
     if (!house_) return err_text(kNoHouse);
-    const auto reply = house_->answer(caller.ai_name, "", round->string_val, field_or_empty(args, "good"),
+    const auto reply = house_->answer(caller.ai_name, caller.harness, round->string_val, field_or_empty(args, "good"),
                                              field_or_empty(args, "comfortable"), field_or_empty(args, "love"), now());
     return reply.error.empty() ? ok_text(reply.receipt) : err_text(reply.error);
 }

@@ -5,6 +5,7 @@
 #include "app/engine/engine.h"
 #include "app/engine/wall_enforcer.h"
 
+#include <cstdio>
 #include <algorithm>
 #include <atomic>
 #include <climits>
@@ -564,6 +565,36 @@ std::string empty_line_reply(std::size_t char_at) {
                               ")), so it was not run.");
 }
 
+// The answer to a line that is not UTF-8, as v1 answers it (project_tools.py:1026-1028: json.loads decodes the line
+// first, and its error is one more line that is not JSON); empty for a line that is. What a seat sends reaches other
+// AIs' answers and the store, so nothing past here meets a broken byte.
+std::string bad_utf8_reply(std::string_view line) {
+    for (std::size_t i = 0; i < line.size();) {
+        const auto lead = static_cast<unsigned char>(line[i]);
+        const std::size_t len = lead < 0x80 ? 1 : lead < 0xC2 ? 0 : lead < 0xE0 ? 2 : lead < 0xF0 ? 3 : lead < 0xF5 ? 4 : 0;
+        std::size_t n = 1;
+        for (; n < len && i + n < line.size(); ++n) {
+            const auto c = static_cast<unsigned char>(line[i + n]);
+            // The second byte's range leaves out overlong forms, surrogates and what is past U+10FFFF.
+            const unsigned low = n > 1 ? 0x80 : lead == 0xE0 ? 0xA0 : lead == 0xF0 ? 0x90 : 0x80;
+            const unsigned high = n > 1 ? 0xBF : lead == 0xED ? 0x9F : lead == 0xF4 ? 0x8F : 0xBF;
+            if (c < low || c > high) break;
+        }
+        if (len != 0 && n == len) {
+            i += len;
+            continue;
+        }
+        char byte[8];
+        std::snprintf(byte, sizeof byte, "0x%02x", lead);
+        const char* why = len == 0 ? "invalid start byte" : i + n >= line.size() ? "unexpected end of data"
+                                                                                 : "invalid continuation byte";
+        return rpc_error_line(request_id_json(line.substr(0, SeatEndpointManager::kOversizeLineHeadBytes)), -32700,
+                              std::string("The request is not JSON ('utf-8' codec can't decode byte ") + byte +
+                                  " in position " + std::to_string(i) + ": " + why + "), so it was not run.");
+    }
+    return {};
+}
+
 // The error that stands in for an answer nexus cannot hold for its connection.
 std::string answer_too_large_line(std::string_view answer, std::size_t conn_limit) {
     return rpc_error_line(request_id_json(answer.substr(0, 256u)), -32603,
@@ -1022,6 +1053,7 @@ public:
         // (the answer goes to the inbox), or drops it (an empty item closes the call). An answer given before it
         // returns is not an open call.
         if (ep_.released) return {};
+        if (std::string bad = bad_utf8_reply(line); !bad.empty()) return bad;
         struct Pending {
             Pending(std::shared_ptr<DeferredQueue> q, std::uint64_t c) : inbox(std::move(q)), cid(c) {}
             ~Pending() { finish({}); }
