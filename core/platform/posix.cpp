@@ -1165,9 +1165,32 @@ Status Listener::listen(const std::string& name, Listener& out) {
         if (::unlink(name.c_str()) != 0) return from_errno(call + ": unlink the dead listener's socket");
         if (::bind(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof addr) != 0) return from_errno(call + ": bind");
     }
-    if (::chmod(name.c_str(), 0600) != 0 || ::listen(fd, 64) != 0) {
-        Status r = from_errno(call + ": chmod and listen");
+    // Mode 0600, in the directory the socket was bound in, and only after a read-back that the name is still a
+    // socket. chmod on the path follows a symlink standing there and would leave this socket at the mode bind gave it
+    // (0777 masked by the umask), so another user could connect.
+    const std::string parent = directory_of(name);
+    const std::size_t slash = name.find_last_of('/');
+    const std::string base = slash == std::string::npos ? name : name.substr(slash + 1);
+    int dfd = ::open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    while (dfd < 0 && errno == EINTR) dfd = ::open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dfd < 0) {
+        Status r = from_errno(call + ": open directory " + parent);
         ::unlink(name.c_str());
+        return r;
+    }
+    Handle dir(dfd);
+    struct stat back;
+    if (::fstatat(dfd, base.c_str(), &back, AT_SYMLINK_NOFOLLOW) != 0) {
+        Status r = from_errno(call + ": read back " + name);
+        ::unlink(name.c_str());
+        return r;
+    }
+    if (!S_ISSOCK(back.st_mode)) return refuse(Code::exists, 0, call + ": a file that is not a socket is there");
+    int chmod_rc;
+    while ((chmod_rc = ::fchmodat(dfd, base.c_str(), 0600, 0)) != 0 && errno == EINTR) {}
+    if (chmod_rc != 0 || ::listen(fd, 64) != 0) {
+        Status r = from_errno(call + ": chmod and listen");
+        ::unlinkat(dfd, base.c_str(), 0);
         return r;
     }
     out.close();
