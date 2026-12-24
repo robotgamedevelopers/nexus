@@ -3,7 +3,7 @@
   "overrides": [
     {
       "case": "refused-before-sent",
-      "reason": "v2 refuses a caller-identity field on every tool before the tool sees it; v1's house names it an unknown field. Refused either way.",
+      "reason": "v2 refuses a caller-identity field on every tool before the tool sees it; v1's house names it an unknown field. Refused either way. Row 1.8.",
       "answers": [
         {
           "index": 3,

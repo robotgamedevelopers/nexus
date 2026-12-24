@@ -2353,6 +2353,19 @@ Status UnifiedServerEngine::open_components(
                     out.net_tcp = *matched_scfg->net_tcp;
                 }
             }
+            // The store the person's ais.json gives the AI for its cairns, when it is outside the roots above. One inside
+            // them needs no root of its own, and must not be one: the AI could put a link there to anywhere.
+            if (const auto own = roster_cairns_.find(bus::ascii_lower(caller_ai)); own != roster_cairns_.end() && !out.rw_roots.empty() &&
+                                                                                    !async_connection_is_child(conn.connection_id)) {
+                const std::string dir = std::filesystem::path(own->second).lexically_normal().generic_string();
+                const bool inside = std::any_of(out.rw_roots.begin(), out.rw_roots.end(), [&dir](const std::string& root) {
+                    return PlatformWallEnforcer::directory_holds(root, dir);
+                });
+                std::error_code link_ec;
+                if (!inside && std::filesystem::symlink_status(dir, link_ec).type() == std::filesystem::file_type::directory) {
+                    out.rw_roots.push_back(dir);
+                }
+            }
             if (out.rw_roots.empty()) {
                 const std::filesystem::path work_dir = std::filesystem::path(cfg_.state_dir) / "work" / caller_ai;
                 std::error_code ec;
@@ -2658,8 +2671,10 @@ Status UnifiedServerEngine::open_components(
         wreq.pinned_helper_net_tcp = prep.net_tcp_ports;
         wreq.stdin_data = std::move(prep.stdin_data);
         wreq.check_before_start = std::move(prep.check_before_start);
-        if (tool_name == "nexus_fleet" && caller.is_admin && !caller.is_child) {
-            wreq.admin_login_env = {"SSH_AUTH_SOCK"};  // a play reaches its hosts with the login's agent (v1's commandEnv)
+        if (tool_name == "nexus_fleet" && caller.is_admin && !caller.is_child && broker::fleet_reads_record(prep.action)) {
+            // A play reaches its hosts with the login's agent (v1's commandEnv). The verbs that reach none do not get it:
+            // they run in the project, where a sub-agent writes.
+            wreq.admin_login_env = {"SSH_AUTH_SOCK"};
         }
         for (const std::string& kv : prep.clean_env) {
             // Each run has its own: the wall's for a seat, the login's for the admin (the broker knows neither).
