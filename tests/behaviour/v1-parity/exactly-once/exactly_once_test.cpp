@@ -103,12 +103,14 @@ std::string json_str(std::string_view line, std::string_view key) {
 // here, a listed case that passes, and an entry that names no case.
 const std::map<std::string, std::string> kExpectedFail = {
     {"1-crash-cut-turn",
-     "accept and delivered are separate writes: a crash after the driver's write gives the message again with no mark "
-     "(receipt WAKE FAILED); a crash after the bus's DELIVERED with the turn still open never gives it again"},
+     "a crash with bo's turn open never gives its message again: its receipt says DELIVERED"},
+    {"1-crash-before-given",
+     "a crash after the driver's record and before its write cannot be told from one after the write (bus_given.h): bo is "
+     "told of the message at once, as one it may have had, and it is not given again; v1 gives it again, marked"},
     {"1-steer-unwritten-then-crash",
      "a steer accepted but not yet written is DELIVERED at once and is not in the driver's record: a crash loses it"},
     {"2-written-untaken-receipt", "there is no WRITTEN stage: a steer written and not taken in reads DELIVERED"},
-    {"2-stop-written-untaken", "a stopped turn's untaken steer is dropped at its Done, and its receipt says DELIVERED"},
+    {"2-stop-written-untaken", "a stopped turn's untaken steer is kept for the person's prompt, but its receipt says DELIVERED"},
     {"2-stop-unwritten", "a steer unwritten at the stop is given back without going to held; its receipt says DELIVERED"},
     {"4-done-other-turn", "a done for a turn not open is ignored; v1 abandons the open turn and ends the driver"},
 };
@@ -553,10 +555,16 @@ CrashPoint crash_after_write(std::size_t k) {
     SETUP(r.open(), "rig open");
     const std::string body = "MAIL-IDLE-" + std::to_string(k) + ". Please read.";
     r.crash_after_syncs(k);
-    const std::string id = idle_send(r, body);
+    std::string id = idle_send(r, body);
     SETUP(r.crashed, "the crash came at durable write " + std::to_string(k));
     const std::size_t before_writes = r.host.count(body, std::size_t{0});
     SETUP(r.reboot(), "reboot");
+    if (id.empty()) {
+        // A send whose commit was uncertain is told as failed and may have landed (row 3.8): the store says which.
+        for (const auto& m : r.bus->snapshot().messages) {
+            if (m.body == body) id = m.id;
+        }
+    }
     if (id.empty() || !r.stage(id).has_value()) {
         // Its send never committed: not the bus's to give.
         p.kind = CrashKind::NotCommitted;
@@ -946,7 +954,8 @@ void acp_steer_refused_case() {
     CHECK_V1(!r.bo_snap()->last_turn_errored, "and is not marked failed");
     acp_end_turn(r, "end_turn");
     r.tick();
-    CHECK_V1(r.bo_turn() == 0 && !r.bo_snap()->last_turn_errored, "its own answer ends it (control)");
+    // It ends, and what the harness refused opens the next turn (v1 driver.py:472-503: "it stays, for the next turn").
+    CHECK_V1(r.bo_turn() != t && !r.bo_snap()->last_turn_errored, "its own answer ends it (control)");
 }
 
 // The harness answers the steer's call: the steer's answer, not the turn's end (v1 driver.py:472-503).
