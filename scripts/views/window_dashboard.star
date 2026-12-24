@@ -1,7 +1,7 @@
 """The dashboard's tab: the page the server lists for it, in the window (app/window_prax/elements/html_page.h).
 
 A dashboard is a web page the person keeps beside their AIs; its address is the server's (a `dashboard` line of its
-config). What nexus adds to a page is its profile's, by the dashboard's own id (the layer's `dashboards`): a style sheet,
+config). What nexus adds to a page is its profile's, by the dashboard's own id (window_config.star `dashboards`): a style sheet,
 a script that runs before the page's own, and one panel to stretch to the first screen; a dashboard with no profile is
 shown as it is. "@sprint" names the profile shipped here, for nova-sprint's page. v1.0.80: src/board.h, src/sprint.h
 and src/view.cpp sprint.

@@ -6,12 +6,13 @@
 //   {"kind": "tab_clicked", "strip", "id"}            a click, with no drag, on the one it does
 //   {"kind": "tab_caption", "strip", "id"}            a click on the control under a tab's title
 //   {"kind": "tab_moved", "strip", "id", "to", "order"}  a tab dragged to place `to`, counted without it; `order` is the
-//                                                     strip's tabs in the tree's order
+//                                                     strip's tabs in the tree's order. The kit chose it too: no
+//                                                     tab_chosen follows
 //   {"kind": "strip_end", "strip", "key"}             Left ("left") on the first tab or Right ("right") on the last
 //
 // A click gives a tab the keyboard, and Left and Right then step between tabs, on the press only (v1: "one press per
-// change"); any other key, or a press elsewhere, takes the keyboard from the strip. With "keys" false it never has it:
-// what the selected tab shows is typed into.
+// change"). Any other key goes on to the window, and the strip keeps the keyboard; a press elsewhere takes it. With
+// "keys": false the strip never has it: a prompt, a shell or a dashboard's page holds it.
 #pragma once
 
 #include "element.h"

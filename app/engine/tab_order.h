@@ -1,5 +1,5 @@
-// The order the person last left the AI tabs in, kept across launches in the window's own home (v1.0.80:
-// src/tab_order.h, tab-order.txt, whose text this is). The AIs the file names stand in its order as they arrive, and
+// The order the person last left the AI tabs in, kept across launches in the window's own home (the form is
+// v1.0.80's tab-order.txt, src/tab_order.h; v1's own file is not read from here). The AIs the file names stand in its order as they arrive, and
 // those it does not follow in the server's. It is written when a tab was moved: an AI that went or came changes nothing,
 // so one that returns has its place again until the person next moves a tab.
 #pragma once
@@ -40,21 +40,17 @@ public:
     }
 
     // The strip as the server's AIs left it: only a tab moved from here is the person's order.
-    void seen(const window::TabStrip& strip) {
-        if (!unsaved_) seen_ = ais(strip);   // a move that could not be written yet is still to be
-    }
+    void seen(const window::TabStrip& strip) { seen_ = ais(strip); }
 
     [[nodiscard]] core::platform::Status save(const window::TabStrip& strip) {
         auto now = ais(strip);
         if (both(seen_, now) == both(now, seen_)) return {};
+        // Once a move, written or not (v1: frame_host.h moved): a disk that refuses it is not asked again at every input.
+        seen_ = now;
         std::string text(kHeader);
         for (const auto& name : now) text += name + "\n";
         const auto status = core::platform::durable_replace(path_, text.data(), text.size());
-        unsaved_ = !status.ok();
-        if (status.ok()) {
-            names_ = now;
-            seen_ = std::move(now);
-        }
+        if (status.ok()) names_ = std::move(now);
         return status;
     }
 
@@ -66,10 +62,9 @@ private:
         if (text.substr(0, kHeader.size()) != kHeader) return false;
         text.remove_prefix(kHeader.size());
         while (!text.empty()) {
-            const auto end = text.find('\n');
-            if (end == std::string_view::npos || end == 0) return false;
-            names.emplace_back(text.substr(0, end));
-            text.remove_prefix(end + 1);
+            const auto end = std::min(text.find('\n'), text.size());
+            if (end != 0) names.emplace_back(text.substr(0, end));
+            text.remove_prefix(std::min(end + 1, text.size()));
         }
         return true;
     }
@@ -102,7 +97,6 @@ private:
     std::string path_;
     std::vector<std::string> names_;   // the file's
     std::vector<std::string> seen_;    // the strip's, when it was last filled or saved
-    bool unsaved_ = false;
 };
 
 }  // namespace nexus::app::engine

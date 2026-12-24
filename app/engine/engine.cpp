@@ -2770,9 +2770,10 @@ void UnifiedWindowEngine::apply_draft_submission_results() {
                 shell_.show_session_name_answer(sid, *result, unnamed);
             }
             auto& draft = shell_.draft_for_session(sid);
-            if (it->second.took_draft ? draft.text == *it->second.took_draft
-                                      : draft.text == it->second.text && draft.quoted_images.empty() &&
-                                            draft.quoted_text_blocks.empty()) {
+            if (it->second.took_draft) {
+                it->second.took_draft->leave(draft);
+            } else if (draft.text == it->second.text && draft.quoted_images.empty() &&
+                       draft.quoted_text_blocks.empty()) {
                 draft = window::DraftState{};
             }
         } else {
@@ -4836,6 +4837,7 @@ WindowHost::Context UnifiedWindowEngine::window_host_context(std::uint64_t frame
     context.script_error = starlark_last_error();
     context.scripts = script_changes_;
     context.time_s = std::chrono::duration<double>(at.time_since_epoch()).count();
+    context.notch = window_notch_;
     if (cfg_.window_date_override) {
         context.calendar = local_calendar(cfg_.window_date_override());
     } else if (!cfg_.frame_time_override) {
@@ -5061,6 +5063,12 @@ void UnifiedWindowEngine::sync_dashboard_tabs() {
     const auto list = sync::read_replicated_dashboards(*win_sync_);
     apply_dashboard_tabs(shell_.tab_strip(), shown_dashboards(list.value_or(std::vector<sync::Dashboard>{}), &problems));
     for (const auto& why : problems) std::fprintf(stderr, "nexus window: %s\n", why.c_str());
+}
+
+void UnifiedWindowEngine::set_window_notch(float left, float top, float right, float bottom) {
+    const bool there = std::isfinite(left) && std::isfinite(top) && std::isfinite(right) && std::isfinite(bottom) &&
+                       right > left && bottom > top;
+    window_notch_ = there ? std::optional<WindowNotch>(WindowNotch{left, top, right, bottom}) : std::nullopt;
 }
 
 void UnifiedWindowEngine::sync_roster_tabs() {
@@ -5328,6 +5336,7 @@ bool UnifiedWindowEngine::handle_session_switch_key(const core::interface::Input
     using Do = SessionKeyAction::Do;
     if (action.what == Do::NotTheirs) return false;
     if (!shell_.record_user_input(now_sec)) return true;
+    if (action.close_menu) shell_.close_tab_menu(tab_id);
     if (action.what == Do::Step) {
         (void)shell_.step_session(tab_id, action.by, now_sec, action.wrap);
     } else if (action.what == Do::Pick) {
@@ -6197,6 +6206,12 @@ int run_unified_l6_side(
 // ---------------------------------------------------------------------------
 
 namespace {
+
+// An upload's chunk goes in one write, which the link refuses for ever when it is past its queue (session.cpp
+// write_channel): the chunk with its header (ids, session, name, sizes) must fit.
+static_assert(sync::kUploadChunkBytes + sync::kMaxUploadNameBytes + sync::kMaxUploadSessionBytes + 256u <=
+                  core::link::kDefaultTxQueueLimit,
+              "an upload chunk must fit the link's send queue");
 
 // Bridges Core Layer 4 SSP named channels to Engine Layer A10 sync::ChannelTransport.
 class SspSyncBridge final : public sync::ChannelTransport {

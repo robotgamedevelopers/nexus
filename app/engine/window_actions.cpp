@@ -55,8 +55,9 @@ bool select_tab(const WindowActionContext& c, const jl::JsonValue& action, std::
     return true;
 }
 
-// {"do": "move_tab", "id", "to", "strip"}: a tab dragged to place `to` of its strip, counted without it; `strip` is the
-// strip's tabs in the state's order. A move out of the tab's group (dashboards, AIs, terminals) is refused, as v1's strips
+// {"do": "move_tab", "id", "to", "strip", "select"}: a tab dragged to place `to` of its strip, counted without it;
+// `strip` is the strip's tabs in the state's order. Once moved it is selected, where "select" is true; a move refused
+// selects nothing. A move out of the tab's group (dashboards, AIs, terminals) is refused, as v1's strips
 // are one a group (v1.0.80 src/view.cpp strips, "Every contiguous group has its own strip").
 bool move_tab(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
     const std::uint64_t id = id_field(action, "id");
@@ -105,6 +106,9 @@ bool move_tab(const WindowActionContext& c, const jl::JsonValue& action, std::st
         why = "a tab stays in its group";
         return false;
     }
+    const auto select = object.find("select");
+    const auto* wanted = select != object.end() ? std::get_if<bool>(&select->second.data) : nullptr;
+    if (wanted != nullptr && *wanted) (void)c.shell.select_tab(id, c.now_s);
     return true;
 }
 

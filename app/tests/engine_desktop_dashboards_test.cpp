@@ -98,6 +98,21 @@ void test_dashboards_reach_the_window(const char* repo_root) {
         }
         fs::permissions(state.path / "config", fs::perms::owner_read | fs::perms::owner_write);
     }
+    // The same for a config whose read fails after it opened (a directory in its place).
+    {
+        namespace fs = std::filesystem;
+        fs::remove(state.path / "config");
+        fs::create_directory(state.path / "config");
+        {
+            engine::UnifiedServerEngine server(config);
+            if (const auto o = server.open(); !o.ok()) throw std::runtime_error("open: " + o.what);
+            std::vector<sync::Dashboard> stored;
+            const auto rec = server.store().get(sync::kKindDashboards, sync::kDashboardsKey);
+            require(rec && sync::decode_dashboards_record(rec->value, stored) && stored == two,
+                    "a config whose read fails keeps the stored dashboards");
+        }
+        fs::remove(state.path / "config");
+    }
 #endif
 
     // 4. The config no longer names any: the record goes.

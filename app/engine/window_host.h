@@ -6,10 +6,12 @@
 //   frame(state, layer) gives {"theme", "view"}. It is called only when the window's state (app/engine/window_state.h),
 //   the settings layer or a script changed since the last call: a still window and an animation's frames call nothing.
 //   When it fails, or the engine refuses its tree, the last good window stays drawn with one line naming the error
-//   (window.star with_error); a layer that does not resolve is drawn as the last layer that did.
+//   (window.star with_error); with a layer that does not resolve, or that gives what the engine refuses, the window is
+//   drawn with the last layer that did, or with v1's own settings before there was one.
 //
 //   event(state, event, layer) gives a list of actions (app/engine/window_actions.h). It is called for what an element
-//   says happened (a tab chosen, a link pressed) and for a key press that no element took.
+//   says happened (a tab chosen, a link pressed) and for a key press that no element took and the key rules bind
+//   (app/engine/window_key_rules.h): typing calls nothing.
 //
 // The order an input goes: something hand-drawn that is over the window has it first (a menu, a dialog, the lock); then
 // the elements and Prax's kit; then, for a key, the game's bindings, and then the node with the keyboard; and what is
@@ -18,6 +20,7 @@
 
 #include "app/engine/window_actions.h"
 #include "app/engine/window_facts_reader.h"
+#include "app/engine/window_key_rules.h"
 #include "app/engine/window_painter.h"
 #include "app/engine/window_state.h"
 #include "app/starlark/starlark.h"
@@ -55,6 +58,7 @@ public:
         const OpenUrl* open_url = nullptr;         // what opens a link, null for none
         std::string version;                       // this nexus's own, as the window says it
         std::string home;                          // the window's own directory, empty for none
+        const std::string* layer_json = nullptr;   // the settings layer, for a test; null: the one the sync holds
         std::string script_error;                  // why the last edit of the scripts was not taken, empty for none
         std::uint64_t scripts = 0;                 // changes whenever the scripts in force do
         double time_s = 0.0;                       // the window's clock, in real seconds
@@ -70,6 +74,9 @@ public:
     // Whether the window took the input; what it does not take is the hand-drawn window's.
     bool input(const Context& context, const core::interface::Input& input);
 
+    // The caret and the cursor the window asks for, as of the last frame or input.
+    WindowOutput output() const { return painter_->output(); }
+
     // Whether an animation is running.
     bool wants_frame(double time_s) const { return painter_->wants_frame(time_s); }
 
@@ -78,16 +85,25 @@ public:
     std::uint64_t event_calls() const noexcept { return event_calls_; }
 
 private:
+    struct Good {
+        std::string theme, view, layer;
+    };
+
+    // The game's frame for the state, over `layer`, given to the painter; false with why, from either.
+    bool draw_with(const Context& context, const std::string& layer, Good& out, std::string& why);
     bool refresh(const Context& context, std::string& error);
     bool call(const Context& context, const char* fn, const std::string& args, std::string& out) const;
     // Gives the game each event and carries out its actions; `asked` counts them.
     void dispatch(const Context& context, const WindowPainter::Events& events);
     // One event's actions, as the game's JSON; false when the call failed.
-    bool ask(const Context& context, const std::string& event, std::string& actions);
+    // `layer` is the settings layer it is asked with, the drawn one for null.
+    bool ask(const Context& context, const std::string& event, std::string& actions, const std::string* layer = nullptr);
     void act(const Context& context, const std::string& actions);
 
     std::shared_ptr<WindowPainter> painter_;
+    WindowKeyRules keys_;   // which keys the game is asked about
     WindowFactsReader facts_;
+    WindowEditsWriter edits_;
     float width_ = 0.0f, height_ = 0.0f;   // the last frame's size, logical px
 
     // What the last frame call was made with.
@@ -97,10 +113,8 @@ private:
     std::uint64_t layer_version_ = 0;
     std::string drawn_event_error_;
 
-    struct Good {
-        std::string theme, view, layer;
-    };
-    Good good_;                 // the last frame the game made and the engine took, unlocked
+    Good good_;                 // the last frame the game made and the engine took, with nothing hand-drawn over it
+    bool painted_ = false;      // the last frame drawn is the window's, not the hand-drawn picture alone
     bool drawable_ = false;     // the painter holds a tree for the state as it is
     std::string failure_;       // why not
     std::vector<std::uint8_t> frame_;

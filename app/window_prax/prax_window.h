@@ -75,6 +75,8 @@ public:
     void set_facts(const engine::WindowFacts* facts);
     // A test's network and clocks for the pages made after it (page/page_view.h); it outlives its use.
     void set_page_host(const PageHost* host);
+    // What the elements write themselves; null for nothing. It outlives its use.
+    void set_edits(engine::WindowEdits* edits);
     // The hand-drawn window's picture for the next runs; its pixels are read during them.
     void set_legacy(const engine::LegacyPicture& picture);
 
@@ -89,7 +91,8 @@ public:
     // The last run's pixels, at its size times the pixel ratio.
     bool render(Pixels& out, std::string& error);
 
-    // Offers an input to the elements, the topmost first; whether one took it. Nothing before the first run.
+    // Offers an input to the elements, the topmost first; whether one took it. An element that takes a press of the
+    // primary button gets its moves and its end alone. Nothing before the first run.
     bool offer(const core::interface::Input& input);
     // A key press or text that neither an element nor the game's bindings took, for an element that is typed into.
     bool typed(const core::interface::Input& input);
@@ -101,9 +104,12 @@ public:
     // What the elements said (Frame::emit) since the last call.
     std::vector<std::string> take_events();
 
-    // Whether a node has the keyboard, and taking it away.
-    bool has_keyboard() const;
+    // Whether a key or text is for the element that has the keyboard, and taking the keyboard away.
+    bool keyboard(const core::interface::Input& input) const;
     void blur();
+
+    // The caret and the cursor, as of the last run.
+    engine::WindowOutput output() const;
 
     // Whether an animation is running.
     bool wants_frame(double time_s) const;

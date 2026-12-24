@@ -168,7 +168,7 @@ void keep_order() {
     std::vector<aw::TabState> back{tab(12, 11, "ada"), tab(32, 31, "cy")};
     again.arrange(back);
     CHECK(back.front().title == "cy");
-    for (const char* bad : {"nexus tab order 2\nada\n", "nexus tab order 1\nada", "nexus tab order 1\n\n", "ada\n"}) {
+    for (const char* bad : {"nexus tab order 2\nada\n", "nexus tab order 1", "ada\n", ""}) {
         CHECK(cp::durable_replace(order, bad, std::string_view(bad).size()).ok());
         ae::TabOrder damaged(order);
         CHECK(!damaged.load().ok());
@@ -176,6 +176,13 @@ void keep_order() {
         damaged.arrange(as_listed);
         CHECK(as_listed.front().title == "ada");
     }
+    // As v1 reads it: a blank line is none, and the last line needs no end.
+    CHECK(cp::durable_replace(order, "nexus tab order 1\n\ncy\nbo", 24).ok());
+    ae::TabOrder loose(order);
+    CHECK(loose.load().ok());
+    std::vector<aw::TabState> listed = roster;
+    loose.arrange(listed);
+    CHECK(listed[0].title == "cy" && listed[1].title == "bo" && listed[2].title == "ada");
     CHECK(std::remove(order) == 0);
 }
 

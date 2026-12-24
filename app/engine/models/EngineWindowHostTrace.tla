@@ -13,6 +13,8 @@ Do(r) ==
       [] r.op = "edit_1"  -> Edit(1)
       [] r.op = "edit_2"  -> Edit(2)
       [] r.op = "break"   -> BreakScript
+      [] r.op = "setting_good" -> SetSetting("good")
+      [] r.op = "setting_bad"  -> SetSetting("bad")
       [] r.op = "paint"   -> Paint
       [] OTHER            -> FALSE
 

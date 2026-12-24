@@ -196,12 +196,12 @@ ALLOWED_ROOT_KEYS = [
 UNAPPLIED_ROOTS = [
     "account_auto_label", "account_menu", "account_picker_keys", "account_picker_shortcuts",
     "account_shortcuts", "account_switch_keys", "centered_account_menu", "clear_draft_keys",
-    "clock", "close_session", "command_help", "copy_message_keys", "find_bar_keys", "find_keys",
+    "close_session", "command_help", "copy_message_keys", "find_bar_keys", "find_keys",
     "help", "hide_when_apps_open", "limit_choice_keys", "message_card", "modals",
     "notification_quiet_ais", "output_selection_keys", "phone", "prompt_commands",
-    "prompt_selection_shortcuts", "prompt_style", "quote_style", "reload_dashboard_keys",
-    "repeating_keys", "session_menu_passes", "show_tabs", "sign_in_on_select", "sounds",
-    "tab_navigation", "tab_navigation_wrap", "tab_types", "terminal_undo_close_kept",
+    "prompt_selection_shortcuts", "prompt_style", "quote_style",
+    "repeating_keys", "session_menu_passes", "sign_in_on_select", "sounds",
+    "tab_types", "terminal_undo_close_kept",
     "terminal_undo_close_seconds", "transcript_scroll_keys", "ui_fonts", "ui_keys", "ui_text",
 ]
 
@@ -674,11 +674,44 @@ V1_LAYER_DEFAULTS = {
     },
 }
 
+def _header_problem(layer):
+    """Why the header's settings cannot be drawn with, "" when they can (v1.0.80: src/window_app.cpp clock names and
+    flags, by its limits: 7 weekdays and 12 months of at most 64 bytes, a clock's text of at most 256)."""
+    for name in ["show_tabs", "tab_navigation_wrap"]:
+        if type(layer.get(name, True)) != "bool":
+            return name + " must be true or false"
+    steps = layer.get("tab_navigation", {})
+    if type(steps) != "dict" or any([type(by) != "int" for by in steps.values()]):
+        return "tab_navigation maps a chord to how many tabs it steps, a whole number"
+    keys = layer.get("reload_dashboard_keys", [])
+    if type(keys) != "list" or any([type(k) != "string" for k in keys]):
+        return "reload_dashboard_keys must be a list of chords"
+    clock = layer.get("clock", {})
+    if type(clock) != "dict":
+        return "clock must be an object"
+    for name, value in clock.items():
+        if name == "visible":
+            if type(value) != "bool":
+                return "clock.visible must be true or false"
+        elif name in ["weekdays", "months"]:
+            count = 7 if name == "weekdays" else 12
+            if type(value) != "list" or len(value) != count or any([type(v) != "string" or len(v) > 64 for v in value]):
+                return "clock." + name + " must be " + str(count) + " names of at most 64 bytes"
+        elif name in ["am", "pm", "format"]:
+            if type(value) != "string" or len(value) > (256 if name == "format" else 64):
+                return "clock." + name + " must be a text of at most " + ("256" if name == "format" else "64") + " bytes"
+        else:
+            return "clock." + name + " is no setting the window knows"
+    return ""
+
 def resolve_theme(layer = {}, palette_name = "dark"):
     if type(layer) != "dict":
         return {"ok": False, "error": "layer must be a dict"}
     if "dashboards" in layer:
         return {"ok": False, "error": "dashboards is locked to the client profile"}
+    problem = _header_problem(layer)
+    if problem:
+        return {"ok": False, "error": problem}
     eff_mode = layer.get("theme_mode", palette_name)
     if type(eff_mode) != "string" or eff_mode not in PALETTES:
         return {"ok": False, "error": "theme_mode must be dark or high_contrast"}
@@ -880,3 +913,14 @@ def test_theme_tokens_and_locked_refusals():
     cleared = apply_layer_op({"sounds": {"tab": "ding"}}, [], "unset", "sounds.tab", None, "emma", "clear")
     if not cleared["ok"] or cleared["layer"].get("sounds", None) != None:
         fail("unset of sounds.tab must still clear it")
+
+def test_header_settings_are_checked():
+    good = {"show_tabs": False, "tab_navigation_wrap": False, "tab_navigation": {"Command+J": 1},
+            "clock": {"visible": False, "format": "{hour24}", "weekdays": ["a"] * 7, "months": ["b"] * 12, "am": "", "pm": ""}}
+    if not resolve_theme(good)["ok"]:
+        fail("the header's settings can be set: " + resolve_theme(good)["error"])
+    for bad in [{"show_tabs": 0}, {"reload_dashboard_keys": "Command+R"}, {"tab_navigation": []}, {"tab_navigation": {"Command+J": "next"}}, {"tab_navigation_wrap": "no"},
+                {"clock": 0}, {"clock": {"weekdays": ["a"] * 6}}, {"clock": {"months": [1] * 12}}, {"clock": {"format": 7}},
+                {"clock": {"am": "x" * 65}}, {"clock": {"zone": "UTC"}}]:
+        if resolve_theme(bad)["ok"]:
+            fail("a value the header cannot be drawn with is refused")

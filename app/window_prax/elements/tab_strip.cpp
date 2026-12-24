@@ -150,7 +150,8 @@ public:
         if (!r.choice(node, "size", kSizes, next_.size, where) ||
             !r.choice(node, "direction", kDirections, next_.direction, where) ||
             !r.choice(node, "flex", kFlexes, next_.flex, where) ||
-            !r.flag(node, "reorderable", next_.reorderable, where) || !r.flag(node, "grow", next_.grow, where) || !r.flag(node, "keys", next_.keys, where) ||
+            !r.flag(node, "reorderable", next_.reorderable, where) || !r.flag(node, "grow", next_.grow, where) ||
+            !r.flag(node, "keys", next_.keys, where) ||
             !r.length(node, "height", next_.height, where)) {
             return false;
         }
@@ -201,9 +202,9 @@ public:
         // A click on a tab, or Left or Right on a focused one, selects it in the kit as the strip is declared. The game
         // hears of it, and the next round puts the tree's selection back until the game's next tree has the choice (v1:
         // src/view.cpp strip, "made through the model's select_tab").
-        if (!spec_.keys.value_or(true) && focused(f) < nodes_.size()) prUiSetFocus(f.ui, kPrLayoutNodeNone);
         const std::uint64_t now = prKitTabsSelected(tabs_);
-        if (now == 0 || now == kNoTab || now == selected) return;
+        // The kit selects the tab it dropped too: the move says so (tab_moved), and is not said twice.
+        if (now == 0 || now == kNoTab || now == selected || moved_ == f.serial) return;
         for (const auto& tab : spec_.tabs) {
             if (tab.kit_id != now) continue;
             chosen_ = tab.id;
@@ -216,9 +217,27 @@ public:
         // opens there, src/view.cpp routeSessionMenu, anchored on the active tab).
         const auto clicked = std::exchange(clicked_, {});
         if (!clicked.empty() && said_ != f.serial) say(f, "tab_clicked", clicked);
+        // The keyboard never rests on a tab the tree does not select (v1: src/view.cpp keepFocusOnTheActiveTab), so the
+        // next key steps from the one it does; and on none, where the game says it is not the strip's (`keys`). Not
+        // while a press is held, nor in the frame that says a choice: the kit gives the pressed tab the keyboard before
+        // its release chooses it, and the game's next tree is what judges that.
+        const std::size_t focus = focused(f), at = spec_.selected();
+        if (focus >= nodes_.size() || !press_.empty() || said_ == f.serial) return;
+        if (!spec_.keys.value_or(true)) {
+            prUiSetFocus(f.ui, kPrLayoutNodeNone);
+        } else if (at < nodes_.size() && at != focus) {
+            // Prax takes a focus asked for at the end of its next round: run that round now, or the next key would still
+            // be routed from the tab before, and the next press's own focus replaced.
+            prUiSetFocus(f.ui, nodes_[at]);
+            f.again();
+        }
     }
 
     bool event(Frame& f, const PrAppEvent& e) override {
+        // Only the primary button presses a tab.
+        if ((e.kind == PrAppEventKind_PointerDown || e.kind == PrAppEventKind_PointerUp) && e.pointer.button != 0) {
+            return false;
+        }
         switch (e.kind) {
         case PrAppEventKind_PointerDown: {
             const std::size_t at = tab_at(f, e.pointer.position);
@@ -244,11 +263,13 @@ public:
         }
         case PrAppEventKind_PointerCancel: press_.clear(); return false;
         case PrAppEventKind_KeyDown: return key_down(f, e);
-        case PrAppEventKind_Text:
-            if (focused(f) < nodes_.size()) prUiSetFocus(f.ui, kPrLayoutNodeNone);
-            return false;
         default: return false;
         }
+    }
+
+    // Left and Right alone, unmodified (caps lock aside): every other key goes on, and the strip keeps the keyboard.
+    bool keyboard(const Frame& f, const PrAppEvent& e) const override {
+        return e.kind == PrAppEventKind_KeyDown && focused(f) < nodes_.size() && arrow(e);
     }
 
     bool wants_frame(double) const override {
@@ -293,24 +314,25 @@ private:
         return static_cast<std::size_t>(std::find(nodes_.begin(), nodes_.end(), focus) - nodes_.begin());
     }
 
+    // The tab at a point, or their number for none, or where something lies over the strip.
     std::size_t tab_at(const Frame& f, PrVec2 p) const {
+        const PrLayoutNode top = f.topmost(p);
         for (std::size_t i = 0; i < nodes_.size() && i < spec_.tabs.size(); ++i) {
-            const PrRect r = f.bounds(nodes_[i]);
-            if (p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom) return i;
+            if (f.inside(top, nodes_[i])) return i;
         }
         return spec_.tabs.size();
     }
 
+    static bool arrow(const PrAppEvent& e) {
+        const auto held = e.modifiers & static_cast<PrAppModifierFlags>(~PrAppModifierFlag_CapsLock);
+        return held == 0 && (e.keyboard.key == PrAppKey_Left || e.keyboard.key == PrAppKey_Right);
+    }
+
     bool key_down(Frame& f, const PrAppEvent& e) {
-        if (!spec_.keys.value_or(true) || focused(f) >= nodes_.size()) return false;
-        const bool left = e.keyboard.key == PrAppKey_Left, right = e.keyboard.key == PrAppKey_Right;
-        const PrAppModifierFlags held = e.modifiers & static_cast<PrAppModifierFlags>(~PrAppModifierFlag_CapsLock);
-        if ((!left && !right) || held != 0) {
-            prUiSetFocus(f.ui, kPrLayoutNodeNone);
-            return false;
-        }
+        if (focused(f) >= nodes_.size() || !arrow(e)) return false;
         if (e.keyboard.repeat) return true;
-        // Where the kit stops, the game says where the key goes (window.star, tab_navigation_wrap).
+        // Where the kit stops, the game says where the key goes (window_tabs.star, tab_navigation_wrap).
+        const bool left = e.keyboard.key == PrAppKey_Left;
         const std::size_t at = spec_.selected();
         if (spec_.tabs.empty() || at != (left ? 0 : spec_.tabs.size() - 1)) return false;
         f.emit("{\"kind\":\"strip_end\",\"strip\":" + jl::json_escape(given_key()) + ",\"key\":\"" +
@@ -369,7 +391,7 @@ private:
         for (const auto& t : spec_.tabs) order += (order.empty() ? "" : ",") + jl::json_escape(t.id);
         f.emit("{\"kind\":\"tab_moved\",\"strip\":" + jl::json_escape(given_key()) + ",\"id\":" +
                jl::json_escape(spec_.tabs[from].id) + ",\"to\":" + std::to_string(to) + ",\"order\":[" + order + "]}");
-        said_ = f.serial;
+        said_ = moved_ = f.serial;
         dragged_ = true;
     }
 
@@ -404,7 +426,7 @@ private:
             style.align = PrKitAlign_Start;
             column = prKitBox(f.kit, tab, PrKitBox{}, style);
         }
-        if (spec.label) (void)spec.label->declare(f, column, "tab:" + spec.id + ":label");
+        if (spec.label) (void)spec.label->declare(f, column, key_of("label"), "tab:" + spec.id + ":label");
         const float caption = captioned ? declare_caption(f, column, spec) : 0.0f;
         std::optional<float> width;
         if (spec.label && !spec.reserve.empty()) {
@@ -463,6 +485,7 @@ private:
     bool dragged_ = false;              // that press left its tab, or moved one
     std::string clicked_;               // the selected tab, pressed and released with no drag, until laid_out
     std::uint64_t said_ = 0;            // the frame that last reported a choice or a move
+    std::uint64_t moved_ = 0;           // the frame that last reported a move
 };
 
 }  // namespace
