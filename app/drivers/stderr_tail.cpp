@@ -186,7 +186,13 @@ void DriverSessionManager::drain_stderr(Runtime& rt, const std::string& session_
     const std::string prefix =
         "nexus drivers[" + session_id + "]: " + std::string(harness_name(rt.snap.config.harness)) + " stderr: ";
     const StderrTail::Emit emit = [&](std::string_view line) { log_line(prefix + std::string(line)); };
-    for (const auto& line : lines) rt.stderr_tail->add_line(line, emit);
+    for (const auto& line : lines) {
+        if (resume_refused(rt, line, true)) {
+            lose_conversation(rt);
+            (void)persist_session(rt.snap);  // one that fails is kept, and refuses the next open (store_failed)
+        }
+        rt.stderr_tail->add_line(line, emit);
+    }
     // No byte of an over-limit line is kept or quoted: what part of a secret its first bytes hold cannot be known.
     for (const auto& o : over) {
         log_line(prefix + "a line passed the " + std::to_string(kMaxStderrLineBytes) + "-byte limit (" +

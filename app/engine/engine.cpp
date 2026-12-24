@@ -902,9 +902,12 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
         std::string home = homes[i];
         std::vector<std::string> others;  // by their real paths, as this AI's places are recorded
         for (std::size_t j = 0; j < homes.size(); ++j) {
-            for (const std::string& dir : {homes[j], settings[j].memory_dir}) {
-                std::error_code ec;
-                if (j != i && !dir.empty()) others.push_back(std::filesystem::weakly_canonical(dir, ec).string());
+            std::error_code ec;
+            if (j != i && !homes[j].empty()) others.push_back(std::filesystem::weakly_canonical(homes[j], ec).string());
+            // Its last name as written: that AI may have a link there, which makes nothing of ours its own.
+            const std::filesystem::path named(settings[j].memory_dir);
+            if (j != i && !named.empty()) {
+                others.push_back((std::filesystem::weakly_canonical(named.parent_path(), ec) / named.filename()).string());
             }
             if (j != i && !homes[i].empty() && !homes[j].empty() &&
                 (PlatformWallEnforcer::directory_holds(homes[i], homes[j]) ||
@@ -1023,6 +1026,8 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
     }
     // The AI's other sessions. One an import brought has no launch settings yet: it gets its own, on its own account and
     // in its own instance's directory, as v1 starts it. Any other keeps its own but for the memory: one for each AI.
+    std::map<std::string, std::string> instance_of;
+    for (const auto& endpoint : bus_state.sessions) instance_of[std::to_string(endpoint.id)] = endpoint.instance;
     for (const std::string& id : manager.session_ids()) {
         const auto* stored = manager.session(id);
         if (stored == nullptr) continue;
@@ -1036,12 +1041,11 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
             if (binary == binaries.end() || own_account_provider(roster, i, config.account) != provider) continue;
             RosterAiSettings own = roster_ai_settings(roster.registry, i, config.account);
             own.memory_dir = settings[i].memory_dir;
-            for (const auto& endpoint : bus_state.sessions) {
-                if (std::to_string(endpoint.id) != id) continue;
-                const auto named = std::find_if(own.instances.begin(), own.instances.end(),
-                                                [&](const auto& in) { return in.name == endpoint.instance; });
-                if (named != own.instances.end()) std::rotate(own.instances.begin(), named, named + 1);
-            }
+            const auto named = std::find_if(own.instances.begin(), own.instances.end(), [&](const auto& in) {
+                const auto at_bus = instance_of.find(id);
+                return at_bus != instance_of.end() && in.name == at_bus->second;
+            });
+            if (named != own.instances.end()) std::rotate(own.instances.begin(), named, named + 1);
             config.binary = binary->second;
             config.account_home = (root / "harness" / provider / config.ai_name).string();
             config.project_dir = (root / "work" / config.ai_name).string();

@@ -156,11 +156,13 @@ void first_turns(const std::string& self) {
         check(at != std::string::npos, "the fixture's " + file);
         if (at != std::string::npos) fixture::fixture_put(v1 + "/nexus-config/" + file, text.replace(at, from.size(), with));
     }
+    fixture::fixture_put(v1 + "/harness/muse/acct-muse-new/.config/muse/auth.json", "the first account's");
     fixture::put_v1_store(v1, st);
 
     mig::ImportOptions o;
     o.from = v1;
     o.to = to;
+    o.home_dir = (root / "login").string();
     mig::ImportReport rep;
     const auto imported = mig::run_import(o, rep);
     check(imported.ok(), "the import: " + imported.message);
@@ -219,6 +221,8 @@ void first_turns(const std::string& self) {
         check(after != nullptr && after->vendor_session_id == s.id && after->config.account == fixture::home_account(s),
               name + " keeps v1's id and account");
     }
+    check(slurp(to + "/harness/muse/maple/.config/muse/auth.json") == fixture::kSignInCanary,
+          "maple's home has the login of the account its session is on");
     check(slurp(fs::path(homes) / "ash/working-memory/MEMORY.md") == "- beans by the wall\n",
           "ash's memory is in its home");
     check(eng.drivers().session("1")->config.memory_dir == homes + "/ash/working-memory", "and is the one it is given");

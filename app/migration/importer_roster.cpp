@@ -2,6 +2,8 @@
 // allow-listed vendor login files from v1's shared harness/<provider>/<account> (or accounts/<account>) into
 // at most one designated AI's per-AI <to>/harness/<provider>/<ai>/ home per account (importer.h).
 #include "importer.h"
+#include "importer_homes.h"
+#include "importer_v1_state.h"
 
 #include "v1_json.h"
 #include "v1_parsers.h"
@@ -114,6 +116,18 @@ public:
             const std::string primary =
                 !ai.preferred.empty() ? ai.preferred : (!ai.accounts.empty() ? ai.accounts.front() : std::string{});
             roster_primary_accounts.push_back(primary);
+        }
+        // An AI that goes on in a session runs on that session's account (engine.cpp follow_session_accounts), so that is the
+        // login its home gets.
+        V1StoreState store;
+        if (const Status st = read_v1_session_store(v1, name(), store); !st.ok()) return st;
+        for (const auto& [ai, id] : continuing_sessions(store)) {
+            const auto at = std::find(roster_ai_names.begin(), roster_ai_names.end(), ai);
+            if (at == roster_ai_names.end()) continue;
+            const SessionAccount on = session_account(&reg, store.sessions.at(id).info, true);
+            if (!on.account.empty()) {
+                roster_primary_accounts[static_cast<std::size_t>(at - roster_ai_names.begin())] = on.account;
+            }
         }
 
         struct AccountCandidate {

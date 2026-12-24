@@ -31,7 +31,8 @@ enum class ImportedMemoryStop { None, Recorded };
 //     gone too, where the AI works now. Each with a line in `notes`; the places before are kept in the mark.
 //   - Whenever another of those places has something in it too, a line names both.
 //   - `others`: the other AIs' homes and the memories ais.json names for them, by their real paths. No place in one of them,
-//     and none another AI's mark has as its memory, is ever taken; with no other left, this AI's start is refused.
+//     and none another AI's mark has as its memory, is ever taken in place of the recorded one; with no other left, this AI's
+//     start is refused. (Files somebody puts at the recorded place itself cannot be told from the memory.)
 //   - A place that is there and cannot be looked into, or a mark that cannot be read, is no reason for another memory: the
 //     start is refused.
 [[nodiscard]] std::string imported_memory_dir(const std::string& state_dir, const std::string& ai_name,

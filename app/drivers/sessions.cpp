@@ -1459,6 +1459,8 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     }
 
     rt.codex_boot = Runtime::CodexBoot::Ready;
+    rt.resuming = !rt.snap.vendor_session_id.empty();
+    rt.resume_req_id = 0;
     if (rt.snap.config.harness == Harness::Codex) {
         rt.codex_boot = Runtime::CodexBoot::Initialize;
         rt.codex_boot_started_ms.reset();
@@ -1473,6 +1475,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
             Status ws = rt.proc->write_line(init_msg);
             if (!ws.is_ok()) return ws;
         }
+        rt.resume_req_id = rt.next_req_id;
         // Row 1.16: Antigravity's instructions on the session it opens or loads; Grok's and Muse's owed to the first
         // prompt of a conversation the driver begins (none for one it resumes, which has them).
         const std::string open_msg = with_session_open_instructions(
@@ -1522,6 +1525,20 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
     }
     const auto* result = doc.get("result");
     const bool initializing = rt.codex_boot == Runtime::CodexBoot::Initialize;
+    if (!initializing && resume_refused(rt, line, false)) {
+        lose_conversation(rt);
+        if (Status ps = persist_session(rt.snap); !ps.is_ok()) return ps;
+        rt.codex_boot_started_ms = now_ms;
+        rt.codex_boot_req_id = rt.next_req_id++;
+        const Status ws = rt.proc->write_line(with_session_open_instructions(
+            Harness::Codex,
+            rt.adapter->encode_session_open(rt.codex_boot_req_id, rt.snap.config.project_dir, "",
+                                            rt.snap.config.include_project_tools, rt.snap.config.model,
+                                            rt.snap.config.effort),
+            rt.startup_context));
+        if (!ws.is_ok()) return fail_codex_boot(rt, "Could not open a Codex thread. Restart the driver to retry.");
+        return Status::ok();
+    }
     if (doc.get("error") || !result || !result->is_object()) {
         return fail_codex_boot(rt, initializing
             ? "Codex initialize failed. Restart the driver to retry."
@@ -1533,6 +1550,8 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
         rt.codex_boot = Runtime::CodexBoot::OpenThread;
         rt.codex_boot_started_ms = now_ms;
         rt.codex_boot_req_id = rt.next_req_id++;
+        rt.resuming = !rt.snap.vendor_session_id.empty();
+        rt.resume_req_id = rt.codex_boot_req_id;
         // Row 1.16: Codex's standing instructions are the thread's developerInstructions, new or resumed.
         ws = rt.proc->write_line(with_session_open_instructions(
             Harness::Codex,
@@ -1578,6 +1597,43 @@ void DriverSessionManager::drop_session_of_other_dir(Runtime& rt) {
     s.summary_owed = s.summary_owed || (s.next_turn > 1 && !s.transcript.empty());
     rt.adapter = std::make_unique<HarnessAdapter>(s.config.harness);
     configure_adapter_context(rt);
+}
+
+void DriverSessionManager::lose_conversation(Runtime& rt) {
+    SessionSnapshot& s = rt.snap;
+    log_line("nexus drivers[" + s.config.session_id + "]: the harness does not have " + s.config.ai_name +
+             "'s conversation " + s.vendor_session_id + ": it starts afresh, given a summary with the next prompt");
+    s.vendor_session_id.clear();
+    s.vendor_session_dir.clear();
+    s.summary_owed = s.summary_owed || (s.next_turn > 1 && !s.transcript.empty());
+    rt.resuming = false;
+    rt.resume_req_id = 0;
+}
+
+bool DriverSessionManager::resume_refused(Runtime& rt, std::string_view line, bool from_stderr) {
+    if (!rt.resuming) return false;
+    if (rt.snap.config.harness == Harness::Claude) {
+        // v1.0.80 drivers/claude/src/driver.ts:509. On stdout only as the error of a turn that never was.
+        return line.find("No conversation found with session ID") != std::string_view::npos &&
+               (from_stderr || line.find("\"is_error\":true") != std::string_view::npos);
+    }
+    JsonValue doc;
+    if (from_stderr || !parse_json(line, doc, proto::kMaxVendorLineBytes).is_ok() || doc.get("method") ||
+        doc.get_u64("id") != rt.resume_req_id) {
+        return false;
+    }
+    const JsonValue* error = doc.get("error");
+    if (error == nullptr) {
+        rt.resuming = false;
+        return false;
+    }
+    std::string said = error->get_str("message").value_or("");
+    for (char& c : said) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    // v1.0.80 drivers/rpc/nexus_rpc/driver.py:547-551.
+    for (const std::string_view lost : {"not found", "unknown session", "no rollout found", "does not exist"}) {
+        if (said.find(lost) != std::string::npos) return true;
+    }
+    return false;
 }
 
 std::string DriverSessionManager::turn_prompt(const Runtime& rt, std::string_view prompt, bool is_peer,
@@ -2683,6 +2739,7 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
     if (const auto* ses = std::get_if<proto::Session>(&msg)) {
         rt.snap.vendor_session_id = ses->id;
         rt.snap.vendor_session_dir = rt.snap.config.project_dir;
+        if (rt.snap.config.harness == Harness::Claude) rt.resuming = false;
         return persist_session(rt.snap);
     }
     if (const auto* ca = std::get_if<proto::ChildAgents>(&msg)) {
@@ -2970,6 +3027,13 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
             Status bs = advance_codex_boot(rt, ln, now_ms);
             if (!bs.is_ok()) return bs;
             continue;
+        }
+        if (resume_refused(rt, ln, false)) {
+            // The prompt it was given went nowhere: the driver ends, and the next one begins a new conversation.
+            lose_conversation(rt);
+            if (Status ps = persist_session(rt.snap); !ps.is_ok()) return ps;
+            (void)rt.proc->terminate(true);
+            break;
         }
         std::vector<proto::DriverMessage> evs;
         Status fs = rt.adapter->feed_vendor_line(ln, rt.snap.open_turn, evs, now_ms);

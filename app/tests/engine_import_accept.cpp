@@ -126,6 +126,28 @@ void count_homes(const std::string& dir, const std::map<std::uint64_t, drivers::
         for (const std::string& l : lines) all += std::to_string(id) + " " + s.vendor_session_id + " " + l;
     }
     std::printf("conversations %zu files %zu summaries %zu sha256 %s\n", going, files, owed, mig::sha256_hex_str(all).c_str());
+    // In each AI's homes: a conversation's file that names none of that AI's own, and a sign-in anywhere but the one file each
+    // vendor's login is (the roster kind's to seed).
+    static const std::set<std::string> kLogins = {".codex/auth.json", ".grok/auth.json", ".config/muse/auth.json",
+                                                  ".gemini/antigravity-cli/antigravity-oauth-token"};
+    static const std::vector<std::string> kNamed = {".claude/projects/", ".claude/file-history/", ".claude/todos/",
+        ".claude/tasks/", ".codex/sessions/", ".codex/archived_sessions/", ".codex/generated_images/", ".grok/sessions/",
+        ".nexus-grok-batches/", ".gemini/antigravity-cli/brain/", ".gemini/antigravity-cli/conversations/",
+        ".local/share/muse/sessions/"};
+    std::size_t strangers = 0, sign_ins = 0;
+    for (const std::string& file : files_under(dir + "/harness")) {
+        const std::size_t ai_at = file.find('/') + 1, rel_at = file.find('/', ai_at) + 1;
+        const std::string ai = file.substr(ai_at, rel_at - ai_at - 1), rel = file.substr(rel_at);
+        if (mig::sign_in_file(rel.substr(rel.rfind('/') + 1), false) && kLogins.count(rel) == 0) ++sign_ins;
+        const bool named = std::any_of(kNamed.begin(), kNamed.end(), [&](const auto& p) { return rel.rfind(p, 0) == 0; });
+        if (named && std::none_of(sessions.begin(), sessions.end(), [&](const auto& s) {
+                return s.second.config.ai_name == ai && !s.second.vendor_session_id.empty() &&
+                       !from_name(rel, s.second.vendor_session_id).empty();
+            })) {
+            ++strangers;
+        }
+    }
+    std::printf("strangers %zu sign-ins %zu\n", strangers, sign_ins);
     std::size_t brought = 0;
     std::uint64_t size = 0;
     files = 0;

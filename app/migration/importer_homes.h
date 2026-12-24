@@ -50,6 +50,7 @@ struct HomeFile {
     std::string dir;   // what the folder is named for; empty: <to>/work/<ai>
     std::string tail;
     bool setting = false;  // the person's settings, not a conversation
+    std::vector<std::uint64_t> sessions;  // else, whose conversation it is of
 
     [[nodiscard]] std::string to(const std::string& to_root) const;
 };
@@ -58,7 +59,9 @@ struct HomesPlan {
     std::map<std::uint64_t, HomeSession> sessions;
     std::vector<HomeFile> files;
     std::size_t sign_ins = 0;  // files left for their name
-    std::size_t links = 0;     // links and other things that are no file, left
+    std::vector<std::string> sign_in_settings;  // of those, the ones among the settings
+    std::size_t links = 0;     // links and other things that are no file of their own, left
+    std::size_t programs = 0;  // carried, without their execute bit
     std::size_t others = 0;    // conversations no session of v1 names, left
 };
 

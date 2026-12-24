@@ -214,7 +214,7 @@ std::string imported_memory_dir(const std::string& state_dir, const std::string&
     // The home it was in is gone too. An AI always has a memory: an empty one, where it works now, until the other is back.
     const fs::path fresh = here.empty() ? brought : here;
     const bool empty = real_dir(fresh) && fs::is_empty(fresh, ec) && !ec;
-    if (fresh != at && !theirs(fresh) && (empty || make_private(fresh)) && (here.empty() || put_first(mark, here, places))) {
+    if (fresh != at && (here.empty() || !theirs(here)) && (empty || make_private(fresh)) && (here.empty() || put_first(mark, here, places))) {
         say("was gone from " + at.string() + ", with the directory it was in: an empty one is used, in " + fresh.string());
         return use(fresh);
     }

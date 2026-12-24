@@ -47,10 +47,14 @@ app_drivers_tlc(app_drivers_tlc_submit_skips AppDrivers witnesses/WAppDriversSub
 
 # Which conversation of its harness a session goes on in, and when a prompt carries a summary (v1's rules).
 app_drivers_tlc(app_drivers_tlc_conversation VendorConversation VendorConversation.cfg pass NODEADLOCK)
-foreach(defect Resume Silent Unrecorded)
+app_drivers_tlc(app_drivers_tlc_conversation_silent VendorConversation witnesses/WVendorConversationSilent.cfg
+                invariant PROPERTY NothingLost NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_conversation_keep VendorConversation witnesses/WVendorConversationKeep.cfg
+                invariant PROPERTY NoDeadEnd NODEADLOCK)
+foreach(defect Resume Unrecorded)
     string(TOLOWER ${defect} defect_name)
     app_drivers_tlc(app_drivers_tlc_conversation_${defect_name} VendorConversation
-                    witnesses/WVendorConversation${defect}.cfg invariant PROPERTY NothingLost NODEADLOCK)
+                    witnesses/WVendorConversation${defect}.cfg action PROPERTY NeverRefused NODEADLOCK)
 endforeach()
 foreach(seed 1 2 3 4 5 6 7 8)
     app_drivers_tlc(app_drivers_tlc_conversation_trace_${seed} VendorConversationTrace VendorConversationTrace.cfg pass

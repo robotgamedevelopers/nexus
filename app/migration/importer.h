@@ -112,6 +112,8 @@ struct V1DirEntry {
     enum class Type : std::uint8_t { File = 0, Dir = 1, Symlink = 2, Other = 3 };
     std::string name;
     Type type = Type::Other;
+    bool shared = false;      // a file with another name too (a hard link): a read of it is refused
+    bool executable = false;  // by its owner
 };
 
 // Read-only access to one v1 server directory. Paths are relative to it ("nexus-config/ais.json"); absolute paths,

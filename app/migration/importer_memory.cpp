@@ -58,7 +58,7 @@ public:
         }
         if (links_ != 0) {
             read_notices_.push_back(std::to_string(links_) + (links_ == 1 ? " link inside a memory is" : " links inside memories are") +
-                                    " not carried: only plain files are");
+                                    " not carried: only files with one name are");
         }
         return Status::Ok();
     }
@@ -106,7 +106,7 @@ private:
             if (e.type == V1DirEntry::Type::Dir) {
                 bool there = false;
                 if (const Status st = collect(v1, path, m, there); !st.ok()) return st;
-            } else if (e.type == V1DirEntry::Type::File) {
+            } else if (e.type == V1DirEntry::Type::File && !e.shared) {
                 bool there = false;
                 const Status st = v1.stream_file(path, [](std::string_view) { return Status::Ok(); }, there, kV1WholeFile,
                                                  V1Growth::Still);

@@ -313,6 +313,10 @@ def tree(path):
     return out
 
 
+# The file each harness resumes from, as the lines below begin; None where v1 does not say which it is.
+READS = {"claude": "^{}\\.jsonl/", "codex": "{}\\.jsonl/", "muse": "^{}/session\\.jsonl ", "grok": "", "antigravity": ""}
+
+
 def conversation(root, sid, own, merge):
     """The files of one conversation under a vendor's own place: the path from the part that names it, size, sha256.
     `own`: the folder names v1's session was filed under; `merge`: whatever folder it is in, v2 has it in one."""
@@ -322,6 +326,8 @@ def conversation(root, sid, own, merge):
         dirs[:] = [n for n in dirs if n not in hits and n not in ("log", "logs", "cache", "tmp")]
         for n in hits:
             for rel in tree(os.path.join(top, n)):
+                if os.stat(os.path.join(top, n, rel) if rel else os.path.join(top, n)).st_nlink != 1:
+                    continue
                 if SIGN_IN.search(os.path.basename(rel or n)):
                     continue
                 data = read(os.path.join(top, n, rel) if rel else os.path.join(top, n))
@@ -367,7 +373,8 @@ def homes(v1, sessions):
         ai, account, kind = ais.get(s.ai.decode()), s.account.decode(), s.harness.decode()
         if ai and not (account in ai.get("accounts", []) and provider.get(account)) and first.get(s.ai) == sid:
             account = ai.get("default") or (ai.get("accounts") or [""])[0]
-        named = [i for i in (ai or {}).get("instances", []) if not s.instance or i["name"].encode() == s.instance]
+        places = (ai or {}).get("instances", [])
+        named = [i for i in places if not s.instance or i["name"].encode() == s.instance] or places
         here = named[0]["dir"].encode() if named else d.dir
         held = []
         if (free and d.session and d.account is not None and d.account.decode() == account and
@@ -379,15 +386,18 @@ def homes(v1, sessions):
                 own = [urllib.parse.quote(os.path.join(account_home, "room"), safe="")]
             held = conversation(os.path.join(account_home, HELD_IN[kind]), d.session.decode(), own,
                                 kind == "grok" or (kind == "claude" and not (named and named[0]["machine"].lower().encode() in machines)))
+            if not any(re.search(READS[kind].format(re.escape(d.session.decode())), h) for h in held):
+                held = []
         if held:
             going, files = going + 1, files + len(held)
             lines += ["%d %s %s" % (sid, d.session.decode(), h) for h in held]
         owed += bool(d.summary or (d.session and not held and d.next > 1))
     print("conversations", going, "files", files, "summaries", owed, "sha256", sha("".join(lines).encode()))
+    print("strangers 0 sign-ins 0")
     brought, files, size, lines = 0, 0, 0, []
     for name in sorted(ais) if free else []:
         root = os.path.join(v1, "ais", name, "memory")
-        rels = tree(root) if ais[name].get("memory", roster.get("memory", True)) is True else []
+        rels = [r for r in tree(root) if os.stat(os.path.join(root, r)).st_nlink == 1] if ais[name].get("memory", roster.get("memory", True)) is True else []
         brought += bool(rels)
         for rel in rels:
             data = read(os.path.join(root, rel))

@@ -1181,6 +1181,8 @@ Status V1Source::list_entries(std::string_view rel, std::vector<V1DirEntry>& out
             if (S_ISLNK(st.st_mode)) entry.type = V1DirEntry::Type::Symlink;
             else if (S_ISDIR(st.st_mode)) entry.type = V1DirEntry::Type::Dir;
             else if (S_ISREG(st.st_mode)) entry.type = V1DirEntry::Type::File;
+            entry.shared = S_ISREG(st.st_mode) && st.st_nlink != 1;
+            entry.executable = S_ISREG(st.st_mode) && (st.st_mode & S_IXUSR) != 0;
         }
         out.push_back(std::move(entry));
     }

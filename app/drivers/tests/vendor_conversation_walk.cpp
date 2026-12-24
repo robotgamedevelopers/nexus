@@ -39,6 +39,7 @@ struct Walk {
     std::map<std::string, Held> harness;  // the stand-in's conversations, by id
     int next_id = 1;
     bool gave_summary = false, prompted = false, lost = false;
+    std::string refused;  // the last id it said it does not have
     st::MemFs mem;
     std::unique_ptr<st::Store> store;
     MockProcessHost host{[this](std::string_view line) -> std::vector<std::string> {
@@ -69,12 +70,18 @@ struct Walk {
             if (spec.argv[i] == "--resume") id = spec.argv[i + 1];
         }
         const auto at = harness.find(id);
-        if (at == harness.end()) {
+        if (!id.empty() && (at == harness.end() || at->second.dir != short_of(spec.cwd))) {
+            // As Claude does: it says so on its standard error, and exits.
+            refused = id;
+            host.enqueue_stderr_bytes_all("No conversation found with session ID: " + id + "\n");
+            host.exit_all(1);
+            for (int i = 0; i < 20 && snap().driver_alive; ++i) (void)mgr->poll_session("7", 0, now += 10);
+            if (snap().driver_alive) die("the driver did not end");
+            return;
+        }
+        if (id.empty()) {
             id = "0c0c0c0c-0000-4000-8000-" + std::to_string(100000000000 + next_id++);
             harness[id] = Held{short_of(spec.cwd), snap().transcript.empty()};
-        } else {
-            at->second.knows = at->second.knows && at->second.dir == short_of(spec.cwd);
-            at->second.dir = short_of(spec.cwd);
         }
         host.enqueue_stdout_all(R"({"type":"system","subtype":"init","session_id":")" + id + "\"}");
         must(mgr->poll_session("7", 0, now += 10), "poll");
@@ -123,7 +130,7 @@ int main(int argc, char** argv) {
         const SessionSnapshot& s = w.snap();
         const bool hist = !s.transcript.empty();
         const auto held = w.harness.find(s.vendor_session_id);
-        const bool has = held != w.harness.end();
+        const bool has = held != w.harness.end(), has_id = !s.vendor_session_id.empty();
         bool owed = s.summary_owed;
         if (args.faulty == "forgotten" && owed && !faulted) {
             owed = false;
@@ -135,7 +142,8 @@ int main(int argc, char** argv) {
                           ", held |-> \"" + short_of(s.vendor_session_dir) + "\", made |-> \"" +
                           (has ? held->second.dir : "-") + "\", hist |-> " + boolean(hist) + ", owed |-> " + boolean(owed) +
                           ", alive |-> " + boolean(s.driver_alive) + ", knows |-> " +
-                          boolean(has ? held->second.knows : !hist) + ", lost |-> " + boolean(w.lost) + "]");
+                          boolean(has ? held->second.knows : !hist) + ", lost |-> " + boolean(w.lost) + ", refused |-> " +
+                          boolean(has_id && s.vendor_session_id == w.refused) + "]");
     };
     const auto start = [&]() {
         if (w.snap().driver_alive) return;
@@ -180,6 +188,12 @@ int main(int argc, char** argv) {
         if (w.snap().driver_alive) die("the driver did not end");
         record("stop");
     };
+    const auto lose = [&]() {
+        const auto at = w.harness.find(w.snap().vendor_session_id);
+        if (w.snap().driver_alive || at == w.harness.end()) return;
+        w.harness.erase(at);
+        record("lose");
+    };
     const auto clear = [&]() {
         must(w.mgr->clear_session_context("7"), "clear");
         record("clear");
@@ -191,8 +205,13 @@ int main(int argc, char** argv) {
     send();
     set_dir("b");
     send();
+    stop(false);
+    if (args.seed % 2 == 0) lose();
+    start();
+    start();
+    send();
     while (static_cast<int>(records.size()) - 1 < args.steps) {
-        switch (rnd.below(10)) {
+        switch (rnd.below(11)) {
             case 0:
             case 1: set_dir(std::string(1, static_cast<char>('a' + rnd.below(3)))); break;
             case 2:
@@ -201,6 +220,7 @@ int main(int argc, char** argv) {
             case 5: stop(false); break;
             case 6: stop(true); break;
             case 7: if (rnd.below(3) == 0) clear(); break;
+            case 10: lose(); break;
             default: send(); break;
         }
     }

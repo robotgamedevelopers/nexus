@@ -4,12 +4,16 @@
 //                when the transcript has it already, the bus's closing line for a bus prompt
 //   bound        the newest entries within 16 KiB, the oldest of them cut at its start, at a character
 //   carried      a session that owes one gives it with its next prompt, once
+//   lost         a harness that does not have the conversation (v1's session-not-found): Codex opens a new thread in the same
+//                start, and Grok's driver ends and the next one opens a new session; each is given the summary, once
 //   record       the two fields are in the session's record only when set, and an older record reads as neither
 #include "fresh_summary.h"
+#include "json.h"
 #include "sessions.h"
 
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
@@ -125,6 +129,64 @@ void carried() {
     CHECK(decode_session_record(st::ByteSpan(rec.value), stored).is_ok() && !stored.summary_owed);
 }
 
+void lost(Harness harness) {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "lost", st::OpenOptions{}, store).is_ok());
+    SessionSnapshot s = owing();
+    s.config.harness = harness;
+    s.config.binary = "/usr/bin/harness";
+    s.config.account_home = (std::filesystem::current_path() / "lost-home").string();
+    std::filesystem::create_directories(s.config.account_home);
+    s.summary_owed = false;
+    s.vendor_session_id = "019a53cc-3333-7ccc-8ccc-000000000003";
+    CHECK(store->transact([&](st::Transaction& tx) {
+        return tx.put(std::string(DriverSessionManager::kSessionKind), "7", encode_session_record(s),
+                      st::SchemaVersion{1, 1, 1});
+    }).is_ok());
+    std::vector<std::string> writes;
+    MockProcessHost host;
+    host.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+        writes.emplace_back(line);
+        JsonValue doc;
+        CHECK(parse_json(line, doc).is_ok());
+        const std::string id = "{\"id\":" + std::to_string(doc.get_u64("id").value_or(0));
+        const std::string method = doc.get_str("method").value_or("");
+        if (method == "initialize") return {id + ",\"result\":{}}"};
+        if (method == "thread/resume" || method == "session/load") {
+            return {id + ",\"error\":{\"code\":-32002,\"message\":\"Session not found: gone\"}}"};
+        }
+        if (method == "thread/start") return {id + ",\"result\":{\"thread\":{\"id\":\"new-one\"}}}"};
+        if (method == "session/new") return {id + ",\"result\":{\"sessionId\":\"new-one\"}}"};
+        return {};
+    });
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(DriverSessionManager::open(*store, host, "guid-l", "/srv", mgr, {}, 1000).is_ok());
+    mgr->set_admin_authority([](const std::string& ai) { return ai == "ada"; });
+    const auto count = [&](const char* what) {
+        std::size_t n = 0;
+        for (const std::string& w : writes) n += w.find(what) != std::string::npos;
+        return n;
+    };
+    std::uint64_t now = 2000;
+    const auto pump = [&]() {
+        for (int i = 0; i < 20; ++i) (void)mgr->poll_session("7", 0, now += 10);
+    };
+    (void)mgr->submit_prompt("7", "Water them.", nullptr, false, now);
+    pump();
+    if (harness != Harness::Codex) {
+        // The driver that lost it has ended, naming it no more, and what was said is owed to the next.
+        CHECK(!mgr->session("7")->driver_alive && mgr->session("7")->vendor_session_id.empty());
+        CHECK(mgr->session("7")->summary_owed && count("fresh harness session") == 0);
+        CHECK(mgr->admin_start("7", true, now).is_ok());
+        pump();
+        (void)mgr->submit_prompt("7", "Water them again.", nullptr, false, now);
+        pump();
+    }
+    CHECK(mgr->session("7")->vendor_session_id == "new-one" && !mgr->session("7")->summary_owed);
+    CHECK(count("fresh harness session") == 1 && count("Beans by the wall.") == 1);
+}
+
 void record() {
     SessionSnapshot s = owing();
     s.vendor_session_dir = "/srv/ada";
@@ -151,6 +213,8 @@ int main() {
     words();
     bound();
     carried();
+    lost(Harness::Codex);
+    lost(Harness::Grok);
     record();
     std::printf("fresh_summary_test: all passed\n");
     return 0;

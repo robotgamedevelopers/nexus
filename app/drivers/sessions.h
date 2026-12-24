@@ -434,6 +434,10 @@ private:
         enum class CodexBoot { Ready, Initialize, OpenThread };
         CodexBoot codex_boot = CodexBoot::Ready;
         std::uint64_t codex_boot_req_id = 0;
+        // This start asked the harness to go on in a conversation, and it has not said yet that it does; and the request
+        // that asked (0 for Claude, which is told on its command line).
+        bool resuming = false;
+        std::uint64_t resume_req_id = 0;
         std::optional<std::uint64_t> codex_boot_started_ms;
         bool codex_boot_reaping = false;
         std::uint64_t next_req_id = 1;
@@ -496,6 +500,10 @@ private:
     std::string turn_prompt(const Runtime& rt, std::string_view prompt, bool is_peer, bool shown) const;
     // Drops a harness session that cannot be resumed where the session works now (SessionSnapshot::vendor_session_dir).
     void drop_session_of_other_dir(Runtime& rt);
+    // The harness does not have the conversation it was told to go on in (v1's session-not-found): the next one starts
+    // afresh, with a summary. `line` is what it said, on either stream.
+    bool resume_refused(Runtime& rt, std::string_view line, bool from_stderr);
+    void lose_conversation(Runtime& rt);
     std::string turn_line(const Runtime& rt, const std::string& full_prompt, std::uint64_t turn,
                           std::uint64_t p0_req_id, bool is_wake, bool is_peer) const;
     bool queued_prompt_fits(const Runtime& rt, std::string_view prompt, bool is_peer) const;
