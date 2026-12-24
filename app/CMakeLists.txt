@@ -420,9 +420,15 @@ if(NEXUS_UNIFIED_ENGINE)
         set_tests_properties(app_window_module_holds_prax PROPERTIES LABELS "unit;check" TIMEOUT 30
             PASS_REGULAR_EXPRESSION "holds Prax: [1-9]")
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            # The outbound client's TLS library (row 1.11, app/outbound), where this build links it; nothing else more.
+            set(application_also_loads)
+            if(NEXUS_OUTBOUND_HAS_OPENSSL)
+                set(application_also_loads libssl.so.3,libcrypto.so.3)
+            endif()
             add_test(NAME app_application_loads_no_window_library
                 COMMAND ${CMAKE_COMMAND} -DCHECK_FILES= -DPLATFORM=linux -DFORMAT=${app_inputs_format}
                         -DTOOL=${app_inputs_tool} -DBINARY=$<TARGET_FILE:application> -DSANITIZED=OFF
+                        "-DALSO_ALLOWED=${application_also_loads}"
                         -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/app_inputs_check.cmake)
             set_tests_properties(app_application_loads_no_window_library PROPERTIES LABELS "unit;check" TIMEOUT 30)
         endif()
