@@ -41,10 +41,10 @@
 //                           and the driver's tags.
 #include "importer.h"
 #include "importer_gate.h"
+#include "importer_session_cut.h"
 #include "importer_v1_state.h"
 
 #include "../bus/types.h"
-#include "../drivers/json.h"
 #include "../drivers/sessions.h"
 #include "../store/schema.h"
 #include "../store/store.h"
@@ -108,18 +108,6 @@ std::vector<Item> transcript_of(const std::vector<V1Entry>& entries, std::uint64
         out.push_back(std::move(it));
     }
     return out;
-}
-
-// What an entry takes in its session's record, as the driver writes one (app/drivers/sessions.cpp serialize_session), without
-// the comma. The record itself is encoded again after a cut, so this only decides how many go.
-std::size_t record_bytes_of(const Item& item) {
-    drivers::JsonValue::Object o;
-    o["kind"] = item.kind == Item::Kind::UserPrompt ? "user" : item.kind == Item::Kind::AiText ? "ai" : "notice";
-    o["turn"] = drivers::JsonValue(item.turn);
-    o["text"] = item.text;
-    if (item.peer) o["peer"] = true;
-    if (item.at_ms != 0) o["at_ms"] = drivers::JsonValue(item.at_ms);
-    return drivers::JsonValue(std::move(o)).dump().size();
 }
 
 class SessionsKind final : public ImportKind {
@@ -293,9 +281,7 @@ private:
             if (record.size() > kMostImported) {
                 // Its oldest entries stay in v1's store, and both the tab and the receipt say so. Each entry is counted at
                 // what it takes in the record, its escapes and fields with it: no more go than must.
-                std::size_t cut = 0, freed = 0;
-                const std::size_t excess = record.size() - kMostImported + 1024;
-                while (cut < snap.transcript.size() && freed < excess) freed += record_bytes_of(snap.transcript[cut++]);
+                const std::size_t cut = v2_entries_to_cut(snap.transcript, record.size() - kMostImported + 1024);
                 Item said;
                 said.kind = Item::Kind::Notice;
                 said.text = words_("import_cut_words", std::to_string(cut),

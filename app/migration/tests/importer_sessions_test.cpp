@@ -25,6 +25,7 @@
 // No real time, no network; everything lives under the test's own working directory.
 #include "../importer.h"
 #include "../importer_gate.h"
+#include "../importer_session_cut.h"
 #include "../importer_v1_state.h"
 #include "../v1_parsers.h"
 #include "importer_v1_fixture.h"
@@ -423,31 +424,32 @@ void too_long_keeps_the_newest() {
 }
 
 // The cut goes by what an entry takes in the record: many short lines, and text that is mostly escapes, lose no more than they
-// must. What is left fills the room to within one entry, or nearly.
+// must. What is left is within one entry of the room there is.
 void cut_loses_no_more_than_it_must() {
-    const std::string escapes(std::size_t{100} * 1024, '\x1b');  // six bytes each in the record
+    using Item = drivers::SessionSnapshot::TranscriptItem;
     for (const bool shorts : {true, false}) {
-        TempDir t;
-        const std::string v1 = t.path + "/v1", to = t.path + "/v2";
-        V1StoreState st = fixture_store();
-        auto& entries = st.sessions[3].transcript;
-        const std::size_t many = shorts ? 700000 : 150;
-        for (std::size_t i = 0; i < many; ++i) {
-            entries.push_back(fixture_entry(2, shorts ? "tool " + std::to_string(i) + " read a file of 120 lines, ok" : escapes, kT0 + 10000 + i));
+        drivers::SessionSnapshot snap;
+        for (std::size_t i = 0; i < 2000; ++i) {
+            Item it;
+            it.kind = i % 3 == 0 ? Item::Kind::UserPrompt : i % 3 == 1 ? Item::Kind::AiText : Item::Kind::Notice;
+            it.peer = i % 6 == 0;
+            it.turn = i / 3 + 1;
+            it.at_ms = kT0 + i;
+            it.text = shorts ? "tool " + std::to_string(i) + " ok" : std::string(200, '\x1b');  // six bytes each in the record
+            snap.transcript.push_back(it);
         }
-        const std::size_t all = entries.size();
-        make_v1_from(v1, st);
-        ImportReport rep;
-        const Status got = import(v1, to, rep);
-        check(got.ok(), "it imports: " + got.message);
-        if (!got.ok()) return;
-        auto snap = session_of(to, "3");
-        const std::size_t most = store::kMaxValueBytes / 4 * 3, size = drivers::encode_session_record(snap).size();
-        const std::size_t kept = snap.transcript.size() - 1;
-        check(size <= most && size + 1024 * 1024 > most,
-              std::string(shorts ? "short lines" : "escapes") + ": " + std::to_string(kept) + " of " + std::to_string(all) +
-                  " entries kept, " + std::to_string(size) + " bytes of " + std::to_string(most));
-        check(kept > 1 && kept < all && snap.transcript.back().text == entries.back().text, "the newest are the ones kept");
+        const std::size_t full = drivers::encode_session_record(snap).size(), most = full / 2;
+        std::size_t entry = 0;
+        for (const Item& it : snap.transcript) entry = std::max(entry, v2_record_bytes(it) + 1);
+        const std::size_t cut = v2_entries_to_cut(snap.transcript, full - most);
+        snap.transcript.erase(snap.transcript.begin(), snap.transcript.begin() + static_cast<std::ptrdiff_t>(cut));
+        const std::size_t left = drivers::encode_session_record(snap).size();
+        // Each entry's comma is not counted, so a few more go than the least: one byte in the size of an entry.
+        check(left <= most && left + entry + cut > most,
+              std::string(shorts ? "short lines" : "escapes") + ": " + std::to_string(left) + " bytes left of " +
+                  std::to_string(most) + ", an entry at most " + std::to_string(entry));
+        check(cut > 900 && cut < 1100, "about half go for half the record: " + std::to_string(cut));
+        check(v2_entries_to_cut(snap.transcript, full * 2) == snap.transcript.size(), "no more go than there are");
     }
 }
 

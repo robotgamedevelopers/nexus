@@ -153,6 +153,7 @@ add_library(nexus_app_importer STATIC
     importer_house.cpp
     importer_v1_state.h
     importer_v1_state.cpp
+    importer_session_cut.h
     importer_sessions.cpp
     importer_v2_bus.h
     importer_v2_bus.cpp
