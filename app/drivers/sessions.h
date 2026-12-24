@@ -256,9 +256,15 @@ public:
 
     // The server renews some Claude logins itself (app/engine/claude_renewals.h; sign_in.cpp says what a session does).
     struct LoginRenewer {
-        // Whether a turn may open on the account's login now; `starting`: on a driver that has yet to start, so the
-        // stored token itself is looked at. False: an answer is on its way, and login_renewed or login_lost brings it.
-        std::function<bool(const SessionConfig&, bool starting)> ready;
+        // Whether a turn may open on the account's login now. False: an answer is on its way, and login_renewed,
+        // login_free or login_lost brings it.
+        struct Turn {
+            bool starting = false;  // on a driver that has yet to start: the stored token itself is looked at
+            bool refused = false;   // this session's own token was refused
+            bool person = false;    // the person's prompt: it goes on the stored token, if that has life left (v1's
+                                    // supervisor lifts a driver's hold for it)
+        };
+        std::function<bool(const SessionConfig&, const Turn&)> ready;
         // A driver's token was refused. True: a renewal answers it, and nobody is asked to sign in before it does.
         std::function<bool(const std::string& account)> refused;
     };
@@ -527,6 +533,9 @@ private:
         // sign_in.cpp. The driver running now refused its login itself. started_seq orders its start against the
         // refusals (last_refusal_): the next turn ends one older than its account's last and starts a fresh one.
         bool refused_login = false;
+        // sign_in.cpp. A driver that was to start (a restart, a changed wall) while the login was being renewed: it starts
+        // with the answer, prompt or none, so that another AI's message finds it.
+        bool start_owed = false;
         std::uint64_t started_seq = 0;
         // The running driver's stderr, redacted: made at its first line, dropped when a new driver is spawned or
         // adopted (v1's tail is per harness process). drain_stderr fills it; the exit cause quotes it.
@@ -564,7 +573,8 @@ private:
     // account's, the person's queued prompt going ahead of held mail, and the timed "go on".
     void hold_for_sign_in(Runtime& rt, std::uint64_t failed_turn, std::uint64_t now_ms);
     bool held_for_sign_in(const Runtime& rt) const;
-    bool waits_for_login(const Runtime& rt) const;
+    bool waits_for_login(const Runtime& rt, bool person) const;
+    void start_owed_driver(Runtime& rt);
     bool hold_for_renewal(Runtime& rt, std::uint64_t failed_turn, std::uint64_t now_ms);
     bool person_first_while_signed_out(Runtime& rt);
     void lift_hold_for_person(Runtime& rt);

@@ -140,9 +140,11 @@ private:
         wire_.backend.script.connect_ok = !never_connects;
         // A disk that takes no write: from the start, or from the answer on.
         const unsigned disk = random_.below(16);
-        const auto fail_disk = [] {
-            vault::fs::set_fault_hook_for_test([](vault::fs::FsOp op, const std::string&) {
-                return op == vault::fs::FsOp::write_temp
+        const auto fail_disk = [&] {
+            // No write at all, or one that lands and whose directory cannot be synced.
+            const auto fails = random_.below(2) == 0 ? vault::fs::FsOp::write_temp : vault::fs::FsOp::sync_dir;
+            vault::fs::set_fault_hook_for_test([fails](vault::fs::FsOp op, const std::string&) {
+                return op == fails
                            ? vault::Status::fail(vault::ErrorCode::io_error, "no space left (made up)")
                            : vault::Status::success();
             });

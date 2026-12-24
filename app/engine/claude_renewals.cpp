@@ -41,7 +41,29 @@ bool ClaudeRenewals::waits(const std::string& account) const {
     const auto it = accounts_.find(account);
     if (it == accounts_.end()) return false;
     const Account& a = it->second;
-    return a.running || a.asked || a.owed || a.caught || a.start;
+    return a.running || a.asked || a.start_now;
+}
+
+bool ClaudeRenewals::owes_refusal(const std::string& account) const {
+    const auto it = accounts_.find(account);
+    return it != accounts_.end() && (it->second.asked || it->second.owed || it->second.caught || it->second.forced);
+}
+
+bool ClaudeRenewals::owes_start(const std::string& account) const {
+    const auto it = accounts_.find(account);
+    return it != accounts_.end() && it->second.start;
+}
+
+bool ClaudeRenewals::may_open(const std::string& account, bool starting, bool refused, bool person,
+                              const std::function<bool()>& token_ended) {
+    if (waits(account)) return false;
+    // An answer still owed holds those it is owed to, not the account.
+    if (refused && !person && owes_refusal(account)) return false;
+    if (!starting) return true;
+    if (owes_start(account)) return false;
+    if (!token_ended()) return true;
+    ended_token(account);
+    return false;
 }
 
 bool ClaudeRenewals::urgent() const {
@@ -75,48 +97,62 @@ std::vector<ClaudeRenewals::Run> ClaudeRenewals::due(const std::vector<Use>& use
 ClaudeRenewals::Ended ClaudeRenewals::ended(const std::string& account, RenewalOutcome outcome, std::uint64_t now_ms) {
     Account& a = accounts_[account];
     Ended out;
-    const bool refusal = a.forced || a.caught;
+    const bool forced = a.forced;
+    const bool caught = a.caught;
+    const bool refusal = forced || caught;
     const bool waited = refusal || a.start;
     // The login the run read is not the stored one any more: its answer is about none.
-    if (a.replaced && outcome != RenewalOutcome::renewed) outcome = RenewalOutcome::not_due;
+    const bool replaced = a.replaced && outcome != RenewalOutcome::renewed;
+    if (replaced) outcome = RenewalOutcome::not_due;
     a.running = a.forced = a.caught = a.replaced = false;
     const bool first = a.told != outcome;
     a.told = outcome;
     if (outcome != RenewalOutcome::deferred) a.deferred = 0;
     switch (outcome) {
-        case RenewalOutcome::renewed:
         case RenewalOutcome::not_due:
+            a.start = a.start_now = false;  // the stored token is live
+            out.then = Then::go_on;
+            if (caught && !forced) {
+                a.asked = true;  // caught by a look that found nothing due: a run of its own answers it
+            } else if (caught || (forced && !replaced)) {
+                a.owed = true;   // asked for and not renewed: work runs on the token, and the run left it alone
+            } else if (waited) {
+                out.then = Then::release;
+            }
+            return out;
+        case RenewalOutcome::renewed:
             if (refusal) {
                 if (now_ms - a.last_answer_ms >= kWindowMs) a.answers = 0;
                 a.last_answer_ms = now_ms;
                 ++a.answers;
             }
-            a.start = false;
-            out.tell = outcome == RenewalOutcome::renewed;
-            out.then = waited || out.tell ? Then::release : Then::go_on;
+            a.start = a.start_now = false;
+            out.tell = true;
+            out.then = Then::release;
             return out;
         case RenewalOutcome::interrupted:
         case RenewalOutcome::revoked:
-            a.start = false;
+            a.start = a.start_now = false;
             out.tell = first;
             out.then = Then::sign_in;
             return out;
         case RenewalOutcome::none:
             a.none = true;
-            a.start = false;
+            a.start = a.start_now = false;
             out.then = waited ? Then::sign_in : Then::go_on;
             return out;
         case RenewalOutcome::deferred:
             out.tell = ++a.deferred == kDeferredTell;
             break;
         case RenewalOutcome::unusable:
+        case RenewalOutcome::other_email:
         case RenewalOutcome::no_settings:
             out.tell = first;
             break;
     }
-    // No answer. What was owed one stays so; starts nobody owed go on.
+    // No answer. What was owed one stays so, and only that waits: the account's other sessions go on.
     a.owed = refusal;
-    if (!waited) out.then = Then::go_on;
+    out.then = Then::go_on;
     return out;
 }
 

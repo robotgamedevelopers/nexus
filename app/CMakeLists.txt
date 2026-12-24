@@ -1347,6 +1347,9 @@ if(NEXUS_UNIFIED_ENGINE)
 
             # When they are renewed and who waits (claude_renewals.h), and its trace walk.
             engine_tlc(app_engine_tlc_claude_renewals ClaudeRenewals ClaudeRenewals.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_claude_renewals_answer ClaudeRenewals ClaudeRenewalsAnswer.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_claude_renewals_hold_all ClaudeRenewals witnesses/WClaudeRenewalsHoldAll.cfg
+                       temporal NODEADLOCK)
             engine_tlc(app_engine_tlc_claude_renewals_lost_catch ClaudeRenewals witnesses/WClaudeRenewalsLostCatch.cfg
                        invariant PROPERTY OwedIsKept NODEADLOCK)
             engine_tlc(app_engine_tlc_claude_renewals_drop_owed ClaudeRenewals witnesses/WClaudeRenewalsDropOwed.cfg
@@ -1365,6 +1368,25 @@ if(NEXUS_UNIFIED_ENGINE)
                        invariant PROPERTY Matches
                        WALK app_engine_claude_renewals_walk DATA ClaudeRenewalsTraceData SEED 1 STEPS 600
                        FAULTY forget-refusal)
+
+            # What an account's sessions do meanwhile (app/drivers/sign_in.cpp under the book), and its trace walk.
+            engine_tlc(app_engine_tlc_claude_login_wait ClaudeLoginWait ClaudeLoginWait.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_claude_login_wait_open ClaudeLoginWait witnesses/WClaudeLoginWaitOpenWhileOut.cfg
+                       invariant PROPERTY NeverWhileOut NODEADLOCK)
+            engine_tlc(app_engine_tlc_claude_login_wait_hold_all ClaudeLoginWait witnesses/WClaudeLoginWaitHoldAll.cfg
+                       invariant PROPERTY OthersGoOn NODEADLOCK)
+            engine_tlc(app_engine_tlc_claude_login_wait_no_drain ClaudeLoginWait witnesses/WClaudeLoginWaitNoDrain.cfg
+                       invariant PROPERTY OthersGoOn NODEADLOCK)
+            engine_tlc(app_engine_tlc_claude_login_wait_forget ClaudeLoginWait witnesses/WClaudeLoginWaitForgetStart.cfg
+                       invariant PROPERTY NothingLeft NODEADLOCK)
+            foreach(seed 1 2 3)
+                engine_tlc(app_engine_tlc_claude_login_wait_trace_${seed} ClaudeLoginWaitTrace ClaudeLoginWaitTrace.cfg pass
+                           WALK app_engine_claude_login_wait_walk DATA ClaudeLoginWaitTraceData SEED ${seed} STEPS 600)
+            endforeach()
+            engine_tlc(app_engine_tlc_claude_login_wait_trace_bad ClaudeLoginWaitTrace ClaudeLoginWaitTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_claude_login_wait_walk DATA ClaudeLoginWaitTraceData SEED 1 STEPS 600
+                       FAULTY forget-queue)
 
             # Which jobs that hold a descriptor run and which wait (descriptor_slots.h), and its trace walk.
             engine_tlc(app_engine_tlc_descriptor_slots DescriptorSlots DescriptorSlots.cfg pass NODEADLOCK)
@@ -1566,7 +1588,8 @@ if(NEXUS_UNIFIED_ENGINE)
         add_executable(app_engine_claude_renewal_walk tests/claude_renewal_walk.cpp)
         add_executable(app_engine_claude_renewals_walk tests/claude_renewals_walk.cpp)
         add_executable(app_engine_claude_renewal_scan_test tests/claude_renewal_scan_test.cpp)
-        foreach(t app_engine_claude_renewal_scan_test app_engine_claude_renewal_test app_engine_claude_renewal_walk app_engine_claude_renewals_walk)
+        add_executable(app_engine_claude_login_wait_walk tests/claude_login_wait_walk.cpp)
+        foreach(t app_engine_claude_login_wait_walk app_engine_claude_renewal_scan_test app_engine_claude_renewal_test app_engine_claude_renewal_walk app_engine_claude_renewals_walk)
             target_link_libraries(${t} PRIVATE nexus_app_engine)
             target_compile_options(${t} PRIVATE ${app_warnings})
             if(MSVC)
@@ -1579,6 +1602,10 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_claude_renewal_walk_test
                  COMMAND app_engine_claude_renewal_walk 1 300 ClaudeRenewalTraceData.tla
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_claude_renewal_walk)
+        add_test(NAME app_engine_claude_login_wait_walk_test
+                 COMMAND app_engine_claude_login_wait_walk 1 600 ClaudeLoginWaitTraceData.tla
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_claude_login_wait_walk)
+        set_tests_properties(app_engine_claude_login_wait_walk_test PROPERTIES LABELS unit TIMEOUT 60)
         # Under a sanitizer the scan cannot run: 77, skipped, never passed.
         add_test(NAME app_engine_claude_renewal_scan_test COMMAND app_engine_claude_renewal_scan_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_claude_renewal_scan_test)

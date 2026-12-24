@@ -6,11 +6,13 @@
 //   - A driver's refused token is no lost login: its account is renewed at once, though not due (forced), and only the
 //     answer asks the person to sign in. Every refusal is answered: by the run asked for it, or by the one already
 //     running when it came. A run that ends with no answer (the endpoint not reached) leaves it owed, asked again at
-//     the minute's pace. When kMaxAnswers answers came within kWindowMs of each other, a further refusal is the
-//     login's end: the token the provider gives is refused too.
+//     the minute's pace. Only a renewal is an answer (v1 took "not due" for one, though a sibling's turn was
+//     all that kept the run from renewing). When kMaxAnswers answers came within kWindowMs of each other, a further
+//     refusal is the login's end: the token the provider gives is refused too.
 //   - A start that finds the stored token ended is owed an answer in the same way.
-//   - While a run is on an account, or an answer is owed, nothing starts on the account's token (waits): a renewal
-//     ends the token it replaces.
+//   - While a run is out or asked for, nothing opens a turn on the account's token (waits): a renewal ends the token it
+//     replaces. That is seconds. An answer still owed after a run holds only those who are owed it (owes_answer): the
+//     sessions whose own token was refused, and the starts with no live token; the account's others go on.
 // v1 runs one helper at a time for all accounts; here each account has its own run. Nothing is stored: a server that
 // starts again looks at each account in use at once. Pure, on the engine's loop; time is an argument.
 #pragma once
@@ -18,6 +20,7 @@
 #include "app/engine/claude_renewer.h"
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <string>
 #include <string_view>
@@ -64,8 +67,18 @@ public:
     // A sign-in was stored for `account`: what waited goes on; the answer of a run still out is about the login before.
     void signed_in(const std::string& account);
 
-    // Whether nothing may start on `account`'s token now.
+    // Whether nothing may open a turn on `account`'s token now: a run is out, or asked for and about to be.
     bool waits(const std::string& account) const;
+    // Whether a refusal on `account`, or a start that found the stored token ended, is still owed its answer.
+    bool owes_refusal(const std::string& account) const;
+    bool owes_start(const std::string& account) const;
+
+    // Whether a session of `account` may open a turn now (the drivers' LoginRenewer::ready). starting: on a driver yet to
+    // start; refused: its own token was refused; person: for the person's prompt, which goes on the stored token when
+    // that has life left. `token_ended` looks at the stored token, and is asked only when all else allows the turn; when it
+    // says so the start is owed an answer.
+    bool may_open(const std::string& account, bool starting, bool refused, bool person,
+                  const std::function<bool()>& token_ended);
 
     // The runs to start now, each marked running. `uses`: the accounts a driver runs on.
     std::vector<Run> due(const std::vector<Use>& uses, std::uint64_t now_ms);

@@ -8,8 +8,11 @@
 (*                                                                         *)
 (* A refusal is a driver's token refused by the provider; a start is one   *)
 (* that found the stored token ended. Each is owed an answer: the token    *)
-(* works (released), or the person signs in (asked). A run may end with no *)
-(* answer (the endpoint not reached): what it owed stays owed.             *)
+(* was renewed (released), or the person signs in (asked). A run may end   *)
+(* with no answer (the endpoint not reached; "not due", because work runs  *)
+(* on the token): what it owed stays owed, and holds only those it is owed *)
+(* to. The account's other sessions wait while a run is out or asked for,  *)
+(* and no longer (Waits).                                                  *)
 (*                                                                         *)
 (* Fault names a reversed witness (witnesses/WClaudeRenewals*.cfg):        *)
 (*   lost-catch   a refusal that came while a run was out is forgotten     *)
@@ -17,6 +20,7 @@
 (*   ask-early    a refused token asks for a sign-in before a renewal      *)
 (*   stale        a run's bad answer about a login since replaced believed *)
 (*   no-wait      a start goes while a run is out                          *)
+(*   hold-all     an answer owed holds every session of the account        *)
 (***************************************************************************)
 EXTENDS Integers
 
@@ -45,7 +49,7 @@ Init ==
     /\ startNow = FALSE /\ replaced = FALSE /\ answers = 0 /\ due = TRUE /\ then = "none"
     /\ refusals = FALSE /\ starts = FALSE /\ early = FALSE /\ onEnding = FALSE
 
-Waits == running \/ asked \/ owed \/ caught \/ start
+Waits == running \/ asked \/ startNow \/ (Fault = "hold-all" /\ owed)
 
 \* A driver's token is refused (ClaudeRenewals::refused): answered by a run, or, after MaxAnswers answers within the
 \* window, the login's end.
@@ -62,9 +66,9 @@ Refused ==
                ELSE asked' = TRUE /\ owed' = FALSE /\ caught' = caught
     /\ UNCHANGED <<running, forced, start, startNow, replaced, answers, due, starts, onEnding>>
 
-\* A start finds the stored token ended (ended_token). It is asked only when nothing waits already.
+\* A start finds the stored token ended (ended_token).
 EndedToken ==
-    /\ ~Waits /\ start' = TRUE /\ startNow' = TRUE /\ starts' = TRUE /\ then' = "none"
+    /\ start' = TRUE /\ startNow' = (startNow \/ ~start) /\ starts' = TRUE /\ then' = "none"
     /\ UNCHANGED <<running, forced, asked, owed, caught, replaced, answers, due, refusals, early, onEnding>>
 
 \* A start on a token with life left: only while nothing waits.
@@ -88,23 +92,28 @@ Window == answers > 0 /\ answers' = 0 /\ then' = "none"
           /\ UNCHANGED <<running, forced, asked, owed, caught, start, startNow, replaced, due, refusals, starts, early,
                          onEnding>>
 
-\* The run ends: good (renewed, or the stored token is live), bad (revoked, interrupted, no sign-in stored) or without
-\* an answer (deferred, unusable, no settings).
-End(how, renewed) ==
+\* The run ends: renewed; not due, the stored token live (live); lost (revoked, interrupted, no sign-in stored: bad);
+\* or without an answer (deferred, unusable, another email, no settings: none).
+End(how) ==
     /\ running
-    /\ LET o == IF replaced /\ ~renewed /\ Fault # "stale" THEN "good" ELSE how
+    /\ LET o == IF replaced /\ how # "renewed" /\ Fault # "stale" THEN "live" ELSE how
+           over == replaced /\ Fault # "stale"          \* what asked for the run was about the login before
            refusal == forced \/ caught
+           again == o = "live" /\ caught /\ ~forced       \* a look that found nothing due: a run of its own
+           keeps == (o = "live" /\ ~again /\ (caught \/ (forced /\ ~over))) \/ (o = "none" /\ refusal)
            waited == refusal \/ start
        IN /\ running' = FALSE /\ forced' = FALSE /\ caught' = FALSE /\ replaced' = FALSE
-          /\ answers' = IF o = "good" /\ refusal /\ answers < MaxAnswers THEN answers + 1 ELSE answers
-          /\ owed' = (o = "none" /\ refusal /\ Fault # "drop-owed")
-          /\ start' = (o = "none" /\ start)
-          /\ then' = CASE o = "good" -> IF waited \/ renewed THEN "release" ELSE "go-on"
-                       [] o = "bad"  -> "sign-in"
-                       [] OTHER      -> IF waited THEN "none" ELSE "go-on"
+          /\ answers' = IF o = "renewed" /\ refusal /\ answers < MaxAnswers THEN answers + 1 ELSE answers
+          /\ asked' = again
+          /\ owed' = (keeps /\ Fault # "drop-owed")
+          /\ start' = (o = "none" /\ start) /\ startNow' = (o = "none" /\ startNow)
+          /\ then' = CASE o = "renewed" -> "release"
+                       [] o = "bad"     -> "sign-in"
+                       [] o = "live" /\ waited /\ ~again /\ ~keeps -> "release"
+                       [] OTHER         -> "go-on"
           /\ early' = (early \/ (o = "bad" /\ replaced))
-          /\ refusals' = (o = "none" /\ refusals) /\ starts' = (o = "none" /\ starts)
-    /\ UNCHANGED <<asked, startNow, due, onEnding>>
+          /\ refusals' = ((again \/ keeps) /\ refusals) /\ starts' = (o = "none" /\ starts)
+    /\ UNCHANGED <<due, onEnding>>
 
 \* A sign-in is stored (signed_in): everything that waited is released.
 SignedIn ==
@@ -112,12 +121,13 @@ SignedIn ==
     /\ answers' = 0 /\ due' = TRUE /\ then' = "release" /\ refusals' = FALSE /\ starts' = FALSE
     /\ UNCHANGED <<running, forced, early, onEnding>>
 
-Next == Refused \/ EndedToken \/ Start \/ Run \/ Minute \/ Window \/ SignedIn
-        \/ End("good", TRUE) \/ End("good", FALSE) \/ End("bad", FALSE) \/ End("none", FALSE)
-\* The loop ticks, runs end, and a run cannot fail to answer for ever.
-Fair == /\ WF_vars(Run) /\ WF_vars(Minute)
-        /\ SF_vars(End("good", TRUE) \/ End("good", FALSE) \/ End("bad", FALSE))
-Spec == Init /\ [][Next]_vars /\ Fair
+Ends == \E how \in {"renewed", "live", "bad", "none"} : End(how)
+Next == Refused \/ EndedToken \/ Start \/ Run \/ Minute \/ Window \/ SignedIn \/ Ends
+\* The loop ticks and runs end.
+Turns == WF_vars(Run) /\ WF_vars(Minute) /\ WF_vars(Ends)
+Spec == Init /\ [][Next]_vars /\ Turns
+\* Besides: a run cannot fail to answer for ever (the endpoint comes back, the work on the token ends).
+AnswerSpec == Spec /\ SF_vars(End("renewed") \/ End("bad"))
 
 TypeOK ==
     /\ {running, forced, asked, owed, caught, start, startNow, replaced, due, refusals, starts, early, onEnding}
@@ -127,6 +137,8 @@ TypeOK ==
 OwedIsKept == (refusals => asked \/ owed \/ caught \/ (running /\ forced)) /\ (starts => start)
 NeverAskedEarly == ~early
 NeverOnAnEndingToken == ~onEnding
+\* The account's other sessions are never held for good, whatever the runs answer.
+WaitsEnd == Waits ~> ~Waits
 EveryRefusalAnswered == refusals ~> ~refusals
 EveryStartAnswered == starts ~> ~starts
 =============================================================================

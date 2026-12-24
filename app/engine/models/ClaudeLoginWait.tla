@@ -1,0 +1,148 @@
+--------------------------- MODULE ClaudeLoginWait ---------------------------
+(***************************************************************************)
+(* What the sessions of one Claude account do while its login is renewed:  *)
+(* app/drivers/sign_in.cpp (waits_for_login, hold_for_renewal,             *)
+(* login_renewed, login_free, start_owed_driver) and their places in       *)
+(* sessions.cpp and restart.cpp, under the book's rule                     *)
+(* (ClaudeRenewals::may_open). The book itself is ClaudeRenewals.tla's:    *)
+(* here its three words are read as they are.                              *)
+(*   w  a run is out, or asked for (waits): no turn opens on the account   *)
+(*   o  a refusal is owed an answer: the refused sessions wait, but for    *)
+(*      the person's prompt                                                *)
+(*   b  a start that found the token ended is owed an answer: starts wait  *)
+(* tok is the stored access token: with life left (live) or not (ended).   *)
+(*                                                                         *)
+(* Of a session: the turn open (none, the person's p, another AI's m, the  *)
+(* go-on g), its queue, its driver (none, fresh, or stale: older than the  *)
+(* last renewal, replaced at the next turn), ref (its driver was refused), *)
+(* go (a cut turn is owed a go-on) and so (a driver that was to start).    *)
+(* A login that is lost is AppDriversSignIn.tla's; here all begins again   *)
+(* (Reset).                                                                *)
+(*                                                                         *)
+(* Fault names a reversed witness (witnesses/WClaudeLoginWait*.cfg):       *)
+(*   open-while-out  a turn opens while a run is out                       *)
+(*   hold-all        an answer owed to one session holds the others        *)
+(*   no-drain        a run nobody was owed an answer of leaves what came   *)
+(*   forget-start    a restart during a run starts no driver, ever         *)
+(***************************************************************************)
+EXTENDS Integers, Sequences
+
+CONSTANTS MaxQueue, Fault
+
+Sessions == {"s1", "s2"}
+Turns == {"none", "p", "m", "g"}
+
+VARIABLES
+    st,     \* the sessions and the book's words, one record: every step is a function of it
+    up,     \* ghost: the sessions that have had a driver
+    bad     \* ghost: a turn opened while a run was out
+vars == <<st, up, bad>>
+
+Fresh == [open |-> "none", q |-> <<>>, drv |-> "none", ref |-> FALSE, go |-> FALSE, so |-> FALSE]
+Start0 == [s1 |-> Fresh, s2 |-> Fresh, w |-> FALSE, o |-> FALSE, b |-> FALSE, tok |-> "live"]
+Init == st = Start0 /\ up = {} /\ bad = FALSE
+
+Starting(x) == x.drv # "fresh" \/ x.ref
+\* The book's rule for a turn of session s: whether it may open, and whether it found the token ended.
+Allowed(z, s, person) ==
+    /\ ~z.w \/ Fault = "open-while-out"
+    /\ ~(z.o /\ ~person /\ (z[s].ref \/ z[s].go \/ Fault = "hold-all"))
+    /\ Starting(z[s]) => ~z.b
+May(z, s, person) == Allowed(z, s, person) /\ (Starting(z[s]) => z.tok = "live")
+Finds(z, s, person) == Allowed(z, s, person) /\ Starting(z[s]) /\ z.tok = "ended"
+Seen(z, s, person) == IF Finds(z, s, person) THEN [z EXCEPT !.b = TRUE, !.w = TRUE] ELSE z
+
+Open(z, s, k, q) == [z EXCEPT ![s] = [open |-> k, q |-> q, drv |-> "fresh", ref |-> FALSE, go |-> FALSE, so |-> FALSE]]
+\* The queue's oldest goes, if it may (drain_queue_internal).
+Drain(z, s) ==
+    IF z[s].open # "none" \/ z[s].q = <<>> THEN z
+    ELSE LET k == Head(z[s].q)
+             person == k = "p"
+         IN IF May(z, s, person) THEN Open(z, s, k, Tail(z[s].q)) ELSE Seen(z, s, person)
+\* A driver that was to start does (start_owed_driver).
+Owed(z, s) ==
+    IF ~z[s].so \/ z[s].open # "none" THEN z
+    ELSE IF z[s].drv # "none" THEN [z EXCEPT ![s].so = FALSE]
+    ELSE IF May(z, s, FALSE) THEN [z EXCEPT ![s].so = FALSE, ![s].drv = "fresh"]
+    ELSE Seen(z, s, FALSE)
+
+\* The step to z1; `out`: a run was out as its turns opened.
+Set(z1, out) ==
+    /\ st' = z1
+    /\ up' = up \cup {s \in Sessions : z1[s].drv # "none"}
+    /\ bad' = (bad \/ (out /\ \E s \in Sessions : st[s].open = "none" /\ z1[s].open # "none"))
+
+\* The person's prompt, or another AI's (submit_prompt).
+Submit(s, k) ==
+    /\ Len(st[s].q) < MaxQueue
+    /\ LET person == k = "p"
+           z == Seen(st, s, person)
+           queued == [z EXCEPT ![s].q = Append(@, k)]
+       IN Set(IF st[s].open # "none" THEN [st EXCEPT ![s].q = Append(@, k)]
+              ELSE IF May(st, s, person) /\ st[s].q = <<>> THEN Open(st, s, k, <<>>)
+              ELSE Drain(queued, s), st.w)
+
+\* The provider refuses the token of the session's driver, and a renewal answers it (apply_driver_message). A driver
+\* older than the last renewal was refused on a token replaced since: nothing is asked.
+Refused(s) ==
+    /\ st[s].open # "none"
+    /\ LET cut == [st EXCEPT ![s].open = "none", ![s].ref = TRUE, ![s].go = TRUE]
+           z == IF st[s].drv = "stale" THEN cut ELSE [cut EXCEPT !.w = TRUE, !.o = TRUE]
+       IN Set(Drain(z, s), z.w)
+
+Done(s) == st[s].open # "none" /\ Set(Drain([st EXCEPT ![s].open = "none"], s), st.w)
+
+\* The timed check of the go-on a cut turn is owed.
+GoOn(s) ==
+    /\ st[s].go /\ st[s].open = "none" /\ st[s].q = <<>>
+    /\ Set(IF May(st, s, FALSE) THEN Open(st, s, "g", <<>>) ELSE Seen(st, s, FALSE), st.w)
+
+\* The person's /restart of an idle session: what waited is dropped, the driver ends and another starts, now or with the
+\* login's answer.
+Restart(s) ==
+    /\ st[s].open = "none"
+    /\ LET z == [st EXCEPT ![s].q = <<>>, ![s].drv = "none", ![s].ref = FALSE]
+       IN Set(IF May(z, s, FALSE) THEN [z EXCEPT ![s].drv = "fresh"]
+              ELSE [Seen(z, s, FALSE) EXCEPT ![s].so = (Fault # "forget-start")], FALSE)
+
+\* The minute's look, or a run that was asked for, starts.
+Look == st' = [st EXCEPT !.w = TRUE] /\ UNCHANGED <<up, bad>>
+TokenEnds == st.tok = "live" /\ st' = [st EXCEPT !.tok = "ended"] /\ UNCHANGED <<up, bad>>
+
+Both(F(_, _), z) == F(F(z, "s1"), "s2")
+\* A run ends. Renewed: the token is a new one, and drivers older than it are stale. Live: nothing was renewed, and what
+\* was owed an answer has it. Free: no answer; the book says what is still owed (w1, o1, b1).
+Book(z, w1, o1, b1) == [z EXCEPT !.w = w1, !.o = o1, !.b = b1]
+Aged(x) == IF x.drv = "fresh" THEN [x EXCEPT !.drv = "stale"] ELSE x
+Renewed ==
+    /\ st.w
+    /\ LET z == [Book(st, FALSE, FALSE, FALSE) EXCEPT !.tok = "live", !.s1 = Aged(@), !.s2 = Aged(@)]
+       IN Set(Both(Owed, Both(Drain, z)), FALSE)
+Live == st.w /\ Set(Both(Owed, Both(Drain, Book(st, FALSE, FALSE, FALSE))), FALSE)
+Free(w1, o1, b1) ==
+    /\ st.w /\ (o1 => st.o) /\ (b1 => st.b)
+    /\ LET z == Book(st, w1, o1, b1)
+           One(y, s) == Owed(Drain(y, s), s)
+       IN Set(IF Fault = "no-drain" THEN z ELSE Both(One, z), w1)
+Reset == st' = Start0 /\ up' = {} /\ bad' = bad
+
+Next ==
+    \/ \E s \in Sessions : \/ \E k \in {"p", "m"} : Submit(s, k)
+                           \/ Refused(s) \/ Done(s) \/ GoOn(s) \/ Restart(s)
+    \/ Look \/ TokenEnds \/ Renewed \/ Live \/ Reset
+    \/ \E w1, o1, b1 \in BOOLEAN : Free(w1, o1, b1)
+Spec == Init /\ [][Next]_vars
+
+TypeOK ==
+    /\ \A s \in Sessions : /\ st[s].open \in Turns /\ Len(st[s].q) <= MaxQueue /\ st[s].drv \in {"none", "fresh", "stale"}
+                           /\ {st[s].ref, st[s].go, st[s].so} \subseteq BOOLEAN
+    /\ {st.w, st.o, st.b, bad} \subseteq BOOLEAN /\ st.tok \in {"live", "ended"} /\ up \subseteq Sessions
+NeverWhileOut == ~bad
+\* Once nothing is owed and the token has life left, nothing waits, and an AI that had a driver has one: another AI's
+\* message finds it.
+Quiet == ~st.w /\ ~st.o /\ ~st.b /\ st.tok = "live"
+NothingLeft == \A s \in Sessions : Quiet /\ st[s].open = "none" => st[s].q = <<>> /\ (s \in up => st[s].drv # "none")
+\* A session whose own token was not refused goes on once no run is out, whatever another is owed.
+OthersGoOn ==
+    \A s \in Sessions : ~st.w /\ st[s].open = "none" /\ st[s].drv = "fresh" /\ ~st[s].ref /\ ~st[s].go => st[s].q = <<>>
+=============================================================================

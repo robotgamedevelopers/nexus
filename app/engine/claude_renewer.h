@@ -49,7 +49,8 @@ enum class RenewalOutcome : std::uint8_t {
     interrupted,  // two sends whose outcome is not known, or a resend refused: sign in again
     revoked,      // the provider ended the login: sign in again
     none,         // the account has no verified sign-in (it may have an oauth-token, which never needs renewing)
-    unusable,     // the record cannot be read, or the vault could not be: nothing was sent
+    unusable,     // the stored record is not one this server can read: nothing was sent
+    other_email,  // the stored sign-in is of another email than the account's (v1's exit 11): nothing was sent
     no_settings,  // the installed Claude CLI's OAuth settings cannot be read (v1's exit 17): nothing was sent
 };
 std::string_view renewal_outcome_name(RenewalOutcome outcome) noexcept;

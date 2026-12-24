@@ -193,8 +193,11 @@ void DriverSessionManager::restart_end_and_start(Runtime& rt, const std::string&
         if (why_out) *why_out = ps.message();
         return;
     }
-    // Its login is with the server's renewer: the next turn starts the driver, once that has answered.
-    if (waits_for_login(rt)) return;
+    // Its login is with the server's renewer: the driver starts once that has answered (start_owed_driver).
+    if (waits_for_login(rt, false)) {
+        rt.start_owed = true;
+        return;
+    }
     Status ss = start_driver(session_id);
     if (ss.is_ok()) ss = drain_queue_internal(rt, now_ms);
     if (!ss.is_ok() && why_out) *why_out = ss.message();

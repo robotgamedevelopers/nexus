@@ -107,8 +107,13 @@ Due(p) == mem[p].age = "ended" \/ ((mem[p].age = "due" \/ mem[p].forced) /\ (~me
 NotDue(p) == MaySend(p) /\ ~Due(p) /\ Release(p, "not-due") /\ UNCHANGED <<record, provider, turn, unsure>>
 
 \* No connection, a failed handshake, a certificate or a key exchange refused, a cancel, or a journal that could not
-\* be stored: no byte left.
-NeverLeft(p) == MaySend(p) /\ Due(p) /\ Release(p, "deferred") /\ UNCHANGED <<record, provider, turn, unsure>>
+\* be stored: no byte left. A journal write that failed and is on the disk all the same (its directory not synced) is
+\* taken back; when that fails too, or the server ends first, it stays, and is what a later run goes by.
+NeverLeft(p) ==
+    /\ MaySend(p) /\ Due(p) /\ Release(p, "deferred")
+    /\ phase' \in {phase, IF Resend(p) THEN "resending" ELSE "sending"}
+    /\ unsure' = IF phase' = phase THEN unsure ELSE unsure \cup {mem[p].g}
+    /\ UNCHANGED <<store, age, provider, turn>>
 
 \* The journal, durably, after the connection is checked and before any byte (step "journal").
 Journal(p) ==

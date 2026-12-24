@@ -37,7 +37,7 @@ int main(int argc, char** argv) {
         const auto v = book.view(kAccount, now);
         records.push_back(std::string("[op |-> \"") + op + "\", running |-> " + walk::boolean(v.running) + ", forced |-> " +
                           walk::boolean(v.forced) + ", asked |-> " + walk::boolean(v.asked) + ", owed |-> " +
-                          walk::boolean(v.owed) + ", caught |-> " + walk::boolean(v.caught) + ", replaced |-> " +
+                          walk::boolean(v.owed) + ", caught |-> " + walk::boolean(v.caught) + ", start |-> " + walk::boolean(v.start) + ", replaced |-> " +
                           walk::boolean(v.replaced) + ", answers |-> " + std::to_string(v.answers) + ", then |-> \"" + then +
                           "\", waits |-> " + walk::boolean(book.waits(kAccount)) + "]");
     };
@@ -53,7 +53,6 @@ int main(int argc, char** argv) {
                 break;
             }
             case 2:
-                if (book.waits(kAccount)) break;
                 book.ended_token(kAccount);
                 emit("ended", "none");
                 break;
@@ -79,7 +78,7 @@ int main(int argc, char** argv) {
                 if (!v.running) break;
                 static constexpr RenewalOutcome kEnds[] = {
                     RenewalOutcome::renewed, RenewalOutcome::not_due, RenewalOutcome::revoked, RenewalOutcome::interrupted,
-                    RenewalOutcome::deferred, RenewalOutcome::no_settings, RenewalOutcome::unusable, RenewalOutcome::none};
+                    RenewalOutcome::deferred, RenewalOutcome::no_settings, RenewalOutcome::other_email, RenewalOutcome::none};
                 const unsigned i = random.below(8);
                 const auto end = book.ended(kAccount, kEnds[i], now);
                 // No sign-in stored is a bad answer only to those who wait for one.

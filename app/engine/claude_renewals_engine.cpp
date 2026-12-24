@@ -8,6 +8,8 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <deque>
+#include <map>
 #include <memory>
 #include <utility>
 
@@ -17,6 +19,7 @@ struct ClaudeRenewalDesk {
     ClaudeRenewals book;
     std::shared_ptr<TokenEndpoint> endpoint;  // the runs' own: each holds it to its end
     std::uint64_t looked_ms = 0;
+    std::map<std::string, std::deque<std::pair<vault::SecretBytes, vault::SecretBytes>>> hidden;  // by vault name
 };
 
 namespace {
@@ -48,8 +51,18 @@ void UnifiedServerEngine::hide_claude_sign_in(std::string_view account, std::str
                                               std::string_view refresh) {
     if (!shared_redactor_) return;
     const std::string name = verified_claude_secret_name(account);
-    shared_redactor_->add_secret_view(name, access);
-    shared_redactor_->add_secret_view(name, refresh);
+    // The pairs of the last three sign-ins stay hidden: an older one is dead on both its tokens.
+    auto& pairs = claude_desk_->hidden[name];
+    if (pairs.empty() || pairs.back().first.view_utf8() != access || pairs.back().second.view_utf8() != refresh) {
+        pairs.emplace_back(vault::SecretBytes(access), vault::SecretBytes(refresh));
+        if (pairs.size() > 3) pairs.pop_front();
+    }
+    std::vector<std::string_view> all;
+    for (const auto& pair : pairs) {
+        all.push_back(pair.first.view_utf8());
+        all.push_back(pair.second.view_utf8());
+    }
+    shared_redactor_->set_secret_views(name, all);
 }
 
 void UnifiedServerEngine::open_claude_renewals() {
@@ -72,14 +85,13 @@ void UnifiedServerEngine::open_claude_renewals() {
         {now, [this](const std::string& account) { claude_desk_->book.ended_token(account); },
          [this](const std::string& account) { claude_desk_->book.has_sign_in(account); }}));
     drivers_->set_login_renewer(
-        {[this, now](const drivers::SessionConfig& cfg, bool starting) {
+        {[this, now](const drivers::SessionConfig& cfg, const drivers::DriverSessionManager::LoginRenewer::Turn& turn) {
              if (roster_account_emails_.count(cfg.account) == 0) return true;
-             if (claude_desk_->book.waits(cfg.account)) return false;
-             if (!starting) return true;
-             const VerifiedStart start = verified_start(*vault_, cfg.account, claude_account_roster(cfg.account), now());
-             if (start.is != VerifiedStart::Is::renewing) return true;  // a token, or a start that says what is wrong
-             claude_desk_->book.ended_token(cfg.account);
-             return false;
+             return claude_desk_->book.may_open(cfg.account, turn.starting, turn.refused, turn.person, [&] {
+                 // A token with life left, or a start that says what is wrong with the login.
+                 return verified_start(*vault_, cfg.account, claude_account_roster(cfg.account), now()).is ==
+                        VerifiedStart::Is::renewing;
+             });
          },
          [this, now](const std::string& account) {
              // A login that is not stored, or is lost, needs the person at once.
@@ -121,7 +133,7 @@ void UnifiedServerEngine::tick_claude_renewals(std::uint64_t now_ms) {
         spec.conn = default_async_conn_;
         spec.tool_name = "claude-renewal";
         spec.started_at_ms = now_ms;
-        spec.holds_descriptor = true;
+        // No descriptor slot is waited for: an account has one run at a time, and its sessions wait while it is out.
         spec.work = [where = std::move(where), ask = std::move(ask), endpoint = desk.endpoint, result,
                      cli = use != accounts.end() ? use->binary : std::string()](const std::atomic<bool>& cancel) {
             VaultClaudeSignInStore store(where, renewal_pause);
@@ -150,7 +162,8 @@ void UnifiedServerEngine::finish_claude_renewal(const std::string& account, Rene
         std::string text(renewal_outcome_name(result.outcome));
         if (result.outcome == RenewalOutcome::deferred) text = "its renewal has been put off five times; nexus keeps trying";
         log(account, result.why.empty() ? text : text + " (" + result.why + ")");
-        if (result.outcome == RenewalOutcome::unusable || result.outcome == RenewalOutcome::no_settings) {
+        if (result.outcome == RenewalOutcome::unusable || result.outcome == RenewalOutcome::other_email ||
+            result.outcome == RenewalOutcome::no_settings) {
             tell_claude_account(account, std::string(renewal_outcome_name(result.outcome)));
         }
     }

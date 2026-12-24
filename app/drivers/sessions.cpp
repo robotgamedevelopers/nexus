@@ -234,7 +234,9 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
         out.last_exit_status = static_cast<int>(*exit_status);
     }
     // A hold for a login is for this run only (v1 Hub::refused_, hub.h:1415, "never read from disk"): after a
-    // restart the account counts as signed in until a driver refuses it again.
+    // restart the account counts as signed in until a driver refuses it again. The down mark it set goes with it, or
+    // nothing would lift it.
+    if (doc.get_bool("sign_in_held").value_or(false)) out.driver_down = false;
     out.sign_in_held = false;
     out.stopped_by_person = doc.get_bool("stopped_by_person").value_or(false);
     out.wake_pending = doc.get_bool("wake_pending").value_or(false);
@@ -1334,7 +1336,11 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
     Status ps = persist_session(it->second.snap);
     if (!ps.is_ok()) return ps;
     // The driver that ran under the old decision is gone; its replacement starts through the gates, or not at all.
-    if (restart) return start_driver(cfg.session_id);
+    if (restart) {
+        Status ss = start_driver(cfg.session_id);
+        if (ss.is_ok() || ss.message() != kLoginRenewing) return ss;
+        it->second.start_owed = true;
+    }
     return Status::ok();
 }
 
@@ -1825,7 +1831,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     if (rt.snap.driver_down || rt.snap.sign_in_held) {
         return Status::refused("cannot open turn while driver is down or held for sign-in");
     }
-    if (waits_for_login(rt)) return Status::refused(std::string(kLoginRenewing));
+    if (waits_for_login(rt, !is_wake && !is_peer)) return Status::refused(std::string(kLoginRenewing));
     end_refused_driver(rt);  // sign_in.cpp: a turn never opens on a driver that holds a refused login
     // start_driver also re-decides a live driver: one started under a decision that no longer holds is restarted.
     if (!rt.snap.driver_alive || rt.proc == nullptr || launch_key(rt.snap.config) != rt.started_key) {
@@ -2019,6 +2025,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     }
 
     if (turn_out) *turn_out = turn;
+    rt.start_owed = false;
     rt.go_on_owed = false;  // any turn that opens settles the "go on" a refused login owed (sign_in.cpp)
     return Status::ok();
 }
@@ -2049,7 +2056,7 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
                                            rt.snap.config.account_has_fallback)) {
             return Status::ok();
         }
-        if (waits_for_login(rt)) return Status::ok();  // the queue goes on, in its order, with the login's answer
+        if (waits_for_login(rt, !front.is_peer && !front.is_wake)) return Status::ok();  // the queue goes on, in its order, with the login's answer
         if (rt.snap.config.harness == Harness::Codex) {
             end_refused_driver(rt);
             Status ss = start_driver(rt.snap.config.session_id);
@@ -2179,7 +2186,7 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
         rt.snap.driver_down = false;
         cleared_down = true;
     }
-    if (waits_for_login(rt) ||
+    if (waits_for_login(rt, !is_peer) ||
         (!rt.snap.queue.empty() && (!person_first || rt.snap.config.harness == Harness::Codex))) {
         // A Codex bootstrap may need to queue this prompt until the thread is ready. Put the
         // person who resumed a stopped session ahead of held work even across that wait.
@@ -2650,7 +2657,7 @@ Status DriverSessionManager::send_automated_wake(const std::string& session_id, 
         if (Status ps = hold_wake(); !ps.is_ok()) return ps;
         return Status::refused("OutOfCredits hold active before reset_at; refusing automated wake");
     }
-    if (rt.snap.open_turn != 0 || waits_for_login(rt)) return hold_wake();
+    if (rt.snap.open_turn != 0 || waits_for_login(rt, false)) return hold_wake();
     // The wake lifts the credit hold and the down mark with its open, in one commit; an open that fails before or at
     // its commit puts both back, as the store still has them.
     const SessionCredits prev_credits = rt.snap.credits;
@@ -3087,7 +3094,7 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         std::optional<Status> open_failed;
         if (rt.snap.credits.can_auto_send(now_ms, rt.snap.config.harness, rt.snap.config.account_has_fallback)) {
             if (!rt.closing_since_ms && rt.snap.open_turn == 0 && !rt.snap.driver_down && rt.snap.queue.empty() &&
-                !held_for_sign_in(rt) && !waits_for_login(rt)) {
+                !held_for_sign_in(rt) && !waits_for_login(rt, false)) {
                 Status os = open_turn_internal(rt, wk->prompt, true, now_ms, nullptr);
                 if (os.is_ok() || store_.failed()) return os;  // fail-stop: nothing more after a failed commit
                 open_failed = std::move(os);

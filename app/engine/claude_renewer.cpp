@@ -123,6 +123,7 @@ std::string_view renewal_outcome_name(RenewalOutcome outcome) noexcept {
         case RenewalOutcome::revoked: return "revoked";
         case RenewalOutcome::none: return "none";
         case RenewalOutcome::unusable: return "unusable";
+        case RenewalOutcome::other_email: return "other-email";
         case RenewalOutcome::no_settings: return "no-settings";
     }
     return "unusable";
@@ -283,12 +284,13 @@ RenewalResult renew_claude_sign_in(RenewalPorts ports, const RenewalAsk& ask, co
         case ClaudeSignInStore::Found::yes: break;
         case ClaudeSignInStore::Found::no: return end(RenewalOutcome::none);
         case ClaudeSignInStore::Found::busy: return end(RenewalOutcome::deferred, "another renewal holds the account");
-        case ClaudeSignInStore::Found::failed: return end(RenewalOutcome::unusable, std::move(why));
+        case ClaudeSignInStore::Found::failed:  // the vault, not the login: it may pass
+            return end(RenewalOutcome::deferred, "the vault: " + why);
     }
     ClaudeSignIn signed_in;
     if (!read_claude_sign_in(record, signed_in, why)) return end(RenewalOutcome::unusable, std::move(why));
     if (!ask.email.empty() && !same_email(signed_in.email, ask.email)) {
-        return end(RenewalOutcome::unusable, "the stored sign-in is of another email than the account's");
+        return end(RenewalOutcome::other_email);
     }
     step("lock");
 
@@ -313,7 +315,13 @@ RenewalResult renew_claude_sign_in(RenewalPorts ports, const RenewalAsk& ask, co
     why.clear();
     const auto commit = [&]() -> bool {
         const RenewalPhase phase = resend ? RenewalPhase::resending : RenewalPhase::sending;
-        if (!ports.store.write(claude_record_in_phase(signed_in, phase), why)) return false;
+        if (!ports.store.write(claude_record_in_phase(signed_in, phase), why)) {
+            // The failed write may still be on the disk (a directory that could not be synced), and nothing will be
+            // sent: the record is put back as it was, if the disk takes that.
+            std::string again;
+            (void)ports.store.write(signed_in.record, again);
+            return false;
+        }
         step("journal");
         return true;
     };

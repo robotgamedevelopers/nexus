@@ -289,8 +289,8 @@ void a_revoked_login_asks_and_a_sign_in_releases() {
     CHECK(r.person("first").is_ok());
     CHECK(r.look() == 1);
     CHECK(r.snap().sign_in_held && r.snap().queue.size() == 1 && r.host.tokens.empty());
-    const auto again = r.person("again");
-    CHECK(!again.is_ok() || r.host.tokens.empty());
+    CHECK(r.person("again").is_ok());  // queued behind the first: no driver can start on a lost login
+    CHECK(r.host.tokens.empty() && r.snap().queue.size() == 2 && r.snap().sign_in_held);
     CHECK(r.wire->provider.requests == 1);
 
     r.wire->provider.live = {5};
@@ -301,7 +301,59 @@ void a_revoked_login_asks_and_a_sign_in_releases() {
                   vault::SecretBytes(std::string_view(record_of(5, static_cast<double>(r.clock.now)))), {}, why), why);
     r.eng->claude_sign_in_stored("work");
     CHECK((r.host.tokens == std::vector<std::string>{access_of(5)}));
-    CHECK(!r.snap().sign_in_held && r.host.sent("first") == 1);
+    CHECK(!r.snap().sign_in_held && r.host.sent("first") == 1 && r.host.sent("again") == 0);
+    r.answer();
+    CHECK(r.host.sent("again") == 1);
+}
+
+// The login is lost, the server restarts, the person signs in: what waited goes, prompted again or not.
+void a_lost_login_outlives_a_restart() {
+    for (const bool prompt_between : {false, true}) {
+        Rig r(true, record_of(1, kStart));
+        r.clock.now += 9 * kHour;
+        r.wire->provider.live.clear();
+        CHECK(r.person("first").is_ok());
+        CHECK(r.look() == 1);
+        CHECK(r.snap().sign_in_held);
+        r.eng->close();
+        r.open();
+        if (prompt_between) (void)r.person("again");
+        CHECK(r.host.tokens.empty());
+        std::string why;
+        CHECK(engine::store_claude_sign_in(
+            {(r.base / "vault").string(), nullptr, {}, "work", engine::claude_sign_in_seats({"emma"})},
+            vault::SecretBytes(std::string_view(record_of(5, static_cast<double>(r.clock.now)))), {}, why));
+        r.eng->claude_sign_in_stored("work");
+        CHECK((r.host.tokens == std::vector<std::string>{access_of(5)}));
+        CHECK(r.host.sent("first") == 1);
+    }
+}
+
+// The renewal cannot be made (a Claude CLI that does not say how): the refused session's own go-on waits, and the person's
+// prompt goes, on the stored token.
+void no_settings_never_shuts_the_person_out() {
+    Rig r(true, record_of(1, kStart));
+    r.put("bin/claude", "#!/bin/sh\nexit 0\n");
+    CHECK(r.person("prompt-one").is_ok());
+    r.refuse();
+    CHECK(r.look() == 1);
+    CHECK(r.look(6000) == 0);
+    CHECK(r.host.tokens.size() == 1);
+    CHECK(r.person("prompt-two").is_ok());
+    CHECK(r.host.tokens.size() == 2 && r.host.sent("prompt-two") == 1);
+    CHECK(!r.snap().sign_in_held);
+}
+
+// The hidden tokens do not pile up: the last three sign-ins' are kept.
+void old_tokens_leave_the_redactor() {
+    Rig r(true, record_of(1, kStart));
+    CHECK(r.person("prompt-one").is_ok());
+    r.answer();
+    for (int i = 0; i < 4; ++i) CHECK(r.look(5 * kHour) == 1);
+    CHECK(r.grant() == 5);
+    const auto shown = [&](const std::string& t) { return r.eng->shared_redactor()->scrub("said " + t).find(t) != std::string::npos; };
+    CHECK(shown(refresh_of(1)) && shown(access_of(2)));
+    for (int g : {3, 4, 5}) CHECK(!shown(refresh_of(g)) && !shown(access_of(g)));
 }
 
 // The server ends between the provider's answer and the store; the next server sends once more, and says so.
@@ -336,5 +388,8 @@ int main() {
     a_refused_token_is_renewed_before_anyone_is_asked();
     a_revoked_login_asks_and_a_sign_in_releases();
     a_server_that_ended_mid_renewal();
+    a_lost_login_outlives_a_restart();
+    no_settings_never_shuts_the_person_out();
+    old_tokens_leave_the_redactor();
     return check::finish("engine_claude_renewal_test");
 }

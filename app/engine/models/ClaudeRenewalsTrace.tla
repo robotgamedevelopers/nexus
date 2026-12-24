@@ -13,10 +13,7 @@ Step(r) ==
       [] r.op = "run"       -> Run
       [] r.op = "minute"    -> Minute
       [] r.op = "window"    -> Window
-      [] r.op = "renewed"   -> End("good", TRUE)
-      [] r.op = "live"      -> End("good", FALSE)
-      [] r.op = "bad"       -> End("bad", FALSE)
-      [] r.op = "none"      -> End("none", FALSE)
+      [] r.op \in {"renewed", "live", "bad", "none"} -> End(r.op)
       [] r.op = "signed-in" -> SignedIn
       [] OTHER              -> FALSE
 
@@ -29,6 +26,6 @@ TraceSpec == TraceInit /\ [][TraceNext]_allVars
 
 Matches ==
     LET r == Trace[cursor] IN
-    /\ running = r.running /\ forced = r.forced /\ asked = r.asked /\ owed = r.owed /\ caught = r.caught
+    /\ running = r.running /\ forced = r.forced /\ asked = r.asked /\ owed = r.owed /\ caught = r.caught /\ start = r.start
     /\ replaced = r.replaced /\ answers = r.answers /\ then = r.then /\ Waits = r.waits
 =============================================================================

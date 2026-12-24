@@ -29,6 +29,7 @@
 //     token it replaces, and a start that finds the stored token ended.
 // Kept in memory only, as v1 keeps refused_ and its owed recovery: a server restart forgets it (hub.h:1415).
 // The model is models/AppDriversSignIn.tla, bound to this code by tests/sign_in_walk.cpp.
+// The waits for a renewal are app/engine/models/ClaudeLoginWait.tla, bound by app/tests/claude_login_wait_walk.cpp.
 #include "sessions.h"
 
 #include "common/stop_rule.h"
@@ -45,10 +46,27 @@ bool DriverSessionManager::held_for_sign_in(const Runtime& rt) const {
     return rt.snap.sign_in_held || account_signed_out(rt.snap.config.account);
 }
 
-bool DriverSessionManager::waits_for_login(const Runtime& rt) const {
+bool DriverSessionManager::waits_for_login(const Runtime& rt, bool person) const {
     if (!login_renewer_.ready || rt.snap.config.harness != Harness::Claude || rt.snap.config.account.empty()) return false;
-    const bool starting = !rt.snap.driver_alive || rt.proc == nullptr || rt.refused_login || driver_older_than_refusal(rt);
-    return !login_renewer_.ready(rt.snap.config, starting);
+    LoginRenewer::Turn turn;
+    turn.starting = !rt.snap.driver_alive || rt.proc == nullptr || rt.refused_login || driver_older_than_refusal(rt);
+    turn.refused = rt.refused_login || rt.go_on_owed;
+    turn.person = person;
+    return !login_renewer_.ready(rt.snap.config, turn);
+}
+
+void DriverSessionManager::start_owed_driver(Runtime& rt) {
+    if (!rt.start_owed || rt.snap.open_turn != 0 || rt.snap.driver_down || held_for_sign_in(rt)) return;
+    if (rt.snap.driver_alive && rt.proc != nullptr) {
+        rt.start_owed = false;
+        return;
+    }
+    if (waits_for_login(rt, false)) return;
+    rt.start_owed = false;
+    if (Status ss = start_driver(rt.snap.config.session_id); !ss.is_ok()) {
+        rt.start_owed = ss.message() == kLoginRenewing;
+        log_line("session " + rt.snap.config.session_id + ": its driver did not start with its login: " + ss.message());
+    }
 }
 
 bool DriverSessionManager::hold_for_renewal(Runtime& rt, std::uint64_t failed_turn, std::uint64_t now_ms) {
@@ -82,14 +100,18 @@ std::vector<DriverSessionManager::LoginUse> DriverSessionManager::claude_login_u
 std::vector<std::string> DriverSessionManager::login_renewed(const std::string& account, bool renewed,
                                                              std::uint64_t now_ms) {
     if (renewed) last_refusal_[account] = ++login_seq_;
-    return clear_account_sign_in_hold(account, now_ms);
+    std::vector<std::string> released = clear_account_sign_in_hold(account, now_ms);
+    for (auto& [sid, rt] : sessions_) {
+        if (rt.snap.config.account == account) start_owed_driver(rt);
+    }
+    return released;
 }
 
 void DriverSessionManager::login_free(const std::string& account, std::uint64_t now_ms) {
     std::vector<std::string> waiting;
     for (const auto& [sid, rt] : sessions_) {
         if (rt.snap.config.account == account && rt.snap.open_turn == 0 && !held_for_sign_in(rt) &&
-            (!rt.snap.queue.empty() || rt.snap.wake_pending)) {
+            (!rt.snap.queue.empty() || rt.snap.wake_pending || rt.start_owed)) {
             waiting.push_back(sid);
         }
     }
@@ -99,6 +121,7 @@ void DriverSessionManager::login_free(const std::string& account, std::uint64_t 
         if (rt.snap.open_turn == 0 && rt.snap.wake_pending && rt.snap.queue.empty() && !rt.snap.driver_down) {
             (void)send_automated_wake(sid, std::string(kLoginWake), now_ms);
         }
+        start_owed_driver(rt);
     }
 }
 
@@ -177,13 +200,16 @@ void DriverSessionManager::end_refused_driver(Runtime& rt) {
 
 Status DriverSessionManager::go_on_if_due(Runtime& rt, std::uint64_t now_ms) {
     if (!rt.go_on_owed || now_ms < rt.go_on_due_ms || held_for_sign_in(rt)) return Status::ok();
-    if (waits_for_login(rt)) return Status::ok();
     if (rt.snap.open_turn != 0 || !rt.snap.queue.empty() || rt.snap.driver_down || rt.closing_since_ms ||
         rt.restart_pending || !stop_rule::opensByItself(rt.snap.stopped_by_person) ||
         !rt.snap.credits.can_auto_send(now_ms, rt.snap.config.harness, rt.snap.config.account_has_fallback)) {
         return Status::ok();
     }
-    return open_turn_internal(rt, std::string(kSignInGoOn), true, now_ms, nullptr);
+    // Last: for a driver yet to start it reads the vault.
+    if (waits_for_login(rt, false)) return Status::ok();
+    Status os = open_turn_internal(rt, std::string(kSignInGoOn), true, now_ms, nullptr);
+    if (!os.is_ok()) rt.go_on_due_ms = now_ms + kSignInGoOnBackoffMs;
+    return os;
 }
 
 } // namespace nexus::app::drivers
