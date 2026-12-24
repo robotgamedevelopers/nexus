@@ -55,13 +55,9 @@ void press_enter(Desktop& desktop) {
     nexus::app::test::send_with_enter(desktop.window(), enter);
 }
 
+// What the window says itself under the conversation, as the game is given it.
 bool notice_says(Desktop& desktop, std::uint64_t sid, const std::string& words) {
-    const auto* t = desktop.transcript(sid);
-    if (t == nullptr) return false;
-    for (const auto& e : t->committed_entries()) {
-        if (e.text.find(words) != std::string::npos) return true;
-    }
-    return false;
+    return desktop.shell().problem_lines().of(sid).find(words) != std::string::npos;
 }
 
 // Runs the one placement job the server started for an upload and delivers its answer on the loop.
@@ -183,6 +179,21 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const engine:
                 "the failed upload ended");
         require(notice_says(desktop, alpha, "Attachment upload failed for shot.png. The file could not be written"),
                 "the window says the upload failed, in the attachments' words");
+        // It stands until the person's next key in this conversation: not a modifier alone, and in no other conversation.
+        const auto key = [&](std::uint32_t sym) {
+            nexus::core::interface::Input input;
+            input.kind = nexus::core::interface::InputKind::key_down;
+            input.key_sym = sym;
+            desktop.window().route_input(input);
+        };
+        require(!notice_says(desktop, bravo, "failed"), "bravo's conversation says nothing");
+        key(0xFFE1);   // Shift
+        desktop.select(desktop.tab("bravo"));
+        key(0xFF53);   // an arrow, in bravo's
+        desktop.select(alpha_tab);
+        require(notice_says(desktop, alpha, "Attachment upload failed"), "it stands through what is no key here");
+        key(0xFF53);
+        require(!notice_says(desktop, alpha, "Attachment"), "and goes at the next one");
         require(presses().empty(), "and the AI is no longer shown at work for it");
         const auto& kept = desktop.shell().draft_for_session(alpha);
         require(kept.text.empty() && kept.held_text == "and this?" && kept.quoted_images.size() == 1,

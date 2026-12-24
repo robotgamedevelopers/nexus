@@ -275,12 +275,13 @@ def resets_line(at, config):
     )
 
 def foot(state, layer = {}, scale = 1):
-    """What stands under the entries and is none, top to bottom: why a prompt was not sent, why a sign-in failed, how
+    """What stands under the entries and is none, top to bottom: what the server says of the session, what the window
+    says itself (why a prompt was not sent), why a sign-in failed, how
     much was cut from a paste, and "Out of credits" while it is so."""
     config = client_config(layer)
     session = state.get("session", {})
     nodes = []
-    for name in ["problem", "sign_in", "cut"]:
+    for name in ["problem", "said", "sign_in", "cut"]:
         if session.get(name, ""):
             nodes.append({"kind": "bubble", "key": name, "look": entry_look("notice", {}, layer, scale), "text": session[name]})
     credits = session.get("credits")

@@ -2126,20 +2126,6 @@ std::string WindowShell::session_menu_label(const sync::WindowSync& win, std::ui
     return name.empty() ? std::string(unnamed) : name;
 }
 
-void WindowShell::show_session_name_answer(std::uint64_t session_id, const sync::CommandResult& result,
-                                          std::string_view unnamed) {
-    if (!result.accepted) return;
-    const auto name = sync::decode_session_name_answer(result.payload);
-    if (!name) return;
-    std::string answer = "**Name**\n";
-    const auto label = name->empty() ? unnamed : std::string_view(*name);
-    for (const char ch : label) {
-        if (std::string_view("\\`*_[]<>").find(ch) != std::string_view::npos) answer.push_back('\\');
-        answer.push_back(ch);
-    }
-    append_session_command_notice(session_id, std::move(answer));
-}
-
 SessionTranscript& WindowShell::transcript_for_session(std::uint64_t session_id) {
     SessionTranscript& tx = transcripts_[session_id];
     tx.set_session_id(session_id);

@@ -66,6 +66,7 @@ add_library(nexus_app_window STATIC
     disconnected.cpp
     transcript.h
     transcript.cpp
+    problem_lines.h
     transcript_control.h
     secret_dialog.h
     secret_dialog.cpp

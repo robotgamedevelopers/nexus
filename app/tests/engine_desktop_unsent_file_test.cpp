@@ -35,10 +35,7 @@ std::string read_file(const fs::path& path) {
 }
 
 bool says(Desktop& desk, std::uint64_t sid, const std::string& words) {
-    const auto* t = desk.transcript(sid);
-    if (t == nullptr) return false;
-    return std::any_of(t->committed_entries().begin(), t->committed_entries().end(),
-                       [&](const auto& e) { return e.text.find(words) != std::string::npos; });
+    return desk.shell().problem_lines().of(sid).find(words) != std::string::npos;
 }
 
 struct World {

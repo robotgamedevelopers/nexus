@@ -124,7 +124,7 @@ void UnifiedWindowEngine::clear_prompt() {
 }
 
 void UnifiedWindowEngine::prompt_notice(const std::string& text) {
-    if (const auto sid = shown_session(); sid != 0) shell_.append_session_command_notice(sid, text);
+    if (const auto sid = shown_session(); sid != 0) shell_.problem_lines().say_too(sid, text);
 }
 
 void UnifiedWindowEngine::take_queue() {
@@ -206,7 +206,7 @@ bool UnifiedWindowEngine::send_prompt(std::uint64_t sid, std::string text, std::
     std::uint64_t seq = 0;
     const auto result = submit_session_prompt(std::to_string(sid), text, &seq);
     if (!result.is_ok()) {
-        shell_.append_session_command_notice(sid, view_words(kPromptModule, "refused_text", "[" + jl::json_escape(result.message) + "]"));
+        shell_.problem_lines().say(sid, view_words(kPromptModule, "refused_text", "[" + jl::json_escape(result.message) + "]"));
         if (!slash_position) composer::hold_again(shell_.draft_for_session(sid), pressed_now(), std::move(text));
         return false;
     }
@@ -234,25 +234,12 @@ void UnifiedWindowEngine::apply_draft_submission_results() {
                 composer::take_back(draft, std::move(*back));
             }
             const std::string reason(result->payload.begin(), result->payload.end());
-            shell_.append_session_command_notice(
+            shell_.problem_lines().say(
                 sent.session, view_words(kPromptModule, "refused_text", "[" + jl::json_escape(reason) + "]"));
             continue;
         }
         if (!sent.slash_position) continue;
         shell_.remember_slash_submission(sent.session, *sent.slash_position, sent.text);
-        const auto name = sync::decode_session_name_answer(result->payload);
-        if (!name) continue;
-        std::string unnamed;
-        if (name->empty() && starlark_) {
-            const auto label = starlark_->call("scripts/views/session_labels.star", "session_unnamed", "[]");
-            jl::JsonValue value;
-            std::string why;
-            if (label.ok && jl::parse_json(label.result_json, value, why)) {
-                if (const auto* text = value.as_string()) unnamed = *text;
-            }
-            if (unnamed.empty()) std::fprintf(stderr, "nexus window: missing unnamed session label\n");
-        }
-        shell_.show_session_name_answer(sent.session, *result, unnamed);
     }
 }
 

@@ -808,6 +808,11 @@ void the_lights_stand_on_the_last_line() {
     r.extra = R"(,"problem":"Not sent.")";
     r.look();
     check(bar.at.top >= need("more").bubble.bottom, "under it when the AI's side has its own line above");
+    // What the window says itself has a caption of its own, under the server's word and in its Markdown.
+    r.extra = R"(,"problem":"Not sent.","said":"An attachment is **uploading**.\nWait.")";
+    r.look();
+    check(need("An attachment is uploading.\nWait.").bubble.top >= need("Not sent.").bubble.bottom &&
+              near(need("An attachment is uploading.\nWait.").bubble.left, kLeft), "the window's own line");
     r.under.clear();
     r.extra.clear();
     r.cursor = lights("red");

@@ -112,6 +112,19 @@ void test_name_reaches_the_window(const char* repo_root) {
                 }),
                 "a /name typed in the window's composer reached the window");
         submit(desktop, alpha_id, "/name Store survey");
+        // /name alone: the server's answer in the conversation, where it stays (v1.0.80 conversation.star:205).
+        desktop.type_and_submit(desktop.tab("alpha"), "/name");
+        const auto answered = [&](Desktop& in) {
+            const auto* t = in.transcript(alpha_id);
+            if (t == nullptr) return false;
+            for (const auto& e : t->committed_entries())
+                if (e.text == "**Name**\nStore survey") return true;
+            return false;
+        };
+        require(desktop.pump_until([&] { return answered(desktop); }), "/name is answered with the name");
+        submit(desktop, alpha_id, "/usage");
+        desktop.pump();
+        require(answered(desktop), "and the answer stays");
     }
 
     // A window that connects afresh reads the name.

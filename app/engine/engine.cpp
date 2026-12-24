@@ -3412,6 +3412,21 @@ store::Status UnifiedServerEngine::record_prompt_result(const sync::PromptOutbox
     return sync::write_session_status_record(*store_, status);
 }
 
+// /name alone: the name the session menu shows, as an answer in the conversation (v1.0.80 policy/rules/server/
+// conversation.star:205).
+std::string UnifiedServerEngine::session_name_answer(const std::string& sid) const {
+    const auto name = sync::read_session_name(*store_, sid);
+    if (starlark_) {
+        const auto said = starlark_->call("scripts/views/session_labels.star", "session_name_answer",
+                                          "[" + starlark::detail::json_escape(name) + "]");
+        starlark::detail::JsonValue value;
+        std::string why;
+        if (said.ok && starlark::detail::parse_json(said.result_json, value, why) && value.as_string()) return *value.as_string();
+        std::fprintf(stderr, "nexus engine: no words for /name: %s\n", said.error.c_str());
+    }
+    return "**Name**\n" + name;
+}
+
 store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms) {
     if (recover_prompts_) {
         auto recovered = sync::recover_prompt_outbox(*store_, [this](const auto& row) {
@@ -3444,6 +3459,8 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
                 ? carry_out_session_action(row, now_ms)
                 : refusal
                 ? drivers_->append_mid_turn_notice(row.session_id, *refusal)
+                : route && route->op == "name"
+                ? drivers_->append_answer(row.session_id, session_name_answer(row.session_id))
                 : apply_slash_command(*drivers_, *bus_, row.session_id, route, now_ms);
             if (is_prompt && secrets_) secrets_->prompted(row.session_id);
             if (!is_prompt) {
@@ -5837,7 +5854,7 @@ bool UnifiedWindowEngine::handle_session_switch_key(const core::interface::Input
         cancel_uploads();
         const auto status = send_session_action(sync::kCmdSessionStop, tab->session_id);
         if (!status.is_ok()) {
-            shell_.append_session_command_notice(tab->session_id, "Could not stop: " + status.message);
+            shell_.problem_lines().say(tab->session_id, "Could not stop: " + status.message);
         }
     }
     return true;
@@ -5902,7 +5919,7 @@ void UnifiedWindowEngine::say_window_notices() {
     const auto sid = window_notices_.empty() ? 0 : shown_session();
     if (sid == 0) return;
     for (const auto& [fn, args] : std::exchange(window_notices_, {})) {
-        shell_.append_session_command_notice(sid, view_words("scripts/views/unsent_words.star", fn.c_str(), args));
+        shell_.problem_lines().say_too(sid, view_words("scripts/views/unsent_words.star", fn.c_str(), args));
     }
 }
 
@@ -5965,6 +5982,11 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
                                                    : AnimationClock::Clock::now();
     const double now_sec = std::chrono::duration<double>(input_at.time_since_epoch()).count();
     shell_.archive_lit_session(0);
+    // The window's own sentence goes at the person's next key in its conversation, a modifier alone being none.
+    if ((input.kind == InputKind::key_down && !key_name(input).empty()) || input.kind == InputKind::paste) {
+        const auto* shown = shell_.tab_strip().active_tab();
+        if (shown != nullptr && shown->group == window::TabGroup::Ai) shell_.problem_lines().person_acted(shown->session_id);
+    }
     // Before the window host: a drawn lock card takes every key there is.
     if (input.kind == InputKind::key_down && !shell_.client_lock().draws_content() && starlark_ && !input.composing &&
         !input.repeated && overlay_.lock_key(*starlark_, win_sync_.get(), key_chord(input))) return;

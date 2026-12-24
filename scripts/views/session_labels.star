@@ -1,6 +1,6 @@
 """Stock wording for session menus, session name answers, and migration notices."""
 
-__exports__ = ("session_unnamed",)
+__exports__ = ("session_unnamed", "session_name_answer")
 
 def session_unnamed():
     return "new session"
@@ -70,3 +70,18 @@ def test_session_status_text():
         fail("dispatch_uncertain after a later success")
     if session_status_text("") != "" or session_status_text("unknown_code") != "":
         fail("no words for no code")
+
+def session_name_answer(name):
+    """The answer to /name alone, in the conversation: the name as it is, nothing in it read as Markdown."""
+    text = name or session_unnamed()
+    for ch in ["\\", "`", "*", "_", "[", "]", "<", ">"]:
+        text = text.replace(ch, "\\" + ch)
+    return "**Name**\n" + text
+
+def test_session_name_answer():
+    if session_name_answer("Store survey") != "**Name**\nStore survey":
+        fail("the name")
+    if session_name_answer("a_b*") != "**Name**\na\\_b\\*":
+        fail("its characters stay as they are: " + session_name_answer("a_b*"))
+    if session_name_answer("") != "**Name**\n" + session_unnamed():
+        fail("one without a name")

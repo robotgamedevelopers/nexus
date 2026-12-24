@@ -463,13 +463,16 @@ void test_session_name_is_durable_silent_and_scoped() {
     CHECK(read_replicated_session_name(win, 1) == "My Title");
     CHECK(!send("2", "/name Wrong title").accepted);
     CHECK(read_replicated_session_name(win, 2).empty());
-    CHECK(decode_session_name_answer(send("1", "\n/name\t").payload) == "My Title");
+    CHECK(read_session_name(*st, "1") == "My Title");
     CHECK(send("1", "/name clear").payload.empty());
     CHECK(send("1", "/name clear").accepted);
     CHECK(read_replicated_session_name(win, 1) == "First prompt");
-    CHECK(decode_session_name_answer(send("1", "/name").payload) == "First prompt");
-    CHECK(decode_session_name_answer(send("3", "/name").payload) == "");
+    CHECK(read_session_name(*st, "1") == "First prompt");
+    CHECK(read_session_name(*st, "3").empty() && read_session_name(*st, "no id").empty());
     CHECK(st->list(kKindPromptOutbox).empty());
+    // /name alone is answered in the conversation, so it is queued as any command is.
+    CHECK(send("1", "\n/name\t").accepted);
+    CHECK(st->list(kKindPromptOutbox).size() == 1u);
     std::uint64_t open = 0;
     std::vector<SyncedTranscriptEntry> entries;
     CHECK(read_replicated_session_transcript(win, 1u, open, entries));
@@ -480,8 +483,7 @@ void test_session_name_is_durable_silent_and_scoped() {
     CHECK(send("1", "/name " + unicode_title).accepted);
     const auto expected = unicode_title.substr(0, 48u * 3u) + "\u2026";
     CHECK(read_replicated_session_name(win, 1) == expected);
-    CHECK(decode_session_name_answer(send("1", "/name").payload) == expected);
-    CHECK(!decode_session_name_answer(send("1", "/named is ordinary").payload));
+    CHECK(read_session_name(*st, "1") == expected);
     srv.stop();
 
     CHECK(st->close().is_ok());
