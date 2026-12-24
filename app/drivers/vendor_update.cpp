@@ -1068,8 +1068,9 @@ Result recover(const std::string& program, const std::string& from, const std::s
         const std::string unit = dir_name(resolved(chain.back())) + "/" + base_name(kept);
         back = (ports.exists(unit) || ports.restore(kept, unit, &detail)) &&
                ports.relink(chain.back().path, unit, &detail);
-        // Rewritten in place behind the link: the copy goes over it, where the link names now.
-        if (back && installed_version(program, ports, &why) != from) back = ports.restore(kept, unit, &detail);
+        // Rewritten in place behind the link: the copy goes over it, where the link names now. Never over a file named
+        // for the version tried (Claude's bundles): that is its own, and the version before is not to be found there.
+        if (back && (now.empty() || unit.find(now) == std::string::npos) && installed_version(program, ports, &why) != from) back = ports.restore(kept, unit, &detail);
     }
     if (!back || installed_version(program, ports, &why) != from) {
         r.back_failed = true;
