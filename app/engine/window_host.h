@@ -158,12 +158,14 @@ private:
             return width_px == o.width_px && height_px == o.height_px && scale == o.scale && headroom == o.headroom &&
                    potential_headroom == o.potential_headroom && frame_calls == o.frame_calls && synced == o.synced &&
                    uncounted == o.uncounted && drafts == o.drafts && terminals == o.terminals &&
-                   comfort.reduced_motion == o.comfort.reduced_motion && comfort.saving_power == o.comfort.saving_power;
+                   comfort.reduced_motion == o.comfort.reduced_motion && comfort.saving_power == o.comfort.saving_power &&
+                   comfort.overlay_scrollbars == o.comfort.overlay_scrollbars;
         }
     };
     Drawn drawn_{};
     std::vector<std::uint8_t> drawn_legacy_;   // the hand-drawn picture under it
     bool drawn_moving_ = false;                // an animation was running in it, so its last step may be still to draw
+    double last_input_s_ = 0.0;                // the person's last key, text or press
     bool touched_ = true;                      // an input, or something that covers the window, came since
     std::uint64_t frame_calls_ = 0;
     std::uint64_t event_calls_ = 0;

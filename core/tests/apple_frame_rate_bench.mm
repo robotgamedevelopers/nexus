@@ -4,8 +4,10 @@
 //
 //   NEXUS_TEST_DISPLAY=1 core_apple_frame_rate_bench [seconds]
 //
-// It fails when the frames come more than a tenth slower than the display goes.
+// It fails when the frames come more than a tenth slower than the display goes. Its last half second says that a secret is
+// typed: the system's secure keyboard entry must be held then, if the window has the keyboard, and not after.
 #import <AppKit/AppKit.h>
+#import <Carbon/Carbon.h>
 
 #include "display_guard.h"
 #include "window/frame_pacer.h"
@@ -23,6 +25,9 @@ int main(int argc, char** argv) {
     if (!display_guard::allowed("core_apple_frame_rate_bench")) return 2;
     const double seconds = argc > 1 ? std::max(1.0, std::atof(argv[1])) : 5.0;
     @autoreleasepool {
+        const bool secure_before = IsSecureEventInputEnabled();
+        bool secure_during = false, focused = false;
+        interface::FrameTick told;
         window::Presenter presenter;
         window::WindowOptions options;
         options.headless = false;
@@ -39,6 +44,7 @@ int main(int argc, char** argv) {
         auto last = Clock::time_point{};
         const auto end = Clock::now() + std::chrono::duration<double>(seconds + 1.0);
         const auto settled = Clock::now() + std::chrono::seconds(1);   // the window coming up is not measured
+        const auto secret_from = end - std::chrono::milliseconds(500);
         while (Clock::now() < end) {
             @autoreleasepool {
                 window::FrameWake wake;
@@ -62,12 +68,22 @@ int main(int argc, char** argv) {
                 desc.width_px = desc.height_px = 64;
                 desc.stride = 64 * 4;
                 desc.kind = interface::SurfaceKind::iosurface;
+                desc.secret_input = now > secret_from;
                 if (!presenter.submit_surface(1, desc, pixels.data()).ok() || !presenter.tick_frame(tick).ok()) return 1;
+                told = tick;
+                focused = presenter.geometry().focused;
+                secure_during = desc.secret_input && IsSecureEventInputEnabled();
                 (void)pacer.answered(pacer.in_flight(), window::FramePacer::Answer::surface);
             }
         }
         const double hz = double(NSScreen.mainScreen.maximumFramesPerSecond);
         presenter.close();
+        const bool secure_after = IsSecureEventInputEnabled();
+        std::printf("SECURE ENTRY before %d during %d after %d, the window had the keyboard %d; reduced motion %d, saving power %d, "
+                    "overlay scroll bars %d\n",
+                    secure_before, secure_during, secure_after, focused, told.reduced_motion, told.saving_power,
+                    told.overlay_scrollbars);
+        const bool secure_right = secure_before || (secure_during == focused && !secure_after);
         if (gaps.size() < 10) {
             std::printf("apple_frame_rate_bench: the display did not tick (%zu frames)\n", gaps.size());
             return 1;
@@ -81,6 +97,6 @@ int main(int argc, char** argv) {
                     "the time to the display's next p50 %.2f ms\n",
                     rate, hz, gaps[gaps.size() / 2], gaps[gaps.size() * 95 / 100], gaps.back(),
                     ahead.empty() ? 0.0 : ahead[ahead.size() / 2]);
-        return rate >= hz * 0.9 ? 0 : 1;
+        return rate >= hz * 0.9 && secure_right ? 0 : 1;
     }
 }

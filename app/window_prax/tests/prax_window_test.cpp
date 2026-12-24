@@ -326,6 +326,45 @@ void header_row(const fs::path& repo) {
     check(!lit(), "and stays dark at the next step");
 }
 
+// The selected tab breathes, and stands still under the system's reduced motion, and on battery once the person has been
+// away for the setting's time (v1: src/view.cpp idleAnimation).
+void motion(Game& game) {
+    PraxWindow window(2.0f);
+    const std::string state = R"({"tabs":[{"id":"2","kind":"ai","ai":"ada","title":"ada"}],"selected":"2"})";
+    const std::string layer = R"({"tab_style":{"selected_fill":"#ffffff","selected_opacity":0.5},"transcript_style":)"
+                              R"({"highlight_energy":1,"highlight_seconds":4,"battery_animation_idle_seconds":10}})";
+    // A pixel of the fill, left of the title, at `time`.
+    const auto fill_at = [&](double time) {
+        Pixels p;
+        if (!draw(game, window, state, layer, time, p)) return -1;
+        const auto box = window.box("tab:2");
+        check(box.has_value(), "the tab is laid out");
+        if (!box) return -1;
+        const auto x = static_cast<std::size_t>((box->x + 4) * 2), y = static_cast<std::size_t>((box->y + box->h / 2) * 2);
+        return static_cast<int>(p.rgba[(y * p.width_px + x) * 4u]);
+    };
+    (void)fill_at(0.0);
+    const int high = fill_at(5.0), low = fill_at(7.0);   // a quarter and three quarters of a breath
+    check(high > low + 8, "the selected tab breathes: " + std::to_string(high) + ", " + std::to_string(low));
+    check(window.wants_frame(7.0), "and wants frames for it");
+
+    nexus::app::engine::WindowComfort system;
+    system.reduced_motion = true;
+    window.set_comfort(system, 11.0);
+    const int still = fill_at(9.0);
+    check(still == fill_at(11.0) && still < high && still > low, "still under reduced motion, at its own opacity: " + std::to_string(still));
+    check(!window.wants_frame(11.0), "and no frame is wanted");
+
+    system = {};
+    system.saving_power = true;
+    window.set_comfort(system, 11.0);
+    check(fill_at(13.0) != still && window.wants_frame(13.0), "on battery it breathes for a while after a key");
+    check(fill_at(21.5) == still && !window.wants_frame(21.5), "and stands still ten seconds after the last one");
+    system.saving_power = false;
+    window.set_comfort(system, 11.0);
+    check(fill_at(25.0) != still, "on the mains it goes on");
+}
+
 }  // namespace
 
 int main() {
@@ -944,6 +983,7 @@ int main() {
     }
     check(window.frame(two_tabs, 15.9, 640.0f, 200.0f, error), "back to the strip: " + error);
     header_row(repo);
+    motion(game);
 
     // 8. A strip the tree no longer declares is let go.
     const std::string two_strips =

@@ -807,9 +807,12 @@ public:
     // there. The caller's, and read and written by each frame until set again.
     void set_frame_target(WindowHost::Target* target) noexcept { frame_target_ = target; }
     // How the pointer looks over the window, as of the last frame or input (core::interface::cursor).
-    // Whether what is typed goes into a secret, in the Prax window's card or the hand-drawn one.
-    bool secret_input() const { return (window_host_ && window_host_->output().secret) || shell_.secret_dialog_covers(); }
     std::uint32_t cursor() const { return window_host_ ? window_host_->output().cursor : 0u; }
+    // Whether what is typed goes into a secret, in the Prax window's card or the hand-drawn one. Not under the lock.
+    bool secret_input() const {
+        return shell_.client_lock().draws_content() &&
+               ((window_host_ && window_host_->output().secret) || shell_.secret_dialog_covers());
+    }
     // Whether the window can draw into a surface with the GPU.
     bool draws_on_gpu() const { return window_host_ && window_host_->draws_on_gpu(); }
 

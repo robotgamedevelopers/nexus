@@ -24,6 +24,7 @@
 #if !defined(_WIN32)
 #include <unistd.h>   // macOS declares mkdtemp here
 #endif
+#include <unistd.h>
 
 namespace {
 

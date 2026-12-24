@@ -12,6 +12,7 @@ WindowComfort system_window_comfort() {
     WindowComfort said;
     @autoreleasepool {
         said.reduced_motion = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
+        said.overlay_scrollbars = NSScroller.preferredScrollerStyle == NSScrollerStyleOverlay;
         said.saving_power = NSProcessInfo.processInfo.isLowPowerModeEnabled;
         if (CFTypeRef info = IOPSCopyPowerSourcesInfo()) {
             const CFStringRef from = IOPSGetProvidingPowerSourceType(info);

@@ -46,6 +46,9 @@ V1_UI_STYLE = {
     "display_line_height": 1.42,
     "highlight_sdr_pulse": 0.1,
     "highlight_sdr_flash": 0.19,
+    "highlight_hdr_floor": 0.1,
+    "highlight_hdr_pulse": 0.1,
+    "highlight_hdr_flash": 1.25,
 }
 V1_TRANSCRIPT_STYLE = {
     "highlight_energy": 2.5,
@@ -252,7 +255,7 @@ def _tab(tab, index, selected, tabs, layer):
         result["height"] = tabs["height"]
     if selected:
         # The selected tab is a filled, rounded pill with no accent rule under it; it breathes, and flashes when chosen
-        # (src/view.cpp strip and highlight, the SDR branch), unless idle animations are off.
+        # (src/view.cpp strip and highlight), unless idle animations are off.
         result["radius"] = tabs["selected_radius"]
         result["bottom_rule"] = False
         energy = transcript["highlight_energy"] if transcript["idle_animations"] else 0
@@ -266,6 +269,9 @@ def _tab(tab, index, selected, tabs, layer):
                 "period": transcript["highlight_seconds"],
                 "flash_seconds": transcript["flash_seconds"],
                 "battery_idle_seconds": transcript["battery_animation_idle_seconds"],
+                "hdr_floor": ui["highlight_hdr_floor"],
+                "hdr_pulse": ui["highlight_hdr_pulse"],
+                "hdr_flash": ui["highlight_hdr_flash"],
             }
         else:
             result["background"] = _with_opacity(tabs["selected_fill"], tabs["selected_opacity"])

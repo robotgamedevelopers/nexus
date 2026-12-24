@@ -751,9 +751,8 @@ NOT_YET = {
         "tab_types", "terminal_undo_close_kept", "terminal_undo_close_seconds", "ui_style.terminal_size",
         "ui_text.renderer_unavailable", "ui_text.service_required",
     ],
-    "the window's size, its text scale, its light on a display with headroom and its recorder (P1)": [
-        "ui_flags.performance_recording", "ui_style.default_zoom_desktop", "ui_style.highlight_hdr_flash",
-        "ui_style.highlight_hdr_floor", "ui_style.highlight_hdr_pulse", "ui_style.sessions_kept_per_tab",
+    "the window's size, its text scale and its recorder (P1)": [
+        "ui_flags.performance_recording", "ui_style.default_zoom_desktop", "ui_style.sessions_kept_per_tab",
         "ui_style.window_height", "ui_style.window_width", "ui_style.zoom_max",
     ],
     "phones and tablets, which v2 has no window for (roadmap row 4.20), and the lock's time, which v1 read on a phone alone": [

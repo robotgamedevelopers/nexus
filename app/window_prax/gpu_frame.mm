@@ -31,7 +31,7 @@ id<MTLTexture> texture_over(id<MTLDevice> device, IOSurfaceRef surface, bool hal
 
 PrPixelFormat pixel_format(bool half_float) { return PrPixelFormat(half_float ? PrPixelFormat_RgbaF16 : PrPixelFormat_Bgra8); }
 
-constexpr std::uint32_t kWarmSize = 128;
+constexpr std::uint32_t kWarmSize = 256;
 
 // A picture that needs each pipeline of the window's draws (what each one is for: Prax's draw_fragment_constants.h):
 // flat and see-through fills, rounded shapes, borders and shadows, a picture, a group with an opacity of its own, a
@@ -73,8 +73,9 @@ void record_warm_picture(PrDrawList* list, PrGpuDevice* device, PrGpuTexture ima
     pictures();
     prDrawListPopClip(list);
     prDrawListPopClip(list);
-    // Last, so that nothing hides it: a fill that covers every pixel it touches.
-    prDrawListRect(list, PrRect{0, 0, 6, 6}, {.color = ink});
+    // Beside the others, for it would hide them: a fill that covers every pixel it touches. Prax has a pipeline of its own
+    // for one of 16,384 pixels or more (draw_fragment_frame.h kFragmentOpaqueMinPixels), which every window's background is.
+    prDrawListRect(list, PrRect{0, 128, 256, 256}, {.color = ink});
 }
 
 }  // namespace
