@@ -577,6 +577,12 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
                         [NSApp sendEvent:ev];
                     }
                     continue;
+                } else if (t == NSEventTypeFlagsChanged) {
+                    if (ev.window == window_ && window_.isKeyWindow && translate_mac_command_key(ev.keyCode, ev.modifierFlags, we)) {
+                        we.modifiers = map_ns_modifiers(ev.modifierFlags);
+                        we.composing = input_view.hasMarkedText != NO;
+                        [input_view queueInput:we];
+                    }
                 } else if (is_mac_pointer_event(t)) {
                     const bool pressed_or_released = is_mac_button_event(t);
                     const std::uint32_t button =
