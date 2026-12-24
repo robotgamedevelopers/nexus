@@ -10,9 +10,9 @@
 //   info                    the AI, the harness, the account, the model and the effort; the instance (v1's empty is
 //                           the default, "local"); /name as the bus slug; closed or archived as archived. The AI's
 //                           continuing session (its lowest-numbered open one on the default instance, where v1's
-//                           Hub::deliverBus sends its mail) takes the roster's account and harness, the ones the engine
-//                           provisions that AI's driver with (engine.cpp provision_primary_drivers), so that the
-//                           engine finds it agreeing.
+//                           Hub::deliverBus sends its mail) keeps its account while ais.json lists it for the AI, and
+//                           else takes the one ais.json gives it, with its harness: what the engine starts that AI's
+//                           driver on (engine.cpp follow_session_accounts, provision_primary_drivers).
 //   the transcript          each entry with its time (at_ms): the person's (0) is a prompt that opens a turn; a bus
 //                           message (5) is a peer prompt that opens a turn, its text as v1 showed it; the AI's (1) is
 //                           its text; a notice (2), a tool line (3) and any kind v1 did not know are notices (v1 shows
@@ -33,10 +33,13 @@
 //   the person's stop       an AI v1's store has stopped ("nexus:stopped:<ai>", v1 Hub::stopped: an odd count) is stopped
 //                           in v2 too, on the bus and in each of its sessions: nothing but the person's prompt opens a
 //                           turn of it, whatever the gate later gives it. v1's store does not say since when.
-//   not carried             the harness's own session id (the harness home v2 runs it in is not v1's, row 5.4); goals
-//                           and the driver's tags.
+//   the harness's own       v1's vendor session id, when v1's own next start would resume it and its files came
+//   conversation            with this import (importer_homes.h), with the directory v2 runs it in; else the session starts
+//                           afresh and its first prompt carries a summary, as v1 owes it (supervisor.cpp:2183-2212).
+//   not carried             goals and the driver's tags.
 #include "importer.h"
 #include "importer_gate.h"
+#include "importer_homes.h"
 #include "importer_v1_state.h"
 
 #include "../bus/types.h"
@@ -124,6 +127,7 @@ public:
             }
         }
         if (store_.sessions.empty()) return Status::Ok();
+        if (const Status st = plan_vendor_homes(v1, store_, has_roster_ ? &roster_ : nullptr, homes_); !st.ok()) return st;
         // Built here, before --to is touched, so that a session v2's store cannot hold refuses with nothing written.
         build();
         for (const auto& [key, bytes] : records_) {
@@ -193,20 +197,6 @@ public:
     std::vector<std::string> notices() const override { return notices_; }
 
 private:
-    // The roster's account for an AI, and its provider, as the engine picks them (engine.cpp fill_roster_from_config).
-    bool roster_primary(const std::string& ai, std::string& account, std::string& provider) const {
-        if (!has_roster_) return false;
-        for (const V1Ai& a : roster_.ais) {
-            if (a.name != ai) continue;
-            account = a.preferred.empty() && !a.accounts.empty() ? a.accounts.front() : a.preferred;
-            for (const V1Account& acc : roster_.accounts) {
-                if (acc.name == account) provider = acc.provider;
-            }
-            return !account.empty() && drivers::parse_harness(provider).has_value();
-        }
-        return false;
-    }
-
     // What write() puts, from what read() read: the records, what v1 still owes, and the registry.
     void build() {
         auto& records = records_;
@@ -214,6 +204,7 @@ private:
         bus::BusState& bs = bs_;
         std::map<std::string, std::uint64_t> uid_of;
         std::uint64_t last_id = 0;
+        std::map<HomeResume, std::vector<std::uint64_t>> afresh;
         for (const auto& [id, s] : store_.sessions) {
             last_id = std::max(last_id, id);
             if (uid_of.count(s.info.ai_name) == 0) {
@@ -251,10 +242,18 @@ private:
             snap.config.account = s.info.account;
             snap.config.model = s.info.model;
             snap.config.effort = s.info.effort;
-            std::string account, provider;
-            if (continuing && roster_primary(s.info.ai_name, account, provider)) {
-                snap.config.account = account;
-                snap.config.harness = *drivers::parse_harness(provider);
+            const SessionAccount on = session_account(has_roster_ ? &roster_ : nullptr, s.info, continuing);
+            snap.config.account = on.account;
+            if (const auto harness = drivers::parse_harness(on.provider)) snap.config.harness = *harness;
+            const HomeSession& own = homes_.sessions[id];
+            if (own.resume == HomeResume::Resume) {
+                snap.vendor_session_id = s.driver.session;
+                snap.vendor_session_dir = own.dir;
+                snap.summary_owed = s.driver.summary;
+            } else {
+                const bool dropped = own.resume != HomeResume::None && s.driver.next_turn > 1;
+                snap.summary_owed = s.driver.summary || dropped;
+                if (dropped) afresh[own.resume].push_back(id);
             }
             snap.stopped_by_person = stopped(s.info.ai_name);
             std::uint64_t turns = 0;
@@ -290,6 +289,20 @@ private:
             }
         }
         bs.next_session_id = std::max(store_.next_session, last_id + 1);
+        for (const auto& [why, ids] : afresh) {
+            std::string line = std::to_string(ids.size()) + (ids.size() == 1 ? " session starts" : " sessions start") +
+                               " afresh, given a summary with the next prompt: ";
+            switch (why) {
+                case HomeResume::OtherAccount: line += "the conversation belongs to another account"; break;
+                case HomeResume::NoAccount: line += "v1 did not record whose the conversation is"; break;
+                case HomeResume::OtherDirectory: line += "the conversation was held in another directory"; break;
+                case HomeResume::NotFound: line += "the conversation's files are not in its account's home"; break;
+                default: line += "v1 is still running"; break;
+            }
+            line += " (";
+            for (std::size_t i = 0; i < ids.size() && i < 20; ++i) line += (i == 0 ? "" : ", ") + std::to_string(ids[i]);
+            read_notices_.push_back(line + (ids.size() > 20 ? ", ...)" : ")"));
+        }
     }
 
     // The prompts waiting for v1's driver as v1's next start finds them (src/server/drivers.cpp startSession): when a
@@ -327,6 +340,7 @@ private:
     }
 
     V1StoreState store_;
+    HomesPlan homes_;
     V1Registry roster_;
     bool has_roster_ = false;
     std::string epoch_;

@@ -663,6 +663,11 @@ Status V1Source::open_leaf(std::string_view rel, int& fd, bool& exists) const {
 #endif
 }
 
+void V1Source::saw(FileSeen seen) {
+    file_at_.emplace(seen.rel, files_seen_.size());
+    files_seen_.push_back(std::move(seen));
+}
+
 Status V1Source::stream_file(std::string_view rel, const std::function<Status(std::string_view)>& piece, bool& exists,
                              std::uint64_t limit, V1Growth growth, const V1ReadBounds& bounds) {
     exists = false;
@@ -678,8 +683,9 @@ Status V1Source::stream_file(std::string_view rel, const std::function<Status(st
     // the only read there is. Before it, it keeps two kinds that read one append-only file agreeing: v1 may have
     // appended between the two reads, which verify() rightly does not call a change.
     const FileSeen* before = nullptr;
-    for (const auto& f : files_seen_) {
-        if (f.rel == rel && f.exists && (sealed_ || std::min(limit, f.size) <= f.length)) {
+    for (auto [at, end] = file_at_.equal_range(rel); at != end; ++at) {
+        const FileSeen& f = files_seen_[at->second];
+        if (f.exists && (sealed_ || std::min(limit, f.size) <= f.length)) {
             before = &f;
             break;
         }
@@ -725,7 +731,7 @@ Status V1Source::stream_file(std::string_view rel, const std::function<Status(st
     if (!exists) {
         FileSeen seen;
         seen.rel = std::string(rel);
-        files_seen_.push_back(std::move(seen));
+        saw(std::move(seen));
         return Status::Ok();
     }
     Fd fd(raw);
@@ -759,7 +765,7 @@ Status V1Source::stream_file(std::string_view rel, const std::function<Status(st
     seen.length = length;
     reads_.push_back(V1ReadRecord{std::string(rel), length, seen.sha256});
     if (growth != V1Growth::Still) seen.pin = fd.release();
-    files_seen_.push_back(std::move(seen));
+    saw(std::move(seen));
     return Status::Ok();
 #endif
 }
@@ -805,7 +811,7 @@ Status V1Source::check_file(const FileSeen& seen, bool& same) const {
 void V1Source::note_missing(std::string_view rel) {
     FileSeen seen;
     seen.rel = std::string(rel);
-    files_seen_.push_back(std::move(seen));
+    saw(std::move(seen));
 }
 
 Status V1Source::prefix_sha256(std::string_view rel, std::uint64_t length, std::string& sha256) const {
@@ -1081,10 +1087,13 @@ Status V1Source::open_dir_at(std::string_view rel, int& fd, bool& exists) const 
 #endif
 }
 
-Status V1Source::list_dir(std::string_view rel, std::vector<V1DirEntry>& out, bool& exists) {
+Status V1Source::list_dir(std::string_view rel, std::vector<V1DirEntry>& out, bool& exists, V1Growth growth) {
     if (sealed_) {
         return Status::Refused("import: v1 directory " + std::string(rel) +
                                " listed after the snapshot was taken; a kind lists directories in read()");
+    }
+    if (growth == V1Growth::Still && !stopped_) {
+        return Status::Refused("import: v1 directory " + std::string(rel) + " is listed only once v1 is stopped");
     }
     // The directory is opened first and held: a listing taken after it opened is of this directory or newer.
     DirSeen seen;
@@ -1112,6 +1121,12 @@ Status V1Source::list_dir(std::string_view rel, std::vector<V1DirEntry>& out, bo
         return listed;
     }
     seen.entries = out;
+#if !defined(_WIN32)
+    if (growth == V1Growth::Still && seen.pin >= 0) {
+        ::close(seen.pin);
+        seen.pin = -1;
+    }
+#endif
     dirs_seen_.push_back(std::move(seen));
     return Status::Ok();
 }

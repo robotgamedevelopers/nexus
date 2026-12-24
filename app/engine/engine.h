@@ -192,6 +192,8 @@ struct ConfiguredRoster {
     // names: the Claude token search asks the seats of the AIs assigned an account, and refuses names that collide.
     std::vector<std::vector<std::string>> account_lists;
     std::vector<std::string> account_names;
+    // Both files as parsed: what a session on another of its AI's accounts starts with.
+    migration::V1Registry registry;
 };
 
 [[nodiscard]] core::platform::Status load_configured_roster(const std::string& state_dir, ConfiguredRoster& out);

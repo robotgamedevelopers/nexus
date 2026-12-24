@@ -818,6 +818,49 @@ bool same_launch_settings(const drivers::SessionConfig& a, const drivers::Sessio
            a.memory_off == b.memory_off && a.read_dirs == b.read_dirs && a.keep_out == b.keep_out;
 }
 
+// The continuing session of each AI on this machine's bus, by AI: the one its primary driver is.
+std::map<std::string, std::uint64_t> primary_sessions(const bus::BusState& bus_state) {
+    std::map<std::string, std::uint64_t> primary;
+    for (const auto& endpoint : bus_state.sessions) {
+        if (endpoint.archived || endpoint.instance != "local") continue;
+        const auto continuing = bus_state.continuing_sessions.find(endpoint.ai_uid);
+        if (continuing != bus_state.continuing_sessions.end() && continuing->second == endpoint.id)
+            primary.emplace(endpoint.ai_name, endpoint.id);
+    }
+    return primary;
+}
+
+// The provider of `account` when it is one of the AI's accounts (ais.json), else empty.
+std::string own_account_provider(const ConfiguredRoster& roster, std::size_t ai, const std::string& account) {
+    if (ai >= roster.account_lists.size() || account.empty()) return {};
+    const auto& list = roster.account_lists[ai];
+    if (std::find(list.begin(), list.end(), account) == list.end()) return {};
+    for (const auto& known : roster.registry.accounts) {
+        if (known.name == account) return known.provider;
+    }
+    return {};
+}
+
+// A session stays on the account it was set to; the one ais.json gives an AI is a new session's (v1.0.80 src/server/
+// drivers.cpp:726-752: the driver is started for info.account). So an AI whose continuing session is on another of its own
+// accounts runs on that one, and its settings are that account's.
+void follow_session_accounts(ConfiguredRoster& roster, const bus::BusState& bus_state,
+                             const drivers::DriverSessionManager& manager) {
+    const auto primary = primary_sessions(bus_state);
+    for (std::size_t i = 0; i < roster.ais.size() && i < roster.accounts.size(); ++i) {
+        const auto session = primary.find(roster.ais[i]);
+        const auto* stored = session == primary.end() ? nullptr : manager.session(std::to_string(session->second));
+        if (stored == nullptr || stored->config.account == roster.accounts[i]) continue;
+        const std::string provider = own_account_provider(roster, i, stored->config.account);
+        if (provider.empty() || provider != drivers::harness_name(stored->config.harness)) continue;
+        roster.accounts[i] = stored->config.account;
+        roster.account_providers[i] = provider;
+        if (i < roster.settings.size()) {
+            roster.settings[i] = roster_ai_settings(roster.registry, i, stored->config.account);
+        }
+    }
+}
+
 Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBinaries& binaries,
                                  const std::string& state_dir, const std::string& login_home,
                                  const std::string& machine_name, const bus::BusState& bus_state,
@@ -872,13 +915,7 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
     }
     roster_ctx.writers.push_back((root / "tmp").string());
     for (std::string& t : login_temp_dirs(std::getenv("TMPDIR"))) roster_ctx.writers.push_back(std::move(t));
-    std::map<std::string, std::uint64_t> primary;
-    for (const auto& endpoint : bus_state.sessions) {
-        if (endpoint.archived || endpoint.instance != "local") continue;
-        const auto continuing = bus_state.continuing_sessions.find(endpoint.ai_uid);
-        if (continuing != bus_state.continuing_sessions.end() && continuing->second == endpoint.id)
-            primary.emplace(endpoint.ai_name, endpoint.id);
-    }
+    const std::map<std::string, std::uint64_t> primary = primary_sessions(bus_state);
     for (std::size_t i = 0; i < roster.ais.size(); ++i) {
         const std::string& ai = roster.ais[i];
         const auto binary = binaries.find(roster.account_providers[i]);
@@ -937,22 +974,41 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
             return Status{Code::os, 0, "could not provision the primary driver for " + ai + ": " + created.message()};
         }
     }
-    // One memory for each AI: its other sessions, which copied their settings from the first, have the same one.
+    // The AI's other sessions. One an import brought has no launch settings yet: it gets its own, on its own account and
+    // in its own instance's directory, as v1 starts it. Any other keeps its own but for the memory: one for each AI.
     for (const std::string& id : manager.session_ids()) {
         const auto* stored = manager.session(id);
         if (stored == nullptr) continue;
         const auto at = std::find(roster.ais.begin(), roster.ais.end(), stored->config.ai_name);
         const auto i = static_cast<std::size_t>(at - roster.ais.begin());
-        if (at == roster.ais.end() || i >= settings.size() || stored->config.project_dir.empty()) continue;
-        drivers::SessionConfig with = stored->config;
-        apply_roster_settings(settings[i], with.ai_name, roster_ctx, with);
+        if (at == roster.ais.end() || i >= settings.size()) continue;
         drivers::SessionConfig config = stored->config;
-        config.memory_dir = with.memory_dir;
-        config.memory_off = with.memory_off;
+        if (config.binary.empty() && config.harness != drivers::Harness::Mock) {
+            const std::string provider(drivers::harness_name(config.harness));
+            const auto binary = binaries.find(provider);
+            if (binary == binaries.end() || own_account_provider(roster, i, config.account) != provider) continue;
+            RosterAiSettings own = roster_ai_settings(roster.registry, i, config.account);
+            own.memory_dir = settings[i].memory_dir;
+            for (const auto& endpoint : bus_state.sessions) {
+                if (std::to_string(endpoint.id) != id) continue;
+                const auto named = std::find_if(own.instances.begin(), own.instances.end(),
+                                                [&](const auto& in) { return in.name == endpoint.instance; });
+                if (named != own.instances.end()) std::rotate(own.instances.begin(), named, named + 1);
+            }
+            config.binary = binary->second;
+            config.account_home = (root / "harness" / provider / config.ai_name).string();
+            config.project_dir = (root / "work" / config.ai_name).string();
+            apply_roster_settings(own, config.ai_name, roster_ctx, config);
+        } else if (!config.project_dir.empty()) {
+            drivers::SessionConfig with = config;
+            apply_roster_settings(settings[i], with.ai_name, roster_ctx, with);
+            config.memory_dir = with.memory_dir;
+            config.memory_off = with.memory_off;
+        }
         if (same_launch_settings(stored->config, config)) continue;
-        if (const auto moved = manager.create_or_update_session(config);
-            !moved.is_ok() && moved.code() != drivers::Status::Code::Conflict) {
-            return Status{Code::os, 0, "could not give session " + id + " its AI's memory: " + moved.message()};
+        if (const auto given = manager.create_or_update_session(config);
+            !given.is_ok() && given.code() != drivers::Status::Code::Conflict) {
+            return Status{Code::os, 0, "could not give session " + id + " its launch settings: " + given.message()};
         }
     }
     return Status{};
@@ -1102,6 +1158,7 @@ Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& o
         if (admin && out.admin_name.empty()) out.admin_name = reg.ais[i].name;
     }
     for (const auto& entry : reg.accounts) out.account_names.push_back(entry.name);
+    out.registry = reg;
     if (out.ais.empty()) {
         return Status{Code::invalid, 0, "roster: empty roster"};
     }
@@ -1660,7 +1717,7 @@ Status UnifiedServerEngine::open_components(
     roster_ais_ = loaded.ais;
     roster_is_admin_ = std::move(loaded.is_admin);
     roster_accounts_ = loaded.accounts;
-    roster_account_lists_ = std::move(loaded.account_lists);
+    roster_account_lists_ = loaded.account_lists;
     roster_account_names_ = std::move(loaded.account_names);
     std::error_code ec;
     std::filesystem::create_directories(cfg_.state_dir + "/store", ec);
@@ -2109,6 +2166,8 @@ Status UnifiedServerEngine::open_components(
     }
 
     if (!binaries.empty()) {
+        follow_session_accounts(loaded, bus_->snapshot(), *drivers_);
+        roster_accounts_ = loaded.accounts;
         if (const auto provisioned = provision_primary_drivers(loaded, binaries, cfg_.state_dir, cfg_.login_home, cfg_.machine_name,
                                                                  bus_->snapshot(), live_drivers == nullptr, *drivers_);
             !provisioned.ok()) return provisioned;

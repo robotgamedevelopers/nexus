@@ -179,7 +179,10 @@ public:
     [[nodiscard]] Status resolve(std::string_view rel, std::string& out, bool& exists);
 
     // Lists a directory ("" is the v1 directory itself). Missing: exists = false and Ok.
-    [[nodiscard]] Status list_dir(std::string_view rel, std::vector<V1DirEntry>& out, bool& exists);
+    // V1Growth::Still (a vendor CLI's home, of many thousands of directories): not held open, and refused unless stopped(),
+    // as a file read so.
+    [[nodiscard]] Status list_dir(std::string_view rel, std::vector<V1DirEntry>& out, bool& exists,
+                                  V1Growth growth = V1Growth::Replaced);
 
     // Every file read so far of this directory, in the order read; all_reads() adds the other two directories'.
     const std::vector<V1ReadRecord>& reads() const noexcept { return reads_; }
@@ -250,6 +253,8 @@ private:
     std::vector<V1ReadRecord> reads_;
     std::vector<V1LinkRecord> links_;
     std::vector<FileSeen> files_seen_;
+    std::multimap<std::string, std::size_t, std::less<>> file_at_;  // files_seen_ by path, in the order read
+    void saw(FileSeen seen);
     std::vector<DirSeen> dirs_seen_;
     bool sealed_ = false;
     bool stopped_ = false;
@@ -391,6 +396,13 @@ std::unique_ptr<ImportKind> make_timers_kind();
 // state directory carries. A line those rules refuse is not carried and is a notice. No config, or no dashboard line:
 // count 0 and nothing written. Count: the dashboards carried.
 std::unique_ptr<ImportKind> make_dashboards_kind();
+
+// The vendor CLIs' homes: each AI's own conversations and its account's settings, into its own home, with v1 stopped
+// only. importer_homes.h and importer_homes.cpp say what goes and what stays. Count: the files.
+std::unique_ptr<ImportKind> make_vendor_homes_kind();
+
+// The memories v1 keeps in its own directory, with v1 stopped only. importer_memory.cpp. Count: the memories.
+std::unique_ptr<ImportKind> make_memory_kind();
 
 // Every kind, in the order a run writes them.
 std::vector<std::unique_ptr<ImportKind>> default_import_kinds();

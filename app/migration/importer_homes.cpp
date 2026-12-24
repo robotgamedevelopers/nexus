@@ -1,0 +1,504 @@
+// The vendor homes kind: what importer_homes.h plans, copied.
+//
+// v1 keeps one home for each account (harness/<provider>/<account>/) and every AI on it shares it; v2 has one for each AI
+// (harness/<provider>/<ai>/, #2386). Each AI is given what its own sessions go on in, found by the vendor's session id in
+// the names under the places below, and the person's settings of its account. Claude's own directory is the account's home
+// itself in v1 (drivers/claude/src/account.ts configDirOf) and .claude in it in v2 (app/drivers/wall_spec.cpp).
+//
+// Left where they are: sign-ins (another kind's), whatever a CLI makes again (caches, logs, shell snapshots, its programs,
+// databases it fills from its own transcripts), and conversations no session of v1 names. Everything is streamed.
+//
+// Count: the files carried. SHA-256 over "<path under --to>\n<length>\n<sha256>\n" for each, in order.
+#include "importer_homes.h"
+
+#include "../drivers/protocol.h"
+#include "../drivers/sessions.h"
+#include "importer_v1_state.h"
+#include "v1_parsers.h"
+
+#include <algorithm>
+#include <cctype>
+#include <filesystem>
+#include <memory>
+#include <optional>
+#include <set>
+#include <utility>
+
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
+
+namespace nexus::app::migration {
+
+namespace {
+
+constexpr std::string_view kKind = "vendor_homes";
+
+struct ProviderLayout {
+    std::string_view provider;
+    std::string_view v2_prefix;                    // v1's home is this directory of v2's
+    HomeFile::Folder folder;                       // how the first place names a working directory's folder
+    std::vector<std::string_view> conversations;   // the first holds what a resume reads
+    std::vector<std::string_view> settings;        // files, or directories taken whole
+};
+
+const std::vector<ProviderLayout>& layouts() {
+    using F = HomeFile::Folder;
+    static const std::vector<ProviderLayout> all = {
+        {"claude", ".claude", F::Claude,
+         {"projects", "file-history", "todos", "tasks"},
+         {"settings.json", "settings.local.json", "CLAUDE.md", "keybindings.json", "agents", "commands", "skills",
+          "output-styles", "hooks", "plugins"}},
+        {"codex", "", F::None,
+         {".codex/sessions", ".codex/archived_sessions", ".codex/generated_images"},
+         {".codex/config.toml", ".codex/AGENTS.md", ".codex/AGENTS.override.md", ".codex/hooks.json", ".codex/prompts",
+          ".codex/skills", ".codex/rules"}},
+        {"grok", "", F::Grok,
+         {".grok/sessions"},
+         {".grok/config.toml", ".grok/settings.json", ".grok/user-settings.json", ".grok/AGENTS.md", ".grok/GROK.md",
+          ".grok/skills", ".grok/commands", ".grok/hooks"}},
+        {"antigravity", "", F::None,
+         {".gemini/antigravity-cli/conversations", ".gemini/antigravity-cli/brain",
+          ".gemini/antigravity-cli/annotations"},
+         {".gemini/config", ".gemini/GEMINI.md", ".gemini/antigravity-cli/settings.json",
+          ".gemini/antigravity-cli/knowledge", ".gemini/antigravity-cli/skills"}},
+        {"muse", "", F::None, {".local/share/muse/sessions"}, {".config/muse"}},
+    };
+    return all;
+}
+
+const ProviderLayout* layout_of(std::string_view provider) {
+    for (const ProviderLayout& l : layouts()) {
+        if (l.provider == provider) return &l;
+    }
+    return nullptr;
+}
+
+std::string joined(std::string_view a, std::string_view b) {
+    return a.empty() ? std::string(b) : std::string(a) + "/" + std::string(b);
+}
+
+// The vendors' ids are of these characters; anything else (or a very short one, which would match by chance) names no file.
+bool usable_id(std::string_view id) {
+    return id.size() >= 8 && id.size() <= 128 && std::all_of(id.begin(), id.end(), [](unsigned char c) {
+        return std::isalnum(c) != 0 || c == '-' || c == '_';
+    });
+}
+
+// `name` has `id` as a whole word of its own: <id>, <id>.jsonl, rollout-<time>-<id>.jsonl, <id>.db-wal.
+bool names(std::string_view name, std::string_view id) {
+    const auto wordy = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0; };
+    for (std::size_t at = name.find(id); at != std::string_view::npos; at = name.find(id, at + 1)) {
+        const std::size_t end = at + id.size();
+        if ((at == 0 || !wordy(name[at - 1])) && (end == name.size() || !wordy(name[end]))) return true;
+    }
+    return false;
+}
+
+std::string lower(std::string_view s) {
+    std::string out(s);
+    for (char& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return out;
+}
+
+bool same_name(std::string_view a, std::string_view b) { return !b.empty() && lower(a) == lower(b); }
+
+// Whether an instance's machine is this one, as v1 and the engine decide it (v1.0.80 src/server/home.cpp:329-349;
+// app/engine/roster_settings.cpp same_machine): the config's machine, else the host's short name; or the whole host name.
+bool here(const V1Instance& in, const std::string& configured) {
+    std::string host;
+#if !defined(_WIN32)
+    char name[256] = {};
+    if (::gethostname(name, sizeof name - 1) == 0) host = name;
+#endif
+    return same_name(in.machine, configured) || same_name(in.machine, host.substr(0, host.find('.'))) ||
+           same_name(in.machine, host);
+}
+
+class Planner {
+public:
+    Planner(V1Source& v1, HomesPlan& out) : v1_(v1), out_(out) {}
+
+    struct Wanted {
+        std::uint64_t session = 0;
+        std::string id;
+        std::string ai;
+        std::string dir;      // where v2 runs it
+        std::string v1_dir;   // where v1 did, as v1 names it
+    };
+
+    // Every conversation of `wanted` under one account's home.
+    Status conversations(const ProviderLayout& lay, const std::string& home, const std::vector<Wanted>& wanted) {
+        for (std::size_t i = 0; i < lay.conversations.size(); ++i) {
+            const std::string root(lay.conversations[i]);
+            if (const Status st = find(lay, home, root, "", i == 0, wanted, 0); !st.ok()) return st;
+        }
+        return Status::Ok();
+    }
+
+    Status settings(const ProviderLayout& lay, const std::string& home, const std::string& ai) {
+        for (const std::string_view rel : lay.settings) {
+            const std::string path(rel);
+            const std::size_t slash = path.rfind('/');
+            const std::string dir = slash == std::string::npos ? "" : path.substr(0, slash);
+            const std::string leaf = slash == std::string::npos ? path : path.substr(slash + 1);
+            const std::vector<V1DirEntry>* entries = nullptr;
+            if (const Status st = list(joined(home, dir), entries); !st.ok()) return st;
+            for (const V1DirEntry& e : *entries) {
+                if (e.name != leaf) continue;
+                std::vector<std::string> files;
+                if (const Status st = whole(home, path, e, files); !st.ok()) return st;
+                for (const std::string& f : files) add(lay, home, ai, f, HomeFile::Folder::None, "", "", true);
+            }
+        }
+        return Status::Ok();
+    }
+
+private:
+    // Listed once each: two AIs on one account look in the same places.
+    Status list(const std::string& rel, const std::vector<V1DirEntry>*& out) {
+        const auto [at, fresh] = listed_.try_emplace(rel);
+        if (fresh) {
+            bool exists = false;
+            if (const Status st = v1_.list_dir(rel, at->second, exists, V1Growth::Still); !st.ok()) return st;
+        }
+        out = &at->second;
+        return Status::Ok();
+    }
+
+    // Every file of `path` (itself, or all under it), as paths under `home`.
+    Status whole(const std::string& home, const std::string& path, const V1DirEntry& e, std::vector<std::string>& files) {
+        if (e.type == V1DirEntry::Type::File) {
+            if (sign_in_file(e.name)) ++out_.sign_ins;
+            else files.push_back(path);
+            return Status::Ok();
+        }
+        if (e.type != V1DirEntry::Type::Dir) {
+            ++out_.links;
+            return Status::Ok();
+        }
+        const std::vector<V1DirEntry>* entries = nullptr;
+        if (const Status st = list(home + "/" + path, entries); !st.ok()) return st;
+        for (const V1DirEntry& sub : *entries) {
+            if (const Status st = whole(home, path + "/" + sub.name, sub, files); !st.ok()) return st;
+        }
+        return Status::Ok();
+    }
+
+    Status find(const ProviderLayout& lay, const std::string& home, const std::string& root, const std::string& under,
+                bool main, const std::vector<Wanted>& wanted, int depth) {
+        const std::string dir = joined(root, under);
+        const std::vector<V1DirEntry>* entries = nullptr;
+        if (const Status st = list(home + "/" + dir, entries); !st.ok()) return st;
+        for (const V1DirEntry& e : *entries) {
+            std::vector<const Wanted*> whose;
+            for (const Wanted& w : wanted) {
+                if (names(e.name, w.id)) whose.push_back(&w);
+            }
+            const std::string path = dir + "/" + e.name;
+            if (whose.empty()) {
+                // The dated and the per-directory folders the vendors file under are at most this deep.
+                if (e.type == V1DirEntry::Type::Dir && depth < 4) {
+                    if (const Status st = find(lay, home, root, joined(under, e.name), main, wanted, depth + 1); !st.ok()) {
+                        return st;
+                    }
+                } else if (main && e.type == V1DirEntry::Type::File) {
+                    ++out_.others;
+                }
+                continue;
+            }
+            std::vector<std::string> files;
+            if (const Status st = whole(home, path, e, files); !st.ok()) return st;
+            for (const Wanted* w : whose) {
+                HomeFile::Folder folder = main && !under.empty() ? lay.folder : HomeFile::Folder::None;
+                const bool own = folder == HomeFile::Folder::Claude ? under == claude_folder(w->v1_dir) || under == claude_folder(w->dir)
+                                                                    : under == grok_folder(w->v1_dir) || under == grok_folder(w->dir);
+                // Grok's folder is renamed only when it is the session's own directory's: another scheme is left as it is.
+                if (folder == HomeFile::Folder::Grok && !own) folder = HomeFile::Folder::None;
+                for (const std::string& f : files) {
+                    add(lay, home, w->ai, f, folder, root, w->dir, false, own);
+                }
+                if (main && !files.empty()) out_.sessions[w->session].resume = HomeResume::Resume;
+            }
+        }
+        return Status::Ok();
+    }
+
+    void add(const ProviderLayout& lay, const std::string& home, const std::string& ai, const std::string& path,
+             HomeFile::Folder folder, const std::string& root, const std::string& dir, bool setting, bool first = false) {
+        HomeFile f;
+        f.from = home + "/" + path;
+        f.ai = ai;
+        f.setting = setting;
+        const std::string base = joined("harness/" + std::string(lay.provider) + "/" + ai, lay.v2_prefix);
+        if (folder == HomeFile::Folder::None) {
+            f.head = base;
+            f.tail = path;
+        } else {
+            f.head = base + "/" + root;
+            f.folder = folder;
+            f.dir = dir;
+            f.tail = path.substr(path.find('/', root.size() + 1) + 1);  // under the old folder
+        }
+        // One conversation may be filed under two directories; the session's own is the one that goes on.
+        const std::string key = f.head + "\n" + std::to_string(static_cast<int>(folder)) + "\n" + dir + "\n" + f.tail;
+        const auto [at, fresh] = place_.try_emplace(key, out_.files.size());
+        if (fresh) out_.files.push_back(std::move(f));
+        else if (first) out_.files[at->second] = std::move(f);
+    }
+
+    V1Source& v1_;
+    HomesPlan& out_;
+    std::map<std::string, std::vector<V1DirEntry>> listed_;
+    std::map<std::string, std::size_t> place_;
+};
+
+class VendorHomesKind final : public ImportKind {
+public:
+    std::string_view name() const noexcept override { return kKind; }
+
+    Status read(V1Source& v1) override {
+        plan_ = HomesPlan{};
+        read_.clear();
+        skipped_ = 0;
+        stopped_ = v1.stopped();
+        V1StoreState store;
+        if (const Status st = read_v1_session_store(v1, kKind, store); !st.ok()) return st;
+        V1Registry roster;
+        bool has_roster = false;
+        if (const Status st = read_v1_roster(v1, kKind, roster, has_roster); !st.ok()) return st;
+        if (const Status st = plan_vendor_homes(v1, store, has_roster ? &roster : nullptr, plan_); !st.ok()) return st;
+        std::set<std::string> unreadable;
+        for (const HomeFile& f : plan_.files) {
+            if (read_.count(f.from) != 0 || unreadable.count(f.from) != 0) continue;
+            std::uint64_t size = 0;
+            bool exists = false;
+            const Status st = v1.stream_file(f.from, [&](std::string_view piece) {
+                size += piece.size();
+                return Status::Ok();
+            }, exists, kV1WholeFile, V1Growth::Still);
+            // A setting that is no plain file of its own (a hard link) is left; a conversation is never left in silence.
+            if (st.code == StatusCode::Refused && f.setting) {
+                unreadable.insert(f.from);
+                ++skipped_;
+                continue;
+            }
+            if (!st.ok()) return st;
+            if (exists) read_[f.from] = size;
+        }
+        plan_.files.erase(std::remove_if(plan_.files.begin(), plan_.files.end(),
+                                         [&](const HomeFile& f) { return read_.count(f.from) == 0; }),
+                          plan_.files.end());
+        return Status::Ok();
+    }
+
+    Status write(V1Source& v1, ImportSink& v2) override {
+        tally_ = KindTally{};
+        notices_.clear();
+        std::string summed;
+        std::uint64_t bytes = 0;
+        std::set<std::string> made;
+        for (const HomeFile& f : plan_.files) {
+            const std::string to = f.to(v2.root());
+            const std::string dir = to.substr(0, to.rfind('/'));
+            if (made.insert(dir).second) {
+                if (const Status st = v2.make_dirs(dir); !st.ok()) return st;
+            }
+            std::unique_ptr<ImportFile> file;
+            if (const Status st = v2.create_file(to, file); !st.ok()) return st;
+            bool exists = false;
+            const Status st = v1.stream_file(f.from, [&](std::string_view piece) { return file->append(piece); }, exists,
+                                             kV1WholeFile, V1Growth::Still);
+            if (!st.ok()) return st;
+            if (const Status done = file->finish(); !done.ok()) return done;
+            const V1ReadRecord& got = v1.reads().back();
+            summed += to + "\n" + std::to_string(got.size) + "\n" + got.sha256 + "\n";
+            bytes += got.size;
+        }
+        tally_.count = plan_.files.size();
+        tally_.sha256 = sha256_hex_str(summed);
+        if (!stopped_) {
+            notices_.push_back("v1 is running, so nothing of its harnesses' homes is carried: each session starts afresh, "
+                               "given a summary; the import at the switch, with v1 stopped, brings their conversations");
+            return Status::Ok();
+        }
+        notices_.push_back(std::to_string(plan_.files.size()) + " files, " + std::to_string(bytes) +
+                           " bytes: each AI's own conversations and its account's settings. Left in v1: sign-ins (" +
+                           std::to_string(plan_.sign_ins) + " by name in what was looked through), caches, logs, shell "
+                           "snapshots, the CLIs' programs and databases (made again), and " +
+                           std::to_string(plan_.others) + " files of conversations no session names");
+        if (plan_.links + skipped_ != 0) {
+            notices_.push_back(std::to_string(plan_.links) + " links and " + std::to_string(skipped_) +
+                               " hard-linked settings files are not carried: only plain files are");
+        }
+        return Status::Ok();
+    }
+
+    KindTally tally() const override { return tally_; }
+    std::vector<std::string> notices() const override { return notices_; }
+
+private:
+    HomesPlan plan_;
+    std::map<std::string, std::uint64_t> read_;
+    std::size_t skipped_ = 0;
+    bool stopped_ = false;
+    KindTally tally_;
+    std::vector<std::string> notices_;
+};
+
+}  // namespace
+
+std::string claude_folder(std::string_view dir) {
+    std::string out(dir);
+    for (char& c : out) {
+        if (std::isalnum(static_cast<unsigned char>(c)) == 0) c = '-';
+    }
+    return out;
+}
+
+std::string grok_folder(std::string_view dir) {
+    std::string out;
+    for (const char c : dir) {
+        const auto u = static_cast<unsigned char>(c);
+        if (std::isalnum(u) != 0 || c == '-' || c == '_' || c == '.' || c == '~') {
+            out.push_back(c);
+        } else {
+            out.push_back('%');
+            out.push_back("0123456789ABCDEF"[u >> 4]);
+            out.push_back("0123456789ABCDEF"[u & 15u]);
+        }
+    }
+    return out;
+}
+
+bool sign_in_file(std::string_view name) {
+    const std::string n = lower(name);
+    const auto ends = [&n](std::string_view tail) {
+        return n.size() >= tail.size() && n.compare(n.size() - tail.size(), tail.size(), tail) == 0;
+    };
+    return n.find("auth.json") != std::string::npos || n.find("oauth") != std::string::npos ||
+           n.find("credential") != std::string::npos || n.rfind(".nexus-enroll", 0) == 0 || ends(".pem") ||
+           ends(".key") || ends(".p12");
+}
+
+std::string HomeFile::to(const std::string& to_root) const {
+    if (folder == Folder::None) return head + "/" + tail;
+    const std::string named = dir.empty() ? to_root + "/work/" + ai : dir;
+    return head + "/" + (folder == Folder::Claude ? claude_folder(named) : grok_folder(named)) + "/" + tail;
+}
+
+SessionAccount session_account(const V1Registry* roster, const V1SessionInfo& info, bool continuing) {
+    if (roster == nullptr) return {info.account, info.harness};
+    const auto provider_of = [&](const std::string& account) -> std::string {
+        for (const V1Account& a : roster->accounts) {
+            if (a.name == account) return a.provider;
+        }
+        return {};
+    };
+    for (const V1Ai& ai : roster->ais) {
+        if (ai.name != info.ai_name) continue;
+        const std::string provider = provider_of(info.account);
+        if (drivers::parse_harness(provider) &&
+            std::find(ai.accounts.begin(), ai.accounts.end(), info.account) != ai.accounts.end()) {
+            return {info.account, provider};
+        }
+        const std::string given = !ai.preferred.empty() ? ai.preferred : ai.accounts.empty() ? "" : ai.accounts.front();
+        if (continuing && !given.empty() && drivers::parse_harness(provider_of(given))) return {given, provider_of(given)};
+    }
+    return {info.account, provider_of(info.account)};
+}
+
+std::map<std::string, std::uint64_t> continuing_sessions(const V1StoreState& store) {
+    std::map<std::string, std::uint64_t> out;
+    for (const auto& [id, s] : store.sessions) {
+        if (s.info.closed || s.info.archived || v2_instance(s.info.instance) != "local") continue;
+        out.emplace(s.info.ai_name, id);
+    }
+    return out;
+}
+
+Status plan_vendor_homes(V1Source& v1, const V1StoreState& store, const V1Registry* roster, HomesPlan& out) {
+    out = HomesPlan{};
+    std::string configured;
+    {
+        std::string text;
+        bool exists = false;
+        if (const Status st = v1.read_file("config", text, exists); !st.ok()) return st;
+        V1ServerSettings settings;
+        // A line v1 would refuse is the dashboards kind's to say; the host's own name is then the machine's.
+        if (exists && parse_v1_server_config(text, settings).ok()) configured = settings.machine;
+    }
+    const auto first = continuing_sessions(store);
+    using Home = std::pair<std::string, std::string>;  // provider, account
+    std::map<Home, std::vector<Planner::Wanted>> wanted;
+    std::map<std::pair<std::string, std::string>, std::string> account_of;  // AI, provider: whose settings it gets
+    if (roster != nullptr) {
+        // The session an AI goes on in says which account's settings are its; without one, ais.json does.
+        for (const V1Ai& ai : roster->ais) {
+            V1SessionInfo info;
+            info.ai_name = ai.name;
+            if (const auto at = first.find(ai.name); at != first.end()) info = store.sessions.at(at->second).info;
+            const SessionAccount on = session_account(roster, info, true);
+            if (!on.provider.empty()) account_of.try_emplace({ai.name, on.provider}, on.account);
+        }
+    }
+    for (const auto& [id, s] : store.sessions) {
+        const auto lead = first.find(s.info.ai_name);
+        const SessionAccount on = session_account(roster, s.info, lead != first.end() && lead->second == id);
+        HomeSession& hs = out.sessions[id];
+        const V1Instance* in = nullptr;
+        if (roster != nullptr) {
+            const auto ai = std::find_if(roster->ais.begin(), roster->ais.end(),
+                                         [&, n = s.info.ai_name](const V1Ai& a) { return a.name == n; });
+            if (ai != roster->ais.end()) {
+                if (!on.provider.empty()) account_of.try_emplace({ai->name, on.provider}, on.account);
+                for (const V1Instance& i : ai->instances) {
+                    if (in == nullptr && (s.info.instance.empty() || i.name == s.info.instance)) in = &i;
+                }
+            }
+        }
+        if (in != nullptr && here(*in, configured)) {
+            std::error_code ec;
+            const auto real = std::filesystem::canonical(in->dir, ec);  // as the engine names it (ready_home)
+            hs.dir = ec ? in->dir : real.string();
+        }
+        if (s.driver.session.empty()) continue;
+        if (!v1.stopped()) {
+            hs.resume = HomeResume::V1Running;
+        } else if (!s.driver.session_account) {
+            hs.resume = HomeResume::NoAccount;
+        } else if (*s.driver.session_account != on.account || on.provider != s.info.harness) {
+            hs.resume = HomeResume::OtherAccount;
+        } else if (in != nullptr && !s.driver.session_dir.empty() && s.driver.session_dir != in->dir) {
+            hs.resume = HomeResume::OtherDirectory;
+        } else {
+            hs.resume = HomeResume::NotFound;  // until its files are found
+            if (usable_id(s.driver.session) && layout_of(on.provider) != nullptr && !on.account.empty()) {
+                wanted[{on.provider, on.account}].push_back(
+                    {id, s.driver.session, s.info.ai_name, hs.dir, in != nullptr ? in->dir : s.driver.session_dir});
+            }
+        }
+    }
+    if (!v1.stopped()) return Status::Ok();
+    Planner planner(v1, out);
+    for (const auto& [home, sessions] : wanted) {
+        if (const Status st = planner.conversations(*layout_of(home.first),
+                                                    "harness/" + home.first + "/" + home.second, sessions);
+            !st.ok()) {
+            return st;
+        }
+    }
+    for (const auto& [who, account] : account_of) {
+        const ProviderLayout* lay = layout_of(who.second);
+        if (lay == nullptr || account.empty()) continue;
+        if (const Status st = planner.settings(*lay, "harness/" + who.second + "/" + account, who.first); !st.ok()) return st;
+    }
+    std::sort(out.files.begin(), out.files.end(), [](const HomeFile& a, const HomeFile& b) {
+        return std::tie(a.head, a.dir, a.tail) < std::tie(b.head, b.dir, b.tail);
+    });
+    return Status::Ok();
+}
+
+std::unique_ptr<ImportKind> make_vendor_homes_kind() { return std::make_unique<VendorHomesKind>(); }
+
+}  // namespace nexus::app::migration

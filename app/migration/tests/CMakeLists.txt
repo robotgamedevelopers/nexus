@@ -197,6 +197,8 @@ set(importer_sources
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_board.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_timers.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_dashboards.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_homes.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_memory.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_gate.h
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_gate.cpp
     # and the v1 readers it links (nexus_app_migration_v1)
