@@ -2798,6 +2798,11 @@ Status UnifiedServerEngine::open_components(
             return sent;
         };
     }
+    bcfg.ask_secret = [this](const broker::CallerContext& caller, const broker::AskSecretRequest& ask,
+                             broker::BrokerConfig::AskSecretDone done) {
+        if (!secrets_) return done("refused: no-client");
+        secrets_->ask_for_tool(caller.session_id, ask.account, ask.what, ask.why, std::move(done));
+    };
     bcfg.async_tool_call = [this](const broker::CallerContext& caller,
                                   const std::string& tool_name,
                                   const broker::JsonValue& args,
@@ -3694,6 +3699,12 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
                 // Stopped by /stop, or by a /restart until the person's next prompt.
                 if (!seat_ai.empty() && (stop_or_restart || (bus_ && bus_->stopped(seat_ai)))) {
                     stop_ai_async_jobs(seat_ai);
+                }
+                if (secrets_ && stop_or_restart) {
+                    for (const auto& id : drivers_->session_ids()) {
+                        const auto* its = drivers_->session(id);
+                        if (its && bus::ascii_lower(its->config.ai_name) == seat_ai) secrets_->stopped(id);
+                    }
                 }
             }
             if (stop_or_restart && !submitted.is_ok()) {

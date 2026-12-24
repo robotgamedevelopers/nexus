@@ -797,6 +797,52 @@ public:
     }
 };
 
+// nexus_ask_secret: only `account` of the caller's own words may be given, a refusal is text and is audited as one, and an
+// answer may come inside the call or long after.
+void test_nexus_ask_secret() {
+    std::vector<std::string> asked;
+    std::vector<BrokerConfig::AskSecretDone> waiting;
+    bool at_once = false;
+    BrokerConfig cfg;
+    cfg.directory = sample_directory();
+    cfg.ask_secret = [&](const CallerContext& caller, const AskSecretRequest& ask, BrokerConfig::AskSecretDone done) {
+        asked.push_back(caller.ai_name + " " + caller.session_id + " " + ask.account + " " + ask.what + " " + ask.why);
+        if (at_once) done("refused: busy");
+        else waiting.push_back(std::move(done));
+    };
+    McpServer srv(std::move(cfg));
+    CallerContext rowan{"rowan", "glenn", "robotgamedevelopers", false, "7", false, {}, {}, ""};
+    int id = 900;
+    std::vector<std::string> late;
+    const auto call = [&](const std::string& args) {
+        return srv.handle_json(rowan, "{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(++id) +
+                                          ",\"method\":\"tools/call\",\"params\":{\"name\":\"nexus_ask_secret\",\"arguments\":" + args + "}}",
+                               [&](std::string reply) { late.push_back(std::move(reply)); });
+    };
+    CHECK(srv.handle_json(rowan, R"({"jsonrpc":"2.0","id":899,"method":"tools/list"})").find("\"nexus_ask_secret\"") != std::string::npos);
+    CHECK(call(R"({"account":"acct-a","what":"oauth-token","why":"sign in"})").empty());
+    CHECK(asked == std::vector<std::string>{"rowan 7 acct-a oauth-token sign in"} && late.empty() && waiting.size() == 1);
+    waiting[0]("stored");
+    CHECK(late.size() == 1 && late[0].find("\"text\":\"stored\"") != std::string::npos && late[0].find("\"isError\":true") == std::string::npos);
+    CHECK(srv.default_audit().snapshot().back().outcome == "ok");
+    at_once = true;
+    CHECK(call(R"({"account":"acct-a","what":"oauth-token","why":""})").empty() && late.size() == 2);
+    CHECK(late[1].find("refused: busy") != std::string::npos && late[1].find("\"isError\":true") == std::string::npos);
+    CHECK(srv.default_audit().snapshot().back().outcome == "refused" && srv.default_audit().snapshot().back().reason == "refused: busy");
+    // Nobody is asked: an identity of the caller's own making, and what is malformed.
+    asked.clear();
+    CHECK(call(R"({"account":"acct-a","what":"oauth-token","why":"","ai":"stella"})").find("SEC REFUSED") != std::string::npos);
+    CHECK(call(R"({"account":"acct-a","what":"oauth-token","why":"","session_id":"8"})").find("SEC REFUSED") != std::string::npos);
+    for (const char* bad : {R"({"what":"oauth-token","why":""})", R"({"account":".a","what":"oauth-token","why":""})",
+                            R"({"account":"a","what":"../b","why":""})", R"({"account":"a","what":"b","why":"two\nlines"})",
+                            R"({"account":"a","what":"b","why":"\u202e"})", R"({"account":"a","what":"b","why":7})"}) {
+        CHECK(call(bad).find("refused: malformed (") != std::string::npos);
+    }
+    CHECK(asked.empty());
+    McpServer none(BrokerConfig{});
+    CHECK(none.handle_json(rowan, R"({"jsonrpc":"2.0","id":1,"method":"tools/list"})").find("nexus_ask_secret") == std::string::npos);
+}
+
 // nexus_duty (v1 Hub::setDuty, docs/coming-back.md): served, caller-bound, checked before the host sees it.
 void test_nexus_duty_served_and_checked() {
     RecordingDutyHost host;
@@ -2966,6 +3012,7 @@ int main() {
     test_dial_fd_socket_stream_parity();
     test_r241_nexus_secrets_live_vault_prompt();
     test_retired_nexus_session_open();
+    test_nexus_ask_secret();
     test_nexus_duty_served_and_checked();
     test_nexus_child_batch_is_scoped_to_the_caller();
     test_adversarial_jsonrpc_framing_and_redaction_torture();

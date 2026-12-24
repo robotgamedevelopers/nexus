@@ -22,6 +22,7 @@
 // set, this server signs nobody in, and asks for a paste where a provider has one, as v1 does without its helper.
 #pragma once
 
+#include "app/engine/tool_asks.h"
 #include "app/signin/private_link.h"
 #include "app/signin/signin_hub.h"
 #include "core/platform/platform.h"
@@ -104,6 +105,13 @@ public:
     std::string ask(std::uint64_t session, const std::string& account, const std::string& what, const std::string& why,
                     Answered done);
     std::string ask_vault(std::uint64_t session, const std::string& name, Answered done);
+    // The same for the AI's tool, in the words it reads: "stored", or "refused: " and v1's reason. Only while the session
+    // has a turn open; when that turn ends it hears "refused: cancelled", and the person may still answer the card, whose
+    // value is stored all the same (v1.0.80 docs/secrets.md, "A request outlives its asker").
+    void ask_for_tool(const std::string& session, const std::string& account, const std::string& what, const std::string& why,
+                      ToolAsks::Done done);
+    // The person stopped this session's turn, just now: before a prompt of theirs can end the stop.
+    void stopped(const std::string& session);
     // The session's asker went (its connection closed): its answer is told to nobody.
     void forget_asker(std::uint64_t session);
 
@@ -118,6 +126,9 @@ private:
     };
     void ask_again(const std::string& account);
     void follow_holds();
+    std::uint64_t tool_turn(const std::string& session);
+    void settle_tool_asks();
+    std::map<std::string, std::uint64_t> stopped_turns_;    // by session: the turn the person stopped, until it is over
     std::string session_name(signin::SessionId id) const;
 
     Env env_;
@@ -132,6 +143,7 @@ private:
     std::string answered_;                                  // the account whose turn was answered, while that is told
     std::map<std::uint64_t, Answered> waiting_;             // by the ask's own number
     std::map<std::uint64_t, std::uint64_t> asker_of_;       // the ask's number to its session
+    ToolAsks tool_asks_;                                    // by the ask's own number: those a tool waits for
     std::uint64_t next_ask_ = 0;
 };
 
