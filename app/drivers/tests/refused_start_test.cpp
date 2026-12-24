@@ -187,7 +187,7 @@ void stored_through_the_start() {
     r.wall_refuses.clear();
     std::size_t stored = 0;
     r.host.at_spawn = [&] {
-        nexus::app::Bytes raw;
+        st::Bytes raw;
         SessionSnapshot snap;
         CHECK(r.store->try_get_bytes(std::string(DriverSessionManager::kSessionKind), "1", raw));
         CHECK(decode_session_record(raw, snap).is_ok());
