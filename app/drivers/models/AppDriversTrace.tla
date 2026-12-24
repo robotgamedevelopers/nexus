@@ -29,6 +29,7 @@ TraceStep(r) ==
       [] r.op = "fallback"     -> M!SetFallback(r.s, r.val)
       [] r.op = "open"         -> M!OpenHumanTurn(r.s)
       [] r.op = "queue"        -> M!QueuePrompt(r.s, FALSE)
+      [] r.op = "take_queued"  -> M!TakeQueued(r.s)
       [] r.op = "spawn_child"  -> M!SpawnChild(r.s)
       [] r.op = "finish_child" -> M!FinishChild(r.s)
       [] r.op = "finish_child_quiet" -> M!FinishChildQuiet(r.s)
@@ -81,6 +82,7 @@ Matches == LET r == Trace[cursor] IN
         /\ r.signInHeld = signInHeld["s1"]
         /\ r.stopped = stopped["s1"]
         /\ r.wakesQueued = wakesQueued["s1"]
+        /\ r.queueLen = queueLen["s1"]
         /\ (r.openTurns = 1 => r.openWake = openWake["s1"])
         \* Row 3.8: the store's copy of the record, read back from the store after the step, and the store's state; a
         \* step whose commit failed (fail_stop) wrote no line to the driver.

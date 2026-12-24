@@ -670,9 +670,9 @@ TakeQueued(s) ==
     /\ ~driverDown[s]
     /\ ~signInHeld[s]
     /\ ~stopped[s]
-    /\ ~Head(q[s]).big
-    /\ q' = [q EXCEPT ![s] = Tail(@)]
-    /\ openedId' = [openedId EXCEPT ![s] = Head(q[s]).id]
+    /\ OpenFailures => ~Head(q[s]).big
+    /\ q' = IF OpenFailures THEN [q EXCEPT ![s] = Tail(@)] ELSE q
+    /\ openedId' = IF OpenFailures THEN [openedId EXCEPT ![s] = Head(q[s]).id] ELSE openedId
     /\ UNCHANGED <<nextId, tooLargeKept, noticed>>
     /\ turnsTotal' = turnsTotal + 1
     /\ driverAlive' = [driverAlive EXCEPT ![s] = TRUE]
@@ -804,9 +804,9 @@ PersonStop(s) ==
 \* 2.7) is refused by WakeNeverQueued; wakeonstopped (opened on a stopped AI, audit F-M2) by StoppedOpensNothing.
 DriverWake(s) ==
     /\ driverAlive[s]
-    /\ LET drop   == openTurns[s] = 1 \/ queueLen[s] > 0 \/ signInHeld[s] \/ (stopped[s] /\ Fault # "wakeonstopped")
+    /\ LET drop   == openTurns[s] = 1 \/ queueLen[s] > 0 \/ (signInHeld[s] /\ Fault # "wakesignedout") \/ (stopped[s] /\ Fault # "wakeonstopped")
            kept   == ~drop /\ IsHeld(s)
-           opens  == ~drop /\ ~IsHeld(s) /\ ~driverDown[s]
+           opens  == ~drop /\ ~IsHeld(s) /\ (~driverDown[s] \/ (signInHeld[s] /\ Fault = "wakesignedout"))
            queues == Fault = "queuewake" /\ openTurns[s] = 1
        IN /\ opens => turnsTotal < MaxTurns
           /\ wakesQueued' = [wakesQueued EXCEPT ![s] = IF queues THEN @ + 1 ELSE @]
