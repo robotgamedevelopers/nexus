@@ -1004,7 +1004,7 @@ if(NEXUS_UNIFIED_ENGINE)
         endif()
         file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_seat_streams_walk)
         add_test(NAME app_engine_seat_streams_walk_test
-                 COMMAND app_engine_seat_streams_walk 20212 180 EngineSeatStreamsTraceData.tla
+                 COMMAND app_engine_seat_streams_walk 10889 180 EngineSeatStreamsTraceData.tla
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_seat_streams_walk)
         set_tests_properties(app_engine_seat_streams_walk_test PROPERTIES LABELS unit TIMEOUT 30)
 
@@ -1243,10 +1243,10 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_seat_half_closed_cut EngineSeatStreams witnesses/WEngineSeatHalfClosedCut.cfg
                        invariant PROPERTY HalfClosedWaits NODEADLOCK)
             engine_tlc(app_engine_tlc_seat_trace EngineSeatStreamsTrace EngineSeatStreamsTrace.cfg pass
-                       WALK app_engine_seat_streams_walk DATA EngineSeatStreamsTraceData SEED 20212 STEPS 180)
+                       WALK app_engine_seat_streams_walk DATA EngineSeatStreamsTraceData SEED 10889 STEPS 180)
             engine_tlc(app_engine_tlc_seat_trace_bad EngineSeatStreamsTrace EngineSeatStreamsTrace.cfg
                        invariant PROPERTY Matches
-                       WALK app_engine_seat_streams_walk DATA EngineSeatStreamsTraceData SEED 20212 STEPS 180
+                       WALK app_engine_seat_streams_walk DATA EngineSeatStreamsTraceData SEED 10889 STEPS 180
                        FAULTY partial-shift)
 
             engine_tlc(app_engine_tlc_login_seed LoginSeed LoginSeed.cfg pass NODEADLOCK)
