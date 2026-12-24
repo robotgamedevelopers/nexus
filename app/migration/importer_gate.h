@@ -31,6 +31,9 @@
 //                         no second entry; the person's queued prompts get theirs when sent. A prompt is another AI's by
 //                         v1's busPrompt rule (src/sync/bus_peer.h). A waiting goal clear (v1 kPendingGoalClear) is
 //                         dropped, with a notice: v2 pursues no goals.
+//   ended work            each kV1GatedEndedWorkKind record is what its session's driver is owed first (last_return_notice),
+//                         given ahead of its next prompt and opening no turn. When v1 had a turn open as well, that turn is
+//                         cut here, in the words of v2's restart recovery, which would write them over the notice.
 //   the gated records     erased. A second release finds nothing and is Ok with every count 0.
 //
 // The state machine (v1 running or stopped, its lock, what is gated and what is live) is
@@ -73,6 +76,7 @@ struct GateReport {
     std::uint64_t shown_prompts = 0;  // queued with their entry already written (continuation, waiting)
     std::uint64_t person_prompts = 0; // the person's queued prompts
     std::uint64_t held_messages = 0;  // held mail put into the bus
+    std::uint64_t ended_work = 0;     // sessions owed the notice of their last driver's ended work
     std::uint64_t interrupted = 0;    // sessions that were working with no turn open, owed the word of it
     // What a reader of the release must know that the counts do not say, one line each.
     std::vector<std::string> notices;

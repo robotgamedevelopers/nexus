@@ -131,7 +131,7 @@ Status v1_as_imported(store::Fs& os, const GateOptions& opts) {
                                "name the v1 directory that was imported");
     }
     for (const char* rel : {"store/snapshot", "store/log", "notes/notes", "config", "nexus-config/accounts.json",
-                            "nexus-config/ais.json", "nexus-config/friends.json"}) {
+                            "nexus-config/ais.json", "nexus-config/friends.json", "credits"}) {
         read[rel];  // not read: must not be there
     }
     for (const auto& [rel, then] : read) {
@@ -222,12 +222,22 @@ public:
             if (const Status ds = decode_owed(rec.key, rec.value, o); !ds.ok()) return ds;
             owed_[rec.key] = std::move(o);
         }
+        for (const auto& rec : st_.list(kV1GatedEndedWorkKind)) {
+            store::SchemaVersion v;
+            store::AdditiveRecordView view;
+            if (!store::AdditiveRecordView::parse(store::ByteSpan(rec.value), v, view).is_ok() || !view.str(0)) {
+                return Status::Corrupt("release: the notice of ended work of session " + rec.key + " does not parse");
+            }
+            ended_[rec.key] = *view.str(0);
+        }
         std::vector<std::string> sessions;
         for (const auto& [id, o] : owed_) sessions.push_back(id);
         for (const auto& [id, msgs] : held_) {
             if (owed_.count(id) == 0) sessions.push_back(id);
         }
+        for (const auto& [id, notice] : ended_) sessions.push_back(id);
         std::sort(sessions.begin(), sessions.end());
+        sessions.erase(std::unique(sessions.begin(), sessions.end()), sessions.end());
         for (const std::string& id : sessions) {
             if (const Status s = session(id); !s.ok()) return s;
         }
@@ -235,7 +245,7 @@ public:
     }
 
     Status commit() {
-        if (wakes_.empty() && records_.empty() && owed_.empty() && held_.empty()) return Status::Ok();  // released
+        if (wakes_.empty() && records_.empty() && owed_.empty() && held_.empty() && ended_.empty()) return Status::Ok();  // released
         const auto done = st_.transact([&](store::Transaction& tx) {
             for (const auto& rec : wakes_) {
                 if (auto s = tx.put("bus.wake", rec.key, rec.value, rec.schema); !s.is_ok()) return s;
@@ -249,6 +259,9 @@ public:
             for (const auto& [id, o] : owed_) {
                 if (auto s = tx.erase(kV1PendingKind, id); !s.is_ok()) return s;
             }
+            for (const auto& [id, notice] : ended_) {
+                if (auto s = tx.erase(kV1GatedEndedWorkKind, id); !s.is_ok()) return s;
+            }
             for (const auto& [session, msgs] : held_) {
                 for (const bus::BusMessage& m : msgs) {
                     if (auto s = tx.put("bus.msg", m.id, bytes_of(bus::encode_message(m))); !s.is_ok()) return s;
@@ -259,6 +272,7 @@ public:
         });
         if (!done.is_ok()) return Status::IoError("release: the v2 store refused the release: " + done.message());
         rep_.wakes = wakes_.size();
+        rep_.ended_work = ended_.size();
         for (const auto& [session, msgs] : held_) rep_.held_messages += msgs.size();
         return Status::Ok();
     }
@@ -330,11 +344,10 @@ private:
                 }
                 // The bus writes a message's entry when it gives it, and v1 wrote one when it arrived: that one goes, so
                 // that the message is in the transcript once, where the AI got it.
-                const std::string shown = "nexus/" + m.from_ai + "\n" +
-                                          (m.subject.empty() ? m.body : m.subject + "\n\n" + m.body);
+                const std::string shown = m.from_ai + "\n" + (m.subject.empty() ? m.body : m.subject + "\n\n" + m.body);
                 const auto entry = std::find_if(snap.transcript.rbegin(), snap.transcript.rend(), [&](const auto& x) {
                     return x.kind == drivers::SessionSnapshot::TranscriptItem::Kind::UserPrompt && x.peer &&
-                           x.text == shown;
+                           (x.text == shown || x.text == "nexus/" + shown);
                 });
                 if (entry != snap.transcript.rend()) snap.transcript.erase(std::next(entry).base());
             }
@@ -342,6 +355,21 @@ private:
                 rep_.notices.push_back("session " + id + " is archived: " + std::to_string(archived_mail) +
                                        " message" + (archived_mail == 1 ? "" : "s") + " v1 held for it stay held");
             }
+        }
+        if (const auto it = ended_.find(id); it != ended_.end()) {
+            // Told ahead of the session's next prompt, whoever's, and until a turn that carried it is answered. The word of a
+            // turn the stop cut goes with it: v2's restart recovery, which writes that word, would put it in this one's
+            // place, so the turn is cut here, as it cuts one.
+            if (snap.open_turn != 0) {
+                snap.open_turn = 0;
+                snap.open_turn_is_peer = false;
+                snap.driver_down = true;
+                ++snap.return_owed;
+                snap.last_return_notice =
+                    "RETURNED: nexus-server restarted before your previous driver/turn ended; verify background work.";
+            }
+            snap.last_return_notice = it->second + (snap.return_owed == 0 ? "" : "]\n\n[" + snap.last_return_notice);
+            if (snap.return_owed == 0) snap.return_owed = 1;
         }
         // v1's owed work is older than anything v2 queued for the session since the import: it goes first.
         for (auto q = front.rbegin(); q != front.rend(); ++q) snap.queue.push_front(std::move(*q));
@@ -357,6 +385,7 @@ private:
     std::set<std::string> archived_;
     std::map<std::string, std::vector<bus::BusMessage>> held_;
     std::map<std::string, Owed> owed_;
+    std::map<std::string, std::string> ended_;  // session: the notice
     std::vector<store::Record> records_;
 };
 

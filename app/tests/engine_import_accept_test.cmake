@@ -28,8 +28,8 @@ if(NOT v1_counts STREQUAL v2_counts)
     message(FATAL_ERROR "engine_import_accept_test: the counts differ:\n--- v1\n${v1_counts}--- the import\n${v2_counts}")
 endif()
 # The two agree on something: every kind the made-up v1 holds.
-foreach(line "sessions 3 next 4" "entries person 3 bus 3 ai 4 other 2" "messages 3 delivered 2 returned 0 held 1 "
-             "notes 2 taken 1 files 1 bytes 17 " "wakes 2 repeating 1 " "owed sessions 2 open 1 waiting 4 queued 2 working 0"
+foreach(line "sessions 3 next 4" "entries person 3 bus 5 ai 4 other 2" "messages 5 delivered 2 returned 0 held 3 "
+             "notes 2 taken 1 files 1 bytes 17 " "wakes 2 repeating 1 " "owed sessions 2 open 2 waiting 4 queued 2 working 0"
              "duty 2 off 1 " "ended_work 2 " "own_work 3 next 4 " "credits 1 "
              "session_facts goals 1 names 1 archived 1 automatic 1 clean 0 " "notes_off ais 1 kinds 2 ")
     string(FIND "${v1_counts}" "${line}" at)

@@ -62,6 +62,9 @@ inline constexpr const char* kImportReceiptName = "import-receipt";
 inline constexpr const char* kV1GatedWakeKind = "import.v1_wake";
 inline constexpr const char* kV1PendingKind = "import.v1_pending";
 inline constexpr const char* kV1GatedMailKind = "import.v1_mail";
+//   kV1GatedEndedWorkKind  per session (keyed by its id), str the notice of its last driver's ended work v1 has not given yet
+//                        (importer_ended_work.cpp).
+inline constexpr const char* kV1GatedEndedWorkKind = "import.v1_ended";
 
 // What v1 kept of an AI that v2 has nothing to read yet (importer_session_facts.cpp): kept in the v2 store so that it is
 // not lost with v1's directory. Schema 1.0.1.
@@ -409,8 +412,8 @@ std::unique_ptr<ImportKind> make_dashboards_kind();
 // registry, so that the bus holds an off-duty AI's mail in v2 too. Count: the AIs that ever set it.
 std::unique_ptr<ImportKind> make_duty_kind();
 
-// Notices of ended work v1 still owes an AI (its driver's 0xAE), each a message from nexus to its session, held back with
-// v1's mail (kV1GatedMailKind) until v1 is confirmed stopped. Count: the sessions owed one.
+// Notices of ended work v1 still owes an AI (its driver's 0xAE), held back (kV1GatedEndedWorkKind) until v1 is confirmed
+// stopped; then what its session is owed ahead of its next prompt. Count: the sessions owed one.
 std::unique_ptr<ImportKind> make_ended_work_kind();
 
 // The own-work ledger (nexus_own): what each AI declared and has not released, into v2's (jobs_owned), each under its own

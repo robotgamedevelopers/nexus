@@ -14,6 +14,7 @@
 #include "v1_parsers.h"
 
 #include <map>
+#include <set>
 
 namespace nexus::app::migration {
 
@@ -66,15 +67,19 @@ public:
                 off[it->first.substr(head.size(), colon - head.size())].push_back(it->first.substr(colon + 1));
             }
         }
+        std::set<std::string> which;
         for (const auto& [ai, kinds] : off) {
+            which.insert(kinds.begin(), kinds.end());
             store::AdditiveRecordBuilder rec(kSchema);
             rec.add_u64(kinds.size());
             for (const std::string& k : kinds) rec.add_str(k);
             put(kV1NotesOffKind, ai, rec);
         }
         if (!off.empty()) {
+            std::string names;
+            for (const std::string& k : which) names += (names.empty() ? "" : ", ") + k;
             notices_.push_back(std::to_string(off.size()) + (off.size() == 1 ? " AI has" : " AIs have") +
-                               " turned off kinds of friend notes: v2 has no such setting yet and gives them; kept in its "
+                               " turned off kinds of friend notes (" + names + "): v2 has no such setting yet and gives them; kept in its "
                                "store as " + std::string(kV1NotesOffKind));
         }
         return Status::Ok();
