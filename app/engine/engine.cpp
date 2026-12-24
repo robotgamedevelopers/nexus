@@ -3269,6 +3269,8 @@ Status UnifiedServerEngine::start_sync_channel(sync::ChannelTransport& transport
     options.expose_kind = [local = cfg_.local_roster_window, expose = std::move(options.expose_kind)](
                               std::string_view kind) {
         if (kind == ui_layer_store::kHistoryKind || (kind == ui_layer_store::kLayerKind && !local)) return false;
+        // How far a session's prompts are applied goes wherever its transcript does: it says what that holds.
+        if (kind == sync::kKindSessionPromptsApplied) kind = sync::kKindSessionTranscript;
         return !expose || expose(kind);
     };
     active_sync_conn_id_ = (transport.connection_id() != 0) ? transport.connection_id() : next_sync_conn_id_++;
@@ -5325,6 +5327,7 @@ bool UnifiedWindowEngine::handle_session_switch_key(const core::interface::Input
     using Do = SessionKeyAction::Do;
     if (action.what == Do::NotTheirs) return false;
     if (!shell_.record_user_input(now_sec)) return true;
+    if (action.close_menu) shell_.close_tab_menu(tab_id);
     if (action.what == Do::Step) {
         (void)shell_.step_session(tab_id, action.by, now_sec, action.wrap);
     } else if (action.what == Do::Pick) {

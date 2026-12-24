@@ -60,7 +60,10 @@ add_library(nexus_app_window_prax STATIC prax_window.h prax_window.cpp prax_pain
     elements/picture_loads.h elements/picture_loads.cpp
     elements/reply.h elements/reply_draw.h elements/reply.cpp elements/reply_table.cpp
     elements/reply_look.h elements/reply_look.cpp
-    elements/reply_markdown.h elements/reply_markdown.cpp elements/reply_orphan.h)
+    elements/reply_markdown.h elements/reply_markdown.cpp elements/reply_orphan.h
+    elements/scanner.h elements/scanner.cpp
+    # The strips' state and the lamps' light, pure and with no other part of app/window: compiled in, not linked.
+    ../window/scanner_glow.h ../window/scanner_strip.h ../window/scanner_strip.cpp)
 # app/sync, app/store and core are here for their types alone (WindowFacts answers with them): nothing of theirs is
 # linked, so the window module holds no second copy of the engine.
 target_include_directories(nexus_app_window_prax PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../..
@@ -160,6 +163,15 @@ if(NEXUS_APP_TESTS)
         set_tests_properties(${target} PROPERTIES LABELS "unit;functional" TIMEOUT 60)
     endforeach()
 
+    # The knight rider bar (rows 4.6, 4.11).
+    add_executable(app_window_prax_scanner_test tests/scanner_test.cpp)
+    target_link_libraries(app_window_prax_scanner_test PRIVATE nexus_app_window_prax nexus_app_starlark)
+    target_compile_options(app_window_prax_scanner_test PRIVATE ${window_prax_warnings})
+    target_compile_definitions(app_window_prax_scanner_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/../..")
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_window_prax_scanner_test)
+    add_test(NAME app_window_prax_scanner_test COMMAND app_window_prax_scanner_test
+             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_window_prax_scanner_test)
+    set_tests_properties(app_window_prax_scanner_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
 endif()
 
 # application_window: the window role's own module (app/engine/window_module.h), the layer and Prax in one loadable

@@ -237,6 +237,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/window_keys.cpp
         engine/window_state.h
         engine/window_state.cpp
+        engine/window_sections/cursor.cpp
         engine/window_sections/find.cpp
         engine/window_sections/transcript.cpp
         engine/window_sections/link.cpp
@@ -710,7 +711,8 @@ if(NEXUS_UNIFIED_ENGINE)
                 two_windows_steer_crash two_windows_steer_stop two_windows_steer_redaction two_windows_multi_steer
                 two_windows_steer_queued_prompt two_windows_queued_crash two_windows_queued_stop_clear two_windows_queued_reopen
                 two_windows_account_isolation two_windows_shared_account_credits two_windows_shared_account_sign_in two_windows_multi_ai_config
-                two_windows_tool_call_redaction two_windows_peer_during_tool_call two_windows_wake_during_open_turn two_windows_mid_tool_reconnect)
+                two_windows_tool_call_redaction two_windows_peer_during_tool_call two_windows_wake_during_open_turn two_windows_mid_tool_reconnect
+                pressed_look)
             set(target app_engine_desktop_${scenario}_test)
             add_executable(${target} tests/engine_desktop_${scenario}_test.cpp)
             target_link_libraries(${target} PRIVATE nexus_app_engine)
@@ -727,7 +729,7 @@ if(NEXUS_UNIFIED_ENGINE)
             target_compile_options(app_engine_desktop_composer_prax_test PRIVATE ${app_warnings})
             target_compile_definitions(app_engine_desktop_composer_prax_test PRIVATE NEXUS_TEST_PRAX_WINDOW=1)
             add_test(NAME app_engine_desktop_composer_prax_test COMMAND app_engine_desktop_composer_prax_test
-                     "${PROJECT_SOURCE_DIR}")
+                     "${CMAKE_CURRENT_SOURCE_DIR}/..")
             set_tests_properties(app_engine_desktop_composer_prax_test PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
             foreach(scenario prax_window prax_transcript)
                 set(target app_engine_desktop_${scenario}_test)

@@ -5,7 +5,8 @@ The engine (app/engine/window_host.cpp) calls three functions here and nothing e
   frame(state, layer)          what the window shows: {"theme", "view"}. Called only when the window's state, the settings
                                layer or a script changed; never for a still window, nor for an animation's frames.
   event(state, event, layer)   what an input means: a list of actions ({"do": name, ...}, app/engine/window_actions.h).
-                               Called for what an element says happened, and for a key press no element took
+                               Called for what an element says happened, and for a key press no element took and
+                               window_rules.star key_chords names
                                ({"kind": "key", "chord", "repeat"}).
   with_error(view, error, layer)   the last good view with a line naming a script that failed.
 

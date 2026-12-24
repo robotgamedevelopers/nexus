@@ -691,6 +691,14 @@ def key_action(state, key, config):
 # left to the hand-drawn window, which has its own key for it, until the piece that owns it adds the action and its name.
 _CARRIED_OUT = ["select_tab", "move_tab", "hide_mode"]
 
+# The hand-drawn window's own fixed keys for an action above. Where the rules bind such a chord to something else, or to
+# nothing, the window takes it, so that an unbound key does not act all the same.
+_HAND_DRAWN = {
+    command + option + control + shift + "H": "hide_mode"
+    for command in ["Command+", ""] for option in ["Option+", ""] for control in ["Control+", ""] for shift in ["Shift+", ""]
+    if command or control
+}
+
 def _rules_state(state):
     """The rules' state from the window's sections (app/engine/window_state.h)."""
     strip = state.get("tabs", {})
@@ -720,6 +728,10 @@ def event(state, event, layer = {}):
     config = client_config(layer)
     chord = event["chord"]
     binding = _bound(_tab_bindings(rules, config), chord, rules["platform"]) if chord else None
+    if binding != None and rules["tab"] == "ai" and binding[1] in ["step_session", "stop"]:
+        return []   # session_key's, which the engine asks next
+    if chord in _HAND_DRAWN and (binding == None or binding[1] != _HAND_DRAWN[chord]):
+        return [{"do": "none"}]
     if binding == None or binding[1] not in _CARRIED_OUT:
         return []
     actions = key_action(rules, {"chord": chord, "repeated": event["repeat"]}, config)
@@ -730,8 +742,10 @@ def event(state, event, layer = {}):
     if action["do"] not in _CARRIED_OUT:
         return []   # a card or a picker has the chord
     if action["do"] == "select_tab":
-        # A number with no tab does nothing.
-        return [{"do": "select_tab", "id": tabs[action["index"]]["id"]}] if action["index"] < len(tabs) else [{"do": "none"}]
+        # A number with no tab does nothing, nor does the number of the tab already in front.
+        if action["index"] >= len(tabs) or action["index"] == rules["active_tab"]:
+            return [{"do": "none"}]
+        return [{"do": "select_tab", "id": tabs[action["index"]]["id"]}]
     if action["do"] == "move_tab":
         # One place along its group; at the group's end it stays.
         front = tabs[rules["active_tab"]] if tabs else None
@@ -750,19 +764,31 @@ def _ai_state(platform, menu_open = False):
     return {"tab": "ai", "active_tab": 0, "tab_count": 1, "prompt_open": True, "has_status": False, "platform": platform,
             "session_menu_open": menu_open}
 
-def session_chords(layer = {}, platform = "macos"):
-    """Every chord an AI's tab binds to the session menu or the stop while the menu is closed. The engine asks once for
-    each layer and script version, so a key that is none of these runs no rule."""
-    return [normal_chord(b[0], platform) for b in _tab_bindings(_ai_state(platform), client_config(layer))
-            if b[1] in ["step_session", "stop"]]
+def key_chords(layer = {}, platform = "macos"):
+    """Every chord the engine must ask about while no menu is open: {"window": event's, "session": session_key's}. It asks
+    for them once for each layer and script version, so that typing runs no rule. The whole answer is made here for each
+    kind of tab, so a layer the rules cannot read fails here, and the engine keeps the last one they could."""
+    config = client_config(layer)
+    window = list(_HAND_DRAWN)
+    session = []
+    for kind in ["ai", "terminal", "dashboard"]:
+        state = dict(_ai_state(platform), tab = kind, tab_count = 2, prompt_open = kind == "ai")
+        for binding in window_answer(state, config)["shortcuts"] + _tab_bindings(state, config):
+            chord = normal_chord(binding[0], platform)
+            if binding[1] in _CARRIED_OUT and chord and chord not in window:
+                window.append(chord)
+            if binding[1] in ["step_session", "stop"] and chord and chord not in session:
+                session.append(chord)
+    return {"window": window, "session": session}
 
 def session_key(chord, repeated, menu_open, modal_open, layer = {}, platform = "macos"):
     """What a key does to the session menu or the running turn on an AI's tab: one action, {"do": "none"} for a key
     taken that does nothing, or None for a key that is not theirs (the engine's window handles it). While a card or
     another menu is open the session's chords are taken and do nothing."""
     config = client_config(layer)
-    actions = key_action(_ai_state(platform, menu_open), {"chord": chord, "repeated": repeated}, config)
-    own = chord in session_chords(layer, platform)
+    state = _ai_state(platform, menu_open)
+    binding = _bound(window_answer(state, config)["shortcuts"], chord, platform)
+    own = binding != None and binding[1] in ["step_session", "stop"]
     if menu_open:
         keys = ui_keys(config, platform)
         for name in ["previous", "next", "confirm", "dismiss"]:
@@ -770,9 +796,10 @@ def session_key(chord, repeated, menu_open, modal_open, layer = {}, platform = "
             own = own or (menu_key != "" and chord in [menu_key, normal_chord("Command+" + menu_key, platform)])
     if not own:
         return None
-    if modal_open or not actions or actions[0]["do"] not in _SESSION_ACTIONS:
+    actions = key_action(state, {"chord": chord, "repeated": repeated}, config)
+    if modal_open or not actions or actions[-1]["do"] not in _SESSION_ACTIONS:
         return {"do": "none"}
-    return actions[0]
+    return dict(actions[-1], close_menu = len(actions) > 1)   # a binding the menu passes closes it first
 
 # ---- v1's one entry ---------------------------------------------------------------------------------------------------
 
@@ -852,6 +879,8 @@ def test_event():
     for chord, repeat, want in [
         ("Command+3", False, [{"do": "select_tab", "id": "9"}]),
         ("Command+3", True, [{"do": "none"}]),
+        ("Command+2", False, [{"do": "none"}]),
+        ("Command+9", False, []),
         ("Command+ArrowLeft", False, [{"do": "select_tab", "id": "7"}]),
         ("Command+Shift+PageDown", False, [{"do": "move_tab", "id": "8", "to": 1, "strip": ["8", "9"]}]),
         ("Command+Shift+PageUp", False, [{"do": "none"}]),
@@ -864,6 +893,10 @@ def test_event():
         got = event(state, {"kind": "key", "chord": chord, "repeat": repeat}, layer)
         if got != want:
             fail(chord + ": " + str(got) + ", not " + str(want))
+    if event(state, {"kind": "key", "chord": "Command+H", "repeat": False}, dict(layer, hide_mode_keys = [])) != [{"do": "none"}]:
+        fail("a key unbound from hide mode does nothing, the hand-drawn window's own too")
+    if event(state, {"kind": "key", "chord": "Control+H", "repeat": False}, dict(layer, window_keys = {"Control+H": "stop"})) != []:
+        fail("a stop on one of the hand-drawn keys is the stop")
     if event(dict(state, menu = {"open": "session"}), {"kind": "key", "chord": "Command+3", "repeat": False}, layer) != []:
         fail("an open menu's keys are not these")
 
@@ -891,9 +924,13 @@ def test_session_key():
         ("Escape in the menu", ["Escape", False, True, False, _TEST_LAYER], {"do": "menu_close"}),
         ("arrows with no menu", ["ArrowDown", False, False, False, _TEST_LAYER], None),
         ("another window key in the menu", ["Command+N", False, True, False, _TEST_LAYER], None),
+        ("overridden by find", ["Command+U", False, False, False, {"window_keys": {"Command+U": "next_session"}, "find_keys": {"Command+U": "open"}}], None),
+        ("a stop the menu passes", ["Command+Escape", False, True, False, dict(_TEST_LAYER, session_menu_passes = ["stop"])], {"do": "stop", "close_menu": True}),
         ("rebound", ["Command+J", False, False, False, {"window_keys": {"Command+J": "next_session"}}], {"do": "step_session", "by": 1, "wrap": True}),
         ("unbound", ["Command+ArrowDown", False, False, False, {"window_keys": {"Command+J": "next_session"}}], None),
     ]:
         got = session_key(*args)
+        if want != None and "close_menu" not in want:
+            want = dict(want, close_menu = False) if want["do"] != "none" else want
         if got != want:
             fail(what + ": " + str(got) + ", not " + str(want))

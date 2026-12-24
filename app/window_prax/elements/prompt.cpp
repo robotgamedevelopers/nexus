@@ -233,6 +233,7 @@ private:
     PromptShown shown_;
     std::uint64_t of_ = 0;       // the session draft_ is of
     std::uint64_t serial_ = 0;   // the frame draft_ was last asked for in
+    std::uint64_t yield_ = 0;    // the frame up to which a press elsewhere has the keyboard
     bool entered_ = false;       // the shown draft's caret has been placed
 
     PrLayoutNode box_ = kPrLayoutNodeNone, edit_ = kPrLayoutNodeNone;
@@ -952,7 +953,6 @@ void Prompt::declare(Frame& f, PrLayoutNode parent) {
     look.flex.alignItems = PrLayoutAlignment_FlexEnd;
     look.flex.shrink = 0;
     const PrLayoutNode box = box_ = look.declare(f, parent, ui_key());
-    f.remember(given_key(), box, shown_.text);
 
     PrKitTextArea area{};
     area.key = key_of("prompt");
@@ -967,7 +967,8 @@ void Prompt::declare(Frame& f, PrLayoutNode parent) {
         {PrKitTextRole_Body, PrKitTone_Secondary}};
     area.styles = styles;
     area.styleCount = kStyles;
-    const bool want_focus = spec_.active && spec_.focus;
+    // A press elsewhere keeps the keyboard for the frame that hands it on: a dashboard's tab, clicked, keeps it for good.
+    const bool want_focus = spec_.active && spec_.focus && f.serial > yield_;
     if (want_focus && edit_ != kPrLayoutNodeNone && prUiFocus(f.ui) != edit_) prUiSetFocus(f.ui, edit_);
     const bool had_buffer = buffer_ != nullptr;
     const auto prior = edit_ != kPrLayoutNodeNone ? prUiTextEditSelection(f.ui, edit_) : PrUiTextSelection{};
@@ -1025,6 +1026,7 @@ void Prompt::declare(Frame& f, PrLayoutNode parent) {
         prUiTextEditSetSelection(f.ui, edit, PrUiTextSelection{at, at});
         caret_next_.reset();
         anchor_before_ = caret_before_ = at;
+        another_round(f, box);
     }
     PrStringView changed{};
     bool edited = false;
@@ -1049,7 +1051,7 @@ void Prompt::declare(Frame& f, PrLayoutNode parent) {
         settled_ = caret;
         edited = true;
         give_draft(f, caret, caret);
-        if (caret_next_) another_round(f, box);     // the area shows what the draft now is in this same frame
+        another_round(f, box);      // the caret, and what an edit of a quote left, stand by the new text in this same frame
     }
     // The caret and the ends of a selection step over a quote as over one character.
     if (spec_.active && !edited && !caret_next_ && !prUiTextEditIsComposing(f.ui, edit)) {
@@ -1068,6 +1070,7 @@ void Prompt::declare(Frame& f, PrLayoutNode parent) {
     highlight(f, edit, selection_fill);
     quote_bars(f, box, edit);
     caret(f, box, edit);
+    f.remember(given_key(), box, shown_.text);
 }
 
 // ---- The pointer in its margins, and copying ------------------------------------------------------------------------
@@ -1111,6 +1114,8 @@ bool Prompt::event(Frame& f, const PrAppEvent& e) {
         }
         return true;
     }
+    const bool pressed = e.kind == PrAppEventKind_PointerDown || e.kind == PrAppEventKind_PointerUp;
+    if (pressed && !dragging_ && !f.over(box_, e.pointer.position)) yield_ = f.serial + 1;
     // A press beside the text, in the box's padding, stands for the nearest place in it, and so does its drag.
     const bool down = e.kind == PrAppEventKind_PointerDown && e.pointer.button == 0;
     if (e.kind == PrAppEventKind_PointerCancel) dragging_ = false;

@@ -8,6 +8,7 @@
 #include "prompt.h"
 #include "reply.h"
 #include "stamp.h"
+#include "scanner.h"
 #include "tab_strip.h"
 #include "transcript.h"
 #include "text_field.h"
@@ -39,6 +40,7 @@ constexpr Kind kKinds[] = {
     {"prompt", make_prompt},
     {"stamp", make_stamp},
     {"reply", make_reply},
+    {"scanner", make_scanner},
 };
 
 }  // namespace

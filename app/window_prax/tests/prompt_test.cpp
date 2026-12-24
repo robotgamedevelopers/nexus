@@ -163,7 +163,8 @@ void it_is_the_box_v1_drew() {
     check(r.near(780 - 28 - (one.y + one.h), 0), "its foot is the window's, less the footer's room");
     const auto caret = r.box("prompt.caret");
     check(r.near(caret.x, one.x + 23.4f) && r.near(caret.h, 28) && r.near(caret.w, 28 * 0.618034f), "a lamp on the left edge");
-    check(r.near(one.y + one.h - (caret.y + caret.h), 24.6f), "the caret's room below");
+    check(r.near(one.y + one.h - (caret.y + caret.h), 24.6f),
+          "the caret's room below: " + std::to_string(one.y + one.h - (caret.y + caret.h)));
     // It grows a line at a time from its foot, up to eight, and comes back when the draft goes.
     float before = one.h;
     for (int lines = 2; lines <= 10; ++lines) {
