@@ -19,7 +19,8 @@ Matches(k) ==
     LET s == Trace[k] IN
     /\ epoch = s.epoch
     /\ \A x \in TraceSlots :
-           /\ IF s.live[x] = "none" THEN ~T!Live(x)
+           /\ (s.live[x] = "kept") <=> (term[x].state = "kept")
+           /\ IF s.live[x] \in {"none", "kept"} THEN ~T!Live(x)
               ELSE T!Live(x) /\ term[x].state = s.live[x] /\ term[x].size = s.size[x]
            /\ delivered[x] = s.delivered[x]
     /\ \A c \in TraceClients :
@@ -42,7 +43,9 @@ TraceNext ==
        CASE s.op = "create"  -> T!Create(s.c)
          [] s.op = "input"   -> T!Input(s.c, s.x)
          [] s.op = "resize"  -> T!Resize(s.c, s.x, s.z)
-         [] s.op = "close"   -> T!Close(s.c, s.x)
+         [] s.op = "close"   -> T!Close(s.c, s.x, s.z)
+         [] s.op = "reopen"  -> T!Reopen(s.c)
+         [] s.op = "expire"  -> T!Expire(s.x)
          \* The book's id says which slot a create took; the model may take any free one.
          [] s.op = "deliver" -> /\ cursor[s.c] >= applied[s.c]
                                 /\ T!Deliver(s.c)
@@ -70,4 +73,5 @@ ModelSpec == T!SafeSpec
 NoInputUnlessRunning == T!NoInputUnlessRunning
 DetachKeepsRunning == T!DetachKeepsRunning
 RestartShown == T!RestartShown
+ReopenedLives == T!ReopenedLives
 =============================================================================

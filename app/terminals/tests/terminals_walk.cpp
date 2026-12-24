@@ -123,7 +123,7 @@ public:
     std::size_t records() const { return steps_.size(); }
 
     void step() {
-        static constexpr char kOps[] = "cciiiiiirrkkaaaaaaaaaeddlllRxsssss";
+        static constexpr char kOps[] = "cciiiiiirrkkKKoooaaaaaaaaaetddlllRxsssss";
         for (int tries = 0; tries < 400; ++tries) {
             const int c = static_cast<int>(below(kClients));
             const std::uint32_t x = below(kSlots) + 1;
@@ -156,10 +156,21 @@ public:
                     return did(c, "resize", x, z);
                 }
                 case 'k':
+                case 'K': {
                     if (!mine || !live) break;
                     if (w.linked) ack(c);
-                    w.window->close(t.id);
-                    return did(c, "close", x, 0);
+                    const std::uint32_t keep = below(2);
+                    w.window->close(t.id, keep * 100, 16);
+                    return did(c, "close", x, keep);
+                }
+                case 'o':
+                    if (!room || !w.linked) break;
+                    ack(c);
+                    w.window->reopen("again");
+                    return did(c, "reopen", 0, 0);
+                case 't':
+                    if (expire()) return;
+                    break;
                 case 'a':
                     if (w.linked && deliver(c)) return;
                     break;
@@ -208,7 +219,7 @@ public:
         };
         list(o, "live", kSlots, [&](std::uint32_t s) {
             const auto* e = entry(s);
-            o << '"' << (!e ? "none" : e->state == TerminalBook::State::Running ? "running" : "ended") << '"';
+            o << '"' << (!e ? "none" : e->kept ? "kept" : e->state == TerminalBook::State::Running ? "running" : "ended") << '"';
         });
         list(o, "size", kSlots, [&](std::uint32_t s) { o << (entry(s) ? entry(s)->columns : 0); });
         list(o, "delivered", kSlots, [&](std::uint32_t s) {
@@ -272,7 +283,8 @@ private:
         shells_ = std::make_shared<Shells>();
         const auto shells = shells_;
         const std::uint32_t epoch = fault_ == "epoch" ? 7 : 7 + run_;
-        centre_ = std::make_unique<TerminalCentre>(epoch, [shells] { return std::make_unique<WalkHost>(shells); });
+        centre_ = std::make_unique<TerminalCentre>(epoch, [shells] { return std::make_unique<WalkHost>(shells); },
+                                                   [this] { return now_ms_; });
         made_ = 0;
     }
 
@@ -314,6 +326,7 @@ private:
         Window& w = windows_[c];
         const auto& client = centre_->client(w.token);
         const std::uint64_t before = client.applied;
+        now_ms_ += 3;       // no two closes at one time
         shells_->spawned = 0;
         for (int i = 0; i < 200 && client.applied == before; ++i) w.server->tick(1);
         if (client.applied == before) return false;
@@ -326,6 +339,33 @@ private:
         return true;
     }
 
+    // The kept terminals' time passes: the oldest kept goes.
+    bool expire() {
+        std::set<TerminalId> before;
+        for (const auto& [id, e] : centre_->book().terminals()) {
+            if (e.kept) before.insert(id);
+        }
+        if (before.empty()) return false;
+        // Each was closed at a time of its own (deliver), so one goes; the clock is then set back, so that the others do
+        // not go with the next step, unrecorded.
+        const std::uint64_t now = now_ms_;
+        TerminalId gone = 0;
+        while (gone == 0 && now_ms_ < now + 200000) {
+            ++now_ms_;
+            centre_->pull();
+            for (const TerminalId id : before) {
+                if (centre_->book().find(id) == nullptr) gone = id;
+            }
+        }
+        now_ms_ = now;
+        if (gone == 0) {
+            fine_ = false;
+            return false;
+        }
+        record("expire", 0, static_cast<std::uint32_t>(gone));
+        return true;
+    }
+
     bool exit_one() {
         std::vector<TerminalId> running;
         for (const auto& [id, e] : centre_->book().terminals()) {
@@ -333,13 +373,14 @@ private:
         }
         if (running.empty()) return false;
         const TerminalId id = running[below(running.size())];
+        const bool kept = centre_->book().find(id)->kept;       // it goes, as one whose time is past
         auto v = std::make_shared<TerminalView>(*shells_->views[id]);
         v->ended = ended_line(false, 0);
         shells_->ended.emplace_back(id, v->ended);
         shells_->views[id] = v;
         shells_->changed = true;
         centre_->pull();
-        record("exit", 0, static_cast<std::uint32_t>(id));
+        record(kept ? "expire" : "exit", 0, static_cast<std::uint32_t>(id));
         return true;
     }
 
@@ -403,6 +444,7 @@ private:
     std::mt19937 rng_;
     std::string fault_;
     std::uint32_t run_ = 0;
+    std::uint64_t now_ms_ = 1000;
     int made_ = 0;
     bool fine_ = true;
     std::set<std::uint32_t> taken_;             // slots taken in this run

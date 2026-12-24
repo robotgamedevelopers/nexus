@@ -49,12 +49,14 @@ inline constexpr const char* kTerminalRestarted = "restarted";
 class TerminalCentre {
 public:
     // `make_host` is called at the first create: a server nobody opens a terminal on starts no thread.
-    TerminalCentre(std::uint32_t epoch, std::function<std::unique_ptr<TerminalHost>()> make_host);
+    // `now_ms` is a clock that only goes forward, for the kept terminals' time.
+    TerminalCentre(std::uint32_t epoch, std::function<std::unique_ptr<TerminalHost>()> make_host,
+                   std::function<std::uint64_t()> now_ms);
 
     std::uint32_t epoch() const { return book_.epoch(); }
     const TerminalBook& book() const { return book_; }
 
-    // Takes in what the host reports.
+    // Takes in what the host reports, and ends the kept terminals whose time is past.
     void pull();
     // The terminals to show, in id order, and a number that grows whenever they change.
     const std::vector<TerminalRef>& views() const { return views_; }
@@ -72,7 +74,9 @@ public:
 
 private:
     void refresh();
+    void close(const std::vector<TerminalId>& ids);
     TerminalBook book_;
+    std::function<std::uint64_t()> now_ms_;
     std::function<std::unique_ptr<TerminalHost>()> make_host_;
     std::unique_ptr<TerminalHost> host_;
     std::vector<TerminalRef> reported_;
@@ -113,7 +117,7 @@ private:
 struct TerminalRefusal {
     ActionKind kind = ActionKind::Create;
     TerminalId terminal = 0;        // for Input, Resize and Close
-    std::string opener;             // for Create
+    std::string opener;             // for Create and Reopen
     std::string why;                // a line of the server's, or kTerminalRestarted
 };
 
@@ -135,7 +139,10 @@ public:
     void create(const std::string& opener, const std::string& directory, std::uint32_t columns, std::uint32_t rows);
     void input(TerminalId id, std::string_view bytes);
     void resize(TerminalId id, std::uint32_t columns, std::uint32_t rows);
-    void close(TerminalId id);
+    // Its shell is kept `keep_seconds` for reopen, with at most `keep_most` kept; 0 of either ends it at once.
+    void close(TerminalId id, std::uint32_t keep_seconds = 0, std::uint32_t keep_most = 0);
+    // Shows the newest terminal kept again, its id its own and its opener `opener`; refused when none is.
+    void reopen(const std::string& opener);
 
     // Whether the server answered this link and runs terminals for it.
     bool served() const { return served_; }

@@ -117,39 +117,67 @@ std::string random_token() {
 
 // ---- The centre ----
 
-TerminalCentre::TerminalCentre(std::uint32_t epoch, std::function<std::unique_ptr<TerminalHost>()> make_host)
-    : book_(epoch), make_host_(std::move(make_host)) {}
+TerminalCentre::TerminalCentre(std::uint32_t epoch, std::function<std::unique_ptr<TerminalHost>()> make_host,
+                               std::function<std::uint64_t()> now_ms)
+    : book_(epoch), now_ms_(std::move(now_ms)), make_host_(std::move(make_host)) {}
+
+void TerminalCentre::close(const std::vector<TerminalId>& ids) {
+    for (const TerminalId id : ids) {
+        TerminalEffect e;
+        e.kind = TerminalEffect::Kind::Close;
+        e.id = id;
+        if (host_) host_->post(std::move(e));
+    }
+}
 
 bool TerminalCentre::apply(const std::string& token, std::uint64_t number, TerminalAction& action, bool owner) {
     Client& c = clients_[token];
     if (number != c.applied + 1) return false;
     c.applied = number;
-    TerminalOutcome out = book_.apply(action, owner);
+    const ActionKind kind = action.kind;
+    TerminalOutcome out = book_.apply(action, owner, now_ms_());
+    close(out.ends);
     if (!out.refused.empty()) {
         c.refusals.emplace(number, std::move(out.refused));
         return true;
     }
-    if (out.effect.kind == TerminalEffect::Kind::None) return true;
+    const bool shown_changes = kind == ActionKind::Close || kind == ActionKind::Reopen;
+    if (out.effect.kind == TerminalEffect::Kind::None) {
+        if (shown_changes) refresh();
+        return true;
+    }
     if (!host_ && make_host_) host_ = make_host_();
-    const bool closed = out.effect.kind == TerminalEffect::Kind::Close;
     if (host_) host_->post(std::move(out.effect));
-    if (closed) refresh();
+    if (shown_changes) refresh();
     return true;
 }
 
 void TerminalCentre::pull() {
+    if (!host_) return;
+    close(book_.expire(now_ms_()));
     TerminalReport report;
-    if (!host_ || !host_->pull(report)) return;
-    for (auto& [id, how] : report.ended) book_.ended(id, std::move(how));
+    if (!host_->pull(report)) return;
+    for (auto& [id, how] : report.ended) {
+        if (book_.ended(id, std::move(how))) close({id});
+    }
     reported_ = std::move(report.views);
     refresh();
 }
 
-// A terminal closed since the host's report is the book's word: it is not shown.
+// A terminal closed since the host's report, or kept, is the book's word: it is not shown. One reopened is shown under
+// the name the window that did it gave.
 void TerminalCentre::refresh() {
     views_.clear();
     for (const TerminalRef& v : reported_) {
-        if (book_.find(v->id) != nullptr) views_.push_back(v);
+        const TerminalBook::Entry* e = book_.find(v->id);
+        if (e == nullptr || e->kept) continue;
+        if (e->reopened_as.empty() || e->reopened_as == v->opener) {
+            views_.push_back(v);
+            continue;
+        }
+        auto named = std::make_shared<TerminalView>(*v);
+        named->opener = e->reopened_as;
+        views_.push_back(std::move(named));
     }
     ++revision_;
 }
@@ -260,7 +288,9 @@ void TerminalServerLink::take(std::uint8_t type, ByteSpan body) {
     a.opener = r.str_at_most(kMaxToken);
     a.directory = r.str_at_most(kMaxText);
     a.input = r.str_at_most(kMaxTerminalInput);
-    if (!r.ok() || epoch != centre_.epoch() || kind < 1 || kind > 4) {
+    a.keep_seconds = r.u32();
+    a.keep_most = r.u32();
+    if (!r.ok() || epoch != centre_.epoch() || kind < 1 || kind > 5) {
         wipe(a.input);
         return;                     // another run's: the window learns of this run from its welcome
     }
@@ -434,6 +464,8 @@ void TerminalWindowLink::tick() {
         w.str(o.action.opener);
         w.str(o.action.directory);
         w.str(o.action.input);
+        w.u32(o.action.keep_seconds);
+        w.u32(o.action.keep_most);
         const bool ok = send(kAction, w.out());
         wipe_bytes(w.out());
         if (!ok) break;             // the link is full: the rest goes later, in order
@@ -478,10 +510,19 @@ void TerminalWindowLink::resize(TerminalId id, std::uint32_t columns, std::uint3
     add(std::move(a));
 }
 
-void TerminalWindowLink::close(TerminalId id) {
+void TerminalWindowLink::reopen(const std::string& opener) {
+    TerminalAction a;
+    a.kind = ActionKind::Reopen;
+    a.opener = cut(opener, kMaxToken);
+    add(std::move(a));
+}
+
+void TerminalWindowLink::close(TerminalId id, std::uint32_t keep_seconds, std::uint32_t keep_most) {
     TerminalAction a;
     a.kind = ActionKind::Close;
     a.terminal = id;
+    a.keep_seconds = keep_seconds;
+    a.keep_most = keep_most;
     add(std::move(a));
 }
 

@@ -120,7 +120,8 @@ struct Rig {
     TerminalWindowLink window;
 
     explicit Rig(std::function<ShellLaunch()> launch = shell, ScreenFactory factory = screens())
-        : centre(1, [launch, factory] { return std::make_unique<TerminalRunner>(launch, factory); }),
+        : centre(1, [launch, factory] { return std::make_unique<TerminalRunner>(launch, factory); },
+                 [this] { return now_ms; }),
           server(std::make_unique<TerminalServerLink>(centre, pair.server_side(), true)), window(pair.window_side()) {}
 
     void step() {
@@ -169,6 +170,7 @@ struct Rig {
         return id;
     }
     int opened = 0;
+    std::uint64_t now_ms = 0;
 };
 
 int pid_in(const std::string& file) {
@@ -259,6 +261,19 @@ void test_close() {
     std::vector<TerminalRefusal> refused;
     CHECK(r.until([&] { refused = r.window.take_refusals(); return !refused.empty(); }));
     CHECK(refused[0].why.find("no terminal") != std::string::npos);
+    // Kept: its shell runs on, unseen, and comes back with what it did meanwhile; then its time passes.
+    const TerminalId kept = r.open();
+    r.window.input(kept, "echo $$ > " + work + "/pid; sleep 0.2; echo meanwhile-$((6*7))\r");
+    r.window.close(kept, 600, 16);
+    CHECK(r.until([&] { return r.window.unanswered() == 0 && r.find(kept) == nullptr; }));
+    r.window.reopen("back");
+    CHECK(r.shows(kept, "meanwhile-42") && r.find(kept)->opener == "back");
+    r.window.close(kept, 600, 16);
+    CHECK(r.until([&] { return r.window.unanswered() == 0 && r.find(kept) == nullptr; }));
+    CHECK(::kill(pid_in(work + "/pid"), 0) == 0);
+    r.now_ms = 600000;
+    r.step();
+    CHECK(gone(pid_in(work + "/pid")));
     // One that ignores the hang-up and the request to end is killed.
     const TerminalId stubborn = r.open();
     r.window.input(stubborn, "trap '' HUP TERM; echo $$ > " + work + "/stubborn; echo stubborn-$((40+2)); sleep 60\r");

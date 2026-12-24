@@ -9,6 +9,8 @@
 #include <poll.h>
 
 #include <cerrno>
+#include <chrono>
+#include <cstdint>
 #include <memory>
 
 namespace nexus::app::engine {
@@ -27,6 +29,10 @@ void UnifiedServerEngine::open_terminals(sync::ChannelTransport& transport) {
                 }
                 return std::make_unique<terminals::TerminalRunner>(
                     [] { return terminals::login_shell(core::platform::environment_entries()); }, std::move(screens));
+            },
+            [] {
+                return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch()).count());
             });
     }
     // Who the link belongs to is known from how it was made: the local pair core gives this engine is the owner's.

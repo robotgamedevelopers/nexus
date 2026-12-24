@@ -52,7 +52,9 @@ TerminalAction on(ActionKind kind, TerminalId id, std::string input = {}) {
     return a;
 }
 
-TerminalOutcome apply(TerminalBook& book, TerminalAction a, bool owner) { return book.apply(a, owner); }
+TerminalOutcome apply(TerminalBook& book, TerminalAction a, bool owner, std::uint64_t now_ms = 0) {
+    return book.apply(a, owner, now_ms);
+}
 
 void test_book() {
     TerminalBook book(7);
@@ -178,6 +180,54 @@ void test_modes() {
     CHECK(m.text().empty());
     m.feed("\x1b[?" + std::string(200, '1') + "h");
     CHECK(m.text().empty());
+}
+
+TerminalAction closing(TerminalId id, std::uint32_t seconds, std::uint32_t most) {
+    TerminalAction a = on(ActionKind::Close, id);
+    a.keep_seconds = seconds;
+    a.keep_most = most;
+    return a;
+}
+
+// Undo close: v1.0.80's tests/window/test_terminal_undo.cpp, its list's cases.
+void test_undo() {
+    TerminalBook book(7);
+    std::vector<TerminalId> id;
+    for (int i = 0; i < 5; ++i) id.push_back(apply(book, create(), true).effect.id);
+    const auto reopen = [&](std::uint64_t now) {
+        TerminalAction a = create("again");
+        a.kind = ActionKind::Reopen;
+        return apply(book, a, true, now);
+    };
+    CHECK(contains(reopen(0).refused, "no closed terminal"));
+    // Kept: no effect on the shell, and no longer there to be typed into or closed again.
+    auto o = apply(book, closing(id[0], 600, 2), true, 1000);
+    CHECK(o.refused.empty() && o.effect.kind == TerminalEffect::Kind::None && o.ends.empty() && book.find(id[0])->kept);
+    CHECK(contains(apply(book, on(ActionKind::Input, id[0], "x"), true).refused, "no terminal"));
+    CHECK(contains(apply(book, on(ActionKind::Close, id[0]), true).refused, "no terminal"));
+    // The newest comes back first, with the name it is reopened by.
+    CHECK(apply(book, closing(id[1], 600, 2), true, 2000).ends.empty());
+    CHECK(reopen(3000).refused.empty() && !book.find(id[1])->kept && book.find(id[1])->reopened_as == "again");
+    CHECK(apply(book, on(ActionKind::Input, id[1], "x"), true).effect.kind == TerminalEffect::Kind::Write);
+    // Past the most kept, the oldest ends.
+    CHECK(apply(book, closing(id[1], 600, 2), true, 4000).ends.empty());
+    o = apply(book, closing(id[2], 600, 2), true, 5000);
+    CHECK(o.ends == std::vector<TerminalId>{id[0]} && book.find(id[0]) == nullptr);
+    // Its time: not before, and at it.
+    CHECK(book.expire(603999).empty());
+    CHECK(book.expire(604000) == std::vector<TerminalId>{id[1]} && book.find(id[1]) == nullptr);
+    // One whose time passed is not brought back by a reopen that comes first.
+    o = reopen(700000);
+    CHECK(contains(o.refused, "no closed terminal") && o.ends == std::vector<TerminalId>{id[2]});
+    // A kept shell that ends goes; 0 seconds, 0 kept, or an ended shell ends at once.
+    CHECK(apply(book, closing(id[3], 600, 16), true, 0).ends.empty());
+    CHECK(book.ended(id[3], "exited with code 0") && book.find(id[3]) == nullptr);
+    CHECK(!book.ended(id[4], "exited with code 0") && book.find(id[4]) != nullptr);
+    CHECK(apply(book, closing(id[4], 600, 16), true, 0).effect.kind == TerminalEffect::Kind::Close);
+    const TerminalId a = apply(book, create(), true).effect.id, b = apply(book, create(), true).effect.id;
+    CHECK(apply(book, closing(a, 0, 16), true, 0).effect.kind == TerminalEffect::Kind::Close);
+    CHECK(apply(book, closing(b, 600, 0), true, 0).effect.kind == TerminalEffect::Kind::Close);
+    CHECK(book.terminals().empty());
 }
 
 TerminalRef view(TerminalId id, std::vector<std::string> rows, std::string ended = {}) {
@@ -357,6 +407,7 @@ private:
 
 struct Rig {
     Shells shells;
+    std::uint64_t now_ms = 0;
     std::unique_ptr<TerminalCentre> centre;
     sync_ns::MemoryChannelPair pair;
     std::unique_ptr<TerminalServerLink> server;
@@ -371,7 +422,8 @@ struct Rig {
     void start(std::uint32_t epoch) {
         server.reset();
         shells = Shells{};
-        centre = std::make_unique<TerminalCentre>(epoch, [this] { return std::make_unique<FakeHost>(shells); });
+        centre = std::make_unique<TerminalCentre>(epoch, [this] { return std::make_unique<FakeHost>(shells); },
+                                                  [this] { return now_ms; });
         server = std::make_unique<TerminalServerLink>(*centre, pair.server_side(), owner);
     }
     void drop() {
@@ -556,6 +608,29 @@ void test_link() {
         CHECK(r.window->unanswered() == 0);
     }
     {
+        // Undo close over the link: gone from every window, then back, the same terminal, under the asker's name.
+        Rig r;
+        const TerminalId id = r.open();
+        r.window->close(id, 600, 16);
+        r.pump();
+        CHECK(r.window->terminals().empty() && r.shells.closed == 0);
+        r.window->reopen("tab-9");
+        r.pump();
+        CHECK(r.window->terminals().size() == 1 && r.window->terminals()[0]->id == id &&
+              r.window->terminals()[0]->opener == "tab-9");
+        r.window->input(id, "back");
+        r.window->close(id, 600, 16);
+        r.pump();
+        CHECK(r.shells.written == "back" && r.window->terminals().empty() && r.shells.closed == 0);
+        r.now_ms = 600000;
+        r.pump();
+        CHECK(r.shells.closed == 1);
+        r.window->reopen("tab-10");
+        r.pump();
+        const auto refused = r.window->take_refusals();
+        CHECK(refused.size() == 1 && refused[0].kind == ActionKind::Reopen && refused[0].opener == "tab-10");
+    }
+    {
         // A link that is not the owner's gets no shell and sees no terminal.
         Rig r;
         (void)r.open();
@@ -615,6 +690,7 @@ void test_link() {
 
 int main() {
     test_book();
+    test_undo();
     test_modes();
     test_paint();
     test_history();

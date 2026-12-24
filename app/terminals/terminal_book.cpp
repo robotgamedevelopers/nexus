@@ -25,7 +25,22 @@ const TerminalBook::Entry* TerminalBook::find(TerminalId id) const {
     return it == terminals_.end() ? nullptr : &it->second;
 }
 
-TerminalOutcome TerminalBook::apply(TerminalAction& action, bool owner) {
+void TerminalBook::drop_kept(std::size_t at, std::vector<TerminalId>& ends) {
+    ends.push_back(kept_[at].id);
+    terminals_.erase(kept_[at].id);
+    kept_.erase(kept_.begin() + static_cast<std::ptrdiff_t>(at));
+}
+
+std::vector<TerminalId> TerminalBook::expire(std::uint64_t now_ms) {
+    std::vector<TerminalId> ends;
+    for (std::size_t i = 0; i < kept_.size();) {
+        if (now_ms >= kept_[i].until_ms) drop_kept(i, ends);
+        else ++i;
+    }
+    return ends;
+}
+
+TerminalOutcome TerminalBook::apply(TerminalAction& action, bool owner, std::uint64_t now_ms) {
     TerminalOutcome out;
     std::string input = std::move(action.input);
     action.input.clear();
@@ -50,8 +65,17 @@ TerminalOutcome TerminalBook::apply(TerminalAction& action, bool owner) {
         terminals_.emplace(id, std::move(e));
         return out;
     }
+    if (action.kind == ActionKind::Reopen) {
+        out.ends = expire(now_ms);
+        if (kept_.empty()) return refuse("no closed terminal is kept");
+        Entry& newest = terminals_[kept_.back().id];
+        newest.kept = false;
+        newest.reopened_as = action.opener;
+        kept_.pop_back();
+        return out;
+    }
     const auto it = terminals_.find(action.terminal);
-    if (it == terminals_.end()) {
+    if (it == terminals_.end() || it->second.kept) {
         return refuse(action.terminal != 0 && epoch_of(action.terminal) != epoch_
                           ? named(action.terminal) + " ended when the server restarted"
                           : "there is no " + named(action.terminal));
@@ -60,6 +84,7 @@ TerminalOutcome TerminalBook::apply(TerminalAction& action, bool owner) {
     out.effect.id = action.terminal;
     switch (action.kind) {
         case ActionKind::Create:
+        case ActionKind::Reopen:
             break;  // above
         case ActionKind::Input:
             if (e.state != State::Running) {
@@ -82,6 +107,12 @@ TerminalOutcome TerminalBook::apply(TerminalAction& action, bool owner) {
             out.effect.rows = e.rows;
             return out;
         case ActionKind::Close:
+            if (e.state == State::Running && action.keep_seconds > 0 && action.keep_most > 0) {
+                e.kept = true;
+                kept_.push_back({action.terminal, now_ms + std::uint64_t{action.keep_seconds} * 1000u});
+                while (kept_.size() > action.keep_most) drop_kept(0, out.ends);
+                return out;
+            }
             out.effect.kind = TerminalEffect::Kind::Close;
             terminals_.erase(it);
             return out;
@@ -89,11 +120,18 @@ TerminalOutcome TerminalBook::apply(TerminalAction& action, bool owner) {
     return refuse("not a terminal's action");
 }
 
-void TerminalBook::ended(TerminalId id, std::string how) {
+bool TerminalBook::ended(TerminalId id, std::string how) {
     const auto it = terminals_.find(id);
-    if (it == terminals_.end() || it->second.state == State::Ended) return;
+    if (it == terminals_.end() || it->second.state == State::Ended) return false;
+    if (it->second.kept) {
+        std::vector<TerminalId> ends;
+        for (std::size_t i = 0; i < kept_.size(); ++i) {
+            if (kept_[i].id == id) return drop_kept(i, ends), true;
+        }
+    }
     it->second.state = State::Ended;
     it->second.ended = how.empty() ? std::string("ended") : std::move(how);
+    return false;
 }
 
 std::string ended_line(bool signaled, int code) {
