@@ -122,27 +122,6 @@ void test_conversation(const char* repo_root) {
     require(blue > 2000, "a compaction is a light blue bubble");
 
     require(sealed() != whole, "an entry that came did");
-    // What went wrong with a session is said, beside its credits being out.
-    {
-        sync::SessionStatusRecord wrong;
-        wrong.session_id = std::to_string(alpha.session_id);
-        wrong.driver_alive = true;
-        wrong.credits_out = true;
-        wrong.uncertain_dispatch = true;
-        require(sync::write_session_status_record(server.store(), wrong).is_ok(), "a status is stored");
-        desktop.shell().set_session_credits_out(alpha.session_id, window::OutOfCreditsStatus{true, 0, "fixture"});
-        server.pump_sync();
-        desktop.shell().sync_from_engine(*desktop.window_sync(), sync::LinkPhase::Connected, 0, 0.0, window::AnimationPolicy{});
-        const std::string said = state_now();
-        require(said.find("\"problem\":\"Prompt delivery unconfirmed") != std::string::npos,
-                ("a prompt whose delivery is not known is said: " + said).c_str());
-        desktop.shell().set_session_credits_out(alpha.session_id, window::OutOfCreditsStatus{});
-        wrong.uncertain_dispatch = false;
-        require(sync::write_session_status_record(server.store(), wrong).is_ok(), "and another");
-        server.pump_sync();
-        desktop.shell().sync_from_engine(*desktop.window_sync(), sync::LinkPhase::Connected, 0, 0.0, window::AnimationPolicy{});
-        require(state_now().find("\"problem\"") == std::string::npos, "credits alone have their own bubble");
-    }
 
     // The owner's goal: a word and a layout in the settings layer, then a colour in the script, each on the next frame.
     const auto layer = [&](const std::string& settings) {
@@ -185,6 +164,16 @@ void test_conversation(const char* repo_root) {
             "a broken edit leaves the last good window");
     save(source);
     require(near(0xaa, 0x22, 0x00) == 0, "and v1's come back with it gone");
+
+    // A driver that stops is said, and still when the credits are out beside it.
+    require(state_now().find("\"problem\"") == std::string::npos, "nothing is wrong yet");
+    host.inject_exit("alpha", 7);
+    require(desktop.pump_until([&] { return state_now().find("\"problem\":\"Driver stopped (exit 7)\"") != std::string::npos; }),
+            ("a driver that stopped is said under the conversation: " + state_now()).c_str());
+    desktop.shell().set_session_credits_out(alpha.session_id, window::OutOfCreditsStatus{true, 0, "fixture"});
+    require(state_now().find("\"problem\":\"Driver stopped") != std::string::npos, "beside the credits being out");
+    desktop.shell().set_session_credits_out(alpha.session_id, window::OutOfCreditsStatus{});
+    draw();
 
     require(near(0x25, 0x25, 0x25) > 8000 && near(0x15, 0x17, 0x1b) > 100000, "the conversation is in sight");
     desktop.shell().client_lock() = window::ClientLock(60.0, true);

@@ -585,6 +585,7 @@ void each_session_keeps_its_place() {
     Rig r;
     for (int i = 0; i < 60; ++i) r.add(Kind::Ai, "seven " + std::to_string(i));
     for (int i = 0; i < 60; ++i) r.add(Kind::Ai, "eight " + std::to_string(i), 8);
+    for (auto& e : r.facts.sessions[7]) e.entry_seq *= 10;   // room for entries that come between
     r.look();
     check(shows("seven 59"), "shown first, a session is at its newest entry");
     r.session = "8";
@@ -617,7 +618,6 @@ void each_session_keeps_its_place() {
     // Hide mode is changed on every tab: a view scrolled up is held by its entry though its tab was not the one in front.
     r.add(Kind::Ai, "the last");
     auto& entries = r.facts.sessions[7];
-    for (auto& e : entries) e.entry_seq *= 10;
     for (std::size_t i = 0; i < 20; ++i) {
         Entry bus;
         bus.entry_seq = entries[2 * i].entry_seq + 5;
