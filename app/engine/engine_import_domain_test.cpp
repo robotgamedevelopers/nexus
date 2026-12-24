@@ -7,6 +7,7 @@
 #include "app/migration/importer.h"
 #include "app/migration/tests/importer_v1_fixture.h"
 #include "nexus/vault/vault.h"
+#include "nexus/vault/wrap.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -76,6 +77,7 @@ void run(const std::string& base, const Case& c) {
     cfg.state_dir = to;
     cfg.repo_root = NEXUS_REPO_ROOT;
     cfg.driver_process_host_override = &host;
+    check(nexus::app::vault::make_file_server_wrap_key_store(to, cfg.vault_wrap_store).ok(), c.name + ": the wrapping key is found");
     engine::UnifiedServerEngine eng(cfg);
     const auto opened = eng.open();
     check(opened.ok(), c.name + ": v2's engine opens the import: " + opened.what);

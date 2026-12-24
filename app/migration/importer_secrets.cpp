@@ -140,6 +140,7 @@ public:
         machine_.clear();
         server_.clear();
         has_server_key_ = false;
+        kept_from_.clear();
         notices_.clear();
         if (!v1.stopped()) {
             notices_.push_back("v1 is running (or cannot be confirmed stopped), so no secret and no sign-in is carried: they "
@@ -273,8 +274,12 @@ private:
             const auto [at, added] = seat.emplace(name, vlt::SecretBytes());
             if (added) {
                 at->second = value;
+                kept_from_[{who, name}] = from;
             } else if (!same(at->second, value)) {
-                notices_.push_back(name + " for " + who + " has another value in " + from + ": not carried from there");
+                const auto kept = kept_from_.find({who, name});
+                notices_.push_back(name + " for " + who + " has two values: the one of " +
+                                   (kept == kept_from_.end() ? std::string("its Claude sign-in") : kept->second) +
+                                   " is carried, the one of " + from + " is not; set it again on v2 if that was the right one");
             }
         }
     }
@@ -474,6 +479,7 @@ private:
     std::string owner_, mas_owner_;
     Values machine_, server_;  // the login's store, while read() runs
     bool has_server_key_ = false;
+    std::map<std::pair<std::string, std::string>, std::string> kept_from_;  // (seat, name) -> where its value is from
     std::map<std::string, Values> seats_;
     std::vector<std::string> notices_;
     KindTally tally_;
