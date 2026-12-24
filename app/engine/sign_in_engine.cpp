@@ -134,7 +134,7 @@ void UnifiedServerEngine::open_sign_ins(const std::map<std::string, std::string>
             return store_claude_sign_in(where, vault::SecretBytes(std::string_view(record.bytes())), pause, *why);
         };
     };
-    env.no_login = [this](const std::string& account) {
+    env.over = [this](const std::string& account) {
         if (drivers_) (void)drivers_->login_answered(account, bus_clock_ ? bus_clock_->now_ms() : 0);
     };
     env.now_ms = [this] { return bus_clock_ ? bus_clock_->now_ms() : std::uint64_t{0}; };

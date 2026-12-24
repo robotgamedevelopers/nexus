@@ -327,7 +327,7 @@ void SignInRunner::tick() {
     // Moved out first: the hub may stop another while it is told.
     for (const auto& [name, id] : std::exchange(never_started_, {})) {
         hub_.sign_in_exited(name, id, "it was ended");
-        if (env_.no_login) env_.no_login(name);
+        if (env_.over) env_.over(name);
     }
     std::vector<std::string> names;
     for (const auto& [name, run] : runs_) names.push_back(name);
@@ -353,6 +353,7 @@ void SignInRunner::tick() {
         if (!end) continue;
         runs_.erase(name);
         ended(name, run, std::move(*end));
+        if (env_.over) env_.over(name);
         if (const auto next = waiting_.find(name); next != waiting_.end() && runs_.count(name) == 0) {
             const Waiting w = next->second;
             waiting_.erase(next);
@@ -365,7 +366,6 @@ void SignInRunner::ended(const std::string& name, const Run& run, LoginEnd end) 
     switch (end.kind) {
         case LoginEnd::Kind::Ended:
             hub_.sign_in_exited(name, run.id, end.why);
-            if (env_.no_login) env_.no_login(name);
             return;
         case LoginEnd::Kind::SignedIn:
             signed_in(name, name, run);

@@ -476,6 +476,74 @@ void waiting_start(const std::string& root) {
     drivers.set_login_gate({});
 }
 
+// Every way a sign-in ends without a login for the account lets a start that waits for one ask again. The wait has no
+// deadline of its own: a way that said nothing would leave the tab waiting for ever.
+void every_end_is_heard(const std::string& root) {
+    struct Way {
+        const char* name;
+        const char* provider;
+        std::string program;
+        std::string email;
+        std::function<void(Rig&)> end;      // what ends it, once its program runs
+    };
+    const std::string stays = "echo x > \"${0%/*}/runs\"; sleep 60";
+    const std::string saves = "printf '%s' '{\"claudeAiOauth\":{\"accessToken\":\"" + kSecret +
+        "\",\"refreshToken\":\"r\",\"expiresAt\":4102444800000,\"scopes\":[\"user:inference\"]}}' > \"$CLAUDE_CONFIG_DIR/.credentials.json\"";
+    const auto is = [](const std::string& who) {
+        return "if [ \"$1 $2\" = 'auth status' ]; then echo '{\"loggedIn\":true,\"authMethod\":\"claude.ai\",\"apiProvider\":\"firstParty\",\"email\":\"" +
+               who + "\"}'; exit 0; fi\n";
+    };
+    const auto drop = [](Rig& r) { r.server->secrets()->hub().drop_sign_ins(); };
+    const std::vector<Way> ways{
+        {"its program fails", "grok", "exit 1", {}, {}},
+        {"it ends well and leaves no login", "grok", "exit 0", {}, {}},
+        {"its program cannot be started", "grok", "exit 0", {}, [](Rig& r) { fs::remove(r.base / "bin/grok"); }},
+        {"the person cancels", "grok", "echo 'Visit https://accounts.x.ai/device and enter FXTR-0001 there'; sleep 60", {}, drop},
+        {"its time runs out", "grok", "echo 'Visit https://accounts.x.ai/device and enter FXTR-0001 there'; sleep 60", {},
+         [](Rig& r) { r.clock.advance(11 * 60 * 1000); }},
+        {"its window goes", "grok", "echo 'Visit https://accounts.x.ai/device and enter FXTR-0001 there'; sleep 60", {},
+         [](Rig& r) { r.desktop.reset(); }},
+        {"another account's login", "claude", is("ada@example.com") + saves, "pat@example.com", {}},
+        {"nobody's login", "claude", is("eve@example.com") + saves, "pat@example.com", {}},
+        {"a token that is none", "claude", "echo sk-ant-api03-made-up", {}, {}},
+    };
+    for (const Way& way : ways) {
+        Rig r("engine-sign-in-ends", way.provider, way.program, root, way.email, true);
+        auto& drivers = r.server->drivers();
+        int asked = 0;
+        drivers.set_login_gate([&](const drivers::SessionConfig&, std::string&) {
+            ++asked;
+            return drivers::DriverSessionManager::StartAnswer::Waits;
+        });
+        const std::string sid = r.session("alpha").config.session_id;
+        require(drivers.submit_prompt(sid, "hello", nullptr, false, r.clock.now_ms()).is_ok(), "the prompt is taken");
+        r.until([&] { return drivers.start_waits(sid); }, "the wait");
+        r.server->secrets()->hub().report_signed_in("acct-one", false);
+        r.until([&] { return r.offered(); }, "the offer");
+        auto& flows = r.server->secrets()->hub().sign_ins();
+        const auto flow = flows.flowOf("acct-one")->first;
+        const bool before = way.end && std::string(way.name) == "its program cannot be started";
+        if (before) way.end(r);
+        r.press();
+        if (way.end && !before) {
+            r.until([&] { return !r.pages.empty(); }, "the page");
+            (void)fetch(r.pages.back());
+            for (int i = 0; i < 20; ++i) r.desktop->pump(1);
+            asked = 0;
+            way.end(r);
+        }
+        const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (asked == 0 || (!way.end && flows.flowOf("acct-one") && flows.flowOf("acct-one")->first == flow)) {
+            if (std::chrono::steady_clock::now() > end) throw std::runtime_error(std::string("not heard: ") + way.name);
+            if (r.desktop) r.desktop->pump(1);
+            else (void)r.server->tick_bus();
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        require(r.session("alpha").queue.size() == 1, "the prompt is there still");
+        drivers.set_login_gate({});
+    }
+}
+
 // An AI's second Claude account: no home of the AI's stands in the way, as the login goes to the vault.
 void claude_second(const std::string& root) {
     Rig r("engine-sign-in-claude-second", "claude", "open '" + kCallback + "' || no opener\nprintf '%s\\r\\n' '" + kToken + "'", root);
@@ -544,6 +612,7 @@ int main(int argc, char** argv) {
     run("claude, its own email", [&] { claude_verified(root, "Pat@Example.com"); });
     run("claude, another account's", [&] { claude_verified(root, "ada@example.com"); });
     run("a start that waits", [&] { waiting_start(root); });
+    run("every end is heard", [&] { every_end_is_heard(root); });
     run("claude, a second account", [&] { claude_second(root); });
     run("claude, nobody's", [&] { claude_verified(root, "eve@example.com"); });
     run("restart", [&] { restart(root); });

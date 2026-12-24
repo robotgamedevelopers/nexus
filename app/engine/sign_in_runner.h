@@ -73,8 +73,9 @@ public:
         using Keep = std::function<bool(const signin::SecretValue& record, const std::function<bool()>& stopped,
                                         std::string* why)>;
         std::function<Keep(const std::string& account)> keep_claude;
-        // The account's sign-in ended with no login: a start that waits for one asks again, and hears no.
-        std::function<void(const std::string& account)> no_login;
+        // The account's sign-in is over, whichever way it ended (tick, the one place that hears an end): a start that waits
+        // for its login asks again, as nothing else would ever let it go.
+        std::function<void(const std::string& account)> over;
         std::function<std::uint64_t()> now_ms;
         // A test's run in place of the real one.
         std::function<signin::LoginEnd(const signin::LoginJob& job)> run;
