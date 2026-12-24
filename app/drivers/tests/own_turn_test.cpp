@@ -506,12 +506,17 @@ void a_stopped_ais_own_turn_is_interrupted(Harness h) {
 
 }  // namespace
 
-int main() {
-#define RUN(call)                       \
-    do {                                \
-        std::printf("RUN %s\n", #call); \
-        std::fflush(stdout);            \
-        call;                           \
+// A case's name as the argument runs that one alone.
+int main(int argc, char** argv) {
+    const std::string only = argc > 1 ? argv[1] : "";
+    int ran = 0;
+#define RUN(call)                                                                 \
+    do {                                                                          \
+        if (!only.empty() && std::string(#call).rfind(only + "(", 0) != 0) break; \
+        ++ran;                                                                    \
+        std::printf("RUN %s\n", #call);                                           \
+        std::fflush(stdout);                                                      \
+        call;                                                                     \
     } while (0)
     for (const Harness h : {Harness::Codex, Harness::Muse, Harness::Grok}) {
         RUN(a_steer_refused_after_the_end_goes_first_in_the_next_turn(h));
@@ -536,6 +541,7 @@ int main() {
     RUN(a_prompt_joins_codexs_own_turn());
     RUN(codexs_own_turn_ends_before_the_prompt_is_taken());
     RUN(a_prompt_refused_past_codexs_own_turn_ends_its_turn());
+    CHECK(ran > 0);
     std::printf("PASS own_turn_test\n");
     return 0;
 }

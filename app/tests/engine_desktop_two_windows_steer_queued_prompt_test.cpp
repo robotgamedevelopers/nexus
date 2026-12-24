@@ -1,3 +1,4 @@
+#include "app/tests/spoken_entries.h"
 #include "desktop_test_harness.h"
 
 #include <cstddef>
@@ -99,7 +100,7 @@ public:
         ci::Input enter;
         enter.kind = ci::InputKind::key_down;
         enter.key_sym = 13u;
-        window_.route_input(enter);
+        nexus::app::test::send_with_enter(window_, enter);
     }
 
     const window::SessionTranscript* transcript(std::uint64_t sid) {
@@ -334,10 +335,10 @@ void test_two_windows_steer_queued_prompt(const char* repo_root) {
                           return drv && drv->open_turn == 0 && drv->queue.empty() &&
                                  win_a.cursor_look(alpha_id) == sync::CursorLook::Grey &&
                                  win_b.cursor_look(alpha_id) == sync::CursorLook::Grey &&
-                                 va && va->streaming_text().empty() && va->committed_entries().size() == 5 &&
-                                 va->committed_entries()[4].text == kTurn2Answer &&
-                                 vb && vb->streaming_text().empty() && vb->committed_entries().size() == 5 &&
-                                 vb->committed_entries()[4].text == kTurn2Answer;
+                                 va && va->streaming_text().empty() && nexus::app::test::spoken(*va).size() == 5 &&
+                                 nexus::app::test::spoken(*va)[4].text == kTurn2Answer &&
+                                 vb && vb->streaming_text().empty() && nexus::app::test::spoken(*vb).size() == 5 &&
+                                 nexus::app::test::spoken(*vb)[4].text == kTurn2Answer;
                       }),
                       "both windows settled drained Turn 2 identically (5 entries, Grey cursor)");
         test::require(count_pending_outbox_rows(server.store()) == 0u &&
@@ -347,8 +348,8 @@ void test_two_windows_steer_queued_prompt(const char* repo_root) {
         win_a.verify_render_clean();
         win_b.verify_render_clean();
 
-        settled_entries = win_a.transcript(alpha_id)->committed_entries();
-        const auto& b_entries = win_b.transcript(alpha_id)->committed_entries();
+        settled_entries = nexus::app::test::spoken(*win_a.transcript(alpha_id));
+        const auto& b_entries = nexus::app::test::spoken(*win_b.transcript(alpha_id));
         test::require(settled_entries.size() == 5u && b_entries.size() == 5u,
                       "both windows hold exact 5 settled entries");
         for (std::size_t i = 0; i < settled_entries.size(); ++i) {
@@ -406,17 +407,17 @@ void test_two_windows_steer_queued_prompt(const char* repo_root) {
         const auto* va = win_a.transcript(alpha_id);
         const auto* vb = win_b.transcript(alpha_id);
         test::require(va && va->streaming_text().empty() &&
-                          va->committed_entries().size() == settled_entries.size() &&
+                          nexus::app::test::spoken(*va).size() == settled_entries.size() &&
                           vb && vb->streaming_text().empty() &&
-                          vb->committed_entries().size() == settled_entries.size(),
+                          nexus::app::test::spoken(*vb).size() == settled_entries.size(),
                       "both reopened windows preserved exact 5 entries");
         for (std::size_t i = 0; i < settled_entries.size(); ++i) {
-            test::require(va->committed_entries()[i].kind == settled_entries[i].kind &&
-                              va->committed_entries()[i].closed == settled_entries[i].closed &&
-                              va->committed_entries()[i].text == settled_entries[i].text &&
-                              vb->committed_entries()[i].kind == settled_entries[i].kind &&
-                              vb->committed_entries()[i].closed == settled_entries[i].closed &&
-                              vb->committed_entries()[i].text == settled_entries[i].text,
+            test::require(nexus::app::test::spoken(*va)[i].kind == settled_entries[i].kind &&
+                              nexus::app::test::spoken(*va)[i].closed == settled_entries[i].closed &&
+                              nexus::app::test::spoken(*va)[i].text == settled_entries[i].text &&
+                              nexus::app::test::spoken(*vb)[i].kind == settled_entries[i].kind &&
+                              nexus::app::test::spoken(*vb)[i].closed == settled_entries[i].closed &&
+                              nexus::app::test::spoken(*vb)[i].text == settled_entries[i].text,
                           "reopened Window A and Window B entries matched verbatim");
         }
         test::require(reopen_host.spawned_specs().empty() &&

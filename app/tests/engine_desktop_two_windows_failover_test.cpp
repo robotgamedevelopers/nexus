@@ -98,7 +98,7 @@ public:
         ci::Input enter;
         enter.kind = ci::InputKind::key_down;
         enter.key_sym = 13u;
-        window_.route_input(enter);
+        nexus::app::test::send_with_enter(window_, enter);
     }
 
     const window::SessionTranscript* transcript(std::uint64_t sid) const {

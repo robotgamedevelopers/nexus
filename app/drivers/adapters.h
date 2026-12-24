@@ -380,6 +380,8 @@ private:
     // Each active Claude child's {model, effort} again from claude_runs_; true when one changed.
     bool refresh_claude_child_runs();
     void clear_antigravity_turn_children(std::vector<proto::DriverMessage>* events_out);
+    void note_claude_compaction(const JsonValue& doc, std::string_view subtype,
+                                std::vector<proto::DriverMessage>& events_out);
     void emit_codex_item(const JsonValue& item, std::uint64_t active_turn,
                          std::vector<proto::DriverMessage>& events_out);
     void emit_codex_image(const JsonValue& item, std::uint64_t active_turn,
@@ -414,6 +416,8 @@ private:
     void send_account_check(std::string_view method);
     bool account_check_answered(const JsonValue& doc, std::uint64_t active_turn,
                                 std::vector<proto::DriverMessage>& events_out);
+    bool compacting_ = false;           // the harness said it began compacting and has not said it ended
+    bool compact_boundary_ = false;     // Claude: its compact_boundary came while it ran
     bool codex_thread_bound_ = false;
     // Row 2.3: the request that opened this process's session (ACP session/new or session/load, Muse session/start)
     // until it is answered, and the id it loaded ("" for a new one). encode_session_open records them; its answer

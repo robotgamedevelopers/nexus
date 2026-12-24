@@ -20,6 +20,7 @@ struct Spec {
     std::optional<PrKitBackground> background;
     std::optional<PrColor> fill;
     std::optional<float> radius;
+    std::optional<int> level;
     std::array<std::optional<Border>, 4> borders;   // by PrRectSide
     std::vector<Element*> children;
 };
@@ -41,6 +42,7 @@ public:
         std::optional<PrKitJustify> justify;
         std::optional<PrKitOverflow> overflow;
         std::optional<bool> wrap;
+        std::optional<double> level;
         PlaceSpec place;
         if (!r.length(node, "gap", gap, where) || !r.length(node, "padding", padding, where) ||
             !r.length(node, "padding_top", top, where) || !r.length(node, "padding_right", right, where) ||
@@ -49,7 +51,7 @@ public:
             !r.choice(node, "overflow", kOverflows, overflow, where) || !r.flag(node, "wrap", wrap, where) ||
             !r.choice(node, "background", kBackgrounds, next_.background, where) ||
             !r.color(node, "fill", next_.fill, where) || !r.length(node, "radius", next_.radius, where) ||
-            !read_borders(r, node, where) || !place.read(r, node, where)) {
+            !r.number(node, "level", -100, 100, level, where) || !read_borders(r, node, where) || !place.read(r, node, where)) {
             return false;
         }
         next_.box.direction = shape_ == Shape::Row ? PrKitDirection_Row : PrKitDirection_Column;
@@ -63,6 +65,7 @@ public:
         if (justify) next_.box.justify = *justify;
         next_.box.overflow = overflow.value_or(shape_ == Shape::Scroll ? PrKitOverflow_ScrollY : PrKitOverflow_Visible);
         next_.box.wrap = wrap.value_or(false);
+        if (level) next_.level = static_cast<int>(*level);
         next_.box.place = place.kit;
         return r.children(node, next_.children, where);
     }
@@ -116,6 +119,17 @@ private:
                     (void)name;
                     if (spec_.borders[side]) box.border[side] = prLayoutUnitFromPx(spec_.borders[side]->width);
                 }
+            });
+        }
+        if (spec_.level) {
+            f.restyle(node, [&](PrLayoutStyle& record) {
+                auto box = prLayoutBoxStyleRecord(f.tree, record.groups[PrLayoutGroup_Box]);
+                box.position = PrLayoutPosition_Relative;
+                box.zIndexed = 1;
+                record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(f.tree, &box);
+                auto effect = prLayoutEffectStyleRecord(f.tree, record.groups[PrLayoutGroup_Effect]);
+                effect.zIndex = *spec_.level;
+                record.groups[PrLayoutGroup_Effect] = prLayoutEffectStyleIntern(f.tree, &effect);
             });
         }
         if (!bordered && !spec_.fill && !spec_.radius) return;

@@ -2057,7 +2057,8 @@ void test_claude_steer_emits_stream_json() {
     }
     // Case A (timeout): boundary result with NO command_lifecycle ack must close turn after timeout,
     // requeue the untaken steer, and drain it immediately as turn 2 in that same poll_session call.
-    for (bool swap : {false, true}) {
+    // Another AI's message comes back as that AI's, through a swap too, and its entry is not made twice.
+    for (const auto& [swap, person] : {std::pair{false, true}, {true, true}, {false, false}, {true, false}}) {
         st::MemFs mem;
         std::unique_ptr<st::Store> store;
         CHECK(st::Store::open(mem, "/srv/claude-steer-timeout", st::OpenOptions{}, store).is_ok());
@@ -2078,7 +2079,9 @@ void test_claude_steer_emits_stream_json() {
         CHECK(mgr->create_or_update_session(sc).is_ok());
         CHECK(mgr->submit_prompt("s-cl-to", "initial prompt", nullptr, false).is_ok());
         CHECK(mgr->session("s-cl-to")->open_turn == 1);
-        CHECK(mgr->steer_open_turn("s-cl-to", "untaken-timeout-steer", true, nullptr, 1500).is_ok());
+        CHECK(mgr->steer_open_turn("s-cl-to", "untaken-timeout-steer", person, nullptr, 1500,
+                                   person ? std::nullopt
+                                          : std::optional(std::vector<std::string>{"nexus/rowan\nhi\n\nthere"})).is_ok());
         const std::size_t sent_before_close = sent.size();
 
         // Feed pre-steer boundary result (no command_lifecycle ack, no matching user_message_uuid).
@@ -2109,6 +2112,13 @@ void test_claude_steer_emits_stream_json() {
         CHECK(snap->queue.empty());
         CHECK(sent.size() > sent_before_close);
         CHECK(sent.back().find("untaken-timeout-steer") != std::string::npos);
+        CHECK(snap->open_turn_is_peer == !person);
+        std::size_t bus = 0, raw = 0;
+        for (const auto& item : snap->transcript) {
+            bus += item.kind == SessionSnapshot::TranscriptItem::Kind::Bus ? 1u : 0u;
+            raw += item.text == "untaken-timeout-steer" ? 1u : 0u;
+        }
+        CHECK(bus == (person ? 0u : 1u) && raw == (person ? 1u : 0u));
     }
 
     // Case B (second result without ack): a second result arriving while still awaiting ack for an

@@ -14,6 +14,7 @@
 //      spawned_specs == 1), and full server + desktop reopen preserves both turns
 //      verbatim with zero replay (sends == 2, stop_requests == 1, spawned_specs == 1).
 #include "desktop_test_harness.h"
+#include "app/sync/session_action.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -103,7 +104,7 @@ public:
         ci::Input enter;
         enter.kind = ci::InputKind::key_down;
         enter.key_sym = 13u;
-        window_.route_input(enter);
+        nexus::app::test::send_with_enter(window_, enter);
     }
 
     void press_stop(bool repeated = false) {
@@ -240,13 +241,16 @@ void run_two_windows_stop_sync_test(const char* repo_root) {
         sync::MemoryChannelPair link_b;
         sync::ServerSync sync_b(server.store(), link_b.server_side(), make_server_options());
         sync_b.set_active_connection(2);
-        sync_b.set_command_handler(sync::make_submit_prompt_command_handler(
+        // As the engine's own channel (UnifiedServerEngine::start_sync_channel): prompts, and the acts on a session.
+        const sync::PromptSessionValidator may_act =
             [](const sync::SyncCommand&, const sync::SubmitPromptRequest& req, store::Transaction& tx) {
                 if (!tx.get(drivers::DriverSessionManager::kSessionKind, req.session_id)) {
                     return sync::Status::make(sync::Code::NotFound, "unknown session");
                 }
                 return sync::Status::ok();
-            }));
+            };
+        sync_b.set_command_handler(sync::make_submit_prompt_command_handler(
+            may_act, {}, sync::make_session_action_command_handler(may_act)));
         check(sync_b.start().is_ok(), "start Window B ServerSync");
         WindowPeer win_b(cfg_b);
         win_b.open(link_b.window_side());

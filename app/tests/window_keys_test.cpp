@@ -171,6 +171,35 @@ int main() {
     chord("every modifier", Mac, 'c', mod::shift | mod::control | mod::alt | mod::super, "Command+Option+Control+Shift+C");
     chord("caps lock is no modifier", Mac, 'C', mod::super | mod::caps_lock, "Command+C");
 
+    // Which keys may type a character: told to no script at a secret's card or a locked window.
+    struct Types {
+        const char* what;
+        KeyPlatform platform;
+        std::uint32_t sym, modifiers;
+        bool may;
+    };
+    for (const Types& row : {
+             Types{"a letter", Mac, 'q', 0, true}, Types{"a capital", Linux, 'Q', mod::shift, true},
+             Types{"space", Windows, 0x20, 0, true}, Types{"a keypad's digit", Linux, 0xFFB7, 0, true},
+             Types{"a key with no name (a dead key)", Linux, 0xFE51, 0, true},
+             Types{"Option-E", Mac, 'e', mod::alt, true}, Types{"Option-Shift-E", Mac, 'e', mod::alt | mod::shift, true},
+             Types{"AltGr-E, Windows", Windows, 'E', mod::alt | mod::control, true},
+             Types{"Control-Shift-U, Linux", Linux, 'u', mod::control | mod::shift, true},
+             Types{"an Alt code's digit", Windows, 0x62, mod::alt, true},
+             Types{"the same with Num Lock off", Windows, 0x28, mod::alt, true},
+             Types{"a hex Alt code's digit", Windows, 'E', mod::alt, true},
+             Types{"Enter", Mac, 0x0D, 0, false}, Types{"Escape", Linux, 0xFF1B, 0, false}, Types{"F5", Windows, 0x74, 0, false},
+             Types{"an arrow", Windows, 0x28, 0, false}, Types{"Command-Up, Linux", Linux, 0xFF52, mod::alt, false},
+             Types{"Command-Q, Mac", Mac, 'q', mod::super, false}, Types{"Command-Shift-A, Linux", Linux, 'a', mod::alt | mod::shift, false},
+         }) {
+        nexus::core::interface::Input input;
+        input.key_sym = row.sym;
+        input.modifiers = row.modifiers;
+        if (nexus::app::engine::key_may_type(input, row.platform) == row.may) continue;
+        ++g_failures;
+        std::fprintf(stderr, "FAILED: %s, %s: may type\n", row.what, nexus::app::engine::key_platform_name(row.platform));
+    }
+
     // The named keys.
     struct Name {
         const char* name;
