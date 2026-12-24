@@ -162,6 +162,7 @@ struct FriendEvent {
     std::size_t flips = 0;
     std::size_t returned = 0;
     std::optional<std::size_t> children_at_event;
+    std::string cause;  // why it went offline (down, signed out or off duty); empty for every other event
 };
 
 struct Undelivered {

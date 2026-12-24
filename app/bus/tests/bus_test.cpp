@@ -1512,6 +1512,69 @@ void test_scheduled_and_repeating() {
     check(bus.tick() == 0, "recipient cancellation prevents delivery");
 }
 
+// v1 friend_notes.cpp outagesLine (tests/store/durable_test.cpp:1354): a friend down and back six times is one line, with
+// how often, the first and last cause and where it is now; other news is kept as it came; once is said as it came.
+void test_repeated_outages_are_one_line() {
+    FriendNotes notes;
+    const auto off = [](const std::string&) { return KindsOff{0}; };
+    const auto ai = [](const char* name) {
+        FriendStatus f;
+        f.name = name;
+        f.state = "idle";
+        f.model = "opus";
+        return f;
+    };
+    FriendStatus johnny = ai("johnny");
+    const FriendStatus bo = ai("bo");
+    std::uint64_t now = 1'796'000'000'000;  // 2026-11-30T00:53:20Z
+    notes.observe(now, {johnny, bo}, {}, off);
+    FriendStatus down = johnny;
+    down.state = "down";
+    for (int i = 0; i < 6; ++i) {
+        down.offline = "driver down since 2026-11-30T00:5" + std::to_string(i) + ":00Z: " +
+                       (i == 0 ? "its harness exited with status 1" : "The ACP harness ended the turn before completion");
+        notes.observe(now += 60'000, {down, bo}, {}, off);
+        down.restarts_today = ++johnny.restarts_today;
+        notes.observe(now += 1'000, {johnny, bo}, {}, off);
+    }
+    auto said = notes.ready("bo", now);
+    check(said.size() == 1 &&
+              said[0] == "Your friends since your last turn:\n- Johnny went offline and came back 6 times since your last "
+                         "turn (first at 2026-11-30T00:54:20Z: its harness exited with status 1; last at "
+                         "2026-11-30T00:59:25Z: The ACP harness ended the turn before completion); its driver was "
+                         "restarted to recover it 6 times, so its background work may be gone; online now.",
+          "six outages are one line");
+    down.offline = "driver down since 2026-11-30T01:00:00Z: starts held after 3 failed starts";
+    notes.observe(now += 60'000, {down, bo}, {}, off);
+    said = notes.ready("bo", now);
+    check(said.size() == 1 && said[0].find("- Johnny went offline 7 times and came back 6 times since") != std::string::npos &&
+              said[0].find("; offline now (driver down since 2026-11-30T01:00:00Z: starts held after 3 failed starts).") !=
+                  std::string::npos,
+          "still down: the same line says so");
+    // Off duty twice, back twice (Stella's row).
+    notes.observe(now += 1'000, {johnny, bo}, {}, off);
+    notes.given("bo", now);
+    FriendStatus rests = johnny;
+    rests.off_duty = true;
+    for (int i = 0; i < 2; ++i) {
+        notes.observe(now += 1'000, {rests, bo}, {}, off);
+        notes.observe(now += 1'000, {johnny, bo}, {}, off);
+    }
+    said = notes.ready("bo", now);
+    check(said.size() == 1 && said[0].find("Johnny went offline and came back 2 times") != std::string::npos &&
+              said[0].find(": off duty); online now.") != std::string::npos &&
+              said[0].find('\n') == said[0].rfind('\n'),
+          "off duty and back twice is one line");
+    // Once is said as it came: two lines.
+    notes.given("bo", now);
+    notes.observe(now += 1'000, {rests, bo}, {}, off);
+    notes.observe(now += 1'000, {johnny, bo}, {}, off);
+    said = notes.ready("bo", now);
+    check(said.size() == 1 && said[0].find("went offline") == std::string::npos &&
+              said[0].find("Johnny is back online.") != std::string::npos,
+          "one outage is said as it came");
+}
+
 void test_newest_open_notes() {
     for (const bool legacy : {false, true}) {
         MemoryStoreBackend store;
@@ -2393,6 +2456,7 @@ int main() {
     test_timer_notice_waits_for_idle();
     test_lone_overdue_wake();
     test_scheduled_and_repeating();
+    test_repeated_outages_are_one_line();
     test_newest_open_notes();
     test_board_cas_and_concurrency(false);
     test_board_cas_and_concurrency(true);

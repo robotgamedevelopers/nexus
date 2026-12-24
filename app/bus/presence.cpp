@@ -41,6 +41,65 @@ std::string live_line(const FriendEvent& event, const std::vector<FriendStatus>&
     return line;
 }
 
+// A friend going offline, coming back, or restarted to recover it: what repeats when it goes down again and again.
+bool outage(const FriendEvent& e) {
+    return !e.cause.empty() || e.kind == NoteKind::Online || e.kind == NoteKind::Restart;
+}
+
+// v1 friend_notes.cpp why: "driver down since <UTC>: <why>" says <why>; the line gives the time it came.
+std::string outage_why(const std::string& cause) {
+    constexpr std::string_view since = "driver down since ";
+    if (cause.compare(0, since.size(), since) != 0) return cause;
+    const auto colon = cause.find("Z: ", since.size());
+    return colon == std::string::npos ? std::string("driver down") : cause.substr(colon + 3);
+}
+
+// v1 friend_notes.cpp outagesLine: the one line for `about`'s outages, when it went offline twice or more or was
+// restarted twice or more; empty otherwise.
+std::string outages_line(const std::vector<FriendEvent>& events, const std::string& about,
+                         const std::vector<FriendStatus>& friends) {
+    std::size_t downs = 0, backs = 0, restarts = 0;
+    const FriendEvent *first = nullptr, *last = nullptr;
+    for (const auto& e : events) {
+        if (e.about != about || !outage(e)) continue;
+        if (!e.cause.empty()) {
+            ++downs;
+            if (first == nullptr) first = &e;
+            last = &e;
+        }
+        backs += e.kind == NoteKind::Online ? 1u : 0u;
+        restarts += e.kind == NoteKind::Restart ? 1u : 0u;
+    }
+    if (downs < 2 && restarts < 2) return {};
+    const auto times = [](std::size_t n) { return std::to_string(n) + (n == 1 ? " time" : " times"); };
+    std::string line = display_ai_name(about);
+    if (downs != 0) {
+        line += downs == backs ? " went offline and came back " + times(downs)
+                               : " went offline " + times(downs) + " and came back " + times(backs);
+        line += " since your last turn (";
+        if (downs > 1) line += "first at " + utc_time(first->since) + ": " + outage_why(first->cause) + "; last ";
+        line += "at " + utc_time(last->since) + ": " + outage_why(last->cause) + ")";
+        if (restarts != 0) {
+            line += "; its driver was restarted to recover it " + times(restarts) + ", so its background work may be gone";
+        }
+    } else {
+        line += "'s driver was restarted " + times(restarts) +
+                " since your last turn to recover it, so its background work may be gone";
+    }
+    const auto now = std::find_if(friends.begin(), friends.end(), [&](const FriendStatus& f) { return f.name == about; });
+    if (now != friends.end()) {
+        if (friend_down_or_signed_out(*now) || now->off_duty || now->out_of_credits) {
+            line += "; offline now (" + (!now->offline.empty() ? now->offline
+                                         : now->off_duty       ? std::string("off duty")
+                                         : now->out_of_credits ? std::string("out of credits")
+                                                               : std::string("driver down")) + ")";
+        } else {
+            line += "; online now";
+        }
+    }
+    return line + ".";
+}
+
 bool is_word_char(char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
            (c >= '0' && c <= '9') || c == '_' || c == '-';
@@ -273,9 +332,18 @@ std::vector<FriendEvent> FriendNotes::changes(const std::vector<FriendStatus>& b
         if (!friend_blocked(*was) && friend_blocked(now)) {
             say_unavailable(now.blocked && !friend_down_or_signed_out(now) ? NoteKind::Blocked : NoteKind::Stopped,
                             now);
+            if (friend_down_or_signed_out(now)) {
+                out.back().cause = !now.offline.empty() ? now.offline : now.state == "down" ? "driver down" : "signed out";
+            }
         }
         if (!was->off_duty && now.off_duty) {
             say_unavailable(NoteKind::Stopped, now);
+            out.back().cause = "off duty";
+        }
+
+        if (now.restarts_today > was->restarts_today) {
+            say(NoteKind::Restart, now.name,
+                now.name + "'s driver was restarted to recover it: its background work may be gone.");
         }
 
         const auto key = std::make_pair(now.name, now.account);
@@ -408,7 +476,21 @@ std::vector<std::string> FriendNotes::ready(const std::string& recipient, std::u
         if (hit->second.dropped > 0) {
             block += "\n- (" + std::to_string(hit->second.dropped) + " earlier changes let go)";
         }
-        for (const auto& e : hit->second.events) block += "\n- " + live_line(e, last_);
+        const auto& events = hit->second.events;
+        for (std::size_t i = 0; i < events.size(); ++i) {
+            const FriendEvent& e = events[i];
+            if (outage(e)) {
+                // A friend's repeated outages: one line, where its last stands.
+                const std::string line = outages_line(events, e.about, last_);
+                if (!line.empty()) {
+                    const bool later = std::any_of(events.begin() + static_cast<std::ptrdiff_t>(i) + 1, events.end(),
+                                                   [&](const FriendEvent& o) { return o.about == e.about && outage(o); });
+                    if (!later) block += "\n- " + line;
+                    continue;
+                }
+            }
+            block += "\n- " + live_line(e, last_);
+        }
         notes.push_back(std::move(block));
     }
     return notes;
