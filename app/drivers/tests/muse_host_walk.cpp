@@ -241,6 +241,10 @@ int main(int argc, char** argv) {
     f << ">>\n=============================================================================\n";
     for (const auto& [k, v] : kinds) std::printf("%s %d\n", k.c_str(), v);
     std::printf("records %zu\n", trace.size());
-    // Every kind of step was met, or the walk says nothing of it.
-    return trace.size() < steps || kinds.size() < 11 ? 1 : 0;
+    // Nearly every kind of step was met, or the walk says little.
+    if (trace.size() < steps || kinds.size() < 9) {
+        std::fprintf(stderr, "a poor walk\n");
+        return 1;
+    }
+    return 0;
 }

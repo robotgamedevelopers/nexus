@@ -391,8 +391,9 @@ struct Rig {
         for (int i = 0; i < n; ++i) (void)poll(step);
     }
     // Polls until the session's open is written: what a harness is asked before it is answered at once (Codex and Muse:
-    // initialize and the account's checks). Bounded: 10 polls of 10 ms.
+    // initialize and the account's checks). At least one poll: the open's time starts there. Bounded: 11 of 10 ms.
     void until_open() {
+        (void)poll(10);
         for (int i = 0; i < 10 && vendor.opens.empty(); ++i) (void)poll(10);
     }
     // Polls until the session has no open turn and nothing queued (bounded: 40 polls of 50 ms).

@@ -147,7 +147,7 @@ ModelLate ==
 
 \* The end of a turn that is not the open one, which has not begun in Muse.
 Stray ==
-    /\ turn = "waits"
+    /\ turn \in {"waits", "dropped"}
     /\ UNCHANGED <<phase, left, told, seen, runs, asked, chosen, queue, prompts, spent, wrong>>
     /\ IF Fault = "stray" THEN turn' = "none" /\ lost' = TRUE ELSE UNCHANGED <<turn, lost>>
 
