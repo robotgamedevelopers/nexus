@@ -372,7 +372,10 @@ void test_due_batch_preserves_order() {
     const auto pending = bus.snapshot();
     check(pending.wakes.size() == 5 && pending.wakes[2].due_at_ms == clock.now_ms() + 5 * 60000,
           "coalesced periodic timer preserves its phase");
-    check(bus.dispatch_session(sid).delivered_messages == 4, "deliver the original four occurrences");
+    // Each on time takes a turn of its own; the overdue ones share one after them (v1 Drivers::serveWakes).
+    std::size_t given = 0, turns = 0;
+    for (std::size_t n = 1; n != 0; given += n, turns += n != 0) n = bus.dispatch_session(sid).delivered_messages;
+    check(given == 4 && turns > 1, "deliver the original four occurrences, not in one turn");
     clock.advance(5 * 60000);
     check(bus.tick() == 1, "periodic timer fires after delivery at next boundary");
 }
@@ -1486,7 +1489,8 @@ void test_scheduled_and_repeating() {
     check(bus.cancel_wake("emma", self_wake.id).code == "not_found", "second cancel finds no pending wake");
     check(bus.who().find("waiting until") == std::string::npos, "cancel clears self-wake waiting state");
 
-    check(bus.dispatch_session(r2).delivered_messages == 2, "deliver pending peer one-shots");
+    check(bus.dispatch_session(r2).delivered_messages == 1, "deliver the first pending peer one-shot");
+    check(bus.dispatch_session(r2).delivered_messages == 1, "deliver the second in a turn of its own");
     check(bus.dispatch_session(e1).delivered_messages >= 1, "deliver the current repeat before cancellation");
     const auto prior = bus.messages_for_session(e1).size();
     check(bus.cancel_wake("emma", k2.id).ok, "cancel repeating timer after it fired");

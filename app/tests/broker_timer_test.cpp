@@ -190,13 +190,17 @@ void timers_through_mcp_arrive_as_turns() {
     rig.driver.turn_open = false;
     rig.pump();
     CHECK(rig.driver.turns.size() == 2);
-    if (rig.driver.turns.size() == 2) {
-        // One timer delivery for the missed times, beside bo's note, in one turn.
+    rig.driver.turn_open = false;
+    rig.pump();
+    CHECK(rig.driver.turns.size() == 3);
+    if (rig.driver.turns.size() == 3) {
+        // One timer delivery for the missed times; bo's note in the turn after it.
         std::size_t timers = 0;
         for (auto at = rig.driver.turns[1].prompt.find("Timer from ada"); at != std::string::npos;
              at = rig.driver.turns[1].prompt.find("Timer from ada", at + 1)) ++timers;
         CHECK(timers == 1);
-        CHECK(has(rig.driver.turns[1].prompt, "Note from bo"));
+        CHECK(!has(rig.driver.turns[1].prompt, "Note from bo"));
+        CHECK(has(rig.driver.turns[2].prompt, "Note from bo"));
     }
 
     // Cancel by id stops the timer for good; a second cancel says it is not pending.
@@ -206,7 +210,7 @@ void timers_through_mcp_arrive_as_turns() {
     CHECK(err && has(text, "No pending timed message " + timer_id + " of yours"));
     rig.driver.turn_open = false;
     rig.minutes(30);
-    CHECK(rig.driver.turns.size() == 2);
+    CHECK(rig.driver.turns.size() == 3);
     std::tie(err, text) = rig.call(srv, ada, "nexus_bus_status", R"({"action":"scheduled"})");
     CHECK(!err && text == "No timed messages pending.");
 }
