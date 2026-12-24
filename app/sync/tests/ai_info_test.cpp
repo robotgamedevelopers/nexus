@@ -42,7 +42,7 @@ AiInfoRecord sample() {
 
 // The records the pickers choose from (picker_info.h): every field over the wire, and a cut, a longer, an unknown and
 // an empty one refused.
-void test_picker_records() {
+static void test_picker_records() {
     const ModelCatalogRecord catalog{"claude", "main",
                                      {{"opus", "", "claude-opus-5-6", "high", {"low", "high"}}, {"fable", "fable (1M)", "", "", {}}}};
     const ArchivedSessionRecord archived{7, "alpha", "tidy up"};

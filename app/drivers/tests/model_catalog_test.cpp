@@ -6,6 +6,7 @@
 #include "store.h"
 
 #include <cstdio>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -52,16 +53,25 @@ struct Rig {
     std::vector<std::string> lines;
     std::unique_ptr<DriverSessionManager> mgr;
     std::uint64_t now = 1000;
+    // A room is written in the account's home, inside the test's own directory.
+    const std::string home = (std::filesystem::current_path() / "model-catalog-test-home").string();
 
     explicit Rig(Harness harness, const std::string& account = "main") {
         host.set_reply_handler([this](std::string_view line) {
             lines.emplace_back(line);
             return std::vector<std::string>{};
         });
+        std::filesystem::remove_all(home);
+        std::filesystem::create_directories(home);
+        std::filesystem::permissions(home, std::filesystem::perms::owner_all);
         CHECK(st::Store::open(mem, "catalog", st::OpenOptions{}, store).is_ok());
         open();
         add("1", harness, account);
         CHECK(mgr->start_driver("1").is_ok());
+    }
+    ~Rig() {
+        std::error_code ignored;
+        std::filesystem::remove_all(home, ignored);
     }
     void open() {
         mgr.reset();
@@ -75,6 +85,7 @@ struct Rig {
         cfg.harness = harness;
         cfg.account = account;
         cfg.binary = "/bin/driver";
+        cfg.account_home = cfg.project_dir = home;
         CHECK(mgr->create_or_update_session(cfg).is_ok());
     }
     void say(const std::string& line) {
