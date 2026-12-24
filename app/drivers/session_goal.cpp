@@ -26,6 +26,7 @@ Status DriverSessionManager::goal_reported(Runtime& rt, const proto::Goal& said)
     }
     if (rt.settings.goal_waits != 0) --rt.settings.goal_waits;
     if (next.empty()) {
+        rt.settings.goal_clears = false;
         // The harness holds none: nothing is owed there any more.
         if (std::exchange(rt.snap.goal_clear_owed, false) && rt.snap.goal.empty()) return persist_session(rt.snap);
     } else if (rt.snap.stopped_by_person ||

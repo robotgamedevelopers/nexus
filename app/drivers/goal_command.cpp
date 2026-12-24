@@ -134,10 +134,13 @@ Status DriverSessionManager::goal_into_turn(Runtime& rt, const std::string& comm
 }
 
 void DriverSessionManager::note_goal_command(Runtime& rt, std::uint64_t turn, std::string_view command) const {
-    if (rt.settings.goal_turn != turn) rt.settings.goal_waits = 0;
+    if (rt.settings.goal_turn != turn) {
+        rt.settings.goal_waits = 0;
+        rt.settings.goal_clears = false;
+    }
     rt.settings.goal_turn = turn;
     ++rt.settings.goal_waits;
-    rt.settings.goal_clears = command == kGoalClear;
+    if (command == kGoalClear) rt.settings.goal_clears = true;
 }
 
 void DriverSessionManager::settle_goal_turn(Runtime& rt, std::uint64_t turn, bool carried_out) const {
