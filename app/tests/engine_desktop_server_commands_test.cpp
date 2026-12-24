@@ -73,6 +73,15 @@ struct Rig {
         config.clock_override = &clock;
         config.driver_process_host_override = &host;
         config.local_roster_window = true;
+        open();
+    }
+    void reopen() {
+        desktop.reset();
+        server->close();
+        server.reset();
+        open();
+    }
+    void open() {
         server = std::make_unique<engine::UnifiedServerEngine>(config);
         const auto opened = server->open();
         if (!opened.ok()) std::cerr << opened.what << '\n';
@@ -218,6 +227,19 @@ void update(const char* root) {
     require(r.answers("/update").back() == "Could not schedule the global refresh: disk full", "a failure says why");
 }
 
+// A session whose harness had no login is held, over a restart of the server too: /info says so.
+void signed_out(const char* root) {
+    Rig r(root);
+    r.work("one");
+    r.say(R"({"type":"assistant","error":"authentication_failed","parent_tool_use_id":null,"message":{"role":"assistant","content":[]}})");
+    r.say(R"({"type":"result","subtype":"success","is_error":true,"result":"not logged in"})");
+    require(r.snap().sign_in_held, "the session is held for its sign-in");
+    require(r.answer("/info").find("ada\\_b@example.com (signed out)") != std::string::npos, "/info says signed out");
+    r.reopen();
+    require(r.snap().sign_in_held, "still held");
+    require(r.answer("/info").find("(signed out)") != std::string::npos, "and says so after a restart");
+}
+
 // Out of credits, each is still answered by nexus.
 void out_of_credits(const char* root) {
     Rig r(root);
@@ -241,8 +263,9 @@ int main(int argc, char** argv) {
         agents(argv[1]);
         compact(argv[1]);
         update(argv[1]);
+        signed_out(argv[1]);
         out_of_credits(argv[1]);
-        std::cout << "desktop server commands: 5/5 phases passed\n";
+        std::cout << "desktop server commands: 6/6 phases passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

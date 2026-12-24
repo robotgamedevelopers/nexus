@@ -240,12 +240,18 @@ drivers::Status UnifiedServerEngine::choose_account(const std::string& sid, cons
         const auto* s = found == value.as_object()->end() ? nullptr : found->second.as_string();
         return s ? *s : std::string();
     };
-    if (const auto refused = text("refused"); !refused.empty()) return drivers_->append_mid_turn_notice(sid, refused);
+    if (const auto refused = text("refused"); !refused.empty()) return drivers_->append_answer(sid, refused);
     const auto account = text("account");
     if (account.empty()) return drivers::Status::ok();       // the one it has
     const auto launch = account_linked(ai, account) ? account_launch(ai, account) : std::nullopt;
     if (!launch) return drivers::Status::refused("account_choice.star chose an account that is not one of " + ai + "'s");
-    return drivers_->set_account(sid, {*launch, text("notice"), text("go_on"), request, false}, now_ms);
+    const auto notice = text("notice");
+    const auto known = std::find_if(roster_account_records_.begin(), roster_account_records_.end(),
+                                    [&](const auto& a) { return a.name == account; });
+    const std::string email = known == roster_account_records_.end() ? std::string() : known->email;
+    const auto at = email.empty() ? std::string::npos : notice.find(email);
+    const std::size_t email_end = at == std::string::npos ? 0 : at + email.size();
+    return drivers_->set_account(sid, {*launch, notice, text("go_on"), request, false, email_end}, now_ms);
 }
 
 sync::Status UnifiedWindowEngine::load_session(std::uint64_t session_id) {

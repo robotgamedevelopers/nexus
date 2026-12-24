@@ -59,9 +59,11 @@ drivers::Status UnifiedServerEngine::answer_command(const std::string& sid, std:
     };
 
     if (op == "compact") {
-        const auto done = drivers_->compact_session(sid, now_ms);
-        if (done.code() != drivers::Status::Code::Refused) return done;
-        return say(ask(starlark_.get(), "compact_busy", "[]"));
+        using Compacted = drivers::DriverSessionManager::Compacted;
+        auto what = Compacted::Done;
+        if (const auto done = drivers_->compact_session(sid, now_ms, what); !done.is_ok()) return done;
+        if (what == Compacted::Done) return drivers::Status::ok();
+        return say(ask(starlark_.get(), "compact_not_now", what == Compacted::Starting ? "[true]" : "[false]"));
     }
 
     if (op == "update") {
@@ -79,8 +81,10 @@ drivers::Status UnifiedServerEngine::answer_command(const std::string& sid, std:
         return drivers::Status::ok();
     }
 
-    const std::string harness(drivers::harness_name(snap->shown_harness()));
-    const std::string account = snap->shown_account();
+    // /agents is of the turn that runs, not of an account chosen and waiting for its end.
+    const bool agents = op == "agents";
+    const std::string harness(drivers::harness_name(agents ? snap->config.harness : snap->shown_harness()));
+    const std::string account = agents ? snap->config.account : snap->shown_account();
     std::string catalog = "{}";
     if (const auto held = store_->get(sync::kKindModelCatalog, sync::model_catalog_key(harness, account)))
         catalog = sync::record_facts_json(sync::kKindModelCatalog, *held).value_or("{}");
@@ -89,11 +93,15 @@ drivers::Status UnifiedServerEngine::answer_command(const std::string& sid, std:
     if (op == "info") {
         const auto known = std::find_if(roster_account_records_.begin(), roster_account_records_.end(),
                                         [&](const auto& a) { return a.name == account; });
+        // A session held for its sign-in has no login, though this run of the server saw no refusal of it yet.
+        auto login = ai_facts_ ? ai_facts_->login(account) : AiFacts::Login::Unknown;
+        if (login == AiFacts::Login::SignedIn && snap->sign_in_held) login = AiFacts::Login::SignedOut;
         const auto pronouns = pronouns_.find(snap->config.ai_name);
         state += member("ai", snap->config.ai_name) + member("model", snap->shown_model()) + member("effort", snap->shown_effort()) +
                  member("account_email", known == roster_account_records_.end() ? std::string() : known->email) +
-                 member("login", ai_facts_ ? login_code(ai_facts_->login(account)) : "") +
-                 // The home's repository has no source here yet: it is in the AI's row of the fleet's registry.
+                 member("login", login_code(login)) +
+                 // The home's repository and the row's other directories have no source here yet: they are in the AI's
+                 // row of the fleet's registry.
                  "\"identity\":{" + member("pronouns", pronouns == pronouns_.end() ? std::string() : pronouns->second) +
                  member("repository", {}) + "\"directories\":[" +
                  (snap->config.project_dir.empty() ? std::string() : jl::json_escape(snap->config.project_dir)) + "]}}]";
@@ -107,7 +115,7 @@ drivers::Status UnifiedServerEngine::answer_command(const std::string& sid, std:
                 jl::json_escape(i < snap->child_models.size() ? snap->child_models[i] : std::string()) + "," +
                 jl::json_escape(i < snap->child_efforts.size() ? snap->child_efforts[i] : std::string()) + "]";
     }
-    state += member("model", snap->shown_model()) + member("effort", snap->shown_effort()) + "\"own\":" +
+    state += member("model", snap->config.model) + member("effort", snap->config.effort) + "\"own\":" +
              (snap->open_turn != 0 ? "1" : "0") + ",\"children\":" + std::to_string(snap->child_count) + ",\"runs\":[" + runs + "]}]";
     return say(ask(starlark_.get(), "agents_table", state));
 }

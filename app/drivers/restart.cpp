@@ -306,6 +306,12 @@ Status DriverSessionManager::restart_driver(const std::string& session_id, std::
         // blank_slate ends a driver that would not take its stop line, and says so in the session.
         if (rt.proc == nullptr) cut.clear();
         end_driver_by_person(rt, now, cut);
+        // An account chosen and waiting for the old driver is the fresh one's.
+        rt.start_owed = false;
+        if (Status as = apply_next_account(rt, now); !as.is_ok()) {
+            say_failed(sid, as.message());
+            continue;
+        }
         rt.snap.stopped_by_person = true;
         rt.snap.await_person = false;
         rt.snap.sign_in_held = false;

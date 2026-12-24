@@ -17,10 +17,9 @@
 // addresses still forward a wake and refuse a reused tab address. Bridge dedupe ids stay, as in v1. Taken board
 // notes go after 30 days (drop_old_taken_notes; v1 src/sync/notes.cpp:542-544).
 //
-// The rule leans on archiving being one way (BusEngine::archive_session; bus.h). v1 can reopen an archived session and
-// still answer for its mail, so any future restore of an archived session must change this rule first: either keep
-// an archived session's finished mail until it can no longer be restored, or restore without its pruned mail and
-// say so.
+// A session the person loads again (BusEngine::restore_session) comes back without the finished mail forgotten while it
+// was archived: only what was delivered or refused is gone, so nothing is owed or given twice; a question about such a
+// message finds none, where v1 would still answer. The model has no restore: it states when mail is forgotten.
 //
 // A prune removes only records the bus decoded and named; it never deletes a record it did not read.
 // app/bus/models/AppBusPrune.tla states the rules (Tick); NeverPruneUndelivered, PrunedOnlyClosed, FiresOnce and

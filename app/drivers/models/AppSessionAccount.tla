@@ -13,7 +13,8 @@
      "cut"    the choice is taken at once, whatever runs
      "relabel" the session's account changes at once, its running driver not
      "forget" a restart of the server loses a choice not taken yet
-     "stuck"  a choice not taken at the turn's end is never taken *)
+     "stuck"  a choice not taken at the turn's end is never taken
+     "compact" the person's /compact ends an open turn *)
 EXTENDS Naturals
 
 CONSTANTS Accounts, MaxQueue, MaxKids, Fault
@@ -109,7 +110,16 @@ Restart ==
                               !.next = IF Fault = "forget" THEN 0 ELSE @]))
     /\ UNCHANGED <<want, hit, cuts>>
 
-Next == Send \/ Done \/ Limit \/ AgentStarts \/ AgentEnds \/ Restart \/ \E a \in Accounts : Choose(a)
+\* The person's /compact (compact_session): with no turn open and nothing queued, the driver ends with its child agents,
+\* by the person's own word; a choice that waited for them is taken. At work it is refused and changes nothing.
+Compact ==
+    /\ ~turn \/ Fault = "compact"
+    /\ q = 0
+    /\ Set(Settle([Now EXCEPT !.turn = FALSE, !.kids = 0, !.real = acct]))
+    /\ cuts' = (cuts \/ turn)
+    /\ UNCHANGED <<want, hit>>
+
+Next == Send \/ Compact \/ Done \/ Limit \/ AgentStarts \/ AgentEnds \/ Restart \/ \E a \in Accounts : Choose(a)
 
 Spec == Init /\ [][Next]_vars
 

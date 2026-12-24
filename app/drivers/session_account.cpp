@@ -100,7 +100,7 @@ Status DriverSessionManager::set_account(const std::string& session_id, AccountC
     } else {
         rt.snap.next_account = std::move(change.next);
     }
-    if (!change.notice.empty()) push_notice(rt, change.notice);
+    if (!change.notice.empty()) append_items_internal(rt, {account_switch_item(rt, change.notice, change.email_end)});
     if (Status ps = persist_session(rt.snap); !ps.is_ok()) {
         rt.snap.next_account = was;
         rt.snap.account_request = was_request;
@@ -110,7 +110,7 @@ Status DriverSessionManager::set_account(const std::string& session_id, AccountC
     // Idle, with nothing waiting: the person's switch asks the AI to go on (Glenn, 2026-12-04). A session that never
     // had a turn has nothing to go on with, and a stopped AI waits for the person's prompt.
     const bool go_on = rt.snap.open_turn == 0 && rt.snap.next_turn > 1 && rt.snap.queue.empty() &&
-                       !rt.snap.stopped_by_person && !change.go_on.empty();
+                       !rt.snap.stopped_by_person && !rt.snap.await_person && !change.go_on.empty();
     const std::string before = cfg.account;
     if (Status as = apply_next_account(rt, now_ms); !as.is_ok()) return as;
     if (go_on && cfg.account != before && !rt.snap.driver_down) {
@@ -178,30 +178,50 @@ Status DriverSessionManager::apply_next_account(Runtime& rt, std::uint64_t now_m
     return persist_session(snap);
 }
 
-Status DriverSessionManager::compact_session(const std::string& session_id, std::uint64_t now_ms) {
+Status DriverSessionManager::compact_session(const std::string& session_id, std::uint64_t now_ms, Compacted& what) {
     const auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
-    auto& snap = rt.snap;
-    if (snap.open_turn != 0 || !snap.queue.empty() || !snap.pending_steers.empty() || rt.restart || rt.start_owed ||
-        rt.codex_boot_reaping) {
-        return Status::refused("session " + session_id + " is at work");
+    what = Compacted::AtWork;
+    if (rt.snap.open_turn != 0 || !rt.snap.queue.empty() || !rt.snap.pending_steers.empty()) return Status::ok();
+    what = Compacted::Starting;     // a /restart, whose fresh driver is still to be seen ready
+    if (rt.restart || rt.start_owed || rt.codex_boot_reaping) return Status::ok();
+
+    // Stored before the old driver is ended, as clear_session_context: a failed write leaves it all as it was.
+    SessionSnapshot next = rt.snap;
+    if (next.child_count != 0) {
+        if (next.return_owed == 0) next.return_owed = 1;
+        next.last_return_notice =
+            "RETURNED: your driver was ended with its child agents: the person compacted this conversation.";
     }
-    const bool agents = snap.child_count != 0;
-    const bool down = snap.driver_down;
-    stop_for_wall_change(rt);
-    snap.driver_down = down;    // a hold (credits, a sign-in) is no matter of the context
-    if (agents) snap.last_return_notice = "RETURNED: your driver was ended with its child agents: the person compacted this conversation.";
+    next.return_carried = false;
+    next.owe_cut_instructions();
+    next.child_count = 0;
+    next.child_labels.clear();
+    next.child_models.clear();
+    next.child_efforts.clear();
+    next.driver_alive = false;
+    next.durable_live = false;
+    next.last_driver_pid = 0;
+    next.vendor_session_id.clear();
+    next.goal.clear();      // held by the harness's own conversation, which ends
+    // Compacted again before a turn, the whole conversation is still here to tell.
+    next.summary_owed = summary_of(next);
+    if (!next.summary_owed.empty())
+        next.summary_owed = "[nexus: The person compacted this conversation at " + utc_of(now_ms) + ".]\n\n" + next.summary_owed;
+    if (Status ps = persist_session(next); !ps.is_ok()) return ps;
+    if (rt.proc) {
+        (void)rt.proc->terminate(true);
+        rt.proc.reset();
+    }
+    rt.started_key.clear();
     ++rt.driver_number;     // what is left of the old driver's output is not the next one's
     rt.settings = {};
-    snap.vendor_session_id.clear();
-    snap.goal.clear();      // held by the harness's own conversation, which ends
-    // Compacted again before a turn, the whole conversation is still here to tell.
-    snap.summary_owed = summary_of(snap);
-    if (!snap.summary_owed.empty())
-        snap.summary_owed = "[nexus: The person compacted this conversation at " + utc_of(now_ms) + ".]\n\n" + snap.summary_owed;
+    rt.snap = std::move(next);
+    reset_dead_driver(rt);
+    what = Compacted::Done;
     log_line("nexus drivers[" + session_id + "]: compacted by the person's /compact");
-    return persist_session(snap);
+    return Status::ok();
 }
 
 Status DriverSessionManager::take_chosen_account(const std::string& session_id) {

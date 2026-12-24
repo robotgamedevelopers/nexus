@@ -25,8 +25,10 @@ DIRECTORIES_TITLE = "Working directories"
 
 LOGIN = {"in": "signed in", "out": "signed out", "unconfirmed": "unconfirmed"}
 
-def compact_busy():
-    return COMPACT_BUSY
+COMPACT_STARTING = "This session is being restarted: /compact works once it is ready."
+
+def compact_not_now(starting):
+    return COMPACT_STARTING if starting else COMPACT_BUSY
 
 def update_answers(asked, failed):
     """The lines /update leaves: `asked`, whether this server updates harnesses; `failed`, why it could not take it."""

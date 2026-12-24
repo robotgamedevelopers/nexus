@@ -62,7 +62,7 @@ public:
 
     // A choice waited for a turn and for a child agent, lifted a limit, came through a restart, and an AI was told to go on.
     bool fired() const {
-        return faulty_ ? fault_fired_ : waited_turn_ && waited_agent_ && lifted_ && restarted_ && went_on_;
+        return faulty_ ? fault_fired_ : waited_turn_ && waited_agent_ && lifted_ && restarted_ && went_on_ && compacted_;
     }
 
     void write(const std::string& path) const {
@@ -136,7 +136,7 @@ private:
         const auto& s = snap();
         const bool open = s.open_turn != 0;
         const bool out = s.credits.out();
-        switch (below(9)) {
+        switch (below(10)) {
             case 0: case 1:
                 if (out || s.queue.size() >= kMaxQueue) return;
                 ok(mgr_->submit_prompt(kSid, "p" + std::to_string(++prompts_), nullptr, false, ++now_), "send");
@@ -164,6 +164,25 @@ private:
                 agents_.pop_back();
                 say(R"({"type":"system","subtype":"task_notification","task_id":")" + id + R"(","status":"completed"})");
                 return record("agent-");
+            }
+            case 8: {
+                // Tried whatever runs: refused at work, and then nothing may have changed.
+                auto what = DriverSessionManager::Compacted::Done;
+                const std::size_t launches = host_->spawned_specs().size();
+                const std::size_t queued = s.queue.size();
+                ok(mgr_->compact_session(kSid, ++now_, what), "compact");
+                if (open || queued != 0) {
+                    if (what != DriverSessionManager::Compacted::AtWork || (snap().open_turn != 0) != open ||
+                        snap().queue.size() != queued || host_->spawned_specs().size() != launches) {
+                        fail("a /compact at work was not refused whole");
+                    }
+                    return;
+                }
+                if (what != DriverSessionManager::Compacted::Done) fail("a /compact of an idle session was refused");
+                compacted_ = compacted_ || !agents_.empty();
+                agents_.clear();
+                poll();
+                return record("compact");
             }
             default: {
                 if (out || !s.queue.empty() || below(3) != 0) return;
@@ -218,6 +237,7 @@ private:
     bool lifted_ = false;
     bool restarted_ = false;
     bool went_on_ = false;
+    bool compacted_ = false;    // with child agents at work
     bool fault_fired_ = false;
     std::vector<std::string> trace_;
 };

@@ -474,6 +474,7 @@ public:
         std::string go_on;
         std::string request;    // whose choice it is: the same one again changes nothing
         bool at_open = false;   // the server is opening: nothing is sent yet
+        std::size_t email_end = 0;  // where the account's email ends in the notice; 0: it names none
     };
     Status set_account(const std::string& session_id, AccountChange change, std::uint64_t now_ms = 0);
 
@@ -486,8 +487,10 @@ public:
     Status set_aside_session(const std::string& session_id, std::string_view unsent_heading,
                              const std::string& carry_to = {});
     // The person's /compact: a fresh harness session at the next turn, told so and the conversation's newest entries
-    // before its prompt. Nothing is written into the conversation. Refused with a turn open or anything waiting.
-    Status compact_session(const std::string& session_id, std::uint64_t now_ms);
+    // before its prompt. Nothing is written into the conversation, and nothing is done at work (a turn open, anything
+    // waiting) or while a /restart's driver starts: `what` says which. An error is the store's alone.
+    enum class Compacted : std::uint8_t { Done, AtWork, Starting };
+    Status compact_session(const std::string& session_id, std::uint64_t now_ms, Compacted& what);
     // It is open again, as it was set aside.
     Status take_back_session(const std::string& session_id);
 
@@ -682,6 +685,7 @@ private:
 
     Status persist_session(const SessionSnapshot& snap);
     Status persist_record(const std::string& session_id, Bytes record);
+    SessionSnapshot::TranscriptItem account_switch_item(const Runtime& rt, std::string_view text, std::size_t email_end) const;
     void push_notice(Runtime& rt, std::string_view text);      // said in its place, not stored yet
     // The record, with the bus's evidence in the same transaction while a submit_bus_prompt or steer_bus_turn for this
     // session has not yet stored it (bus_give_); then the evidence is spent.
