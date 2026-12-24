@@ -524,9 +524,12 @@ void stop_cancels_held_wake() {
     CHECK_V1(!has(g.to_driver(ada), "1 sub-agent finished"), "the wake's words never reach the driver");
 }
 
+constexpr const char* kCutTurnGoOn = "The session was interrupted. Please continue";  // v1 supervisor.h:100
+
 // v1 src/server/supervisor.cpp:1428-1442 (NoCredential: held, driver ended, nothing more written) and :1933-1937
 // (wakeable: never while held_); src/server/supervisor.cpp:961-970 (signedIn: advance, nothing of its own): a wake
-// while signed out opens nothing, and signing in opens no turn for it.
+// while signed out opens nothing, and signing in opens no turn for it. The turn the lost login cut is another matter: it
+// is owed v1's one "go on" (supervisor.cpp:2151-2152 owe, :2679-2702 recover; v1 supervisor_test.cpp:2921-2934).
 void signed_out_wake_dropped() {
     WakeCase wc("signed-out-wake-dropped");
     Rig g(named("case"));
@@ -541,7 +544,13 @@ void signed_out_wake_dropped() {
     SETUP(g.eng->drivers().resume_after_sign_in(g.ssid(ada), g.clock.now_ms()).is_ok() && !g.snap(ada)->sign_in_held,
           "the sign-in is taken");
     g.advance_minutes(5);
-    CHECK_V1(g.sends(ada).size() == before && g.open_turn(ada) == 0, "signing in opens no turn for the wake");
+    const auto s = g.sends(ada);
+    CHECK_V1(s.size() == before + 1 && s.back().prompt == kCutTurnGoOn,
+             "signing in opens the cut turn's one \"go on\" and no turn for the wake");
+    g.done(ada);
+    g.advance_minutes(5);
+    CHECK_V1(g.sends(ada).size() == before + 1 && g.open_turn(ada) == 0, "and nothing after it");
+    CHECK_V1(!has(g.to_driver(ada), "Sub-agents finished."), "the wake's words never reach the driver");
 }
 
 // v1 tests/server/supervisor_test.cpp:3396-3410 (testCreditsResetAutoWake 2): a wake during a usage limit's hold is
@@ -717,6 +726,10 @@ void timer_held_while_signed_out() {
     CHECK_V1(!has(g.to_driver(ada), "after the sign-in"), "held while signed out");
     SETUP(g.eng->drivers().resume_after_sign_in(g.ssid(ada), g.clock.now_ms()).is_ok() && !g.snap(ada)->sign_in_held,
           "the sign-in is taken");
+    g.advance_minutes(1);
+    // The turn the lost login cut goes on first (v1 recover puts its prompt first, supervisor.cpp:2679-2702).
+    SETUP(g.open_turn(ada) != 0, "the cut turn goes on");
+    g.done(ada);
     g.advance_minutes(1);
     g.advance_minutes(1);
     CHECK_V1(count(g.to_driver(ada), "after the sign-in") == 1, "given once after the sign-in");

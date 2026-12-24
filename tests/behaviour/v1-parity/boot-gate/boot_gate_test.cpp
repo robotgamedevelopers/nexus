@@ -504,7 +504,11 @@ void boot_never_completes(Harness h) {
     }
     r.vendor.hold_open = true;
     (void)r.mgr->submit_prompt(r.sid, kPrompt, nullptr, false, r.now += 10);
-    (void)r.poll(10);  // the open request is out by the end of this poll for every harness
+    // Codex's account is read and answered before its open is written (v1 backends.py:1736-1745), each on a poll of its
+    // own; v1's 45 s are each request's.
+    (void)r.poll(10);
+    for (int i = 0; i < 4 && r.vendor.opens.empty(); ++i) (void)r.poll(10);
+    if (r.vendor.opens.empty()) setup_failed(label(sc, h, "rig"), "the open request was never written");
     const std::uint64_t opened = r.now;
     (void)r.mgr->poll_session(r.sid, 0, r.now = opened + 44'000);
     check(!r.snap().last_turn_errored && r.snap().driver_alive, label(sc, h, "still waiting at 44 s"),
