@@ -1650,7 +1650,6 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     rt.stderr_holding_since_ms.reset();
     rt.started_key = decision;
     ++rt.driver_number;
-    rt.goal_clear_tried = false;
     rt.settings = {rt.snap.config.model, rt.snap.config.effort, {}, {}};
     rt.settings.first = first;
     rt.settings.given = lopts.model;
@@ -3472,6 +3471,7 @@ void DriverSessionManager::stop_for_wall_change(Runtime& rt) {
 }
 
 void DriverSessionManager::reset_dead_driver(Runtime& rt) {
+    rt.goal_clear_tried = false;
     release_runtime_seat_mcp(rt);
     rt.closing_since_ms.reset();
     rt.closing_polls = 0;
