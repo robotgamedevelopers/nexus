@@ -4,6 +4,8 @@
 #include <iostream>
 #include <memory>
 #include <stdexcept>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -233,6 +235,8 @@ void test_desktop_window_handover(const char* repo_root) {
             require(st2 && is_visible_stream_prefix(st2->streaming_text(), kPartial2),
                     "turn 2 partial streamed before handover");
 
+            // Hide mode turned off since the next window read the file at its start.
+            desktop1.shell().toggle_hide_mode();
             store::Bytes sync_blob;
             require(desktop1.window_sync()->save_handover(sync_blob, true).is_ok() && !sync_blob.empty(),
                     "WindowSync::save_handover serialized live replica state");
@@ -244,6 +248,12 @@ void test_desktop_window_handover(const char* repo_root) {
         // Swap in handed-over Window 2 on the same live server while Turn 2 is still open.
         HandoverDesktop desktop2(server, config, window_handover_blob);
         desktop2.verify_render_clean();
+        {
+            std::ifstream in(state.path / "hide-mode.txt", std::ios::binary);
+            const std::string kept{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+            require(!desktop2.shell().hide_mode() && kept == "nexus hide mode 1\nshow\n",
+                    "hide mode is as the last window left it, and the file with it");
+        }
         const auto alpha2 = desktop2.tab("alpha");
         require(alpha2.session_id == alpha_id, "handed-over window retained alpha session identity");
         const auto* st2_after = wait_for_stream(desktop2, alpha_id);
