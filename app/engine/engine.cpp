@@ -2203,7 +2203,9 @@ Status UnifiedServerEngine::open_components(
     broker_timer_port_ = std::make_unique<broker::BusTimerPort>(*bus_);
     bcfg.timer_port = broker_timer_port_.get();
     const auto left_running = [this](const std::string& ai) {
-        return owned_ledger_ ? left_running_lines(*owned_ledger_, ai) : std::vector<std::string>{};
+        return job_sweeps_     ? job_sweeps_->lines(ai)
+               : owned_ledger_ ? left_running_lines(*owned_ledger_, ai)
+                               : std::vector<std::string>{};
     };
     bus_->set_left_running_fn(left_running);
     duty_host_ = std::make_unique<broker::BusDutyHost>(*bus_, *bus_clock_, left_running);
@@ -3886,6 +3888,8 @@ void UnifiedServerEngine::open_job_sweeps() {
             return broker_ledger_ ? broker_ledger_->call_ended(ai, host, job) : std::optional<std::int64_t>{0};
         },
         [this] { return jobs_clock_->now_seconds(); });
+    // What became of each AI's jobs while the server was away: known by its next turn's summary.
+    for (const std::string& ai : roster_ais_) job_sweeps_->turn_edge(ai);
 }
 
 void UnifiedServerEngine::pause_job_sweeps() {

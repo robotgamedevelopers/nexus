@@ -227,12 +227,72 @@ void run_suite(const char* repo_root) {
     require(own_list(server, "bo").find(machine->ran[1]) != std::string::npos, "and the job stays on the ledger");
 }
 
+// Forty runs one after another that outlive their calls, their server alive throughout: once they end, a turn's start and
+// end clear them all, and the AI's own declarations were never in the way.
+void run_forty(const char* repo_root) {
+    Scratch state("nexus-forty-jobs");
+    write_roster_fixtures(state.path, R"({"version":2,"ais":[{"name":"bo","accounts":["fixture"],"admin":true}]})");
+    private_file(state.path / "home" / ".ssh" / "nexus-ai-login" / "bo-pq", "fixture-login-key\n");
+    private_file(state.path / "home" / ".ssh" / "nova-fleet.known_hosts", "bench1 ssh-ed25519 AAAAfixture\n");
+    PerSessionMockHost host([&](const std::string&, std::string_view line) -> std::vector<std::string> {
+        if (line.find(kPrompt) == std::string_view::npos) return {};
+        return {R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"m1"}}})",
+                make_text_delta("Looking")};
+    });
+    const auto machine = std::make_shared<Machine>();
+    const FakeWall wall;
+    bus::ManualClock clock;
+    engine::EngineConfig config;
+    config.state_dir = state.path.string();
+    config.game_dir = config.repo_root = repo_root;
+    config.day1_bridge_nova_clis = false;
+    config.server_guid = "0193a6f2-4c1e-7d3b-9a52-61f0c8e2b812";
+    config.clock_override = &clock;
+    config.driver_process_host_override = &host;
+    config.local_roster_window = true;
+    config.nova_bin_dir = "/fake/nova/bin";
+    config.ssh_home_override = (state.path / "home").string();
+    config.async_jobs_manual_executor = true;
+    config.fleet_registry_runner_override = std::make_shared<FakeRegistry>();
+    config.walled_process_backend_override = machine;
+    config.seat_wall_builder_override = &wall;
+    engine::UnifiedServerEngine server(config);
+    require(server.open().ok(), "open");
+    const auto conn = server.open_async_connection(501);
+    std::vector<std::string> replies;
+    const auto work = [&server] {
+        const bool ran = server.async_jobs().run_next_manual_work();
+        (void)server.drain_async_completions();
+        return ran;
+    };
+    for (std::size_t i = 0; i < 40; ++i) {
+        require(call(server, "bo", "nexus_ssh", R"({"action":"run","host":"bench1","command":"true","timeoutSeconds":0})", conn, replies)
+                    .empty(), "a run is deferred");
+        while (work()) {
+        }
+        require(replies.size() == i + 1 && replies.back().find("Still running") != std::string::npos &&
+                    replies.back().find("not on your ledger") == std::string::npos, "each of forty jobs is on the ledger");
+    }
+    require(call(server, "bo", "nexus_own", R"({"action":"declare","what":"a build of my own"})", conn, replies)
+                .find("own-41") != std::string::npos, "the AI may still declare its own");
+    for (const std::string& job : machine->ran) machine->ended[job] = true;
+    machine->looked.clear();
+    Desktop desktop(server, config);
+    desktop.type_and_submit(desktop.tab("bo"), kPrompt);
+    require(desktop.pump_until([&] { (void)work(); return machine->looked.size() >= 32; }, 400), "a turn's start asks for 32");
+    enqueue_completion(host, "bo", "", "Looking");
+    require(desktop.pump_until([&] { (void)work(); return own_list(server, "bo").find("nexus_ssh job") == std::string::npos; }, 400),
+            "its end clears the rest");
+    require(own_list(server, "bo").find("a build of my own") != std::string::npos, "and nothing else");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     try {
         require(argc == 2, "expected the Nexus source root");
         run_suite(argv[1]);
+        run_forty(argv[1]);
         std::cout << "one job ledger over a restart: passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

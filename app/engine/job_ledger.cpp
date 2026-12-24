@@ -26,6 +26,13 @@ std::string call_key(const std::string& ai, const std::string& host, const std::
 bool EngineOwnedLedger::declare(const std::string& ai_name, const std::string& what, const std::string& until,
                                 const std::string& how_to_stop, std::string& out_id, std::string& why) {
     out_id.clear();
+    std::size_t held = 0;
+    for (const jobs::OwnedEntry& e : ledger_.list(ai_name)) held += e.ssh_job.empty() ? 1 : 0;
+    if (held >= kMaxOwnDeclarations) {
+        why = "You hold " + std::to_string(held) + " declarations, the most there may be; release one first "
+              "(nexus_own list shows them).";
+        return false;
+    }
     jobs::OwnedEntry entry;
     const jobs::Status s = ledger_.declare(ai_name, what, until, how_to_stop, entry);
     if (!s.ok()) {
@@ -67,16 +74,64 @@ void EngineOwnedLedger::ssh_job_finished(const std::string& ai_name, const std::
     (void)ledger_.note_ssh_job_finished(ai_name, host, job_id);
 }
 
-std::vector<std::string> left_running_lines(const jobs::OwnedLedger& ledger, const std::string& ai) {
+namespace {
+
+std::string line_of(const jobs::OwnedEntry& e, const std::string& state) {
+    std::string line = e.id + ": " + e.what + " (declared " + utc_seconds(e.declared_unix);
+    if (e.until_unix != 0) line += (e.past_until ? ", past its until time " : ", until ") + utc_seconds(e.until_unix);
+    return line + "). To stop: " + (e.how_to_stop.empty() ? std::string("not given") : e.how_to_stop) + ". " +
+           (state.empty() ? "Its state now: unknown to nexus, which cannot see it; check it before starting it again" : state);
+}
+
+}  // namespace
+
+std::vector<std::string> left_running_lines(const jobs::OwnedLedger& ledger, const std::string& ai,
+                                            const std::map<std::string, std::string>& states) {
     std::vector<std::string> out;
     for (const jobs::OwnedEntry& e : ledger.list(ai)) {
-        std::string line = e.id + ": " + e.what + " (declared " + utc_seconds(e.declared_unix);
-        if (e.until_unix != 0) line += (e.past_until ? ", past its until time " : ", until ") + utc_seconds(e.until_unix);
-        line += "). To stop: " + (e.how_to_stop.empty() ? std::string("not given") : e.how_to_stop) +
-                ". Its state now: unknown to nexus, which cannot see it; check it before starting it again";
-        out.push_back(std::move(line));
+        const auto said = states.find(e.id);
+        out.push_back(line_of(e, said == states.end() ? std::string() : said->second));
     }
     return out;
+}
+
+std::vector<std::string> JobSweeps::lines(const std::string& ai) const {
+    const auto it = said_.find(ai);
+    if (it == said_.end()) return left_running_lines(ledger_, ai);
+    std::vector<std::string> out = left_running_lines(ledger_, ai, it->second.states);
+    out.insert(out.end(), it->second.ended.begin(), it->second.ended.end());
+    return out;
+}
+
+void JobSweeps::note(const std::string& ai, const jobs::OwnedEntry& job, const broker::ssh_job::MachineAnswer& said) {
+    using broker::ssh_job::MachineSays;
+    Said& mine = said_[ai];
+    const std::string& host = job.ssh_host;
+    const std::string how = "nexus_ssh action wait, host " + host + ", job " + job.ssh_job;
+    const std::string when = "Its state when nexus last asked " + host + ": ";
+    bool held = false;
+    for (const jobs::OwnedEntry& e : ledger_.list(ai)) held = held || e.id == job.id;
+    if (held) {
+        if (said.says == MachineSays::running) {
+            mine.states[job.id] = when + "still running there. Wait for it with " + how + "; do not start it again";
+        } else if (said.says == MachineSays::unreached) {
+            mine.states[job.id] = "Its state now: unknown to nexus, which cannot see it; check it before starting it again (" +
+                                  host + " did not answer when nexus last asked)";
+        }
+        return;
+    }
+    mine.states.erase(job.id);
+    if (said.says == MachineSays::exited) {
+        mine.ended.push_back(line_of(job, when + (said.exit == "killed" ? "ended with no exit code (its process was killed)"
+                                                  : said.exit.empty() ? std::string("exited")
+                                                                      : "exited with status " + said.exit) +
+                                              "; nexus released " + job.id + ". " + how +
+                                              " gives its output; do not start it again"));
+    } else if (said.says == MachineSays::unknown) {
+        mine.ended.push_back(line_of(job, when + host + " has no record of it (it was collected more than a day ago, it never "
+                                              "began, or it ran as another login than you reach the machine as now); nexus "
+                                              "released " + job.id + "; check before starting it again"));
+    }
 }
 
 std::shared_ptr<void> EngineOwnedLedger::ssh_job_call(const std::string& ai_name, const std::string& host,
@@ -121,11 +176,16 @@ bool JobSweeps::ask(const std::string& ai, const broker::ssh_job::SweepAsk& ask)
     }
     // Judged now, when the machine is asked: by its answer the job may have begun.
     bool believed = true;
+    jobs::OwnedEntry job;
     for (const jobs::OwnedEntry& e : ledger_.list(ai)) {
+        if (e.id == ask.own_id) job = e;
         if (e.id == ask.own_id) believed = now_() - std::max({e.declared_unix, *ended, started_}) >= believed_after_;
     }
-    return ask_ && ask_(ai, ask.host, ask.job, [give, believed](const MachineAnswer& said) {
-        give(said.says == MachineSays::unknown && !believed ? MachineAnswer{MachineSays::running, {}} : said);
+    return ask_ && ask_(ai, ask.host, ask.job, [this, mine, ai, job, give, believed](const MachineAnswer& said) {
+        const bool doubted = said.says == MachineSays::unknown && !believed;
+        const bool live = !mine.expired();  // else these sweeps may be gone
+        give(doubted ? MachineAnswer{MachineSays::running, {}} : said);
+        if (live && !doubted && !job.id.empty()) note(ai, job, said);
     });
 }
 

@@ -247,6 +247,65 @@ void test_every_turn_edge_is_seen() {
     CHECK(r.asked.size() == 1);
 }
 
+void test_forty_jobs_one_after_another_all_come_off() {
+    jobs::ManualClock clock;
+    Store store;
+    Rig r(clock, store);
+    for (int i = 0; i < 40; ++i) {
+        char job[24];
+        std::snprintf(job, sizeof job, "%016x", i + 1);
+        std::string why;
+        CHECK(r.mine.ssh_job_started("bo", "bench1", job, "ninja -C build", why));
+    }
+    CHECK(r.held() == 40);
+    std::string id, why;
+    CHECK(r.mine.declare("bo", "my own", "", "", id, why));  // jobs take none of the AI's own places
+    r.sweeps.turn_edge("bo");
+    for (int sweep = 0; sweep < 2; ++sweep) {
+        r.sweeps.tick();
+        int asked = 0;
+        while (!r.asked.empty()) {
+            r.say(MachineSays::exited);
+            ++asked;
+        }
+        CHECK(asked == (sweep == 0 ? 32 : 8));  // v1 SWEEP_MOST a sweep, ten minutes apart
+        clock.advance(600);
+    }
+    CHECK(r.held() == 1);
+    for (std::size_t i = 1; i < engine::kMaxOwnDeclarations; ++i) CHECK(r.mine.declare("bo", "more", "", "", id, why));
+    CHECK(!r.mine.declare("bo", "one more", "", "", id, why) && why.find("You hold 32 declarations") == 0);
+    CHECK(r.declare());  // and a job that runs is never refused
+    CHECK(r.mine.release("bo", id.empty() ? "own-41" : id, why) && r.mine.declare("bo", "one more", "", "", id, why));
+}
+
+void test_the_summary_says_what_the_machine_said() {
+    jobs::ManualClock clock;
+    Store store;
+    Rig r(clock, store);
+    const auto line = [&r] {
+        const std::vector<std::string> all = r.sweeps.lines("bo");
+        CHECK(all.size() == 1);
+        return all.empty() ? std::string() : all[0];
+    };
+    r.sweeps.turn_seen("bo", "7", 0, 1);
+    CHECK(r.declare());
+    CHECK(line().find("Its state now: unknown to nexus") != std::string::npos);
+    r.sweep();
+    r.say(MachineSays::running);
+    CHECK(line().find("still running there. Wait for it with nexus_ssh action wait, host bench1, job " + kJob) != std::string::npos);
+    r.sweep();
+    r.say(MachineSays::unreached);
+    CHECK(line().find("bench1 did not answer") != std::string::npos);
+    r.sweep();
+    r.say(MachineSays::exited);
+    CHECK(r.held() == 0);
+    CHECK(line().find("exited with status 0; nexus released own-1. ") != std::string::npos);
+    CHECK(line().find("do not start it again") != std::string::npos);
+    CHECK(r.sweeps.lines("ada").empty());
+    r.sweeps.turn_seen("bo", "7", 1, 1);  // the turn that had it begins
+    CHECK(r.sweeps.lines("bo").empty());
+}
+
 void test_a_pause_drops_answers_and_ends_by_itself() {
     jobs::ManualClock clock;
     Store store;
@@ -313,6 +372,8 @@ int main() {
     test_a_sweep_settles_what_ended_and_doubts_an_early_no_record();
     test_a_job_whose_call_is_open_is_not_asked();
     test_every_turn_edge_is_seen();
+    test_forty_jobs_one_after_another_all_come_off();
+    test_the_summary_says_what_the_machine_said();
     test_a_pause_drops_answers_and_ends_by_itself();
     test_an_edge_waits_for_the_ask_under_way();
     test_a_noisy_shell_does_not_hide_a_jobs_state();
