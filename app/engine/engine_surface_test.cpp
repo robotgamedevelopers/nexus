@@ -242,6 +242,11 @@ bool refused_wire(ci::Session& session, const cp::Handle& connection, cw::Presen
             !expect(answer.kind == ci::MessageKind::heartbeat && answer.heartbeat.round == round,
                     "the window's process answers core after a refused wire")) return false;
     }
+    // More than the window would ever hold unread (sync::kMaxFrameBytes and a chunk): a refused link is emptied.
+    message.channel.payload.assign(512u * 1024u, 0);
+    for (std::size_t sent = 0; sent <= sync::kMaxFrameBytes + 1024u * 1024u; sent += message.channel.payload.size()) {
+        if (!expect(session.send(connection, message).ok(), "a refused link still takes what comes")) return false;
+    }
     if (!present_tick(session, connection, presenter, reference, 5, 640, 400, 1.0f) ||
         !present_tick(session, connection, presenter, reference, 6, 640, 400, 1.0f) ||
         !expect(!reference.shell().link_refusal().empty(), "the refusal is known")) return false;

@@ -11,6 +11,7 @@
 #include "app/engine/window_host.h"
 #include "app/sync/wire.h"
 #include "app/window_prax/prax_painter.h"
+#include "core/window/window.h"
 
 #include <chrono>
 #include <cstdio>
