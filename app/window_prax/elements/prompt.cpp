@@ -695,7 +695,7 @@ void Prompt::style_leaves(Frame& f, PrLayoutNode box, PrLayoutNode edit, PrLayou
         for (std::size_t i = 0; i < starts.size(); ++i) {
             now += '\0' + std::to_string(runs[i].start) + ':' + std::to_string(static_cast<int>(runs[i].style));
         }
-        if (now != styled_ && std::getenv("W3_NO_SETTLE") == nullptr) {
+        if (now != styled_) {
             styled_ = std::move(now);
             for (const auto leaf : walked) {
                 PrVec2 extent{};
