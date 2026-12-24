@@ -146,7 +146,7 @@ endforeach()
 foreach(fault neverstarts toldtwice forgetschildren)
     app_drivers_tlc(app_drivers_tlc_owed_work_trace_faulty_${fault} AppOwedWorkTrace AppOwedWorkTrace.cfg
                     invariant PROPERTY TraceMatches NODEADLOCK
-                    WALK app_drivers_owed_work_walk DATA AppOwedWorkTraceData SEED 1 STEPS 120 FAULTY ${fault})
+                    WALK app_drivers_owed_work_walk DATA AppOwedWorkTraceData SEED 6 STEPS 120 FAULTY ${fault})
 endforeach()
 
 # Swap row 3.10: an upgrade's drain (app/drivers/upgrade_drain.h). The model, its reversed witnesses, and the trace walk
