@@ -269,6 +269,10 @@ public:
     jobs::ReservePool& reserve_pool() noexcept { return *reserve_pool_; }
     jobs::AuditLog& jobs_audit() noexcept { return *jobs_audit_; }
     std::size_t deliver_pending_ended_work_notices();
+    // Surfaces any failed one-time v1 login copy recorded in <state_dir>/migration/login-seeded/<account>
+    // ("failed\t<ai>\t<provider>") into the conversation transcript and <state_dir>/migration/login-seed-notices.txt,
+    // using person-facing words from scripts/views/session_labels.star.
+    std::size_t announce_failed_login_seeds();
     // Row 3.5: tells the person, once, of bus records a commit moved into bus.quarantine (AppBus NoticeAside):
     // one notice in each admin AI session's transcript, words from scripts/views/bus_notices.star. Runs at open
     // and on every bus tick; what it cannot tell yet (no session, no words) waits, durably (bus.aside_owed), across
@@ -363,6 +367,12 @@ public:
     [[nodiscard]] core::platform::Status restore_handover(const std::vector<std::uint8_t>& data);
 
 private:
+    // A blob the window asks for that the server does not hold: a reply image, judged and read off the loop
+    // (app/engine/reply_image_engine.cpp).
+    sync::ServerSync::BlobResolution resolve_window_blob(const std::string& blob_id);
+    // An attachment the window sent whole: placed in its session's working directory off the loop
+    // (app/engine/attachment_engine.cpp).
+    sync::ServerSync::UploadDecision receive_window_upload(sync::ServerSync::Upload upload);
     bool window_session_allowed(const std::string& sid, const bus::BusState& local_routes) const;
     bus::BusState window_prompt_routes(const store::Transaction* tx = nullptr) const;
     store::Status record_prompt_result(const sync::PromptOutboxRecord& row,
@@ -439,6 +449,12 @@ private:
     std::unique_ptr<bus::WakeSink> bus_wake_sink_;
     std::unique_ptr<bus::BusEngine> bus_;
     bool set_aside_words_missing_ = false;
+    bool pending_failed_login_seeds_ = true;
+    std::optional<std::vector<std::string>> seed_notice_tried_with_;  // the sessions there were at the last try
+    bool legacy_account_homes_left_ = false;
+    void retry_failed_login_seed_notice();
+    bool move_legacy_account_homes();
+    std::set<std::pair<std::string, std::string>> logged_failed_seed_notices_;
 
     std::unique_ptr<sync::SessionCursorEngine> cursor_;
     std::unique_ptr<sync::ServerSync> server_sync_;
@@ -513,6 +529,10 @@ public:
     [[nodiscard]] bool active_draft_is_slash_command();
     void submit_active_draft();
     void apply_draft_submission_results();
+    // A draft that carries quoted images goes as v1 sent attachments (app/engine/attachment_send.cpp): each image
+    // uploaded to the server in turn, its line in the prompt made its path there, then the prompt sent. While
+    // that runs the session's draft stays as it is; a failed upload leaves it so and says why.
+    [[nodiscard]] bool draft_upload_pending(std::uint64_t session_id) const;
     [[nodiscard]] sync::Status submit_session_prompt(const std::string& sid, const std::string& prompt,
                                                      std::uint64_t* out_cmd_seq = nullptr);
     [[nodiscard]] sync::Status create_session_for_ai(const std::string& ai, std::uint64_t* out_cmd_seq = nullptr);
@@ -565,12 +585,42 @@ private:
     sync::CommandCheckpointRange checkpoint_commands_;
     bool checkpoint_blocked_ = false;
     bool awaiting_window_handover_ = false;
+    // What Enter took from a draft with quotes: its typed text and the quotes it held then. What the person quotes
+    // after Enter is not in it, and stays.
+    struct TakenDraft {
+        std::string typed;
+        std::vector<std::pair<std::string, std::string>> images;  // each image's path and blob id
+        std::vector<std::string> text_blocks;
+        // Takes these out of `draft`: each quote once, and the text if it is still what was typed.
+        void leave(window::DraftState& draft) const;
+    };
     struct DraftSubmission {
         std::uint64_t command_seq;
         std::string text;
         std::optional<std::size_t> slash_position;
+        // A draft with quotes sends other text than it holds: what it took from the draft leaves it on accept.
+        std::optional<TakenDraft> took_draft;
     };
     std::map<std::uint64_t, DraftSubmission> draft_submissions_;
+    struct DraftUploadFile {
+        std::string marker;
+        std::string name;
+        std::vector<std::uint8_t> bytes;
+    };
+    struct DraftUpload {
+        TakenDraft taken;    // what the draft held on Enter
+        std::string text;    // the prompt to send, its markers made paths as each upload lands
+        std::vector<DraftUploadFile> files;
+        std::size_t next = 0;
+        std::uint64_t upload_id = 0;
+    };
+    std::map<std::uint64_t, DraftUpload> draft_uploads_;
+    std::uint64_t next_attachment_number_ = 0;
+    // attachment_send.cpp
+    bool begin_draft_send_with_quotes(std::uint64_t session_id);
+    void advance_draft_uploads();
+    void send_composed_draft(std::uint64_t session_id, TakenDraft taken, const std::string& text);
+    std::string attachment_words(const char* fn, const std::string& args_json) const;
     std::unique_ptr<sync::WindowSync> win_sync_;
     std::optional<std::pair<std::uint64_t, std::uint64_t>> roster_revision_;
     std::size_t roster_visible_tab_count_ = 0;
