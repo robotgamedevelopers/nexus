@@ -6440,6 +6440,7 @@ public:
         core::window::TextCaret frame_caret{};
         caret = &frame_caret;
 #endif
+        win_.set_window_notch(tick.notch_left, tick.notch_top, tick.notch_right, tick.notch_bottom);
         if (Status rs = win_.render_surface_rgba(
                 surface_mod_, surface_fn_, "", tick.frame_number, w, h, frame_rgba_, scale, caret,
                 /*follow_active_tab=*/true); !rs.ok()) return rs;
