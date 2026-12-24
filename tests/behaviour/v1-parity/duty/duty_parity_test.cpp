@@ -12,6 +12,7 @@
 #include "app/broker/json.h"
 #include "app/broker/mcp_server.h"
 #include "app/broker/policy.h"
+#include "../common/v1_check.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -28,11 +29,10 @@ namespace {
 
 using namespace nexus::app::broker;
 
-int g_pass = 0, g_fail = 0;
-
-void fail(const std::string& where, const std::string& what) {
-    ++g_fail;
-    std::printf("FAIL %s\n     %s\n", where.c_str(), what.c_str());
+// One counted check in case `kase` (a fixture case id, or tools/list); `where` names the step.
+void verdict(const std::string& kase, bool ok, const std::string& where, const std::string& what = {}) {
+    v1p::Case c(kase);
+    CHECK_V1(ok, where + "\n     " + what);
 }
 
 // "2026-12-01T12:00:00Z" as Unix ms (Howard Hinnant's days_from_civil); 0 for anything else.
@@ -207,7 +207,7 @@ void check_tool_listed(const JsonValue& doc) {
     JsonValue reply;
     std::string why;
     if (!parse_json(srv.handle_json(bo, R"({"jsonrpc":"2.0","id":1,"method":"tools/list"})"), reply, why)) {
-        fail("tools/list", "unparseable reply: " + why);
+        verdict("tools/list", false, "tools/list", "unparseable reply: " + why);
         return;
     }
     const JsonValue* res = reply.find("result");
@@ -219,20 +219,18 @@ void check_tool_listed(const JsonValue& doc) {
             if (t.get_string("name", name) && name == "nexus_duty") found = &t;
         }
     if (!found) {
-        fail("tools/list", "nexus_duty is not listed");
+        verdict("tools/list", false, "tools/list", "nexus_duty is not listed");
         return;
     }
     std::string want_desc, got_desc;
     tool->get_string("description", want_desc);
     found->get_string("description", got_desc);
-    if (got_desc != want_desc) fail("tools/list description", "want " + json_quote(want_desc) + "\n     got  " + json_quote(got_desc));
-    else ++g_pass;
+    verdict("tools/list", got_desc == want_desc, "tools/list description",
+            "want " + json_quote(want_desc) + "\n     got  " + json_quote(got_desc));
     const JsonValue* want_schema = tool->find("inputSchema");
     const JsonValue* got_schema = found->find("inputSchema");
-    if (!got_schema || !same(*want_schema, *got_schema))
-        fail("tools/list inputSchema", "want " + dump_json(*want_schema) + "\n     got  " +
-             (got_schema ? dump_json(*got_schema) : std::string("none")));
-    else ++g_pass;
+    verdict("tools/list", got_schema && same(*want_schema, *got_schema), "tools/list inputSchema",
+            "want " + dump_json(*want_schema) + "\n     got  " + (got_schema ? dump_json(*got_schema) : std::string("none")));
 }
 
 void run_case(const JsonValue& world, const JsonValue& c) {
@@ -334,15 +332,14 @@ void run_case(const JsonValue& world, const JsonValue& c) {
                     why = "line " + json_quote(*line) + " contains " + json_quote(absent);
                 }
             }
-        if (ok) ++g_pass;
-        else fail(where + ": " + call, why);
+        verdict(id, ok, where + ": " + call, why);
     }
 }
 
 }  // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
+    v1p::card("v1_parity_duty_test");
 #ifdef NEXUS_DUTY_FIXTURE
     std::string path = NEXUS_DUTY_FIXTURE;
 #else
@@ -350,21 +347,15 @@ int main(int argc, char** argv) {
 #endif
     if (argc > 1) path = argv[1];
     std::ifstream in(path, std::ios::binary);
-    if (!in) {
-        std::printf("FAIL cannot read %s\n", path.c_str());
-        return 2;
-    }
+    SETUP(static_cast<bool>(in), "cannot read " + path);
     std::stringstream buf;
     buf << in.rdbuf();
     JsonValue doc;
     std::string why;
-    if (!parse_json(buf.str(), doc, why, true, 4u * 1024u * 1024u) || !doc.find("cases") || !doc.find("world")) {
-        std::printf("FAIL %s is not a v1-parity fixture: %s\n", path.c_str(), why.c_str());
-        return 2;
-    }
+    SETUP(parse_json(buf.str(), doc, why, true, 4u * 1024u * 1024u) && doc.find("cases") && doc.find("world"),
+          path + " is not a v1-parity fixture: " + why);
+    // Each check builds and drops its own Server.
     check_tool_listed(doc);
     for (const auto& c : doc.find("cases")->array_val) run_case(*doc.find("world"), c);
-    std::printf("nexus_duty v1 parity: %d of %d checks pass\n", g_pass, g_pass + g_fail);
-    parity_line("v1_parity_duty_test", g_pass, g_fail);
-    return g_fail == 0 ? 0 : 1;
+    return v1p::finish();
 }

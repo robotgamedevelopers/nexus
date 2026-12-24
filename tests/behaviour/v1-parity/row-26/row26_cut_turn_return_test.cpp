@@ -11,6 +11,7 @@
 // Usage: v1_parity_row26_test [fixture-dir]   (default: NEXUS_V1_PARITY_ROW26_FIXTURE)
 
 #include "bus.h"
+#include "../common/v1_check.h"
 
 #include <cstdio>
 #include <fstream>
@@ -60,10 +61,7 @@ std::vector<Case> load_cases(const std::string& dir) {
             if (tab == std::string::npos) break;
             at = tab + 1;
         }
-        if (cols.size() != 4) {
-            std::fprintf(stderr, "bad fixture line: %s\n", line.c_str());
-            continue;
-        }
+        SETUP(cols.size() == 4, "bad fixture line: " + line);
         out.push_back(Case{cols[0], cols[1], cols[2], unescape(cols[3])});
     }
     return out;
@@ -94,11 +92,8 @@ struct Nexus {
     std::unique_ptr<BusEngine> bus;
     std::uint64_t ada = 0, bo = 0, cy = 0;
     std::vector<std::string> ids;
-    std::string setup_problem;
-
-    void fail_setup(const std::string& what) {
-        if (setup_problem.empty()) setup_problem = what;
-    }
+    // The rig did not reach the cut turn: exit 2, never a counted check.
+    static void fail_setup(const std::string& what) { SETUP(false, what); }
 
     // twoInACutTurn (notes_test.cpp 1305-1317): ada sends bo `count` messages, given to bo in one turn left open.
     explicit Nexus(int count = 2) {
@@ -152,12 +147,10 @@ struct Nexus {
 
 const auto remove_bo = [](BusEngine& b) { (void)b.remove_ai("bo"); };
 
-int g_pass = 0, g_fail = 0;
-
 void verdict(const Case& c, bool ok, const std::string& got) {
-    (ok ? g_pass : g_fail)++;
-    std::printf("%s %s [%s/%s]%s%s\n", ok ? "PASS" : "FAIL", c.id.c_str(), c.scenario.c_str(), c.check.c_str(),
-                ok ? "" : " v2 said: ", ok ? "" : got.c_str());
+    v1p::Case kase(c.id);
+    if (CHECK_V1(ok, "[" + c.scenario + "/" + c.check + "] v2 said: " + got))
+        std::printf("PASS %s [%s/%s]\n", c.id.c_str(), c.scenario.c_str(), c.check.c_str());
 }
 
 std::string quoted(const std::vector<std::string>& v) {
@@ -184,10 +177,6 @@ void check_status(const Case& c, Nexus& n, const std::string& asker) {
 void run(const Case& c) {
     const std::string& s = c.scenario;
     std::unique_ptr<Nexus> n = std::make_unique<Nexus>(s == "removed_one" ? 1 : 2);
-    if (!n->setup_problem.empty()) {
-        verdict(c, false, "setup: " + n->setup_problem);
-        return;
-    }
     std::string asker = "ada";
 
     if (s == "removed" || s == "removed_one") {
@@ -215,12 +204,7 @@ void run(const Case& c) {
     } else if (s == "kept" || s == "kept_then_done") {
         n->restart();
     } else {
-        verdict(c, false, "unknown scenario " + s);
-        return;
-    }
-    if (!n->setup_problem.empty()) {
-        verdict(c, false, "setup: " + n->setup_problem);
-        return;
+        SETUP(false, c.id + ": unknown scenario " + s);
     }
 
     if (c.check.rfind("status_", 0) == 0) {
@@ -292,7 +276,7 @@ void run(const Case& c) {
         verdict(c, bad.empty(), bad);
         return;
     }
-    verdict(c, false, "unknown check " + c.check);
+    SETUP(false, c.id + ": unknown check " + c.check);
 }
 
 // Not a case: what v2 says when the probe can confirm bo never accepted the turn (diagnostic for the porter).
@@ -307,17 +291,14 @@ void diagnostic_confirmed_not_accepted() {
 
 } // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
+    v1p::card("v1_parity_row26");
     const std::string dir = argc > 1 ? argv[1] : NEXUS_V1_PARITY_ROW26_FIXTURE;
     const auto cases = load_cases(dir);
-    if (cases.empty()) {
-        std::fprintf(stderr, "no cases read from %s/cases.tsv\n", dir.c_str());
-        return 2;
-    }
+    SETUP(!cases.empty(), "no cases read from " + dir + "/cases.tsv");
+    // Each case and the diagnostic build and tear down their own Nexus.
     for (const auto& c : cases) run(c);
     diagnostic_confirmed_not_accepted();
-    std::printf("row 26: %d passed, %d failed of %zu\n", g_pass, g_fail, cases.size());
-    parity_line("v1_parity_row26", g_pass, g_fail);
-    return g_fail == 0 ? 0 : 1;
+    std::printf("row 26: %zu cases\n", cases.size());
+    return v1p::finish();
 }
