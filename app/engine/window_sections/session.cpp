@@ -1,6 +1,8 @@
 #include "app/engine/window_state.h"
 
+#include "app/engine/window_secrets.h"
 #include "app/starlark/json_lite.h"
+#include "app/sync/session_info.h"
 
 #include <ctime>
 
@@ -43,6 +45,13 @@ std::string session(const WindowStateInput& in) {
     const bool credits_alone = status != nullptr && status->credits_out && !status->uncertain_dispatch && !status->sign_in_held;
     if (const auto banner = in.shell.session_status_banner_for(tab->session_id); banner && banner->active && !credits_alone) {
         out += ",\"problem\":" + jl::json_escape(banner->summary);
+    }
+    // What a sign-in's notice does not say itself (scripts/views/secret_words.star notice_text): the code the person types on
+    // the vendor's page.
+    if (in.secrets != nullptr && in.sync != nullptr) {
+        const auto info = sync::read_replicated_session_info(*in.sync, tab->session_id);
+        const std::string code = info ? in.secrets->device_code(info->account) : std::string();
+        if (!code.empty()) out += ",\"device_code\":" + jl::json_escape(code);
     }
     return out + "}";
 }

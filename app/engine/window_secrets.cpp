@@ -76,6 +76,7 @@ void WindowSecrets::took_state() {
         pending_claims_.clear();
         codes_sent_.clear();
         codes_put_away_.clear();
+        mine_.clear();
         notices_.clear();
         return;
     }
@@ -86,12 +87,42 @@ void WindowSecrets::took_state() {
         const auto& offers = link_.state().offers;
         return std::any_of(offers.begin(), offers.end(), [&](const SignInOffer& o) { return o.id == id; });
     };
+    settle_flows();
     for (auto it = codes_put_away_.begin(); it != codes_put_away_.end();) it = live(*it) ? std::next(it) : codes_put_away_.erase(it);
     for (auto it = codes_sent_.begin(); it != codes_sent_.end();) it = live(it->first) ? std::next(it) : codes_sent_.erase(it);
     for (auto it = claim_sessions_.begin(); it != claim_sessions_.end();) {
         const bool kept = pending_claims_.count(it->first) != 0 || offer_for(it->first) != nullptr;
         it = kept ? std::next(it) : claim_sessions_.erase(it);
     }
+}
+
+// What became of the flows this window was in: an account the server offers no more is signed in; one that is offered anew
+// is not, and a code the person gave for it was not enough.
+void WindowSecrets::settle_flows() {
+    const std::map<std::string, std::uint64_t> before = std::exchange(mine_, {});
+    for (const SignInOffer& o : link_.state().offers) {
+        if (mine(o)) mine_[o.account] = o.id;
+    }
+    for (const auto& [account, flow] : before) {
+        const SignInOffer* offer = offer_for(account);
+        if (offer != nullptr && offer->id == flow) continue;
+        const bool by_email = asked_by_email_.erase(account) != 0;
+        plain_next_.erase(account);
+        if (offer == nullptr) {
+            say_for(account, false, std::string());
+            if (env_.signed_in) env_.signed_in();
+            continue;
+        }
+        if (by_email) plain_next_.insert(account);
+        if (codes_sent_.count(flow) != 0) say_for(account, false, "code-not-finished");
+    }
+}
+
+bool WindowSecrets::takes_send(const std::string& account, bool needs) const {
+    if (locked_ || account.empty()) return false;
+    if (!link_.linked()) return needs;
+    const SignInOffer* offer = offer_for(account);
+    return offer != nullptr && (needs || mine(*offer));
 }
 
 void WindowSecrets::lock() {
@@ -256,8 +287,9 @@ void WindowSecrets::choose(const std::string& account) {
 
 bool WindowSecrets::open_page(const SignInOffer& offer, const SecretValue& url) {
     if (!env_.open_url) return false;
-    if (offer.provider == "claude" && env_.choose_email) {
+    if (offer.provider == "claude" && env_.choose_email && plain_next_.count(offer.account) == 0) {
         if (const std::string email = env_.choose_email(offer.account); !email.empty()) {
+            asked_by_email_.insert(offer.account);
             return env_.open_url(signin::claudeChooseAccountUrl(url.bytes(), email));
         }
     }

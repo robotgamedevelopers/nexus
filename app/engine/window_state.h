@@ -55,7 +55,8 @@ std::string lock(const WindowStateInput& in);       // {"locked"}, and while it 
 std::string link(const WindowStateInput& in);       // {"ready"}: the window holds the server's state
 std::string tabs(const WindowStateInput& in);       // {"tabs": [{"id", "kind", "ai", "title"}], "selected": id}
 std::string session(const WindowStateInput& in);    // the selected tab's session: {"id", "ai", "hide", "problem", "credits":
-                                                    // {"account", "resets"} while it is out of them}, {} for none
+                                                    // {"account", "resets"} while it is out of them, "device_code": what the
+                                                    // person types on its sign-in's page}, {} for none
 // What the state cursor shows: the selected tab's session, {"session", "look": "none"|"grey"|"pulse"|"red"|"outline",
 // "agents", "nudges"}, and "others", every other session of the window's tabs, {"session", "look", "agents"}.
 std::string cursor(const WindowStateInput& in);

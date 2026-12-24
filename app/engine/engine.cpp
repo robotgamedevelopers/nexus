@@ -6472,6 +6472,9 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
         checkpoint_roster_selection();
         return;
     }
+    // What the person does in a tab ends its sign-in's notice; one that answers the same press comes after.
+    const bool acts = (input.kind == InputKind::key_down && !input.repeated) || input.kind == InputKind::text || input.kind == InputKind::paste;
+    if (secrets_ && acts && shown_session() != 0) secrets_->person_acted(shown_session());
     switch (input.kind) {
     case InputKind::pointer_down:
         if (input.button == 0) {

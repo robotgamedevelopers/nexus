@@ -68,6 +68,9 @@ def prompt_actions(state, layer = {}):
     config = client_config(layer)
     text = state["text"]
     command = slash_command(text, config)
+    if state.get("sign_in", False) and not command:
+        # The account has lost its login: the press signs it in, with no sound but the page, and what is typed stays.
+        return [{"do": "sign_in"}]
     ops = prompt_key(state, config)
     names = [op["op"] for op in ops]
     if [n for n in names if n not in _CARRIED_OUT] or (command and text.split()[0] == "/account"):
@@ -161,6 +164,11 @@ def test_refusals_and_commands():
         ("a window command not carried out here yet", _press("Enter", "/load"), ["send_draft"]),
         ("a path", _press("Enter", "/usr/local"), [HOLD_CUE, "hold"]),
         ("clear", _press("clear", "hi"), [CLEAR_CUE, "clear_prompt"]),
+        ("signed out, Enter", _press("Enter", "hi", sign_in = True), ["sign_in"]),
+        ("signed out, nothing typed", _press("Enter", sign_in = True), ["sign_in"]),
+        ("signed out, a full send", _press("Command+Enter", "hi", held = True, sign_in = True), ["sign_in"]),
+        ("signed out, a command", _press("Enter", "/info", sign_in = True), ["send_draft"]),
+        ("signed out, clear", _press("clear", "hi", sign_in = True), [CLEAR_CUE, "clear_prompt"]),
         ("clear of nothing", _press("clear"), ["clear_prompt"]),
     ]:
         if got != want:

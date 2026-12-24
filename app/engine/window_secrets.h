@@ -45,6 +45,8 @@ public:
         // The email Claude's page is asked to choose before it authorizes, for a sign-in to `account` beside another
         // signed in already (v1 FrameHost::chooseAccountFirst); empty: the address is opened as it came.
         std::function<std::string(const std::string& account)> choose_email;
+        // A sign-in this window was in ended with its account signed in.
+        std::function<void()> signed_in;
         // A test's gate in place of a real one on this machine's loopback.
         std::function<std::unique_ptr<signin::SignInGate>(const signin::SignInTarget& target)> open_gate;
     };
@@ -84,6 +86,10 @@ public:
     // non-empty enrolls one of that AI's accounts and moves no session. Pressed again, it opens the page again.
     void sign_in(std::uint64_t session, const std::string& account, const std::string& provider,
                  const std::string& ai = std::string());
+    // Whether a press that would send a prompt signs `account` in instead (v1 FrameHost::signInTakesEnter): its provider
+    // refused it (`needs`) and the server offers its sign-in, or this window is in that sign-in. With no link the press
+    // says so and keeps what is typed. Where the server can run no sign-in the prompt goes, and tries the login again.
+    bool takes_send(const std::string& account, bool needs) const;
     // The person did something in the tab of `session`: its notice ends (signin::SignInNotices).
     void person_acted(std::uint64_t session) { notices_.personActed(session); }
     // The code to type on the vendor's page this window opened for `account`; empty for none.
@@ -143,6 +149,12 @@ private:
     std::map<std::uint64_t, SentCode> codes_sent_;                  // by flow
     std::set<std::uint64_t> codes_put_away_;                        // Escape, until Sign in is pressed again
     std::set<std::uint64_t> device_wait_said_;
+    std::map<std::string, std::uint64_t> mine_;                     // the flows this window is in, by account
+    // Claude's page is asked for the account by its email, and after a try that did so and did not finish, opened as it
+    // came: no sign-in is ever stuck on a form of the address that does not work (v1 askedForAccount_, plainNext_).
+    std::set<std::string> asked_by_email_;
+    std::set<std::string> plain_next_;
+    void settle_flows();
     signin::SignInNotices notices_;                                 // each text a Notice as JSON
     std::uint64_t revision_ = 1;
     std::string last_facts_;
