@@ -52,7 +52,9 @@ done
 rm -rf "$work"
 {
     echo "Recorded by tools/window-reference/record.sh from v1.0.80 ($tag). Never edited by hand."
-    echo "Prax: $(sed -n 's|^set(nexus_prax_url[a-z_]* .*/\([0-9a-f]\{40\}\).*|\1|p' "$source/cmake/prax.cmake" | head -1)"
+prax=$(grep -rhoE 'prax/(tar\.gz|archive)/[0-9a-f]{40}' "$source/CMakeLists.txt" "$source/cmake" | grep -oE '[0-9a-f]{40}' | sort -u)
+    [ "$(wc -w <<<"$prax")" = 1 ] || { echo "record.sh: v1.0.80 names no one Prax commit: '$prax'" >&2; exit 1; }
+    echo "Prax: $prax"
     echo "Fonts (sha256):"
     sha256sum /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf \
         /usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf
