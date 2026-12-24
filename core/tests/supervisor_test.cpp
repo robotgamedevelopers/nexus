@@ -305,6 +305,25 @@ struct Env {
     }
 };
 
+// The supervisor takes its clock's word for how long an application was silent, so the clock must not count a sleep of the
+// machine (boot::system_clock; boot_test.cpp): four hours of it cost a good pair, and every turn open in it, its life.
+void test_silence_is_the_clocks() {
+    std::printf("-- silence is what the clock says it is\n");
+    Env e("t_silence");
+    const supervisor::PairId lg = e.sup.snapshot().last_good_pair;
+    e.peer.send_heartbeats(lg);
+    CHECK_OK(e.sup.step());
+    e.clock.now += 4999;    // asleep for four hours, by a clock that stood still
+    CHECK_OK(e.sup.step());
+    CHECK(e.sup.snapshot().phase == supervisor::Phase::running && e.sup.snapshot().last_good_pair == lg);
+    CHECK(e.peer.live.count(lg) == 1);
+    e.peer.send_heartbeats(lg);
+    CHECK_OK(e.sup.step());
+    e.clock.now += 4 * 60 * 60 * 1000;   // the same sleep, by a clock that went on
+    CHECK_OK(e.sup.step());
+    CHECK(e.peer.live.count(lg) == 0);
+}
+
 void test_place_and_refusals() {
     std::printf("-- place, verifier seam, manifest version & refusals\n");
     Env e("t_place");
@@ -1183,6 +1202,7 @@ int main() {
     test_power_loss_and_rescue();
     test_persistent_store_fault_steps_back_then_rescues();
     test_unreadable_record_not_clobbered();
+    test_silence_is_the_clocks();
     test_large_handover_round_trip();
     test_headless_and_asleep_frame_fallback();
     test_candidate_handover_isolated_until_promotion();

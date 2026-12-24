@@ -2,6 +2,9 @@
 // every refusal, on a real directory tree in the test's own working directory. No process is started
 // (launch_test.cpp starts builds). The held judge.lock case launches a build that cannot start: once on the real
 // clock, whose wait it pays (50 ms), and on fake clocks (CountingClock) that pass no real time.
+#if defined(__APPLE__)
+#include <time.h>
+#endif
 #include <filesystem>
 #include <fstream>
 
@@ -202,7 +205,21 @@ void verbs(const std::string& root) {
 
 }  // namespace
 
+#if defined(__APPLE__)
+// The production clock is the one that stands still while the Mac sleeps. On a Mac that has slept since it started, the
+// one that goes on is far from it; on one that never slept, the two agree and this cannot tell them apart.
+static void test_clock_without_sleep() {
+    std::printf("-- the clock stands still while the Mac sleeps\n");
+    const auto awake = [] { return static_cast<std::int64_t>(::clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000000u); };
+    const std::int64_t before = awake(), now = boot::system_clock().now_ms(), after = awake();
+    CHECK(before <= now && now <= after);
+}
+#endif
+
 int main() {
+#if defined(__APPLE__)
+    test_clock_without_sleep();
+#endif
     const std::string root = fs::absolute("root").string();
     fs::remove_all(root);
     fs::remove_all("no-such-parent");
