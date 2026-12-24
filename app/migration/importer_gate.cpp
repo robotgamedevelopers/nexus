@@ -348,14 +348,16 @@ private:
         if (const auto it = owed_.find(id); it != owed_.end()) {
             const Owed& o = it->second;
             if (o.open_turn != 0) {
-                // v2's restart recovery (DriverSessionManager::recover_from_store) cuts it and owes RETURNED. A turn
-                // v2 opened itself and never closed is cut there already; v1's is owed as one more.
+                // Cut, and its RETURNED owed, exactly as v2's restart recovery cuts one (the same code): here, so that v2's
+                // first start has no session's record to write again. A turn v2 opened itself and never closed is cut with
+                // it; v1's is owed as one more.
                 if (snap.open_turn == 0) {
                     snap.open_turn = o.open_turn;
                     snap.next_turn = std::max(snap.next_turn, o.open_turn + 1);
                 } else {
                     ++snap.return_owed;
                 }
+                snap.cut_by_restart();
                 ++rep_.open_turns;
             }
             // As v1's own start (src/server/supervisor.cpp, the constructor): the request a turn that was open had been
@@ -412,20 +414,9 @@ private:
             }
         }
         if (const auto it = ended_.find(id); it != ended_.end()) {
-            // Told ahead of the session's next prompt, whoever's, and until a turn that carried it is answered. The word of a
-            // turn the stop cut goes with it: v2's restart recovery, which writes that word, would put it in this one's
-            // place, so the turn is cut here, as it cuts one.
-            // So is one whose driver v2 had started on the import and never saw end.
-            const bool was_open = snap.open_turn != 0;
-            if (was_open || snap.durable_live) {
-                snap.open_turn = 0;
-                snap.open_turn_is_peer = false;
-                snap.durable_live = false;
-                snap.driver_down = true;
-                if (was_open || snap.return_carried || snap.return_owed == 0) ++snap.return_owed;
-                snap.last_return_notice =
-                    "RETURNED: nexus-server restarted before your previous driver/turn ended; verify background work.";
-            }
+            // Told ahead of the session's next prompt, whoever's, and until a turn that carried it is answered, with the word
+            // of a turn the stop cut behind it. A driver v2 had started on the import and never saw end is cut with it.
+            if (snap.open_turn != 0 || snap.durable_live) snap.cut_by_restart();
             snap.last_return_notice = it->second + (snap.return_owed == 0 ? "" : "]\n\n[" + snap.last_return_notice);
             if (snap.return_owed == 0) snap.return_owed = 1;
             snap.return_carried = false;

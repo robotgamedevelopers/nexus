@@ -60,7 +60,11 @@ Status commit_v2_bus(V2Bus& b, std::string_view kind, const std::vector<V2Put>& 
     });
     if (!committed.is_ok()) return Status::IoError("import: " + std::string(kind) + ": " + committed.message());
     sum_all(puts, summed);
-    summed += "bus.meta\nstate\n" + std::to_string(meta.size()) + "\n" + meta;
+    // Without v2's own server id, which each import draws afresh (importer_sessions.cpp).
+    bus::BusState of_v1 = b.meta;
+    of_v1.server_guid.clear();
+    const std::string same = bus::encode_meta(of_v1);
+    summed += "bus.meta\nstate\n" + std::to_string(same.size()) + "\n" + same;
     return Status::Ok();
 }
 

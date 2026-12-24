@@ -26,8 +26,8 @@
 //                         given, so v1's goes. Mail for an archived session is Held, as v1 keeps it, with a notice.
 //   what v1's driver owed  each kV1PendingKind record into its driver session record, as v1's own start would have it
 //                         (src/server/drivers.cpp startSession, src/server/supervisor.cpp the constructor): v1's open
-//                         turn (when it had one) as the record's open turn, so v2's restart recovery cuts it and owes
-//                         the AI its RETURNED notice exactly as after a v2 restart; then, at the front of the driver's
+//                         turn (when it had one) cut, and the AI owed its RETURNED notice, by the code v2's restart
+//                         recovery uses (SessionSnapshot::cut_by_restart); then, at the front of the driver's
 //                         queue, in order: a request still to be continued (only when no turn was open: one that was may
 //                         have run already), the prompts waiting for v1's driver, the person's queued prompts. The first
 //                         two have their transcript entries already (v1 wrote them: src/server/supervisor.cpp
@@ -78,7 +78,7 @@ struct GateOptions {
 struct GateReport {
     std::uint64_t wakes = 0;          // wakes and timers moved into the live bus
     std::uint64_t sessions = 0;       // driver session records given what v1 owed
-    std::uint64_t open_turns = 0;     // v1 open turns handed to v2's restart recovery
+    std::uint64_t open_turns = 0;     // v1 open turns cut, their RETURNED owed
     std::uint64_t shown_prompts = 0;  // queued with their entry already written (continuation, waiting)
     std::uint64_t person_prompts = 0; // the person's queued prompts
     std::uint64_t held_messages = 0;  // held mail put into the bus

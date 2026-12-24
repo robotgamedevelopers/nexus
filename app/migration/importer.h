@@ -368,7 +368,9 @@ private:
 // ---- One kind of data ----
 
 // What one kind carried: how many items (the kind says what an item is) and a SHA-256 the kind defines over what it
-// wrote, so two imports of the same v1 data agree and a reader of the receipt can check it.
+// wrote, so two imports of the same v1 data agree and a reader of the receipt can check it. v2's own server id, which each
+// import draws afresh, is not in it: a session's record is summed with the zero id importer_sessions.cpp gives it first
+// (kNoServer), the bus's registry (bus.meta) with none. Import twice to have two servers; two copies of one import are one.
 struct KindTally {
     std::uint64_t count = 0;
     std::string sha256;
