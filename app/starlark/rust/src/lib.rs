@@ -171,6 +171,9 @@ pub struct NexusA13Bundle {
     test_count: usize,
     schemas_json: String,
     pins_json: String,
+    // The most memory the heap limit counted for one module's load.
+    #[cfg(test)]
+    counted_bytes: usize,
 }
 
 // Compile-time assertion that compiled frozen bundles are Sync + Send across reader threads.
@@ -2103,6 +2106,8 @@ fn compile_bundle_impl_inner(
     let load_order = topo_sort_modules(&names, &parsed)?;
 
     let mut frozen_modules: HashMap<String, FrozenModule> = HashMap::new();
+    #[cfg(test)]
+    let mut counted_bytes = 0usize;
     let mut all_schemas: BTreeMap<String, SchemaSpec> = BTreeMap::new();
     let mut schema_locs: HashMap<String, (String, FileSpan)> = HashMap::new();
     let mut all_pins: BTreeMap<String, PinSpec> = BTreeMap::new();
@@ -2137,6 +2142,12 @@ fn compile_bundle_impl_inner(
                     .map_err(|e| limiter.format_err(&e, mod_name))?;
                 eval.eval_module(ast, shared_globals())
                     .map_err(|e| limiter.format_err(&e, mod_name))?;
+                #[cfg(test)]
+                {
+                    // As Evaluator::check_heap_size_limit counts it.
+                    counted_bytes = counted_bytes
+                        .max(eval.heap().peak_allocated_bytes() + eval.frozen_heap().allocated_bytes());
+                }
             }
             module.freeze().map_err(|e| {
                 format_located_error(None, mod_name, format!("freeze failed: {:?}", e))
@@ -2265,6 +2276,8 @@ fn compile_bundle_impl_inner(
             test_count,
             schemas_json: schemas_json.clone(),
             pins_json: pins_json.clone(),
+            #[cfg(test)]
+            counted_bytes,
         },
         test_count,
         schemas_json,
@@ -3371,5 +3384,32 @@ def deep_repr():
         }
         // Before the fix this drop joined the dead worker and panicked.
         drop(worker);
+    }
+
+    // A load is counted for its own memory, whatever the calling thread's worker loaded before (compile_bundle_impl).
+    #[test]
+    fn a_load_counts_its_own_memory_whatever_was_loaded_before() {
+        let limits = NexusA13EvalLimits { max_steps: 0, max_ticks: 0, max_duration_ms: 0, max_heap_bytes: 0, max_callstack_depth: 0 };
+        let cbs = NexusA13HostCallbacks { host_ctx: std::ptr::null_mut(), host_invoke: None, test_reset: None, clock: NexusA13EvalClock::MACHINE };
+        let load = |src: &str| {
+            compile_bundle_impl(&[("m.star", src)], limits, cbs, None, None).expect("loads").0
+        };
+        let small = "def f(n):\n    return [n, n + 1]\nX = f(1)\n";
+        // The process's first load makes Starlark's own statics.
+        load(small);
+        let first = load(small).counted_bytes;
+        let mut kept = Vec::new();
+        let mut counted = Vec::new();
+        for round in 0..40usize {
+            let other = format!("Y = [str(i) + 'x' * {} for i in range({})]\n", round * 7, 20 + round * 40);
+            let b = load(&other);
+            if round % 2 == 0 {
+                kept.push(b);
+            }
+            counted.push(load(small).counted_bytes);
+        }
+        eprintln!("a small load counts {first} bytes; after others: {counted:?}");
+        assert!(first > 0);
+        assert!(counted.iter().all(|&c| c == first), "first {first}, then {counted:?}");
     }
 }
