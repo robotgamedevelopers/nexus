@@ -666,6 +666,7 @@ class WindowSounds;
 // v1.0.80 View::goalSetText: the goal of a `/goal <text>` line, else empty (app/engine/attachment_send.cpp).
 [[nodiscard]] std::string goal_set_text(const std::string& text);
 class TabOrder;
+class TextScale;
 class TabLayoutFile;
 
 // Unified Window-Side Engine (A10 WindowSync + A13/ui_kit + S1/S3/S9 Views + A11 WindowShell).
@@ -859,6 +860,7 @@ private:
     std::optional<std::pair<std::uint64_t, std::uint64_t>> roster_revision_;
     std::size_t roster_visible_tab_count_ = 0;
     std::unique_ptr<RosterSelection> roster_selection_;
+    std::unique_ptr<TextScale> text_scale_;                // beside the selection
     std::unique_ptr<TabLayoutFile> tab_layout_;            // beside the selection
     std::unique_ptr<TabOrder> tab_order_;                  // beside the selection
     bool reported_tab_order_write_error_ = false;

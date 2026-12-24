@@ -2,6 +2,7 @@
 #include "app/engine/composer_checkpoint.h"
 #include "app/engine/tab_layout.h"
 #include "app/engine/tab_order.h"
+#include "app/engine/text_scale.h"
 #include "tests/check.h"
 
 #include <cstdio>
@@ -187,6 +188,29 @@ void keep_order() {
     CHECK(std::remove(order) == 0);
 }
 
+// The text scale across a restart, in the form of v1.0.80's own file (text-scale.txt).
+void keep_text_scale() {
+    constexpr char scale[] = "text-scale-test.txt";
+    (void)std::remove(scale);
+    std::optional<int> steps;
+    ae::TextScale kept(scale);
+    CHECK(kept.load(steps).ok() && !steps);
+    CHECK(kept.save(steps).ok());
+    std::string text;
+    CHECK(cp::read_file(scale, 4096, text).code == cp::Code::not_found);   // never chosen, nothing to keep
+    CHECK(kept.save(-3).ok());
+    CHECK(cp::read_file(scale, 4096, text).ok() && text == "nexus text scale 1\n-3\n");
+    ae::TextScale again(scale);
+    CHECK(again.load(steps).ok() && steps == -3);
+    for (const char* bad : {"nexus text scale 2\n1\n", "nexus text scale 1\n", "nexus text scale 1\n1.5\n",
+                            "nexus text scale 1\n1000000\n", "1\n", ""}) {
+        CHECK(cp::durable_replace(scale, bad, std::string_view(bad).size()).ok());
+        ae::TextScale damaged(scale);
+        CHECK(!damaged.load(steps).ok() && !steps);
+    }
+    CHECK(std::remove(scale) == 0);
+}
+
 // The groups the person put tabs in, across a restart: a terminal's is of this launch alone, and a file that is not one is
 // said and not used.
 void keep_layout() {
@@ -233,6 +257,7 @@ int main() {
     restore_selection_with_pending_prompt();
     recover_missing_selection();
     keep_order();
+    keep_text_scale();
     keep_layout();
 
     CHECK(cp::durable_replace(path, "truncated", 9).ok());

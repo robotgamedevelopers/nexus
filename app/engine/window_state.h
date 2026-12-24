@@ -59,6 +59,7 @@ std::string tabs(const WindowStateInput& in);       // {"tabs": [{"id", "kind", 
                                                     // AI's "account": {"label", "auto"}; "layout": [[id, group]] once
                                                     // the person moved a tab into another group
 std::string dashboard(const WindowStateInput& in);  // {"home", "reload"}: how often each was asked (app/window/dashboard_page.h)
+std::string text(const WindowStateInput& in);       // {"steps"}: the text scale the person chose, {} for none
 std::string session(const WindowStateInput& in);    // the selected tab's session: {"id", "ai", "hide", "problem", "credits":
                                                     // {"account", "resets"} while it is out of them}, {} for none
 // What the state cursor shows: the selected tab's session, {"session", "look": "none"|"grey"|"pulse"|"red"|"outline",

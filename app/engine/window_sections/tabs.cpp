@@ -3,13 +3,12 @@
 
 #include "app/engine/tab_layout.h"
 #include "app/starlark/json_lite.h"
-#include "app/sync/dashboards.h"
-
-#include <vector>
 #include "app/sync/ai_info.h"
+#include "app/sync/dashboards.h"
 #include "app/sync/session_info.h"
 
 #include <algorithm>
+#include <vector>
 
 namespace nexus::app::engine::window_sections {
 

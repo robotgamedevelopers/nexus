@@ -324,6 +324,9 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/tab_order.h
         engine/dashboard_tabs.h
         engine/dashboard_tabs.cpp
+        engine/text_scale.h
+        engine/url_opener.h
+        engine/url_opener.cpp
         engine/roster_settings.h
         engine/roster_settings.cpp
         engine/session_facts.h
@@ -372,6 +375,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/window_sections/clock.cpp
         engine/window_sections/dashboard.cpp
         engine/window_sections/tabs.cpp
+        engine/window_sections/text.cpp
         engine/window_sections/terminal.cpp
         engine/window_sections/window.cpp
         engine/window_module.h
@@ -465,6 +469,7 @@ if(NEXUS_UNIFIED_ENGINE)
     if(APPLE)
         # ai_file_look.cpp asks macOS privacy's preflight with a CFString.
         target_link_libraries(nexus_app_engine PRIVATE "-framework CoreFoundation")
+        target_link_libraries(nexus_app_engine PUBLIC "-framework CoreServices")   # url_opener.cpp
     endif()
     if(NEXUS_APP_TESTS)
         target_compile_definitions(nexus_app_engine PUBLIC NEXUS_APP_ENGINE_TESTS=1)
@@ -827,6 +832,18 @@ if(NEXUS_UNIFIED_ENGINE)
         # Functional: it forks real tools and drivers and reads the real clock.
         set_tests_properties(app_engine_bridge_test PROPERTIES LABELS "functional" TIMEOUT 30)
         # The window's host: when the game is called, and what comes of its answer (app/engine/window_host.h).
+        add_executable(app_engine_url_opener_test engine/url_opener_test.cpp)
+        target_link_libraries(app_engine_url_opener_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_url_opener_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_url_opener_test)
+        add_test(NAME app_engine_url_opener_test COMMAND app_engine_url_opener_test rules
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_url_opener_test)
+        set_tests_properties(app_engine_url_opener_test PROPERTIES LABELS "unit" TIMEOUT 60)
+        # Its thread is a real one, and so are its waits.
+        add_test(NAME app_engine_url_opener_functional_test COMMAND app_engine_url_opener_test thread
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_url_opener_test)
+        set_tests_properties(app_engine_url_opener_functional_test PROPERTIES LABELS "functional" TIMEOUT 60)
+
         add_executable(app_engine_window_host_test engine/window_host_test.cpp)
         target_link_libraries(app_engine_window_host_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_window_host_test PRIVATE ${app_warnings})
@@ -848,10 +865,10 @@ if(NEXUS_UNIFIED_ENGINE)
         add_executable(app_engine_window_layout_parity_test engine/window_layout_parity_test.cpp)
         target_link_libraries(app_engine_window_layout_parity_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_window_layout_parity_test PRIVATE ${app_warnings})
-        # Its `close` case needs the strip's history of shown tabs: registered where that is, with the dashboards' pages.
         add_test(NAME app_engine_window_layout_drop COMMAND app_engine_window_layout_parity_test drop
                  WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/..")   # the scripts are read there, as they are now
-        set_tests_properties(app_engine_window_layout_drop PROPERTIES LABELS "unit" TIMEOUT 30)
+        add_test(NAME app_engine_window_layout_close COMMAND app_engine_window_layout_parity_test close)
+        set_tests_properties(app_engine_window_layout_drop app_engine_window_layout_close PROPERTIES LABELS "unit" TIMEOUT 30)
 
         add_executable(app_engine_window_press_walk engine/window_press_walk.cpp)
         target_include_directories(app_engine_window_press_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)

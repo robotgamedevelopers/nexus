@@ -745,6 +745,17 @@ void actions() {
     r = engine::run_window_actions(context, R"([{"do":"reload_dashboard"},{"do":"select_tab","id":"1"}])");
     check(r.done == 2 && shell.dashboard_page().home == 1 && shell.dashboard_page().reload == 1, "both are asked");
 
+    // The text scale: whole steps, and in the state once chosen.
+    const auto text = [&] {
+        const std::string state = engine::window_state_json(engine::WindowStateInput{shell});
+        return has(state, R"("text":{})") ? std::string("none") : has(state, R"("text":{"steps":-2})") ? "-2" : state;
+    };
+    check(text() == "none", "no scale before one is chosen: " + text());
+    check(engine::run_window_actions(context, R"([{"do":"zoom","steps":-2}])").done == 1 && text() == "-2", "a scale is chosen: " + text());
+    for (const char* bad : {R"([{"do":"zoom"}])", R"([{"do":"zoom","steps":1.5}])", R"([{"do":"zoom","steps":1000000}])"}) {
+        check(engine::run_window_actions(context, bad).refused.size() == 1 && text() == "-2", std::string("refused: ") + bad);
+    }
+
     // A link: only a web address, only with something to open it, and never while the window is locked.
     std::vector<std::string> opened;
     const engine::OpenUrl open = [&](const std::string& url) {
