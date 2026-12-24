@@ -1011,7 +1011,8 @@ void WindowShell::sync_from_engine(sync::WindowSync& win,
             }
         }
     }
-    images_.sync_with_window(win, ++frame_counter_);
+    images_.sync_with_window(win);
+    ++frame_counter_;
 }
 
 std::uint64_t WindowShell::request_unlock(double now_sec) {

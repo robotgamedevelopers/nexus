@@ -238,6 +238,9 @@ void WindowSync::on_link_reconnected() {
     // An upload is not resent on a new link: the server forgot it with the old one. It has failed.
     for (const auto& up : uploads_out_) upload_answers_[up.id] = UploadAnswer{false, "link-lost"};
     uploads_out_.clear();
+    // Nor is a blob's answer: one the server sent while the link was gone is lost. Whoever wants it asks again.
+    for (const auto& id : blob_asks_) blob_refusals_[id] = "link-lost";
+    blob_asks_.clear();
 }
 
 Status WindowSync::send_upload(const std::string& session, const std::string& name, store::Bytes bytes,
@@ -381,11 +384,17 @@ Status WindowSync::request_blob(const std::string& blob_id) {
     {
         std::lock_guard<std::mutex> g(mu_);
         blob_refusals_.erase(blob_id);  // asked again: the old answer is no longer the answer
+        blob_asks_.insert(blob_id);
     }
     store::Writer w;
     w.str(blob_id);
     store::Bytes frame = wire::encode_frame(opts_.version, wire::MsgType::BlobRequest, w.out());
-    return transport_.send(kChannelBlob, frame.data(), frame.size());
+    const Status sent = transport_.send(kChannelBlob, frame.data(), frame.size());
+    if (!sent.is_ok()) {
+        std::lock_guard<std::mutex> g(mu_);
+        blob_asks_.erase(blob_id);
+    }
+    return sent;
 }
 
 
@@ -627,6 +636,7 @@ Status WindowSync::handle_blob_chunk(store::ByteSpan body) {
             return Status::make(Code::Failed, "blob CRC mismatch");
         }
         blobs_[blob_id] = std::move(sb.bytes);
+        blob_asks_.erase(blob_id);
         staging_blobs_.erase(blob_id);
         blob_refusals_.erase(blob_id);
         observe(SyncStep::SyncBlob, applied_seq_, 0, blobs_[blob_id].size());
@@ -643,6 +653,7 @@ Status WindowSync::handle_blob_refused(store::ByteSpan body) {
     }
     staging_blobs_.erase(blob_id);
     blob_refusals_[blob_id] = std::move(reason);
+    blob_asks_.erase(blob_id);
     return Status::ok();
 }
 
@@ -907,6 +918,16 @@ std::optional<store::Bytes> WindowSync::get_blob(const std::string& blob_id) con
     std::lock_guard<std::mutex> g(mu_);
     auto it = blobs_.find(blob_id);
     return it == blobs_.end() ? std::nullopt : std::optional<store::Bytes>(it->second);
+}
+
+std::optional<store::Bytes> WindowSync::take_blob(const std::string& blob_id) {
+    std::lock_guard<std::mutex> g(mu_);
+    blob_refusals_.erase(blob_id);
+    auto it = blobs_.find(blob_id);
+    if (it == blobs_.end()) return std::nullopt;
+    std::optional<store::Bytes> bytes(std::move(it->second));
+    blobs_.erase(it);
+    return bytes;
 }
 
 store::WatcherId WindowSync::watch(store::WatchFilter filter, store::WatchCallback cb) {

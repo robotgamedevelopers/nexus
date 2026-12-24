@@ -4,6 +4,7 @@
 #include "element.h"
 #include "label.h"
 #include "legacy.h"
+#include "reply.h"
 #include "tab_strip.h"
 
 namespace nexus::app::window_prax {
@@ -27,6 +28,7 @@ constexpr Kind kKinds[] = {
     {"image", make_image},
     {"tab_strip", make_tab_strip},
     {"legacy", make_legacy},
+    {"reply", make_reply},
 };
 
 }  // namespace

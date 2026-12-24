@@ -48,7 +48,11 @@ add_library(nexus_app_window_prax STATIC prax_window.h prax_window.cpp prax_pain
     elements/label.h elements/label.cpp
     elements/controls.h elements/controls.cpp
     elements/tab_strip.h elements/tab_strip.cpp
-    elements/legacy.h elements/legacy.cpp)
+    elements/legacy.h elements/legacy.cpp
+    elements/picture_loads.h elements/picture_loads.cpp
+    elements/reply.h elements/reply_draw.h elements/reply.cpp elements/reply_table.cpp
+    elements/reply_look.h elements/reply_look.cpp
+    elements/reply_markdown.h elements/reply_markdown.cpp elements/reply_orphan.h)
 # app/sync, app/store and core are here for their types alone (WindowFacts answers with them): nothing of theirs is
 # linked, so the window module holds no second copy of the engine.
 target_include_directories(nexus_app_window_prax PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../..
@@ -59,7 +63,7 @@ target_compile_options(nexus_app_window_prax PRIVATE ${window_prax_warnings})
 target_link_libraries(nexus_app_window_prax PRIVATE
     prax::studio_kit prax::ui prax::layout prax::text prax::text_select prax::font prax::font_select
     prax::draw prax::draw_select prax::gpu prax::gpu_select prax::app prax::texture prax::image prax::image_select
-    prax::compress prax::compress_select prax::svg prax::core_cpp)
+    prax::compress prax::compress_select prax::svg prax::markdown prax::unicode prax::color prax::core_cpp)
 # Prax builds Release with LTO (its CMakeLists.txt), so its static libraries hold LLVM bitcode, which GNU ld cannot read:
 # on Linux, what links this layer links with lld, as v1's Linux window did (CMakeLists.txt, "Clang on Linux links with
 # lld").

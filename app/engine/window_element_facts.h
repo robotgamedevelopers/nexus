@@ -37,6 +37,7 @@ struct ReplyImageFacts {
     std::string refusal;                   // refused: the server's code (and detail), which the game words
     const std::uint8_t* data = nullptr;    // shown: the file's own bytes
     std::size_t size = 0;
+    std::uint64_t version = 0;             // shown: another when its bytes came again, as from a rewritten file
     std::uint32_t width_px = 0, height_px = 0;
 };
 
