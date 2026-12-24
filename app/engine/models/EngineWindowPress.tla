@@ -1,7 +1,8 @@
 --------------------------- MODULE EngineWindowPress ---------------------------
 \* Who has a held press in the window (app/engine/press_owner.h), while part of it, the page, is drawn by hand: a press
 \* that began on the page is the hand-drawn window's to its end, wherever it goes, and one that began on the window's own
-\* is the window's. Escape cancels a press of the window's and leaves the page's alone (app/engine/window_host.cpp).
+\* is the window's. Escape and a lost focus cancel a press of the window's and leave the page's alone
+\* (app/engine/window_host.cpp); only what opens over the window makes both forgotten.
 EXTENDS Naturals, TLC
 
 CONSTANT Bug
@@ -39,19 +40,25 @@ Up(taken, page) ==
     /\ to' = (IF owner # "none" THEN owner ELSE Place(taken, page))
     /\ owner' = "none" /\ leave' = FALSE /\ began' = "none" /\ whole' = FALSE /\ op' = "up" /\ UNCHANGED hover
 
-Cancel ==
-    /\ to' = owner /\ owner' = "none" /\ leave' = hover /\ hover' = FALSE
-    /\ whole' = FALSE /\ op' = "cancel" /\ UNCHANGED began
+Mine == owner \in {"element", "kit"}
+
+\* The window lost the focus, or something opened over it ("covered"): a page's press goes on, unless covered.
+Cancel(covered) ==
+    LET gone == Mine \/ covered \/ (Bug = "cancel_forgets" /\ owner = "page") IN
+    /\ to' = (IF gone THEN owner ELSE "none") /\ owner' = (IF gone THEN "none" ELSE owner)
+    /\ leave' = hover /\ hover' = FALSE
+    /\ whole' = (whole /\ ~Mine /\ ~covered)
+    /\ op' = (IF covered THEN "covered" ELSE "cancel") /\ UNCHANGED began
 
 Escape ==
-    IF owner \in {"element", "kit"} \/ (Bug = "escape_forgets" /\ owner = "page")
+    IF Mine
     THEN /\ to' = owner /\ owner' = "none" /\ leave' = hover /\ hover' = FALSE /\ op' = "escape"
-         /\ whole' = (whole /\ owner = "page") /\ UNCHANGED began
+         /\ whole' = FALSE /\ UNCHANGED began
     ELSE to' = "none" /\ leave' = FALSE /\ op' = "escape" /\ UNCHANGED <<owner, hover, began, whole>>
 
 Next ==
     \/ \E t \in BOOLEAN, p \in BOOLEAN : Down(t, p) \/ Move(t, p) \/ Up(t, p)
-    \/ Cancel
+    \/ \E c \in BOOLEAN : Cancel(c)
     \/ Escape
 Spec == Init /\ [][Next]_vars
 
@@ -60,6 +67,6 @@ HeldWhereItBegan == whole => (owner # "none" /\ Side(owner) = began)
 PressStaysWhole == [][(whole /\ op' \in {"move", "up"}) => Side(to') = began]_vars
 \* Nothing hovers over the window while the page holds the press.
 NoHoverUnderAPageDrag == owner = "page" => ~hover
-\* A hover ends once: the kit hears that the pointer left only if it had heard that it came.
-CancelledLetsGo == op = "cancel" => (owner = "none" /\ ~hover)
+\* Once cancelled, nothing of the window's is held or hovered; once covered, nothing at all is held.
+CancelledLetsGo == (op \in {"cancel", "covered"} => (~Mine /\ ~hover)) /\ (op = "covered" => owner = "none")
 =============================================================================
