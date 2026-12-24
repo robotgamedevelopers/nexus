@@ -29,6 +29,10 @@ using nexus::app::test::Scratch;
 using Child = ae::AppKeeper::Child;
 using Life = ae::AppKeeper::Life;
 
+void must(bool ok, const std::string& what) {
+    if (!ok) throw std::runtime_error(what);
+}
+
 int child(ci::Side side, const std::string& state, const std::string& root, bool handover) {
     ae::EngineConfig config;
     config.state_dir = state;
@@ -80,7 +84,7 @@ public:
     void until(Done done, const std::string& what, int seconds = 25) {
         const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
         while (!done()) {
-            require(std::chrono::steady_clock::now() < end, what + " (last failure: " + pair_->last_failure() + ")");
+            must(std::chrono::steady_clock::now() < end, what + " (last failure: " + pair_->last_failure() + ")");
             turn();
         }
     }
@@ -117,7 +121,11 @@ public:
         return {};
     }
     void drafts(const std::string& want, const std::string& what) {
-        until([&] { return draft() == want; }, what + ": the draft is '" + want + "', not '" + draft() + "'");
+        try {
+            until([&] { return draft() == want; }, what, 10);
+        } catch (const std::exception& e) {
+            throw std::runtime_error(std::string(e.what()) + ": the draft is '" + draft() + "', not '" + want + "'");
+        }
     }
 
     std::int64_t pid(Child which) {
@@ -178,7 +186,7 @@ void run(const std::string& self, const std::string& root) {
     nexus.drafts("kept words", "after the restart");
     nexus.until([&] { return nexus.life(Child::old) == Life::none; }, "the old window ends");
     require(nexus.pid(Child::server) == server, "the server is the same");
-    require(nexus.pair().last_failure().empty(), "nothing failed on the way: " + nexus.pair().last_failure());
+    must(nexus.pair().last_failure().empty(), "nothing failed on the way: " + nexus.pair().last_failure());
     window = nexus.pid(Child::window);
 
     // 3.
@@ -228,14 +236,14 @@ void run(const std::string& self, const std::string& root) {
     const auto took = std::chrono::steady_clock::now() - began;
     require(nexus.pair().done(), "nexus has quit");
     require(took < std::chrono::seconds(9), "neither child had to be ended");
-    require(nexus.draft() == "last keys", "the last keys are saved: '" + nexus.draft() + "'");
+    must(nexus.draft() == "last keys", "the last keys are saved: '" + nexus.draft() + "'");
     ae::EngineConfig config;
     config.state_dir = nexus.state().string();
     config.repo_root = root;
     config.day1_bridge_nova_clis = false;
     ae::UnifiedServerEngine again(config);
     const auto opened = again.open();
-    require(opened.ok(), "the store was left closed: " + opened.what);
+    must(opened.ok(), "the store was left closed: " + opened.what);
 }
 
 }  // namespace
