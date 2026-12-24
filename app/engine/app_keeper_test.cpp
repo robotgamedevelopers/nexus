@@ -48,7 +48,7 @@ void waits_grow() {
         const auto got = orders(k);
         check(got.size() == 2 && got[0].act == Act::end_link && got[1].act == Act::failed, "a lost window is told of");
         check(k.life(Child::server) == Life::up, "a lost window costs the server nothing");
-        check(k.wait(Child::window, now) == wait, "the wait doubles, to 30 s");
+        check(k.due_in(Child::window, now) == wait, "the wait doubles, to 30 s");
         check(k.turn(now + wait - 0.01) == Turn::nothing, "it is not started before its time");
         now += wait;
         check(k.turn(now) == Turn::window_starts && only(orders(k), Act::start, Child::window), "it is started on time");
@@ -57,7 +57,7 @@ void waits_grow() {
     now += AppKeeper::kSettledSeconds;
     check(k.turn(now) == Turn::nothing, "a window that stays up is left alone");
     k.lost(Child::window, now);
-    check(k.wait(Child::window, now) == 1, "a minute up, and the next loss waits the least again");
+    check(k.due_in(Child::window, now) == 1, "a minute up, and the next loss waits the least again");
 }
 
 void server_comes_back() {

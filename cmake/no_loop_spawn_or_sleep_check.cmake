@@ -50,6 +50,8 @@ set(PINNED_ALLOW_ENTRIES
     # The program with the window, parent of the server's and the window's processes (Process::spawn, ::poll of 0 ms, and
     # the end's sleep_for), not the server RPC loop.
     "app/engine/application_pair.cpp=3"
+    # Nexus.app's own loop (Presenter::wait, for the display, the person or a child), not the server RPC loop.
+    "app/engine/macos_client_main.mm=1"
 )
 
 if(DEFINED EXTRA_ALLOW_FILE AND NOT "${EXTRA_ALLOW_FILE}" STREQUAL "")

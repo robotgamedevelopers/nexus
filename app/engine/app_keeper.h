@@ -190,7 +190,7 @@ public:
                next_.life == Life::none && old_.life == Life::none;
     }
     // How long until the lost child is started again; 0 when it is due, or not lost.
-    double wait(Child child, double now) const {
+    double due_in(Child child, double now) const {
         const Slot& s = child == Child::server ? server_ : window_;
         return s.life == Life::none ? std::max(0.0, s.start_at - now) : 0.0;
     }
