@@ -16,6 +16,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -104,34 +105,61 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 func (b *limitedBuffer) Len() int       { return b.kept.Len() }
 func (b *limitedBuffer) String() string { return b.kept.String() }
 
-// redact replaces each handed value in text with <NAME>, the longest value first (one value can hold another).
+// redact replaces each stretch of text that handed values cover with one <NAME>: a value alone, or values that share
+// bytes (one inside another, or one that ends as the next begins), by the longest one's name.
 func redact(text string, values map[string]string) string {
 	names := make([]string, 0, len(values))
-	for name := range values {
-		names = append(names, name)
-	}
-	slices.SortFunc(names, func(a, b string) int { return len(values[b]) - len(values[a]) })
-	for _, name := range names {
-		if v := values[name]; v != "" {
-			text = strings.ReplaceAll(text, v, "<"+name+">")
+	for name, v := range values {
+		if v != "" {
+			names = append(names, name)
 		}
 	}
-	return text
+	slices.SortFunc(names, func(a, b string) int {
+		return cmp.Or(len(values[b])-len(values[a]), strings.Compare(a, b))
+	})
+	type span struct{ start, end, rank int }
+	var spans []span
+	for rank, name := range names {
+		v := values[name]
+		for from := 0; ; {
+			i := strings.Index(text[from:], v)
+			if i < 0 {
+				break
+			}
+			spans = append(spans, span{from + i, from + i + len(v), rank})
+			from += i + 1
+		}
+	}
+	slices.SortFunc(spans, func(a, b span) int { return cmp.Or(a.start-b.start, a.rank-b.rank) })
+	var out strings.Builder
+	at := 0
+	for i := 0; i < len(spans); {
+		one := spans[i]
+		for i++; i < len(spans) && spans[i].start < one.end; i++ {
+			one.end, one.rank = max(one.end, spans[i].end), min(one.rank, spans[i].rank)
+		}
+		out.WriteString(text[at:one.start] + "<" + names[one.rank] + ">")
+		at = one.end
+	}
+	return out.String() + text[at:]
 }
 
 // partialValueAtEnd is how many bytes at the end of text are the start, but not the whole, of a handed value: the
-// longest such, or 0.
+// longest such, with any whole value that begins before it and ends inside it, or 0.
 func partialValueAtEnd(text string, values map[string]string) int {
-	cut := 0
-	for _, v := range values {
-		for n := min(len(v)-1, len(text)); n > cut; n-- {
-			if strings.HasSuffix(text, v[:n]) {
-				cut = n
-				break
+	end := len(text)
+	for moved := true; moved; {
+		moved = false
+		for _, v := range values {
+			for at := max(0, end-len(v)+1); at < end; at++ {
+				if rest := text[at:]; strings.HasPrefix(rest, v) || strings.HasPrefix(v, rest) {
+					end, moved = at, true
+					break
+				}
 			}
 		}
 	}
-	return cut
+	return len(text) - end
 }
 
 // storeExec runs nova-secrets exec's own code (tool.exec) with its last step, becoming the command, replaced by
@@ -184,6 +212,7 @@ func storeExec(h storeExecHost, q storeExecRequest, project string) (string, int
 	handed := map[string]string{}
 	status := 0
 	protectedErr := ""
+	ended := "" // what is said of the command's end, after what it printed
 	t := tool{strings.NewReader(""), &diag, &diag, h.environ, h.sops, nil, h.lookPath, renameSynced, q.Vault}
 	t.become = func(argv, env []string) error {
 		for _, kv := range env {
@@ -207,8 +236,29 @@ func storeExec(h storeExecHost, q storeExecRequest, project string) (string, int
 				return errors.New(protectedErr)
 			}
 		}
+		if ctx.Err() != nil || code > 128 && code <= 192 {
+			// Killed, so perhaps inside a value it was printing: that value's first part is not shown. The wall's own last
+			// line, which says what killed the command, comes after it: whole, or as much of it as the cap kept.
+			printed := out.String()
+			if wall != nil {
+				said := fmt.Sprintf("nova-sandbox: command killed by signal %d (exit %d)\n", code-128, code)
+				if strings.HasSuffix(printed, said) {
+					printed, ended = strings.TrimSuffix(printed, said), said
+				} else if out.dropped > 0 {
+					for n := len(said) - 1; n > 0; n-- {
+						if strings.HasSuffix(printed, said[:n]) {
+							printed = printed[:len(printed)-n]
+							break
+						}
+					}
+				}
+			}
+			keep := len(printed) - partialValueAtEnd(printed, handed)
+			out.dropped += out.Len() - len(ended) - keep
+			out.kept.Truncate(keep)
+		}
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			fmt.Fprintf(&out, "\nnexus_secrets exec: timed out after %d s (the limit, timeoutSeconds), killed\n", seconds)
+			ended += fmt.Sprintf("\nnexus_secrets exec: timed out after %d s (the limit, timeoutSeconds), killed\n", seconds)
 		}
 		status = code
 		return err
@@ -230,7 +280,7 @@ func storeExec(h storeExecHost, q storeExecRequest, project string) (string, int
 		kept = kept[:len(kept)-cut]
 		out.dropped += cut
 	}
-	text := diag.String() + kept
+	text := diag.String() + kept + ended
 	if out.dropped > 0 {
 		text += fmt.Sprintf("\n[%d bytes of output not shown]\n", out.dropped)
 	}

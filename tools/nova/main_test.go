@@ -781,3 +781,47 @@ func TestMaskRunHidesTheValuesItWasNamed(t *testing.T) {
 		t.Fatalf("malformed mask-run: exit %d", code)
 	}
 }
+
+// Each value goes out as its name wherever the output is cut: in a line longer than hintLine, and over its own lines.
+func TestMaskFilterNeverCutsAValue(t *testing.T) {
+	t.Parallel()
+	values := map[string]string{"PW": "made-up one!", "KEY": "first line\nsecond line\nthird", "END": "one! two"}
+	long := strings.Repeat("x", hintLine-6)
+	for _, c := range []struct{ name, text, want string }{
+		{"several lines", "is first line\nsecond line\nthird, no more\n", "is <KEY>, no more\n"},
+		{"a long line", long + "made-up one!, no more", long + "<PW>, no more"},
+		{"the start of a value and no more", "first line\nsecond thoughts\n", "first line\nsecond thoughts\n"},
+		{"no line end", "first line\nsecond line\nthird", "<KEY>"},
+		{"values that share bytes", "is made-up one! two.\n", "is <PW>.\n"},
+	} {
+		for size := 1; size <= len(c.text); size = size*2 + 1 {
+			var out strings.Builder
+			f := &maskFilter{to: &out, values: values}
+			for at := 0; at < len(c.text); at += size {
+				piece := c.text[at:min(at+size, len(c.text))]
+				if n, err := f.Write([]byte(piece)); n != len(piece) || err != nil {
+					t.Fatalf("%s: wrote %d of %d: %v", c.name, n, len(piece), err)
+				}
+			}
+			f.flush()
+			if got := out.String(); got != c.want {
+				t.Errorf("%s, %d bytes at a time: %q", c.name, size, got[max(0, len(got)-60):])
+			}
+		}
+	}
+	// A program killed inside a value it was printing passes on none of that value.
+	var killed strings.Builder
+	run := func(_ context.Context, _, _ string, _, _ []string, out io.Writer) (int, error) {
+		_, err := io.WriteString(out, "before first line\nsecond li")
+		return 137, err
+	}
+	if code := maskRun(t.Context(), []string{"KEY", "--", "/bin/sh"}, []string{"KEY=" + values["KEY"]}, run, &killed); code != 137 || killed.String() != "before " {
+		t.Errorf("killed inside a value: exit %d %q", code, killed.String())
+	}
+	// A line is passed on when it ends, not held to the end of the run.
+	var out strings.Builder
+	f := &maskFilter{to: &out, values: values}
+	if _, err := f.Write([]byte("a line\nand")); err != nil || out.String() != "a line\n" {
+		t.Errorf("a line that ended: %q %v", out.String(), err)
+	}
+}

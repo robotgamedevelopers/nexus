@@ -273,3 +273,64 @@ func TestRegistryHintsNameTheNexusTool(t *testing.T) {
 	assert.Equal(t, 0, status)
 	assert.Equal(t, "CONFIG ADDED machine box\nnext: nexus_fleet {\"action\":\"join\",\"args\":[\"box\"]}\n", text)
 }
+
+func TestStoreExecCapNeverCutsAWholeValue(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.seed("ada", map[string]string{"API_KEY": "made-up-!made", "OTHER": "up-!made-x"})
+	// The cap falls right behind a value that ends as it, or another, begins.
+	var runs []ran
+	value := "made-up-!made"
+	fill := strings.Repeat("x", storeExecOutput-len(value))
+	text, status := storeExec(execHost(h, fill+value+"-more", 0, &runs), storeExecRequest{Only: []string{"API_KEY", "OTHER"}, Command: []string{"deploy"}}, t.TempDir())
+	require.Equal(t, 0, status)
+	_, rest, _ := strings.Cut(text, fill)
+	assert.NotContains(t, rest, "made")
+}
+
+// Values that share bytes are one stretch, whichever way they overlap, and the name is the same at every run.
+func TestRedactTakesValuesThatShareBytesWhole(t *testing.T) {
+	t.Parallel()
+	values := map[string]string{"PW": "made-up one!", "END": "one! two", "K": "made-up-!made", "A": "abcd", "B": "cdef"}
+	for text, want := range map[string]string{
+		"is made-up one! two.":     "is <PW>.",
+		"made-up-!made-up-!made.":  "<K>.",
+		"abcdef":                   "<A>",
+		"abcdabcd cdef":            "<A><A> <B>",
+		"nothing of theirs: made ": "nothing of theirs: made ",
+	} {
+		for range 20 {
+			require.Equal(t, want, redact(text, values))
+		}
+	}
+}
+
+// A command killed inside a value it was printing, by the time limit or a signal, shows none of that value.
+func TestStoreExecKilledInsideAValueShowsNoneOfIt(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.seed("ada", map[string]string{"API_KEY": "made-up-value"})
+	for status, script := range map[int]string{137: "printf 'before made-up-va'; exec sleep 30", 143: "printf 'before made-up-va'; kill -TERM $$"} {
+		var runs []ran
+		host := execHost(h, "", 0, &runs)
+		host.run = func(ctx context.Context, _, env []string, dir string, out io.Writer) (int, error) {
+			return runCommand(ctx, []string{"/bin/sh", "-c", script}, env, dir, out)
+		}
+		text, code := storeExec(host, storeExecRequest{Only: []string{"API_KEY"}, Command: []string{"deploy"}, TimeoutSeconds: 2}, t.TempDir())
+		assert.Equal(t, status, code)
+		assert.Contains(t, text, "before ")
+		assert.NotContains(t, text, "made")
+		assert.Contains(t, text, "[10 bytes of output not shown]")
+	}
+	// With the cap reached too, the time limit is still said, whole.
+	var runs []ran
+	host := execHost(h, "", 0, &runs)
+	host.run = func(ctx context.Context, _, _ []string, _ string, out io.Writer) (int, error) {
+		_, err := io.WriteString(out, strings.Repeat("x", storeExecOutput-10)+"made-up-value")
+		<-ctx.Done()
+		return 137, err
+	}
+	text, _ := storeExec(host, storeExecRequest{Only: []string{"API_KEY"}, Command: []string{"deploy"}, TimeoutSeconds: 1}, t.TempDir())
+	assert.False(t, strings.Contains(text, "made"))
+	assert.True(t, strings.Contains(text, "xxx\nnexus_secrets exec: timed out after 1 s (the limit, timeoutSeconds), killed\n\n[13 bytes of output not shown]\n"))
+}
