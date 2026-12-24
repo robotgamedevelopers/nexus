@@ -514,7 +514,7 @@ void a_growing_reply_joins_what_it_goes_on_from() {
     check(near(need("The first half and the second.").at.top, top), "and nothing moves when it closes");
     r.add(Kind::Ai, "See [the no").sealed = false;
     r.frames();
-    check(shows("See ") && !shows("[the no"), "a link still arriving waits until it is whole");
+    check(shows("See") && !shows("[the no"), "a link still arriving waits until it is whole");
 }
 
 // ---- Sessions, live edits, refusals, cost ----

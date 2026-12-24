@@ -338,7 +338,9 @@ private:
     std::size_t whole_ = 0;
     const Entry* growing_ = nullptr;
     bool growing_joins_ = false;                    // it is drawn in the last item, as one text with it
-    std::set<std::pair<std::uint64_t, std::uint64_t>> open_details_;   // by session and entry
+    // The notices whose detail is open, by session and entry: numbers alone, and past another tab's showing.
+    using OpenDetails = std::set<std::pair<std::uint64_t, std::uint64_t>>;
+    std::shared_ptr<OpenDetails> open_details_ = std::make_shared<OpenDetails>();
     std::optional<bool> stood_hide_;                                   // the mode of the last round
 
     std::vector<std::pair<std::size_t, PrLayoutNode>> declared_;   // the last round's items
@@ -559,6 +561,13 @@ void Transcript::refresh(Frame& f) {
             (void)take(held, now);
             stand_again(id, held, now);
         }
+    }
+    open_details_ = f.kept<OpenDetails>("transcript.details");
+    if (column_session_ != spec_.session) {
+        // Another session comes to show: the ones the window no longer holds are let go.
+        std::erase_if(sessions_, [&](const auto& kept) {
+            return kept.first != spec_.session && !f.facts().transcript(kept.first);
+        });
     }
     held_ = &sessions_[spec_.session];
     now_ = entries_of(f, spec_.session);
@@ -1027,7 +1036,7 @@ void Transcript::declare_notice(Frame& f, PrLayoutNode row, std::size_t i) {
     }
     // Plain words, and their technical detail behind a button.
     const std::pair<std::uint64_t, std::uint64_t> id{spec_.session, e.entry_seq};
-    const bool open = open_details_.contains(id);
+    const bool open = open_details_->contains(id);
     std::string_view plain = std::string_view(e.text).substr(0, start);
     while (!plain.empty() && (plain.back() == '\n' || plain.back() == ' ')) plain.remove_suffix(1);
     message(open ? std::string_view(e.text) : plain);
@@ -1038,8 +1047,8 @@ void Transcript::declare_notice(Frame& f, PrLayoutNode row, std::size_t i) {
     motion_->aside(toggle);
     buttons_.push_back(toggle);
     if (prKitActivated(f.kit, toggle)) {
-        if (open) open_details_.erase(id);
-        else open_details_.insert(id);
+        if (open) open_details_->erase(id);
+        else open_details_->insert(id);
         prUiRequestFrame(f.ui);
     }
 }
