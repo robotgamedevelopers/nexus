@@ -52,10 +52,15 @@ def main():
             if request["request"]["subtype"] != "initialize":
                 parser.error("expected Claude initialize request")
             initialized = True
+            # A guarded seat's hook fails closed (the admin AI's shell guards, app/drivers/hook_calls.h).
+            for matcher in request["request"].get("hooks", {}).get("PreToolUse", []):
+                if matcher.get("onFailure") != "block" or not matcher.get("timeout"):
+                    parser.error("expected the guards' hook to fail closed")
             emit(type="control_response", response={
                 "subtype": "success", "request_id": request["request_id"], "response": {},
             })
-            emit(type="system", subtype="init", session_id=SESSION_ID)
+            # A real Claude says its version in init; the guards' version gate reads it.
+            emit(type="system", subtype="init", session_id=SESSION_ID, claude_code_version="2.1.322")
             continue
 
         if request.get("type") != "user" or not initialized:

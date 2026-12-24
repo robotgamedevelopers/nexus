@@ -1934,6 +1934,7 @@ std::string HarnessAdapter::encode_initialize(std::uint64_t req_id, std::string_
             JsonValue::Object req;
             req["subtype"] = "initialize";
             if (!startup_context.empty()) req["appendSystemPrompt"] = std::string(startup_context);
+            if (guard_hooks_) req["hooks"] = claude_guard_hooks();
             JsonValue::Object root;
             root["type"] = "control_request";
             root["request_id"] = "init-" + std::to_string(req_id);
@@ -2294,6 +2295,14 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
     Status ps = parse_json(line, doc, proto::kMaxVendorLineBytes);
     if (!ps.is_ok()) return ps;
     if (!doc.is_object()) return Status::refused("vendor stream line must be a JSON object");
+    // A guard's hook call Claude waits on (hook_calls.h): no event of the turn; the session manager has it judged.
+    if (harness_ == Harness::Claude) {
+        HookCall call;
+        if (take_claude_hook_callback(doc, call)) {
+            hook_calls_.push_back(std::move(call));
+            return Status::ok();
+        }
+    }
     // A request the harness waits on is answered at once and is no event of the turn (swap row 2.4).
     if (answer_agent_request(doc, now_ms)) return Status::ok();
 
@@ -2313,6 +2322,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         if (type == "system") {
             const auto subtype = doc.get_str("subtype").value_or("");
             if (subtype == "init") {
+                claude_init_version_ = doc.get_str("claude_code_version").value_or("");
                 if (auto sid = doc.get_str("session_id"); sid && !sid->empty()) {
                     vendor_sid_ = *sid;
                     events_out.push_back(proto::Session{*sid});
