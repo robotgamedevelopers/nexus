@@ -819,7 +819,7 @@ private:
     std::string server_identity() const;
     void checkpoint_composers();
     core::platform::Status flush_composer_checkpoint();
-    core::platform::Status start_from_checkpoint(ComposerCheckpoint& checkpoint, sync::WindowSync* synchronizer);
+    bool start_from_checkpoint(ComposerCheckpoint& checkpoint, sync::WindowSync* synchronizer, bool start);
     core::platform::Status save_command_recovery(sync::WindowSync& synchronizer, store::Bytes& out) const;
     core::platform::Status restore_command_recovery(sync::WindowSync& synchronizer, store::Reader& reader);
     // The session menu's keys and the stop, as the game's rules bind them (app/engine/window_key_rules.h).
@@ -856,7 +856,11 @@ private:
     std::unique_ptr<ComposerCheckpoint> composer_checkpoint_;
     std::uint64_t checkpoint_revision_ = 0;
     sync::CommandCheckpointRange checkpoint_commands_;
-    bool checkpoint_blocked_ = false;
+    void gate_commands();
+    void say_window_notices();
+    bool commands_unkept_ = false;     // commands go without the file, until it can be written (gate_commands)
+    bool said_not_kept_ = false;
+    std::vector<std::pair<std::string, std::string>> window_notices_;   // unsent_words.star's function, and its arguments
     bool awaiting_window_handover_ = false;
     window::SentPrompts sent_prompts_;
     // prompt_keys.cpp

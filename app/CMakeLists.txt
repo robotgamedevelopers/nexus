@@ -1000,7 +1000,7 @@ if(NEXUS_UNIFIED_ENGINE)
                 model_effort_switch scheduled_wake slash_commands board_roundtrip
                 repeating_wake_cancel turn_interrupt
                 child_agents tool_call_lifecycle starlark_reload image_sync usage_meter session_facts sync_facts ai_facts attention dashboards window_keys terminals
-                session_name reply_image attachment transcript
+                session_name reply_image attachment transcript unsent_file
                 three_ai_concurrent window_handover resize_keyboard session_waits
                 secret_dialog secrets multiline_composer transcript_scroll client_lock
                 prompt_validation reconnect_churn outbox_crash_recovery tab_focus_return

@@ -102,8 +102,6 @@ sync::Status UnifiedWindowEngine::send_session_action(const char* command, std::
                                                       const std::string& text) {
     if (!open_ || !win_sync_ || awaiting_window_handover_)
         return sync::Status::make(sync::Code::Closed, "window disconnected");
-    if (checkpoint_blocked_)
-        return sync::Status::make(sync::Code::Refused, "composer checkpoint could not be read");
     std::uint64_t seq = 0;
     const auto sent = win_sync_->send_command(
         command, sync::encode_session_action_payload({std::to_string(session_id), text}), &seq);

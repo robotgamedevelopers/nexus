@@ -176,6 +176,22 @@ app_sync_tlc(app_sync_blob_trace_faulty AppBlobResolveTrace AppBlobResolveTrace.
 app_sync_tlc(app_sync_blob_trace_faulty_keep AppBlobResolveTrace AppBlobResolveTrace.cfg invariant PROPERTY Matches NODEADLOCK
              WALK app_sync_blob_walk DATA AppBlobResolveTraceData SEED 1 STEPS 1 FAULTY keep)
 
+# The window's file of its commands, and a window that cannot write it: four commands, four lineages, two times the file
+# cannot be written; its six reversed witnesses; and the walk over the real WindowSync, ServerSync and Store.
+app_sync_tlc(app_sync_unsent_tlc_model AppUnsentFile AppUnsentFile.cfg pass NODEADLOCK)
+app_sync_tlc(app_sync_unsent_tlc_wait AppUnsentFile witnesses/WAppUnsentFileWait.cfg invariant PROPERTY NotStuck NODEADLOCK)
+app_sync_tlc(app_sync_unsent_tlc_sameline AppUnsentFile witnesses/WAppUnsentFileSameLine.cfg invariant PROPERTY Own NODEADLOCK)
+app_sync_tlc(app_sync_unsent_tlc_unheard AppUnsentFile witnesses/WAppUnsentFileUnheard.cfg invariant PROPERTY Once NODEADLOCK)
+app_sync_tlc(app_sync_unsent_tlc_infile AppUnsentFile witnesses/WAppUnsentFileInFile.cfg invariant PROPERTY Once NODEADLOCK)
+app_sync_tlc(app_sync_unsent_tlc_handsold AppUnsentFile witnesses/WAppUnsentFileHandsOld.cfg invariant PROPERTY Once NODEADLOCK)
+app_sync_tlc(app_sync_unsent_tlc_tellfile AppUnsentFile witnesses/WAppUnsentFileTellFile.cfg invariant PROPERTY Own NODEADLOCK)
+foreach(seed 1 2 3)
+    app_sync_tlc(app_sync_unsent_trace_${seed} AppUnsentFileTrace AppUnsentFileTrace.cfg pass
+                 WALK app_sync_unsent_file_walk DATA AppUnsentFileTraceData SEED ${seed} STEPS 300)
+endforeach()
+app_sync_tlc(app_sync_unsent_trace_faulty AppUnsentFileTrace AppUnsentFileTrace.cfg invariant PROPERTY Matches NODEADLOCK
+             WALK app_sync_unsent_file_walk DATA AppUnsentFileTraceData SEED 1 STEPS 1 FAULTY sameline)
+
 # A file the window sends the server (attachments), in chunks one at a time, answered now or later by the engine's
 # receiver: the model at two uploads of two chunks and one dropped link or new window, its three reversed witnesses, and the trace
 # walk over the real ServerSync and WindowSync.
