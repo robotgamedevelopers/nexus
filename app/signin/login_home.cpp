@@ -227,7 +227,7 @@ std::unique_ptr<LoginHome> LoginHome::open(const std::string& home, const std::s
         }
         // Another AI cannot read or write here, but on Linux its wall does not keep it from changing a mode: put right.
         struct stat st{};
-        const mode_t wrong = &fd == &in ? 0 : 077;
+        const mode_t wrong = &fd == &in ? 022 : 077;
         if (::lstat(at.c_str(), &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == ::geteuid() &&
             ((st.st_mode & 0700) != 0700 || (st.st_mode & wrong) != 0) && ::chmod(at.c_str(), 0700) != 0) {
             return refuse("the account's home is shut");
@@ -246,6 +246,10 @@ std::unique_ptr<LoginHome> LoginHome::open(const std::string& home, const std::s
         return refuse("the account's sign-in lock is no private file");
     }
     if (::flock(lock.fd, LOCK_EX | LOCK_NB) != 0) return refuse("another sign-in of this account is still ending");
+    if (::fstatat(dir.fd, kRecord, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISREG(st.st_mode) && st.st_uid == ::geteuid() &&
+        (st.st_mode & 0777) != 0600 && ::fchmodat(dir.fd, kRecord, 0600, 0) != 0) {
+        return refuse("the account's sign-in record is shut");
+    }
     std::unique_ptr<LoginHome> out(new LoginHome(dir.fd, in.fd, lock.fd, path, provider, std::move(env)));
     dir.fd = in.fd = lock.fd = -1;
     return out;

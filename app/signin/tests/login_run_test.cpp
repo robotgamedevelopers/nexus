@@ -346,6 +346,11 @@ void obstructed() {
         fs::permissions(r.home, fs::perms::none);
         std::string why;
         CHECK(LoginHome::open(r.home.string(), "codex", {}, &why) != nullptr);
+        std::ofstream(r.base / ".signin-home/record") << "not one";
+        fs::permissions(r.base / ".signin-home/record", fs::perms::none);
+        fs::permissions(r.home, fs::perms::all);
+        const auto again = LoginHome::open(r.home.string(), "codex", {}, &why);
+        CHECK(again != nullptr && again->settle() == login_status::kFailed);    // read, and given up as no record of ours
     }
     {   // The home's own lock is no lock of ours: an AI that holds one there keeps nobody out.
         Rig r("way-lock", "codex", "printf '%s' '" + kCodex + "' > \"$HOME/.codex/auth.json\"");
