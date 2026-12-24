@@ -25,6 +25,11 @@ trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/states" "$work/home" "$out/states"
 "$build/window_reference_scene_states" "$work/states"
 rm -f "$out/RECORD.txt"
+for kept in "$out"/*/; do
+    kept=$(basename "$kept")
+    [ "$kept" = states ] || grep -qE "^$kept *\|" "$here/scenes.txt" \
+        || { echo "scenes.sh: scenes.txt has no scene $kept: take its directory away" >&2; exit 1; }
+done
 
 bad=0 states=()
 while IFS= read -r line; do
@@ -58,7 +63,7 @@ done < <(cd "$out" && sha256sum */1x.png | sed 's|/1x.png$||' | awk '{s[$1] = s[
 [ $bad = 0 ] || exit 1
 {
     echo "Recorded by tools/window-reference/scenes.sh, by v1.0.80's own window ($tag). Never edited by hand."
-    echo "Prax: $(grep -o 'prax/tar.gz/[0-9a-f]\{40\}' "$source/CMakeLists.txt" | head -1 | sed 's|.*/||')"
+    echo "v1.0.80's Prax: $(grep -o 'prax/tar.gz/[0-9a-f]\{40\}' "$source/CMakeLists.txt" | head -1 | sed 's|.*/||')"
     echo "Fonts (sha256):"
     sha256sum /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf \
         /usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf

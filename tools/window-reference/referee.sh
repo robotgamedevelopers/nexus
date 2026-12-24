@@ -14,6 +14,6 @@ printf '%s\n' "${names[@]}" | xargs -P "$(nproc)" -I {} sh -c '"$0" "$1" "$2/sta
     "$referee" "$repo" "$v1" "$out" {}
 table=$(for name in "${names[@]}"; do sed -e '/^exit=0$/d' -e '/pictures are v1/d' -e '/^$/d' "$out/said/$name"; done)
 printf '%s\n' "$table"
-echo "$(grep -c '	the same$' <<<"$table") of $(grep -c '^[a-z0-9-]*	[12]x	' <<<"$table") pictures are v1.0.80's to the last pixel;" \
-    "$(grep -c '^FAIL' <<<"$table") lines say FAIL: a difference not-yet.txt does not name, or a place it names that is v1.0.80's by now"
+echo "$(grep -c '	the same$' <<<"$table") of $((${#names[@]} * 2)) pictures are v1.0.80's to the last pixel;" \
+    "$(grep -c '^FAIL' <<<"$table") lines say FAIL (README.md says what each means)"
 ! grep -q '^FAIL\|^exit=' <<<"$table"

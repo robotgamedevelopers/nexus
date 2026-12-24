@@ -44,9 +44,9 @@ For the whole table, which is where the window stands today:
 
     tools/window-reference/referee.sh "$(find build -name app_window_referee -type f)" . tests/fixtures/window-scenes out
 
-It takes about a minute on ten cores, and leaves v2's pictures in `out/<scene>/`. The tests do half of it, 1x; the 2x half
-is one test, `app_window_referee_at_2x`, run each night. If every scene fails, look first at two others:
-`app_window_prax_reference_fonts` (other font files are other pictures) and `app_window_referee_record` (so is another Prax).
+It takes about a minute on ten cores, and leaves v2's pictures in `out/<scene>/`. The tests draw at 1x; the 2x pictures,
+which take most of the time, are one test, `app_window_referee_at_2x`, run each night. If every scene fails, look first at
+`app_window_prax_reference_fonts` and `app_window_referee_record`: with other font files every letter is another picture.
 
 ## Read what it says
 
@@ -67,10 +67,13 @@ pickers, W7 cards, lock and help, W8 the header, W9 dashboards, W10 terminals, P
 the server gives the window: transcript, AIs and sessions, actions, terminals, secrets and sign-in).
 "On purpose" and "the rig" are not work.
 
-A test that fails says one of two things:
+Each failure is a line that begins with `FAIL`:
 
-- `is not v1.0.80's: ... pixels ... differ, at <places>`: something changed that nobody named. Mend it, or name it with its reason.
+- `is not v1.0.80's: ... pixels ... differ, at <places>`: something changed that nobody named. Mend it, or name it with its
+  reason. A place that is so at one scale alone is named `2x:left,top,right,bottom`.
 - `is v1.0.80's by now, so take it from not-yet.txt`: a piece is finished. Take the line away; from then on it is held.
+- anything else (`was not drawn by Prax`, `a step could not be done`, `the window did not open`, a line of `not-yet.txt`
+  that cannot be read): the scene could not be judged. That says nothing of the window until it is mended.
 
 To see a place, v1.0.80 on the left:
 
@@ -79,11 +82,11 @@ To see a place, v1.0.80 on the left:
 ## What it does not see
 
 Only what `scenes.txt` has is compared: no terminal, no page of archived sessions, no image menu, no picture in a reply,
-no sign-in's card, no readiness of an AI,
-no sound, nothing of the overlay, nothing of how long anything takes, and **nothing of what the window sends**: a command
-that cleared the prompt and went nowhere looks right. Facts that `put_facts` in the referee cannot
-give v2 yet leave a card undrawn, and `not-yet.txt` says so in those words. v1.0.80's window here has no page view, so of
-a dashboard only the header is compared.
+no sign-in's card, no readiness of an AI, no sound, nothing of the overlay, nothing of how long anything takes, and
+**nothing of what the window sends**: a command that cleared the prompt and went nowhere looks right.
+
+Facts that `put_facts` in the referee cannot give v2 yet leave a card undrawn, and `not-yet.txt` says so in those words.
+v1.0.80's window here has no page view, so of a dashboard only the header is compared.
 
 Both windows are set up alike, and each of these once made a false difference: the servers go silent after the start, and
 v1.0.80's numbers what it is asked; hide mode starts off; the first tab is selected; v2's own "Dashboard" tab is closed in
@@ -91,7 +94,8 @@ every scene but `strip-as-opened`; the lock is made one that can lock.
 
 ## Record again, or add a scene
 
-v1.0.80 does not change, so its pictures are drawn again only for a new scene, or for other fonts or another Prax commit.
+v1.0.80 does not change, so its pictures are drawn again only for a new scene, or for other fonts. v2 may have a newer Prax than v1.0.80: it is
+judged by what it draws.
 On Linux with clang, the packages of v1.0.80's window (its `docs/setup.md`) and Go:
 
     git worktree add ../v1 v1.0.80

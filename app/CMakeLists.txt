@@ -780,13 +780,13 @@ if(NEXUS_UNIFIED_ENGINE)
                     prax::compress_select)
                 target_link_libraries(app_window_referee PRIVATE nexus_app_engine nexus_app_window_prax app_window_referee_png)
                 target_compile_options(app_window_referee PRIVATE ${app_warnings})
-                # The pictures were drawn with the fork's pin of Prax: another draws other pixels.
+                # The window that ships is drawn with the fork's pin of Prax: that one is judged.
                 if(NEXUS_PRAX_PIN STREQUAL "fork")
                     set(window_reference "${CMAKE_CURRENT_SOURCE_DIR}/../tools/window-reference")
                     set(window_scenes "${CMAKE_CURRENT_SOURCE_DIR}/../tests/fixtures/window-scenes")
                     set(window_runs "${CMAKE_CURRENT_BINARY_DIR}/run/window_referee")
                     add_test(NAME app_window_referee_record
-                        COMMAND ${CMAKE_COMMAND} -DSCENES=${window_scenes} -DPRAX=${CMAKE_CURRENT_SOURCE_DIR}/../cmake/prax.cmake
+                        COMMAND ${CMAKE_COMMAND} -DSCENES=${window_scenes}
                                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/window_scenes_record_check.cmake)
                     set_tests_properties(app_window_referee_record PROPERTIES LABELS "unit;check" TIMEOUT 30
                         FIXTURES_SETUP window_scenes_record)

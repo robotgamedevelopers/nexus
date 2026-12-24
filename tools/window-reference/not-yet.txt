@@ -3,6 +3,8 @@
 # picture; a place that is v1.0.80's by now fails its scene until its line is taken away (app/tests/window_referee.cpp).
 #
 # scene [scene ...] | left,top,right,bottom | piece: why
+#
+# A place that is so at one scale alone says which: 2x:left,top,right,bottom.
 
 # On purpose
 no-sessions | 25,580,60,625 | on purpose: v2 makes each AI's first session as it starts, so an AI always has one, and its light

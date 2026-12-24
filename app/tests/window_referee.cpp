@@ -10,7 +10,7 @@
 //
 // It fails when a picture is not v1.0.80's outside the places tools/window-reference/not-yet.txt names for its scene (a
 // pixel further than 1 of 255, the rounding of another processor), and when a place named there is v1.0.80's by now, by
-// the same rule at 1x: the line is then to be taken away. It fails too when it could not judge: a record refused, a step
+// the same rule: the line is then to be taken away. A place is judged at 1x, or at the one scale its line names. It fails too when it could not judge: a record refused, a step
 // not done, a window that drew nothing, a line of not-yet.txt it cannot read.
 //
 // The reversed runs, which must fail: --witness, v2 with another tab selected; --witness-stale, a place named that is
@@ -410,13 +410,19 @@ std::vector<Place> places(const std::vector<std::uint8_t>& wrong, std::uint32_t 
 struct NotYet {
     float left = 0, top = 0, right = 0, bottom = 0;
     std::string why;
-    std::size_t differing = 0;   // the pixels in it that are not v1.0.80's, at 1x
+    int scale = 0;               // the one scale it is so at, or 0 for both
+    std::size_t differing = 0;   // the pixels in it that are not v1.0.80's, at the scale it is judged at
+    int judged_at() const { return scale != 0 ? scale : 1; }
     bool holds(float x, float y) const { return x >= left && x < right && y >= top && y < bottom; }
 };
 
 // The places of `scene`; false when a line of the file cannot be read or names no scene, whichever it is.
 bool not_yet(const fs::path& file, const std::string& scene, const std::set<std::string>& scenes, std::vector<NotYet>& out) {
     std::ifstream in(file);
+    if (!in.is_open()) {
+        std::printf("FAIL: %s is not there\n", file.string().c_str());
+        return false;
+    }
     std::string line;
     while (std::getline(in, line)) {
         const auto a = line.find(" | "), b = a == std::string::npos ? a : line.find(" | ", a + 3);
@@ -433,7 +439,12 @@ bool not_yet(const fs::path& file, const std::string& scene, const std::set<std:
             named = named || name == scene;
         }
         NotYet place;
-        if (std::sscanf(line.c_str() + a + 3, "%f,%f,%f,%f", &place.left, &place.top, &place.right, &place.bottom) != 4 ||
+        std::string where = line.substr(a + 3, b - a - 3);
+        if (where.rfind("1x:", 0) == 0 || where.rfind("2x:", 0) == 0) {
+            place.scale = where[0] - '0';
+            where = where.substr(3);
+        }
+        if (std::sscanf(where.c_str(), "%f,%f,%f,%f", &place.left, &place.top, &place.right, &place.bottom) != 4 ||
             place.right <= place.left || place.bottom <= place.top) return bad("no place");
         if (!named) continue;
         place.why = line.substr(b + 3);
@@ -487,7 +498,7 @@ int main(int argc, char** argv) {
         }
         std::vector<NotYet> excepted;
         if (!not_yet(fs::path(repo) / "tools/window-reference/not-yet.txt", parts[0], known, excepted)) ++failed;
-        if (stale) excepted.push_back(NotYet{0, 0, 1000, 55, "the witness", 0});
+        if (stale) excepted.push_back(NotYet{0, 0, 1000, 55, "the witness", 0, 0});
         for (const int scale : scales) {
             ++drawn;
             const std::string what = parts[0] + "\t" + std::to_string(scale) + "x\t";
@@ -530,9 +541,9 @@ int main(int argc, char** argv) {
                 const float y = (static_cast<float>(i / want.w) + 0.5f) / static_cast<float>(scale);
                 bool not_held = false;
                 for (auto& place : excepted) {
-                    if (!place.holds(x, y)) continue;
+                    if ((place.scale != 0 && place.scale != scale) || !place.holds(x, y)) continue;
                     not_held = true;
-                    place.differing += scale == 1 && d > kRounding ? 1 : 0;
+                    place.differing += scale == place.judged_at() && d > kRounding ? 1 : 0;
                 }
                 if (not_held) continue;
                 ++held;
@@ -562,7 +573,7 @@ int main(int argc, char** argv) {
             std::fflush(stdout);
         }
         for (const auto& place : excepted) {
-            if (place.differing != 0 || scales.front() != 1) continue;
+            if (place.differing != 0 || std::count(scales.begin(), scales.end(), place.judged_at()) == 0) continue;
             ++failed;
             std::printf("FAIL: %s: %g,%g,%g,%g is v1.0.80's by now, so take it from not-yet.txt: %s\n", parts[0].c_str(),
                         place.left, place.top, place.right, place.bottom, place.why.c_str());
