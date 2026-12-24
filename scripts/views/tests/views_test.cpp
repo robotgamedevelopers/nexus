@@ -846,6 +846,29 @@ static void test_jobs_now_ms_is_a_64_bit_int() {
     check_str(kind.ok && kind.result_json == "\"int\"", "jobs_now_ms must be an int, got " + kind.result_json);
 }
 
+// An int over 32 bits stays an exact int both ways through the views host: in as a call argument (alloc_json),
+// out to the C++ capability host and back (bus_send, bus_messages: json_lite made a whole number above INT64_MAX a
+// double, so 18446744073709551615 came back as 1.8446744073709552e+19).
+static void test_ints_over_32_bits_stay_exact_ints() {
+    ViewsHost host;
+    auto sources = read_default_sources(g_repo_root);
+    sources.push_back(ModuleSource{"scripts/views/int64_probe.star",
+                                   "def rt(xs):\n"
+                                   "    bus_send(\"probe\", \"int64\", xs)\n"
+                                   "    got = bus_messages()[-1][\"body\"]\n"
+                                   "    return [xs, [type(x) for x in xs], got, [type(x) for x in got]]\n"});
+    CompileReport rep = host.load_from_sources(sources);
+    check_str(rep.ok, "int64 probe load failed: " + rep.error);
+    const std::string xs = "[1800000006000,-1800000006000,9223372036854775807,9223372036854775808,"
+                           "18446744073709551615,9007199254740993]";
+    const std::string kinds = R"(["int","int","int","int","int","int"])";
+    CallOutcome out = host.call("scripts/views/int64_probe.star", "rt", "[" + xs + "]");
+    const std::string want = "[" + xs + "," + kinds + "," + xs + "," + kinds + "]";
+    check_str(out.ok && out.result_json == want,
+              "ints over 32 bits must round-trip exactly as ints: want " + want + ", got " + out.result_json + " " +
+                  out.error);
+}
+
 int main(int argc, char** argv) {
     for (int i = 1; i + 1 < argc; ++i) {
         if (std::string(argv[i]) == "--root") {
@@ -868,6 +891,7 @@ int main(int argc, char** argv) {
     test_concurrent_reader_reload_contention();
     test_act_answers_raise_but_for_the_acts_own_refusal();
     test_jobs_now_ms_is_a_64_bit_int();
+    test_ints_over_32_bits_stay_exact_ints();
 
     std::cout << "game_views_unit: all S3 + S9 unit & concurrent reload checks passed\n";
     return 0;

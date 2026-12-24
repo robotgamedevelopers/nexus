@@ -1,6 +1,6 @@
 {
  "feature": "session-name",
- "v1": "main 01058c7a",
+ "v1": "release v1.0.80 (6f6b54693); line numbers at main 01058c7a",
  "tool": "nexus_bus_status",
  "surface": {
   "action_enum_includes": [

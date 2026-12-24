@@ -68,6 +68,7 @@ void nexus_views_string_free(char* ptr);
 void nexus_views_bundle_free(NexusViewsBundle* bundle);
 size_t nexus_views_bundle_module_count(const NexusViewsBundle* bundle);
 size_t nexus_views_bundle_test_count(const NexusViewsBundle* bundle);
+uint64_t nexus_views_bundle_compile_steps(const NexusViewsBundle* bundle);
 
 NexusViewsCompileResult nexus_views_compile_bundle(
     const NexusViewsModuleInput* modules,
