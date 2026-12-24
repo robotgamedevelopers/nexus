@@ -859,7 +859,7 @@ void set_claude_content(JsonValue::Object& message, std::string_view text, std::
     JsonValue::Object words;
     words["type"] = "text";
     words["text"] = std::move(body);
-    parts.push_back(JsonValue(std::move(words)));
+    parts.emplace_back(std::move(words));
     for (auto& image : images) {
         JsonValue::Object source;
         source["type"] = "base64";
@@ -868,7 +868,7 @@ void set_claude_content(JsonValue::Object& message, std::string_view text, std::
         JsonValue::Object part;
         part["type"] = "image";
         part["source"] = JsonValue(std::move(source));
-        parts.push_back(JsonValue(std::move(part)));
+        parts.emplace_back(std::move(part));
     }
     message["content"] = JsonValue(std::move(parts));
 }
