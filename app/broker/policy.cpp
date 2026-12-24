@@ -1023,8 +1023,12 @@ bool valid_key_alg_option(const std::vector<std::string>& argv, std::string_view
 
 bool verify_pq_ssh_argv(const std::vector<std::string>& argv, std::string& why) {
     why.clear();
-    if (!has_option(argv, "/dev/null") || !has_option(argv, "IdentitiesOnly=yes") ||
-        !has_option(argv, "IdentityFile=none") || !has_option(argv, "BatchMode=yes") ||
+    // IdentityFile=none, or the broker run's own key file (row 1.12 part 5: the token the walled runner fills), and then
+    // never an agent.
+    const bool key_ok = has_option(argv, "IdentityFile=none") ||
+                        (has_option(argv, std::string("IdentityFile=") + kBrokerKeyFileToken) &&
+                         has_option(argv, "IdentityAgent=none"));
+    if (!has_option(argv, "/dev/null") || !has_option(argv, "IdentitiesOnly=yes") || !key_ok || !has_option(argv, "BatchMode=yes") ||
         !has_option(argv, "StrictHostKeyChecking=yes") || !has_option(argv, "ForwardAgent=no") ||
         !has_option(argv, "ClearAllForwardings=yes")) {
         why = "PQ-SSH refused: missing mandatory SSH isolation options";

@@ -763,6 +763,25 @@ std::string resolve_github_program(const BrokerDirectory& dir) {
     return "/usr/bin/gh";
 }
 
+CommandSpec with_broker_key(CommandSpec inner) {
+    CommandSpec out;
+    out.program = "/bin/sh";
+    out.argv = {out.program, "-c", kBrokerKeyScript, "nexus-ssh-key", kBrokerKeyFileToken};
+    out.argv.insert(out.argv.end(), inner.argv.begin(), inner.argv.end());
+    out.env = std::move(inner.env);
+    out.cwd = std::move(inner.cwd);
+    return out;
+}
+
+bool valid_ai_login_name(std::string_view ai) {
+    // v1 policy/ai_login.py AI_LOGIN_NAME: [a-z][a-z0-9-]{0,62}. The broker puts it in a key's file name.
+    if (ai.empty() || ai.size() > 63 || ai.front() < 'a' || ai.front() > 'z') return false;
+    for (const char c : ai) {
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-')) return false;
+    }
+    return true;
+}
+
 BrokerRunPlan plan_ssh(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,
                        const BrokerDirectory& dir, const std::vector<std::string>& inherited_env,
                        const std::set<std::string>& supported_key_types, bool copy_in_scratch) {
@@ -832,6 +851,11 @@ BrokerRunPlan plan_ssh(const CallerContext& caller, const JsonValue& args, const
     }
     const std::string& known_hosts = dir.known_hosts_path;
     const std::string& agent_sock = dir.broker_agent_socket;
+    // Part 5: the broker's run gives ssh the caller's v1 login key as an inherited key file (kBrokerKeyFileToken).
+    const bool with_key = copy_in_scratch && !dir.ai_login_key_dir.empty();
+    if (with_key && !valid_ai_login_name(caller.ai_name)) {
+        return refused_plan(make_refusal(action, host, dec.capability, dec.domain, dec.key_names, "The AI name is not a login name."));
+    }
 
     BrokerRunPlan plan;
     plan.tool = "nexus_ssh";
@@ -841,7 +865,8 @@ BrokerRunPlan plan_ssh(const CallerContext& caller, const JsonValue& args, const
     if (is_scp) spec.argv.emplace_back("-q");
     const std::string host_keys = select_ssh_key_algorithms(kPqSshHostKeys, supported_key_types);
     const std::vector<std::pair<const char*, std::string>> opts = {
-        {"IdentitiesOnly=", "yes"}, {"IdentityFile=", "none"}, {"IdentityAgent=", agent_sock}, {"BatchMode=", "yes"},
+        {"IdentitiesOnly=", "yes"}, {"IdentityFile=", with_key ? std::string(kBrokerKeyFileToken) : std::string("none")},
+        {"IdentityAgent=", with_key ? std::string("none") : agent_sock}, {"BatchMode=", "yes"},
         {"StrictHostKeyChecking=", "yes"}, {"UserKnownHostsFile=", known_hosts}, {"GlobalKnownHostsFile=", "/dev/null"},
         {"UpdateHostKeys=", "no"}, {"ClearAllForwardings=", "yes"}, {"ForwardAgent=", "no"},
         {"ForwardX11=", "no"}, {"PermitLocalCommand=", "no"}, {"ControlMaster=", "no"},
@@ -886,6 +911,11 @@ BrokerRunPlan plan_ssh(const CallerContext& caller, const JsonValue& args, const
 
     if (!verify_pq_ssh_argv(spec.argv, why)) return refused_plan(make_refusal(action, host, dec.capability, dec.domain, dec.key_names, why));
     spec.env = clean_ssh_env(inherited_env, agent_sock, dec.key_names);
+    if (with_key) {
+        spec = with_broker_key(std::move(spec));
+        plan.login_key_root = dir.ai_login_key_dir;
+        plan.login_key_name = caller.ai_name + "-pq";
+    }
 
     plan.ready = true;
     plan.timeout_seconds = seconds;

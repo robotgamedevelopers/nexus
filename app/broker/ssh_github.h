@@ -102,9 +102,37 @@ struct BrokerRunPlan {
     // A copy planned to stage in the run's scratch directory (its working directory): scp names the relative
     // kScratchCopyFile, filled by stage_copy_into before the run and read by commit_copy_from after it.
     bool copy_in_scratch = false;
+    // Part 5: the caller's login key, <login_key_root>/<login_key_name>, read off the loop by the runner's worker and
+    // given to ssh as the inherited key file kBrokerKeyFileToken stands for. Empty: no key (IdentityFile=none).
+    std::string login_key_root;
+    std::string login_key_name;
 };
 
 inline constexpr const char* kScratchCopyFile = "payload";
+
+// Part 5 (row 1.12): v1's own login key for the caller (<ai_login_key_dir>/<ai>-pq, v1 policy/ai_login.py
+// pq_key_path), given to ssh as a key file it inherits: `IdentityFile=<kBrokerKeyFileToken>` in the plan, which the
+// key shell (kBrokerKeyScript) turns into the run's key file (on Linux /proc/<the shell>/fd/<n>, a sealed 0600 memfd;
+// elsewhere a 0600 file in the run's scratch directory) once the runner holds the key, read on its worker.
+// IdentitiesOnly=yes, IdentityAgent=none.
+// (kBrokerKeyFileToken is in policy.h, which verify_pq_ssh_argv checks it with.)
+// The wrapper that puts the key file in place of the token: a shell that holds the run's key descriptor and runs ssh
+// or scp (never exec, so the descriptor stays open while they read it; ssh itself closes every inherited descriptor
+// above 2 on start, so it opens the key again as /proc/<this shell>/fd/<n>). Elsewhere the key is the quoted scratch
+// file the runner names.
+inline constexpr const char* kBrokerKeyScript =
+    "t=$1; shift; "
+    "if [ -n \"${NEXUS_BROKER_KEY_FD-}\" ]; then k=/proc/$$/fd/$NEXUS_BROKER_KEY_FD; else k=${NEXUS_BROKER_KEY_FILE-}; fi; "
+    "[ -n \"$k\" ] || { echo 'nexus_ssh: the run has no key file' >&2; exit 255; }; "
+    "for a do shift; case $a in *\"$t\"*) a=${a%%\"$t\"*}$k${a#*\"$t\"};; esac; set -- \"$@\" \"$a\"; done; "
+    "\"$@\"";
+
+// `inner` (ssh or scp, or the copy shell) run by kBrokerKeyScript.
+CommandSpec with_broker_key(CommandSpec inner);
+
+// v1 AI_LOGIN_NAME ([a-z][a-z0-9-]{0,62}).
+bool valid_ai_login_name(std::string_view ai);
+
 
 // copy_to: the checked local file, copied into <scratch_dir>/payload through descriptors (confined_io.h). copy_from:
 // <scratch_dir>/payload written into the checked local place the same way. Run off the loop (the runner's worker),

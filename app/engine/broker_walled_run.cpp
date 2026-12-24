@@ -1,7 +1,12 @@
 // nexus_ssh and nexus_github through the walled runner (row 1.12): see broker_walled_run.h.
 #include "app/engine/broker_walled_run.h"
 
+#include <cstdint>
+#include <limits>
+#include <string>
 #include <utility>
+
+#include "app/broker/confined_io.h"
 
 namespace nexus::app::engine {
 
@@ -33,6 +38,24 @@ WalledRunRequest broker_run_request(const broker::CallerContext& caller, AsyncCo
             std::string why;
             if (broker::commit_copy_from(plan, scratch, why)) return {};
             return core::platform::Status{core::platform::Code::invalid, 0, why};
+        };
+    }
+    if (!plan.login_key_name.empty()) {
+        // Part 5: the caller's v1 login key, read here on the runner's worker (never on the loop), from beneath its
+        // directory with no link followed, and given to ssh only as the run's key file
+        // (WalledRunRequest::broker_key_secret). Its name is the connection's caller's (plan_ssh); nothing in the
+        // call's arguments names it.
+        req.broker_key_secret = [root = plan.login_key_root, rel = plan.login_key_name](vault::SecretBytes& out) {
+            std::string bytes;
+            bool too_large = false;
+            std::string why;
+            const bool ok = broker::confined_read_bytes(root, rel, std::numeric_limits<std::uint64_t>::max(), bytes,
+                                                        too_large, why);
+            if (ok) out.assign_utf8(bytes);
+            if (!bytes.empty()) vault::wipe_memory(bytes.data(), bytes.size());
+            if (ok) return core::platform::Status{};
+            return core::platform::Status{core::platform::Code::invalid, 0,
+                                          "SSH REFUSED: this AI's login key (" + rel + ") could not be read: " + why};
         };
     }
     req.timeout_ms = plan.timeout_ms;

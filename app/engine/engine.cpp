@@ -2130,6 +2130,8 @@ Status UnifiedServerEngine::open_components(
         // fleet_known_hosts), copied into ssh_dir before each nexus_ssh call plans.
         if (const passwd* pw = ::getpwuid(::geteuid()); pw != nullptr && pw->pw_dir != nullptr && pw->pw_dir[0] == '/') {
             bcfg.directory.fleet_known_hosts_source = std::string(pw->pw_dir) + "/.ssh/nova-fleet.known_hosts";
+            // Part 5: v1's per-AI login keys (policy/ai_login.py pq_key_path), served by each run's own ssh-agent.
+            bcfg.directory.ai_login_key_dir = std::string(pw->pw_dir) + "/.ssh/nexus-ai-login";
         }
 #endif
         bcfg.directory.broker_agent_socket = broker_dir + "/agent.sock";

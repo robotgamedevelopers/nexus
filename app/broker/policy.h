@@ -23,6 +23,9 @@ inline constexpr const char* kPqSshHostKeys =
     "ssh-mldsa44-ed25519@openssh.com,ssh-mldsa44-ed25519-cert-v01@openssh.com,"
     "ssh-mldsa65-ed25519,ssh-mldsa65-ed25519@openssh.com,"
     "ssh-ed25519-cert-v01@openssh.com,ssh-ed25519";
+// A broker nexus_ssh run's key file, before the walled runner fills it in (row 1.12 part 5, ssh_github.h). It holds
+// spaces so that shell_quote quotes it wherever a plan puts it in a script.
+inline constexpr const char* kBrokerKeyFileToken = "@NEXUS KEY FILE@";
 inline constexpr const char* kFallbackSshHostKeys = "ssh-ed25519-cert-v01@openssh.com,ssh-ed25519";
 
 struct SshHostEntry {
@@ -65,6 +68,10 @@ struct BrokerDirectory {
     // nexus_ssh call plans (ssh_fleet.h read_fleet_for). Empty: no copy.
     std::string fleet_known_hosts_source;
     std::string broker_agent_socket;
+    // Where v1's per-AI login keys are (v1 policy/ai_login.py pq_key_path: <home>/.ssh/nexus-ai-login, kept by the
+    // ai-logins play). Set: each broker nexus_ssh run gets an ssh-agent of its own holding only the caller's
+    // <ai>-pq key (row 1.12 part 5). Empty: no agent.
+    std::string ai_login_key_dir;
     std::string github_config_dir;
     std::string github_secret_name = "GH_TOKEN";
     // The gh nexus_github runs; empty: resolve_github_program's fixed list (ssh_github.h).

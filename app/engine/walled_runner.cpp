@@ -12,6 +12,10 @@
 #if !defined(_WIN32)
 #include <fcntl.h>
 #include <poll.h>
+#if defined(__linux__)
+#include <sys/mman.h>
+#include <sys/syscall.h>
+#endif
 #include <pwd.h>
 #include <signal.h>
 #include <sys/stat.h>
@@ -614,6 +618,52 @@ std::string scrub_one_shot(std::string_view input,
     return std::string(input);
 }
 
+// Row 1.12 part 5: puts a broker run's key where its argv names it. Linux: a memfd (close-on-exec in this process,
+// mapped to prepared.key_fd at spawn) written whole, 0600, then sealed against any change; ssh opens it again through
+// /dev/fd/<n> as often as it reads the key, each time from its start. Elsewhere: a new 0600 file in the scratch
+// directory, never over anything, removed with the directory when the run ends.
+Status place_broker_key(WalledPreparedSpawn& prepared, const vault::SecretBytes& key, core::platform::Handle& out) {
+#if defined(__linux__)
+    if (prepared.key_fd < 3) return Status{Code::invalid, 0, "the run has no key descriptor"};
+    const int fd = static_cast<int>(::syscall(SYS_memfd_create, "nexus-ssh-key", MFD_CLOEXEC | MFD_ALLOW_SEALING));
+    if (fd < 0) return Status{Code::os, errno, "memfd_create for the run's key failed"};
+    core::platform::Handle h(fd);
+    std::size_t done = 0;
+    while (done < key.size()) {
+        const ssize_t n = ::write(fd, key.data() + done, key.size() - done);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return Status{Code::os, errno, "the run's key could not be written"};
+        done += static_cast<std::size_t>(n);
+    }
+    if (::fchmod(fd, 0600) != 0) return Status{Code::os, errno, "the run's key could not be made 0600"};
+    if (::fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE | F_SEAL_SEAL) != 0) {
+        return Status{Code::os, errno, "the run's key could not be sealed"};
+    }
+    prepared.key_parent_fd = fd;
+    out = std::move(h);
+    return Status{};
+#elif !defined(_WIN32)
+    (void)out;
+    if (prepared.key_file.empty()) return Status{Code::invalid, 0, "the run has no key file"};
+    const int fd = ::open(prepared.key_file.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) return Status{Code::os, errno, "the run's key file could not be made"};
+    core::platform::Handle h(fd);
+    std::size_t done = 0;
+    while (done < key.size()) {
+        const ssize_t n = ::write(fd, key.data() + done, key.size() - done);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return Status{Code::os, errno, "the run's key file could not be written"};
+        done += static_cast<std::size_t>(n);
+    }
+    return Status{};
+#else
+    (void)prepared;
+    (void)key;
+    (void)out;
+    return Status{Code::invalid, 0, "a broker key is not available on this platform"};
+#endif
+}
+
 class DefaultOsWalledProcessBackend final : public WalledProcessBackend {
 public:
     Status execute(const WalledPreparedSpawn& prepared,
@@ -690,6 +740,10 @@ public:
         sopts.environment = spawn_env;
         sopts.directory = prepared.working_directory;
         sopts.handles.push_back({STDIN_FILENO, null_h.get()});
+        // A broker run's key file (row 1.12 part 5): the sealed memfd, at the descriptor its argv names.
+        if (prepared.key_fd >= 3 && prepared.key_parent_fd >= 0) {
+            sopts.handles.push_back({prepared.key_fd, static_cast<core::platform::native_handle>(prepared.key_parent_fd)});
+        }
         sopts.handles.push_back({STDOUT_FILENO, out_write.get()});
         sopts.handles.push_back({STDERR_FILENO, err_write.get()});
         for (int pfd : prepared.preserve_fds) {
@@ -1364,7 +1418,7 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, WalledP
 
     if (req.mode != WalledRunMode::BrokerOwned &&
         (!req.broker_grant.read_dirs.empty() || !req.broker_grant.net_tcp.empty() || req.broker_before ||
-         req.broker_after)) {
+         req.broker_after || req.broker_key_secret)) {
         return Status{Code::invalid, 0, "walled runner refused: a broker grant is for BrokerOwned runs only"};
     }
 
@@ -1445,11 +1499,50 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, WalledP
                     }
                 }
             }
+            // Row 1.12 part 5: a key the program reads as a file (place_broker_key, filled on the worker). Its place is
+            // named to the program in its environment: NEXUS_BROKER_KEY_FD on Linux, NEXUS_BROKER_KEY_FILE elsewhere.
+            const bool with_key = static_cast<bool>(req.broker_key_secret);
             std::vector<int> preserve_fds;
+#if defined(__linux__)
+            // The child's key descriptor: a number held open here while the wall is planned, so no descriptor the
+            // plan keeps (its plan memfd above all) can take it; kept across the wall's close-all, never mapped from
+            // this placeholder.
+            core::platform::Handle key_slot;
+            if (with_key) {
+                const int ph = ::open("/dev/null", O_RDONLY | O_CLOEXEC);
+                if (ph < 0) return Status{Code::os, errno, "broker wall refused: no descriptor for the key"};
+                key_slot = core::platform::Handle(ph);
+                preserve_fds.push_back(ph);
+                set_or_replace_env(plan_env, "NEXUS_BROKER_KEY_FD", std::to_string(ph));
+            }
+#else
+            if (with_key) {
+                out_prepared.key_file = scratch + "/login-key";
+                if (out_prepared.key_file.find_first_of("\"'\n\\") != std::string::npos) {
+                    return Status{Code::invalid, 0, "broker wall refused: the scratch path cannot be quoted for ssh"};
+                }
+                set_or_replace_env(plan_env, "NEXUS_BROKER_KEY_FILE", "\"" + out_prepared.key_file + "\"");
+            }
+#endif
             PreparedFdCloser fd_guard;
             Status ws = cfg_.wall_builder->wrap_broker_argv(breq, full_argv, plan_env, preserve_fds);
             fd_guard.fds = std::move(preserve_fds);
-            if (!ws.ok()) return ws;
+            if (!ws.ok()) {
+#if defined(__linux__)
+                if (key_slot.valid()) {
+                    const int ph = static_cast<int>(key_slot.get());
+                    fd_guard.fds.erase(std::remove(fd_guard.fds.begin(), fd_guard.fds.end(), ph), fd_guard.fds.end());
+                }
+#endif
+                return ws;
+            }
+#if defined(__linux__)
+            if (with_key) {
+                const int ph = static_cast<int>(key_slot.get());
+                fd_guard.fds.erase(std::remove(fd_guard.fds.begin(), fd_guard.fds.end(), ph), fd_guard.fds.end());
+                out_prepared.key_fd = ph;
+            }
+#endif
 
             out_prepared.unwalled = false;
             out_prepared.argv = std::move(full_argv);
@@ -1577,7 +1670,7 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
         cfg_.shared_redactor != nullptr ? cfg_.shared_redactor : &kDefaultStructuralRedactor;
 
     std::shared_ptr<vault::Redactor> per_run_redactor;
-    if (!req.injected_secrets.empty()) {
+    if (!req.injected_secrets.empty() || req.broker_key_secret) {
         vault::RedactorConfig rcfg;
         rcfg.scrub_structural_keys = false;
         per_run_redactor = std::make_shared<vault::Redactor>(rcfg);
@@ -1624,6 +1717,8 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
         std::shared_ptr<ScratchDirOwner> scratch_owner;
         std::function<Status(const std::string&)> broker_before;
         std::function<Status(const std::string&, const WalledBackendOutcome&)> broker_after;
+        std::function<Status(vault::SecretBytes&)> broker_key_secret;
+        core::platform::Handle key_handle;
         std::vector<std::pair<std::string, vault::SecretBytes>> injected_secrets;
         std::shared_ptr<vault::Redactor> per_run_redactor;
         const vault::Redactor* shared_redactor = nullptr;
@@ -1660,6 +1755,7 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
     state->scratch_owner = std::move(scratch_owner);
     state->broker_before = std::move(req.broker_before);
     state->broker_after = std::move(req.broker_after);
+    state->broker_key_secret = std::move(req.broker_key_secret);
     state->injected_secrets = std::move(req.injected_secrets);
     state->per_run_redactor = per_run_redactor;
     state->shared_redactor = effective_shared_redactor;
@@ -1703,6 +1799,19 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
     };
 
     spec.work = [state, cancel_slot](const std::atomic<bool>& cancel_requested) -> std::string {
+        // A broker run's key (row 1.12 part 5), read here on the worker, before the scrubbers are made so they hide it,
+        // and put where the run's argv names it: a sealed 0600 memfd on Linux, a 0600 file in the scratch dir elsewhere.
+        Status key_st;
+        if (state->broker_key_secret) {
+            vault::SecretBytes key;
+            key_st = state->broker_key_secret(key);
+            if (key_st.ok() && key.empty()) key_st = Status{Code::invalid, 0, "the run's key is empty"};
+            if (key_st.ok()) {
+                if (state->per_run_redactor) state->per_run_redactor->add_secret("NEXUS_BROKER_KEY", key);
+                key_st = place_broker_key(state->prepared, key, state->key_handle);
+            }
+            key.clear();
+        }
         ChainedStreamScrubber out_scrubber(state->per_run_redactor.get(), state->shared_redactor);
         ChainedStreamScrubber err_scrubber(state->per_run_redactor.get(), state->shared_redactor);
 
@@ -1733,6 +1842,8 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
         };
 
         auto release_post_spawn = [state]() {
+            state->key_handle.reset();
+            state->prepared.key_parent_fd = -1;
             state->fd_owner->close_all();
             state->prepared.preserve_fds.clear();
             for (auto& [k, v] : state->injected_secrets) {
@@ -1767,7 +1878,8 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
 
         WalledBackendOutcome bout;
         Status exec_st;
-        if (state->broker_before) exec_st = state->broker_before(state->prepared.scratch_dir);
+        exec_st = key_st;
+        if (exec_st.ok() && state->broker_before) exec_st = state->broker_before(state->prepared.scratch_dir);
         if (exec_st.ok()) {
             exec_st = state->backend->execute(
                 state->prepared, state->injected_secrets, state->deadline_ms, cancel_requested, bcb, bout);
