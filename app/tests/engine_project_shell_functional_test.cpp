@@ -150,7 +150,7 @@ int stand_in_harness() {
         std::vector<std::string> lines;
         if (fds[0].revents != 0 && !take_lines(0, held, lines)) return 0;
         for (const std::string& line : lines) {
-            std::ofstream(answers.substr(0, answers.size() - 7) + "heard", std::ios::app) << line.substr(0, 600) << "\n";
+            std::ofstream(answers.substr(0, answers.size() - 7) + "heard", std::ios::app) << (line.size() <= 1200 ? line : line.substr(0, 300) + " ... " + line.substr(line.size() - 900)) << "\n";
             JsonValue msg;
             std::string why, method;
             if (!broker::parse_json(line, msg, why, false, 1u << 26) || !msg.get_string("method", method)) continue;
@@ -168,6 +168,7 @@ int stand_in_harness() {
                 const std::size_t at = text.rfind("LINES:");
                 JsonValue calls;
                 if (at == std::string::npos || !broker::parse_json(text.substr(at + 6), calls, why, false, 1u << 26)) {
+                    std::ofstream(answers.substr(0, answers.size() - 7) + "heard", std::ios::app) << "NOT READ: " << why << "\n";
                     send_line(1, answer + "{\"stopReason\":\"end_turn\"}}");
                     continue;
                 }
