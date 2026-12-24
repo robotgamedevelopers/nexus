@@ -129,6 +129,8 @@ int main(int argc, char** argv) {
     // Row 1.16: the person's login home (each AI's memory and home root, as v1's server HOME), when --home-dir names
     // it. The installed server is the application module (run_unified_l6_side), which takes it from HOME.
     if (!home_dir.empty()) cfg.login_home = home_dir;
+    // The helper programs' directory, for ssp-server; the installed server reads the same name (run_unified_l6_side).
+    if (const char* nova = std::getenv("NEXUS_NOVA_BIN_DIR"); mode == "ssp-server" && nova != nullptr) cfg.nova_bin_dir = nova;
 
     if (mode == "self-check" || mode == "--self-check") {
         if (cfg.state_dir.empty()) {
