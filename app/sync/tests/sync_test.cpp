@@ -5,6 +5,7 @@
 #include "transcript_log.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -3928,6 +3929,7 @@ void test_three_hundred_megabytes() {
     CHECK(srv.start().is_ok());
     sync_ns::WindowSync win(ch.window_side());
     const auto settle = [&] {
+        const auto began = std::chrono::steady_clock::now();
         CHECK(win.tick().is_ok());
         for (int i = 0; i < 20000 && win.applied_seq() != store->seq(); ++i) {
             CHECK(srv.tick().is_ok());
@@ -3936,6 +3938,8 @@ void test_three_hundred_megabytes() {
         }
         CHECK(win.applied_seq() == store->seq());
         CHECK(srv.links_dropped() == 0 && srv.outbox_bytes() == 0);
+        const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began);
+        std::printf("sync large state: %lld ms\n", static_cast<long long>(took.count()));  // said, never checked
     };
     const auto holds = [&](char c) {
         for (int i = 0; i < 300; ++i) {
