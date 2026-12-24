@@ -184,16 +184,22 @@ void TerminalCentre::pull() {
 // A terminal closed since the host's report, or kept, is the book's word: it is not shown. One reopened is shown under
 // the name the window that did it gave.
 void TerminalCentre::refresh() {
-    views_.clear();
+    // What a kept terminal does is shown to nobody: no window is told of it.
+    std::vector<std::pair<TerminalRef, std::string>> shown;
     for (const TerminalRef& v : reported_) {
         const TerminalBook::Entry* e = book_.find(v->id);
-        if (e == nullptr || e->kept) continue;
-        if (e->reopened_as.empty() || e->reopened_as == v->opener) {
+        if (e != nullptr && !e->kept) shown.emplace_back(v, e->reopened_as);
+    }
+    if (shown == shown_) return;
+    shown_ = std::move(shown);
+    views_.clear();
+    for (const auto& [v, reopened_as] : shown_) {
+        if (reopened_as.empty() || reopened_as == v->opener) {
             views_.push_back(v);
             continue;
         }
         auto named = std::make_shared<TerminalView>(*v);
-        named->opener = e->reopened_as;
+        named->opener = reopened_as;
         views_.push_back(std::move(named));
     }
     ++revision_;
@@ -668,6 +674,7 @@ void TerminalWindowLink::welcome(std::uint32_t epoch, std::uint64_t applied, boo
     linked_ = true;
     current_ = false;
     staging_.reset();
+    state_ack_due_ = state_frames_ = 0;     // what was to be said of a state was for the link before this hello
     ++revision_;
 }
 

@@ -51,7 +51,7 @@ if(NEXUS_APP_TESTS)
         target_compile_definitions(app_terminals_functional_test PRIVATE NEXUS_TERMINAL_VTERM=1)
     endif()
     file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run)
-    foreach(group create modes resize exit close env relink flood stop asks held none)
+    foreach(group create modes resize exit close env relink flood stop asks late held none)
         if(group MATCHES "^(modes|asks)$" AND NOT TARGET nexus_app_terminal_screens)
             continue()      # it asks the emulator, which this build does not have
         endif()
@@ -80,6 +80,17 @@ if(NEXUS_APP_TESTS OR NEXUS_APP_MODELS)
                  COMMAND app_terminal_history_walk ${seed} 1000 ${CMAKE_CURRENT_BINARY_DIR}/history_walk_${seed}.tla)
         set_tests_properties(app_terminal_history_walk_${seed} PROPERTIES LABELS unit TIMEOUT 30)
     endforeach()
+    set(terminals_trace_seeds 2 7 8)    # the walks TLC checks below: together they do every step undo close has
+    add_test(NAME app_terminals_walk_covers COMMAND app_terminals_walk --covers 200 ${terminals_trace_seeds})
+    add_executable(app_terminal_frames_walk tests/terminal_frames_walk.cpp)
+    target_link_libraries(app_terminal_frames_walk PRIVATE nexus_app_terminals)
+    target_compile_options(app_terminal_frames_walk PRIVATE ${terminals_warnings})
+    foreach(seed 1 2 3 4)
+        add_test(NAME app_terminal_frames_walk_${seed}
+                 COMMAND app_terminal_frames_walk ${seed} 2000 ${CMAKE_CURRENT_BINARY_DIR}/frames_walk_${seed}.tla)
+        set_tests_properties(app_terminal_frames_walk_${seed} PROPERTIES LABELS unit TIMEOUT 30)
+    endforeach()
+    set_tests_properties(app_terminals_walk_covers PROPERTIES LABELS unit TIMEOUT 30)
     # The walk itself, without TLC: what a window holds is what the server shows, at every quiet link.
     foreach(seed 1 2 3 4 5 6 7 8)
         add_test(NAME app_terminals_walk_${seed}
@@ -142,7 +153,7 @@ if(NEXUS_APP_MODELS)
                       PROPERTY RestartNeverSilent)
     app_terminals_tlc(app_terminals_tlc_exit_hidden AppTerminals ${w}ExitHidden.cfg liveness PROPERTY ExitShown)
     app_terminals_tlc(app_terminals_tlc_apply_stalls AppTerminals ${w}ApplyStalls.cfg liveness PROPERTY ActionsApplied)
-    foreach(seed 2 7 8)     # walks in which terminals are kept, reopened and expire, and the server restarts
+    foreach(seed ${terminals_trace_seeds})
         app_terminals_tlc(app_terminals_trace_${seed} AppTerminalsTrace AppTerminalsTrace.cfg pass
                           SEED ${seed} STEPS 200)
     endforeach()
@@ -161,6 +172,8 @@ if(NEXUS_APP_MODELS)
     app_terminals_tlc(app_terminal_history_tlc_from_the_first AppTerminalHistory ${w}FromTheFirst.cfg invariant
                       PROPERTY SendIsExact)
     app_terminals_tlc(app_terminal_history_tlc_no_clear AppTerminalHistory ${w}NoClear.cfg invariant PROPERTY PaintIsExact)
+    app_terminals_tlc(app_terminal_history_tlc_alt_blind AppTerminalHistory ${w}AltBlind.cfg invariant
+                      PROPERTY PaintIsExact)
     foreach(seed 1 2 3)
         app_terminals_tlc(app_terminal_history_trace_${seed} AppTerminalHistoryTrace AppTerminalHistoryTrace.cfg pass
                           SEED ${seed} STEPS 300 WALK app_terminal_history_walk DATA AppTerminalHistoryTraceData)
@@ -168,4 +181,18 @@ if(NEXUS_APP_MODELS)
     app_terminals_tlc(app_terminal_history_trace_faulty AppTerminalHistoryTrace AppTerminalHistoryTrace.cfg invariant
                       PROPERTY TraceMatches SEED 1 STEPS 300 FAULTY paint WALK app_terminal_history_walk
                       DATA AppTerminalHistoryTraceData)
+
+    # The frames of a state: how far the server goes ahead of what the window has taken, over new links and second hellos.
+    app_terminals_tlc(app_terminal_frames_tlc_model AppTerminalFrames AppTerminalFrames.cfg pass)
+    set(w witnesses/WAppTerminalFrames)
+    app_terminals_tlc(app_terminal_frames_tlc_hello_keeps AppTerminalFrames ${w}HelloKeeps.cfg liveness PROPERTY Newest)
+    app_terminals_tlc(app_terminal_frames_tlc_stale_word AppTerminalFrames ${w}StaleWord.cfg invariant PROPERTY Bounded)
+    app_terminals_tlc(app_terminal_frames_tlc_no_wait AppTerminalFrames ${w}NoWait.cfg invariant PROPERTY Bounded)
+    foreach(seed 1 2 3)
+        app_terminals_tlc(app_terminal_frames_trace_${seed} AppTerminalFramesTrace AppTerminalFramesTrace.cfg pass
+                          SEED ${seed} STEPS 300 WALK app_terminal_frames_walk DATA AppTerminalFramesTraceData)
+    endforeach()
+    app_terminals_tlc(app_terminal_frames_trace_faulty AppTerminalFramesTrace AppTerminalFramesTrace.cfg invariant
+                      PROPERTY TraceMatches SEED 1 STEPS 300 FAULTY ack WALK app_terminal_frames_walk
+                      DATA AppTerminalFramesTraceData)
 endif()

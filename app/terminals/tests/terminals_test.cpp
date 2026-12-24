@@ -760,6 +760,27 @@ void test_link() {
         CHECK(r.centre->book().terminals().empty() && r.open("tab-2") != 0 && asked == 2);
     }
     {
+        // A kept shell whose end waits to be told when a reopen comes is not brought back.
+        Rig r;
+        const TerminalId id = r.open();
+        r.window->close(id, 600, 16);
+        r.pump();
+        CHECK(r.window->terminals().empty() && r.centre->book().find(id) != nullptr);
+        // What it does meanwhile is told to no window.
+        const auto revision = r.centre->revision();
+        r.shells.set(view(id, {"one", "unseen", "three"}));
+        r.pump();
+        CHECK(r.centre->revision() == revision);
+        r.window->reopen("again");
+        r.window->tick();
+        r.shells.ended.emplace_back(id, "exit 0");
+        r.shells.changed = true;
+        r.pump();
+        const auto refused = r.window->take_refusals();
+        CHECK(refused.size() == 1 && refused[0].opener == "again" && refused[0].why == kNoneKept);
+        CHECK(r.window->terminals().empty() && r.centre->book().terminals().empty());
+    }
+    {
         // A history of forty megabytes: no tick sends more than a few frames of it, one a window has not taken stops the
         // rest, and what is typed meanwhile is answered between them.
         Rig r;

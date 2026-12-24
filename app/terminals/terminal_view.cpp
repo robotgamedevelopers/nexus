@@ -122,7 +122,7 @@ std::string paint_terminal(const TerminalView* held, const TerminalView& now, st
     const bool whole = held == nullptr || held->columns != now.columns || held->rows != now.rows ||
         held->lines.size() != now.lines.size() || common_history(*held, now) != held->history_end() ||
         (held->history_first < now.history_first && now.history_size() < most_history) ||
-        ((now.alternate || held->alternate) && now.history_end() != held->history_end());
+        (held->alternate && now.history_end() != held->history_end());
     // A change of screen alone: the emulator's own other screen, whose scrollback stays.
     const bool switched = !whole && held->alternate != now.alternate;
     if (whole) {

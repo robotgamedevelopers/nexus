@@ -13,11 +13,11 @@
      emu    the window's emulator, whose scrollback takes lines only at its end and drops its oldest past Cap: painted
             by what came, or afresh (terminal_view.cpp paint_terminal). It numbers nothing.
 
-   A line is its revision. The alternate screen: behind it the emulator takes no lines, so a history that changes then is
-   painted afresh.
+   A line is its revision. The alternate screen: while the window's emulator shows it, it takes no lines, so a history that
+   changed meanwhile is painted afresh. Lines that come with the change to it are written before it.
 
    Bug names a reversed witness's fault: "no_revision" follows by length alone, "from_the_first" takes for common all that
-   both number, "no_clear" paints a cleared history by what came. *)
+   both number, "no_clear" paints a cleared history by what came, "alt_blind" paints by what came whatever screen shows. *)
 EXTENDS Integers, Sequences
 
 CONSTANTS Cap, MaxLine, MaxTake, Bug
@@ -109,14 +109,15 @@ Send ==
 
 \* ---- The paint ----
 
-Afresh(held, now, screen) ==
+Afresh(held, now) ==
     \/ Common(held, now) # End(held)
     \/ held.first < now.first /\ Len(now.lines) < Cap /\ Bug # "no_clear"
-    \/ (screen \/ emuAlt) /\ End(now) # End(held)
+    \/ emuAlt /\ End(now) # End(held) /\ Bug # "alt_blind"
 
 Paint ==
     /\ painted # win \/ emuAlt # alt
-    /\ emu' = IF Afresh(painted, win, alt) THEN win.lines
+    /\ emu' = IF Afresh(painted, win) THEN win.lines
+              ELSE IF emuAlt THEN emu
               ELSE Last(emu \o From(win.lines, End(painted) - win.first + 1), Cap)
     /\ painted' = win
     /\ emuAlt' = alt

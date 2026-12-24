@@ -155,9 +155,13 @@ void TerminalRunner::run(const std::shared_ptr<Shared>& s) {
         orders.clear();
         if (!shells.serve()) continue;
         {
-            // The loop has not taken the last report: it is told of all of this in one, when it has (pull rings).
+            // The loop has not taken the last report: it is told of all of this in one, when it has (pull rings). But of
+            // a shell's end at once: it must not reopen one that is gone.
             const std::lock_guard<std::mutex> g(s->mu);
-            if (s->reported) continue;
+            if (s->reported) {
+                shells.take_ended(s->report.ended);
+                continue;
+            }
         }
         TerminalReport next;
         shells.report(next);
