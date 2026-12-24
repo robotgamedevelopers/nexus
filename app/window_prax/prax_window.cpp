@@ -210,6 +210,12 @@ bool PraxWindow::ready() const noexcept {
            w.kit != nullptr && w.renderer != nullptr;
 }
 
+void PraxWindow::set_display(float headroom, float potential_headroom) {
+    // As Prax's app reports a display: 1 for one that shows nothing brighter than white.
+    impl_->display.headroom = headroom > 1.0f ? headroom : 1.0f;
+    impl_->display.potentialHeadroom = potential_headroom > 1.0f ? potential_headroom : 1.0f;
+}
+
 bool PraxWindow::set_theme(std::string_view theme_json, std::string& error) {
     Impl& w = *impl_;
     if (w.kit == nullptr) {

@@ -4,6 +4,8 @@
 // the file is on its way, by the path it was placed at once sent. WindowShell holds one. Pure.
 #pragma once
 
+#include "app/common/image_extent.h"
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -20,23 +22,39 @@ struct SentPicture {
     std::shared_ptr<const std::string> bytes;
     std::uint32_t width_px = 0, height_px = 0;
     std::uint64_t order = 0;
+    bool marker = false;
 };
 
 class SentPictures {
 public:
-    // v1's kMaxSentPictures: past it the oldest go, and their messages name them.
+    // v1's kMaxSentPictures: past it the oldest go, and their messages name them. The markers of what is on its way
+    // count while it is.
     static constexpr std::size_t kMost = 32;
 
-    // Nothing for an image whose size is not known: its line stays.
+    // Nothing for an image whose size is not known, or past v1's bounds on one (checkImage): its line stays. `marker`: the
+    // line is of a message on its way, and is forgotten with it.
     void keep(std::uint64_t session, std::string line, std::shared_ptr<const std::string> bytes, std::uint32_t width_px,
-              std::uint32_t height_px) {
-        if (!bytes || bytes->empty() || width_px == 0 || height_px == 0) return;
-        pictures_[{session, std::move(line)}] = SentPicture{std::move(bytes), width_px, height_px, ++count_};
+              std::uint32_t height_px, bool marker = false) {
+        namespace bounds = common::image_extent;
+        if (!bytes || bytes->empty() || bytes->size() > bounds::kMaxImageBytes || width_px == 0 || height_px == 0 ||
+            width_px > bounds::kMaxImageSide || height_px > bounds::kMaxImageSide ||
+            std::uint64_t(width_px) * height_px > bounds::kMaxImagePixels) {
+            return;
+        }
+        pictures_[{session, std::move(line)}] = SentPicture{std::move(bytes), width_px, height_px, ++count_, marker};
         while (pictures_.size() > kMost) {
             pictures_.erase(std::min_element(pictures_.begin(), pictures_.end(), [](const auto& a, const auto& b) {
                 return a.second.order < b.second.order;
             }));
         }
+    }
+    // The markers of messages no longer on their way go, however that ended: sent, refused, cancelled or cut (v1:
+    // View::forgetSending). `sending(session, line)` says whether a message still names it.
+    template <typename Sending>
+    void settle(Sending&& sending) {
+        std::erase_if(pictures_, [&](const auto& held) {
+            return held.second.marker && !sending(held.first.first, held.first.second);
+        });
     }
     const SentPicture* find(std::uint64_t session, std::string_view line) const {
         const auto at = pictures_.find({session, std::string(line)});

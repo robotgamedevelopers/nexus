@@ -1068,6 +1068,17 @@ void a_message_just_sent_lights_up() {
     sending("\"old\",\"now\"");
     r.look();
     check(r.window.wants_frame(r.time), "a message just sent has a light that fades");
+    // It is an entry at once: brighter than the one before it, on a display that can, and less so with time.
+    r.window.set_display(4, 4);
+    r.add(Kind::Person, "now");
+    r.frames(1);
+    const float bright = need("now").ink.r, plain = need("before").ink.r;
+    check(bright > plain * 1.05f, "its words are lit: " + std::to_string(bright) + " beside " + std::to_string(plain));
+    r.frames(12);
+    check(need("now").ink.r < bright && need("now").ink.r > plain, "and fade: " + std::to_string(need("now").ink.r));
+    r.frames(60);
+    check(near(need("now").ink.r, plain, 0.001f), "to the ink of every other");
+    r.window.set_display(1, 1);
     r.frames(60);
     check(r.window.render(pixels, error) && !r.window.wants_frame(r.time), "and is over in its time");
     r.set_layer("{}");
@@ -1121,6 +1132,7 @@ void a_still_frame_sets_no_text() {
         return g.window.shapings() - before;
     };
     const auto few = cost(2), many = cost(40);
+    check(few >= 20, "each word is set: " + std::to_string(few));
     check(many <= few + 20, "twenty words more cost " + std::to_string(many) + " settings under forty paragraphs, " +
                                 std::to_string(few) + " under two");
 }

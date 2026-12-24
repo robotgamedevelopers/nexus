@@ -378,7 +378,8 @@ def sent_flash(state, layer = {}):
     if style["person_flash_peak"] <= 1:
         return None
     return {"peak": style["person_flash_peak"], "seconds": style["person_flash_seconds"],
-            "sending": state.get("prompt", {}).get("sending", [])}
+            # A command is no message.
+            "sending": [text for text in state.get("prompt", {}).get("sending", []) if not text.startswith("/")]}
 
 # ---- The view -------------------------------------------------------------------------------------------------------
 

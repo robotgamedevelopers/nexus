@@ -1,8 +1,10 @@
 // The prompt's texts (composer.h): v1.0.80's cases of holding and sending (tests/window/test_input.cpp
 // enterHoldsAndEmptyEnterSendsExactlyTheText, commandEnterSendsTheHeldAndTheDraft; tests/model's restore_held).
 #include "composer.h"
+#include "sent_pictures.h"
 
 #include <cstdio>
+#include <memory>
 #include <string>
 
 using namespace nexus::app::window;
@@ -17,6 +19,41 @@ static int failures = 0;
     } while (false)
 
 namespace {
+
+// v1's View::keepSentPicture, forgetSending and checkImage.
+void sent_pictures_are_the_newest_thirty_two() {
+    const auto bytes = std::make_shared<const std::string>("bytes");
+    SentPictures held;
+    // Forty messages of one image each: on its way by its marker, then placed at its path, then settled.
+    std::string on_its_way;
+    const auto sending = [&](std::uint64_t, const std::string& line) { return line == on_its_way; };
+    for (int i = 0; i < 40; ++i) {
+        on_its_way = "[" + std::to_string(i) + "]";
+        held.keep(7, on_its_way, bytes, 4, 3, true);
+        held.settle(sending);
+        CHECK(held.find(7, on_its_way) != nullptr);
+        held.keep(7, "incoming/" + std::to_string(i), bytes, 4, 3);
+        on_its_way.clear();
+        held.settle(sending);
+    }
+    CHECK(held.size() == SentPictures::kMost && SentPictures::kMost == 32);
+    CHECK(held.find(7, "[39]") == nullptr && held.find(7, "incoming/39") != nullptr);
+    CHECK(held.find(7, "incoming/8") != nullptr && held.find(7, "incoming/7") == nullptr);
+    CHECK(held.find(8, "incoming/39") == nullptr);
+    // One whose send ended without a place leaves nothing.
+    held.keep(8, "[lost]", bytes, 4, 3, true);
+    held.settle(sending);
+    CHECK(held.find(8, "[lost]") == nullptr);
+    // v1's bounds: 8192 a side, 32 Mi pixels, 10 MiB.
+    SentPictures bounds;
+    bounds.keep(1, "side", bytes, 8193, 1);
+    bounds.keep(1, "none", bytes, 0, 5);
+    bounds.keep(1, "area", bytes, 8192, 4097);
+    bounds.keep(1, "bytes", std::make_shared<const std::string>(10 * 1024 * 1024 + 1, 'x'), 4, 3);
+    CHECK(bounds.size() == 0);
+    bounds.keep(1, "most", bytes, 8192, 4096);
+    CHECK(bounds.size() == 1);
+}
 
 void held_text_is_exactly_what_was_typed() {
     DraftState d;
@@ -142,6 +179,7 @@ void a_bubble_stands_until_the_state_shows_it() {
 }  // namespace
 
 int main() {
+    sent_pictures_are_the_newest_thirty_two();
     held_text_is_exactly_what_was_typed();
     quoted_text_goes_ahead_of_the_words();
     a_message_holds_32_kib();

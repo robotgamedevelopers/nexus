@@ -173,6 +173,8 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const engine:
         require(!entry.empty() && desktop.shell().sent_pictures().find(alpha, entry.substr(0, entry.find('\n'))) != nullptr,
                 ("the entry's first line is the image's: " + entry).c_str());
         require(desktop.shell().sent_pictures().shown(alpha, entry) == bubble, "and it reads as its bubble did");
+        require(desktop.pump_until([&] { return desktop.shell().sent_pictures().find(alpha, bubble.substr(0, bubble.find('\n'))) == nullptr; }),
+                "the name it had on its way holds no picture any more");
         require(entries(bravo_work) == 0, "nothing reached bravo's directory");
     }
 

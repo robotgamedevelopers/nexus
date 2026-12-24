@@ -155,7 +155,7 @@ bool UnifiedWindowEngine::start_upload(std::uint64_t sid, DraftUpload upload) {
         file.shown = std::make_shared<const std::string>(file.bytes.begin(), file.bytes.end());
         file.width_px = extent.width_px;
         file.height_px = extent.height_px;
-        shell_.sent_pictures().keep(sid, file.marker, file.shown, file.width_px, file.height_px);
+        shell_.sent_pictures().keep(sid, file.marker, file.shown, file.width_px, file.height_px, true);
     }
     draft_uploads_.emplace(sid, std::move(upload));
     shell_.press_prompt(sid, window::PressedPrompts::kUnsent);     // at work from the press, not from the files' arrival
