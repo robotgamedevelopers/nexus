@@ -39,7 +39,7 @@ public:
     bool input(const nexus::core::interface::Input&, double, Events&) override { return false; }
     bool focused_input(const nexus::core::interface::Input&, double, Events&) override { return false; }
     bool holds_press() const override { return false; }
-    void cancel(double, bool) override {}
+    void cancel(double, bool, bool) override {}
     void forget() override { shown.clear(); }
     engine::WindowOutput output() const override { return {}; }
     bool wants_frame(double) const override { return false; }

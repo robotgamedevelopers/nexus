@@ -8,10 +8,11 @@
 // module when both are built (window_module_sha256.h), and this loader refuses a module whose bytes do not hash to it, so
 // the chain of trust core checked extends to it.
 //
-// The bytes loaded are the bytes hashed. The file is opened without following a symbolic link and read once; those bytes
+// The bytes loaded are meant to be the bytes hashed. The file is opened without following a symbolic link and read once; those bytes
 // are hashed, and what is loaded is a private copy of them, never the path again: on Linux a sealed memfd (no write, no
 // grow, no shrink, no further seal), elsewhere a file readable by its owner alone (0600) in a directory of its own
-// (0700) that this loader makes, loads and removes. macOS checks no code signature of its own here: the programs are
+// (0700) that this loader makes, loads and removes. So only Linux closes the gap whole: elsewhere a program of the same
+// login could still rewrite that file between its writing and its load. macOS checks no code signature of its own here: the programs are
 // signed without the hardened runtime (core/cmake/macos_signing.cmake nexus_core_sign_program: no --options runtime),
 // so library validation is off, and the SHA-256 is the check.
 #pragma once

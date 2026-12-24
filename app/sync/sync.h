@@ -48,9 +48,11 @@ inline constexpr std::uint16_t kWindowMinServerMajor = 2;  // a window needs a s
 inline constexpr std::size_t kMaxFrameBytes = 32u * 1024u * 1024u;
 inline constexpr std::size_t kDefaultChunkBytes = 32u * 1024u;
 // One upload (an attachment) at most: v1.0.80's bound (tools/nexus-receive MAX_BYTES). It goes in chunks of at most
-// kUploadChunkBytes, one at a time: the window sends the next only when the server has answered the last.
+// kUploadChunkBytes, one at a time: the window sends the next only when the server has answered the last. A chunk's
+// frame must fit what a link takes in one write: the UDP link refuses a write past its queue (core/link/link.h
+// tx_queue_limit, 262,144 bytes), for ever, so the chunk is half of that (engine.cpp checks it as it compiles).
 inline constexpr std::size_t kMaxUploadBytes = 32u * 1024u * 1024u;
-inline constexpr std::size_t kUploadChunkBytes = 1024u * 1024u;
+inline constexpr std::size_t kUploadChunkBytes = 128u * 1024u;
 inline constexpr std::size_t kMaxUploadNameBytes = 255u;
 inline constexpr std::size_t kMaxUploadSessionBytes = 128u;
 
@@ -280,7 +282,8 @@ public:
 
     // A file the window sent whole (an attachment), for the session it names. Nothing in it is trusted.
     struct Upload {
-        std::uint64_t id = 0;   // the window's, unique on its link
+        std::uint64_t id = 0;      // the window's, unique on its link; a later window counts from 1 again
+        std::uint64_t ticket = 0;  // the server's, never given twice in this process: what answers it
         std::string session;
         std::string name;
         store::Bytes bytes;
@@ -325,9 +328,10 @@ public:
     bool blob_awaited(const std::string& blob_id) const;
     bool holds_blob(const std::string& blob_id) const;
     // Answers an upload the receiver took (later): placed at `path`, or refused with a code. Does nothing for an
-    // upload no answer is owed (none is sent twice, unasked, or to a later link than the upload's).
-    [[nodiscard]] Status place_upload(std::uint64_t upload_id, const std::string& path);
-    [[nodiscard]] Status refuse_upload(std::uint64_t upload_id, const std::string& reason);
+    // upload no answer is owed (none is sent twice, unasked, or to a later link than the upload's). Named by the
+    // upload's ticket, not its id: a later window's upload may have the same id.
+    [[nodiscard]] Status place_upload(std::uint64_t ticket, const std::string& path);
+    [[nodiscard]] Status refuse_upload(std::uint64_t ticket, const std::string& reason);
     // Uploads still arriving, and those whose answer the receiver owes (the trace walk reads both).
     std::size_t uploads_arriving() const;
     std::size_t uploads_awaited() const;
@@ -476,7 +480,9 @@ private:
     };
     UploadReceiver upload_receiver_;
     std::map<std::uint64_t, UploadArriving> uploads_arriving_;
-    std::set<std::uint64_t> uploads_awaited_;
+    std::map<std::uint64_t, std::uint64_t> uploads_awaited_;  // id -> ticket
+    // The id of the upload whose answer this ticket owes, no longer owed; 0 for none.
+    std::uint64_t take_awaited_upload_unlocked(std::uint64_t ticket);
     std::map<std::string, FrameBuf> rx_frames_;
     std::uint64_t executed_cmds_ = 0;
     std::uint64_t deduped_cmds_ = 0;
