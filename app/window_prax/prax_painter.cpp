@@ -152,16 +152,14 @@ public:
         press_tab_.reset();
     }
 
-    bool cancel(double time_s) override {
+    bool cancel(double time_s, bool covered) override {
         const bool held = owner_ == Owner::Painter;
         if (window_ && (held || hovering_)) {
             window_->pointer(held ? PraxWindow::Pointer::Cancel : PraxWindow::Pointer::Leave, -1.0f, -1.0f);
             std::string error;
             (void)window_->refresh(time_s, error);
         }
-        // A press of the window's own is forgotten too: its release may go to what opened over the band, and the band
-        // must take hovers again after that.
-        owner_ = Owner::None;
+        if (held || covered) owner_ = Owner::None;
         hovering_ = false;
         press_tab_.reset();
         return held;

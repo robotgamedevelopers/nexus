@@ -157,11 +157,11 @@ bool route_window_band_pointer(WindowPainter& painter, window::WindowShell& shel
     case InputKind::focus:
         // The window lost the focus: a press the painter held is cancelled (a drag goes back), its hover leaves, and
         // the shell hears of it too (engine.cpp route_input).
-        if (!input.focused) (void)painter.cancel(now_sec);
+        if (!input.focused) (void)painter.cancel(now_sec, false);
         return false;
     case InputKind::key_down:
         // Escape during a drag in the band cancels the drag (the kit's own rule) and goes no further.
-        return is_escape(input) && painter.cancel(now_sec);
+        return is_escape(input) && painter.cancel(now_sec, false);
     case InputKind::key_up:
     case InputKind::text:
     case InputKind::scroll:
@@ -173,7 +173,7 @@ bool route_window_band_pointer(WindowPainter& painter, window::WindowShell& shel
     // Read live, not from the last frame: a menu, popup, question or dialog opened since, or the lock, takes the
     // header's input away (the painter lets go of a press it held). The shell takes the event from here.
     if (!shell.tab_header_input_clear()) {
-        (void)painter.cancel(now_sec);
+        (void)painter.cancel(now_sec, true);
         return false;
     }
     event.x = input.x;
@@ -185,7 +185,7 @@ bool route_window_band_pointer(WindowPainter& painter, window::WindowShell& shel
     if (!shell.header_input(now_sec, event.kind == WindowPointer::Kind::Down
                                          ? window::WindowShell::HeaderInput::Press
                                          : window::WindowShell::HeaderInput::Passing)) {
-        (void)painter.cancel(now_sec);
+        (void)painter.cancel(now_sec, false);
         return true;
     }
     // The kit selects the tab it dropped with the move, in one event: a move refused selects nothing either.
