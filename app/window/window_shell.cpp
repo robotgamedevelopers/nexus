@@ -1606,6 +1606,12 @@ std::vector<std::string> WindowShell::prompt_history(std::uint64_t session_id) c
     return newest_first;
 }
 
+bool WindowShell::recall_prompt(bool older) {
+    KeyEvent key{};
+    key.key = older ? KeyCode::Up : KeyCode::Down;
+    return route_prompt_history(key);
+}
+
 bool WindowShell::route_prompt_history(const KeyEvent& ev) {
     if (ev.key == KeyCode::Escape || ev.key == KeyCode::Enter) {
         end_prompt_history();

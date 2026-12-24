@@ -618,11 +618,15 @@ private:
     // prompt_keys.cpp
     std::uint64_t shown_session() const;     // 0: no AI's tab, or the window is locked
     std::string prompt_key_name(const std::string& chord);
+    void read_prompt_chords();
+    // A key of the prompt's that depends on its draft: its history, and its newest image. Whether it was one here.
+    bool prompt_edit_key(const core::interface::Input& input);
     bool send_prompt(std::uint64_t session_id, std::string text, std::optional<std::size_t> slash_position);
     void settle_sent_prompts();
     void cancel_uploads();                   // the shown session's AI was stopped: what is still going is never sent
     std::map<std::uint64_t, window::DraftState> kept_drafts() const;
-    std::map<std::string, std::string> prompt_chords_;       // chord to the game's name for it
+    std::map<std::string, std::string> prompt_chords_, prompt_edit_chords_;     // chord to the game's name for it
+    std::set<std::string> prompt_repeats_;                   // those of the second a held key goes on with
     std::optional<std::pair<std::uint64_t, std::uint64_t>> prompt_chords_seen_;   // the scripts and layer they are of
     struct DraftUploadFile {
         std::string marker;

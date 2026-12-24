@@ -134,6 +134,17 @@ bool WindowFactsReader::draft(std::uint64_t session_id, WindowDraft& out) const 
     return true;
 }
 
+bool WindowFactsReader::draft_image(std::uint64_t session_id, std::size_t index, const BytesFn& read) const {
+    if (shell_ == nullptr || !read) return false;
+    const auto& drafts = shell_->composer_drafts();
+    const auto held = drafts.find(session_id);
+    if (held == drafts.end() || index >= held->second.quoted_images.size()) return false;
+    const auto& bytes = held->second.quoted_images[index].original_bytes;
+    if (bytes.empty()) return false;
+    read(bytes.data(), bytes.size());
+    return true;
+}
+
 bool WindowEditsWriter::set_draft(std::uint64_t session_id, const WindowDraft& draft) {
     if (shell_ == nullptr || session_id == 0 || !shell_->client_lock().draws_content()) return false;
     auto& held = shell_->draft_for_session(session_id);

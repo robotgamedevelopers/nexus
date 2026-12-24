@@ -5378,7 +5378,12 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
     const auto input_at = cfg_.frame_time_override ? cfg_.frame_time_override(input_frame_seq_)
                                                    : AnimationClock::Clock::now();
     const double now_sec = std::chrono::duration<double>(input_at.time_since_epoch()).count();
+    if (input.kind == InputKind::key_down && prompt_edit_key(input)) {
+        checkpoint_composers();
+        return;
+    }
     if (window_host_ && starlark_ && window_host_->input(window_host_context(input_frame_seq_), input)) {
+        checkpoint_composers();
         checkpoint_roster_selection();
         return;
     }

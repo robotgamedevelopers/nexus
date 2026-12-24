@@ -191,6 +191,9 @@ public:
 
     // Composer editing and submission end recall while preserving the visible draft.
     void end_prompt_history() noexcept;
+    // Up (`older`) or Down in the prompt: whether it was the history's, from an empty prompt or while one is browsed.
+    bool recall_prompt(bool older);
+    bool browsing_prompts() const noexcept { return prompt_recall_.has_value(); }
     std::size_t prompt_history_position(std::uint64_t session_id) const;
     void remember_slash_submission(std::uint64_t session_id, std::size_t position, std::string text);
 

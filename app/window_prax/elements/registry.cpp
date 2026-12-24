@@ -7,6 +7,7 @@
 #include "legacy.h"
 #include "prompt.h"
 #include "reply.h"
+#include "stamp.h"
 #include "tab_strip.h"
 #include "transcript.h"
 #include "text_field.h"
@@ -36,6 +37,7 @@ constexpr Kind kKinds[] = {
     {"text_field", make_text_field},
     {"legacy", make_legacy},
     {"prompt", make_prompt},
+    {"stamp", make_stamp},
     {"reply", make_reply},
 };
 

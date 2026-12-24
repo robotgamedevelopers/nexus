@@ -22,7 +22,7 @@ clear_prompt, prompt_notice (text). v1.0.80: src/view.cpp promptKey, src/frame_h
 load("scripts/views/attachments.star", "attachment_uploading_text")
 load("scripts/views/commands.star", "PROMPT_SEND_KEYS", "prompt_key", "slash_command")
 load("scripts/views/window_config.star", "CLEAR_DRAFT_KEYS", "client_config", "normal_chord", "prompt_style", "send_chords", "ui_keys")
-load("scripts/views/window_reply.star", "PROMPT_PADDING_X", "reply_look")
+load("scripts/views/window_reply.star", "IMAGE_CORNER_SHARE", "PROMPT_PADDING_X", "reply_look")
 load("scripts/views/window_transcript.star", "CARET_HEIGHT", "PROMPT_HEIGHT", "entry_look")
 load("scripts/views/window_words.star", "say")
 
@@ -49,6 +49,19 @@ def prompt_chords(layer = {}, platform = "macos"):
         out[normal_chord(chord, platform)] = name
     out.pop("", None)
     return out
+
+def edit_chords(layer = {}, platform = "macos"):
+    """The keys that are the prompt's only for the draft it holds, by what they do: "older" and "newer" step through what
+    was sent here, from an empty prompt; "remove_image", at the draft's start, takes away the newest image that goes with
+    it. Anywhere else each is the text's own key. "repeats" lists those a held key goes on with."""
+    config = client_config(layer)
+    keys, flags = ui_keys(config, platform), config["ui_flags"]
+    names = [("remove_attachment", "remove_image")]
+    if flags["prompt_history"]:
+        names += [("history_previous", "older"), ("history_next", "newer")]
+    out = {normal_chord(keys.get(key, ""), platform): name for key, name in names}
+    out.pop("", None)
+    return {"chords": out, "repeats": ["older", "newer"] if flags["prompt_history_repeat"] else []}
 
 def _sound(cue):
     return {"do": "sound", "cue": cue}
@@ -194,13 +207,41 @@ def prompt_node(state, layer = {}, scale = 1):
         },
     }
 
+def tray(state, layer = {}, scale = 1):
+    """The images that go with the next message, the newest of them, in the order they came; none when there is none."""
+    count = state.get("prompt", {}).get("images", 0)
+    if not count:
+        return []
+    config = client_config(layer)
+    ui, prompt = config["ui_style"], config["prompt_style"]
+    size = ui["attachment_stamp_size"] * scale
+    room = ui["footer_padding"] * scale
+    first = max(0, count - max(1, int(ui["attachment_stamp_stack"])))
+    stamps = [{
+        "kind": "stamp",
+        "key": "stamp." + str(i),
+        "session": state["session"]["id"],
+        "index": i,
+        "size": size,
+        "radius": min(config["transcript_style"]["radius"] * scale, size * IMAGE_CORNER_SHARE),
+        "fill": prompt["fill"],
+        "outline_ink": prompt["border"],
+        "outline_width": ui["output_border_width"] * scale,
+    } for i in range(first, count)]
+    if first:
+        stamps.append({"kind": "label", "key": "stamps_more", "text": say(config, "attachment_more", count = first),
+                       "role": "meta", "ink": config["transcript_style"]["status_ink"], "wrap": "auto", "preserve": True})
+    # On the prompt's left edge, one room from the conversation above and from the prompt below.
+    return [{"kind": "row", "key": "tray", "flex": "fixed", "align": "center", "wrap": True, "gap": room,
+             "width_percent": prompt["width"], "margin_bottom": room, "children": stamps}]
+
 def view(state, layer = {}):
-    """The foot of the window: the prompt, centred, with its room above and below."""
+    """The foot of the window: the prompt, centred, with its room above and below, and over it what goes with it."""
     if not _shows(state):
         return []
     room = client_config(layer)["ui_style"]["footer_padding"]
     return [{"kind": "column", "key": "footer", "flex": "fixed", "align": "center", "padding_top": room, "padding_bottom": room,
-             "children": [prompt_node(state, layer)]}]
+             "children": tray(state, layer) + [prompt_node(state, layer)]}]
 
 # ---- The bubbles above it ---------------------------------------------------------------------------------------------
 
@@ -278,6 +319,21 @@ def test_the_box():
         fail("a menu takes the caret, and the find bar the keys")
     if prompt_node(_STATE, {"prompt_style": {"fill": "#123456"}})["fill"] != "#123456":
         fail("the layer's fill")
+
+def test_the_tray():
+    state = dict(_STATE, prompt = {"images": 6})
+    row = view(state)[0]["children"][0]
+    if [n["key"] for n in row["children"]] != ["stamp.2", "stamp.3", "stamp.4", "stamp.5", "stamps_more"]:
+        fail("the newest four, and how many more: " + str([n["key"] for n in row["children"]]))
+    if len(view(_STATE)[0]["children"]) != 1:
+        fail("no image, no row")
+
+def test_edit_chords():
+    said = edit_chords({"ui_keys": {"history_previous": "Command+K", "remove_attachment": ""}, "ui_flags": {"prompt_history_repeat": False}})
+    if said["chords"].get("Command+K") != "older" or "remove_image" in said["chords"].values() or said["repeats"] != []:
+        fail("the layer's keys and flags: " + str(said))
+    if "older" in edit_chords({"ui_flags": {"prompt_history": False}})["chords"].values():
+        fail("history off")
 
 def test_the_bubbles_order():
     nodes = bubbles(_STATE)

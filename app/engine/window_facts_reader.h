@@ -32,6 +32,7 @@ public:
     std::string blob_refusal(std::string_view blob_id) const override;
     ReplyImageHeld reply_image(std::uint64_t session_id, std::string_view path, std::string_view alt) const override;
     bool draft(std::uint64_t session_id, WindowDraft& out) const override;
+    bool draft_image(std::uint64_t session_id, std::size_t index, const BytesFn& read) const override;
 
 private:
     struct Decoded {

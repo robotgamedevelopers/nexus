@@ -82,6 +82,11 @@ public:
     }
     // A session's draft; false when it has none.
     virtual bool draft(std::uint64_t session_id, WindowDraft& out) const { (void)session_id; (void)out; return false; }
+    // The file's bytes of the image at `index` of those that go with a session's draft, borrowed for the call.
+    virtual bool draft_image(std::uint64_t session_id, std::size_t index, const BytesFn& read) const {
+        (void)session_id; (void)index; (void)read;
+        return false;
+    }
 };
 
 // What an element writes itself, on the input that asks for it: what is too long, or comes too often, for the game (a
