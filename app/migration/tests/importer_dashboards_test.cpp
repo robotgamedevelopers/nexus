@@ -81,7 +81,7 @@ void carried_and_refused() {
     fixture_put(v1 + "/config",
                 "# made-up settings\n"
                 "machine studio-a\n"
-                "machine studio-a\ndashboard http://board.example:8080/ Sprint board\n"           // line 3: carried
+                "dashboard http://board.example:8080/ Sprint board\n"           // line 3: carried
                 "dashboard  id=fleet\thttps://fleet.example/v  Fleet view \r\n"  // line 4: carried
                 "dashboard ftp://files.example/ Files\n"                         // line 5: not http
                 "dashboard id=x\n"                                               // line 6: no address
@@ -92,7 +92,7 @@ void carried_and_refused() {
     const Status st = import(v1, to, rep);
     check(st.ok(), "the import succeeds: " + st.message);
     check(slurp(to + "/config") ==
-              "dashboard http://board.example:8080/ Sprint board\ndashboard id=fleet https://fleet.example/v Fleet view\n",
+              "machine studio-a\ndashboard http://board.example:8080/ Sprint board\ndashboard id=fleet https://fleet.example/v Fleet view\n",
           "the machine's name and the two lines v1.0.80 takes are in <to>/config, in v1's order and form: " + slurp(to + "/config"));
     const KindTally* tally = tally_of(rep, "dashboards");
     check(tally != nullptr && tally->count == 2, "two dashboards carried");

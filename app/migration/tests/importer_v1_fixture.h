@@ -270,11 +270,22 @@ inline void make_v1_for_gate(const std::string& v1) { make_v1_from(v1, fixture_s
 // Everything else v1 keeps of an AI and a session (importer_duty.cpp, _ended_work, _own_work, _credits, _session_facts):
 // alder is off duty until a time it gave, with a note; birch is available, as it last said; alder declared two things
 // and released a third, birch one; v1 owes alder a notice of ended work, written to a driver that never confirmed it, with
-// newer evidence of its first line; alder has a goal and turned two kinds of friend notes off (and one off and on again);
+// newer evidence of its first line, in the turn alder had open; two messages of birch's waited in alder's driver then; alder has a goal and turned two kinds of friend notes off (and one off and on again);
 // birch's account is picked for it, the archived session has the harness's name.
 inline constexpr const char* kFixtureDutyNote = "reading by the pond";
 inline constexpr const char* kFixtureGoal = "Paint every fence.";
 inline constexpr std::uint64_t kFixtureCreditsBackS = 1'999'999'999ull;
+
+// Two of birch's messages to alder that v1 had given alder's driver before alder went off duty: one waits for the open turn to
+// end, the other was written in that turn.
+inline constexpr const char* kDutyWaitingId = "nx-2-11112222333344445555666677778888";
+inline constexpr const char* kDutyTurnMailId = "nx-2-99990000aaaabbbbccccddddeeeeffff";
+inline V1Entry fixture_duty_entry(const char* id, const std::string& subject, const std::string& body, std::uint64_t at_ms) {
+    V1Entry e = fixture_entry(5, "nexus/birch\n" + subject + "\n\n" + body, at_ms);
+    e.bus_prompt = std::string("Nexus message from birch (id ") + id + ")\nSent: 2026-09-21T13:47:20Z\n\n" + subject + "\n\n" + body;
+    e.peer = true;
+    return e;
+}
 
 inline V1StoreState fixture_store_whole() {
     V1StoreState st = fixture_store_for_gate();
@@ -309,6 +320,14 @@ inline V1StoreState fixture_store_whole() {
     a.ended_work_id = 2;
     a.ended_work_turn = 2;
     a.ended_work_later = {"sh (pid 41): nexus asked it to stop, and it was gone at 2026-09-21T13:00:05Z"};
+    a.open_turn = 2;
+    auto& shown = st.sessions[1].transcript;
+    shown.push_back(fixture_duty_entry(kDutyTurnMailId, "The rake", "The rake is in the shed.", kT0 + 5700));
+    a.turn_mail.push_back(kDutyTurnMailId);
+    shown.push_back(fixture_duty_entry(kDutyWaitingId, "The hose", "The hose leaks.", kT0 + 5800));
+    a.waiting.push_back(shown.back().bus_prompt);
+    st.raw_applied[std::string("nexus:mail:1:") + kDutyTurnMailId] = 1;
+    st.raw_applied[std::string("nexus:mail:1:") + kDutyWaitingId] = 1;
     st.sessions[1].info.goal = kFixtureGoal;
     st.sessions[1].info.goal_next_ms = kT0 + kHourMs;
     st.sessions[2].info.auto_account = true;

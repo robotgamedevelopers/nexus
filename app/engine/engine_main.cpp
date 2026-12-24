@@ -322,14 +322,15 @@ int main(int argc, char** argv) {
                 return 1;
             }
             std::printf("nexus-engine import --release-v1 ok: wakes=%llu sessions=%llu open_turns=%llu "
-                        "shown_prompts=%llu person_prompts=%llu held_messages=%llu interrupted=%llu\n",
+                        "shown_prompts=%llu person_prompts=%llu held_messages=%llu interrupted=%llu ended_work=%llu\n",
                         static_cast<unsigned long long>(gate_rep.wakes),
                         static_cast<unsigned long long>(gate_rep.sessions),
                         static_cast<unsigned long long>(gate_rep.open_turns),
                         static_cast<unsigned long long>(gate_rep.shown_prompts),
                         static_cast<unsigned long long>(gate_rep.person_prompts),
                         static_cast<unsigned long long>(gate_rep.held_messages),
-                        static_cast<unsigned long long>(gate_rep.interrupted));
+                        static_cast<unsigned long long>(gate_rep.interrupted),
+                        static_cast<unsigned long long>(gate_rep.ended_work));
             for (const auto& line : gate_rep.notices) std::printf("notice release: %s\n", line.c_str());
             return 0;
         }

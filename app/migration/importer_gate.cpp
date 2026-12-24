@@ -131,7 +131,7 @@ Status v1_as_imported(store::Fs& os, const GateOptions& opts) {
                                "name the v1 directory that was imported");
     }
     for (const char* rel : {"store/snapshot", "store/log", "notes/notes", "config", "nexus-config/accounts.json",
-                            "nexus-config/ais.json", "nexus-config/friends.json"}) {
+                            "nexus-config/ais.json", "nexus-config/friends.json", "credits"}) {
         read[rel];  // not read: must not be there
     }
     for (const auto& [rel, then] : read) {
@@ -145,6 +145,48 @@ Status v1_as_imported(store::Fs& os, const GateOptions& opts) {
                                    "working after the import",
                                    "with v1 stopped, import into a new directory and release that one");
         }
+    }
+    return Status::Ok();
+}
+
+// The files of v1's window that hold what the person typed or changed, when they are not as the import read them: his window
+// may have been open since. Said and not refused: they are still where v1's window keeps them.
+Status window_since(store::Fs& os, const GateOptions& opts, std::vector<std::string>& notices) {
+    store::Bytes raw;
+    const std::string path = opts.to + "/" + kImportReceiptName;
+    if (const auto rs = os.read_whole(path, raw); !rs.is_ok()) {
+        return Status::IoError("release: the import's receipt " + path + " does not read: " + rs.message());
+    }
+    const std::string text = str_of(raw), note = std::string("note\t") + kV1WindowDirNote + "\t", read = "read\tclient:";
+    std::string dir;
+    std::map<std::string, std::string> then;  // file -> "<size>\t<SHA-256>"
+    for (std::size_t at = 0; at < text.size();) {
+        const std::size_t nl = std::min(text.find('\n', at), text.size());
+        const std::string line = text.substr(at, nl - at);
+        at = nl + 1;
+        if (line.compare(0, note.size(), note) == 0) dir = line.substr(note.size());
+        if (line.compare(0, read.size(), read) != 0) continue;
+        const std::size_t tab = std::min(line.find('\t', read.size()), line.size() - 1);
+        then[line.substr(read.size(), tab - read.size())] = line.substr(tab + 1);
+    }
+    if (dir.empty()) return Status::Ok();
+    std::string changed;
+    std::unique_ptr<V1Source> window;
+    if (!V1Source::open(dir, window).ok()) {
+        notices.push_back("v1's window directory " + dir + " does not open, so what was typed there since the import is not known");
+        return Status::Ok();
+    }
+    for (const char* rel : {"composers.txt", "kept-drafts.txt", "ui-layer.json", "tab-layout.json"}) {
+        std::string bytes, now;
+        bool exists = false;
+        const Status st = window->read_file(rel, bytes, exists);
+        if (st.ok() && exists) now = std::to_string(bytes.size()) + "\t" + window->reads().back().sha256;
+        const auto was = then.find(rel);
+        if (!st.ok() || now != (was == then.end() ? std::string() : was->second)) changed += (changed.empty() ? "" : ", ") + std::string(rel);
+    }
+    if (!changed.empty()) {
+        notices.push_back("v1's window went on after the import: " + changed + " in " + dir + " changed since, and what was "
+                          "typed or set there since then is not in v2");
     }
     return Status::Ok();
 }
@@ -222,12 +264,22 @@ public:
             if (const Status ds = decode_owed(rec.key, rec.value, o); !ds.ok()) return ds;
             owed_[rec.key] = std::move(o);
         }
+        for (const auto& rec : st_.list(kV1GatedEndedWorkKind)) {
+            store::SchemaVersion v;
+            store::AdditiveRecordView view;
+            if (!store::AdditiveRecordView::parse(store::ByteSpan(rec.value), v, view).is_ok() || !view.str(0)) {
+                return Status::Corrupt("release: the notice of ended work of session " + rec.key + " does not parse");
+            }
+            ended_[rec.key] = *view.str(0);
+        }
         std::vector<std::string> sessions;
         for (const auto& [id, o] : owed_) sessions.push_back(id);
         for (const auto& [id, msgs] : held_) {
             if (owed_.count(id) == 0) sessions.push_back(id);
         }
+        for (const auto& [id, notice] : ended_) sessions.push_back(id);
         std::sort(sessions.begin(), sessions.end());
+        sessions.erase(std::unique(sessions.begin(), sessions.end()), sessions.end());
         for (const std::string& id : sessions) {
             if (const Status s = session(id); !s.ok()) return s;
         }
@@ -235,7 +287,7 @@ public:
     }
 
     Status commit() {
-        if (wakes_.empty() && records_.empty() && owed_.empty() && held_.empty()) return Status::Ok();  // released
+        if (wakes_.empty() && records_.empty() && owed_.empty() && held_.empty() && ended_.empty()) return Status::Ok();  // released
         const auto done = st_.transact([&](store::Transaction& tx) {
             for (const auto& rec : wakes_) {
                 if (auto s = tx.put("bus.wake", rec.key, rec.value, rec.schema); !s.is_ok()) return s;
@@ -249,6 +301,9 @@ public:
             for (const auto& [id, o] : owed_) {
                 if (auto s = tx.erase(kV1PendingKind, id); !s.is_ok()) return s;
             }
+            for (const auto& [id, notice] : ended_) {
+                if (auto s = tx.erase(kV1GatedEndedWorkKind, id); !s.is_ok()) return s;
+            }
             for (const auto& [session, msgs] : held_) {
                 for (const bus::BusMessage& m : msgs) {
                     if (auto s = tx.put("bus.msg", m.id, bytes_of(bus::encode_message(m))); !s.is_ok()) return s;
@@ -259,6 +314,7 @@ public:
         });
         if (!done.is_ok()) return Status::IoError("release: the v2 store refused the release: " + done.message());
         rep_.wakes = wakes_.size();
+        rep_.ended_work = ended_.size();
         for (const auto& [session, msgs] : held_) rep_.held_messages += msgs.size();
         return Status::Ok();
     }
@@ -330,11 +386,10 @@ private:
                 }
                 // The bus writes a message's entry when it gives it, and v1 wrote one when it arrived: that one goes, so
                 // that the message is in the transcript once, where the AI got it.
-                const std::string shown = "nexus/" + m.from_ai + "\n" +
-                                          (m.subject.empty() ? m.body : m.subject + "\n\n" + m.body);
+                const std::string shown = m.from_ai + "\n" + (m.subject.empty() ? m.body : m.subject + "\n\n" + m.body);
                 const auto entry = std::find_if(snap.transcript.rbegin(), snap.transcript.rend(), [&](const auto& x) {
                     return x.kind == drivers::SessionSnapshot::TranscriptItem::Kind::UserPrompt && x.peer &&
-                           x.text == shown;
+                           (x.text == shown || x.text == "nexus/" + shown);
                 });
                 if (entry != snap.transcript.rend()) snap.transcript.erase(std::next(entry).base());
             }
@@ -342,6 +397,21 @@ private:
                 rep_.notices.push_back("session " + id + " is archived: " + std::to_string(archived_mail) +
                                        " message" + (archived_mail == 1 ? "" : "s") + " v1 held for it stay held");
             }
+        }
+        if (const auto it = ended_.find(id); it != ended_.end()) {
+            // Told ahead of the session's next prompt, whoever's, and until a turn that carried it is answered. The word of a
+            // turn the stop cut goes with it: v2's restart recovery, which writes that word, would put it in this one's
+            // place, so the turn is cut here, as it cuts one.
+            if (snap.open_turn != 0) {
+                snap.open_turn = 0;
+                snap.open_turn_is_peer = false;
+                snap.driver_down = true;
+                ++snap.return_owed;
+                snap.last_return_notice =
+                    "RETURNED: nexus-server restarted before your previous driver/turn ended; verify background work.";
+            }
+            snap.last_return_notice = it->second + (snap.return_owed == 0 ? "" : "]\n\n[" + snap.last_return_notice);
+            if (snap.return_owed == 0) snap.return_owed = 1;
         }
         // v1's owed work is older than anything v2 queued for the session since the import: it goes first.
         for (auto q = front.rbegin(); q != front.rend(); ++q) snap.queue.push_front(std::move(*q));
@@ -357,6 +427,7 @@ private:
     std::set<std::string> archived_;
     std::map<std::string, std::vector<bus::BusMessage>> held_;
     std::map<std::string, Owed> owed_;
+    std::map<std::string, std::string> ended_;  // session: the notice
     std::vector<store::Record> records_;
 };
 
@@ -391,10 +462,15 @@ Status release_v1_gate(const GateOptions& opts, GateReport& report) {
     if (opts.observer) opts.observer->on_step("locked", nullptr);
 
     if (const Status s = v1_as_imported(*os, opts); !s.ok()) return s;
+    GateReport rep;
+    if (const Status s = window_since(*os, opts, rep.notices); !s.ok()) return s;
 
     // An import that wrote no records (a v1 with neither a session store nor notes) held nothing back.
     struct stat sst {};
-    if (::lstat((opts.to + "/store").c_str(), &sst) != 0 && errno == ENOENT) return Status::Ok();
+    if (::lstat((opts.to + "/store").c_str(), &sst) != 0 && errno == ENOENT) {
+        report = std::move(rep);
+        return Status::Ok();
+    }
     std::unique_ptr<store::Store> st;
     store::OpenOptions so;
     so.create_if_missing = false;
@@ -402,7 +478,6 @@ Status release_v1_gate(const GateOptions& opts, GateReport& report) {
         return Status::Refused("release: the v2 store does not open (a v2 engine that has it open holds it): " +
                                s.message());
     }
-    GateReport rep;
     Release r(*st, rep);
     if (const Status s = r.build(); !s.ok()) return s;
     if (const Status s = r.commit(); !s.ok()) return s;

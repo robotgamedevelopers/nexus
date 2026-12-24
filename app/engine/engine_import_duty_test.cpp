@@ -1,12 +1,13 @@
 // Row 5.3: an AI that was off duty in v1 is not given its mail by the import's release, nor by the engine that opens it,
 // until it is back on duty.
 //
-// - a made-up v1 (app/migration/tests/importer_v1_fixture.h make_v1_whole: alder off duty, with mail v1 held for it and a
-//   notice of ended work v1 owes it) imports and is released; its credits book is left out, for an account out of credits
+// - a made-up v1 (app/migration/tests/importer_v1_fixture.h make_v1_whole: alder off duty, with mail v1 held for it, one
+//   message that waited in its driver and one of the turn it had open, and a notice of ended work v1 owes it) imports and is released; its credits book is left out, for an account out of credits
 //   would hold the mail as well
 // - the engine opens it: alder's presence, ledger and note are v1's
-// - with alder's driver running and idle, no pass of the bus gives it anything, and the held mail says why
-// - alder goes on duty: the held mail and the notice are both given, once each
+// - the person's queued prompt is answered, with the notice ahead of it and none of the messages
+// - with alder's driver running and idle, no pass of the bus gives it anything
+// - alder goes on duty: the three messages are given, once each
 //
 // The driver program is a shell script run as alder's (the admin seat's) driver: a functional test. The clock is an
 // argument.
@@ -20,6 +21,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 
 #include <limits.h>
@@ -73,8 +75,9 @@ int main() {
     const fs::path child = fs::path(base) / "duty-driver";
     {
         std::ofstream script(child);
-        script << R"SH(#!/bin/sh
+        script << "#!/bin/sh\nlog='" << base << "/sent'\n" << R"SH(
 while IFS= read -r line; do
+    printf '%s\n' "$line" >> "$log"
     case "$line" in
         *'"kind":"send"'*)
             turn=$(printf '%s\n' "$line" | sed -n 's/.*"turn":\([0-9][0-9]*\).*/\1/p')
@@ -103,12 +106,15 @@ done
         check(eng.owned_ledger().list("alder").size() == 2 && eng.owned_ledger().list("birch").size() == 1,
               "the ledger lists what each declared");
 
-        // What alder's session has been given or not: the held message and the notice of ended work.
+        // What alder's session has been given or not of birch's three messages.
         const auto count = [&](bus::MessageStage stage) {
             int n = 0;
             for (const auto& m : eng.bus().snapshot().messages) {
                 if (m.to_session != 1 || m.stage != stage) continue;
-                n += m.id == mig::testing::kHeldMessageId || m.from_ai == "nexus" ? 1 : 0;
+                n += m.id == mig::testing::kHeldMessageId || m.id == mig::testing::kDutyWaitingId ||
+                             m.id == mig::testing::kDutyTurnMailId
+                         ? 1
+                         : 0;
             }
             return n;
         };
@@ -127,6 +133,18 @@ done
                 if (!eng.drivers().poll_session("1", 50, clock.now_ms()).is_ok()) break;
             }
             check(alder->open_turn == 0 && alder->queue.empty(), "the person's queued prompt is answered, duty or not");
+            std::string sent;
+            {
+                std::ifstream in(base + "/sent", std::ios::binary);
+                sent.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+            }
+            const auto notice = sent.find("notice ended-work-2, "), cut = sent.find("RETURNED: nexus-server restarted"),
+                       asked = sent.find("And the gate?");
+            check(notice != std::string::npos && notice < cut && cut < asked && asked != std::string::npos,
+                  "with the notice of ended work and the word of the cut turn ahead of it: " + sent);
+            check(sent.find("The hose") == std::string::npos && sent.find("The rake") == std::string::npos,
+                  "and none of the messages that waited in its driver");
+            check(alder->return_owed == 0, "a turn answered confirms the notice");
             const auto turns = alder->next_turn;
             for (int i = 0; i < 5; ++i) {
                 (void)eng.tick_bus();
@@ -135,23 +153,21 @@ done
             }
             check(alder->next_turn == turns && alder->open_turn == 0, "off duty, no turn is opened for its mail");
             check(count(bus::MessageStage::Delivered) == 0 &&
-                      count(bus::MessageStage::Queued) + count(bus::MessageStage::Held) == 2,
-                  "and neither message is given");
+                      count(bus::MessageStage::Queued) + count(bus::MessageStage::Held) == 3,
+                  "and none of the messages is given");
 
             const auto back = eng.bus().set_duty("alder", bus::Duty::On);
             check(back.ok, "alder comes back on duty: " + back.message);
-            for (int i = 0; i < 200 && (count(bus::MessageStage::Delivered) < 2 || alder->open_turn != 0); ++i) {
+            for (int i = 0; i < 200 && (count(bus::MessageStage::Delivered) < 3 || alder->open_turn != 0); ++i) {
                 (void)eng.tick_bus();
                 (void)eng.bus().dispatch_all();
                 if (!eng.drivers().poll_session("1", 50, clock.now_ms()).is_ok()) break;
             }
-            check(count(bus::MessageStage::Delivered) == 2, "then both are given (" +
+            check(count(bus::MessageStage::Delivered) == 3, "then all three are given (" +
                                                                 std::to_string(count(bus::MessageStage::Delivered)) + ")");
-            int notices = 0;
-            for (const auto& it : alder->transcript) {
-                notices += it.text.find("notice ended-work-2, ") != std::string::npos ? 1 : 0;
-            }
-            check(notices == 1, "and alder reads the notice of ended work once (" + std::to_string(notices) + ")");
+            int hose = 0;
+            for (const auto& it : alder->transcript) hose += it.text.find("The hose leaks.") != std::string::npos ? 1 : 0;
+            check(hose == 1, "and each is in the transcript once (" + std::to_string(hose) + ")");
         }
     }
     eng.close();

@@ -10,6 +10,8 @@
 
 #include "v1_parsers.h"
 
+#include <algorithm>
+
 namespace nexus::app::migration {
 
 namespace {
@@ -31,7 +33,14 @@ public:
         V1NotesState notes;
         if (const Status st = read_v1_notes(v1, kKind, notes); !st.ok()) return st;
         epoch_ = notes.epoch;
+        V1Registry roster;
+        bool has_roster = false;
+        if (const Status st = read_v1_roster(v1, kKind, roster, has_roster); !st.ok()) return st;
         for (const auto& [ai, was] : store.latest_presence) {
+            // The bus folds a name's case: of two that differ in it alone, the roster's counts.
+            const std::string& name = ai;
+            const bool now = std::any_of(roster.ais.begin(), roster.ais.end(), [&](const V1Ai& a) { return a.name == name; });
+            if (!now && presences_.count(bus::ascii_lower(ai)) != 0) continue;
             bus::Presence p;
             p.duty = static_cast<bus::Duty>(was.duty);  // 0 on, 1 available, 2 off, in both; the reader takes no other
             p.since_ms = was.since_ms;

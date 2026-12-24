@@ -14,11 +14,13 @@
 
 #include "../../bus/types.h"
 #include "../../drivers/credits.h"
+#include "../../drivers/sessions.h"
 #include "../../engine/jobs_store.h"
 #include "../../store/fs.h"
 #include "../../store/schema.h"
 #include "../../store/store.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <memory>
@@ -99,15 +101,23 @@ struct Opened {
               "the registry decodes");
         return s;
     }
-    // The messages from nexus itself under `kind`.
-    std::vector<bus::BusMessage> from_nexus(const std::string& kind) const {
-        std::vector<bus::BusMessage> out;
-        for (const auto& r : st->list(kind)) {
-            bus::BusMessage m;
-            check(bus::decode_message(std::string(r.value.begin(), r.value.end()), m).ok, "a message decodes");
-            if (m.from_ai == "nexus") out.push_back(std::move(m));
-        }
-        return out;
+    // The notice of ended work held back for a session.
+    std::string ended(const std::string& id) const {
+        store::Record rec;
+        store::SchemaVersion v;
+        store::AdditiveRecordView f;
+        return st->get_into(kV1GatedEndedWorkKind, id, rec) &&
+                       store::AdditiveRecordView::parse(store::ByteSpan(rec.value), v, f).is_ok()
+                   ? f.str(0).value_or("")
+                   : std::string();
+    }
+    drivers::SessionSnapshot session(const std::string& id) const {
+        store::Record rec;
+        drivers::SessionSnapshot s;
+        check(st->get_into(drivers::DriverSessionManager::kSessionKind, id, rec) &&
+                  drivers::decode_session_record(store::ByteSpan(rec.value), s).is_ok(),
+              "a session's record decodes");
+        return s;
     }
 };
 
@@ -155,23 +165,20 @@ void whole() {
                   drivers::CreditsBook::until(*v2.st, "acct-north", kFixtureCreditsBackS) == 0,
               "the account is out of credits until the time v1 had");
 
-        const auto owed = v2.from_nexus(kV1GatedMailKind);
-        check(owed.size() == 2 && v2.from_nexus("bus.msg").empty(), "both notices of ended work are held back");
-        if (owed.size() == 2) {
-            const bus::BusMessage& a = owed[0].to_session == 1 ? owed[0] : owed[1];
-            const bus::BusMessage& b = owed[0].to_session == 1 ? owed[1] : owed[0];
-            check(a.body == "[nexus: notice ended-work-2, what became of your previous driver's background work; possibly "
+        const std::string a = v2.ended("1"), b = v2.ended("2");
+        check(v2.st->list(kV1GatedEndedWorkKind).size() == 2 && v2.session("1").return_owed == 0,
+              "both notices of ended work are held back");
+        {
+            check(a == "nexus: notice ended-work-2, what became of your previous driver's background work; possibly "
                             "repeated (nexus restarted before it was confirmed). nexus started none of it again for you, and "
                             "reading this starts nothing; start again only what you still need, after checking that it is not "
                             "still running:\n- sh (pid 41): nexus asked it to stop, and it was gone at 2026-09-21T13:00:05Z "
                             "(an update: newer evidence than an earlier notice gave)\n- sleep (pid 42): finished on its own "
-                            "before 2026-09-21T13:00:00Z]",
-                  "alder's in v1's words: " + a.body);
-            check(b.to_session == 2 && b.to_ai == "birch" &&
-                      b.body.find("ended-work-3, ") != std::string::npos &&
-                      b.body.find("\n- your previous driver, and the background programs") != std::string::npos,
-                  "birch's driver nobody saw end: " + b.body);
-            check(a.seq != b.seq && a.seq < meta.next_seq && b.seq < meta.next_seq && a.id != b.id, "each its own seq and id");
+                            "before 2026-09-21T13:00:00Z",
+                  "alder's in v1's words: " + a);
+            check(b.find("ended-work-3, ") != std::string::npos &&
+                      b.find("\n- your previous driver, and the background programs") != std::string::npos,
+                  "birch's driver nobody saw end: " + b);
         }
 
         store::Record rec;
@@ -201,12 +208,32 @@ void whole() {
     g.to = to;
     GateReport released;
     const Status rs = release_v1_gate(g, released);
-    check(rs.ok() && released.held_messages == 3, "the release puts the held mail and both notices in the bus: " + rs.message);
+    check(rs.ok() && released.held_messages == 3 && released.ended_work == 2,
+          "the release puts the mail held for alder and what its driver had not read in the bus, and gives both notices: " +
+              rs.message);
     Opened v2(to);
-    const auto given = v2.from_nexus("bus.msg");
-    check(given.size() == 2 && given[0].stage == bus::MessageStage::Queued && given[1].stage == bus::MessageStage::Queued &&
-              v2.from_nexus(kV1GatedMailKind).empty(),
-          "Queued, as any mail, and held back no more");
+    check(v2.st->list(kV1GatedEndedWorkKind).empty() && v2.st->list(kV1GatedMailKind).empty(), "nothing is held back");
+    for (const char* id : {"1", "2"}) {
+        const auto s = v2.session(id);
+        check(s.return_owed == 1 && s.open_turn == 0 && s.driver_down && !s.return_carried &&
+                  s.last_return_notice.find("nexus: notice ended-work-") == 0 &&
+                  s.last_return_notice.find("]\n\n[RETURNED: nexus-server restarted") != std::string::npos,
+              std::string("session ") + id + " is owed its notice, then the word of its cut turn: " + s.last_return_notice);
+    }
+    const auto alder = v2.session("1");
+    check(alder.queue.size() == 1 && !alder.queue.front().is_peer, "alder, off duty, has the person's prompt in its queue alone");
+    for (const char* id : {kDutyWaitingId, kDutyTurnMailId, kHeldMessageId}) {
+        store::Record msg;
+        bus::BusMessage m;
+        const bool got = v2.st->get_into("bus.msg", id, msg) &&
+                         bus::decode_message(std::string(msg.value.begin(), msg.value.end()), m).ok;
+        check(got && m.stage == bus::MessageStage::Queued && m.to_session == 1, std::string(id) + " waits in the bus");
+        check((m.prompt.find("this message is given to you again") != std::string::npos) == (id == std::string(kDutyTurnMailId)),
+              "the one of the cut turn says it is given again");
+        check(std::none_of(alder.transcript.begin(), alder.transcript.end(),
+                           [&](const auto& x) { return x.text.find(m.body) != std::string::npos; }),
+              "and its entry is written when it is given");
+    }
     check(v2.meta().presences.at("alder").duty == bus::Duty::Off, "alder is still off duty");
 }
 
@@ -222,18 +249,30 @@ void bare() {
     o.id = "own-7";
     o.what = "A long walk";
     st.raw_applied[encode_v1_own_key("Alder", o)] = 2;
+    o.id = "own-5";
+    o.what = "nexus_ssh job 0123456789abcdef on shed-2: paint --all";
+    st.raw_applied[encode_v1_own_key("Alder", o)] = 1;
+    p.duty = 0;
+    st.raw_applied[encode_v1_duty_key("alder", 1, p)] = 1;  // a name it had before: the roster's own is Alder
+    std::string ais = fixture_ais();
+    ais.replace(ais.find("alder"), 5, "Alder");
+    fixture_put(v1 + "/nexus-config/accounts.json", fixture_accounts());
+    fixture_put(v1 + "/nexus-config/ais.json", ais);
     const auto snap = encode_v1_snapshot_file(1, encode_v1_snapshot_payload(st));
     fixture_put(v1 + "/store/snapshot", std::string(snap.begin(), snap.end()));
     ImportReport rep;
     const Status done = import(v1, to, rep);
-    check(done.ok() && count_of(rep, "duty") == 1 && count_of(rep, "own_work") == 0, "the import succeeds: " + done.message);
+    check(done.ok() && count_of(rep, "duty") == 1 && count_of(rep, "own_work") == 1, "the import succeeds: " + done.message);
     if (!done.ok()) return;
     Opened v2(to);
-    check(v2.meta().presences.count("alder") == 1, "a presence is under the AI's name as the bus folds it");
+    check(v2.meta().presences.count("alder") == 1 && v2.meta().presences.at("alder").duty == bus::Duty::Off,
+          "a presence is under the AI's name as the bus folds it, and is the roster's AI's");
     std::uint64_t next = 0;
     std::vector<jobs::OwnedEntry> owned;
-    check(nexus::app::engine::A2OwnedStore(*v2.st).load(next, owned).ok() && owned.empty() && next == 8,
+    check(nexus::app::engine::A2OwnedStore(*v2.st).load(next, owned).ok() && next == 8,
           "a released declaration still keeps its id from being given again");
+    check(owned.size() == 1 && owned[0].ssh_job == "0123456789abcdef" && owned[0].ssh_host == "shed-2",
+          "a job of nexus_ssh is known as one, so that its end releases it");
 }
 
 void none() {

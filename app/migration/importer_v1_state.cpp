@@ -122,6 +122,11 @@ std::string v1_native_id(std::string_view prompt) {
     return std::string(line.substr(open + 5, line.size() - open - 6));
 }
 
+bool v1_off_duty(const V1StoreState& store, const std::string& ai) {
+    const auto it = store.latest_presence.find(ai);
+    return it != store.latest_presence.end() && it->second.duty == 2;
+}
+
 std::uint64_t v1_applied(const V1StoreState& store, const std::string& key) {
     const auto it = store.raw_applied.find(key);
     return it == store.raw_applied.end() ? 0 : it->second;
