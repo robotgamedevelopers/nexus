@@ -5,7 +5,12 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <condition_variable>
+#include <cstdio>
+#include <deque>
+#include <mutex>
 #include <stdexcept>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -13,7 +18,7 @@ namespace nexus::app::terminals {
 namespace {
 
 void open_pipe(int (&ends)[2]) {
-    if (::pipe(ends) != 0) throw std::runtime_error("TerminalRunner: no pipe");
+    if (::pipe(ends) != 0) throw std::runtime_error("no pipe");
     for (const int fd : ends) {
         (void)::fcntl(fd, F_SETFD, FD_CLOEXEC);
         (void)::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL) | O_NONBLOCK);
@@ -44,74 +49,94 @@ void close_pipe(int (&ends)[2]) {
 
 }  // namespace
 
-TerminalRunner::TerminalRunner(std::function<ShellLaunch()> launch, ScreenFactory screens)
-    : launch_(std::move(launch)), screens_(std::move(screens)) {
-    open_pipe(wake_);
-    try {
-        open_pipe(ready_);
-        thread_ = std::thread([this] { run(); });
-    } catch (...) {
-        close_pipe(wake_);
-        close_pipe(ready_);
-        throw;
+struct TerminalRunner::Shared {
+    std::function<ShellLaunch()> launch;
+    ScreenFactory screens;
+    int wake[2] = {-1, -1};         // the loop writes: orders wait
+    int ready[2] = {-1, -1};        // the thread writes: a report waits
+    std::mutex mu;
+    std::condition_variable gone;
+    std::deque<TerminalEffect> orders;
+    TerminalReport report;
+    bool reported = false;
+    bool stopping = false;
+    bool ended = false;
+
+    ~Shared() {
+        for (TerminalEffect& e : orders) wipe(e.input);
+        close_pipe(wake);
+        close_pipe(ready);
     }
+};
+
+TerminalRunner::TerminalRunner(std::function<ShellLaunch()> launch, ScreenFactory screens)
+    : s_(std::make_shared<Shared>()) {
+    s_->launch = std::move(launch);
+    s_->screens = std::move(screens);
+    open_pipe(s_->wake);
+    open_pipe(s_->ready);
+    std::thread([s = s_] {
+        run(s);
+        const std::lock_guard<std::mutex> g(s->mu);
+        s->ended = true;
+        s->gone.notify_all();
+    }).detach();
 }
 
 TerminalRunner::~TerminalRunner() {
-    {
-        std::lock_guard<std::mutex> g(mu_);
-        stopping_ = true;
+    std::unique_lock<std::mutex> lock(s_->mu);
+    s_->stopping = true;
+    ring(s_->wake[1]);
+    if (!s_->gone.wait_for(lock, kStopWait, [this] { return s_->ended; })) {
+        std::fprintf(stderr, "nexus engine: the terminals' thread is held by the system; it ends by itself\n");
     }
-    ring(wake_[1]);
-    thread_.join();
-    for (TerminalEffect& e : orders_) wipe(e.input);
-    close_pipe(wake_);
-    close_pipe(ready_);
 }
+
+int TerminalRunner::ready_fd() const { return s_->ready[0]; }
 
 void TerminalRunner::post(TerminalEffect effect) {
     {
-        std::lock_guard<std::mutex> g(mu_);
-        orders_.push_back(std::move(effect));
+        const std::lock_guard<std::mutex> g(s_->mu);
+        s_->orders.push_back(std::move(effect));
     }
-    ring(wake_[1]);
+    ring(s_->wake[1]);
 }
 
 bool TerminalRunner::pull(TerminalReport& out) {
-    std::lock_guard<std::mutex> g(mu_);
-    if (!reported_) return false;
-    drain(ready_[0]);
-    reported_ = false;
-    out = std::move(report_);
-    report_ = TerminalReport{};
+    const std::lock_guard<std::mutex> g(s_->mu);
+    if (!s_->reported) return false;
+    drain(s_->ready[0]);
+    s_->reported = false;
+    out = std::move(s_->report);
+    s_->report = TerminalReport{};
     return true;
 }
 
-void TerminalRunner::run() {
-    TerminalShells shells(launch_(), screens_);
+void TerminalRunner::run(const std::shared_ptr<Shared>& s) {
+    TerminalShells shells(s->launch(), s->screens);
     std::vector<pollfd> fds;
     std::deque<TerminalEffect> orders;
     for (;;) {
         fds.clear();
-        fds.push_back(pollfd{wake_[0], POLLIN, 0});
+        fds.push_back(pollfd{s->wake[0], POLLIN, 0});
         shells.fds(fds);
         (void)::poll(fds.data(), static_cast<nfds_t>(fds.size()), shells.wait_ms());
-        drain(wake_[0]);
+        drain(s->wake[0]);
         {
-            std::lock_guard<std::mutex> g(mu_);
-            if (stopping_) return;
-            orders.swap(orders_);
+            const std::lock_guard<std::mutex> g(s->mu);
+            if (s->stopping) return;
+            orders.swap(s->orders);
         }
         for (TerminalEffect& e : orders) shells.apply(std::move(e));
         orders.clear();
         if (!shells.serve()) continue;
         TerminalReport next;
         shells.report(next);
-        std::lock_guard<std::mutex> g(mu_);
-        report_.views = std::move(next.views);
-        for (auto& e : next.ended) report_.ended.push_back(std::move(e));
-        if (!reported_) ring(ready_[1]);
-        reported_ = true;
+        const std::lock_guard<std::mutex> g(s->mu);
+        s->report.views = std::move(next.views);
+        for (auto& e : next.ended) s->report.ended.push_back(std::move(e));
+        if (!s->reported) ring(s->ready[1]);
+        s->reported = true;
     }
 }
 

@@ -5,12 +5,14 @@
 //   create   a shell starts in the directory asked for (else the home directory), takes input, shows its output
 //   modes    a program's input modes reach the view; the emulator's answers to its queries go back to it (Prax only)
 //   resize   the pseudoterminal and the screen take a new size, which the program sees
-//   exit     a shell that exits or is killed is shown ended, never silently; what it wrote last stands above that line
+//   exit     a shell that exits or is killed is shown ended, never silently, with what it wrote last
 //   close    a close ends a running shell and takes the terminal away; one that ignores the hang-up is killed
 //   env      the shell's environment holds no NEXUS_ variable, and TERM is xterm-256color
 //   relink   a shell keeps running with no link, and a window that links again finds it as it left it
 //   flood    a shell that writes without end leaves the others and the window's keys alone
 //   stop     the server's end ends every shell
+//   asks     a program that asks the emulator and never reads the answers (Prax only)
+//   held     a terminals' thread the system holds does not hold the server's end
 //   none     a server with no emulator, or whose shell is missing, says so in the terminal
 //
 //   app_terminals_functional_test <group>
@@ -28,6 +30,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <fstream>
@@ -198,7 +201,14 @@ void test_create() {
     CHECK(r.shows(id, work + "\n"));
     const auto v = r.find(id);
     CHECK(v && v->ended.empty() && v->columns == 200 && v->rows == 10 && v->lines.size() == 10);
-    // A directory that is not one: the home directory.
+    // One that cannot be entered, and one that is none: the home directory.
+    CHECK(::mkdir((work + "/shut").c_str(), 0600) == 0);
+    if (::geteuid() != 0) {
+        const TerminalId shut = r.open(work + "/shut");
+        r.window.input(shut, "pwd; echo shut-$((6*7))\r");
+        CHECK(r.shows(shut, "shut-42") && r.shows(shut, work + "\n"));
+    }
+    ::rmdir((work + "/shut").c_str());
     const TerminalId other = r.open(work + "/no-such-dir");
     r.window.input(other, "pwd; echo home-$((6*7))\r");
     CHECK(r.shows(other, "home-42") && r.shows(other, work + "\n"));
@@ -233,20 +243,18 @@ void test_exit() {
     r.window.input(id, "printf 'last-%s' $((6*7)); exit 3\r");
     CHECK(r.until([&] { const auto v = r.find(id); return v && !v->ended.empty(); }));
     auto v = r.find(id);
-    const std::string s = text_of(*v);
-    CHECK(v->ended == "exited with code 3");
-    const auto last = s.find("last-42"), line = s.find("[exited with code 3]");
-    CHECK(last != std::string::npos && line != std::string::npos && last < line);
+    // What it wrote just before it ended is on the screen its end is told with.
+    CHECK(v->ended == "exit 3" && text_of(*v).find("last-42") != std::string::npos);
     r.window.input(id, "echo no\r");
     std::vector<TerminalRefusal> refused;
     CHECK(r.until([&] { refused = r.window.take_refusals(); return !refused.empty(); }));
-    CHECK(refused.size() == 1 && refused[0].why.find("ended") != std::string::npos);
+    CHECK(refused.size() == 1 && refused[0].why == kShellEnded);
     CHECK(r.find(id) != nullptr);       // it stays until closed
     r.window.close(id);
     CHECK(r.until([&] { return r.find(id) == nullptr; }));
     const TerminalId killed = r.open();
     r.window.input(killed, "kill -9 $$\r");
-    CHECK(r.until([&] { const auto k = r.find(killed); return k && k->ended == "ended by signal 9"; }));
+    CHECK(r.until([&] { const auto k = r.find(killed); return k && k->ended == "signal 9"; }));
 }
 
 void test_close() {
@@ -260,7 +268,7 @@ void test_close() {
     r.window.input(id, "x");
     std::vector<TerminalRefusal> refused;
     CHECK(r.until([&] { refused = r.window.take_refusals(); return !refused.empty(); }));
-    CHECK(refused[0].why.find("no terminal") != std::string::npos);
+    CHECK(refused[0].why == kNoTerminal);
     // Kept: its shell runs on, unseen, and comes back with what it did meanwhile; then its time passes.
     const TerminalId kept = r.open();
     r.window.input(kept, "echo $$ > " + work + "/pid; sleep 0.2; echo meanwhile-$((6*7))\r");
@@ -357,21 +365,52 @@ void test_stop() {
     CHECK(pid > 0 && ::kill(pid, 0) != 0);  // reaped before the runner is gone
 }
 
+// A program that asks and asks, and never reads the answers: they are not kept without end, and keys still reach it.
+void test_asks() {
+#if defined(NEXUS_TERMINAL_VTERM)
+    Rig r;
+    const TerminalId id = r.open();
+    r.window.input(id, "stty -echo raw; i=0; while [ $i -lt 60000 ]; do printf '\\033[6n\\033[c'; i=$((i+1)); done;"
+                       " sleep 0.3; stty sane; echo asked-$((6*7)); read x; echo got-$x-$((6*7))\r");
+    CHECK(r.until([&] { const auto v = r.find(id); return v && text_of(*v).find("asked-42") != std::string::npos; }));
+    r.window.input(id, "\x15\r");
+    r.window.input(id, "echo still-$((6*7))\r");
+    CHECK(r.shows(id, "still-42"));
+#endif
+}
+
+// A thread the system holds does not hold the server's end.
+void test_held() {
+    std::atomic<bool> release{false};
+    const auto began = Clock::now();
+    {
+        Rig r([&release] {
+            while (!release) ::usleep(10 * 1000);
+            return shell();
+        });
+        r.window.create("tab", "", 80, 24);
+        for (int i = 0; i < 5; ++i) r.step();
+    }
+    const auto took = Clock::now() - began;
+    CHECK(took >= TerminalRunner::kStopWait && took < std::chrono::seconds(8));
+    release = true;
+    ::usleep(300 * 1000);       // the thread ends by itself before what it reads here goes
+}
+
 void test_none() {
     Rig r(shell, [](std::uint32_t, std::uint32_t, std::string& why) {
-        why = "this build has no terminal emulator";
+        why = "no-emulator";
         return std::unique_ptr<TerminalScreen>();
     });
     TerminalId id = r.open();
-    CHECK(r.shows(id, "[could not start: this build has no terminal emulator]"));
-    CHECK(r.find(id)->ended == "could not start: this build has no terminal emulator");
+    CHECK(r.until([&] { return r.find(id)->ended == "failed no-emulator"; }));
     r.window.resize(id, 40, 5);
     CHECK(r.until([&] { const auto v = r.find(id); return v && v->rows == 5 && v->lines.size() == 5; }));
     r.window.close(id);
     CHECK(r.until([&] { return r.window.terminals().empty(); }));
     Rig m([] { ShellLaunch s = shell(); s.program = "/no/such/shell"; return s; });
     id = m.open();
-    CHECK(m.shows(id, "[could not start: "));
+    CHECK(m.until([&] { return m.find(id)->ended.rfind("failed ", 0) == 0; }));
 }
 
 }  // namespace
@@ -380,7 +419,7 @@ int main(int argc, char** argv) {
     const std::vector<std::pair<std::string, void (*)()>> groups = {
         {"create", test_create}, {"modes", test_modes}, {"resize", test_resize}, {"exit", test_exit},
         {"close", test_close}, {"env", test_env}, {"relink", test_relink}, {"flood", test_flood},
-        {"stop", test_stop}, {"none", test_none}};
+        {"stop", test_stop}, {"asks", test_asks}, {"held", test_held}, {"none", test_none}};
     ::signal(SIGPIPE, SIG_IGN);
     for (const auto& [name, run] : groups) {
         if (argc != 2 || name != argv[1]) continue;
@@ -395,6 +434,6 @@ int main(int argc, char** argv) {
         std::printf("app_terminals_functional_test %s: ok\n", name.c_str());
         return 0;
     }
-    std::fprintf(stderr, "usage: app_terminals_functional_test create|modes|resize|exit|close|env|relink|flood|stop|none\n");
+    std::fprintf(stderr, "usage: app_terminals_functional_test create|modes|resize|exit|close|env|relink|flood|stop|asks|held|none\n");
     return 2;
 }
