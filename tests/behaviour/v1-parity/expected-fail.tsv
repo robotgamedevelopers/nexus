@@ -8,6 +8,8 @@
 # It fails when the suite runs a different number of checks than checks (one added, or one skipped): re-measure both.
 # checks measured on captain-ci 2026-12-22 at rowan/v2-parity-harden 095dba82d (v2 1224e3309 merged); v1_parity_row02 and
 # v1_parity_boot_gate at fe659d0d2 (v2 0370a6652 merged).
+# All 63 measured again on captain-ci 2026-12-24 with v2 a2f0583e7 merged: v1_parity_peer_start_test is new, and
+# v1_parity_row23_test runs one check more (v1.0.80's notify kind stalled).
 # row-67 (v1_parity_row67) is v1-parity-not-run and is not in this inventory. v1_parity_ui is in the gate.
 # reason: why the suite is marked. row: the roadmap row, or the rig piece, that unmarks it.
 roadmap_v1_parity_test	6	59	nexus_roadmap does not keep v1's helper answers.	1.5 (sp-helper-tools)
@@ -34,7 +36,7 @@ v1_parity_row14	1	6	The server still writes into a conversation.	3.7 (sp-transcr
 v1_parity_row16	1	46	Grok and Antigravity are not walled on Linux as v1 walls them.	2.1 (sp-wall-tmp-proc) and 2.2 (sp-account-home)
 v1_parity_row17	0	13	/agents and the post-switch go on are not v1's.	2.11 (sp-children-usage)
 v1_parity_row18	10	17	A Muse wonder sub-agent is not medium effort.	2.11 (sp-children-usage)
-v1_parity_row23_test	21	50	Stopped kinds still include human.	2.9 (sp-stop-restart)
+v1_parity_row23_test	21	51	Stopped kinds still include human.	2.9 (sp-stop-restart)
 v1_parity_row26	5	15	A cut turn's messages are not returned.	2.10 (sp-exactly-once)
 v1_parity_row30	4	28	The UI does not come from the server.	4.4 (sp-window-data)
 v1_parity_row33_sessions_in_a_tab	8	107	Sessions in a tab are not v1's.	4.4 (sp-window-data)
