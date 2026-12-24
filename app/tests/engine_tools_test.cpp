@@ -4,6 +4,7 @@
 // told, or told twice.
 //
 // Unit test: no real time (the bus clock is the test's), no sockets (synthetic seat endpoints), no processes.
+#include "app/tests/claude_token_fixture.h"
 #include "app/broker/house.h"
 #include "app/broker/json.h"
 #include "app/engine/engine.h"
@@ -84,6 +85,7 @@ struct Rig {
         write_file(conf / "ais.json",
                    R"({"version":2,"ais":[{"name":"emma","accounts":["fixture"],"admin":false},)"
                    R"({"name":"rowan","accounts":["fixture"],"admin":true}]})");
+        nexus::app::test::store_claude_fixture_tokens(conf);
         cfg.state_dir = (root / "state").string();
         cfg.repo_root = NEXUS_REPO_ROOT;
         cfg.clock_override = &clock;

@@ -17,6 +17,7 @@
 // the marked test fails, and the mark is removed with the fix.
 //
 // Unit test: no real time, no sockets (the engine's synthetic seat endpoints over MockProcessHost), no processes.
+#include "app/tests/claude_token_fixture.h"
 #include "app/drivers/json.h"
 #include "app/engine/engine.h"
 #include "core/platform/platform.h"
@@ -80,6 +81,7 @@ void setup_roster_dir(const std::string& dir) {
                R"({"version":2,"ais":[)"
                R"({"name":"emma","accounts":["fixture"],"admin":false},)"
                R"({"name":"rowan","accounts":["fixture"],"admin":true}]})");
+    nexus::app::test::store_claude_fixture_tokens(cfg);
 }
 
 std::string argv_value_after(const std::vector<std::string>& argv, std::string_view flag) {
