@@ -101,12 +101,15 @@ if(NEXUS_APP_MODELS)
         set_tests_properties(${name} PROPERTIES LABELS model TIMEOUT ${timeout})
     endfunction()
 
-    # Two windows, one slot (taken again after a restart), two actions each, one restart; the same with liveness; and
-    # two slots with three actions each in the nightly, which has no limit.
+    # One slot, taken again after a restart: a window's three actions across a restart, two windows' two each without
+    # one, and liveness with one window; and, in the nightly, which has no limit, two windows across a restart.
     app_terminals_tlc(app_terminals_tlc_model AppTerminals AppTerminals.cfg pass)
+    app_terminals_tlc(app_terminals_tlc_two AppTerminals AppTerminalsTwo.cfg pass)
     app_terminals_tlc(app_terminals_tlc_live AppTerminals AppTerminalsLive.cfg pass)
     app_terminals_tlc(app_terminals_tlc_model_full AppTerminals AppTerminalsFull.cfg pass)
-    set_tests_properties(app_terminals_tlc_model_full PROPERTIES LABELS "model;nightly" TIMEOUT 0)
+    app_terminals_tlc(app_terminals_tlc_live_full AppTerminals AppTerminalsLiveFull.cfg pass)
+    set_tests_properties(app_terminals_tlc_model_full app_terminals_tlc_live_full PROPERTIES
+                         LABELS "model;nightly" TIMEOUT 0)
     # Reversed witnesses: each a broken server or window that must be refused.
     set(w witnesses/WAppTerminals)
     app_terminals_tlc(app_terminals_tlc_replay AppTerminals ${w}Replay.cfg invariant PROPERTY InputOnceInOrder)
