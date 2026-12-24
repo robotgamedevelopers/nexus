@@ -908,7 +908,7 @@ const char* harness_label(Harness h) {
 }
 
 bool is_open(Harness h, const std::string& method) {
-    if (h == Harness::Muse) return method == "session/start";
+    if (h == Harness::Muse) return method == "session/start" || method == "session/resume";
     if (h == Harness::Codex) return method == "thread/start" || method == "thread/resume";
     return method == "session/new" || method == "session/load";
 }
@@ -1355,10 +1355,10 @@ void codex_account_read_never_answered() {
     Rig r;
     rpc_turn(r, Harness::Codex, Answers{{"account/read", [](std::uint64_t) { return std::string(); }}});
     CHECK(r.host.wrote("\"account/read\"") == 1);
-    r.poll("v1", 1004 + 29'000);
+    r.poll("v1", 1004 + 44'000);
     CHECK(r.s("v1").last_error_code.empty());
     CHECK(r.s("v1").queue.size() == 1);
-    r.poll("v1", 1004 + 31'000);
+    r.poll("v1", 1004 + 46'000);
     codex_boot_failed_keeping_the_login(r, "account check timed out");
 }
 

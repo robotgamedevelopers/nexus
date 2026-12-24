@@ -698,7 +698,7 @@ private:
     bool ask_login_reach(Runtime& rt, const proto::Error& refusal, std::uint64_t failed_turn, std::uint64_t now_ms);
     void login_cut(Runtime& rt, std::uint64_t failed_turn, std::uint64_t now_ms);
     void end_login_cut(Runtime& rt);
-    Status boot_login_refused(Runtime& rt, const std::string& method, const JsonValue& error, std::uint64_t now_ms);
+    Status boot_login_refused(Runtime& rt, const proto::Error& said, std::uint64_t now_ms);
     Status retry_login_if_due(Runtime& rt, std::uint64_t now_ms);
     Status login_reached(Runtime& rt, std::uint64_t now_ms);
     proto::Error refusal_as_read(const Runtime& rt, const proto::Error& said) const;

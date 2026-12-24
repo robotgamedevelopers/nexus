@@ -253,22 +253,14 @@ void DriverSessionManager::end_login_cut(Runtime& rt) {
 
 // The harness refused its session's request while it booted (advance_codex_boot): the driver ends as a failed boot's does. What
 // the refusal means is as for an error: a lost login, held; or, once asked or by its own words, the network's.
-Status DriverSessionManager::boot_login_refused(Runtime& rt, const std::string& method, const JsonValue& error,
-                                                std::uint64_t now_ms) {
-    const std::string words = "The harness refused " + method + ": " + error.get_str("message").value_or("");
-    proto::Error refusal;
-    if (auto read = rpc_login_refusal(method, error, std::nullopt)) {
-        refusal = refusal_as_read(rt, *read);
-    } else {
-        refusal.code = proto::ErrorCode::NoCredential;
-        refusal.cause = words;
-    }
+Status DriverSessionManager::boot_login_refused(Runtime& rt, const proto::Error& said, std::uint64_t now_ms) {
+    const proto::Error refusal = refusal_as_read(rt, said);
     const bool cut = refusal.code == proto::ErrorCode::Unreachable;
     if (cut) login_cut(rt, 0, now_ms);
     const bool kept = cut || ask_login_reach(rt, refusal, 0, now_ms);
     if (!kept) hold_for_sign_in(rt, 0, now_ms);
     rt.refused_login = false;  // fail_codex_boot ends this driver
-    Status fs = fail_codex_boot(rt, cut ? refusal.cause : words);
+    Status fs = fail_codex_boot(rt, refusal.cause);
     if (!kept) return fs;
     // Its login is kept: this was no failed start, nothing is down, and only a cut that is known is told.
     if (rt.snap.failed_starts > 0) --rt.snap.failed_starts;

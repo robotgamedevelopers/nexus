@@ -142,7 +142,7 @@ struct Rig {
         return ran;
     }
     void answer() {
-        host.enqueue_stdout_all(R"({"type":"system","subtype":"init","session_id":"vend-1"})");
+        host.enqueue_stdout_all(R"({"type":"system","subtype":"init","claude_code_version":"2.1.322","session_id":"vend-1"})");
         host.enqueue_stdout_all(R"({"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"done"}],"usage":{"input_tokens":1,"output_tokens":3}},"session_id":"vend-1"})");
         host.enqueue_stdout_all(R"({"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"vend-1","usage":{"input_tokens":1,"output_tokens":3}})");
         (void)eng->drivers().poll_session("7", 0, clock.now);

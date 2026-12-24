@@ -368,6 +368,15 @@ void test_codex_boot_queue_is_accepted_once() {
     box.host.inner().enqueue_stdout_all("{\"id\":" + std::to_string(*init_id) +
         R"(,"result":{"userAgent":"fixture"}})");
     box.settle();
+    // Codex's account is read before its thread opens (sign_in.cpp codex_account_answered).
+    std::optional<std::uint64_t> account_id;
+    for (const auto& w : box.host.writes()) {
+        if (w.find("account/read") != std::string::npos) account_id = json_id(w);
+    }
+    CHECK(account_id.has_value());
+    box.host.inner().enqueue_stdout_all("{\"id\":" + std::to_string(account_id.value_or(0)) +
+        R"(,"result":{"account":{"type":"chatgpt","planType":"plus"}}})");
+    box.settle();
     std::optional<std::uint64_t> start_id;
     for (const auto& w : box.host.writes()) {
         if (w.find("thread/start") == std::string::npos) continue;
