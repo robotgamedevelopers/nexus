@@ -166,13 +166,13 @@ def test_a_terminal_takes_the_page():
     if event(on, {"kind": "key", "chord": "Command+W", "repeat": False})[-1]["do"] != "close_terminal":
         fail("Command-W closes the terminal in front")
 
-def test_a_dialog_keeps_the_terminals():
+def test_a_card_keeps_the_terminals():
     state = dict(_TEST_STATE)
     state["tabs"] = {"tabs": [{"id": "9", "kind": "terminal", "title": ""}], "selected": "9"}
-    state["modal"] = {"open": "secret", "covers": True}
-    nodes = frame(state)["view"]["children"]
-    if [(n["key"], n.get("shown")) for n in nodes] != [("terminal_9", False), ("page", None)]:
-        fail("a dialog over the window leaves each terminal its place, unshown")
+    for over in [{"modal": {"open": "archive", "session": "tidy up"}}, {"link": {"ready": False, "holds": True}}]:
+        nodes = {n["key"]: n for n in frame(dict(state, **over))["view"]["children"]}
+        if "terminal_9" not in nodes or nodes["terminal_9"]["focus"]:
+            fail("a card over the window leaves each terminal its place, without the keyboard")
 
 def test_a_locked_window_names_nothing():
     locked = {"window": _TEST_STATE["window"], "lock": {"locked": True}, "link": {"ready": True}}
