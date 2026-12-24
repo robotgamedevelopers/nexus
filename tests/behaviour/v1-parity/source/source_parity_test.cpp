@@ -1,4 +1,3 @@
-#include "../common/parity_line.h"
 // v1 parity, nexus_source: drives v2's MCP surface (app/broker McpServer, JSON-RPC tools/list and tools/call) with
 // v1's behaviour as data and compares every answer word for word.
 //
@@ -16,6 +15,7 @@
 
 #include "app/broker/json.h"
 #include "app/broker/mcp_server.h"
+#include "../common/v1_check.h"
 
 #include <chrono>
 #include <cstdio>
@@ -99,10 +99,7 @@ void spit(const fs::path& p, const std::string& bytes) {
 JsonValue load(const fs::path& p) {
     JsonValue v;
     std::string why;
-    if (!parse_json(slurp(p), v, why, false, kParseMax)) {
-        std::cerr << "cannot parse " << p << ": " << why << "\n";
-        std::exit(2);
-    }
+    SETUP(parse_json(slurp(p), v, why, false, kParseMax), "cannot parse " + p.string() + ": " + why);
     return v;
 }
 
@@ -169,10 +166,7 @@ struct Tmp {
     Tmp() {
         std::string tmpl = (fs::temp_directory_path() / "v1-parity-source-XXXXXX").string();
 #if !defined(_WIN32)
-        if (::mkdtemp(tmpl.data()) == nullptr) {
-            std::perror("mkdtemp");
-            std::exit(2);
-        }
+        SETUP(::mkdtemp(tmpl.data()) != nullptr, "mkdtemp " + tmpl);
 #endif
         dir = fs::canonical(tmpl);
     }
@@ -214,8 +208,7 @@ void apply(const fs::path& root, const JsonValue* setup) {
                 spit(root / w->string_val, str(op.find("text")) + repeat(str(op.find("unit")), num(op.find("count"), 0)) +
                                                str(op.find("tail")));
         } else {
-            std::cerr << "unknown setup op " << dump_json(op) << "\n";
-            std::exit(2);
+            SETUP(false, "unknown setup op " + dump_json(op));
         }
     }
 }
@@ -235,8 +228,7 @@ Binding binding_for(const fs::path& tmp, const fs::path& root, const JsonValue& 
     } else if (kind == "gone") {
         out.source = (tmp / "gone").string();
     } else {
-        std::cerr << "unknown binding " << kind << "\n";
-        std::exit(2);
+        SETUP(false, "unknown binding " + kind);
     }
     return out;
 }
@@ -287,20 +279,28 @@ Reply decode(const std::string& raw) {
     return r;
 }
 
-int g_failed = 0, g_passed = 0;
+// Each case is a case of the card, named by its sentence with its spaces as '-'.
+std::string case_id(const std::string& name) {
+    std::string id = name;
+    for (char& c : id)
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r') c = '-';
+    return id;
+}
 
 void fail(const std::string& name, const std::string& why) {
-    ++g_failed;
-    std::cout << "FAIL  " << name << "\n      " << why << "\n";
+    v1p::Case c(case_id(name));
+    CHECK_V1(false, why);
 }
 
 void pass(const std::string& name) {
-    ++g_passed;
+    v1p::Case c(case_id(name));
+    CHECK_V1(true, name);
     std::cout << "ok    " << name << "\n";
 }
 
 // One call, bounded: a call that does not answer within limit_ms is reported as timed out and the test exits (the
-// call's thread cannot be stopped, so nothing after it would be trustworthy).
+// call's thread cannot be stopped, so nothing after it would be trustworthy). It exits 3 with no PARITY line: a
+// timeout is neither a broken rig (2) nor a counted v1 failure (1), and the rig cannot be torn down behind a running call.
 std::string bounded_call(McpServer& srv, const CallerContext& who, const std::string& rpc, int limit_ms,
                          const std::string& name, std::int64_t& elapsed_ms) {
     auto task = std::make_shared<std::packaged_task<std::string()>>([&srv, who, rpc] { return srv.handle_json(who, rpc); });
@@ -308,12 +308,10 @@ std::string bounded_call(McpServer& srv, const CallerContext& who, const std::st
     const auto t0 = std::chrono::steady_clock::now();
     std::thread([task] { (*task)(); }).detach();
     if (fut.wait_for(std::chrono::milliseconds(limit_ms)) != std::future_status::ready) {
-        std::cout << "TIMED OUT  " << name << " (limit " << limit_ms << " ms)\n";
-        std::cout << "\nsummary: " << g_passed << " passed, " << g_failed + 1 << " failed (one timed out, limit "
-                  << limit_ms << " ms); stopped there\n";
+        std::cout << "TIMED OUT  " << name << " (limit " << limit_ms << " ms); stopped there\n";
         std::cout.flush();
-        parity_line("v1_parity_source_test", g_passed, g_failed + 1);
-        std::_Exit(1);
+        std::fflush(nullptr);
+        std::_Exit(3);
     }
     elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
     return fut.get();
@@ -452,6 +450,7 @@ void run_case(const fs::path& repo, const JsonValue& corpus, const JsonValue& to
 }  // namespace
 
 int main(int argc, char** argv) {
+    v1p::card("v1_parity_source_test");
     const fs::path repo = argc > 1 ? fs::path(argv[1]) : fs::path(NEXUS_V1_PARITY_REPO_ROOT);
     const JsonValue cases_doc = load(repo / "tests/fixtures/v1-parity/source/cases.json");
     const JsonValue* shared_ref = cases_doc.find("shared");
@@ -485,7 +484,6 @@ int main(int argc, char** argv) {
     }
     for (const JsonValue& c : cases_doc.find("cases")->array_val) run_case(repo, corpus, tool, read_case(c, default_binding, false), id++);
 
-    std::cout << "\nsummary: " << g_passed << " passed, " << g_failed << " failed, of " << g_passed + g_failed << "\n";
-    parity_line("v1_parity_source_test", g_passed, g_failed);
-    return g_failed == 0 ? 0 : 1;
+    std::cout.flush();
+    return v1p::finish();
 }

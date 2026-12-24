@@ -4,8 +4,8 @@
 // (its README cites the main source lines of each case).
 //
 // Expected to FAIL on v2 as of e7a726da4: v2's nexus_own answers in its own words, keeps no wall clock, loses the
-// ledger on a new server, and cannot release an ended-work notice. Each case prints PASS or FAIL with what differed;
-// the exit status is the number of failed cases (capped at 125), 0 when v2 behaves as v1 did.
+// ledger on a new server, and cannot release an ended-work notice. Each case is a check (common/v1_check.h): exit 1
+// when one fails, with what differed; 0 when v2 behaves as v1 did; 2 when the fixture cannot be read.
 //
 // Two adapter points name what a v2 port must expose, and are the only lines a port should need to touch here:
 //   Harness::restart          a new McpServer over the same durable state (today: a fresh McpServer, which forgets)
@@ -16,6 +16,7 @@
 #include "app/broker/json.h"
 #include "app/broker/mcp_server.h"
 #include "jobs/jobs.h"
+#include "../common/v1_check.h"
 
 #include <cstdio>
 #include <fstream>
@@ -38,17 +39,10 @@ using nexus::app::broker::McpServer;
 using nexus::app::broker::dump_json;
 using nexus::app::broker::parse_json;
 
-int g_failed = 0;
-int g_passed = 0;
-
+// Each scenario and notice is a case of its own (own/<name>, own/notice/<name>), one check each.
 void report(const std::string& name, const std::string& problem) {
-    if (problem.empty()) {
-        ++g_passed;
-        std::printf("PASS %s\n", name.c_str());
-    } else {
-        ++g_failed;
-        std::printf("FAIL %s\n%s\n", name.c_str(), problem.c_str());
-    }
+    v1p::Case c(name);
+    CHECK_V1(problem.empty(), "\n" + problem);
 }
 
 // JSON equality with object keys in any order (a schema is compared as data, not as text).
@@ -262,10 +256,7 @@ void run_scenario(const JsonValue& s) {
         step.get_string("session", session);
         const JsonValue* args = step.find("call");
         const JsonValue* expect = step.find("expect");
-        if (args == nullptr || expect == nullptr) {
-            problem += at + ": malformed fixture step\n";
-            continue;
-        }
+        SETUP(args != nullptr && expect != nullptr, "own/" + name + " " + at + ": malformed fixture step");
         const Answer got = h.call(ai, session, *args);
         const std::string diff = compare(*expect, got);
         if (!diff.empty()) problem += at + " (" + ai + "/" + session + " " + dump_json(*args) + "):\n" + diff;
@@ -351,27 +342,22 @@ void run_notice(const JsonValue& n) {
 
 }  // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
+    v1p::card("v1_parity_own");
     const std::string path = argc > 1 ? argv[1] : NEXUS_OWN_FIXTURE;
-    std::ifstream in(path, std::ios::binary);
-    if (!in) {
-        std::printf("FAIL cannot read the fixture %s\n", path.c_str());
-        return 125;
+    {
+        std::ifstream in(path, std::ios::binary);
+        SETUP(static_cast<bool>(in), "cannot read the fixture " + path);
+        std::stringstream buffer;
+        buffer << in.rdbuf();
+        JsonValue doc;
+        std::string why;
+        SETUP(parse_json(buffer.str(), doc, why, true, 16u * 1024u * 1024u), "the fixture is not JSON: " + why);
+        // Each scenario's Harness and each notice's tracker end with their function, before finish().
+        if (const JsonValue* scenarios = doc.find("scenarios"))
+            for (const auto& s : scenarios->array_val) run_scenario(s);
+        if (const JsonValue* notices = doc.find("notices"))
+            for (const auto& n : notices->array_val) run_notice(n);
     }
-    std::stringstream buffer;
-    buffer << in.rdbuf();
-    JsonValue doc;
-    std::string why;
-    if (!parse_json(buffer.str(), doc, why, true, 16u * 1024u * 1024u)) {
-        std::printf("FAIL the fixture is not JSON: %s\n", why.c_str());
-        return 125;
-    }
-    if (const JsonValue* scenarios = doc.find("scenarios"))
-        for (const auto& s : scenarios->array_val) run_scenario(s);
-    if (const JsonValue* notices = doc.find("notices"))
-        for (const auto& n : notices->array_val) run_notice(n);
-    std::printf("v1 parity own: %d passed, %d failed\n", g_passed, g_failed);
-    parity_line("v1_parity_own", g_passed, g_failed);
-    return g_failed > 125 ? 125 : g_failed;
+    return v1p::finish();
 }
