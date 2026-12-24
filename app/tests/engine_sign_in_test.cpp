@@ -285,6 +285,19 @@ void antigravity(const std::string& root) {
     r.nothing_left(file);
 }
 
+// /signin, typed: no refusal is needed, and the page opens in the window that typed it.
+void typed(const std::string& root) {
+    Rig r("engine-sign-in-typed", "codex", "printf '%s' '" + kCodex + "' > \"$CODEX_HOME/auth.json\"", root);
+    const auto tab = r.desktop->tab("alpha");
+    r.desktop->type_and_submit(tab, "/signin");
+    r.until([&] { return r.pages.size() == 1; }, "the page");
+    (void)fetch(r.pages[0]);
+    const fs::path file = r.state / "harness/codex/alpha/.codex/auth.json";
+    r.until([&] { return read(file) == kCodex && !r.offered(); }, "the login, and the end of the offer");
+    require(r.session("alpha").next_turn == 1, "a sign-in is no prompt: no turn ran");
+    r.nothing_left(file);
+}
+
 void muse(const std::string& root) {
     const std::string login = R"({"providers":{"meta":{"mechanism":"oauth","access_token":")" + kSecret + "\"}}}";
     Rig r("engine-sign-in-muse", "muse",
@@ -389,6 +402,7 @@ int main(int argc, char** argv) {
     run("codex", [&] { codex(root); });
     run("grok", [&] { grok(root); });
     run("antigravity", [&] { antigravity(root); });
+    run("typed", [&] { typed(root); });
     run("muse", [&] { muse(root); });
     run("claude token", [&] { claude_token(root); });
     run("claude, its own email", [&] { claude_verified(root, "Pat@Example.com"); });

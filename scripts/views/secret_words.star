@@ -64,6 +64,12 @@ def switch_not_made(account, stays):
     """A line in a session that waited to move to an account whose sign-in ended without a login."""
     return "The sign-in to " + account + " did not finish; this conversation stays on " + (stays or "no account") + "."
 
+def sign_in_unavailable(account):
+    """What /signin says where this server can neither run the account's sign-in nor take its login by a paste."""
+    if not account:
+        return "This conversation has no account to sign in."
+    return "nexus cannot sign " + account + " in here: its provider's program is not set up on the server."
+
 _NOTICES = {
     "reconnect": "Reconnect to the nexus server to sign in. Your draft is kept.",
     "other-tab": "Continue this sign-in in the tab that started it.",

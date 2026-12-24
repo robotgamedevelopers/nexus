@@ -3080,6 +3080,10 @@ void UnifiedWindowEngine::apply_draft_submission_results() {
         if (result->accepted) {
             if (it->second.slash_position) {
                 shell_.remember_slash_submission(sid, *it->second.slash_position, it->second.text);
+                // /signin was the person's press for the account of this tab: this window signs it in.
+                const auto route = route_slash_command(starlark_.get(), it->second.text);
+                const auto info = sync::read_replicated_session_info(*win_sync_, sid);
+                if (route && route->op == "sign_in" && secrets_ && info) secrets_->sign_in(sid, info->account, info->harness);
             }
             const auto name = sync::decode_session_name_answer(result->payload);
             if (name) {
@@ -3417,6 +3421,8 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
             const std::string seat_ai = pre_sess ? bus::ascii_lower(pre_sess->config.ai_name) : std::string{};
             const auto submitted = is_prompt
                 ? drivers_->submit_prompt(row.session_id, row.prompt, &result.turn_id, false, now_ms)
+                : route && route->op == "sign_in" && secrets_
+                ? (secrets_->sign_in_asked(row.session_id), drivers::Status::ok())
                 : apply_slash_command(*drivers_, *bus_, row.session_id, route, now_ms);
             if (is_prompt && secrets_) secrets_->prompted(row.session_id);
             if (!is_prompt) {

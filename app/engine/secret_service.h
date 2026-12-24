@@ -99,6 +99,10 @@ public:
     void tick();
     // The person sent this session a prompt: one held for its sign-in asks for it again, as v1's next start did.
     void prompted(const std::string& session_id);
+    // /signin in this session: its account's sign-in is offered, though its login may still work (the person asks for
+    // it); the window that sent it presses it (engine.cpp apply_draft_submission_results). Said in the session when there
+    // is no way to sign it in.
+    void sign_in_asked(const std::string& session_id);
 
     // An AI's ask, on behalf of the session its connection is bound to: a secret of an account, or a named entry of the
     // AI's vault. A code when it is refused at once (signin::refusal); else empty, and `done` is called once, later,

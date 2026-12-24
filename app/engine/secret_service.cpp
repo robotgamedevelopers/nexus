@@ -277,6 +277,16 @@ void SecretService::prompted(const std::string& session_id) {
     if (s->sign_in_held || env_.drivers->account_signed_out(s->config.account)) ask_again(s->config.account);
 }
 
+void SecretService::sign_in_asked(const std::string& session_id) {
+    const drivers::SessionSnapshot* s = env_.drivers != nullptr ? env_.drivers->session(session_id) : nullptr;
+    const auto id = number_of(session_id);
+    if (s == nullptr || !id) return;
+    const std::string account = s->config.account;
+    if (!account.empty()) ask_again(account);
+    if (!account.empty() && (hub_->sign_ins().live(account) || hub_->secrets().busy(account))) return;
+    say(*id, "sign_in_unavailable", {account});
+}
+
 void SecretService::follow_holds() {
     if (env_.drivers == nullptr) return;
     std::set<std::string> held;
