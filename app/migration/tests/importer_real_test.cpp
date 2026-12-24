@@ -1046,14 +1046,18 @@ void running_v1() {
     put(v1 + "/nexus-config/ais.json", ais_cycle(0));
     make_house(v1);
     std::atomic<bool> stop{false};
+    std::atomic<int> rounds{0};
+    std::atomic<bool> ended{false};
     std::thread writer([&] {
         for (int i = 1; i <= 20000 && !stop.load(); ++i) {
             replace(v1 + "/nexus-config/accounts.json", accounts_cycle(i % 3));
             replace(v1 + "/nexus-config/ais.json", ais_cycle(i % 3));
             append(v1 + "/house/turns", "kind=ok\tai=alder\tbuild=x\tat=" + std::to_string(i) + "\n");
+            rounds.fetch_add(1);
             // Room between changes, as a real v1 leaves (counted, never timed): some reads then see none.
             for (int y = 0; y < 500 && !stop.load(); ++y) std::this_thread::yield();
         }
+        ended.store(true);
     });
     int complete = 0;
     int gave_up = 0;
@@ -1062,6 +1066,18 @@ void running_v1() {
         const std::string to = t.path + "/v2-" + std::to_string(run);
         ImportReport rep;
         Steps steps;
+        if (run == 0) {
+            // Whatever the scheduler does, one read meets a change: the first import, its roster read, waits for v1 to
+            // begin and end a round (two counted: the first may have begun before). The wait ends with the writer.
+            steps.at_step = "read_kind";
+            bool waited = false;
+            steps.at = [&, waited]() mutable {
+                if (waited || steps.seen.back() != "read_kind roster") return;
+                waited = true;
+                const int from = rounds.load();
+                while (rounds.load() < from + 2 && !ended.load()) std::this_thread::yield();
+            };
+        }
         const Status st = import(v1, to, rep, nullptr, &steps, 50);
         changes += steps.count("v1_changed");
         if (st.ok()) {
