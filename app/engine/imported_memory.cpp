@@ -115,13 +115,13 @@ bool put_first(const fs::path& mark, const fs::path& first, std::vector<fs::path
     return true;
 }
 
-// Whether another AI's memory is recorded there.
+// Whether another AI's memory is recorded there now (where it was before is not its own any more).
 bool another_ais(const fs::path& ais, const std::string& ai_name, const fs::path& place) {
     std::error_code ec;
     for (fs::directory_iterator it(ais, ec), end; !ec && it != end; it.increment(ec)) {
         std::vector<fs::path> places;
         if (it->path().filename() == ai_name || !read_mark(it->path() / std::string(kImportedMemoryMark), places)) continue;
-        if (std::find(places.begin(), places.end(), place) != places.end()) return true;
+        if (!places.empty() && places.front() == place) return true;
     }
     return false;
 }
@@ -129,7 +129,8 @@ bool another_ais(const fs::path& ais, const std::string& ai_name, const fs::path
 } // namespace
 
 std::string imported_memory_dir(const std::string& state_dir, const std::string& ai_name, const std::string& home,
-                                bool may_move, std::vector<std::string>* notes, ImportedMemoryStop stop) {
+                                bool may_move, std::vector<std::string>* notes, ImportedMemoryStop stop,
+                                const std::vector<std::string>& others) {
     std::error_code ec;
     const fs::path ours = fs::path(state_dir) / "ais" / ai_name;
     const fs::path mark = ours / std::string(kImportedMemoryMark);
@@ -145,12 +146,20 @@ std::string imported_memory_dir(const std::string& state_dir, const std::string&
         return mark.string();
     }
     const fs::path here = home.empty() ? fs::path() : fs::path(home) / "working-memory";
+    // Another AI's: in a directory of its own, or recorded as its memory. Never taken, whatever is in it.
+    const auto theirs = [&](const fs::path& p) {
+        for (const std::string& dir : others) {
+            const fs::path rel = p.lexically_relative(dir);
+            if (!rel.empty() && *rel.begin() != "..") return true;
+        }
+        return another_ais(ours.parent_path(), ai_name, p);
+    };
     // The answer, with a line when a directory it was in, or its home's, holds something as well.
     const auto use = [&](const fs::path& at) {
         std::vector<fs::path> all = places;
         if (std::find(all.begin(), all.end(), here) == all.end()) all.push_back(here);
         for (const fs::path& p : all) {
-            if (!p.empty() && p != at && holds_something(p)) {
+            if (!p.empty() && p != at && holds_something(p) && !theirs(p)) {
                 say("is used in " + at.string() + ", and " + p.string() + " has files too: put together what is its own");
             }
         }
@@ -163,8 +172,11 @@ std::string imported_memory_dir(const std::string& state_dir, const std::string&
             say("from v1 is used in " + brought.string() + ": the AI has no home to itself");
             return use(brought);
         }
-        if (!not_there(here) && (!real_dir(here) || holds_something(here))) {
-            if (!real_dir(here)) say("from v1 is used in " + brought.string() + ": " + here.string() + " is no directory");
+        if (theirs(here) || (!not_there(here) && (!real_dir(here) || holds_something(here)))) {
+            if (theirs(here) || !real_dir(here)) {
+                say("from v1 is used in " + brought.string() + ": " + here.string() +
+                    (theirs(here) ? " is another AI's" : " is no directory"));
+            }
             return use(brought);
         }
         if (!put_first(mark, here, places)) {
@@ -186,14 +198,11 @@ std::string imported_memory_dir(const std::string& state_dir, const std::string&
     const bool gone = not_there(at);
     if (!gone && (!real_dir(at) || holds_something(at))) return use(at);
     // Nothing is where it was last. It may be back where it was before, or the person moved the home, its memory with it.
-    std::vector<fs::path> others(places.begin() + 1, places.end());
-    if (!here.empty() && std::find(places.begin(), places.end(), here) == places.end()) others.push_back(here);
-    for (const fs::path& p : others) {
+    std::vector<fs::path> candidates(places.begin() + 1, places.end());
+    if (!here.empty() && std::find(places.begin(), places.end(), here) == places.end()) candidates.push_back(here);
+    for (const fs::path& p : candidates) {
         // One that cannot be listed is no answer: the start would be refused.
-        if (!real_dir(p) || fs::is_empty(p, ec) || ec || another_ais(ours.parent_path(), ai_name, p) ||
-            !put_first(mark, p, places)) {
-            continue;
-        }
+        if (!real_dir(p) || fs::is_empty(p, ec) || ec || theirs(p) || !put_first(mark, p, places)) continue;
         say("is in " + p.string() + " now, not in " + at.string());
         return use(p);
     }
@@ -204,7 +213,8 @@ std::string imported_memory_dir(const std::string& state_dir, const std::string&
     }
     // The home it was in is gone too. An AI always has a memory: an empty one, where it works now, until the other is back.
     const fs::path fresh = here.empty() ? brought : here;
-    if (fresh != at && (real_dir(fresh) || make_private(fresh)) && (here.empty() || put_first(mark, here, places))) {
+    const bool empty = real_dir(fresh) && fs::is_empty(fresh, ec) && !ec;
+    if (fresh != at && !theirs(fresh) && (empty || make_private(fresh)) && (here.empty() || put_first(mark, here, places))) {
         say("was gone from " + at.string() + ", with the directory it was in: an empty one is used, in " + fresh.string());
         return use(fresh);
     }

@@ -50,6 +50,10 @@ int main(int argc, char** argv) {
         if (std::getline(in, text)) return text;
         return fs::is_empty(p) ? "empty" : "other";
     };
+    // Another AI for each home it may be given, whose mark has its memory there.
+    const auto jan = [&](const std::string& h) {
+        return base / "state/ais" / ("jan-" + h) / engine::kImportedMemoryMark;
+    };
     const auto gone_to = [&](const std::string& h) { return base / (h + ".away"); };
     const auto holds = [&](const std::string& w) { return w == "notes" || w == "own" || w == "other"; };
     const auto marked = [&]() {
@@ -59,9 +63,10 @@ int main(int argc, char** argv) {
         return out;
     };
     const auto record = [&](const char* op, const std::string& arg, const std::string& to = "-") {
-        std::string there, places, away, recorded;
+        std::string there, places, away, recorded, theirs;
         for (const char* h : {"a", "b", "c"}) {
             if (fs::is_directory(base / h)) there += std::string(there.empty() ? "\"" : ", \"") + h + "\"";
+            if (fs::exists(jan(h))) theirs += std::string(theirs.empty() ? "\"" : ", \"") + h + "\"";
             std::string holding = what(place(h));
             if (args.faulty == "lost" && !faulted && holding == "notes") {
                 holding = "empty";
@@ -74,7 +79,7 @@ int main(int argc, char** argv) {
         for (const std::string& m : marked()) recorded += std::string(recorded.empty() ? "\"" : ", \"") + m + "\"";
         records.push_back(std::string("[op |-> \"") + op + "\", arg |-> \"" + arg + "\", to |-> \"" + to + "\", there |-> {" +
                           there + "}, staged |-> \"" + what(staged) + "\", place |-> [" + places + "], away |-> [" + away +
-                          "], mark |-> <<" + recorded + ">>, used |-> \"" + used + "\", said |-> " +
+                          "], theirs |-> {" + theirs + "}, mark |-> <<" + recorded + ">>, used |-> \"" + used + "\", said |-> " +
                           (said ? "TRUE" : "FALSE") + "]");
     };
     const auto changed = [&]() {
@@ -90,6 +95,7 @@ int main(int argc, char** argv) {
     const auto carry = [&](const std::string& h, const std::string& g, bool left) {
         const std::string was = what(place(h));
         if (h == g || (was != "notes" && was != "own" && was != "empty") || what(place(g)) != "none") return;
+        if (fs::exists(jan(g))) return;
         fs::create_directories(base / g);
         fs::rename(place(h), place(g));
         if (!left) fs::remove_all(base / h);
@@ -117,7 +123,7 @@ int main(int argc, char** argv) {
     const auto open = [&](bool cut) {
         const std::string h = home == "-" ? "" : (base / home).string();
         const std::string there = home == "-" ? "other" : what(place(home));
-        cut = cut && holds(what(staged)) && (there == "none" || there == "empty");
+        cut = cut && holds(what(staged)) && !fs::exists(jan(home)) && (there == "none" || there == "empty");
         std::vector<std::string> notes;
         used = name_of(engine::imported_memory_dir((base / "state").string(), "ivy", h, true, &notes,
                                                    cut ? engine::ImportedMemoryStop::Recorded
@@ -146,6 +152,18 @@ int main(int argc, char** argv) {
         changed();
         record("other", h);
     };
+    const auto give = [&](const std::string& h) {
+        const std::vector<std::string> m = marked();
+        const std::string here = what(place(h)), off = what(gone_to(h) / "working-memory");
+        if (fs::exists(jan(h)) || used == h || (!m.empty() && m.front() == h) || here == "notes" || here == "own" ||
+            off == "notes" || off == "own") {
+            return;
+        }
+        fs::create_directories(jan(h).parent_path());
+        put(jan(h), (place(h).string() + "\n").c_str());
+        changed();
+        record("give", h);
+    };
     const auto remake = [&]() {
         if (what(staged) != "none") return;
         fs::create_directories(staged);
@@ -157,8 +175,8 @@ int main(int argc, char** argv) {
     // By seed, one opening always played: (0) a stop between the two steps, the move, then another home; (1) somebody
     // else's directory there, then a free home; (2) moved, removed by the AI, opened again; (3) the home moved with the
     // memory, opened before ais.json names it and after; (4) both homes gone; (5) a disk away, a memory written elsewhere, the
-    // disk back; (6) the same with nothing written.
-    switch (args.seed % 7) {
+    // disk back; (6) the same with nothing written; (7) the first home another AI's, and the next one gone.
+    switch (args.seed % 8) {
         case 0:
             set_home("a");
             open(true);
@@ -199,20 +217,35 @@ int main(int argc, char** argv) {
             set_home("c");
             open(false);
             break;
+        case 7:
+            set_home("a");
+            open(false);
+            carry("a", "b", true);
+            set_home("b");
+            open(false);
+            other("a");
+            give("a");
+            remove();
+            open(false);
+            remove();
+            give("a");
+            set_home("a");
+            open(false);
+            break;
         default:
             set_home("a");
             open(false);
             away("a");
             set_home(args.seed % 2 == 0 ? "b" : "-");
             open(false);
-            if (args.seed % 7 == 5) write();
+            if (args.seed % 8 == 5) write();
             back("a");
             open(false);
             break;
     }
     while (static_cast<int>(records.size()) - 1 < args.steps) {
         const auto any = [&rnd]() { return std::string(1, static_cast<char>('a' + rnd.below(3))); };
-        switch (rnd.below(16)) {
+        switch (rnd.below(17)) {
             case 0:
             case 1: set_home(any()); break;
             case 2: set_home("-"); break;
@@ -230,6 +263,7 @@ int main(int argc, char** argv) {
             case 10:
             case 11: back(any()); break;
             case 12: write(); break;
+            case 13: if (rnd.below(4) == 0) give(any()); break;
             default: open(false); break;
         }
     }

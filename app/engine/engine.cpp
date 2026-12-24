@@ -819,11 +819,12 @@ bool same_launch_settings(const drivers::SessionConfig& a, const drivers::Sessio
 }
 
 // A driver handed over is started again when its settings changed. That start may be refused, for what the AI itself put in
-// its home: the settings are stored, the AI stays down with the reason in the log, and every other AI's server opens.
+// its home: the settings are stored, the AI stays down with the reason in the log, and every other AI's server opens. Not
+// when it is the store that failed.
 bool kept_settings(const drivers::DriverSessionManager& manager, const drivers::SessionConfig& config,
                    const drivers::Status& status) {
     const auto* now = manager.session(config.session_id);
-    if (status.code() != drivers::Status::Code::Refused || now == nullptr || !same_launch_settings(now->config, config)) {
+    if (manager.store_failed() || now == nullptr || !same_launch_settings(now->config, config)) {
         return false;
     }
     std::fprintf(stderr, "nexus-server: %s's session %s has its new settings and did not start: %s\n",
@@ -856,7 +857,12 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
     for (std::size_t i = 0; i < homes.size(); ++i) {
         if (!settings[i].memory_on || !settings[i].memory_dir.empty()) continue;
         std::string home = homes[i];
+        std::vector<std::string> others;  // by their real paths, as this AI's places are recorded
         for (std::size_t j = 0; j < homes.size(); ++j) {
+            for (const std::string& dir : {homes[j], settings[j].memory_dir}) {
+                std::error_code ec;
+                if (j != i && !dir.empty()) others.push_back(std::filesystem::weakly_canonical(dir, ec).string());
+            }
             if (j != i && !homes[i].empty() && !homes[j].empty() &&
                 (PlatformWallEnforcer::directory_holds(homes[i], homes[j]) ||
                  PlatformWallEnforcer::directory_holds(homes[j], homes[i]))) {
@@ -869,7 +875,12 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
             }
         }
         std::vector<std::string> notes;
-        settings[i].memory_dir = imported_memory_dir(root.string(), roster.ais[i], home, cold_start, &notes);
+        settings[i].memory_dir = imported_memory_dir(root.string(), roster.ais[i], home, cold_start, &notes,
+                                                     ImportedMemoryStop::None, others);
+        // The admin has no wall, and so no start refused for a memory that cannot be found: none, for as long as that is so.
+        if (std::filesystem::path(settings[i].memory_dir).filename() == kImportedMemoryMark) {
+            settings[i].memory_on = i >= roster.is_admin.size() || !roster.is_admin[i];
+        }
         for (const std::string& line : notes) std::fprintf(stderr, "%s\n", line.c_str());
     }
     // An AI whose home holds another's memory is refused by its wall at every start (that memory is kept out of it), and

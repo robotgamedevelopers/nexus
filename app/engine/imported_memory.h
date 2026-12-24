@@ -30,10 +30,13 @@ enum class ImportedMemoryStop { None, Recorded };
 //     then on. Else it is made again, empty, as v1 makes its own place: where it was, or, when the directory it was in is
 //     gone too, where the AI works now. Each with a line in `notes`; the places before are kept in the mark.
 //   - Whenever another of those places has something in it too, a line names both.
+//   - `others`: the other AIs' homes and the memories ais.json names for them, by their real paths. No place in one of them,
+//     and none another AI's mark has as its memory, is ever taken; with no other left, this AI's start is refused.
 //   - A place that is there and cannot be looked into, or a mark that cannot be read, is no reason for another memory: the
 //     start is refused.
 [[nodiscard]] std::string imported_memory_dir(const std::string& state_dir, const std::string& ai_name,
                                               const std::string& home, bool may_move, std::vector<std::string>* notes,
-                                              ImportedMemoryStop stop = ImportedMemoryStop::None);
+                                              ImportedMemoryStop stop = ImportedMemoryStop::None,
+                                              const std::vector<std::string>& others = {});
 
 } // namespace nexus::app::engine

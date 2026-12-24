@@ -1139,6 +1139,8 @@ if(NEXUS_UNIFIED_ENGINE)
                        invariant PROPERTY NotesFound NODEADLOCK)
             engine_tlc(app_engine_tlc_imported_memory_forget ImportedMemory witnesses/WImportedMemoryForget.cfg
                        invariant PROPERTY NotesFound NODEADLOCK)
+            engine_tlc(app_engine_tlc_imported_memory_share ImportedMemory witnesses/WImportedMemoryShare.cfg
+                       invariant PROPERTY NotTheirs NODEADLOCK)
             engine_tlc(app_engine_tlc_imported_memory_silent ImportedMemory witnesses/WImportedMemorySilent.cfg
                        invariant PROPERTY NotesFound NODEADLOCK)
             engine_tlc(app_engine_tlc_imported_memory_over ImportedMemory witnesses/WImportedMemoryOver.cfg

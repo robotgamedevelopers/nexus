@@ -12,6 +12,7 @@ Step(r) ==
       [] r.op = "away"   -> GoAway(r.arg)
       [] r.op = "back"   -> ComeBack(r.arg)
       [] r.op = "write"  -> Write
+      [] r.op = "give"   -> Give(r.arg)
       [] r.op = "make"   -> MakeHome(r.arg)
       [] r.op = "other"  -> Other(r.arg)
       [] r.op = "remake" -> Remake
@@ -21,6 +22,7 @@ Step(r) ==
 TraceInit == Init /\ cursor = 1
 TraceNext == IF cursor < Len(Trace)
     THEN /\ cursor' = cursor + 1
+         /\ (Trace[cursor'].op = "give" \/ UNCHANGED theirs)
          /\ Step(Trace[cursor']) /\ Records
     ELSE UNCHANGED allVars
 TraceSpec == TraceInit /\ [][TraceNext]_allVars
@@ -30,6 +32,7 @@ Matches == LET r == Trace[cursor] IN
     /\ there = r.there
     /\ place = r.place
     /\ away = r.away
+    /\ theirs = r.theirs
     /\ mark = r.mark
     /\ used = r.used
     /\ said = r.said
