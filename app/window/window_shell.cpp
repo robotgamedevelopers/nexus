@@ -527,6 +527,33 @@ void WindowShell::set_painter_cards(bool drawn) {
     if (secrets_.is_open()) refresh_secret_overlay();   // the hand-drawn dialog goes, or stands in again
 }
 
+Status WindowShell::open_picker(std::string kind) {
+    const auto* tab = tabs_.active_tab();
+    if (kind.empty() || !painter_cards_ || !lock_.draws_content() || tab == nullptr || tab->group != TabGroup::Ai ||
+        tab->session_id == 0) {
+        return Status::refused("no picker opens here");
+    }
+    cancel_prompt_selection();
+    picker_ = WindowPicker{std::move(kind), {}, tab->tab_id};
+    return Status::ok();
+}
+
+bool WindowShell::point_picker(std::string value) {
+    if (picker() == nullptr) return false;
+    picker_.value = std::move(value);
+    return true;
+}
+
+void WindowShell::settle_picker() noexcept {
+    if (!picker_.kind.empty() && (picker_.tab_id != tabs_.active_tab_id() || secret_dialog_covers())) picker_ = {};
+}
+
+const WindowPicker* WindowShell::picker() const noexcept {
+    const bool shows = !picker_.kind.empty() && picker_.tab_id == tabs_.active_tab_id() && painter_cards_ &&
+                       lock_.draws_content();
+    return shows ? &picker_ : nullptr;
+}
+
 void WindowShell::refresh_secret_overlay() {
     if (!secrets_.is_open()) {
         secret_modal_id_ = kInvalidNode;
@@ -730,7 +757,7 @@ UiAction WindowShell::request_session_archive(const TabState& tab) {
 
 bool WindowShell::is_prompt_suppressed() const noexcept {
     if (archive_question_open()) return true;
-    if (active_tab_menu() != TabMenuKind::None) return true;
+    if (active_tab_menu() != TabMenuKind::None || picker() != nullptr) return true;
     if (secrets_.is_open() && (secrets_.card().tab_id == 0 || secrets_.card().tab_id == tabs_.active_tab_id())) {
         return true;
     }
@@ -1368,7 +1395,7 @@ RenderedFrame WindowShell::render_active_frame(std::uint64_t anim_step, const sy
         pending_archive_.reset();
         if (active_tab_menu() == TabMenuKind::SessionMenu) close_tab_menu();
     }
-    renderer_.set_active_menu_open(active_tab_menu() != TabMenuKind::None || secret_on_active);
+    renderer_.set_active_menu_open(active_tab_menu() != TabMenuKind::None || secret_on_active || picker() != nullptr);
     rendered_menu_tab_ = 0;
     const bool show_session_menu = lock_.draws_content() && !menus_painted_ &&
                                    active_tab_menu() == TabMenuKind::SessionMenu;

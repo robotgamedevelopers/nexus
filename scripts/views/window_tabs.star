@@ -299,6 +299,13 @@ def _strips(shown, selected, theme, layer, last_grows):
         strips[-1]["grow"] = True   # the row's empty end takes a dropped tab
     return strips
 
+def strip_height(layer):
+    """How tall the header is; 0 for a window that shows no tabs."""
+    if not client_config(layer).get("show_tabs", True):
+        return 0
+    theme = _theme(layer)
+    return theme["tab_style"]["height"] + theme["strip_border_height"]
+
 def _notch_lanes(notch, width, row_height, ui):
     """Where a camera housing over the header leaves room: None when it is not over it, else {"lane": the tabs' width
     left of it, "gap": the housing with its margins}, or {} when either side is too narrow to use."""

@@ -34,11 +34,11 @@ bool read_frame(const std::string& json, std::string& theme_json, std::string& v
 
 bool is_escape(const core::interface::Input& input) { return key_name(input) == "Escape"; }
 
-// Whether a card covers the whole window: the lock, the secret dialog, the archive question. The game draws each
-// (scripts/views/window_cards.star); where it cannot, the hand-drawn one shows.
+// Whether a card covers the window: the lock, the secret dialog, the archive question, help, a picker. The game draws each
+// (scripts/views/window_cards.star, window_pickers.star); where it cannot, the hand-drawn one shows, of those that have one.
 bool hand_drawn_covers(const window::WindowShell& shell) {
     return !shell.client_lock().draws_content() || shell.secret_dialog_covers() || shell.archive_question_open() ||
-           shell.help_open();
+           shell.help_open() || shell.picker() != nullptr;
 }
 
 }  // namespace
@@ -82,6 +82,7 @@ void WindowHost::say(const char* what, const std::string& why) {
 bool WindowHost::refresh(const Context& c, std::string& error) {
     facts_.set_source(c.sync, c.shell);
     edits_.set_target(c.shell);
+    c.shell.settle_picker();
     const std::uint64_t layer_version =
         c.sync != nullptr ? c.sync->record_version(ui_layer_store::kLayerKind, ui_layer_store::kLayerKey) : 0;
     const auto* front = c.shell.tab_strip().active_tab();
@@ -132,8 +133,9 @@ bool WindowHost::refresh(const Context& c, std::string& error) {
     // Whose cards the person sees: the hand-drawn window's where the game has none to show, and the game's once it is
     // drawn (paint).
     if (!ok) {
-        // The help sheet has no hand-drawn one to stand in: it closes, or it would come and go with each frame.
+        // The help sheet and a picker have no hand-drawn one to stand in: they close, or would come and go with each frame.
         if (c.shell.help_open()) c.shell.set_help(false);
+        c.shell.close_picker();
         c.shell.set_painter_cards(false);
     }
     if (ok) {
@@ -280,7 +282,11 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
     // every input (the painter lets go of a press it held). So has the hand-drawn window while it is what shows.
     std::string error;
     if (!c.shell.client_lock().draws_content()) return locked_input(c, input);
-    if (!painted_ || !c.shell.tab_header_input_clear() || !refresh(c, error)) {
+    // Whose the session menu is goes by the tree in force, which this input may be the first to meet (a window unlocked,
+    // or a script edited, since the last frame).
+    const bool drawn = painted_ && refresh(c, error);
+    if (drawn && !hand_drawn_covers(c.shell)) c.shell.set_menus_painted(painter_->draws_menus());
+    if (!drawn || !c.shell.tab_header_input_clear()) {
         painter_->cancel(c.time_s, true, !painted_ || hand_drawn_covers(c.shell));
         return false;
     }
@@ -313,10 +319,10 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
             return true;
         }
         if (card && !event_error_.empty()) {
-            // Its script failed: the hand-drawn window has the card, and this key; the help sheet closes and keeps it.
-            const bool help = c.shell.help_open();
+            // Its script failed: the hand-drawn window has the card, and this key; help or a picker closes and keeps it.
+            const bool closes = c.shell.help_open() || c.shell.picker() != nullptr;
             (void)refresh(c, error);
-            return help;
+            return closes;
         }
     }
     if (!taken && (input.kind == InputKind::key_down || input.kind == InputKind::text || input.kind == InputKind::paste)) {

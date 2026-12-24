@@ -3,6 +3,7 @@
 #include "app/engine/engine.h"
 #include "app/engine/window_sounds.h"
 
+#include "app/engine/window_picker_actions.h"
 #include "app/engine/window_transcript_actions.h"
 
 #include "app/starlark/json_lite.h"
@@ -271,6 +272,13 @@ constexpr Action kActions[] = {
     {"select_session", select_session},
     {"archive_lit", archive_lit},
     {"hide_mode", hide_mode},
+    {"picker_open", picker_open},
+    {"picker_point", picker_point},
+    {"picker_close", picker_close},
+    {"enter_command", enter_command},
+    {"command_ran", command_ran},
+    {"load_session", load_session},
+    {"set_account", set_account},
     {"none", none, true},
     {"show_help", show_help},
     {"card_accept", card_accept},

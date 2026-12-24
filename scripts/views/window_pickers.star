@@ -6,12 +6,19 @@ their keys are the rules' (window_rules.star _choice_picker), the same that v1's
 it looks and what a choice asks of the engine are here.
 
 `state["picker"]` says which is open (window_rules.star picker_state); with none, there is no node and no event is ours.
-An account picker has "accounts": [{"name", "label", "email", "needs_sign_in"}] and "account", the one in use.
+An account picker has "accounts": [{"name", "label", "email", "needs_sign_in"}], null while the server has not told of them,
+and "account", the one in use.
+
+The accounts' card is a modal over the whole window, tabs and all: no key but its own does anything, and a press outside
+it closes it. The others leave the strip its presses and its keys (src/view.cpp modalLayer, popupLayer).
 """
 
+load("scripts/views/session_labels.star", "session_unnamed")
 load("scripts/views/window_cards.star", "rows_card")
 load("scripts/views/window_config.star", "client_config", "normal_chord", "ui_keys")
 load("scripts/views/window_rules.star", "key_action", "picker_state", "window_answer")
+load("scripts/views/window_sounds.star", sound_event = "event")
+load("scripts/views/window_tabs.star", "strip_height")
 
 # No __exports__: these are the window's own calls (StarlarkHost::call), not functions an AI may call by RPC.
 
@@ -30,7 +37,7 @@ def _row_label(role, ink = None):
         label["ink"] = ink
     return label
 
-def _usable(account):
+def usable(account):
     """Whether it is an account a person can pick: not the automatic mode, not a command (src/account_menu.h pickable)."""
     name = account["name"]
     return name != "" and name != "auto" and not name.startswith("+")
@@ -42,7 +49,7 @@ def shown_as(account):
 def _account_rows(picker, config):
     """/account's rows: every linked account in the server's order, signed in or not; the lit one is `value`, else the one
     in use, else the first (src/view.cpp openAccountDialog)."""
-    accounts = [a for a in picker.get("accounts", []) if _usable(a)]
+    accounts = [a for a in picker.get("accounts") or [] if usable(a)]
     names = [a["name"] for a in accounts]
     lit = picker.get("value") or picker.get("account", "")
     if lit not in names and names:
@@ -101,15 +108,13 @@ def view(state, layer = {}):
         "period": transcript.get("highlight_seconds", 4),
         "flash_seconds": transcript.get("flash_seconds", 0.22),
     }
-    return [rows_card(config, PICKER + "_card", state["window"]["width"], message, selector)]
+    strip = 0 if state["picker"]["kind"] == "account" else strip_height(layer)
+    return [rows_card(config, PICKER + "_card", state["window"], message, selector, strip)]
 
-# What each happening sounds like (7.17 and 7.19, "Sounds"); the opening's own is with the action that opens it.
-STEP_CUE = "step"
-CHOOSE_CUE = "confirm"
-CLOSE_CUE = "cancel"
-
-def _cue(name):
-    return [{"do": "sound", "cue": name}]
+# What each happening sounds like (window_sounds.star has the cues); the opening's own is with the action that opens it.
+_MOVED = "dialog_moved"
+_CHOSEN = "modal_accepted"
+_CLOSED = "modal_cancelled"
 
 def _lit(rows):
     for row in rows:
@@ -119,14 +124,17 @@ def _lit(rows):
 
 def _choose(state, value):
     kind = state["picker"]["kind"]
-    return [{"do": "picker_close"}, {"do": "picker_choose", "kind": kind, "value": value}] + _cue(CHOOSE_CUE)
+    if kind == "account":
+        return [{"do": "picker_close"}, {"do": "set_account", "name": value}]   # with no cue of its own, as in v1
+    chosen = {"do": "load_session", "id": value} if kind == "load" else {"do": "enter_command", "text": "/" + kind + " " + value}
+    return sound_event(_CHOSEN) + [{"do": "picker_close"}, chosen]
 
 def _point(rows, value):
     # The light's cue, only when it moves.
-    return [{"do": "picker_point", "value": value}] + (_cue(STEP_CUE) if value != _lit(rows) else [])
+    return [{"do": "picker_point", "value": value}] + (sound_event(_MOVED) if value != _lit(rows) else [])
 
 def _account_key(state, chord, repeated, config):
-    """/account's keys: Up and Down step the light, round the ends (ui_flags.selector_wrap), Enter picks, Escape closes."""
+    """/account's keys: Up and Down step the light, always round the ends, Enter picks, Escape closes."""
     platform = state["window"].get("platform", "macos")
     keys = ui_keys(config, platform)
     def own(name):
@@ -135,7 +143,7 @@ def _account_key(state, chord, repeated, config):
     if repeated:
         return []
     if own("dismiss"):
-        return [{"do": "picker_close"}] + _cue(CLOSE_CUE)
+        return [{"do": "picker_close"}] + sound_event(_CLOSED)
     if not rows:
         return []
     ids = [row["id"] for row in rows]
@@ -144,30 +152,29 @@ def _account_key(state, chord, repeated, config):
         return _choose(state, ids[at])
     for name, by in [("previous", -1), ("next", 1)]:
         if own(name):
-            to = at + by
-            to = to % len(ids) if config["ui_flags"].get("selector_wrap", True) else max(0, min(to, len(ids) - 1))
-            return _point(rows, ids[to])
+            return _point(rows, ids[(at + by) % len(ids)])
     return []
 
 def event(state, event, layer = {}):
     """The actions of an input while a picker is open; [] for one that is not the pickers'.
 
-    It takes every key but the tabs': what it has no use for does nothing. A press outside the card is swallowed."""
+    It takes every key but the tabs', and the accounts' card those too: what it has no use for does nothing."""
     if not _open(state):
         return []
     config = client_config(layer)
     kind = event["kind"]
     if kind == "row_picked" and event["list"] == PICKER:
         return _choose(state, event["row"])
+    account = state["picker"]["kind"] == "account"
     if kind == "card_outside" and event["card"] == PICKER + "_card":
-        return [{"do": "none"}]
+        return [{"do": "picker_close" if account else "none"}]
     if kind != "key":
         return []
+    if account:
+        return _account_key(state, event["chord"], event["repeat"], config) or [{"do": "none"}]
     actions = key_action(picker_state(state), {"chord": event["chord"], "repeated": event["repeat"]}, config)
     if actions and actions[0]["do"] == "select_tab":
         return []   # the rules' own (window_rules.star event)
-    if state["picker"]["kind"] == "account":
-        return _account_key(state, event["chord"], event["repeat"], config) or [{"do": "none"}]
     if not actions or actions[0]["do"] != "account_action":
         return [{"do": "none"}]
     operation, _, value = actions[0]["what"].partition(":")
@@ -176,9 +183,11 @@ def event(state, event, layer = {}):
     if operation == "choose":
         return _choose(state, value)
     if operation == "picker" and value == "close":
-        return [{"do": "picker_close"}] + _cue(CLOSE_CUE)
+        return [{"do": "picker_close"}] + sound_event(_CLOSED)
     if operation == "picker":
-        return [{"do": "picker_open", "kind": value}]
+        # The other picker in its place: its light is a new one, which is a move of it.
+        there = _choices(dict(state, picker = dict(state["picker"], kind = value, value = "")), config)[1]
+        return [{"do": "picker_open", "kind": value}] + (sound_event(_MOVED) if there else [])
     return [{"do": "none"}]
 
 _CATALOG = {
@@ -228,6 +237,20 @@ def test_the_rows():
         if len(got_headings) != headings or got != rows:
             fail(str(picker) + ": " + str(got_headings) + " " + str(got))
 
+def test_an_archived_session_with_no_name():
+    got = _rows(_state(kind = "load", archived = [{"id": "7", "label": ""}], archived_end = True))[1]
+    if got != [("7", session_unnamed(), True)]:
+        fail(str(got))
+
+def test_the_strip_is_the_accounts_card_alone_to_cover():
+    model = view(_state(kind = "model"), _LAYER)[0]
+    strip = strip_height(_LAYER)
+    if strip <= 0 or model["clear_top"] != strip or model["dim"]["top"] != strip or model["max_height"] >= 780 - 2 * strip:
+        fail("the strip is clear of the model picker")
+    account = view(_state(kind = "account", accounts = [{"name": "a"}]), _LAYER)[0]
+    if "clear_top" in account or "top" in account["dim"] or "max_height" in account:
+        fail("the accounts' card is over the whole window")
+
 def test_none_open():
     if view(_state(kind = "")) != [] or view(dict(_state(kind = "model"), modal = {"open": "secret"})) != []:
         fail("no picker, or one under a card, is not drawn")
@@ -238,21 +261,22 @@ def test_keys():
     model = _state(kind = "model")
     account = _state(kind = "account", account = "b", accounts = [{"name": "a"}, {"name": "b"}])
     for what, state, chord, repeat, want in [
-        ("down goes round", model, "ArrowDown", False, [{"do": "picker_point", "value": "fast"}] + _cue(STEP_CUE)),
-        ("up", model, "ArrowUp", False, [{"do": "picker_point", "value": "fast"}] + _cue(STEP_CUE)),
-        ("its own key steps", model, "Command+M", False, [{"do": "picker_point", "value": "fast"}] + _cue(STEP_CUE)),
-        ("the other's changes to it", model, "Command+E", False, [{"do": "picker_open", "kind": "effort"}]),
+        ("down goes round", model, "ArrowDown", False, [{"do": "picker_point", "value": "fast"}] + sound_event(_MOVED)),
+        ("up", model, "ArrowUp", False, [{"do": "picker_point", "value": "fast"}] + sound_event(_MOVED)),
+        ("its own key steps", model, "Command+M", False, [{"do": "picker_point", "value": "fast"}] + sound_event(_MOVED)),
+        ("the other's changes to it", model, "Command+E", False, [{"do": "picker_open", "kind": "effort"}] + sound_event(_MOVED)),
         ("Enter", model, "Enter", False, _choose(model, "deep")),
-        ("Escape", model, "Escape", False, [{"do": "picker_close"}] + _cue(CLOSE_CUE)),
+        ("Escape", model, "Escape", False, [{"do": "picker_close"}] + sound_event(_CLOSED)),
         ("a held key", model, "ArrowDown", True, [{"do": "none"}]),
         ("another key", model, "Command+T", False, [{"do": "none"}]),
         ("typing", model, "A", False, [{"do": "none"}]),
         ("a tab's key is the rules'", model, "Command+2", False, []),
         ("Enter with nothing to choose", _state(kind = "model", catalog = {}), "Enter", False, [{"do": "none"}]),
-        ("an account below goes round", account, "ArrowDown", False, [{"do": "picker_point", "value": "a"}] + _cue(STEP_CUE)),
+        ("an account below goes round", account, "ArrowDown", False, [{"do": "picker_point", "value": "a"}] + sound_event(_MOVED)),
         ("Enter on the account in use", account, "Enter", False, _choose(account, "b")),
-        ("Escape from the accounts", account, "Escape", False, [{"do": "picker_close"}] + _cue(CLOSE_CUE)),
+        ("Escape from the accounts", account, "Escape", False, [{"do": "picker_close"}] + sound_event(_CLOSED)),
         ("typing over the accounts", account, "A", False, [{"do": "none"}]),
+        ("a tab's key over the accounts", account, "Command+2", False, [{"do": "none"}]),
     ]:
         got = event(state, {"kind": "key", "chord": chord, "repeat": repeat}, _LAYER)
         if got != want:
@@ -269,6 +293,20 @@ def test_presses():
         fail("a press on a row picks it")
     if event(state, {"kind": "card_outside", "card": PICKER + "_card"}, _LAYER) != [{"do": "none"}]:
         fail("a press outside is swallowed")
+    accounts = _state(kind = "account", accounts = [{"name": "a"}])
+    if event(accounts, {"kind": "card_outside", "card": PICKER + "_card"}, _LAYER) != [{"do": "picker_close"}]:
+        fail("and closes the accounts")
+
+def test_what_a_choice_asks():
+    for kind, value, want in [
+        ("model", "deep", {"do": "enter_command", "text": "/model deep"}),
+        ("effort", "low", {"do": "enter_command", "text": "/effort low"}),
+        ("load", "7", {"do": "load_session", "id": "7"}),
+        ("account", "b", {"do": "set_account", "name": "b"}),
+    ]:
+        got = _choose(_state(kind = kind), value)
+        if [a for a in got if a["do"] != "sound"] != [{"do": "picker_close"}, want]:
+            fail(kind + ": " + str(got))
 
 def test_look():
     card = view(_state(kind = "model"), {"message_card": {"fill": "#102030", "visible_rows": 4, "side_extension": 50, "selector_width_em": 1000}})[0]

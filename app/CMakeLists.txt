@@ -237,6 +237,8 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/window_actions.h
         engine/window_actions.cpp
         engine/window_transcript_actions.cpp
+        engine/window_picker_actions.h
+        engine/window_picker_actions.cpp
         engine/window_element_facts.h
         engine/window_facts_reader.h
         engine/window_facts_reader.cpp
@@ -262,6 +264,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/window_sections/clock.cpp
         engine/window_sections/tabs.cpp
         engine/window_sections/terminal.cpp
+        engine/window_sections/picker.cpp
         engine/window_sections/window.cpp
         engine/window_module.h
         engine/window_module.cpp

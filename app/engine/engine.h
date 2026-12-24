@@ -592,6 +592,10 @@ public:
     void take_queue();
     void clear_prompt();
     void prompt_notice(const std::string& text);
+    // A command entered for the person, the draft as it was once it went; and a typed one that ran here, out of the prompt.
+    void enter_command(const std::string& text, double now_sec);
+    void command_ran(bool remember);
+    std::uint64_t shown_session() const;     // 0: no AI's tab, or the window is locked
     // What this window sent and the state heard does not show yet.
     const window::SentPrompts& sent_prompts() const noexcept { return sent_prompts_; }
     // The session's sending bubbles, oldest first, the one whose files are still going last.
@@ -679,7 +683,6 @@ private:
     bool awaiting_window_handover_ = false;
     window::SentPrompts sent_prompts_;
     // prompt_keys.cpp
-    std::uint64_t shown_session() const;     // 0: no AI's tab, or the window is locked
     std::string prompt_key_name(const std::string& chord);
     bool send_prompt(std::uint64_t session_id, std::string text, std::optional<std::size_t> slash_position);
     void settle_sent_prompts();

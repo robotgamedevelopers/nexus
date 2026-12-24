@@ -10,6 +10,7 @@
 #include "app/engine/window_host.h"
 #include "app/engine/window_keys.h"
 #include "app/engine/window_sounds.h"
+#include "app/engine/window_state.h"
 #include "app/starlark/json_lite.h"
 #include "app/sync/session_action.h"
 
@@ -91,6 +92,8 @@ bool UnifiedWindowEngine::prompt_key(const std::string& key, double now_sec) {
     state += std::string(",\"busy\":") + json_bool(busy) + ",\"queued\":" + std::to_string(queued);
     state += std::string(",\"waits\":") + json_bool(waits);
     state += std::string(",\"uploading\":") + json_bool(uploading) + ",\"not_loaded\":" + jl::json_escape(image_not_loaded(draft));
+    const auto* front = shell_.tab_strip().active_tab();
+    state += ",\"ai\":" + jl::json_escape(front->title) + ",\"accounts\":" + window_sections::linked_accounts_json(win_sync_.get(), front->title);
     state += std::string(",\"too_long\":") + json_bool(composer::over_limit(draft)) + "}";
     const auto said = call_view(kPromptModule, "prompt_actions", "[" + state + "," + window_layer_json(win_sync_.get()) + "]");
     if (!said.ok) {
@@ -125,6 +128,36 @@ void UnifiedWindowEngine::clear_prompt() {
 
 void UnifiedWindowEngine::prompt_notice(const std::string& text) {
     if (const auto sid = shown_session(); sid != 0) shell_.append_session_command_notice(sid, text);
+}
+
+void UnifiedWindowEngine::enter_command(const std::string& text, double now_sec) {
+    const auto sid = shown_session();
+    if (sid == 0) return;
+    shell_.end_prompt_history();
+    auto& draft = shell_.draft_for_session(sid);
+    const auto kept = draft;
+    draft.text = text;
+    draft.quoted_text_blocks.clear();
+    draft.caret = draft.selection_anchor = text.size();
+    (void)prompt_key("Enter", now_sec);
+    // The typed part alone is put back: a command takes nothing of what is held. One that could not go stays typed where
+    // nothing else was, as if the person had entered it.
+    if (kept.text.empty() && kept.quoted_text_blocks.empty()) return;
+    auto& after = shell_.draft_for_session(sid);
+    after.text = kept.text;
+    after.quoted_text_blocks = kept.quoted_text_blocks;
+    after.caret = kept.caret;
+    after.selection_anchor = kept.selection_anchor;
+    checkpoint_composers();
+}
+
+void UnifiedWindowEngine::command_ran(bool remember) {
+    const auto sid = shown_session();
+    if (sid == 0) return;
+    auto& draft = shell_.draft_for_session(sid);
+    if (remember) shell_.remember_slash_submission(sid, shell_.prompt_history_position(sid), draft.text);
+    composer::clear_text(draft);
+    checkpoint_composers();
 }
 
 void UnifiedWindowEngine::take_queue() {
