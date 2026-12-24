@@ -1066,7 +1066,9 @@ void expire_light(const ReplyLook::Glyph& look, GlyphTrail& trail, double now_s)
 
 namespace {
 
-class Reply final : public Element {
+// The reply alone is its own sink: each part of it can be asked for by "<key>/<part>", an image by "<key>/image" and a
+// link by "<key>/<url>".
+class Reply final : public Element, private ReplySink {
 public:
     bool read(Reader& r, const JsonValue& node, const std::string& where) override {
         next_ = {};
@@ -1092,6 +1094,7 @@ public:
     void commit() override { spec_ = std::move(next_); }
 
     void declare(Frame& f, PrLayoutNode parent) override {
+        frame_ = &f;
         drawer_.begin(f);
         PrKitBoxStyle style{};
         style.align = PrKitAlign_Start;
@@ -1104,7 +1107,8 @@ public:
         message.session = spec_.session;
         message.growing = spec_.growing;
         message.column_width = width_ > 0 ? width_ : f.width;
-        drawer_.draw(f, spec_.look.prose ? drawer_.box(f, node_, spec_.look) : node_, spec_.look, message);
+        drawer_.draw(f, spec_.look.prose ? drawer_.box(f, node_, spec_.look) : node_, spec_.look, message, this);
+        frame_ = nullptr;
     }
 
     void laid_out(Frame& f) override {
@@ -1123,6 +1127,23 @@ public:
     bool wants_frame(double now_s) const override { return drawer_.wants_frame(now_s); }
 
 private:
+    void remember(PrLayoutNode node, std::string_view name) {
+        std::string shown;
+        text_leaves(frame_->tree, node, [&](PrLayoutNode leaf) {
+            const auto text = prLayoutNodeText(frame_->tree, leaf);
+            shown.append(text.data, text.size);
+        });
+        if (!given_key().empty()) frame_->remember(given_key() + "/" + std::string(name), node, std::move(shown));
+    }
+    void paragraph(PrLayoutNode node, std::optional<std::size_t> part) override {
+        remember(node, part ? std::to_string(*part) : "image");
+    }
+    void link(PrLayoutNode leaf, const std::string& url) override { remember(leaf, url); }
+    ImageMarks image(PrLayoutNode box, const ReplyImageDrawn&) override {
+        remember(box, "image");
+        return {};
+    }
+
     struct Spec {
         std::string text;
         std::uint64_t session = 0;
@@ -1133,6 +1154,7 @@ private:
     };
     Spec spec_, next_;
     ReplyDrawer drawer_;
+    Frame* frame_ = nullptr;   // while it declares
     PrLayoutNode node_ = kPrLayoutNodeNone;
     float width_ = 0.0f;
 };

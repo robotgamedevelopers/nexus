@@ -22,7 +22,7 @@ to change it while nexus runs.
 - **The engine** is C++, in `app/window_prax/`. It draws what the game describes through Prax's kit, takes input and
   carries sync. It holds no word, colour, size or choice of its own. A value the game leaves out is Prax's own
   default. The engine does not trust the game's tree. It refuses a value it does not know, a size that is not finite
-  or is out of range, and a tab id that is empty or repeated. The last good tree then stays drawn.
+  or is out of range, a colour that is not `#rrggbb`, `#rrggbbaa` or `oklch(L C H)`, and a tab id that is empty or repeated. The last good tree then stays drawn.
 
 The game describes the window as a **tree**: JSON-shaped dicts, each with a `kind`, a `key`, its own fields and, for a
 box, its `children`. Each kind is one C++ class, an *element* (`app/window_prax/elements/element.h`), and the header of
@@ -35,6 +35,7 @@ each lists its fields. The game also describes a **kit theme**: the variant, the
 | `label` | a line or a paragraph of text | `elements/label.h` |
 | `button`, `image`, `spacer` | the small generic nodes | `elements/controls.h` |
 | `tab_strip` | a strip of tabs | `elements/tab_strip.h` |
+| `reply` | the text of one message: Markdown, code, tables, quotes, links and images | `elements/reply.h`, and its look's in `elements/reply_look.h` |
 | `legacy` | the hand-drawn window, where the node's box is | `elements/legacy.h` |
 
 Where any node sits in its parent (sizes, margins, `flex`, `self`) is the same for all of them: `elements/place.h`.
@@ -85,6 +86,8 @@ To add a kind of node: one file pair in `app/window_prax/elements/`, its line in
 | The words of the commands, `/help`, the pickers and the questions | `scripts/views/window_words.star`; the captions of `ui_text` are in `theme.star` | the next time they are shown, once the view that shows them is ported |
 | `/help`: its groups, rows, sizes and colours | `scripts/views/window_help.star`, and the layer's `help` | the next time it opens, once its card is ported |
 | Moving in the transcript: its scroll and find keys, the find bar's layout, what a copy sounds like, what a double-click does, the menu on an image | `scripts/views/window_find.star`; its colours, words, sizes and chords are the layer's (`ui_colors.find_match`, `ui_text.find_*`, `ui_style.scroll_page_fraction`, `find_keys`, `transcript_scroll_keys`, ...). The wheel and the trackpad are never the game's: nothing here can hold the person's scroll | the next frame, once the transcript is ported |
+| How the text of a message looks: its colours, widths, the space between blocks, code, tables, quotes, lists, images | `scripts/views/window_reply.star` (`reply_look`, one look a kind of bubble; `reply_types`, its text roles) and the layer's `transcript_style`, `quote_style`, `ui_style`, `ui_colors` | the next frame |
+| What the place of an image says while it is not shown | the layer's `ui_text` (`image_*`), and `scripts/views/reply_images.star` (`REFUSALS`) for the server's reasons | the next frame |
 | The line shown when a script fails to compile or to run | `scripts/views/window_tabs.star` (`with_error`, `SCRIPT_ERROR_PREFIX`, `SCRIPT_ERROR_SUFFIX`) | editing the file |
 
 The palette works as in v1. The surface settings set their slots first: `ui_colors`, `tab_style.fill` and opacity,
