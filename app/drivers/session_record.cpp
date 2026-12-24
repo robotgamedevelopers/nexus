@@ -62,6 +62,14 @@ Status parse_log(const store::Record& rec, std::uint64_t& generation, std::uint6
     return Status::ok();
 }
 
+// Whose log was set aside, and its record as it was.
+bool parse_aside(const store::Record& rec, std::string& sid, store::Record& log) {
+    store::Reader r(store::ByteSpan(rec.value));
+    sid = r.str();
+    log.value = r.bytes();
+    return r.ok() && !sid.empty();
+}
+
 Status put_entries(store::Transaction& tx, const SessionSnapshot& snap, std::uint64_t generation, std::size_t from,
                    std::size_t to) {
     const std::string prefix = log_prefix(snap.config.session_id, generation);
@@ -85,6 +93,14 @@ void SessionRecords::look() {
     std::uint64_t generation = 0, at = 0;
     for (const auto& key : store_.keys(kTranscriptEntryKind)) {
         if (!parse_entry_key(key, sid, generation, at)) continue;
+        auto& highest = highest_[sid];
+        highest = std::max(highest, generation);
+    }
+    // One set aside with no entries shows in no key, and its number is taken all the same.
+    for (const auto& rec : store_.list(kTranscriptAsideKind)) {
+        store::Record log;
+        std::uint64_t count = 0;
+        if (!parse_aside(rec, sid, log) || !parse_log(log, generation, count).is_ok()) continue;
         auto& highest = highest_[sid];
         highest = std::max(highest, generation);
     }
@@ -251,23 +267,24 @@ Status SessionRecords::sweep() {
     std::map<std::string, Kept> kept;
     const auto keep = [&](const std::string& sid, const store::Record& log) {
         std::uint64_t generation = 0, count = 0;
-        if (parse_log(log, generation, count).is_ok()) kept[sid].counts[generation] = count;
-        else kept[sid].all = true;
+        if (parse_log(log, generation, count).is_ok()) {
+            auto& most = kept[sid].counts[generation];
+            most = std::max(most, count);
+        } else {
+            kept[sid].all = true;
+        }
     };
     std::vector<std::string> orphans;
     for (const auto& rec : store_.list(kTranscriptLogKind)) {
         if (store_.get(DriverSessionManager::kSessionKind, rec.key)) keep(rec.key, rec);
         else orphans.push_back(rec.key);
     }
-    for (auto& rec : store_.list(kTranscriptAsideKind)) {
-        store::Reader r(store::ByteSpan(rec.value));
-        const std::string sid = r.str();
-        store::Record log = rec;
-        log.value = r.bytes();
-        if (r.ok()) keep(sid, log);
+    std::string sid;
+    for (const auto& rec : store_.list(kTranscriptAsideKind)) {
+        store::Record log;
+        if (parse_aside(rec, sid, log)) keep(sid, log);
     }
     std::vector<std::string> gone;
-    std::string sid;
     std::uint64_t generation = 0, at = 0;
     for (auto& key : store_.keys(kTranscriptEntryKind)) {
         if (!parse_entry_key(key, sid, generation, at)) continue;

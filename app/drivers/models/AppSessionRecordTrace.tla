@@ -19,7 +19,7 @@ Step(r) ==
       [] r.op = "piece"  -> M!Piece
       [] r.op = "name"   -> M!Name
       [] r.op = "tidy"   -> M!Tidy
-      [] r.op = "refused" -> M!Refused \/ (phase = "idle" /\ UNCHANGED M!vars)
+      [] r.op = "refused" -> M!Refused \/ (phase = "idle" /\ UNCHANGED <<inside, gen, count, ent, mem, same, known, phase, at, top, aside, truth>>)
       [] r.op = "aside"  -> M!SetAside
       [] r.op = "open"   -> M!Open
       [] r.op = "older"  -> M!Older(r.x)

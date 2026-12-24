@@ -38,7 +38,7 @@ Inside == IF inside = Absent THEN <<>> ELSE inside
 Reads == Log \o Inside
 
 \* The highest generation the store shows a try of: what a server that opens it goes on from (SessionRecords::look).
-Tried == LET g == {0, gen} \cup {h \in Gens : \E k \in 1..MaxLen : ent[h][k] # None}
+Tried == LET g == {0, gen} \cup (IF aside = <<>> THEN {} ELSE {aside[1]}) \cup {h \in Gens : \E k \in 1..MaxLen : ent[h][k] # None}
          IN CHOOSE h \in g : \A o \in g : o <= h
 
 Init == /\ inside \in {Absent} \cup UNION {[1..n -> Items] : n \in 0..MaxLen}      \* new, or an older build's store

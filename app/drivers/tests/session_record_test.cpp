@@ -187,6 +187,26 @@ void test_what_is_broken_is_set_aside() {
     }
 }
 
+// One set aside before it said anything: its number is not given again, for the sweep goes by it.
+void test_an_empty_one_set_aside() {
+    Bench b;
+    b.manage();
+    b.create();
+    b.mgr.reset();
+    CHECK(b.store->transact([](st::Transaction& tx) {
+        return tx.put(std::string(DriverSessionManager::kSessionKind), "7", st::Bytes{'{', '}'});
+    }).is_ok());
+    b.manage();
+    CHECK(b.mgr->corrupt_sessions().size() == 1);
+    b.manage();
+    b.create();
+    CHECK(b.mgr->append_mid_turn_notice("7", "anew").is_ok());
+    for (int i = 0; i < 2; ++i) {
+        b.manage();
+        CHECK(b.items().size() == 1 && b.items()[0].text == "anew");
+    }
+}
+
 // A commit that fails keeps nothing, and the next one keeps everything: a write the disk refused, and a value too large.
 void test_writes_that_are_not_kept() {
     Bench b;
@@ -309,6 +329,7 @@ int main() {
     test_an_old_store_opens_and_is_moved_over();
     test_an_older_build_in_between();
     test_a_fresh_conversation();
+    test_an_empty_one_set_aside();
     test_writes_that_are_not_kept();
     test_an_unreadable_log_stops_nothing();
     test_an_id_with_a_slash();
