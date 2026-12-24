@@ -242,7 +242,8 @@ struct Rig {
                         "\",\"motion\":" + call("motion", state) + "}";
         }
         std::string error;
-        check(window.set_tree("{\"kind\":\"panel\",\"key\":\"root\",\"children\":" + children + "]}", error), error);
+        const auto root = game.call("scripts/views/window_tabs.star", "window_panel", "[" + children + "]]");
+        check(root.ok && window.set_tree(root.result_json, error), "the tree: " + root.error + error);
     }
     void frame() {
         std::string error;
@@ -282,6 +283,14 @@ struct Rig {
         const auto box = *window.box("item-" + std::to_string(item)), view = *window.box("scroller");
         return box.y >= view.y - 0.5f && box.y + box.h <= view.y + view.h + 0.5f;
     }
+    // Where everything is, for a failure's sake.
+    void show(const char* when) {
+        std::cerr << when << ":";
+        for (const auto& b : window.boxes()) {
+            if (b.key == "scroller" || b.key.size() > 6) std::cerr << ' ' << b.key << '@' << b.y << '+' << b.h;
+        }
+        std::cerr << '\n';
+    }
     // The last event of a kind, "" for none; and forgets them all.
     std::string said(const std::string& kind) {
         std::string found;
@@ -309,6 +318,7 @@ void the_view_follows_the_end_and_the_person() {
     lines(r.facts, 1, 60);
     r.tree();
     r.frame();
+    r.show("first");
     check(r.seen(59), "a transcript shown first is at its newest entry");
     r.facts.add(1, "one more");
     r.frame();
