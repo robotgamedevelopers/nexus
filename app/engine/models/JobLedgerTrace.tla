@@ -25,7 +25,7 @@ Step(r) ==
       [] r.op = "ended"      -> M!ReplyEnded(r.d)
       [] r.op = "notreached" -> M!ReplyNotReached(r.d)
       [] r.op = "cut"        -> M!ReplyCut(r.d)
-      [] r.op = "none"       -> M!ReplyNone(r.d)
+      [] r.op = "none"       -> M!ReplyNone(r.d, r.ok)
       [] r.op = "reuse"      -> M!Reuse(r.d)
       [] r.op = "begins"     -> M!Begins(r.d)
       [] r.op = "never"      -> M!NeverBegins(r.d)

@@ -294,6 +294,7 @@ private:
             const unsigned how = rng_.below(3);
             if (how == 0) {
                 close_call(s);  // its connection closed: no reply is made
+                return rec(op, d, false);
             } else {
                 out.timed_out = how == 1;
                 if (how == 2) {

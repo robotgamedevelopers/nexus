@@ -89,11 +89,12 @@ ReplyCut(d) ==
     /\ let' = Set(let, d, FALSE)
     /\ UNCHANGED <<up, remote, ask, said, crashes>>
 
-\* No word from the machine: the call's time ran out, its connection closed, or its AI was stopped.
-ReplyNone(d) ==
+\* No word from the machine: the call's time ran out, its connection closed, or its AI was stopped. again: a reply was
+\* made, and the job declared once more (it may not have been taken before); a closed connection makes none.
+ReplyNone(d, again) ==
     /\ up /\ call[d] = "open"
-    /\ Closed(d)
-    /\ UNCHANGED <<up, row, remote, ask, said, let, crashes>>
+    /\ Closed(d) /\ row' = Set(row, d, row[d] \/ again) /\ let' = Set(let, d, let[d] /\ ~again)
+    /\ UNCHANGED <<up, remote, ask, said, crashes>>
 
 \* A slot whose job is over and off the ledger takes a new one.
 Reuse(d) ==
@@ -183,7 +184,7 @@ Tick ==
 Next ==
     \/ \E d \in Decls :
         \/ \E ok \in BOOLEAN : Declare(d, ok)
-        \/ SshStarts(d) \/ ReplyRunning(d) \/ ReplyEnded(d) \/ ReplyNotReached(d) \/ ReplyCut(d) \/ ReplyNone(d)
+        \/ SshStarts(d) \/ ReplyRunning(d) \/ ReplyEnded(d) \/ ReplyNotReached(d) \/ ReplyCut(d) \/ ReplyNone(d, TRUE) \/ ReplyNone(d, FALSE)
         \/ Reuse(d) \/ Begins(d) \/ NeverBegins(d) \/ JobEnds(d)
         \/ Looks(d) \/ Answer(d) \/ Unreached(d) \/ OwnRelease(d)
     \/ \E S \in SUBSET Decls : Ask(S)
