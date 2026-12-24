@@ -830,11 +830,12 @@ Status handover_wrap_store(const HandoverOptions& opts, std::shared_ptr<nexus::a
 Status stage_secrets_into_a3_vault(const V1World& world,
                                    const std::string& vault_dir,
                                    const std::string& owner,
+                                   const std::string& mas_owner,
                                    std::shared_ptr<nexus::app::vault::WrapKeyStore> wrap_store,
                                    HandoverCounts& counts) {
     using namespace nexus::app::vault;
     if (Status cst = check_vault_secret_names_distinct(world.secrets); !cst.ok()) return cst;
-    VaultStore vault(vault_dir, std::move(wrap_store));
+    VaultStore vault(vault_dir, std::move(wrap_store), mas_owner);
     auto vst = vault.load();
     if (!vst.ok()) {
         return Status::IoError("A3 VaultStore::load failed: " + vst.message);
@@ -1108,7 +1109,7 @@ Status verify_v2_stores_equivalence(const V1World& expected, const HandoverOptio
     {
         std::shared_ptr<nexus::app::vault::WrapKeyStore> wrap_store;
         if (Status ws = handover_wrap_store(opts, wrap_store); !ws.ok()) return ws;
-        nexus::app::vault::VaultStore vault(opts.v2_root_dir + "/vault", wrap_store);
+        nexus::app::vault::VaultStore vault(opts.v2_root_dir + "/vault", wrap_store, opts.mas_owner);
         if (!vault.load().ok()) return Status::Corrupt("A3 VaultStore::load failed");
         if (!vault.wraps_seat_keys()) return Status::Corrupt("A3 vault seat keys are not wrapped");
         std::vector<std::string> seats{"server"};
@@ -1687,7 +1688,8 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
             std::shared_ptr<nexus::app::vault::WrapKeyStore> wrap_store;
             Status vst = handover_wrap_store(opts, wrap_store);
             if (vst.ok()) {
-                vst = stage_secrets_into_a3_vault(world, opts.v2_root_dir + "/vault", opts.owner, wrap_store, rep.counts);
+                vst = stage_secrets_into_a3_vault(world, opts.v2_root_dir + "/vault", opts.owner, opts.mas_owner, wrap_store,
+                                                  rep.counts);
             }
             if (!vst.ok()) return abort_pre(&world, std::move(vst));
             if (Status dst = domain_staged("vault_secrets"); !dst.ok()) return abort_pre(&world, std::move(dst));

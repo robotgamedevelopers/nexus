@@ -12,7 +12,7 @@
 
 #include "adapters.h"
 #include "json.h"
-#include "process.h"
+#include "child_process.h"
 #include "protocol.h"
 #include "sessions.h"
 #include "status.h"

@@ -217,6 +217,39 @@ where
     local_fn(&mut ctx.game_state).map_err(starlark::Error::new_other)
 }
 
+// The host's answer to an act (a bus send, a reservation claim or release) for a script that goes on after the act
+// is refused: {"ok": true, "why": ""} when the host did it, {"ok": false, "why": <the host's words>} when the host
+// refused the act itself. The host is asked for the answer as a value ("as_value": true) and gives it only for the
+// act's own refusal. Everything else stays an error: a capability the policy switched off, a missing grant, a seat
+// that is not the caller, a capability no host has, an answer that is neither true nor {"ok", "why"}, a call during
+// a module's top-level load and every limit.
+fn act_answer_of(cap: &str, v: &JsonValue) -> anyhow::Result<JsonValue> {
+    if v.as_bool() == Some(true) {
+        return Ok(json!({"ok": true, "why": ""}));
+    }
+    if let Some(ok) = v.get("ok").and_then(JsonValue::as_bool) {
+        let why = v.get("why").and_then(JsonValue::as_str).unwrap_or_default();
+        return Ok(json!({"ok": ok, "why": if ok { "" } else { why }}));
+    }
+    anyhow::bail!("host capability '{}' gave no answer to the act: {}", cap, v)
+}
+
+fn try_live_or_local_answer<'v, F>(
+    eval: &mut Evaluator<'v, '_, '_>,
+    cap: &str,
+    mut args: JsonValue,
+    local_fn: F,
+) -> starlark::Result<JsonValue>
+where
+    F: FnOnce(&mut DryRunGameState) -> anyhow::Result<JsonValue>,
+{
+    if let Some(o) = args.as_object_mut() {
+        o.insert("as_value".to_owned(), JsonValue::Bool(true));
+    }
+    let v = try_live_or_local(eval, cap, args, local_fn)?;
+    act_answer_of(cap, &v).map_err(starlark::Error::new_other)
+}
+
 #[starlark_module]
 pub fn register_game_builtins(globals: &mut GlobalsBuilder) {
     fn assert_true(cond: bool, #[starlark(default = "")] msg: &str) -> starlark::Result<bool> {
@@ -830,6 +863,48 @@ pub fn register_game_builtins(globals: &mut GlobalsBuilder) {
         Ok(v.as_bool().unwrap_or(false))
     }
 
+    // jobs_reserve_claim for a caller that goes on when the ledger refuses the claim: the answer as {"ok", "why"}.
+    fn jobs_try_reserve_claim<'v>(seat: &str, card_id: &str, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<Value<'v>> {
+        let v = try_live_or_local_answer(eval, "jobs_reserve_claim", json!({"seat": seat, "card_id": card_id}), |st| {
+            if st.caller.is_empty() || seat.is_empty() {
+                anyhow::bail!("REFUSED: jobs_reserve_claim requires an authenticated transport caller and seat");
+            }
+            if seat != st.caller {
+                let can_coord = st
+                    .grants
+                    .get(&st.caller)
+                    .is_some_and(|g| g.contains("admin") || g.contains("sprint.coordinate"));
+                if !can_coord {
+                    anyhow::bail!("REFUSED: jobs_reserve_claim seat mismatch");
+                }
+            }
+            st.reserves.insert(seat.to_owned(), card_id.to_owned());
+            Ok(json!(true))
+        })?;
+        json_to_starlark(&v, eval.heap(), 0).map_err(starlark::Error::new_other)
+    }
+
+    // jobs_reserve_release for a caller that goes on when the ledger refuses the release: the answer as {"ok", "why"}.
+    fn jobs_try_reserve_release<'v>(seat: &str, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<Value<'v>> {
+        let v = try_live_or_local_answer(eval, "jobs_reserve_release", json!({"seat": seat}), |st| {
+            if st.caller.is_empty() || seat.is_empty() {
+                anyhow::bail!("REFUSED: jobs_reserve_release requires an authenticated transport caller and seat");
+            }
+            if seat != st.caller {
+                let can_coord = st
+                    .grants
+                    .get(&st.caller)
+                    .is_some_and(|g| g.contains("admin") || g.contains("sprint.coordinate"));
+                if !can_coord {
+                    anyhow::bail!("REFUSED: jobs_reserve_release seat mismatch");
+                }
+            }
+            st.reserves.remove(seat);
+            Ok(json!(true))
+        })?;
+        json_to_starlark(&v, eval.heap(), 0).map_err(starlark::Error::new_other)
+    }
+
     fn jobs_reserve_release<'v>(seat: &str, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<bool> {
         let v = try_live_or_local(eval, "jobs_reserve_release", json!({"seat": seat}), |st| {
             if st.caller.is_empty() || seat.is_empty() {
@@ -882,6 +957,16 @@ pub fn register_game_builtins(globals: &mut GlobalsBuilder) {
             Ok(json!(true))
         })?;
         Ok(v.as_bool().unwrap_or(false))
+    }
+
+    // bus_send for a caller that goes on when the bus refuses the send: the answer as {"ok", "why"}.
+    fn bus_try_send<'v>(to_seat: &str, kind: &str, body: Value<'v>, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<Value<'v>> {
+        let bj = starlark_to_plain_json(body, 0).map_err(starlark::Error::new_other)?;
+        let v = try_live_or_local_answer(eval, "bus_send", json!({"to_seat": to_seat, "kind": kind, "body": bj}), |st| {
+            st.messages.push(json!({"to": to_seat, "kind": kind, "body": bj}));
+            Ok(json!(true))
+        })?;
+        json_to_starlark(&v, eval.heap(), 0).map_err(starlark::Error::new_other)
     }
 
     fn bus_messages<'v>(eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<Value<'v>> {
