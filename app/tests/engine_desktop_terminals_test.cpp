@@ -20,6 +20,7 @@
 
 namespace {
 
+namespace core = nexus::core;
 using namespace nexus::app;
 using nexus::app::test::Desktop;
 using nexus::app::test::PerSessionMockHost;

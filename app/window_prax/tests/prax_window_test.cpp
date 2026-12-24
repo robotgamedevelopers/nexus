@@ -456,10 +456,10 @@ int main() {
         check(painter->paint(paint, paint_error), "drawn again: " + paint_error);
         nexus::app::engine::WindowPointerResult held;
         check(painter->pointer({Kind::Down, bx, cy}, 13.0, held), "a press");
-        check(painter->cancel(13.1), "cancel says a press was held");
+        check(painter->cancel(13.1, false), "cancel says a press was held");
         check(!painter->pointer({Kind::Up, bx, cy}, 13.2, held) && !held.clicked_selected,
               "its release is not the painter's and clicks nothing");
-        check(!painter->cancel(13.3), "with no press held, cancel says so");
+        check(!painter->cancel(13.3, false), "with no press held, cancel says so");
         check(painter->pointer({Kind::Down, bx, cy}, 13.4, held) && painter->pointer({Kind::Up, bx, cy}, 13.5, held),
               "after a cancel the band still takes a press");
 
@@ -564,6 +564,10 @@ int main() {
         paint_error.clear();
         check(paint_selected("3", "{}") && paint_error.empty(), "and a good one gives none: " + paint_error);
 
+        // The tab that had the keyboard is gone from the tree, and the keyboard with it: a click gives it again.
+        check(painter->pointer({Kind::Down, cx, cy}, 10.9, keyed) && painter->pointer({Kind::Up, cx, cy}, 10.95, keyed),
+              "a click gives a tab the keyboard");
+        check(paint_selected("3", "{}"), "the last of two selected: " + paint_error);
         check(!press(KeyKind::Other, false, 11.0, keyed), "any other key is not the strip's");
         check(press(KeyKind::Left, false, 11.1, keyed) && keyed.chosen_tab.value_or("") == "2",
               "and leaves the strip the keyboard, as v1's does");
