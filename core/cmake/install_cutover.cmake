@@ -1,5 +1,6 @@
-# Stages a complete $NEXUS_CORE_HOME ({boot, current, cores/<id>/core, apps/<hash>/{application.dylib|so|dll, manifest.bin, placed}, trusted_keys});
-# requires explicit file-backed SIGNATURE_FILE (or SIGN_KEY_FILE) and TRUSTED_KEYS_FILE (or pre-pinned ${CORE_HOME}/trusted_keys) — zero TOFU and zero argv private seeds.
+# Stages a complete $NEXUS_CORE_HOME ({boot, current, cores/<id>/core, apps/<hash>/{application.dylib|so|dll, [application_window.so,] manifest.bin, placed}, trusted_keys});
+# WINDOW_MODULE (optional): the window role's own module (application_window, row 4.3), signed and placed with the application.
+# Requires explicit file-backed SIGNATURE_FILE (or SIGN_KEY_FILE) and TRUSTED_KEYS_FILE (or pre-pinned ${CORE_HOME}/trusted_keys) — zero TOFU and zero argv private seeds.
 cmake_minimum_required(VERSION 3.20)
 
 if(NOT DEFINED CORE_HOME OR "${CORE_HOME}" STREQUAL "")
@@ -28,6 +29,14 @@ elseif(NOT EXISTS "${CORE_HOME}/trusted_keys")
     message(FATAL_ERROR "install_cutover.cmake: TRUSTED_KEYS_FILE is required when ${CORE_HOME}/trusted_keys is not already pinned")
 endif()
 
+set(_window_args "")
+if(DEFINED WINDOW_MODULE AND NOT "${WINDOW_MODULE}" STREQUAL "")
+    if(NOT EXISTS "${WINDOW_MODULE}")
+        message(FATAL_ERROR "install_cutover.cmake: WINDOW_MODULE does not exist ('${WINDOW_MODULE}')")
+    endif()
+    set(_window_args --window-module "${WINDOW_MODULE}")
+endif()
+
 set(_temp_sig_file "")
 if(DEFINED SIGNATURE_FILE AND NOT "${SIGNATURE_FILE}" STREQUAL "")
     if(NOT EXISTS "${SIGNATURE_FILE}")
@@ -40,7 +49,7 @@ elseif(DEFINED SIGN_KEY_FILE AND NOT "${SIGN_KEY_FILE}" STREQUAL "")
     endif()
     set(_temp_sig_file "${CORE_HOME}.cutover-app.sig")
     execute_process(
-        COMMAND "${CORE_BIN}" sign-app --key "${SIGN_KEY_FILE}" --app "${APP_LIB}" --out "${_temp_sig_file}"
+        COMMAND "${CORE_BIN}" sign-app --key "${SIGN_KEY_FILE}" --app "${APP_LIB}" ${_window_args} --out "${_temp_sig_file}"
         RESULT_VARIABLE sign_rc OUTPUT_VARIABLE sign_out ERROR_VARIABLE sign_err)
     if(NOT sign_rc EQUAL 0)
         file(REMOVE "${_temp_sig_file}")
@@ -51,7 +60,7 @@ else()
     message(FATAL_ERROR "install_cutover.cmake: missing SIGNATURE_FILE (or SIGN_KEY_FILE); refusing unsigned install")
 endif()
 
-set(cmd "${CORE_BIN}" install --root "${CORE_HOME}" --executable "${CORE_BIN}" --install-boot --app "${APP_LIB}" --signature-file "${_effective_sig_file}")
+set(cmd "${CORE_BIN}" install --root "${CORE_HOME}" --executable "${CORE_BIN}" --install-boot --app "${APP_LIB}" ${_window_args} --signature-file "${_effective_sig_file}")
 if(DEFINED TRUSTED_KEYS_FILE AND NOT "${TRUSTED_KEYS_FILE}" STREQUAL "")
     list(APPEND cmd --trusted-keys "${TRUSTED_KEYS_FILE}")
 endif()

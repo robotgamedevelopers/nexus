@@ -272,7 +272,7 @@ std::string trim_copy(std::string_view s) {
     return std::string(s);
 }
 
-std::string build_macos_antigravity_profile(bool with_project) {
+std::string build_macos_antigravity_profile(bool with_project, bool with_child_socket = false) {
     std::string p =
         "(version 1)\n"
         "(deny default)\n"
@@ -298,6 +298,9 @@ std::string build_macos_antigravity_profile(bool with_project) {
     if (with_project) {
         p += "(allow process-exec file-read* file-map-executable (literal \"/usr/bin/nc\"))\n";
         p += "(allow network-outbound (literal (param \"SOCKET\")))\n";
+        if (with_child_socket) {
+            p += "(allow network-outbound (literal (param \"SOCKET_CHILD\")))\n";
+        }
     }
     return p;
 }
@@ -825,21 +828,57 @@ std::string render_antigravity_worker_agent_md(const AntigravityRoomConfig& cfg)
     return body;
 }
 
-std::string render_antigravity_mcp_config_json(std::string_view mcp_socket, std::optional<int> dial_fd) {
-    JsonValue::Array args;
-    std::string command;
+SeatMcpStdioCommand build_mcp_stdio_command(std::string_view mcp_socket, std::optional<int> dial_fd,
+                                            std::string_view mcp_bridge_bin) {
+    SeatMcpStdioCommand out;
     if (dial_fd.has_value()) {
-        command = "nexus-sandbox";
-        args.emplace_back("dial");
-        args.emplace_back("--fd");
-        args.emplace_back(std::to_string(*dial_fd));
+        out.command = mcp_bridge_bin.empty() ? "nexus-sandbox" : std::string(mcp_bridge_bin);
+        out.args = {"dial", "--fd", std::to_string(*dial_fd)};
+    } else if (!mcp_bridge_bin.empty()) {
+        out.command = std::string(mcp_bridge_bin);
+        out.args = {"dial", "--socket", std::string(mcp_socket)};
     } else {
-        command = "/usr/bin/nc";
-        args.emplace_back("-U");
-        args.emplace_back(std::string(mcp_socket));
+        out.command = "/usr/bin/nc";
+        out.args = {"-U", std::string(mcp_socket)};
     }
+    return out;
+}
+
+std::string render_claude_mcp_config_json(std::string_view mcp_socket, std::optional<int> dial_fd,
+                                          std::string_view mcp_bridge_bin) {
+    const auto cmd = build_mcp_stdio_command(mcp_socket, dial_fd, mcp_bridge_bin);
+    JsonValue::Array args;
+    for (const auto& a : cmd.args) args.emplace_back(a);
+
     JsonValue::Object server;
-    server["command"] = command;
+    server["type"] = "stdio";
+    server["command"] = cmd.command;
+    server["args"] = JsonValue(std::move(args));
+
+    JsonValue::Object servers;
+    servers["nexus"] = JsonValue(std::move(server));
+
+    JsonValue::Object root;
+    root["mcpServers"] = JsonValue(std::move(servers));
+    return JsonValue(std::move(root)).dump() + "\n";
+}
+
+std::vector<std::string> codex_approved_mcp_tools() {
+    return {"nexus_roadmap", "nexus_cairn", "nexus_secrets", "nexus_registry", "nexus_bus_status", "nexus_config",
+            "nexus_reserve", "nexus_tools", "nexus_bus_send", "nexus_github", "nexus_ssh", "nexus_sprint",
+            "nexus_fleet", "nexus_sandbox", "nexus_go_cache_clean", "nexus_ask_secret", "nexus_health",
+            "nexus_own", "nexus_duty", "nexus_source", "nexus_rough_edge", "nexus_asked", "nexus_ui",
+            "nexus_version", "nexus_discord", "nexus_bsky", "nexus_mail"};
+}
+
+std::string render_antigravity_mcp_config_json(std::string_view mcp_socket, std::optional<int> dial_fd,
+                                               std::string_view mcp_bridge_bin) {
+    const auto cmd = build_mcp_stdio_command(mcp_socket, dial_fd, mcp_bridge_bin);
+    JsonValue::Array args;
+    for (const auto& a : cmd.args) args.emplace_back(a);
+
+    JsonValue::Object server;
+    server["command"] = cmd.command;
     server["args"] = JsonValue(std::move(args));
     server["eager"] = true;
 
@@ -923,7 +962,7 @@ Status write_antigravity_room(const AntigravityRoomConfig& cfg) {
         st = open_or_mkdir_chain(cfg.home_dir, {"room", ".agents"}, agents_dir_fd);
         if (!st.is_ok()) return st;
         st = write_private_file_at(agents_dir_fd, "mcp_config.json",
-                                   render_antigravity_mcp_config_json(cfg.mcp_socket, cfg.dial_fd));
+                                   render_antigravity_mcp_config_json(cfg.mcp_socket, cfg.dial_fd, cfg.mcp_bridge_bin));
         ::close(agents_dir_fd);
         if (!st.is_ok()) return st;
     }
@@ -963,9 +1002,48 @@ Status write_antigravity_room(const AntigravityRoomConfig& cfg) {
 
     if (cfg.include_project_tools && (!cfg.mcp_socket.empty() || cfg.dial_fd.has_value())) {
         st = write_win32_file(agents_dir, "mcp_config.json",
-                              render_antigravity_mcp_config_json(cfg.mcp_socket, cfg.dial_fd));
+                              render_antigravity_mcp_config_json(cfg.mcp_socket, cfg.dial_fd, cfg.mcp_bridge_bin));
         if (!st.is_ok()) return st;
     }
+    return Status::ok();
+#endif
+}
+
+Status remove_antigravity_mcp_config_nofol(const std::string& home_dir) {
+    if (home_dir.empty()) return Status::ok();
+#if !defined(_WIN32)
+    const int home_fd = ::open(home_dir.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (home_fd < 0) {
+        if (errno == ENOENT) return Status::ok();
+        return Status::refused("Antigravity account_home is a symlink or inaccessible: " + home_dir);
+    }
+    const int room_fd = ::openat(home_fd, "room", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    const int room_err = errno;
+    ::close(home_fd);
+    if (room_fd < 0) {
+        if (room_err == ENOENT) return Status::ok();
+        return Status::refused("Antigravity room directory is a symlink or inaccessible");
+    }
+    const int agents_fd = ::openat(room_fd, ".agents", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    const int agents_err = errno;
+    ::close(room_fd);
+    if (agents_fd < 0) {
+        if (agents_err == ENOENT) return Status::ok();
+        return Status::refused("Antigravity .agents directory is a symlink or inaccessible");
+    }
+    struct stat lst{};
+    if (::fstatat(agents_fd, "mcp_config.json", &lst, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(lst.st_mode)) {
+        ::close(agents_fd);
+        return Status::refused("Antigravity mcp_config.json is unexpectedly a directory");
+    }
+    const int rc = ::unlinkat(agents_fd, "mcp_config.json", 0);
+    const int unlink_err = errno;
+    ::close(agents_fd);
+    if (rc == 0 || unlink_err == ENOENT) return Status::ok();
+    return Status::failed("cannot unlink Antigravity mcp_config.json");
+#else
+    std::error_code ec;
+    std::filesystem::remove(std::filesystem::path(home_dir) / "room" / ".agents" / "mcp_config.json", ec);
     return Status::ok();
 #endif
 }
@@ -1052,6 +1130,20 @@ std::vector<std::string> claude_effort_args(std::string_view effort) {
     return {"--effort=" + std::string(effort)};
 }
 
+std::string codex_shell_no_keychain_setting() {
+    std::map<std::string, std::string> env;
+    add_no_keychain_git_env(env);
+    std::string out = "shell_environment_policy.set={";
+    bool first = true;
+    for (const auto& [name, value] : env) {
+        if (!first) out += ", ";
+        first = false;
+        out += name + "=" + JsonValue(value).dump();
+    }
+    out += "}";
+    return out;
+}
+
 std::vector<std::string> codex_config_overrides(const WallOptions& wall, std::string_view model,
                                                 std::string_view effort, bool with_project_tools,
                                                 unsigned max_subagents) {
@@ -1081,6 +1173,9 @@ std::vector<std::string> codex_config_overrides(const WallOptions& wall, std::st
             out.push_back("sandbox_workspace_write.writable_roots=" + JsonValue(std::move(roots)).dump());
         }
     }
+    // Walled and admin alike, as v1: the no-keychain names again for Codex's shell (codex_shell_no_keychain_setting).
+    out.push_back("-c");
+    out.push_back(codex_shell_no_keychain_setting());
     if (with_project_tools) {
         out.push_back("-c");
         out.push_back("features.multi_agent=true");
@@ -1088,6 +1183,23 @@ std::vector<std::string> codex_config_overrides(const WallOptions& wall, std::st
         // CHILD_EFFORT; startup_text.cpp child_choice_line).
         out.push_back("-c");
         out.push_back("agents.default_subagent_reasoning_effort=\"medium\"");
+        if (!wall.mcp_socket.empty() || wall.dial_fd.has_value()) {
+            const auto cmd = build_mcp_stdio_command(wall.mcp_socket, wall.dial_fd, wall.mcp_bridge_bin);
+            JsonValue::Array args_arr;
+            for (const auto& a : cmd.args) args_arr.emplace_back(a);
+            out.push_back("-c");
+            out.push_back("mcp_servers.nexus.command=" + JsonValue(cmd.command).dump());
+            out.push_back("-c");
+            out.push_back("mcp_servers.nexus.args=" + JsonValue(std::move(args_arr)).dump());
+            out.push_back("-c");
+            out.push_back("mcp_servers.nexus.startup_timeout_sec=15");
+            out.push_back("-c");
+            out.push_back("mcp_servers.nexus.tool_timeout_sec=" + std::to_string(kCodexToolTimeoutSeconds));
+            for (const auto& tool_name : codex_approved_mcp_tools()) {
+                out.push_back("-c");
+                out.push_back("mcp_servers.nexus.tools." + tool_name + ".approval_mode=\"approve\"");
+            }
+        }
     }
     out.push_back("-c");
     out.push_back("agents.max_concurrent_threads_per_session=" + std::to_string(clamp_max_subagents(max_subagents)));
@@ -1655,6 +1767,10 @@ Status wrap_with_wall(Harness harness, const WallOptions& wall, const std::vecto
             out_argv.push_back("--dial-fd");
             out_argv.push_back(std::to_string(*wall.dial_fd));
         }
+        if (wall.child_dial_fd.has_value() && wall.child_dial_fd != wall.dial_fd) {
+            out_argv.push_back("--dial-fd");
+            out_argv.push_back(std::to_string(*wall.child_dial_fd));
+        }
         out_argv.push_back("--");
         out_argv.insert(out_argv.end(), inner_argv.begin(), inner_argv.end());
         return Status::ok();
@@ -1723,6 +1839,10 @@ Status build_launch_spec(const HarnessLaunchOptions& opts, HarnessLaunchSpec& ou
                                                     : opts.walled_by_engine ? ClaudePermissionGuard::engine_wall
                                                                             : ClaudePermissionGuard::none);
                 inner.insert(inner.end(), turn.begin(), turn.end());
+                if (opts.include_project_tools && !opts.claude_mcp_config.empty()) {
+                    inner.push_back("--mcp-config");
+                    inner.push_back(opts.claude_mcp_config);
+                }
             }
             return wrap_with_wall(opts.harness, opts.wall, inner, out.argv);
         }
@@ -1779,12 +1899,18 @@ Status build_launch_spec(const HarnessLaunchOptions& opts, HarnessLaunchSpec& ou
                     "-D", "ROOM=" + (proj && !opts.wall.cwd.empty() ? opts.wall.cwd : opts.account_home + "/room"),
                     "-D", "TMP=" + opts.account_home + "/tmp",
                 };
+                const bool child_sock =
+                    proj && !opts.wall.child_mcp_socket.empty() && opts.wall.child_mcp_socket != opts.wall.mcp_socket;
                 if (proj) {
                     cmd.push_back("-D");
                     cmd.push_back("SOCKET=" + opts.wall.mcp_socket);
+                    if (child_sock) {
+                        cmd.push_back("-D");
+                        cmd.push_back("SOCKET_CHILD=" + opts.wall.child_mcp_socket);
+                    }
                 }
                 cmd.push_back("-p");
-                cmd.push_back(build_macos_antigravity_profile(proj));
+                cmd.push_back(build_macos_antigravity_profile(proj, child_sock));
                 cmd.push_back(opts.binary);
                 cmd.insert(cmd.end(), tail.begin(), tail.end());
                 out.argv = std::move(cmd);

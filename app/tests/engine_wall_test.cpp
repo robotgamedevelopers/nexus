@@ -7,10 +7,12 @@
 //  5. Inherited fds > 2 closed before execve in nexus-wall-exec
 //  6. Jobs allow_network=true gated on explicit jobs.network capability
 //  7. Production UnifiedServerEngine defaults to real make_os_process_host() (MockProcessHost opt-in)
+#include "claude_token_fixture.h"
 #include "app/engine/engine.h"
 #include "app/migration/v1_json.h"
 #include "app/engine/wall_enforcer.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -472,6 +474,58 @@ void test_walled_job_and_driver_enforcement() {
         vs.wall.ro_paths.clear();
         vs.wall.rw_paths = {(state_dir / "store").string()};
         CHECK(!eng.jobs().submit(vs, rec).ok());
+
+        // The seat keys' wrapping key beside the state dir (t-sp-later-vault) is on the floor too.
+        fs::create_directories(state_dir.string() + "-vault-wrap", ec);
+        vs.name = "wall-vault-wrap-ro";
+        vs.wall.rw_paths = {allowed_dir.string()};
+        vs.wall.ro_paths = {state_dir.string() + "-vault-wrap"};
+        CHECK(!eng.jobs().submit(vs, rec).ok());
+
+        // The directory the server actually resolved (NEXUS_VAULT_WRAP_DIR or the store's own) is on both floors,
+        // and so is every directory holding it: refused as a grant, and denied in the plan.
+        const fs::path custom_parent = root / "keys-elsewhere";
+        const fs::path custom_wrap = custom_parent / "vault-wrap";
+        fs::create_directories(custom_wrap / "sub", ec);
+        engine::PlatformWallEnforcer wenf(state_dir.string());
+        wenf.add_vault_wrap_dir(custom_wrap.string());
+        // The enforcer keeps resolved paths (on macOS the temp dir is under /private/var): compare them so.
+        auto canon = [](const std::string& p) { return fs::weakly_canonical(fs::path(p)).generic_string(); };
+        auto holds = [&](const std::vector<std::string>& list, const std::string& want) {
+            return std::any_of(list.begin(), list.end(), [&](const std::string& d) { return canon(d) == canon(want); });
+        };
+        CHECK(holds(wenf.vault_wrap_dirs(), state_dir.string() + "-vault-wrap"));
+        CHECK(holds(wenf.vault_wrap_dirs(), custom_wrap.string()));
+        jobs::WallSpec wspec;
+        wspec.profile_id = "emma";
+        wspec.rw_paths = {allowed_dir.string()};
+        nexus::app::wall::WallPolicySpec built;
+        CHECK(wenf.build_job_policy(wspec, allowed_dir.string(), {"/bin/true"}, {}, false, built).ok());
+        CHECK(holds(built.deny_dirs, custom_wrap.string()));
+#if defined(__APPLE__)
+        // A driver's wall denies it too: its profile names the directory, though no grant holds it (a system root every
+        // driver may read could).
+        {
+            drv::SessionConfig dcfg;
+            dcfg.session_id = "wrap-key-driver";
+            dcfg.ai_name = "emma";
+            dcfg.project_dir = allowed_dir.string();
+            drv::HarnessLaunchOptions dl;
+            std::vector<std::string> dargv = {"/bin/sh"};
+            std::vector<int> dfds;
+            const auto dst = wenf.wrap_driver(dcfg, dl, dargv, dfds);
+            CHECK(dst.is_ok());
+            for (int fd : dfds) ::close(fd);
+            std::string all;
+            for (const std::string& a : dargv) all += a + "\n";
+            CHECK(all.find(canon(custom_wrap.string())) != std::string::npos);
+        }
+#endif
+        for (const fs::path& bad : {custom_wrap, custom_parent, custom_wrap / "sub"}) {
+            wspec.ro_paths = {bad.string()};
+            const auto refused = wenf.build_job_policy(wspec, allowed_dir.string(), {"/bin/true"}, {}, false, built);
+            CHECK(!refused.ok() && refused.what.find("wrapping key directory") != std::string::npos);
+        }
     }
 
     // 4. [Item 3] Sensitive credential dirs (.ssh, .config/nova-bus, .config/nova-secrets) refused!
@@ -1280,6 +1334,47 @@ void test_walled_job_and_driver_enforcement() {
             CHECK(dwrap_st.is_ok());
             for (int fd : ada_dfds) ::close(fd);
 
+            // Row 1.3: in production the seat endpoints' config lives in ~/.nexus/mcp/<seat>/<endpoint>. The driver's
+            // wall reads its own seat's endpoint and nothing else there; wall_floor keeps no ~/.nexus/mcp (nor
+            // ~/.nexus/server/mcp, where nothing lives) exception, so no other read grant reaches any seat's.
+            {
+                const fs::path ada_ep = prod_state / "mcp" / "ada" / "ep-1-1";
+                const fs::path bob_ep = prod_state / "mcp" / "bob" / "ep-1-2";
+                fs::create_directories(ada_ep / "nested");
+                fs::create_directories(bob_ep);
+                auto wrap_with_mcp_dir = [&](const fs::path& dir) {
+                    drv::HarnessLaunchOptions lo;
+                    lo.mcp_config_dir = dir.string();
+                    std::vector<std::string> argv = {"/bin/sh"};
+                    std::vector<int> fds;
+                    const auto st = custom_enf.wrap_driver(ada_dcfg, lo, argv, fds);
+                    for (int fd : fds) ::close(fd);
+                    return st.is_ok();
+                };
+                CHECK(wrap_with_mcp_dir(ada_ep));
+                CHECK(!wrap_with_mcp_dir(bob_ep));
+                CHECK(!wrap_with_mcp_dir(prod_state / "mcp" / "ada"));
+                CHECK(!wrap_with_mcp_dir(prod_state / "mcp"));
+                CHECK(!wrap_with_mcp_dir(ada_ep / "nested"));
+                fs::create_directories(prod_state / "mcp" / "ada" / "other");
+                CHECK(!wrap_with_mcp_dir(prod_state / "mcp" / "ada" / "other"));  // not an ep- endpoint directory
+
+                for (const fs::path& ep : {ada_ep, bob_ep}) {
+                    jobs::WallSpec job_ws = ada_ws;
+                    job_ws.ro_paths = {ep.string()};
+                    core::held::SpawnRequest job_req;
+                    job_req.directory = ada_work.string();
+                    job_req.argv = {"/bin/sh"};
+                    CHECK(!custom_enf.wrap(job_ws, job_req).ok());
+                }
+                std::vector<std::string> dropped;
+                const auto kept = nexus::app::wall::wall_floor(
+                    {ada_ep.string(), (pat_home / ".nexus" / "server" / "mcp" / "ada").string()}, ada_work.string(),
+                    pat_home.string(), {}, &dropped);
+                CHECK(kept.empty());
+                CHECK(dropped.size() == 2u);
+            }
+
             // Refusals in production layout: Documents, .ssh, prod_core, custom_app_core (with NEXUS_CORE_HOME unset!),
             // ancestor write over custom_app_core, accounts/*, sibling bob work/tmp/ais, and symlinked project_dir.
             for (const fs::path& bad_p : {pat_docs, pat_ssh, pat_home, prod_core, custom_app_core,
@@ -1467,9 +1562,10 @@ void test_walled_job_and_driver_enforcement() {
                     CHECK(cstate_enf.check_state_dir_allowlist("ada", firm_cs + "/server/ais/ada/memory/notes.md", "row116_firm").ok());
                     CHECK(!cstate_enf.check_state_dir_allowlist("ada", cs + "/accounts/ada-acct", "row22_shared_acct_refused", "ada-acct").ok());
                     CHECK(!cstate_enf.check_state_dir_allowlist("ada", cs + "/accounts/ada-acct", "row22_job_no_acct", "").ok());
-                    // Row 1.3 (<state>/mcp/<own_seat>): allowed read-only (!is_write), refused for writes, cross-seat, and /mcp root:
-                    CHECK(cstate_enf.check_state_dir_allowlist("ada", cs + "/mcp/ada/ep-1", "row13_ro", {}, false, false).ok());
-                    CHECK(cstate_enf.check_state_dir_allowlist("ada", firm_cs + "/mcp/ada/ep-1/claude-mcp.json", "row13_firm_ro", {}, true, false).ok());
+                    // Row 1.3: the state allow-list has no <state>/mcp rule at all (the driver's own endpoint directory is
+                    // held to its exact place in validate_policy_paths, not here): every mcp path is refused here.
+                    CHECK(!cstate_enf.check_state_dir_allowlist("ada", cs + "/mcp/ada/ep-1", "row13_ro", {}, false, false).ok());
+                    CHECK(!cstate_enf.check_state_dir_allowlist("ada", firm_cs + "/mcp/ada/ep-1/claude-mcp.json", "row13_firm_ro", {}, true, false).ok());
                     CHECK(!cstate_enf.check_state_dir_allowlist("ada", cs + "/mcp/ada/ep-1", "row13_rw_refused", {}, false, true).ok());
                     CHECK(!cstate_enf.check_state_dir_allowlist("ada", cs + "/mcp/bob/ep-1", "row13_other_ro", {}, false, false).ok());
                     CHECK(!cstate_enf.check_state_dir_allowlist("ada", upper_cs + "/MCP/BOB/ep-1", "row13_upper_other", {}, true, false).ok());
@@ -1486,7 +1582,7 @@ void test_walled_job_and_driver_enforcement() {
                         core::held::SpawnRequest mr;
                         mr.directory = cstate_work_ada.string();
                         mr.argv = {"/bin/sh"};
-                        CHECK(cstate_enf.wrap(mcp_ro_ok, mr).ok());
+                        CHECK(!cstate_enf.wrap(mcp_ro_ok, mr).ok());  // a job's read grant never reaches it
 
                         jobs::WallSpec mcp_rw_bad = mcp_ro_ok;
                         mcp_rw_bad.ro_paths.clear();
@@ -1608,7 +1704,9 @@ void test_walled_job_and_driver_enforcement() {
                     // persisted before crash while idle ada's driver already exited):
                     const fs::path crash_state = root / "crash_live_seat_state";
                     const fs::path bob_quick_sh = allowed_dir / "bob_quick_driver.sh";
-                    write_file(bob_quick_sh, "#!/bin/sh\nsleep 1\n");
+                    // It lives until the start has written to it: on a loaded machine a driver that slept a second and
+                    // left was gone before the first line, and the start failed with EPIPE.
+                    write_file(bob_quick_sh, "#!/bin/sh\nread line\nsleep 1\n");
                     ::chmod(bob_quick_sh.c_str(), 0755);
                     const pid_t orphan_bob_pid = ::fork();
                     if (orphan_bob_pid == 0) {
@@ -2053,6 +2151,7 @@ void test_walled_job_and_driver_enforcement() {
                                    R"({"version":2,"ais":[{"name":"adminai","admin":true,"accounts":["shared-claude"]},{"name":"ada","accounts":["shared-claude"]},{"name":"stella","accounts":["shared-claude"]}]})");
                         write_file(desk_state / "nexus-config/driver-launch.json",
                                    R"({"version":1,"binaries":{"claude":"/bin/sh"}})");
+                        nexus::app::test::store_claude_fixture_tokens(desk_state / "nexus-config");
 
                         drv::MockProcessHost srv_mock;
                         engine::EngineConfig scfg_eng;

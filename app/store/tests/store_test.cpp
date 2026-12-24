@@ -10,6 +10,7 @@
 #include <vector>
 
 #if !defined(_WIN32)
+#include <fcntl.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -848,9 +849,12 @@ void test_floor_publish_failures() {
             std::uint64_t ack = 99;
             const auto write = [](Transaction& tx) { return tx.put("t", "b", bytes_of("second")); };
             const Status result = s->transact(write, &ack);
-            CHECK(result.code() == Status::Code::Failed);
-            CHECK(s->failed() && s->seq() == 1 && ack == 99 && watches == 0);
             const bool uncertain = stage == Stage::DirectorySync;
+            // Row 3.8 (ENG-4): the directory-sync stage leaves the batch in the synced log, so it answers Uncertain
+            // (it was Failed, which callers took as "nothing written"); the other stages trim the log and stay Failed.
+            CHECK(result.code() == (uncertain ? Status::Code::Uncertain : Status::Code::Failed));
+            CHECK(s->outcome_uncertain() == uncertain);
+            CHECK(s->failed() && s->seq() == 1 && ack == 99 && watches == 0);
             CHECK((fs.durable_size("publish/log") > first_size) == uncertain);
             CHECK(s->close().is_ok());
 
@@ -892,7 +896,10 @@ void test_sync_failure_ack_and_recovery() {
             };
             ack = 99;
             const Status result = s->transact(write, &ack);
-            CHECK(result.code() == Status::Code::Failed);
+            // Row 3.8 (ENG-4): when the trim fails the whole batch may survive (below), so it answers Uncertain (it
+            // was Failed); a trimmed log is a definite failure.
+            CHECK(result.code() == (fail_trim ? Status::Code::Uncertain : Status::Code::Failed));
+            CHECK(s->outcome_uncertain() == fail_trim);
             CHECK((result.message().find("failed to trim") != std::string::npos) == fail_trim);
             CHECK(s->failed() && ack == 99 && watches == 1 && s->seq() == 1);
             CHECK(s->transact(write, &ack).code() == Status::Code::Failed);
@@ -1669,6 +1676,51 @@ void test_os_real_flock_and_persistence() {
 }
 
 #if !defined(_WIN32)
+// lock_dir_at (row 5.3, the importer's pinned lock): the lock and its gate go to the directory the descriptor holds,
+// even when the name it was opened by now is a link to a directory elsewhere (swapped between the check and the lock).
+void test_os_lock_dir_at_follows_the_descriptor() {
+    namespace fs = std::filesystem;
+    const fs::path base = fs::current_path() / "a2_lock_at_test";
+    fs::remove_all(base);
+    fs::create_directories(base / "real");
+    fs::create_directories(base / "elsewhere");
+    const std::string real = (base / "real").string();
+    const std::string moved = (base / "real-moved").string();
+    const std::string elsewhere = (base / "elsewhere").string();
+    const int fd = ::open(real.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    CHECK(fd >= 0);
+    // The swap: the checked directory moves away and its name becomes a link to another directory.
+    fs::rename(real, moved);
+    fs::create_directory_symlink(elsewhere, real);
+
+    std::unique_ptr<FileLock> held;
+    CHECK(lock_dir_at(fd, real, LockMode::Exclusive, held).is_ok());
+    CHECK(held != nullptr);
+    CHECK(fs::exists(fs::path(moved) / kGateName));
+    CHECK(!fs::exists(fs::path(elsewhere) / kGateName));
+    {
+        auto os = make_os_fs();
+        std::unique_ptr<FileLock> other;
+        CHECK(os->lock(moved, LockMode::Exclusive, other).code() == Status::Code::Busy);
+        std::unique_ptr<FileLock> free_one;
+        CHECK(os->lock(elsewhere, LockMode::Exclusive, free_one).is_ok());
+    }
+    held.reset();
+    ::close(fd);
+
+    // A descriptor that is not an open directory is refused.
+    const std::string file = (base / "plain").string();
+    std::FILE* f = std::fopen(file.c_str(), "w");
+    CHECK(f != nullptr);
+    if (f != nullptr) std::fclose(f);
+    const int ffd = ::open(file.c_str(), O_RDONLY | O_CLOEXEC);
+    std::unique_ptr<FileLock> none;
+    CHECK(lock_dir_at(ffd, file, LockMode::Exclusive, none).code() == Status::Code::Failed);
+    CHECK(lock_dir_at(-1, file, LockMode::Exclusive, none).code() == Status::Code::Failed);
+    if (ffd >= 0) ::close(ffd);
+    fs::remove_all(base);
+}
+
 void test_os_log_floor_truncation_and_torn_tail() {
     namespace fs = std::filesystem;
     const fs::path base = fs::current_path() / "a2_floor_test";
@@ -2148,6 +2200,7 @@ int main(int argc, char** argv) {
         test_os_real_flock_and_persistence();
 #if !defined(_WIN32)
         test_os_log_floor_truncation_and_torn_tail();
+        test_os_lock_dir_at_follows_the_descriptor();
 #endif
         test_concurrent_threads_single_store();
     }

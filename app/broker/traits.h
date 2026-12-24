@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
 #include <mutex>
@@ -76,6 +77,9 @@ struct CallerContext {
     HealthSnapshot health;
     VersionSnapshot versions;
     std::string account;
+    // The connection the request came over, when the transport has one: a client numbers its requests per connection,
+    // so an id is a replay only on its own.
+    std::string connection{};
 
     bool is_valid() const;
     const std::string& bound_account() const { return !account.empty() ? account : owner; }
@@ -128,27 +132,43 @@ public:
 
 class MemoryAuditSink final : public AuditSink {
 public:
+    // max_records 0 keeps every record; max_field 0 keeps every field whole. A server that lives for weeks gives both:
+    // the newest max_records are kept, and no field a caller chose is longer than max_field.
+    explicit MemoryAuditSink(std::size_t max_records = 0, std::size_t max_field = 0)
+        : max_records_(max_records), max_field_(max_field) {}
+
     void record(const AuditRecord& entry) override {
         std::lock_guard<std::mutex> lock(mu_);
         AuditRecord copy = entry;
         copy.sequence = ++next_seq_;
+        if (max_field_ != 0) {
+            for (std::string* f : {&copy.tool, &copy.action, &copy.target, &copy.capability, &copy.outcome, &copy.reason}) {
+                if (f->size() > max_field_) *f = f->substr(0, max_field_);
+            }
+        }
         records_.push_back(std::move(copy));
+        if (max_records_ != 0 && records_.size() > max_records_) records_.pop_front();
     }
     std::vector<AuditRecord> snapshot() const {
         std::lock_guard<std::mutex> lock(mu_);
-        return records_;
+        return {records_.begin(), records_.end()};
     }
 
 private:
     mutable std::mutex mu_;
     std::uint64_t next_seq_ = 0;
-    std::vector<AuditRecord> records_;
+    std::size_t max_records_;
+    std::size_t max_field_;
+    std::deque<AuditRecord> records_;
 };
 
 // Post-quantum TLS session descriptor negotiated by PqTlsTransport before any protocol bytes are sent.
 struct PqTlsSessionInfo {
     std::string tls_version, kex, cipher;
     bool peer_verified = false;
+    // The name the peer's certificate was verified for (empty when unverified); the outbound client requires it to be
+    // the host it dialled.
+    std::string verified_name;
 };
 
 using PqVerifyFn = std::function<bool(const PqTlsSessionInfo&, std::string&)>;

@@ -33,6 +33,15 @@ if(NOT TARGET nexus_app_store)
     add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../store" "${CMAKE_CURRENT_BINARY_DIR}/store" EXCLUDE_FROM_ALL)
 endif()
 
+# core/crypto is the one copy of the hashes and signatures (pq_sign.cpp calls it). Built here when app/drivers is
+# configured on its own; the unified build has already added core.
+if(NOT TARGET nexus_core_crypto)
+    if(NOT DEFINED NEXUS_CORE_TESTS)
+        set(NEXUS_CORE_TESTS OFF CACHE BOOL "" FORCE)
+    endif()
+    add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../core" "${CMAKE_CURRENT_BINARY_DIR}/core" EXCLUDE_FROM_ALL)
+endif()
+
 if(WIN32)
     set(drivers_os_process process_win32.cpp)
 else()
@@ -68,6 +77,8 @@ add_library(nexus_app_drivers_base STATIC
     agent_requests.cpp
     credits.h
     credits.cpp
+    bus_given.h
+    bus_given.cpp
     harness_update.h
     harness_update.cpp
     claude_renewal.h
@@ -81,10 +92,10 @@ add_library(nexus_app_drivers_base STATIC
 )
 target_include_directories(nexus_app_drivers_base PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_include_directories(nexus_app_drivers_base PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
-target_link_libraries(nexus_app_drivers_base PUBLIC nexus_app_store)
+target_link_libraries(nexus_app_drivers_base PUBLIC nexus_app_store nexus_core_crypto nexus_core_platform)
 target_compile_options(nexus_app_drivers_base PRIVATE ${app_drivers_warnings})
 
-add_library(nexus_app_drivers STATIC sessions.h sessions.cpp restart.cpp stderr_tail.h stderr_tail.cpp)
+add_library(nexus_app_drivers STATIC sessions.h sessions.cpp restart.cpp stderr_tail.h stderr_tail.cpp turn_end_undo.h)
 target_link_libraries(nexus_app_drivers PUBLIC nexus_app_drivers_base)
 target_compile_options(nexus_app_drivers PRIVATE ${app_drivers_warnings})
 
@@ -92,7 +103,7 @@ target_compile_options(nexus_app_drivers PRIVATE ${app_drivers_warnings})
 # driver. A Mock driver is never walled, so the library as shipped (nexus_app_drivers) refuses to start one for
 # anyone but the admin seat; only targets that link this variant get NEXUS_DRIVERS_MOCK_HARNESS=1. Nothing at run
 # time, and nothing a session's config or store record carries, can switch it on. Never link both variants.
-add_library(nexus_app_drivers_mock_on STATIC EXCLUDE_FROM_ALL sessions.h sessions.cpp restart.cpp stderr_tail.h stderr_tail.cpp)
+add_library(nexus_app_drivers_mock_on STATIC EXCLUDE_FROM_ALL sessions.h sessions.cpp restart.cpp stderr_tail.h stderr_tail.cpp turn_end_undo.h)
 target_link_libraries(nexus_app_drivers_mock_on PUBLIC nexus_app_drivers_base)
 target_compile_options(nexus_app_drivers_mock_on PRIVATE ${app_drivers_warnings})
 target_compile_definitions(nexus_app_drivers_mock_on PRIVATE NEXUS_DRIVERS_MOCK_HARNESS=1)

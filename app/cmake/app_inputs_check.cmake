@@ -2,6 +2,7 @@
 # 1. Refuses any .js, .ts, or .py runtime file and any node/python invocation under SOURCE_ROOT (tests/ excluded for planted fixtures,
 #    unless -DFILES=... or -DCOMMANDS=... is passed explicitly for planted check tests).
 # 2. Audits dynamic libraries loaded by BINARY (or -DLIBRARIES=... for planted check tests).
+#    -DALSO_ALLOWED=a,b: exact names a binary may load besides (the application module's libssl and libcrypto, row 1.11).
 cmake_minimum_required(VERSION 3.20)
 
 set(allowed_linux "^(libc\\.so\\.6|libm\\.so\\.6|libdl\\.so\\.2|libstdc\\+\\+\\.so\\.6|libgcc_s\\.so\\.1|ld-linux-x86-64\\.so\\.2|ld-linux-aarch64\\.so\\.1)$")
@@ -104,8 +105,12 @@ if(count EQUAL 0)
     message(FATAL_ERROR "build_unit_app_inputs: found no library loaded")
 endif()
 set(refused)
+string(REPLACE "," ";" also_allowed "${ALSO_ALLOWED}")
 foreach(library IN LISTS LIBRARIES)
     string(TOLOWER "${library}" lower)
+    if(lower IN_LIST also_allowed)
+        continue()
+    endif()
     if(lower MATCHES "prax")
         message(FATAL_ERROR "build_unit_app_inputs: ${library} loaded: app runtime A1 links no Prax")
     endif()

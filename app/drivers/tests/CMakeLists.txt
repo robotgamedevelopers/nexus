@@ -97,6 +97,13 @@ if(APP_DRIVERS_TESTS)
     add_test(NAME app_drivers_agent_requests COMMAND app_drivers_agent_requests_test)
     set_tests_properties(app_drivers_agent_requests PROPERTIES LABELS unit TIMEOUT 60)
 
+    # The drivers' signing calls: published vectors, ML-DSA-65 answers pinned from before they called core/crypto.
+    add_executable(app_drivers_pq_sign_test pq_sign_test.cpp)
+    target_link_libraries(app_drivers_pq_sign_test PRIVATE nexus_app_drivers_base)
+    target_compile_options(app_drivers_pq_sign_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_pq_sign COMMAND app_drivers_pq_sign_test)
+    set_tests_properties(app_drivers_pq_sign PROPERTIES LABELS unit TIMEOUT 60)
+
     # Renewing a Claude sign-in, part one (claude_renewal.cpp): the CLI's OAuth settings read as v1 #2140 reads them
     # (Claude Code 2.1.353), when a renewal is due, the endpoint's answer classified, and the harness update's check.
     # Files only in a directory of its own in the working directory; no network, no real time, no process.
@@ -117,7 +124,22 @@ if(APP_DRIVERS_TESTS)
         set_tests_properties(app_drivers_rooms PROPERTIES LABELS unit TIMEOUT 60)
     endif()
 
+    # Row 3.8 (after-commit): a failed preempt yield, a refused account release, and the exactness of a failed turn's
+    # undo. MemFs and scripted hosts only.
+    add_executable(app_drivers_after_commit_test after_commit_test.cpp)
+    target_link_libraries(app_drivers_after_commit_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_after_commit_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_after_commit COMMAND app_drivers_after_commit_test)
+    set_tests_properties(app_drivers_after_commit PROPERTIES LABELS unit TIMEOUT 60)
+
     # /restart of one AI (restart.cpp): the stop path, then a fresh driver; never refused; a sign-in hold stands.
+    # Row 5.3: a queued prompt whose transcript entry is written already opens its turn with no second entry.
+    add_executable(app_drivers_queued_shown_test queued_shown_test.cpp)
+    target_link_libraries(app_drivers_queued_shown_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_queued_shown_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_queued_shown COMMAND app_drivers_queued_shown_test)
+    set_tests_properties(app_drivers_queued_shown PROPERTIES LABELS unit TIMEOUT 60)
+
     add_executable(app_drivers_restart_test restart_test.cpp)
     target_link_libraries(app_drivers_restart_test PRIVATE nexus_app_drivers)
     target_compile_options(app_drivers_restart_test PRIVATE ${app_drivers_test_warnings})

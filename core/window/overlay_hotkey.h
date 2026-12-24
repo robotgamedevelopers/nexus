@@ -15,8 +15,4 @@ private:
     bool held_ = false;
 };
 
-inline bool overlay_hotkey_hides(bool visible, bool active) noexcept {
-    return visible && active;
-}
-
 }  // namespace nexus::core::window

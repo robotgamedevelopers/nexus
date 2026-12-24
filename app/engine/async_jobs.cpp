@@ -77,6 +77,11 @@ void AsyncJobCoordinator::drain_wake_pipe_nonblocking() {
     }
 }
 
+core::platform::native_handle AsyncJobCoordinator::wakeup_read_handle() {
+    std::lock_guard<std::mutex> lock(wake_read_mu_);
+    return wake_read_.valid() ? wake_read_.get() : core::platform::invalid_handle;
+}
+
 void AsyncJobCoordinator::wait_for_wakeup(int timeout_ms) {
     {
         std::lock_guard<std::mutex> lock(wake_read_mu_);
@@ -145,6 +150,7 @@ AsyncConnectionTag AsyncJobCoordinator::open_connection(std::uint64_t connection
         const std::uint64_t gen = ++next_generation_;
         active_connections_[connection_id] = gen;
         tag.generation = gen;
+        drop_dead_waiting_locked();
         prune_retired_jobs_locked();
     }
     for (auto& fn : cancels) {
@@ -197,6 +203,7 @@ void AsyncJobCoordinator::on_connection_closed(std::uint64_t connection_id) {
                 ++it;
             }
         }
+        drop_dead_waiting_locked();
         prune_retired_jobs_locked();
     }
     for (auto& fn : cancels) {
@@ -238,6 +245,7 @@ void AsyncJobCoordinator::on_ai_stopped(std::string_view ai_name) {
                 }
             }
         }
+        drop_dead_waiting_locked();
         prune_retired_jobs_locked();
     }
     for (auto& fn : cancels) {
@@ -306,6 +314,37 @@ void AsyncJobCoordinator::prune_retired_jobs_locked() {
     }
 }
 
+void AsyncJobCoordinator::worker_done_locked(JobRecord& rec) {
+    rec.worker_active = false;
+    if (!rec.holds_slot) return;
+    rec.holds_slot = false;
+    const auto next = descriptor_slots_.finish(rec.ai_key);
+    if (!next) return;
+    const auto it = waiting_work_.find(*next);
+    if (it == waiting_work_.end()) return;  // never: a job leaves both together
+    it->second.rec->waiting = false;
+    it->second.rec->holds_slot = true;
+    work_queue_.push_back(std::move(it->second));
+    waiting_work_.erase(it);
+    // The worker that ended this job, or finds it dead, takes the next one: no thread is started here.
+    if (!manual_executor_) worker_cv_.notify_one();
+}
+
+void AsyncJobCoordinator::drop_dead_waiting_locked() {
+    for (auto it = waiting_work_.begin(); it != waiting_work_.end();) {
+        JobRecord& rec = *it->second.rec;
+        if (rec.state == AsyncJobState::running) {
+            ++it;
+            continue;
+        }
+        (void)descriptor_slots_.drop(it->first);
+        rec.waiting = false;
+        rec.worker_active = false;
+        if (!rec.on_reply) retired_order_.push_back(rec.job_id);
+        it = waiting_work_.erase(it);
+    }
+}
+
 Status AsyncJobCoordinator::ensure_worker_capacity_locked() {
     if (manual_executor_) return Status{};
     if (force_thread_spawn_fault_) {
@@ -342,10 +381,21 @@ Status AsyncJobCoordinator::submit(AsyncJobSpec spec, std::uint64_t* out_job_id)
     if (!is_connection_active_locked(spec.conn)) {
         return {Code::closed, 0, "async job submit: connection is closed or generation expired"};
     }
-    if (running_count_locked() >= max_running_jobs_) {
+    // One AI's own jobs, waiting ones included, stay within the same bound, so its waiting calls cannot take the
+    // server's memory without limit.
+    std::size_t own = 0;
+    for (const auto& [jid, rec] : jobs_) {
+        (void)jid;
+        if (rec->state == AsyncJobState::running && rec->ai_key == key) ++own;
+    }
+    if (own >= max_running_jobs_) return {Code::busy, 0, limit_reached_message(max_running_jobs_)};
+    const bool holds = spec.work && spec.holds_descriptor;
+    const bool waits = holds && !descriptor_slots_.has_room();
+    // Every waiting job is in state running, and has neither a worker nor a descriptor: not one of those counted here.
+    if (!waits && running_count_locked() - waiting_work_.size() >= max_running_jobs_) {
         return {Code::busy, 0, limit_reached_message(max_running_jobs_)};
     }
-    if (spec.work) {
+    if (spec.work && !waits) {
         if (Status ws = ensure_worker_capacity_locked(); !ws.ok()) return ws;
     }
 
@@ -370,7 +420,13 @@ Status AsyncJobCoordinator::submit(AsyncJobSpec spec, std::uint64_t* out_job_id)
     jobs_.emplace(jid, rec);
     if (out_job_id) *out_job_id = jid;
 
+    if (holds && !descriptor_slots_.admit(jid, key)) {
+        rec->waiting = true;
+        waiting_work_.emplace(jid, WorkItem{rec, std::move(spec.work)});
+        return Status{};
+    }
     if (spec.work) {
+        rec->holds_slot = holds;
         work_queue_.push_back(WorkItem{rec, std::move(spec.work)});
         if (!manual_executor_) worker_cv_.notify_one();
     }
@@ -381,7 +437,7 @@ void AsyncJobCoordinator::clear_worker_active(const std::shared_ptr<JobRecord>& 
     if (!rec) return;
     std::lock_guard<std::mutex> lock(mu_);
     if (!rec->worker_active) return;
-    rec->worker_active = false;
+    worker_done_locked(*rec);
     if (rec->state != AsyncJobState::running && !rec->on_reply) {
         retired_order_.push_back(rec->job_id);
         prune_retired_jobs_locked();
@@ -472,7 +528,7 @@ void AsyncJobCoordinator::worker_loop() {
             item = std::move(work_queue_.front());
             work_queue_.pop_front();
             if (item.rec->state != AsyncJobState::running) {
-                item.rec->worker_active = false;
+                worker_done_locked(*item.rec);
                 if (!item.rec->on_reply) {
                     retired_order_.push_back(item.rec->job_id);
                     prune_retired_jobs_locked();
@@ -492,7 +548,7 @@ bool AsyncJobCoordinator::run_next_manual_work() {
             item = std::move(work_queue_.front());
             work_queue_.pop_front();
             if (item.rec->state == AsyncJobState::running) break;
-            item.rec->worker_active = false;
+            worker_done_locked(*item.rec);
             if (!item.rec->on_reply) {
                 retired_order_.push_back(item.rec->job_id);
                 prune_retired_jobs_locked();
@@ -516,7 +572,7 @@ bool AsyncJobCoordinator::finish_manual_worker(std::uint64_t job_id) {
                 work_queue_.erase(it);
                 was_running = (item.rec->state == AsyncJobState::running);
                 if (!was_running) {
-                    item.rec->worker_active = false;
+                    worker_done_locked(*item.rec);
                     if (!item.rec->on_reply) {
                         retired_order_.push_back(item.rec->job_id);
                         prune_retired_jobs_locked();
@@ -527,8 +583,8 @@ bool AsyncJobCoordinator::finish_manual_worker(std::uint64_t job_id) {
         }
         if (!item.rec) {
             const auto jit = jobs_.find(job_id);
-            if (jit == jobs_.end() || !jit->second->worker_active) return false;
-            jit->second->worker_active = false;
+            if (jit == jobs_.end() || !jit->second->worker_active || jit->second->waiting) return false;
+            worker_done_locked(*jit->second);
             if (jit->second->state != AsyncJobState::running && !jit->second->on_reply) {
                 retired_order_.push_back(job_id);
                 prune_retired_jobs_locked();
@@ -595,6 +651,7 @@ bool AsyncJobCoordinator::cancel_job(std::uint64_t job_id) {
                 prune_retired_jobs_locked();
             }
         }
+        drop_dead_waiting_locked();
     }
     if (cancel_fn) {
         try { cancel_fn(); } catch (...) {}
@@ -672,7 +729,10 @@ std::size_t AsyncJobCoordinator::check_deadlines(std::uint64_t now_ms) {
                 }
             }
         }
-        if (expired > 0) prune_retired_jobs_locked();
+        if (expired > 0) {
+            drop_dead_waiting_locked();
+            prune_retired_jobs_locked();
+        }
     }
     for (auto& fn : cancels) {
         try { fn(); } catch (...) {}
@@ -817,7 +877,7 @@ std::vector<AsyncJobSnapshot> AsyncJobCoordinator::snapshot_jobs() const {
         out.push_back(AsyncJobSnapshot{
             rec->job_id, rec->ai_name, rec->session_id, rec->conn, rec->tool_name,
             rec->started_at_ms, rec->deadline_ms, rec->state,
-            rec->group_alive, rec->worker_active, rec->replies_delivered});
+            rec->group_alive, rec->worker_active, rec->waiting, rec->replies_delivered});
     }
     return out;
 }
@@ -830,12 +890,18 @@ std::optional<AsyncJobSnapshot> AsyncJobCoordinator::snapshot_job(std::uint64_t 
     return AsyncJobSnapshot{
         rec->job_id, rec->ai_name, rec->session_id, rec->conn, rec->tool_name,
         rec->started_at_ms, rec->deadline_ms, rec->state,
-        rec->group_alive, rec->worker_active, rec->replies_delivered};
+        rec->group_alive, rec->worker_active, rec->waiting, rec->replies_delivered};
 }
 
 void AsyncJobCoordinator::set_max_running_jobs_for_test(std::size_t cap) {
     std::lock_guard<std::mutex> lock(mu_);
     max_running_jobs_ = cap;
+}
+
+void AsyncJobCoordinator::set_descriptor_slots(std::size_t slots) {
+    std::lock_guard<std::mutex> lock(mu_);
+    if (descriptor_slots_.running() != 0 || descriptor_slots_.waiting() != 0) return;
+    descriptor_slots_ = DescriptorSlots(slots);
 }
 
 void AsyncJobCoordinator::set_thread_spawn_fault_for_test(bool fail) {
@@ -855,6 +921,13 @@ void AsyncJobCoordinator::shutdown() {
             if (wi.rec) wi.rec->worker_active = false;
         }
         work_queue_.clear();
+        for (auto& [jid, wi] : waiting_work_) {
+            (void)jid;
+            wi.rec->waiting = false;
+            wi.rec->worker_active = false;
+        }
+        waiting_work_.clear();
+        descriptor_slots_ = DescriptorSlots(descriptor_slots_.slots());
         for (auto& [jid, rec] : jobs_) {
             (void)jid;
             if (rec->state == AsyncJobState::running) {

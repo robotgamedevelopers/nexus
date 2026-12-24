@@ -998,6 +998,7 @@ void WindowShell::sync_from_engine(sync::WindowSync& win,
                             dst.begin_ai_turn(open_turn);
                         }
                         transcripts_[t.session_id].adopt_synced_content(std::move(dst));
+                        transcripts_[t.session_id].set_session_id(t.session_id);
                         last_synced_transcript_raw_[t.session_id] = tx_rec->value;
                     }
                 }
@@ -1197,6 +1198,32 @@ UiAction WindowShell::click_native_tab(float px, float py, double now_sec) {
         if (!select_tab(tab->tab_id, now_sec).is_ok()) return {};
         return UiAction{UiActionKind::ActivateWidget, kInvalidNode, "tab.select", 0};
     }
+    return click_active_tab(now_sec);
+}
+
+bool WindowShell::tab_header_input_clear() const noexcept {
+    const bool secret_on_active = secrets_.is_open() &&
+                                  (secrets_.card().tab_id == 0 || secrets_.card().tab_id == tabs_.active_tab_id());
+    return lock_.draws_content() && !secret_on_active && !archive_question_open() &&
+           active_tab_menu() == TabMenuKind::None && !renderer_.has_open_menu_or_popup(live_tree_);
+}
+
+bool WindowShell::header_input(double now_sec, HeaderInput what) {
+    if (what == HeaderInput::Passing) {
+        lock_.tick(now_sec);
+        return lock_.draws_content();
+    }
+    if (lock_.draws_content() && lock_.input(now_sec)) return true;
+    if (what == HeaderInput::Press) {
+        pending_archive_.reset();
+        (void)request_unlock(now_sec);
+    }
+    return false;
+}
+
+UiAction WindowShell::click_active_tab(double now_sec) {
+    (void)now_sec;
+    const auto active = tabs_.active_tab_id();
     const auto* ids = tab_sessions(active);
     if (form_factor_ == FormFactor::Desktop && ids && ids->size() >= 2 &&
         open_tab_menu(active, TabMenuKind::SessionMenu).is_ok()) {
@@ -1281,6 +1308,11 @@ RenderedFrame WindowShell::render_active_frame(std::uint64_t anim_step, const sy
     painted_transcript_session_ = !secret_on_active && !frame.content_blanked && transcript != nullptr
                                       ? tab->session_id
                                       : 0;
+    // The header is shown and nothing covers it: no lock screen, no blanked content, no secret dialog, no question
+    // scrim. Whether the hand-drawn strip would show (show_tab_strip) is not asked: the game says what the header is.
+    // A menu or popup keeps it shown; input is gated live (tab_header_input_clear).
+    tab_header_shown_ = show_native_tabs && lock_.draws_content() && !frame.locked && !frame.content_blanked &&
+                        !secret_on_active && !question;
     return frame;
 }
 
@@ -1927,6 +1959,7 @@ void WindowShell::restore_handover_state(WindowHandoverState st) {
     for (const auto& kv : st.session_transcripts) {
         SessionTranscript tx;
         tx.restore_handover(kv.second);
+        tx.set_session_id(kv.first);
         transcripts_.emplace(kv.first, std::move(tx));
     }
     session_credits_ = std::move(st.session_credits);
@@ -1984,7 +2017,11 @@ void WindowShell::show_session_name_answer(std::uint64_t session_id, const sync:
     append_session_command_notice(session_id, std::move(answer));
 }
 
-SessionTranscript& WindowShell::transcript_for_session(std::uint64_t session_id) { return transcripts_[session_id]; }
+SessionTranscript& WindowShell::transcript_for_session(std::uint64_t session_id) {
+    SessionTranscript& tx = transcripts_[session_id];
+    tx.set_session_id(session_id);
+    return tx;
+}
 
 const SessionTranscript* WindowShell::find_transcript_for_session(std::uint64_t session_id) const noexcept {
     const auto it = transcripts_.find(session_id);
