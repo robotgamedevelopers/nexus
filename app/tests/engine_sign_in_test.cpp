@@ -150,7 +150,9 @@ struct Rig {
     template <class Pred> void until(Pred&& pred, const char* what) {
         const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(30);
         while (!pred()) {
-            if (std::chrono::steady_clock::now() > end) throw std::runtime_error(std::string("never came: ") + what);
+            if (std::chrono::steady_clock::now() > end) {
+                throw std::runtime_error(std::string("never came: ") + what + "; the window: " + desktop->window().secrets()->facts_json());
+            }
             desktop->pump(1);
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
