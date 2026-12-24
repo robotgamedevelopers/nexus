@@ -694,6 +694,7 @@ private:
         std::string marker;
         std::string name;
         std::vector<std::uint8_t> bytes;
+        std::string place;   // where the server put it, once it has
     };
     struct DraftUpload {
         std::uint64_t order = 0;     // when it was pressed (composer.h pressed_after)

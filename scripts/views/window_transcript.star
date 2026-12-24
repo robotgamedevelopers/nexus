@@ -113,6 +113,7 @@ def entry_look(kind, facts = {}, layer = {}, scale = 1):
             max_width_percent = ui["person_bubble_max_percent"],
             balanced = True,
             room_inset = _left_edge(config, scale) + room if panel else 0,
+            picture_gap = ui["footer_padding"] * scale,
             inks = style["message_inks"],
             text = reply_look(layer, "person", scale),
         )

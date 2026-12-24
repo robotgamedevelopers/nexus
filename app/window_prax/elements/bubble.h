@@ -6,6 +6,7 @@
 // balancedSentMaxWidth (:3432-3647).
 //
 //   {"kind": "bubble", "key", "look": <a look>, "text": "..."}                         text, drawn as an entry's is
+//       with "session": "<id>", a message of the person's on its way there: the images sent with it stand above it
 //   {"kind": "bubble", "key", "look": <a look>, "lines": [{"text", "role", "ink"}]}    a label a line
 //
 // A look (scripts/views/window_transcript.star entry_look), lengths in logical px at the text's scale:
@@ -13,6 +14,7 @@
 //   margin_right             px from the column's right edge
 //   raised                   it is its own layer over the column (what a person's and another AI's message are)
 //   fill, radius, outline_width, outline_ink, padding_x, padding_y, max_width_percent
+//   picture_gap              px between the images sent with it, and from the last of them to its bubble
 //   balanced                 its width is narrowed so its lines are even; `room_inset` px of the column are not its
 //   role, ink                of its one line, where what it shows is a line and not a message
 //   text                     how a message in it is drawn (window_reply.star reply_look)
@@ -40,6 +42,7 @@ struct BubbleLook {
     float max_width_percent = 100;
     bool balanced = false;
     float room_inset = 0;
+    float picture_gap = 0;
     PrKitTextRole role = PrKitTextRole_Body;
     std::optional<PrColor> ink;
     ReplyLook text;
@@ -89,6 +92,17 @@ private:
     std::uint64_t shapings_ = 0;
 };
 
+// What a person's message shows as words, its images drawn first in its row: each on its own, its corners rounded and
+// nothing round it, one under the other at the row's edge, and its line out of the words. `text` is the message as the
+// window sent it; a line whose image is not held, or did not decode, stays. `untouched`: no line went. v1.0.80
+// src/view.cpp sentPictures :3673.
+struct SentWords {
+    std::string text;
+    bool untouched = true;
+};
+SentWords declare_sent_pictures(Frame& f, ReplyDrawer& drawer, PrLayoutNode row, const BubbleLook& look,
+                                std::uint64_t session, const std::string& text, float column_width);
+
 // What a bubble under the entries draws with, lent by the transcript that holds it, so that its text is selected and its
 // links open as an entry's do.
 struct BubbleHost {
@@ -117,6 +131,7 @@ private:
     struct Spec {
         BubbleLook look;
         std::string text;
+        std::uint64_t session = 0;
         std::vector<Line> lines;
     };
     Spec spec_, next_;

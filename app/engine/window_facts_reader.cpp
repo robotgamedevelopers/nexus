@@ -129,6 +129,15 @@ ReplyImageHeld WindowFactsReader::reply_image(std::uint64_t session_id, std::str
     return out;
 }
 
+SentPictureHeld WindowFactsReader::sent_picture(std::uint64_t session_id, std::string_view line) const {
+    const auto* held = shell_ != nullptr ? shell_->sent_pictures().find(session_id, line) : nullptr;
+    return held != nullptr ? SentPictureHeld{held->bytes, held->width_px, held->height_px} : SentPictureHeld{};
+}
+
+std::string WindowFactsReader::sent_words(std::uint64_t session_id, const std::string& text) const {
+    return shell_ != nullptr ? shell_->sent_pictures().words(session_id, text) : text;
+}
+
 bool WindowFactsReader::draft(std::uint64_t session_id, WindowDraft& out) const {
     if (shell_ == nullptr) return false;
     const auto& drafts = shell_->composer_drafts();

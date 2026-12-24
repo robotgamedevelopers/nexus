@@ -159,6 +159,9 @@ public:
     // Texts parsed so far: likewise.
     std::uint64_t parses() const { return parses_.parses(); }
     PictureLoads& pictures() { return loads_; }
+    // The picture of an image the window holds itself (WindowFacts::sent_picture), kept for as long as the window keeps
+    // the image, so that one scrolled out of sight and back is there at once.
+    const PictureLoads::Picture* own_picture(Frame& f, const std::shared_ptr<const std::string>& bytes);
 
 private:
     struct Draw;     // one message being declared (reply.cpp, reply_table.cpp)
@@ -199,6 +202,7 @@ private:
     PrVec2 pressed_at_{};
     PictureLoads loads_;
     std::map<std::string, Held> images_;
+    std::map<const std::string*, PictureLoads::Handle> own_pictures_;
     std::uint64_t shapings_ = 0;
     std::uint64_t serial_ = 0, theme_ = 0;
     double lit_until_ = -1.0;

@@ -817,7 +817,39 @@ void test_reply_images_out_of_sight_are_let_go_and_read_again() {
     }
     win.on_link_reconnected();
     cache.sync_with_window(win);
-    CHECK(cache.find(id(8))->state == ReplyImageState::Refused && cache.find(id(8))->refusal_reason == "unreachable");
+    CHECK(cache.find(id(8))->state == ReplyImageState::Refused && cache.find(id(8))->refusal_reason == "unreachable 3");
+}
+
+// The images sent with a message: by its lines, first its files' markers, then their places.
+void test_sent_pictures() {
+    using namespace nexus::app::window;
+    const auto image = [](std::uint8_t width) {
+        std::vector<std::uint8_t> bytes = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 13, 'I', 'H', 'D', 'R',
+                                           0, 0, 0, width, 0, 0, 0, 9, 8, 2, 0, 0, 0};
+        return bytes;
+    };
+    SentPictures sent;
+    sent.keep(7, "[a.png (29 bytes) #1]", image(3));
+    sent.keep(7, "[notes.txt (3 bytes) #2]", {'a', 'b', 'c'});
+    CHECK(sent.find(7, "[a.png (29 bytes) #1]") != nullptr && sent.find(7, "[a.png (29 bytes) #1]")->width_px == 3);
+    CHECK(sent.find(8, "[a.png (29 bytes) #1]") == nullptr);        // another conversation's
+    CHECK(sent.find(7, "[notes.txt (3 bytes) #2]") == nullptr);     // no image
+    const std::string shown = "[a.png (29 bytes) #1]\n[notes.txt (3 bytes) #2]\nCompare";
+    const std::string text = "incoming/x/a.png\nincoming/y/notes.txt\nCompare";
+    sent.label(7, text, shown);
+    sent.placed(7, "[a.png (29 bytes) #1]", "incoming/x/a.png");
+    sent.placed(7, "[notes.txt (3 bytes) #2]", "incoming/y/notes.txt");
+    CHECK(sent.words(7, text) == shown && sent.words(8, text) == text && sent.words(7, "else") == "else");
+    // The same bytes under both names, so what is loaded of them is drawn on; the bubble gone, its place still has them.
+    CHECK(sent.find(7, "incoming/x/a.png")->bytes == sent.find(7, "[a.png (29 bytes) #1]")->bytes);
+    CHECK(sent.find(7, "incoming/y/notes.txt") == nullptr);
+    sent.forget(7, shown);
+    CHECK(sent.find(7, "[a.png (29 bytes) #1]") == nullptr && sent.find(7, "incoming/x/a.png") != nullptr);
+    // The oldest go past the bound.
+    for (std::size_t i = 0; i < SentPictures::kMost; ++i) sent.keep(7, "incoming/" + std::to_string(i), image(1));
+    CHECK(sent.find(7, "incoming/x/a.png") == nullptr && sent.find(7, "incoming/0") != nullptr);
+    sent.keep(7, "incoming/last", image(1));
+    CHECK(sent.find(7, "incoming/0") == nullptr && sent.find(7, "incoming/1") != nullptr);
 }
 
 void test_issue_1098_image_quote_rich_copy_and_math() {
@@ -3822,6 +3854,7 @@ int main() {
     test_session_menu_renders_and_selects_visible_rows();
     test_chrome_tabs_groups_drag_pips_undo_and_responsive();
     test_pending_dash_perimeter_snapping_all_64_steps();
+    test_sent_pictures();
     test_issue_1098_image_quote_rich_copy_and_math();
     test_reply_image_blob_names_session_and_refusal_reaches_slot();
     test_image_header_extents();

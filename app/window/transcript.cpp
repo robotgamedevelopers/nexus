@@ -370,6 +370,21 @@ ImageHeader inspect_image_header(const std::vector<std::uint8_t>& bytes) noexcep
     return hdr;
 }
 
+std::string image_refusal(const std::vector<std::uint8_t>& bytes, ImageHeader& header) {
+    namespace bound = common::image_extent;
+    header = inspect_image_header(bytes);
+    if (bytes.size() > bound::kMaxImageBytes) return "too-large " + std::to_string(bytes.size());
+    if (header.format == ImageFormat::Unknown) return "not-image";
+    if (header.width_px == 0 || header.height_px == 0) {
+        return std::string("damaged-header ") + (image_mime_type(header.format) + std::strlen("image/"));
+    }
+    if (header.width_px > bound::kMaxImageSide || header.height_px > bound::kMaxImageSide ||
+        std::uint64_t(header.width_px) * header.height_px > bound::kMaxImagePixels) {
+        return "image-too-big " + std::to_string(header.width_px) + "x" + std::to_string(header.height_px);
+    }
+    return {};
+}
+
 const ReplyImageSlot& ReplyImageCache::want(const std::string& key,
                                             std::string path,
                                             std::string blob_id,
@@ -414,19 +429,8 @@ void ReplyImageCache::deliver_blob(const std::string& key, std::vector<std::uint
     if (it == slots_.end() || it->second.state != ReplyImageState::Fetching) return;
     // Checked again as the server checked it, whatever server this is. The reason is a code, and its detail:
     // scripts/views/reply_images.star words it.
-    namespace bound = common::image_extent;
-    const ImageHeader hdr = inspect_image_header(bytes);
-    std::string why;
-    if (bytes.size() > bound::kMaxImageBytes) {
-        why = "too-large " + std::to_string(bytes.size());
-    } else if (hdr.format == ImageFormat::Unknown) {
-        why = "not-image";
-    } else if (hdr.width_px == 0 || hdr.height_px == 0) {
-        why = std::string("damaged-header ") + (image_mime_type(hdr.format) + std::strlen("image/"));
-    } else if (hdr.width_px > bound::kMaxImageSide || hdr.height_px > bound::kMaxImageSide ||
-               std::uint64_t(hdr.width_px) * hdr.height_px > bound::kMaxImagePixels) {
-        why = "image-too-big " + std::to_string(hdr.width_px) + "x" + std::to_string(hdr.height_px);
-    }
+    ImageHeader hdr;
+    std::string why = image_refusal(bytes, hdr);
     if (!why.empty()) {
         it->second.state = ReplyImageState::Refused;
         it->second.refusal_reason = std::move(why);
@@ -453,7 +457,7 @@ void ReplyImageCache::deliver_unreachable(const std::string& key, std::string re
     ++it->second.tries;
     if (it->second.tries >= kMaxTries) {
         it->second.state = ReplyImageState::Refused;
-        it->second.refusal_reason = reason.empty() ? std::string("unreachable") : std::move(reason);
+        it->second.refusal_reason = reason.empty() ? "unreachable " + std::to_string(kMaxTries) : std::move(reason);
     } else {
         it->second.state = ReplyImageState::Wanted;
         order_.push_back(key);

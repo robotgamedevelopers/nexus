@@ -898,6 +898,10 @@ void ReplyDrawer::begin(Frame& f) {
         sizings_.clear();
     }
     if (serial_ == f.serial) return;
+    // One that nothing but its own picture holds is gone from the window.
+    for (auto it = own_pictures_.begin(); it != own_pictures_.end();) {
+        it = !it->second || it->second->bytes.use_count() == 1 ? own_pictures_.erase(it) : std::next(it);
+    }
     const std::uint64_t last = std::exchange(serial_, f.serial);
     std::size_t held = 0;
     for (const auto& [key, image] : images_) held += image.bytes ? image.bytes->size() : 0;
@@ -910,6 +914,15 @@ void ReplyDrawer::begin(Frame& f) {
         held -= oldest->second.bytes ? oldest->second.bytes->size() : 0;
         images_.erase(oldest);
     }
+}
+
+const PictureLoads::Picture* ReplyDrawer::own_picture(Frame& f, const std::shared_ptr<const std::string>& bytes) {
+    auto& held = own_pictures_[bytes.get()];
+    if (!held) {
+        held = loads_.want(bytes, f.images, f.textures);
+        loads_.poll();   // a load that ended at once (a test's runner)
+    }
+    return held.get();
 }
 
 PrLayoutNode ReplyDrawer::box(Frame& f, PrLayoutNode parent, const ReplyLook& look, PrUiKey key) {

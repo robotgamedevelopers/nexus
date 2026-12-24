@@ -83,7 +83,9 @@ bool UnifiedWindowEngine::prompt_key(const std::string& key, double now_sec) {
         busy = served == sync::CursorState::Busy || served == sync::CursorState::Working;
     }
     // A full send counts what is still on its way too: the take goes after it.
-    const bool uploading = draft_upload_pending(sid);
+    // One message's files are on their way at a time, whichever conversation it is in: any other waits, as in v1
+    // (src/frame_host.cpp:2222).
+    const bool uploading = !draft_uploads_.empty();
     if (key == "Command+Enter" && !sending_bubbles(sid).empty()) ++queued;
 
     std::string state = "{\"key\":" + jl::json_escape(key) + ",\"text\":" + jl::json_escape(text);
@@ -179,7 +181,7 @@ void UnifiedWindowEngine::send_draft(bool after_files) {
         return;
     }
     const bool with_images = !draft.quoted_images.empty() && !goal_set_text(text).empty();   // a goal takes its images with it
-    if (after_files && draft_upload_pending(sid)) {
+    if (after_files && !draft_uploads_.empty()) {
         AfterUpload next{text, shell_.prompt_history_position(sid), std::nullopt};
         if (with_images && !(next.upload = take_draft_with_images(sid))) return;
         composer::clear_text(draft);
@@ -224,6 +226,7 @@ void UnifiedWindowEngine::apply_draft_submission_results() {
         const auto result = win_sync_->take_command_result(sent.id);
         if (!result) continue;
         auto back = sent_prompts_.answered(sent.id, result->accepted);
+        if (!result->accepted) shell_.sent_pictures().forget(sent.session, sent.text);
         shell_.pressed_for_session(sent.session).answered(*result);
         if (!result->accepted) {
             if (!sent.slash_position) shell_.own_prompt_refused(sent.session);
@@ -259,8 +262,15 @@ void UnifiedWindowEngine::apply_draft_submission_results() {
 // The bubbles of what the state heard now shows itself, after the shell has read that state.
 void UnifiedWindowEngine::settle_sent_prompts() {
     std::set<std::uint64_t> sessions;
-    for (const auto& sent : sent_prompts_.all()) sessions.insert(sent.session);
+    const auto before = sent_prompts_.all();
+    for (const auto& sent : before) sessions.insert(sent.session);
     for (const auto sid : sessions) sent_prompts_.settle(sid, shell_.pressed_for_session(sid).outgoing());
+    const auto& after = sent_prompts_.all();
+    for (const auto& sent : before) {
+        if (std::none_of(after.begin(), after.end(), [&](const auto& p) { return p.id == sent.id; })) {
+            shell_.sent_pictures().forget(sent.session, sent.text);
+        }
+    }
 }
 
 std::vector<std::string> UnifiedWindowEngine::sending_bubbles(std::uint64_t session_id) const {
@@ -277,7 +287,11 @@ void UnifiedWindowEngine::cancel_uploads() {
     if (tab == nullptr) return;
     bool dropped = false;
     const auto cancel = [&](std::uint64_t sid) {
-        if (draft_uploads_.erase(sid) != 0) shell_.pressed_for_session(sid).drop(window::PressedPrompts::kUnsent);
+        if (const auto up = draft_uploads_.find(sid); up != draft_uploads_.end()) {
+            shell_.sent_pictures().forget(sid, up->second.shown);
+            draft_uploads_.erase(up);
+            shell_.pressed_for_session(sid).drop(window::PressedPrompts::kUnsent);
+        }
         const auto waiting = after_uploads_.find(sid);
         if (waiting == after_uploads_.end()) return;
         for (const auto& next : waiting->second) dropped = dropped || goal_set_text(next.text).empty();

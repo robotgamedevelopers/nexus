@@ -1078,15 +1078,18 @@ PrLayoutNode Transcript::declare_item(Frame& f, PrLayoutNode column, std::size_t
         }
         case EntryKind::Person: {
             const auto row = declare_entry_row(f, column, spec_.person, key);
-            const float width =
-                spec_.person.balanced ? widths_.of(f, drawer_, spec_.person, e.text, column_width(f)) : 0.0f;
+            // Its bubble is made once its images stand in the row above it, and only when words are left for it.
+            const auto said = declare_sent_pictures(f, drawer_, row, spec_.person, spec_.session, e.text, column_width(f));
+            if (said.text.empty() && !said.untouched) return row;
+            const float width = spec_.person.balanced && said.untouched
+                ? widths_.of(f, drawer_, spec_.person, said.text, column_width(f)) : 0.0f;
             const auto bubble = declare_bubble(f, row, spec_.person, width);
-            if (const auto ink = spec_.message_inks.find(e.text); ink != spec_.message_inks.end()) {
+            if (const auto ink = spec_.message_inks.find(said.text); ink != spec_.message_inks.end()) {
                 BubbleLook inked = spec_.person;
                 inked.text.ink = ink->second;
-                draw(f, bubble, inked, {.source = e.text}, std::nullopt);
+                draw(f, bubble, inked, {.source = said.text}, std::nullopt);
             } else {
-                draw(f, bubble, spec_.person, {.source = e.text}, std::nullopt);
+                draw(f, bubble, spec_.person, {.source = said.text}, std::nullopt);
             }
             return row;
         }

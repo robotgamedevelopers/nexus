@@ -87,7 +87,7 @@ bool UnifiedWindowEngine::draft_upload_pending(std::uint64_t session_id) const {
 
 // Takes the message out of the prompt and starts its first file. `interrupt`: the AI is woken to read it once it is sent.
 bool UnifiedWindowEngine::begin_draft_send_with_images(std::uint64_t sid, bool interrupt) {
-    if (draft_uploads_.count(sid) != 0) {
+    if (!draft_uploads_.empty()) {   // one message's files at a time, whichever conversation it is in, as v1
         shell_.append_session_command_notice(sid, attachment_words("attachment_uploading_text", "[]"));
         return false;
     }
@@ -148,6 +148,9 @@ bool UnifiedWindowEngine::start_upload(std::uint64_t sid, DraftUpload upload) {
                                   "[" + jl::json_escape(name) + "," + jl::json_escape("malformed-upload") + "]"));
         return false;
     }
+    // Its bubble shows each image from the first frame, by its marker, so that it keeps its shape once the file has a
+    // place and the server's own entry stands for it.
+    for (const auto& file : upload.files) shell_.sent_pictures().keep(sid, file.marker, file.bytes);
     draft_uploads_.emplace(sid, std::move(upload));
     shell_.press_prompt(sid, window::PressedPrompts::kUnsent);     // at work from the press, not from the files' arrival
     return true;
@@ -156,6 +159,7 @@ bool UnifiedWindowEngine::start_upload(std::uint64_t sid, DraftUpload upload) {
 // A message whose files did not all land: the person's again, before what he held or quoted since.
 void UnifiedWindowEngine::take_back_upload(std::uint64_t sid, DraftUpload upload) {
     shell_.pressed_for_session(sid).drop(window::PressedPrompts::kUnsent);
+    shell_.sent_pictures().forget(sid, upload.shown);
     auto& draft = shell_.draft_for_session(sid);
     window::composer::hold_again(draft, upload.order, std::move(upload.typed), std::move(upload.images));
 }
@@ -174,12 +178,12 @@ std::uint64_t UnifiedWindowEngine::pressed_now() const {
     return window::composer::pressed_after(win_sync_ ? win_sync_->command_checkpoint_range().last_sequence : 0);
 }
 
-// The commands that waited for a session's files, once none are on their way, whether or not they landed (v1 pollUpload).
+// The commands that waited for files, once none are on their way, whether or not they landed (v1 pollUpload).
 // A goal with files of its own is the next upload, and the rest wait for that.
 void UnifiedWindowEngine::send_after_uploads() {
     for (auto it = after_uploads_.begin(); it != after_uploads_.end();) {
         const auto sid = it->first;
-        while (!it->second.empty() && draft_uploads_.count(sid) == 0) {
+        while (!it->second.empty() && draft_uploads_.empty()) {
             auto next = std::move(it->second.front());
             it->second.pop_front();
             if (next.upload) {
@@ -203,7 +207,7 @@ void UnifiedWindowEngine::advance_draft_uploads() {
             ++it;
             continue;
         }
-        const DraftUploadFile& file = up.files[up.next];
+        DraftUploadFile& file = up.files[up.next];
         if (!answer->placed) {
             shell_.append_session_command_notice(
                 sid, attachment_words("attachment_upload_failed_text",
@@ -212,6 +216,7 @@ void UnifiedWindowEngine::advance_draft_uploads() {
             it = draft_uploads_.erase(it);
             continue;
         }
+        file.place = answer->text;
         // Only the prompt's own lines are replaced; the path keeps the file's name.
         for (std::size_t pos = 0; (pos = up.text.find(file.marker, pos)) != std::string::npos;) {
             up.text.replace(pos, file.marker.size(), answer->text);
@@ -249,6 +254,8 @@ void UnifiedWindowEngine::advance_draft_uploads() {
         }
         if (!shell_.pressed_for_session(sid).sent(seq)) shell_.press_prompt(sid, seq);
         shell_.own_prompt_sent(sid);
+        shell_.sent_pictures().label(sid, up.text, up.shown);
+        for (const auto& sent_file : up.files) shell_.sent_pictures().placed(sid, sent_file.marker, sent_file.place);
         window::SentPrompt sent{seq, sid, std::move(up.shown)};
         sent.typed = std::move(up.typed);
         sent.placed = std::move(up.text);

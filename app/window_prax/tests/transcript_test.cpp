@@ -27,12 +27,14 @@
 #include "pr/layout_value.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <iostream>
 #include <map>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace nexus::app::window_prax {
@@ -62,6 +64,7 @@ struct Box {
     bool drawn = false;
     PrRect at{};
 };
+std::vector<PrRect> pictures;   // the images drawn, top to bottom
 Box bar, goal;           // the state's lights, and the outline round the goal
 
 class Probe final : public Element {
@@ -71,6 +74,7 @@ public:
     void declare(Frame&, PrLayoutNode) override {}
     void laid_out(Frame& f) override {
         drawn.clear();
+        pictures.clear();
         nodes = 0;
         walk(f, prLayoutTreeRoot(f.tree));
         for (const auto& [name, out] : {std::pair{"scanner", &bar}, {"active-goal", &goal}}) {
@@ -82,6 +86,10 @@ public:
 private:
     static void walk(Frame& f, PrLayoutNode node) {
         ++nodes;
+        if (prLayoutNodeKind(f.tree, node) == PrLayoutNodeKind_Replaced &&
+            prLayoutNodeContent(f.tree, node).kind == PrLayoutContentKind_Image) {
+            pictures.push_back(f.bounds(node));
+        }
         if (prLayoutNodeKind(f.tree, node) == PrLayoutNodeKind_Text) {
             Drawn d;
             const auto text = prLayoutNodeText(f.tree, node);
@@ -135,6 +143,16 @@ using Kind = sync::SyncedTranscriptKind;
 struct Facts final : engine::WindowFacts {
     std::map<std::uint64_t, std::vector<Entry>> sessions;
     std::uint64_t revision = 1, open_turn = 0;
+    std::map<std::string, engine::SentPictureHeld, std::less<>> sent;   // session 7's
+    std::map<std::string, std::string> words;
+    engine::SentPictureHeld sent_picture(std::uint64_t id, std::string_view line) const override {
+        const auto found = sent.find(line);
+        return id == 7 && found != sent.end() ? found->second : engine::SentPictureHeld{};
+    }
+    std::string sent_words(std::uint64_t, const std::string& text) const override {
+        const auto found = words.find(text);
+        return found == words.end() ? text : found->second;
+    }
     std::optional<engine::TranscriptFacts> transcript(std::uint64_t id) const override {
         const auto found = sessions.find(id);
         if (found == sessions.end()) return std::nullopt;
@@ -630,6 +648,70 @@ void a_sent_message_is_balanced() {
 
 // ---- The growing reply ----
 
+// v1.0.80's sentPictures (src/view.cpp :3673): the images above the message, one under the other on its edge, their lines
+// out of its words, and what is no image a line still.
+void the_images_sent_stand_above_the_message() {
+    static const std::string pixel("\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\1\0\0\0\1\b\2\0\0\0\x90wS\xde\0\0\0\fIDAT\b\xd7"
+                                   "c\xf8\xcf\xc0\0\0\3\1\1\0\x18\xdd\x8d\xb0\0\0\0\0IEND\xae\x42`\x82", 69);
+    Rig r;
+    const auto loaded = [&](std::size_t most) {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        while (pictures.size() < most && std::chrono::steady_clock::now() < until) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            r.frames(1);
+        }
+        r.frames();
+        check(pictures.size() == most, std::to_string(pictures.size()) + " images, not " + std::to_string(most));
+        return pictures.size() == most;
+    };
+    r.facts.sent["incoming/1/A.png"] = {std::make_shared<const std::string>(pixel), 300, 100};
+    r.facts.sent["incoming/3/B.png"] = {std::make_shared<const std::string>(pixel), 120, 60};
+    const std::string text = "incoming/1/A.png\nincoming/2/notes.txt\nincoming/3/B.png\nCompare these.";
+    r.facts.words[text] = "[A.png (69 bytes) #1]\n[notes.txt (12 bytes) #2]\n[B.png (69 bytes) #3]\nCompare these.";
+    r.add(Kind::Person, text);
+    r.look();
+    if (!loaded(2)) return;
+    const auto edge = need("[notes.txt (12 bytes) #2]").bubble;
+    check(shows("Compare these.") && !shows("A.png") && !shows("B.png") && !shows("incoming/"), "the images' lines are not words");
+    check(near(pictures[0].right, kRight) && near(pictures[1].right, kRight) && near(edge.right, kRight), "on the message's edge");
+    check(near(pictures[0].right - pictures[0].left, 300) && near(pictures[1].right - pictures[1].left, 120), "at their own sizes");
+    const float gap = pictures[1].top - pictures[0].bottom;
+    check(gap > 4 && near(edge.top - pictures[1].bottom, gap), "one room apart, and from the bubble");
+
+    // Images alone have no bubble; the wider is held to half the column, as a message is.
+    r.facts.sent["incoming/4/wide.png"] = {std::make_shared<const std::string>(pixel), 4000, 400};
+    r.add(Kind::Person, "incoming/4/wide.png");
+    r.look();
+    if (!loaded(3)) return;
+    check(!shows("wide.png"), "no words for an image alone");
+    check(near((pictures[2].right - pictures[2].left) / (pictures[2].bottom - pictures[2].top), 10, 0.1f) &&
+              pictures[2].right - pictures[2].left < 480 && near(pictures[2].right, kRight),
+          "as wide as a message may be, its shape kept");
+
+    // One that did not decode, and one the window does not hold: their lines stay.
+    r.facts.sent["incoming/5/bad.png"] = {std::make_shared<const std::string>("not an image"), 10, 10};
+    r.add(Kind::Person, "incoming/5/bad.png\nincoming/6/gone.png\nand these?");
+    r.look();
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while (!shows("incoming/5/bad.png") && std::chrono::steady_clock::now() < until) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        r.frames(1);
+    }
+    check(shows("incoming/5/bad.png") && shows("incoming/6/gone.png"), "a line without its picture stays words");
+
+    // A message on its way there has its images too.
+    r.facts.sent["[C.png (69 bytes) #4]"] = {std::make_shared<const std::string>(pixel), 50, 40};
+    const auto look = r.game.call("scripts/views/window_transcript.star", "entry_look", R"(["person"])");
+    r.under = R"({"kind":"bubble","key":"sending.0","session":"7","text":"[C.png (69 bytes) #4]\nSent now","look":)" +
+              look.result_json + "}";
+    check(look.ok, "the look: " + look.error);
+    r.look();
+    check(r.refused.empty(), "a bubble with a session: " + r.refused);
+    if (loaded(pictures.size() > 3 ? pictures.size() : 4)) {
+        check(shows("Sent now") && !shows("C.png"), "a message on its way has its image");
+    }
+}
+
 void a_growing_reply_joins_what_it_goes_on_from() {
     Rig r;
     r.add(Kind::Ai, "The first half ");
@@ -860,6 +942,7 @@ int main() {
     run(details_open_and_close, "details_open_and_close");
     run(data_cards, "data_cards");
     run(a_sent_message_is_balanced, "a_sent_message_is_balanced");
+    run(the_images_sent_stand_above_the_message, "the_images_sent_stand_above_the_message");
     run(a_growing_reply_joins_what_it_goes_on_from, "a_growing_reply_joins_what_it_goes_on_from");
     run(each_session_keeps_its_place, "each_session_keeps_its_place");
     run(a_live_edit_is_on_the_next_frame, "a_live_edit_is_on_the_next_frame");

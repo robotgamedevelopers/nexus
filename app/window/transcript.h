@@ -62,6 +62,9 @@ struct ImageHeader {
 
 const char* image_mime_type(ImageFormat fmt) noexcept;
 ImageHeader inspect_image_header(const std::vector<std::uint8_t>& bytes) noexcept;
+// Why bytes are no image the window shows, as a code and its detail (scripts/views/reply_images.star words it); empty
+// for one it does, whose header is then `header`.
+std::string image_refusal(const std::vector<std::uint8_t>& bytes, ImageHeader& header);
 
 enum class ReplyImageState : std::uint8_t {
     Wanted,

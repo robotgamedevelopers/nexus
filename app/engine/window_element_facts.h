@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -42,6 +43,12 @@ struct ReplyImageHeld {
     const std::uint8_t* data = nullptr;    // shown: the file's own bytes
     std::size_t size = 0;
     std::uint64_t version = 0;             // shown: another when its bytes came again, as from a rewritten file
+    std::uint32_t width_px = 0, height_px = 0;
+};
+
+// An image this window sent with a message of the person's: the window's own copy.
+struct SentPictureHeld {
+    std::shared_ptr<const std::string> bytes;   // null for none; the same buffer for as long as it is held
     std::uint32_t width_px = 0, height_px = 0;
 };
 
@@ -82,6 +89,13 @@ public:
         (void)session_id; (void)path; (void)alt;
         return {};
     }
+    // The image that a line of a person's message stands for, the line being its file's place or, while it uploads, its
+    // marker; and what a message showed when it was sent, before its files had places (`text` itself where that is all).
+    virtual SentPictureHeld sent_picture(std::uint64_t session_id, std::string_view line) const {
+        (void)session_id; (void)line;
+        return {};
+    }
+    virtual std::string sent_words(std::uint64_t session_id, const std::string& text) const { (void)session_id; return text; }
     // What is typed so far in the open secret dialog, for its field alone (elements/card.h secret_field): the dialog's own
     // bytes, borrowed until the next edit. Empty while locked, and when no dialog is open. Never copied, logged or given
     // to the game.

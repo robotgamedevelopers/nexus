@@ -12,6 +12,7 @@
 #include "dashboard_page.h"
 #include "terminal_audio.h"
 #include "transcript_control.h"
+#include "sent_pictures.h"
 #include "transcript.h"
 #include "widget_renderer.h"
 
@@ -262,6 +263,7 @@ public:
     const ClientLock& client_lock() const noexcept { return lock_; }
     ReplyImageCache& image_cache() noexcept { return images_; }
     const ReplyImageCache& image_cache() const noexcept { return images_; }
+    SentPictures& sent_pictures() noexcept { return sent_pictures_; }
     SoundEvents& sounds() noexcept { return sounds_; }
     // This window sent the session a prompt, or the server refused it: one of its own has no sound when it shows.
     void own_prompt_sent(std::uint64_t session_id) { ++shown_prompts_[session_id].own; }
@@ -356,6 +358,7 @@ private:
     ClientLock lock_;
     std::unique_ptr<LockAuthenticator> auth_;
     ReplyImageCache images_;
+    SentPictures sent_pictures_;
     SoundEvents sounds_;
     struct ShownPrompts {
         std::size_t count = 0;      // the person's prompts in the session's transcript

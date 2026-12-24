@@ -7,6 +7,7 @@
 #include "pr/text_shaping.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <limits>
 #include <utility>
@@ -58,7 +59,7 @@ bool BubbleLook::read(Reader& r, const JsonValue& node, const std::string& where
     *this = {};
     if (node.as_object() == nullptr) return r.fail(where + " is not an object");
     std::optional<bool> side, raise, even;
-    std::optional<float> right, corner, line, pad_x, pad_y, most, inset;
+    std::optional<float> right, corner, line, pad_x, pad_y, most, inset, gap;
     std::optional<PrColor> line_ink;
     std::optional<PrKitTextRole> text_role;
     if (!r.choice(node, "side", kSides, side, where) || !r.length(node, "margin_right", right, where, -kMaxLength) ||
@@ -67,6 +68,7 @@ bool BubbleLook::read(Reader& r, const JsonValue& node, const std::string& where
         !r.color(node, "outline_ink", line_ink, where) || !r.length(node, "padding_x", pad_x, where) ||
         !r.length(node, "padding_y", pad_y, where) || !r.number(node, "max_width_percent", 0, 100, most, where) ||
         !r.flag(node, "balanced", even, where) || !r.length(node, "room_inset", inset, where) ||
+        !r.length(node, "picture_gap", gap, where) ||
         !r.choice(node, "role", kRoles, text_role, where) || !r.color(node, "ink", ink, where)) {
         return false;
     }
@@ -81,6 +83,7 @@ bool BubbleLook::read(Reader& r, const JsonValue& node, const std::string& where
     max_width_percent = most.value_or(100.0f);
     balanced = even.value_or(false);
     room_inset = inset.value_or(0.0f);
+    picture_gap = gap.value_or(0.0f);
     role = text_role.value_or(PrKitTextRole_Body);
     const auto* drawn = Reader::field(node, "text");
     return drawn == nullptr || text.read(r, *drawn, where + ".text");
@@ -126,6 +129,54 @@ PrLayoutNode declare_line(Frame& f, PrLayoutNode parent, std::string_view text, 
 }
 
 // ---- Balance --------------------------------------------------------------------------------------------------------
+
+SentWords declare_sent_pictures(Frame& f, ReplyDrawer& drawer, PrLayoutNode row, const BubbleLook& look,
+                                std::uint64_t session, const std::string& text, float column_width) {
+    SentWords out{f.facts().sent_words(session, text), true};
+    const auto lines_of = [](std::string_view all) {
+        std::vector<std::string_view> lines;
+        for (std::size_t start = 0;;) {
+            const auto end = all.find('\n', start);
+            lines.push_back(all.substr(start, end == all.npos ? end : end - start));
+            if (end == all.npos) return lines;
+            start = end + 1;
+        }
+    };
+    const auto keys = lines_of(text), shown = lines_of(out.text);
+    if (keys.size() != shown.size()) return out;
+    std::string rest;
+    bool first = true;
+    PrLayoutNode pictures = kPrLayoutNodeNone;
+    const float room = (column_width - look.room_inset) * look.max_width_percent / 100;
+    for (std::size_t i = 0; i < keys.size(); ++i) {
+        const auto held = keys[i].empty() ? engine::SentPictureHeld{} : f.facts().sent_picture(session, keys[i]);
+        if (held.bytes) {
+            if (pictures == kPrLayoutNodeNone) {
+                PrKitBoxStyle style{};
+                style.align = PrKitAlign_End;
+                style.gap = look.picture_gap;
+                pictures = prKitBox(f.kit, row, PrKitBox{}, style);
+            }
+            // The line in the key: the same image pasted twice is two of them.
+            if (draw_picture(f, pictures, drawer.own_picture(f, held.bytes), held.width_px, held.height_px, room,
+                             look.text.image, prHashMixKeys(prHashMixKeys(key_of(keys[i]), session), i))) {
+                out.untouched = false;
+                continue;
+            }
+        }
+        if (!first) rest += '\n';
+        rest += shown[i];
+        first = false;
+    }
+    if (out.untouched) return out;
+    if (!rest.empty()) {
+        PrKitPlace place{};
+        place.margin.bottom = look.picture_gap;
+        prKitPlace(f.kit, pictures, place);
+    }
+    out.text = std::move(rest);
+    return out;
+}
 
 float BalancedWidths::of(Frame& f, ReplyDrawer& drawer, const BubbleLook& look, std::string_view text,
                          float column_width) {
@@ -328,6 +379,14 @@ bool BubbleElement::read(Reader& r, const JsonValue& node, const std::string& wh
     const auto* look = Reader::field(node, "look");
     if (look == nullptr) return r.fail(where + ".look is missing");
     if (!next_.look.read(r, *look, where + ".look") || !r.text(node, "text", next_.text, where)) return false;
+    std::string session;
+    if (!r.text(node, "session", session, where)) return false;
+    if (!session.empty()) {
+        const auto parsed = std::from_chars(session.data(), session.data() + session.size(), next_.session);
+        if (parsed.ec != std::errc{} || parsed.ptr != session.data() + session.size()) {
+            return r.fail(where + ".session is not a session's id: " + session);
+        }
+    }
     const auto* lines = Reader::field(node, "lines");
     if (lines == nullptr) return true;
     const auto* items = lines->as_array();
@@ -358,14 +417,20 @@ void BubbleElement::declare(Frame& f, PrLayoutNode parent) {
     const BubbleLook& look = spec_.look;
     const auto row = declare_entry_row(f, parent, look, ui_key());
     f.remember(given_key(), row, spec_.text);
-    const float width = look.balanced ? host.widths->of(f, *host.drawer, look, spec_.text, host.column_width) : 0.0f;
+    SentWords said{spec_.text, true};
+    if (spec_.session != 0) {
+        said = declare_sent_pictures(f, *host.drawer, row, look, spec_.session, spec_.text, host.column_width);
+        if (said.text.empty() && !said.untouched) return;
+    }
+    const float width = look.balanced && said.untouched
+        ? host.widths->of(f, *host.drawer, look, said.text, host.column_width) : 0.0f;
     const auto bubble = declare_bubble(f, row, look, width);
     for (const auto& line : spec_.lines) {
         (void)declare_line(f, bubble, line.text, line.role.value_or(look.role), line.ink ? line.ink : look.ink);
     }
-    if (spec_.text.empty()) return;
+    if (said.text.empty()) return;
     ReplyMessage message;
-    message.source = spec_.text;
+    message.source = said.text;
     message.column_width = host.column_width;
     host.drawer->draw(f, bubble, look.text, message, host.sink);
 }

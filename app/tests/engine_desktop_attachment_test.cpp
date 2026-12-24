@@ -145,6 +145,17 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const engine:
         require(read_file(folder / "plot.png") == std::string(one_pixel_png().begin(), one_pixel_png().end()),
                 "the file holds the image's bytes");
         const std::string path = "incoming/" + folder.filename().string() + "/plot.png";
+        // The window draws the image it sent from its own copy, under its place, and the message as he saw it.
+        const auto* sent = desktop.shell().sent_pictures().find(alpha, path);
+        require(sent != nullptr && *sent->bytes == std::string(one_pixel_png().begin(), one_pixel_png().end()),
+                "the image is kept under its place");
+        const std::string as_sent = path + "\nline one\nline two\n\nwhat is this?";
+        const std::string as_shown = desktop.shell().sent_pictures().words(alpha, as_sent);
+        require(as_shown.rfind("[plot.png (" + std::to_string(one_pixel_png().size()) + " bytes) #", 0) == 0,
+                as_shown.c_str());
+        const std::string marker = as_shown.substr(0, as_shown.find('\n'));
+        require(desktop.pump_until([&] { return desktop.window().sending_bubbles(alpha).empty(); }), "its bubble ended");
+        require(desktop.shell().sent_pictures().find(alpha, marker) == nullptr, "and nothing is kept under its marker");
         // In the driver's JSON line: the path, then the quote's lines, then the words, in that order.
         require(desktop.pump_until([&] {
                     for (const auto& line : alpha_lines) {
@@ -256,6 +267,28 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const engine:
                 "the message goes, and wakes the AI; then the setting");
         require(desktop.pump_until([&] { return desktop.window().sending_bubbles(alpha).empty(); }), "and the goal");
         require(given("win the match") < 0 || given("win the match") > given("with a picture"), "in the order pressed");
+    }
+
+    // One message's files at a time: what is sent in another conversation meanwhile waits in its prompt, and the window
+    // says so there, as v1.0.80 did (src/frame_host.cpp:2222).
+    {
+        with_image("alpha's picture");
+        const auto up = desktop.window().sending_bubbles(alpha).front();
+        require(desktop.shell().sent_pictures().find(alpha, up.substr(0, up.find('\n'))) != nullptr,
+                "the sending bubble has its image from the press");
+        desktop.select(desktop.tab("bravo"));
+        type("hello bravo");
+        press_enter(desktop);
+        auto& other = desktop.shell().draft_for_session(bravo);
+        require(other.text + other.held_text == "hello bravo" && desktop.window().sending_bubbles(bravo).empty(),
+                "bravo's words wait");
+        require(notice_says(desktop, bravo, "An attachment is uploading. Send this bubble when it finishes."), "and why");
+        run_placement(desktop, server);
+        require(desktop.pump_until([&] { return !desktop.window().draft_upload_pending(alpha); }), "alpha's files landed");
+        press_enter(desktop);
+        require(desktop.pump_until([&] { return other.text.empty() && other.held_text.empty(); }), "then bravo's words go");
+        desktop.select(alpha_tab);
+        require(desktop.pump_until([&] { return desktop.window().sending_bubbles(alpha).empty(); }), "and alpha's have gone");
     }
 
     // A form of /stop the server does not carry out stops nothing: it waits, and the message goes.
