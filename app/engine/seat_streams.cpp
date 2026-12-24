@@ -275,9 +275,10 @@ void SeatStreams::answer(SeatStreamHost& host, std::uint64_t id, std::string_vie
     recount(before, *s);
 }
 
-std::size_t SeatStreams::pump(SeatStreamHost& host, std::uint64_t gap_ms, std::vector<SeatStream>& closed) {
+std::size_t SeatStreams::pump(SeatStreamHost& host, std::uint64_t gap_ms, SeatPassBudget& budget,
+                              std::vector<SeatStream>& closed) {
     std::size_t moved = 0;
-    for (std::size_t i = 0; i < streams_.size();) {
+    for (std::size_t i = 0; i < streams_.size(); ++i) {
         if (flush(host, i) > 0) ++moved;
         for (std::size_t r = 0; r < limits_.reads_per_pump; ++r) {
             const Read res = read_once(host, i);
@@ -288,12 +289,26 @@ std::size_t SeatStreams::pump(SeatStreamHost& host, std::uint64_t gap_ms, std::v
             if (res == Read::eof || res == Read::error) ++moved;
             break;
         }
-        for (std::size_t k = 0; k < limits_.lines_per_pump;) {
+    }
+    const std::size_t n = streams_.size();
+    if (run_from_ >= n) run_from_ = 0;
+    for (std::size_t k = 0; k < n && !budget.spent(); ++k) {
+        const std::size_t i = (run_from_ + k) % n;
+        SeatPassBudget own{limits_.lines_per_pump * SeatPassBudget::kRequest, {}};
+        while (!own.spent() && !budget.spent()) {
             const Line res = dispatch_one(host, i);
             if (res == Line::none) break;
             ++moved;
-            if (res != Line::empty) ++k;  // bare newlines are free
+            const std::size_t units = res == Line::empty ? 1u : SeatPassBudget::kRequest;
+            own.take(units);
+            budget.take(units);
         }
+        if (budget.spent()) {
+            run_from_ = (i + 1u) % n;
+            break;
+        }
+    }
+    for (std::size_t i = 0; i < streams_.size();) {
         if (flush(host, i) > 0) ++moved;
         tick(i, gap_ms);
         if (closable(i)) {

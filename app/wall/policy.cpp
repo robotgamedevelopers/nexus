@@ -28,6 +28,21 @@ namespace {
 
 // ---- Small string & path helpers ----
 
+// The value of an environment variable, empty when unset. MSVC's /WX build refuses std::getenv (C4996).
+std::string read_env(const char* name) {
+#if defined(_WIN32)
+    char* value = nullptr;
+    std::size_t len = 0;
+    if (_dupenv_s(&value, &len, name) != 0 || value == nullptr) return {};
+    std::string out(value);
+    std::free(value);
+    return out;
+#else
+    const char* value = std::getenv(name);
+    return value != nullptr ? std::string(value) : std::string();
+#endif
+}
+
 std::string trim_trailing_slashes(std::string p) {
     while (p.size() > 1 && p.back() == '/') p.pop_back();
     return p;
@@ -499,7 +514,7 @@ void collect_ambient_and_env_core_homes(const std::vector<std::string>* caller_e
         append_env_core_home_if_valid(explicit_core_root, dst);
     }
     for (const char* var : {"NEXUS_CORE_HOME", "NEXUS_APP_ROOT"}) {
-        if (const char* env_ch = std::getenv(var); env_ch != nullptr && *env_ch != '\0') {
+        if (const std::string env_ch = read_env(var); !env_ch.empty()) {
             append_env_core_home_if_valid(env_ch, dst);
         }
     }
@@ -1048,6 +1063,8 @@ constexpr std::uint32_t kNetlinkRoute = 0;
 constexpr std::uint32_t kMsgFastopen = 0x20000000u;
 constexpr std::uint32_t kSockStream = 1;
 constexpr std::uint32_t kSockTypeMask = 0xf;
+constexpr std::uint32_t kSolSocket = 1;
+constexpr std::uint32_t kSoLinger = 13;
 constexpr std::uint32_t kIpprotoTcp = 6;
 constexpr std::uint32_t kSockDgram = 2;
 constexpr std::uint32_t kIpprotoUdp = 17;
@@ -1057,14 +1074,14 @@ struct ArchNums {
     std::uint32_t audit;
     std::uint32_t socket, socketpair, ptrace;
     std::uint32_t uring_setup, uring_enter, uring_register;
-    std::uint32_t sendto, sendmsg, sendmmsg, listen, accept, accept4;
+    std::uint32_t sendto, sendmsg, sendmmsg, listen, accept, accept4, setsockopt;
 };
 
 ArchNums arch_nums_for(CpuArch arch) {
     if (arch == CpuArch::arm64) {
-        return {0xc00000b7u, 198, 199, 117, 425, 426, 427, 206, 211, 269, 201, 202, 242};
+        return {0xc00000b7u, 198, 199, 117, 425, 426, 427, 206, 211, 269, 201, 202, 242, 208};
     }
-    return {0xc000003eu, 41, 53, 101, 425, 426, 427, 44, 46, 307, 50, 43, 288};
+    return {0xc000003eu, 41, 53, 101, 425, 426, 427, 44, 46, 307, 50, 43, 288, 54};
 }
 
 struct SymInsn {
@@ -1122,6 +1139,11 @@ void build_seccomp(CpuArch arch, bool net_deny, bool has_ports, bool allow_udp, 
         p.push_back({"", kBpfJeqK, nr, "eperm", ""});
     }
     dst.seccomp_descriptions.push_back("eperm: ptrace and io_uring");
+    // A walled seat passes its connections to the server as descriptors. Closing a lingering socket waits as long as
+    // its opener chose, and whoever drops the last copy waits, however the seat hid it (queued in another socket it
+    // passed, past the room of one message): so no socket made in a wall can be given a linger.
+    p.push_back({"", kBpfJeqK, a.setsockopt, "sockopt", ""});
+    dst.seccomp_descriptions.push_back("eperm: setsockopt(SO_LINGER)");
 
     if (mode == NetSecMode::open && tfo_no_ssh) {
         p.push_back({"", kBpfJeqK, a.sendto, "flags3", ""});
@@ -1146,6 +1168,11 @@ void build_seccomp(CpuArch arch, bool net_deny, bool has_ports, bool allow_udp, 
         p.push_back({"fastopen", kBpfAndK, kMsgFastopen, "", ""});
         p.push_back({"", kBpfJeqK, 0, "allow", "eperm"});
     }
+
+    p.push_back({"sockopt", kBpfLdWAbs, kOffArg1, "", ""});
+    p.push_back({"", kBpfJeqK, kSolSocket, "", "allow"});
+    p.push_back({"", kBpfLdWAbs, kOffArg2, "", ""});
+    p.push_back({"", kBpfJeqK, kSoLinger, "eperm", "allow"});
 
     p.push_back({"socket", kBpfLdWAbs, kOffArg0, "", ""});
     p.push_back({"", kBpfJeqK, kAfUnix, "eperm", ""});

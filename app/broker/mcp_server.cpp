@@ -285,10 +285,17 @@ bool McpServer::can_use_child_batch(const CallerContext& caller) const {
            config_.child_batch_visible(caller);
 }
 
-bool McpServer::claim_request_id(const std::string& session_id, const std::string& id_key) {
-    constexpr std::size_t kMaxSeenPerSession = 4096u;
+void McpServer::forget_connection(const std::string& connection) {
     std::lock_guard<std::mutex> lock(id_mu_);
-    SessionIdWindow& win = seen_ids_by_session_[session_id];
+    seen_ids_by_session_.erase("conn:" + connection);
+}
+
+bool McpServer::claim_request_id(const CallerContext& caller, const std::string& id_key) {
+    // A seat may hold a thousand connections, so each one's window is short.
+    const std::size_t kMaxSeenPerSession = caller.connection.empty() ? 4096u : 64u;
+    std::lock_guard<std::mutex> lock(id_mu_);
+    SessionIdWindow& win =
+        seen_ids_by_session_[caller.connection.empty() ? caller.session_id : "conn:" + caller.connection];
     if (!win.seen.insert(id_key).second) return false;
     win.order.push_back(id_key);
     if (win.order.size() > kMaxSeenPerSession) {
@@ -402,7 +409,8 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
         return make_error_response(id, -32600, "invalid JSON-RPC 2.0 request");
     }
 
-    if (method == "notifications/initialized") {
+    // As v1 (project_tools.py): a notification is never answered.
+    if (method == "notifications/initialized" || (id == nullptr && method.rfind("notifications/", 0) == 0)) {
         audit_raw("mcp", method, "mcp.notify", "ok", "");
         return {};
     }
@@ -413,9 +421,17 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
         return make_error_response(nullptr, -32600, "JSON-RPC request id must be an integer or non-empty string");
     }
     const std::string id_key = id->is_int() ? ("i:" + std::to_string(id->int_val)) : ("s:" + id->string_val);
-    if (!claim_request_id(caller.session_id, id_key)) {
+    if (!claim_request_id(caller, id_key)) {
         audit_raw("mcp", method, "mcp.replay", "refused", "duplicate or replayed JSON-RPC request id " + id_key);
         return make_error_response(id, -32600, "REFUSED: duplicate or replayed JSON-RPC request id");
+    }
+
+    if (method == "ping") {  // as v1: an empty result
+        JsonValue resp = JsonValue::make_object();
+        resp.set("jsonrpc", JsonValue::make_string("2.0"));
+        resp.set("id", *id);
+        resp.set("result", JsonValue::make_object());
+        return dump_json(resp);
     }
 
     if (method == "initialize") {

@@ -11,6 +11,7 @@
 #include "app/broker/json.h"
 #include "app/broker/mcp_server.h"
 #include "tests/behaviour/v1-parity/common/overrides.h"
+#include "../common/v1_check.h"
 
 #include <cstdint>
 #include <exception>
@@ -27,11 +28,15 @@ namespace {
 using namespace nexus::app::broker;
 namespace fs = std::filesystem;
 
-int g_fail = 0, g_pass = 0;
-
+// Each listing check and each scenario step is a case of its own, named by where it is.
 void fail(const std::string& where, const std::string& what) {
-    ++g_fail;
-    std::fprintf(stderr, "FAIL %s: %s\n", where.c_str(), what.c_str());
+    v1p::Case c(where);
+    CHECK_V1(false, what);
+}
+
+void pass(const std::string& where) {
+    v1p::Case c(where);
+    CHECK_V1(true, where);
 }
 
 // The house directory (v1: <server dir>/house). The broker reads this layout unchanged.
@@ -126,13 +131,13 @@ void check_listing(const JsonValue& want_tool) {
         std::string desc, want_desc;
         t.get_string("description", desc);
         want_tool.get_string("description", want_desc);
-        if (desc != want_desc) fail("tools/list nexus_asked", "description\n  want: " + want_desc + "\n  got:  " + desc);
-        else ++g_pass;
+        if (desc != want_desc) fail("tools/list/nexus_asked", "description\n  want: " + want_desc + "\n  got:  " + desc);
+        else pass("tools/list/nexus_asked");
         const JsonValue* schema = t.find("inputSchema");
         if (!schema || !same(*schema, *want_tool.find("inputSchema")))
-            fail("tools/list nexus_asked", "inputSchema\n  want: " + dump_json(*want_tool.find("inputSchema")) +
+            fail("tools/list/nexus_asked", "inputSchema\n  want: " + dump_json(*want_tool.find("inputSchema")) +
                  "\n  got:  " + (schema ? dump_json(*schema) : std::string("(none)")));
-        else ++g_pass;
+        else pass("tools/list/nexus_asked");
         return;
     }
     fail("tools/list", "nexus_asked is not offered");
@@ -228,47 +233,34 @@ void run_scenario(const JsonValue& sc, const fs::path& seeds, int* id) {
             fail(where, std::string("\n  want ") + (want_err ? "error: " : "ok: ") + want_text + "\n  got  " +
                  (got_err ? "error: " : "ok: ") + got_text);
         else
-            ++g_pass;
+            pass(where);
     }
     fs::remove_all(tmp, ec);
 }
 
 }  // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
-    if (argc != 2) {
-        std::fprintf(stderr, "usage: asked_parity_test <tests/fixtures/v1-parity/asked/cases.json>\n");
-        return 2;
-    }
+    v1p::card("v1_parity_asked");
+    SETUP(argc == 2, "usage: asked_parity_test <tests/fixtures/v1-parity/asked/cases.json>");
     const fs::path cases = argv[1];
     JsonValue doc;
     std::string why;
-    if (!parse_json(read_file(cases), doc, why, false, 4u * 1024u * 1024u)) {
-        std::fprintf(stderr, "cases.json: %s\n", why.c_str());
-        return 2;
-    }
+    SETUP(parse_json(read_file(cases), doc, why, false, 4u * 1024u * 1024u), "cases.json: " + why);
+    SETUP(doc.find("tool") != nullptr, "cases.json has no tool");
     check_listing(*doc.find("tool"));
     JsonValue* scenarios = doc.mutable_find("scenarios");
-    if (scenarios == nullptr || !scenarios->is_array()) {
-        std::fprintf(stderr, "cases.json: scenarios is not an array\n");
-        return 2;
-    }
+    SETUP(scenarios != nullptr && scenarios->is_array(), "cases.json: scenarios is not an array");
     std::string ov_err;
     int named = 0;
-    if (!nexus::v1_parity::apply_case_overrides(*scenarios, cases.parent_path() / "overrides.json", "asked", ov_err,
-                                                named)) {
-        std::fprintf(stderr, "%s\n", ov_err.c_str());
-        return 2;
-    }
-    (void)named;
+    SETUP(nexus::v1_parity::apply_case_overrides(*scenarios, cases.parent_path() / "overrides.json", "asked", ov_err,
+                                                 named),
+          ov_err);
     int id = 1;
     for (std::size_t i = 0; i < scenarios->array_val.size(); ++i)
         run_scenario(scenarios->array_val[i], cases.parent_path() / "seeds", &id);
     std::int64_t count = 0;
     doc.get_int("case_count", count);
-    std::printf("nexus_asked v1 parity: %d passed, %d failed (%lld calls + 2 listing checks)\n", g_pass, g_fail,
-                static_cast<long long>(count));
-    parity_line("v1_parity_asked", g_pass, g_fail);
-    return (g_fail == 0 && g_pass > 0) ? 0 : 1;
+    std::printf("nexus_asked v1 parity: %lld calls + 2 listing checks\n", static_cast<long long>(count));
+    return v1p::finish();
 }

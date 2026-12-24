@@ -23,15 +23,18 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #if !defined(_WIN32)
 #include <cerrno>
 #include <csignal>
 #include <fcntl.h>
+#include <netinet/in.h>
 #include <poll.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
@@ -233,6 +236,56 @@ int connect_small_rcvbuf(const std::string& path) {
     return fd;
 }
 
+// A TCP connection (loopback) with unsent data and an hour of SO_LINGER, its peer never reading: whoever closes the
+// last copy of it waits that hour, unless the linger is taken off first. `peer` is the other end, kept open.
+int lingering_tcp(int& listener, int& peer) {
+    listener = ::socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in at{};
+    at.sin_family = AF_INET;
+    at.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t len = sizeof(at);
+    int small = 4096;
+    (void)::setsockopt(listener, SOL_SOCKET, SO_RCVBUF, &small, sizeof(small));
+    CHECK(::bind(listener, reinterpret_cast<struct sockaddr*>(&at), sizeof(at)) == 0);
+    CHECK(::listen(listener, 1) == 0);
+    CHECK(::getsockname(listener, reinterpret_cast<struct sockaddr*>(&at), &len) == 0);
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(::connect(fd, reinterpret_cast<struct sockaddr*>(&at), sizeof(at)) == 0);
+    peer = ::accept(listener, nullptr, nullptr);
+    CHECK(peer >= 0);
+    const int fl = ::fcntl(fd, F_GETFL);
+    (void)::fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+    const std::string fill(65536, 'f');
+    for (int i = 0; i < 4096 && ::write(fd, fill.data(), fill.size()) > 0; ++i) {
+    }
+    (void)::fcntl(fd, F_SETFL, fl);  // a close waits out the linger only on a blocking socket on some systems
+    struct linger hour{1, 3600};
+    CHECK(::setsockopt(fd, SOL_SOCKET, SO_LINGER, &hour, sizeof(hour)) == 0);
+    return fd;
+}
+
+// Sends `bytes` with one descriptor attached, and closes the sender's copy of it.
+bool send_with_fd(int sock, const std::string& bytes, int passed) {
+    union {
+        struct cmsghdr align;
+        char bytes[CMSG_SPACE(sizeof(int))];
+    } ctrl{};
+    struct iovec io{const_cast<char*>(bytes.data()), bytes.size()};
+    struct msghdr msg{};
+    msg.msg_iov = &io;
+    msg.msg_iovlen = 1;
+    msg.msg_control = ctrl.bytes;
+    msg.msg_controllen = sizeof(ctrl.bytes);
+    struct cmsghdr* c = CMSG_FIRSTHDR(&msg);
+    c->cmsg_level = SOL_SOCKET;
+    c->cmsg_type = SCM_RIGHTS;
+    c->cmsg_len = CMSG_LEN(sizeof(int));
+    std::memcpy(CMSG_DATA(c), &passed, sizeof(int));
+    const bool sent = ::sendmsg(sock, &msg, 0) == static_cast<ssize_t>(bytes.size());
+    ::close(passed);
+    return sent;
+}
+
 void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
     const unsigned long pid = static_cast<unsigned long>(::getpid());
     const fs::path root = scratch_dir("nx_seat_ep_dos_" + std::to_string(pid));
@@ -271,12 +324,14 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
 
     using SEM = engine::SeatEndpointManager;
     std::size_t big_sync_calls = 0;
+    std::function<void()> during_call;  // what a nexus_child_batch call does to the server while it runs
     std::size_t answer_bytes = 512u * 1024u;  // the size of each nexus_child_batch answer's text
     engine::UnifiedServerEngine::ChildBatchHooks bhooks;
     bhooks.visible = [](const broker::CallerContext&) { return true; };
     bhooks.tool = [&](const broker::CallerContext& caller,
                       const broker::JsonValue&) -> std::optional<broker::BrokerInfraResult> {
         ++big_sync_calls;
+        if (during_call) std::exchange(during_call, {})();  // once
         broker::BrokerInfraResult r;
         r.ok = true;
         r.text = "batch:" + caller.ai_name + ":" + caller.session_id + ":" +
@@ -1006,6 +1061,171 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         ::close(e_fd);
     }
 
+    // ---- (n) A request that comes back to the loop (nexus_game_call ticks the bus, which pumps the endpoints): the
+    //          pass running it is not entered again. Its client has already closed its writing side and another waits
+    //          to be accepted, the two ways a nested pass moved or freed the connection being served ----
+    {
+        const std::string game =
+            R"(,"method":"tools/call","params":{"name":"nexus_game_call","arguments":)"
+            R"({"module":"scripts/views/theme.star","fn":"resolve_theme","args":[]}}})";
+        for (int round = 0; round < 8; ++round) {
+            const int g_fd = connect_unix_stream(mcp_a->mcp_socket);
+            CHECK(g_fd >= 0);
+            if (g_fd < 0) break;
+            eng.pump_seat_endpoints();
+            std::string calls;
+            for (int i = 0; i < 40; ++i) calls += R"({"jsonrpc":"2.0","id":)" + std::to_string(3000 + i) + game + "\n";
+            CHECK(write_line_fd(g_fd, calls));
+            (void)::shutdown(g_fd, SHUT_WR);
+            std::vector<int> waiting;
+            for (int i = 0; i < 12; ++i) waiting.push_back(connect_unix_stream(mcp_a->mcp_socket));
+            std::string rx;
+            std::vector<std::string> lines;
+            pump_until_lines(eng, g_fd, rx, lines, 40, 400);
+            CHECK(lines.size() == 40u);
+            bool in_order = lines.size() == 40u;
+            for (std::size_t i = 0; in_order && i < lines.size(); ++i) {
+                in_order = lines[i].find("\"id\":" + std::to_string(3000 + i)) != std::string::npos;
+            }
+            CHECK(in_order);
+            ::close(g_fd);
+            for (const int w : waiting) {
+                CHECK(w >= 0);
+                if (w >= 0) ::close(w);
+            }
+            for (int p = 0; p < 4; ++p) eng.pump_seat_endpoints();
+            CHECK(clients_a() == 0u);
+            CHECK(seps->endpoint_held_bytes("51", false) == 0u);  // the count did not drift
+        }
+    }
+
+    // ---- (o) Every client numbers its requests from its own start: the same id on two connections of a tab, and on
+    //          a third after they closed, is answered each time; ping is answered and a notification is not (v1) ----
+    {
+        const std::string hello = R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})";
+        int two[2] = {connect_unix_stream(mcp_a->mcp_socket), connect_unix_stream(mcp_a->mcp_socket)};
+        for (const int fd : two) {
+            CHECK(fd >= 0);
+            CHECK(write_line_fd(fd, hello));
+            CHECK(write_line_fd(fd, R"({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":9}})"));
+            CHECK(write_line_fd(fd, R"({"jsonrpc":"2.0","id":2,"method":"ping"})"));
+            std::string rx;
+            std::vector<std::string> lines;
+            pump_until_lines(eng, fd, rx, lines, 2, 200);
+            CHECK(lines.size() == 2u && lines[0].find("serverInfo") != std::string::npos &&
+                  lines[1].find("\"id\":2") != std::string::npos && lines[1].find("\"result\":{}") != std::string::npos);
+        }
+        for (const int fd : two) ::close(fd);
+        for (int p = 0; p < 4; ++p) eng.pump_seat_endpoints();
+        const int again = connect_unix_stream(mcp_a->mcp_socket);
+        CHECK(write_line_fd(again, hello));
+        std::string rx;
+        std::vector<std::string> lines;
+        pump_until_lines(eng, again, rx, lines, 1, 200);
+        CHECK(lines.size() == 1u && lines[0].find("serverInfo") != std::string::npos);
+        ::close(again);
+        for (int p = 0; p < 4; ++p) eng.pump_seat_endpoints();
+    }
+
+    // ---- (p) One pass runs at most kMaxRequestsPerPass requests over all connections, and the next pass goes on where
+    //          it stopped: a seat with many connections, each full of requests, does not keep another seat waiting ----
+    {
+        answer_bytes = 16;
+        big_sync_calls = 0;
+        std::vector<int> fds;
+        std::string many;
+        for (int i = 0; i < 48; ++i) many += batch_call(7000 + i) + "\n";
+        for (int i = 0; i < 20; ++i) {
+            fds.push_back(connect_unix_stream(mcp_a->mcp_socket));
+            CHECK(fds.back() >= 0 && write_line_fd(fds.back(), many));
+        }
+        const int b_fd = connect_unix_stream(mcp_b->mcp_socket);
+        CHECK(b_fd >= 0 && write_line_fd(b_fd, R"({"jsonrpc":"2.0","id":5,"method":"tools/list"})"));
+        std::string b_rx;
+        std::vector<std::string> b_lines;
+        std::size_t most = 0;
+        std::size_t before = 0;
+        int b_passes = 0;
+        for (int p = 0; p < 200 && big_sync_calls < 20u * 48u; ++p) {
+            eng.pump_seat_endpoints();
+            most = std::max(most, big_sync_calls - before);
+            before = big_sync_calls;
+            if (b_lines.empty()) {
+                ++b_passes;
+                read_available_lines(b_fd, b_rx, b_lines);
+            }
+        }
+        CHECK(big_sync_calls == 20u * 48u);
+        CHECK(most <= SEM::kMaxRequestsPerPass);
+        CHECK(b_lines.size() == 1u && b_passes <= 2);
+        for (const int fd : fds) ::close(fd);
+        ::close(b_fd);
+        for (int p = 0; p < 8; ++p) eng.pump_seat_endpoints();
+    }
+
+    // ---- (r) An endpoint released, and opened again, by a request running on it (a driver stopped or restarted from
+    //          inside a call): the pass goes on, runs nothing more of the old endpoint, and closes it when it ends ----
+    {
+        drivers::SessionConfig rc = sa;
+        rc.session_id = "61";
+        drivers::DriverSessionManager::SeatMcpBinding old_ep;
+        drivers::DriverSessionManager::SeatMcpBinding new_ep;
+        CHECK(seps->acquire(rc, /*admin=*/true, /*is_child=*/false, old_ep).is_ok());
+        const int one = connect_unix_stream(old_ep.mcp_socket);
+        const int two = connect_unix_stream(old_ep.mcp_socket);
+        CHECK(one >= 0 && two >= 0);
+        eng.pump_seat_endpoints();
+        const std::size_t calls_before = big_sync_calls;
+        during_call = [&]() {
+            CHECK(seps->acquire(rc, /*admin=*/true, /*is_child=*/false, new_ep).is_ok());  // releases the old one first
+            eng.pump_seat_endpoints();
+        };
+        const std::string calls = batch_call(8001) + "\n" + batch_call(8002) + "\n";
+        CHECK(write_line_fd(one, calls) && write_line_fd(two, calls));
+        for (int p = 0; p < 8; ++p) eng.pump_seat_endpoints();
+        CHECK(big_sync_calls == calls_before + 1u);
+        char byte = 0;
+        for (const int fd : {one, two}) {
+            struct pollfd gone{fd, POLLIN, 0};
+            CHECK(::poll(&gone, 1, 1000) == 1);
+            ssize_t n = 1;
+            while (n > 0) n = ::recv(fd, &byte, 1, MSG_DONTWAIT);
+            CHECK(n == 0 || errno == ECONNRESET);  // closed by the server
+            ::close(fd);
+        }
+        CHECK(!new_ep.mcp_socket.empty() && new_ep.mcp_socket != old_ep.mcp_socket);
+        const int again = connect_unix_stream(new_ep.mcp_socket);
+        CHECK(again >= 0 && write_line_fd(again, batch_call(8003)));
+        std::string rx;
+        std::vector<std::string> lines;
+        pump_until_lines(eng, again, rx, lines, 1, 200);
+        CHECK(lines.size() == 1u && lines[0].find("\"id\":8003") != std::string::npos);
+        ::close(again);
+        seps->release("61", false);
+    }
+
+    // ---- (q) A descriptor sent with a request, a socket whose close waits an hour: taken and closed at once, whether
+    //          it was read with the request or still queued when the connection closed ----
+    {
+        const int cfd = connect_unix_stream(mcp_a->mcp_socket);
+        CHECK(cfd >= 0);
+        eng.pump_seat_endpoints();
+        int l1 = -1, p1 = -1, l2 = -1, p2 = -1;
+        const int first = lingering_tcp(l1, p1);
+        CHECK(send_with_fd(cfd, "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/list\"}\n", first));
+        const auto t0 = std::chrono::steady_clock::now();
+        std::string rx;
+        std::vector<std::string> lines;
+        pump_until_lines(eng, cfd, rx, lines, 1, 200);
+        CHECK(lines.size() == 1u && lines[0].find("\"id\":8") != std::string::npos);
+        const int second = lingering_tcp(l2, p2);
+        CHECK(send_with_fd(cfd, "x", second));
+        seps->release("51", false);  // the last section that uses this endpoint
+        CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(10));
+        for (const int fd : {cfd, l1, p1, l2, p2}) ::close(fd);
+        for (int p = 0; p < 4; ++p) eng.pump_seat_endpoints();
+    }
+
     // ---- (e) Live Antigravity room/.agents/mcp_config.json points to is_child=true Unix socket ----
     {
         const fs::path agy_home = root / "acct" / "agy_a";
@@ -1303,6 +1523,13 @@ int walled_claude_dial_probe_main(int argc, char** argv) {
     const int ux = ::socket(AF_UNIX, SOCK_STREAM, 0);
     const int ux_err = (ux < 0) ? errno : 0;
     if (ux >= 0) ::close(ux);
+    // Nor can a socket be given a linger: whoever drops the last copy of one passed on would wait it out.
+    const struct linger hour{1, 3600};
+    const bool linger_blocked = ::setsockopt(-1, SOL_SOCKET, SO_LINGER, &hour, sizeof(hour)) != 0 && errno == EPERM;
+    int one = 1;
+    const bool others_pass =
+        ::setsockopt(-1, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof(one)) != 0 && errno == EBADF;
+    out << "LINGER_BLOCKED=" << (linger_blocked && others_pass ? 1 : 0) << "\n";
     out << "UNIX_BLOCKED=" << ((ux < 0 && ux_err == EPERM) ? 1 : 0) << "\n";
 #elif defined(__APPLE__)
     // 1b. Inside macOS Seatbelt wall, connecting to another seat's MCP socket MUST fail!
@@ -1542,6 +1769,7 @@ void test_walled_driver_end_to_end_linux_and_macos() {
         const std::string res = read_file(probe_out);
 #if defined(__linux__)
         CHECK(res.find("UNIX_BLOCKED=1") != std::string::npos);
+        CHECK(res.find("LINGER_BLOCKED=1") != std::string::npos);
 #elif defined(__APPLE__)
         CHECK(res.find("OTHER_SOCKET_BLOCKED=1") != std::string::npos);
 #endif
@@ -1549,6 +1777,36 @@ void test_walled_driver_end_to_end_linux_and_macos() {
         CHECK(res.find("CONFIG_READ_OK=1") != std::string::npos);
         CHECK(res.find("MCP_ROUNDTRIP_OK=1") != std::string::npos);
     }
+
+#if defined(__linux__)
+    // The dial socket of a walled seat at the end of its stream: the endpoint stops watching it (as v1's dial.py),
+    // rather than being woken by it at every poll. A descriptor dialled that is no Unix stream is closed at once,
+    // whatever linger its opener left on it.
+    {
+        drivers::SessionConfig dc;
+        dc.session_id = "73";
+        dc.ai_name = "emma";
+        dc.harness = drivers::Harness::Claude;
+        drivers::DriverSessionManager::SeatMcpBinding dial;
+        CHECK(eng.seat_endpoints()->acquire(dc, /*admin=*/false, /*is_child=*/false, dial).is_ok());
+        CHECK(dial.owned_child_fd.has_value());
+        if (dial.owned_child_fd.has_value()) {
+            int l = -1, p = -1;
+            const auto t0 = std::chrono::steady_clock::now();
+            CHECK(send_with_fd(*dial.owned_child_fd, "d", lingering_tcp(l, p)));
+            eng.pump_seat_endpoints();
+            CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(10));
+            CHECK(eng.seat_endpoints()->active_client_count("73", false) == 0u);
+            ::close(*dial.owned_child_fd);
+            eng.pump_seat_endpoints();
+            eng.pump_seat_endpoints();
+            CHECK(!eng.seat_endpoints()->wait_for_io(20));
+            ::close(l);
+            ::close(p);
+        }
+        eng.seat_endpoints()->release("73", false);
+    }
+#endif
 
     eng.close();
     fs::remove_all(root, ec);

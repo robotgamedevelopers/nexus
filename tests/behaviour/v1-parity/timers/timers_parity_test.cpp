@@ -9,6 +9,7 @@
 #include "app/broker/mcp_server.h"
 #include "bus.h"
 #include "../common/overrides.h"
+#include "../common/v1_check.h"
 
 #include <filesystem>
 
@@ -38,19 +39,11 @@ using nexus::app::broker::dump_json;
 using nexus::app::broker::parse_json;
 namespace bus = nexus::app::bus;
 
-int g_checks = 0;
-int g_failed = 0;
-
 std::string clip(const std::string& s, std::size_t n = 600) { return s.size() <= n ? s : s.substr(0, n) + "...(cut)"; }
 
-void fail(const std::string& where, const std::string& what) {
-    ++g_failed;
-    std::fprintf(stderr, "FAIL %s\n  %s\n", where.c_str(), what.c_str());
-}
-
+// Counted, in the scenario's case (run_scenario opens it).
 void check(bool ok, const std::string& where, const std::string& what) {
-    ++g_checks;
-    if (!ok) fail(where, what);
+    CHECK_V1(ok, where + "\n  " + what);
 }
 
 // ---- the fake clock's times: "YYYY-MM-DDTHH:MM:SSZ" (as the fixture writes them) to Unix ms
@@ -353,10 +346,7 @@ void run_turns(World& world, const JsonValue& step, Vars& vars, const std::strin
     const std::string ai = str_of(t ? t->find("ai") : nullptr);
     const JsonValue* texts = t ? t->find("texts") : nullptr;
     const std::vector<std::string> got = world.take_turns(ai);
-    if (!texts || !texts->is_array()) {
-        check(false, where, "malformed turns step");
-        return;
-    }
+    SETUP(texts && texts->is_array(), where + ": malformed turns step");
     bool ok = got.size() == texts->array_val.size();
     for (std::size_t k = 0; ok && k < got.size(); ++k) ok = matches(texts->array_val[k].string_val, got[k], vars);
     std::string what = "expected " + std::to_string(texts->array_val.size()) + " turn(s) for " + ai;
@@ -417,8 +407,9 @@ void run_scenario(const JsonValue& sc, const std::vector<std::string>& ais, std:
     // status tool cannot restrict every id to the native pattern. Check
     // the exact native schema and exercise all operations with the bridge
     // enabled so an accidental host call is still observable.
+    v1p::Case c(id);
     World world(ais, start_ms, /*bridge=*/id != "schema");
-    check(world.setup_ok, id, "the v2 bus would not set up the scenario's AIs");
+    SETUP(world.setup_ok, id + ": the v2 bus would not set up the scenario's AIs");
     Vars vars;
     const JsonValue* steps = sc.find("steps");
     if (!steps || !steps->is_array()) return;
@@ -427,8 +418,8 @@ void run_scenario(const JsonValue& sc, const std::vector<std::string>& ais, std:
         const std::string where = id + " step " + std::to_string(++n);
         if (const JsonValue* c = step.find("clock")) {
             const auto ms = utc_ms(c->string_val);
-            if (ms) world.set_clock(*ms);
-            else check(false, where, "bad clock " + c->string_val);
+            SETUP(ms.has_value(), where + ": bad clock " + c->string_val);
+            world.set_clock(*ms);
         } else if (const JsonValue* t = step.find("turn")) {
             world.turn(str_of(t->find("ai")), str_of(t->find("state")) == "open");
         } else if (step.find("turns")) {
@@ -443,7 +434,7 @@ void run_scenario(const JsonValue& sc, const std::vector<std::string>& ais, std:
                 run_call(world, step, vars, where, 0);
             }
         } else {
-            check(false, where, "unknown step kind");
+            SETUP(false, where + ": unknown step kind");
         }
     }
     // A timed message never leaves through nova-bus (v1 keeps it in the server's notes).
@@ -456,47 +447,31 @@ void run_scenario(const JsonValue& sc, const std::vector<std::string>& ais, std:
 
 } // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
-    if (argc > 1 && std::string(argv[1]) == "--current-v1") {
-        std::fprintf(stderr, "timers_current_v1 is not a separate run; v1_parity_timers is the one ctest name\n");
-        return 2;
-    }
+    v1p::card("v1_parity_timers");
+    SETUP(!(argc > 1 && std::string(argv[1]) == "--current-v1"),
+          "timers_current_v1 is not a separate run; v1_parity_timers is the one ctest name");
     const std::string path = argc > 1 ? argv[1] : NEXUS_TIMERS_FIXTURE;
     std::ifstream in(path, std::ios::binary);
     std::stringstream ss;
     ss << in.rdbuf();
     JsonValue doc;
     std::string why;
-    if (!in || !parse_json(ss.str(), doc, why)) {
-        std::fprintf(stderr, "cannot read the fixture %s: %s\n", path.c_str(), why.c_str());
-        return 2;
-    }
+    SETUP(in && parse_json(ss.str(), doc, why), "cannot read the fixture " + path + ": " + why);
     std::vector<std::string> ais;
     if (const JsonValue* a = doc.find("ais"))
         for (const auto& x : a->array_val) ais.push_back(x.string_val);
     std::string start;
     if (const JsonValue* c = doc.find("clock")) c->get_string("start", start);
     const auto start_ms = utc_ms(start);
-    if (!start_ms || ais.empty()) {
-        std::fprintf(stderr, "the fixture names no clock start or no AIs\n");
-        return 2;
-    }
-    if (doc.find("scenarios") == nullptr || !doc.find("scenarios")->is_array()) {
-        std::fprintf(stderr, "the fixture has no scenarios\n");
-        return 2;
-    }
+    SETUP(start_ms && !ais.empty(), "the fixture names no clock start or no AIs");
+    SETUP(doc.find("scenarios") != nullptr && doc.find("scenarios")->is_array(), "the fixture has no scenarios");
     JsonValue scenarios = *doc.find("scenarios");
     std::string ov_err;
     int named = 0;
     const auto ov_path = std::filesystem::path(path).parent_path() / "overrides.json";
-    if (!nexus::v1_parity::apply_case_overrides(scenarios, ov_path, "v1-parity timers", ov_err, named)) {
-        std::fprintf(stderr, "%s\n", ov_err.c_str());
-        return 2;
-    }
+    SETUP(nexus::v1_parity::apply_case_overrides(scenarios, ov_path, "v1-parity timers", ov_err, named), ov_err);
     for (const auto& sc : scenarios.array_val) run_scenario(sc, ais, *start_ms);
-    std::printf("v1 parity, timers: %d of %d checks passed, %d named differences\n", g_checks - g_failed,
-                g_checks, named);
-    parity_line("v1_parity_timers", g_checks - g_failed, g_failed);
-    return g_failed == 0 ? 0 : 1;
+    std::printf("v1 parity, timers: %d named differences\n", named);
+    return v1p::finish();
 }

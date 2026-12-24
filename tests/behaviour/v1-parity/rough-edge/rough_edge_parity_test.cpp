@@ -23,6 +23,7 @@
 #include "app/broker/house_test_seam.h"
 #include "app/broker/json.h"
 #include "app/broker/mcp_server.h"
+#include "../common/v1_check.h"
 
 #include <filesystem>
 
@@ -37,13 +38,12 @@ namespace fs = std::filesystem;
 
 constexpr const char* kTool = "nexus_rough_edge";
 
-int passed = 0, failed = 0, undriven = 0;
+int undriven = 0;
 
-void pass(const std::string&) { ++passed; }
+void pass(const std::string& what) { CHECK_V1(true, what); }
 
 void fail(const std::string& what, const std::string& want, const std::string& got) {
-    ++failed;
-    std::fprintf(stderr, "FAIL %s\n  want: %s\n  got:  %s\n", what.c_str(), want.c_str(), got.c_str());
+    CHECK_V1(false, what + "\n  want: " + want + "\n  got:  " + got);
 }
 
 std::string clip(const std::string& s, std::size_t n = 600) { return s.size() <= n ? s : s.substr(0, n) + "..."; }
@@ -188,10 +188,8 @@ void expectCall(Server& s, const std::string& what, const std::string& ai, std::
 void listing(const std::string& dir) {
     std::string text, why;
     JsonValue want;
-    if (!readFile(dir + "/tool.json", text) || !parse_json(text, want, why)) {
-        fail("fixture tool.json", "readable JSON", why);
-        return;
-    }
+    SETUP(readFile(dir + "/tool.json", text) && parse_json(text, want, why), "fixture tool.json: readable JSON: " + why);
+    v1p::Case c("tools/list");
     Server s;
     const std::string raw = s.mcp.handle_json(Server::caller("ada"), R"({"jsonrpc":"2.0","id":1,"method":"tools/list"})");
     JsonValue doc;
@@ -223,20 +221,16 @@ void listing(const std::string& dir) {
 // The driver layer's refusals: answered at once, isError, and nothing recorded (mine still lists none).
 void driverCases(const std::string& dir, const std::string& mineNone) {
     std::vector<std::string> lines;
-    if (!readLines(dir + "/driver.jsonl", lines) || lines.empty()) {
-        fail("fixture driver.jsonl", "cases", "none read");
-        return;
-    }
+    SETUP(readLines(dir + "/driver.jsonl", lines) && !lines.empty(), "fixture driver.jsonl: no cases read");
     constexpr std::uint64_t kAt = 1796306727000ULL;
     for (const std::string& line : lines) {
         JsonValue c;
         std::string why, id, text;
         bool isError = true;
-        if (!parse_json(line, c, why) || !c.get_string("id", id) || !c.get_string("text", text) || c.find("args") == nullptr) {
-            fail("fixture driver.jsonl line", "a case", why + ": " + clip(line, 120));
-            continue;
-        }
+        SETUP(parse_json(line, c, why) && c.get_string("id", id) && c.get_string("text", text) && c.find("args") != nullptr,
+              "fixture driver.jsonl line is not a case: " + why + ": " + clip(line, 120));
         c.get_bool("is_error", isError);
+        v1p::Case one("driver/" + id);
         Server s;
         expectCall(s, "driver/" + id, "ada", kAt, *c.find("args"), text, isError);
         JsonValue mine = JsonValue::make_object();
@@ -245,20 +239,22 @@ void driverCases(const std::string& dir, const std::string& mineNone) {
     }
 }
 
-// What this test can set up beyond an MCP call with a caller and a clock (none on v2 at e7a726da4).
+// What this test can set up beyond an MCP call with a caller and a clock .
 const std::set<std::string> kCanSetUp = {"no-house", "pass", "running-build", "fixed-list", "disk-fail", "restart"};
 
 void serverCases(const std::vector<JsonValue>& scenarios) {
     for (const JsonValue& sc : scenarios) {
         std::string id;
         sc.get_string("id", id);
+        v1p::Case one("server/" + id);
         std::string missing;
         if (const JsonValue* needs = sc.find("needs"); needs != nullptr && needs->is_array())
             for (const JsonValue& n : needs->array_val)
                 if (!kCanSetUp.count(n.string_val)) missing += (missing.empty() ? "" : ", ") + n.string_val;
         if (!missing.empty()) {
             ++undriven;
-            std::fprintf(stderr, "NOT DRIVEN server/%s (needs: %s)\n", id.c_str(), missing.c_str());
+            // Not driven is not shown: it counts as a failed v1 check, never as a pass.
+            CHECK_V1(false, "NOT DRIVEN server/" + id + " (needs: " + missing + ")");
             continue;
         }
         Running running;
@@ -284,7 +280,6 @@ void serverCases(const std::vector<JsonValue>& scenarios) {
                 std::string problem;
                 st.get_string("problem", problem);
                 house_test_fail_next_write(s.mcp, problem);
-                pass(where);
                 continue;
             }
             if (kind == "restart") {
@@ -297,7 +292,6 @@ void serverCases(const std::vector<JsonValue>& scenarios) {
                             if (kv.second.is_string()) next.fixed[kv.first] = kv.second.string_val;
                 }
                 s.mcp.house().restart(next.source());
-                pass(where);
                 continue;
             }
             if (kind == "delivered") {
@@ -366,35 +360,26 @@ void serverCases(const std::vector<JsonValue>& scenarios) {
 
 } // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
+    v1p::card("v1_parity_rough_edge_test");
     const std::string dir = argc > 1 ? argv[1] : NEXUS_V1_PARITY_ROUGH_EDGE_DIR;
     std::vector<std::string> lines;
     std::vector<JsonValue> scenarios;
     std::string mineNone;
-    if (!readLines(dir + "/server.jsonl", lines) || lines.empty()) {
-        std::fprintf(stderr, "no fixture at %s/server.jsonl\n", dir.c_str());
-        return 2;
-    }
+    SETUP(readLines(dir + "/server.jsonl", lines) && !lines.empty(), "no fixture at " + dir + "/server.jsonl");
     for (const std::string& line : lines) {
         JsonValue sc;
         std::string why, id;
-        if (!parse_json(line, sc, why) || !sc.get_string("id", id) || sc.find("steps") == nullptr ||
-            !sc.find("steps")->is_array()) {
-            fail("fixture server.jsonl line", "a scenario", why + ": " + clip(line, 120));
-            continue;
-        }
+        SETUP(parse_json(line, sc, why) && sc.get_string("id", id) && sc.find("steps") != nullptr &&
+                  sc.find("steps")->is_array(),
+              "fixture server.jsonl line is not a scenario: " + why + ": " + clip(line, 120));
         if (id == "mine-none") sc.find("steps")->array_val.at(0).get_string("text", mineNone);
         scenarios.push_back(std::move(sc));
     }
-    if (mineNone.empty()) {
-        std::fprintf(stderr, "fixture lacks the mine-none scenario\n");
-        return 2;
-    }
+    SETUP(!mineNone.empty(), "fixture lacks the mine-none scenario");
     listing(dir);
     driverCases(dir, mineNone);
     serverCases(scenarios);
-    std::fprintf(stderr, "rough_edge_parity_test: %d passed, %d failed, %d scenarios not driven\n", passed, failed, undriven);
-    parity_line("v1_parity_rough_edge_test", passed, failed);
-    return failed == 0 && undriven == 0 && passed > 0 ? 0 : 1;
+    std::fprintf(stderr, "rough_edge_parity_test: %d scenarios not driven\n", undriven);
+    return v1p::finish();
 }

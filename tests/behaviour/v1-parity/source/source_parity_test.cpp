@@ -1,4 +1,3 @@
-#include "../common/parity_line.h"
 // v1 parity, nexus_source: drives v2's MCP surface (app/broker McpServer, JSON-RPC tools/list and tools/call) with
 // v1's behaviour as data and compares every answer word for word.
 //
@@ -16,6 +15,7 @@
 #include "app/broker/json.h"
 #include "app/broker/mcp_server.h"
 #include "tests/behaviour/v1-parity/common/overrides.h"
+#include "../common/v1_check.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -90,10 +90,7 @@ void spit(const fs::path& p, const std::string& bytes) {
 JsonValue load(const fs::path& p) {
     JsonValue v;
     std::string why;
-    if (!parse_json(slurp(p), v, why, false, kParseMax)) {
-        std::cerr << "cannot parse " << p << ": " << why << "\n";
-        std::exit(2);
-    }
+    SETUP(parse_json(slurp(p), v, why, false, kParseMax), "cannot parse " + p.string() + ": " + why);
     return v;
 }
 
@@ -171,8 +168,7 @@ struct Tmp {
                 return;
             }
         }
-        std::fprintf(stderr, "v1-parity source: could not make a temp directory\n");
-        std::exit(2);
+        SETUP(false, "could not make a work directory under " + base.string());
     }
     ~Tmp() {
         std::error_code ec;
@@ -212,8 +208,7 @@ void apply(const fs::path& root, const JsonValue* setup) {
                 spit(root / w->string_val, str(op.find("text")) + repeat(str(op.find("unit")), num(op.find("count"), 0)) +
                                                str(op.find("tail")));
         } else {
-            std::cerr << "unknown setup op " << dump_json(op) << "\n";
-            std::exit(2);
+            SETUP(false, "unknown setup op " + dump_json(op));
         }
     }
 }
@@ -233,8 +228,7 @@ Binding binding_for(const fs::path& tmp, const fs::path& root, const JsonValue& 
     } else if (kind == "gone") {
         out.source = (tmp / "gone").string();
     } else {
-        std::cerr << "unknown binding " << kind << "\n";
-        std::exit(2);
+        SETUP(false, "unknown binding " + kind);
     }
     return out;
 }
@@ -285,15 +279,22 @@ Reply decode(const std::string& raw) {
     return r;
 }
 
-int g_failed = 0, g_passed = 0;
+// Each case is a case of the card, named by its sentence with its spaces as '-'.
+std::string case_id(const std::string& name) {
+    std::string id = name;
+    for (char& c : id)
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r') c = '-';
+    return id;
+}
 
 void fail(const std::string& name, const std::string& why) {
-    ++g_failed;
-    std::cout << "FAIL  " << name << "\n      " << why << "\n";
+    v1p::Case c(case_id(name));
+    CHECK_V1(false, why);
 }
 
 void pass(const std::string& name) {
-    ++g_passed;
+    v1p::Case c(case_id(name));
+    CHECK_V1(true, name);
     std::cout << "ok    " << name << "\n";
 }
 
@@ -425,21 +426,16 @@ void run_case(const fs::path& repo, const JsonValue& corpus, const JsonValue& to
 }  // namespace
 
 int main(int argc, char** argv) {
+    v1p::card("v1_parity_source_test");
     const fs::path repo = argc > 1 ? fs::path(argv[1]) : fs::path(NEXUS_V1_PARITY_REPO_ROOT);
     JsonValue cases_doc = load(repo / "tests/fixtures/v1-parity/source/cases.json");
     JsonValue* own_cases = cases_doc.mutable_find("cases");
-    if (own_cases == nullptr || !own_cases->is_array()) {
-        std::cerr << "cases.json: cases is not an array\n";
-        return 2;
-    }
+    SETUP(own_cases != nullptr && own_cases->is_array(), "cases.json: cases is not an array");
     std::string ov_err;
     int named = 0;
-    if (!nexus::v1_parity::apply_case_overrides(*own_cases, repo / "tests/fixtures/v1-parity/source/overrides.json",
-                                                "source", ov_err, named)) {
-        std::cerr << ov_err << "\n";
-        return 2;
-    }
-    (void)named;
+    SETUP(nexus::v1_parity::apply_case_overrides(*own_cases, repo / "tests/fixtures/v1-parity/source/overrides.json",
+                                                 "source", ov_err, named),
+          ov_err);
     const JsonValue* shared_ref = cases_doc.find("shared");
     const JsonValue shared_doc = load(repo / str(shared_ref->find("corpus")));
     const JsonValue& corpus = *shared_doc.find(str(shared_ref->find("key")));
@@ -471,7 +467,6 @@ int main(int argc, char** argv) {
     }
     for (const JsonValue& c : cases_doc.find("cases")->array_val) run_case(repo, corpus, tool, read_case(c, default_binding, false), id++);
 
-    std::cout << "\nsummary: " << g_passed << " passed, " << g_failed << " failed, of " << g_passed + g_failed << "\n";
-    parity_line("v1_parity_source_test", g_passed, g_failed);
-    return g_failed == 0 ? 0 : 1;
+    std::cout.flush();
+    return v1p::finish();
 }

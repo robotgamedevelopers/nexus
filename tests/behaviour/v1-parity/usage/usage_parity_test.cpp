@@ -12,6 +12,7 @@
 // "Using API Rate", "Meter: ..." and "No usage reported yet." (app/drivers/meter.cpp format_usage_report).
 
 #include "sessions.h"
+#include "../common/v1_check.h"
 
 #include <cstdio>
 #include <fstream>
@@ -33,9 +34,6 @@ const char* const kLocked =
     "LOCKED: AGENTS.md \"The usage card\" (owner, 2026-12-08: \"This usage dialog is *NOT SUBJECT TO CHANGE*\"): "
     "\"Usage x% used\" on every harness, Claude's \"Weekly x% used\" and \"Fable y% used\" only when supplied, "
     "nothing when no percentage is known, and never a paid-usage notice";
-
-int g_failures = 0;
-int g_passes = 0;
 
 struct Reading {
     unsigned minutes = 0;
@@ -86,17 +84,11 @@ bool harness_of(const std::string& name, Harness& out) {
 
 bool load(Fixture& fx) {
     std::ifstream in(NEXUS_V1_PARITY_USAGE_CASES, std::ios::binary);
-    if (!in) {
-        std::fprintf(stderr, "cannot open %s\n", NEXUS_V1_PARITY_USAGE_CASES);
-        return false;
-    }
+    SETUP(static_cast<bool>(in), std::string("cannot open ") + NEXUS_V1_PARITY_USAGE_CASES);
     std::ostringstream text;
     text << in.rdbuf();
     JsonValue doc;
-    if (!parse_json(text.str(), doc, 1u << 20).is_ok() || !doc.is_object()) {
-        std::fprintf(stderr, "cases.json does not parse\n");
-        return false;
-    }
+    SETUP(parse_json(text.str(), doc, 1u << 20).is_ok() && doc.is_object(), "cases.json does not parse");
     if (const JsonValue* f = doc.get("forbidden"); f && f->is_array()) {
         for (const auto& v : *f->as_array())
             if (const std::string* s = v.as_string()) fx.forbidden.push_back(*s);
@@ -180,22 +172,14 @@ Answer ask(const std::string& harness_name, const std::string& account, bool fal
            const std::string& command) {
     Answer a;
     Harness harness = Harness::Claude;
-    if (!harness_of(harness_name, harness)) {
-        a.why = "unknown harness " + harness_name;
-        return a;
-    }
+    SETUP(harness_of(harness_name, harness), "unknown harness " + harness_name);
     st::MemFs fs;
     std::unique_ptr<st::Store> store;
-    if (!st::Store::open(fs, "v1-parity-usage", st::OpenOptions{}, store).is_ok()) {
-        a.why = "store did not open";
-        return a;
-    }
+    SETUP(st::Store::open(fs, "v1-parity-usage", st::OpenOptions{}, store).is_ok(), "store did not open");
     MockProcessHost host;
     std::unique_ptr<DriverSessionManager> mgr;
-    if (Status s = DriverSessionManager::open(*store, host, "parity", "/nonexistent/v1-parity-home", mgr); !s.is_ok()) {
-        a.why = "session manager did not open: " + s.message();
-        return a;
-    }
+    if (Status s = DriverSessionManager::open(*store, host, "parity", "/nonexistent/v1-parity-home", mgr); !s.is_ok())
+        SETUP(false, "session manager did not open: " + s.message());
     SessionConfig cfg;
     cfg.session_id = "s1";
     cfg.ai_name = "ada";
@@ -204,23 +188,16 @@ Answer ask(const std::string& harness_name, const std::string& account, bool fal
     // The readings arrive as v2's driver protocol (a Mock adapter decodes it as-is), before the session is the case's
     // harness: no driver runs, nothing is spawned.
     cfg.harness = Harness::Mock;
-    if (Status s = mgr->create_or_update_session(cfg); !s.is_ok()) {
-        a.why = "session not created: " + s.message();
-        return a;
-    }
+    if (Status s = mgr->create_or_update_session(cfg); !s.is_ok()) SETUP(false, "session not created: " + s.message());
     if (!lines.empty()) {
         proto::LineReader reader;
-        if (Status s = mgr->feed_raw_chunk("s1", reader, lines, 0); !s.is_ok()) {
-            a.why = "readings not taken: " + s.message();
-            return a;
-        }
+        if (Status s = mgr->feed_raw_chunk("s1", reader, lines, 0); !s.is_ok())
+            SETUP(false, "readings not taken: " + s.message());
     }
     cfg.harness = harness;
     cfg.account_has_fallback = fallback;
-    if (Status s = mgr->create_or_update_session(cfg); !s.is_ok()) {
-        a.why = "session not switched to " + harness_name + ": " + s.message();
-        return a;
-    }
+    if (Status s = mgr->create_or_update_session(cfg); !s.is_ok())
+        SETUP(false, "session not switched to " + harness_name + ": " + s.message());
     const SessionSnapshot* before = mgr->session("s1");
     const std::size_t n = before->transcript.size();
     const std::uint64_t turn = before->open_turn;
@@ -247,70 +224,58 @@ std::string shown(const std::vector<SessionSnapshot::TranscriptItem>& items) {
     return out;
 }
 
-void fail(const std::string& name, const std::string& what, const std::string& want, const std::string& got) {
-    ++g_failures;
-    std::fprintf(stderr, "FAIL %s: %s\n  want: %s\n  got:  %s\n", name.c_str(), what.c_str(), want.c_str(),
-                 got.c_str());
+// One counted check of the current case; on false the helper prints what, the want and the got.
+bool check(bool ok, const std::string& what, const std::string& want, const std::string& got) {
+    return CHECK_V1(ok, what + "\n  want: " + want + "\n  got:  " + got);
+}
+
+std::string case_name(std::string s) {
+    for (char& c : s)
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r') c = '-';
+    return s;
 }
 
 void check_usage(const Fixture& fx, const UsageCase& c) {
+    v1p::Case kase(case_name(c.name));
     const Answer a = ask(c.harness, c.account, c.fallback, driver_lines(c), c.command);
-    if (!a.ok) {
-        fail(c.name, "could not ask", "an answer", a.why);
-        return;
-    }
-    const int before = g_failures;
+    if (!check(a.ok, "could not ask", "an answer", a.why)) return;
     const std::string want = c.has_notice ? "[notice] " + c.notice + "\n" : std::string("(nothing)");
     const bool one_notice = a.added.size() == 1 && a.added[0].kind == SessionSnapshot::TranscriptItem::Kind::Notice &&
                             a.added[0].text == c.notice;
-    if (c.has_notice ? !one_notice : !a.added.empty()) fail(c.name, std::string("transcript. ") + kLocked, want, shown(a.added));
-    if (a.notice_out != (c.has_notice ? c.notice : std::string()))
-        fail(c.name, "answer text", c.has_notice ? c.notice : "(empty)", a.notice_out.empty() ? "(empty)" : a.notice_out);
+    check(c.has_notice ? one_notice : a.added.empty(), std::string("transcript. ") + kLocked, want, shown(a.added));
+    check(a.notice_out == (c.has_notice ? c.notice : std::string()), "answer text",
+          c.has_notice ? c.notice : "(empty)", a.notice_out.empty() ? "(empty)" : a.notice_out);
+    std::string forbidden_found;
     for (const auto& item : a.added)
         for (const auto& bad : fx.forbidden)
-            if (item.text.find(bad) != std::string::npos)
-                fail(c.name, "forbidden text \"" + bad + "\" in the answer (no paid-usage notice, meter or retry line)",
-                     "absent", item.text);
-    if (a.turn_opened) fail(c.name, "/usage went to the AI", "answered by nexus, no turn", "a turn opened");
-    if (g_failures == before) {
-        ++g_passes;
-        std::printf("PASS %s\n", c.name.c_str());
-    }
+            if (item.text.find(bad) != std::string::npos) forbidden_found += "\"" + bad + "\" in: " + item.text + "\n";
+    check(forbidden_found.empty(), "forbidden text in the answer (no paid-usage notice, meter or retry line)", "absent",
+          forbidden_found);
+    check(!a.turn_opened, "/usage went to the AI", "answered by nexus, no turn", "a turn opened");
 }
 
 void check_purchase(const Fixture& fx, const std::string& command) {
-    const std::string name = "purchase " + command;
+    v1p::Case kase(case_name("purchase-" + command));
     const Answer a = ask("claude", "acct-ada", false, std::string(), command);
-    if (!a.ok) {
-        fail(name, "could not ask", "an answer", a.why);
-        return;
-    }
-    const int before = g_failures;
+    if (!check(a.ok, "could not ask", "an answer", a.why)) return;
     const bool one_notice = a.added.size() == 1 && a.added[0].kind == SessionSnapshot::TranscriptItem::Kind::Notice &&
                             a.added[0].text == fx.purchase_notice;
-    if (!one_notice)
-        fail(name, "nexus never buys usage: one fixed refusal (conversation.star _PURCHASE_COMMANDS)",
-             "[notice] " + fx.purchase_notice, shown(a.added));
-    if (a.turn_opened) fail(name, "a purchase command went to the AI", "never handed to the AI", "a turn opened");
-    if (g_failures == before) {
-        ++g_passes;
-        std::printf("PASS %s\n", name.c_str());
-    }
+    check(one_notice, "nexus never buys usage: one fixed refusal (conversation.star _PURCHASE_COMMANDS)",
+          "[notice] " + fx.purchase_notice, shown(a.added));
+    check(!a.turn_opened, "a purchase command went to the AI", "never handed to the AI", "a turn opened");
 }
 
 }  // namespace
 
-#include "../common/parity_line.h"
 int main() {
-    Fixture fx;
-    if (!load(fx)) {
-        std::fprintf(stderr, "FAIL: the fixture %s did not load\n", NEXUS_V1_PARITY_USAGE_CASES);
-        return 2;
+    v1p::card("behaviour_v1_parity_usage");
+    {
+        Fixture fx;
+        SETUP(load(fx), std::string("the fixture ") + NEXUS_V1_PARITY_USAGE_CASES + " did not load");
+        // Each ask() builds and tears down its own store and session manager.
+        for (const auto& c : fx.usage) check_usage(fx, c);
+        for (const auto& cmd : fx.purchase_commands) check_purchase(fx, cmd);
+        std::printf("v1 parity /usage: %zu cases\n", fx.usage.size() + fx.purchase_commands.size());
     }
-    for (const auto& c : fx.usage) check_usage(fx, c);
-    for (const auto& cmd : fx.purchase_commands) check_purchase(fx, cmd);
-    const std::size_t total = fx.usage.size() + fx.purchase_commands.size();
-    std::printf("v1 parity /usage: %d of %zu cases pass, %d failed checks\n", g_passes, total, g_failures);
-    parity_line("behaviour_v1_parity_usage", g_passes, g_failures);
-    return g_failures == 0 ? 0 : 1;
+    return v1p::finish();
 }

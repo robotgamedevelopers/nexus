@@ -8,6 +8,7 @@
 
 #include "adapters.h"
 #include "wall_spec.h"
+#include "../common/v1_check.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -28,17 +29,9 @@ namespace fs = std::filesystem;
 
 namespace {
 
-int g_failed = 0;
-int g_passed = 0;
-
 void report(bool ok, const std::string& name, const std::string& detail = "") {
-    if (ok) {
-        ++g_passed;
-        std::printf("PASS %s\n", name.c_str());
-    } else {
-        ++g_failed;
-        std::printf("FAIL %s%s%s\n", name.c_str(), detail.empty() ? "" : ": ", detail.c_str());
-    }
+    v1p::Case c(name.substr(0, name.find(' ')));
+    if (CHECK_V1(ok, detail)) std::printf("PASS %s\n", name.c_str());
 }
 
 bool read_file(const fs::path& p, std::string& out) {
@@ -95,9 +88,9 @@ bool child_run(const std::string& parent_model, const std::string& parent_effort
 
 void check_child_runs(const fs::path& dir) {
     const auto rows = read_tsv(dir / "child_runs.tsv");
-    report(rows.size() == 8, "child_runs.tsv has 8 cases", std::to_string(rows.size()));
+    SETUP(rows.size() == 8, "child_runs.tsv has 8 cases, not " + std::to_string(rows.size()));
     for (const auto& r : rows) {
-        if (r.size() != 6) { report(false, "child_runs row", "expected 6 columns"); continue; }
+        SETUP(r.size() == 6, "child_runs row: expected 6 columns");
         const std::pair<std::string, std::string> want{r[4], r[5]};
         std::pair<std::string, std::string> got;
         if (!child_run(r[1], r[2], r[3], got)) {
@@ -116,7 +109,7 @@ void check_room(const fs::path& dir) {
     std::string tmpl = (fs::temp_directory_path() / "v1-parity-row18-XXXXXX").string();
     std::vector<char> buf(tmpl.begin(), tmpl.end());
     buf.push_back('\0');
-    if (::mkdtemp(buf.data()) == nullptr) { report(false, "room", "mkdtemp failed"); return; }
+    SETUP(::mkdtemp(buf.data()) != nullptr, "room: mkdtemp failed");
     const fs::path home(buf.data());
     const Status st = write_muse_room(home.string(), true);
     report(st.is_ok(), "room/write_muse_room");
@@ -124,7 +117,7 @@ void check_room(const fs::path& dir) {
         if (r.empty()) continue;
         const std::string name = r[0];
         std::string want, got;
-        if (!read_file(dir / "room" / (name + ".md"), want)) { report(false, "room/" + name, "fixture missing"); continue; }
+        SETUP(read_file(dir / "room" / (name + ".md"), want), "room/" + name + ": fixture missing");
         if (!read_file(home / "room" / ".agents" / "agents" / (name + ".md"), got)) {
             report(false, "room/" + name + ".md", "not written");
             continue;
@@ -139,7 +132,7 @@ void check_room(const fs::path& dir) {
 void check_role_table(const fs::path& dir) {
     // Each role's defaults as v1's SUBAGENT_ROLES gives them, seen through a bare child of that role.
     for (const auto& r : read_tsv(dir / "role_defaults.tsv")) {
-        if (r.size() != 4) { report(false, "role_defaults row", "expected 4 columns"); continue; }
+        SETUP(r.size() == 4, "role_defaults row: expected 4 columns");
         const std::pair<std::string, std::string> want{r[1], r[2]};
         std::pair<std::string, std::string> got;
         const std::string item = R"({"kind":"subagent","itemId":"rd","agentPath":"main/)" + r[0] +
@@ -152,7 +145,7 @@ void check_role_table(const fs::path& dir) {
 
 void check_instructions(const fs::path& dir) {
     std::string want;
-    if (!read_file(dir / "subagent_instructions.txt", want)) { report(false, "instructions", "fixture missing"); return; }
+    SETUP(read_file(dir / "subagent_instructions.txt", want), "instructions: fixture missing");
     const std::string got = muse_subagent_instructions();
     report(got == want, "instructions/exact", "differs from v1:\n--- v1\n" + want + "\n--- v2\n" + got);
     report(got.find("wonder: muse-wonder-1.0, medium") != std::string::npos, "instructions/wonder-medium");
@@ -160,22 +153,14 @@ void check_instructions(const fs::path& dir) {
 
 } // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
-    if (argc < 2) {
-        std::fprintf(stderr, "usage: %s <fixture-dir>\n", argv[0]);
-        return 2;
-    }
+    v1p::card("v1_parity_row18");
+    SETUP(argc >= 2, std::string("usage: ") + argv[0] + " <fixture-dir>");
     const fs::path dir(argv[1]);
-    if (!fs::exists(dir / "child_runs.tsv")) {
-        std::fprintf(stderr, "fixture not found in %s\n", argv[1]);
-        return 2;
-    }
+    SETUP(fs::exists(dir / "child_runs.tsv"), std::string("fixture not found in ") + argv[1]);
     check_role_table(dir);
     check_child_runs(dir);
     check_room(dir);
     check_instructions(dir);
-    std::printf("%d passed, %d failed\n", g_passed, g_failed);
-    parity_line("v1_parity_row18", g_passed, g_failed);
-    return g_failed == 0 ? 0 : 1;
+    return v1p::finish();
 }
