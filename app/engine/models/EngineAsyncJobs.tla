@@ -13,7 +13,9 @@
 \* all busy is never refused: it is "queued" in `waiting`, in submission order, and
 \* the worker of its AI's that frees next takes that AI's oldest in the same step
 \* (the code starts it under the same lock). `waiting` is every room's queue
-\* together, by age. A queued job has no worker and no process group; it can be cancelled, its
+\* together, by age. Two things are left out: the admin guards' room, whose jobs start
+\* whatever the admin's others do, and the descriptor slots a job may wait for once it
+\* has its worker (AsyncRoomSlots.tla). A queued job has no worker and no process group; it can be cancelled, its
 \* AI stopped or its connection closed exactly as a running one, with the same one
 \* reply (or none). Its deadline counts from its start, as v1.0.80's helper
 \* timeout starts at spawn: DeadlineExpire is enabled only for a running job.

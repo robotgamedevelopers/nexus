@@ -332,7 +332,7 @@ void test_waiting_for_a_descriptor_slot() {
     CHECK(!waiting(h));  // the slot came back
     const auto i = submit("ada", conn, 130000);
     CHECK(waiting(i));
-    // A slot is held by a job queued for a worker too, and comes back when that job ends unstarted.
+    // A job takes its worker before a slot: with ada's one worker busy, her next call holds no slot, and emma's starts.
     CHECK(coord.finish_manual_worker(h));
     coord.set_max_workers_for_test(1);
     CHECK(coord.finish_manual_worker(i));
@@ -343,18 +343,28 @@ void test_waiting_for_a_descriptor_slot() {
     plain.work = [](const std::atomic<bool>&) { return std::string("ok"); };
     std::uint64_t p = 0;
     CHECK(coord.submit(std::move(plain), &p).ok());
-    const auto k = submit("ada", conn, 140000);  // has the slot, waits for her one worker
+    const auto k = submit("ada", conn, 140000);
+    CHECK(!waiting(k) && coord.queued_job_ids() == std::vector<std::uint64_t>{k});
     const auto l = submit("emma", conn, 140000);
-    CHECK(!waiting(k) && waiting(l));
-    CHECK(coord.cancel_job(k));
-    // The slot goes to emma's, who has a worker of her own free: it starts at once, with ada's still busy.
-    CHECK(!waiting(l));
-    CHECK(coord.queued_job_count() == 0);
+    CHECK(coord.snapshot_job(l)->state == engine::AsyncJobState::running);
+    // k gets the worker, and then waits for the slot emma has.
     CHECK(coord.finish_manual_worker(p));
+    CHECK(waiting(k));
     CHECK(coord.finish_manual_worker(l));
-    const auto m = submit("ada", conn, 150000);
-    const auto n = submit("ada", conn, 150000);
-    CHECK(!waiting(m) && waiting(n));
+    CHECK(coord.snapshot_job(k)->state == engine::AsyncJobState::running);
+    // One that ends in that wait gives its worker back: the next of its AI's starts.
+    const auto m = submit("emma", conn, 150000);
+    CHECK(waiting(m));
+    engine::AsyncJobSpec after;
+    after.ai_name = "emma";
+    after.conn = conn;
+    after.tool_name = "project_shell";
+    after.work = [](const std::atomic<bool>&) { return std::string("ok"); };
+    std::uint64_t n = 0;
+    CHECK(coord.submit(std::move(after), &n).ok());
+    CHECK(coord.snapshot_job(n)->state == engine::AsyncJobState::queued);
+    CHECK(coord.cancel_job(m));
+    CHECK(coord.snapshot_job(n)->state == engine::AsyncJobState::running);
     coord.shutdown();
     CHECK(coord.active_worker_count() == 0);
 }
@@ -595,6 +605,22 @@ void test_no_ai_waits_for_another() {
     for (const char* ai : {"rowan", "Rowan", "stella"})
         CHECK(coord.snapshot_job(submit(ai))->state == engine::AsyncJobState::running);
     CHECK(coord.queued_job_count() == engine::kMaxAsyncWorkers);
+
+    // Nor for a descriptor slot: emma's outbound calls, as many as there are slots, are behind her busy workers and hold
+    // none; ada's starts at once.
+    const auto call = [&](const char* ai) {
+        engine::AsyncJobSpec s;
+        s.ai_name = ai;
+        s.conn = conn;
+        s.tool_name = "nexus_mail";
+        s.holds_descriptor = true;
+        s.work = [](const std::atomic<bool>&) { return std::string("x"); };
+        std::uint64_t id = 0;
+        CHECK_OK(coord.submit(std::move(s), &id));
+        return id;
+    };
+    for (int i = 0; i < 1024; ++i) (void)call("emma");
+    CHECK(coord.snapshot_job(call("ada"))->state == engine::AsyncJobState::running);
 }
 
 }  // namespace

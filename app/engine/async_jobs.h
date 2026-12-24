@@ -90,9 +90,9 @@ struct AsyncJobSpec {
     using WorkFn = std::function<std::string(const std::atomic<bool>& cancel_requested)>;
     WorkFn work;
     // The work holds a descriptor of its own for as long as it runs (an outbound call's socket). As many such jobs run
-    // at once as set_descriptor_slots allows; the rest are queued until it is their turn (descriptor_slots.h), then take
-    // their place in the queue for a worker. As for every queued job, the deadline counts from the start: the time spent
-    // waiting never cuts the work short in the middle of what it does.
+    // at once as set_descriptor_slots allows. Such a job waits for a worker of its AI's as any other, and then, with the
+    // worker, until a slot is its turn (descriptor_slots.h). As for every queued job, the deadline counts from the start:
+    // the time spent waiting never cuts the work short in the middle of what it does.
     bool holds_descriptor = false;
 
     // Invoked once, synchronously, when the job ends by cancel, timeout, worker exception, connection close, AI stop,
@@ -224,8 +224,11 @@ private:
         std::atomic<bool> cancel_requested{false};
         bool group_alive = true;
         bool worker_active = false;
-        bool holds_slot = false;  // a descriptor slot, until its worker is released or it leaves the queue unstarted
-        bool waiting = false;     // for one: in waiting_work_, not in its room's queue
+        bool needs_slot = false;    // AsyncJobSpec::holds_descriptor
+        bool holds_worker = false;  // one of its room's: it runs, or waits for a slot and nothing else
+        bool holds_slot = false;    // a descriptor slot, only ever while it runs
+        bool waiting = false;       // for one, holding a worker: in waiting_work_
+        bool has_thread = false;    // a thread took it from ready_
         bool reserved_room = false;
         bool reply_claimed = false;
         // Started from the queue and not yet stamped by check_deadlines: started_at_ms and the deadline count from
@@ -249,7 +252,7 @@ private:
 
     // One AI's workers and its queue, or the reserved ones (AsyncJobSpec::reserved_room).
     struct Room {
-        // Jobs whose worker_active is true: started and not yet released (at most max_workers_).
+        // Jobs whose holds_worker is true: started and not yet released, or waiting for a slot (at most max_workers_).
         std::size_t busy_workers = 0;
         // Queued jobs, oldest first: each is AsyncJobState::queued (every way a job ends takes it out). While a worker
         // of the room is free it is empty.
@@ -274,8 +277,10 @@ private:
         return rooms_[reserved_room ? std::string() : ai_key];
     }
     void start_all_queued_locked();
+    // The queued job has its worker, and a slot if it needs one: it starts.
+    void start_locked(WorkItem item, bool caller_takes_one);
     void unqueue_ended_locked(std::vector<WorkItem>& dropped);
-    // Gives the job's descriptor slot back; the waiting job whose turn it is takes it and joins its room's queue.
+    // Gives the job's descriptor slot back; the waiting job whose turn it is, which has a worker, takes it and starts.
     void release_slot_locked(JobRecord& rec);
     void release_worker_locked(const std::shared_ptr<JobRecord>& rec, bool caller_takes_one);
     void fail_worker(std::uint64_t job_id, const std::string& err_msg);
@@ -302,13 +307,15 @@ private:
     std::uint64_t next_job_id_ = 0;
     std::map<std::uint64_t, std::shared_ptr<JobRecord>> jobs_;
     std::deque<std::uint64_t> retired_order_;
-    // Queued jobs that wait for a descriptor slot before a worker, by job id. While a slot is free it is empty.
+    // Queued jobs that have a worker and wait for a descriptor slot, by job id. A job takes its worker first, so no slot
+    // is ever held by a job that waits for one: an AI whose workers are all busy keeps no slot from another.
     DescriptorSlots descriptor_slots_{kMaxAsyncWorkers};
     std::map<std::uint64_t, WorkItem> waiting_work_;
     // Started jobs waiting for a thread (or, with the manual executor, for run_next_manual_work/finish_manual_worker).
     std::deque<WorkItem> ready_;
     std::deque<PendingCompletion> completions_;
     std::vector<std::thread> workers_;
+    std::size_t threads_owed_ = 0;  // started jobs for which no thread could be made: tried again at check_deadlines
 
     std::mutex wake_read_mu_;
     std::mutex wake_write_mu_;
