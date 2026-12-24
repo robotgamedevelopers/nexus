@@ -10,7 +10,7 @@ JsonValue claude_guard_hooks() {
     JsonValue::Object matcher;
     matcher["hookCallbackIds"] = JsonValue(JsonValue::Array{JsonValue(std::string(kGuardHookCallbackId))});
     // Fail closed: with no answer (nexus stalled, the line lost, the driver handed over) the call is refused, never
-    // run. v1's SDK left both out, and the default runs the call.
+    // run.
     matcher["onFailure"] = "block";
     matcher["timeout"] = static_cast<std::int64_t>(kGuardHookTimeoutSeconds);
     JsonValue::Object hooks;

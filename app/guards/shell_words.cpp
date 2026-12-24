@@ -14,7 +14,7 @@ bool is_name_char(char c) { return is_name_start(c) || (c >= '0' && c <= '9'); }
 /**
  * A here-document's start at `at` (v1: /^<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?/): the length of `<<` and its word,
  * and the delimiter. The delimiter is the whole word, unquoted, as the shell takes it (`<<X-Y` ends at X-Y, `<<"X"Y` at
- * XY, `<<\EOF` at EOF), never just the name it starts with (v1's, so a line X hid the lines after it from both guards).
+ * XY, `<<\EOF` at EOF).
  * As in v1, a word that does not start with a name starts none: what follows is read as commands.
  */
 bool heredoc_start(std::string_view line, size_t at, size_t& out_len, std::string& out_delim) {
@@ -178,14 +178,14 @@ std::vector<SimpleCommand> simple_commands(std::string_view line, bool read_comm
             continue;
         }
         if (c == '\\' && i + 1 < line.size() && line[i + 1] == '\n') {
-            // A line continuation: the shell drops backslash-newline, joining the lines (v1 read `\⏎-F` as a word).
+            // A line continuation: the shell drops backslash-newline, joining the lines.
             ++i;
         } else if (c == '\\' && i + 1 < line.size()) {
             word += line[++i];
             in_word = true;
         } else if (c == '$' && i + 1 < line.size() && line[i + 1] == '$') {
-            // The shell's own pid. Whether the second $ then opens a $'...' differs between shells, and either reading
-            // hides something from the other: such a line is refused as one that cannot be checked (judge.cpp).
+            // The shell's own pid. Whether the second $ then opens a $'...' differs between shells:
+            // such a line is refused as one that cannot be checked (judge.cpp).
             if (i + 2 < line.size() && line[i + 2] == '\'') throw std::invalid_argument("$$'");
             word += "$$";
             in_word = true;
@@ -234,7 +234,7 @@ std::vector<SimpleCommand> simple_commands(std::string_view line, bool read_comm
             word += c;
             in_word = true;
         } else if (c == '<' && i + 2 < line.size() && line[i + 1] == '<' && line[i + 2] == '<') {
-            // A here-string, <<<: its word is the text, and no here-document starts (v1 read <<x out of <<<x).
+            // A here-string, <<<: its word is the text, and no here-document starts.
             flush();
             i += 2;
         } else if (c == '<' && i + 1 < line.size() && line[i + 1] == '<' && arith_parens == 0 && !in_comment) {
@@ -379,7 +379,7 @@ size_t command_start(const std::vector<std::string>& words, std::vector<std::pai
             if (base == "xargs" && via_xargs != nullptr) *via_xargs = true;
             ++i;
             while (i < words.size() && words[i].size() > 0 && words[i][0] == '-') {
-                // v1 took -s and -c as valued for every prefix, so `sudo -s ssh root@h` hid its ssh.
+                // Each prefix has its own options that take a value.
                 if (prefix_option_takes_value(base, words[i])) ++i;
                 ++i;
             }

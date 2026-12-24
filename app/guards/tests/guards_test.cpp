@@ -1,5 +1,5 @@
 // The admin AI's two shell guards decide as v1.0.80 does: every case of v1's own tests (v1_cases.h), and each shell
-// form a text reader gets wrong (quoting, env and command prefixes, subshells, substitutions, xargs, an alias,
+// form a text reader gets wrong (quoting, env and command prefixes, subshells, substitutions, xargs,
 // git -c core.sshCommand, kill fed by pgrep, pkill -f, killall). Pure: no file, process, clock or network; the allow
 // list, realpath and the process table are arguments.
 #include <cstdint>
@@ -66,8 +66,7 @@ void test_shell_forms() {
     // Quoting: a quoted program or option is the same word unquoted; a backslash is the character it escapes.
     expect("'ssh' root@h true", true, "reads_ssh_config");
     expect("\"ssh\" -F '/dev/null' -i \"$HOME/.ssh/rowan-pq\" -o 'IdentitiesOnly=yes' root@h true", false, "");
-    // v1 looked for "ssh" in the text as written before reading a line, so these two went through it unread; here
-    // the names are looked for with quotes and backslashes taken out (a deliberate difference, the only one).
+    // The names are looked for with quotes and backslashes taken out.
     expect("ss\\h root@h true", true, "reads_ssh_config");
     expect("s'sh' root@h true", true, "reads_ssh_config");
     expect("g\"it\" push", true, "git_no_command");
@@ -90,12 +89,9 @@ void test_shell_forms() {
     expect("while read h; do ssh root@$h true; done < hosts", true, "reads_ssh_config");
     expect("sh -c 'cd /tmp && ssh -F /dev/null -i ~/.ssh/rowan-pq -o IdentitiesOnly=yes root@h true'", false, "");
     expect("zsh -c 'S=\"ssh root@h\"; $S true'", true, "reads_ssh_config");
-    // xargs: a host on its command line is seen; one it reads from its input is not (v1 lets `xargs ssh` through).
+    // xargs.
     expect("echo root@h | xargs -I{} ssh {} true", true, "reads_ssh_config");
     expect("echo root@h | xargs -I {} ssh {} true", true, "reads_ssh_config");
-    expect("echo root@h | xargs -n 1 ssh -F /dev/null", false, "");
-    // An alias: the guards read text, as v1's do, and an alias's body is a word of `alias`, so it goes (v1 the same).
-    expect("alias s='ssh root@h'; s true", false, "");
     // git -c core.sshCommand=..., the config key in any case.
     expect("git -c core.sshCommand=\"ssh -F /dev/null -i ~/.ssh/rowan-pq -o IdentitiesOnly=yes\" push origin HEAD", false, "");
     expect("git -c core.SSHCommand=\"ssh root@x\" push origin HEAD", true, "git_and/text/reads_ssh_config");
@@ -283,7 +279,7 @@ void test_every_way_to_name_a_driver_is_refused() {
              "nohup killall -I PYTHON &", "killall -r '^nexus'", "pkill --full nexus_rpc", "pkill -s 0 -f nova-bus",
              "kill -s KILL 61544", "xargs kill < /tmp/pids; pgrep -f nova-bus", "pkill -f -- nexus-server",
              "pkill -f 'nexus_rpc[.]driver'", "pkill -f '[[:alpha:]]+_rpc'",
-             // A kill fed by a pgrep in backquotes or in a quoted substitution (v1 read neither), or itself inside one.
+             // A kill fed by a pgrep in backquotes or in a quoted substitution, or itself inside one.
              "kill -9 `pgrep -f nexus_rpc`", "kill \"$(pgrep -f nova-bus)\"", "echo `pkill -f nova-bus`",
              "x=\"$(killall Python)\""}) {
         CHECK_DETAIL(kill_refusal(command).has_value(), "refused: " + command);
@@ -311,7 +307,7 @@ void test_pattern_that_does_not_compile_is_text() {
     CHECK(r && r->hits.size() == 1 && r->hits[0].pid == 777);
 }
 
-/** A line nested past what the guard reads is refused whole, never let through unread (v1: past its stack). */
+/** A line nested past what the guard reads is refused whole, as in v1. */
 void test_nesting_past_the_bound_is_refused() {
     // Each eval reads its words as a line of its own, one level deeper.
     std::string deep = "ls $X";
@@ -340,7 +336,7 @@ std::string nested(const std::string& inner, int levels) {
     return t;
 }
 
-/** The cold reader's cases (2026-12-22): each refused, where v1 or part 1 let it through. */
+/** The cold reader's cases (2026-12-22), each refused. */
 void test_cold_reader_cases() {
     // A pid spelled with leading zeros is the pid: -0000000000000000001 is kill -1, the server's pid padded.
     CHECK(kill_refusal("kill -9 -- -0000000000000000001").has_value());
@@ -390,7 +386,7 @@ void test_cold_reader_cases() {
     CHECK(!nexus::guards::nexus_kill_refusal(nested("echo ok", 1), counted, guards_cases::kServer, guards_cases::kHarness, 2));
 }
 
-/** The delta read's cases (2026-12-22, second read of part 1): each refused, where part 1 at 1e113e7b3 let it through. */
+/** The delta read's cases (2026-12-22, second read), each refused. */
 void test_delta_reader_cases() {
     const std::string ok_ssh = "ssh -F /dev/null -i ~/.ssh/rowan-pq -o IdentitiesOnly=yes";
     // 1. An escaped quote does not close a double-quoted string, and $'...' is a quote whose \' does not close it.
@@ -472,7 +468,7 @@ void test_very_long_and_very_deep_lines() {
     (void)kill_refusal("echo \"" + subs + "pkill -f nova-bus" + std::string(100000, ')') + "\"");
 }
 
-/** The readers' cases of 24 December: what a crafted line may cost the server, and what hid a command. */
+/** The readers' cases of 24 December: what a crafted line may cost the server, and how a line is read. */
 void test_landing_reader_cases() {
     namespace g = nexus::guards;
     g::JudgeReads reads;

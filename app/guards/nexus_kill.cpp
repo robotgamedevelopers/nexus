@@ -205,8 +205,7 @@ std::optional<Selects> kill_selects(const Words& words) {
 
 /**
  * v1 commandWords: the words from the program on, past assignments, keywords and the prefixes that run the next word
- * (shell_words.h command_start, as the ssh guard reads them: v1's own skipped no keyword or assignment, so
- * `if pkill ...`, `do pkill ...`, `! pkill ...` and `X=1 pkill ...` went through). `via_xargs`: one of the prefixes is
+ * (shell_words.h command_start, as the ssh guard reads them). `via_xargs`: one of the prefixes is
  * xargs, whose input adds to the words.
  */
 Words command_words(const Words& words, bool* via_xargs = nullptr) {
@@ -225,15 +224,15 @@ std::optional<Selects> selects_of(const Words& words) {
 
 /**
  * The simple commands of a line and of every command substitution in it, `...` and "$(...)" inside a word (an
- * unquoted $( is split by the tokenizer already). v1 read the line's own simple commands only, so it let a kill fed
- * by a pgrep in backquotes, or in a quoted "$(pgrep -f p)", through; here they are the kills fed by pgrep they are.
+ * unquoted $( is split by the tokenizer already). So a kill fed by a pgrep in
+ * backquotes, or in a quoted "$(pgrep -f p)", is judged as the kill it is.
  */
 void commands_of(const std::string& text, int depth, int max_depth, bool comments, bool& too_deep,
                  std::vector<SimpleCommand>& out) {
     for (auto& s : simple_commands(text, comments)) {
         out.push_back(s);
         if (depth >= max_depth) {
-            // Past the bound, a substitution still to read is refused whole, never let through unread.
+            // Past the bound, a substitution still to read is refused whole.
             for (const auto& w : s.words) too_deep = too_deep || w.find('`') != std::string::npos || w.find("$(") != std::string::npos;
             continue;
         }
@@ -308,8 +307,7 @@ std::optional<KillRefusal> nexus_kill_refusal(const std::string& command,
     commands_of(command, 0, max_depth, false, too_deep, simple);
     if (too_deep) return KillRefusal{{command}, {}, true};
     // A kill fed by pgrep (`kill $(pgrep -f p)`, `pgrep -f p | xargs kill`): the pgrep selects what the kill ends. A
-    // kill with a substitution or under xargs is fed whatever pids it also names (v1: only one that named none, so
-    // `kill 1234 $(pgrep -f p)` went through).
+    // kill with a substitution or under xargs is fed whatever pids it also names.
     const bool fed = std::any_of(simple.begin(), simple.end(), [](const SimpleCommand& s) {
         bool via_xargs = false;
         const Words rest = command_words(s.words, &via_xargs);

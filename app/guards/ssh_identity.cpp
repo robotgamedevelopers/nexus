@@ -682,8 +682,7 @@ MaybeFrames line_refusal(const std::string& line, Shell& sh, const Ctx& ctx) {
             continue;
         }
         const std::string name0 = basename_posix(raw[0]);
-        // `command -v ssh`: a lookup. Only where `command` is the command run (v1 took it anywhere in the words, so
-        // `ssh root@h command -v` went through).
+        // `command -v ssh`: a lookup. Only where `command` is the command run.
         bool looked_up = false;
         for (size_t k = 0; k < words.size(); ++k) {
             std::string n;
@@ -734,12 +733,12 @@ MaybeFrames line_refusal(const std::string& line, Shell& sh, const Ctx& ctx) {
         Env env = sh.exported;
         for (const auto& [k, v] : assigns) env[k] = v;
         if (in(name0, {"sh", "bash", "zsh", "dash", "ksh"})) {
-            // -c alone or in a cluster (`bash -lc`, `zsh -ec`; v1 read only a lone -c).
+            // -c alone or in a cluster (`bash -lc`, `zsh -ec`).
             const auto c = std::find_if(raw.begin() + 1, raw.end(), [](const std::string& w) {
                 return w.size() >= 2 && w[0] == '-' && w[1] != '-' && w.find('c') != std::string::npos;
             });
             // The script is the first operand after the options: `bash -c -e '...'`, `bash -c -o pipefail '...'` and
-            // `bash -c -- '...'` run it as `bash -c '...'` does (v1 took the word right after -c).
+            // `bash -c -- '...'` run it as `bash -c '...'` does.
             auto script = c == raw.end() ? raw.end() : c + 1;
             while (script != raw.end() && !script->empty() && ((*script)[0] == '-' || (*script)[0] == '+')) {
                 if (*script == "--" || *script == "-") {
@@ -846,8 +845,7 @@ std::optional<SshRefusal> ssh_identity_refusal(const std::string& command, const
                                                const std::string& home,
                                                const std::function<std::vector<std::string>()>& allow,
                                                const RealPath& realpath) {
-    // v1 looked for these names in the text as written; here they are looked for with quotes and backslashes taken
-    // out too, so `s'sh' root@h` and `ss\h root@h` are read as the ssh they run (v1 let them through unread).
+    // The names are looked for in the text as written, as v1 does, and with quotes and backslashes taken out.
     std::string l = lower(command);
     std::string unquoted;
     for (const char c : l) {

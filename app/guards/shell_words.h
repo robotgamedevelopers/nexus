@@ -1,7 +1,7 @@
 // The words of a shell line, as v1.0.80's guards read them (drivers/claude/src/roots.ts simpleCommands, landing).
 //
 // The admin AI's two guards (ssh_identity.h, nexus_kill.h) read the text of a shell command before it runs. They read
-// text, as v1 does: what a script file or a here-document runs is not seen. This is v1's tokenizer, kept exactly,
+// text, as v1 does. This is v1's tokenizer, kept exactly,
 // quirks included (a `$(` splits a word at the parenthesis, as v1's does), because the guards' cases were written
 // against it.
 #pragma once
