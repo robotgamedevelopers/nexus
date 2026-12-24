@@ -825,6 +825,18 @@ def archive_chord(state, chord, config):
 
 _SESSION_ACTIONS = ["step_session", "menu_step", "menu_pick", "menu_close", "stop"]
 
+# What goes on under the Disconnected card: the tab keys, a terminal opened, a tab closed, and a stop, which always goes
+# (v1.0.80 src/frame_host.cpp disconnectedPasses). Escape too, which is no binding.
+_LOST_PASSES = ["select_tab", "open_terminal", "reopen_terminal", "close_terminal", "close_tab", "archive_session", "stop"]
+
+def lost_key_passes(state, chord, layer = {}):
+    """Whether a key goes on to the window while the server is lost and its card stands over the tab in front."""
+    rules = _rules_state(state)
+    if chord == "Escape":
+        return True
+    binding = _bound(_tab_bindings(rules, client_config(layer)), chord, rules["platform"]) if chord else None
+    return binding != None and binding[1] in _LOST_PASSES
+
 def _ai_state(platform, menu_open = False):
     return {"tab": "ai", "active_tab": 0, "tab_count": 1, "prompt_open": True, "has_status": False, "platform": platform,
             "session_menu_open": menu_open}
