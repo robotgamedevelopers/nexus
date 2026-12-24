@@ -9,7 +9,6 @@
 
 #include <algorithm>
 #include <charconv>
-#include <cmath>
 #include <cstdint>
 #include <optional>
 #include <utility>
@@ -154,13 +153,20 @@ bool hide_mode(const WindowActionContext& c, const jl::JsonValue&, std::string&)
 
 // {"do": "zoom", "steps", "scale"}: the text scale, `steps` from 1 as the game counts them, and what it multiplies by.
 bool zoom(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
-    const auto* steps = action.find("steps");
-    const auto* scale = action.find("scale");
-    if (steps == nullptr || !steps->is_number() || scale == nullptr || !scale->is_number() || std::abs(steps->as_double()) > 1000) {
+    const auto steps = number_field(action, "steps");
+    std::optional<double> scale;
+    if (const auto whole = number_field(action, "scale")) {
+        scale = static_cast<double>(*whole);
+    } else if (const auto* object = action.as_object()) {
+        const auto found = object->find("scale");
+        const double* part = found != object->end() ? std::get_if<double>(&found->second.data) : nullptr;
+        if (part != nullptr) scale = *part;
+    }
+    if (!steps || *steps < -1000 || *steps > 1000 || !scale) {
         why = "zoom needs steps and scale";
         return false;
     }
-    if (c.engine != nullptr && !c.engine->set_text_zoom(static_cast<int>(steps->as_double()), scale->as_double())) {
+    if (c.engine != nullptr && !c.engine->set_text_zoom(static_cast<int>(*steps), *scale)) {
         why = "zoom.scale is not one a window is drawn at";
         return false;
     }

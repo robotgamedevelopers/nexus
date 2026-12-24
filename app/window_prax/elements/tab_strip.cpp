@@ -3,10 +3,12 @@
 #include "kit_names.h"
 #include "label.h"
 
+#include "pr/color_space.h"
 #include "pr/kit_button.h"
 #include "pr/kit_icon.h"
 
 #include <algorithm>
+#include <cmath>
 #include <set>
 #include <utility>
 
