@@ -667,6 +667,24 @@ void test_live_edits(const char* repo_root) {
     require(!desktop.window().window_host()->wants_frame(g_now), "and asks for no frame");
     g_comfort.reduced_motion = false;
     require(header_at(105.25) != header_at(105.75), "it is heard while the window runs");
+
+    // On battery, with ten seconds set: the tab breathes until ten seconds after the last key, and again at the next.
+    edited("\"battery_animation_idle_seconds\": 0", "\"battery_animation_idle_seconds\": 10");
+    g_comfort.saving_power = true;
+    const auto key_at = [&](double now) {
+        g_now = now;
+        nexus::core::interface::Input key;
+        key.kind = nexus::core::interface::InputKind::key_down;
+        key.key_sym = 0xFFE1u;      // Shift alone: it does nothing else
+        desktop.window().route_input(key);
+    };
+    key_at(110.0);
+    require(header_at(112.25) != header_at(112.75), "it breathes for a while after a key");
+    const auto rested = header_at(121.25);
+    require(rested == header_at(121.75) && !desktop.window().window_host()->wants_frame(g_now), "and then stands still");
+    key_at(130.0);
+    require(header_at(131.25) != header_at(131.75), "until the next key");
+    g_comfort.saving_power = false;
     g_now = 0.0;
 }
 
