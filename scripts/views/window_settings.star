@@ -1,0 +1,554 @@
+"""What the window's settings may be: the check every change of the person's layer passes before it is kept, and every layer
+before it is drawn with.
+
+The server (app/broker/ui_tool.cpp, nexus_ui) calls check_locked, window_applies, check_layer and settings_shown; the window
+(app/engine/window_host.cpp) calls check_layer for a layer it has not met, and goes on with the last good one when it is
+refused.
+
+A layer is checked as v1.0.80 checked one (src/window_app.cpp windowPolicyProblem, readWindow): the window's rules are
+asked for their whole answer for an AI's tab, a dashboard and a terminal, and every value in it must be one the window can
+draw with. The words of a refusal are v1's. What v1.0.80 itself said to some five thousand changes is recorded beside the
+test (tests/fixtures/v1-parity/window-settings).
+"""
+
+load("scripts/views/theme.star", "PALETTES", "cue_parts", "is_hex_color", locked_rule = "check_locked")
+load("scripts/views/window_config.star", "client_config", "normal_chord")
+load("scripts/views/window_rules.star", "window_answer")
+
+# No __exports__: these are the window's own calls (StarlarkHost::call), not functions an AI may call by RPC.
+
+# ---- What each field may be: a range (both ends taken), "colour" (#rrggbb), "flag", "motion" or "curve" -----------------
+# v1 held 0.1 and 0.2 of prompt_style.caret_aspect and transcript_style.pending_text_seconds in single precision, just
+# above them, so the numbers themselves are refused, as there.
+
+_MESSAGE_CARD = {
+    "fill": "colour", "ink": "colour", "email_ink": "colour", "text_size": (12, 72), "selector_width_em": (6, 80),
+    "ask_width_em": (6, 120), "backdrop_opacity": (0, 1), "vertical_extension": (0, 50), "side_extension": (0, 50),
+    "row_height": (1, 4), "row_gap": (0, 4), "visible_rows": (1, 40), "heading_gap": (0, 4),
+    "unselected_weight": (100, 900), "selected_radius": (0, 64), "email_weight": (100, 900),
+    "selected_opacity": (0, 1), "selected_fill": "colour", "selected_ink": "colour", "radius": (0, 64),
+}
+_TRANSCRIPT_STYLE = {
+    "scanner_motion": "motion", "idle_animations": "flag", "battery_animation_idle_seconds": (0, 3600),
+    "goal_outline_width": (0, 16), "goal_gap": (0, 128), "goal_max_height_percent": (1, 80),
+    "goal_min_height": (0, 1024), "goal_padding": (0, 64), "goal_max_width_fraction": (0.05, 1),
+    "goal_max_height_fraction": (0.05, 1), "goal_ink": "colour", "goal_fill": "colour", "caption_padding_x": (0, 128),
+    "caption_padding_y": (0, 128), "tool_gap": (0, 128), "tool_chevron": "flag", "tool_chevron_size": (4, 64),
+    "tool_chevron_gap": (0, 64), "tool_chevron_ink": "colour", "work_lines": (1, 20), "fill": "colour",
+    "ink": "colour", "glyph_stagger": (0, 0.3), "glyph_peak": (1, 8), "glyph_seconds": (0.05, 3),
+    "person_bold": "flag", "person_flash_peak": (1, 8), "person_flash_seconds": (0.05, 3), "scanner_curve": "curve",
+    "scanner_pause": (0, 3), "scanner_ease": (0.005, 2), "scanner_fade": (0.005, 3), "scanner_gap": (0, 128),
+    "highlight_seconds": (0.4, 10), "flash_seconds": (0.04, 2), "highlight_energy": (0, 4), "scanner_ink": "colour",
+    "scanner_seconds": (0.4, 10), "scanner_pulse_floor": (0, 1), "scanner_peak": (1, 8), "scanner_nudge_peak": (0, 1),
+    "scanner_nudge_seconds": (0.05, 2), "scanner_nudge_dark_seconds": (0, 2), "scanner_count_hold": (0, 3),
+    "person_ink": "colour", "bus_ink": "colour", "read_path_ink": "colour", "command_ink": "colour",
+    "code_ink": "colour", "code_fill": "colour", "code_background": "flag", "code_size_offset": (-8, 32),
+    "code_padding": (0, 32), "code_radius": (0, 64), "panel_fill": "colour", "link_ink": "colour",
+    "switch_email_ink": "colour", "notice_ink": "colour", "status_ink": "colour", "sent_outline_ink": "colour",
+    "sent_outline_width": (0, 8), "pending_text_pulse": (0, 0.5), "pending_text_seconds": (0.2000001, 30),
+    "pending_dash_seconds": (0, 60), "pending_outline_width": (0, 8), "modal_outline_width": (0, 8),
+    "modal_pulse_slowdown": (1, 20), "disconnected_outline_still": "flag", "radius": (0, 64), "show_notices": "flag",
+    "show_tools": "flag", "list_item_gap_lines": (0, 4), "heading_gap_lines": (0, 4), "lead_gap_lines": (0, 4),
+    "list_gap_em": (0, 4), "reply_width": (1, 100), "reply_measure": (1, 400), "markdown": "flag",
+    "conversation_panel": "flag",
+}
+_TAB_STYLE = {
+    "fill": "colour", "ink": "colour", "divider": "colour", "selected_fill": "colour", "selected_ink": "colour",
+    "opacity": (0, 1), "selected_opacity": (0, 1), "selected_radius": (0, 64), "weight": (100, 900),
+    "selected_weight": (100, 900), "height": (12, 256), "tab_height": (10, 256), "gap": (0, 128), "leading": (0, 128),
+    "reserve_width": "flag",
+}
+_ACCOUNT_MENU = {
+    "row_height": (44, 128), "gap": (0, 64), "padding_x": (0, 64), "radius": (0, 64), "max_width_em": (4, 80),
+    "tab_move_bias": (0.25, 4), "tab_move_threshold": (4, 128), "dialog_text_em": (4, 80), "hover_opacity": (0, 1),
+    "join": "flag", "join_radius": (0, 64), "fill": "colour", "ink": "colour", "hover_fill": "colour",
+    "mark_ink": "colour",
+}
+_PROMPT_STYLE = {
+    "fill": "colour", "border": "colour", "ink": "colour", "selection": "colour", "width": (10, 100),
+    "radius": (0, 128), "padding_x": (0, 128), "height": (1, 256), "gap": (0, 128), "max_lines": (1, 64),
+    "caret_ink": "colour", "caret_offset_y": (-16, 16), "caret_gap": (0, 32), "caret_height": (1, 28),
+    "caret_radius": (0, 32), "caret_curve": "curve", "caret_motion": "motion", "caret_hold": (0, 0.35),
+    "caret_fall_ratio": (0.1, 4), "caret_seconds": (0.4, 10), "caret_aspect": (0.1000001, 4), "text_peak": (1, 8),
+    "caret_peak": (1, 8), "bold": "flag",
+}
+
+# transcript_style's fields that are read by hand below.
+_TRANSCRIPT_OTHERS = [
+    "message_inks", "goal_label", "hidden_notice_fragments", "hidden_tool_prefixes", "hide_mode", "tool_previews",
+    "tool_prompts", "tool_inks", "person_headings", "compaction",
+]
+_PALETTE_SLOTS = [
+    "accent", "accentWeak", "textSelection", "accentText", "accentHover", "accentPress", "success", "warning",
+    "danger", "bg0", "bg1", "bg2", "bg3", "bg4", "bgViewport", "line1", "line2", "line3", "text1", "text2",
+    "text3", "text4", "textInverse", "hudFill", "hudBorder", "axisX", "axisY", "axisZ", "axisW",
+]
+_CUES = [
+    "copy", "tab", "select", "confirm", "open", "close", "session_close", "menu_open", "menu_close",
+    "session_menu_open", "modal_open", "dialog", "cancel", "startup", "step", "discard", "hold", "send", "nudge",
+    "session_new", "ready",
+]
+
+# Every ui_style is 0 to 4096; these are narrower, and are refused together (_TOGETHER). Single precision again: 0.01 is
+# just under the 0.01 that scanner_spread needs.
+_UI_STYLE = {
+    "dashboard_retry_seconds": (1, 4096), "credits_outline_width": (0, 16), "overlay_show_seconds": (0, 1),
+    "overlay_hide_seconds": (0, 1), "overlay_scale_from": (0.5, 1), "body_size": (1, 4096), "line_pitch": (1, 4096),
+    "tool_pitch": (1, 4096), "zoom_step": (0.0100001, 1), "zoom_min": (0.1, 1), "zoom_max": (1, 8),
+    "bubble_max_percent": (1, 100), "person_bubble_max_percent": (1, 100), "action_width": (1, 100),
+    "selection_opacity": (0, 1), "transcript_selection_opacity": (0, 1), "prompt_markup_opacity": (0, 1),
+    "scanner_spread": (0.0100001, 4096), "scanner_decay_seconds": (0, 3), "scanner_share_percent": (1, 100),
+    "scanner_glow_radius": (0, 64), "scanner_glow_strength": (0, 1), "scanner_core": (0, 1), "cursor_glow_radius": (0, 64),
+    "cursor_glow_strength": (0, 1), "window_width": (100, 4096), "window_height": (100, 4096), "tablet_edge": (0, 200),
+    "sessions_kept_per_tab": (0, 64), "caret_floor": (0, 1), "selection_pulse_amplitude": (0, 1),
+}
+# ui_scroll's are above 0 and at most 10000, and these narrower.
+_UI_SCROLL = {
+    "coast_decay_per_ms": (0, 0.9999999), "touch_slop": (1, 64), "link_slop": (1, 64), "fling_min_speed": (1, 10000),
+    "velocity_window_seconds": (0.001, 1),
+}
+_TOGETHER = "the ui_style and ui_scroll values together (a zoom, size or time out of its range)"
+
+# The settings v1 took as any kind of value and its rules then failed on, once the card or the tab that reads them was
+# there: here they are refused at the door.
+_KINDS = {
+    "account_picker_keys": "dict", "account_switch_keys": "dict", "close_session": "dict", "command_help": "dict",
+    "find_bar_keys": "dict", "help": "dict", "limit_choice_keys": "dict", "output_selection_keys": "dict", "phone": "dict",
+    "quote_style": "dict", "tab_labels": "dict",
+}
+
+_TRANSCRIPT_WORDS = (
+    "transcript_style needs #RRGGBB colors (fill, ink, person_ink, notice_ink, status_ink, switch_email_ink), " +
+    "radius from 0 to 64 and boolean show_notices and show_tools"
+)
+_CARD_WORDS = "message_card needs #RRGGBB fill, ink and email_ink, text_size from 12 to 72, and radius from 0 to 64"
+_HIDE_MODE_WORDS = (
+    "transcript_style.hide_mode must be an object with \"kinds\" (an array of \"tool\", \"bus\" and \"notice\"), " +
+    "\"notice_fragments\" (an array of at most 32 nonempty strings, each at most 256 bytes) and \"peer_talk\" (\"fold\" or \"show\")"
+)
+_COMPACTION_WORDS = (
+    "transcript_style.compaction must be an object with \"fill\", \"outline\" and \"ink\" (\"oklch(L C H)\" or \"#rrggbb\") and " +
+    "\"running\", \"done\", \"merging\" and \"closed_all\" (nonempty strings of at most 64 bytes, one line)"
+)
+_FLAG_WORDS = (
+    "prompt_query, prompt_command, show_tabs, reorder_tabs, draft_commands_only, focus_prompt and voice_mic must each be " +
+    "true or false"
+)
+_CONTROL = [chr(c) for c in range(32)] + [chr(127)]
+
+def _bad(where):
+    return where + " has a value the window cannot take"
+
+def _size(text):
+    """A text's length in bytes, as the window counts it."""
+    return len(text) + sum([1 if c < "\u0800" else 2 if c < "\U00010000" else 3 for c in text.elems() if c > "\u007f"])
+
+def _number(v):
+    return type(v) in ["int", "float"]
+
+def _within(v, bounds):
+    return _number(v) and bounds[0] <= v and v <= bounds[1]
+
+def _colour(v):
+    return is_hex_color(v) and len(v) == 7
+
+def _text(v, most, least = 0):
+    return type(v) == "string" and least <= _size(v) and _size(v) <= most
+
+def _one_line(v, most):
+    return _text(v, most, 1) and not any([c in v for c in _CONTROL])
+
+def _texts(v, count, most):
+    return type(v) == "list" and len(v) <= count and all([_text(item, most, 1) for item in v])
+
+def _curve(points):
+    """[[time, level], ...] from time 0 to 1, each later than the last, levels from 0 to 1."""
+    if type(points) != "list" or len(points) < 2 or len(points) > 64:
+        return False
+    last = None
+    for point in points:
+        if type(point) != "list" or len(point) != 2 or not _within(point[0], (0, 1)) or not _within(point[1], (0, 1)):
+            return False
+        if last != None and point[0] <= last:
+            return False
+        last = point[0]
+    return points[0][0] == 0 and points[-1][0] == 1
+
+def _fits(v, want):
+    if type(want) == "tuple":
+        return _within(v, want)
+    if want == "colour":
+        return _colour(v)
+    if want == "flag":
+        return type(v) == "bool"
+    if want == "motion":
+        return v in ["ease", "linear"]
+    return _curve(v)
+
+def _section_fits(section, fields):
+    """Whether each field of `fields` that the section has is what it may be. A section may have others, which nothing reads."""
+    return type(section) == "dict" and all([_fits(section[name], want) for name, want in fields.items() if name in section])
+
+def _digits(text):
+    """A plain decimal number, or None."""
+    parts = text.split(".")
+    whole = parts[0]
+    if len(parts) > 2 or not (whole + "".join(parts[1:])).isdigit():
+        return None
+    return float(text)
+
+def _any_colour(v):
+    """#rrggbb or oklch(L C H)."""
+    if type(v) != "string" or not (v.startswith("oklch(") and v.endswith(")")):
+        return _colour(v)
+    parts = [_digits(p) for p in v[len("oklch("):-1].split(" ") if p]
+    return len(parts) == 3 and None not in parts and parts[0] <= 1 and parts[1] <= 0.5
+
+# ---- The parts of the answer ---------------------------------------------------------------------------------------------
+
+def _transcript_problem(style):
+    if type(style) != "dict":
+        return "transcript_style must be an object"
+    for name in style:
+        if name not in _TRANSCRIPT_STYLE and name not in _TRANSCRIPT_OTHERS:
+            return "unknown transcript_style field: " + name
+    if not _text(style.get("goal_label", ""), 256):
+        return "goal_label must be a string of at most 256 bytes"
+    if style.get("scanner_motion", "ease") not in ["ease", "linear"]:
+        return "transcript_style.scanner_motion must be \"ease\" or \"linear\""
+    for name in ["hidden_notice_fragments", "hidden_tool_prefixes"]:
+        if not _texts(style.get(name, []), 32, 256):
+            return name + " must be an array of at most 32 nonempty strings, each at most 256 bytes"
+    if style.get("person_headings", "headings") not in ["as_prompt", "headings"]:
+        return "transcript_style.person_headings must be \"as_prompt\" or \"headings\""
+    hide = style.get("hide_mode", {})
+    if (type(hide) != "dict" or any([name not in ["kinds", "notice_fragments", "peer_talk"] for name in hide]) or
+        hide.get("peer_talk", "fold") not in ["fold", "show"] or type(hide.get("kinds", [])) != "list" or
+        any([kind not in ["tool", "bus", "notice"] for kind in hide.get("kinds", [])]) or
+        not _texts(hide.get("notice_fragments", []), 32, 256)):
+        return _HIDE_MODE_WORDS
+    compaction = style.get("compaction", {})
+    if type(compaction) != "dict":
+        return _COMPACTION_WORDS
+    for name, value in compaction.items():
+        if name in ["fill", "outline", "ink"]:
+            good = _any_colour(value)
+        else:
+            good = name in ["running", "done", "merging", "closed_all"] and _text(value, 64, 1) and "\n" not in value
+        if not good:
+            return _COMPACTION_WORDS
+    inks = style.get("message_inks", {})
+    if type(inks) != "dict" or not all([_colour(ink) for ink in inks.values()]):
+        return "the window's answer is not valid (docs/policy.md)"
+    inks = style.get("tool_inks", {})
+    if type(inks) != "dict":
+        return "tool_inks must map tool names to #RRGGBB colors"
+    if not all([_colour(ink) for ink in inks.values()]):
+        return "tool_inks needs #RRGGBB colors"
+    for name in ["tool_prompts", "tool_previews"]:
+        texts = style.get(name, {})
+        if type(texts) != "dict":
+            return name + " must map tool names to strings"
+        for tool, text in texts.items():
+            if type(text) != "string":
+                return name + " needs a string for " + tool
+    return "" if _section_fits(style, _TRANSCRIPT_STYLE) else _TRANSCRIPT_WORDS
+
+def _ui_problem(answer):
+    """The ui_ sections: every field one the window has, each what it may be, then the values that hold together."""
+    sections = {name: answer[name] for name in ["ui_style", "ui_colors", "ui_text", "ui_keys", "ui_flags", "ui_fonts", "ui_scroll"]}
+    if any([type(section) != "dict" for section in sections.values()]):
+        return "ui_style, ui_colors, ui_text, ui_keys, ui_flags, ui_fonts and ui_scroll must each be an object"
+    shipped = client_config({})
+    for name, section in sections.items():
+        for field in section:
+            # hide_on_blur is retired: ignored where an older layer still has it.
+            if field not in shipped[name] and name + "." + field != "ui_flags.hide_on_blur":
+                return name + "." + field + " is no setting the window knows"
+    for name, section in sections.items():
+        for field in shipped[name]:
+            v = section[field]
+            if name == "ui_style":
+                good = _within(v, (0, 4096))
+            elif name == "ui_colors":
+                good = _colour(v)
+            elif name == "ui_flags":
+                good = type(v) == "bool"
+            elif name == "ui_scroll":
+                good = _within(v, (0, 10000)) and v > 0
+            else:
+                good = _text(v, 4096) and (name != "ui_keys" or v == "" or normal_chord(v) != "")
+            if not good:
+                return _bad(name + "." + field)
+    style = sections["ui_style"]
+    if not _section_fits(sections["ui_scroll"], _UI_SCROLL) or not _section_fits(style, _UI_STYLE):
+        return _TOGETHER
+    zooms = (style["zoom_min"], style["zoom_max"])
+    return "" if _within(style["default_zoom_desktop"], zooms) and _within(style["default_zoom_mobile"], zooms) else _TOGETHER
+
+def _clock_fits(clock):
+    if type(clock) != "dict":
+        return False
+    for name, count in [("weekdays", 7), ("months", 12)]:
+        names = clock.get(name, [""] * count)
+        if type(names) != "list" or len(names) != count or not all([_text(n, 64) for n in names]):
+            return False
+    return _text(clock.get("am", ""), 64) and _text(clock.get("pm", ""), 64)
+
+def _surface_problem(answer):
+    if type(answer["sounds"]) != "dict":
+        return _bad("sounds")
+    for cue in _CUES:
+        if "error" in cue_parts(answer["sounds"], cue):
+            return _bad("sounds." + cue)
+    if not _texts(answer["notification_quiet_ais"], 256, 64):
+        return _bad("notification_quiet_ais")
+    if not _texts(answer["hide_when_apps_open"], 64, 255):
+        return _bad("hide_when_apps_open")
+    if not _section_fits(answer["tab_style"], _TAB_STYLE):
+        return _bad("tab_style")
+    if not _section_fits(answer["account_menu"], _ACCOUNT_MENU) or not _text(answer["account_menu"].get("mark", ""), 16):
+        return _bad("account_menu")
+    palette = answer["ui_palette"]
+    if type(palette) != "dict" or any([slot not in _PALETTE_SLOTS or not is_hex_color(ink) for slot, ink in palette.items()]):
+        return _bad("ui_palette")
+    problem = _ui_problem(answer)
+    if problem:
+        return problem
+    if not _clock_fits(answer["clock"]):
+        return _bad("clock")
+    if not _text(answer["clock_text"], 256):
+        return _bad("clock_text")
+    if not _section_fits(answer["prompt_style"], _PROMPT_STYLE):
+        return _bad("prompt_style")
+    if type(answer["show_tabs"]) != "bool" or type(answer["reorder_tabs"]) != "bool":
+        return _FLAG_WORDS
+    return ""
+
+_MODAL_FIELDS = ["address", "secret", "held"]
+_MODAL_ACTIONS = ["archive_session", "clear_session", "logout", "server", "secret", "vault"]
+
+def _modal_problem(modal):
+    if type(modal) != "dict":
+        return "must be an object under a short id"
+    if not _one_line(modal.get("title"), 256):
+        return "needs a title of 1 to 256 bytes of one line"
+    lines = modal.get("lines", [])
+    if type(lines) != "list" or len(lines) > 4:
+        return "lines must be a list of at most 4 texts"
+    if not all([_text(line, 1024, 1) for line in lines]):
+        return "each line is 1 to 1024 bytes"
+    fields = modal.get("fields", [])
+    if type(fields) != "list" or len(fields) > 1:
+        return "fields must be a list of at most one field"
+    for field in fields:
+        if type(field) != "dict":
+            return "a field is an object with a kind"
+        if field.get("kind") not in _MODAL_FIELDS:
+            return "a field's kind must be \"address\", \"secret\" or \"held\""
+        if "placeholder" in field and not _one_line(field["placeholder"], 256):
+            return "a field's placeholder is 1 to 256 bytes of one line"
+    if "buttons" in modal:
+        return "a modal has no buttons: Enter answers it and Escape backs out; take \"buttons\" out"
+    for name in ["own_cue", "cancel_cue", "open_cue"]:
+        if type(modal.get(name, True)) != "bool":
+            return name + " must be a boolean"
+    for name, values in [("accept_cue", ["confirm", "select"]), ("title_align", ["center", "left"]), ("title_size", ["large", "body"])]:
+        if name in modal and modal[name] not in values:
+            return "{} must be \"{}\" or \"{}\"".format(name, values[0], values[1])
+    action = modal.get("action", "")
+    if action not in _MODAL_ACTIONS:
+        shown = action[:64] if type(action) == "string" else ""
+        return "action \"" + shown + "\" is not one the window knows (archive_session, logout, server, secret, vault)"
+    if fields and action not in ["server", "secret", "vault"]:
+        return "only the server, secret and vault modals have a field"
+    return ""
+
+def _modals_problem(modals):
+    if type(modals) != "dict" or len(modals) > 32:
+        return "modals must be an object of at most 32 modals by id"
+    for id, modal in modals.items():
+        problem = _modal_problem(modal) if _one_line(id, 64) else "must be an object under a short id"
+        if problem:
+            return "modals." + id[:64] + ": " + problem
+    return ""
+
+_NATIVE_TYPES = ["ai", "terminal", "dashboard"]
+_ID_CHARACTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-"
+
+def _types_problem(answer):
+    """The registered tab types and the groups that hold every type once."""
+    types = answer["tab_types"]
+    if type(types) != "list" or len(types) > 128:
+        return "tab_types must be a list of at most 128 registrations"
+    members = list(_NATIVE_TYPES)
+    for row in types:
+        if type(row.get("closable", True)) != "bool":
+            return "tab type closable must be a boolean"
+        id = row.get("id")
+        if (not _text(id, 64, 1) or any([c not in _ID_CHARACTERS for c in id.elems()]) or not _text(row.get("group"), 64, 1) or
+            not _text(row.get("title"), 128, 1) or id in members[len(_NATIVE_TYPES):]):
+            return "tab types need unique identifiers, a title and a group"
+        members.append(id)
+    for id in members[len(_NATIVE_TYPES):]:
+        if id in _NATIVE_TYPES:
+            return "tab type conflicts with a native type: " + id
+    groups = answer["tab_groups"]
+    if type(groups) != "list" or len(groups) > 256 or type(answer["closable"]) != "bool":
+        return "return up to 256 tab_groups and a boolean closable for the active tab"
+    ids = {}
+    for group in groups:
+        if not _one_line(group["id"], 64) or group["id"] in ids or type(group["closable"]) != "bool":
+            return "tab groups need a unique id and a boolean closable"
+        ids[group["id"]] = True
+        if type(group["types"]) != "list" or type(group["accepts_from"]) != "list" or len(group["accepts_from"]) > 256:
+            return "group types and accepts_from must be lists"
+        for member in group["types"]:
+            if member not in members:
+                return "unknown or repeated tab group member: " + str(member)
+            members.remove(member)
+    if members:
+        return "tab_groups must assign every type, including " + sorted(members)[0]
+    for group in groups:
+        for source in group["accepts_from"]:
+            if source not in ids:
+                return "accepts_from names an unknown group: " + str(source)
+    return ""
+
+# What the window does with a binding's argument, by command (src/window_app.cpp shortcut); a command that takes none is in
+# _PLAIN.
+_PLAIN = [
+    "open_terminal", "reopen_terminal", "close_terminal", "close_tab", "invoke_service", "clear_composer", "stop",
+    "copy_message", "hide_mode", "reload_dashboard", "help", "new_session", "archive_session", "archived_sessions",
+]
+_ARGUMENTS = {
+    "step_session": [-1, 1],
+    "move_tab": [-1, 1],
+    "output_selection": ["previous", "next", "dismiss", "quote"],
+    "find": ["open", "next", "previous", "close"],
+    "scroll_transcript": ["top", "bottom", "page_up", "page_down"],
+    "select_prompt": ["start", "end"],
+    "resolve_limit": ["account", "model"],
+    "account_picker": ["open", "previous", "next", "confirm", "cancel"],
+    "account_menu": ["account", "select", "login", "logout"],
+}
+_NAME_CHARACTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"
+
+def _binding_fits(binding):
+    command = binding[1]
+    if len(binding) == 2:
+        return command in _PLAIN
+    if len(binding) != 3:
+        return False
+    argument = binding[2]
+    if command in _ARGUMENTS:
+        return argument in _ARGUMENTS[command]
+    if command in ["select_tab", "zoom"]:
+        return _within(argument, (0 if command == "select_tab" else -1024, 1024)) and argument == int(argument)
+    if command == "replace_draft":
+        return _text(argument, 32768)
+    if command == "account_command":
+        return _text(argument, 63, 1) and all([c in _NAME_CHARACTERS for c in argument.elems()])
+    return command in ["account_action", "open_tab"] and _text(argument, 128, 1)
+
+def _keys_problem(answer):
+    bindings = answer["shortcuts"]
+    if len(bindings) > 128:
+        return "return arrays of up to 128 shortcuts and 6 panels"
+    types = {row["id"]: True for row in answer["tab_types"]}
+    seen = {}
+    for i, binding in enumerate(bindings):
+        chord = normal_chord(binding[0])
+        if chord == "" or chord in seen or not _binding_fits(binding):
+            return "invalid or repeated shortcut at index " + str(i)
+        if binding[1] == "open_tab" and binding[2] not in types:
+            return "open_tab refers to an unregistered type " + binding[2]
+        seen[chord] = True
+    repeating = answer["repeating_keys"]
+    if type(repeating) != "list" or len(repeating) > 128:
+        return "repeating_keys must be a list of at most 128 key chords"
+    for i, chord in enumerate(repeating):
+        if normal_chord(chord) == "":
+            return "repeating_keys entry " + str(i) + " is not a key chord (such as \"Command+ArrowLeft\")"
+    passes = answer["session_menu_passes"]
+    if type(passes) != "list" or len(passes) > 32:
+        return "session_menu_passes must be a list of at most 32 window actions"
+    for i, action in enumerate(passes):
+        if action != "select_tab" and action not in _PLAIN:
+            return "session_menu_passes entry " + str(i) + " is not a window action (such as \"new_session\")"
+    return ""
+
+def answer_problem(answer):
+    """What is wrong with the rules' answer for one kind of tab (window_rules.star window_answer), "" for nothing."""
+    if not _one_line(answer["account_auto_label"], 64):
+        return "account_auto_label must be a nonempty display name of up to 64 bytes"
+    prompt = answer["prompt_style"]
+    if type(prompt) == "dict" and prompt.get("caret_motion", "ease") not in ["ease", "linear"]:
+        return "prompt_style.caret_motion must be \"ease\" or \"linear\""
+    problem = _surface_problem(answer) or _modals_problem(answer["modals"])
+    if problem:
+        return problem
+    if not _within(answer["terminal_undo_close_seconds"], (0, 86400)):
+        return "terminal_undo_close_seconds must be a number of seconds from 0 to 86400"
+    kept = answer["terminal_undo_close_kept"]
+    if not _within(kept, (0, 1024)) or kept != int(kept):
+        return "terminal_undo_close_kept must be a whole number from 0 to 1024"
+    if type(answer["centered_account_menu"]) != "bool" or type(answer["sign_in_on_select"]) != "bool":
+        return "centered_account_menu and sign_in_on_select must be booleans"
+    if not _section_fits(answer["message_card"], _MESSAGE_CARD):
+        return _CARD_WORDS
+    problem = _transcript_problem(answer["transcript_style"])
+    if problem:
+        return problem
+    if not _within(answer["overlay_opacity"], (0, 1)):
+        return "overlay_opacity must be a number from 0 to 1"
+    return _types_problem(answer) or _keys_problem(answer)
+
+# ---- The calls -------------------------------------------------------------------------------------------------------------
+
+_TABS = [("ai", True), ("dashboard", False), ("terminal", False)]
+
+# How long the window may be left alone before it locks, in minutes. v1's nexus_ui took any value here and its window then
+# ran with 10; the lock cannot be turned off.
+_LOCK_MINUTES = (1, 240)
+
+def layer_problem(layer):
+    """Why the window cannot be drawn with a person's layer, "" when it can. A value the rules themselves fail on fails this
+    call, and that is the reason."""
+    if type(layer) != "dict":
+        return "the layer must be an object"
+    if layer.get("theme_mode", "dark") not in PALETTES:
+        return "theme_mode must be dark or high_contrast"
+    config = client_config(layer)
+    for name, kind in _KINDS.items():
+        if name in layer and type(layer[name]) != kind:
+            return _bad(name)
+    minutes = layer.get("lock_idle_minutes", _LOCK_MINUTES[0])
+    if not _within(minutes, _LOCK_MINUTES) or minutes != int(minutes):
+        return "lock_idle_minutes must be a whole number of minutes from 1 to 240 (the lock cannot be turned off)"
+    for tab, prompt_open in _TABS:
+        problem = answer_problem(window_answer({
+            "tab": tab, "type": "", "prompt_open": prompt_open, "has_status": False, "active_tab": 0,
+            "account_picker_open": False, "needs_sign_in": False, "tab_count": 1, "group": "", "ui": {}, "sign_in_account": None,
+        }, config))
+        if problem:
+            return problem
+    return ""
+
+def check_layer(layer):
+    problem = layer_problem(layer)
+    return {"ok": False, "error": problem} if problem else {"ok": True}
+
+def check_locked(key):
+    return locked_rule(key)
+
+def settings_shown(layer):
+    """What nexus_ui's show answers from: the shipped settings, and those with the person's layer over them."""
+    shipped = client_config({})
+    effective = client_config(layer)
+    if layer.get("theme_mode") in PALETTES:
+        # The palette's own colours, where the layer names none.
+        palette = PALETTES[layer["theme_mode"]]
+        inks = dict(effective["ui_colors"], background = palette["bg0"], control_ink = palette["text1"])
+        effective["ui_colors"] = dict(inks, **layer.get("ui_colors", {}))
+    return {"shipped": shipped, "effective": effective}

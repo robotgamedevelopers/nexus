@@ -29,5 +29,6 @@ done
 for pid in "${pids[@]}"; do wait "$pid"; done
 sort -n "$work"/answers.* | cut -f2- > "$work/answers.tsv"
 [ "$(wc -l < "$work/cases.tsv")" = "$(wc -l < "$work/answers.tsv")" ]
+# Without the words that are the same in each, and a Starlark failure's own (v1's file names and lines are in it).
+sed -i -e 's/^the window refuses it: //' -e 's/\. Nothing changed; the last good setting stays$//' -e 's/^Traceback .*/the rules failed/' "$work/answers.tsv"
 paste "$work/cases.tsv" "$work/answers.tsv" > "$out/answers.tsv"
-cp "$source/policy/rules/config.json" "$out/config.json"
