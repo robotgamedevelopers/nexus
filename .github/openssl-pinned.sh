@@ -54,21 +54,20 @@ mkdir -p "$cache"
 [ -w "$cache" ] || { echo "openssl-pinned: $cache is not writable by $(id -un)" >&2; exit 1; }
 # A lock file made with O_EXCL (bash's noclobber), as fleet-build's Rust lock.
 lock="$dest.lock"
+mine="$(hostname) $$ ${RANDOM}${RANDOM}"
 waited=0
-until (set -o noclobber; echo "$$" >"$lock") 2>/dev/null; do
+until (set -o noclobber; echo "$mine" >"$lock") 2>/dev/null; do
   if made; then echo "$dest"; exit 0; fi
-  # An old lock is moved aside, not deleted: of two that see it, one moves it and the other finds it gone.
-  if [ -n "$(find "$lock" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then
-    if mv "$lock" "$lock.old.$$" 2>/dev/null; then rm -f "$lock.old.$$"; fi
-    continue
-  fi
+  # An old lock's job was cut off. Two jobs may each take it over and both build: the install is moved into place whole,
+  # and a finished one is kept (below), so that costs time only.
+  if [ -n "$(find "$lock" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then rm -f "$lock" || true; fi
   waited=$((waited + 1))
   [ "$waited" -le 900 ] || { echo "openssl-pinned: no turn at $lock after 15 minutes" >&2; exit 1; }
   sleep 1
 done
 work=""
 # The lock is removed only while it is still this job's.
-trap 'if [ "$(cat "$lock" 2>/dev/null)" = "$$" ]; then rm -f "$lock"; fi; if [ -n "$work" ]; then rm -rf "$work"; fi' EXIT
+trap 'if [ "$(cat "$lock" 2>/dev/null)" = "$mine" ]; then rm -f "$lock"; fi; if [ -n "$work" ]; then rm -rf "$work"; fi' EXIT
 if made; then
   echo "$dest"
   exit 0
