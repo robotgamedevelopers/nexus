@@ -67,6 +67,8 @@ inline constexpr PrefixRule kPrefixRules[] = {
     {"sk-live-", 6u, false, TailChars::word, "[REDACTED:API_KEY]"},
     {"sk_test_", 6u, false, TailChars::word, "[REDACTED:API_KEY]"},
     {"rk_live_", 6u, false, TailChars::word, "[REDACTED:API_KEY]"},
+    // xAI keys: 80 characters behind the prefix. Names begin with it too (xai-grok-releases), all shorter than 40.
+    {"xai-", 40u, false, TailChars::word, "[REDACTED:API_KEY]"},
     // GitHub & GitLab tokens
     {"github_pat_", 3u, false, TailChars::word, "[REDACTED:GITHUB_TOKEN]"},
     {"ghp_", 3u, false, TailChars::alnum, "[REDACTED:GITHUB_TOKEN]"},

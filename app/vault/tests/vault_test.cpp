@@ -1034,6 +1034,22 @@ void test_stream_redactor_random_against_the_whole_text() {
         const std::string kept = plain.scrub(reply);
         CHECK(contains(kept, "Version: 1\"},{\"b\":\"two\\nlines\"}]}"));
     }
+    // An xAI key, whole and cut anywhere, and names that begin as one does.
+    {
+        Redactor plain;
+        const std::string text = "XAI_API_KEY=xai-" + std::string(80, 'k') + " for xai-grok-releases and xai-grok-code-fast-1-0825-preview.";
+        const std::string want = "XAI_API_KEY=[REDACTED:API_KEY] for xai-grok-releases and xai-grok-code-fast-1-0825-preview.";
+        CHECK(plain.scrub(text) == want);
+        std::size_t differ = 0;
+        for (std::size_t cut = 0; cut <= text.size(); ++cut) {
+            StreamRedactor sr(plain);
+            std::string out = sr.feed(std::string_view(text).substr(0, cut));
+            out += sr.feed(std::string_view(text).substr(cut));
+            out += sr.finish();
+            differ += out != want;
+        }
+        CHECK(differ == 0);
+    }
     // A key as a JSON list of its lines, cut anywhere; a list that only names the marker keeps its other items.
     for (const std::string sep : {"\",\"", "\", \"", "\",\n  \"", "\\\",\\\"", "\\n\",\""}) {
         Redactor plain;
