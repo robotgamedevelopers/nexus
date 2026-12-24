@@ -295,7 +295,7 @@ std::vector<vault::PqIdentity> make_seats(const fs::path& base, const std::vecto
     vault::VaultStore pre((base / "vault").string());
     CHECK(pre.load().ok());
     for (std::size_t i = 0; i < seats.size(); ++i) {
-        CHECK(pre.create_seat_identity(seats[i].name, seats[i].name, vault::Owner::glenn, ids[i], seats[i].admin,
+        CHECK(pre.create_seat_identity(seats[i].name, seats[i].name, vault::Owner{"made-up-owner"}, ids[i], seats[i].admin,
                                        false).ok());
     }
     return ids;
@@ -578,7 +578,7 @@ void test_colliding_accounts_are_refused_by_the_source() {
     {
         vault::VaultStore pre((base.path / "vault").string());
         CHECK(pre.load().ok());
-        CHECK(pre.create_seat_identity("noor", "noor", vault::Owner::glenn, noor, false, false).ok());
+        CHECK(pre.create_seat_identity("noor", "noor", vault::Owner{"made-up-owner"}, noor, false, false).ok());
         CHECK(pre.accept_secret("noor", engine::claude_token_secret_name("work.1"), secret(kToken), noor).ok());
     }
     vault::VaultStore store((base.path / "vault").string());

@@ -89,7 +89,7 @@ add_library(nexus_app_broker STATIC
     broker/mcp_server.h
     broker/mcp_server.cpp)
 target_include_directories(nexus_app_broker PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
-target_link_libraries(nexus_app_broker PUBLIC nexus_app_runtime nexus_core_platform)
+target_link_libraries(nexus_app_broker PUBLIC nexus_app_runtime nexus_core_platform nexus_core_crypto)
 target_compile_options(nexus_app_broker PRIVATE ${app_warnings})
 
 add_library(nexus_application SHARED runtime/application_entry.cpp)
@@ -120,6 +120,64 @@ include(cmake/app_inputs.cmake)
 app_check_link_libraries(nexus_app_runtime)
 app_check_link_libraries(nexus_app_async_jobs)
 app_check_link_libraries(nexus_app_broker)
+# No source under app/ carries a hash, cipher or signature of its own: core/crypto is the one copy. Allowed for now,
+# each still to move with its row: the vault's AEAD and ML-KEM (the rest of its crypto is core's since #2285),
+# the Starlark host's builtins, and edges' SHA-1 for git object names (core/crypto has no SHA-1 yet). Also allowed:
+# the users DST test, whose RNG seed is SHA-512's first initial value (a constant, not a hash), and the planted
+# fixtures below.
+set(no_own_crypto_allow
+    "app/vault/src/crypto_aead.cpp|app/vault/src/crypto_mlkem768.cpp|app/starlark/rust/src/game_builtins.rs|app/edges/commit_identity.cpp|app/users/tests/users_dst_test.cpp|app/cmake/no_own_crypto_planted/")
+add_test(NAME app_no_own_crypto
+         COMMAND ${CMAKE_COMMAND} -DSOURCE_DIRS=${CMAKE_CURRENT_SOURCE_DIR} "-DALLOW=${no_own_crypto_allow}"
+                 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_no_own_crypto.cmake)
+# Planted runs: each must report the marker named, so a run that fails for another reason (a path that is not a
+# directory, a broken script) does not pass.
+set(no_own_crypto_planted
+    "core_crypto|../core/crypto|holds 0x428a2f98"
+    "ed25519_d|../core/vendor/monocypher/src|holds -10913610,13857413"
+    "x25519_ladder|../core/vendor/monocypher/src|holds 121666"
+    "keccak|../core/vendor/pqclean/common|holds 0x800000000000808a"
+    "mldsa_q|../core/vendor/pqclean/crypto_sign/ml-dsa-65/clean|holds 8380417"
+    "aes|cmake/no_own_crypto_planted|aes_sbox.inc holds 0x63,0x7c,0x77,0x7b"
+    "chacha20|cmake/no_own_crypto_planted|chacha.cc holds expand32-bytek"
+    "sha1|cmake/no_own_crypto_planted|sha1.hpp holds 0xc3d2e1f0"
+    "mlkem_separator|cmake/no_own_crypto_planted|mlkem.mm holds 62209"
+    "rust_decimal|cmake/no_own_crypto_planted|separators.rs holds 8380417"
+    "rust_hex|cmake/no_own_crypto_planted|separators.rs holds 0x428a2f98"
+    "mlkem_q|cmake/no_own_crypto_planted|mlkem_q.c holds 3329")
+set(no_own_crypto_tests app_no_own_crypto)
+foreach(planted IN LISTS no_own_crypto_planted)
+    string(REPLACE "|" ";" fields "${planted}")
+    list(GET fields 0 what)
+    list(GET fields 1 dir)
+    list(GET fields 2 marker)
+    add_test(NAME app_no_own_crypto_planted_${what}
+             COMMAND ${CMAKE_COMMAND} -DSOURCE_DIRS=${CMAKE_CURRENT_SOURCE_DIR}/${dir}
+                     -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_no_own_crypto.cmake)
+    set_tests_properties(app_no_own_crypto_planted_${what} PROPERTIES PASS_REGULAR_EXPRESSION "${marker}")
+    list(APPEND no_own_crypto_tests app_no_own_crypto_planted_${what})
+endforeach()
+# A number that only contains a decimal marker (183804171, 1216653) is not one: the guard passes on it.
+add_test(NAME app_no_own_crypto_boundaries
+         COMMAND ${CMAKE_COMMAND} -DSOURCE_DIRS=${CMAKE_CURRENT_SOURCE_DIR}/cmake/no_own_crypto_planted/clean
+                 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_no_own_crypto.cmake)
+list(APPEND no_own_crypto_tests app_no_own_crypto_boundaries)
+# A stale allow entry fails the guard: one that names no source, and one whose files hold no marker.
+add_test(NAME app_no_own_crypto_stale_missing
+         COMMAND ${CMAKE_COMMAND} -DSOURCE_DIRS=${CMAKE_CURRENT_SOURCE_DIR}/cmake/no_own_crypto_planted/clean
+                 -DALLOW=no_own_crypto_planted/clean/gone.cpp
+                 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_no_own_crypto.cmake)
+set_tests_properties(app_no_own_crypto_stale_missing PROPERTIES
+                     PASS_REGULAR_EXPRESSION "allowed 'no_own_crypto_planted/clean/gone.cpp' names no source")
+add_test(NAME app_no_own_crypto_stale_clean
+         COMMAND ${CMAKE_COMMAND} -DSOURCE_DIRS=${CMAKE_CURRENT_SOURCE_DIR}/cmake/no_own_crypto_planted/clean
+                 -DALLOW=no_own_crypto_planted/clean/boundary.cpp
+                 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_no_own_crypto.cmake)
+set_tests_properties(app_no_own_crypto_stale_clean PROPERTIES
+                     PASS_REGULAR_EXPRESSION "allowed 'no_own_crypto_planted/clean/boundary.cpp' holds no marker")
+list(APPEND no_own_crypto_tests app_no_own_crypto_stale_missing app_no_own_crypto_stale_clean)
+set_tests_properties(${no_own_crypto_tests} PROPERTIES LABELS check
+                     FAIL_REGULAR_EXPRESSION "AddressSanitizer;LeakSanitizer;UndefinedBehaviorSanitizer;runtime error:")
 app_check_link_libraries(nexus_application)
 app_check_link_libraries(nexus_app_host)
 app_check_link_libraries(nexus_broker_host)
@@ -222,6 +280,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/line_buffer.h
         engine/claude_token.h
         engine/claude_token.cpp
+        engine/engine_grants.cpp
         engine/composer_checkpoint.h
         engine/roster_selection.h
         engine/roster_settings.h
@@ -276,6 +335,7 @@ if(NEXUS_UNIFIED_ENGINE)
         nexus_app_board_host
         nexus_app_store
         nexus_app_vault
+        nexus_app_vault_platform
         nexus_app_wall
         nexus_app_users
         nexus_app_jobs
@@ -552,6 +612,15 @@ if(NEXUS_UNIFIED_ENGINE)
         target_compile_options(app_engine_server_guid_test PRIVATE ${app_warnings})
         add_test(NAME app_engine_server_guid_test COMMAND app_engine_server_guid_test)
         set_tests_properties(app_engine_server_guid_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+        # t-sp-later-vault: the server's entry points give the engine the vault's wrapping-key store; core files off.
+        add_executable(app_engine_server_wrap_store_test engine/engine_server_wrap_store_test.cpp)
+        target_link_libraries(app_engine_server_wrap_store_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_server_wrap_store_test PRIVATE ${app_warnings})
+        set(server_wrap_dir "${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_server_wrap_store_test")
+        file(MAKE_DIRECTORY "${server_wrap_dir}")
+        add_test(NAME app_engine_server_wrap_store_test COMMAND app_engine_server_wrap_store_test
+                 WORKING_DIRECTORY "${server_wrap_dir}")
+        set_tests_properties(app_engine_server_wrap_store_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
         # Row 5.1: the engine opens a finished import and refuses one cut off part way.
         add_executable(app_engine_import_gate_test engine/engine_import_gate_test.cpp)
         target_link_libraries(app_engine_import_gate_test PRIVATE nexus_app_engine)
@@ -832,6 +901,29 @@ if(NEXUS_UNIFIED_ENGINE)
             target_compile_definitions(app_engine_line_buffer_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
         endif()
 
+        add_executable(app_engine_grant_path_test tests/engine_grant_path_test.cpp)
+        target_link_libraries(app_engine_grant_path_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_grant_path_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_definitions(app_engine_grant_path_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        target_compile_options(app_engine_grant_path_test PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_engine_grant_path_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_grant_path_test)
+        add_test(NAME app_engine_grant_path_test COMMAND app_engine_grant_path_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_grant_path_test)
+        set_tests_properties(app_engine_grant_path_test PROPERTIES LABELS unit TIMEOUT 60)
+
+        add_executable(app_engine_grant_path_walk tests/engine_grant_path_walk.cpp)
+        target_link_libraries(app_engine_grant_path_walk PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_grant_path_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
+        target_compile_definitions(app_engine_grant_path_walk PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        target_compile_options(app_engine_grant_path_walk PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_engine_grant_path_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+
         add_executable(app_engine_async_jobs_walk tests/engine_async_jobs_walk.cpp)
         target_link_libraries(app_engine_async_jobs_walk PRIVATE nexus_app_async_jobs)
         target_include_directories(app_engine_async_jobs_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core
@@ -987,6 +1079,28 @@ if(NEXUS_UNIFIED_ENGINE)
                            invariant PROPERTY Matches
                            WALK app_engine_login_seed_walk DATA LoginSeedTraceData SEED 2 STEPS 40 FAULTY heard)
             endif()
+
+            # Row 5.9: the grant and revoke path (EngineGrantPath.tla), its reversed witnesses, and its trace walk.
+            engine_tlc(app_engine_tlc_grant_path EngineGrantPath EngineGrantPath.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_grant_path_aiself EngineGrantPath witnesses/WEngineGrantPathAISelf.cfg
+                       invariant PROPERTY NoUnrightfulHold NODEADLOCK)
+            engine_tlc(app_engine_tlc_grant_path_member EngineGrantPath witnesses/WEngineGrantPathMember.cfg
+                       invariant PROPERTY NoUnrightfulHold NODEADLOCK)
+            engine_tlc(app_engine_tlc_grant_path_adminpair EngineGrantPath witnesses/WEngineGrantPathAdminPair.cfg
+                       invariant PROPERTY NoUnrightfulHold NODEADLOCK)
+            engine_tlc(app_engine_tlc_grant_path_reseed EngineGrantPath witnesses/WEngineGrantPathReseed.cfg
+                       invariant PROPERTY NoRevokeUndone NODEADLOCK)
+            engine_tlc(app_engine_tlc_grant_path_cached EngineGrantPath witnesses/WEngineGrantPathCached.cfg
+                       invariant PROPERTY NoUseAfterRevoke NODEADLOCK)
+            engine_tlc(app_engine_tlc_grant_path_erase EngineGrantPath witnesses/WEngineGrantPathErase.cfg
+                       invariant PROPERTY AtMostOnce NODEADLOCK)
+            engine_tlc(app_engine_tlc_grant_path_toctou EngineGrantPath witnesses/WEngineGrantPathToctou.cfg
+                       invariant PROPERTY NoStaleApply NODEADLOCK)
+            engine_tlc(app_engine_tlc_grant_path_trace EngineGrantPathTrace EngineGrantPathTrace.cfg pass
+                       WALK app_engine_grant_path_walk DATA EngineGrantPathTraceData SEED 1 STEPS 48)
+            engine_tlc(app_engine_tlc_grant_path_trace_bad EngineGrantPathTrace EngineGrantPathTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_grant_path_walk DATA EngineGrantPathTraceData SEED 1 STEPS 48 FAULTY skip-revoke)
 
             engine_tlc(app_engine_tlc_async_jobs EngineAsyncJobs EngineAsyncJobs.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_async_double_reply EngineAsyncJobs witnesses/WEngineAsyncDoubleReply.cfg

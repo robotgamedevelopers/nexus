@@ -16,6 +16,8 @@
 #include "app/application/surface_bridge.h"
 #include "app/bus/addressing.h"
 #include "app/engine/wall_enforcer.h"
+#include "app/engine/server_wrap_store.h"
+#include "app/engine/no_core_dumps.h"
 #include "app/window/prompt_clipboard.h"
 
 #include "app/migration/v1_json.h"
@@ -1063,6 +1065,15 @@ Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& o
     if (!org_found) {
         if (Status rs = optional_top_string(ais_text, "workspace_org", org_found, org); !rs.ok()) return rs;
     }
+    bool mas_owner_found = false;
+    std::string mas_owner;
+    if (Status rs = optional_top_string(accounts_text, "mas_owner", mas_owner_found, mas_owner); !rs.ok()) return rs;
+    if (!mas_owner_found) {
+        if (Status rs = optional_top_string(ais_text, "mas_owner", mas_owner_found, mas_owner); !rs.ok()) return rs;
+    }
+    if (mas_owner_found && !mas_owner.empty() && roster_name_unsafe(mas_owner)) {
+        return Status{Code::invalid, 0, "roster: refused mas_owner \"" + mas_owner + "\""};
+    }
 
     migration::JsonValue ais_doc;
     const migration::Status ais_json = migration::parse_json(ais_text, ais_doc, true);
@@ -1127,6 +1138,7 @@ Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& o
     out.files_present = true;
     out.owner = std::move(owner);
     if (org_found && !org.empty()) out.workspace_org = std::move(org);
+    if (mas_owner_found) out.mas_owner = std::move(mas_owner);
     out.ais.reserve(reg.ais.size());
     out.is_admin.reserve(reg.ais.size());
     out.accounts.reserve(reg.ais.size());
@@ -1711,6 +1723,7 @@ Status UnifiedServerEngine::open_components(
     if (Status parsed = load_driver_binaries(cfg_.state_dir, binaries); !parsed.ok()) return parsed;
     roster_owner_ = std::move(loaded.owner);
     roster_org_ = std::move(loaded.workspace_org);
+    roster_mas_owner_ = std::move(loaded.mas_owner);
     roster_admin_ = std::move(loaded.admin_name);
     roster_ais_ = loaded.ais;
     roster_is_admin_ = std::move(loaded.is_admin);
@@ -1736,7 +1749,7 @@ Status UnifiedServerEngine::open_components(
     }
     if (const auto gs = resolve_server_guid(*store_, cfg_, server_guid_); !gs.ok()) return gs;
     for (const auto& [actor, grant] : cfg_.initial_grants) {
-        if (Status gs = grant_capability(actor, grant); !gs.ok()) return gs;
+        if (Status gs = seed_initial_grant(actor, grant); !gs.ok()) return gs;
     }
     if (loaded.files_present) {
         const store::Status roster_put = store_->transact([&](store::Transaction& tx) -> store::Status {
@@ -1757,7 +1770,7 @@ Status UnifiedServerEngine::open_components(
     }
 
     // A3: Post-Quantum Vault
-    vault_ = std::make_unique<vault::VaultStore>(cfg_.state_dir + "/vault");
+    vault_ = std::make_unique<vault::VaultStore>(cfg_.state_dir + "/vault", cfg_.vault_wrap_store, roster_mas_owner_);
     if (const auto vs = vault_->load(); !vs.ok()) {
         return Status{Code::os, 0, "A3 VaultStore::load failed: " + vs.message};
     }
@@ -1886,6 +1899,7 @@ Status UnifiedServerEngine::open_components(
     ended_work_ = std::make_unique<jobs::EndedWorkTracker>(*jobs_clock_, *jobs_audit_, jobs_ended_store_.get());
     if (Status es = ended_work_->load(); !es.ok()) return es;
     auto platform_wall = std::make_unique<PlatformWallEnforcer>(cfg_.state_dir, cfg_.wall_exec_bin);
+    if (cfg_.vault_wrap_store) platform_wall->add_vault_wrap_dir(cfg_.vault_wrap_store->directory());
     PlatformWallEnforcer* platform_wall_ptr = platform_wall.get();
     wall_enforcer_ = std::move(platform_wall);
     // Jobs run on the production wall unless a test supplies its own (cfg_.jobs_wall). Note: jobs.network cannot
@@ -2227,6 +2241,7 @@ Status UnifiedServerEngine::open_components(
     broker_redactor_ = std::make_unique<VaultBrokerRedactorAdapter>(*shared_redactor_);
     broker::BrokerConfig bcfg;
     bcfg.directory.owner = roster_owner_;
+    bcfg.directory.mas_owner = roster_mas_owner_;
     // nexus_ssh copy: each AI's only root is its own <state_dir>/work/<ai> (the broker appends the caller's name),
     // never the shared work/ that holds every AI's dir. repo_root is no root at all: it holds scripts/*.star, which the
     // engine reloads and runs before every script call, and the human's checkout.
@@ -3718,11 +3733,9 @@ Status UnifiedServerEngine::revoke_capability(const std::string& actor, const st
         return Status{Code::invalid, 0, "revoke_capability: invalid actor or grant"};
     }
     const store::Status st = store_->transact([&](store::Transaction& tx) {
-        return tx.erase("engine_grant", actor + ":" + grant);
+        return tx.put("engine_grant", actor + ":" + grant, str_to_bytes("0"));
     });
-    if (!st.is_ok() && st.code() != store::Status::Code::NotFound) {
-        return Status{Code::os, 0, "revoke_capability: " + st.message()};
-    }
+    if (!st.is_ok()) return Status{Code::os, 0, "revoke_capability: " + st.message()};
     return Status{};
 }
 
@@ -3752,8 +3765,11 @@ bool UnifiedServerEngine::has_grant(const std::string& actor, const std::string&
     if (!store_ || actor.empty() || grant.empty() || actor.find(':') != std::string::npos) {
         return false;
     }
-    if (store_->get("engine_grant", actor + ":" + grant).has_value()) return true;
-    if (grant != "admin" && store_->get("engine_grant", actor + ":admin").has_value()) return true;
+    store::Bytes row;
+    if (store_->try_get_bytes("engine_grant", actor + ":" + grant, row) && grant_row_held(row)) return true;
+    if (grant != "admin" && store_->try_get_bytes("engine_grant", actor + ":admin", row) && grant_row_held(row)) {
+        return true;
+    }
     return false;
 }
 
@@ -5048,19 +5064,8 @@ std::string UnifiedServerEngine::handle_rpc_inner(
                ",\"starlark_retention\":" + format_starlark_retention() + "}";
     }
 
-    if (op == "capability.grant") {
-        if (!seat_is_admin(caller_ai)) {
-            return R"({"ok":false,"error":"REFUSED: capability.grant requires an admin seat"})";
-        }
-        const std::string grant_actor =
-            (obj.count("actor") && obj.at("actor").as_string()) ? *obj.at("actor").as_string() : "";
-        const std::string grant_name =
-            (obj.count("grant") && obj.at("grant").as_string()) ? *obj.at("grant").as_string() : "";
-        const Status gs = grant_capability(grant_actor, grant_name);
-        if (!gs.ok()) {
-            return std::string(R"({"ok":false,"error":)") + scrub_escape(gs.what) + "}";
-        }
-        return R"({"ok":true})";
+    if (op == "capability.grant" || op == "capability.revoke" || op == "capability.list") {
+        return handle_capability_rpc(caller_ai, request_json);
     }
 
     // Allow only "user.<name>" kinds up to 64 bytes for the full kind string
@@ -6420,6 +6425,10 @@ int run_unified_l6_side(
         return static_cast<int>(Code::invalid);
     }
 
+    // No core file holds the vault's keys or any secret this process has (no_core_dumps.h; v1's src/no_core.h).
+    if (!no_core_dumps()) {
+        std::fprintf(stderr, "nexus: core dumps could not be turned off: %s\n", std::strerror(errno));
+    }
     EngineConfig cfg = in_cfg;
     if (const auto* fold = std::getenv("NEXUS_FOLD_PEER_TALK"); fold && std::string_view(fold) == "1")
         cfg.fold_peer_talk = true;
@@ -6467,6 +6476,12 @@ int run_unified_l6_side(
             !rs.ok()) {
             write_opt_error(options, "nexus_app_run_server: " + rs.what);
             return static_cast<int>(rs.code);
+        }
+        {
+            if (const vault::Status ws = give_server_wrap_store(cfg); !ws.ok()) {
+                write_opt_error(options, "nexus_app_run_server: " + ws.format());
+                return static_cast<int>(Code::invalid);
+            }
         }
         // The L6 application host provides a local IPC connection. SSP constructs
         // its own engine and leaves roster-backed window prompts disabled.
@@ -6643,13 +6658,23 @@ private:
 
 }  // namespace
 
+// The link binds loopback or this host's tailnet address (100.64.0.0/10, fd7a:115c:a1e0::/48) and nothing else. This
+// is stricter than v1's rule for listeners (the fleet security check's "public" also lets link-local pass): link-local
+// is refused here too, failing closed, since the link has no use for it. The unspecified address is refused however it
+// is spelt, and a name or a scoped address (fe80::1%eth0) is not an address the link binds.
 Status check_link_bind_address(const std::string& host) {
-    if (host.empty() || host == "0.0.0.0" || host == "::" || host == "[::]" || host == "0" || host == "*") {
+    using core::link::BindScope;
+    const BindScope scope = core::link::udp_address_scope(host);
+    if (host.empty() || host == "[::]" || host == "0" || host == "*" || scope == BindScope::Unspecified) {
         return Status{Code::invalid, 0, "the link binds a specific address (127.0.0.1, ::1 or this host's tailnet "
                                          "address), never a wildcard: '" + host + "' would take packets from every network"};
     }
-    if (!core::link::udp_address_usable(host)) {
+    if (scope == BindScope::Unparsed) {
         return Status{Code::invalid, 0, "the link's bind address '" + host + "' is not an IPv4 or IPv6 address"};
+    }
+    if (scope != BindScope::Loopback && scope != BindScope::Tailnet) {
+        return Status{Code::invalid, 0, "the link binds loopback (127.0.0.1, ::1) or this host's tailnet address "
+                                         "(100.64.0.0/10, fd7a:115c:a1e0::/48), never another network's: '" + host + "'"};
     }
     return Status{};
 }
@@ -7298,14 +7323,32 @@ Status run_ssp_client(
 }
 
 
+core::platform::Status give_handover_owner(migration::HandoverOptions& opts) {
+    if (!opts.owner.empty()) return core::platform::Status{};
+    ConfiguredRoster roster;
+    if (core::platform::Status rs = load_configured_roster(opts.v1.v1_server_dir, roster); !rs.ok()) return rs;
+    opts.owner = std::move(roster.owner);
+    return core::platform::Status{};
+}
+
 core::platform::Status run_unified_cutover(
     const UnifiedCutoverConfig& cfg,
     migration::HandoverReport& out_report) {
     using core::platform::Code;
     using core::platform::Status;
     migration::HandoverEngine mig;
+    const auto give_owner = [&out_report](migration::HandoverOptions& opts) -> Status {
+        Status os = give_handover_owner(opts);
+        if (!os.ok()) {
+            out_report = migration::HandoverReport{};
+            out_report.status = migration::Status::Refused("cutover: " + os.what);
+        }
+        return os;
+    };
     if (cfg.dry_run) {
-        out_report = mig.dry_run(cfg.handover);
+        migration::HandoverOptions dry_opts = cfg.handover;
+        if (Status os = give_owner(dry_opts); !os.ok()) return os;
+        out_report = mig.dry_run(dry_opts);
         if (!out_report.status.ok()) {
             return Status{Code::invalid, 0, out_report.status.message};
         }
@@ -7324,6 +7367,15 @@ core::platform::Status run_unified_cutover(
     if (live_opts.service_controller == nullptr) {
         live_opts.service_controller = &live_ctrl;
     }
+    // A build with no live cutover says so itself (execute_cutover), before anything about the config.
+    if (migration::HandoverEngine::cutover_enabled_in_build()) {
+        if (Status os = give_owner(live_opts); !os.ok()) return os;
+    }
+    // The handover stages the vault with its seat keys wrapped under the key the v2 server will use (a failure
+    // here leaves it unset: the handover then makes the file store itself, or refuses and says why).
+    if (!live_opts.vault_wrap_store && !live_opts.v2_root_dir.empty()) {
+        (void)vault::make_server_wrap_key_store(live_opts.v2_root_dir, live_opts.vault_wrap_store);
+    }
     out_report = mig.execute_cutover(
         live_opts,
         [&](const std::string& v2_root_dir, std::string& failure_reason) -> bool {
@@ -7331,16 +7383,26 @@ core::platform::Status run_unified_cutover(
             pcfg.state_dir = v2_root_dir + "/cutover_probe_engine";
             pcfg.repo_root = cfg.repo_root;
             pcfg.day1_bridge_nova_clis = true;
+            // The probe's vault holds a server seat key too: wrapped, under a key of its own that goes with it, never
+            // the server's store or the keychain.
+            const std::string probe_wrap_dir = pcfg.state_dir + "-vault-wrap";
+            pcfg.vault_wrap_store = std::make_shared<vault::FileWrapKeyStore>(probe_wrap_dir);
             UnifiedServerEngine peng(pcfg);
+            const auto remove_probe = [&] {
+                std::error_code ec_rm;
+                std::filesystem::remove_all(pcfg.state_dir, ec_rm);
+                std::filesystem::remove_all(probe_wrap_dir, ec_rm);
+            };
             if (const auto st = peng.open(false); !st.ok()) {
                 failure_reason = st.what;
+                peng.close();
+                remove_probe();
                 return false;
             }
             const bool modules_ok = peng.loaded_starlark_modules() >= 35 &&
                                     peng.passed_starlark_tests() >= 45;
             peng.close();
-            std::error_code ec_rm;
-            std::filesystem::remove_all(pcfg.state_dir, ec_rm);
+            remove_probe();
             if (!modules_ok) {
                 failure_reason = "unified Starlark S1-S9 self-test gate did not reach 35/45";
                 return false;

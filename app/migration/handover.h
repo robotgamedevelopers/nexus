@@ -20,6 +20,10 @@
 #include <string_view>
 #include <vector>
 
+namespace nexus::app::vault {
+class WrapKeyStore;
+} // namespace nexus::app::vault
+
 namespace nexus::app::migration {
 
 enum class HandoverPhase : std::uint8_t {
@@ -161,6 +165,14 @@ struct HandoverOptions {
     std::uint64_t l3_slot_bytes = 65536;
     std::uint64_t l3_ballast_bytes = 65536;
     ServiceController* service_controller = nullptr;
+    // The install's owner from config, recorded as the owner of every seat the handover creates in the A3 vault.
+    // Empty records no owner: such a seat never holds the mas-bandwidth domain. Never a built-in name.
+    std::string owner;
+    // Where the v2 server keeps its vault's seat-key wrapping key (app/vault/include/nexus/vault/wrap.h): the vault
+    // is staged with its seat keys wrapped, never in plaintext, and a re-run opens a vault already wrapped. nullptr:
+    // the server's own file store for v2_root_dir (NEXUS_VAULT_WRAP_DIR, else <v2_root_dir>-vault-wrap); refused when
+    // the server keeps the key in the keychain, which only the server's own store reaches.
+    std::shared_ptr<nexus::app::vault::WrapKeyStore> vault_wrap_store;
     // Cutover C1: the cutover always refuses pre-cutover if v2_boot_executable or the installed
     // <v2_root_dir>/core/current -> cores/<id>/core binary is missing. The time is v1.clock's (the wall clock unless a
     // test passes its own).

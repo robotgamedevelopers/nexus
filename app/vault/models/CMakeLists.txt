@@ -38,6 +38,8 @@ vault_tlc(vault_tlc_dropped_paste AppVault witnesses/WAppVaultDroppedPaste.cfg i
 vault_tlc(vault_tlc_unredacted AppVault witnesses/WAppVaultUnredacted.cfg invariant PROPERTY OutputAlwaysRedacted)
 vault_tlc(vault_tlc_nonadmin_exec AppVault witnesses/WAppVaultNonAdminExec.cfg invariant PROPERTY ExecAdminOnly)
 vault_tlc(vault_tlc_unbacked_seat AppVault witnesses/WAppVaultUnbackedSeat.cfg invariant PROPERTY RegisteredSeatHasKey)
+vault_tlc(vault_tlc_no_mas_owner AppVault AppVaultNoMasOwner.cfg pass)
+vault_tlc(vault_tlc_mas_leak AppVault witnesses/WAppVaultMasLeak.cfg invariant PROPERTY PrivateKeysStayInVault)
 
 foreach(seed 1 2 3)
     vault_tlc(vault_tlc_trace_${seed} AppVaultTrace AppVaultTrace.cfg pass
@@ -47,3 +49,18 @@ vault_tlc(vault_tlc_trace_faulty_dropped AppVaultTrace AppVaultTrace.cfg invaria
           WALK vault_walk DATA AppVaultTraceData SEED 1 STEPS 300 FAULTY droppedpaste)
 vault_tlc(vault_tlc_trace_faulty_classical AppVaultTrace AppVaultTrace.cfg invariant PROPERTY Matches
           WALK vault_walk DATA AppVaultTraceData SEED 1 STEPS 300 FAULTY classicalrecipient)
+
+# Seat keys wrapped under a key outside the state directory (t-sp-later-vault).
+vault_tlc(vault_wrap_tlc_model VaultWrap VaultWrap.cfg pass)
+vault_tlc(vault_wrap_tlc_regenerate VaultWrap witnesses/WVaultWrapRegenerate.cfg invariant PROPERTY CheckNeverChanges)
+vault_tlc(vault_wrap_tlc_wrap_early VaultWrap witnesses/WVaultWrapWrapEarly.cfg invariant PROPERTY WrappedOnlyUnderActive)
+vault_tlc(vault_wrap_tlc_open_plain VaultWrap witnesses/WVaultWrapOpenPlain.cfg invariant PROPERTY OpenMeansWrapped)
+vault_tlc(vault_wrap_tlc_remint VaultWrap witnesses/WVaultWrapRemint.cfg invariant PROPERTY WrappedOnlyUnderActive)
+foreach(seed 1 2 3)
+    vault_tlc(vault_wrap_tlc_trace_${seed} VaultWrapTrace VaultWrapTrace.cfg pass
+              WALK vault_wrap_walk DATA VaultWrapTraceData SEED ${seed} STEPS 300)
+endforeach()
+vault_tlc(vault_wrap_tlc_trace_faulty_regenerate VaultWrapTrace VaultWrapTrace.cfg invariant PROPERTY Matches
+          WALK vault_wrap_walk DATA VaultWrapTraceData SEED 1 STEPS 300 FAULTY regenerate)
+vault_tlc(vault_wrap_tlc_trace_faulty_plain VaultWrapTrace VaultWrapTrace.cfg invariant PROPERTY Matches
+          WALK vault_wrap_walk DATA VaultWrapTraceData SEED 1 STEPS 300 FAULTY plainafteropen)

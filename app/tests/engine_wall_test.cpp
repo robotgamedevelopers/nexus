@@ -12,6 +12,7 @@
 #include "app/migration/v1_json.h"
 #include "app/engine/wall_enforcer.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -473,6 +474,39 @@ void test_walled_job_and_driver_enforcement() {
         vs.wall.ro_paths.clear();
         vs.wall.rw_paths = {(state_dir / "store").string()};
         CHECK(!eng.jobs().submit(vs, rec).ok());
+
+        // The seat keys' wrapping key beside the state dir (t-sp-later-vault) is on the floor too.
+        fs::create_directories(state_dir.string() + "-vault-wrap", ec);
+        vs.name = "wall-vault-wrap-ro";
+        vs.wall.rw_paths = {allowed_dir.string()};
+        vs.wall.ro_paths = {state_dir.string() + "-vault-wrap"};
+        CHECK(!eng.jobs().submit(vs, rec).ok());
+
+        // The directory the server actually resolved (NEXUS_VAULT_WRAP_DIR or the store's own) is on both floors,
+        // and so is every directory holding it: refused as a grant, and denied in the plan.
+        const fs::path custom_parent = root / "keys-elsewhere";
+        const fs::path custom_wrap = custom_parent / "vault-wrap";
+        fs::create_directories(custom_wrap / "sub", ec);
+        engine::PlatformWallEnforcer wenf(state_dir.string());
+        wenf.add_vault_wrap_dir(custom_wrap.string());
+        // The enforcer keeps resolved paths (on macOS the temp dir is under /private/var): compare them so.
+        auto canon = [](const std::string& p) { return fs::weakly_canonical(fs::path(p)).generic_string(); };
+        auto holds = [&](const std::vector<std::string>& list, const std::string& want) {
+            return std::any_of(list.begin(), list.end(), [&](const std::string& d) { return canon(d) == canon(want); });
+        };
+        CHECK(holds(wenf.vault_wrap_dirs(), state_dir.string() + "-vault-wrap"));
+        CHECK(holds(wenf.vault_wrap_dirs(), custom_wrap.string()));
+        jobs::WallSpec wspec;
+        wspec.profile_id = "emma";
+        wspec.rw_paths = {allowed_dir.string()};
+        nexus::app::wall::WallPolicySpec built;
+        CHECK(wenf.build_job_policy(wspec, allowed_dir.string(), {"/bin/true"}, {}, false, built).ok());
+        CHECK(holds(built.deny_dirs, custom_wrap.string()));
+        for (const fs::path& bad : {custom_wrap, custom_parent, custom_wrap / "sub"}) {
+            wspec.ro_paths = {bad.string()};
+            const auto refused = wenf.build_job_policy(wspec, allowed_dir.string(), {"/bin/true"}, {}, false, built);
+            CHECK(!refused.ok() && refused.what.find("wrapping key directory") != std::string::npos);
+        }
     }
 
     // 4. [Item 3] Sensitive credential dirs (.ssh, .config/nova-bus, .config/nova-secrets) refused!

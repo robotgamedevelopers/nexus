@@ -7,6 +7,7 @@
 #include "../store/store.h"
 #include "../vault/include/nexus/vault/compat.h"
 #include "../vault/include/nexus/vault/vault.h"
+#include "../vault/include/nexus/vault/wrap.h"
 #include "../../core/boot/boot.h"
 #include "../../core/platform/platform.h"
 #include "../../core/record/record.h"
@@ -805,12 +806,25 @@ std::string resolve_seat_for_account(const V1Registry& reg, std::string_view acc
     return "server";
 }
 
+// The server's wrapping-key store for opts.v2_root_dir (HandoverOptions::vault_wrap_store says which).
+Status handover_wrap_store(const HandoverOptions& opts, std::shared_ptr<nexus::app::vault::WrapKeyStore>& out) {
+    if (opts.vault_wrap_store) {
+        out = opts.vault_wrap_store;
+        return Status::Ok();
+    }
+    const auto ws = nexus::app::vault::make_file_server_wrap_key_store(opts.v2_root_dir, out);
+    if (!ws.ok()) return Status::Refused("A3 vault wrapping key: " + ws.format());
+    return Status::Ok();
+}
+
 Status stage_secrets_into_a3_vault(const V1World& world,
                                    const std::string& vault_dir,
+                                   const std::string& owner,
+                                   std::shared_ptr<nexus::app::vault::WrapKeyStore> wrap_store,
                                    HandoverCounts& counts) {
     using namespace nexus::app::vault;
     if (Status cst = check_vault_secret_names_distinct(world.secrets); !cst.ok()) return cst;
-    VaultStore vault(vault_dir);
+    VaultStore vault(vault_dir, std::move(wrap_store));
     auto vst = vault.load();
     if (!vst.ok()) {
         return Status::IoError("A3 VaultStore::load failed: " + vst.message);
@@ -825,7 +839,7 @@ Status stage_secrets_into_a3_vault(const V1World& world,
             auto lst = vault.load_local_identity(seat, id);
             if (!lst.ok()) return Status::IoError("A3 load_local_identity(" + seat + "): " + lst.message);
         } else {
-            auto cst = vault.create_seat_identity(seat, ai_name, Owner::glenn, id, is_admin, is_server);
+            auto cst = vault.create_seat_identity(seat, ai_name, parse_owner(owner), id, is_admin, is_server);
             if (!cst.ok()) return Status::IoError("A3 create_seat_identity(" + seat + "): " + cst.message);
         }
         seat_keys.emplace(seat, std::move(id));
@@ -1079,9 +1093,21 @@ Status verify_v2_stores_equivalence(const V1World& expected, const HandoverOptio
     }
     (void)store->close();
 
-    if (!expected.secrets.empty()) {
-        nexus::app::vault::VaultStore vault(opts.v2_root_dir + "/vault");
+    // The vault is checked whether or not v1 had any secret: every staged seat opens, under the server's wrapping
+    // key, and the open finds no plaintext seat key left.
+    {
+        std::shared_ptr<nexus::app::vault::WrapKeyStore> wrap_store;
+        if (Status ws = handover_wrap_store(opts, wrap_store); !ws.ok()) return ws;
+        nexus::app::vault::VaultStore vault(opts.v2_root_dir + "/vault", wrap_store);
         if (!vault.load().ok()) return Status::Corrupt("A3 VaultStore::load failed");
+        if (!vault.wraps_seat_keys()) return Status::Corrupt("A3 vault seat keys are not wrapped");
+        std::vector<std::string> seats{"server"};
+        for (const V1Ai& ai : expected.registry.ais) seats.push_back(ai.name);
+        for (const std::string& seat : seats) {
+            nexus::app::vault::PqIdentity id;
+            if (vault.find_seat(seat) == nullptr || !vault.load_local_identity(seat, id).ok())
+                return Status::Corrupt("missing or unreadable PQ identity for " + seat);
+        }
         for (const V1SecretFile& sec : expected.secrets) {
             const std::string seat = resolve_seat_for_account(expected.registry, sec.account);
             const std::string key_name = canonical_vault_secret_name(sec.account, sec.what);
@@ -1643,7 +1669,11 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
         (void)a2_store->close();
         if (!sst.ok() && !stopped_short) return abort_pre(&world, std::move(sst));
         if (!stopped_short) {
-            Status vst = stage_secrets_into_a3_vault(world, opts.v2_root_dir + "/vault", rep.counts);
+            std::shared_ptr<nexus::app::vault::WrapKeyStore> wrap_store;
+            Status vst = handover_wrap_store(opts, wrap_store);
+            if (vst.ok()) {
+                vst = stage_secrets_into_a3_vault(world, opts.v2_root_dir + "/vault", opts.owner, wrap_store, rep.counts);
+            }
             if (!vst.ok()) return abort_pre(&world, std::move(vst));
             if (Status dst = domain_staged("vault_secrets"); !dst.ok()) return abort_pre(&world, std::move(dst));
         }

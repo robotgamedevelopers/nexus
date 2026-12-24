@@ -5,6 +5,8 @@
 #include "../handover.h"
 #include "../v1_json.h"
 #include "../v1_parsers.h"
+#include "../../vault/include/nexus/vault/vault.h"
+#include "../../vault/include/nexus/vault/wrap.h"
 
 #include <atomic>
 #include <chrono>
@@ -43,6 +45,38 @@ using namespace nexus::app::migration;
     } while (0)
 
 namespace {
+
+#if defined(NEXUS_MIGRATION_TEST_SEAM) && NEXUS_MIGRATION_TEST_SEAM
+// Used only by the functional rehearsal, which only the test-seam build carries.
+// t-sp-later-vault: the handover stages the vault with every seat key wrapped under the server's wrapping key, kept
+// in wrap_dir (never inside v2_root), and a vault opened without that key reads none of them. Used only by the
+// test-seam rehearsals: a build without NEXUS_MIGRATION_TEST_SEAM (the --refused case) compiles it unused.
+[[maybe_unused]] void check_vault_keys_wrapped(const std::string& v2_root, const std::string& wrap_dir) {
+    namespace fs = std::filesystem;
+    std::size_t keys = 0;
+    for (const auto& entry : fs::directory_iterator(v2_root + "/vault/keys")) {
+        if (entry.path().extension() != ".nxkey") continue;
+        std::ifstream in(entry.path(), std::ios::binary);
+        const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        CHECK(bytes.rfind("NXKWRAP1", 0) == 0);
+        CHECK(bytes.find("pq_recipient") == std::string::npos);
+        ++keys;
+    }
+    CHECK(keys > 0);
+    CHECK(fs::exists(v2_root + "/vault/wrap.nvmeta"));
+    std::size_t wrap_keys = 0;
+    for (const auto& entry : fs::directory_iterator(wrap_dir)) wrap_keys += entry.path().extension() == ".key" ? 1 : 0;
+    CHECK(wrap_keys >= 1);
+    nexus::app::vault::VaultStore bare(v2_root + "/vault");
+    CHECK(bare.load().ok());
+    nexus::app::vault::PqIdentity id;
+    CHECK(!bare.load_local_identity("server", id).ok());
+    // Every migrated seat records the owner the cutover was given (HandoverOptions::owner).
+    const auto* server_seat = bare.find_seat("server");
+    CHECK(server_seat != nullptr && server_seat->owner == "quill");
+}
+#endif  // NEXUS_MIGRATION_TEST_SEAM
+
 
 struct ScopedTempDir {
     fs::path path;
@@ -145,7 +179,7 @@ SyntheticFixture build_realistic_v1039_tree(const std::string& root, HostKind ho
     write_file_mode(srv + "/nexus-config/accounts.json", R"({
   "version": 3,
   "accounts": [
-    { "name": "glenn-claude", "provider": "claude", "billing": "subscription", "label": "Glenn Max", "email": "glenn@mas-bandwidth.com" },
+    { "name": "person-claude", "provider": "claude", "billing": "subscription", "label": "Person Max", "email": "person@example.com" },
     { "name": "emma-agy", "provider": "antigravity", "billing": "subscription", "sign_in_on_use": true },
     { "name": "johnny-codex", "provider": "codex", "billing": "subscription" },
     { "name": "stella-api", "provider": "claude", "billing": "api" }
@@ -165,15 +199,15 @@ SyntheticFixture build_realistic_v1039_tree(const std::string& root, HostKind ho
         "      \"name\": \"rowan\",\n"
         "      \"admin\": true,\n"
         "      \"limit\": false,\n"
-        "      \"accounts\": [\"glenn-claude\"],\n"
-        "      \"default\": \"glenn-claude\",\n"
+        "      \"accounts\": [\"person-claude\"],\n"
+        "      \"default\": \"person-claude\",\n"
         "      \"cairns\": \"" + ai_root + "/rowan/cairns\",\n"
         "      \"instances\": [{ \"name\": \"studio\", \"machine\": \"studio\", \"dir\": \"" + ai_root + "/rowan\" }]\n"
         "    },\n"
         "    {\n"
         "      \"name\": \"emma\",\n"
         "      \"limit\": true,\n"
-        "      \"accounts\": [\"emma-agy\", \"glenn-claude\"],\n"
+        "      \"accounts\": [\"emma-agy\", \"person-claude\"],\n"
         "      \"default\": \"emma-agy\",\n"
         "      \"max_subagents\": 3,\n"
         "      \"old_homes\": [\"" + home + "/emma-old-1\", \"" + home + "/emma-old-2\"],\n"
@@ -208,8 +242,8 @@ SyntheticFixture build_realistic_v1039_tree(const std::string& root, HostKind ho
                     "claude /usr/local/bin/claude\n"
                     "bus-names bare\n"
                     "asked-every 7\n"
-                    "dashboard https://sprint.mas-bandwidth.com Sprint\n"
-                    "dashboard https://fleet.mas-bandwidth.com Fleet\n", 0600);
+                    "dashboard https://sprint.example.com Sprint\n"
+                    "dashboard https://fleet.example.com Fleet\n", 0600);
 
     write_file_mode(srv + "/drivers",
                     "driver claude /usr/local/bin/nexus-claude-driver --wall\n"
@@ -228,10 +262,10 @@ SyntheticFixture build_realistic_v1039_tree(const std::string& root, HostKind ho
 
     // 3. Legacy 0600 account secrets (accounts/<acct>/<what>)
     set_dir_0700(srv + "/accounts");
-    set_dir_0700(srv + "/accounts/glenn-claude");
+    set_dir_0700(srv + "/accounts/person-claude");
     set_dir_0700(srv + "/accounts/emma-agy");
     set_dir_0700(srv + "/accounts/stella-api");
-    write_file_mode(srv + "/accounts/glenn-claude/oauth_token", "sk-ant-oat01-rehearsal-claude-secret-998877\n", 0600);
+    write_file_mode(srv + "/accounts/person-claude/oauth_token", "sk-ant-oat01-rehearsal-claude-secret-998877\n", 0600);
     write_file_mode(srv + "/accounts/emma-agy/refresh_token", "ya29.rehearsal-antigravity-secret-112233\n", 0600);
     write_file_mode(srv + "/accounts/stella-api/api_key", "sk-ant-api03-rehearsal-stella-445566\n", 0600);
 
@@ -305,7 +339,7 @@ SyntheticFixture build_realistic_v1039_tree(const std::string& root, HostKind ho
     s2.id = 2;
     s2.info.ai_name = "rowan";
     s2.info.harness = "claude";
-    s2.info.account = "glenn-claude";
+    s2.info.account = "person-claude";
     s2.info.model = "claude-opus";
     s2.info.effort = "high";
     s2.info.closed = true;
@@ -421,7 +455,7 @@ SyntheticFixture build_realistic_v1039_tree(const std::string& root, HostKind ho
     // 8. macOS Client (~/.nexus/client: config, kept-drafts.txt + lock, composers.txt + lock, ui-layer.json, prefs)
     write_file_mode(cli + "/config",
                     "server studio.local\n"
-                    "nova-config /Users/glenn/.local/bin/nova-config\n", 0600);
+                    "nova-config /Users/person/.local/bin/nova-config\n", 0600);
     write_file_mode(cli + "/kept-drafts.lock", "", 0600);
     write_file_mode(cli + "/kept-drafts.txt", encode_v1_kept_drafts({
         {"studio.local", "retired-ai", "Unsent draft kept for an AI without an active tab\nLine 2"}
@@ -437,7 +471,7 @@ SyntheticFixture build_realistic_v1039_tree(const std::string& root, HostKind ho
 }
 )", 0600);
     write_file_mode(cli + "/ui-layer-history.jsonl",
-                    "{\"who\":\"glenn\",\"ai\":\"emma\",\"key\":\"transcript_style.scanner_motion\",\"to\":\"linear\"}\n",
+                    "{\"who\":\"person\",\"ai\":\"emma\",\"key\":\"transcript_style.scanner_motion\",\"to\":\"linear\"}\n",
                     0600);
     write_file_mode(cli + "/tab-order.txt", "nexus tab order 1\nrowan\nemma\njohnny\nstella\n", 0600);
     write_file_mode(cli + "/tab-layout.json", R"({
@@ -502,6 +536,7 @@ SyntheticFixture build_realistic_v1039_tree(const std::string& root, HostKind ho
     fx.opts.v1.v1_client_dir = cli;
     fx.opts.v1.clock = &rehearsal_clock();
     fx.opts.v2_root_dir = root + "/v2-root";
+    fx.opts.owner = "quill";
 #if defined(NEXUS_MIGRATION_TEST_SEAM) && NEXUS_MIGRATION_TEST_SEAM
     fx.opts.test_faults.allow_dry_run_controller = true;
     fx.opts.test_faults.skip_v2_boot_target_check = true;  // The synthetic service controller has no installed boot tree.
@@ -974,7 +1009,7 @@ void run_unit_tests() {
     }
     {
         // Symlink inside accounts/ -> Refused!
-        const std::string sym = fx.opts.v1.v1_server_dir + "/accounts/glenn-claude/evil_link";
+        const std::string sym = fx.opts.v1.v1_server_dir + "/accounts/person-claude/evil_link";
         CHECK(::symlink("/etc/passwd", sym.c_str()) == 0);
         V1World sym_world;
         CHECK(load_v1_world(fx.opts.v1, sym_world).code == StatusCode::Refused);
@@ -1157,6 +1192,18 @@ void run_functional_rehearsal_for_host(HostKind host) {
         std::fprintf(stderr, "verify_v2_parity failed (%s): %s\n", host_label, parity.message.c_str());
     }
     CHECK(parity.ok());
+    check_vault_keys_wrapped(fx.opts.v2_root_dir, fx.opts.v2_root_dir + "-vault-wrap");
+    // The vault is verified even when v1 had no secret: a seat key gone from the staged vault fails parity.
+    {
+        V1World no_secrets = expected_commit_world;
+        no_secrets.secrets.clear();
+        CHECK(HandoverEngine::verify_v2_parity(no_secrets, fx.opts).ok());
+        const std::string key = fx.opts.v2_root_dir + "/vault/keys/server.nxkey";
+        fs::rename(key, key + ".aside");
+        CHECK(!HandoverEngine::verify_v2_parity(no_secrets, fx.opts).ok());
+        fs::rename(key + ".aside", key);
+        CHECK(HandoverEngine::verify_v2_parity(no_secrets, fx.opts).ok());
+    }
 
     // Verify staged v2 service unit contents
     {
@@ -1271,10 +1318,15 @@ void run_functional_rehearsal_for_host(HostKind host) {
             out.write(patched_unit.data(), static_cast<std::streamsize>(patched_unit.size()));
             CHECK(static_cast<bool>(out));
         }
+        // The re-run meets a vault the first run wrapped; it is given its wrapping-key store explicitly this time.
+        CHECK(fs::exists(fx.opts.v2_root_dir + "/vault/wrap.nvmeta"));
+        fx.opts.vault_wrap_store =
+            std::make_shared<nexus::app::vault::FileWrapKeyStore>(root + "/custom-vault-wrap");
         HandoverEngine post_rb_eng;
         const HandoverReport post_rb = post_rb_eng.execute_cutover(
             fx.opts, [](const std::string&, std::string&) { return true; });
         CHECK(post_rb.status.ok() && post_rb.phase == HandoverPhase::V2Committed);
+        check_vault_keys_wrapped(fx.opts.v2_root_dir, root + "/custom-vault-wrap");
         std::string srv_bak_after, cli_bak_after;
         CHECK(read_all(fx.opts.v2_root_dir + "/service-backup/v1-server.unit", srv_bak_after));
         CHECK(srv_bak_after == srv_bak_orig);

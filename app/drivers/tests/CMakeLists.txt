@@ -97,6 +97,13 @@ if(APP_DRIVERS_TESTS)
     add_test(NAME app_drivers_agent_requests COMMAND app_drivers_agent_requests_test)
     set_tests_properties(app_drivers_agent_requests PROPERTIES LABELS unit TIMEOUT 60)
 
+    # The drivers' signing calls: published vectors, ML-DSA-65 answers pinned from before they called core/crypto.
+    add_executable(app_drivers_pq_sign_test pq_sign_test.cpp)
+    target_link_libraries(app_drivers_pq_sign_test PRIVATE nexus_app_drivers_base)
+    target_compile_options(app_drivers_pq_sign_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_pq_sign COMMAND app_drivers_pq_sign_test)
+    set_tests_properties(app_drivers_pq_sign PROPERTIES LABELS unit TIMEOUT 60)
+
     # Renewing a Claude sign-in, part one (claude_renewal.cpp): the CLI's OAuth settings read as v1 #2140 reads them
     # (Claude Code 2.1.353), when a renewal is due, the endpoint's answer classified, and the harness update's check.
     # Files only in a directory of its own in the working directory; no network, no real time, no process.

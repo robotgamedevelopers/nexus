@@ -89,6 +89,9 @@ struct EngineConfig {
     bool fold_peer_talk = false;
     std::string nova_bin_dir;
     std::string wall_exec_bin;
+    // Where the vault's seat keys are wrapped (app/vault/include/nexus/vault/wrap.h). The server's entry points set
+    // it from its state dir (make_server_wrap_key_store); nullptr leaves seat keys as they are on disk (tests).
+    std::shared_ptr<vault::WrapKeyStore> vault_wrap_store;
     // Row 1.16: the person's login home, v1's server HOME: where each AI's memory lives unless ais.json names one
     // (~/.nexus/server/ais/<AI>/memory) and where its home root is unless ais.json's "home_root" says (~/nexus).
     // Empty: no AI gets nexus's own place for its memory. The production entries set it from HOME; tests name one.
@@ -171,6 +174,9 @@ struct ConfiguredRoster {
     bool files_present = false;
     std::string owner;
     std::string workspace_org;
+    // Config key "mas_owner": the owner who holds the mas-bandwidth domain. Empty when the config names none:
+    // then no owner holds it. Never a built-in name.
+    std::string mas_owner;
     std::vector<std::string> ais;
     std::vector<bool> is_admin;
     std::vector<std::string> accounts;
@@ -220,6 +226,9 @@ void rasterize_rendered_frame(
     std::uint32_t canvas_rgba = 0x13161bffu);
 
 // Unified Server-Side Engine (A1-A10, A12, A13 + Game S1-S9).
+// Whether an "engine_grant" row's value says held: "1", or "1 <by>" (engine_grants.cpp). "0 <by>" is a revoked row.
+[[nodiscard]] bool grant_row_held(const store::Bytes& value);
+
 class UnifiedServerEngine {
 public:
     explicit UnifiedServerEngine(EngineConfig cfg);
@@ -336,8 +345,11 @@ public:
     [[nodiscard]] std::string async_drain_refusal() const;
 
     // Fail-closed capability grants in A2 Store kind "engine_grant" (key "actor:grant").
-    // An empty actor, an empty grant, or a missing row is a deny. A stored "admin" grant
-    // covers any other grant for that same actor. No seat name is special.
+    // An empty actor, an empty grant, a missing row or a revoked row is a deny. A stored "admin" grant
+    // covers any other grant for that same actor. No seat name is special. grant_capability and
+    // revoke_capability write without a caller (EngineConfig::initial_grants, tests); in a running server
+    // a grant is given and taken back only through capability.grant and capability.revoke
+    // (handle_capability_rpc). A revoke writes a revoked row, never an erase, so a row's version only grows.
     [[nodiscard]] core::platform::Status grant_capability(const std::string& actor, const std::string& grant);
     [[nodiscard]] core::platform::Status revoke_capability(const std::string& actor, const std::string& grant);
     [[nodiscard]] bool has_grant(const std::string& actor, const std::string& grant) const;
@@ -350,6 +362,7 @@ public:
     [[nodiscard]] const std::string& transport_caller() const noexcept { return roster_owner_; }
     [[nodiscard]] const std::string& roster_owner() const noexcept { return roster_owner_; }
     [[nodiscard]] const std::string& roster_org() const noexcept { return roster_org_; }
+    [[nodiscard]] const std::string& roster_mas_owner() const noexcept { return roster_mas_owner_; }
 
     // Credential issued for one seat at driver spawn. Presenting it authenticates that
     // seat. An unknown credential is nobody: it does not fall back to the owner or to admin.
@@ -405,6 +418,13 @@ private:
     std::string server_guid_;
     [[nodiscard]] std::string handle_rpc_inner(const std::string& caller_ai, std::string_view request_json,
                                                AsyncConnectionTag conn, broker::McpServer::Reply on_reply);
+    // capability.grant, capability.revoke and capability.list for the caller the connection bound (engine_grants.cpp).
+    [[nodiscard]] std::string handle_capability_rpc(const std::string& caller_ai, std::string_view request_json);
+    [[nodiscard]] bool may_change_grant(const std::string& caller_ai, const std::string& actor,
+                                        const std::string& grant, bool revoke) const;
+    [[nodiscard]] bool grant_actor_on_roster(const std::string& actor) const;
+    // An EngineConfig::initial_grants entry, written at open only where its row is missing (never over a revoke).
+    [[nodiscard]] core::platform::Status seed_initial_grant(const std::string& actor, const std::string& grant);
 
     mutable std::mutex starlark_state_mu_;
     std::size_t starlark_modules_ = 0;
@@ -496,6 +516,7 @@ private:
 
     std::string roster_owner_;
     std::string roster_org_;
+    std::string roster_mas_owner_;
     std::string roster_admin_;
     std::map<std::string, std::string> driver_credentials_;
     mutable std::mutex driver_cred_mu_;
@@ -742,6 +763,11 @@ struct UnifiedCutoverConfig {
     bool dry_run = true;
     migration::PosixSubprocessServiceController::Config subprocess_service_cfg{};
 };
+
+// Sets opts.owner, unless it is set, to the install's owner by the server's own rule (load_configured_roster) on v1's
+// nexus-config: the name the v2 server will use. An install with no nexus-config leaves it empty. A config the server
+// would refuse is refused, and opts is unchanged.
+[[nodiscard]] core::platform::Status give_handover_owner(migration::HandoverOptions& opts);
 
 // Executes a unified v1 -> v2 dry-run (dry_run == true) or live cutover (dry_run == false).
 // Enforces #1120 supervision wiring: any non-`--dry-run` real cutover invocation REFUSES
