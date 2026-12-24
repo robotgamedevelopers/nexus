@@ -5,7 +5,8 @@
 //   2. an account release whose one commit the store refuses (not fails): every session on the account stays held,
 //      as stored, nobody is woken and the reply goes on; the next release commits and wakes;
 //   3. TurnEndUndo: a Done whose commit fails leaves the session as it was before the Done, field for field.
-// Pure: MemFs store, scripted and mock process hosts, made-up names; no real time, sockets or processes.
+// MemFs store, scripted and mock process hosts, made-up names; no real time, sockets or processes. The one thing on
+// disk is the account home an Antigravity start writes its room in (row 1.16), in this test's own working directory.
 
 #include "json.h"
 #include "sessions.h"
@@ -13,6 +14,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -79,6 +81,9 @@ void admin_only(DriverSessionManager& mgr) {
     mgr.set_admin_authority([](const std::string&) { return true; });
 }
 
+// Made anew by main; a start writes its harness's room here, and is refused where it cannot.
+std::filesystem::path account_home() { return std::filesystem::current_path() / "after-commit-account-home"; }
+
 SessionConfig made_up_config(const std::string& id, Harness harness, const std::string& account) {
     SessionConfig cfg;
     cfg.session_id = id;
@@ -86,7 +91,7 @@ SessionConfig made_up_config(const std::string& id, Harness harness, const std::
     cfg.harness = harness;
     cfg.account = account;
     cfg.binary = "/bin/made-up-cli";
-    cfg.account_home = "/nx-after-commit/home";
+    cfg.account_home = account_home().string();
     cfg.project_dir = "/nx-after-commit/project";
     return cfg;
 }
@@ -270,9 +275,12 @@ void turn_end_undo_is_exact() {
 }  // namespace
 
 int main() {
+    std::error_code ec;
+    std::filesystem::remove_all(account_home(), ec);
     preempt_yield_write_fails();
     refused_account_release();
     turn_end_undo_is_exact();
+    std::filesystem::remove_all(account_home(), ec);
     if (g_failures != 0) {
         std::fprintf(stderr, "after_commit_test: %d checks failed\n", g_failures);
         return 1;
