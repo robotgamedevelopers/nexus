@@ -161,10 +161,13 @@ void test_ai_facts(const char* repo_root) {
             }),
             "alpha is not ready, saying so");
 
-    // 6. The hold is lifted with no answer (/restart does so): the account is unknown again, and alpha is not shown
-    //    ready on what it proved before the refusal.
+    // 6. The hold is lifted with no answer (/restart does so): that says nothing of the login, so the account still
+    //    needs its sign-in, until it signs in; alpha is then not shown ready on what it proved before the refusal.
     const std::string alpha_sid = std::to_string(alpha.session_id);
     require(server.drivers().resume_after_sign_in(alpha_sid, clock.now_ms()).is_ok(), "alpha's hold is lifted");
+    desktop.pump(16);
+    require(has(call(desktop, "accounts"), "alpha:fixture/Main//True"), "a hold lifted is no sign-in");
+    server.ai_facts().signed_in("fixture");
     require(desktop.pump_until([&] { return has(call(desktop, "accounts"), "alpha:fixture/Main//False"); }),
             "nothing says the account is signed out any more");
     require(has(call(desktop, "ready"), "alpha=unknown"), "and nothing says alpha can run until it answers");

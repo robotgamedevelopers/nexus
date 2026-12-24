@@ -47,7 +47,7 @@ int main(int argc, char** argv) {
     opts.create_if_missing = true;
     std::unique_ptr<store::Store> st;
     if (!store::Store::open(fs, "state", opts, st).is_ok()) return 2;
-    engine::AttentionFacts facts(*st, nullptr);
+    engine::AttentionFacts facts(*st, nullptr, [](std::uint64_t sid) { return sid <= kSessions; });
     if (!facts.open(1).is_ok()) return 2;
 
     struct Session {

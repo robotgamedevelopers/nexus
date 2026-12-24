@@ -21,8 +21,9 @@ std::string last_reply(const drivers::SessionSnapshot& snap) {
 
 }  // namespace
 
-AttentionFacts::AttentionFacts(store::Store& store, std::function<std::uint64_t()> long_turn_ms)
-    : store_(store), long_turn_ms_(std::move(long_turn_ms)) {}
+AttentionFacts::AttentionFacts(store::Store& store, std::function<std::uint64_t()> long_turn_ms,
+                               std::function<bool(std::uint64_t)> holds)
+    : store_(store), long_turn_ms_(std::move(long_turn_ms)), holds_(std::move(holds)) {}
 
 store::Status AttentionFacts::open(std::uint64_t run) {
     return store_.transact([&](store::Transaction& tx) {
@@ -58,6 +59,8 @@ void AttentionFacts::session_polled(const drivers::SessionSnapshot& snap, std::u
     // two polls: its number moved on.
     const bool ran = is_running(was.activity);
     if (activity != SessionActivity::Idle || (!ran && snap.next_turn == was.next_turn)) return;
+    // v2's driver manager shows a session idle again after most errors, where v1's showed it down.
+    if (snap.last_turn_errored) return;
     const std::uint64_t took = ran && now_ms > was.began_ms ? now_ms - was.began_ms : 0;
     const std::string reply = last_reply(snap);
     mark(sid, sync::turnEnded(reply, took, long_turn_ms_ ? long_turn_ms_() : 0), reply, {});
@@ -75,7 +78,7 @@ void AttentionFacts::mark(std::uint64_t sid, AttentionReason reason, const std::
 
 store::Status AttentionFacts::view(const std::string& client, std::uint64_t sid) {
     if (client.empty()) return store::Status::refused("a view needs its window's client id");
-    const bool held = sid == 0 || seen_.count(sid) != 0;
+    const bool held = sid == 0 || (holds_ && holds_(sid));
     const std::uint64_t views = held ? sid : 0;
     if (desk_.viewing(client) != views) views_owed_.insert(client);
     for (const std::uint64_t cleared : desk_.view(client, views)) marks_owed_.insert(cleared);

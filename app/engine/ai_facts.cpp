@@ -16,6 +16,17 @@ bool has_sign_in(const std::string& provider) {
            provider == "muse" || provider == "mock";
 }
 
+// The newest turn the AI answered in, 0 for none: the open one once it said something, else the last its text is of. The
+// driver's own flag is gone when a turn ends, so a turn that opened and ended between two polls is found by its text.
+std::uint64_t answered_turn(const drivers::SessionSnapshot& snap) {
+    if (snap.open_turn != 0 && snap.turn_answered) return snap.open_turn;
+    using Kind = drivers::SessionSnapshot::TranscriptItem::Kind;
+    for (auto it = snap.transcript.rbegin(); it != snap.transcript.rend(); ++it) {
+        if (it->kind == Kind::AiText) return it->turn;
+    }
+    return 0;
+}
+
 }  // namespace
 
 AiFacts::AiFacts(store::Store& store, AiFactsConfig config, Submit submit)
@@ -149,21 +160,34 @@ void AiFacts::session_seen(const drivers::SessionSnapshot& snap, std::uint64_t s
     seen.held = snap.sign_in_held;
     seen.credits_out = snap.credits.out();
     seen.unreachable = snap.last_turn_errored && snap.last_error_code == "unreachable";
-    // Alive too: the flag is stored, and one from before a restart proves nothing of this run.
-    seen.answered = snap.driver_alive && snap.turn_answered ? snap.next_turn : 0;
+    const std::uint64_t opened = snap.next_turn == 0 ? 0 : snap.next_turn - 1;
     const auto [it, made] = sessions_.try_emplace(sid);
-    if (!made && it->second == seen) return;
+    if (made) {
+        // What it came with is of a former run: a stored hold or answer is no news of the account.
+        seen.answered = opened;
+        it->second = std::move(seen);
+        dirty_ = true;
+        return;
+    }
+    const std::uint64_t answer = snap.last_turn_errored || snap.sign_in_held ? 0 : answered_turn(snap);
+    const bool answers = answer > it->second.answered;
+    // Text of a turn that then failed is no answer, also once the next turn has cleared the error.
+    seen.answered = std::max(it->second.answered, snap.last_turn_errored || snap.sign_in_held ? opened : answer);
+    if (it->second == seen) return;
     const SeenSession was = std::exchange(it->second, seen);
-    // The account's facts move when the session's do, never while they only stand (another session may know better).
-    if (seen.held && (!was.held || was.account != seen.account)) refused_.insert(seen.account);
-    if (!seen.held && was.held) refused_.erase(was.account);
-    if (seen.unreachable && !was.unreachable) unreachable_.insert(seen.account);
-    if (seen.answered != 0 && seen.answered != was.answered) {
+    if (answers) {
         refused_.erase(seen.account);
         unreachable_.erase(seen.account);
         answers_.insert(sid);
     }
+    // The account's facts move when the session's do, never while they only stand (another session may know better).
+    if (seen.held && !was.held) refused_.insert(seen.account);
+    if (seen.unreachable && !was.unreachable) unreachable_.insert(seen.account);
     dirty_ = true;
+}
+
+void AiFacts::signed_in(const std::string& name) {
+    if (refused_.erase(name) != 0) dirty_ = true;
 }
 
 void AiFacts::prompted(const std::string& ai) { (void)book_.prompted(ai); }

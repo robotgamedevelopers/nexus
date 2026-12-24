@@ -5,6 +5,7 @@
 //   app_engine_ai_facts_walk <seed> <steps> <out.tla> [--faulty-proof]
 //
 // --faulty-proof records an AI whose hold was lifted with no answer as ready, as the first draft showed it.
+// The sessions' stored state (a hold, an error, text of a failed turn) outlives a reopened server, as the store's does.
 #include "app/engine/ai_facts.h"
 
 #include "app/store/fs.h"
@@ -75,15 +76,15 @@ int main(int argc, char** argv) {
     }
     config.binaries["claude"] = kRoot + "bin/claude";
     config.look = std::make_shared<EverythingThere>();
-    engine::AiFacts facts(*st, std::move(config), nullptr);
-    if (!facts.open().is_ok()) return 2;
+    auto facts = std::make_unique<engine::AiFacts>(*st, config, nullptr);
+    if (!facts->open().is_ok()) return 2;
 
     std::vector<std::string> records;
     std::uint64_t now = 1000;
     bool bad = false;
     const auto record = [&](const std::string& op, std::size_t s) {
-        for (std::size_t i = 0; i < kSessions; ++i) facts.session_seen(snaps[i], i + 1, true);
-        if (!facts.tick(++now).is_ok()) bad = true;
+        for (std::size_t i = 0; i < kSessions; ++i) facts->session_seen(snaps[i], i + 1, true);
+        if (!facts->tick(++now).is_ok()) bad = true;
         std::ostringstream o;
         o << "[op |-> \"" << op << "\", s |-> " << s + 1 << ", shown |-> <<";
         bool needs = false;
@@ -107,42 +108,78 @@ int main(int argc, char** argv) {
         const std::size_t s = rng() % kSessions;
         drivers::SessionSnapshot& snap = snaps[s];
         const bool lost = snap.last_turn_errored && snap.last_error_code == "unreachable";
-        switch (rng() % 5) {
+        // The turn a step opens; and text it may leave behind, which is no answer when the turn then failed.
+        const auto open_turn = [&] {
+            snap.turn_answered = false;
+            snap.last_turn_errored = false;
+            snap.last_error_code.clear();
+            return snap.next_turn++;
+        };
+        const auto say = [&](std::uint64_t turn) {
+            drivers::SessionSnapshot::TranscriptItem text;
+            text.kind = drivers::SessionSnapshot::TranscriptItem::Kind::AiText;
+            text.turn = turn;
+            snap.transcript.push_back(text);
+        };
+        const bool half = rng() % 2 == 0;
+        switch (rng() % 9) {
             case 0:
-                ++snap.next_turn;
-                snap.turn_answered = true;
+            case 1: {
+                // Seen while its turn is open, or opened and ended between two polls.
+                const std::uint64_t turn = open_turn();
                 snap.sign_in_held = false;
-                snap.last_turn_errored = false;
+                snap.open_turn = half ? turn : 0;
+                snap.turn_answered = half;
+                if (!half) say(turn);
                 record("answer", s);
                 break;
-            case 1:
+            }
+            case 2: {
                 if (snap.sign_in_held) break;
-                ++snap.next_turn;
-                snap.turn_answered = false;
+                const std::uint64_t turn = open_turn();
+                if (half) say(turn);
+                snap.open_turn = 0;
                 snap.sign_in_held = true;
                 snap.last_turn_errored = true;
                 snap.last_error_code = "no_credential";
                 record("refuse", s);
                 break;
-            case 2:
+            }
+            case 3:
                 if (!snap.sign_in_held) break;
                 snap.sign_in_held = false;
                 record("lift", s);
                 break;
-            case 3:
+            case 4: {
                 if (snap.sign_in_held || lost) break;
-                ++snap.next_turn;
-                snap.turn_answered = false;
+                const std::uint64_t turn = open_turn();
+                if (half) say(turn);
+                snap.open_turn = 0;
                 snap.last_turn_errored = true;
                 snap.last_error_code = "unreachable";
                 record("lose", s);
                 break;
-            default:
+            }
+            case 5:
                 if (!lost) break;
-                ++snap.next_turn;
-                snap.last_turn_errored = false;
-                snap.last_error_code.clear();
+                snap.open_turn = open_turn();
                 record("open", s);
+                break;
+            case 6:
+                facts->signed_in("shared");
+                record("signin", s);
+                break;
+            case 7:
+                snap.driver_alive = false;
+                facts->session_seen(snap, s + 1, true);
+                snap.driver_alive = true;
+                record("start", s);
+                break;
+            default:
+                if (rng() % 3 != 0) break;
+                facts = std::make_unique<engine::AiFacts>(*st, config, nullptr);
+                if (!facts->open().is_ok()) bad = true;
+                record("reopen", s);
                 break;
         }
     }

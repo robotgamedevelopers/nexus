@@ -254,6 +254,8 @@ public:
     sync::SessionCursorEngine& cursor_engine() noexcept { return *cursor_; }
     // Which sessions want the person, and what each window views (app/engine/attention_facts.h).
     AttentionFacts& attention() noexcept { return *attention_; }
+    // What is known of each AI and its accounts (app/engine/ai_facts.h).
+    AiFacts& ai_facts() noexcept { return *ai_facts_; }
     starlark::CapabilityHost& starlark_caps() noexcept { return *starlark_caps_; }
     starlark::StarlarkHost& starlark() noexcept { return *starlark_; }
     broker::McpServer& broker() noexcept { return *broker_; }

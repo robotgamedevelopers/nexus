@@ -12,6 +12,9 @@ Step(r) ==
       [] r.op = "lift" -> Lift(r.s)
       [] r.op = "lose" -> Lose(r.s)
       [] r.op = "open" -> Open(r.s)
+      [] r.op = "signin" -> SignIn
+      [] r.op = "start" -> Start(r.s)
+      [] r.op = "reopen" -> Reopen
       [] OTHER -> FALSE
 
 TraceInit == Init /\ cursor = 1

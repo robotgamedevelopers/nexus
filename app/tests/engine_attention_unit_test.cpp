@@ -76,7 +76,8 @@ int main() {
     CHECK(store::Store::open(fs, "/state", opts, st).is_ok());
 
     std::uint64_t now = 1'000'000;
-    engine::AttentionFacts facts(*st, [] { return std::uint64_t{120'000}; });
+    engine::AttentionFacts facts(*st, [] { return std::uint64_t{120'000}; },
+                                 [](std::uint64_t sid) { return sid == 1 || sid == 2; });
     CHECK(facts.open(7).is_ok());
     Session ada{1, {}, facts, now};
     Session bo{2, {}, facts, now};
@@ -120,6 +121,11 @@ int main() {
     ada.poll(drivers::SessionActivity::Down);
     ada.poll(drivers::SessionActivity::Idle);
     CHECK(!mark(*st, 1));
+    // v2's manager shows a session idle again after most errors: the error itself is what says the turn broke.
+    ada.snap.last_turn_errored = true;
+    ada.turn("Shall I try once more?", 500'000);
+    CHECK(!mark(*st, 1));
+    ada.snap.last_turn_errored = false;
     // A failure the person is told of marks with its code, for the script to word, and idle polls add nothing.
     facts.failed(1, "setting_refused");
     ada.poll(drivers::SessionActivity::Idle);
@@ -158,7 +164,7 @@ int main() {
 
     // The server opens again: no marks, no views, a new run.
     CHECK(view("studio", 2));
-    engine::AttentionFacts again(*st, nullptr);
+    engine::AttentionFacts again(*st, nullptr, nullptr);
     CHECK(again.open(8).is_ok());
     std::uint64_t run = 0;
     CHECK(sync::decode_attention_number(st->get(sync::kKindServerRun, sync::kServerRunKey)->value, run) && run == 8);

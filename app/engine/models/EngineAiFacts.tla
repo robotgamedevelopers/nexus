@@ -9,17 +9,24 @@
 (*   Answer  a session answers a turn: the account works, and that AI is   *)
 (*           proved                                                         *)
 (*   Refuse  its provider refuses the login: the session is held            *)
-(*   Lift    the hold is lifted with no answer (/restart, /signin)          *)
+(*   Lift    the session's hold goes with no answer (/restart, another      *)
+(*           account), which says nothing of the login                      *)
+(*   SignIn  the account signs in                                           *)
+(*   Start   a driver starts beside a stored answer of an earlier turn      *)
+(*   Reopen  the server opens again: it knows nothing yet, and the stored   *)
+(*           holds, errors and answers are no news                          *)
 (*   Lose    a turn could not reach the provider                            *)
 (*   Open    the next turn opens, which clears the last one's error         *)
 (*                                                                          *)
 (* `fresh` and `works` are ghosts: the AI answered since the account's      *)
 (* facts changed; the account's newest news is good.                        *)
 (*                                                                          *)
-(* Fault names a reversed witness (both were in the first draft):           *)
+(* Fault names a reversed witness (each was in a draft):                    *)
 (*   "keepproof"   a proof is remembered with the facts it was given under, *)
 (*                 so it counts again when they change back                 *)
 (*   "holdcounts"  the account is refused while any session on it is held   *)
+(*   "liftclears"  a hold that goes clears the account's refusal            *)
+(*   "startproves" a driver's start counts the stored answer as a new one   *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
@@ -72,9 +79,28 @@ Refuse(s) ==
 Lift(s) ==
     /\ held[s]
     /\ held' = [held EXCEPT ![s] = FALSE]
+    /\ Move(IF Fault = "liftclears" THEN FALSE ELSE refused, lost, {})
+    /\ UNCHANGED <<err, works>>
+
+SignIn ==
     /\ works' = TRUE
     /\ Move(FALSE, lost, {})
-    /\ UNCHANGED err
+    /\ UNCHANGED <<held, err>>
+
+Start(s) ==
+    IF Fault = "startproves"
+    THEN /\ proven' = [proven EXCEPT ![s] = TRUE]
+         /\ UNCHANGED <<held, err, refused, lost, proofs, fresh, works>>
+    ELSE UNCHANGED vars
+
+Reopen ==
+    /\ refused' = FALSE
+    /\ lost' = FALSE
+    /\ works' = TRUE
+    /\ proven' = [s \in Sessions |-> FALSE]
+    /\ fresh' = [s \in Sessions |-> FALSE]
+    /\ proofs' = [s \in Sessions |-> {}]
+    /\ UNCHANGED <<held, err>>
 
 Lose(s) ==
     /\ ~err[s] /\ ~held[s]
@@ -87,7 +113,10 @@ Open(s) ==
     /\ err' = [err EXCEPT ![s] = FALSE]
     /\ UNCHANGED <<held, refused, lost, proven, proofs, fresh, works>>
 
-Next == \E s \in Sessions : Answer(s) \/ Refuse(s) \/ Lift(s) \/ Lose(s) \/ Open(s)
+Next ==
+    \/ \E s \in Sessions : Answer(s) \/ Refuse(s) \/ Lift(s) \/ Lose(s) \/ Open(s) \/ Start(s)
+    \/ SignIn
+    \/ Reopen
 
 Spec == Init /\ [][Next]_vars
 
@@ -101,6 +130,7 @@ TypeOK ==
 \* An AI shows ready only on an answer given since the facts last changed.
 ReadyIsProven == \A s \in Sessions : Shown(s) = "ready" => fresh[s]
 
-\* An account that worked after its last refusal asks no one to sign in, whatever another session still says.
-WorksIsSignedIn == works => ~Refused
+\* An account asks for a sign-in from its provider's refusal until it answers or signs in, and at no other time,
+\* whatever a session's hold says.
+WorksIsSignedIn == works <=> ~Refused
 =============================================================================

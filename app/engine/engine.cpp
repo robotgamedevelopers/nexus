@@ -2097,7 +2097,7 @@ Status UnifiedServerEngine::open_components(
         const char* const end = said.result_json.data() + said.result_json.size();
         if (!said.ok || std::from_chars(said.result_json.data(), end, seconds).ptr != end) return 0;
         return seconds * 1000;
-    });
+    }, [this](std::uint64_t sid) { return drivers_ && drivers_->session(std::to_string(sid)) != nullptr; });
     {
         // This run's number: 48 random bits, so that a script holds it exactly, and never 0 (no run).
         std::random_device rd;

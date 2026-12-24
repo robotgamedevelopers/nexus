@@ -24,6 +24,7 @@ using nexus::app::test::write_roster_fixtures;
 
 constexpr char kProbe[] = "scripts/views/attention_probe.star";
 constexpr char kPrompt[] = "Look at the two fixes.";
+constexpr char kBreak[] = "Now break.";
 constexpr char kQuestion[] = "Which one should I land?";
 
 std::string call(Desktop& desktop, const char* fn) {
@@ -47,6 +48,13 @@ void test_attention(const char* repo_root) {
                   "def runs():\n"
                   "    return [r[\"facts\"][\"run\"] > 0 for r in sync_facts(\"server_run\")]\n");
     PerSessionMockHost host([](const std::string&, std::string_view line) -> std::vector<std::string> {
+        if (line.find(kBreak) != std::string_view::npos) {
+            return {
+                R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"at-2"}}})",
+                make_text_delta("Shall I try again?"),
+                R"({"type":"result","subtype":"error_during_execution","is_error":true,"result":"the harness broke"})",
+            };
+        }
         if (line.find(kPrompt) == std::string_view::npos) return {};
         return {
             R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"at-1"}}})",
@@ -90,6 +98,18 @@ void test_attention(const char* repo_root) {
                     return call(desktop, "marks") == "[]" && call(desktop, "views") == "[" + std::to_string(id) + "]";
                 }),
                 "the mark is cleared, and the window reads what it is held to view");
+
+        // A turn that breaks marks nothing, whatever it said last: the real driver manager shows the session idle again.
+        require(server.attention().view(client, 0).is_ok(), "the window looks away");
+        desktop.type_and_submit(alpha, kBreak);
+        require(desktop.pump_until([&] {
+                    const auto* snap = server.drivers().session(std::to_string(id));
+                    return snap->last_turn_errored && snap->open_turn == 0;
+                }),
+                "the turn broke");
+        desktop.pump(16);
+        require(call(desktop, "marks") == "[]", "a broken turn is no question to the person");
+        require(server.attention().view(client, id).is_ok(), "the window views it again");
     }
     server.stop_sync_channel();
     require(server.attention().desk().viewers() == 0, "a window whose link ended views nothing");
