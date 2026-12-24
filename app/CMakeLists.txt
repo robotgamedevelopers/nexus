@@ -567,6 +567,11 @@ if(NEXUS_UNIFIED_ENGINE)
                     "-DNEXUS_APP=$<TARGET_FILE:nexus_unified_client_app>"
                     -P "${CMAKE_CURRENT_SOURCE_DIR}/engine/macos_local_pair_test.cmake")
             set_tests_properties(macos_nexus_app_interactive_startup PROPERTIES LABELS "functional" TIMEOUT 30)
+            add_test(NAME macos_nexus_app_restart
+                COMMAND ${CMAKE_COMMAND}
+                    "-DNEXUS_APP=$<TARGET_FILE:nexus_unified_client_app>" -DFAULT=ON
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/engine/macos_local_pair_test.cmake")
+            set_tests_properties(macos_nexus_app_restart PROPERTIES LABELS "functional" TIMEOUT 60)
         endif()
     endif()
 
@@ -960,6 +965,16 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME engine_line_buffer_test COMMAND engine_line_buffer_test)
         set_tests_properties(engine_line_buffer_test PROPERTIES LABELS "unit" TIMEOUT 60)
 
+        add_executable(app_rescue_time_walk tests/rescue_time_walk.cpp)
+        target_include_directories(app_rescue_time_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
+        target_compile_options(app_rescue_time_walk PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_rescue_time_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+        add_test(NAME app_rescue_time_test COMMAND app_rescue_time_walk)
+        set_tests_properties(app_rescue_time_test PROPERTIES LABELS unit TIMEOUT 10)
+
         add_executable(app_engine_line_buffer_walk tests/engine_line_buffer_walk.cpp)
         target_link_libraries(app_engine_line_buffer_walk PRIVATE nexus_app_engine)
         target_include_directories(app_engine_line_buffer_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core
@@ -1201,6 +1216,14 @@ if(NEXUS_UNIFIED_ENGINE)
                 add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} ${defs} -P ${engine_tlc_script})
                 set_tests_properties(${name} PROPERTIES LABELS model TIMEOUT 120)
             endfunction()
+
+            engine_tlc(app_rescue_time_model RescueTime RescueTime.cfg pass)
+            engine_tlc(app_rescue_time_wake RescueTime witnesses/WRescueTimeWake.cfg invariant PROPERTY Rearmed)
+            engine_tlc(app_rescue_time_retry RescueTime witnesses/WRescueTimeRetry.cfg invariant PROPERTY Delayed)
+            engine_tlc(app_rescue_time_trace RescueTimeTrace RescueTimeTrace.cfg pass
+                       WALK app_rescue_time_walk DATA RescueTimeTraceData SEED 3 STEPS 100)
+            engine_tlc(app_rescue_time_bad_trace RescueTimeTrace RescueTimeTrace.cfg invariant PROPERTY Matches
+                       WALK app_rescue_time_walk DATA RescueTimeTraceData SEED 3 STEPS 100 FAULTY frame)
 
             engine_tlc(app_engine_tlc_grant EngineGrant EngineGrant.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_grant_spoof EngineGrant witnesses/WEngineGrantSpoof.cfg invariant PROPERTY NoSpoof NODEADLOCK)
