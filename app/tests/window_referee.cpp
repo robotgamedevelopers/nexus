@@ -204,15 +204,17 @@ struct Window {
         }
         // From here the server answers nothing, as v1's made-up link: what is sent stays on its way.
         link.hold_window_to_server("sync.cmd", true);
-        // The first AI's tab, as v1's is selected.
-        for (const auto& tab : engine->shell().tab_strip().tabs()) {
-            if (tab.group != window::TabGroup::Ai) continue;
-            (void)engine->shell().select_tab(tab.tab_id, g_time);
-            break;
-        }
         // The engine opens a tab of its own, "Dashboard", that v1.0.80 has not: the scene strip-as-opened holds it to that.
         // Every other scene goes without, or each header and each click in it would be judged by that one difference.
         if (!as_opened) (void)engine->shell().close_tab(1, g_time);
+        // The first tab, as shot.cpp selects v1's; and hide mode off, as v1's window has it until its main() has read
+        // what the person saved.
+        for (const auto& tab : engine->shell().tab_strip().tabs()) {
+            if (tab.tab_id == 1) continue;
+            (void)engine->shell().select_tab(tab.tab_id, g_time);
+            break;
+        }
+        engine->shell().set_hide_mode(false);
         return true;
     }
     void draw() {
@@ -301,6 +303,7 @@ struct Window {
             }
         } else if (is("lock:")) {
             auto& lock = engine->shell().client_lock();
+            lock = window::ClientLock(600.0, true);   // the engine makes it off
             const double now = 1000.0 + drawn / 60.0;
             lock.relock(rest == "idle" ? window::LockReason::Idle : rest == "sleep" ? window::LockReason::Sleep
                                                                                     : window::LockReason::Launch);
