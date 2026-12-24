@@ -312,7 +312,13 @@ struct Vendor {
             const JsonValue* p = doc.get("params");
             const JsonValue* parts = p ? p->get(acp(h) ? "prompt" : "input") : nullptr;
             const auto* arr = parts ? parts->as_array() : nullptr;
-            out.push_back(TurnLine{arr && !arr->empty() ? (*arr)[0].get_str("text").value_or("") : "",
+            // The prompt is the last text part: Grok's and Muse's first prompt has the standing instructions before it
+            // (row 1.16; v1 backends.py:2678-2689, 3007).
+            std::string said;
+            for (std::size_t i = 0; arr && i < arr->size(); ++i) {
+                if ((*arr)[i].get_str("type").value_or("") == "text") said = (*arr)[i].get_str("text").value_or("");
+            }
+            out.push_back(TurnLine{said,
                                    p ? p->get_str(session_field(h)).value_or("") : ""});
         }
         return out;

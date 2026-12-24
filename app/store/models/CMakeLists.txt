@@ -38,6 +38,10 @@ app_store_tlc(app_store_tlc_compact_loss AppStore witnesses/WAppStoreCompactLoss
 app_store_tlc(app_store_tlc_break_major AppStore witnesses/WAppStoreBreakMajor.cfg invariant PROPERTY SchemaSafe)
 app_store_tlc(app_store_tlc_no_lock AppStore witnesses/WAppStoreNoLock.cfg invariant PROPERTY LockMutex)
 app_store_tlc(app_store_tlc_ignore_mid AppStore witnesses/WAppStoreIgnoreMidCorrupt.cfg invariant PROPERTY MidCorruptRefused)
+# Row 3.8 (ENG-4): an uncertain commit answered as a definite Failed; a resend would write it twice.
+app_store_tlc(app_store_tlc_uncertain_as_failed AppStore witnesses/WAppStoreUncertainAsFailed.cfg invariant PROPERTY FailedMeansAbsent)
+# Row 3.8 (ENG-4): an engine that keeps answering after its store failed, instead of failing stop.
+app_store_tlc(app_store_tlc_serve_failed AppStore witnesses/WAppStoreServeFailed.cfg invariant PROPERTY NoStaleAnswer)
 
 foreach(seed 1 2 3)
     app_store_tlc(app_store_tlc_trace_${seed} AppStoreTrace AppStoreTrace.cfg pass

@@ -1,6 +1,6 @@
 """Scripting Layer S2: fleet SSH host/login policy + GitHub verb, org, SEC-02, and protected-branch guards."""
 
-load("policy/credentials.star", "classify_domain")
+load("policy/credentials.star", "classify_domain", "holds_mas")
 
 GH_ALLOWED = {
     "pr": ["checks", "close", "comment", "create", "diff", "edit", "list", "lock", "merge", "ready", "reopen", "review", "status", "view"],
@@ -45,8 +45,8 @@ def decide_ssh_call(context, fleet):
 
     m = machines[host]
     m_dom = m.get("domain", "robotgamedevelopers")
-    if m_dom == "mas-bandwidth" and (owner != "glenn" or domain != "mas-bandwidth"):
-        return {"allowed": False, "reason": "SSH REFUSED: host '" + host + "' requires owner glenn in mas-bandwidth domain"}
+    if m_dom == "mas-bandwidth" and not holds_mas(owner, context.get("mas_owner", ""), domain):
+        return {"allowed": False, "reason": "SSH REFUSED: host '" + host + "' requires the mas-bandwidth owner in mas-bandwidth domain"}
 
     if is_child and bool(m.get("admin_only", False)):
         return {"allowed": False, "reason": "SSH REFUSED: child subagent cannot reach admin_only host '" + host + "'"}
@@ -91,8 +91,8 @@ def decide_github_call(context):
         elif al.startswith("--repo="):
             repo = a[7:]
 
-    if repo.lower().startswith("mas-bandwidth/") and (owner != "glenn" or domain != "mas-bandwidth"):
-        return {"allowed": False, "reason": "SEC-02 REFUSED: repo '" + repo + "' requires owner glenn in mas-bandwidth domain"}
+    if repo.lower().startswith("mas-bandwidth/") and not holds_mas(owner, context.get("mas_owner", ""), domain):
+        return {"allowed": False, "reason": "SEC-02 REFUSED: repo '" + repo + "' requires the mas-bandwidth owner in mas-bandwidth domain"}
 
     if cmd == "pr" and sub == "merge" and is_child:
         return {"allowed": False, "reason": "GH REFUSED: child subagent cannot merge PRs directly"}
@@ -120,19 +120,23 @@ def decide_git_push(context):
 
 def test_ssh_github_policy():
     fleet = {"self_host": "studio", "machines": {"vision": {"address": "10.0.0.2", "domain": "robotgamedevelopers"}, "space": {"address": "10.0.0.3", "domain": "mas-bandwidth"}}}
-    if decide_ssh_call({"ai": "emma", "owner": "glenn", "workspace_org": "mas-bandwidth", "host": "studio.tail.ts.net"}, fleet)["allowed"]:
+    if decide_ssh_call({"ai": "emma", "owner": "quill", "mas_owner": "quill", "workspace_org": "mas-bandwidth", "host": "studio.tail.ts.net"}, fleet)["allowed"]:
         fail("self ssh must be refused")
-    if not decide_ssh_call({"ai": "emma", "owner": "glenn", "workspace_org": "mas-bandwidth", "host": "Space."}, fleet)["allowed"]:
-        fail("glenn+mas should reach space")
-    if decide_ssh_call({"ai": "emma", "owner": "patrick", "workspace_org": "mas-bandwidth", "host": "space"}, fleet)["allowed"]:
+    if not decide_ssh_call({"ai": "emma", "owner": "quill", "mas_owner": "quill", "workspace_org": "mas-bandwidth", "host": "Space."}, fleet)["allowed"]:
+        fail("the mas owner in mas should reach space")
+    if decide_ssh_call({"ai": "emma", "owner": "harbor", "mas_owner": "quill", "workspace_org": "mas-bandwidth", "host": "space"}, fleet)["allowed"]:
         fail("non-owner must be refused mas host")
+    if decide_ssh_call({"ai": "emma", "owner": "quill", "workspace_org": "mas-bandwidth", "host": "space"}, fleet)["allowed"]:
+        fail("no mas_owner configured: nobody reaches a mas host")
+    if decide_github_call({"owner": "quill", "workspace_org": "mas-bandwidth", "args": ["pr", "view", "1", "--repo", "mas-bandwidth/nexus"]})["allowed"]:
+        fail("no mas_owner configured: nobody reaches a mas repo")
 
-    if decide_github_call({"owner": "glenn", "workspace_org": "mas-bandwidth", "args": ["auth", "token"]})["allowed"]:
+    if decide_github_call({"owner": "quill", "mas_owner": "quill", "workspace_org": "mas-bandwidth", "args": ["auth", "token"]})["allowed"]:
         fail("gh auth must fail SEC-02")
-    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "args": ["pr", "view", "1", "--repo", "mas-bandwidth/nexus"]})["allowed"]:
+    if decide_github_call({"owner": "quill", "mas_owner": "quill", "workspace_org": "robotgamedevelopers", "args": ["pr", "view", "1", "--repo", "mas-bandwidth/nexus"]})["allowed"]:
         fail("robot domain cannot reach mas-bandwidth repo")
-    if not decide_github_call({"owner": "glenn", "workspace_org": "mas-bandwidth", "args": ["pr", "checks", "1", "--repo", "mas-bandwidth/nexus"]})["allowed"]:
-        fail("glenn+mas pr checks should succeed")
+    if not decide_github_call({"owner": "quill", "mas_owner": "quill", "workspace_org": "mas-bandwidth", "args": ["pr", "checks", "1", "--repo", "mas-bandwidth/nexus"]})["allowed"]:
+        fail("the mas owner in mas pr checks should succeed")
     if decide_git_push({"branch": "main", "force": False, "is_admin": False, "is_child": False, "has_author_trailer": True, "tests_green": True})["allowed"]:
         fail("non-admin direct push to main must refuse")
     if decide_git_push({"branch": "emma/feat", "force": True, "is_admin": True, "is_child": False, "has_author_trailer": True, "tests_green": True})["allowed"]:

@@ -74,10 +74,10 @@ public:
 // Deterministic command & argv pre-flight floor blocking root, login home, parent walks, and mdfind before spawn.
 [[nodiscard]] RefusalStatus check_command_line(const std::string& shell_line, const std::string& cwd, const std::string& ai_home,
                                  const std::string& login_home, const std::string& tmp_dir = {},
-                                 const std::string& core_root = {});
+                                 const std::string& core_root = {}, const std::vector<std::string>& own_dirs = {});
 [[nodiscard]] RefusalStatus check_exec_argv(const std::vector<std::string>& argv, const std::string& cwd, const std::string& ai_home,
                               const std::string& login_home, const std::string& tmp_dir = {},
-                              const std::string& core_root = {});
+                              const std::string& core_root = {}, const std::vector<std::string>& own_dirs = {});
 
 // Writes 0700 executable stand-in scripts (ssh, scp, sftp, slogin, ssh-add, ssh-keygen, ssh-agent, ssh-keyscan)
 // that guide the AI to use nexus_ssh and exit 255.
@@ -113,10 +113,16 @@ struct WallPolicySpec {
     std::string ai_home;
     std::string tmp_dir;
     std::string cwd;
+    std::string own_harness_home;
+    std::string own_account_home;
     std::vector<std::string> sibling_homes;
     std::vector<std::string> extra_read_dirs;
+    std::vector<std::string> extra_exec_files;
     std::vector<std::string> extra_write_dirs;
     std::vector<std::string> deny_dirs;
+    // Never granted, nor any directory holding one (wall_floor's protected list): the vault's seat-key wrapping
+    // directories the server resolved (app/vault/include/nexus/vault/wrap.h).
+    std::vector<std::string> protected_dirs;
     std::vector<std::string> deny_sockets;
     std::vector<std::string> outer_read_dirs;   // for SeatRole::child containment
     std::vector<std::string> outer_write_dirs;  // for SeatRole::child containment
@@ -135,6 +141,9 @@ struct WallPolicySpec {
     bool preflight_command = true;
     std::string shell_line_to_check;  // optional explicit shell line (e.g. "/bin/sh -c <line>")
     std::string ssh_stand_in_dir;
+    std::string mcp_config_dir;               // engine-owned read-only per-seat MCP config dir (e.g. Claude --mcp-config)
+    std::vector<std::string> allow_unix_sockets; // per-seat literal Unix sockets allowed on macOS Seatbelt
+    std::vector<std::string> helper_exec_files;  // trusted single-file helper binaries allowed read+exec on Linux Landlock
     std::string push_guard_dir;
     bool require_push_guard = false;
     std::vector<std::string> pass_env;
@@ -185,10 +194,13 @@ struct [[nodiscard]] WallPlan {
     bool unwalled = false;
     TargetOS os = TargetOS::linux_os;
     std::vector<std::string> read_dirs;
+    std::vector<std::string> exec_files;
     std::vector<std::string> write_dirs;
     std::vector<std::string> link_spellings;
     std::vector<std::string> deny_dirs;
     std::vector<std::string> deny_sockets;
+    std::vector<std::string> allow_unix_sockets;
+    std::vector<std::string> helper_exec_files;
     bool net_deny = true;
     bool no_ssh = true;
     bool no_unix_in_writes = true;

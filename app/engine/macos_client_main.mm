@@ -231,6 +231,8 @@ public:
             }
             return {};
         }
+        // Nothing is drawn for a hidden overlay; the window's sync goes on. A show asks for a frame in the tick it begins.
+        if (!presenter.wants_frames()) return heartbeat_window(tick.frame_number);
         ci::Message frame;
         frame.kind = ci::MessageKind::frame_tick;
         frame.frame_tick = tick;
@@ -272,6 +274,7 @@ private:
             if (pending_frame_ != 0) (void)caret::decode(message.channel, window_caret_);
             return {};
         }
+        if (message.kind == ci::MessageKind::heartbeat && message.heartbeat.round == window_beat_) window_beat_ = 0;
         if (message.kind != ci::MessageKind::surface) return {};
         const auto& s = message.surface;
         if (pending_frame_ == 0 || s.frame_number != pending_frame_ ||
@@ -280,11 +283,28 @@ private:
             return {cp::Code::invalid, 0, "application returned an invalid IOSurface frame"};
         }
         const auto format = s.format == 2 ? cw::PixelFormat::bgra8 : cw::PixelFormat::rgba8;
-        const cw::SurfaceDesc desc{s.frame_number, s.width_px, s.height_px, s.scale, s.kind, s.stride, format, window_caret_};
+        const cw::SurfaceDesc desc{s.frame_number, s.width_px, s.height_px, s.scale, s.kind, s.stride, format, window_caret_,
+                                    s.frame_number};
         if (auto st = presenter.submit_surface(kWindowOwner, desc, nullptr, std::move(message.handle)); !st.ok()) {
             return st;
         }
         pending_frame_ = 0;
+        return {};
+    }
+
+    // One in flight, as with frames.
+    cp::Status heartbeat_window(std::uint64_t round) {
+        if (window_beat_ != 0) {
+            if (Clock::now() >= deadline_) return {cp::Code::closed, 0, "application window stopped answering"};
+            return {};
+        }
+        ci::Message message;
+        message.kind = ci::MessageKind::heartbeat;
+        message.heartbeat.side = ci::Side::window;
+        message.heartbeat.round = round;
+        if (auto st = window_.send(message); !st.ok()) return child_status(ci::Side::window, st);
+        window_beat_ = round;
+        deadline_ = Clock::now() + kFrameBudget;
         return {};
     }
 
@@ -315,6 +335,7 @@ private:
     Clock::time_point beat_timeout_{};
     cw::TextCaret window_caret_{};
     std::uint64_t pending_frame_ = 0;
+    std::uint64_t window_beat_ = 0;  // the heartbeat the window has not answered; 0 for none
     Clock::time_point deadline_{};
 };
 
@@ -393,6 +414,20 @@ cp::Status resolve_desktop_state(const std::string& given, const std::filesystem
     return {};
 }
 
+// Between ticks the main run loop runs, so that a timer set on it (the overlay's, for the app switcher's keys) fires.
+void wait_in_run_loop(double seconds) {
+    const double end = CFAbsoluteTimeGetCurrent() + seconds;
+    for (double left = seconds; left > 0 && left <= seconds; left = end - CFAbsoluteTimeGetCurrent()) {
+        @autoreleasepool {
+            // Finished: the loop has nothing to wait for, so it would return at once each time.
+            if (CFRunLoopRunInMode(kCFRunLoopDefaultMode, left, false) == kCFRunLoopRunFinished) {
+                std::this_thread::sleep_for(std::chrono::duration<double>(left));
+                return;
+            }
+        }
+    }
+}
+
 int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headless, bool overlay, bool once) {
     const auto failure = [](const cp::Status& st) {
         std::fprintf(stderr, "Nexus.app: %s\n", st.what.c_str());
@@ -448,7 +483,7 @@ int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headle
             }
             if (pair) status = pair->step(display, tick);
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(16));
+        wait_in_run_loop(0.016);
     }
 }
 

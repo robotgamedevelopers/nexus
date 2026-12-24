@@ -716,7 +716,6 @@ void run_whole_stack_3tier_e2e(
         mk0700(cli_d);
         mk0700(svc_d);
         wr0600(srv_d + "/nexus-config/accounts.json", R"({"version":3,"accounts":[{"name":"emma-agy","provider":"antigravity","billing":"subscription"}]})");
-        wr0600(srv_d + "/nexus-config/ais.json", R"({"version":2,"ais":[{"name":"emma","limit":true,"accounts":["emma-agy"],"default":"emma-agy"}]})");
         wr0600(srv_d + "/config", "machine studio\n");
         wr0600(srv_d + "/drivers", "driver antigravity /usr/local/bin/nexus-rpc-driver\n");
         mig::V1StoreState vst; vst.next_session = 1;
@@ -746,6 +745,16 @@ void run_whole_stack_3tier_e2e(
         ucfg.handover.v1.v1_server_dir = srv_d;
         ucfg.handover.v1.v1_client_dir = cli_d;
         ucfg.handover.v2_root_dir = cut_dir + "/v2-root";
+
+        // 0. A roster the v2 server would refuse (no AI marked admin) is refused by the dry run, before anything moves:
+        const std::string ais_path = srv_d + "/nexus-config/ais.json";
+        const std::string ais_good = R"({"version":2,"ais":[{"name":"emma","admin":true,"accounts":["emma-agy"],"default":"emma-agy"}]})";
+        wr0600(ais_path, R"({"version":2,"ais":[{"name":"emma","limit":true,"accounts":["emma-agy"],"default":"emma-agy"}]})");
+        ucfg.dry_run = true;
+        mig::HandoverReport no_admin_rep;
+        E2E_CHECK(!ae::run_unified_cutover(ucfg, no_admin_rep).ok());
+        E2E_CHECK(no_admin_rep.status.code == mig::StatusCode::Refused && !fs::exists(ucfg.handover.v2_root_dir));
+        wr0600(ais_path, ais_good);
 
         // 1. Dry-run succeeds with zero on-disk changes:
         ucfg.dry_run = true;

@@ -32,13 +32,20 @@ def main():
     parser.add_argument("--permission-prompts", choices=["none"], required=True)
     parser.add_argument("--permission-mode", choices=["bypassPermissions"], required=True)
     parser.add_argument("--allow-dangerously-skip-permissions", action="store_true", required=True)
+    parser.add_argument("--mcp-config")
     args = parser.parse_args()
+
+    if args.mcp_config:
+        mcp_doc = json.loads(Path(args.mcp_config).read_text(encoding="utf-8"))
+        nexus_srv = (mcp_doc.get("mcpServers") or {}).get("nexus") or {}
+        if nexus_srv.get("type") != "stdio" or not nexus_srv.get("command"):
+            parser.error("fixture --mcp-config must define stdio mcpServers.nexus")
 
     cwd = Path.cwd()
     if cwd.name != "claude-seat":
         parser.error("fixture must run in the claude-seat project")
 
-    expected_home = cwd.parent.parent / "accounts" / "claude-fixture"
+    expected_home = cwd.parent.parent / "harness" / "claude" / "claude-seat"
     if (Path(os.environ["HOME"]).resolve() != expected_home or
             Path(os.environ["CLAUDE_CONFIG_DIR"]).resolve() != expected_home / ".claude"):
         parser.error("fixture requires the isolated Claude account home")

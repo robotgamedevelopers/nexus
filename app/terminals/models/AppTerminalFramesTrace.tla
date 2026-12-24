@@ -7,7 +7,7 @@ EXTENDS Integers, Sequences, TLC, AppTerminalFramesTraceData
 
 VARIABLES ver, srv, win, s2w, w2s, links, extra, l
 
-T == INSTANCE AppTerminalFrames WITH Credit <- TraceCredit, Most <- TraceMost, MaxVer <- 1000000,
+T == INSTANCE AppTerminalFrames WITH Credit <- TraceCredit, Most <- TraceMost, Step <- 2, MaxVer <- 1000000,
     MaxLinks <- 1000000, MaxExtra <- 1000000, Bug <- "none"
 
 modelVars == <<ver, srv, win, s2w, w2s, links, extra>>

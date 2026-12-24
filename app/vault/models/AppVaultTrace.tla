@@ -32,6 +32,7 @@ Matches == LET r == Trace[cursor] IN
     /\ r.pemKey = lastOut.pemKey
     /\ r.execGranted = lastExec.granted
     /\ r.regSeats = {s \in Seats : seatReg[s] # "none"}
+    /\ r.mas = {s \in Seats : "ID_MAS" \in mintedKeys[s]}
     /\ \A s \in Seats, sec \in Secrets :
          accepted[s][sec] # "none" =>
              (r.stored[s] = vaultFile[s].entries[sec] /\ r.pending[s] = pending[s][sec])
