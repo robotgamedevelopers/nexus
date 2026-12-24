@@ -74,9 +74,10 @@ std::string goal_set_text(const std::string& text) {
 }  // namespace
 
 void UnifiedWindowEngine::TakenDraft::leave(window::DraftState& draft) const {
-    for (const auto& [path, blob_id] : images) {
-        const auto at = std::find_if(draft.quoted_images.begin(), draft.quoted_images.end(),
-                                     [&](const auto& q) { return q.path == path && q.blob_id == blob_id; });
+    for (const auto& image : images) {
+        const auto at =
+            std::find_if(draft.quoted_images.begin(), draft.quoted_images.end(),
+                         [&image](const auto& q) { return q.path == image.first && q.blob_id == image.second; });
         if (at != draft.quoted_images.end()) draft.quoted_images.erase(at);
     }
     for (const auto& block : text_blocks) {
