@@ -1184,8 +1184,10 @@ engine::AsyncJobSpec make_mail_job(std::shared_ptr<const MailClient> client, std
     spec.tool_name = std::move(owner.tool_name);
     spec.started_at_ms = started_at_ms;
     spec.deadline_ms = started_at_ms + timeout_ms;
-    spec.work = [client, job](const std::atomic<bool>& cancel) {
-        job->answer = client->run(job->ai, job->account, job->req, cancel);
+    const auto pause = std::make_shared<engine::JobPause>();
+    spec.pause = pause;
+    spec.work = [client, job, pause](const std::atomic<bool>& cancel) {
+        job->answer = client->run(job->ai, job->account, job->req, cancel, pause.get());
         return std::string("ok");
     };
     spec.holds_descriptor = true;  // its socket, for as long as it runs

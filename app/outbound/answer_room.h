@@ -1,8 +1,9 @@
 // nexus application: the memory the answers of outbound calls may take, all calls together. v1 read each answer in a
 // process of its own; v2 reads them in the server, where hundreds of `read` calls on one large mail would take all of
 // it. A call asks for room before it reads or parses a large answer, waits its turn when there is none, and is never
-// refused: an answer larger than the whole room is read alone, and the time a call waits is not counted against it. The AIs take turns, the one that holds the least first,
-// so one AI's many large answers do not hold up another's; within an AI, in order. Small answers do not ask. Not in
+// refused: an answer larger than the whole room is read alone, and the time a call waits is not counted against it. The
+// AIs take turns: the one that holds the least first, and of those that hold the same the one let in longest ago, so one
+// AI's many large answers do not hold up another's, though each fills the room; within an AI, in order. Small answers do not ask. Not in
 // the room: a JSON answer's text before it is parsed, which its client bounds (256 KiB for Bluesky, 1 MiB for Discord).
 #pragma once
 
@@ -23,7 +24,7 @@
 namespace nexus::app::outbound {
 
 inline constexpr std::size_t kAnswerRoomBytes = 256u << 20;
-inline constexpr std::size_t kSmallAnswerCost = 256u << 10;  // no more is taken without asking
+inline constexpr std::size_t kSmallAnswerCost = 512u << 10;  // no more is taken without asking
 
 // What a mail's n bytes cost while it is read: the bytes, the decoded text (at most 3 for 1, U+FFFD for each byte that
 // is no character), and its copies. answer_room_test measures it over mails made to cost the most.
@@ -86,13 +87,17 @@ private:
         for (;;) {
             auto best = entries_.end();
             std::size_t least = 0;
+            std::uint64_t longest_ago = 0;
             for (auto it = entries_.begin(); it != entries_.end(); ++it) {
                 if (it->second.in) continue;
                 const auto by = held_by_.find(it->second.ai);
                 const std::size_t holds = by == held_by_.end() ? 0 : by->second;
-                if (best == entries_.end() || holds < least) {
+                const auto turn = last_turn_.find(it->second.ai);
+                const std::uint64_t last = turn == last_turn_.end() ? 0 : turn->second;
+                if (best == entries_.end() || holds < least || (holds == least && last < longest_ago)) {
                     best = it;
                     least = holds;
+                    longest_ago = last;
                 }
             }
             // The one whose turn it is, or nobody: a smaller one behind it does not pass, or a large one might wait for ever.
@@ -100,6 +105,7 @@ private:
             Entry& e = best->second;
             if (held_ != 0 && (held_ >= room_ || e.bytes > room_ - held_)) return;
             e.in = true;
+            last_turn_[e.ai] = ++turns_;
             held_ += e.bytes;
             if (e.bytes != 0) held_by_[e.ai] += e.bytes;
         }
@@ -108,6 +114,8 @@ private:
     std::size_t room_;
     std::size_t held_ = 0;
     std::map<std::string, std::size_t> held_by_;
+    std::uint64_t turns_ = 0;
+    std::map<std::string, std::uint64_t> last_turn_;  // when each AI was last let in
     std::map<std::uint64_t, Entry> entries_;  // by id, so in the order they asked
 };
 

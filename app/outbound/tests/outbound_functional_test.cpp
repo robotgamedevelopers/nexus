@@ -353,6 +353,30 @@ int main() {
         CHECK_MSG(a.outcome == ob::Outcome::failed && a.error.find("handshake") != std::string::npos, a.error);
         CHECK(s.received() != "credential");
     }
+    // A call that waited for the server's own memory has its time moved, the stream's own clock too. Catches a stream that
+    // keeps the end it was dialled with. The one not moved shows that the end is real.
+    for (const bool moved : {false, true}) {
+        Server s(local, "X25519MLKEM768", false);
+        const std::atomic<bool> cancel{false};
+        ob::TlsDial dial;
+        dial.host = "localhost";
+        dial.port = s.port();
+        dial.groups = {"X25519MLKEM768"};
+        dial.ciphers = {"TLS_AES_256_GCM_SHA384"};
+        dial.deadline_ms = dial.budget_ms = 1500;
+        dial.cancel = &cancel;
+        std::string dwhy;
+        const auto stream = backend->connect(dial, dwhy);
+        CHECK_MSG(stream != nullptr, dwhy);
+        if (!stream) continue;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1600));
+        if (moved) stream->extend(8000);
+        const std::string request = "GET / HTTP/1.1\r\n\r\n";
+        const ob::IoResult w = stream->write(reinterpret_cast<const std::uint8_t*>(request.data()), request.size(), 0, cancel);
+        std::uint8_t buf[256];
+        const ob::IoResult r = w.io == ob::Io::ok ? stream->read(buf, sizeof buf, 0, cancel) : w;
+        CHECK_MSG(moved ? r.io == ob::Io::ok && r.bytes > 0 : r.io == ob::Io::timed_out, r.error);
+    }
     // A certificate from the trusted CA, for another name.
     {
         const Cert other = ca.leaf("other.example");

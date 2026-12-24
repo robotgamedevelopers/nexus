@@ -196,6 +196,7 @@ public:
         }
     }
     void set_end(std::uint64_t end) { end_ = end; }
+    std::uint64_t end() const { return end_; }
 
 private:
     int fd_;
@@ -207,6 +208,7 @@ class PlainOnly final : public TlsStream {
 public:
     PlainOnly(int fd, std::uint64_t end) : fd_(fd), sock_(fd) { sock_.set_end(end); }
     ~PlainOnly() override { ::close(fd_); }
+    void extend(std::uint64_t ms) override { sock_.set_end(sock_.end() + ms); }
     PqTlsSessionInfo negotiated() const override { return PqTlsSessionInfo{}; }
     IoResult write(const std::uint8_t* d, std::size_t n, std::uint64_t dl, const std::atomic<bool>& c) override {
         return sock_.write(d, n, dl, c);
@@ -282,6 +284,7 @@ public:
         ::close(fd_);
     }
 
+    void extend(std::uint64_t ms) override { end_ += ms; }
     PqTlsSessionInfo negotiated() const override {
         PqTlsSessionInfo info;
         info.tls_version = SSL_get_version(ssl_);

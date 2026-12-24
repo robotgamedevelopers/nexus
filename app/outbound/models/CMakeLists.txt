@@ -60,6 +60,7 @@ outbound_tlc(app_outbound_tlc_room AnswerRoom AnswerRoom.cfg pass)
 outbound_tlc(app_outbound_tlc_room_over AnswerRoom witnesses/WAnswerRoomOver.cfg invariant PROPERTY WithinRoom)
 outbound_tlc(app_outbound_tlc_room_lost AnswerRoom witnesses/WAnswerRoomLost.cfg invariant PROPERTY WaitsOnlyForRoom)
 outbound_tlc(app_outbound_tlc_room_in_order AnswerRoom witnesses/WAnswerRoomInOrderOnly.cfg action PROPERTY TakesTurns)
+outbound_tlc(app_outbound_tlc_room_ties AnswerRoom witnesses/WAnswerRoomTiesByAge.cfg action PROPERTY TakesTurns)
 foreach(seed 1 2 3)
     outbound_tlc(app_outbound_tlc_room_trace_${seed} AnswerRoomTrace AnswerRoomTrace.cfg pass
                  WALK app_outbound_answer_room_walk DATA AnswerRoomTraceData SEED ${seed} STEPS 100)

@@ -116,10 +116,11 @@ void test_json_costs() {
 // Every connection is an IMAP server's whole answer, shared by all of them.
 class SharedAnswer final : public ob::TlsBackend {
 public:
-    explicit SharedAnswer(std::string answer) : answer_(std::move(answer)) {}
+    // What the IMAP server says, and the SMTP one.
+    explicit SharedAnswer(std::string answer, std::string smtp = {}) : answer_(std::move(answer)), smtp_(std::move(smtp)) {}
     const char* name() const override { return "shared"; }
     std::unique_ptr<ob::TlsStream> connect(const ob::TlsDial& dial, std::string&) override {
-        return std::make_unique<Stream>(answer_, dial.host);
+        return std::make_unique<Stream>(dial.port == 465 ? smtp_ : answer_, dial.host);
     }
     std::unique_ptr<ob::TlsStream> connect_plain(const ob::TlsDial&, std::string& why) override {
         why = "not here";
@@ -130,6 +131,7 @@ private:
     class Stream final : public ob::TlsStream {
     public:
         Stream(const std::string& answer, std::string host) : answer_(answer), host_(std::move(host)) {}
+        void extend(std::uint64_t) override {}
         ob::PqTlsSessionInfo negotiated() const override {
             ob::PqTlsSessionInfo t = fake::hybrid_tls();
             t.verified_name = host_;
@@ -151,7 +153,7 @@ private:
         std::string host_;
         std::size_t at_ = 0;
     };
-    std::string answer_;
+    std::string answer_, smtp_;
 };
 
 class OnePassword final : public ob::SecretSource {
@@ -199,18 +201,22 @@ ob::MailEnv env_with(ob::AnswerRoom* room) {
 
 // What a whole read, list or reply takes, over mails made to cost the most, is within what the room is asked for. Catches
 // a copy more of the text, a list of small things (headers, parts, addresses) many times the mail's size, and what is
-// still kept after the room was given back. A reply's sending finds the IMAP server's words and fails: it is built by then.
+// still kept after the room was given back, a reply's own message while it is sent among it.
 void test_mail_costs() {
     constexpr std::size_t kSize = 2 * kMiB;
     constexpr std::size_t kSession = kMiB / 4;  // the connection's buffers, and what a small answer costs
     OnePassword password;
     const std::atomic<bool> cancel{false};
-    const auto cost_of = [&](const std::string& what, const std::string& answers, std::size_t bytes, std::size_t each) {
-        SharedAnswer server(answers);
+    const auto cost_of = [&](const std::string& what, const std::string& answers, std::size_t bytes, std::size_t each,
+                             std::size_t recipients = 0) {
+        SharedAnswer server(answers, "220 hi\r\n250-here\r\n250 AUTH PLAIN\r\n235 in\r\n250 from\r\n" +
+                                         repeat("250 to\r\n", recipients * 8) + "354 go\r\n250 taken\r\n");
         ob::AnswerRoom room(1024 * kMiB);
         const ob::MailClient client(server, &password, [] { return std::uint64_t{0}; }, env_with(&room));
         const std::string action = what.substr(0, what.find(' '));
-        const std::size_t most = most_during([&] { (void)client.run("emma", account("emma"), request(action), cancel); });
+        ob::MailAnswer answer;
+        const std::size_t most = most_during([&] { answer = client.run("emma", account("emma"), request(action), cancel); });
+        CHECK_MSG(answer.outcome == ob::Outcome::ok, what + ": " + answer.error);
         CHECK_MSG(most <= each * bytes + kSession, what + ": " + std::to_string(most / (bytes / 100)) + "% of its size");
         CHECK_MSG(room.most_held() >= each * bytes, what + " asked for " + std::to_string(room.most_held()));
         CHECK(room.held() == 0);
@@ -222,7 +228,7 @@ void test_mail_costs() {
           "From: a@b.c\r\nReferences: " + repeat("<a@b> ", kSize)}) {
         const std::string raw = header + "\r\n\r\n";
         cost_of("reply " + header.substr(0, 30), kLogin + "* 1 FETCH (UID 5 RFC822.HEADER " + literal(raw) + ")\r\nA3 OK\r\n",
-                raw.size(), ob::kReplyCostPerByte);
+                raw.size(), ob::kReplyCostPerByte, header[0] == 'R' ? (kSize + 5) / 6 : 1);
     }
     // A list of many: each header's room is for one at a time, and what is kept of all is what the answer can show.
     std::string answers = kLogin + "* SEARCH 1 2 3 4 5 6 7 8\r\nA3 OK\r\n";
@@ -294,6 +300,21 @@ void test_sent_is_sent() {
     CHECK_MSG(answer.text == "Sent message 41 to channel 21.", answer.text + answer.error);
 }
 
+// AIs alternate though each answer fills the room: one that asked for hundreds does not hold up one that asks after it.
+void test_turns() {
+    ob::RoomQueue queue(10);
+    for (std::uint64_t id = 1; id <= 100; ++id) queue.ask(id, "emma", 50);
+    queue.ask(101, "ada", 50);
+    queue.ask(102, "ivy", 3);
+    CHECK(queue.holds(1) && queue.waits(101));
+    queue.leave(1);
+    CHECK(queue.holds(101) && queue.waits(2));
+    queue.leave(101);
+    CHECK(queue.holds(102) && queue.waits(2));
+    queue.leave(102);
+    CHECK(queue.holds(2));
+}
+
 // Waiting: one that is cancelled or out of time leaves, one larger than the room is read alone, small ones do not ask.
 void test_waiting() {
     ob::AnswerRoom room(10 * kMiB);
@@ -318,6 +339,7 @@ void test_waiting() {
 int main() {
     test_mail_costs();
     test_json_costs();
+    test_turns();
     test_waiting();
     test_many_reads();
     test_sent_is_sent();
