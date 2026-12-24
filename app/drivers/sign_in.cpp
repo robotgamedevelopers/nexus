@@ -228,7 +228,8 @@ bool DriverSessionManager::ask_login_reach(Runtime& rt, const proto::Error& refu
     const SessionConfig& cfg = rt.snap.config;
     if (!refusal.ambiguous || !login_reach_ || !login_host(cfg.harness) || account_signed_out(cfg.account)) return false;
     const std::uint64_t check = ++login_check_seq_;
-    if (!login_reach_(cfg, check, rt.started_ms)) return false;
+    // After a cut the host alone decides, as in refusal_as_read: not a line of the harness's log about something else.
+    if (!login_reach_(cfg, check, rt.reach.tries > 0 ? 0 : rt.started_ms)) return false;
     rt.reach.check = check;
     rt.reach.cut = false;
     rt.reach.refusal = refusal.cause;
@@ -263,13 +264,17 @@ void DriverSessionManager::start_waits_for_network(Runtime& rt, std::optional<Ru
         rt.restart->since_ms.reset();
         rt.restart->seen = false;
     }
-    rt.login_wait = true;
+    // Stopped by the person meanwhile: nothing starts it but their next prompt.
+    rt.login_wait = rt.restart.has_value() || stop_rule::opensByItself(rt.snap.stopped_by_person);
     rt.snap.driver_down = false;
 }
 
 void DriverSessionManager::end_login_cut(Runtime& rt) {
     rt.reach.cut = false;
     rt.reach.check = 0;
+    // The start that waited for it asks the gate again now, or ends: nobody answers that wait any more, and a start refused
+    // before the gate (the old driver still going) would leave it for ever.
+    rt.login_wait = false;
 }
 
 // The harness refused its session's request while it booted (advance_codex_boot): the driver ends as a failed boot's does. What
@@ -387,8 +392,12 @@ Status DriverSessionManager::go_on_if_due(Runtime& rt, std::uint64_t now_ms) {
     end_refused_driver(rt);
     if (!rt.proc || !rt.snap.driver_alive) {
         const Status ss = start_for_turn(rt);
-        if (!ss.is_ok()) rt.go_on_due_ms = now_ms + kSignInGoOnBackoffMs;
-        if (!ss.is_ok() || waits_to_start(rt) || rt.codex_boot != Runtime::CodexBoot::Ready) return ss;
+        if (!ss.is_ok()) {
+            rt.go_on_due_ms = now_ms + kSignInGoOnBackoffMs;
+            rt.snap.driver_down = true;
+            return store_.failed() ? ss : say_refused_wait(rt, ss);
+        }
+        if (waits_to_start(rt) || rt.codex_boot != Runtime::CodexBoot::Ready) return ss;
     }
     Status os = open_turn_internal(rt, std::string(kSignInGoOn), true, now_ms, nullptr);
     if (!os.is_ok()) rt.go_on_due_ms = now_ms + kSignInGoOnBackoffMs;
