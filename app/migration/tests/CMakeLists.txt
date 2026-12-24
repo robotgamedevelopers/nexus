@@ -179,6 +179,16 @@ add_test(NAME app_migration_importer_secrets_test COMMAND app_migration_importer
          WORKING_DIRECTORY ${run_dir}/app_migration_importer_secrets_test)
 set_tests_properties(app_migration_importer_secrets_test PROPERTIES LABELS unit TIMEOUT 60)
 
+# The fixtures are what v1.0.80's own code writes: its recorded output (v1_recorded/).
+add_executable(app_migration_importer_recorded_test importer_recorded_test.cpp)
+target_link_libraries(app_migration_importer_recorded_test PRIVATE nexus_app_migration_v1)
+target_compile_options(app_migration_importer_recorded_test PRIVATE ${app_migration_warnings})
+file(MAKE_DIRECTORY ${run_dir}/app_migration_importer_recorded_test)
+add_test(NAME app_migration_importer_recorded_test
+         COMMAND app_migration_importer_recorded_test ${CMAKE_CURRENT_SOURCE_DIR}/v1_recorded
+         WORKING_DIRECTORY ${run_dir}/app_migration_importer_recorded_test)
+set_tests_properties(app_migration_importer_recorded_test PROPERTIES LABELS unit TIMEOUT 60)
+
 add_executable(app_migration_importer_walk importer_walk.cpp)
 target_link_libraries(app_migration_importer_walk PRIVATE nexus_app_importer)
 target_compile_options(app_migration_importer_walk PRIVATE ${app_migration_warnings})
