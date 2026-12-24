@@ -137,7 +137,7 @@ NotesKept == kept => \E c \in Copies : Copies = {c}
 \* An open that says where the memory is says where the notes are, when they are where the server ever put them or in the home
 \* ais.json names; unless the AI has another memory by then (it wrote one while they could not be found, or was given
 \* somebody else's directory), and then a line named the notes' place too.
-NotesFound == \A d \in {"staged"} \cup Marked \cup {home} \ {"-"} :
+NotesFound == \A d \in ({"staged", home} \cup Marked) \ {"-"} :
     used # "-" /\ At(d) = "notes" => used = d \/ (At(used) \in {"own", "other"} /\ said)
 \* Nothing is taken or left while the memory has something in it: it stays where it is.
 Stays == [][used' # "-" /\ used' # used /\ ~Staged /\ mark # <<>> /\ Holds(Head(mark)) => used' = Head(mark)]_vars
