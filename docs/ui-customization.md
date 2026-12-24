@@ -56,7 +56,8 @@ there. Long data (a transcript's text, an image's bytes) is not in it: the eleme
 window's sync.
 
 An action is `{"do": name, ...}`; the table is `app/engine/window_actions.cpp`: `select_tab` (`id`), `move_tab` (`id`,
-`to`, `strip`, `select`), `open_session_menu`. One the engine does not know is refused with a line in the log, and the rest go on.
+`to`, `strip`, `select`), `open_session_menu`, `sound` (`cue`), and the prompt's: `nudge`, `hold`, `release`
+(`interrupt`), `send_draft`, `take_queue`, `clear_prompt`, `prompt_notice` (`text`). One the engine does not know is refused with a line in the log, and the rest go on.
 
 Each part of the window is a module of its own, `scripts/views/window_<name>.star`, with `view(state, layer)`, its nodes,
 and `event(state, event, layer)`; `window.star` puts them together.
