@@ -3,6 +3,8 @@
 #include "app/starlark/json_lite.h"
 
 #include <algorithm>
+#include <string_view>
+#include <utility>
 
 namespace nexus::app::engine {
 
@@ -23,14 +25,25 @@ SecretValue trimmed(const SecretValue& value) {
     return SecretValue(b.substr(first, b.find_last_not_of(kBlank) - first + 1));
 }
 
-// A code as a page's own copy button or a chat gives it: quote marks at its ends go too (v1 askValue).
+// A code as a page's own copy button or a chat gives it: a pair of quote marks around it goes too, straight, curly or a
+// backtick, however many times (v1 src/view.cpp askValue).
 SecretValue code_of(const SecretValue& value) {
-    const SecretValue whole = trimmed(value);
-    std::string_view b = whole.bytes();
-    while (b.size() >= 2 && (b.front() == '"' || b.front() == '\'' || b.front() == '`') && b.back() == b.front()) {
-        b = b.substr(1, b.size() - 2);
+    constexpr std::pair<std::string_view, std::string_view> kQuotes[] = {
+        {"\"", "\""}, {"'", "'"}, {"`", "`"}, {"\xe2\x80\x9c", "\xe2\x80\x9d"}, {"\xe2\x80\x98", "\xe2\x80\x99"}};
+    SecretValue out = trimmed(value);
+    for (bool again = true; again;) {
+        again = false;
+        for (const auto& [open, close] : kQuotes) {
+            const std::string_view b = out.bytes();
+            if (b.size() < open.size() + close.size() || b.substr(0, open.size()) != open ||
+                b.substr(b.size() - close.size()) != close) {
+                continue;
+            }
+            out = trimmed(SecretValue(b.substr(open.size(), b.size() - open.size() - close.size())));
+            again = true;
+        }
     }
-    return trimmed(SecretValue(b));
+    return out;
 }
 
 std::string field(const char* name, const std::string& value) {
