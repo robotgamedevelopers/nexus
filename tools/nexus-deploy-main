@@ -9,13 +9,26 @@
 # files are copied by the list in drivers/claude/package.json (tools/nexus-deploy-driver-files.cmake), never a list here.
 # Usage: nexus-deploy-main [<commit>]   (default origin/main)
 #        DRY_RUN=1 nexus-deploy-main [<commit>]   build, test, stage and place only; print the install it would run
+#        MAKE_READY=<new dir> nexus-deploy-main [<commit>]   on another Mac: build and test only, and put what was built
+#            in <new dir>, to be copied here whole. It needs no server there; NEXUS_DEPLOY_SRC is a checkout with a
+#            build-release configured (Release, Ninja).
+#        READY=<dir> nexus-deploy-main [<commit>]   compile nothing: take what MAKE_READY made of the same commit, sign
+#            its Nexus.app as the installed one is signed, stage and place it as DRY_RUN=1 does, and stop there.
+#            docs/builds.md, "A build made on another Mac".
 set -euo pipefail
 trap 'echo "deploy: FAILED at line $LINENO: $BASH_COMMAND" >&2' ERR
 export PATH=/opt/homebrew/bin:$PATH
 WORK=${NEXUS_DEPLOY_WORK:-$HOME/NexusWorkspaces}
 SRC=${NEXUS_DEPLOY_SRC:-$WORK/nexus-cfe8810}
-DIR=~/.nexus/server
+DIR=${NEXUS_DEPLOY_DIR:-$HOME/.nexus/server}
 DRY_RUN=${DRY_RUN:-0}
+READY=${READY:-}
+MAKE_READY=${MAKE_READY:-}
+GO=${NEXUS_DEPLOY_GO:-/opt/homebrew/bin/go}
+APP_INSTALLED=${NEXUS_DEPLOY_APP:-$HOME/Applications/Nexus.app}   # whose signature READY signs with
+[ -z "$READY" ] || [ -z "$MAKE_READY" ] || { echo "deploy: give READY or MAKE_READY, not both"; exit 2; }
+if [ -n "$READY" ]; then DRY_RUN=1; READY=$(cd "$READY" && pwd -P); fi
+if [ -n "$MAKE_READY" ]; then mkdir "$MAKE_READY"; MAKE_READY=$(cd "$MAKE_READY" && pwd -P); fi
 # BEGIN restore_claude_node_modules (tests/build/deploy_node_modules_check.cmake runs exactly this block)
 # restore_claude_node_modules <last deployed sha> <log file>, in the checkout's top directory, with the PATH the build
 # below uses for node: runs `npm ci` in drivers/claude when node_modules is missing (the compiler is not there) or the lock
@@ -36,24 +49,131 @@ restore_claude_node_modules() {
   }
 }
 # END restore_claude_node_modules
+# BEGIN ready_build (tests/build/deploy_ready_check.cmake runs exactly this block)
+# ready_list <dir>: every file of a ready build with its SHA-256, and every link with where it leads, but the list itself.
+ready_list() {
+  (cd "$1" && find . -type f ! -path ./ready.list -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 &&
+    find . -type l -print | LC_ALL=C sort | while IFS= read -r l; do printf 'link %s -> %s\n' "$l" "$(readlink "$l")"; done)
+}
+# ready_seal <dir> <commit> <tests>: writes what the build is, then the list, last: a copy cut short does not check.
+ready_seal() {
+  printf 'nexus-ready-build 1\ncommit %s\nhost %s\ntests %s\n' "$2" "$(hostname -s)" "$3" > "$1/ready"
+  ready_list "$1" > "$1/ready.list"
+}
+# ready_check <dir> <commit>: the build is whole, and of that commit; else one line saying why, and 1.
+ready_check() {
+  [ -f "$1/ready" ] && [ -f "$1/ready.list" ] && [ "$(head -1 "$1/ready")" = "nexus-ready-build 1" ] ||
+    { echo "deploy: $1 is no ready build (MAKE_READY makes one)"; return 1; }
+  ready_list "$1" | cmp -s - "$1/ready.list" ||
+    { echo "deploy: the files in $1 are not those its ready.list names: copy it again"; return 1; }
+  [ "$(ready_word "$1" commit)" = "$2" ] ||
+    { echo "deploy: $1 was built from $(ready_word "$1" commit), not from $2"; return 1; }
+  [ -n "$(ready_word "$1" tests)" ] || { echo "deploy: $1 does not say which tests passed on it"; return 1; }
+}
+ready_word() { sed -n "s/^$2 //p" "$1/ready"; }
+# END ready_build
+# sign_as_installed <app> <installed app>: signs <app> with the installed app's identity and requirement, by the
+# build's own step (cmake/package_client_module.cmake), so its macOS privacy grants go on. An ad hoc one stays ad hoc.
+sign_as_installed() {
+  local app=$1 installed=$2 info authority team requirement identity=- bundle work
+  info=$(codesign -dv --verbose=4 "$installed" 2>&1) || { echo "deploy: cannot read the signature of $installed"; return 1; }
+  authority=$(sed -n 's/^Authority=//p' <<< "$info" | head -1)
+  team=$(sed -n 's/^TeamIdentifier=//p' <<< "$info"); [ "$team" != "not set" ] || team=""
+  requirement=""
+  if ! grep -q '^Signature=adhoc' <<< "$info"; then
+    requirement=$(codesign -d -r- "$installed" 2>/dev/null | sed -n 's/^#* *designated => /designated => /p')
+    identity=$(security find-identity -v -p codesigning ${NEXUS_DEPLOY_KEYCHAIN:+"$NEXUS_DEPLOY_KEYCHAIN"} | grep -F "\"$authority\"" | awk '{ print $2; exit }')
+    # a certificate of the local signer is trusted by no one, so -v leaves it out
+    [ -n "$identity" ] || identity=$(security find-identity -p codesigning ${NEXUS_DEPLOY_KEYCHAIN:+"$NEXUS_DEPLOY_KEYCHAIN"} | grep -F "\"$authority\"" | awk '{ print $2; exit }')
+    [ -n "$authority" ] && [ -n "$identity" ] && [ -n "$requirement" ] ||
+      { echo "deploy: this Mac cannot sign as $installed is signed (\"$authority\"): nothing was signed"; return 1; }
+  fi
+  bundle=$(find "$app/Contents/PlugIns" -name 'nexus-client-*.bundle' | head -1)
+  [ -n "$bundle" ] || { echo "deploy: $app has no renderer in Contents/PlugIns"; return 1; }
+  work=$(mktemp -d "$WORK/.nexus-sign.XXXXXX")
+  cp "$bundle" "$work/$(basename "$bundle")"; cp "$app/Contents/Resources/client-module.txt" "$work/client-module.txt"
+  cmake "-DAPP=$app" "-DMODULE=$work/$(basename "$bundle")" "-DMARKER=$work/client-module.txt" "-DIDENTITY=$identity" \
+    "-DTEAM=$team" -DSIGN_ID=com.robotgamedevelopers.nexus "-DREQUIREMENT=$requirement" \
+    "-DKEYCHAIN=${NEXUS_DEPLOY_KEYCHAIN:-}" -P cmake/package_client_module.cmake || { rm -rf "$work"; return 1; }
+  rm -rf "$work"
+  codesign --verify --deep --strict "$app" || return 1
+  [ -z "$requirement" ] || codesign --verify "-R=${requirement#designated => }" "$app" ||
+    { echo "deploy: the signed app does not meet the installed app's requirement"; return 1; }
+}
+# same_but_signature <app> <app>: whether two apps have the same files with the same bytes, but for their signatures: the
+# _CodeSignature folder, and in a program (Mach-O, one architecture) what follows its code, where that starts and how
+# long it is (LC_CODE_SIGNATURE, and the sizes of the __LINKEDIT segment that holds it).
+same_but_signature() {
+  python3 -I - "$1" "$2" <<'EOF_SAME'
+import os, struct, sys
+
+def files(app):
+    out = {}
+    for folder, dirs, names in os.walk(app):
+        if "_CodeSignature" in dirs:
+            dirs.remove("_CodeSignature")
+        for n in names + [d for d in dirs if os.path.islink(os.path.join(folder, d))]:
+            path = os.path.join(folder, n)
+            out[os.path.relpath(path, app)] = path
+    return out
+
+def code(path):
+    if os.path.islink(path):
+        return b"link " + os.fsencode(os.readlink(path))
+    data = bytearray(open(path, "rb").read())
+    if data[:4] != b"\xcf\xfa\xed\xfe":
+        return bytes(data)
+    at, end = 32, len(data)
+    for _ in range(struct.unpack_from("<I", data, 16)[0]):
+        cmd, size = struct.unpack_from("<II", data, at)
+        if cmd == 0x1D:                                             # LC_CODE_SIGNATURE: dataoff, datasize
+            end = struct.unpack_from("<I", data, at + 8)[0]
+            data[at + 12:at + 16] = bytes(4)
+        elif cmd == 0x19 and data[at + 8:at + 24].rstrip(b"\0") == b"__LINKEDIT":   # its vmsize and filesize
+            data[at + 32:at + 40] = bytes(8)
+            data[at + 48:at + 56] = bytes(8)
+        at += size
+    return bytes(data[:end])
+
+one, two = files(sys.argv[1]), files(sys.argv[2])
+bad = sorted(set(one) ^ set(two)) + [n for n in sorted(set(one) & set(two)) if code(one[n]) != code(two[n])]
+for n in bad:
+    print("deploy: differs in more than its signature: " + n)
+sys.exit(bool(bad))
+EOF_SAME
+}
 cd "$SRC"
 git fetch -q origin
 REF=${1:-origin/main}
 git checkout -q --detach "$REF"
 SHA=$(git rev-parse --short=8 HEAD)
 echo "deploy: $SHA $(git log -1 --format=%s)"
-[ "$DRY_RUN" = 1 ] && echo "deploy: dry run: build, test, stage and place only"
+if [ -n "$READY" ]; then echo "deploy: from the ready build $READY: check, sign, stage and place only"
+elif [ "$DRY_RUN" = 1 ]; then echo "deploy: dry run: build, test, stage and place only"; fi
+if [ -n "$READY" ]; then
+  ready_check "$READY" "$(git rev-parse HEAD)" || exit 1
+else
 nice -n 10 ninja -C build-release -j 6 > build-$SHA.log 2>&1 || { tail -30 build-$SHA.log; exit 1; }
 [ -x build-release/Nexus.app/Contents/MacOS/Nexus ] || { echo "deploy: build-release/Nexus.app/Contents/MacOS/Nexus missing; is $SHA a build of the one program (#193)?"; exit 1; }
 (cd build-release && nice -n 10 ctest -L unit -j 8 --output-on-failure > ../ctest-$SHA.log 2>&1) || { tail -30 ctest-$SHA.log; echo "deploy: unit tests failed"; exit 1; }
 PASS=$(grep -oE '[0-9]+% tests passed[^\n]*' ctest-$SHA.log | tail -1)
-S=$WORK/nexus-main-$SHA-stage
+fi
+S=${MAKE_READY:-$WORK/nexus-main-$SHA-stage}
+if [ -z "$MAKE_READY" ]; then
 rm -rf "$S"; mkdir -p "$S"
 CUR=$(readlink "$DIR/builds/active/current"); CUR="$DIR/builds/active/$CUR"
 # the drivers and the helpers not rebuilt below (nexus-claude-auth, nexus-policy) come from the current build; the
 # programs that are now the one program (nexus-server, nexus-signin-open, the old nexus-server.app) never do
 cp -Rp "$CUR/drivers" "$S/"; mkdir -p "$S/bin"; cp -Rp "$CUR/bin/." "$S/bin/"; chmod -R u+w "$S"
 rm -rf "$S/bin/nexus-server.app" "$S/bin/nexus-server" "$S/bin/nexus-signin-open" "$S/bin/nexus-link-relay" "$S/bin/nexus"
+fi
+if [ -n "$READY" ]; then
+  # what MAKE_READY left in bin and claude-dist is what the steps below make here
+  cp -Rp "$READY/bin/." "$S/bin/"
+  cmp -s src/server/nexus-claude-auth "$S/bin/nexus-claude-auth" || { echo "deploy: the ready build's nexus-claude-auth is not this commit's"; exit 1; }
+  rsync -a --delete "$READY/claude-dist/" "$S/drivers/claude/dist/"
+else
+mkdir -p "$S/bin"
 # the sign-in helper and the policy tool are this commit's too, never the current build's: a carried-over nexus-claude-auth
 # ran an old sign-in for a day (2026-12-01)
 cp build-release/nexus-claude-auth "$S/bin/nexus-claude-auth"; chmod 755 "$S/bin/nexus-claude-auth"
@@ -63,10 +183,12 @@ cmp -s src/server/nexus-claude-auth "$S/bin/nexus-claude-auth" || { echo "deploy
 # there and the lock is as the last deploy saw it; otherwise it is restored here with `npm ci`, never by a hand step: nexus's
 # own housekeeping removes a node_modules beside its lock in a managed root once it is quiet (docs/housekeeping.md), and
 # this checkout is one (2026-12-03: gone, and the build died on a raw "Cannot find module"). DRY_RUN=1 restores it too.
-LAST=$(cat "$WORK/nexus-deployed-sha")
+LAST=$(cat "$WORK/nexus-deployed-sha" 2>/dev/null || echo "a deploy this Mac never had")
 restore_claude_node_modules "$LAST" "$PWD/npm-ci-$SHA.log" || exit 1
 (cd drivers/claude && PATH=~/.nexus/studio-recovery/bin:$PATH && node node_modules/typescript/bin/tsc -p tsconfig.json && cmake -DDRIVER=. -DFROM=../rpc/nexus_rpc -DTO=dist/src -P ../../tools/nexus-deploy-driver-files.cmake) > npm-build-$SHA.log 2>&1 || { tail -20 npm-build-$SHA.log; echo "deploy: claude driver build failed"; exit 1; }
-rsync -a --delete drivers/claude/dist/ "$S/drivers/claude/dist/"
+if [ -n "$MAKE_READY" ]; then rsync -a drivers/claude/dist/ "$S/claude-dist/"; else rsync -a --delete drivers/claude/dist/ "$S/drivers/claude/dist/"; fi
+fi
+if [ -z "$MAKE_READY" ]; then
 cp -p drivers/claude/package.json "$S/drivers/claude/package.json"
 for d in rpc codex-rpc; do
   P="$S/drivers/$d/lib/python3.13/site-packages/nexus_rpc"
@@ -121,9 +243,10 @@ EOF
 }
 # END stage_source
 stage_source "$PWD" "$S"
+fi
+if [ -z "$READY" ]; then
 # the Go helpers beside the server are rebuilt from this commit (CMakeLists.txt flags), never carried over from the
 # current build; nexus-secrets, nexus-sops and nexus-age-keygen are staged by the repo's own tools/secrets/stage.py
-GO=/opt/homebrew/bin/go
 GB=$WORK/nexus-main-$SHA-go; rm -rf "$GB"; mkdir -p "$GB"
 for h in roadmap cairn reserve tools sandbox secrets config sprint nova nightly; do
   d=tools/$h; [ "$h" = tools ] && d=tools/toolkit
@@ -140,17 +263,41 @@ done
 python3 -I tools/secrets/stage.py "$GB" "$S/bin" --go "$GO" > go-stage-$SHA.log 2>&1 || { tail -20 go-stage-$SHA.log; echo "deploy: tools/secrets/stage.py failed"; exit 1; }
 for h in roadmap cairn reserve tools sandbox secrets config sprint nova nightly sops age-keygen; do cmp -s "$GB/nexus-$h" "$S/bin/nexus-$h" || { echo "deploy: staged nexus-$h is not this commit's build"; exit 1; }; done
 echo "deploy: go helpers rebuilt from $SHA"
+fi
+if [ -n "$MAKE_READY" ]; then
+  ditto build-release/Nexus.app "$S/Nexus.app"
+  ready_seal "$S" "$(git rev-parse HEAD)" "Release ctest -L unit ($PASS)"
+  echo "deploy: ready build of $SHA in $S: copy it whole, then READY=<the copy> nexus-deploy-main $SHA"
+  exit 0
+fi
 # the one program, whole, at the top of the stage, and its names in bin/ as relative links inside the tree
 # (docs/builds.md "Staging a build of the one program"); never one carried over from the current build
-ditto build-release/Nexus.app "$S/Nexus.app"
+ditto "${READY:-build-release}/Nexus.app" "$S/Nexus.app"
 ln -s ../Nexus.app/Contents/MacOS/Nexus "$S/bin/nexus"
 ln -s nexus "$S/bin/nexus-server"
 ln -s nexus "$S/bin/nexus-signin-open"
 N="$S/Nexus.app/Contents/MacOS/Nexus"
 "$N" server builds formats > "$S/formats"
 H=$("$N" server builds hash "$S")
-printf 'nexus-test-evidence 1\ntree %s\nresult pass\nrun %s main: Studio Release ctest -L unit (%s) on these bytes, %s rowan\n' "$H" "$SHA" "$PASS" "$(date +%F)" > "$S.evidence"
+if [ -n "$READY" ]; then
+  # The tests ran before the signature, so the evidence says so: the tree they ran on, and that only signatures differ.
+  TESTED=$H
+  sign_as_installed "$S/Nexus.app" "$APP_INSTALLED" || exit 1
+  same_but_signature "$READY/Nexus.app" "$S/Nexus.app" || { echo "deploy: signing changed more than the signature: nothing placed"; exit 1; }
+  "$N" server builds formats | cmp -s - "$S/formats" || { echo "deploy: the signed program does not run as the unsigned one did: nothing placed"; exit 1; }
+  H=$("$N" server builds hash "$S")
+  RUN="$SHA main: $(ready_word "$READY" tests) on $(ready_word "$READY" host), on the same build before signing, tree $TESTED; signed on $(hostname -s) after the tests as tree $H, the signatures being all that differs, $(date +%F) rowan"
+else
+  RUN="$SHA main: Studio Release ctest -L unit ($PASS) on these bytes, $(date +%F) rowan"
+fi
+printf 'nexus-test-evidence 1\ntree %s\nresult pass\nrun %s\n' "$H" "$RUN" > "$S.evidence"
 "$N" server builds place "$S" --evidence "$S.evidence" --dir "$DIR"
+if [ -n "$READY" ]; then
+  echo "deploy: placed $H from the build made on $(ready_word "$READY" host); nothing installed. Next, only when it is to go in:"
+  echo "deploy:   \"$N\" server check-ais --static --dir \"$DIR\"    (starts nothing)"
+  echo "deploy:   \"$N\" server install $H --dir \"$DIR\""
+  exit 0
+fi
 if [ "$DRY_RUN" = 1 ]; then
   echo "deploy: dry run: placed $H; nothing installed, the policy runtime and the client left as they are"
   echo "deploy: dry run: would update the policy runtime in $DIR/policy-runtime from $SHA (the modules policy/pyproject.toml names)"
