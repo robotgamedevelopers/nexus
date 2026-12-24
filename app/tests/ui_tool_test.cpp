@@ -1,7 +1,7 @@
 // nexus application, layer A7: nexus_ui (app/broker/ui_tool.h), ported from v1 src/server/ui_call.cpp. The tool is
 // served on the MCP surface with v1's words; the AI is the bound caller, never an argument; a change needs who asked;
 // with no window it is refused saying so; and, with the Starlark host built, the window's own validator
-// (scripts/views/theme.star) decides every change: a locked rule is refused and nothing is kept, a good one is kept with
+// (scripts/views/window_settings.star) decides every change: a locked rule is refused and nothing is kept, a good one is kept with
 // who, which AI and when, and undo takes it back. No real time, sockets or network.
 #include "app/broker/json.h"
 #include "app/broker/mcp_server.h"
@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <filesystem>
 #include <cstdio>
 #include <fstream>
 #include <sstream>
@@ -240,8 +241,7 @@ void test_missing_lock_decision_refuses_changes() {
         [](const std::string& fn, const std::string&, std::string& result, std::string&) {
             if (fn == "check_locked") result = "{}";
             else if (fn == "window_applies") result = R"({"applies":true})";
-            else if (fn == "check_setting") result = R"({"ok":true})";
-            else result = R"({"ok":true,"theme":{}})";
+            else result = R"({"ok":true})";
             return true;
         },
         [](std::string&, bool& le, std::string&, bool& he, std::string&) {
@@ -278,7 +278,7 @@ std::string read_file(const char* path) {
     return ss.str();
 }
 
-// The whole path: MCP call -> handle_ui -> ThemeStarUiLayer -> the real scripts/views/theme.star, over an in-memory store.
+// The whole path: MCP call -> handle_ui -> ThemeStarUiLayer -> the real scripts/views/window_settings.star, over an in-memory store.
 struct MemStore {
     std::string layer, history;
     bool layer_exists = false, history_exists = false;
@@ -289,7 +289,7 @@ ThemeStarUiLayer make_layer(nexus::starlark::StarlarkHost& star, MemStore& mem) 
     return ThemeStarUiLayer(
         UiPlace{"studio", "the store's client.ui_layer"},
         [&star](const std::string& fn, const std::string& args, std::string& out, std::string& error) {
-            return star.call_into("theme.star", fn, args, out, error);
+            return star.call_into("scripts/views/window_settings.star", fn, args, out, error);
         },
         [&mem](std::string& l, bool& le, std::string& h, bool& he, std::string&) {
             l = mem.layer;
@@ -307,15 +307,20 @@ ThemeStarUiLayer make_layer(nexus::starlark::StarlarkHost& star, MemStore& mem) 
         });
 }
 
-void test_theme_star_is_the_validator() {
+void test_the_windows_rules_are_the_validator() {
     nexus::starlark::CapabilityHost caps;
     nexus::starlark::StarlarkHost star(caps);
     // A probe module reads theme.star's own lists, so the mirrored ones cannot drift from it.
-    const auto loaded = star.load_modules(
-        {{"theme.star", read_file(NEXUS_UI_THEME_STAR)},
-         {"probe.star", "load(\"theme.star\", \"ALLOWED_ROOT_KEYS\", \"LOCKED_KEYS\")\n"
-                        "def roots():\n    return ALLOWED_ROOT_KEYS\n"
-                        "def locked():\n    return [[k, v] for k, v in LOCKED_KEYS.items()]\n"}});
+    std::vector<nexus::starlark::ModuleSource> modules;
+    for (const auto& entry : std::filesystem::directory_iterator(NEXUS_UI_VIEWS)) {
+        if (entry.path().extension() == ".star") {
+            modules.push_back({"scripts/views/" + entry.path().filename().string(), read_file(entry.path().string().c_str())});
+        }
+    }
+    modules.push_back({"probe.star", "load(\"scripts/views/theme.star\", \"ALLOWED_ROOT_KEYS\", \"LOCKED_KEYS\")\n"
+                                     "def roots():\n    return ALLOWED_ROOT_KEYS\n"
+                                     "def locked():\n    return [[k, v] for k, v in LOCKED_KEYS.items()]\n"});
+    const auto loaded = star.load_modules(modules);
     CHECK(loaded.ok);
     {
         std::string out, err;
@@ -443,61 +448,21 @@ void test_theme_star_is_the_validator() {
     CHECK(t == pre + R"({"ok":true,"show":{"effective":"select","key":"sounds.tab","locked":null,"shipped":"select"}})");
     // Set is taken for a cue v1 would take, and refused, with the reason, for one it would not (roadmap row 4.6).
     t = text_of(call_tool(srv, emma(), 189, R"({"action":"set","key":"sounds.tab","value":"ding","who":"Glenn"})"), err);
-    CHECK(err && has(t, "sounds.tab names \"ding\", which is no cue of its own"));
+    CHECK(err && has(t, "the window refuses it: sounds.tab has a value the window cannot take. Nothing changed"));
     t = text_of(call_tool(srv, emma(), 190, R"({"action":"set","key":"sounds.send.gain","value":"2","who":"Glenn"})"), err);
-    CHECK(err && has(t, "sounds.send.gain must be a number from 0 to 1"));
-    // Every root the frame does not apply. The sentence names that root, so dropping one from theme.star fails here.
-    static const char* const kUnappliedRoots[] = {
-        "account_auto_label",
-        "account_picker_keys",
-        "account_picker_shortcuts",
-        "account_shortcuts",
-        "account_switch_keys",
-        "centered_account_menu",
-        "clear_draft_keys",
-        "close_session",
-        "command_help",
-        "copy_message_keys",
-        "find_bar_keys",
-        "find_keys",
-        "help",
-        "hide_when_apps_open",
-        "limit_choice_keys",
-        "message_card",
-        "modals",
-        "notification_quiet_ais",
-        "output_selection_keys",
-        "phone",
-        "prompt_commands",
-        "prompt_selection_shortcuts",
-        "prompt_style",
-        "quote_style",
-        "reload_dashboard_keys",
-        "repeating_keys",
-        "sign_in_on_select",
-        "tab_types",
-        "terminal_undo_close_kept",
-        "terminal_undo_close_seconds",
-        "transcript_scroll_keys",
-        "ui_fonts",
-        "ui_keys",
-        "ui_text",
-    };
-    CHECK(sizeof kUnappliedRoots / sizeof kUnappliedRoots[0] == 34);
+    CHECK(err && has(t, "sounds.send has a value the window cannot take"));
+    // A setting nothing in the window reads yet is refused by name, alone or in a section given whole; which those are is
+    // app_window_settings_test's. A lock is said first.
     int unapplied_id = 1000;
-    for (const char* root : kUnappliedRoots) {
-        const std::string args = std::string("{\"action\":\"set\",\"key\":\"") + root +
-                                 "\",\"value\":\"0\",\"who\":\"Glenn\"}";
-        t = text_of(call_tool(srv, emma(), unapplied_id++, args), err);
-        if (std::string(root) == "ui_keys") {
-            // The root holds a locked field, so the permanent refusal wins.
-            CHECK(err && t == refusal +
-                              "ui_keys holds ui_keys.dismiss, which is locked: Escape backs out one context and "
-                              "hides the overlay (AGENTS.md, \"Launch and the overlay\"). Set ui_keys's other fields "
-                              "one at a time, as ui_keys.<field>.");
-        } else {
-            CHECK(err && t == refusal + "v2's window does not apply " + root + " yet.");
-        }
+    for (const auto& [key, value, why] : {
+             std::array<const char*, 3>{"ui_style.zoom_max", "2", "v2's window does not apply ui_style.zoom_max yet."},
+             std::array<const char*, 3>{"tab_types", "[]", "v2's window does not apply tab_types yet."},
+             std::array<const char*, 3>{"prompt_style", "{\\\"fill\\\":\\\"#101010\\\",\\\"bold\\\":true}",
+                                        "v2's window does not apply prompt_style.bold yet."},
+             std::array<const char*, 3>{"ui_keys", "0", "ui_keys holds ui_keys.dismiss, which is locked: "}}) {
+        t = text_of(call_tool(srv, emma(), unapplied_id++, std::string(R"({"action":"set","who":"Glenn","key":")") + key +
+                                                               R"(","value":")" + value + "\"}"), err);
+        CHECK(err && has(t, refusal + why));
     }
     CHECK(mem.saves == 0 && !mem.layer_exists);
 
@@ -516,8 +481,8 @@ void test_theme_star_is_the_validator() {
     // The session menu's settings apply, each with v1's range; a bad one is refused, so it never costs the window the
     // rest of the person's layer.
     int menu_id = 2000;
-    for (const auto& [key, value, why] : {std::array<const char*, 3>{"account_menu.fill", "blue", "account_menu.fill must be a #rrggbb colour"},
-                                          std::array<const char*, 3>{"account_menu.row_height", "12", "account_menu.row_height must be a number from 44 to 128"},
+    for (const auto& [key, value, why] : {std::array<const char*, 3>{"account_menu.fill", "blue", "account_menu has a value the window cannot take"},
+                                          std::array<const char*, 3>{"account_menu.row_height", "12", "account_menu has a value the window cannot take"},
                                           std::array<const char*, 3>{"session_menu_passes", "5", "session_menu_passes must be a list"}}) {
         t = text_of(call_tool(srv, emma(), menu_id++, std::string(R"({"action":"set","who":"Glenn","key":")") + key +
                                                      R"(","value":")" + value + "\"}"), err);
@@ -605,31 +570,48 @@ void test_theme_star_is_the_validator() {
     CHECK(!err && t == pre + R"({"ok":true,"show":{"effective":"#000000","key":"ui_colors.background",)"
                              R"("locked":null,"shipped":"#0c0f13"}})");
 
+    // A layer the window cannot take, as one from elsewhere may be: nothing is set over it, as v1 checked the whole of it
+    // each time, and it can be taken back from a piece at a time.
+    mem.layer = "{\"settings\":{\"sounds\":{\"tab\":\"ding\"},\"message_card\":{\"radius\":65}},\"version\":1}\n";
+    const int saved = mem.saves;
+    t = text_of(call_tool(srv, emma(), 330, R"({"action":"set","key":"overlay_opacity","value":"0.8","who":"Glenn"})"), err);
+    CHECK(err && has(t, "the window refuses it: sounds.tab has a value the window cannot take") && mem.saves == saved);
+    t = text_of(call_tool(srv, emma(), 331, R"({"action":"show","key":"sounds.tab"})"), err);
+    CHECK(!err && has(t, R"("yours":"ding")"));
+    t = text_of(call_tool(srv, emma(), 332, R"({"action":"unset","key":"sounds.tab","who":"Glenn"})"), err);
+    CHECK(!err && mem.saves == saved + 1);
+    t = text_of(call_tool(srv, emma(), 333, R"({"action":"unset","key":"message_card.radius","who":"Glenn"})"), err);
+    CHECK(!err && mem.saves == saved + 2);
+    // One that fits is never taken back to one that does not.
+    mem.layer = "{\"settings\":{\"sounds\":{\"mine\":{\"gain\":0.1},\"tab\":\"mine\"}},\"version\":1}\n";
+    t = text_of(call_tool(srv, emma(), 334, R"({"action":"unset","key":"sounds.mine","who":"Glenn"})"), err);
+    CHECK(err && has(t, "sounds.tab has a value the window cannot take") && mem.saves == saved + 2);
+
     // A write to one key keeps settings the person already had (the half of row 4.16 this test can prove).
-    mem.layer = "{\n  \"settings\": {\n    \"sounds\": {\n      \"tab\": \"ding\"\n    },\n    \"ui_colors\": {\n      \"clock_ink\": \"#ffffff\"\n    }\n  },\n  \"version\": 1\n}\n";
+    mem.layer = "{\n  \"settings\": {\n    \"sounds\": {\n      \"tab\": \"send\"\n    },\n    \"ui_colors\": {\n      \"clock_ink\": \"#ffffff\"\n    }\n  },\n  \"version\": 1\n}\n";
     mem.layer_exists = true;
     mem.history.clear();
     mem.history_exists = false;
     t = text_of(call_tool(srv, emma(), 320, R"({"action":"set","key":"overlay_opacity","value":"0.8","who":"Glenn"})"), err);
     CHECK(!err && has(t, "overlay_opacity: the shipped default -> 0.8."));
-    CHECK(mem.layer == "{\n  \"settings\": {\n    \"overlay_opacity\": 0.8,\n    \"sounds\": {\n      \"tab\": \"ding\"\n    },\n    \"ui_colors\": {\n      \"clock_ink\": \"#ffffff\"\n    }\n  },\n  \"version\": 1\n}\n");
+    CHECK(mem.layer == "{\n  \"settings\": {\n    \"overlay_opacity\": 0.8,\n    \"sounds\": {\n      \"tab\": \"send\"\n    },\n    \"ui_colors\": {\n      \"clock_ink\": \"#ffffff\"\n    }\n  },\n  \"version\": 1\n}\n");
     t = text_of(call_tool(srv, emma(), 321, R"({"action":"show","key":"sounds.tab"})"), err);
-    CHECK(!err && has(t, R"("key":"sounds.tab")") && has(t, R"("yours":"ding")") && has(t, R"("effective":"ding")"));
+    CHECK(!err && has(t, R"("key":"sounds.tab")") && has(t, R"("yours":"send")") && has(t, R"("effective":"send")"));
     t = text_of(call_tool(srv, emma(), 322, R"({"action":"show","key":"ui_colors.clock_ink"})"), err);
     CHECK(!err && has(t, R"("key":"ui_colors.clock_ink")") && has(t, R"("yours":"#ffffff")"));
 
     // Unset and undo of a v1-only key still change the stored layer.
-    mem.layer = "{\n  \"settings\": {\n    \"sounds\": {\n      \"tab\": \"ding\"\n    }\n  },\n  \"version\": 1\n}\n";
+    mem.layer = "{\n  \"settings\": {\n    \"sounds\": {\n      \"tab\": \"send\"\n    }\n  },\n  \"version\": 1\n}\n";
     mem.layer_exists = true;
     mem.history.clear();
     mem.history_exists = false;
     t = text_of(call_tool(srv, emma(), 311, R"({"action":"unset","key":"sounds.tab","who":"Glenn"})"), err);
-    CHECK(!err && has(t, R"(sounds.tab: \"ding\" -> the shipped default.)"));
+    CHECK(!err && has(t, R"(sounds.tab: \"send\" -> the shipped default.)"));
     CHECK(mem.layer == "{\n  \"settings\": {},\n  \"version\": 1\n}\n");
 
-    mem.layer = "{\n  \"settings\": {\n    \"sounds\": {\n      \"tab\": \"ding\"\n    }\n  },\n  \"version\": 1\n}\n";
+    mem.layer = "{\n  \"settings\": {\n    \"sounds\": {\n      \"tab\": \"send\"\n    }\n  },\n  \"version\": 1\n}\n";
     mem.layer_exists = true;
-    mem.history = "{\"after\":\"ding\",\"ai\":\"emma\",\"key\":\"sounds.tab\",\"n\":0,"
+    mem.history = "{\"after\":\"send\",\"ai\":\"emma\",\"key\":\"sounds.tab\",\"n\":0,"
                   "\"time\":\"2026-12-15T09:30:00Z\",\"verb\":\"set\",\"who\":\"Glenn\"}\n";
     mem.history_exists = true;
     t = text_of(call_tool(srv, emma(), 312, R"({"action":"undo","who":"Glenn"})"), err);
@@ -637,9 +619,9 @@ void test_theme_star_is_the_validator() {
     CHECK(mem.layer == "{\n  \"settings\": {},\n  \"version\": 1\n}\n");
     CHECK(has(mem.history, "\"verb\":\"undo\"") && has(mem.history, "\"key\":\"sounds.tab\""));
     // Undo on a root the frame does not apply restores the earlier value.
-    mem.layer = "{\n  \"settings\": {\n    \"sounds\": {\n      \"tab\": \"ding\"\n    }\n  },\n  \"version\": 1\n}\n";
+    mem.layer = "{\n  \"settings\": {\n    \"sounds\": {\n      \"tab\": \"send\"\n    }\n  },\n  \"version\": 1\n}\n";
     mem.layer_exists = true;
-    mem.history = "{\"after\":\"ding\",\"ai\":\"emma\",\"before\":\"beep\",\"key\":\"sounds.tab\",\"n\":0,\"time\":\"2026-12-15T09:30:00Z\",\"verb\":\"set\",\"who\":\"Glenn\"}\n";
+    mem.history = "{\"after\":\"send\",\"ai\":\"emma\",\"before\":\"beep\",\"key\":\"sounds.tab\",\"n\":0,\"time\":\"2026-12-15T09:30:00Z\",\"verb\":\"set\",\"who\":\"Glenn\"}\n";
     mem.history_exists = true;
     t = text_of(call_tool(srv, emma(), 313, "{\"action\":\"undo\",\"who\":\"Glenn\"}"), err);
     CHECK(!err && has(t, R"(Undid change 0: sounds.tab is \"beep\" again.)"));
@@ -713,7 +695,7 @@ int main() {
     test_missing_lock_decision_refuses_changes();
     test_policy_rule_blocks_before_the_layer();
 #if defined(NEXUS_UI_TOOL_STARLARK)
-    test_theme_star_is_the_validator();
+    test_the_windows_rules_are_the_validator();
     test_large_history_is_returned_without_saving();
 #endif
     test_ui_json_numbers();

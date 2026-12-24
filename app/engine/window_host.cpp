@@ -82,27 +82,19 @@ void WindowHost::say(const char* what, const std::string& why) {
 bool WindowHost::refresh(const Context& c, std::string& error) {
     facts_.set_source(c.sync, c.shell);
     edits_.set_target(c.shell);
-    const std::uint64_t layer_version =
-        c.sync != nullptr ? c.sync->record_version(ui_layer_store::kLayerKind, ui_layer_store::kLayerKey) : 0;
     const auto* front = c.shell.tab_strip().active_tab();
     c.shell.transcript_control().follow(front != nullptr ? front->tab_id : 0,
                                         front != nullptr && front->group == window::TabGroup::Ai ? front->session_id : 0);
     std::string state = window_state_json(WindowStateInput{c.shell, c.sync, width_, height_, c.calendar, c.notch,
                                                            c.engine != nullptr ? c.engine->secrets() : nullptr});
-    const std::string* const given = c.layer_json;
-    if (called_ && layer_version == layer_version_ && (given == nullptr || *given == layer_) && c.scripts == scripts_ &&
+    if (called_ && (c.layer_json == nullptr || *c.layer_json == layer_) && c.scripts == scripts_ &&
         c.script_error == script_error_ && event_error_ == drawn_event_error_ && state == state_) {
         error = failure_;
         return drawable_;
     }
-    if (given != nullptr) {
-        layer_ = *given;
-    } else if (!called_ || layer_version != layer_version_) {
-        layer_ = layer_version != 0 ? window_layer_json(c.sync) : "{}";
-    }
+    if (c.layer_json != nullptr) layer_ = *c.layer_json;
     if (c.scripts != scripts_) event_error_.clear();   // an edited script is not judged by the last one's failure
     called_ = true;
-    layer_version_ = layer_version;
     scripts_ = c.scripts;
     script_error_ = c.script_error;
     drawn_event_error_ = event_error_;
@@ -286,7 +278,7 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
     if (!taken && input.kind == InputKind::key_down && !input.composing) {
         dispatch(c, std::exchange(events, {}));
         std::string actions;
-        if (keys_.window_binds(c.game, c.sync, key_chord(input)) &&
+        if (keys_.window_binds(c.game, layer_, key_chord(input)) &&
             ask(c, window_key_event_json(input), actions, &keys_.layer_json()) && actions != "[]" && actions != "null") {
             if (c.shell.header_input(c.time_s, act_kind)) act(c, actions);
             (void)refresh(c, error);

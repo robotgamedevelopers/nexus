@@ -7,11 +7,11 @@ colour, size or choice of its own, and refuses a value it does not know.
 
 v1.0.80 is the specification: the strip is src/view.cpp's strip() and its theme is windowTheme() (src/view.cpp), with
 the values of policy/rules/config.json. Every value comes from the settings layer over the defaults here and in
-theme.star (resolve_theme), so a change to the layer, or to this file or theme.star, is drawn on the next frame with no
+theme.star (drawn_theme), so a change to the layer, or to this file or theme.star, is drawn on the next frame with no
 restart (docs/ui-customization.md).
 """
 
-load("scripts/views/theme.star", "resolve_theme")
+load("scripts/views/theme.star", "drawn_theme")
 load("scripts/views/window_config.star", "TAB_NAVIGATION", "client_config")
 load("scripts/views/window_rules.star", "clock_text", "tab_groups")
 load("scripts/views/window_words.star", "ACCOUNT_AUTO", "ACCOUNT_AUTO_NAMED", "ACCOUNT_NAMED", "ACCOUNT_NONE", "NEW_TERMINAL_BUTTON", "fill")
@@ -86,7 +86,7 @@ SCRIPT_ERROR_SUFFIX = " - showing the last good version"
 def _theme(layer):
     """The resolved theme of the settings layer. A layer that does not resolve fails the call, and the window keeps
     the last good layer it drew with."""
-    resolved = resolve_theme(layer if type(layer) == "dict" else {})
+    resolved = drawn_theme(layer if type(layer) == "dict" else {})
     if not resolved["ok"]:
         fail("the settings layer does not resolve: " + resolved["error"])
     return resolved["theme"]
@@ -428,9 +428,9 @@ def event(state, event, layer = {}):
 
 def with_error(view, error, layer = {}):
     """`view`, the last good one, with one line under its header naming a script that failed to compile or to run."""
-    palette = resolve_theme(layer if type(layer) == "dict" else {})
+    palette = drawn_theme(layer if type(layer) == "dict" else {})
     if not palette["ok"]:
-        palette = resolve_theme({})
+        palette = drawn_theme({})
     first = error.split("\n")[0]
     out = dict(view)
     children = list(view.get("children", []))

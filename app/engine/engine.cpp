@@ -2337,7 +2337,7 @@ Status UnifiedServerEngine::open_components(
             broker::UiPlace{std::move(host), cfg_.state_dir + "/store (client.ui_layer)"},
             [this](const std::string& fn, const std::string& args, std::string& out, std::string& error) {
                 (void)reload_starlark_if_changed();
-                return starlark_->call_into("scripts/views/theme.star", fn, args, out, error);
+                return starlark_->call_into("scripts/views/window_settings.star", fn, args, out, error);
             },
             [this](std::string& doc, bool& exists, std::string& history, bool& has_history, std::string& error) {
                 return ui_layer_store::load(*store_, doc, exists, history, has_history, error);
@@ -5240,7 +5240,7 @@ UnifiedWindowEngine::UnifiedWindowEngine(EngineConfig cfg)
                 out = result.ok ? result.result_json : result.error;
                 return result.ok;
             },
-            [this] { return window_layer_json(win_sync_.get()); },
+            [this] { return window_layer(); },
             [this] { return sound_scope(); },
             [this] { return shell_.client_lock().draws_content(); }});
     shell_.sounds().set_sink([this](const char* event) { sounds_->raise(event); });
@@ -5258,11 +5258,17 @@ std::string UnifiedWindowEngine::sound_scope() const {
     return std::to_string(tab->session_id) + " " + tab->title + " " + info->account;
 }
 
+const std::string& UnifiedWindowEngine::window_layer() {
+    static const std::string kShipped = "{}";
+    return starlark_ ? window_layer_.json(*starlark_, win_sync_.get()) : kShipped;
+}
+
 WindowHost::Context UnifiedWindowEngine::window_host_context(std::uint64_t frame_seq) {
     // Real seconds, on the clock input is stamped with (route_input), or the test's held frame time.
     const auto at = cfg_.frame_time_override ? cfg_.frame_time_override(frame_seq) : AnimationClock::Clock::now();
     WindowHost::Context context{shell_, *starlark_};
     context.sync = win_sync_.get();
+    context.layer_json = &window_layer();
     context.engine = this;
     context.script_error = starlark_last_error();
     context.scripts = script_changes_;
@@ -5724,7 +5730,7 @@ Status UnifiedWindowEngine::render_surface_rgba(
                         set_selected_alpha(default_alpha);
                     } else {
                         const auto result = starlark_->call(
-                            "scripts/views/theme.star", "resolve_theme", "[" + broker::ui_json(*settings) + "]");
+                            "scripts/views/theme.star", "drawn_theme", "[" + broker::ui_json(*settings) + "]");
                         broker::JsonValue resolved;
                         if (result.ok && broker::parse_json(result.result_json, resolved, error)) {
                             if (const auto* theme = resolved.find("theme")) {
@@ -5774,7 +5780,7 @@ bool UnifiedWindowEngine::handle_session_switch_key(const core::interface::Input
         return false;
     }
     const bool menu_open = shell_.active_tab_menu() == window::TabMenuKind::SessionMenu;
-    const auto action = key_rules_.session_key(*starlark_, win_sync_.get(), key_chord(input), input.repeated, menu_open,
+    const auto action = key_rules_.session_key(*starlark_, window_layer(), key_chord(input), input.repeated, menu_open,
                                                !menu_open && shell_.is_prompt_suppressed());
     using Do = SessionKeyAction::Do;
     if (action.what == Do::NotTheirs) return false;

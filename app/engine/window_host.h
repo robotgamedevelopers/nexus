@@ -54,7 +54,7 @@ public:
         const starlark::StarlarkHost& game;
         sync::WindowSync* sync = nullptr;          // null: no server yet
         UnifiedWindowEngine* engine = nullptr;     // for the actions that need it
-        const std::string* layer_json = nullptr;   // the settings layer, for a test; null: the one the sync holds
+        const std::string* layer_json = nullptr;   // the settings layer in force (window_layer.h); null: the shipped settings
         std::string script_error;                  // why the last edit of the scripts was not taken, empty for none
         std::uint64_t scripts = 0;                 // changes whenever the scripts in force do
         double time_s = 0.0;                       // the window's clock, in real seconds
@@ -109,7 +109,6 @@ private:
     bool called_ = false;
     std::string state_, layer_ = "{}", script_error_, event_error_;
     std::uint64_t scripts_ = 0;
-    std::uint64_t layer_version_ = 0;
     std::string drawn_event_error_;
 
     Good good_;                 // the last frame the game made and the engine took, with nothing hand-drawn over it

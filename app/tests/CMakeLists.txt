@@ -64,7 +64,7 @@ target_compile_options(app_ui_tool_test PRIVATE ${test_warnings})
 if(TARGET nexus_app_starlark)
     target_link_libraries(app_ui_tool_test PRIVATE nexus_app_starlark)
     target_compile_definitions(app_ui_tool_test PRIVATE NEXUS_UI_TOOL_STARLARK=1
-        NEXUS_UI_THEME_STAR="${PROJECT_SOURCE_DIR}/../scripts/views/theme.star")
+        NEXUS_UI_VIEWS="${PROJECT_SOURCE_DIR}/../scripts/views")
 endif()
 add_test(NAME app_ui_tool_test COMMAND app_ui_tool_test)
 set_tests_properties(app_ui_tool_test PROPERTIES LABELS "unit" TIMEOUT 60)

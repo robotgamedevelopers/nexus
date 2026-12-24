@@ -511,11 +511,11 @@ std::string ThemeStarUiLayer::call(const std::string& request_json) {
     auto star = [&](const std::string& fn, const JsonValue& args, JsonValue& out) -> bool {
         std::string result, err;
         if (!star_(fn, ui_json(args), result, err)) {
-            why = "the window's rules (theme.star " + fn + ") failed: " + err;
+            why = "the window's rules (" + fn + ") failed: " + err;
             return false;
         }
         if (!parse_json(result, out, err) || !out.is_object()) {
-            why = "the window's rules (theme.star " + fn + ") gave no answer it could read";
+            why = "the window's rules (" + fn + ") gave no answer it could read";
             return false;
         }
         return true;
@@ -528,7 +528,7 @@ std::string ThemeStarUiLayer::call(const std::string& request_json) {
         if (!star("check_locked", args, res)) return false;
         bool free = false;
         if (!res.get_bool("ok", free)) {
-            why = "the window's rules (theme.star check_locked) gave no lock decision";
+            why = "the window's rules (check_locked) gave no lock decision";
             return false;
         }
         if (free) {
@@ -561,26 +561,17 @@ std::string ThemeStarUiLayer::call(const std::string& request_json) {
         return ui_json(out);
     }
     if (verb == "show") {
-        // The shipped settings under the layer: theme.star's theme with no layer.
+        // The shipped settings, and those with the layer over them, a setting the window cannot take too, so that it can
+        // be repaired.
         JsonValue args = JsonValue::make_array();
-        args.array_val.push_back(JsonValue::make_object());
-        JsonValue base;
-        if (!star("resolve_theme", args, base)) return refused_json(why);
-        const JsonValue* theme = base.find("theme");
-        const JsonValue shipped = theme != nullptr && theme->is_object() ? *theme : JsonValue::make_object();
-        JsonValue effective = shipped;
-        if (!settings.object_val.empty()) {
-            args.array_val[0] = settings;
-            JsonValue resolved;
-            if (!star("resolve_theme", args, resolved)) return refused_json(why);
-            const JsonValue* resolved_theme = resolved.find("theme");
-            if (resolved_theme != nullptr && resolved_theme->is_object()) {
-                effective = *resolved_theme;
-            } else {
-                // A retired or invalid setting must still be visible so it can be repaired.
-                merge(effective, settings);
-            }
-        }
+        args.array_val.push_back(settings);
+        JsonValue both;
+        if (!star("settings_shown", args, both)) return refused_json(why);
+        const JsonValue* of_window = both.find("shipped");
+        const JsonValue* with_layer = both.find("effective");
+        if (of_window == nullptr || with_layer == nullptr) return refused_json("the window's rules gave no settings");
+        const JsonValue& shipped = *of_window;
+        const JsonValue& effective = *with_layer;
         std::string key;
         req.get_string("key", key);
         JsonValue answer = JsonValue::make_object();
@@ -639,28 +630,26 @@ std::string ThemeStarUiLayer::call(const std::string& request_json) {
     if (verb == "set" || verb == "unset") {
         if (!field("key", key)) return refused_json(why);
         if (!key_path(key, path, why)) return refused_json(why);
-        // A lock is permanent. "Not applied yet" is not, so set checks the lock
-        // before window_applies. ui_keys holds ui_keys.dismiss and matches v1.
-        // An unlocked key still meets window_applies before the value is kept.
+        // A lock is permanent and "not applied yet" is not, so the lock is what is said first.
         if (!locked(key, lk)) return refused_json(why);
         if (lk.is_string()) return refused_json(lk.string_val);
         if (verb == "set") {
+            after = req.find("value");
+            if (after == nullptr) return refused_json("set needs a value");
             JsonValue wargs = JsonValue::make_array();
-            wargs.array_val.push_back(JsonValue::make_string(path[0]));
+            wargs.array_val.push_back(JsonValue::make_string(key));
+            wargs.array_val.push_back(*after);
             JsonValue applied;
             if (!star("window_applies", wargs, applied)) return refused_json(why);
             bool applies = false;
             if (!applied.get_bool("applies", applies)) {
-                return refused_json("the window's rules (theme.star window_applies) gave no answer");
+                return refused_json("the window's rules gave no answer about " + key);
             }
             if (!applies) {
                 std::string sentence;
                 applied.get_string("error", sentence);
-                if (sentence.empty()) sentence = "v2's window does not apply " + path[0] + " yet.";
-                return refused_json(sentence);
+                return refused_json(sentence.empty() ? "v2's window does not apply " + key + " yet." : sentence);
             }
-            after = req.find("value");
-            if (after == nullptr) return refused_json("set needs a value");
         }
         before = get_path(settings, path);
     } else if (verb == "undo") {
@@ -693,34 +682,34 @@ std::string ThemeStarUiLayer::call(const std::string& request_json) {
 
     JsonValue candidate = settings;
     if (!put_path(candidate, path, after, why)) return refused_json(why);
-    JsonValue args = JsonValue::make_array();
-    args.array_val.push_back(candidate);
-    JsonValue checked;
-    if (!star("resolve_theme", args, checked)) return refused_json(why);
-    bool taken = false;
-    checked.get_bool("ok", taken);
-    if (taken) {
-        // What the setting itself allows (theme.star check_setting). A layer that did not fit before the change is never
-        // kept from being taken back, by an unset or an undo.
-        const auto fits = [&](const JsonValue& layer, bool& ok) {
-            JsonValue fit = JsonValue::make_array();
-            fit.array_val.push_back(JsonValue::make_string(path[0]));
-            fit.array_val.push_back(layer);
-            if (!star("check_setting", fit, checked)) return false;
-            checked.get_bool("ok", ok);
-            return true;
-        };
-        bool fitted = true;
-        if (verb != "set" && !fits(settings, fitted)) return refused_json(why);
-        if (fitted) {
-            taken = false;
-            if (!fits(candidate, taken)) return refused_json(why);
+    // The whole layer as it would be, as v1 checked it. A layer the window cannot take already can always be taken back
+    // from, a piece at a time: v1's was a file a person could delete, and v2's is in the store.
+    std::string refusal;
+    const auto fits = [&](const JsonValue& layer, bool& ok) {
+        JsonValue args = JsonValue::make_array();
+        args.array_val.push_back(layer);
+        JsonValue checked;
+        if (!star("check_layer", args, checked)) {
+            ok = false;   // a value of a kind the rules fail on
+            refusal = why;
+            return;
         }
+        ok = false;
+        checked.get_bool("ok", ok);
+        refusal.clear();
+        checked.get_string("error", refusal);
+    };
+    bool taken = false;
+    fits(candidate, taken);
+    if (!taken && verb != "set") {
+        const std::string of_candidate = refusal;
+        bool fitted = false;
+        fits(settings, fitted);
+        taken = !fitted;
+        refusal = of_candidate;
     }
     if (!taken) {
-        std::string err;
-        checked.get_string("error", err);
-        return refused_json("the window refuses it: " + err + ". Nothing changed; the last good setting stays");
+        return refused_json("the window refuses it: " + refusal + ". Nothing changed; the last good setting stays");
     }
 
     JsonValue entry = JsonValue::make_object();

@@ -13,6 +13,7 @@ test (tests/fixtures/v1-parity/window-settings).
 
 load("scripts/views/theme.star", "PALETTES", "cue_parts", "is_hex_color", locked_rule = "check_locked")
 load("scripts/views/window_config.star", "client_config", "normal_chord")
+load("scripts/views/window_help.star", "help_sheet")
 load("scripts/views/window_rules.star", "window_answer")
 
 # No __exports__: these are the window's own calls (StarlarkHost::call), not functions an AI may call by RPC.
@@ -112,9 +113,9 @@ _TOGETHER = "the ui_style and ui_scroll values together (a zoom, size or time ou
 # The settings v1 took as any kind of value and its rules then failed on, once the card or the tab that reads them was
 # there: here they are refused at the door.
 _KINDS = {
-    "account_picker_keys": "dict", "account_switch_keys": "dict", "close_session": "dict", "command_help": "dict",
+    "account_menu": "dict", "account_picker_keys": "dict", "account_switch_keys": "dict", "close_session": "dict", "command_help": "dict",
     "find_bar_keys": "dict", "help": "dict", "limit_choice_keys": "dict", "output_selection_keys": "dict", "phone": "dict",
-    "quote_style": "dict", "tab_labels": "dict",
+    "prompt_style": "dict", "quote_style": "dict", "tab_labels": "dict", "transcript_style": "dict",
 }
 
 _TRANSCRIPT_WORDS = (
@@ -508,6 +509,19 @@ def answer_problem(answer):
         return "overlay_opacity must be a number from 0 to 1"
     return _types_problem(answer) or _keys_problem(answer)
 
+def _help_problem(sheet):
+    """What /help's card could not be drawn with. v1 took these, and said so when the sheet was asked for."""
+    for name in ["title", "intro", "close_text", "version"]:
+        if name in sheet and type(sheet[name]) != "string":
+            return _bad("help." + name)
+    for name, colour in sheet["colors"].items():
+        if not _any_colour(colour):
+            return _bad("help.colors." + name)
+    for name, size in sheet["layout"].items():
+        if not _number(size):
+            return _bad("help.layout." + name)
+    return "" if _within(sheet["dim"], (0, 1)) else _bad("help.dim")
+
 # ---- The calls -------------------------------------------------------------------------------------------------------------
 
 _TABS = [("ai", True), ("dashboard", False), ("terminal", False)]
@@ -528,6 +542,12 @@ def layer_problem(layer):
     for name, kind in _KINDS.items():
         if name in layer and type(layer[name]) != kind:
             return _bad(name)
+    if not _number(config["quote_style"]["outline_width"]):
+        return _bad("quote_style.outline_width")
+    if "help" in layer or "command_help" in layer:
+        problem = _help_problem(help_sheet(config, "macos", ""))
+        if problem:
+            return problem
     minutes = layer.get("lock_idle_minutes", LOCK_IDLE_MINUTES)
     if not _within(minutes, _LOCK_MINUTES) or minutes != int(minutes):
         return "lock_idle_minutes must be a whole number of minutes from 1 to 240 (the lock cannot be turned off)"
@@ -550,7 +570,105 @@ def check_locked(key):
 # The settings nothing in v2's window reads yet, by the piece of the window port that brings what reads them. They can be
 # shown and unset, and a layer that has them is good; set refuses them, so that no one is told a change is live that is
 # not. app_window_settings_test fails when one of these does something, and when any other does nothing.
-NOT_YET = {}
+NOT_YET = {
+    "the composer (piece W3)": [
+        "prompt_style.bold", "prompt_style.caret_curve", "prompt_style.caret_fall_ratio",
+        "prompt_style.caret_gap", "prompt_style.caret_hold", "prompt_style.caret_motion",
+        "prompt_style.caret_peak", "prompt_style.caret_radius", "prompt_style.caret_seconds", "prompt_style.gap",
+        "prompt_style.max_lines", "prompt_style.radius", "prompt_style.text_peak",
+        "transcript_style.pending_dash_seconds", "transcript_style.pending_outline_width",
+        "transcript_style.pending_text_pulse", "transcript_style.pending_text_seconds", "ui_flags.paste_as_quote",
+        "ui_flags.paste_link_plain", "ui_flags.prompt_history_repeat", "ui_style.action_width",
+        "ui_style.attachment_stamp_size", "ui_style.attachment_stamp_stack", "ui_style.bold_weight",
+        "ui_style.caret_floor", "ui_style.focused_outline_inset", "ui_style.focused_outline_width",
+        "ui_style.insertion_caret_min_width", "ui_style.insertion_caret_width", "ui_style.pending_dash_gap",
+        "ui_style.pending_dash_length", "ui_style.selection_opacity", "ui_style.selection_pulse_amplitude",
+        "ui_text.attachment_failed", "ui_text.attachment_more", "ui_text.clipboard_empty",
+        "ui_text.clipboard_failed", "ui_text.clipboard_file_failed", "ui_text.clipboard_image_failed",
+        "ui_text.clipboard_size", "ui_text.cut_prompt", "ui_text.prompt_failure", "ui_text.prompt_limit",
+    ],
+    "the knight rider bar, which stands with the composer (W4, W3)": [
+        "transcript_style.scanner_count_hold", "transcript_style.scanner_ease", "transcript_style.scanner_fade",
+        "transcript_style.scanner_gap", "transcript_style.scanner_nudge_dark_seconds",
+        "transcript_style.scanner_nudge_peak", "transcript_style.scanner_nudge_seconds",
+        "transcript_style.scanner_pause", "ui_style.cursor_busy_dim_chroma", "ui_style.cursor_busy_dim_hue",
+        "ui_style.cursor_busy_dim_lightness", "ui_style.cursor_gap", "ui_style.cursor_glow_radius",
+        "ui_style.cursor_glow_strength", "ui_style.cursor_idle_chroma", "ui_style.cursor_idle_hue",
+        "ui_style.cursor_idle_lightness", "ui_style.cursor_lost_chroma", "ui_style.cursor_lost_hue",
+        "ui_style.cursor_lost_lightness", "ui_style.cursor_working_chroma", "ui_style.cursor_working_hue",
+        "ui_style.cursor_working_lightness", "ui_style.scanner_core", "ui_style.scanner_decay_seconds",
+        "ui_style.scanner_glow_radius", "ui_style.scanner_glow_strength", "ui_style.scanner_spread",
+    ],
+    "the account menu, the pickers and their cards (W6, W7)": [
+        "account_auto_label", "account_menu.dialog_text_em", "account_switch_keys", "message_card.email_ink",
+        "message_card.row_gap", "message_card.row_height", "message_card.selected_fill",
+        "message_card.selected_ink", "message_card.selected_opacity", "message_card.selected_radius",
+        "message_card.side_extension", "message_card.unselected_weight", "message_card.vertical_extension",
+        "message_card.visible_rows", "modals.logout", "modals.server", "modals.vault", "sign_in_on_select",
+        "transcript_style.switch_email_ink", "ui_flags.archive_clean_session_without_asking",
+        "ui_flags.selector_wrap", "ui_style.account_anchor_extra_height", "ui_style.account_chevron_scale",
+        "ui_style.account_row_extra_height", "ui_style.dialog_inset", "ui_style.selector_padding_lines",
+        "ui_text.account_switch_pending", "ui_text.account_title", "ui_text.cancel", "ui_text.change_server",
+        "ui_text.connect_choose_account", "ui_text.connect_sign_out", "ui_text.effort_item",
+        "ui_text.effort_item_unknown", "ui_text.enable_sign_out", "ui_text.hide_mode_item", "ui_text.load_empty",
+        "ui_text.load_title", "ui_text.logout_failed", "ui_text.model_item", "ui_text.model_item_unknown",
+        "ui_text.no_linked_accounts", "ui_text.no_signed_in_account", "ui_text.open_ai_account",
+        "ui_text.select_usage", "ui_text.server_description", "ui_text.server_placeholder",
+        "ui_text.sign_in_another", "ui_text.sign_out_title",
+    ],
+    "sign-in and the vault (W7, D5)": [
+        "ui_text.secrets_needs_account", "ui_text.secrets_usage", "ui_text.sign_in_action",
+        "ui_text.sign_in_bad_address", "ui_text.sign_in_callback_gone", "ui_text.sign_in_code_name",
+        "ui_text.sign_in_hint", "ui_text.sign_in_locked", "ui_text.sign_in_opening", "ui_text.sign_in_other_tab",
+        "ui_text.sign_in_other_window", "ui_text.sign_in_server_machine", "ui_text.sign_in_title",
+        "ui_text.vault_empty", "ui_text.vault_enter_value", "ui_text.vault_failed", "ui_text.vault_save_failed",
+        "ui_text.vault_title", "ui_text.vault_unavailable",
+    ],
+    "the overlay, notifications and quitting (P3)": [
+        "hide_when_apps_open", "notification_quiet_ais", "ui_flags.foreground_priority",
+        "ui_flags.notification_sound", "ui_flags.notification_when_active", "ui_flags.notifications",
+        "ui_flags.overlay_blur", "ui_style.notification_interval_seconds", "ui_style.overlay_hide_seconds",
+        "ui_style.overlay_scale_from", "ui_style.overlay_show_seconds", "ui_text.notification_failed_body",
+        "ui_text.notification_failed_title", "ui_text.notification_finished_body",
+        "ui_text.notification_finished_title", "ui_text.notification_question_body",
+        "ui_text.notification_question_title", "ui_text.quit_unsupported", "ui_text.restart_unsupported",
+    ],
+    "the transcript's goal, flash and offline state (W1b)": [
+        "transcript_style.battery_animation_idle_seconds", "transcript_style.disconnected_outline_still",
+        "transcript_style.goal_fill", "transcript_style.goal_ink", "transcript_style.goal_max_height_fraction",
+        "transcript_style.goal_max_width_fraction", "transcript_style.goal_outline_width",
+        "transcript_style.goal_padding", "transcript_style.person_flash_peak",
+        "transcript_style.person_flash_seconds", "ui_colors.connecting_ink", "ui_style.connecting_text_size",
+        "ui_text.close_needs_ai", "ui_text.connecting_label", "ui_text.disconnected_label", "ui_text.help_failed",
+        "ui_text.help_missing", "ui_text.image_copy_failed", "ui_text.session_new_prompt",
+        "ui_text.stop_needs_ai",
+    ],
+    "dashboards (W9)": [
+        "ui_flags.dashboard_background_updates", "ui_style.dashboard_retry_seconds", "ui_text.dashboard_failed",
+        "ui_text.dashboard_unavailable",
+    ],
+    "terminals and registered tabs (W10)": [
+        "tab_types", "terminal_undo_close_kept", "terminal_undo_close_seconds", "ui_style.terminal_size",
+        "ui_text.renderer_unavailable", "ui_text.service_required",
+    ],
+    "the window's size, its text scale, its light on a display with headroom and its recorder (P1)": [
+        "ui_flags.performance_recording", "ui_style.default_zoom_desktop", "ui_style.highlight_hdr_flash",
+        "ui_style.highlight_hdr_floor", "ui_style.highlight_hdr_pulse", "ui_style.sessions_kept_per_tab",
+        "ui_style.window_height", "ui_style.window_width", "ui_style.zoom_max",
+    ],
+    "the header's two lines (W8)": [
+        "ui_style.strip_border_height", "ui_style.tab_divider_height",
+    ],
+    "phones and tablets, which v2 has no window for (roadmap row 4.20), and the lock's time, which v1 read on a phone alone": [
+        "lock_idle_minutes", "phone", "ui_flags.mobile_full_width_replies", "ui_flags.mobile_tap_ends_editing",
+        "ui_flags.mobile_top_dialogs", "ui_style.default_zoom_mobile", "ui_style.image_long_press_ms",
+        "ui_style.phone_back_edge", "ui_style.phone_back_size", "ui_style.phone_bar_top",
+        "ui_style.phone_menu_gap", "ui_style.phone_menu_row_height", "ui_style.phone_menu_side",
+        "ui_style.phone_menu_vertical", "ui_style.phone_talk_bottom", "ui_style.tablet_edge",
+        "ui_text.lock_again_tap", "ui_text.lock_method_ios_face_id", "ui_text.lock_method_ios_passcode",
+        "ui_text.lock_method_ios_touch_id", "ui_text.lock_retry_tap",
+    ],
+}
 
 def window_applies(key, value = None):
     """Whether a value set at `key` changes the window."""
@@ -566,10 +684,6 @@ def window_applies(key, value = None):
             if under:
                 return {"applies": False, "error": "v2's window does not apply " + name + " yet."}
     return {"applies": True}
-
-def lock_seconds(layer = {}):
-    """How long the window may be left alone before it locks."""
-    return client_config(layer).get("lock_idle_minutes", LOCK_IDLE_MINUTES) * 60
 
 def settings_shown(layer):
     """What nexus_ui's show answers from: the shipped settings, and those with the person's layer over them."""

@@ -1,5 +1,5 @@
 // Seam (2026-12-15): v2 keeps the layer in the store, not in files, so the server is given the port's layer
-// (app/broker/ui_tool.h ThemeStarUiLayer over the real scripts/views/theme.star) on an in-memory store of the two records
+// (app/broker/ui_tool.h ThemeStarUiLayer over the real scripts/views/window_settings.star) on an in-memory store of the two records
 // the engine keeps (client.ui_layer layer and history, each the text v1 kept in ui-layer.json and
 // ui-layer-history.jsonl); seeds go into those records and the "after" checks read them back. {DIR} is the layer's
 // place as the server names it.
@@ -318,13 +318,17 @@ int main(int argc, char** argv) {
     // The window's rules, as the engine loads them.
     nexus::starlark::CapabilityHost caps;
     nexus::starlark::StarlarkHost star(caps);
-    SETUP(star.load_modules({{"scripts/views/theme.star", readFile(NEXUS_V1_PARITY_UI_THEME_STAR)}}).ok,
-          std::string("cannot load ") + NEXUS_V1_PARITY_UI_THEME_STAR);
+    std::vector<nexus::starlark::ModuleSource> views;
+    for (const auto& entry : std::filesystem::directory_iterator(NEXUS_V1_PARITY_UI_VIEWS)) {
+        if (entry.path().extension() == ".star")
+            views.push_back({"scripts/views/" + entry.path().filename().string(), readFile(entry.path().string())});
+    }
+    SETUP(star.load_modules(views).ok, std::string("cannot load ") + NEXUS_V1_PARITY_UI_VIEWS);
     LayerRecords records;
     nexus::app::broker::ThemeStarUiLayer layer(
         nexus::app::broker::UiPlace{host, where},
         [&star](const std::string& fn, const std::string& args, std::string& out, std::string& err) {
-            return star.call_into("scripts/views/theme.star", fn, args, out, err);
+            return star.call_into("scripts/views/window_settings.star", fn, args, out, err);
         },
         [&records](std::string& l, bool& le, std::string& h, bool& he, std::string&) {
             const auto li = records.text.find("layer"), hi = records.text.find("history");

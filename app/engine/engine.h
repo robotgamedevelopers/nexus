@@ -18,6 +18,7 @@
 #include "app/engine/roster_settings.h"
 #include "app/engine/window_host.h"
 #include "app/engine/window_key_rules.h"
+#include "app/engine/window_layer.h"
 #include "app/engine/window_painter.h"
 #include "app/window_audio/ui_audio_output.h"
 #include "app/jobs/jobs.h"
@@ -652,6 +653,9 @@ private:
     bool open_ = false;
     window::WindowShell shell_;
     WindowKeyRules key_rules_;
+    WindowLayer window_layer_;
+    // The settings the window goes by; {} before the scripts are there.
+    const std::string& window_layer();
     std::unique_ptr<WindowSounds> sounds_;
     AnimationClock animation_clock_;
     std::unique_ptr<ComposerCheckpoint> composer_checkpoint_;

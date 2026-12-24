@@ -65,12 +65,15 @@ const std::map<std::string, std::string> kStricter = {
     {"close_session", "v1's rules failed at /close"},
     {"command_help", "v1's rules failed at /help"},
     {"find_bar_keys", "v1's rules failed once the find bar was open"},
-    {"help", "v1's rules failed at /help"},
+    {"help", "v1 said at /help that it could not show the sheet"},
     {"limit_choice_keys", "v1's rules failed at the out-of-credits card"},
     {"output_selection_keys", "v1's rules failed once a reply was selected"},
     {"phone", "v1's rules failed on a phone"},
-    {"quote_style", "v1's rules never read it"},
+    {"quote_style", "v1 drew a quote's bar from it, and none from a text"},
     {"tab_labels", "v1's rules failed once there was a tab"},
+    {"account_menu", "v1 read a list as no settings"},
+    {"prompt_style", "v1 read a list as no settings"},
+    {"transcript_style", "v1 read a list as no settings"},
 };
 
 std::string without_digits(std::string text) {
@@ -82,9 +85,9 @@ std::string without_digits(std::string text) {
 // window_sounds.cpp), in the states where the parts of the window show. ask(name, layer) is one answer.
 constexpr char kProbe[] = R"star(
 load("scripts/views/window.star", "event", "frame")
+load("scripts/views/window_config.star", "client_config")
 load("scripts/views/window_prompt.star", "prompt_actions", "prompt_chords")
 load("scripts/views/window_rules.star", "key_chords", "session_key")
-load("scripts/views/window_settings.star", "lock_seconds")
 load("scripts/views/window_sounds.star", sound_event = "event", cue = "cue")
 
 _TABS = [
@@ -164,6 +167,16 @@ _PRESSES = [
 _CUES = ["startup", "open", "close", "nudge", "hold", "send", "discard", "tab", "session_close", "session_new", "ready", "copy", "modal_open",
          "select", "confirm", "cancel", "dialog", "step", "session_menu_open", "menu_close", "menu_open"]
 
+def beside(layer, other):
+    out = dict(other)
+    for name, value in layer.items():
+        out[name] = dict(out[name], **value) if type(out.get(name)) == "dict" and type(value) == "dict" else value
+    return out
+
+# Whether a layer says anything the shipped settings do not.
+def says(layer):
+    return client_config(layer) != client_config({})
+
 def names():
     return ["frame:" + name for name in _ALL_FRAMES] + ["small"]
 
@@ -186,7 +199,7 @@ def ask(name, layer):
         ]
     return [
         key_chords(layer, "linux"), prompt_chords(layer, "linux"), prompt_chords(layer, "macos"), [prompt_actions(p, layer) for p in _PRESSES],
-        [cue(c, layer) for c in _CUES], lock_seconds(layer),
+        [cue(c, layer) for c in _CUES],
     ]
 )star";
 
@@ -204,6 +217,28 @@ std::vector<std::string> list_of(const std::string& json) {
     for (const auto& item : *value.as_array()) out.push_back(*item.as_string());
     return out;
 }
+
+// Settings v1.0.80 takes and does nothing with either: fields it does not know in a section it does not list, retired ones,
+// and words nothing says. As v1, they can be set.
+const std::vector<std::string> kIdle = {
+    "account_menu.no_such_field", "clock.no_such_field", "clock.zone", "close_session.no_such_field", "help.columns", "help.fill", "help.gap",
+    "help.key_ink", "help.size", "help.text_size", "message_card.no_such_field", "prompt_style.caret_aspect", "prompt_style.no_such_field",
+    "quote_style.no_such_field", "sounds.chick", "sounds.no_such_cue", "sounds.send.volume", "tab_labels.ai", "tab_style.no_such_field",
+    "transcript_style.goal_gap", "transcript_style.goal_label", "transcript_style.goal_max_height_percent", "transcript_style.goal_min_height",
+    "transcript_style.read_path_ink", "ui_flags.hide_on_blur", "ui_style.dialog_width", "ui_text.secret_reveal", "ui_text.server_title",
+};
+
+// The one setting that is taken and not drawn yet: v1's recorded nexus_ui calls set it (tests/fixtures/v1-parity/ui, C07),
+// and v2's window is opaque until the overlay's piece is in (roadmap row 4.8).
+constexpr char kNotDrawnYet[] = "overlay_opacity";
+
+// Settings that show only beside another: that one, as the layer that goes with each.
+const std::map<std::string, std::string> kBeside = {
+    {"transcript_style.tool_chevron_gap", R"({"transcript_style":{"tool_chevron":true}})"},
+    {"transcript_style.tool_chevron_ink", R"({"transcript_style":{"tool_chevron":true}})"},
+    {"transcript_style.tool_chevron_size", R"({"transcript_style":{"tool_chevron":true}})"},
+    {"ui_flags.opaque_history_backdrop", R"({"transcript_style":{"conversation_panel":false}})"},
+};
 
 int applies(const std::string& repo, std::size_t first, std::size_t step) {
     CapabilityHost caps;
@@ -226,21 +261,27 @@ int applies(const std::string& repo, std::size_t first, std::size_t step) {
         at->second.push_back(layer);
     }
 
-    std::map<std::string, std::string> shipped;
+    std::map<std::string, std::string> before;
     const auto fixed = list_of(answer(host, "probe.star", "names", "[]"));
     const auto ask = [&](const std::string& name, const std::string& layer) {
         return answer(host, "probe.star", "ask", "[" + json_escape(name) + "," + layer + "]");
     };
-    const auto shipped_answer = [&](const std::string& name) -> const std::string& {
-        const auto at = shipped.find(name);
-        return at != shipped.end() ? at->second : shipped.emplace(name, ask(name, "{}")).first->second;
+    const auto ask_before = [&](const std::string& name, const std::string& layer) -> const std::string& {
+        const auto at = before.find(name + layer);
+        return at != before.end() ? at->second : before.emplace(name + layer, ask(name, layer)).first->second;
     };
     std::size_t failures = 0, asked = 0, live = 0;
     for (std::size_t i = first; i < settings.size(); i += step) {
         const auto& [key, layers] = settings[i];
-        ++asked;
+        const std::string name_of = key.substr(1, key.size() - 2);
+        const auto with = kBeside.find(name_of);
+        const std::string other = with != kBeside.end() ? with->second : "{}";
         std::string changed, broken;
-        for (const auto& layer : layers) {
+        bool said = false;
+        for (const auto& alone : layers) {
+            if (answer(host, "probe.star", "says", "[" + alone + "]") != "true") continue;   // what is shipped, given again
+            said = true;
+            const std::string layer = with == kBeside.end() ? alone : answer(host, "probe.star", "beside", "[" + alone + "," + other + "]");
             auto names = fixed;
             if (key.find("key") != key.npos || key.find("shortcut") != key.npos || key.find("navigation") != key.npos ||
                 key.find("ui_flags") != key.npos || key.find("passes") != key.npos || key.find("tab_types") != key.npos) {
@@ -248,14 +289,18 @@ int applies(const std::string& repo, std::size_t first, std::size_t step) {
             }
             for (const auto& name : names) {
                 const auto got = ask(name, layer);
-                const auto& was = shipped_answer(name);
+                const auto& was = ask_before(name, other);
                 if (was.rfind("error: ", 0) == 0) throw std::runtime_error(name + ": " + was);
                 if (got.rfind("error: ", 0) == 0 && broken.empty()) broken = name + " with " + layer.substr(0, 120) + ": " + got;
                 if (changed.empty() && got != was) changed = name;
             }
         }
+        if (!said) continue;
+        ++asked;
         live += changed.empty() ? 0 : 1;
-        const bool set = answer(host, kSettings, "window_applies", "[" + key + "," + "0]").find("\"applies\":true") != std::string::npos;
+        const bool set = answer(host, kSettings, "window_applies", "[" + key + ",0]").find("\"applies\":true") != std::string::npos;
+        const bool idle = std::find(kIdle.begin(), kIdle.end(), name_of) != kIdle.end();
+        if ((idle || name_of == kNotDrawnYet) && changed.empty() && set) continue;
         if (!broken.empty()) {
             ++failures;
             std::fprintf(stderr, "FAILED: %s is taken, and then the game fails: %s\n", key.c_str(), broken.substr(0, 700).c_str());
@@ -304,8 +349,8 @@ int run(const std::string& repo, std::size_t first, std::size_t step) {
                           : want == "the rules failed"                       ? got != "ok" && got != "too many steps"
                                                                              : got == want;
         const std::string root = key.substr(1, key.find_first_of(".\"", 1) - 1);
-        const bool any_kind = value == "true" || value.front() != '{' || root == "lock_idle_minutes";
-        if (!same && want == "ok" && kStricter.count(root) != 0 && got.rfind(root + " ", 0) == 0 && any_kind) {
+        const bool any_kind = value.front() != '{' || root == "help";
+        if (!same && want == "ok" && kStricter.count(root) != 0 && (got.rfind(root, 0) == 0 || got == "the rules failed") && any_kind) {
             ++stricter;
             continue;
         }

@@ -238,6 +238,8 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/window_edit_keys.h
         engine/window_key_rules.h
         engine/window_key_rules.cpp
+        engine/window_layer.h
+        engine/window_layer.cpp
         engine/window_keys.h
         engine/window_keys.cpp
         engine/window_state.h

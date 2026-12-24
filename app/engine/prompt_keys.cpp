@@ -45,7 +45,7 @@ std::string UnifiedWindowEngine::prompt_key_name(const std::string& chord) {
         prompt_chords_seen_ = seen;
         const std::string platform = std::string(",\"") + key_platform_name(kHostKeyPlatform) + "\"]";
         // A layer the rules cannot read leaves the shipped keys standing.
-        for (const auto& settings : {window_layer_json(win_sync_.get()), std::string("{}")}) {
+        for (const auto& settings : {window_layer(), std::string("{}")}) {
             const auto said = starlark_->call(kPromptModule, "prompt_chords", "[" + settings + platform);
             jl::JsonValue value;
             std::string why = said.error;
@@ -92,7 +92,7 @@ bool UnifiedWindowEngine::prompt_key(const std::string& key, double now_sec) {
     state += std::string(",\"waits\":") + json_bool(waits);
     state += std::string(",\"uploading\":") + json_bool(uploading) + ",\"not_loaded\":" + jl::json_escape(image_not_loaded(draft));
     state += std::string(",\"too_long\":") + json_bool(composer::over_limit(draft)) + "}";
-    const auto said = call_view(kPromptModule, "prompt_actions", "[" + state + "," + window_layer_json(win_sync_.get()) + "]");
+    const auto said = call_view(kPromptModule, "prompt_actions", "[" + state + "," + window_layer() + "]");
     if (!said.ok) {
         // The press does nothing and the person's words stay where they are.
         std::fprintf(stderr, "nexus window: the prompt's rules failed: %s\n", said.error.c_str());
