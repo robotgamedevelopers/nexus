@@ -2,7 +2,7 @@
 //
 //   carried    the bytes as v1 has them, count 1, though they are no JSON v1 would take: v2 refuses them as v1 does
 //   none       a v1 without the file: count 0 and none in v2, so the default holds in both
-//   refused    over v1's 64 KiB, or a link: the import refuses and says so, with nothing carried
+//   refused    over v1's 64 KiB, a link, or a file others may write (v1 ReadOwned; another login's is the same check): the import refuses and says so, with nothing carried
 //
 // Made-up addresses only; everything lives under the test's own working directory.
 #include "../importer.h"
@@ -17,6 +17,7 @@
 
 #include <limits.h>
 #include <stdlib.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace fs = std::filesystem;
@@ -99,6 +100,15 @@ void refused() {
     ImportReport rep;
     fixture_put(file, std::string(64u * 1024u + 1u, 'x'));
     check(!import(v1, t.path + "/big", rep).ok() && !fs::exists(t.path + "/big/nexus-config"), "over 64 KiB is refused");
+    fixture_put(file, "{\"dsn\": \"postgres://reader@db.example/fleet\"}\n");
+    for (const mode_t mode : {static_cast<mode_t>(0664), static_cast<mode_t>(0646)}) {
+        check(::chmod(file.c_str(), mode) == 0, "chmod");
+        const std::string to = t.path + "/mode-" + std::to_string(mode);
+        const Status st = import(v1, to, rep);
+        check(!st.ok() && st.message.find("only it can write") != std::string::npos, "a file others may write is refused: " + st.message);
+        check(!fs::exists(to + "/nexus-config"), "and nothing is carried");
+    }
+    check(::chmod(file.c_str(), 0644) == 0 && import(v1, t.path + "/mode-ok", rep).ok(), "one others may only read is carried");
     fs::remove(file);
     fixture_put(t.path + "/elsewhere", "{}");
     fs::create_symlink(t.path + "/elsewhere", file);

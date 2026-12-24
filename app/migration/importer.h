@@ -71,6 +71,9 @@ struct V1ReadBounds {
     std::uint64_t max_bytes = ~std::uint64_t{0};  // refused when the file is longer
     bool exact = false;                           // refused when the file is not `size` bytes
     std::uint64_t size = 0;
+    // Refused unless it is this login's and writable by no one else (v1 capabilities.ReadOwned): the copy in v2 is a new
+    // file of this login's, so what another login could have written would come out as the server's own word.
+    bool own_only = false;
 };
 
 // One file the importer read from v1, as it was read: the receipt lists these.

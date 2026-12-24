@@ -3,8 +3,9 @@
 // v1.0.80 keeps it in <server>/nova-registry.json, {"dsn": ..., "passwordSecret": NAME}, at most 64 KiB, and uses the
 // control node on its own machine when there is none (tools/capabilities/registry.go ReadRegistry). v2 reads the same
 // form from <to>/nexus-config/nova-registry.json with the same default (app/broker/ssh_fleet.h
-// read_fleet_registry_address), so the bytes are carried as they are: a file v1 refuses at every use is refused by v2
-// in v1's words, and one that is missing stays missing. It names the password's secret and does not hold it.
+// read_fleet_registry_address), so the bytes are carried as they are: content v1 refuses at every use is refused by
+// v2 in v1's words, and a file that is missing stays missing. One that v1 refuses for its owner or its mode (ReadOwned)
+// refuses the import: the copy would be this login's own 0600 file, and pass. It names the password's secret and does not hold it.
 #include "importer.h"
 
 #include "v1_parsers.h"
@@ -27,7 +28,10 @@ public:
     Status read(V1Source& v1) override {
         text_.clear();  // a run may read v1 again (a v1 still running): each read starts over
         present_ = false;
-        return v1.read_file_bounded(kV1Rel, kMost, text_, present_);
+        V1ReadBounds bounds;
+        bounds.max_bytes = kMost;
+        bounds.own_only = true;
+        return v1.read_file(kV1Rel, text_, present_, V1Growth::Replaced, bounds);
     }
 
     Status write(V1Source&, ImportSink& v2) override {
