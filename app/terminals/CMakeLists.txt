@@ -1,4 +1,4 @@
-# The server's terminals (roadmap row 4.19; docs/v2-terminals.md): what they are (terminal_book), the shells and their
+# The server's terminals (roadmap row 4.19; docs/terminals.md "nexus 2"): what they are (terminal_book), the shells and their
 # screens on a thread of their own (terminal_shells, terminal_runner), and the link to a window (terminal_link). No
 # Prax: the emulator comes through terminal_screen.h, from vterm/ where the build has Prax. POSIX only, as the unified
 # engine is.

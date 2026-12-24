@@ -170,3 +170,21 @@ Windows' WSL2 terminal and a window with no server keep the local terminal in ev
 
 - Scrollback: the window shows the screen; what scrolled off is the server's emulator's, which keeps none.
 - Images and notifications from the program.
+
+## nexus 2
+
+`app/terminals` carries all of the above into nexus 2, where every window's terminal tabs, the desktop's too, are the
+server's. What differs, and why:
+
+| nexus 1 | nexus 2 |
+| --- | --- |
+| At most 16 terminals | No count bound: the desktop's terminals, which these now are, never had one |
+| The shells are served in the server's one loop | On a thread of their own (`terminal_runner.h`): the engine's loop starts no program and waits for none; it waits on the thread's descriptor beside the link, so output is sent as it comes |
+| Actions are mosh's, counted in the store | Actions and screens are on a channel of their own (`terminal_link.h`), in memory at both ends: sync's commands are kept in the window's checkpoint file until answered, and its records in the store, and nothing typed or shown may be in a file |
+| The count of each window's applied actions outlives a restart | It is the run's, as the terminals are. The epoch tells both ends of a new run, and a window never sends an action to a run it was not made for |
+| A refused action is a line in the server's log | The window is told, too, and why |
+| A link that is not the owner's gets no shell | It is shown no terminal either |
+| `nexus-server` links Prax's `lib/vterm` | The application module holds no Prax: the emulator is a module of its own inside it, loaded at the first terminal (`vterm/vterm_module.h`) |
+
+A terminal still ends when the server's engine is replaced: its shell is that engine's child. The model is
+`app/terminals/models/AppTerminals.tla`, bound to the code by `tests/terminals_walk.cpp`.

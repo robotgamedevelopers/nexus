@@ -19,14 +19,20 @@ if(APPLE)
     nexus_core_sign_program(nexus_terminal_vterm)
 endif()
 
-add_library(nexus_app_terminal_screens STATIC vterm_module.h embedded_module.cpp)
+# The module at a path the assembler's .incbin and the build both know (OBJECT_DEPENDS takes no generator expression).
+set(terminal_module "${CMAKE_CURRENT_BINARY_DIR}/embedded/nexus_terminal_vterm.module")
+add_custom_command(OUTPUT "${terminal_module}"
+    COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:nexus_terminal_vterm>" "${terminal_module}"
+    DEPENDS nexus_terminal_vterm
+    COMMENT "Staging the terminals' emulator for the application module"
+    VERBATIM)
+set_source_files_properties(embedded_module.cpp PROPERTIES OBJECT_DEPENDS "${terminal_module}")
+add_library(nexus_app_terminal_screens STATIC vterm_module.h embedded_module.cpp "${terminal_module}")
 target_include_directories(nexus_app_terminal_screens PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_link_libraries(nexus_app_terminal_screens PRIVATE nexus_app_private_module)
 target_compile_options(nexus_app_terminal_screens PRIVATE -Wall -Wextra -Wpedantic -Werror)
 target_compile_definitions(nexus_app_terminal_screens PRIVATE
-    NEXUS_TERMINAL_MODULE_PATH="$<TARGET_FILE:nexus_terminal_vterm>")
-add_dependencies(nexus_app_terminal_screens nexus_terminal_vterm)
-set_property(SOURCE embedded_module.cpp APPEND PROPERTY OBJECT_DEPENDS "$<TARGET_FILE:nexus_terminal_vterm>")
+    NEXUS_TERMINAL_MODULE_PATH="${terminal_module}")
 
 if(NEXUS_APP_TESTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # A headless server has none of the window's libraries: the module asks for no more than the application module may.
