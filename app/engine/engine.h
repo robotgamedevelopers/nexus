@@ -18,6 +18,7 @@
 #include "app/engine/roster_settings.h"
 #include "app/engine/window_host.h"
 #include "app/engine/window_key_rules.h"
+#include "app/engine/window_door.h"
 #include "app/engine/window_painter.h"
 #include "app/window_audio/ui_audio_output.h"
 #include "app/jobs/jobs.h"
@@ -313,6 +314,13 @@ public:
     void stop_sync_channel();
     void pump_sync();
     sync::ServerSync* server_sync() noexcept { return server_sync_.get(); }
+    // A window on another machine, over a link of its own (app/engine/window_door.h), beside core's own window: the same
+    // records, commands, images, files and secrets. `window` names it from here on; the transport outlives detach_window.
+    [[nodiscard]] core::platform::Status attach_window(sync::ChannelTransport& transport, std::uint64_t& window);
+    void detach_window(std::uint64_t window);
+    const std::string& state_dir() const noexcept { return cfg_.state_dir; }
+    // One window's sync, 0 the start_sync_channel one's; null when it has gone.
+    sync::ServerSync* window_sync(std::uint64_t window) noexcept;
     std::size_t tick_bus();
     // Whether a driver has a turn open, child agents running or prompts waiting: words may come at any moment.
     [[nodiscard]] bool drivers_at_work() const;
@@ -400,10 +408,10 @@ private:
     std::unique_ptr<SecretService> secrets_;
     // A blob the window asks for that the server does not hold: a reply image, judged and read off the loop
     // (app/engine/reply_image_engine.cpp).
-    sync::ServerSync::BlobResolution resolve_window_blob(const std::string& blob_id);
+    sync::ServerSync::BlobResolution resolve_window_blob(std::uint64_t window, const std::string& blob_id);
     // An attachment the window sent whole: placed in its session's working directory off the loop
     // (app/engine/attachment_engine.cpp).
-    sync::ServerSync::UploadDecision receive_window_upload(sync::ServerSync::Upload upload);
+    sync::ServerSync::UploadDecision receive_window_upload(std::uint64_t window, sync::ServerSync::Upload upload);
     bool window_session_allowed(const std::string& sid, const bus::BusState& local_routes) const;
     bus::BusState window_prompt_routes(const store::Transaction* tx = nullptr) const;
     store::Status record_prompt_result(const sync::PromptOutboxRecord& row,
@@ -493,6 +501,15 @@ private:
 
     std::unique_ptr<sync::SessionCursorEngine> cursor_;
     std::unique_ptr<sync::ServerSync> server_sync_;
+    // What every window's sync is given: the kinds it may see, and who answers its commands, blobs and files.
+    std::unique_ptr<sync::ServerSync> make_window_sync(std::uint64_t window, sync::ChannelTransport& transport,
+                                                       sync::ServerOptions options);
+    struct AttachedWindow {
+        std::unique_ptr<sync::ServerSync> sync;
+        std::uint64_t connection = 0;
+    };
+    std::map<std::uint64_t, AttachedWindow> windows_;   // attach_window's, by name
+    std::uint64_t next_window_ = 1;
     std::uint64_t next_sync_conn_id_ = 1;
     std::uint64_t active_sync_conn_id_ = 0;
 
@@ -630,6 +647,7 @@ public:
 private:
     void checkpoint_roster_selection();
     std::string sound_scope() const;
+    std::string server_identity() const;
     void checkpoint_composers();
     core::platform::Status flush_composer_checkpoint();
     core::platform::Status save_command_recovery(sync::WindowSync& synchronizer, store::Bytes& out) const;

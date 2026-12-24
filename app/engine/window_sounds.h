@@ -30,6 +30,7 @@ public:
         std::function<std::string()> layer_json;    // the settings layer's settings, {} for none
         std::function<std::string()> scope;         // the selected AI conversation (its id, AI and account), or empty
         std::function<bool()> draws_content;        // false while the window is locked
+        std::function<std::string()> server;    // the id of the server this window is on; empty: not heard
     };
     // `open` empty: no voice, and the game is never asked. `threaded` false: a test takes the voice's turns.
     WindowSounds(window_audio::UiAudioOpen open, bool threaded, Host host);
@@ -65,7 +66,7 @@ private:
     Host host_;
     window_audio::UiAudio voice_;
     window_audio::SoundChoices choices_;
-    std::string server_;
+    std::string server_;            // the one keep() named, while the window has not heard which it is on
     class Keeper;                   // writes the choices, off the window's loop (v1's StoreWriter)
     std::unique_ptr<Keeper> keeper_;    // null: no home
     std::string reported_;          // the last error said, so a broken script says its line once

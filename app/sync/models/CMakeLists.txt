@@ -238,3 +238,19 @@ endforeach()
 app_sync_tlc(app_transcript_history_trace_faulty AppTranscriptHistoryTrace AppTranscriptHistoryTrace.cfg invariant
              PROPERTY Matches NODEADLOCK WALK app_transcript_history_walk DATA AppTranscriptHistoryTraceData SEED 1
              STEPS 3 FAULTY below)
+
+# When the window's link asks its server for a session again (redial.h), carried from v1.0.80: three servers in turn,
+# its four reversed witnesses, and the trace walk over the real decision.
+app_sync_tlc(app_sync_reconnect_tlc_model Reconnect Reconnect.cfg pass)
+app_sync_tlc(app_sync_reconnect_tlc_once WReconnectOnce witnesses/WReconnectOnce.cfg liveness PROPERTY Reconnects)
+app_sync_tlc(app_sync_reconnect_tlc_only_ended WReconnectOnlyEnded witnesses/WReconnectOnlyEnded.cfg liveness PROPERTY Reconnects)
+app_sync_tlc(app_sync_reconnect_tlc_gives_up WReconnectGivesUp witnesses/WReconnectGivesUp.cfg liveness PROPERTY Reconnects)
+app_sync_tlc(app_sync_reconnect_tlc_cached WReconnectCached witnesses/WReconnectCached.cfg action PROPERTY DialsLive)
+foreach(seed 1 2 3)
+    app_sync_tlc(app_sync_reconnect_trace_${seed} ReconnectTrace ReconnectTrace.cfg pass
+                 WALK app_sync_reconnect_walk DATA ReconnectTraceData SEED ${seed} STEPS 400)
+endforeach()
+foreach(fault cached no-reset)
+    app_sync_tlc(app_sync_reconnect_trace_faulty_${fault} ReconnectTrace ReconnectTrace.cfg deadlock
+                 WALK app_sync_reconnect_walk DATA ReconnectTraceData SEED 1 STEPS 400 FAULTY ${fault})
+endforeach()

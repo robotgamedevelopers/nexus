@@ -120,6 +120,14 @@ public:
     // The server gives up on this link (its outbox passed ServerOptions::max_outbox_bytes): a
     // transport that can closes it, so the window reconnects and says hello anew. why is one line.
     virtual void drop_link(const std::string& why) { (void)why; }
+    // How the link to the server stands, for a transport that knows: one to another machine (app/engine/remote_link.h).
+    // Core's own two children are one pair on one machine: their transport says nothing, and is never quiet.
+    struct Standing {
+        bool connected = false;         // a session whose server is heard; false from the first moment it is lost
+        std::uint64_t heard_ms_ago = 0; // with connected
+        std::string problem;            // why the latest attempt failed, while there is no session
+    };
+    virtual std::optional<Standing> standing() const { return std::nullopt; }
 };
 
 // In-memory bidirectional named-channel pair supporting outage/drop/partial-read simulation for tests and walks.

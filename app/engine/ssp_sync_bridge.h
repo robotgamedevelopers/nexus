@@ -10,7 +10,7 @@
 namespace nexus::app::engine {
 
 // Bridges Core Layer 4 SSP named channels to Engine Layer A10 sync::ChannelTransport.
-class SspSyncBridge final : public sync::ChannelTransport {
+class SspSyncBridge : public sync::ChannelTransport {
 public:
     explicit SspSyncBridge(core::link::Session& session, std::uint64_t conn_id = 1)
         : session_(session), conn_id_(conn_id), peer_restarts_(session.peer_restarts()) {}

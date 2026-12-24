@@ -5,6 +5,7 @@
 #include "app/engine/channel_lines.h"
 #include "app/engine/composer_caret_channel.h"
 #include "app/engine/composer_checkpoint.h"
+#include "app/engine/remote_link.h"
 #include "app/engine/roster_selection.h"
 #include "app/engine/tab_order.h"
 #include "app/sync/session_action.h"
@@ -1803,6 +1804,13 @@ Status UnifiedServerEngine::open_components(
         return Status{Code::os, 0, "A2 Store::open failed: " + st_open.message()};
     }
     if (const auto gs = resolve_server_guid(*store_, cfg_, server_guid_); !gs.ok()) return gs;
+    if (const auto held = store_->get(kServerIdentityKind, kServerIdentityKey);
+        !held || bytes_to_str(held->value) != server_guid_) {
+        const store::Status told = store_->transact([&](store::Transaction& tx) {
+            return tx.put(kServerIdentityKind, kServerIdentityKey, str_to_bytes(server_guid_));
+        });
+        if (!told.is_ok()) return Status{Code::os, 0, "server identity record: " + told.message()};
+    }
     for (const auto& [actor, grant] : cfg_.initial_grants) {
         if (Status gs = grant_capability(actor, grant); !gs.ok()) return gs;
     }
@@ -2965,6 +2973,7 @@ void UnifiedServerEngine::close() {
         std::lock_guard<std::mutex> lock(async_conn_sessions_mu_);
         async_conn_sessions_.clear();
     }
+    while (!windows_.empty()) detach_window(windows_.begin()->first);
     stop_sync_channel();
     secrets_.reset();
     broker_.reset();
@@ -3653,22 +3662,17 @@ store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot
     return store::Status::ok();
 }
 
-Status UnifiedServerEngine::start_sync_channel(sync::ChannelTransport& transport, sync::ServerOptions options) {
-    if (!open_) return Status{Code::closed, 0, "start_sync_channel: engine not open"};
-    stop_sync_channel();
+std::unique_ptr<sync::ServerSync> UnifiedServerEngine::make_window_sync(
+    std::uint64_t window, sync::ChannelTransport& transport, sync::ServerOptions options) {
     options.expose_kind = [local = cfg_.local_roster_window, expose = std::move(options.expose_kind)](
                               std::string_view kind) {
         if (kind == ui_layer_store::kHistoryKind || (kind == ui_layer_store::kLayerKind && !local)) return false;
         return !expose || expose(kind);
     };
-    active_sync_conn_id_ = (transport.connection_id() != 0) ? transport.connection_id() : next_sync_conn_id_++;
-    // A listener for one conversation's text alone (text_session) is given no secret's card and no sign-in.
-    const bool whole_window = options.text_session.empty();
-    server_sync_ = std::make_unique<sync::ServerSync>(*store_, transport, std::move(options));
-    server_sync_->set_active_connection(active_sync_conn_id_);
-    server_sync_->set_blob_resolver([this](const std::string& blob_id) { return resolve_window_blob(blob_id); });
-    server_sync_->set_upload_receiver(
-        [this](sync::ServerSync::Upload upload) { return receive_window_upload(std::move(upload)); });
+    auto made = std::make_unique<sync::ServerSync>(*store_, transport, std::move(options));
+    made->set_blob_resolver([this, window](const std::string& blob_id) { return resolve_window_blob(window, blob_id); });
+    made->set_upload_receiver(
+        [this, window](sync::ServerSync::Upload upload) { return receive_window_upload(window, std::move(upload)); });
     const sync::PromptSessionValidator may_act =
         [this](const sync::SyncCommand&, const sync::SubmitPromptRequest& req, store::Transaction& tx) {
             if (!tx.get(drivers::DriverSessionManager::kSessionKind, req.session_id))
@@ -3677,21 +3681,32 @@ Status UnifiedServerEngine::start_sync_channel(sync::ChannelTransport& transport
                 return sync::Status::make(sync::Code::Refused, "window cannot submit to this session");
             return sync::Status::ok();
         };
-    server_sync_->set_command_handler(sync::make_submit_prompt_command_handler(
+    made->set_command_handler(sync::make_submit_prompt_command_handler(
         may_act, {}, sync::make_session_action_command_handler(may_act, [this](const auto& cmd, auto& tx, auto& res) {
             return queue_session_create(cmd, tx, res);
         })));
+    return made;
+}
+
+Status UnifiedServerEngine::start_sync_channel(sync::ChannelTransport& transport, sync::ServerOptions options) {
+    if (!open_) return Status{Code::closed, 0, "start_sync_channel: engine not open"};
+    stop_sync_channel();
+    active_sync_conn_id_ = (transport.connection_id() != 0) ? transport.connection_id() : next_sync_conn_id_++;
+    // A listener for one conversation's text alone (text_session) is given no secret's card and no sign-in.
+    const bool whole_window = options.text_session.empty();
+    server_sync_ = make_window_sync(0, transport, std::move(options));
+    server_sync_->set_active_connection(active_sync_conn_id_);
     const auto st = server_sync_->start();
     if (!st.is_ok()) {
         stop_sync_channel();
         return Status{Code::os, 0, "ServerSync::start failed: " + st.message};
     }
-    if (secrets_ && whole_window) secrets_->attach(transport);
+    if (secrets_ && whole_window) secrets_->attach(0, transport);
     return Status{};
 }
 
 void UnifiedServerEngine::stop_sync_channel() {
-    if (secrets_) secrets_->detach();
+    if (secrets_) secrets_->detach(0);
     if (server_sync_) {
         if (active_sync_conn_id_ != 0) {
             server_sync_->unbind_connection(active_sync_conn_id_);
@@ -3700,6 +3715,39 @@ void UnifiedServerEngine::stop_sync_channel() {
         server_sync_->stop();
         server_sync_.reset();  // The caller may now destroy the borrowed transport.
     }
+}
+
+Status UnifiedServerEngine::attach_window(sync::ChannelTransport& transport, std::uint64_t& window) {
+    if (!open_) return Status{Code::closed, 0, "attach_window: engine not open"};
+    sync::ServerOptions options;
+    options.expose_kind = local_window_record_kind;
+    AttachedWindow made;
+    const std::uint64_t name = next_window_++;
+    made.connection = transport.connection_id();
+    made.sync = make_window_sync(name, transport, std::move(options));
+    made.sync->set_active_connection(made.connection);
+    if (const auto st = made.sync->start(); !st.is_ok()) {
+        return Status{Code::os, 0, "ServerSync::start failed: " + st.message};
+    }
+    windows_.emplace(name, std::move(made));
+    if (secrets_) secrets_->attach(name, transport);
+    window = name;
+    return Status{};
+}
+
+void UnifiedServerEngine::detach_window(std::uint64_t window) {
+    const auto it = windows_.find(window);
+    if (it == windows_.end()) return;
+    if (secrets_) secrets_->detach(window);
+    it->second.sync->unbind_connection(it->second.connection);
+    it->second.sync->stop();
+    windows_.erase(it);
+}
+
+sync::ServerSync* UnifiedServerEngine::window_sync(std::uint64_t window) noexcept {
+    if (window == 0) return server_sync_.get();
+    const auto it = windows_.find(window);
+    return it == windows_.end() ? nullptr : it->second.sync.get();
 }
 
 bool UnifiedServerEngine::drivers_at_work() const {
@@ -5244,7 +5292,8 @@ UnifiedWindowEngine::UnifiedWindowEngine(EngineConfig cfg)
             },
             [this] { return window_layer_json(win_sync_.get()); },
             [this] { return sound_scope(); },
-            [this] { return shell_.client_lock().draws_content(); }});
+            [this] { return shell_.client_lock().draws_content(); },
+            [this] { return server_identity(); }});
     shell_.sounds().set_sink([this](const char* event) { sounds_->raise(event); });
 }
 
@@ -5258,6 +5307,12 @@ std::string UnifiedWindowEngine::sound_scope() const {
     const auto info = sync::read_replicated_session_info(*win_sync_, tab->session_id);
     if (!info) return {};       // not heard yet: a choice kept without its account would never be found again
     return std::to_string(tab->session_id) + " " + tab->title + " " + info->account;
+}
+
+std::string UnifiedWindowEngine::server_identity() const {
+    if (!win_sync_) return {};
+    const auto held = win_sync_->get(kServerIdentityKind, kServerIdentityKey);
+    return held ? bytes_to_str(held->value) : std::string{};
 }
 
 WindowHost::Context UnifiedWindowEngine::window_host_context(std::uint64_t frame_seq) {
@@ -5328,7 +5383,11 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
     }
 
     // Cold launch and live replacement must advertise the restored lineage first.
-    if (pending && !await_handover) {
+    if (pending && !await_handover && sync_transport->standing()) {
+        // A server on another machine is reached later, or not at all for now: the hello goes with its first session,
+        // and the window is there meanwhile.
+        pending->on_link_reconnected();
+    } else if (pending && !await_handover) {
         if (const auto st = pending->send_hello(); !st.is_ok()) {
             return Status{Code::os, 0, "WindowSync::send_hello failed: " + st.message};
         }
@@ -5639,8 +5698,12 @@ Status UnifiedWindowEngine::render_surface_rgba(
         (void)tick_window_sync();
         sync_roster_tabs();
         window::AnimationPolicy anim{};
-        const auto phase = win_sync_->ready() ? sync::LinkPhase::Connected : sync::LinkPhase::Connecting;
-        shell_.sync_from_engine(*win_sync_, phase, 0, animation.delta_sec, anim);
+        // Core's own server child is there as long as its state is; one on another machine says how its link stands.
+        const auto standing = sync_transport_->standing();
+        const auto phase = (standing ? standing->connected : true) && win_sync_->ready() ? sync::LinkPhase::Connected
+                           : standing && !standing->problem.empty()                      ? sync::LinkPhase::Failed
+                                                                                         : sync::LinkPhase::Connecting;
+        shell_.sync_from_engine(*win_sync_, phase, standing ? standing->heard_ms_ago : 0, animation.delta_sec, anim);
         settle_sent_prompts();
     }
 
@@ -6253,10 +6316,17 @@ Status l6_sync_status(const sync::Status& status) {
 class L6ServerHandler final : public runtime::AppHandler {
 public:
     L6ServerHandler(runtime::AppHost& host, const Handle& conn, UnifiedServerEngine& eng, L6SyncTransport& transport)
-        : host_(host), conn_(conn), eng_(eng), transport_(transport) {}
+        : host_(host), conn_(conn), eng_(eng), transport_(transport), door_(eng) {}
+
+    // Windows on other machines (app/engine/window_door.h).
+    WindowDoor& door() noexcept { return door_; }
 
     Status start_server(bool recovery) {
         if (Status st = eng_.open(recovery); !st.ok()) return st;
+        // Without its door the server still serves its own window: it says why, and no window elsewhere reaches it.
+        if (Status ds = door_.open(eng_.state_dir()); !ds.ok()) {
+            std::fprintf(stderr, "nexus engine: no window on another machine can link: %s\n", ds.what.c_str());
+        }
         sync::ServerOptions sync_options;
         sync_options.expose_kind = local_window_record_kind;
         return eng_.start_sync_channel(transport_, std::move(sync_options));
@@ -6286,6 +6356,7 @@ public:
     Status push_drivers() {
         if (!eng_.server_sync()) return Status{};
         (void)eng_.tick_bus();
+        door_.pump();
         return l6_sync_status(eng_.server_sync()->tick());
     }
 
@@ -6383,6 +6454,8 @@ public:
                 !st.ok()) return refuse(st.what);
             if (Status ds = host_.begin_drain(); !ds.ok()) return ds;
             if (Status fs = host_.flush_channels(conn_); !fs.ok()) return fs;
+            // Each window elsewhere is told, and asks the server that comes next.
+            door_.close();
             // Release the exclusive store lock before the supervisor receives the frame.
             eng_.close();
             return host_.emit_handover(conn_, frame.handover.generation, ho);
@@ -6395,6 +6468,7 @@ private:
     const Handle& conn_;
     UnifiedServerEngine& eng_;
     L6SyncTransport& transport_;
+    WindowDoor door_;
     std::uint64_t last_gen_ = 0;
     std::shared_ptr<std::deque<core::interface::Channel>> deferred_replies_ =
         std::make_shared<std::deque<core::interface::Channel>>();
@@ -6402,8 +6476,10 @@ private:
 
 class L6WindowHandler final : public runtime::AppHandler {
 public:
-    L6WindowHandler(runtime::AppHost& host, const Handle& conn, UnifiedWindowEngine& win, L6SyncTransport& transport)
-        : host_(host), conn_(conn), win_(win), transport_(transport) {}
+    // `link_elsewhere`: the window's server is on another machine, over a link that is not `transport`.
+    L6WindowHandler(runtime::AppHost& host, const Handle& conn, UnifiedWindowEngine& win, L6SyncTransport& transport,
+                    bool link_elsewhere)
+        : host_(host), conn_(conn), win_(win), transport_(transport), link_elsewhere_(link_elsewhere) {}
 
     Status on_handover(std::uint64_t generation, const std::vector<std::uint8_t>& payload) override {
         last_gen_ = generation;
@@ -6417,7 +6493,9 @@ public:
 
     Status on_heartbeat(const core::interface::Heartbeat& beat) override {
         if (Status st = host_.send_heartbeat(conn_, beat.round); !st.ok()) return st;
-        return l6_sync_status(win_.tick_window_sync());
+        const auto synced = win_.tick_window_sync();
+        // A server on another machine that cannot be read (another wire version) ends the link, never the window.
+        return link_elsewhere_ ? Status{} : l6_sync_status(synced);
     }
 
     Status on_frame_tick(const core::interface::FrameTick& tick) override {
@@ -6472,7 +6550,8 @@ public:
     Status on_channel(const core::interface::Channel& ch) override {
         if (L6SyncTransport::handles(ch)) {
             if (Status st = transport_.accept(ch); !st.ok()) return st;
-            return l6_sync_status(win_.tick_window_sync());
+            const auto synced = win_.tick_window_sync();
+            return link_elsewhere_ ? Status{} : l6_sync_status(synced);
         }
         if (ch.op != core::interface::ChannelOp::data) return Status{};
         if (ch.name == "echo") {
@@ -6516,6 +6595,7 @@ private:
     const Handle& conn_;
     UnifiedWindowEngine& win_;
     L6SyncTransport& transport_;
+    bool link_elsewhere_ = false;
     std::unique_ptr<application::SurfaceBridge> surface_;
 #if defined(__APPLE__)
     core::window::TextCaret last_sent_caret_{};
@@ -6690,7 +6770,8 @@ int run_unified_l6_side(
                     return static_cast<int>(ps.code);
                 }
                 if (!server_eng.has_active_async_work() && !handler.has_deferred_replies()) {
-                    wait_for_message(borrowed.handle, server_wait_ms(server_eng.drivers_at_work()));
+                    wait_for_message(borrowed.handle, handler.door().wait_ms(server_wait_ms(server_eng.drivers_at_work())),
+                                     handler.door().sockets());
                 }
             } else if (!got_msg) {
                 wait_for_message(borrowed.handle, kDriversQuietWaitMs);
@@ -6711,12 +6792,31 @@ int run_unified_l6_side(
             }
         }
     }
+    // The server this window is for: core's own, or the one the person's client config names on another machine.
+    std::unique_ptr<RemoteLink> elsewhere;
+    {
+        std::string client_dir;
+        if (resolve_state_dir(cfg.state_dir, std::getenv("NEXUS_ENGINE_STATE_DIR"), std::getenv("NEXUS_APP_ROOT"),
+                              client_dir).ok()) {
+            const ServerChoice server = load_server_choice(client_dir);
+            if (!server.problem.empty()) std::fprintf(stderr, "nexus window: %s\n", server.problem.c_str());
+            if (!server.host.empty()) {
+                RemoteLink::Options link;
+                link.bootstrap.target = server.host;
+                link.bootstrap.ssh_program = "/usr/bin/ssh";
+                link.bootstrap.remote_command = server.command.empty() ? default_link_command() : server.command;
+                elsewhere = std::make_unique<RemoteLink>(std::move(link));
+            }
+        }
+    }
+    sync::ChannelTransport& server_link =
+        elsewhere ? static_cast<sync::ChannelTransport&>(*elsewhere) : static_cast<sync::ChannelTransport&>(transport);
     UnifiedWindowEngine win_eng(cfg);
-    if (Status os = win_eng.open(&transport, hcfg.require_handover); !os.ok()) {
+    if (Status os = win_eng.open(&server_link, hcfg.require_handover); !os.ok()) {
         write_opt_error(options, os.what);
         return static_cast<int>(os.code);
     }
-    L6WindowHandler handler(host, borrowed.handle, win_eng, transport);
+    L6WindowHandler handler(host, borrowed.handle, win_eng, transport, elsewhere != nullptr);
     if (!cfg.game_root().empty()) {
         handler.set_default_surface("scripts/sprint/dashboard.star", "build_sprint_dashboard");
     }

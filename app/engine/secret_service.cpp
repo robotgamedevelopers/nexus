@@ -205,22 +205,24 @@ SecretService::SecretService(Env env, const std::string& state_dir) : env_(std::
         if (done) done(reply);
     };
     h.log = [](const std::string& line) { std::fprintf(stderr, "nexus engine: %s\n", line.c_str()); };
-    h.changed = [this] { if (link_) link_->changed(); };
+    h.changed = [this] {
+        for (const auto& [name, link] : links_) link->changed();
+    };
     h.takers = [this] { return window_linked(); };
     h.now_ms = [this] { return env_.now_ms ? env_.now_ms() : std::uint64_t{0}; };
     hub_ = std::make_unique<signin::SignInHub>(std::move(h), keeper_.get());
 }
 
 SecretService::~SecretService() {
-    detach();
+    while (!links_.empty()) detach(links_.begin()->first);
     waiting_.clear();   // the engine is closing: its AIs' calls end with it
     hub_->drop();
 }
 
 std::string SecretService::session_name(signin::SessionId id) const { return std::to_string(id); }
 
-void SecretService::attach(sync::ChannelTransport& transport) {
-    detach();
+void SecretService::attach(std::uint64_t window, sync::ChannelTransport& transport) {
+    detach(window);
     signin::PrivateServer::Hooks hooks;
     hooks.state = [this](const std::string& window) { return hub_->state_for(window); };
     hooks.act = [this](const std::string& window, const signin::PrivateAction& action) { return hub_->act(window, action); };
@@ -230,12 +232,15 @@ void SecretService::attach(sync::ChannelTransport& transport) {
         // What was refused while no window could show it, or was put away unanswered with the last one.
         for (const std::string& a : held_) ask_again(a);
     };
-    link_ = std::make_unique<signin::PrivateServer>(transport, std::move(hooks));
+    links_[window] = std::make_unique<signin::PrivateServer>(transport, std::move(hooks));
 }
 
-void SecretService::detach() {
+void SecretService::detach(std::uint64_t window) {
     // Moved out first: the link's end lets its window's sign-ins go, which would tell the link that is going.
-    const std::unique_ptr<signin::PrivateServer> going = std::move(link_);
+    const auto it = links_.find(window);
+    if (it == links_.end()) return;
+    const std::unique_ptr<signin::PrivateServer> going = std::move(it->second);
+    links_.erase(it);
 }
 
 void SecretService::ask_again(const std::string& account) { hub_->report_signed_in(account, false); }
@@ -287,10 +292,10 @@ void SecretService::follow_holds() {
 
 void SecretService::tick() {
     follow_holds();
-    if (link_) link_->tick();
+    for (const auto& [name, link] : links_) link->tick();
     const auto at = hub_->wake_at();
     if (at && env_.now_ms && *at <= env_.now_ms()) hub_->tick();
-    if (link_) link_->tick();   // what that changed goes now, not a beat later
+    for (const auto& [name, link] : links_) link->tick();   // what that changed goes now, not a beat later
 }
 
 std::string SecretService::ask(std::uint64_t session, const std::string& account, const std::string& what,

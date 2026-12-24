@@ -240,6 +240,10 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/window_key_rules.cpp
         engine/window_keys.h
         engine/window_keys.cpp
+        engine/remote_link.h
+        engine/remote_link.cpp
+        engine/window_door.h
+        engine/window_door.cpp
         engine/window_state.h
         engine/window_state.cpp
         engine/window_sections/cursor.cpp
@@ -747,6 +751,16 @@ if(NEXUS_UNIFIED_ENGINE)
         if(NOT WIN32)
             # The window's link comes back after its server restarted, with answers lost: real link sessions in memory.
             # Not on Windows, whose server reads no reply image from its disk yet.
+            # A window on another machine: the real `core link` run by a stand-in ssh, the door, the link's thread and UDP
+            # on loopback. Real time: the link's own thread keeps it.
+            add_executable(app_engine_desktop_remote_window_test tests/engine_desktop_remote_window_test.cpp)
+            target_link_libraries(app_engine_desktop_remote_window_test PRIVATE nexus_app_engine)
+            target_compile_options(app_engine_desktop_remote_window_test PRIVATE ${app_warnings})
+            target_compile_definitions(app_engine_desktop_remote_window_test PRIVATE NEXUS_CORE_BIN="$<TARGET_FILE:nexus_core>")
+            add_dependencies(app_engine_desktop_remote_window_test nexus_core)
+            add_test(NAME app_engine_desktop_remote_window_test COMMAND app_engine_desktop_remote_window_test
+                "${CMAKE_CURRENT_SOURCE_DIR}/..")
+            set_tests_properties(app_engine_desktop_remote_window_test PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
             add_executable(app_engine_desktop_link_reconnect_test tests/engine_desktop_link_reconnect_test.cpp)
             target_link_libraries(app_engine_desktop_link_reconnect_test PRIVATE nexus_app_engine)
             target_compile_options(app_engine_desktop_link_reconnect_test PRIVATE ${app_warnings})

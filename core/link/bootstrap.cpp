@@ -265,7 +265,9 @@ Status bootstrap(const BootstrapOptions& opts, Clock& clock, CommandRunner& runn
     if (Status ips = resolve_host_address(target_host, ip); !ips.ok()) return ips;
     int code = -1; std::string raw;
     ScrubBuf<std::string> scrub_raw{raw};
-    if (Status rs = runner.run(bootstrap_argv(opts), opts.timeout_ms, clock, code, raw); !rs.ok()) return rs;
+    BootstrapOptions asked = opts;
+    if (opts.bind_resolved_address) asked.bind_address = ip;
+    if (Status rs = runner.run(bootstrap_argv(asked), opts.timeout_ms, clock, code, raw); !rs.ok()) return rs;
     if (code != 0) return Status{Code::os, code, "ssh bootstrap exited " + std::to_string(code)};
     ConnectInfo ci;
     if (Status cs = parse_connect(raw, ci); !cs.ok()) return cs;
