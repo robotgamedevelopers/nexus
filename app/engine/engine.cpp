@@ -2149,8 +2149,8 @@ Status UnifiedServerEngine::open_components(
 #endif
         bcfg.directory.broker_agent_socket = broker_dir + "/agent.sock";
     }
-    // Row 1.19: the deploy logins (action login), from the server profile's config.json where v1 keeps it, read at each
-    // call. A list that cannot be read gives no AI a route, and the server's log says why.
+    // Row 1.19: the deploy logins (action login), from the server profile's config.json, at v1's place in the server
+    // directory, read at each call. A list that cannot be read gives no AI a route, and the server's log says why.
     bcfg.directory.ssh_logins_now = [path = cfg_.state_dir + "/profile/config.json"]() {
         std::string why;
         std::vector<broker::SshLoginEntry> logins = broker::read_ssh_logins(path, broker::ssh_login_server_login(), why);

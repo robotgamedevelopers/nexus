@@ -326,9 +326,14 @@ bool read_fleet_registry_address(const std::string& path, FleetRegistryAddress& 
     JsonValue doc;
     bool ok = parse_json(text, doc, cwhy) && doc.is_object();
     if (ok) {
-        for (const auto& [key, to] : {std::pair<const char*, std::string*>{"dsn", &out.dsn},
-                                      std::pair<const char*, std::string*>{"passwordSecret", &out.password_secret}}) {
-            if (doc.find(key) != nullptr && !doc.get_string(key, *to)) ok = false;
+        // As Go's encoding/json reads it in v1: a name matches without case, the last one given holds, a null keeps the
+        // default, and other names are nothing to it.
+        for (const auto& [key, value] : doc.object_val) {
+            const std::string name = lower_trimmed(key);
+            std::string* to = name == "dsn" ? &out.dsn : name == "passwordsecret" ? &out.password_secret : nullptr;
+            if (to == nullptr || value.is_null()) continue;
+            if (value.is_string()) *to = value.string_val;
+            else ok = false;
         }
     }
     const auto name_char = [](unsigned char c) { return std::isalnum(c) || c == '_'; };
