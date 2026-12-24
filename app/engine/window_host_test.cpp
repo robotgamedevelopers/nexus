@@ -363,7 +363,7 @@ void late_calls() {
     rig.tab(2, "bo");
     (void)rig.shell.select_tab(1, 0.0);
     check(rig.paint(), "a good window");
-    const auto calls = [&, before = rig.host.frame_calls()]() mutable {
+    auto calls = [&, before = rig.host.frame_calls()]() mutable {
         return rig.host.frame_calls() - std::exchange(before, rig.host.frame_calls());
     };
     const auto lined = [&] { return has(rig.painter->shown, " | "); };
