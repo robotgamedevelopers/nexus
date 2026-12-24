@@ -56,7 +56,7 @@ public:
         (run ? ran : looked).push_back(job);
         std::string said = run ? "nexus-job-started " + job + "\n" : std::string();
         said += ended[job] ? "nexus-job-exit " + job + " 0 0\n" : "nexus-job-running " + job + " 0\n";
-        if (cb.on_raw_chunk) cb.on_raw_chunk(engine::WalledStreamKind::stdout_stream, said);
+        if (cb.on_raw_chunk) cb.on_raw_chunk(engine::WalledStreamKind::Stdout, said);
         return {};
     }
 };
