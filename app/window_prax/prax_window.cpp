@@ -407,6 +407,13 @@ bool PraxWindow::offer(const core::interface::Input& input) {
     const bool key = input.kind == InputKind::key_down || input.kind == InputKind::key_up;
     w.frame->chord = key ? engine::key_chord(input) : std::string();
     w.frame->command_held = command_held(input);
+    if (w.captured != nullptr && input.kind == InputKind::pointer_down && input.button == 0) {
+        // Its release never came: the press it held is over before this one begins.
+        PrAppEvent over{};
+        over.kind = PrAppEventKind_PointerCancel;
+        over.pointer = event.pointer;
+        (void)std::exchange(w.captured, nullptr)->event(*w.frame, over);
+    }
     const bool ends = (input.kind == InputKind::pointer_up && input.button == 0) || input.kind == InputKind::pointer_cancel;
     if (w.captured != nullptr && (ends || input.kind == InputKind::pointer_move)) {
         Element* const holder = ends ? std::exchange(w.captured, nullptr) : w.captured;
