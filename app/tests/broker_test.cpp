@@ -303,17 +303,31 @@ void test_caller_spoofing_and_secrets_exec_scope() {
     CHECK(exec_non_admin.find("v2-secrets-exec-scope") != std::string::npos);
     CHECK(runner.specs.empty());
 
-    // Admin CHILD must ALSO fail secrets.exec.
+    // A child of an ordinary AI is refused like its parent.
+    CallerContext plain_child = non_admin;
+    plain_child.is_child = true;
+    const std::string exec_plain_child = extract_text(
+        call_tool_json(srv, plain_child, 31, "nexus_secrets",
+                       R"({"action":"exec","only":["API_KEY_DEMO"],"command":["/bin/echo","hi"]})"), is_err);
+    CHECK(is_err && exec_plain_child.find("v2-secrets-exec-scope") != std::string::npos && runner.specs.empty());
+
+    // A child of the admin is allowed, as in v1: no value comes back, and the audit record says it was a child.
     CallerContext admin_child = non_admin;
     admin_child.ai_name = "emma";
     admin_child.owner = "glenn";
     admin_child.is_admin = true;
     admin_child.is_child = true;
     const std::string exec_child = extract_text(
-        call_tool_json(srv, admin_child, 4, "nexus_secrets", R"({"action":"exec","command":["/bin/echo","hi"]})"), is_err);
-    CHECK(is_err && runner.specs.empty());
+        call_tool_json(srv, admin_child, 4, "nexus_secrets",
+                       R"({"action":"exec","only":["API_KEY_DEMO"],"command":["/bin/echo","hi"]})"), is_err);
+    CHECK(!is_err && runner.specs.size() == 1);
+    CHECK(exec_child.find("SECRETS EXEC EXIT 0") != std::string::npos);
+    CHECK(exec_child.find("top-secret-demo-val") == std::string::npos);
+    CHECK(audit.snapshot().back().is_child && audit.snapshot().back().caller_ai == "emma" &&
+          audit.snapshot().back().action == "exec");
+    runner.specs.clear();
 
-    // Non-child admin succeeds AND output secret is redacted!
+    // The admin itself succeeds AND output secret is redacted!
     CallerContext admin = admin_child;
     admin.is_child = false;
     const std::string exec_ok = extract_text(
@@ -325,12 +339,13 @@ void test_caller_spoofing_and_secrets_exec_scope() {
     CHECK(exec_ok.find("<REDACTED>") != std::string::npos);
     CHECK(exec_ok.find("SECRETS EXEC EXIT 0") != std::string::npos);
 
-    // Every single one of those 5 calls was audited with true server caller identity.
+    // Every single one of those 6 calls was audited with true server caller identity.
     const auto recs = audit.snapshot();
-    CHECK(recs.size() == 5);
+    CHECK(recs.size() == 6);
     CHECK(recs[0].caller_ai == "muse" && recs[0].outcome == "refused");
     CHECK(recs[2].caller_ai == "muse" && recs[2].outcome == "refused");
-    CHECK(recs[4].caller_ai == "emma" && recs[4].outcome == "ok");
+    CHECK(recs[3].caller_ai == "muse" && recs[3].is_child && recs[3].outcome == "refused");
+    CHECK(recs[5].caller_ai == "emma" && !recs[5].is_child && recs[5].outcome == "ok");
 }
 
 void test_ssh_owner_domains_pq_flags_and_auto_ledger() {

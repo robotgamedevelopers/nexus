@@ -653,6 +653,20 @@ void test_compat_import_and_redactor() {
     CHECK(!contains(scrubbed, "testkeymaterial") && !contains(scrubbed, age_sk_str));
     CHECK(contains(scrubbed, "Authorization: Bearer [REDACTED:AUTH_TOKEN]"));
 
+    // An exact value however short, and nothing after it lost at a chunk's end (nexus_secrets exec's own redactor).
+    {
+        RedactorConfig exact_only;
+        exact_only.scrub_structural_keys = false;
+        Redactor pin(exact_only);
+        pin.add_exact("SHORT_PIN", SecretBytes(std::string_view("7Q")));
+        StreamRedactor by_chunk(pin);
+        std::string got = by_chunk.feed("x 7Q abc");
+        got += by_chunk.feed("def 7");
+        got += by_chunk.feed("Qghi");
+        got += by_chunk.finish();
+        CHECK(got == "x <SHORT_PIN> abcdef <SHORT_PIN>ghi");
+    }
+
     // StreamRedactor fed in tiny 5-byte chunks must leak zero fragments across chunk splits
     StreamRedactor sred(red);
     std::string stream_out;

@@ -279,7 +279,9 @@ std::string StreamRedactor::feed(std::string_view chunk) {
             out.append("[REDACTED:TOKEN]");
             swallowing_secret_token_ = true;
         }
-    } else if (emit_len > 0 && is_token_char(static_cast<unsigned char>(buffer_[emit_len - 1])) && out != slice) {
+        // Without the structural patterns, only whole values go: what follows one is the program's own output, and the
+        // holdback already keeps a value split between two chunks whole.
+    } else if (redactor_.cfg_.scrub_structural_keys && emit_len > 0 && is_token_char(static_cast<unsigned char>(buffer_[emit_len - 1])) && out != slice) {
         while (emit_len < buffer_.size() && is_token_char(static_cast<unsigned char>(buffer_[emit_len]))) ++emit_len;
         swallowing_secret_token_ = (emit_len == buffer_.size());
     }

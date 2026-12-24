@@ -1366,10 +1366,11 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
     } else if (query.tool == "nexus_secrets") {
         dec.capability = "secrets." + query.action;
         if (query.action == "exec") {
-            if (!query.caller.is_admin || query.caller.is_child) {
+            // The seat's admin mark decides, for its children too, as in v1: the audit record says which it was.
+            if (!query.caller.is_admin) {
                 dec.allowed = false;
                 dec.reason = "SEC REFUSED (v2-secrets-exec-scope): nexus_secrets exec is allowed only for "
-                             "non-child admin AIs; use brokered tools (nexus_ssh, nexus_github, nexus_bsky, "
+                             "the admin AI and its children; use brokered tools (nexus_ssh, nexus_github, nexus_bsky, "
                              "nexus_mail, nexus_discord) instead.";
                 return dec;
             }
