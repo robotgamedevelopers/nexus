@@ -1405,6 +1405,10 @@ Status local_pair(Handle& a, Handle& b) {
     ::setsockopt(fds[0], SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
     ::setsockopt(fds[1], SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
 #endif
+    // Room for a few frames of what passes: macOS gives 8 KiB, and a sender that does not wait would get no more than that
+    // through in each turn of its loop. The system may give less.
+    const int room = 1024 * 1024;
+    for (const int fd : fds) (void)::setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &room, sizeof room);
     a = std::move(first);
     b = std::move(second);
     return Status{};
