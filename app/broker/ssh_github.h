@@ -60,7 +60,7 @@ struct BrokerInfraResult {
     std::string action;
     AccessDomain domain = AccessDomain::robotgamedevelopers;
     std::vector<std::string> key_names;
-    // What the audit record says of a call that did not succeed, when it is not a refusal's own text: never the output.
+    // What the audit record says of a call that did not succeed, in place of `text` (nexus_secrets exec: never its output).
     std::string audit_reason = {};
 };
 
