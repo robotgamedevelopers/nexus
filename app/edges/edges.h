@@ -458,18 +458,33 @@ struct UntrustedEdgeEnvelope {
 enum class Verdict { pass = 1, fail, busy, refused };
 const char* verdict_name(Verdict v);
 
+// A directory one seat's deals may use for source_repo_dir and work_root (audit r2, identity A).
+struct BenchRoot {
+    std::string principal;
+    std::string root;
+};
+
 struct BenchConfig {
     std::string machine_name;
     WallSpec worker_wall;
     PqTlsPolicy channel_tls_policy;
     std::int64_t default_deadline_seconds = 600;
+    // The roots each seat owns on this worker. A deal's source_repo_dir and work_root must lie inside one of the
+    // bound caller's roots (after symlinks are resolved); a seat with none is refused every deal.
+    std::vector<BenchRoot> caller_roots;
+};
+
+// What the transport knows of the channel a deal arrived on: the seat it authenticated and the TLS session it
+// completed. The server fills it; it is never read from the deal (identity is bound at the transport).
+struct BenchChannel {
+    CallerIdentity caller;
+    TlsHandshakeInfo tls;
 };
 
 struct WorkDealRequest {
     std::string deal_id;
     std::string card_id;
-    CallerIdentity caller;
-    TlsHandshakeInfo channel_tls;
+    CallerIdentity caller;  // optional claim: empty, or exactly the channel's caller; anything else is refused
     RepoRef repo;
     std::string source_repo_dir;
     std::string mirror_path;
@@ -500,7 +515,9 @@ public:
     BenchWorker(GitEngine& git, JobManager& jobs, ReservePool& reserve, Clock& clock, AuditLog& audit,
                 BenchConfig cfg, const Redactor* redactor = nullptr);
 
-    [[nodiscard]] Status run_deal(const WorkDealRequest& req, WorkDealResult& out);
+    // Runs one deal for the seat bound to channel. source_repo_dir must be a local repo granted (GitPolicy
+    // local_repo_grants) as req.repo, and it and work_root must lie in the bound seat's caller_roots.
+    [[nodiscard]] Status run_deal(const BenchChannel& channel, const WorkDealRequest& req, WorkDealResult& out);
 
 private:
     GitEngine& git_;
