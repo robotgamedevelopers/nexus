@@ -111,7 +111,8 @@ if(NOT rc EQUAL 1 OR NOT err MATCHES "made while v1 ran")
 endif()
 # A new import, with no v1 holding its lock: released, and it held nothing back.
 set(to "${to}-stopped")
-execute_process(COMMAND "${ENGINE}" import --from "${v1}" --to "${to}"
+file(MAKE_DIRECTORY "${v1}-home")
+execute_process(COMMAND "${ENGINE}" import --from "${v1}" --to "${to}" --home "${v1}-home"
                 RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
 if(NOT rc EQUAL 0)
     message(FATAL_ERROR "engine_import_cli_test: the import of a stopped v1 exited ${rc}: ${out}${err}")

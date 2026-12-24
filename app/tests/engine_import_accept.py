@@ -309,22 +309,25 @@ def secrets(v1, home):
     def settings(name):
         return json.loads(read(os.path.join(config, name)) or b"{}")
 
-    ais, given = settings("ais.json").get("ais", []), settings("credentials.json")
+    ais, given = settings("ais.json"), settings("credentials.json")
+    ais = ais.get("ais", ais.get("friends", []))  # v1.0.80 reads the older name too
     store = os.path.join(home or "", ".config", "nova-secrets")
     admin = next((a["name"] for a in ais if a.get("admin")), None)
-    held = set()
+    held, servers = set(), set()
     if home and admin and os.path.isdir(store):
         seats = {f[:-4] for f in os.listdir(store) if f.endswith(".key") and f != "recovery.key"}
         machines, host = seats - {"nexus-server"}, os.uname().nodename.split(".")[0]
         for seat in (seats & {"nexus-server"}) | (machines if len(machines) == 1 else machines & {host}):
             for tail in (".yaml", ".grants.yaml"):
-                held |= sops_names(os.path.join(store, "store", seat + tail))
+                names = sops_names(os.path.join(store, "store", seat + tail))
+                held |= names
+                servers |= names if seat == "nexus-server" else set()  # what v1's own Discord, mail and Bluesky calls read
         out |= {(who, name) for who in (admin.encode(), b"server") for name in held}
     for a in ais:
         mine = given.get("ais", {}).get(a["name"], {})
-        for service in ("discord", "mail", "bsky"):
+        for service, kind in (("discord", b"DISCORD_"), ("mail", b"MOX_"), ("bsky", b"BSKY_")):
             name = given.get(service, {}).get(mine.get(service), {}).get("secret", "").encode()
-            if name in held:
+            if name in servers and name.startswith(kind):
                 out.add((a["name"].encode(), name))
         vault = os.path.join(v1, "vault", a["name"])
         for account in os.listdir(vault) if os.path.isdir(vault) else []:

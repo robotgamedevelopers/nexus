@@ -162,6 +162,7 @@ public:
         fs::remove_all(to_, ec);
         ImportOptions o;
         o.from = v1_;
+        o.home_dir = v1_ + "-home";
         o.to = to_;
         ImportReport rep;
         if (const Status st = run_import(o, rep); !st.ok()) die("the import failed: " + st.message);
@@ -334,6 +335,7 @@ int main(int argc, char** argv) {
     char resolved[PATH_MAX];
     const std::string root = ::realpath(base.c_str(), resolved) != nullptr ? std::string(resolved) : base;
     nexus::app::migration::testing::make_v1_for_gate(root + "/v1");
+    fs::create_directories(root + "/v1-home");
 
     nexus::app::store::Rng rng(seed);
     {

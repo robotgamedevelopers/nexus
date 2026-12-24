@@ -85,19 +85,23 @@ Status decode_owed(const std::string& key, const store::Bytes& raw, Owed& out) {
 std::string str_of(const store::Bytes& b) { return std::string(b.begin(), b.end()); }
 store::Bytes bytes_of(const std::string& s) { return store::Bytes(s.begin(), s.end()); }
 
+constexpr const char* kImportAgain =
+    "with v1 stopped, import into a new directory and release that one; remove this one and its <directory>-vault-wrap, which "
+    "hold every AI's secrets where v1's walls do not keep its AIs out";
+
 // Whether opts.from is the directory the import was made from (its receipt's `from` line: a copy of a running v1 has a
 // free lock and the same bytes), and what the import read there is byte for byte as it was (the `read` lines; a file with
 // no line was not there; one that holds a secret has a stamp in place of a hash, and is not opened to read: its inode and
-// times say whether it was written since). v1 went on working if not: it may have given the held mail, sent a wake or run a prompt since,
+// times say whether it was written since; a directory of secrets has the names in it). v1 went on working if not: it may have given the held mail, sent a wake or run a prompt since,
 // and what the import holds back would then run twice, and what v1 wrote since would be missing from v2. Not looked at
 // again: a placed build and a note's files, which v1 never changes once written (a note is in notes/notes).
-Status v1_as_imported(store::Fs& os, const GateOptions& opts) {
+Status v1_as_imported(store::Fs& os, const GateOptions& opts, std::vector<std::string>& notices) {
     const std::string path = opts.to + "/" + kImportReceiptName;
     store::Bytes raw;
     if (const auto rs = os.read_whole(path, raw); !rs.is_ok()) {
         return Status::IoError("release: the import's receipt " + path + " does not read: " + rs.message());
     }
-    std::string from, home;
+    std::string from, home, client;
     bool whole = false;
     struct Then {
         std::uint64_t size = 0;
@@ -112,6 +116,7 @@ Status v1_as_imported(store::Fs& os, const GateOptions& opts) {
         at = nl + 1;
         if (line.rfind("from\t", 0) == 0) from = line.substr(5);
         if (line.rfind("home\t", 0) == 0) home = line.substr(5);
+        if (line.rfind("client\t", 0) == 0) client = line.substr(7);
         if (line == "stopped\t1") whole = true;
         if (line.rfind("read\t", 0) != 0) continue;
         const std::size_t size_at = line.find('\t', 5);
@@ -124,7 +129,7 @@ Status v1_as_imported(store::Fs& os, const GateOptions& opts) {
         const std::string stamp = line.substr(std::min(sha_end + 1, line.size()));
         // Of the two other directories, the secrets only: the rest of them v1's server does not write.
         if (rel.rfind("builds/", 0) == 0 || rel.rfind("notes/files/", 0) == 0 || rel.rfind("client:", 0) == 0 ||
-            (rel.rfind("home:", 0) == 0 && sha != "-")) {
+            (rel.rfind("home:", 0) == 0 && sha != "-" && sha != kV1Absent && rel.back() != '/')) {
             continue;
         }
         // A file read twice: its longest read is the whole of it (a house file is read again only as far as its last
@@ -135,7 +140,15 @@ Status v1_as_imported(store::Fs& os, const GateOptions& opts) {
     if (!whole) {
         return Status::Refused("release: this import was made while v1 ran (or could not be confirmed stopped), so it carries "
                                "no secret and no sign-in",
-                               "with v1 stopped, import into a new directory and release that one");
+                               kImportAgain);
+    }
+    if (home.empty()) {
+        return Status::Refused("release: this import was made without --home, so it carries nothing of the login's secret "
+                               "store: the admin's secrets, and what v2's server and the AIs' mailboxes and bots sign in with",
+                               kImportAgain);
+    }
+    if (client.empty()) {
+        notices.push_back("this import was made without --client, so nothing of v1's window is in it");
     }
     std::unique_ptr<V1Source> v1;
     if (const Status st = V1Source::open(opts.from, v1); !st.ok()) return st;
@@ -155,16 +168,21 @@ Status v1_as_imported(store::Fs& os, const GateOptions& opts) {
     std::unique_ptr<V1Source> person;
     for (const auto& [rel, then] : read) {
         bool exists = false, same = false;
-        if (then.sha256 == "-") {
-            const bool at_home = rel.rfind("home:", 0) == 0;
-            if (at_home && !person) {
-                if (const Status st = V1Source::open(home, person); !st.ok()) return st;
-            }
+        const bool at_home = rel.rfind("home:", 0) == 0;
+        if (at_home && !person) {
+            if (const Status st = V1Source::open(home, person); !st.ok()) return st;
+        }
+        V1Source& in = at_home ? *person : *v1;
+        const std::string path = at_home ? rel.substr(5) : rel;
+        if (!path.empty() && path.back() == '/') {
+            std::vector<V1DirEntry> now;
+            if (const Status st = in.list_secrets_dir(path.substr(0, path.size() - 1), now, exists); !st.ok()) return st;
+            same = in.reads().back().sha256 == then.sha256;
+        } else if (then.sha256 == "-" || then.sha256 == kV1Absent) {
             std::uint64_t size = 0;
             std::string stamp;
-            const Status st = (at_home ? person : v1)->stamp_file(at_home ? rel.substr(5) : rel, size, stamp, exists);
-            if (!st.ok()) return st;
-            same = exists && size == then.size && stamp == then.stamp;
+            if (const Status st = in.stamp_file(path, size, stamp, exists); !st.ok()) return st;
+            same = then.sha256 == kV1Absent ? !exists : exists && size == then.size && stamp == then.stamp;
         } else {
             const Status st = v1->stream_file(rel, [](std::string_view) { return Status::Ok(); }, exists);
             if (!st.ok()) return st;
@@ -174,7 +192,7 @@ Status v1_as_imported(store::Fs& os, const GateOptions& opts) {
         if (!same) {
             return Status::Refused("release: v1's " + rel + " is not what this import read: v1 went on "
                                    "working after the import",
-                                   "with v1 stopped, import into a new directory and release that one");
+                                   kImportAgain);
         }
     }
     return Status::Ok();
@@ -426,7 +444,7 @@ Status release_v1_gate(const GateOptions& opts, GateReport& report) {
     if (const Status s = lock.take(opts.from); !s.ok()) return s;
     if (opts.observer) opts.observer->on_step("locked", nullptr);
 
-    if (const Status s = v1_as_imported(*os, opts); !s.ok()) return s;
+    if (const Status s = v1_as_imported(*os, opts, rep.notices); !s.ok()) return s;
 
     // An import that wrote no records (a v1 with neither a session store nor notes) held nothing back.
     struct stat sst {};

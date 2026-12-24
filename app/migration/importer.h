@@ -79,7 +79,10 @@ struct V1ReadBounds {
 
 // One file the importer read from v1, as it was read: the receipt lists these. A file that holds a secret (read_secret)
 // has "-" for its SHA-256: nothing of a value, not even its hash, is kept. What says later whether it is still the file
-// that was read is its stamp: inode, modification and change time.
+// that was read is its stamp: inode, modification and change time. One that was looked for and not there has kV1Absent, and
+// one line for a directory of secrets has its path with a "/" at the end, how many entries it had, and a SHA-256 of their
+// names (V1Source::list_secrets_dir): so that a secret made after the import is seen too.
+inline constexpr std::string_view kV1Absent = "absent";
 struct V1ReadRecord {
     std::string rel_path;
     std::uint64_t size = 0;
@@ -199,6 +202,9 @@ public:
 
     // Lists a directory ("" is the v1 directory itself). Missing: exists = false and Ok.
     [[nodiscard]] Status list_dir(std::string_view rel, std::vector<V1DirEntry>& out, bool& exists);
+
+    // list_dir, and a line of the receipt with what was in it (V1ReadRecord), which the gate compares.
+    [[nodiscard]] Status list_secrets_dir(std::string_view rel, std::vector<V1DirEntry>& out, bool& exists);
 
     // Every file read so far of this directory, in the order read; all_reads() adds the other two directories'.
     const std::vector<V1ReadRecord>& reads() const noexcept { return reads_; }
@@ -419,8 +425,8 @@ std::unique_ptr<ImportKind> make_timers_kind();
 std::unique_ptr<ImportKind> make_dashboards_kind();
 
 // Secrets and Claude's sign-ins (docs/design/import-decisions.md kinds 1, 2 and 4), at the switch only: the login's
-// nova-secrets store (--home) into the admin's vault seat, each AI's vault into its own, each account's Claude login into
-// the seat of the first AI that has the account. importer_secrets.cpp says what maps to what. Count: the values carried;
+// nova-secrets store (--home) into the admin's vault seat and the server's, each AI's vault into its own, each account's
+// Claude login into the server's. importer_secrets.cpp says what maps to what. Count: the values carried;
 // the checksum is over their seats and names alone.
 std::unique_ptr<ImportKind> make_secrets_kind();
 
@@ -468,7 +474,8 @@ struct ImportReport {
     std::uint64_t from_inode = 0;  // that directory's, by which the gate knows it again
     std::string to;    // canonical
     bool stopped = false;  // V1Source::stopped: only then is everything carried, and only such an import is released
-    std::string home;      // the home's canonical path, when the run was given one
+    std::string home;      // the home's canonical path, when the run was given one: only then can it be released
+    std::string client;    // the window directory's
     std::vector<std::pair<std::string, KindTally>> kinds;
     std::vector<V1ReadRecord> v1_reads;
     std::vector<V1LinkRecord> v1_links;

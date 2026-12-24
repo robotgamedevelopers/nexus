@@ -306,7 +306,9 @@ int main(int argc, char** argv) {
     if (mode == "import") {
         if (import_from.empty() || import_to.empty()) {
             std::fprintf(stderr, "nexus-engine import: --from <v1 server dir> and --to <new v2 state dir> required "
-                                 "(with --release-v1: --to is the imported state dir)\n");
+                                 "(with --release-v1: --to is the imported state dir); at the switch also --home <the home "
+                                 "of v1's login>, whose secret store an import needs to be released, and --client <v1's "
+                                 "window dir, ~/.nexus/client>\n");
             return 2;
         }
         // The swap step (app/migration/importer_gate.h): once v1 is stopped, give v2 what the import held back.

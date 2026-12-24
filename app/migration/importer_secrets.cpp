@@ -99,12 +99,14 @@ Status open_store(V1Source& in, const std::string& dir, const std::string& seat,
     vlt::SecretBytes key;
     bool exists = false;
     if (const Status st = in.read_secret(key_rel, kMaxKeyFile, key, exists); !st.ok()) return st;
+    bool any = false;
     for (const char* tail : {".yaml", ".grants.yaml"}) {
         const std::string rel = dir + "/store/" + seat + tail;
         vlt::SecretBytes doc;
         bool there = false;
         if (const Status st = in.read_secret(rel, kMaxStoreFile, doc, there); !st.ok()) return st;
         if (!there) continue;
+        any = true;
         if (!exists) return Status::Refused("import: secrets: " + rel + " is there and its key " + key_rel + " is not");
         vlt::Status opened = vlt::Status::fail(vlt::ErrorCode::missing_key, "the key file holds no age identity");
         Values got;
@@ -121,6 +123,7 @@ Status open_store(V1Source& in, const std::string& dir, const std::string& seat,
             }
         }
     }
+    if (exists && !any) notices.push_back(key_rel + " has no store/" + seat + ".yaml to open: nothing carried from it");
     return Status::Ok();
 }
 
@@ -174,7 +177,7 @@ public:
             return Status::Refused("import: secrets: the vault's wrapping key: " + ws.message);
         }
         notices_.push_back("the vault's wrapping key is in " + wrap->directory() + ": keep the two together, and remove both "
-                           "if this import is not used");
+                           "before v1 is started again, whose walls do not keep its AIs out of them");
         vlt::VaultStore store(v2.root() + "/vault", wrap, mas_owner_);
         if (const auto vs = store.load(); !vs.ok()) return failed("the vault does not open", vs);
         // Every seat the engine makes at its first open (engine.cpp), as it makes them.
@@ -289,7 +292,7 @@ private:
         }
         std::vector<V1DirEntry> files;
         bool exists = false;
-        if (const Status st = v1.home()->list_dir(kLoginDir, files, exists); !st.ok()) return st;
+        if (const Status st = v1.home()->list_secrets_dir(kLoginDir, files, exists); !st.ok()) return st;
         std::vector<std::string> seats;
         for (const V1DirEntry& f : files) {
             const std::size_t dot = f.name.rfind(".key");
@@ -354,16 +357,20 @@ private:
         for (const auto& [ai, entry] : ais->obj) {
             const std::string& who = ai;
             if (std::none_of(ais_.begin(), ais_.end(), [&](const auto& a) { return a.first == who; })) continue;
-            for (const char* service : {"discord", "mail", "bsky"}) {
+            for (const auto& [service, prefix] : {std::pair<const char*, const char*>{"discord", "DISCORD_"},
+                                                  {"mail", "MOX_"}, {"bsky", "BSKY_"}}) {
                 const std::string named = text_of(entry.find(service));
                 const JsonValue* all = doc.find(service);
                 const JsonValue* one = named.empty() || all == nullptr ? nullptr : all->find(named);
                 const std::string secret = one == nullptr ? std::string() : text_of(one->find("secret"));
                 if (secret.empty()) continue;
-                auto at = server_.find(secret);
-                if (at == server_.end()) at = machine_.find(secret);
-                if (at == machine_.end()) {
-                    notices_.push_back(who + "'s " + service + " secret " + secret + " is not in the login's store: not carried");
+                // Only a name v1 would have taken (policy/rules/server/credentials_services.star), only from the seat its
+                // server reads: the admin's token named here by mistake is not handed to another AI. The text is not
+                // repeated: it may be the secret itself, put in the wrong field.
+                const auto at = server_.find(secret);
+                if (secret.rfind(prefix, 0) != 0 || at == server_.end()) {
+                    notices_.push_back(who + "'s " + service + " entry names no secret of that kind (" + prefix +
+                                       "...) in the seat " + kV1ServerSeat + " of the login's store: not carried");
                     continue;
                 }
                 Values single;
@@ -377,7 +384,7 @@ private:
     Status read_vaults(V1Source& v1, const V1Registry& reg) {
         std::vector<V1DirEntry> ais;
         bool exists = false;
-        if (const Status st = v1.list_dir("vault", ais, exists); !st.ok()) return st;
+        if (const Status st = v1.list_secrets_dir("vault", ais, exists); !st.ok()) return st;
         for (const V1DirEntry& dir : ais) {
             const auto ai = std::find_if(reg.ais.begin(), reg.ais.end(), [&](const V1Ai& a) { return a.name == dir.name; });
             if (dir.type != V1DirEntry::Type::Dir || ai == reg.ais.end()) {
@@ -385,7 +392,7 @@ private:
                 continue;
             }
             std::vector<V1DirEntry> slots;
-            if (const Status st = v1.list_dir("vault/" + dir.name, slots, exists); !st.ok()) return st;
+            if (const Status st = v1.list_secrets_dir("vault/" + dir.name, slots, exists); !st.ok()) return st;
             const auto rank = [&](const std::string& account) {
                 return std::find(ai->accounts.begin(), ai->accounts.end(), account) - ai->accounts.begin();
             };
@@ -406,7 +413,8 @@ private:
     }
 
     // Whether v1 knows the stored grant to be good (nexus-claude-auth journal_state, renew): no journal, or one cut before
-    // its record (no request had left), or a guard. A record it could not read is no answer, so not good.
+    // its record (no request had left), or a guard. A record it could not read is no answer, so not good. (v1 also takes a
+    // grant stored after the journal was written; that one, a server cut between two writes, is asked for again here.)
     Status grant_is_good(V1Source& v1, const std::string& dir, bool& good) {
         good = false;
         vlt::SecretBytes raw;  // the record binds the grant by a hash: read as a secret, so none of it is in the receipt
@@ -448,11 +456,16 @@ private:
                 if (const Status st = grant_is_good(v1, dir, good); !st.ok()) return st;
                 if (!good) {
                     notices_.push_back("account " + acc.name + ": a renewal of its Claude sign-in did not finish in v1, so it may "
-                                       "be spent: not carried; start v1 until it has renewed it and import again, or sign in on v2");
+                                       "be spent: not carried; sign in on v2, or remove this import and its wrapping key, start "
+                                       "v1 until it has renewed it, and import again");
                     continue;
                 }
             }
             const std::string name = canonical_vault_secret_name(acc.name, what);
+            if (verified) {
+                notices_.push_back("account " + acc.name + ": its sign-in is carried, and v2 does not read this kind yet: if its "
+                                   "first start says it is not signed in, sign in on v2");
+            }
             if (!seats_[kServerSeat].emplace(name, vlt::SecretBytes(text)).second) {
                 return Status::Refused("import: secrets: two accounts' sign-ins would both be " + name);
             }

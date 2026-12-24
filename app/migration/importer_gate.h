@@ -8,7 +8,8 @@
 // is ever written in v1's directory.
 //
 // The whole of v1: an import made while v1 ran carries no secret, no sign-in and nothing else that moves only at the
-// switch (importer.h V1Source::stopped); its receipt says so, and it is never released.
+// switch (importer.h V1Source::stopped); one made without --home carries nothing of the login's secret store. The receipt
+// says so of both, and neither is ever released.
 //
 // v1 as it was imported: under that lock, --from must be the directory the import was made from, and what the import read
 // of its store, notes, config and house must be byte for byte what the import's receipt says it read. An import may be taken from a running v1, but v1 then goes on: it gives held mail, sends

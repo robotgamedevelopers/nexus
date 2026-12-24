@@ -216,9 +216,10 @@ void make_v1(const std::string& v1) {
         "{\"version\":2,\"ais\":[{\"name\":\"alder\",\"accounts\":[\"acct-north\",\"acct-south\"],\"admin\":true},"
         "{\"name\":\"birch\",\"accounts\":[\"codex-main\",\"acct-south\"]}]}\n");
     put(v1 + "/nexus-config/credentials.json",
-        "{\"mail\":{\"birch-box\":{\"address\":\"birch@mail.example\",\"secret\":\"PEA_TOKEN\",\"host\":\"mail.example\"}},"
+        "{\"mail\":{\"birch-box\":{\"address\":\"birch@mail.example\",\"secret\":\"MOX_BIRCH\",\"host\":\"mail.example\"}},"
         "\"discord\":{\"birch-bot\":{\"bot\":\"birch\",\"secret\":\"DISCORD_BIRCH\"}},"
-        "\"ais\":{\"birch\":{\"mail\":\"birch-box\",\"discord\":\"birch-bot\"},\"gone\":{\"mail\":\"birch-box\"}}}\n");
+        "\"bsky\":{\"birch-sky\":{\"handle\":\"birch.example\",\"secret\":\"BEAN_TOKEN\"}},"
+        "\"ais\":{\"birch\":{\"mail\":\"birch-box\",\"discord\":\"birch-bot\",\"bsky\":\"birch-sky\"},\"gone\":{\"mail\":\"birch-box\"}}}\n");
     fs::create_directories(v1 + "/store");
     // birch's first account holds BEAN_TOKEN; its second another value of it, and PEA_TOKEN.
     make_vault(v1, "birch/codex-main", fx::kClassicKeyHex, fx::kClassicFile);
@@ -277,7 +278,7 @@ void add_needle(const void* bytes, std::size_t size) {
 // Every value, and every key both as its text (without its prefix) and as its 32 bytes.
 void fill_needles() {
     if (g_needle_count != 0) return;
-    for (const char* v : {fx::kGardenToken, fx::kFencePassword, fx::kBeanToken, fx::kOtherBeanToken, fx::kPeaToken, kOauth, kUnusedOauth,
+    for (const char* v : {fx::kGardenToken, fx::kFencePassword, fx::kBeanToken, fx::kOtherBeanToken, fx::kPeaToken, fx::kMailboxPassword, kOauth, kUnusedOauth,
                           "made-up-access-0006", "made-up-refresh-0007", "made-up-codex-login-0008"}) {
         add_needle(v, std::strlen(v));
     }
@@ -319,23 +320,26 @@ void carried() {
     check(g_freed_copies == 0, "no value and no key in freed memory (" + std::to_string(g_freed_copies.load()) +
                                    " blocks, the last with needle " + std::to_string(g_freed_which.load()) + ")");
     const KindTally* tally = tally_of(rep);
-    check(tally != nullptr && tally->count == 14, "fourteen values carried (" + std::to_string(tally ? tally->count : 0) + ")");
+    check(tally != nullptr && tally->count == 17, "seventeen values carried (" + std::to_string(tally ? tally->count : 0) + ")");
 
     const auto alder = seat(to, "alder"), birch = seat(to, "birch");
     auto server = seat(to, "server");
-    check(alder.size() == 5 && alder.at("GARDEN_TOKEN") == fx::kGardenToken && alder.at("FENCE_PASSWORD") == fx::kFencePassword &&
+    check(alder.size() == 6 && alder.at("GARDEN_TOKEN") == fx::kGardenToken && alder.at("FENCE_PASSWORD") == fx::kFencePassword &&
               alder.at("SHED_KEY") == fx::shed_key() && alder.at("PEA_TOKEN") == fx::kPeaToken &&
               alder.at("BEAN_TOKEN") == fx::kOtherBeanToken,
           "the admin's seat has both seats of the login's store, whose value goes before its own vault's");
     check(noticed(rep, "BEAN_TOKEN for alder has another value in vault/alder/acct-north"), "which is a notice");
-    check(server.size() == 7 && server[canonical_vault_secret_name("acct-north", "oauth-token")] == kOauth &&
+    check(server.size() == 8 && server[canonical_vault_secret_name("acct-north", "oauth-token")] == kOauth &&
               server[canonical_vault_secret_name("acct-south", "verified-claude.json")] == kVerified,
           "the server's has them too, and the Claude sign-ins, each without its newline, in no AI's seat");
     for (const auto& [name, value] : alder) check(server[name] == value, name + " is in the server's seat");
     check(noticed(rep, "acct-south: v1 does not use its oauth-token"), "a token v1 no longer uses is a notice");
-    check(noticed(rep, "birch's discord secret DISCORD_BIRCH is not in the login's store"), "as is a bot with no secret");
+    check(noticed(rep, "birch's discord entry names no secret of that kind") && !noticed(rep, "DISCORD_BIRCH"),
+          "as is a bot with no secret, the text in its place not repeated");
+    check(noticed(rep, "birch's bsky entry names no secret of that kind"), "and an entry that names another kind of secret");
+    check(noticed(rep, "acct-south: its sign-in is carried, and v2 does not read this kind yet"), "and a sign-in v2 cannot use yet");
     check(noticed(rep, "wrapping key is in " + to + "-vault-wrap"), "and where the wrapping key is");
-    check(birch.size() == 2 && birch.at("BEAN_TOKEN") == fx::kBeanToken && birch.at("PEA_TOKEN") == fx::kPeaToken,
+    check(birch.size() == 3 && birch.at("MOX_BIRCH") == fx::kMailboxPassword && birch.at("BEAN_TOKEN") == fx::kBeanToken && birch.at("PEA_TOKEN") == fx::kPeaToken,
           "birch's seat has its mailbox's secret and its two vaults, the first account's value of the name both have");
     check(noticed(rep, "BEAN_TOKEN for birch has another value in vault/birch/acct-south"), "which is a notice");
     check(noticed(rep, "vault/gone is no vault of an AI in the roster"), "as is a vault of no AI");
@@ -495,11 +499,17 @@ void odd_login() {
         ImportReport rep;
         const Status st = import(v1, {}, to, rep);
         check(st.ok() && noticed(rep, "account codex-main: its sign-in is not carried, sign in on v2") &&
-                  !fs::exists(to + "/harness") && !fs::exists(to + "/migration/login-seeded") && seat(to, "birch").size() == 2,
+                  !fs::exists(to + "/harness") && !fs::exists(to + "/migration/login-seeded") && seat(to, "birch").size() == 3,
               what + ": a notice, and the rest is carried: " + st.message);
     };
     odd("a link", [&](const std::string& login) { fs::create_symlink(t.path, login); });
     odd("an empty file", [](const std::string& login) { put(login, ""); });
+    if (::geteuid() != 0) {
+        odd("one that may not be read", [](const std::string& login) {
+            put(login, kCodexLogin);
+            ::chmod(login.c_str(), 0);
+        });
+    }
     odd("too long a file", [](const std::string& login) { put(login, std::string(1024 * 1024 + 1, 'x')); });
 }
 
@@ -539,6 +549,24 @@ void release_sees() {
         check(st.code == StatusCode::Refused && st.message.find("is not what this import read") != std::string::npos,
               path + " written again at the same length: " + st.message);
         put(path, was);
+    }
+    for (const std::string& path : {home + "/.config/nova-secrets/store/nexus-server.grants.yaml",
+                                    home + "/.config/nova-secrets/other.key", v1 + "/vault/alder/acct-south/made-later"}) {
+        const std::string to = fresh();
+        put(path, "made up\n");
+        const Status st = release(to);
+        check(st.code == StatusCode::Refused && st.message.find("is not what this import read") != std::string::npos,
+              path + " made after the import: " + st.message);
+        fs::remove(path);
+        fs::remove(v1 + "/vault/alder/acct-south");
+    }
+    {
+        const std::string to = home + "/v2-no-home";
+        ImportReport rep;
+        check(import(v1, {}, to, rep).ok(), "an import with no --home succeeds");
+        const Status st = release(to);
+        check(st.code == StatusCode::Refused && st.message.find("made without --home") != std::string::npos,
+              "and is not released: " + st.message);
     }
     const std::string whole = fresh();
     const int fd = ::open((v1 + "/store").c_str(), O_RDONLY | O_DIRECTORY);

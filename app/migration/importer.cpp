@@ -508,6 +508,7 @@ std::string receipt_text(const ImportReport& rep) {
     // gate's (importer_gate.cpp).
     out += std::string("stopped\t") + (rep.stopped ? "1" : "0") + "\n";
     if (!rep.home.empty()) out += "home\t" + rep.home + "\n";
+    if (!rep.client.empty()) out += "client\t" + rep.client + "\n";
     for (const auto& [name, tally] : rep.kinds) {
         out += "kind\t" + name + "\t" + std::to_string(tally.count) + "\t" + tally.sha256 + "\n";
     }
@@ -643,6 +644,7 @@ Status V1Source::read_secret(std::string_view rel, std::size_t max_bytes, vault:
     seen.rel = std::string(rel);
     if (!exists) {
         files_seen_.push_back(std::move(seen));
+        reads_.push_back(V1ReadRecord{std::string(rel), 0, std::string(kV1Absent), {}});
         return Status::Ok();
     }
     Fd fd(raw);
@@ -906,6 +908,17 @@ Status V1Source::prefix_sha256(std::string_view rel, std::uint64_t length, std::
     return Status::Refused("import: v1 file " + std::string(rel) + " was not read as far as " + std::to_string(length) +
                            " bytes");
 #endif
+}
+
+Status V1Source::list_secrets_dir(std::string_view rel, std::vector<V1DirEntry>& out, bool& exists) {
+    if (const Status st = list_dir(rel, out, exists); !st.ok()) return st;
+    std::vector<std::string> names;
+    for (const V1DirEntry& e : out) names.push_back(e.name + "\n");
+    std::sort(names.begin(), names.end());
+    std::string all;
+    for (const std::string& n : names) all += n;
+    reads_.push_back(V1ReadRecord{std::string(rel) + "/", out.size(), exists ? sha256_hex_str(all) : std::string(kV1Absent), {}});
+    return Status::Ok();
 }
 
 void V1Source::set_run(std::unique_ptr<V1Source> client, std::unique_ptr<V1Source> home, bool stopped, std::string to) {
@@ -1686,6 +1699,7 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
     }
     report.v1_reads = v1->all_reads();
     if (v1->home() != nullptr) report.home = v1->home()->root();
+    if (v1->client() != nullptr) report.client = v1->client()->root();
     report.v1_links = v1->links();
 
     if (const Status st = sink.write_file(kImportReceiptName, receipt_text(report)); !st.ok()) return st;

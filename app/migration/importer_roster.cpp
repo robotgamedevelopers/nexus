@@ -165,7 +165,8 @@ public:
                 vault::SecretBytes bytes;
                 bool exists = false;
                 const Status st = v1.read_secret(cand_rel, kMaxVendorLoginBytes, bytes, exists);
-                if (st.code == StatusCode::Refused || (st.ok() && exists && bytes.empty())) {
+                if ((!st.ok() && st.code != StatusCode::ConcurrentV1Mutation && st.code != StatusCode::Busy) ||
+                    (st.ok() && exists && bytes.empty())) {
                     // One odd login file does not stop the import: that account signs in again.
                     notices_.push_back("account " + acc.name + ": its sign-in is not carried, sign in on v2: " +
                                        (st.ok() ? cand_rel + " is empty" : st.message));
