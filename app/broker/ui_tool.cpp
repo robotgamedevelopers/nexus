@@ -699,6 +699,15 @@ std::string ThemeStarUiLayer::call(const std::string& request_json) {
     if (!star("resolve_theme", args, checked)) return refused_json(why);
     bool taken = false;
     checked.get_bool("ok", taken);
+    if (taken && verb == "set") {
+        // What the setting itself allows (theme.star check_setting). Not asked of an unset or an undo: a person can
+        // always take back a value the window does not use.
+        JsonValue fit = JsonValue::make_array();
+        fit.array_val.push_back(JsonValue::make_string(path[0]));
+        fit.array_val.push_back(candidate);
+        if (!star("check_setting", fit, checked)) return refused_json(why);
+        checked.get_bool("ok", taken);
+    }
     if (!taken) {
         std::string err;
         checked.get_string("error", err);

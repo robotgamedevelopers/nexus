@@ -847,7 +847,10 @@ def cue_parts(sounds, name):
         parts.append(one["part"])
     return {"parts": parts}
 
-def _check_sounds(layer):
+def check_setting(root, layer):
+    """Whether `layer`, just given a value under `root`, is one the window can use: {"ok": True}, or the reason."""
+    if root != "sounds":
+        return {"ok": True}
     if type(layer.get("sounds", {})) != "dict":
         return {"ok": False, "error": "sounds must be an object"}
     sounds = merged_sounds(layer)
@@ -890,10 +893,9 @@ def apply_layer_op(layer, history, op, key = "", value = None, actor = "ai", rea
         rt = resolve_theme(next_layer)
         if not rt["ok"]:
             return rt
-        if parts[0] == "sounds":
-            sounds = _check_sounds(next_layer)
-            if not sounds["ok"]:
-                return sounds
+        fits = check_setting(parts[0], next_layer)
+        if not fits["ok"]:
+            return fits
         entry = {"ts_ms": now_ms, "actor": actor, "op": "set", "key": key, "had_old": prev["found"], "old_value": prev["value"], "new_value": value, "reason": reason}
         return {"ok": True, "layer": next_layer, "history": hist + [entry], "theme": rt["theme"]}
     if op == "unset":

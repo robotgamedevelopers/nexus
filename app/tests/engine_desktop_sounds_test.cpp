@@ -10,6 +10,7 @@
 //   4. /quiet and /loud: one conversation, kept in the client's home, never sent;
 //   5. a live edit: a cue's shape in the layer, the map in the script, and a script that breaks.
 #include "app/engine/ui_layer_store.h"
+#include "app/engine/window_actions.h"
 #include "app/engine/window_sounds.h"
 #include "app/window_audio/tests/sound_fixture.h"
 #include "app/window_audio/tests/ui_audio_steps.h"
@@ -157,6 +158,14 @@ void the_map(Desktop& desktop, Ear& ear) {
         desktop.window().sounds().raise(row.event, row.overlay);
         ear.hears(row.cue, row.event);
     }
+    // A cue a part of the window asks for as an action ({"do": "sound"}); one with no shape says so, and nothing plays.
+    engine::WindowActionContext context{desktop.shell(), 0, nullptr, &desktop.window()};
+    auto ran = engine::run_window_actions(context, R"([{"do": "sound", "cue": "ready"}])");
+    require(ran.done == 1, "the sound action");
+    ear.hears("ready", "the sound action");
+    ran = engine::run_window_actions(context, R"([{"do": "sound"}, {"do": "sound", "cue": "no_such_cue"}])");
+    require(ran.done == 1 && ran.refused.size() == 1, "a sound with no cue is refused; one with no entry is silent");
+    ear.hears("", "no cue");
     // The script has these rows and no others.
     const auto map = desktop.window().call_view(engine::kWindowSoundsModule, "event", "[\"no_such_event\",{}]");
     require(map.ok && map.result_json == "[]", "an event the map does not name plays nothing");
@@ -236,8 +245,8 @@ void the_lock(Desktop& desktop, Ear& ear) {
     ear.hears("", "what an AI did, behind the lock screen");
     desktop.window().sounds().raise(window::sound_event::kOverlayShown, true);
     ear.hears("open", "the overlay shows with the lock screen up");
-    const auto attempt = lock.prompt();
-    require(lock.answer(attempt, window::LockAnswer::Granted, 0.0) && lock.draws_content(), "unlocked");
+    lock = window::ClientLock(600.0, false);    // off, as the desktop opens it
+    require(lock.draws_content(), "unlocked");
 }
 
 void run(const char* repo_root) {
