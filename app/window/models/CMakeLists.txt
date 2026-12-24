@@ -166,3 +166,18 @@ foreach(seed 1 2 3)
 endforeach()
 app_window_tlc(app_window_tlc_reply_images_trace_faulty AppReplyImagesTrace AppReplyImagesTrace.cfg invariant PROPERTY Matches NODEADLOCK
                WALK app_window_reply_images_walk DATA AppReplyImagesTraceData SEED 1 STEPS 300 FAULTY keepsunseen)
+
+# The prompt's history (prompt_history.h; v1.0.80 models/PromptHistory.tla): the traces are the real shell's, its keys, its
+# drafts and its list (tests/prompt_history_walk.cpp).
+app_window_tlc(app_window_tlc_prompt_history PromptHistory PromptHistory.cfg pass)
+app_window_tlc(app_window_tlc_prompt_history_edit PromptHistory witnesses/WPromptHistoryEdit.cfg invariant PROPERTY EditEnds)
+app_window_tlc(app_window_tlc_prompt_history_overwrite PromptHistory witnesses/WPromptHistoryOverwrite.cfg action
+               PROPERTY NeverOverDraft)
+app_window_tlc(app_window_tlc_prompt_history_range PromptHistory witnesses/WPromptHistoryRange.cfg invariant PROPERTY InRange)
+app_window_tlc(app_window_tlc_prompt_history_wrap PromptHistory witnesses/WPromptHistoryWrap.cfg action PROPERTY NoWrap)
+foreach(seed 1 2 3)
+    app_window_tlc(app_window_tlc_prompt_history_trace_${seed} PromptHistoryTrace PromptHistoryTrace.cfg pass
+                   WALK app_window_prompt_history_walk DATA PromptHistoryTraceData SEED ${seed} STEPS 300)
+endforeach()
+app_window_tlc(app_window_tlc_prompt_history_trace_faulty PromptHistoryTrace PromptHistoryTrace.cfg deadlock
+               WALK app_window_prompt_history_walk DATA PromptHistoryTraceData SEED 1 STEPS 300 FAULTY overwrite)

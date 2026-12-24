@@ -1556,7 +1556,7 @@ void WindowShell::clear_composing_text() noexcept {
 }
 
 void WindowShell::end_prompt_history() noexcept {
-    prompt_recall_.reset();
+    prompt_recall_.end();
 }
 
 std::size_t WindowShell::prompt_history_position(std::uint64_t session_id) const {
@@ -1630,38 +1630,36 @@ bool WindowShell::route_prompt_history(const KeyEvent& ev) {
 
     const bool older = ev.key == KeyCode::Up;
     if ((!older && ev.key != KeyCode::Down) || ev.ctrl || ev.alt || ev.shift || ev.super_or_cmd) return false;
-    const auto draft_it = drafts_.find(tab->session_id);
-    const DraftState* draft = draft_it == drafts_.end() ? nullptr : &draft_it->second;
-    const bool has_quotes = draft != nullptr &&
-        (!draft->quoted_images.empty() || !draft->quoted_text_blocks.empty());
-    if (prompt_recall_) {
-        const auto& recall = *prompt_recall_;
-        const auto& text = recall.newest_first[recall.index];
-        if (recall.tab_id != tab->tab_id || recall.session_id != tab->session_id ||
-            draft == nullptr || has_quotes || draft->text != text ||
-            (text.find('\n') != std::string::npos &&
-             (draft->caret != text.size() || draft->has_selection()))) end_prompt_history();
-    }
-    if (!prompt_recall_) {
-        if (!older || has_quotes || (draft != nullptr && !draft->text.empty())) return false;
-        PromptRecall recall{tab->tab_id, tab->session_id, prompt_history(tab->session_id), 0};
-        if (recall.newest_first.empty()) return false;
-        prompt_recall_ = std::move(recall);
-    } else if (older) {
-        if (prompt_recall_->index + 1 == prompt_recall_->newest_first.size()) return true;
-        ++prompt_recall_->index;
-    } else if (prompt_recall_->index == 0) {
+    const auto draft = drafts_.find(tab->session_id);
+    // An image or a quote waiting is a draft too, though it has no words.
+    if (draft != drafts_.end() && (!draft->second.quoted_images.empty() || !draft->second.quoted_text_blocks.empty())) {
         end_prompt_history();
-    } else {
-        --prompt_recall_->index;
+        return false;
     }
-
-    auto& current = draft_for_session(tab->session_id);
-    if (prompt_recall_) current.text = prompt_recall_->newest_first[prompt_recall_->index];
-    else current.text.clear();
-    current.selection_anchor = current.caret = current.text.size();
-    return true;
+    const auto step = prompt_recall_.key(older ? PromptHistory::Key::Older : PromptHistory::Key::Newer, prompt_place(),
+                                         prompt_history(tab->session_id));
+    if (step.changed) {
+        auto& current = draft_for_session(tab->session_id);
+        current.text = step.draft;
+        current.selection_anchor = current.caret = current.text.size();
+    }
+    return step.taken;
 }
+
+PromptHistory::Place WindowShell::prompt_place() const {
+    PromptHistory::Place at;
+    const TabState* tab = tabs_.find_tab(tabs_.active_tab_id());
+    if (tab == nullptr) return at;
+    at.tab = tab->tab_id;
+    at.session = tab->session_id;
+    if (const auto draft = drafts_.find(tab->session_id); draft != drafts_.end()) {
+        at.draft = draft->second.text;
+        at.caretAtEnd = draft->second.caret == at.draft.size() && !draft->second.has_selection();
+    }
+    return at;
+}
+
+void WindowShell::observe_prompt() { prompt_recall_.observe(prompt_place()); }
 
 void WindowShell::move_prompt_selection(float px, float py, double now_sec) {
     if (prompt_drag_widget_ == kInvalidNode) return;

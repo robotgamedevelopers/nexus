@@ -105,6 +105,9 @@ set_tests_properties(app_window_composer_test PROPERTIES LABELS "unit" TIMEOUT 3
 add_executable(app_window_composer_walk composer_walk.cpp)
 target_link_libraries(app_window_composer_walk PRIVATE nexus_app_window)
 target_compile_options(app_window_composer_walk PRIVATE ${app_window_warnings})
+add_executable(app_window_prompt_history_walk prompt_history_walk.cpp)
+target_link_libraries(app_window_prompt_history_walk PRIVATE nexus_app_window)
+target_compile_options(app_window_prompt_history_walk PRIVATE ${app_window_warnings})
 
 # The transcript's moving parts (nexus_app_window_motion): v1.0.80's own cases, and the walks its models check.
 foreach(motion_test scroll_glide_test transcript_motion_test transcript_items_test prompt_quotes_test)
