@@ -208,8 +208,10 @@ std::string dump_jv(const nexus::starlark::detail::JsonValue& v) {
     return "null";
 }
 
+// A whole number above INT64_MAX (the uint64_t alternative) reads as INT64_MAX: never as absent, never as 0.
 std::optional<int64_t> jv_int(const nexus::starlark::detail::JsonValue& v) {
     if (const int64_t* i = std::get_if<int64_t>(&v.data)) return *i;
+    if (std::holds_alternative<uint64_t>(v.data)) return INT64_MAX;
     if (const double* d = std::get_if<double>(&v.data)) return static_cast<int64_t>(*d);
     return std::nullopt;
 }
@@ -4415,7 +4417,7 @@ std::string UnifiedServerEngine::handle_rpc_inner(
                     const auto& idv = obj.at("id");
                     if (const std::string* s = idv.as_string()) return scrub_escape(*s);
                     if (idv.is_null() || std::holds_alternative<int64_t>(idv.data) ||
-                        std::holds_alternative<double>(idv.data)) {
+                        std::holds_alternative<uint64_t>(idv.data) || std::holds_alternative<double>(idv.data)) {
                         return dump_jv(idv);
                     }
                     return "null";

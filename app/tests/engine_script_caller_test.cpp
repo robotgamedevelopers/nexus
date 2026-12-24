@@ -449,6 +449,11 @@ void test_sprint_write_refusal_every_branch(const std::string& base_dir, FixedCl
     expect_refusal("scripts/tools/verb_cas.star", exp_wc,
                    "{" + close_w_json + ",\"sprint/card/c1\":" + mut_card("\"read_ok_count\":0", "\"read_ok_count\":1") + "}",
                    "raising read_ok_count on sprint/card/c1");
+    // Above INT64_MAX it is still a raise, not a count the guard cannot read and takes for 0.
+    expect_refusal("scripts/tools/verb_cas.star", exp_wc,
+                   "{" + close_w_json + ",\"sprint/card/c1\":" +
+                       mut_card("\"read_ok_count\":0", "\"read_ok_count\":18446744073709551615") + "}",
+                   "raising read_ok_count on sprint/card/c1");
     expect_refusal("scripts/tools/verb_cas.star", exp_wc,
                    "{" + close_w_json + ",\"sprint/card/c1\":" + mut_card("\"author_seats\":[]", "\"author_seats\":[\"stella\"]") + "}",
                    "adding author stella to sprint/card/c1");
@@ -694,6 +699,25 @@ int main() {
                 "emma",
                 R"({"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"nexus_game_call","arguments":{"module":"scripts/sprint/card_machine.star","fn":"set_identity","args":[]}}})");
             CHECK(r_num_err.find(R"("id":42,)") != std::string::npos);
+            CHECK(engine_refused(r_num_err));
+
+            const std::string r_str_ok = eng.handle_rpc(
+                "emma",
+                R"({"jsonrpc":"2.0","id":"req-99","method":"tools/call","params":{"name":"nexus_game_call","arguments":{"module":"scripts/views/session_labels.star","fn":"session_unnamed","args":[]}}})");
+            CHECK(r_str_ok.find(R"("id":"req-99",)") != std::string::npos);
+            CHECK(!engine_refused(r_str_ok));
+
+            const std::string r_no_id = eng.handle_rpc(
+                "emma",
+                R"({"jsonrpc":"2.0","method":"tools/call","params":{"name":"nexus_game_call","arguments":{"module":"scripts/sprint/card_machine.star","fn":"land_card","args":[]}}})");
+            CHECK(r_no_id.find(R"("id":null,)") != std::string::npos);
+            CHECK(engine_refused(r_no_id));
+        }
+        {
+            const std::string r_num_err = eng.handle_rpc(
+                "emma",
+                R"({"jsonrpc":"2.0","id":18446744073709551615,"method":"tools/call","params":{"name":"nexus_game_call","arguments":{"module":"scripts/sprint/card_machine.star","fn":"set_identity","args":[]}}})");
+            CHECK(r_num_err.find(R"("id":18446744073709551615,)") != std::string::npos);
             CHECK(engine_refused(r_num_err));
 
             const std::string r_str_ok = eng.handle_rpc(

@@ -70,6 +70,7 @@ std::int64_t get_i64(const jl::JsonObject& o, const char* k, std::int64_t def = 
     const auto it = o.find(k);
     if (it == o.end()) return def;
     if (const auto* i = std::get_if<std::int64_t>(&it->second.data)) return *i;
+    if (std::holds_alternative<std::uint64_t>(it->second.data)) return INT64_MAX;  // above INT64_MAX: not the default
     if (const auto* d = std::get_if<double>(&it->second.data)) return static_cast<std::int64_t>(*d);
     return def;
 }
