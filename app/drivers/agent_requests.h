@@ -10,7 +10,6 @@
 #include "json.h"
 #include "protocol.h"
 
-#include <unordered_map>
 #include <map>
 #include <cstddef>
 #include <cstdint>
@@ -152,7 +151,8 @@ private:
     Faults faults_;
     // By age, and each approval's place by its name.
     std::map<std::uint64_t, Decided> decided_;
-    std::unordered_map<std::string, std::uint64_t> decided_at_;
+    // (Ordered, not hashed: the harness chooses the names, and no choice of them makes a look cost more.)
+    std::map<std::string, std::uint64_t> decided_at_;
     std::uint64_t decided_seq_ = 0;
     std::map<std::uint64_t, Deciding> deciding_;  // by the decide's number
     std::set<std::uint64_t> open_sweeps_;         // sent and not answered; at most kMaxDecided

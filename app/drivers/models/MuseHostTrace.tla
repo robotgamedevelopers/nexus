@@ -9,7 +9,7 @@
 (***************************************************************************)
 EXTENDS Naturals, Sequences, TLC, MuseHostTraceData
 
-VARIABLES phase, left, told, seen, runs, asked, chosen, turn, queue, prompts, spent, lost, wrong, i
+VARIABLES phase, left, told, seen, runs, asked, chosen, used, turn, queue, prompts, spent, lost, wrong, i
 
 M == INSTANCE MuseHost WITH Models <- {1, 2}, MaxPrompts <- TraceMaxPrompts, MaxChildren <- 2, Fault <- "none"
 
@@ -51,7 +51,7 @@ TraceMatches ==
              /\ (turn # "none") = r.open /\ queue = r.queue /\ told = r.told
              /\ Ask = r.ask /\ (r.ask = "session/setModel" /\ asked # 0 => asked = r.model)
 
-traceVars == <<phase, left, told, seen, runs, asked, chosen, turn, queue, prompts, spent, lost, wrong, i>>
+traceVars == <<phase, left, told, seen, runs, asked, chosen, used, turn, queue, prompts, spent, lost, wrong, i>>
 
 TraceInit == M!Init /\ chosen = 0 /\ i = 1
 TraceNext == i <= Len(Trace) /\ Step(Trace[i]) /\ i' = i + 1

@@ -380,8 +380,8 @@ void MuseApprovals::decide(const JsonValue& params, std::string_view source, con
     if (source != "approval/request") {
         out.log.push_back("muse: approval " + proto::sanitize_child_label(*approval) + " for " +
                           proto::sanitize_child_label(tool) +
-                          " came with no approval/request from the harness; decided " + *choice + " from " +
-                          std::string(source));
+                          " came with no approval/request from the harness; decided " +
+                          proto::sanitize_child_label(*choice) + " from " + std::string(source));
     }
     out.replies.push_back(std::move(line));
 }
@@ -397,7 +397,7 @@ void MuseApprovals::sweep(const Context& ctx, Answer& out) {
     o["params"] = JsonValue(std::move(p));
     std::string line = JsonValue(std::move(o)).dump();
     ++sweeps_;
-    open_sweeps_.insert(sweeps_);
+    if (!ctx.max_reply_bytes || line.size() <= ctx.max_reply_bytes) open_sweeps_.insert(sweeps_);
     while (open_sweeps_.size() > kMaxDecided) open_sweeps_.erase(open_sweeps_.begin());
     last_sweep_ms_ = ctx.now_ms;
     push_line(ctx, out, std::move(line), {}, "the approval/listPending read");
@@ -455,9 +455,15 @@ bool MuseApprovals::on_line(const JsonValue& doc, const Context& ctx, Answer& ou
         const JsonValue* result = doc.get("result");
         const JsonValue* rows = (result && result->is_object()) ? result->get("approvals") : nullptr;
         if (rows && rows->is_array()) {
+            // The log has the first few, and how many more there were.
+            constexpr std::size_t kSaid = 16;
+            const std::size_t before = out.log.size();
+            std::size_t more = 0;
             for (const JsonValue& row : *rows->as_array()) {
                 if (row.is_object()) decide(row, "approval/listPending", ctx, out);
+                for (; out.log.size() > before + kSaid; ++more) out.log.pop_back();
             }
+            if (more) out.log.push_back("muse: and " + std::to_string(more) + " more from the same approval/listPending");
         }
         return true;
     }
