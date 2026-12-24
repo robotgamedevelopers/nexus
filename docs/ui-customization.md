@@ -42,11 +42,19 @@ engine. Synced facts the game reads itself, with `sync_facts(kind, key)` (#2287)
 | Where Left and Right go at the strip's ends (round to the other end, or stay) | `scripts/views/window.star` (`strip_key`), and the layer's `tab_navigation_wrap` | the next key |
 | The tab strip: which tabs, their order, their text, which is selected, and how it looks (pill, pulse, reserved width) | `scripts/views/window_tabs.star` (`tab_view`, `tab_title`) | editing the file |
 | The kit's palette and text roles (v1's `windowTheme` mapping) | `scripts/views/window_tabs.star` (`kit_theme`) | editing the file |
+| Which key does what, by tab, menu and card | `scripts/views/window_config.star` (`WINDOW_KEYS` and the maps under it) and the layer's key maps; the rules are `scripts/views/window_rules.star` (`key_action`) | the next key, for the session menu's keys and the stop; the window's other keys follow when it asks these rules (below) |
+| What a send key and each slash command does | `scripts/views/commands.star` (`prompt_key`, `COMMANDS`); the prompt's table is locked | as above |
+| The words of the commands, `/help`, the pickers and the questions | `scripts/views/window_words.star`; the captions of `ui_text` are in `theme.star` | the next time they are shown, once the view that shows them is ported |
+| `/help`: its groups, rows, sizes and colours | `scripts/views/window_help.star`, and the layer's `help` | the next time it opens, once its card is ported |
 | The line shown when a script fails to compile or to run | `scripts/views/window_tabs.star` (`with_error`, `SCRIPT_ERROR_PREFIX`, `SCRIPT_ERROR_SUFFIX`) | editing the file |
 
 The palette works as in v1. The surface settings set their slots first: `ui_colors`, `tab_style.fill` and opacity,
 the transcript, prompt and message-card inks. Then the person's own `ui_palette` overrides any slot, last. To change
 one slot whatever the surface settings say, set it in `ui_palette`.
+
+The rules module answers for every key and every card, and is checked against v1.0.80's own recorded answers. The engine
+asks it for the session menu's keys and the stop today (`app/engine/window_key_rules.h`); the hand-drawn window still
+decides the rest. A key's name is made in one place, `app/engine/window_keys.h`, for macOS, Linux and Windows.
 
 ## What happens on an edit
 
