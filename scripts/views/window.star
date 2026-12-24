@@ -22,7 +22,7 @@ view(state, layer), its nodes, and event(state, event, layer), its actions, [] f
 load("scripts/views/window_rules.star", rules_event = "event")
 load("scripts/views/window_tabs.star", "in_groups", "kit_theme", "window_panel", tabs_event = "event", tabs_view = "view", tabs_with_error = "with_error")
 
-load("scripts/views/window_terminal.star", "selected_terminal", terminal_event = "event", terminal_view = "view")
+load("scripts/views/window_terminal.star", "selected_terminal", close_terminal = "close", terminal_event = "event", terminal_view = "view")
 
 # No __exports__: these are the window's own calls (StarlarkHost::call), not functions an AI may call by RPC.
 
@@ -51,6 +51,8 @@ def event(state, event, layer = {}):
     state = in_groups(state, layer)   # the tabs in the order the person sees, for the keys that count them
     for of_part in _EVENTS:
         actions = of_part(state, event, layer)
+        if actions == [{"do": "close_tab"}]:
+            return close_terminal(state, layer)
         if actions:
             return actions
     return []
@@ -81,8 +83,19 @@ def test_a_terminal_takes_the_page():
     nodes = frame(state)["view"]["children"]
     if [n["key"] for n in nodes] != ["header", "terminal_9", "page"] or nodes[1]["shown"]:
         fail("a terminal that does not show keeps its node")
-    if event(state, {"kind": "key", "chord": "Command+T", "repeat": False}) != [{"do": "open_terminal"}]:
-        fail("Command-T opens a terminal from any tab")
+    # The keys are v1's, and a layer's: Command is Alt where there is no Command key (window_config.star normal_chord).
+    mac = dict(state, window = dict(state["window"], platform = "macos"))
+    on = dict(mac, tabs = dict(mac["tabs"], selected = "9"))
+    for of, chord, repeat, layer, want in [
+        (mac, "Command+T", False, {}, [{"do": "open_terminal"}]), (mac, "Command+T", True, {}, [{"do": "none"}]),
+        (mac, "Command+Shift+T", False, {}, [{"do": "reopen_terminal"}]), (on, "Command+Shift+T", True, {}, [{"do": "none"}]),
+        (on, "Command+W", True, {}, [{"do": "none"}]), (mac, "Command+W", False, {}, []),
+        (on, "Command+J", False, {"window_keys": {"Command+J": "open_terminal"}}, [{"do": "open_terminal"}]),
+    ]:
+        if event(of, {"kind": "key", "chord": chord, "repeat": repeat}, layer) != want:
+            fail(chord + ": " + str(event(of, {"kind": "key", "chord": chord, "repeat": repeat}, layer)))
+    if event(on, {"kind": "key", "chord": "Command+W", "repeat": False})[-1]["do"] != "close_terminal":
+        fail("Command-W closes the terminal in front")
 
 def test_a_dialog_keeps_the_terminals():
     state = dict(_TEST_STATE)

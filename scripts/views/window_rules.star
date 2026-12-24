@@ -708,7 +708,7 @@ def key_action(state, key, config):
 
 # The actions the engine carries out from here today (app/engine/window_actions.cpp). A binding whose action is not here is
 # left to the hand-drawn window, which has its own key for it, until the piece that owns it adds the action and its name.
-_CARRIED_OUT = ["select_tab", "move_tab", "hide_mode"]
+_CARRIED_OUT = ["select_tab", "move_tab", "hide_mode", "open_terminal", "reopen_terminal", "close_tab"]
 
 # The hand-drawn window's own fixed keys for an action above. Where the rules bind such a chord to something else, or to
 # nothing, the window takes it, so that an unbound key does not act all the same.
@@ -769,6 +769,8 @@ def event(state, event, layer = {}):
     action = actions[0]
     if action["do"] not in _CARRIED_OUT:
         return []   # a card or a picker has the chord
+    if action["do"] == "close_tab" and rules["tab"] != "terminal":
+        return []   # an AI's page or a session: the hand-drawn window's still
     if action["do"] == "select_tab":
         # A number with no tab does nothing, nor does the number of the tab already in front.
         if action["index"] >= len(tabs) or action["index"] == rules["active_tab"]:

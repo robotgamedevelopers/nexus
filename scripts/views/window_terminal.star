@@ -8,13 +8,8 @@ server's (docs/terminals.md, "nexus 2"), so a tab may also have to say why it sh
 
 load("scripts/views/theme.star", "resolve_theme")
 
-# v1.0.80's defaults (policy/rules/client/window.star). The layer's window_keys, terminal_undo_close_seconds and
+# v1.0.80's defaults (policy/rules/client/window.star). The layer's terminal_undo_close_seconds and
 # terminal_undo_close_kept override them.
-V1_KEYS = {
-    "open_terminal": ["Command+T"],
-    "close_tab": ["Command+W"],
-    "reopen_terminal": ["Command+Shift+T", "Shift+Command+T"],
-}
 V1_UNDO_CLOSE_SECONDS = 600
 V1_UNDO_CLOSE_KEPT = 16
 # And of its text (policy/rules/config.json ui_style.terminal_size); the layer's ui_style overrides it.
@@ -34,19 +29,9 @@ FAILED = "failed "
 FAILURES = {"no-emulator": "This server was built without terminals."}
 FAILED_LINE = "The shell could not start: "
 
-# A key held down does what it does once; the rest are the window's still, and nothing under it gets them.
-HELD = [{"do": "none"}]
-
 def _setting(layer, name, default):
     value = layer.get(name) if type(layer) == "dict" else None
     return default if value == None else value
-
-def _keys(layer, name):
-    given = _setting(layer, "window_keys", {})
-    value = given.get(name) if type(given) == "dict" else None
-    if value == None:
-        return V1_KEYS[name]
-    return [value] if type(value) == "string" else value
 
 def _terminals(state):
     return [t for t in state.get("tabs", {}).get("tabs", []) if t.get("kind") == "terminal"]
@@ -120,25 +105,21 @@ def _close(state, tab, to, seconds, kept):
         actions.append({"do": "select_tab", "id": to})
     return actions + [{"do": "close_terminal", "id": tab, "keep_seconds": seconds, "keep_most": kept}]
 
-def event(state, event, layer = {}):
-    """What the terminals' keys do, and a shell's end; [] for another's event."""
-    kind = event["kind"]
-    if kind == "terminal_ended":
-        # A shell that ended takes its tab with it; one that never started leaves its tab to say why.
-        # The tab shown before it shows again (v1: Model::remove_at).
-        return [] if event["ended"].startswith(FAILED) else _close(state, event["tab"], _shown_before(state), 0, 0)
-    if kind != "key":
-        return []
-    chord = event["chord"]
-    if chord in _keys(layer, "reopen_terminal"):
-        return HELD if event["repeat"] else [{"do": "reopen_terminal"}]
-    if chord in _keys(layer, "open_terminal"):
-        return HELD if event["repeat"] else [{"do": "open_terminal"}]
+def close(state, layer = {}):
+    """What the close key does on a terminal's tab (window_rules.star close_tab): its shell is kept a while."""
     tab = selected_terminal(state)
-    if tab != None and chord in _keys(layer, "close_tab"):
-        return HELD if event["repeat"] else _close(state, tab, _next_after(state, tab), _setting(layer, "terminal_undo_close_seconds", V1_UNDO_CLOSE_SECONDS),
-                      _setting(layer, "terminal_undo_close_kept", V1_UNDO_CLOSE_KEPT))
-    return []
+    if tab == None:
+        return []
+    return _close(state, tab, _next_after(state, tab), _setting(layer, "terminal_undo_close_seconds", V1_UNDO_CLOSE_SECONDS),
+                  _setting(layer, "terminal_undo_close_kept", V1_UNDO_CLOSE_KEPT))
+
+def event(state, event, layer = {}):
+    """What a shell's end does; [] for another's event. The keys are window_rules.star's."""
+    if event["kind"] != "terminal_ended":
+        return []
+    # A shell that ended takes its tab with it, and the tab shown before it shows again (v1: Model::remove_at); one that
+    # never started leaves its tab to say why.
+    return [] if event["ended"].startswith(FAILED) else _close(state, event["tab"], _shown_before(state), 0, 0)
 
 _TEST = {
     "tabs": {"tabs": [{"id": "1", "kind": "ai"}, {"id": "7", "kind": "terminal"}, {"id": "8", "kind": "terminal"}],
@@ -169,32 +150,20 @@ def test_a_tab_without_a_shell_says_why():
     if problem_line({"problem": "", "ended": "exit 0"}) != "":
         fail("one that ended has its screen still")
 
-def _key(chord, repeat = False):
-    return {"kind": "key", "chord": chord, "repeat": repeat}
-
-def test_keys():
-    if event(_TEST, _key("Command+T")) != [{"do": "open_terminal"}] or event(_TEST, _key("Command+T", True)) != HELD:
-        fail("Command-T opens one a press")
-    if event(_TEST, _key("Command+W")) != [{"do": "select_tab", "id": "7"},
-                                           {"do": "close_terminal", "id": "8", "keep_seconds": 600, "keep_most": 16}]:
-        fail("Command-W closes the selected terminal, and its neighbour is selected")
-    if event(_TEST, _key("Command+W"), {"terminal_undo_close_seconds": 0})[1]["keep_seconds"] != 0:
+def test_close():
+    if close(_TEST) != [{"do": "select_tab", "id": "7"}, {"do": "close_terminal", "id": "8", "keep_seconds": 600, "keep_most": 16}]:
+        fail("the selected terminal closes, and its neighbour is selected")
+    if close(_TEST, {"terminal_undo_close_seconds": 0})[1]["keep_seconds"] != 0:
         fail("the layer says how long a shell is kept")
     alone = dict(_TEST)
     alone["tabs"] = {"tabs": _TEST["tabs"]["tabs"][:2], "selected": "7"}
     alone["terminal"] = {"served": True, "before": "1", "tabs": _TEST["terminal"]["tabs"]}
-    if event(alone, _key("Command+W"))[0] != {"do": "select_tab", "id": "1"}:
+    if close(alone)[0] != {"do": "select_tab", "id": "1"}:
         fail("the last terminal gives way to the tab shown before it")
-    if event(_TEST, _key("Shift+Command+T", True)) != HELD or event(_TEST, _key("Command+W", True)) != HELD:
-        fail("a key held down goes no further")
-    if event(_TEST, _key("Shift+Command+T")) != [{"do": "reopen_terminal"}]:
-        fail("Command-Shift-T brings one back")
     on_ai = dict(_TEST)
     on_ai["tabs"] = {"tabs": _TEST["tabs"]["tabs"], "selected": "1"}
-    if event(on_ai, _key("Command+W")) != []:
+    if close(on_ai) != []:
         fail("an AI's tab is not a terminal's to close")
-    if event(_TEST, _key("Control+N"), {"window_keys": {"open_terminal": "Control+N"}}) != [{"do": "open_terminal"}]:
-        fail("a person binds another key")
 
 def test_a_shell_that_ended_takes_its_tab():
     ended = {"kind": "terminal_ended", "key": "terminal_7", "tab": "7", "ended": "exit 0"}

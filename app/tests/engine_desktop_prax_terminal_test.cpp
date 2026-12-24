@@ -32,6 +32,12 @@ using namespace nexus::app;
 using namespace nexus::app::test;
 using terminals::TerminalRef;
 
+// Command, which is Alt where there is no such key (v1.0.80: src/window_app.cpp).
+#if defined(__APPLE__)
+constexpr std::uint32_t kCommand = ci::mod::super;
+#else
+constexpr std::uint32_t kCommand = ci::mod::alt;
+#endif
 constexpr std::uint32_t kW = 800, kH = 500;
 
 struct Rig {
@@ -155,7 +161,7 @@ void test_terminals(const char* repo_root) {
         const auto ai = w.active();
 
         // Command-T from an AI's tab: a terminal's tab, selected, that fills the page. Typed ahead of its shell.
-        w.key('t', ci::mod::super);
+        w.key('t', kCommand);
         require(w.tabs().size() == 1 && w.active() == w.tabs()[0].tab_id, "Command-T opens a terminal and shows it");
         const auto first = w.tabs()[0].tab_id;
         w.step();
@@ -202,21 +208,21 @@ void test_terminals(const char* repo_root) {
         w.run("clear");
 
         // A second one; Command-W takes it, its neighbour is selected, and its shell is kept.
-        w.key('t', ci::mod::super);
+        w.key('t', kCommand);
         const auto second = w.active();
         require(second != first && w.tabs().size() == 2, "a second terminal");
         w.run("echo second-$((6*7))");
         require(w.shows(second, "second-42"), "it runs");
-        w.key('t', ci::mod::super);
+        w.key('t', kCommand);
         const auto third = w.active();
         require(w.until([&] { return w.screen(third) != nullptr; }), "a third");
         require(desktop.shell().select_tab(second, 0.0).is_ok(), "back to the second");
         const auto shell = w.screen(second)->id;
         w.step();
         w.run("sleep 0.2; echo meanwhile-$((6*7))");
-        w.key('w', ci::mod::super);
+        w.key('w', kCommand);
         require(w.tabs().size() == 2 && w.active() == first, "Command-W closes it and shows the one before it");
-        w.key('T', ci::mod::super | ci::mod::shift);      // at once: the server may never show the window it was gone
+        w.key('T', kCommand | ci::mod::shift);      // at once: the server may never show the window it was gone
         require(w.until([&] { return w.tabs().size() == 3; }), "Command-Shift-T brings it back");
         require(w.tabs()[1].session_id == shell && w.active() == w.tabs()[1].tab_id, "in its place, selected");
         const auto back = w.active();
@@ -267,13 +273,16 @@ void test_terminals(const char* repo_root) {
         const auto script = game.path / "scripts/views/window_terminal.star";
         std::string source = read_file(script);
         const std::string word = "This terminal ended when nexus-server restarted.";
-        const std::string open_key = R"("open_terminal": ["Command+T"])";
-        require(source.find(word) != std::string::npos && source.find(open_key) != std::string::npos, "the script's own");
-        source.replace(source.find(open_key), open_key.size(), R"("open_terminal": ["Command+T", "Command+J"])");
-        write_fixture(script, source);
+        require(source.find(word) != std::string::npos, "the script's own");
+        const auto keys = game.path / "scripts/views/window_config.star";
+        source = read_file(keys);
+        const std::string open_key = R"("Command+T": "open_terminal",)";
+        require(source.find(open_key) != std::string::npos, "the keys");
+        source.replace(source.find(open_key), open_key.size(), open_key + R"( "Command+J": "open_terminal",)");
+        write_fixture(keys, source);
         const auto count = w.tabs().size();
         require(w.until([&] {
-            w.key('j', ci::mod::super);
+            w.key('j', kCommand);
             return w.tabs().size() == count + 1;
         }), "a key added to the script opens a terminal, with no restart");
         require(w.until([&] { return w.screen(w.active()) != nullptr; }), "and its shell is there");
@@ -341,7 +350,7 @@ void test_next_launch(const char* repo_root) {
         Rig w{server, desktop, {}};
         w.step();
         if (first) {
-            w.key('t', ci::mod::super);
+            w.key('t', kCommand);
             require(w.tabs().size() == 1, "a terminal");
             tab = w.active();
             w.run("cd 'a place'; echo there-$((6*7))");

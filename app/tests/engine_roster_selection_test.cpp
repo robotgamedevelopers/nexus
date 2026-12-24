@@ -210,7 +210,8 @@ void keep_layout() {
     // v1.0.80's own file: its AIs stand where they stood, and what v2 has no such tab for is passed over.
     const std::string v1 = R"({"version":1,"selected":"ai:bo","tabs":[["ai:bo","ais",""],["sprint","ais",""],["terminal:1","ais","/tmp"]]})";
     CHECK(cp::durable_replace(layout, v1.data(), v1.size()).ok());
-    CHECK(ae::TabLayoutFile(layout).load(read).ok() && read.size() == 1 && read[0].key == "ai:bo" && read[0].group == "ais");
+    CHECK(ae::TabLayoutFile(layout).load(read).ok() && read.size() == 2 && read[0].key == "ai:bo" && read[0].group == "ais" &&
+          read[1].key == "terminal:1");     // no tab has that number: its place waits for none
     for (const char* bad : {"", "{}", "[]", R"({"version":2,"tabs":[]})", R"({"version":1,"tabs":[["ai:a","g"]]})",
                             R"({"version":1,"tabs":[["ai:a","g",""],["ai:a","h",""]]})", R"({"version":1,"tabs":[["ai:a",7,""]]})"}) {
         CHECK(cp::durable_replace(layout, bad, std::string_view(bad).size()).ok());
