@@ -400,7 +400,7 @@ void test_v1_schemas_typed_fields_grants_and_ports(const fs::path& base) {
             {"nexus_cairn", "files", R"({"action":"verify"})", R"({"a.md":"text"})"},
             {"nexus_roadmap", "action", "{}", R"("version")"},
             {"nexus_roadmap", "topic", R"({"action":"help"})", R"("render")"},
-            {"nexus_roadmap", "data", R"({"action":"check"})", R"("(roadmap)")"},
+            {"nexus_roadmap", "data", R"({"action":"check"})", R"("roadmap")"},
             {"nexus_roadmap", "page", R"({"action":"check"})", R"("page")"},
             {"nexus_roadmap", "dataPath", R"({"action":"check"})", R"("docs/roadmap.sexp")"},
             {"nexus_roadmap", "pagePath", R"({"action":"check"})", R"("ROADMAP.md")"},

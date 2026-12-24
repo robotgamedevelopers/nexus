@@ -113,6 +113,7 @@ struct Rig {
             s.session_id = std::to_string(*id);
             s.ai_name = ai;
             s.harness = drivers::Harness::Claude;
+            s.account = "fixture";
             s.binary = "/bin/sh";
             s.model = std::string("model-of-") + ai;
             s.account_home = (root / "state" / "harness" / "claude" / ai).string();  // where a walled seat's is
