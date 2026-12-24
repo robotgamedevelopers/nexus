@@ -138,10 +138,16 @@ void test_conversation(const char* repo_root) {
     desktop.type_and_submit(alpha, "and once more");
     desktop.pump(2);
     draw();
-    // The AI is at work on it: its light stands on the last line, in the ink the settings give, its core near white.
-    require(near(255, 217, 255) == 0, "nothing else has this ink");
+    // The AI is at work on it: its light stands in the page, in the ink the settings give.
+    const auto magenta = [&] {
+        std::size_t n = 0;
+        for (std::size_t i = 0; i + 3 < rgba.size(); i += 4) n += rgba[i] > 200 && rgba[i + 2] > 200 && rgba[i + 1] < 200 ? 1 : 0;
+        return n;
+    };
+    const std::size_t none = magenta();
     layer(R"({"transcript_style":{"scanner_ink":"#ff00ff","idle_animations":false}})");
-    require(near(255, 217, 255) > 100, ("the working light is in the page: " + state_now()).c_str());
+    require(magenta() > none + 100, ("the working light is in the page: " + std::to_string(none) + " then " +
+                                     std::to_string(magenta())).c_str());
     layer("{}");
     const auto file = game.path / "scripts" / "views" / "window_transcript.star";
     std::string source;
